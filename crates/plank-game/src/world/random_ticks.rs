@@ -200,6 +200,25 @@ mod tests {
     }
 
     #[test]
+    fn empty_sections_consume_no_draws() {
+        // A section with no randomly ticking position returns before its `speed` draws (the
+        // reason a crop field costs Plank far less than a server that draws for every section).
+        let scripted = Scripted::leak(|_, _| false);
+        let mut world = MemoryWorld::with_behaviour(scripted);
+        let chunk = ChunkPos::new(0, 0);
+        world.put(BlockPos::new(0, 0, 0), stone());
+        world.context().rules.random_tick_speed = 4096;
+        world.context().tick_random = SimpleRandom::new(12);
+        let mut expected = SimpleRandom::new(12);
+        for _ in 0..4096 {
+            expected.next_int_bounded(48);
+        }
+        tick_chunk(&mut world, chunk);
+        assert_eq!(world.context_ref().tick_random, expected);
+        assert!(random_ticks(scripted.take()).is_empty());
+    }
+
+    #[test]
     fn index_past_len_no_tick() {
         let scripted = Scripted::leak(|_, _| false);
         let mut world = MemoryWorld::with_behaviour(scripted);

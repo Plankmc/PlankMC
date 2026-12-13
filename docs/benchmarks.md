@@ -1440,7 +1440,8 @@ Paper / Plank ratios inside a block, median [min–max]:
   mean: 5 % slower with 10 bots and 17 % slower with 25 (p95 18 % and 6 % higher).
 - The load benchmarks are mostly ahead on the mean (hopper 0.59–0.67, piston 0.29–0.33, TNT
   0.37–0.48 of Paper), and Plank uses 0.04–0.18 of Paper's CPU per tick. It is not ahead on the
-  observer clock (1.09× at 2 CPUs, 1.33× at 4) and on the hopper chain's p99 (1.5–1.8×).
+  observer clock (1.09× at 2 CPUs, 1.33× at 4) and on the hopper chain's p99 (1.5–1.8×). The
+  crop farm's 100× gap is a draw-model difference, not a skipped workload (see Caveats).
 - Pregeneration is behind Paper at 2 CPUs (93.6 s against 80.0 s) and ahead at 4 (40.9
   against 69.8). Its CPU is lower at 2 CPUs and higher at 4. Its region files are 31 %
   smaller (36.9 against 53.2 MiB), and its RSS is 0.05–0.07 of the JVM's.
@@ -1466,10 +1467,17 @@ Paper / Plank ratios inside a block, median [min–max]:
   measured on the bench client and includes send pacing and the network.
 - The piston-door and TNT runs are bursts (one trigger, then the explosion); a 100-tick sample
   spreads a spike over its p99, and the TNT field's p95 is below its mean for that reason.
-- The crop-farm numbers are not trustworthy yet: Plank's 0.2 ms against Paper's 24 ms and
-  vanilla's 45 ms is far beyond the other scenarios' gaps, so either Plank's random-tick cost
-  is genuinely much lower or its 4096 random-tick rule did not take effect for the same set of
-  blocks. It is reported as measured but not counted as an advantage.
+- The crop-farm gap was investigated rather than taken at face value: the same scaled
+  scenario run through `worldlab ticks` compares the end state exactly and is EQUAL over 289
+  chunks (crop ages, grass, farmland moisture, sugar cane, block entities), so Plank does
+  grow the crops. `random_tick_speed 4096` is read from the rules at tick time
+  (`block_world.rs`) and `/forceload` chunks are entity-ticking without a player (unit-tested in
+  `chunks/ticking.rs`), so nothing is skipped. The cost difference is the per-section draw
+  model: Plank checks a section's random-tick list once and returns before drawing when it is
+  empty (`world/random_ticks.rs`, pinned by a unit test), while the Java servers spend all
+  4096 draws of a section; the end state is the same, the wasted draws are not. The ticks
+  comparison had a player joined, so it does not by itself isolate the forced-only case, but
+  the forced tickets are the same list `tick_random` walks.
 - The Java pregeneration RSS includes the fixed, pre-touched 6 GiB heap, so the memory
   comparison there is a flags comparison (as in the 2026-12-13 section); the 2 GiB heap of the
   exploration and load runs is the image default.
