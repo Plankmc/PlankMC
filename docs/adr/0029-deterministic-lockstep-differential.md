@@ -233,6 +233,13 @@ The first divergences, in the order the diff showed them, and what each was:
 | `t200` (Paper) / `t211` | entity activation range (item 8) | plugin and Plank lockstep mode turn it off |
 | `t200` hen egg item `yaw`, `mot`, egg time | `ItemEntity`'s field initializer `bobOffs` draws one float between the UUID and the yaw; Plank never drew it, at any of its 20 item spawn sites | **Plank parity bug, fixed globally**: `item::constructor_yaw` draws both; every later `E` draw after any item spawn was shifted |
 
+Fixing the `bobOffs` draw first broke the wither trace oracle (`m11c2_ws_wither_trace_matches_the_oracle`,
+which had matched all 241 ticks): its spawn explosion drops items, and Plank drew their positions
+from `E` (vanilla's `Block.popResource` uses the level random) and their constructor motion before
+the UUID (vanilla draws UUID, `bobOffs`, yaw, then motion). Both are fixed too (`item::RANDOM_MOTION`
+lets the spawner draw the motion in order); the oracle matches all 241 ticks again, which is
+independent confirmation of the `bobOffs` finding against a Paper trace.
+
 The last two are genuine parity bugs: they change real behaviour (the `E` stream after every item
 drop, and a calf's head rotation on the tick it is born), not only the test mode. They are the
 kind of finding the differential exists for: none of the existing oracle suites could see them,
