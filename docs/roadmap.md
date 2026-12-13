@@ -82,12 +82,11 @@ Items marked v1.x there are the post-v1.0 backlog; the main ones are listed here
   placed, broken or posed (they are shown and saved as stored); no maps; fishing is simulated;
   loot-table containers (structure chests) are rolled since v1.0.
 - Smaller gaps: only players block block placement (not mobs, boats, minecarts or falling
-  blocks); movement game events (steps, swimming, landing) are not emitted, so sculk sensors do
-  not hear walking.
+  blocks).
 - Server administration: statistics and advancements do not exist; scoreboards and teams
   exist (objectives, scores, display slots, teams and `/scoreboard`, `/team`, `/trigger`,
-  `/bossbar`) but their combat and targeting integration and the boss bar save are still
-  pending; the world border and `forceload` are not simulated; `execute` is minimal and
+  `/bossbar`) with team rules in combat;
+  the boss bar save and the collision rule are still pending; the world border and `forceload` are not simulated; `execute` is minimal and
   `data`, `item`, `clone`, `locate`, `worldborder` and others are unknown commands; there are
   no datapacks; signed command arguments are relayed unsigned.
 - Worlds: old chunks are not blended; the per-player spawn finder, `random_sequences.dat`

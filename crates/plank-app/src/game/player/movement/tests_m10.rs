@@ -773,6 +773,33 @@ fn knockback_travel_steps_where_it_lands() {
     assert_eq!(step.pos.y, start.y);
 }
 
+/// A fast server-side travel past the next step queues the `step` game event for the level,
+/// with the player as its source.
+#[test]
+fn travel_queues_step_game_events() {
+    let mut rig = Rig::new();
+    let entity_id = rig.player().entity_id();
+    rig.player().movement.vitals.body.motion = Vec3::new(2.0, -0.1, 0.0);
+    rig.player().movement.travel_on_ground = Some(true);
+    let state = &mut rig.state;
+    state
+        .players
+        .get_mut(&1)
+        .unwrap()
+        .server_travel(&state.world.chunks);
+    let events = rig.player().take_game_events();
+    assert_eq!(events.len(), 1, "{events:?}");
+    assert_eq!(
+        events[0].event,
+        plank_game::world::game_event::GameEvent::STEP
+    );
+    assert_eq!(
+        events[0].context.source,
+        Some(plank_game::entity::EntityRef::Player(entity_id))
+    );
+    assert!(events[0].context.affected_state.is_some());
+}
+
 /// M12 FX7: a still client's position reminder while a knockback carries the player through
 /// the air plays no step at the client's position: the move has no vertical part, so it keeps
 /// the ground state of the server-side travel (in the air), as vanilla's `Entity.move` does for
