@@ -834,6 +834,10 @@ fn write_level_dat(paths: &WorldPaths, root: &Compound) -> Result<(), NbtFileErr
 /// exists (Paper would regenerate it and change the seed), or when it is refused, unreadable
 /// or names no seed or overworld. Other refused or unreadable saved data only falls back to
 /// defaults (R52's table) and is never rewritten.
+#[allow(
+    clippy::too_many_lines,
+    reason = "one read per saved-data document, in level.dat order"
+)]
 pub(crate) fn read_level(
     paths: &WorldPaths,
     level_name: &str,
