@@ -501,12 +501,6 @@ pub fn destroy_block(
         return false;
     }
     let block_entity = world.block_entity(pos).cloned();
-    // D23 (a known difference): Paper rolls the loot table and drops it; Plank cannot roll
-    // chest loot yet, so a survival break is refused like a cancelled `BlockBreakEvent`.
-    if !instabuild(digger.mode) && block_entity.as_ref().is_some_and(drops::holds_pending_loot) {
-        out.break_cancelled = true;
-        return false;
-    }
     if is_game_master_block(state) && !can_use_game_master_blocks(digger.mode, digger.op_level) {
         world.block_changed(pos);
         return false;

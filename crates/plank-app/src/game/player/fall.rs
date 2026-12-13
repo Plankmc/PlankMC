@@ -22,6 +22,7 @@ use plank_game::attribute::definitions::names::SAFE_FALL_DISTANCE;
 use plank_game::entity::EntityRef;
 use plank_game::entity::physics::{fluid, support};
 use plank_game::living::tick::{self, FallCheck, MoveKind};
+use plank_game::world::BlockWorld;
 use plank_ports::ConnectionId;
 use plank_protocol::encode_packet;
 use plank_protocol::packets::play::particles::{
@@ -31,6 +32,7 @@ use plank_protocol::types::VarInt;
 use plank_types::{BlockPos, Vec3};
 
 use super::super::ServerState;
+use super::Player;
 
 impl ServerState {
     /// The fall checks and movement exhaustion of the moves `connection`'s last packet made
@@ -51,6 +53,7 @@ impl ServerState {
                 step.pitch,
             );
         }
+        self.flush_player_game_events(connection);
         for (from, to, was_on_ground, on_ground, moved_upwards) in moves {
             self.move_exhaustion(connection, from, to, was_on_ground, on_ground);
             self.check_fall_damage(connection, to.y - from.y, on_ground);
@@ -61,6 +64,22 @@ impl ServerState {
             if on_ground {
                 self.try_reset_impulse(connection);
             }
+        }
+    }
+
+    /// Hands the movement game events `connection`'s moves posted to the level's listeners
+    /// (the step, swim and bounce events of `Entity.move`).
+    pub(in crate::game) fn flush_player_game_events(&mut self, connection: ConnectionId) {
+        let events = match self.players.get_mut(&connection) {
+            Some(player) => player.take_game_events(),
+            None => return,
+        };
+        if events.is_empty() {
+            return;
+        }
+        let mut world = self.level_blocks();
+        for event in events {
+            world.post_game_event(event.event, event.origin, &event.context);
         }
     }
 
@@ -148,6 +167,10 @@ impl ServerState {
         let Some(own) = facts.iter().find(|f| f.entity_id == entity_id).copied() else {
             return;
         };
+        let stepping_carefully = self
+            .players
+            .get(&connection)
+            .is_some_and(Player::shift_key_down);
         let outcome = self.with_player_living(connection, &facts, |state, _body, ctx| {
             let world = ctx.world();
             if !world.is_loaded(tick::block_containing(own.feet)) {
@@ -194,6 +217,24 @@ impl ServerState {
                         pos,
                         EntityRef::Player(entity_id),
                         distance,
+                    );
+                    // `Entity.checkFallDamage` after `LivingEntity`'s dust and the block's
+                    // `fallOn`: `hit_ground` at the player's position with the supporting
+                    // block's state (or the on-state).
+                    let hit_state = supporting.map_or(block, |supporting| world.state(supporting));
+                    let context = plank_game::world::game_event::GameEventContext::of(
+                        EntityRef::Player(entity_id),
+                    )
+                    .with_flags(plank_game::world::game_event::SourceFlags {
+                        spectator: false,
+                        stepping_carefully,
+                        dampens_vibrations: false,
+                    })
+                    .with_state(hit_state);
+                    world.post_game_event(
+                        plank_game::world::game_event::GameEvent::HIT_GROUND,
+                        own.feet,
+                        &context,
                     );
                     // B29: the impact caps the fall; the landing may reset the context.
                     if state.impulse.impact.is_some() {

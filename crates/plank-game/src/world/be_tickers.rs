@@ -120,6 +120,12 @@ pub enum TickingKind {
     SculkShrieker,
     /// `minecraft:sculk_catalyst` (M11c2 SC).
     SculkCatalyst,
+    /// `minecraft:beacon` (V1).
+    Beacon,
+    /// `minecraft:conduit` (V1).
+    Conduit,
+    /// `minecraft:vault` (V1).
+    Vault,
 }
 
 /// The ticking kind of the `minecraft:block_entity_type` id `kind`, if it has a ticker.
@@ -151,6 +157,9 @@ pub fn ticking_kind(kind: u32) -> Option<TickingKind> {
                 ("minecraft:calibrated_sculk_sensor", T::SculkSensor),
                 ("minecraft:sculk_shrieker", T::SculkShrieker),
                 ("minecraft:sculk_catalyst", T::SculkCatalyst),
+                ("minecraft:beacon", T::Beacon),
+                ("minecraft:conduit", T::Conduit),
+                ("minecraft:vault", T::Vault),
             ]
             .into_iter()
             .filter_map(|(name, ticking)| Some((registry?.id_of(name)?, ticking)))
@@ -450,6 +459,9 @@ pub fn dispatch(world: &mut dyn BlockWorld, ticker: Ticker) {
         Some(
             TickingKind::SculkSensor | TickingKind::SculkShrieker | TickingKind::SculkCatalyst,
         ) => crate::block_entity::sculk::ticker(world, pos),
+        Some(TickingKind::Beacon) => crate::block_entity::beacon::ticker(world, pos),
+        Some(TickingKind::Conduit) => crate::block_entity::conduit::ticker(world, pos),
+        Some(TickingKind::Vault) => crate::block_entity::vault::ticker(world, pos),
         None => {}
     }
 }
@@ -637,6 +649,9 @@ mod tests {
             ("minecraft:end_gateway", "minecraft:end_gateway"),
             ("minecraft:shulker_box", "minecraft:red_shulker_box"),
             ("minecraft:bell", "minecraft:bell"),
+            ("minecraft:beacon", "minecraft:beacon"),
+            ("minecraft:conduit", "minecraft:conduit"),
+            ("minecraft:vault", "minecraft:vault"),
         ] {
             assert!(ticks(kind(entity), state(block), &env), "{entity}");
             assert!(ticks(kind(entity), state(block), &nether), "{entity}");
@@ -672,7 +687,6 @@ mod tests {
             "minecraft:chest",
             "minecraft:barrel",
             "minecraft:sign",
-            "minecraft:beacon",
             "minecraft:lectern",
         ] {
             assert_eq!(ticking_kind(kind(entity)), None, "{entity}");

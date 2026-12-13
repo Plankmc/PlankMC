@@ -41,7 +41,8 @@
 //! * Loot tables roll with the level random even when they name a random sequence (the
 //!   sequences live with the application's interaction state).
 //! * `spawnAfterBreak` (ore experience for player-caused explosions, silverfish) is not run.
-//! * Static entities (frames, paintings, armour stands) are neither hurt nor pushed (D41); a
+//! * Frames, paintings and visible armour stands are hurt (not pushed) when the explosion
+//!   affects block-like entities (v1.0); a
 //!   player's `explosion_knockback_resistance` (Blast Protection) is not known to the domain
 //!   and counts as 0.
 //!
@@ -81,6 +82,7 @@ use crate::entity::events::EntityEvent;
 use crate::entity::physics::inside;
 use crate::entity::physics::shapes::CollisionContext;
 use crate::entity::projectile::ProjectileKind;
+use crate::entity::static_entity::StaticKind;
 use crate::entity::{EntityKind, EntityRef, index::IndexEntry};
 use crate::fluids::state::fluid_state;
 use crate::living::damage::DamageSource;
@@ -662,6 +664,7 @@ struct Victim {
 }
 
 /// The victims of the explosion, in query order (step 2 of the module documentation).
+#[allow(clippy::too_many_lines, reason = "one arm per kind of victim")]
 fn victims(world: &dyn BlockWorld, params: &ExplosionParams) -> Vec<Victim> {
     let reach = f64::from(params.radius * 2.0);
     let c = params.center;
@@ -707,7 +710,24 @@ fn victims(world: &dyn BlockWorld, params: &ExplosionParams) -> Vec<Victim> {
                 };
                 let base = &entity.base;
                 let aim = match &entity.kind {
-                    EntityKind::Static(_) => continue,
+                    // `ignoreExplosion`: frames and paintings, and visible armor stands, are
+                    // hit when the explosion reaches block-like entities; the rest never.
+                    EntityKind::Static(stored) => {
+                        let hit = blocklike
+                            && match stored.kind() {
+                                Some(
+                                    StaticKind::ItemFrame
+                                    | StaticKind::GlowItemFrame
+                                    | StaticKind::Painting,
+                                ) => true,
+                                Some(StaticKind::ArmorStand) => !stored.is_invisible(),
+                                _ => false,
+                            };
+                        if !hit {
+                            continue;
+                        }
+                        base.pos
+                    }
                     EntityKind::Item(_) if !blocklike => continue,
                     EntityKind::PrimedTnt(_) => base.pos,
                     _ => {
@@ -724,7 +744,7 @@ fn victims(world: &dyn BlockWorld, params: &ExplosionParams) -> Vec<Victim> {
                     entity: EntityRef::Stored(id),
                     feet: base.pos,
                     aim,
-                    bounding_box: base.bounding_box(),
+                    bounding_box: entity.bounding_box(),
                     context: CollisionContext::of_entity(EntityRef::Stored(id), base, falling),
                     recorded: false,
                     flying: false,
@@ -890,6 +910,11 @@ pub(crate) fn hurt_stored(world: &mut dyn BlockWorld, id: i32, source: &DamageSo
             return;
         }
         EntityKind::AreaEffectCloud(_) | EntityKind::Lightning(_) | EntityKind::Fangs(_) => return,
+        // v1.0: frames, paintings and armor stands take their own rules.
+        EntityKind::Static(_) => {
+            crate::entity::static_entity::hurt(world, id, source);
+            return;
+        }
         // M11a: mobs take the living damage pipeline (MB).
         EntityKind::Mob(_) => {
             crate::entity::mob::living::hurt_stored(world, id, source, amount);
@@ -914,6 +939,8 @@ fn push_stored(world: &mut dyn BlockWorld, id: i32, push: Vec3) {
             ProjectileKind::WindCharge(_) => false,
             _ => true,
         },
+        // A frame or painting never moves; a stand that survives is not pushed either.
+        EntityKind::Static(_) => false,
         _ => true,
     };
     if pushable

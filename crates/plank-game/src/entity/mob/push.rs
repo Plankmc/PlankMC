@@ -96,14 +96,12 @@ fn pushable_entities(world: &dyn BlockWorld, id: i32) -> Vec<Pushable> {
         .entities
         .query_each(&aabb, |entry, record| {
             let found = match (entry, record) {
-                (IndexEntry::Entity(other), Some(record)) if other != id => {
-                    cart_pushable(record)
-                        .or_else(|| record_pushable(world, record))
-                        .map(|pos| Pushable {
-                            entity: EntityRef::Stored(other),
-                            pos,
-                        })
-                }
+                (IndexEntry::Entity(other), Some(record)) if other != id => cart_pushable(record)
+                    .or_else(|| record_pushable(world, record))
+                    .map(|pos| Pushable {
+                        entity: EntityRef::Stored(other),
+                        pos,
+                    }),
                 (IndexEntry::Player(player), _) => world
                     .players()
                     .iter()
@@ -199,6 +197,15 @@ fn rides(other: EntityRef, cx: &MobCtx<'_>, id: i32) -> bool {
 
 /// `doPush(other)` = `other.push(mob)`: the mob moves away from `other` (when it is still
 /// pushable), and a stored `other` away from the mob.
+/// A player's team id, from the world's player facts.
+fn player_team(world: &dyn BlockWorld, id: i32) -> Option<u16> {
+    world
+        .players()
+        .iter()
+        .find(|facts| facts.entity_id == id)
+        .and_then(|facts| facts.team)
+}
+
 fn do_push(cx: &mut MobCtx<'_>, other: Pushable) {
     let id = cx.id;
     let Some(pos) = cx.entity().map(|entity| entity.base.pos) else {
@@ -213,6 +220,20 @@ fn do_push(cx: &mut MobCtx<'_>, other: Pushable) {
     let Some(share) = push_share(other.pos, pos) else {
         return;
     };
+    // The team collision rule: the pushed entity's rule decides whether the pushing mob may
+    // push it. A mob (or any non-player) has no team; a player carries its team id.
+    let pushed_team = match other.entity {
+        EntityRef::Player(id) => player_team(cx.world.as_dyn(), id),
+        EntityRef::Stored(_) => None,
+    };
+    if !cx
+        .world
+        .context_ref()
+        .teams
+        .can_collide_ids(None, pushed_team)
+    {
+        return;
+    }
     if let EntityRef::Stored(other_id) = other.entity
         && mob_pushable(cx.world.as_dyn(), other_id).is_some()
     {

@@ -165,7 +165,12 @@ fn closest_portal_then_lowest() {
         BlockPos::new(200, 64, 0),
     ];
     assert_eq!(
-        find_closest_portal(&crate::world::WorldBorder::new(), candidates, approximate, 128),
+        find_closest_portal(
+            &crate::world::WorldBorder::new(),
+            candidates,
+            approximate,
+            128
+        ),
         Some(BlockPos::new(0, 61, 0))
     );
     assert_eq!(

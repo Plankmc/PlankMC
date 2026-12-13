@@ -145,7 +145,7 @@ pub fn encode(out: &mut Compound, projectile: &Projectile) {
         }
         ProjectileKind::ShulkerBullet(bullet) => super::shulker_bullet::encode(out, bullet),
         // `LlamaSpit` adds no keys of its own.
-        ProjectileKind::LlamaSpit => {}
+        ProjectileKind::LlamaSpit | ProjectileKind::FishingHook(_) => {}
         ProjectileKind::WitherSkull(skull) => super::wither_skull::encode(out, skull),
     }
 }
@@ -167,7 +167,7 @@ fn kind_keys(kind: &ProjectileKind) -> impl Iterator<Item = &'static &'static st
         ProjectileKind::WindCharge(_) => (HURTING_KEYS, &[]),
         ProjectileKind::FireworkRocket(_) => (FIREWORK_KEYS, &[]),
         ProjectileKind::ShulkerBullet(_) => (super::shulker_bullet::KEYS, &[]),
-        ProjectileKind::LlamaSpit => (&[], &[]),
+        ProjectileKind::LlamaSpit | ProjectileKind::FishingHook(_) => (&[], &[]),
         ProjectileKind::WitherSkull(_) => (super::wither_skull::KEYS, &[]),
     };
     first.iter().chain(second.iter())
@@ -233,7 +233,7 @@ fn decode_kind(stored: &Compound, kind: &mut ProjectileKind) {
             *spawning_entity = read_uuid(stored, "SpawningEntity");
         }
         ProjectileKind::ShulkerBullet(bullet) => super::shulker_bullet::decode(stored, bullet),
-        ProjectileKind::LlamaSpit => {}
+        ProjectileKind::LlamaSpit | ProjectileKind::FishingHook(_) => {}
         ProjectileKind::WitherSkull(skull) => super::wither_skull::decode(stored, skull),
     }
 }

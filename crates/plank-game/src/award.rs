@@ -56,6 +56,8 @@ pub mod stat {
     pub const EAT_CAKE_SLICE: &str = "minecraft:eat_cake_slice";
     /// `Stats.FALL_ONE_CM`.
     pub const FALL_ONE_CM: &str = "minecraft:fall_one_cm";
+    /// `Stats.FISH_CAUGHT` (a fish a fishing hook brought up).
+    pub const FISH_CAUGHT: &str = "minecraft:fish_caught";
 }
 
 /// Advancement criteria trigger ids (`CriteriaTriggers.*`) the M10 rules fire.
@@ -76,6 +78,13 @@ pub mod trigger {
     pub const EFFECTS_CHANGED: &str = "minecraft:effects_changed";
     /// `CriteriaTriggers.FALL_FROM_HEIGHT`.
     pub const FALL_FROM_HEIGHT: &str = "minecraft:fall_from_height";
+    /// `CriteriaTriggers.GENERATE_LOOT` (`player_generates_container_loot`): a player's opening
+    /// unpacks the loot table of a container.
+    pub const GENERATE_LOOT: &str = "minecraft:player_generates_container_loot";
     /// `CriteriaTriggers.ITEM_DURABILITY_CHANGED`.
     pub const ITEM_DURABILITY_CHANGED: &str = "minecraft:item_durability_changed";
+    /// `CriteriaTriggers.FISHING_ROD_HOOKED` (a reeled-in catch or hooked entity).
+    pub const FISHING_ROD_HOOKED: &str = "minecraft:fishing_rod_hooked";
+    /// `CriteriaTriggers.CONSTRUCT_BEACON`.
+    pub const CONSTRUCT_BEACON: &str = "minecraft:construct_beacon";
 }

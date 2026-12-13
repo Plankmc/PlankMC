@@ -323,6 +323,13 @@ impl ServerState {
         self.tick_rate.query(&self.tick_samples, self.tick_count)
     }
 
+    /// `/plank tps`: the TPS and MSPT windows.
+    pub(crate) fn tick_report(&self) -> super::tick_history::TickReport {
+        let period = self.tick_rate.period().as_secs_f64();
+        let default_tps = if period > 0.0 { 1.0 / period } else { 20.0 };
+        self.tick_history.report(default_tps)
+    }
+
     /// `/tick rate <rate>`: every player gets `ticking_state`. The command reports
     /// `commands.tick.rate.success` with [`format_rate`](super::tick_rate::format_rate) of
     /// the requested rate.

@@ -35,15 +35,14 @@ const MAX_CHUNK_LIMIT: i64 = 256;
 const WORLD_LIMIT: i32 = 30_000_000;
 
 pub(super) fn register(registry: &mut CommandRegistry) {
-    let add = literal("add")
-        .then(
-            argument("from", ColumnPosArgument)
-                .runs(registry, |context, exec| change(context, exec, true))
-                .then(
-                    argument("to", ColumnPosArgument)
-                        .runs(registry, |context, exec| change(context, exec, true)),
-                ),
-        );
+    let add = literal("add").then(
+        argument("from", ColumnPosArgument)
+            .runs(registry, |context, exec| change(context, exec, true))
+            .then(
+                argument("to", ColumnPosArgument)
+                    .runs(registry, |context, exec| change(context, exec, true)),
+            ),
+    );
     let remove = literal("remove")
         .then(
             argument("from", ColumnPosArgument)
@@ -140,7 +139,10 @@ fn change(context: &Context, exec: &mut Exec<'_>, add: bool) -> CommandOutcome {
             } else {
                 "commands.forceload.removed.single"
             },
-            vec![TextComponent::text(last.to_string()).into(), dimension.into()],
+            vec![
+                TextComponent::text(last.to_string()).into(),
+                dimension.into(),
+            ],
         )
     } else {
         TextComponent::translatable_with(

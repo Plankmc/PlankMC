@@ -117,12 +117,7 @@ fn block_within_border(border: &crate::world::WorldBorder, pos: BlockPos) -> boo
     clippy::cast_possible_truncation,
     reason = "Mth.floor of clamped values"
 )]
-pub fn clamp_to_border(
-    border: &crate::world::WorldBorder,
-    x: f64,
-    y: f64,
-    z: f64,
-) -> BlockPos {
+pub fn clamp_to_border(border: &crate::world::WorldBorder, x: f64, y: f64, z: f64) -> BlockPos {
     border.clamp_to_bounds(x, y, z)
 }
 

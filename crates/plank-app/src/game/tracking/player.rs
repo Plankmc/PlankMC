@@ -71,6 +71,8 @@ pub(super) struct AvatarData {
     pub(super) health: f32,
     /// Index 12: stuck arrows (M10b B16).
     pub(super) arrow_count: i32,
+    /// Index 14: the bed the player sleeps in.
+    pub(super) sleeping_pos: Option<BlockPos>,
     /// Index 15: main hand (0 left, 1 right).
     pub(super) main_hand: i32,
     /// Index 16: displayed skin parts.
@@ -92,6 +94,7 @@ impl AvatarData {
         ticks_frozen: 0,
         health: 1.0,
         arrow_count: 0,
+        sleeping_pos: None,
         main_hand: 1,
         skin_parts: 0,
         absorption: 0.0,
@@ -100,13 +103,14 @@ impl AvatarData {
     };
 
     /// The indices this model covers, ascending (vanilla's packing order).
-    pub(super) const INDICES: [u8; 11] = [
+    pub(super) const INDICES: [u8; 12] = [
         player_data::SHARED_FLAGS,
         player_data::AIR_SUPPLY,
         player_data::POSE,
         TICKS_FROZEN,
         player_data::HEALTH,
         ARROW_COUNT,
+        player_data::SLEEPING_POS,
         player_data::MAIN_HAND,
         player_data::SKIN_PARTS,
         player_data::ABSORPTION,
@@ -122,6 +126,7 @@ impl AvatarData {
             TICKS_FROZEN => EntityDataValue::Int(self.ticks_frozen),
             player_data::HEALTH => EntityDataValue::Float(self.health),
             ARROW_COUNT => EntityDataValue::Int(self.arrow_count),
+            player_data::SLEEPING_POS => EntityDataValue::OptionalBlockPos(self.sleeping_pos),
             player_data::MAIN_HAND => EntityDataValue::humanoid_arm(self.main_hand),
             player_data::ABSORPTION => EntityDataValue::Float(self.absorption),
             player_data::SHOULDER_PARROT_LEFT => {
@@ -889,6 +894,30 @@ impl Tracking {
         tracked.data.set_flag(FLAG_ON_FIRE, data.on_fire);
         tracked.data.set_flag(FLAG_INVISIBLE, data.invisible);
         tracked.data.set_flag(FLAG_GLOWING, data.glowing);
+    }
+
+    /// The synched pose (index 6) at a sleep start or wake (`LivingEntity.setPose`): the next
+    /// change pass sends it, bundled with the sleeping position when both changed.
+    pub(in crate::game) fn sync_pose(&mut self, connection: ConnectionId, pose: i32) {
+        if let Some(tracked) = self.tracked.get_mut(&connection) {
+            tracked
+                .data
+                .set(player_data::POSE, |value| value.pose = pose);
+        }
+    }
+
+    /// The synched sleeping position (index 14) at a sleep start or wake
+    /// (`LivingEntity.setSleepingPos` / `clearSleepingPos`): the next change pass sends it.
+    pub(in crate::game) fn sync_sleeping_pos(
+        &mut self,
+        connection: ConnectionId,
+        pos: Option<BlockPos>,
+    ) {
+        if let Some(tracked) = self.tracked.get_mut(&connection) {
+            tracked
+                .data
+                .set(player_data::SLEEPING_POS, |value| value.sleeping_pos = pos);
+        }
     }
 
     /// The synched health (index 9) at a health change (`LivingEntity.setHealth`); the

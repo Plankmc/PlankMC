@@ -152,6 +152,37 @@ fn attackable(world: &dyn BlockWorld, target: EntityRef) -> bool {
     }
 }
 
+/// Whether `target` is a player or a mob (`hurtEnemy` wears the weapon on a living target).
+fn is_living(world: &dyn BlockWorld, target: EntityRef) -> bool {
+    match target {
+        EntityRef::Player(_) => true,
+        EntityRef::Stored(id) => world
+            .context_ref()
+            .entities
+            .get(id)
+            .is_some_and(|entity| matches!(entity.kind, EntityKind::Mob(_))),
+    }
+}
+
+/// The enchantment facts of a stab's victim: a mob's type and flags (Smite, Bane of
+/// Arthropods and Impaling read its type), a player's type otherwise.
+fn victim_facts(world: &dyn BlockWorld, target: EntityRef) -> EntityFacts {
+    let mut facts = EntityFacts::of_ref(target);
+    if let EntityRef::Stored(id) = target
+        && let Some(entity) = world.context_ref().entities.get(id)
+        && let EntityKind::Mob(mob) = &entity.kind
+    {
+        let base = &entity.base;
+        facts.type_id = u32::try_from(base.type_id).ok();
+        facts.pos = base.pos;
+        facts.on_ground = base.on_ground;
+        facts.on_fire = base.remaining_fire_ticks > 0;
+        facts.in_water = base.physics.in_water;
+        facts.baby = mob.is_baby();
+    }
+    facts
+}
+
 /// What one `stabAttack` deals.
 struct StabDeal {
     /// The base damage before the strength scale.
@@ -183,7 +214,15 @@ fn stab_hit(
     let mut random = JavaRandom::new(0);
     let source = item_damage_source(weapon, snapshot.id, false);
     let mut base = deal.damage;
-    let enchanted = crate::enchant::modify_damage(weapon, Some(target), &source, base, &mut random);
+    let victim = victim_facts(world, target);
+    let enchanted = crate::enchant::modify_damage_filtered(
+        "damage",
+        weapon,
+        Some(&victim),
+        &source,
+        base,
+        &mut random,
+    );
     let mut magic = enchanted - base;
     if !attacker.using_main_hand {
         let strength = snapshot.strength;
@@ -204,7 +243,7 @@ fn stab_hit(
         direction: yaw_direction(snapshot.yaw),
         magic: magic > 0.0,
         slot: deal.slot,
-        weapon_damage: if target.is_player() {
+        weapon_damage: if is_living(world, target) {
             weapon_damage(weapon)
         } else {
             None

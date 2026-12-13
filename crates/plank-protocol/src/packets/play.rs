@@ -33,15 +33,17 @@ pub mod explosion;
 pub mod inventory;
 pub mod light;
 pub mod living;
+pub mod map;
 pub mod particles;
 pub mod recipe;
+pub mod scoreboard;
 pub mod title;
 pub mod waypoint;
 
 pub use block::{
     BlockChangedAck, BlockDestruction, BlockEntityData, BlockEvent, BlockUpdate, InteractionHand,
     LevelEvent, OpenSignEditor, PlayerAction, PlayerActionKind, SectionBlockChange,
-    SectionBlocksUpdate, SignSide, SignUpdate, Sound, SoundEventRef, UseItem, UseItemOn,
+    SectionBlocksUpdate, SignSide, SignUpdate, Sound, SoundEventRef, StopSound, UseItem, UseItemOn,
 };
 
 pub use boss::{BossBarColor, BossBarOverlay, BossEvent, BossEventOperation};
@@ -82,12 +84,17 @@ pub use living::{
     PlayerCombatEnter, PlayerCombatKill, RemoveMobEffect, Respawn, SetExperience, SetHealth,
     UpdateMobEffect,
 };
+pub use map::{MapDecoration, MapItemData, MapPatch};
 pub use particles::{LevelParticles, ParticleOptions, TrailParticle, VibrationParticle};
 pub use recipe::{
     OptionalVarInt, PlaceGhostRecipe, PlaceRecipe, PropertySet, RecipeBookAdd, RecipeBookAddEntry,
     RecipeBookChangeSettings, RecipeBookRemove, RecipeBookSeenRecipe, RecipeBookSettings,
     RecipeBookType, RecipeBookTypeSettings, RecipeDisplay, RecipeDisplayEntry, SlotDisplay,
     StonecutterEntry, TrimPattern, TrimPatternRef, UpdateRecipes,
+};
+pub use scoreboard::{
+    DisplaySlot, NumberFormat, ObjectiveMode, RenderType, ResetScore, SetDisplayObjective,
+    SetObjective, SetPlayerTeam, SetScore, SidebarTeam, TeamMode, TeamParameters,
 };
 pub use title::{
     ClearTitles, SetActionBarText, SetSubtitleText, SetTitleText, SetTitlesAnimation, Transfer,

@@ -113,6 +113,8 @@ pub(super) struct Movement {
     known_move_packets: i32,
     /// A move with a position arrived since the last `client_tick_end`.
     received_position_this_tick: bool,
+    /// An accepted move arrived this client tick (`receivedMovementThisTick`).
+    received_movement_this_tick: bool,
     /// Ticks until the client counts as loaded without `player_loaded`.
     client_load_timer: i32,
     /// `waitingForRespawn`: dead and not respawned yet (`markClientUnloadedAfterDeath`, M10
@@ -163,6 +165,9 @@ pub(super) struct Movement {
     next_step: f32,
     /// The step sounds the server-side travel and the accepted moves played, not sent yet.
     step_sounds: Vec<StepSound>,
+    /// The movement game events the moves posted, not handed to the level yet (the level's
+    /// listener registry lives outside the read-only blocks view).
+    game_events: Vec<PendingGameEvent>,
     /// The move-vehicle correction state (M11d SK-R): the vanilla `lastVehicle`,
     /// `vehicleFirstGood*`, `vehicleLastGood*` and `vehiclePositionLastResetAt`.
     vehicle: VehicleMove,
@@ -194,6 +199,17 @@ pub(in crate::game) struct StepSound {
     pub pitch: f32,
 }
 
+/// A movement game event a move posted, waiting for the level's listener registry.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(in crate::game) struct PendingGameEvent {
+    /// The event.
+    pub event: plank_game::world::game_event::GameEvent,
+    /// Where it happened (the player's feet after the move).
+    pub origin: Vec3,
+    /// Its cause and the affected block state.
+    pub context: plank_game::world::game_event::GameEventContext,
+}
+
 impl Movement {
     /// State for a player just placed at `pos`.
     pub fn new(pos: Vec3) -> Self {
@@ -209,6 +225,7 @@ impl Movement {
             received_move_packets: 0,
             known_move_packets: 0,
             received_position_this_tick: false,
+            received_movement_this_tick: false,
             client_load_timer: CLIENT_LOAD_TIMEOUT_TICKS,
             waiting_for_respawn: false,
             allowed_player_ticks: 1,
@@ -232,6 +249,7 @@ impl Movement {
             move_dist: 0.0,
             next_step: 1.0,
             step_sounds: Vec::new(),
+            game_events: Vec::new(),
             vehicle: VehicleMove::default(),
         }
     }
@@ -317,6 +335,23 @@ impl Player {
         if self.won_game {
             return;
         }
+        // `ServerGamePacketListenerImpl.handleMovePlayer`: a sleeping player's moves are
+        // ignored, except that a move of more than one block is teleported back.
+        if self.sleeping.is_some() {
+            let (yaw, pitch) = rot.unwrap_or((self.yaw, self.pitch));
+            if let Some(target) = pos {
+                let (dx, dy, dz) = (
+                    target.x - self.pos.x,
+                    target.y - self.pos.y,
+                    target.z - self.pos.z,
+                );
+                if dx * dx + dy * dy + dz * dz > 1.0 {
+                    let at = self.pos;
+                    self.teleport_to(at, yaw, pitch);
+                }
+            }
+            return;
+        }
         if self.movement.tick_count == 0 {
             self.reset_position();
         }
@@ -384,6 +419,11 @@ impl Player {
 
     /// `handleClientTickEnd`.
     pub(super) fn handle_client_tick_end(&mut self) {
+        // A client tick without an accepted move leaves no known movement (the spear's speed).
+        if !self.movement.received_movement_this_tick {
+            self.movement.vitals.known_movement = Vec3::ZERO;
+        }
+        self.movement.received_movement_this_tick = false;
         self.movement.received_position_this_tick = false;
     }
 
@@ -515,6 +555,13 @@ impl Player {
             start.y + result.movement.y,
             start.z + result.movement.z,
         );
+        if result.bounced {
+            self.queue_game_event(
+                plank_game::world::game_event::GameEvent::BOUNCE,
+                moved_to,
+                None,
+            );
+        }
         // Paper's guess at whether the move collided.
         #[allow(clippy::float_cmp, reason = "Paper compares exactly")]
         let did_collide = moved_to != target;
@@ -548,10 +595,13 @@ impl Player {
             // `internalTeleport` back to the start, then `doCheckFallDamage` of no movement;
             // the move's contact record is dropped (`removeLatestMovementRecording`).
             self.teleport_to(start, target_yaw, target_pitch);
-            self.movement
-                .vitals
-                .fall_moves
-                .push((start, self.pos, was_on_ground, on_ground, false));
+            self.movement.vitals.fall_moves.push((
+                start,
+                self.pos,
+                was_on_ground,
+                on_ground,
+                false,
+            ));
             return;
         }
 
@@ -577,6 +627,7 @@ impl Player {
         self.movement
             .vitals
             .record_move(start, self.pos, was_on_ground, on_ground, delta.y > 0.0);
+        self.movement.received_movement_this_tick = true;
         self.update_chunk_center(settings);
         self.movement.last_good = self.pos;
     }
@@ -741,17 +792,20 @@ impl Player {
         self.movement.tick_count = self.movement.tick_count.wrapping_add(1);
         self.movement.known_move_packets = self.movement.received_move_packets;
         self.movement.travel_due = (self.movement.travel_due + 1).min(MAX_TRAVEL_CATCH_UP);
-        if self.movement.client_is_floating {
-            // Dead players are not counted (`isDeadOrDying`).
-            if !self.living.is_dead_or_dying() {
-                self.movement.above_ground_ticks += 1;
-                if self.movement.above_ground_ticks > self.max_flying_ticks() {
-                    warn!("{} was kicked for floating too long!", self.profile.name);
-                    self.kick(TextComponent::translatable(FLYING, vec![]));
-                    return true;
-                }
+        // `tickPlayer`: dead players and sleeping ones are not counted (`isDeadOrDying`,
+        // `isSleeping`), and the flag clears in every other case.
+        if self.movement.client_is_floating
+            && self.sleeping.is_none()
+            && !self.living.is_dead_or_dying()
+        {
+            self.movement.above_ground_ticks += 1;
+            if self.movement.above_ground_ticks > self.max_flying_ticks() {
+                warn!("{} was kicked for floating too long!", self.profile.name);
+                self.kick(TextComponent::translatable(FLYING, vec![]));
+                return true;
             }
         } else {
+            self.movement.client_is_floating = false;
             self.movement.above_ground_ticks = 0;
         }
         false
@@ -845,6 +899,7 @@ impl Player {
             stop_fall_flying: false,
             moved: Vec3::ZERO,
             emission_motion: Vec3::ZERO,
+            ..TravelState::default()
         };
         // `handleOnClimbable`: the travel on a climbable block resets the fall distance.
         let fall_reset = physics::travel(&world, &input, &mut state);
@@ -862,6 +917,13 @@ impl Player {
             pos.y + state.moved.y,
             pos.z + state.moved.z,
         );
+        if state.bounced {
+            self.queue_game_event(
+                plank_game::world::game_event::GameEvent::BOUNCE,
+                moved_to,
+                None,
+            );
+        }
         if fall_reset {
             self.living.fall_distance = 0.0;
         }
@@ -879,15 +941,19 @@ impl Player {
         moved_to
     }
 
-    /// `Entity.applyMovementEmissionAndPlaySound` after the server-side travel's move from
-    /// `start` by `moved` (M10b FX2): the walked distance grows by 0.6 times the lateral
-    /// distance (the whole distance on a climbable block); past the next step, on a block that
-    /// is not air, the block under the feet (`getOnPosLegacy`) gives the step sound when the
-    /// player stands on the ground, climbs or crouches without moving vertically, and the next
-    /// step comes one block of walking later. Not ported: the swimming sounds, the amethyst
-    /// chime and the carpet and snow combinations (the block above the step). In water, a
-    /// step past the next one that makes no block sound plays `entity.player.swim` (M10b FX4;
-    /// `swim_motion` is the motion after the move, which sets its volume).
+    /// `Entity.applyMovementEmissionAndPlaySound` after the move from `start` by `moved`
+    /// (M10b FX2, M11c2 GE): the walked distance grows by 0.6 times the lateral distance (the
+    /// whole distance on a climbable block); past the next step, on a block that is not air,
+    /// the block under the feet gives the step sound and `step`; the next step comes one block
+    /// of walking later. In water, a step past the next one that makes no block step plays
+    /// `entity.player.swim` and posts `swim` (M10b FX4). No emission at all while flying or
+    /// sneaking on the ground (`Player.getMovementEmission`), and a swimming player makes no
+    /// step. Not ported: the amethyst chime and the carpet and snow combinations (the block
+    /// above the step). `swim_motion` is the motion after a travel's move in water.
+    #[allow(
+        clippy::too_many_lines,
+        reason = "vanilla's emission method, step by step"
+    )]
     fn movement_emission(
         &mut self,
         world: &ChunkBlocks<'_>,
@@ -899,6 +965,10 @@ impl Player {
         use plank_game::blocks::families::state::in_tag;
         use plank_game::entity::physics::support;
 
+        // `Player.getMovementEmission`: `NONE` while flying or sneaking on the ground.
+        if self.abilities.flying || (on_ground && self.movement.shift_key_down) {
+            return;
+        }
         let at = Vec3::new(start.x + moved.x, start.y + moved.y, start.z + moved.z);
         let aabb = self.pose_box(at);
         let probe = [
@@ -922,7 +992,7 @@ impl Player {
         #[allow(clippy::cast_possible_truncation, reason = "vanilla's float distances")]
         let (length, lateral) = (
             ((moved.x * moved.x + moved.y * moved.y + moved.z * moved.z).sqrt() * walk) as f32,
-            (moved.x.hypot(moved.z) * walk) as f32,
+            ((moved.x * moved.x + moved.z * moved.z).sqrt() * walk) as f32,
         );
         self.movement.move_dist += if climbable(supporting_state) {
             length
@@ -932,9 +1002,12 @@ impl Player {
         if self.movement.move_dist <= self.movement.next_step || blocks::is_air(supporting_state) {
             return;
         }
-        let crouching_still = self.movement.shift_key_down && moved.y == 0.0;
+        let crouching_still = self.crouching() && moved.y == 0.0;
+        let swimming = self.movement.swimming;
         let steps_on = |state: u16| {
-            !blocks::is_air(state) && (on_ground || climbable(state) || crouching_still)
+            !blocks::is_air(state)
+                && (on_ground || climbable(state) || crouching_still)
+                && !swimming
         };
         let legacy_state = world.state(legacy);
         let mut vibrated = steps_on(legacy_state);
@@ -950,7 +1023,25 @@ impl Player {
         if on_pos != legacy {
             vibrated |= steps_on(supporting_state);
         }
-        if !vibrated && let Some(motion) = swim_motion {
+        // The effect-position call vibrates only when it is the supporting one; the second
+        // call vibrates for a game-event-emitting entity.
+        if on_pos == legacy {
+            if steps_on(legacy_state) {
+                self.queue_game_event(
+                    plank_game::world::game_event::GameEvent::STEP,
+                    at,
+                    Some(legacy_state),
+                );
+            }
+        } else if steps_on(supporting_state) {
+            self.queue_game_event(
+                plank_game::world::game_event::GameEvent::STEP,
+                at,
+                Some(supporting_state),
+            );
+        }
+        let in_water = swim_motion.is_some() || self.movement.vitals.body.was_touching_water;
+        if !vibrated && in_water {
             #[allow(
                 clippy::cast_possible_truncation,
                 reason = "vanilla's `(int) moveDist`"
@@ -959,7 +1050,10 @@ impl Player {
             #[allow(clippy::cast_precision_loss, reason = "a small walked distance")]
             let next = (walked + 1) as f32;
             self.movement.next_step = next;
-            self.push_swim_sound(at, motion);
+            if let Some(motion) = swim_motion {
+                self.push_swim_sound(at, motion);
+            }
+            self.queue_game_event(plank_game::world::game_event::GameEvent::SWIM, at, None);
             return;
         }
         if vibrated {
@@ -972,6 +1066,37 @@ impl Player {
             let next = (walked + 1) as f32;
             self.movement.next_step = next;
         }
+    }
+
+    /// Queues a movement game event of this player at `origin` with the block `state` it
+    /// affected, if any; the context carries the player's sneak and spectator facts.
+    fn queue_game_event(
+        &mut self,
+        event: plank_game::world::game_event::GameEvent,
+        origin: Vec3,
+        state: Option<u16>,
+    ) {
+        use plank_game::world::game_event::{GameEventContext, SourceFlags};
+        let source = EntityRef::Player(self.entity_id());
+        let flags = SourceFlags {
+            spectator: self.is_spectator(),
+            stepping_carefully: self.movement.shift_key_down,
+            dampens_vibrations: false,
+        };
+        let mut context = GameEventContext::of(source).with_flags(flags);
+        if let Some(state) = state {
+            context = context.with_state(state);
+        }
+        self.movement.game_events.push(PendingGameEvent {
+            event,
+            origin,
+            context,
+        });
+    }
+
+    /// The movement game events the moves posted since the last call.
+    pub(in crate::game) fn take_game_events(&mut self) -> Vec<PendingGameEvent> {
+        std::mem::take(&mut self.movement.game_events)
     }
 
     /// `waterSwimSound`: `entity.player.swim` at `at`, its volume
@@ -1188,6 +1313,16 @@ impl Player {
         self.movement.pose
     }
 
+    /// `LivingEntity.setPose(Pose.SLEEPING)` (a sleep started).
+    pub(in crate::game) fn set_sleeping_pose(&mut self) {
+        self.movement.pose = physics::Pose::Sleeping;
+    }
+
+    /// `LivingEntity.setPose(Pose.STANDING)` (a wake).
+    pub(in crate::game) fn set_standing_pose(&mut self) {
+        self.movement.pose = physics::Pose::Standing;
+    }
+
     /// Whether the pose of the last entity tick is one of the 0.6-tall ones (swimming or
     /// crawling, gliding, Riptide's spin).
     pub(in crate::game) fn in_low_pose(&self) -> bool {
@@ -1241,6 +1376,14 @@ impl Player {
         let world = ChunkBlocks::new(chunks, None);
         let context = self.collision_context(pos);
         let fits = |pose: Pose| physics::fits(&world, &context, pos, pose, scale);
+        if self.sleeping.is_some() {
+            // `Player.getDesiredPose`: a sleeping player wants the sleeping pose, which
+            // almost always fits (0.2 × 0.2), so the fallback poses never matter.
+            if fits(Pose::Sleeping) {
+                self.movement.pose = Pose::Sleeping;
+                return;
+            }
+        }
         if !fits(Pose::Swimming) {
             return;
         }
@@ -1337,6 +1480,7 @@ impl Player {
         let crouching = self.crouching();
         let scale = self.living.attributes.value("minecraft:scale");
         PlayerFacts {
+            team: None,
             entity_id: self.entity_id(),
             feet: pos,
             bounding_box: self.pose_box(pos),
@@ -1357,6 +1501,11 @@ impl Player {
             time_since_rest: self.rest.ticks(),
             warden_tracker: self.warden_tracker,
         }
+    }
+
+    /// The shift key is down (sneaking).
+    pub(in crate::game) fn shift_key_down(&self) -> bool {
+        self.movement.shift_key_down
     }
 
     /// Sets the pose facts the physics reads: the shift key and sprinting.
@@ -1670,6 +1819,11 @@ impl ServerState {
                     step.pitch,
                 );
             }
+        }
+        // The travels' movement game events (the level's listeners are outside the travel's
+        // read-only blocks view, so the moves queue them).
+        for &connection in &connections {
+            self.flush_player_game_events(connection);
         }
         for &connection in &connections {
             self.tracking

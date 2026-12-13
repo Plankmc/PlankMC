@@ -316,13 +316,23 @@ mod tests {
             sw("bell", &[("attachment", "floor"), ("facing", "north")]),
         );
         // With hooks that allow, the bell rings and the call is recorded.
-        assert!(attempt_to_ring(&mut world, bell, Some(Direction::South), None));
+        assert!(attempt_to_ring(
+            &mut world,
+            bell,
+            Some(Direction::South),
+            None
+        ));
         assert_eq!(hooks.calls_of(HookId::BellRing).len(), 1);
         // A cancelled `BellRingEvent` refuses the ring: no block event and no sound.
         clear_events(&mut world);
         let events_before = world.context_ref().block_events.records().len();
         hooks.answer(HookId::BellRing, Answer::Cancel);
-        assert!(!attempt_to_ring(&mut world, bell, Some(Direction::South), None));
+        assert!(!attempt_to_ring(
+            &mut world,
+            bell,
+            Some(Direction::South),
+            None
+        ));
         assert_eq!(
             world.context_ref().block_events.records().len(),
             events_before

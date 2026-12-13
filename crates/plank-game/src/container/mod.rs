@@ -37,8 +37,9 @@
 //! * Ender chests need the same free space above; each player sees their own items.
 //! * Shulker boxes open when their lid has room ([`shulker_lid_free`]) or is not closed.
 //! * A `lock` that the main-hand stack does not satisfy refuses with `container.isLocked`.
-//! * A pending `LootTable` refuses without anything sent (D23, a known difference: vanilla
-//!   rolls the loot first). Spectators get `container.spectatorCantOpen`, like vanilla.
+//! * A pending `LootTable` does not stop the opening: the application rolls it with the player
+//!   just before the menu opens (`createMenu` unpacks it). Spectators get
+//!   `container.spectatorCantOpen`, like vanilla.
 //!   Furnaces and brewing stands have no loot table (they are not randomizable containers):
 //!   only their lock is checked.
 
@@ -225,7 +226,7 @@ impl ContainerKind {
         !matches!(self, Self::EnderChest)
     }
 
-    /// Whether a pending `LootTable` keeps it closed (`RandomizableContainer`): every M7
+    /// Whether a pending `LootTable` keeps a spectator out (`RandomizableContainer`): every M7
     /// container but the ender chest; not furnaces and brewing stands.
     pub const fn randomizable(self) -> bool {
         !matches!(
@@ -441,7 +442,7 @@ pub enum UseBlock {
     /// Not an M7 container: the dispatch goes on (`PASS`).
     Pass,
     /// Used without opening anything (`SUCCESS`): blocked chest, shulker lid without room,
-    /// missing block entity, pending loot table (D23).
+    /// missing block entity.
     Consumed,
     /// Locked (`sendChestLockedNotifications`): `container.isLocked` with `title` in the
     /// action bar, `block.chest.locked` at `sound_pos` (volume 1, pitch 1). A window id is
@@ -507,16 +508,42 @@ fn offset(pos: BlockPos, (dx, dy, dz): (i32, i32, i32)) -> BlockPos {
     BlockPos::new(pos.x + dx, pos.y + dy, pos.z + dz)
 }
 
-/// `ChestBlock.isChestBlockedAt`: a redstone conductor above (no cats in Plank yet), asked
-/// through the behaviour's [`is_conductor`](crate::blocks::BlockBehaviour::is_conductor) hook
-/// (the probe's flag, M9 D33; a shulker box only with a closed lid). An unloaded block above
-/// reads as air.
+/// `ChestBlock.isChestBlockedAt`: [`is_chest_blocked_by_block`] or a sitting cat on top
+/// ([`is_cat_sitting_on_chest`]).
 pub fn is_chest_blocked(world: &dyn BlockWorld, pos: BlockPos) -> bool {
+    is_chest_blocked_by_block(world, pos) || is_cat_sitting_on_chest(world, pos)
+}
+
+/// `ChestBlock.isBlockedChestByBlock`: a redstone conductor above, asked through the
+/// behaviour's [`is_conductor`](crate::blocks::BlockBehaviour::is_conductor) hook (the probe's
+/// flag, M9 D33; a shulker box only with a closed lid). An unloaded block above reads as air.
+pub fn is_chest_blocked_by_block(world: &dyn BlockWorld, pos: BlockPos) -> bool {
     let above = offset(pos, (0, 1, 0));
     world.is_loaded(above)
         && world
             .behaviour()
             .is_conductor(world, world.state(above), above)
+}
+
+/// `ChestBlock.isCatSittingOnChest`: a cat whose box meets the block above `pos` is in its
+/// sitting pose.
+pub fn is_cat_sitting_on_chest(world: &dyn BlockWorld, pos: BlockPos) -> bool {
+    let (x, y, z) = (f64::from(pos.x), f64::from(pos.y), f64::from(pos.z));
+    let above: Aabb = [x, y + 1.0, z, x + 1.0, y + 2.0, z + 1.0];
+    !world
+        .context_ref()
+        .entities
+        .entities_in(&above, |entity| {
+            matches!(
+                &entity.kind,
+                crate::entity::EntityKind::Mob(mob)
+                    if matches!(
+                        &mob.species,
+                        crate::entity::mob::species::Species::Cat(cat) if cat.in_sitting_pose
+                    )
+            )
+        })
+        .is_empty()
 }
 
 /// `ShulkerBoxBlock.canOpen` when the lid is closed: the half block the lid sweeps while
@@ -661,7 +688,7 @@ pub fn use_block(world: &dyn BlockWorld, pos: BlockPos, opener: &Opener<'_>) -> 
                 return UseBlock::Pass;
             }
             let has_entity = world.block_entity(pos).is_some_and(|e| kind.owns(e));
-            if !has_entity || is_chest_blocked(world, pos) {
+            if !has_entity || is_chest_blocked_by_block(world, pos) {
                 return UseBlock::Consumed;
             }
             UseBlock::Open(OpenRequest {
@@ -720,9 +747,6 @@ fn open_single(
             sound_pos: centre(pos),
         };
     }
-    if loot {
-        return UseBlock::Consumed;
-    }
     UseBlock::Open(OpenRequest {
         kind,
         target: Target::Block {
@@ -762,9 +786,6 @@ fn open_double(
             sound_pos[2] += f64::from(dz) / 2.0;
         }
         return UseBlock::Locked { title, sound_pos };
-    }
-    if loot {
-        return UseBlock::Consumed;
     }
     UseBlock::Open(OpenRequest {
         kind,
@@ -1079,7 +1100,58 @@ mod tests {
     }
 
     #[test]
-    fn loot_table_containers_are_refused() {
+    fn sitting_cat_blocks_chests_but_not_ender_chests() {
+        let mut world = MemoryWorld::new();
+        let pos = BlockPos::new(0, 64, 0);
+        place(
+            &mut world,
+            pos,
+            state("minecraft:chest", &[]),
+            "minecraft:chest",
+        );
+        let ender = BlockPos::new(4, 64, 0);
+        place(
+            &mut world,
+            ender,
+            state("minecraft:ender_chest", &[]),
+            "minecraft:ender_chest",
+        );
+        let empty = ItemStack::EMPTY;
+        let cat = world.add_mob("minecraft:cat", Vec3::new(0.5, 65.0, 0.5));
+        // A standing cat does not block.
+        assert!(!is_cat_sitting_on_chest(&world, pos));
+        assert!(matches!(
+            use_block(&world, pos, &opener(&empty)),
+            UseBlock::Open(_)
+        ));
+        set_cat_sitting(&mut world, cat, true);
+        assert!(is_cat_sitting_on_chest(&world, pos));
+        assert_eq!(use_block(&world, pos, &opener(&empty)), UseBlock::Consumed);
+        // Ender chests only check the block above, not cats.
+        let ender_cat = world.add_mob("minecraft:cat", Vec3::new(4.5, 65.0, 0.5));
+        set_cat_sitting(&mut world, ender_cat, true);
+        assert!(matches!(
+            use_block(&world, ender, &opener(&empty)),
+            UseBlock::Open(_)
+        ));
+    }
+
+    /// Sets the cat `id`'s sitting pose, as `Cat.setInSittingPose` does.
+    fn set_cat_sitting(world: &mut MemoryWorld, id: i32, value: bool) {
+        use crate::entity::EntityKind;
+        use crate::entity::mob::species::Species;
+        let entity = world.context().entities.get_mut(id).unwrap();
+        let EntityKind::Mob(mob) = &mut entity.kind else {
+            panic!("a cat is a mob");
+        };
+        let Species::Cat(cat) = &mut mob.species else {
+            panic!("a cat");
+        };
+        cat.in_sitting_pose = value;
+    }
+
+    #[test]
+    fn loot_table_containers_open_and_spectators_are_refused() {
         let mut world = MemoryWorld::new();
         let pos = BlockPos::new(0, 64, 0);
         place(
@@ -1094,7 +1166,11 @@ mod tests {
             .nbt
             .insert(block_entity::LOOT_TABLE, "minecraft:chests/simple_dungeon");
         let empty = ItemStack::EMPTY;
-        assert_eq!(use_block(&world, pos, &opener(&empty)), UseBlock::Consumed);
+        // The application rolls the table with the player just before the menu opens.
+        assert!(matches!(
+            use_block(&world, pos, &opener(&empty)),
+            UseBlock::Open(_)
+        ));
         let spectator = Opener {
             spectator: true,
             ..opener(&empty)

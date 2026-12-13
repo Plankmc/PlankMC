@@ -395,7 +395,8 @@ fn base_tick(
     if !state.is_dead_or_dying() && !spectator {
         if is_in_wall(ctx.world().as_dyn(), input.eyes) {
             hurt(state, ctx, report, "minecraft:in_wall", 1.0);
-        } else if let Some(amount) = border_damage(ctx.world().as_dyn(), input.feet, &input.bounding_box)
+        } else if let Some(amount) =
+            border_damage(ctx.world().as_dyn(), input.feet, &input.bounding_box)
         {
             hurt(state, ctx, report, "minecraft:outside_border", amount);
         }

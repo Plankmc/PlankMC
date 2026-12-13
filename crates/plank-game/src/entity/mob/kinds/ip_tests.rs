@@ -687,7 +687,8 @@ fn m11c1_ip_spawn_gates_match_the_oracle() {
                         ),
                     );
                     world.context().random = LegacyRandom::new(seed).with_float_double();
-                    world.context().entity_random = JavaRandom::new(seed + 1000).with_float_double();
+                    world.context().entity_random =
+                        JavaRandom::new(seed + 1000).with_float_double();
                     let placement = placement_for(type_id);
                     let position = check_position(&world, type_id, placement, pos);
                     let mut l =

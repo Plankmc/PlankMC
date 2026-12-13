@@ -476,6 +476,8 @@ pub mod player_data {
     pub const POSE: u8 = 6;
     /// Health (float, default 1.0).
     pub const HEALTH: u8 = 9;
+    /// The bed the player sleeps in (optional block position, default empty).
+    pub const SLEEPING_POS: u8 = 14;
     /// Main hand (humanoid arm: 0 left, 1 right; default right).
     pub const MAIN_HAND: u8 = 15;
     /// Displayed skin parts (byte, default 0).

@@ -218,6 +218,44 @@ const KNOWN_COMBAT: &[KnownCombat] = &[
         fix: Fix::MayVary(&Fix::Unordered("sound block.grass.step player at (6.375,")),
         why: CHARGE_STEP_RACE,
     },
+    // combat_spear_mob
+    KnownCombat {
+        test: "combat_spear_mob",
+        label: "*",
+        fix: Fix::Unordered("entity_event #? 13"),
+        why: MOB_HURT_ORDER,
+    },
+    // combat_ghast_return
+    KnownCombat {
+        test: "combat_ghast_return",
+        label: "*",
+        fix: Fix::PaperOnlyContaining("chat chat.type.advancement"),
+        why: ADVANCEMENT,
+    },
+    KnownCombat {
+        test: "combat_ghast_return",
+        label: "*",
+        fix: Fix::PaperOnlyContaining("sound entity.player.levelup"),
+        why: ADVANCEMENT,
+    },
+    KnownCombat {
+        test: "combat_ghast_return",
+        label: "*",
+        fix: Fix::PaperOnlyContaining("minecraft:set_experience"),
+        why: ADVANCEMENT,
+    },
+    KnownCombat {
+        test: "combat_ghast_return",
+        label: "*",
+        fix: Fix::PaperOnlyContaining("data Attacker 18="),
+        why: ADVANCEMENT,
+    },
+    KnownCombat {
+        test: "combat_ghast_return",
+        label: "*",
+        fix: Fix::PaperOnlyContaining("attributes #? max_health base 10"),
+        why: "reported: Paper re-sends the dying ghast's attributes (its max health) to the viewers when it dies by a returned fireball; Plank sends none (cosmetic: the client already has them)",
+    },
     // combat_shield_sources (Q3)
     KnownCombat {
         test: "combat_shield_sources",
@@ -278,6 +316,7 @@ const Q3_ARROW_TICK: &str = "varies between runs on both servers: whether the `/
 const RANDOM_KNOCKBACK: &str = "varies between runs: a hurt whose source has neither an entity nor a position is pushed in a random direction (the entity random), so its motion and the step sounds of the travel that follows differ (the `/damage` without a position)";
 const RANDOM_STEP: &str = "varies between runs: the step sound of the travel after a random knockback (`RANDOM_KNOCKBACK`) is sent at a position rounded to 1/8 block, so two different random pushes often end in the same eighth and give the same line (both sides played it at (2.375, -60, 0.25) in one run)";
 const WIND_BURST_MOTION: &str = "plank bug, reported (M10b W3-SQ2, narrowed by FX2): Paper sends each player the Wind Burst pushed its motion as the burst left it (attacker (0, 1.21003, 0) = 1.2 + its 0.01); Plank runs the burst at the attacker's next living tick (B44), before the server-side travel, so the motions go out after one travel tick (attacker (0, 1.10737, 0)). The travel's pushes between the pushed players match";
+const MOB_HURT_ORDER: &str = "order only (reported): for a mob victim Paper sends the hurt entity event (13) before the `damage_event`, Plank after it; both are compared once the line is taken out of the order";
 const ADVANCEMENT: &str = "M10b design section 5 and D4 (deliberate): Paper announces the `story.deflect_arrow` advancement in chat; Plank has no advancements (X2 S15)";
 const FALL_TICKS: &str = "varies between runs: the server-side falling motion of a player hanging in the air counts the real-time ticks since its last move (one tick apart here)";
 const WIND_BURST_BLOCKS: &str = "varies between runs: the block count of a Wind Burst's `explode` comes from random ray intensities (Paper gave 290 in X2 S11 and 282 in W3)";
@@ -1451,5 +1490,80 @@ async fn spears(s: &mut CombatScript<'_>, r: &mut Report) -> Result<()> {
         act(s, r, &format!("charge {speed}"), &charge(700, speed, steps)).await?;
         heal_for(s, &[V], 1300).await?;
     }
+    Ok(())
+}
+
+// =============================================================================================
+// combat_spear_mob
+// =============================================================================================
+
+#[test]
+#[ignore = "Docker: throwaway Paper; run with --run-ignored"]
+fn combat_spear_mob() {
+    differential("combat_spear_mob", &CombatSetup::default(), |s, r| {
+        Box::pin(spear_mob(s, r))
+    });
+}
+
+/// A spear's jab on a villager without AI (a cow is lower than the
+/// attacker's eyes): the attacker's and the bystanders' packets (hurt events, hit sound,
+/// health data).
+async fn spear_mob(s: &mut CombatScript<'_>, r: &mut Report) -> Result<()> {
+    arena(s).await?;
+    s.place(V, [10.5, GROUND, 8.5], 90.0, 0.0).await?;
+    setup(
+        s,
+        &[
+            "clear Attacker",
+            "give Attacker minecraft:iron_spear",
+            "summon minecraft:villager 4.5 -60 0.5 {NoAI:1b,Silent:1b}",
+        ],
+        1500,
+    )
+    .await?;
+    act(s, r, "stab a villager", &[Act::stab(A)]).await?;
+    s.wait(Duration::from_millis(1500)).await?;
+
+    Ok(())
+}
+
+// =============================================================================================
+// combat_ghast_return
+// =============================================================================================
+
+#[test]
+#[ignore = "Docker: throwaway Paper; run with --run-ignored"]
+fn combat_ghast_return() {
+    differential("combat_ghast_return", &CombatSetup::default(), |s, r| {
+        Box::pin(ghast_return(s, r))
+    });
+}
+
+/// The attacker hits a stationary fireball toward a ghast: the fireball becomes the attacker's
+/// and kills the ghast whatever its health ("return to sender").
+async fn ghast_return(s: &mut CombatScript<'_>, r: &mut Report) -> Result<()> {
+    arena(s).await?;
+    s.place(V, [10.5, GROUND, 8.5], 90.0, 0.0).await?;
+    setup(
+        s,
+        &["summon minecraft:ghast 6.5 -59 0.5 {NoAI:1b,Silent:1b,Tags:[\"target\"]}"],
+        1500,
+    )
+    .await?;
+    act(
+        s,
+        r,
+        "summon a fireball",
+        &[Act::command(
+            "summon minecraft:fireball 2.5 -58.4 0.5 {Motion:[0.0d,0.0d,0.0d],ExplosionPower:1b}",
+        )],
+    )
+    .await?;
+    let ball = s
+        .names()
+        .id_of_type("fireball")
+        .context("the fireball was not announced")?;
+    act(s, r, "hit the fireball", &hit(ball)).await?;
+    s.wait(Duration::from_millis(2500)).await?;
     Ok(())
 }

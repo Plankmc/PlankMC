@@ -84,6 +84,9 @@ pub struct EntityFacts {
     pub sheep: Option<(u8, bool)>,
     /// A cube mob's size (M11c1 CU).
     pub cube_size: Option<i32>,
+    /// A fishing hook's open-water flag (`FishingHook.isOpenWaterFishing`; `None` for any
+    /// other entity).
+    pub fishing_open_water: Option<bool>,
 }
 
 impl EntityFacts {
@@ -113,6 +116,7 @@ impl EntityFacts {
             player: None,
             sheep: None,
             cube_size: None,
+            fishing_open_water: None,
         }
     }
 
@@ -427,6 +431,11 @@ pub fn entity_matches(
         && !entity.cube_size.is_some_and(|size| {
             min.is_none_or(|min| size >= min) && max.is_none_or(|max| size <= max)
         })
+    {
+        return false;
+    }
+    if let Some(open) = predicate.fishing_in_open_water
+        && entity.fishing_open_water != Some(open)
     {
         return false;
     }

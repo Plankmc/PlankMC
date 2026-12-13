@@ -24,7 +24,6 @@ use plank_types::{BlockPos, Vec3};
 use super::super::anger::{self, NeutralAnger};
 use super::super::species::Species;
 use super::super::{Mob, MobCtx};
-use crate::entity::{Entity, EntityRef};
 use crate::entity::ai::MobAi;
 use crate::entity::ai::goal::combat::{MeleeAttackGoal, MeleeKind};
 use crate::entity::ai::goal::look::{LookAtPlayerGoal, RandomLookAroundGoal};
@@ -35,6 +34,7 @@ use crate::entity::ai::goal::{Flags, GoalKind, LOOK, MOVE, TARGET, reduced_tick_
 use crate::entity::ai::random_pos;
 use crate::entity::ai::{AiCx, LivingFacts};
 use crate::entity::data::{DataValue, SynchedData, index};
+use crate::entity::{Entity, EntityRef};
 use crate::interaction::place_context::Hand;
 use crate::interaction::use_on::{InteractionResult, SwingSource};
 use crate::living::damage::{DamageSource, HurtOutcome};
@@ -1002,9 +1002,11 @@ fn stroll_anywhere(cx: &mut AiCx<'_, '_>) -> Option<Vec3> {
 fn stroll_towards_villager(cx: &mut AiCx<'_, '_>) -> Option<Vec3> {
     let villager = crate::entity::types::type_id("minecraft:villager")?;
     let aabb = inflate_box(cx.mob.base().bounding_box(), 32.0, 32.0, 32.0);
-    let nearby = cx
-        .mob
-        .living_in_of(&aabb, &|id, is_player| !is_player && id == villager, &mut |_| true);
+    let nearby = cx.mob.living_in_of(
+        &aabb,
+        &|id, is_player| !is_player && id == villager,
+        &mut |_| true,
+    );
     let mut wanting = Vec::new();
     for facts in nearby {
         if let EntityRef::Stored(id) = facts.entity
@@ -1183,9 +1185,7 @@ fn nearest_gift_candidate(cx: &mut AiCx<'_, '_>) -> Option<EntityRef> {
     let from = cx.mob.base().pos;
     let candidates = cx.mob.living_in_of(
         &aabb,
-        &|id, is_player| {
-            !is_player && u32::try_from(id).is_ok_and(|id| tag.contains(id))
-        },
+        &|id, is_player| !is_player && u32::try_from(id).is_ok_and(|id| tag.contains(id)),
         &mut |_| true,
     );
     let conditions = TargetingConditions::non_combat().range(6.0);

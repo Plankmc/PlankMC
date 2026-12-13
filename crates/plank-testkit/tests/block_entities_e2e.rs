@@ -238,6 +238,7 @@ async fn second_run(
         menus: false,
         items: true,
         item_motion: false,
+        effects: false,
     });
     // Nothing ran since the save: the same block entities.
     let reloaded = saved(&mut script, &ALL, "air").await?;

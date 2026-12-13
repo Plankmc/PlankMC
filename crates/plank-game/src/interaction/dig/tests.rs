@@ -601,58 +601,29 @@ fn loot_chest() -> Session {
 }
 
 #[test]
-fn survival_players_may_not_break_a_container_with_a_pending_loot_table() {
-    // D23: refused like Paper's cancelled break (block update, acknowledgement at once, block
-    // entity data); the chest and its loot table stay.
+fn breaking_a_container_with_a_pending_loot_table_rolls_it_and_drops_the_loot() {
+    // `Containers.dropContents` reads every slot, which unpacks the table with no player:
+    // the loot drops, in survival and (as vanilla) in creative.
     let hand = ItemStack::EMPTY;
     let d = digger(GameMode::Survival, &hand);
     let mut s = loot_chest();
-    let chest = s.block();
     s.act(&d, DigAction::Start);
-    // Chest by hand: 1 / 2.5 / 30 per tick, STOP accepted from (ticks + 1) / 75 ≥ 0.7.
+    // Chest by hand: 1 / 2.5 / 30 per tick, STOP accepted from (ticks + 1) / 75 >= 0.7.
     s.tick(&d, START + 60);
     events(&mut s.world);
     let out = s.act(&d, DigAction::Stop);
-    assert!(!out.broke);
-    assert!(out.break_cancelled);
-    assert_eq!(
-        out.replies,
-        [
-            DigReply::BlockUpdate(POS),
-            DigReply::AckNowWithBlockEntity(POS)
-        ]
-    );
-    assert_eq!(s.block(), chest);
-    assert!(
-        s.world
-            .block_entity(POS)
-            .unwrap()
-            .nbt
-            .contains_key("LootTable")
-    );
-    let recorded = events(&mut s.world);
-    assert!(level_events(&recorded).is_empty(), "no break effects");
-    assert!(drop_positions(&recorded).is_empty());
+    assert!(out.broke);
+    assert!(!out.break_cancelled);
+    assert_eq!(s.block(), 0);
+    let dropped = spawned(&events(&mut s.world));
+    // The dungeon table gives at least three stacks.
+    assert!(dropped.len() >= 3, "{dropped:?}");
 
-    // A delayed destroy that reaches 1.0 is refused too, and resends block and data.
-    let mut s = loot_chest();
-    s.act(&d, DigAction::Start);
-    s.tick(&d, START + 30);
-    s.act(&d, DigAction::Stop);
-    assert!(s.dig.has_delayed_destroy());
-    let out = s.tick(&d, START + 80);
-    assert_eq!(
-        out.replies,
-        [DigReply::BlockUpdate(POS), DigReply::BlockEntity(POS)]
-    );
-    assert_eq!(s.block(), chest);
-
-    // Creative players remove it, without loot.
     let mut s = loot_chest();
     let out = s.act(&digger(GameMode::Creative, &hand), DigAction::Start);
     assert!(out.broke);
     assert_eq!(s.block(), 0);
-    assert!(spawned(&events(&mut s.world)).is_empty());
+    assert!(spawned(&events(&mut s.world)).len() >= 3);
 }
 
 #[test]

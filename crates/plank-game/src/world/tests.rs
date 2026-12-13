@@ -465,6 +465,7 @@ fn fire_spread_gate_by_radius_and_players() {
     let mut world = MemoryWorld::new();
     let pos = BlockPos::new(10, 64, 10);
     let player = |entity_id, x: f64, spectator| PlayerFacts {
+        team: None,
         spectator,
         ..PlayerFacts::standing(entity_id, Vec3::new(x, 64.0, 10.0))
     };

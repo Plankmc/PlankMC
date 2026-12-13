@@ -959,9 +959,18 @@ fn worldborder_changes_the_border_and_tells_its_players() {
     assert_eq!(sent::<SetBorderSize>(&bravo).len(), 1);
     assert_eq!(sent::<SetBorderCenter>(&bravo).len(), 1);
     let lerp = &sent::<SetBorderLerpSize>(&bravo)[0];
-    assert_eq!((lerp.old_size, lerp.new_size, lerp.lerp_time.0), (100.0, 120.0, 100));
-    assert_eq!(sent::<SetBorderWarningDelay>(&bravo)[0].warning_delay.0, 200);
-    assert_eq!(sent::<SetBorderWarningDistance>(&bravo)[0].warning_blocks.0, 12);
+    assert_eq!(
+        (lerp.old_size, lerp.new_size, lerp.lerp_time.0),
+        (100.0, 120.0, 100)
+    );
+    assert_eq!(
+        sent::<SetBorderWarningDelay>(&bravo)[0].warning_delay.0,
+        200
+    );
+    assert_eq!(
+        sent::<SetBorderWarningDistance>(&bravo)[0].warning_blocks.0,
+        12
+    );
 }
 
 // --- forceload --------------------------------------------------------------------------------

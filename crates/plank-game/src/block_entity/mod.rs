@@ -63,9 +63,11 @@
 //! [`Live::storage`] (menus) or `container::insert` (hoppers, droppers, crafters). Every other
 //! container lends its contents as they are.
 
+pub mod beacon;
 pub mod beehive;
 pub mod brewing;
 pub mod campfire;
+pub mod conduit;
 pub mod creaking_heart;
 pub mod furnace;
 pub mod gateway;
@@ -76,6 +78,7 @@ pub mod sculk;
 pub mod shulker;
 pub mod spawner;
 pub mod trial_spawner;
+pub mod vault;
 
 use std::collections::HashMap;
 
@@ -670,6 +673,13 @@ pub fn ensure(world: &mut dyn BlockWorld, pos: BlockPos) -> Option<u64> {
         world.context().block_entities.invalidate(pos);
     }
     let expected = expected?;
+    // `RandomizableContainer`: reading a container's contents rolls its pending loot table
+    // first (every access but a player's opening, which unpacks with the player).
+    if world.block_entity(pos).is_some_and(|e| {
+        e.kind == expected && e.nbt.contains_key(crate::loot::container::LOOT_TABLE)
+    }) {
+        crate::loot::container::unpack_block_entity(world, pos, None);
+    }
     let entity = world.block_entity(pos).filter(|e| e.kind == expected)?;
     let (state, locked) = decode(expected, &entity.nbt, pos)?;
     let listener = match &state {
@@ -846,9 +856,8 @@ pub fn with_live_ticking<R>(
 /// brewing stands and hoppers included) reads its fill ([`fill_signal`]); 0 for anything
 /// else.
 ///
-/// A container whose `LootTable` is still pending reads the `Items` it holds: vanilla rolls
-/// the loot when a comparator reads it, Plank does not roll container loot (M7 D23's known
-/// difference) and leaves the key in place.
+/// A container whose `LootTable` is still pending is unpacked first, as vanilla's comparator
+/// read does ([`ensure`] rolls it).
 pub fn container_fill(world: &mut dyn BlockWorld, pos: BlockPos) -> i32 {
     let state = world.state(pos);
     if ContainerKind::of_state(state).is_some_and(ContainerKind::is_chest) {

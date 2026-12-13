@@ -279,19 +279,13 @@ impl ServerState {
         }
     }
 
-    /// Bounding boxes of the players that block building (not spectators), then (M11a) of the
-    /// living mobs (`blocksBuilding`: alive).
+    /// Bounding boxes of the players that block building (not spectators), then of the
+    /// entities with `blocksBuilding` (alive): mobs (M11a), boats and minecarts, armor stands,
+    /// end crystals, primed TNT and falling blocks (v1.0). Items, experience orbs, projectiles,
+    /// frames, paintings and clouds do not block.
     fn building_obstacles(&self) -> Vec<Aabb> {
-        let mobs: Vec<Aabb> = self
-            .block_changes
-            .context
-            .entities
-            .iter()
-            .filter(|e| {
-                matches!(e.kind, plank_game::entity::EntityKind::Mob(_)) && e.base.is_alive()
-            })
-            .map(plank_game::entity::Entity::bounding_box)
-            .collect();
+        let mobs =
+            super::super::block_world::building_entity_boxes(&self.block_changes.context.entities);
         let mut boxes: Vec<Aabb> = self
             .players
             .values()
@@ -478,6 +472,8 @@ impl ServerState {
                 UseReply::Message { key, overlay } => {
                     self.send_player_message(connection, key, overlay);
                 }
+                // The bed's sleep (M11d CT's state, started here).
+                UseReply::StartSleep { pos } => self.start_sleep(connection, pos),
             }
         }
     }
@@ -665,6 +661,13 @@ impl ServerState {
         };
         if self.interact_cancelled(connection, action, hand, &before) {
             self.resync_held_slot(connection, hand == Hand::Off, true);
+            return;
+        }
+        // `MapItem.useOn`: a filled map on a banner toggles its marker.
+        if let Some(toggled) = self.toggle_map_banner(&before, hit.pos) {
+            if toggled {
+                self.swing(connection, hand, SwingSource::Client);
+            }
             return;
         }
         let mut stack = before.clone();

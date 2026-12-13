@@ -86,12 +86,7 @@ impl Voxels {
     /// A world border's collision shape: everything outside the border column.
     fn world_border(border: &WorldBorder) -> Self {
         let inside = border.collision_box();
-        let lateral = vec![
-            f64::NEG_INFINITY,
-            inside[0],
-            inside[3],
-            f64::INFINITY,
-        ];
+        let lateral = vec![f64::NEG_INFINITY, inside[0], inside[3], f64::INFINITY];
         let mut filled = vec![true; 9];
         // The column inside the border (x cell 1, z cell 1) is free.
         filled[4] = false;
@@ -623,10 +618,7 @@ pub fn find_free_position(
     let (border_min_x, border_max_x) = (border.get_min_x(), border.get_max_x());
     let (border_min_z, border_max_z) = (border.get_min_z(), border.get_max_z());
     let within_border = |b: &Aabb| {
-        b[0] >= border_min_x
-            && b[3] <= border_max_x
-            && b[2] >= border_min_z
-            && b[5] <= border_max_z
+        b[0] >= border_min_x && b[3] <= border_max_x && b[2] >= border_min_z && b[5] <= border_max_z
     };
     let mut blocked: Vec<Aabb> = colliders
         .boxes

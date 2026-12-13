@@ -12,8 +12,8 @@ use crate::entity::physics::collide::no_collision;
 use crate::entity::physics::shapes::CollisionContext;
 use crate::hooks::SpawnReason;
 use crate::loot::random::RandomSource;
-use crate::world::light;
 use crate::world::BlockWorld;
+use crate::world::light;
 
 /// Vanilla's four spawn placement types.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]

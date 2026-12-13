@@ -298,26 +298,6 @@ fn container_size(name: &str) -> Option<usize> {
     })
 }
 
-/// Vanilla's `RandomizableContainer` block entity types: the containers a `LootTable` fills.
-const RANDOMIZABLE_CONTAINERS: &[&str] = &[
-    "minecraft:chest",
-    "minecraft:trapped_chest",
-    "minecraft:barrel",
-    "minecraft:dispenser",
-    "minecraft:dropper",
-    "minecraft:hopper",
-    "minecraft:shulker_box",
-    "minecraft:crafter",
-    "minecraft:decorated_pot",
-];
-
-/// Whether `entity` is a container whose `LootTable` was never rolled (D23: survival players
-/// may not break it, and it drops nothing when removed otherwise).
-pub fn holds_pending_loot(entity: &BlockEntity) -> bool {
-    RANDOMIZABLE_CONTAINERS.contains(&type_name(entity.kind))
-        && entity.nbt.contains_key("LootTable")
-}
-
 /// The registry name of a block entity type.
 fn type_name(kind: u32) -> &'static str {
     plank_items::registry::entry_of("minecraft:block_entity_type", kind).unwrap_or("")
@@ -326,8 +306,9 @@ fn type_name(kind: u32) -> &'static str {
 /// `BlockEntity.preRemoveSideEffects`: what a removed block entity drops. Containers scatter
 /// every slot (shulker boxes keep theirs in the item), jukeboxes pop their disc (a playing
 /// song stops first, [`crate::block_entity::jukebox::pop_on_removal`]), lecterns their book.
-/// A container that still has a pending `LootTable` drops nothing (D23: its loot is not
-/// generated). Undecodable (locked) stacks are not dropped.
+/// A container that still has a pending `LootTable` rolls it first, with no player
+/// ([`crate::loot::container`]: `Containers.dropContents` reads every slot). Undecodable
+/// (locked) stacks are not dropped.
 pub fn pre_remove_side_effects(
     world: &mut dyn BlockWorld,
     random: &mut dyn RandomSource,
@@ -337,11 +318,14 @@ pub fn pre_remove_side_effects(
 ) {
     let mut events = Vec::new();
     let name = type_name(entity.kind);
-    let nbt = &entity.nbt;
+    let mut unpacked = None;
+    if entity.nbt.contains_key("LootTable") {
+        let mut nbt = entity.nbt.clone();
+        super::container::unpack_nbt(world, pos, name, &mut nbt, None);
+        unpacked = Some(nbt);
+    }
+    let nbt = unpacked.as_ref().unwrap_or(&entity.nbt);
     if let Some(size) = container_size(name) {
-        if nbt.contains_key("LootTable") {
-            return;
-        }
         let mut slots = match (name, nbt.get("item")) {
             ("minecraft:decorated_pot", Some(plank_nbt::Tag::Compound(item))) => {
                 vec![plank_items::ItemSlot::from_nbt(item)]
@@ -439,6 +423,17 @@ pub fn creative_shulker_drop(
     if type_name(entity.kind) != "minecraft:shulker_box" {
         return false;
     }
+    // `isEmpty` unpacks a pending loot table first.
+    let mut unpacked = None;
+    if entity.nbt.contains_key("LootTable") {
+        let mut nbt = entity.nbt.clone();
+        super::container::unpack_nbt(world, pos, "minecraft:shulker_box", &mut nbt, None);
+        unpacked = Some(BlockEntity {
+            kind: entity.kind,
+            nbt,
+        });
+    }
+    let entity = unpacked.as_ref().unwrap_or(entity);
     let has_items = entity
         .nbt
         .list("Items")

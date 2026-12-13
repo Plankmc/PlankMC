@@ -630,7 +630,7 @@ fn m11d_bt_boat_boards_a_mob_and_pushes_boats() {
 }
 
 /// A destroyed chest boat scatters its contents (three level-random draws per slot, empty
-/// ones included); an unloaded one drops nothing, and a pending loot table is not rolled.
+/// ones included); an unloaded one drops nothing, and a pending loot table is rolled first.
 #[test]
 fn m11d_bt_boat_chest_contents_drop_on_destroy() {
     use crate::entity::RemovalReason;
@@ -704,23 +704,20 @@ fn m11d_bt_boat_chest_contents_drop_on_destroy() {
         LegacyRandom::new(7).next_long()
     );
 
-    // A pending loot table: nothing drops (the block containers' known difference).
+    // A pending loot table is rolled first (no player): its stacks drop with the stone.
     let mut world = MemoryWorld::new();
     let id = boat_with_one_item(&mut world, true);
     world.seed_randoms(0, 7, 0);
     crate::entity::remove_entity(&mut world, id, RemovalReason::Killed);
-    assert!(
-        world
-            .context_ref()
-            .events
-            .events()
-            .iter()
-            .all(|event| !matches!(event, crate::world::events::WorldEvent::SpawnItem { .. }))
-    );
-    assert_eq!(
-        world.context().random.next_long(),
-        LegacyRandom::new(7).next_long()
-    );
+    let dropped = world
+        .context_ref()
+        .events
+        .events()
+        .iter()
+        .filter(|event| matches!(event, crate::world::events::WorldEvent::SpawnItem { .. }))
+        .count();
+    // The dungeon table adds at least five stacks to the stone.
+    assert!(dropped >= 6, "{dropped}");
 }
 
 /// The entity events of the world's outbox (sounds among them).

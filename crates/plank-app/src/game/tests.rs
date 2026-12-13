@@ -704,9 +704,20 @@ fn a_logout_while_riding_leaves_no_vehicle_in_the_chunk_records() {
             pig
         ));
     }
-    let pos = state.block_changes.context.entities.get(pig).unwrap().base.pos;
+    let pos = state
+        .block_changes
+        .context
+        .entities
+        .get(pig)
+        .unwrap()
+        .base
+        .pos;
     #[allow(clippy::cast_possible_truncation, reason = "a block coordinate")]
-    let pig_block = BlockPos::new(pos.x.floor() as i32, pos.y.floor() as i32, pos.z.floor() as i32);
+    let pig_block = BlockPos::new(
+        pos.x.floor() as i32,
+        pos.y.floor() as i32,
+        pos.z.floor() as i32,
+    );
     let pig_chunk = pig_block.chunk();
     let pigs_in = |state: &mut ServerState| {
         let store = &state.block_changes.context.entities;
@@ -723,7 +734,11 @@ fn a_logout_while_riding_leaves_no_vehicle_in_the_chunk_records() {
     state.refresh_store_records();
     assert_eq!(pigs_in(&mut state), 1);
     state.handle(Inbound::Leave { connection: 1 }, Instant::now());
-    assert_eq!(pigs_in(&mut state), 0, "the pig is saved in RootVehicle only");
+    assert_eq!(
+        pigs_in(&mut state),
+        0,
+        "the pig is saved in RootVehicle only"
+    );
 }
 
 /// A Paper-shaped `RootVehicle` document with a pig at the stored player's position, and the
@@ -1124,3 +1139,198 @@ mod commands_admin;
 mod commands_players;
 /// The world commands (M6 W2-c).
 mod commands_world;
+
+#[test]
+#[allow(clippy::too_many_lines)] // one scenario: sleep, skip, wake three ways
+fn sleeping_in_a_bed_skips_the_night_and_wakes_everyone() {
+    use plank_game::blocks::families::state as block_state;
+    use plank_game::world::BlockWorld;
+    use plank_game::world::flags::UpdateFlags;
+
+    let (mut state, storage, rx) = state(2);
+    let client = join(&mut state, &storage, &rx, 1, "Alex");
+    state.tick(Instant::now());
+    pump(&mut state, &storage, &rx);
+    state.tick(Instant::now());
+    // Accept the join teleport and report the client loaded (the use needs it).
+    let spawn = state.players.get(&1).unwrap().pos();
+    walk(&mut state, 1, spawn.x, spawn.y, spawn.z);
+    // One sleeper is enough for the night to be skipped.
+    state
+        .set_game_rule(
+            "players_sleeping_percentage",
+            crate::game::world_state::game_rules::RuleValue::Int(1),
+        )
+        .unwrap();
+    // Night on the overworld clock; the next tick refreshes the environment from it.
+    let _ = state
+        .world
+        .level_state
+        .set_clock_total_ticks("minecraft:overworld", 18_000);
+    state.tick(Instant::now());
+    assert!(state.block_changes.context.environment.sky_darken >= 4);
+
+    let feet = state.players.get(&1).unwrap().pos();
+    #[allow(clippy::cast_possible_truncation, reason = "test coordinates")]
+    let (x, y, z) = (
+        feet.x.floor() as i32,
+        feet.y.floor() as i32,
+        feet.z.floor() as i32,
+    );
+    let foot_pos = BlockPos::new(x, y, z);
+    let head_pos = BlockPos::new(x, y, z + 1);
+    let bed = plank_data::blocks::block("minecraft:red_bed").unwrap();
+    let foot = bed
+        .state_with(&[("facing", "south"), ("part", "foot")])
+        .unwrap();
+    let head = bed
+        .state_with(&[("facing", "south"), ("part", "head")])
+        .unwrap();
+    assert!(
+        state
+            .level_blocks()
+            .set_block_default(foot_pos, foot, UpdateFlags::ALL)
+    );
+    assert!(
+        state
+            .level_blocks()
+            .set_block_default(head_pos, head, UpdateFlags::ALL)
+    );
+
+    let hit = plank_protocol::types::BlockHitResult {
+        pos: foot_pos,
+        face: 1,
+        cursor: [0.5, 0.5, 0.5],
+        inside: false,
+        world_border_hit: false,
+    };
+    state.handle(
+        Inbound::Packet {
+            connection: 1,
+            packet: play::Serverbound::UseItemOn(play::UseItemOn {
+                hand: play::InteractionHand::MainHand,
+                hit,
+                sequence: VarInt(0),
+            }),
+        },
+        Instant::now(),
+    );
+    let sleep = state.players.get(&1).unwrap().sleeping().unwrap();
+    assert_eq!(sleep.pos, head_pos);
+    // Starting to sleep restarts the time since rest (the phantom spawner's insomnia).
+    assert_eq!(state.players.get(&1).unwrap().time_since_rest(), 0);
+    assert!(block_state::get_bool(
+        state.level_blocks().state(head_pos),
+        "occupied"
+    ));
+
+    // 100 sleeping ticks make the player deep asleep; the next tick's level check skips the
+    // night and wakes it.
+    for i in 0..100 {
+        state.tick(Instant::now());
+        let Some(player) = state.players.get(&1) else {
+            let reason = client.0.lock().unwrap().iter().rev().find_map(|m| match m {
+                Outbound::Packet(bytes)
+                    if packet_id(bytes)
+                        == Some(<play::Disconnect as plank_protocol::Packet>::ID) =>
+                {
+                    let mut body: &[u8] = bytes;
+                    VarInt::decode(&mut body).ok()?;
+                    plank_protocol::decode_exact::<play::Disconnect>(body).ok()
+                }
+                _ => None,
+            });
+            panic!("player gone at tick {i}: {reason:?}");
+        };
+        assert!(
+            player.sleeping().is_some(),
+            "woke at tick {i}: counter {}, spectator {}, time {}",
+            player.sleep_counter(),
+            player.is_spectator(),
+            state.block_changes.context.environment.day_time,
+        );
+    }
+    state.tick(Instant::now());
+    assert!(state.players.get(&1).unwrap().sleeping().is_none());
+    let morning = state
+        .world
+        .level_state
+        .clock("minecraft:overworld")
+        .unwrap()
+        .total_ticks;
+    assert_eq!(morning.rem_euclid(24_000), 0);
+    assert!(!block_state::get_bool(
+        state.level_blocks().state(head_pos),
+        "occupied"
+    ));
+
+    // Waking by leaving the bed, by damage and by the bed breaking.
+    let click = |state: &mut ServerState| {
+        let hit = plank_protocol::types::BlockHitResult {
+            pos: foot_pos,
+            face: 1,
+            cursor: [0.5, 0.5, 0.5],
+            inside: false,
+            world_border_hit: false,
+        };
+        state.handle(
+            Inbound::Packet {
+                connection: 1,
+                packet: play::Serverbound::UseItemOn(play::UseItemOn {
+                    hand: play::InteractionHand::MainHand,
+                    hit,
+                    sequence: VarInt(0),
+                }),
+            },
+            Instant::now(),
+        );
+    };
+    let night_again = |state: &mut ServerState| {
+        let _ = state
+            .world
+            .level_state
+            .set_clock_total_ticks("minecraft:overworld", 18_000);
+        state.tick(Instant::now());
+    };
+    night_again(&mut state);
+    click(&mut state);
+    assert!(state.players.get(&1).unwrap().sleeping().is_some());
+    let id = state.players.get(&1).unwrap().entity_id();
+    state.handle(
+        Inbound::Packet {
+            connection: 1,
+            packet: play::Serverbound::PlayerCommand(play::PlayerCommand {
+                entity_id: VarInt(id),
+                action: VarInt(play::player_command_action::STOP_SLEEPING),
+                data: VarInt(0),
+            }),
+        },
+        Instant::now(),
+    );
+    assert!(state.players.get(&1).unwrap().sleeping().is_none());
+    assert!(!block_state::get_bool(
+        state.level_blocks().state(head_pos),
+        "occupied"
+    ));
+
+    night_again(&mut state);
+    click(&mut state);
+    assert!(state.players.get(&1).unwrap().sleeping().is_some());
+    state.hurt_player(
+        id,
+        &plank_game::living::damage::DamageSource::of("minecraft:generic"),
+        1.0,
+    );
+    assert!(state.players.get(&1).unwrap().sleeping().is_none());
+
+    night_again(&mut state);
+    click(&mut state);
+    assert!(state.players.get(&1).unwrap().sleeping().is_some());
+    assert!(
+        state
+            .level_blocks()
+            .set_block_default(head_pos, 0, UpdateFlags::ALL)
+    );
+    state.tick(Instant::now());
+    assert!(state.players.get(&1).unwrap().sleeping().is_none());
+}

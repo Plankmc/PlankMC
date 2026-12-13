@@ -456,6 +456,19 @@ impl ItemStackTemplate {
         ItemStack::new(self.item, self.count, self.patch.clone())
     }
 
+    /// The template of a non-empty stack (`ItemStackTemplate.fromNonEmptyStack`); `None` for
+    /// an empty one.
+    pub fn from_stack(stack: &ItemStack) -> Option<Self> {
+        if stack.is_empty() {
+            return None;
+        }
+        Some(Self {
+            item: stack.item(),
+            count: stack.count(),
+            patch: stack.patch().clone(),
+        })
+    }
+
     fn check(&self) -> Result<()> {
         if self.item.is_air() || self.count <= 0 {
             return Err(Error::invalid("item stack template must not be empty"));

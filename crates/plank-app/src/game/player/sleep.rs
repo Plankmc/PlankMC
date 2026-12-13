@@ -1,0 +1,503 @@
+//! Sleeping in beds (vanilla `Player`, `ServerPlayer` and `ServerLevel`): starting a sleep,
+//! the sleep counter, the per-level sleeping status and the night skip, and waking up.
+//!
+//! A bed use the block rules accepted ends with [`UseReply::StartSleep`], which starts the
+//! sleep here: the bed becomes occupied, the player lies on it (position snapped to the bed's
+//! sleep height, `SLEEPING` pose, sleeping position entity data), the time-since-rest stat
+//! restarts and the sleeping status of the level is announced. Each tick the counter grows to
+//! 100; a sleeping player wakes when the bed is gone, when the bed rule no longer allows
+//! sleeping (daylight), on damage, when leaving the bed, on death or disconnect.
+//!
+//! The level wakes everyone when enough players sleep (the `players_sleeping_percentage`
+//! rule) and have slept long enough: the overworld clock moves to the `wake_up_from_sleep`
+//! marker, the weather cycle resets when it rains and every sleeper wakes.
+
+use bytes::Bytes;
+use plank_game::blocks::families::state;
+use plank_game::entity::players::SleepInfo;
+use plank_game::living::respawn::bed_rule;
+use plank_game::world::BlockWorld;
+use plank_game::world::flags::UpdateFlags;
+use plank_ports::ConnectionId;
+use plank_protocol::encode_packet;
+use plank_protocol::packets::play::entity::animate_action;
+use plank_protocol::packets::play::{Animate, SystemChat};
+use plank_protocol::types::VarInt;
+use plank_types::{BlockPos, TextComponent, Vec3};
+use rustc_hash::FxHashMap;
+
+use super::Player;
+use crate::game::ServerState;
+use crate::game::tracking::Tracking;
+
+/// The rule that decides how many players must sleep to skip the night.
+const PLAYERS_SLEEPING_PERCENTAGE: &str = "players_sleeping_percentage";
+
+/// `AbstractBedBlock.getSleepHeight`: the highest point of the bed's collision shape, as an
+/// absolute Y, `None` for an empty shape.
+fn bed_sleep_height(state: u16) -> Option<f64> {
+    let shape = plank_game::blocks::support::collision_shape(state);
+    let max_y = shape.iter().map(|box_| box_[4]).reduce(f64::max)?;
+    Some(max_y)
+}
+
+/// `Mth.wrapDegrees(float)`.
+fn wrap_degrees(degrees: f32) -> f32 {
+    let mut wrapped = degrees % 360.0;
+    if wrapped >= 180.0 {
+        wrapped -= 360.0;
+    }
+    if wrapped < -180.0 {
+        wrapped += 360.0;
+    }
+    wrapped
+}
+
+/// `SleepStatus.sleepersNeeded`: `max(1, ceil(active * percentage / 100))`, in Java's float
+/// arithmetic.
+fn sleepers_needed(active: i32, percentage: i32) -> i32 {
+    #[allow(
+        clippy::cast_precision_loss,
+        clippy::cast_possible_truncation,
+        reason = "vanilla computes this in float and narrows back"
+    )]
+    let needed = ((active as f32) * (percentage as f32) / 100.0).ceil() as i32;
+    needed.max(1)
+}
+
+/// `SleepStatus.update`'s counts: active players (not spectators) and sleeping ones.
+fn sleep_counts(players: &FxHashMap<ConnectionId, Player>) -> (i32, i32) {
+    let mut active = 0;
+    let mut sleeping = 0;
+    for player in players.values() {
+        if player.is_spectator() {
+            continue;
+        }
+        active += 1;
+        if player.sleeping().is_some() {
+            sleeping += 1;
+        }
+    }
+    (active, sleeping)
+}
+
+/// `SleepStatus.areEnoughDeepSleeping`: sleeping players whose counter reached 100.
+fn deep_sleepers(players: &FxHashMap<ConnectionId, Player>) -> i32 {
+    let mut deep = 0;
+    for player in players.values() {
+        if player.sleeping().is_some() && player.sleep_counter() >= 100 {
+            deep += 1;
+        }
+    }
+    deep
+}
+
+/// `ServerLevel.announceSleepStatus`: the skipping message or the "x/y players sleeping"
+/// one, above the hotbar of every player of the level.
+fn announce_status(players: &mut FxHashMap<ConnectionId, Player>, percentage: i32) {
+    if percentage > 100 {
+        return;
+    }
+    let (active, sleeping) = sleep_counts(players);
+    let needed = sleepers_needed(active, percentage);
+    let content = if sleeping >= needed {
+        TextComponent::translatable("sleep.skipping_night", Vec::new())
+    } else {
+        TextComponent::translatable(
+            "sleep.players_sleeping",
+            vec![
+                TextComponent::text(sleeping.to_string()),
+                TextComponent::text(needed.to_string()),
+            ],
+        )
+    };
+    for player in players.values_mut() {
+        player.send(&SystemChat {
+            content: content.clone(),
+            overlay: true,
+        });
+    }
+}
+
+/// `ServerPlayer.startSleepInBed`'s super call and its bookkeeping: the bed's occupied state,
+/// the lying position, pose and synched data, the rest stat and the status message.
+impl ServerState {
+    /// Starts the sleep of `connection` in the bed whose head is `pos`.
+    pub(in crate::game) fn start_sleep(&mut self, connection: ConnectionId, pos: BlockPos) {
+        let Some(player) = self.players.get(&connection) else {
+            return;
+        };
+        // `ServerPlayer.startSleepInBed`: an already sleeping or dead player gets
+        // `OTHER_PROBLEM`, which has no message.
+        if player.sleeping().is_some() || player.is_dead() {
+            return;
+        }
+        let percentage = self
+            .world
+            .level_state
+            .rules()
+            .get_int(PLAYERS_SLEEPING_PERCENTAGE)
+            .unwrap_or(100);
+        // The bed may have changed since the use was checked.
+        let bed_state = self.level_blocks().state(pos);
+        let Some(sleep_height) = bed_sleep_height(bed_state)
+            .filter(|_| plank_game::blocks::families::state::in_tag(bed_state, "minecraft:beds"))
+        else {
+            return;
+        };
+        if state::get_bool(bed_state, "occupied") {
+            return;
+        }
+        // `LivingEntity.startSleeping`: a rider stops riding first.
+        crate::game::riding::dismount_now(self, connection);
+        let occupied = state::with_bool(bed_state, "occupied", true);
+        if !self
+            .level_blocks()
+            .set_block_default(pos, occupied, UpdateFlags::ALL)
+        {
+            return;
+        }
+        let Some(player) = self.players.get_mut(&connection) else {
+            return;
+        };
+        let (yaw, pitch) = (player.yaw(), player.pitch());
+        player.set_sleeping(Some(SleepInfo { pos, timer: 0 }));
+        player.set_sleep_counter(0);
+        player.movement.vitals.body.motion = Vec3::default();
+        player.set_sleeping_pose();
+        player.rest.reset();
+        let bed = Vec3::new(
+            f64::from(pos.x) + 0.5,
+            f64::from(pos.y) + sleep_height + 0.125,
+            f64::from(pos.z) + 0.5,
+        );
+        player.teleport_to(bed, yaw, pitch);
+        // Both values change in the same tick in vanilla, so the tracker sends them in one
+        // `set_entity_data` (sorted by index: pose 6, sleeping position 14).
+        self.tracking.sync_sleeping_pos(connection, Some(pos));
+        self.tracking.sync_pose(
+            connection,
+            plank_protocol::packets::play::entity::pose::SLEEPING,
+        );
+        // `ServerLevel.canSleepThroughNights`: the night can never be skipped.
+        if percentage > 100 {
+            self.send_player_message(connection, "sleep.not_possible", true);
+        }
+        self.announce_sleep_status();
+    }
+
+    /// One tick of a player's sleep counter and bed checks (`Player.tick` and
+    /// `LivingEntity.tick`), or of the rest stat while awake.
+    pub(in crate::game) fn tick_player_sleep(&mut self, connection: ConnectionId) {
+        let Some(player) = self.players.get(&connection) else {
+            return;
+        };
+        if let Some(sleep) = player.sleeping() {
+            let counter = (player.sleep_counter() + 1).min(100);
+            let pos = sleep.pos;
+            let can_interact = !player.is_dead() && !player.is_spectator();
+            if let Some(player) = self.players.get_mut(&connection) {
+                player.set_sleep_counter(counter);
+                player.set_sleep_timer(counter);
+            }
+            let straw = {
+                let blocks = self.level_blocks();
+                let state = blocks.state(pos);
+                state::name(state) == "minecraft:straw_bed"
+            };
+            let (exists, can_sleep) = {
+                let blocks = self.level_blocks();
+                let state = blocks.state(pos);
+                let exists =
+                    state::in_tag(state, "minecraft:beds") && bed_sleep_height(state).is_some();
+                let rule = bed_rule(blocks.context_ref().environment.dimension, straw);
+                (exists, rule.can_sleep.test(&blocks))
+            };
+            if !can_interact || !exists {
+                // `LivingEntity.tick`: stopSleeping (forceful).
+                self.wake_player(connection, true, true);
+            } else if !can_sleep {
+                // `Player.tick`: the bed no longer lets the player sleep (daylight).
+                self.wake_player(connection, false, true);
+            }
+            return;
+        }
+        let Some(player) = self.players.get_mut(&connection) else {
+            return;
+        };
+        let counter = player.sleep_counter();
+        if counter > 0 {
+            let counter = counter + 1;
+            player.set_sleep_counter(if counter >= 110 { 0 } else { counter });
+        }
+        // `ServerPlayer.doTick` awards TIME_SINCE_REST only while not sleeping.
+        player.rest.tick();
+    }
+
+    /// The level's sleep check at the top of its tick (`ServerLevel.tick`): when enough
+    /// players sleep and have slept long enough, move the clock to morning, wake everyone and
+    /// reset the weather cycle when it rains.
+    pub(in crate::game) fn tick_level_sleep(&mut self) {
+        let percentage = self
+            .world
+            .level_state
+            .rules()
+            .get_int(PLAYERS_SLEEPING_PERCENTAGE)
+            .unwrap_or(100);
+        let (active, sleeping) = sleep_counts(&self.players);
+        if sleeping == 0 {
+            return;
+        }
+        let needed = sleepers_needed(active, percentage);
+        if sleeping < needed || deep_sleepers(&self.players) < needed {
+            return;
+        }
+        if self.world.level_state.advance_time()
+            && let Some(clock) = crate::game::level::default_clock(self.world.name())
+            && let Some((_, packet)) = self
+                .world
+                .level_state
+                .move_clock_to_time_marker(&clock, "wake_up_from_sleep")
+        {
+            for player in self.players.values_mut() {
+                player.send(&packet);
+            }
+        }
+        let sleepers: Vec<ConnectionId> = self
+            .players
+            .iter()
+            .filter(|(_, player)| player.sleeping().is_some())
+            .map(|(connection, _)| *connection)
+            .collect();
+        for connection in sleepers {
+            self.wake_player(connection, false, false);
+        }
+        if self.world.level_state.rules().get_bool("advance_weather")
+            && self.world.level_state.weather().is_raining()
+        {
+            self.world.level_state.weather_mut().reset_cycle();
+        }
+    }
+
+    /// Wakes `connection` from its bed (`ServerPlayer.stopSleepInBed`): the bed is freed (and
+    /// destroyed when the rule says so on leave), the player stands up, its pose and synched
+    /// data return to awake, the counter restarts, and the level's sleeping status is
+    /// announced when `update_list`.
+    pub(in crate::game) fn wake_player(
+        &mut self,
+        connection: ConnectionId,
+        forceful: bool,
+        update_list: bool,
+    ) {
+        let percentage = self
+            .world
+            .level_state
+            .rules()
+            .get_int(PLAYERS_SLEEPING_PERCENTAGE)
+            .unwrap_or(100);
+        let inputs = self.level_inputs();
+        let mut world = crate::game::block_world::LevelBlocks::new(
+            &mut self.world.chunks,
+            &mut self.block_changes,
+            inputs.game_time,
+            inputs.obstacles,
+        )
+        .with_players(inputs.players)
+        .with_viewers(inputs.viewers);
+        wake_up_player(
+            &mut self.players,
+            &mut self.tracking,
+            &mut world,
+            connection,
+            forceful,
+            update_list.then_some(percentage),
+        );
+    }
+
+    /// `ServerLevel.announceSleepStatus` of the level worked on.
+    fn announce_sleep_status(&mut self) {
+        let percentage = self
+            .world
+            .level_state
+            .rules()
+            .get_int(PLAYERS_SLEEPING_PERCENTAGE)
+            .unwrap_or(100);
+        announce_status(&mut self.players, percentage);
+    }
+}
+
+/// Wakes a sleeping player from any context that holds the players, the tracker and a block
+/// world (the application, or the entity phase's player port): see
+/// [`ServerState::wake_player`]. `percentage` announces the level's sleeping status when it
+/// is known.
+pub(in crate::game) fn wake_up_player(
+    players: &mut FxHashMap<ConnectionId, Player>,
+    tracking: &mut Tracking,
+    world: &mut dyn BlockWorld,
+    connection: ConnectionId,
+    forceful: bool,
+    percentage: Option<i32>,
+) {
+    let Some(sleep) = players.get(&connection).and_then(Player::sleeping) else {
+        return;
+    };
+    let Some(entity_id) = players.get(&connection).map(Player::entity_id) else {
+        return;
+    };
+    // `ServerPlayer.stopSleepInBed`: the wake-up animation to the viewers and the player.
+    if let Ok(bytes) = encode_packet(&Animate {
+        entity_id: VarInt(entity_id),
+        action: animate_action::WAKE_UP,
+    }) {
+        tracking.send_to_player_viewers_and_self(connection, &Bytes::from(bytes), players);
+    }
+    let bed = sleep.pos;
+    let bed_state = world.state(bed);
+    let mut stand: Option<(Vec3, f32)> = None;
+    if state::in_tag(bed_state, "minecraft:beds") && bed_sleep_height(bed_state).is_some() {
+        let awake = state::with_bool(bed_state, "occupied", false);
+        world.set_block_default(bed, awake, UpdateFlags::ALL);
+        let straw = state::name(bed_state) == "minecraft:straw_bed";
+        let rule = bed_rule(world.context_ref().environment.dimension, straw);
+        if rule.destroy_on_leave {
+            plank_game::blocks::sign::play_block_sound(
+                world,
+                bed,
+                "minecraft:block.straw_bed.break_leave",
+            );
+            world.set_block_default(bed, 0, UpdateFlags::ALL);
+        } else {
+            stand = Some(stand_up_position(world, bed, bed_state));
+        }
+    }
+    let Some(player) = players.get_mut(&connection) else {
+        return;
+    };
+    if let Some((pos, yaw)) = stand {
+        player.teleport_to(pos, yaw, 0.0);
+    } else {
+        let (pos, yaw, pitch) = (player.pos(), player.yaw(), player.pitch());
+        player.teleport_to(pos, yaw, pitch);
+    }
+    player.set_standing_pose();
+    player.wake_up();
+    player.set_sleep_counter(if forceful { 0 } else { 100 });
+    tracking.sync_sleeping_pos(connection, None);
+    tracking.sync_pose(
+        connection,
+        plank_protocol::packets::play::entity::pose::STANDING,
+    );
+    if let Some(percentage) = percentage {
+        announce_status(players, percentage);
+    }
+}
+
+/// `AbstractBedBlock.findStandUpPosition` for a player: the first of vanilla's offsets
+/// around the bed (the side first, then the rest of the ring, then above it) where a player
+/// fits, and the yaw looking at the bed from there.
+fn stand_up_position(world: &dyn BlockWorld, bed: BlockPos, bed_state: u16) -> (Vec3, f32) {
+    use plank_game::blocks::families::state::{clockwise, get_dir, step};
+    use plank_game::world::Direction;
+    let facing = get_dir(bed_state, "facing").unwrap_or(Direction::North);
+    let [fx, _, fz] = step(facing);
+    let [sx, _, sz] = step(clockwise(facing));
+    // `bedStandUpOffsets`: `bedSurroundStandUpOffsets` then `bedAboveStandUpOffsets`.
+    let offsets = [
+        (sx, sz),
+        (sx - fx, sz - fz),
+        (sx - 2 * fx, sz - 2 * fz),
+        (-2 * fx, -2 * fz),
+        (-sx - 2 * fx, -sz - 2 * fz),
+        (-sx - fx, -sz - fz),
+        (-sx, -sz),
+        (-sx + fx, -sz + fz),
+        (fx, fz),
+        (sx + fx, sz + fz),
+        (0, 0),
+        (-fx, -fz),
+    ];
+    let free = |pos: BlockPos| {
+        let state = world.state(pos);
+        !plank_data::physics::state(state).is_some_and(|physics| physics.suffocating)
+            && !dangerous(state)
+    };
+    let mut chosen = None;
+    for (dx, dz) in offsets {
+        let base = BlockPos::new(bed.x + dx, bed.y, bed.z + dz);
+        // `DismountHelper.findSafeDismountLocation`: the floor of the column, then room for
+        // the standing player above it.
+        for dy in 0..3 {
+            let feet = BlockPos::new(base.x, base.y + dy, base.z);
+            if free(feet) && free(BlockPos::new(feet.x, feet.y + 1, feet.z)) {
+                chosen = Some(feet);
+                break;
+            }
+        }
+        if chosen.is_some() {
+            break;
+        }
+    }
+    let chosen = chosen.unwrap_or(BlockPos::new(bed.x, bed.y + 1, bed.z));
+    let pos = Vec3::new(
+        f64::from(chosen.x) + 0.5,
+        f64::from(chosen.y),
+        f64::from(chosen.z) + 0.5,
+    );
+    let look = Vec3::new(
+        f64::from(bed.x) + 0.5 - pos.x,
+        0.0,
+        f64::from(bed.z) + 0.5 - pos.z,
+    );
+    #[allow(
+        clippy::cast_possible_truncation,
+        reason = "vanilla casts the double angle to float"
+    )]
+    let yaw = wrap_degrees((look.z.atan2(look.x) * 180.0 / std::f64::consts::PI) as f32 - 90.0);
+    (pos, yaw)
+}
+
+/// `DismountHelper.isBlockDangerous`: fire, lava, magma and powder snow hurt the player that
+/// stands there.
+fn dangerous(state: u16) -> bool {
+    let name = state::name(state);
+    name == "minecraft:magma_block"
+        || name == "minecraft:powder_snow"
+        || name == "minecraft:fire"
+        || name == "minecraft:soul_fire"
+        || plank_game::fluids::state::fluid_state(state).is_lava()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn sleepers_needed_is_the_vanilla_float_ceil() {
+        // SleepStatus.sleepersNeeded: max(1, ceil(active * percentage / 100)).
+        assert_eq!(sleepers_needed(1, 100), 1);
+        assert_eq!(sleepers_needed(2, 100), 2);
+        assert_eq!(sleepers_needed(3, 50), 2);
+        assert_eq!(sleepers_needed(3, 1), 1);
+        assert_eq!(sleepers_needed(0, 100), 1);
+        assert_eq!(sleepers_needed(6, 101), 7);
+    }
+
+    #[test]
+    fn wrap_degrees_matches_mth() {
+        assert_eq!(wrap_degrees(0.0), 0.0);
+        assert_eq!(wrap_degrees(180.0), -180.0);
+        assert_eq!(wrap_degrees(-180.0), -180.0);
+        assert_eq!(wrap_degrees(270.0), -90.0);
+        assert_eq!(wrap_degrees(-270.0), 90.0);
+    }
+
+    #[test]
+    fn the_sleep_height_is_the_bed_shape_top() {
+        let bed = plank_data::blocks::block("minecraft:red_bed").unwrap();
+        let state = bed
+            .state_with(&[("facing", "south"), ("part", "head")])
+            .unwrap();
+        assert_eq!(bed_sleep_height(state), Some(0.5625));
+        assert_eq!(bed_sleep_height(0), None);
+    }
+}

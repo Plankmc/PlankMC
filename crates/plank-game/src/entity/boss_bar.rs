@@ -20,6 +20,7 @@
 #![allow(dead_code, reason = "the boss owners (M11c2 WS, DE, DF) use it")]
 
 use plank_types::TextComponent;
+use std::collections::BTreeSet;
 
 /// A player a boss bar is shown to: the player's entity id (the application owns players).
 pub type PlayerId = i32;
@@ -444,6 +445,77 @@ impl ServerBossEvent {
     pub fn drain(&mut self) -> Vec<BossBarUpdate> {
         std::mem::take(&mut self.updates)
     }
+}
+
+/// A custom boss bar (`CustomBossEvents` entry): the packet-facing event plus its maximum and
+/// value, from which the event's progress is derived.
+#[derive(Debug, Clone, PartialEq)]
+pub struct CustomBossBar {
+    /// The event sent to viewers.
+    pub event: ServerBossEvent,
+    /// The maximum value.
+    pub max: i32,
+    /// The current value.
+    pub value: i32,
+    /// The names of the players the bar belongs to (the saved form of its viewers).
+    pub players: BTreeSet<String>,
+}
+
+impl CustomBossBar {
+    /// A bar with a name, a color and an overlay, at maximum value 100, value 0.
+    pub fn new(
+        id: u128,
+        name: TextComponent,
+        color: BossBarColor,
+        overlay: BossBarOverlay,
+    ) -> Self {
+        Self {
+            event: ServerBossEvent::new(id, name, color, overlay),
+            max: 100,
+            value: 0,
+            players: BTreeSet::new(),
+        }
+    }
+
+    /// The progress the event broadcasts, in `[0, 1]`.
+    #[allow(
+        clippy::cast_precision_loss,
+        reason = "vanilla computes the progress as a float"
+    )]
+    pub fn progress(&self) -> f32 {
+        if self.max <= 0 {
+            0.0
+        } else {
+            (self.value as f32 / self.max as f32).clamp(0.0, 1.0)
+        }
+    }
+
+    /// Sets the value (clamped to `[0, max]`) and broadcasts the new progress.
+    pub fn set_value(&mut self, value: i32) {
+        self.value = value.clamp(0, self.max.max(0));
+        self.event.set_progress(self.progress());
+    }
+
+    /// Sets the maximum (at least 1), keeps the value in range and broadcasts the progress.
+    pub fn set_max(&mut self, max: i32) {
+        self.max = max.max(1);
+        self.value = self.value.clamp(0, self.max);
+        self.event.set_progress(self.progress());
+    }
+}
+
+/// The bar id vanilla derives for a custom boss bar name: a UUID-like value that only needs to
+/// be unique per name (the client keys bars by it). Two hashes of the name, stable across
+/// restarts of one process and independent of the map order.
+pub fn custom_boss_bar_id(name: &str) -> u128 {
+    use std::hash::{Hash, Hasher};
+    let hash = |salt: u8| {
+        let mut hasher = std::collections::hash_map::DefaultHasher::new();
+        salt.hash(&mut hasher);
+        name.hash(&mut hasher);
+        hasher.finish()
+    };
+    (u128::from(hash(0)) << 64) | u128::from(hash(1))
 }
 
 #[cfg(test)]

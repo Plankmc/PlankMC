@@ -67,7 +67,7 @@ pub use storage::{
 };
 pub use world_data::{
     BorderSettings, ClockSnapshot, DifficultySetting, DragonRespawnStage, EndFightState,
-    FlatLayerSpec, FlatSettings, GameRuleSetting, LevelData, LevelSave, SpawnPoint,
+    FlatLayerSpec, FlatSettings, GameRuleSetting, LevelData, LevelSave, MapsSave, SpawnPoint,
     StoredBiomeSource, StoredGenerator, StoredPortalTicket, WeatherSnapshot, WorldInfo,
 };
 

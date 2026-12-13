@@ -228,6 +228,10 @@ struct State {
     shut_down: bool,
 }
 
+#[allow(
+    clippy::large_enum_variant,
+    reason = "the test double queues whole saves as the storage port receives them"
+)]
 enum Job {
     LoadChunk(ChunkKey),
     SaveChunk(ChunkKey, ChunkSave),

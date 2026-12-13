@@ -357,7 +357,12 @@ impl ChunkManager {
     /// `ServerLevel.setChunkForced` for `pos`: adds or removes a forced ticket. Returns whether
     /// it changed (the command's tracker counts it). A removed ticket's chunks unload after the
     /// usual delay.
-    pub(in crate::game) fn set_chunk_forced(&mut self, pos: ChunkPos, forced: bool, now: u64) -> bool {
+    pub(in crate::game) fn set_chunk_forced(
+        &mut self,
+        pos: ChunkPos,
+        forced: bool,
+        now: u64,
+    ) -> bool {
         if forced {
             if !self.forced_chunks.insert(pos) {
                 return false;
@@ -929,7 +934,10 @@ mod tests {
         let mut h = Harness::new();
         let center = ChunkPos::new(12, -9);
         assert!(h.chunks.set_chunk_forced(center, true, h.now));
-        assert!(!h.chunks.set_chunk_forced(center, true, h.now), "already forced");
+        assert!(
+            !h.chunks.set_chunk_forced(center, true, h.now),
+            "already forced"
+        );
         assert!(h.chunks.is_forced_chunk(center));
         assert_eq!(h.chunks.forced_chunk_centres(), vec![center]);
         assert_eq!(h.chunks.stored_forced_chunks(), vec![center]);

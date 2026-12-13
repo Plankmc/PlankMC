@@ -16,7 +16,9 @@
 //! Every change except damage and safe zone is broadcast to the level's players as its
 //! packet. Formatted numbers follow Java's `String.format(Locale.ROOT, ...)`.
 
-use plank_brigadier::arguments::{double_range, get_double, get_float, get_integer, integer_min, float_min};
+use plank_brigadier::arguments::{
+    double_range, float_min, get_double, get_float, get_integer, integer_min,
+};
 use plank_brigadier::{Requirement, argument, literal};
 use plank_types::TextComponent;
 use plank_types::text::TranslationArg;
@@ -24,8 +26,8 @@ use plank_types::text::TranslationArg;
 use crate::game::commands::arguments::{Coordinates, TimeArgument, Vec2Argument};
 use crate::game::commands::world_impl::StateWorld;
 use crate::game::commands::{
-    Builder, BuilderExt, CommandOutcome, CommandRegistry, CommandResult, Exec,
-    command_error_key, command_error_key_with,
+    Builder, BuilderExt, CommandOutcome, CommandRegistry, CommandResult, Exec, command_error_key,
+    command_error_key_with,
 };
 use crate::game::world::World;
 use plank_game::world::border::MAX_SIZE;
@@ -36,21 +38,20 @@ const LEVEL: u8 = 2;
 pub(super) fn register(registry: &mut CommandRegistry) {
     let distance = || argument("distance", double_range(-MAX_SIZE, MAX_SIZE));
     let time = || argument("time", TimeArgument::with_minimum(0));
-    let add = literal("add")
-        .then(
-            distance()
-                .runs(registry, |context, exec| {
-                    add_size(exec, get_double(context, "distance")?)
-                })
-                .then(time().runs(registry, |context, exec| {
-                    let border = border_of(exec);
-                    add_size_with(
-                        exec,
-                        get_double(context, "distance")?,
-                        border.lerp_time() + i64::from(get_integer(context, "time")?),
-                    )
-                })),
-        );
+    let add = literal("add").then(
+        distance()
+            .runs(registry, |context, exec| {
+                add_size(exec, get_double(context, "distance")?)
+            })
+            .then(time().runs(registry, |context, exec| {
+                let border = border_of(exec);
+                add_size_with(
+                    exec,
+                    get_double(context, "distance")?,
+                    border.lerp_time() + i64::from(get_integer(context, "time")?),
+                )
+            })),
+    );
     let set = literal("set").then(
         distance()
             .runs(registry, |context, exec| {
@@ -64,43 +65,40 @@ pub(super) fn register(registry: &mut CommandRegistry) {
                 )
             })),
     );
-    let center = literal("center").then(
-        argument("pos", Vec2Argument::vec2()).runs(registry, |context, exec| {
+    let center = literal("center").then(argument("pos", Vec2Argument::vec2()).runs(
+        registry,
+        |context, exec| {
             let source = context.source().clone();
             let world = StateWorld::new(exec.state());
             let (x, z) = context
                 .argument::<Coordinates>("pos")?
                 .horizontal(&source, &world);
             set_center(exec, f64::from(x), f64::from(z))
-        }),
-    );
+        },
+    ));
     let damage = literal("damage")
-        .then(
-            literal("amount").then(argument("damagePerBlock", float_min(0.0)).runs(
-                registry,
-                |context, exec| set_damage_amount(exec, get_float(context, "damagePerBlock")?),
-            )),
-        )
-        .then(
-            literal("buffer").then(argument("distance", float_min(0.0)).runs(
-                registry,
-                |context, exec| set_damage_buffer(exec, get_float(context, "distance")?),
-            )),
-        );
+        .then(literal("amount").then(
+            argument("damagePerBlock", float_min(0.0)).runs(registry, |context, exec| {
+                set_damage_amount(exec, get_float(context, "damagePerBlock")?)
+            }),
+        ))
+        .then(literal("buffer").then(
+            argument("distance", float_min(0.0)).runs(registry, |context, exec| {
+                set_damage_buffer(exec, get_float(context, "distance")?)
+            }),
+        ));
     let get = literal("get").runs(registry, |_, exec| Ok(get_size(exec)));
     let warning = literal("warning")
-        .then(
-            literal("distance").then(argument("distance", integer_min(0)).runs(
-                registry,
-                |context, exec| set_warning_distance(exec, get_integer(context, "distance")?),
-            )),
-        )
-        .then(
-            literal("time").then(argument("time", TimeArgument::with_minimum(0)).runs(
-                registry,
-                |context, exec| set_warning_time(exec, get_integer(context, "time")?),
-            )),
-        );
+        .then(literal("distance").then(
+            argument("distance", integer_min(0)).runs(registry, |context, exec| {
+                set_warning_distance(exec, get_integer(context, "distance")?)
+            }),
+        ))
+        .then(literal("time").then(
+            argument("time", TimeArgument::with_minimum(0)).runs(registry, |context, exec| {
+                set_warning_time(exec, get_integer(context, "time")?)
+            }),
+        ));
     let node: Builder = literal("worldborder")
         .requires(Requirement::Level(LEVEL))
         .then(add)
@@ -152,7 +150,10 @@ fn border_of(exec: &mut Exec<'_>) -> plank_game::world::WorldBorder {
 
 /// `formatTicksToSeconds`: `"%.2f"` of ticks / 20.
 fn seconds(ticks: i64) -> String {
-    #[allow(clippy::cast_precision_loss, reason = "Java divides the long as a double")]
+    #[allow(
+        clippy::cast_precision_loss,
+        reason = "Java divides the long as a double"
+    )]
     java_format(ticks as f64 / 20.0, 2)
 }
 
@@ -283,10 +284,7 @@ fn set_damage_amount(exec: &mut Exec<'_>, damage: f32) -> CommandOutcome {
         ),
         true,
     );
-    #[allow(
-        clippy::cast_possible_truncation,
-        reason = "Java's float-to-int cast"
-    )]
+    #[allow(clippy::cast_possible_truncation, reason = "Java's float-to-int cast")]
     Ok((damage as i32).into())
 }
 
@@ -311,10 +309,7 @@ fn set_damage_buffer(exec: &mut Exec<'_>, distance: f32) -> CommandOutcome {
         ),
         true,
     );
-    #[allow(
-        clippy::cast_possible_truncation,
-        reason = "Java's float-to-int cast"
-    )]
+    #[allow(clippy::cast_possible_truncation, reason = "Java's float-to-int cast")]
     Ok((distance as i32).into())
 }
 
@@ -373,7 +368,10 @@ fn set_warning_time(exec: &mut Exec<'_>, ticks: i32) -> CommandOutcome {
 fn get_size(exec: &mut Exec<'_>) -> CommandResult {
     let size = border_of(exec).size();
     exec.success(
-        TextComponent::translatable("commands.worldborder.get", vec![text(&java_format(size, 0))]),
+        TextComponent::translatable(
+            "commands.worldborder.get",
+            vec![text(&java_format(size, 0))],
+        ),
         false,
     );
     #[allow(

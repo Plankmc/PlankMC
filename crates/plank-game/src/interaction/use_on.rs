@@ -146,6 +146,12 @@ pub enum UseReply {
         /// Above the hotbar.
         overlay: bool,
     },
+    /// A bed the user may sleep in: the application starts the sleep at the bed's head `pos`
+    /// (`ServerPlayer.startSleepInBed`'s `super` call, the sleep itself).
+    StartSleep {
+        /// The bed's head.
+        pos: BlockPos,
+    },
 }
 
 /// What a use did.
@@ -329,6 +335,13 @@ fn m9b_item_use_on(
             fire::starter::use_on(world, context, hand, stack, hit)
         }
         "minecraft:firework_rocket" => super::shoot::use_on(world, context, hand, stack, hit),
+        // v1.0: item frames, paintings and armor stands.
+        "minecraft:item_frame"
+        | "minecraft:glow_item_frame"
+        | "minecraft:painting"
+        | "minecraft:armor_stand" => {
+            crate::entity::static_entity::place::use_on(world, context.placer, hand, stack, hit)
+        }
         _ if crate::entity::vehicle::record::MinecartKind::of_item(stack.item().name())
             .is_some() =>
         {
@@ -429,6 +442,24 @@ fn block_use_item_on(
     if let Some(outcome) = redstone::interact::use_item_on(world, context, hand, stack, state, hit)
     {
         return outcome;
+    }
+    // V1: a vault takes a key while active (its state machine ejects the reward).
+    if state::name(state) == "minecraft:vault" {
+        let vault_state = crate::block_entity::vault::VaultState::of(state);
+        if !stack.is_empty() && vault_state == crate::block_entity::vault::VaultState::Active {
+            let placer = context.placer;
+            crate::block_entity::vault::try_insert_key(
+                world,
+                hit.pos,
+                placer.entity_id,
+                placer.uuid,
+                0.0,
+                placer.infinite_materials(),
+                stack,
+            );
+            return UseOutcome::of(InteractionResult::Success(SwingSource::Server));
+        }
+        return UseOutcome::of(InteractionResult::TryWithEmptyHand);
     }
     if let Some(outcome) = m10_block_use_item_on(world, context, hand, stack, state, hit) {
         return outcome;
@@ -773,6 +804,9 @@ pub struct ItemUse {
     /// What a throw reads about the thrower beyond the placer (M10b B11, B30; filled by the
     /// application for `use_item`).
     pub shooter: super::shoot::ShooterMotion,
+    /// The player's `luck` attribute (`Player.getLuck`; filled by the application for
+    /// `use_item`): a fishing rod's reel-in adds it to the hook's luck.
+    pub luck: f32,
 }
 
 impl ItemUse {
@@ -787,6 +821,7 @@ impl ItemUse {
                 on_ground: false,
                 fall_flying: false,
             },
+            luck: 0.0,
         }
     }
 }

@@ -98,6 +98,15 @@ impl ServerState {
         if before.is_empty() {
             return;
         }
+        // `EmptyMapItem.use`: an empty map becomes a filled map of this level.
+        if placer.mode != GameMode::Spectator
+            && before.item().name() == "minecraft:map"
+            && self.use_empty_map(connection, hand)
+        {
+            self.sync_inventory_after_use(connection, &placer, hand, &before);
+            self.swing(connection, hand, SwingSource::Server);
+            return;
+        }
         // ADR 0022: `player.interact` (`RIGHT_CLICK_AIR`). A cancel skips the use and sends
         // the whole inventory, as Paper's `updateInventory`.
         if self.interact_cancelled(connection, InteractAction::RightClickAir, hand, &before) {
@@ -136,6 +145,7 @@ impl ServerState {
         let mut item_use = ItemUse {
             protection: self.spawn_protection_of(connection),
             shooter: self.shooter_motion(connection),
+            luck: self.luck_of(connection),
             ..ItemUse::new(range)
         };
         // An item used without a block target never reaches a block's menu.
@@ -231,6 +241,16 @@ impl ServerState {
                 on_ground: player.on_ground(),
                 fall_flying: player.is_fall_flying(),
             })
+    }
+
+    /// `Player.getLuck`: the player's `luck` attribute (a fishing rod's reel-in adds it).
+    fn luck_of(&self, connection: ConnectionId) -> f32 {
+        self.players.get(&connection).map_or(0.0, |player| {
+            // The attribute is a double; vanilla's `getLuck` casts it to a float.
+            #[allow(clippy::cast_possible_truncation, reason = "vanilla's (float) cast")]
+            let luck = player.living().attributes.value("minecraft:luck") as f32;
+            luck
+        })
     }
 
     /// The level's spawn protection as it applies to the player (`isUnderSpawnProtection`).

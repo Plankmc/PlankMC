@@ -108,8 +108,15 @@ pub(super) fn view(entity: &Entity) -> Option<EntityView> {
 /// owner (a UUID, B10) is resolved by the tracker at every pairing from the view's
 /// `Pairing::owner`, where the players are at hand; a cloud's data is always 0 (X1 S11).
 pub(super) fn spawn_data(entity: &Entity) -> i32 {
-    let _ = entity;
-    0
+    // `FishingHook.getAddEntityPacket`: the owner's id, the hook's own without one.
+    match &entity.kind {
+        EntityKind::Projectile(projectile)
+            if matches!(projectile.kind, ProjectileKind::FishingHook(_)) =>
+        {
+            entity.base.id
+        }
+        _ => 0,
+    }
 }
 
 /// `base` with every value of `extra` in index order (an extra value replaces one at the same
@@ -167,6 +174,15 @@ pub(super) fn kind_values(entity: &Entity) -> Vec<(EntityDataItem, bool)> {
             | ProjectileKind::ShulkerBullet(_)
             | ProjectileKind::LlamaSpit
             | ProjectileKind::WitherSkull(_) => Vec::new(),
+            ProjectileKind::FishingHook(hook) => {
+                // `DATA_HOOKED_ENTITY` (the hooked entity's id plus one, 0 for none) and
+                // `DATA_BITING`.
+                let hooked = hook.hooked_in.map_or(0, |entity| entity.id() + 1);
+                vec![
+                    (item(8, EntityDataValue::Int(hooked)), hooked == 0),
+                    (item(9, EntityDataValue::Boolean(hook.biting)), !hook.biting),
+                ]
+            }
             ProjectileKind::FireworkRocket(firework) => {
                 let attached = firework.attached_to.and_then(|id| u32::try_from(id).ok());
                 vec![

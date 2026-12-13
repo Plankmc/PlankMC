@@ -215,6 +215,9 @@ pub enum Particle {
     },
     /// An option-less particle (its `minecraft:particle_type` id): a squid's ink (M11b AQ).
     Simple(u32),
+    /// `minecraft:block` (`BlockParticleOption`): the block state's global id (an armor stand's
+    /// breaking particles).
+    Block(u16),
 }
 
 /// Work for the light engine, in the order vanilla's chunk queued it.

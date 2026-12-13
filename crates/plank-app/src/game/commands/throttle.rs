@@ -8,6 +8,8 @@
 
 /// Vanilla's default `command-spam-threshold-seconds`.
 pub const COMMAND_SPAM_THRESHOLD_SECONDS: i32 = 10;
+/// Vanilla's default `chat-spam-threshold-seconds`.
+pub const CHAT_SPAM_THRESHOLD_SECONDS: i32 = 10;
 /// Paper's `spam-limiter.tab-spam-increment`.
 pub const TAB_SPAM_INCREMENT: i32 = 1;
 /// Paper's `spam-limiter.tab-spam-limit`.
@@ -34,6 +36,11 @@ impl TickThrottler {
     /// The command spam throttler (`TickThrottler(20, 20 * threshold seconds)`).
     pub const fn commands() -> Self {
         Self::new(20, 20 * COMMAND_SPAM_THRESHOLD_SECONDS)
+    }
+
+    /// The chat spam throttler (`TickThrottler(20, 20 * threshold seconds)`).
+    pub const fn chat() -> Self {
+        Self::new(20, 20 * CHAT_SPAM_THRESHOLD_SECONDS)
     }
 
     /// Paper's tab-completion spam throttler.
@@ -86,6 +93,15 @@ mod tests {
         }
         assert!(throttler.increment_and_under_threshold());
         assert_eq!(throttler.count(), 180);
+    }
+
+    #[test]
+    fn chat_throttle_kicks_after_ten_messages() {
+        let mut throttler = TickThrottler::chat();
+        for _ in 0..9 {
+            assert!(throttler.increment_and_under_threshold());
+        }
+        assert!(!throttler.increment_and_under_threshold());
     }
 
     #[test]

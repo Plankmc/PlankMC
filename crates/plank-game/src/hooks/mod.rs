@@ -597,6 +597,8 @@ pub enum SpawnReason {
     BuildWither,
     /// `TRIGGERED` (M11c2 WD: a shrieker's warden, which emerges).
     Triggered,
+    /// `STRUCTURE` (a nether portal's zombified piglin).
+    Structure,
 }
 
 /// `entity.pre_spawn`: a candidate passed placement but has not been constructed.
@@ -1747,7 +1749,9 @@ pub struct TickEnd<'a> {
 
 impl std::fmt::Debug for TickEnd<'_> {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("TickEnd").field("game_time", &self.game_time).finish_non_exhaustive()
+        f.debug_struct("TickEnd")
+            .field("game_time", &self.game_time)
+            .finish_non_exhaustive()
     }
 }
 

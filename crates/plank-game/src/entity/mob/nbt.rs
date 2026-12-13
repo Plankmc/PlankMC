@@ -90,13 +90,17 @@ pub fn decode(
     if !stored.contains_key("UUID") {
         base.uuid = entity.base.uuid;
     }
-    if !stored.contains_key("Rotation") {
-        base.yaw = entity.base.yaw;
-    }
     base.width = entity.base.width;
     base.height = entity.base.height;
     entity.base = base;
     if let EntityKind::Mob(mob) = &mut entity.kind {
+        // `Entity.load`: the rotation (0 without a `Rotation` key, over the constructor's random
+        // yaw) is also the head's and the body's.
+        let yaw = entity.base.yaw;
+        mob.mob.body.head_yaw = yaw;
+        mob.mob.body.old_head_yaw = yaw;
+        mob.mob.body.body_yaw = yaw;
+        mob.mob.body.old_body_yaw = yaw;
         load(mob, stored, type_id, e);
         // M11d TT: `Turtle.readAdditionalSaveData` falls back to the mob's block position
         // when the egg's home is missing (the species codec has no position).
@@ -107,6 +111,11 @@ pub fn decode(
         }
     }
     super::spawn::sync_data(&mut entity);
+    if let EntityKind::Mob(mob) = &entity.kind
+        && mob.mob.sleeping_pos.is_some()
+    {
+        super::sync_sleep_data(type_id, &mut entity.base.data, mob.mob.sleeping_pos);
+    }
     let EntityKind::Mob(mob) = &entity.kind else {
         return None;
     };

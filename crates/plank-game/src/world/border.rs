@@ -120,9 +120,7 @@ impl Extent {
     const fn previous_size(self) -> f64 {
         match self {
             Self::Static { size } => size,
-            Self::Moving {
-                previous_size, ..
-            } => previous_size,
+            Self::Moving { previous_size, .. } => previous_size,
         }
     }
 
@@ -157,7 +155,10 @@ impl Extent {
     }
 
     /// Vanilla's `BorderExtent.getLerpSpeed`: blocks per tick.
-    #[allow(clippy::cast_precision_loss, reason = "Java divides the longs as doubles")]
+    #[allow(
+        clippy::cast_precision_loss,
+        reason = "Java divides the longs as doubles"
+    )]
     fn lerp_speed(self) -> f64 {
         match self {
             Self::Static { .. } => 0.0,
@@ -179,7 +180,10 @@ impl Extent {
     }
 
     /// Vanilla's `MovingBorderExtent.calculateSize`.
-    #[allow(clippy::cast_precision_loss, reason = "Java divides the longs as doubles")]
+    #[allow(
+        clippy::cast_precision_loss,
+        reason = "Java divides the longs as doubles"
+    )]
     fn calculate_size(from: f64, to: f64, lerp_duration: i64, lerp_progress: i64) -> f64 {
         if lerp_duration == 0 {
             return to;

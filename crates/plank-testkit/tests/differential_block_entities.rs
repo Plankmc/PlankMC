@@ -37,6 +37,10 @@
 //!   hopper below taking the bone meal at 8 (comparator beside it); Bravo watches a chain
 //!   hopper's menu; per step for 40 ticks, saved NBT mid-chain (`TransferCooldown`), a
 //!   checkpoint around the furnaces' results (200..230) and the saved end state.
+//! * [`block_entities_beacon`], [`block_entities_conduit`] and [`block_entities_vault`]: a
+//!   level-1 beacon giving Speed to a nearby player, a fully built conduit giving Conduit Power,
+//!   and a vault unlocked by a trial key ejecting its reward; each aligned to the block
+//!   entity's tick phase first, with the player effect packets, sounds and saved NBT compared.
 //!
 //! Deliberate differences are pinned in [`KNOWN_BLOCK_ENTITIES`] with the reason; a Plank bug
 //! found by the suite is pinned there as "plank bug, reported" until the fix batch takes it.
@@ -59,7 +63,9 @@ use std::time::{Duration, Instant};
 
 use anyhow::{Result, bail};
 use plank_protocol::packets::play::{ClickType, debug_subscription};
-use plank_testkit::inventory_cases::{Known, Report, blind, clip, compare, rows, side_by_side};
+use plank_testkit::inventory_cases::{
+    Expect, Known, Report, blind, clip, compare, rows, side_by_side,
+};
 use plank_testkit::tick_cases::{
     Kind, RenderExtras, RenderOptions, TickScript, TickServer, TickSetup, block_entity_rows,
     chunks_of, saved_last_update, saved_states,
@@ -72,7 +78,15 @@ use plank_types::{BlockPos, ChunkPos};
 
 /// Rows where Plank differs from Paper on purpose, per test (`(test, pin)`); a pin must cover a
 /// row of its test.
-const KNOWN_BLOCK_ENTITIES: &[(&str, Known)] = &[];
+const KNOWN_BLOCK_ENTITIES: &[(&str, Known)] = &[(
+    "block_entities_vault",
+    Known {
+        label: "t=1..120 @Alpha",
+        paper: Expect::Has("block.vault.close_shutter"),
+        plank: Expect::Has("block.vault.close_shutter"),
+        why: "the outbox sends block updates after sounds and item spawns after level events, so the packets of one tick arrive in another order (the set and the saved data agree)",
+    },
+)];
 
 // =============================================================================================
 // Running and comparing
@@ -533,6 +547,7 @@ async fn campfires_script(server: &TickServer) -> Result<Report> {
         menus: false,
         items: true,
         item_motion: false,
+        effects: false,
     });
     build(
         &mut s,
@@ -927,6 +942,198 @@ async fn hoppers_script(server: &TickServer) -> Result<Report> {
 fn block_entities_hoppers() {
     let setup = TickSetup::default().with_operators(&["Alpha", "Bravo", "Charlie"]);
     differential("block_entities_hoppers", &setup, hoppers);
+}
+
+// =============================================================================================
+// block_entities_beacon
+// =============================================================================================
+
+/// A beacon on a one-layer iron pyramid.
+const BEACON: BlockPos = p(2, -60, 0);
+
+fn beacon(server: &TickServer) -> Pin<Box<dyn Future<Output = Result<Report>> + '_>> {
+    Box::pin(beacon_script(server))
+}
+
+/// Advances to the next tick whose game time is a multiple of `period`, with fixed labels so
+/// the two servers compare even when they start at different game times.
+async fn step_to_multiple(s: &mut TickScript<'_>, period: i64, label: &str) -> Result<()> {
+    let now = s.game_time()?;
+    let to_next = period - now.rem_euclid(period);
+    if to_next > 1 {
+        let n = u32::try_from(to_next - 1).unwrap_or(u32::MAX);
+        s.run_ticks("approach", n).await?;
+    }
+    s.step(label).await?;
+    Ok(())
+}
+
+async fn beacon_script(server: &TickServer) -> Result<Report> {
+    let mut s = start(server, &["Alpha"]).await?;
+    s.set_extras(RenderExtras {
+        effects: true,
+        ..RenderExtras::default()
+    });
+    // Align both servers to the same 80-tick phase before the beacon exists, so the powers
+    // are applied at the same labelled ticks.
+    step_to_multiple(&mut s, 80, "align").await?;
+    let mut commands = vec![
+        set(BEACON, "beacon{primary_effect:\"minecraft:speed\"}"),
+        "tp Alpha 2.5 -60 4.5 0 0".to_owned(),
+    ];
+    for x in BEACON.x - 1..=BEACON.x + 1 {
+        for z in BEACON.z - 1..=BEACON.z + 1 {
+            commands.push(set(p(x, BEACON.y - 1, z), "iron_block"));
+        }
+    }
+    build(&mut s, &commands).await?;
+    s.run_ticks("beacon 80 ticks", 80).await?;
+    let mut last = LastSaves::new();
+    save_rows(
+        &mut s,
+        &mut last,
+        "after the beacon tick",
+        &[("home", chunk_of(BEACON))],
+        &[("beacon", BEACON)],
+    )
+    .await?;
+    finish(s).await
+}
+
+/// A level-1 beacon gives its effect to a nearby player (see the module documentation).
+#[test]
+#[ignore = "differential: needs Docker (throwaway Paper)"]
+fn block_entities_beacon() {
+    differential("block_entities_beacon", &TickSetup::default(), beacon);
+}
+
+// =============================================================================================
+// block_entities_conduit
+// =============================================================================================
+
+/// A conduit inside a full prismarine frame, in water.
+const CONDUIT: BlockPos = p(10, -58, 0);
+
+fn conduit(server: &TickServer) -> Pin<Box<dyn Future<Output = Result<Report>> + '_>> {
+    Box::pin(conduit_script(server))
+}
+
+async fn conduit_script(server: &TickServer) -> Result<Report> {
+    let mut s = start(server, &["Alpha"]).await?;
+    s.set_extras(RenderExtras {
+        effects: true,
+        ..RenderExtras::default()
+    });
+    // Align both servers to the same 80-tick phase before the frame exists.
+    step_to_multiple(&mut s, 80, "align").await?;
+    build(
+        &mut s,
+        &[
+            format!(
+                "fill {} {} {} {} {} {} minecraft:prismarine",
+                CONDUIT.x - 2,
+                CONDUIT.y - 2,
+                CONDUIT.z - 2,
+                CONDUIT.x + 2,
+                CONDUIT.y + 2,
+                CONDUIT.z + 2
+            ),
+            format!(
+                "fill {} {} {} {} {} {} minecraft:water",
+                CONDUIT.x - 1,
+                CONDUIT.y - 1,
+                CONDUIT.z - 1,
+                CONDUIT.x + 1,
+                CONDUIT.y + 1,
+                CONDUIT.z + 1
+            ),
+            set(CONDUIT, "conduit[waterlogged=true]"),
+            "tp Alpha 10.5 -59 0.5 0 0".to_owned(),
+        ],
+    )
+    .await?;
+    s.run_ticks("conduit 80 ticks", 80).await?;
+    let mut last = LastSaves::new();
+    save_rows(
+        &mut s,
+        &mut last,
+        "after the conduit tick",
+        &[("home", chunk_of(CONDUIT))],
+        &[("conduit", CONDUIT)],
+    )
+    .await?;
+    finish(s).await
+}
+
+/// A fully built conduit activates and gives Conduit Power (see the module documentation).
+#[test]
+#[ignore = "differential: needs Docker (throwaway Paper)"]
+fn block_entities_conduit() {
+    differential("block_entities_conduit", &TickSetup::default(), conduit);
+}
+
+// =============================================================================================
+// block_entities_vault
+// =============================================================================================
+
+/// An active vault that a player unlocks with a trial key.
+const VAULT: BlockPos = p(2, -60, 0);
+
+fn vault(server: &TickServer) -> Pin<Box<dyn Future<Output = Result<Report>> + '_>> {
+    Box::pin(vault_script(server))
+}
+
+async fn vault_script(server: &TickServer) -> Result<Report> {
+    let mut s = start(server, &["Alpha"]).await?;
+    s.set_extras(RenderExtras {
+        items: true,
+        item_motion: false,
+        ..RenderExtras::default()
+    });
+    build(
+        &mut s,
+        &[
+            set(
+                VAULT,
+                "vault[facing=north,vault_state=active]{config:{loot_table:\"minecraft:chests/trial_chambers/reward_common\",key_item:{id:\"minecraft:trial_key\",count:1}}}",
+            ),
+            "tp Alpha 2.5 -60 2.5 0 0".to_owned(),
+            give("Alpha", "trial_key", 1),
+        ],
+    )
+    .await?;
+    s.use_on_step("insert the key", "Alpha", VAULT, 3).await?;
+    run_to(&mut s, 120).await?;
+    save_vault(&mut s, "after the ejection").await?;
+    finish(s).await
+}
+
+/// The saved vault row with the absolute resume time masked: `state_updating_resumes_at` is
+/// game time, which the two servers do not share.
+async fn save_vault(s: &mut TickScript<'_>, label: &str) -> Result<()> {
+    let records = s.saved(&[chunk_of(VAULT)]).await?;
+    for (row, value) in block_entity_rows(&records, &format!("saved {label}"), &[("vault", VAULT)])
+    {
+        s.put(row, mask_resume_time(&value));
+    }
+    Ok(())
+}
+
+fn mask_resume_time(text: &str) -> String {
+    const KEY: &str = "state_updating_resumes_at: ";
+    let Some(start) = text.find(KEY) else {
+        return text.to_owned();
+    };
+    let rest = &text[start + KEY.len()..];
+    let end = rest.find('L').map_or(0, |i| i + 1);
+    format!("{}{KEY}<time>{}", &text[..start], &rest[end..])
+}
+
+/// A vault ejects its reward for a trial key (see the module documentation).
+#[test]
+#[ignore = "differential: needs Docker (throwaway Paper)"]
+fn block_entities_vault() {
+    differential("block_entities_vault", &TickSetup::default(), vault);
 }
 
 // =============================================================================================

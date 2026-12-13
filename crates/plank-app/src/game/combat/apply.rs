@@ -891,7 +891,7 @@ impl ServerState {
     }
 
     /// The `damage_indicator` particles for `dealt` health: `⌊dealt × 0.5⌋` above 2.
-    fn indicators_for(&mut self, dealt: f32, pos: Vec3) {
+    pub(super) fn indicators_for(&mut self, dealt: f32, pos: Vec3) {
         if dealt <= 2.0 {
             return;
         }

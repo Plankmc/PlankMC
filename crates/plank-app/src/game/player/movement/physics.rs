@@ -62,13 +62,17 @@ pub(super) const CROUCHING: (f32, f32) = (0.6, 1.5);
 /// The width and height of a player swimming, crawling, gliding or spinning (`Avatar.POSES`:
 /// `SWIMMING`, `FALL_FLYING`, `SPIN_ATTACK`).
 const LOW: (f32, f32) = (0.6, 0.6);
+/// The width and height of a sleeping player (`LivingEntity.SLEEPING_DIMENSIONS`).
+const SLEEPING: (f32, f32) = (0.2, 0.2);
 /// A crouching player's eye height and a standing one's.
 const EYES: (f32, f32) = (1.27, 1.62);
 /// The eye height of the low poses.
 const LOW_EYES: f32 = 0.4;
+/// The eye height of a sleeping player.
+const SLEEPING_EYES: f32 = 0.2;
 
-/// The poses of a player the server models (`Pose`; Plank has no sleeping). The pose decides
-/// the player's box ([`Pose::size`]) and eye height ([`Pose::eye_height`]).
+/// The poses of a player the server models (`Pose`). The pose decides the player's box
+/// ([`Pose::size`]) and eye height ([`Pose::eye_height`]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub(in crate::game) enum Pose {
     /// `STANDING`.
@@ -82,6 +86,8 @@ pub(in crate::game) enum Pose {
     FallFlying,
     /// `SPIN_ATTACK` (Riptide).
     SpinAttack,
+    /// `SLEEPING` (in a bed).
+    Sleeping,
 }
 
 impl Pose {
@@ -91,6 +97,7 @@ impl Pose {
             Self::Standing => STANDING,
             Self::Crouching => CROUCHING,
             Self::Swimming | Self::FallFlying | Self::SpinAttack => LOW,
+            Self::Sleeping => SLEEPING,
         }
     }
 
@@ -102,6 +109,7 @@ impl Pose {
             Self::Standing => EYES.1,
             Self::Crouching => EYES.0,
             Self::Swimming | Self::FallFlying | Self::SpinAttack => LOW_EYES,
+            Self::Sleeping => SLEEPING_EYES,
         };
         f64::from(eyes * scale)
     }
@@ -115,6 +123,7 @@ impl Pose {
             Self::Swimming => pose::SWIMMING,
             Self::FallFlying => pose::FALL_FLYING,
             Self::SpinAttack => pose::SPIN_ATTACK,
+            Self::Sleeping => pose::SLEEPING,
         }
     }
 }
@@ -444,6 +453,7 @@ pub(super) fn entity_move(
             movement: delta,
             horizontal: false,
             vertical: Some((false, false)),
+            bounced: false,
         };
     }
     if length_sqr(*stuck) > 1.0e-7 {
@@ -477,8 +487,9 @@ pub(super) fn entity_move(
     let effect_pos = support::on_pos(world, new_pos, supporting, support::LEGACY_OFFSET);
     let effect_state = world.state(effect_pos);
     let vertically_collided = vertical.is_some_and(|(v, _)| v);
+    let mut bounced = false;
     if vertically_collided || horizontal {
-        *motion = restitute(
+        let (after, did_bounce) = restitute(
             input,
             *motion,
             movement,
@@ -486,6 +497,8 @@ pub(super) fn entity_move(
             vertical.unwrap_or((false, false)),
             effect_state,
         );
+        *motion = after;
+        bounced = did_bounce;
     }
     let facts = player_move_facts(input);
     let base = block_speed_factor(world, new_pos, supporting, &facts);
@@ -499,6 +512,7 @@ pub(super) fn entity_move(
         movement,
         horizontal,
         vertical,
+        bounced,
     }
 }
 
@@ -521,6 +535,7 @@ fn player_move_facts(input: &MoveInput) -> MoveFacts {
         no_physics: input.no_physics,
         falling_block: false,
         bounciness: 0.0,
+        emission: plank_game::entity::physics::movement::MovementEmissionFacts::NONE,
     }
 }
 
@@ -535,7 +550,7 @@ fn restitute(
     (x_collision, z_collision): (bool, bool),
     (vertical, below): (bool, bool),
     effect_state: u16,
-) -> Vec3 {
+) -> (Vec3, bool) {
     let mut restitution = 0.0;
     let mut after = current;
     if x_collision {
@@ -544,6 +559,7 @@ fn restitute(
     if z_collision {
         after.z = -current.z * restitution;
     }
+    let mut bounced = restitution > 0.0 && (x_collision || z_collision);
     if vertical {
         if below {
             restitution = if !(-current.y <= input.gravity)
@@ -557,6 +573,7 @@ fn restitute(
         }
         let (compensation, drag) = if restitution > 0.0 {
             let portion = movement.y / current.y;
+            bounced = true;
             (
                 portion * input.gravity,
                 1.0 + portion * (f64::from(0.98_f32) - 1.0),
@@ -566,7 +583,7 @@ fn restitute(
         };
         after.y = (compensation - current.y) * drag * restitution;
     }
-    after
+    (after, bounced)
 }
 
 /// What the server-side travel reads about the player for one tick.
