@@ -273,6 +273,59 @@ impl ArgumentType<CommandSource> for ResourceKeyArgument {
     }
 }
 
+/// A biome named by id or by tag (`ResourceOrTagArgument` over `minecraft:worldgen/biome`):
+/// `#minecraft:is_forest` or `minecraft:plains`.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub enum BiomeOrTag {
+    /// One biome.
+    Biome(Identifier),
+    /// Every biome of a tag.
+    Tag(Identifier),
+}
+
+/// The biome argument of `execute if biome`: an id or a `#tag`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct BiomeArgument;
+
+impl ArgumentType<CommandSource> for BiomeArgument {
+    fn parse(&self, reader: &mut StringReader) -> Result<ArgumentValue, CommandSyntaxError> {
+        let tagged = reader.can_read() && reader.peek() == u16::from(b'#');
+        if tagged {
+            reader.skip();
+        }
+        let id = read_identifier(reader)?;
+        Ok(ArgumentValue::new(if tagged {
+            BiomeOrTag::Tag(id)
+        } else {
+            BiomeOrTag::Biome(id)
+        }))
+    }
+
+    fn list_suggestions(
+        &self,
+        _context: &CommandContext<CommandSource>,
+        mut builder: SuggestionsBuilder,
+    ) -> Result<Suggestions, CommandSyntaxError> {
+        if let Some(entries) = registry_entries("minecraft:worldgen/biome") {
+            suggest_resources(entries.iter().copied(), &mut builder);
+        }
+        Ok(builder.build())
+    }
+
+    fn examples(&self) -> Vec<String> {
+        ["minecraft:plains", "#minecraft:is_forest"]
+            .map(String::from)
+            .to_vec()
+    }
+
+    fn wire(&self) -> Option<ArgumentWire> {
+        Some(ArgumentWire::with_properties(
+            "minecraft:resource_or_tag",
+            encode_identifier("minecraft:worldgen/biome"),
+        ))
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::super::test_support::{failure, value};

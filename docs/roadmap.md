@@ -84,8 +84,10 @@ Items marked v1.x there are the post-v1.0 backlog; the main ones are listed here
   recipe unlocks through the hidden recipe advancements, toasts and chat announcements, the
   trigger call sites and `/advancement`); predicates that need NBT, structures, light or
   player-specific state never match yet. Scoreboards, teams and boss bars exist with team rules
-  in combat, the collision rule and the boss bar save; `execute` lacks `store`, `on`, `summon`
-  and `positioned over/as`; `data`, `clone` and `locate` exist while `item` and `place` do not;
+  in combat, the collision rule and the boss bar save; `execute` has `store`, `on`, `summon`,
+  `positioned over` and the `if`/`unless` conditions Plank can evaluate (`predicate`,
+  `function` and `items` wait for their subsystems); `data`, `clone` and `locate` exist while
+  `item` and `place` do not;
   there are no datapacks; signed command arguments are relayed unsigned.
 - Worlds: old chunks are not blended; the per-player spawn finder and
   `random_sequences.dat` are not used or kept.
