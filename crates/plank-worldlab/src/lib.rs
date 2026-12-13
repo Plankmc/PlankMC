@@ -92,6 +92,7 @@ pub mod edits;
 pub mod entities;
 pub mod interrupt;
 pub mod known;
+pub mod lockstep;
 pub mod mobs;
 pub mod model;
 pub mod net;
