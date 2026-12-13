@@ -1044,8 +1044,6 @@ async fn containers(s: &mut Script<'_>) -> Result<()> {
     close_quietly(s, "Alpha").await?;
 
     // ---- Loot table, then the workstation menus ----------------------
-    // Last: Paper's menu counter moves on where Plank's does not, which shifts every later
-    // window id.
     s.quietly("clear Alpha").await?;
     // A spear in hand (attack_animation stab): the swings viewers see when it opens a chest.
     s.quietly("give Alpha minecraft:wooden_spear 1").await?;
@@ -1054,6 +1052,8 @@ async fn containers(s: &mut Script<'_>) -> Result<()> {
     open(s, "open chest with a spear in hand", "Alpha", CHEST).await?;
     close(s, "close chest with a spear in hand", "Alpha").await?;
     s.quietly("clear Alpha").await?;
+    open(s, "loot table chest", "Alpha", LOOT).await?;
+    close_quietly(s, "Alpha").await?;
     for (label, pos) in [
         ("loot table chest (ancient city)", LOOT_CHEST),
         ("loot table barrel", LOOT_BARREL),
@@ -1072,8 +1072,6 @@ async fn containers(s: &mut Script<'_>) -> Result<()> {
         open(s, label, "Alpha", pos).await?;
         close_quietly(s, "Alpha").await?;
     }
-    open(s, "loot table chest", "Alpha", LOOT).await?;
-    close_quietly(s, "Alpha").await?;
     Ok(())
 }
 
