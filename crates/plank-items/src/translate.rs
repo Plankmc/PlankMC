@@ -20,6 +20,10 @@ use crate::stack::ItemId;
 use crate::wire::{Reader, Wire, Writer};
 
 /// The version whose tables are compiled in as canonical.
+#[allow(
+    clippy::expect_used,
+    reason = "the generated version name is always a supported release"
+)]
 fn canonical() -> GameVersion {
     GameVersion::parse(plank_data::version::NAME)
         .expect("the compiled-in version name is a supported release")
@@ -70,7 +74,10 @@ pub fn optional_stack(bytes: &[u8], from: GameVersion, to: GameVersion) -> Resul
             return Ok(());
         }
         w.var_int(count);
-        item.expect("a non-empty stack has an item").write(w)?;
+        let Some(item) = item else {
+            return Err(Error::invalid("a non-empty stack has an item"));
+        };
+        item.write(w)?;
         patch.write_wire(w)
     })
 }
@@ -190,10 +197,10 @@ mod tests {
     fn shifted(registry: &str) -> (u32, u32) {
         let table = plank_data::translation::registry(registry).expect("a translated registry");
         for (old, new) in table.from_26_3.iter().enumerate() {
-            if let Some(new) = new {
-                if usize::try_from(*new).unwrap() != old {
-                    return (u32::try_from(old).unwrap(), u32::try_from(*new).unwrap());
-                }
+            if let Some(new) = new
+                && usize::try_from(*new).unwrap() != old
+            {
+                return (u32::try_from(old).unwrap(), *new);
             }
         }
         panic!("{registry} has no shifted id");

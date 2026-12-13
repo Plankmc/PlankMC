@@ -17,6 +17,9 @@
 use plank_data::game_version::GameVersion;
 use plank_data::translation;
 
+use std::collections::HashMap;
+use std::sync::{Arc, Mutex};
+
 use crate::packets::play::advancement::{AdvancementUpdate, DisplayInfo, UpdateAdvancements};
 use crate::packets::play::entity::{EquipmentEntry, SetEquipment, entity_data_serializer};
 use crate::packets::play::inventory::{
@@ -30,8 +33,8 @@ use crate::packets::play::recipe::{
 use crate::packets::play::{
     AddEntity, AddTransientBlock, ArgumentParser, BlockEvent, BlockUpdate, CommandNodeKind,
     Commands, EntityDataValue, Explode, LevelChunkWithLight, LevelParticles, OpenScreen,
-    ParticleOptions, RemoveMobEffect, SectionBlockChange, SectionBlocksUpdate, SetEntityData,
-    Sound, SoundEntity, SoundEventRef, StopSound, UpdateMobEffect,
+    ParticleOptions, RemoveEntities, RemoveMobEffect, SectionBlockChange, SectionBlocksUpdate,
+    SetEntityData, Sound, SoundEntity, SoundEventRef, StopSound, UpdateMobEffect,
 };
 use crate::types::{
     DelimitedStack, EncodedItemCost, EncodedStack, EncodedStackTemplate, HolderSet, StackForm,
@@ -105,6 +108,9 @@ pub struct IdTranslator {
     canonical: GameVersion,
     session: GameVersion,
     direction: Direction,
+    /// Canonical entity type name of each entity the session was told about, by runtime id
+    /// (`add_entity`), so `set_entity_data` slots can be remapped per entity type.
+    entities: Arc<Mutex<HashMap<i32, &'static str>>>,
 }
 
 impl IdTranslator {
@@ -121,6 +127,47 @@ impl IdTranslator {
     /// The version of the session this translator serves.
     pub fn session(&self) -> GameVersion {
         self.session
+    }
+
+    /// Records the entity type of an entity the session was told about.
+    fn remember_entity(&self, entity: i32, entity_type: i32) {
+        let Some(name) =
+            translation::entry_name("minecraft:entity_type", self.canonical, entity_type)
+        else {
+            return;
+        };
+        if let Ok(mut entities) = self.entities.lock() {
+            entities.insert(entity, name);
+        }
+    }
+
+    /// Forgets entities the session was told to remove.
+    fn forget_entities(&self, entities: &[VarInt]) {
+        if let Ok(mut known) = self.entities.lock() {
+            for entity in entities {
+                known.remove(&entity.0);
+            }
+        }
+    }
+
+    /// The session's slot index for a canonical synched data slot of `entity`, `None` when the
+    /// session's version has no such slot and the item must be dropped.
+    ///
+    /// An entity the connection never announced (the session's own player) keeps its indices:
+    /// its layout did not change between the releases.
+    fn entity_data_index(&self, entity: i32, index: u8) -> Option<u8> {
+        if self.is_identity() {
+            return Some(index);
+        }
+        let entity = self
+            .entities
+            .lock()
+            .ok()
+            .and_then(|entities| entities.get(&entity).copied());
+        match entity.and_then(translation::entity_data) {
+            Some(table) => table.index(self.source(), index),
+            None => Some(index),
+        }
     }
 
     /// The other version's id for `id` in `registry`, e.g. `minecraft:block`.
@@ -207,10 +254,16 @@ impl IdTranslator {
 pub struct VersionAdapter {
     canonical: GameVersion,
     session: GameVersion,
+    /// Entity type names announced to the session, shared with every translator of the adapter.
+    entities: Arc<Mutex<HashMap<i32, &'static str>>>,
 }
 
 impl VersionAdapter {
     /// An adapter from the compiled-in canonical version to `session`.
+    #[allow(
+        clippy::expect_used,
+        reason = "the generated version name is always a supported release"
+    )]
     pub fn new(session: GameVersion) -> Self {
         let canonical = GameVersion::parse(plank_data::version::NAME)
             .expect("the compiled-in version name is a supported release");
@@ -220,7 +273,11 @@ impl VersionAdapter {
     /// An adapter between two explicit versions (used by the translation tests and by tools
     /// that read another version's data).
     pub fn explicit(canonical: GameVersion, session: GameVersion) -> Self {
-        Self { canonical, session }
+        Self {
+            canonical,
+            session,
+            entities: Arc::default(),
+        }
     }
 
     /// The version whose tables the engine uses.
@@ -244,6 +301,7 @@ impl VersionAdapter {
             canonical: self.canonical,
             session: self.session,
             direction: Direction::ToSession,
+            entities: Arc::clone(&self.entities),
         }
     }
 
@@ -253,6 +311,7 @@ impl VersionAdapter {
             canonical: self.canonical,
             session: self.session,
             direction: Direction::ToCanonical,
+            entities: Arc::clone(&self.entities),
         }
     }
 
@@ -264,7 +323,7 @@ impl VersionAdapter {
         canonical_id: i32,
     ) -> Result<i32, TranslateError> {
         let state = state_name(state);
-        let name = self.packet_name(self.canonical, state, direction, canonical_id)?;
+        let name = Self::packet_name(self.canonical, state, direction, canonical_id)?;
         version_ids::table(self.session.name(), state, direction)
             .and_then(|table| table.id_of(name))
             .ok_or(TranslateError::NoSuchPacket {
@@ -283,7 +342,7 @@ impl VersionAdapter {
         session_id: i32,
     ) -> Result<i32, TranslateError> {
         let state = state_name(state);
-        let name = self.packet_name(self.session, state, direction, session_id)?;
+        let name = Self::packet_name(self.session, state, direction, session_id)?;
         version_ids::table(self.canonical.name(), state, direction)
             .and_then(|table| table.id_of(name))
             .ok_or(TranslateError::NoSuchPacket {
@@ -295,7 +354,6 @@ impl VersionAdapter {
     }
 
     fn packet_name(
-        &self,
         version: GameVersion,
         state: &'static str,
         direction: &'static str,
@@ -338,7 +396,7 @@ impl VersionAdapter {
         } else {
             (self.session, self.canonical)
         };
-        let name = self.packet_name(source, state_name, direction, id)?;
+        let name = Self::packet_name(source, state_name, direction, id)?;
         let target_id = version_ids::table(target.name(), state_name, direction)
             .and_then(|table| table.id_of(name))
             .ok_or(TranslateError::NoSuchPacket {
@@ -470,9 +528,9 @@ impl VersionTranslate for ParticleOptions {
 impl VersionTranslate for EntityDataValue {
     fn translate(&mut self, ids: &IdTranslator) -> Result<(), TranslateError> {
         match self {
-            Self::BlockState(state) => *state = ids.block_state(*state)?,
-            Self::OptionalBlockState(Some(state)) => *state = ids.block_state(*state)?,
-            Self::OptionalBlockState(None) => {}
+            Self::BlockState(state) | Self::OptionalBlockState(Some(state)) => {
+                *state = ids.block_state(*state)?;
+            }
             Self::Particle(particle) => particle.translate(ids)?,
             Self::Particles(particles) => {
                 for particle in particles {
@@ -561,7 +619,20 @@ impl VersionTranslate for AddTransientBlock {
 
 impl VersionTranslate for AddEntity {
     fn translate(&mut self, ids: &IdTranslator) -> Result<(), TranslateError> {
-        self.entity_type.0 = ids.registry("minecraft:entity_type", self.entity_type.0)?;
+        let entity_type = self.entity_type.0;
+        self.entity_type.0 = ids.registry("minecraft:entity_type", entity_type)?;
+        // The body is canonical here (clientbound), so remember the canonical type for the
+        // entity's later set_entity_data slots.
+        if ids.source() == ids.canonical {
+            ids.remember_entity(self.entity_id.0, entity_type);
+        }
+        Ok(())
+    }
+}
+
+impl VersionTranslate for RemoveEntities {
+    fn translate(&mut self, ids: &IdTranslator) -> Result<(), TranslateError> {
+        ids.forget_entities(&self.entity_ids);
         Ok(())
     }
 }
@@ -616,9 +687,22 @@ impl VersionTranslate for OpenScreen {
 
 impl VersionTranslate for SetEntityData {
     fn translate(&mut self, ids: &IdTranslator) -> Result<(), TranslateError> {
-        for item in &mut self.items {
-            item.value.translate(ids)?;
+        if ids.is_identity() {
+            return Ok(());
         }
+        let entity = self.entity_id.0;
+        let mut items = Vec::with_capacity(self.items.len());
+        for mut item in std::mem::take(&mut self.items) {
+            // A slot the session's version has no accessor for is dropped: the client indexes
+            // its accessor array by the wire index, so an unknown index is out of bounds.
+            let Some(index) = ids.entity_data_index(entity, item.index) else {
+                continue;
+            };
+            item.index = index;
+            item.value.translate(ids)?;
+            items.push(item);
+        }
+        self.items = items;
         Ok(())
     }
 }
@@ -1010,7 +1094,7 @@ impl VersionTranslate for SlotDisplay {
 
 impl VersionTranslate for RecipeDisplay {
     fn translate(&mut self, ids: &IdTranslator) -> Result<(), TranslateError> {
-        let mut slots = |displays: &mut [SlotDisplay]| -> Result<(), TranslateError> {
+        let slots = |displays: &mut [SlotDisplay]| -> Result<(), TranslateError> {
             for display in displays {
                 display.translate(ids)?;
             }
@@ -1021,12 +1105,8 @@ impl VersionTranslate for RecipeDisplay {
                 ingredients,
                 result,
                 station,
-            } => {
-                slots(ingredients)?;
-                result.translate(ids)?;
-                station.translate(ids)?;
             }
-            Self::CraftingShaped {
+            | Self::CraftingShaped {
                 ingredients,
                 result,
                 station,
@@ -1157,6 +1237,7 @@ fn translate_payload(
         "play", "clientbound", "minecraft:section_blocks_update" => SectionBlocksUpdate,
         "play", "clientbound", "minecraft:add_transient_block" => AddTransientBlock,
         "play", "clientbound", "minecraft:add_entity" => AddEntity,
+        "play", "clientbound", "minecraft:remove_entities" => RemoveEntities,
         "play", "clientbound", "minecraft:sound" => Sound,
         "play", "clientbound", "minecraft:sound_entity" => SoundEntity,
         "play", "clientbound", "minecraft:stop_sound" => StopSound,
@@ -1187,17 +1268,17 @@ fn translate_payload(
 mod tests {
     use super::*;
     use crate::packets::play::GlobalPos;
-    use crate::{Decode, encode_packet};
+    use crate::{Decode, Packet, encode_packet};
     use plank_types::{BlockPos, Identifier};
 
     /// The first 26.3 id whose 26.4 id differs, `(26.3, 26.4)`.
     fn first_shifted_registry(registry: &str) -> (i32, i32) {
         let table = translation::registry(registry).unwrap();
         for (old, new) in table.from_26_3.iter().enumerate() {
-            if let Some(new) = new {
-                if usize::try_from(*new).unwrap() != old {
-                    return (i32::try_from(old).unwrap(), i32::try_from(*new).unwrap());
-                }
+            if let Some(new) = new
+                && usize::try_from(*new).unwrap() != old
+            {
+                return (i32::try_from(old).unwrap(), i32::try_from(*new).unwrap());
             }
         }
         panic!("{registry} has no shifted id");
@@ -1205,10 +1286,10 @@ mod tests {
 
     fn first_shifted_state() -> (i32, i32) {
         for (old, new) in translation::BLOCK_STATES.from_26_3.iter().enumerate() {
-            if let Some(new) = new {
-                if usize::try_from(*new).unwrap() != old {
-                    return (i32::try_from(old).unwrap(), i32::try_from(*new).unwrap());
-                }
+            if let Some(new) = new
+                && usize::try_from(*new).unwrap() != old
+            {
+                return (i32::try_from(old).unwrap(), i32::try_from(*new).unwrap());
             }
         }
         panic!("no shifted block state");
@@ -1219,25 +1300,85 @@ mod tests {
         VersionAdapter::explicit(GameVersion::V26_3, GameVersion::V26_4)
     }
 
+    /// The bytes of one clientbound play packet as `version` would encode them (the packet's id
+    /// from that version's table, its body from the canonical codec).
+    fn encode_in<P: crate::Packet + Encode>(version: GameVersion, packet: &P) -> Vec<u8> {
+        let canonical = version_ids::table(plank_data::version::NAME, "play", "clientbound")
+            .unwrap()
+            .name_of(P::ID)
+            .unwrap();
+        let id = version_ids::table(version.name(), "play", "clientbound")
+            .unwrap()
+            .id_of(canonical)
+            .unwrap();
+        let mut out = Vec::new();
+        VarInt(id).encode(&mut out).unwrap();
+        packet.encode(&mut out).unwrap();
+        out
+    }
+
+    #[allow(
+        clippy::needless_pass_by_value,
+        reason = "callers pass packet literals for brevity"
+    )]
     fn round_trip<P: VersionTranslate + crate::Packet + Encode + Decode + PartialEq + Clone>(
         packet: P,
     ) -> P {
-        let bytes = encode_packet(&packet).unwrap();
-        let translated = adapter().clientbound(State::Play, &bytes).unwrap();
+        translate_with(&adapter(), &packet)
+    }
+
+    /// Translates one canonical clientbound packet with `adapter` and decodes the result.
+    fn translate_with<P: VersionTranslate + crate::Packet + Encode + Decode + PartialEq>(
+        adapter: &VersionAdapter,
+        packet: &P,
+    ) -> P {
+        let bytes = encode_in(adapter.canonical(), packet);
+        let translated = adapter.clientbound(State::Play, &bytes).unwrap();
         let (id, body) = crate::frame::split_packet_id(&translated).unwrap();
+        let name = version_ids::table(plank_data::version::NAME, "play", "clientbound")
+            .unwrap()
+            .name_of(P::ID)
+            .unwrap();
         assert_eq!(
             id,
-            version_ids::table("26.4", "play", "clientbound")
+            version_ids::table(adapter.session().name(), "play", "clientbound")
                 .unwrap()
-                .id_of(
-                    version_ids::table("26.3", "play", "clientbound")
-                        .unwrap()
-                        .name_of(P::ID)
-                        .unwrap()
-                )
+                .id_of(name)
                 .unwrap()
         );
         decode_exact::<P>(body).unwrap()
+    }
+
+    /// An `add_entity` for `entity` with entity type `entity_type`.
+    fn add_entity(entity: i32, entity_type: i32) -> AddEntity {
+        AddEntity {
+            entity_id: VarInt(entity),
+            uuid: uuid::Uuid::nil(),
+            entity_type: VarInt(entity_type),
+            x: 0.0,
+            y: 0.0,
+            z: 0.0,
+            velocity: crate::types::LpVec3::default(),
+            pitch: 0,
+            yaw: 0,
+            head_yaw: 0,
+            data: VarInt(0),
+        }
+    }
+
+    /// A synched data packet with `(index, value)` items.
+    fn entity_data(entity: i32, items: Vec<(u8, EntityDataValue)>) -> SetEntityData {
+        SetEntityData {
+            entity_id: VarInt(entity),
+            items: items
+                .into_iter()
+                .map(|(index, value)| crate::packets::play::EntityDataItem { index, value })
+                .collect(),
+        }
+    }
+
+    fn entity_type(version: GameVersion, name: &str) -> i32 {
+        registry_id("minecraft:entity_type", version, name).unwrap()
     }
 
     #[test]
@@ -1332,7 +1473,7 @@ mod tests {
             x: 1.0,
             y: 2.0,
             z: 3.0,
-            velocity: Default::default(),
+            velocity: crate::types::LpVec3::default(),
             pitch: 0,
             yaw: 0,
             head_yaw: 0,
@@ -1376,7 +1517,7 @@ mod tests {
         let (old, new) = first_shifted_registry("minecraft:particle_type");
         // Find a shifted particle whose 26.4 id is still a simple particle.
         let packet = LevelParticles::single(ParticleOptions::Simple(old), 0.0, 0.0, 0.0);
-        let bytes = encode_packet(&packet).unwrap();
+        let bytes = encode_in(adapter().canonical(), &packet);
         let translated = adapter().clientbound(State::Play, &bytes).unwrap();
         let (_, body) = crate::frame::split_packet_id(&translated).unwrap();
         let decoded = decode_exact::<LevelParticles>(body).unwrap();
@@ -1453,10 +1594,10 @@ mod tests {
     fn shifted_or_first(registry: &str) -> (i32, i32) {
         let table = translation::registry(registry).unwrap();
         for (old, new) in table.from_26_3.iter().enumerate() {
-            if let Some(new) = new {
-                if usize::try_from(*new).unwrap() != old {
-                    return (i32::try_from(old).unwrap(), i32::try_from(*new).unwrap());
-                }
+            if let Some(new) = new
+                && usize::try_from(*new).unwrap() != old
+            {
+                return (i32::try_from(old).unwrap(), i32::try_from(*new).unwrap());
             }
         }
         (0, 0)
@@ -1541,6 +1682,156 @@ mod tests {
         );
     }
 
+    /// 26.4 inserted a zombie slot, so a zombie villager's later slots moved by one.
+    #[test]
+    fn zombie_villager_data_slots_are_remapped_to_26_4() {
+        let adapter = VersionAdapter::explicit(GameVersion::V26_3, GameVersion::V26_4);
+        let entity = 7;
+        let _ = translate_with(
+            &adapter,
+            &add_entity(
+                entity,
+                entity_type(GameVersion::V26_3, "minecraft:zombie_villager"),
+            ),
+        );
+        let villager = EntityDataValue::VillagerData {
+            kind: 0,
+            profession: 0,
+            level: 3,
+        };
+        let translated = translate_with(
+            &adapter,
+            &entity_data(
+                entity,
+                vec![
+                    (19, EntityDataValue::Boolean(true)),
+                    (20, villager.clone()),
+                    (21, EntityDataValue::Boolean(false)),
+                ],
+            ),
+        );
+        let slots: Vec<(u8, EntityDataValue)> = translated
+            .items
+            .into_iter()
+            .map(|item| (item.index, item.value))
+            .collect();
+        assert_eq!(
+            slots,
+            vec![
+                (20, EntityDataValue::Boolean(true)),
+                (21, villager),
+                (22, EntityDataValue::Boolean(false)),
+            ]
+        );
+    }
+
+    /// The slot 26.4 added has no 26.3 accessor, so it is dropped; the others move back.
+    #[test]
+    fn zombie_villager_data_slots_are_remapped_to_26_3() {
+        let adapter = VersionAdapter::explicit(GameVersion::V26_4, GameVersion::V26_3);
+        let entity = 9;
+        let _ = translate_with(
+            &adapter,
+            &add_entity(
+                entity,
+                entity_type(GameVersion::V26_4, "minecraft:zombie_villager"),
+            ),
+        );
+        let villager = EntityDataValue::VillagerData {
+            kind: 0,
+            profession: 0,
+            level: 1,
+        };
+        assert_eq!(
+            translation::entry_name(
+                "minecraft:entity_type",
+                GameVersion::V26_4,
+                entity_type(GameVersion::V26_4, "minecraft:zombie_villager")
+            ),
+            Some("minecraft:zombie_villager")
+        );
+        assert_eq!(
+            adapter.ids_to_session().entity_data_index(entity, 20),
+            Some(19)
+        );
+        let translated = translate_with(
+            &adapter,
+            &entity_data(
+                entity,
+                vec![
+                    // DATA_FROSTBITE_CONVERSION_ID, new in 26.4.
+                    (19, EntityDataValue::Boolean(true)),
+                    (20, EntityDataValue::Boolean(true)),
+                    (21, villager.clone()),
+                    (22, EntityDataValue::Boolean(false)),
+                ],
+            ),
+        );
+        let slots: Vec<(u8, EntityDataValue)> = translated
+            .items
+            .into_iter()
+            .map(|item| (item.index, item.value))
+            .collect();
+        assert_eq!(
+            slots,
+            vec![
+                (19, EntityDataValue::Boolean(true)),
+                (20, villager),
+                (21, EntityDataValue::Boolean(false)),
+            ]
+        );
+        // A plain zombie has the same 26.4 slot, also dropped for 26.3.
+        let zombie = 10;
+        let _ = translate_with(
+            &adapter,
+            &add_entity(zombie, entity_type(GameVersion::V26_4, "minecraft:zombie")),
+        );
+        let translated = translate_with(
+            &adapter,
+            &entity_data(zombie, vec![(19, EntityDataValue::Boolean(true))]),
+        );
+        assert!(translated.items.is_empty());
+    }
+
+    /// An entity the connection never announced (the session's own player) keeps its slots.
+    #[test]
+    fn unannounced_entity_keeps_its_data_slots() {
+        let translated = round_trip(entity_data(
+            1,
+            vec![
+                (8, EntityDataValue::Float(20.0)),
+                (9, EntityDataValue::Int(3)),
+            ],
+        ));
+        let indices: Vec<u8> = translated.items.iter().map(|item| item.index).collect();
+        assert_eq!(indices, vec![8, 9]);
+    }
+
+    /// Removing an entity forgets its type, so a reused id falls back to identity.
+    #[test]
+    fn removed_entity_forgets_its_type() {
+        let adapter = VersionAdapter::explicit(GameVersion::V26_4, GameVersion::V26_3);
+        let entity = 11;
+        let _ = translate_with(
+            &adapter,
+            &add_entity(
+                entity,
+                entity_type(GameVersion::V26_4, "minecraft:zombie_villager"),
+            ),
+        );
+        let _ = translate_with(
+            &adapter,
+            &RemoveEntities {
+                entity_ids: vec![VarInt(entity)],
+            },
+        );
+        let translated = translate_with(
+            &adapter,
+            &entity_data(entity, vec![(20, EntityDataValue::Boolean(true))]),
+        );
+        assert_eq!(translated.items[0].index, 20);
+    }
+
     fn commands_with(parser: ArgumentParser) -> Commands {
         use crate::packets::play::CommandNode;
         Commands {
@@ -1574,11 +1865,11 @@ mod tests {
 
     /// Translates one parser with `ids`.
     fn translate_argument(
-        ids: IdTranslator,
+        ids: &IdTranslator,
         parser: ArgumentParser,
     ) -> Result<ArgumentParser, TranslateError> {
         let mut parser = parser;
-        translate_command_parser(&mut parser, &ids)?;
+        translate_command_parser(&mut parser, ids)?;
         Ok(parser)
     }
 
@@ -1587,7 +1878,7 @@ mod tests {
         let ids = adapter().ids_to_session();
         // brigadier:string greedy -> minecraft:greedy_string, kind dropped.
         let parser = translate_argument(
-            ids.clone(),
+            &ids,
             ArgumentParser {
                 id: argument_id(GameVersion::V26_3, "brigadier:string"),
                 properties: varint(2),
@@ -1603,7 +1894,7 @@ mod tests {
         // A renamed parser with unchanged properties.
         let properties = vec![0x03, 0, 0, 0, 1, 0, 0, 0, 2];
         let parser = translate_argument(
-            ids.clone(),
+            &ids,
             ArgumentParser {
                 id: argument_id(GameVersion::V26_3, "brigadier:integer"),
                 properties: properties.clone(),
@@ -1623,7 +1914,7 @@ mod tests {
             .encode(&mut identifier)
             .unwrap();
         let parser = translate_argument(
-            ids.clone(),
+            &ids,
             ArgumentParser {
                 id: argument_id(GameVersion::V26_3, "minecraft:resource_key"),
                 properties: identifier,
@@ -1641,7 +1932,7 @@ mod tests {
         let ids = adapter().ids_to_canonical();
         // word -> brigadier:string with kind 0.
         let parser = translate_argument(
-            ids.clone(),
+            &ids,
             ArgumentParser {
                 id: argument_id(GameVersion::V26_4, "minecraft:word"),
                 properties: Vec::new(),
@@ -1656,7 +1947,7 @@ mod tests {
 
         // greedy_string -> kind 2.
         let parser = translate_argument(
-            ids.clone(),
+            &ids,
             ArgumentParser {
                 id: argument_id(GameVersion::V26_4, "minecraft:greedy_string"),
                 properties: Vec::new(),
@@ -1668,7 +1959,7 @@ mod tests {
         // A 26.4-only parser with no LEGACY decision has no 26.3 form.
         assert!(matches!(
             translate_argument(
-                ids.clone(),
+                &ids,
                 ArgumentParser {
                     id: argument_id(GameVersion::V26_4, "minecraft:pattern"),
                     properties: Vec::new(),
@@ -1802,8 +2093,8 @@ mod tests {
         }
     }
 
-    fn translated_chunk(packet: LevelChunkWithLight) -> LevelChunkWithLight {
-        let bytes = encode_packet(&packet).unwrap();
+    fn translated_chunk(packet: &LevelChunkWithLight) -> LevelChunkWithLight {
+        let bytes = encode_in(adapter().canonical(), packet);
         let translated = adapter().clientbound(State::Play, &bytes).unwrap();
         let (_, body) = crate::frame::split_packet_id(&translated).unwrap();
         decode_exact::<LevelChunkWithLight>(body).unwrap()
@@ -1815,7 +2106,7 @@ mod tests {
         let (old_biome, new_biome) = first_shifted_registry("minecraft:worldgen/biome");
         let packet = chunk_packet(section(single(old_state), single(old_biome)));
         assert_eq!(
-            translated_chunk(packet).chunk.sections.0,
+            translated_chunk(&packet).chunk.sections.0,
             section(single(new_state), single(new_biome))
         );
     }
@@ -1825,7 +2116,7 @@ mod tests {
         let (old_state, new_state) = first_shifted_state();
         // Bits 4: 16 values per long, 256 longs for 4096 block entries.
         let packet = chunk_packet(section(indirect(&[0, old_state], 4, 256), single(0)));
-        let translated = translated_chunk(packet);
+        let translated = translated_chunk(&packet);
         assert_eq!(
             translated.chunk.sections.0,
             section(indirect(&[0, new_state], 4, 256), single(0))
@@ -1842,7 +2133,7 @@ mod tests {
         let mut expected = vec![0u64; 1024];
         expected[0] = u64::try_from(new_state).unwrap();
         assert_eq!(
-            translated_chunk(packet).chunk.sections.0,
+            translated_chunk(&packet).chunk.sections.0,
             section(direct(15, &expected), single(0))
         );
     }
@@ -1852,7 +2143,7 @@ mod tests {
         let (old_state, _) = first_shifted_state();
         let packet = chunk_packet(section(single(old_state), single(0)));
         let light = packet.light.clone();
-        assert_eq!(translated_chunk(packet).light, light);
+        assert_eq!(translated_chunk(&packet).light, light);
     }
 
     #[test]
@@ -1861,16 +2152,21 @@ mod tests {
         let packet = crate::packets::play::Disconnect {
             reason: plank_types::TextComponent::text("bye"),
         };
-        let bytes = encode_packet(&packet).unwrap();
-        let translated = adapter().clientbound(State::Play, &bytes).unwrap();
+        let adapter = adapter();
+        let bytes = encode_in(adapter.canonical(), &packet);
+        let translated = adapter.clientbound(State::Play, &bytes).unwrap();
         let (id, body) = crate::frame::split_packet_id(&translated).unwrap();
         let (_, canonical_body) = crate::frame::split_packet_id(&bytes).unwrap();
         assert_eq!(body, canonical_body);
+        let name = version_ids::table(plank_data::version::NAME, "play", "clientbound")
+            .unwrap()
+            .name_of(crate::packets::play::Disconnect::ID)
+            .unwrap();
         assert_eq!(
             id,
-            version_ids::table("26.4", "play", "clientbound")
+            version_ids::table(adapter.session().name(), "play", "clientbound")
                 .unwrap()
-                .id_of("minecraft:disconnect")
+                .id_of(name)
                 .unwrap()
         );
     }
@@ -1924,8 +2220,8 @@ mod tests {
 
     #[test]
     fn entity_data_item_stack_is_translated() {
-        install_items();
         use crate::packets::play::EntityDataItem;
+        install_items();
         let (canonical, session) = canonical_and_session("minecraft:item");
         let packet = SetEntityData {
             entity_id: VarInt(1),
@@ -1976,8 +2272,8 @@ mod tests {
 
     #[test]
     fn recipe_display_translates_every_slot() {
-        install_items();
         use crate::packets::play::recipe::RecipeDisplay;
+        install_items();
         let (canonical, session) = canonical_and_session("minecraft:item");
         let mut display = RecipeDisplay::Stonecutter {
             input: SlotDisplay::Item(canonical),

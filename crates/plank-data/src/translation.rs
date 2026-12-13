@@ -234,6 +234,33 @@ pub static LEGACY: &[LegacyEntry] = &[
     },
 ];
 
+/// One entity type's synched data slot translation (`set_entity_data`).
+///
+/// The wire format carries each value's serializer id and index, and the client assigns a value
+/// to the accessor registered under that index, so a slot whose index moved must be remapped and
+/// a slot the other version has no accessor for must be dropped (an unknown index is out of
+/// bounds on the client, not ignored). Slots are matched by field name.
+#[derive(Debug)]
+pub struct EntityDataTranslation {
+    /// Entity type registry name, e.g. `minecraft:zombie_villager`.
+    pub entity: &'static str,
+    /// 26.4 slot index -> 26.3 slot index; `None` when 26.3 has no such slot.
+    pub to_26_3: &'static [Option<u8>],
+    /// 26.3 slot index -> 26.4 slot index; `None` when 26.4 has no such slot.
+    pub from_26_3: &'static [Option<u8>],
+}
+
+impl EntityDataTranslation {
+    /// The slot index in the other version's layout of `index`, read from `from`'s layout.
+    pub fn index(&self, from: GameVersion, index: u8) -> Option<u8> {
+        let table = match from {
+            GameVersion::V26_3 => self.from_26_3,
+            GameVersion::V26_4 => self.to_26_3,
+        };
+        table.get(usize::from(index)).copied().flatten()
+    }
+}
+
 /// The block state space of both versions, matched by block name and property values.
 #[derive(Debug)]
 pub struct StateTranslation {
@@ -265,14 +292,23 @@ impl StateTranslation {
 #[path = "generated/translations.rs"]
 mod generated;
 
-pub use generated::{BLOCK_STATES, REGISTRIES};
+pub use generated::{BLOCK_STATES, ENTITY_DATA, REGISTRIES};
 
 /// The translation of registry `name`, e.g. `minecraft:block`.
 pub fn registry(name: &str) -> Option<&'static RegistryTranslation> {
     REGISTRIES.iter().find(|registry| registry.registry == name)
 }
 
+/// The synched data slot translation of entity type `name`, e.g. `minecraft:zombie_villager`.
+pub fn entity_data(name: &str) -> Option<&'static EntityDataTranslation> {
+    ENTITY_DATA.iter().find(|entity| entity.entity == name)
+}
+
 /// The version whose tables are compiled in as canonical.
+#[allow(
+    clippy::expect_used,
+    reason = "the generated version name is always a supported release"
+)]
 fn compiled_in() -> GameVersion {
     GameVersion::parse(crate::version::NAME)
         .expect("the compiled-in version name is a supported release")
@@ -479,5 +515,67 @@ mod tests {
         // Air is state 0 in both versions.
         assert_eq!(BLOCK_STATES.to_26_3(0), Some(0));
         assert_eq!(BLOCK_STATES.from_26_3(0), Some(0));
+    }
+
+    /// A slot both versions have maps both ways to the same slot.
+    #[test]
+    fn every_shared_entity_data_slot_round_trips() {
+        for entity in ENTITY_DATA {
+            for (new, old) in entity.to_26_3.iter().enumerate() {
+                let Some(old) = old else { continue };
+                assert_eq!(
+                    entity.from_26_3.get(usize::from(*old)).copied().flatten(),
+                    Some(u8::try_from(new).unwrap()),
+                    "{}",
+                    entity.entity
+                );
+            }
+            for (old, new) in entity.from_26_3.iter().enumerate() {
+                let Some(new) = new else { continue };
+                assert_eq!(
+                    entity.to_26_3.get(usize::from(*new)).copied().flatten(),
+                    Some(u8::try_from(old).unwrap()),
+                    "{}",
+                    entity.entity
+                );
+            }
+        }
+    }
+
+    /// 26.4 inserted a zombie slot, so the zombie villager's slots moved by one; every other
+    /// entity type kept its indices.
+    #[test]
+    fn entity_data_shift_is_the_zombie_villager() {
+        let villager = entity_data("minecraft:zombie_villager").unwrap();
+        // DATA_FROSTBITE_CONVERSION_ID has no 26.3 accessor.
+        assert_eq!(villager.index(GameVersion::V26_4, 19), None);
+        assert_eq!(villager.index(GameVersion::V26_4, 20), Some(19));
+        assert_eq!(villager.index(GameVersion::V26_4, 21), Some(20));
+        assert_eq!(villager.index(GameVersion::V26_4, 22), Some(21));
+        assert_eq!(villager.index(GameVersion::V26_3, 19), Some(20));
+        assert_eq!(villager.index(GameVersion::V26_3, 20), Some(21));
+        assert_eq!(villager.index(GameVersion::V26_3, 21), Some(22));
+
+        let zombie = entity_data("minecraft:zombie").unwrap();
+        assert_eq!(zombie.index(GameVersion::V26_4, 19), None);
+        assert_eq!(zombie.index(GameVersion::V26_4, 18), Some(18));
+
+        for entity in ENTITY_DATA {
+            if entity.entity == "minecraft:zombie_villager" {
+                continue;
+            }
+            for (new, old) in entity.to_26_3.iter().enumerate() {
+                if let Some(old) = old {
+                    assert_eq!(usize::from(*old), new, "{}", entity.entity);
+                }
+            }
+        }
+
+        // Every entity type of the registry has a table.
+        let registry = crate::registry::static_registry("minecraft:entity_type").unwrap();
+        for id in 0..registry.len() {
+            let name = registry.entry(u32::try_from(id).unwrap()).unwrap();
+            assert!(entity_data(name).is_some(), "{name}");
+        }
     }
 }
