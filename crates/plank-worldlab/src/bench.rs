@@ -260,6 +260,7 @@ impl BenchScenario {
                     s.walk_length = num(0)?;
                     s.walk_speed = num(1)?;
                 }
+                "spacing" => s.spacing = i32::try_from(int(0)?)?,
                 "wanderers" => {
                     s.wanderers = u32::try_from(int(0)?)?;
                     s.wander_species = words[1..].iter().map(|w| full_id(w)).collect();

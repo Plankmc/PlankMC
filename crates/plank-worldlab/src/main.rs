@@ -59,7 +59,7 @@ use plank_worldlab::spawning::{self, SpawnScenario, SpawningOptions};
 use plank_worldlab::ticks::{self, Scenario, TicksOptions};
 use plank_worldlab::util::{self, parse_chunk_coord, parse_column, parse_dimension_arg};
 use plank_worldlab::{
-    bench, chunkgen, disk, dump, footprint, interrupt, net, paper, plank_source, run, stats,
+    bench, chunkgen, disk, dump, footprint, interrupt, load, net, paper, plank_source, run, stats,
 };
 
 /// Generate worlds with Plank and Paper 26.3 and compare them chunk by chunk.
@@ -94,6 +94,8 @@ enum Command {
     /// Run a tick scenario (strict builds, one trigger, N frozen tick steps) on Paper and
     /// Plank and compare the saved worlds, scheduled tick lists included (M9).
     Ticks(TicksArgs),
+    /// Measure tick time under a scaled redstone/entity contraption on a running server (RCON).
+    Load(LoadArgs),
     /// Run an entity scenario (falling blocks, TNT craters, or players at real time) on Paper
     /// and Plank and compare the saved worlds, entity chunks included (M10).
     Entities(EntitiesArgs),
@@ -668,6 +670,40 @@ struct TicksArgs {
 }
 
 #[derive(Debug, Args)]
+struct LoadArgs {
+    /// The scenario file (format: `crates/plank-worldlab/README.md`, "ticks").
+    #[arg(long)]
+    scenario: PathBuf,
+    /// RCON address of the running server.
+    #[arg(long, default_value = "127.0.0.1:25575")]
+    rcon: std::net::SocketAddr,
+    /// RCON password.
+    #[arg(long)]
+    rcon_password: String,
+    /// The server's process id (its CPU time and resident set are read from /proc).
+    #[arg(long)]
+    pid: Option<u32>,
+    /// Server label kept in the result: plank, paper or vanilla.
+    #[arg(long)]
+    server: String,
+    /// Machine label.
+    #[arg(long)]
+    machine: String,
+    /// Repetition within a block.
+    #[arg(long, default_value_t = 1)]
+    rep: u32,
+    /// Game ticks per `/tick query` sample.
+    #[arg(long, default_value_t = 100)]
+    window: u32,
+    /// Seconds of frozen settling after the builds, before the window.
+    #[arg(long, default_value_t = 5)]
+    warmup: u32,
+    /// Result file.
+    #[arg(long)]
+    out: PathBuf,
+}
+
+#[derive(Debug, Args)]
 struct MobsArgs {
     /// The scenario file (format: the module documentation of `mobs.rs`); required unless merging.
     #[arg(long)]
@@ -1033,6 +1069,24 @@ fn run_ticks(args: TicksArgs) -> Result<ExitCode> {
     finish(&report, &out)
 }
 
+fn run_load(args: LoadArgs) -> Result<ExitCode> {
+    let scenario = Scenario::load(&args.scenario)?;
+    let options = load::LoadOptions {
+        scenario,
+        rcon: args.rcon,
+        password: args.rcon_password,
+        pid: args.pid,
+        server: args.server,
+        machine: args.machine,
+        rep: args.rep,
+        window: args.window,
+        warmup: args.warmup,
+        out: args.out,
+    };
+    load::run(&options)?;
+    Ok(ExitCode::SUCCESS)
+}
+
 fn run_entities(args: EntitiesArgs) -> Result<ExitCode> {
     let scenario = EntityScenario::load(&args.scenario)?;
     let out = args.out.unwrap_or_else(util::default_run_dir);
@@ -1153,6 +1207,7 @@ fn execute(command: Command) -> Result<ExitCode> {
         Command::RelightDisk(args) => relight_disk(args),
         Command::Edits(args) => run_edits(args),
         Command::Ticks(args) => run_ticks(args),
+        Command::Load(args) => run_load(args),
         Command::Entities(args) => run_entities(args),
         Command::Mobs(args) => run_mobs(args),
         Command::Spawning(args) => run_spawning(args),
