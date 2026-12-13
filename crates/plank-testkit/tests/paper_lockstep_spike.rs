@@ -401,8 +401,16 @@ fn plank_pasture_dump(seed: i64) -> String {
     let mut world = MemoryWorld::new();
     let grass = plank_data::blocks::default_state("minecraft:grass_block").unwrap();
     let fence = plank_data::blocks::default_state("minecraft:oak_fence").unwrap();
+    // The superflat layers: bedrock, two dirt, grass (y -64 to -61). Candidates of a random
+    // stroll that fall inside the ground are valid (the block below is not air), so a thin
+    // floor changes which positions are accepted and how many strolls start.
+    let bedrock = plank_data::blocks::default_state("minecraft:bedrock").unwrap();
+    let dirt = plank_data::blocks::default_state("minecraft:dirt").unwrap();
     for x in -16..16 {
         for z in -16..16 {
+            world.put(BlockPos::new(x, PASTURE_Y - 4, z), bedrock);
+            world.put(BlockPos::new(x, PASTURE_Y - 3, z), dirt);
+            world.put(BlockPos::new(x, PASTURE_Y - 2, z), dirt);
             world.put(BlockPos::new(x, PASTURE_Y - 1, z), grass);
         }
     }
@@ -464,7 +472,7 @@ fn plank_pasture_dump(seed: i64) -> String {
     for record in 1..=TICKS {
         world.step(1);
         plank_dump_world(&world, record, &mut labels, &mut out);
-        if (5..=9).contains(&record) {
+        if (6..=8).contains(&record) {
             plank_trace_ai(&world, record, &labels);
         }
     }
