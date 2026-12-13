@@ -1,48 +1,62 @@
-//! `/place feature` (level 2; vanilla `PlaceCommand`).
+//! `/place feature|jigsaw|structure|template` (level 2; vanilla `PlaceCommand`).
 //!
-//! `feature <id> [pos]` places the configured feature `id` at `pos` (the source position when
-//! absent) through the level's `FeaturePlacer` port, the way gameplay places trees. The
-//! three-by-three chunks around the position must be loaded (`argument.pos.unloaded`).
-//! Success is `commands.place.feature.success` (the id, the coordinates), broadcast to ops;
-//! a feature that places nothing is `commands.place.feature.failed`.
+//! * `feature <id> [pos]`: a configured feature through the level's `FeaturePlacer` port,
+//!   after checking the 3x3 chunks around the position are loaded.
+//! * `structure <id> [pos]`: the structure's start generated at the chunk of the position
+//!   (the world generator's structure registry), then its pieces placed chunk by chunk.
+//! * `jigsaw <pool> <target> <max_depth> [pos]`: a jigsaw structure grown from `pool`
+//!   anchored on the jigsaw named `target`, placed piece by piece.
+//! * `template <id> [pos] [rotation] [mirror] [integrity] [seed]`: a structure template from
+//!   the built-in template loader, with vanilla's rotation (`none`, `clockwise_90`, `180`,
+//!   `counterclockwise_90`), mirror (`none`, `left_right`, `front_back`), integrity and
+//!   placement seed.
 //!
-//! `jigsaw`, `structure` and `template` need the world generator's structure registry, the
-//! template manager and a live world inside the generator, which the `ChunkGenerator` port
-//! does not expose; they are not registered (see `docs/known-differences.md`).
+//! The three world-writing kinds go through the `ChunkGenerator` port's placement methods
+//! with a [`PlaceLevel`] over the live level: writes are applied with their update flags,
+//! changed block entities and scheduled ticks are replayed, and spawned entities are summoned
+//! afterwards. Every kind checks its registry id and reports vanilla's messages.
 
-use plank_brigadier::{Requirement, argument, literal};
+use std::sync::Arc;
+
+use plank_brigadier::{
+    CommandSyntaxError, Requirement, argument, arguments::float_range, arguments::get_integer,
+    arguments::integer, arguments::integer_range, literal,
+};
+use plank_game::loot::random::RandomSource;
 use plank_game::world::BlockWorld;
 use plank_game::world::features::FeatureRandom;
+use plank_game::world::flags::{UPDATE_LIMIT, UpdateFlags};
+use plank_game::world::ticks::{TickKind, TickPriority, schedule_tick};
+use plank_nbt::{Compound, Tag};
+use plank_ports::PlaceLevel;
 use plank_types::text::TranslationArg;
-use plank_types::{BlockPos, TextComponent};
+use plank_types::{BlockPos, ChunkPos, Identifier, TextComponent, Vec3};
+use plank_world::Chunk;
 
+use crate::game::ServerState;
+use crate::game::block_world::LevelBlocks;
 use crate::game::commands::arguments::{
-    BlockPosArgument, ResourceKeyArgument, ResourceRef, command_error as arg_error, text_arg,
+    BlockPosArgument, FeatureArgument, IdentifierArgument, ResourceKeyArgument, ResourceRef,
+    TemplateMirrorArgument, TemplateRotationArgument, command_error, suggest_resources, text_arg,
 };
 use crate::game::commands::{
-    BuilderExt, CommandOutcome, CommandRegistry, Context, Exec, command_error_key,
+    Builder, BuilderExt, CommandOutcome, CommandRegistry, Context, Exec, command_error_key,
+    command_error_key_with,
 };
 
 /// `Commands.LEVEL_GAMEMASTERS`.
 const LEVEL: u8 = 2;
 
 pub(super) fn register(registry: &mut CommandRegistry) {
-    let Ok(features) = plank_types::Identifier::minecraft("worldgen/feature") else {
-        return;
-    };
-    let pos = argument("pos", BlockPosArgument).runs(registry, |context, exec| {
-        let pos = super::setblock::loaded_block_pos(context, exec, "pos")?;
-        place_feature(context, exec, pos)
-    });
-    let feature = argument("feature", ResourceKeyArgument::new(features))
-        .runs(registry, |context, exec| {
-            let pos = source_pos(exec);
-            place_feature(context, exec, pos)
-        })
-        .then(pos);
-    let node = literal("place")
-        .requires(Requirement::Level(LEVEL))
-        .then(literal("feature").then(feature));
+    let mut node = literal("place").requires(Requirement::Level(LEVEL));
+    if let Ok(id) = Identifier::minecraft("worldgen/structure") {
+        node = node.then(literal("structure").then(structure_tree(registry, id)));
+    }
+    if let Ok(id) = Identifier::minecraft("worldgen/template_pool") {
+        node = node.then(literal("jigsaw").then(jigsaw_tree(registry, id)));
+    }
+    node = node.then(literal("feature").then(feature_tree(registry)));
+    node = node.then(literal("template").then(template_tree(registry)));
     registry.register(node);
 }
 
@@ -57,15 +71,29 @@ fn source_pos(exec: &Exec<'_>) -> BlockPos {
     )
 }
 
+// =============================================================================================
+// feature
+// =============================================================================================
+
+fn feature_tree(registry: &mut CommandRegistry) -> Builder {
+    let pos = argument("pos", BlockPosArgument).runs(registry, |context, exec| {
+        let pos = super::setblock::loaded_block_pos(context, exec, "pos")?;
+        place_feature(context, exec, pos)
+    });
+    argument("feature", FeatureArgument)
+        .runs(registry, |context, exec| {
+            let pos = source_pos(exec);
+            place_feature(context, exec, pos)
+        })
+        .then(pos)
+}
+
 fn place_feature(context: &Context, exec: &mut Exec<'_>, pos: BlockPos) -> CommandOutcome {
     let id = context.argument::<ResourceRef>("feature")?.id.clone();
     if plank_data::worldgen::feature(id.as_str()).is_none() {
-        return Err(arg_error(
-            "argument.resource_or_id.no_such_element",
-            vec![
-                text_arg(id.to_string()),
-                text_arg("minecraft:worldgen/feature".to_owned()),
-            ],
+        return Err(no_such_element(
+            id.to_string(),
+            "minecraft:worldgen/feature",
         ));
     }
     let mut world = exec.state().level_blocks();
@@ -73,7 +101,7 @@ fn place_feature(context: &Context, exec: &mut Exec<'_>, pos: BlockPos) -> Comma
     for dx in -1..=1 {
         for dz in -1..=1 {
             if world
-                .chunk_at(plank_types::ChunkPos::new(chunk.x + dx, chunk.z + dz))
+                .chunk_at(ChunkPos::new(chunk.x + dx, chunk.z + dz))
                 .is_none()
             {
                 return Err(BlockPosArgument::not_loaded());
@@ -101,6 +129,383 @@ fn place_feature(context: &Context, exec: &mut Exec<'_>, pos: BlockPos) -> Comma
         true,
     );
     Ok(1.into())
+}
+
+// =============================================================================================
+// structure
+// =============================================================================================
+
+fn structure_tree(registry: &mut CommandRegistry, registry_id: Identifier) -> Builder {
+    let pos = argument("pos", BlockPosArgument).runs(registry, |context, exec| {
+        let pos = super::setblock::loaded_block_pos(context, exec, "pos")?;
+        place_structure(context, exec, pos)
+    });
+    argument("structure", ResourceKeyArgument::new(registry_id))
+        .runs(registry, |context, exec| {
+            let pos = source_pos(exec);
+            place_structure(context, exec, pos)
+        })
+        .then(pos)
+}
+
+fn place_structure(context: &Context, exec: &mut Exec<'_>, pos: BlockPos) -> CommandOutcome {
+    let id = context.argument::<ResourceRef>("structure")?.id.clone();
+    if plank_data::worldgen::structure(id.as_str()).is_none() {
+        return Err(no_such_element(
+            id.to_string(),
+            "minecraft:worldgen/structure",
+        ));
+    }
+    let generator = Arc::clone(&exec.state().world.generator);
+    let (placed, entities) = {
+        let mut level = CommandLevel::new(exec.state());
+        let placed = generator.place_structure(id.as_str(), pos, &mut level);
+        let entities = std::mem::take(&mut level.entities);
+        let random = level.random.clone();
+        drop(level);
+        exec.state().block_changes.context.random = random;
+        (placed, entities)
+    };
+    spawn_entities(exec.state(), entities);
+    if !placed {
+        return Err(command_error_key(
+            "commands.place.structure.failed",
+            Vec::new(),
+        ));
+    }
+    exec.success(
+        TextComponent::translatable_with(
+            "commands.place.structure.success",
+            vec![
+                TranslationArg::Component(TextComponent::text(id.to_string())),
+                TranslationArg::Int(pos.x),
+                TranslationArg::Int(pos.y),
+                TranslationArg::Int(pos.z),
+            ],
+        ),
+        true,
+    );
+    Ok(1.into())
+}
+
+// =============================================================================================
+// jigsaw
+// =============================================================================================
+
+fn jigsaw_tree(registry: &mut CommandRegistry, pool_id: Identifier) -> Builder {
+    let position = argument("position", BlockPosArgument).runs(registry, |context, exec| {
+        let pos = super::setblock::loaded_block_pos(context, exec, "position")?;
+        place_jigsaw(context, exec, pos)
+    });
+    let max_depth = argument("max_depth", integer_range(1, 20))
+        .runs(registry, |context, exec| {
+            let pos = source_pos(exec);
+            place_jigsaw(context, exec, pos)
+        })
+        .then(position);
+    let target = argument("target", IdentifierArgument).then(max_depth);
+    argument("pool", ResourceKeyArgument::new(pool_id)).then(target)
+}
+
+fn place_jigsaw(context: &Context, exec: &mut Exec<'_>, pos: BlockPos) -> CommandOutcome {
+    let pool = context.argument::<ResourceRef>("pool")?.id.clone();
+    let target = context.argument::<Identifier>("target")?.clone();
+    let max_depth = get_integer(context, "max_depth")?;
+    if plank_data::worldgen::template_pool(pool.as_str()).is_none() {
+        return Err(no_such_element(
+            pool.to_string(),
+            "minecraft:worldgen/template_pool",
+        ));
+    }
+    let generator = Arc::clone(&exec.state().world.generator);
+    let (placed, entities) = {
+        let mut level = CommandLevel::new(exec.state());
+        let placed =
+            generator.place_jigsaw(pool.as_str(), target.as_str(), max_depth, pos, &mut level);
+        let entities = std::mem::take(&mut level.entities);
+        let random = level.random.clone();
+        drop(level);
+        exec.state().block_changes.context.random = random;
+        (placed, entities)
+    };
+    spawn_entities(exec.state(), entities);
+    if !placed {
+        return Err(command_error_key(
+            "commands.place.jigsaw.failed",
+            Vec::new(),
+        ));
+    }
+    exec.success(
+        TextComponent::translatable_with(
+            "commands.place.jigsaw.success",
+            vec![
+                TranslationArg::Int(pos.x),
+                TranslationArg::Int(pos.y),
+                TranslationArg::Int(pos.z),
+            ],
+        ),
+        true,
+    );
+    Ok(1.into())
+}
+
+// =============================================================================================
+// template
+// =============================================================================================
+
+fn template_tree(registry: &mut CommandRegistry) -> Builder {
+    let strict = literal("strict").runs(registry, |context, exec| {
+        let pos = source_pos(exec);
+        place_template(context, exec, pos, true)
+    });
+    let seed = argument("seed", integer())
+        .runs(registry, |context, exec| {
+            let pos = source_pos(exec);
+            place_template(context, exec, pos, false)
+        })
+        .then(strict);
+    let integrity = argument("integrity", float_range(0.0, 1.0))
+        .runs(registry, |context, exec| {
+            let pos = source_pos(exec);
+            place_template(context, exec, pos, false)
+        })
+        .then(seed);
+    let mirror = argument("mirror", TemplateMirrorArgument)
+        .runs(registry, |context, exec| {
+            let pos = source_pos(exec);
+            place_template(context, exec, pos, false)
+        })
+        .then(integrity);
+    let rotation = argument("rotation", TemplateRotationArgument)
+        .runs(registry, |context, exec| {
+            let pos = source_pos(exec);
+            place_template(context, exec, pos, false)
+        })
+        .then(mirror);
+    let pos = argument("pos", BlockPosArgument).runs(registry, |context, exec| {
+        let pos = super::setblock::loaded_block_pos(context, exec, "pos")?;
+        place_template(context, exec, pos, false)
+    });
+    let with_pos = pos.then(rotation);
+    argument("template", IdentifierArgument)
+        .suggests(|_context, mut builder| {
+            suggest_resources(plank_data::worldgen::structure_template_ids(), &mut builder);
+            Ok(builder.build())
+        })
+        .runs(registry, |context, exec| {
+            let pos = source_pos(exec);
+            place_template(context, exec, pos, false)
+        })
+        .then(with_pos)
+}
+
+fn rotation_code(context: &Context) -> u8 {
+    context.argument::<u8>("rotation").copied().unwrap_or(0)
+}
+
+/// The mirror argument as the port's code.
+fn mirror_code(context: &Context) -> u8 {
+    context.argument::<u8>("mirror").copied().unwrap_or(0)
+}
+
+fn place_template(
+    context: &Context,
+    exec: &mut Exec<'_>,
+    pos: BlockPos,
+    strict: bool,
+) -> CommandOutcome {
+    let id = context.argument::<Identifier>("template")?.clone();
+    if plank_data::worldgen::structure_template(id.as_str()).is_none() {
+        return Err(command_error_key_with(
+            "commands.place.template.invalid",
+            vec![TranslationArg::Component(TextComponent::text(
+                id.to_string(),
+            ))],
+        ));
+    }
+    let rotation = rotation_code(context);
+    let mirror = mirror_code(context);
+    let integrity = context
+        .argument::<f32>("integrity")
+        .map_or(1.0, |value| *value);
+    let seed = context
+        .argument::<i32>("seed")
+        .map_or(0, |value| i64::from(*value));
+    let generator = Arc::clone(&exec.state().world.generator);
+    let (placed, entities) = {
+        let mut level = CommandLevel::new(exec.state());
+        let placed = generator.place_template(
+            id.as_str(),
+            pos,
+            rotation,
+            mirror,
+            integrity,
+            seed,
+            strict,
+            &mut level,
+        );
+        let entities = std::mem::take(&mut level.entities);
+        let random = level.random.clone();
+        drop(level);
+        exec.state().block_changes.context.random = random;
+        (placed, entities)
+    };
+    spawn_entities(exec.state(), entities);
+    if !placed {
+        return Err(command_error_key(
+            "commands.place.template.failed",
+            Vec::new(),
+        ));
+    }
+    exec.success(
+        TextComponent::translatable_with(
+            "commands.place.template.success",
+            vec![
+                TranslationArg::Component(TextComponent::text(id.to_string())),
+                TranslationArg::Int(pos.x),
+                TranslationArg::Int(pos.y),
+                TranslationArg::Int(pos.z),
+            ],
+        ),
+        true,
+    );
+    Ok(1.into())
+}
+
+/// `commands.place.<kind>.invalid`-style registry error (see `argument.resource_or_id`).
+fn no_such_element(id: String, registry: &str) -> CommandSyntaxError {
+    command_error(
+        "argument.resource_or_id.no_such_element",
+        vec![text_arg(id), text_arg(registry.to_owned())],
+    )
+}
+
+// =============================================================================================
+// The live level
+// =============================================================================================
+
+/// The live level a `/place` writes through: the loaded chunks of the current level, the
+/// level random, and the entities the world-generation code spawns.
+struct CommandLevel<'a> {
+    world: LevelBlocks<'a>,
+    random: plank_game::loot::random::LegacyRandom,
+    entities: Vec<Compound>,
+    seed: i64,
+    zoom_seed: i64,
+    sea_level: i32,
+}
+
+impl<'a> CommandLevel<'a> {
+    fn new(state: &'a mut ServerState) -> Self {
+        let random = state.block_changes.context.random.clone();
+        let zoom_seed = state.block_changes.context.environment.biome_zoom_seed;
+        let sea_level = state.block_changes.context.environment.sea_level;
+        let seed = state.world.level_state.seed();
+        let world = state.level_blocks();
+        Self {
+            world,
+            random,
+            entities: Vec::new(),
+            seed,
+            zoom_seed,
+            sea_level,
+        }
+    }
+}
+
+impl PlaceLevel for CommandLevel<'_> {
+    fn chunk(&mut self, pos: ChunkPos) -> Option<Chunk> {
+        self.world.chunk_at(pos).cloned()
+    }
+
+    fn set_block(&mut self, pos: BlockPos, state: u16, flags: u32) -> bool {
+        self.world
+            .set_block(pos, state, UpdateFlags(flags), UPDATE_LIMIT)
+    }
+
+    fn set_block_entity(&mut self, pos: BlockPos, nbt: Compound) {
+        if let Some(entity) = self.world.block_entity_mut(pos) {
+            entity.nbt = nbt;
+        }
+    }
+
+    fn add_entity(&mut self, nbt: Compound) {
+        self.entities.push(nbt);
+    }
+
+    fn schedule_block_tick(&mut self, pos: BlockPos, block: u32, delay: i32) {
+        schedule_tick(
+            &mut self.world,
+            TickKind::Block,
+            pos,
+            block,
+            delay,
+            TickPriority::Normal,
+        );
+    }
+
+    fn schedule_fluid_tick(&mut self, pos: BlockPos, fluid: u32, delay: i32) {
+        schedule_tick(
+            &mut self.world,
+            TickKind::Fluid,
+            pos,
+            fluid,
+            delay,
+            TickPriority::Normal,
+        );
+    }
+
+    fn min_y(&self) -> i32 {
+        self.world.min_y()
+    }
+
+    fn height(&self) -> i32 {
+        self.world.height()
+    }
+
+    fn sea_level(&self) -> i32 {
+        self.sea_level
+    }
+
+    fn biome_zoom_seed(&self) -> i64 {
+        self.zoom_seed
+    }
+
+    fn seed(&self) -> i64 {
+        self.seed
+    }
+
+    fn next_random(&mut self) -> i64 {
+        self.random.next_long()
+    }
+}
+
+/// Spawns the entities world generation asked for (after the level borrow ended).
+fn spawn_entities(state: &mut ServerState, entities: Vec<Compound>) {
+    for nbt in entities {
+        let Some(type_name) = nbt.string("id").map(str::to_owned) else {
+            continue;
+        };
+        let pos = entity_pos(&nbt).unwrap_or(Vec3::ZERO);
+        let _spawned = state.summon_entity(&type_name, pos, Some(&nbt));
+    }
+}
+
+/// The `Pos` list of an entity compound.
+fn entity_pos(nbt: &Compound) -> Option<Vec3> {
+    let values: Vec<f64> = nbt
+        .list("Pos")?
+        .iter()
+        .filter_map(|tag| match tag {
+            Tag::Double(value) => Some(*value),
+            Tag::Float(value) => Some(f64::from(*value)),
+            _ => None,
+        })
+        .collect();
+    let [x, y, z, ..] = values.as_slice() else {
+        return None;
+    };
+    Some(Vec3::new(*x, *y, *z))
 }
 
 #[cfg(test)]
@@ -176,5 +581,25 @@ mod tests {
         let mut server = server();
         server.run("place feature minecraft:oak");
         assert_eq!(server.only_key(), "commands.place.feature.failed");
+    }
+
+    #[test]
+    fn unknown_registry_ids_fail_before_placing() {
+        let mut server = server();
+        server.run("place structure minecraft:nope");
+        assert_eq!(server.only_key(), "argument.resource_or_id.no_such_element");
+        server.run("place jigsaw minecraft:nope minecraft:empty 1");
+        assert_eq!(server.only_key(), "argument.resource_or_id.no_such_element");
+        server.run("place template minecraft:nope");
+        assert_eq!(server.only_key(), "commands.place.template.invalid");
+    }
+
+    #[test]
+    fn invalid_rotation_and_mirror_are_refused() {
+        let mut server = server();
+        server.run("place template minecraft:igloo/bottom 0 -60 0 upside_down");
+        assert_eq!(server.only_key(), "argument.enum.invalid");
+        server.run("place template minecraft:igloo/bottom 0 -60 0 none backwards");
+        assert_eq!(server.only_key(), "argument.enum.invalid");
     }
 }

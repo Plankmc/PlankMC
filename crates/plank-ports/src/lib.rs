@@ -366,6 +366,84 @@ pub trait ChunkGenerator: Send + Sync {
         let _ = (biomes, origin, radius, horizontal, vertical);
         None
     }
+
+    /// `/place structure`: generates `structure` (a `minecraft:worldgen/structure` id) at
+    /// the chunk of `pos` and places its pieces into `level`. False when the structure is
+    /// unknown or has no generator, or its start is invalid. The default knows no
+    /// structures.
+    fn place_structure(&self, structure: &str, pos: BlockPos, level: &mut dyn PlaceLevel) -> bool {
+        let _ = (structure, pos, level);
+        false
+    }
+
+    /// `/place jigsaw`: generates a jigsaw structure from `pool` toward `target` with at
+    /// most `max_depth` expansions at `pos`. False when nothing was generated. The default
+    /// knows no template pools.
+    fn place_jigsaw(
+        &self,
+        pool: &str,
+        target: &str,
+        max_depth: i32,
+        pos: BlockPos,
+        level: &mut dyn PlaceLevel,
+    ) -> bool {
+        let _ = (pool, target, max_depth, pos, level);
+        false
+    }
+
+    /// `/place template`: places the structure template `template` at `pos`, with
+    /// `rotation` (0 none, 1 clockwise 90, 2 180, 3 counterclockwise 90), `mirror` (0 none,
+    /// 1 left-right, 2 front-back), `integrity`, `seed` and `strict` shape updates. False
+    /// when the template is missing. The default knows no templates.
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "one call of vanilla's placeTemplate"
+    )]
+    fn place_template(
+        &self,
+        template: &str,
+        pos: BlockPos,
+        rotation: u8,
+        mirror: u8,
+        integrity: f32,
+        seed: i64,
+        strict: bool,
+        level: &mut dyn PlaceLevel,
+    ) -> bool {
+        let _ = (
+            template, pos, rotation, mirror, integrity, seed, strict, level,
+        );
+        false
+    }
+}
+
+/// A live level as a world-generation action (`/place`) reads and writes it: the server's
+/// level adapter implements it over the loaded chunks of the level.
+pub trait PlaceLevel {
+    /// A copy of the loaded chunk at `pos`, or `None` when it is not loaded.
+    fn chunk(&mut self, pos: ChunkPos) -> Option<Chunk>;
+    /// Writes `state` at `pos` with the update `flags`; whether the level took the write.
+    fn set_block(&mut self, pos: BlockPos, state: u16, flags: u32) -> bool;
+    /// Replaces the block entity at `pos` with `nbt`.
+    fn set_block_entity(&mut self, pos: BlockPos, nbt: plank_nbt::Compound);
+    /// Spawns an entity from its saved NBT.
+    fn add_entity(&mut self, nbt: plank_nbt::Compound);
+    /// Schedules a block tick of `block` at `pos` after `delay` ticks.
+    fn schedule_block_tick(&mut self, pos: BlockPos, block: u32, delay: i32);
+    /// Schedules a fluid tick of `fluid` at `pos` after `delay` ticks.
+    fn schedule_fluid_tick(&mut self, pos: BlockPos, fluid: u32, delay: i32);
+    /// The level's bottom Y.
+    fn min_y(&self) -> i32;
+    /// The level's height.
+    fn height(&self) -> i32;
+    /// The level's sea level.
+    fn sea_level(&self) -> i32;
+    /// The level's biome zoom seed.
+    fn biome_zoom_seed(&self) -> i64;
+    /// The world seed.
+    fn seed(&self) -> i64;
+    /// The level random's next long (the decoration draws).
+    fn next_random(&mut self) -> i64;
 }
 
 /// A seeded generation-region random: the algorithm the noise settings select and its state.

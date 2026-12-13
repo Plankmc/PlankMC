@@ -267,6 +267,23 @@ impl<'a> FeatureLevel<'a> {
         self
     }
 
+    /// Placement that records every accepted write into `writes` with its flags while
+    /// keeping the proto chunks' block entities (a command's `/place`, unlike the tree
+    /// capture of [`FeatureLevel::live`]): the biome zoom uses `zoom_seed` and
+    /// `level.getRandom()` is `region_random`.
+    #[must_use]
+    pub fn recording(
+        mut self,
+        writes: &'a mut Vec<(BlockPos, u16, u32)>,
+        zoom_seed: i64,
+        region_random: crate::random::Random,
+    ) -> Self {
+        self.writes = Some(writes);
+        self.zoom_seed = zoom_seed;
+        self.region_random = region_random;
+        self
+    }
+
     /// Reads the light and fire facts of dimension type `name` (its sky light and its
     /// `infiniburn` tag), as features in a level of that dimension do: without sky light,
     /// every block reads sky light 0. Unknown names keep the overworld's.

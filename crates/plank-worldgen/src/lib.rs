@@ -40,7 +40,7 @@ use std::sync::Arc;
 
 use plank_data::dimension::{DimensionType, dimension_type};
 use plank_data::{blocks, registry};
-use plank_ports::{ChunkGenerator, FlatSettings};
+use plank_ports::{ChunkGenerator, FlatSettings, PlaceLevel};
 use plank_types::{BlockPos, ChunkPos, Identifier};
 use plank_world::{Chunk, HeightmapKind};
 
@@ -427,6 +427,69 @@ impl ChunkGenerator for FlatGenerator {
         if let Some(world) = &self.world {
             world.set_facts(facts);
         }
+    }
+
+    fn place_structure(&self, structure: &str, pos: BlockPos, level: &mut dyn PlaceLevel) -> bool {
+        let Some(world) = &self.world else {
+            return false;
+        };
+        crate::pipeline::place_structure_in(
+            world.structure_registry(),
+            world.structure_env(),
+            structure,
+            pos,
+            level,
+        )
+    }
+
+    fn place_jigsaw(
+        &self,
+        pool: &str,
+        target: &str,
+        max_depth: i32,
+        pos: BlockPos,
+        level: &mut dyn PlaceLevel,
+    ) -> bool {
+        let Some(world) = &self.world else {
+            return false;
+        };
+        crate::structure::jigsaw::place_jigsaw(
+            &world.structure_env(),
+            level,
+            pool,
+            target,
+            max_depth,
+            pos,
+        )
+    }
+
+    fn place_template(
+        &self,
+        template: &str,
+        pos: BlockPos,
+        rotation: u8,
+        mirror: u8,
+        integrity: f32,
+        seed: i64,
+        strict: bool,
+        level: &mut dyn PlaceLevel,
+    ) -> bool {
+        use crate::structure::types::{Mirror, Rotation};
+
+        let rotation = match rotation {
+            1 => Rotation::Clockwise90,
+            2 => Rotation::Clockwise180,
+            3 => Rotation::Counterclockwise90,
+            _ => Rotation::None,
+        };
+        let mirror = match mirror {
+            1 => Mirror::LeftRight,
+            2 => Mirror::FrontBack,
+            _ => Mirror::None,
+        };
+        crate::pipeline::place_template_in(
+            level, template, pos, rotation, mirror, integrity, seed, strict,
+        )
     }
 }
 
