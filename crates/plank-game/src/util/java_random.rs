@@ -7,8 +7,8 @@ pub struct JavaRandom {
     seed: i64,
     /// The second value of the last Gaussian pair (`MarsagliaPolarGaussian`).
     next_next_gaussian: Option<f64>,
-    /// `nextDouble` multiplies by vanilla's float literal `1.110223E-16F` instead of 2^-53
-    /// (Paper's shared entity random is a `BitRandomSource`). Off by default: see the known
+    /// `nextDouble` is `(long) * 1.110223E-16F` in float arithmetic, as `BitRandomSource` does
+    /// (Paper's shared entity random), instead of `java.util.Random`'s exact 2^-53 scaling. Off by default: see the known
     /// differences ("Shared entity random precision"); the lockstep test mode turns it on.
     float_double: bool,
 }
@@ -81,11 +81,16 @@ impl JavaRandom {
         let low = i64::from(self.next(27));
         // 53 bits are exact in a double.
         #[allow(clippy::cast_precision_loss)]
-        let combined = ((high << 27) + low) as f64;
+        let combined = (high << 27) + low;
         if self.float_double {
-            return combined * f64::from(1.110_223e-16_f32);
+            // `long * float` is a float multiplication in Java: the product is rounded to
+            // 24 bits and then widened.
+            #[allow(clippy::cast_precision_loss)]
+            let product = combined as f32 * 1.110_223e-16_f32;
+            return f64::from(product);
         }
-        let value = combined * (1.0 / (1_i64 << 53) as f64);
+        #[allow(clippy::cast_precision_loss)]
+        let value = combined as f64 * (1.0 / (1_i64 << 53) as f64);
         value
     }
 

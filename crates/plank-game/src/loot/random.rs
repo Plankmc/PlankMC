@@ -244,6 +244,9 @@ impl RandomSource for Xoroshiro {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LegacyRandom {
     seed: u64,
+    /// `nextDouble` in float arithmetic (`long * 1.110223E-16F`), as `BitRandomSource` does;
+    /// see [`LegacyRandom::with_float_double`].
+    float_double: bool,
 }
 
 const LCG_MULTIPLIER: u64 = 0x5_DEEC_E66D;
@@ -254,7 +257,18 @@ impl LegacyRandom {
     pub const fn new(seed: i64) -> Self {
         Self {
             seed: (seed.cast_unsigned() ^ LCG_MULTIPLIER) & LCG_MASK,
+            float_double: false,
         }
+    }
+
+    /// The same generator with `nextDouble` computed as Java does for `BitRandomSource`:
+    /// `(long) * 1.110223E-16F` is a float multiplication, so the value has float precision.
+    /// Off by default (the global behaviour is the double product, see known differences);
+    /// the lockstep test mode turns it on.
+    #[must_use]
+    pub const fn with_float_double(mut self) -> Self {
+        self.float_double = true;
+        self
     }
 
     /// The 48-bit state, for the lockstep dump.
@@ -312,6 +326,11 @@ impl RandomSource for LegacyRandom {
     fn next_double(&mut self) -> f64 {
         let upper = i64::from(self.next(26));
         let lower = i64::from(self.next(27));
+        if self.float_double {
+            #[allow(clippy::cast_precision_loss)]
+            let product = ((upper << 27) + lower) as f32 * 1.110_223e-16_f32;
+            return f64::from(product);
+        }
         // 53 bits are exact in a double.
         #[allow(clippy::cast_precision_loss)]
         let combined = ((upper << 27) + lower) as f64;

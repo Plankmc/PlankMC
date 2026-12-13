@@ -322,7 +322,8 @@ impl MemoryWorld {
         self.spawning_chunk_shuffle = spawning_chunks;
         self.context.entity_random =
             crate::util::java_random::JavaRandom::new(seed).with_float_double();
-        self.context.random = crate::loot::random::LegacyRandom::new(seed);
+        self.context.random =
+            crate::loot::random::LegacyRandom::new(seed).with_float_double();
         self.context.tick_random = super::random::SimpleRandom::new(seed);
     }
 
