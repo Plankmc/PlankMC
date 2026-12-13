@@ -1020,6 +1020,47 @@ spawner in a closed room: events, first event, bursts, intervals). Since M11c1 e
 other world lab modes it runs once at milestone close, sharded by scenario; a smoke is
 `--runs 1 --seconds 60`.
 
+### Fast labs: sprint pace, cached Paper runs, early stop
+
+A ten-run lab of a four-minute scenario takes tens of minutes at real time. Four options cut that
+without weakening what is compared (the orchestration script lives outside the repository; the
+options of the binary are in the crate README):
+
+* **Sprint pace** (`worldlab mobs|spawning --pace sprint`). After the setup the game is frozen
+  and each interval runs as `/tick sprint <ticks>` (vanilla semantics, which Plank implements:
+  the sprint unfreezes the game, runs the ticks without waiting and returns to the frozen state),
+  so a snapshot sees one exact game tick on both servers. Snapshots sit on the game-time grid
+  `g0 + k * interval` in both paces. All metrics are on game ticks. `perf.tps` (and with it the
+  tick-rate test) is wall-clock by nature: it is not derived in sprint mode, so a lab that must
+  judge Plank's speed runs in real time. A scenario with a wall-clock driver (a `trade` line in
+  `mobs`, a `walk` line in `spawning`) cannot sprint and runs in real time with a line saying so.
+  Shard files record the pace and a merge refuses to mix paces.
+* **Paper result cache.** Paper's runs do not depend on Plank, so the orchestrator keeps Paper's
+  per-run shard files keyed by the scenario file, the game-seconds override, the Paper build, the
+  pace and a hash of the harness (the `plank-worldlab`, `plank-testkit`, `plank-protocol` and
+  `plank-nbt` sources, `docker/paper` and the toolchain pin); the runs are numbered `1..N` (a
+  run's randoms are not seeded, so the run number is the only seed). A lab then only runs Plank,
+  and `worldlab ... merge --paper-cached` accepts Paper's shards of another Plank build. A miss
+  runs Paper as usual and fills the cache; a refresh flag forces that. The cache is all or
+  nothing per run set, because shards of one fill share one build identity. Paper and Plank are
+  no longer interleaved on the same machine, which matters only for wall-clock metrics: a cached
+  real-time lab says so in its summary.
+* **Incremental builds.** The orchestrator keeps one source dir, cargo target dir and registry
+  cache per branch or worktree name and rewrites only the files that differ, so a rebuild after a
+  small change is incremental; two builds of one name are serialised and names never share a
+  target dir (concurrent builds in one target dir corrupt it).
+* **Fewer runs.** A scenario whose metrics are exact may declare `runs 1` (with fewer than three
+  runs only the floors judge, see the README). Early stop runs the first half of the runs
+  (at least three) and stops when that is already DIFFERENT; otherwise it runs the rest. The rule
+  never shortens an EQUAL verdict: EQUAL is only declared with all the runs, so the lab keeps
+  its power. An early DIFFERENT is a screening result (the comparison at half the runs can
+  false-alarm slightly more often than at full size, and it costs a re-run when it does); it
+  names the runs it used.
+
+Sprint pace was validated by comparing a server's sprinted runs with its real-time runs of the
+same scenario through the lab's own comparator (see the commit log of this feature for the
+scenarios and results); any scenario where they differ must stay in real time.
+
 Usage details: `crates/plank-worldlab/README.md`. The crate's Docker integration tests run with
 `cargo nextest run -p plank-worldlab --features docker`.
 

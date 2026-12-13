@@ -146,7 +146,7 @@ use crate::mobs::{RunMetrics, Tolerances, compare_metrics};
 use crate::model::{ChunkCoord, NormalizedWorld};
 use crate::report::{NamedDiff, RunReport, StageInfo};
 use crate::settings::{DiffOptions, LevelType, PaperGenOptions, PaperOptions, PregenStrategy};
-use crate::shard::{self, Header, Selection, Shard};
+use crate::shard::{self, Header, Pace, Selection, Shard};
 use crate::ticks::Weather;
 
 /// The most runs per server.
@@ -449,6 +449,15 @@ fn label(word: &str, line: usize) -> Result<String> {
 }
 
 impl SpawnScenario {
+    /// Why the scenario cannot run in [`Pace::Sprint`]: the players' `walk` is paced in
+    /// wall-clock time, so a sprinted game would see them walk a fraction of the line.
+    #[must_use]
+    pub fn sprint_blocker(&self) -> Option<&'static str> {
+        self.walk
+            .is_some()
+            .then_some("a `walk` line paces the players in wall-clock time")
+    }
+
     /// Reads and parses a scenario file; the name defaults to the file stem.
     pub fn load(path: &Path) -> Result<Self> {
         let text = std::fs::read_to_string(path)
@@ -1268,6 +1277,9 @@ pub struct RunData {
     pub tps: f64,
     /// Refused commands.
     pub failures: Vec<String>,
+    /// The run was sprinted (`/tick sprint`): `tps` says nothing about the server's speed and no
+    /// `perf.tps` is derived.
+    pub sprinted: bool,
 }
 
 /// Every entity of the region files in `dir`.
@@ -1334,6 +1346,9 @@ pub struct SpawningOptions {
     pub plank_bin: Option<PathBuf>,
     /// Which servers and runs this process executes (see [`crate::shard`]).
     pub selection: Selection,
+    /// How game time advances. [`Pace::Sprint`] is real time for a scenario that cannot sprint
+    /// ([`SpawnScenario::sprint_blocker`]).
+    pub pace: Pace,
 }
 
 /// The `plank` binary next to this executable, built with cargo when it is not there.
@@ -1398,6 +1413,13 @@ pub fn run_spawning(options: &SpawningOptions, known: &KnownDifferences) -> Resu
     let selection = &options.selection;
     let range = selection.runs(runs)?;
     let (fingerprint, build) = (shard::fingerprint(scenario), shard::build_id());
+    let pace = match (options.pace, scenario.sprint_blocker()) {
+        (Pace::Sprint, Some(why)) => {
+            println!("[spawning] {}: runs in real time, it cannot sprint: {why}", scenario.name);
+            Pace::Realtime
+        }
+        (pace, _) => pace,
+    };
     for run in range {
         for (slot, server) in [Server::Paper, Server::Plank].into_iter().enumerate() {
             let label = server.label();
@@ -1409,7 +1431,7 @@ pub fn run_spawning(options: &SpawningOptions, known: &KnownDifferences) -> Resu
                 scenario.name
             );
             let began = Instant::now();
-            let data = run_side(server, scenario, &plan, &out, &plank_bin, seconds, &runtime)
+            let data = run_side(server, scenario, &plan, &out, &plank_bin, seconds, pace, &runtime)
                 .with_context(|| format!("run {run} on {label}"))?;
             report.stages.push(StageInfo {
                 name: format!("{label} run {run}"),
@@ -1441,6 +1463,7 @@ pub fn run_spawning(options: &SpawningOptions, known: &KnownDifferences) -> Resu
                         seconds,
                         view_distance: 0,
                         build: build.clone(),
+                        pace,
                         server: label.to_owned(),
                         run,
                         wall: began.elapsed().as_secs_f64(),
@@ -1497,6 +1520,7 @@ pub fn merge_spawning(
     out: &Path,
     diff: &DiffOptions,
     known: &KnownDifferences,
+    paper_cached: bool,
 ) -> Result<(RunReport, String)> {
     let fingerprint = shard::fingerprint(scenario);
     shard::merge_report(
@@ -1506,6 +1530,7 @@ pub fn merge_spawning(
             scenario: &fingerprint,
             tolerances: &scenario.tolerances,
             out,
+            paper_cached,
         },
         dirs,
         diff,
@@ -1527,6 +1552,7 @@ fn run_side(
     out: &Path,
     plank_bin: &Path,
     seconds: u32,
+    pace: Pace,
     runtime: &tokio::runtime::Runtime,
 ) -> Result<RunData> {
     let bench_plan = BenchPlan {
@@ -1547,7 +1573,7 @@ fn run_side(
         }
     };
     let result = measure(
-        &running, addr, &mut rcon, scenario, plan, &run_dir, seconds, runtime,
+        &running, addr, &mut rcon, scenario, plan, &run_dir, seconds, pace, runtime,
     );
     running.stop(Some(&mut rcon));
     result.map_err(|e| match (server, std::fs::read_to_string(run_dir.join("plank/stdout.log"))) {
@@ -1573,8 +1599,10 @@ fn measure(
     plan: &SpawnPlan,
     run_dir: &Path,
     seconds: u32,
+    pace: Pace,
     runtime: &tokio::runtime::Runtime,
 ) -> Result<RunData> {
+    let sprint = pace == Pace::Sprint;
     rcon.set_timeout(Duration::from_secs(120))?;
     let mut data = RunData::default();
     for command in scenario.settings_commands() {
@@ -1624,6 +1652,12 @@ fn measure(
             control.walk.store(true, Ordering::Relaxed);
         }
     }
+    if sprint {
+        // From here the game only runs inside a sprint, so a snapshot is of one exact tick.
+        let reply = rcon.command("tick freeze")?;
+        ensure!(!refused(&reply), "`tick freeze` answered `{}`", reply.trim());
+        data.sprinted = true;
+    }
     let g0 = game_time(rcon)?;
     let started = Instant::now();
     let (mut at_done, mut every_done) = (0, vec![0; scenario.every.len()]);
@@ -1657,14 +1691,39 @@ fn measure(
         }
         // Wait for the next snapshot's game time (about 50 ms per tick).
         let target = g0 + i64::from(scenario.snapshot) * 20 * (data.snaps.len() as i64);
+        if sprint && g < target {
+            let command = format!("tick sprint {}", target - g);
+            let reply = rcon.command(&command)?;
+            ensure!(!refused(&reply), "`{command}` answered `{}`", reply.trim());
+        }
+        let deadline = Instant::now() + SPRINT_TIMEOUT;
         loop {
             g = game_time(rcon)?;
             if g >= target {
                 break;
             }
             check_bots(&mut handles)?;
-            let wait = ((target - g) as u64 * 45).clamp(20, 1000);
+            ensure!(
+                !sprint || Instant::now() < deadline,
+                "a sprint to game tick {target} did not finish in time (game time {g})"
+            );
+            let wait = if sprint {
+                20
+            } else {
+                ((target - g) as u64 * 45).clamp(20, 1000)
+            };
             std::thread::sleep(Duration::from_millis(wait));
+        }
+        if sprint {
+            // Frozen again once the game time stops: the snapshot must see no more ticks.
+            loop {
+                std::thread::sleep(Duration::from_millis(60));
+                let again = game_time(rcon)?;
+                if again == g {
+                    break;
+                }
+                g = again;
+            }
         }
     }
     data.tps = (g - g0) as f64 / started.elapsed().as_secs_f64();
@@ -1673,6 +1732,9 @@ fn measure(
     }
     Ok(data)
 }
+
+/// The longest a sprint to the next snapshot may take, in wall-clock time.
+const SPRINT_TIMEOUT: Duration = Duration::from_secs(600);
 
 /// Sends every stand's player to its stand in the scenario's dimension. The clients join at the
 /// world spawn, which a server may or may not take in that dimension, and a selector by name
@@ -1795,7 +1857,9 @@ pub fn is_slime_chunk(seed: i64, cx: i32, cz: i32) -> bool {
 #[allow(clippy::too_many_lines, reason = "one block per mode")]
 pub fn derive(scenario: &SpawnScenario, plan: &SpawnPlan, data: &RunData) -> RunMetrics {
     let mut m = RunMetrics::default();
-    m.scalars.insert("perf.tps".to_owned(), data.tps);
+    if !data.sprinted {
+        m.scalars.insert("perf.tps".to_owned(), data.tps);
+    }
     let end = data.snaps.last().map_or(0.0, |s| s.t);
     match scenario.mode {
         Mode::Natural => natural(scenario, plan, data, &mut m),
@@ -2355,6 +2419,7 @@ count_floor 5
             ],
             tps: 20.0,
             failures: Vec::new(),
+            sprinted: false,
         };
         let m = derive(&s, &plan(), &data);
         // The pillager (not simulated) counts toward the monster census, not the simulated
@@ -2427,6 +2492,7 @@ count_floor 5
             ],
             tps: 20.0,
             failures: Vec::new(),
+            sprinted: false,
         };
         let m = derive(&s, &plan(), &data);
         assert_eq!(m.scalars["band.near.survivors"], 1.0);
@@ -2462,6 +2528,7 @@ count_floor 5
             ],
             tps: 20.0,
             failures: Vec::new(),
+            sprinted: false,
         };
         let m = derive(&s, &plan(), &data);
         assert_eq!(m.scalars["spawner.events"], 2.0);
