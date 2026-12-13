@@ -70,9 +70,7 @@ impl Walk {
             reason = "tick counts stay far below 2^52"
         )]
         let travelled = ticks as f64 * self.speed;
-        let offset = if !self.ping_pong {
-            travelled
-        } else {
+        let offset = if self.ping_pong {
             if self.length <= 0.0 {
                 return self.start;
             }
@@ -83,6 +81,8 @@ impl Walk {
             } else {
                 period - phase
             }
+        } else {
+            travelled
         };
         [
             x + offset * self.direction[0],
