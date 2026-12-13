@@ -291,7 +291,7 @@ fn style_from_network(input: &mut &[u8]) -> Result<Style, DecodeError> {
 }
 
 /// `minecraft:set_objective`.
-#[derive(Debug, Clone, PartialEq, Eq, Encode, Decode, Packet)]
+#[derive(Debug, Clone, PartialEq, Eq, Packet)]
 #[packet(id = cb::SET_OBJECTIVE)]
 pub struct SetObjective {
     /// The objective name.
@@ -304,6 +304,51 @@ pub struct SetObjective {
     pub render_type: Option<RenderType>,
     /// The default number format (add and change); `None` is vanilla's absent format.
     pub number_format: Option<NumberFormat>,
+}
+
+impl Encode for SetObjective {
+    fn encode(&self, out: &mut Vec<u8>) -> Result<(), EncodeError> {
+        self.name.encode(out)?;
+        self.mode.encode(out)?;
+        // Remove carries nothing after the mode; add and change carry the display name,
+        // the render type and the optional number format (no presence byte before the first
+        // two).
+        if matches!(self.mode, ObjectiveMode::Add | ObjectiveMode::Change) {
+            self.display_name
+                .as_ref()
+                .ok_or(EncodeError::InvalidValue("set_objective display name"))?
+                .encode(out)?;
+            self.render_type
+                .ok_or(EncodeError::InvalidValue("set_objective render type"))?
+                .encode(out)?;
+            self.number_format.encode(out)?;
+        }
+        Ok(())
+    }
+}
+
+impl Decode for SetObjective {
+    fn decode(input: &mut &[u8]) -> Result<Self, DecodeError> {
+        let name = String::decode(input)?;
+        let mode = ObjectiveMode::decode(input)?;
+        let (display_name, render_type, number_format) =
+            if matches!(mode, ObjectiveMode::Add | ObjectiveMode::Change) {
+                (
+                    Some(TextComponent::decode(input)?),
+                    Some(RenderType::decode(input)?),
+                    Option::<NumberFormat>::decode(input)?,
+                )
+            } else {
+                (None, None, None)
+            };
+        Ok(Self {
+            name,
+            mode,
+            display_name,
+            render_type,
+            number_format,
+        })
+    }
 }
 
 /// `minecraft:set_score`.
@@ -510,11 +555,33 @@ mod tests {
         let bytes = encode_packet(&packet).unwrap();
         let mut expected = vec![u8::try_from(cb::SET_OBJECTIVE).unwrap(), 3];
         expected.extend_from_slice(b"obj");
-        // Mode 0, then the optional display name (present), the component, the optional
-        // render type (present, hearts) and the optional number format (absent).
-        expected.extend_from_slice(&[0, 1, 8, 0, 3, b'O', b'b', b'j', 1, 1, 0]);
+        // Mode 0, then the display name (no presence byte), the render type (a VarInt, hearts)
+        // and the optional number format (absent).
+        expected.extend_from_slice(&[0, 8, 0, 3, b'O', b'b', b'j', 1, 0]);
         assert_eq!(bytes, expected);
         assert_eq!(decode_exact::<SetObjective>(&bytes[1..]).unwrap(), packet);
+
+        // Remove carries only the name and the mode.
+        let remove = SetObjective {
+            name: "obj".into(),
+            mode: ObjectiveMode::Remove,
+            display_name: None,
+            render_type: None,
+            number_format: None,
+        };
+        let bytes = encode_packet(&remove).unwrap();
+        assert_eq!(
+            bytes,
+            [
+                u8::try_from(cb::SET_OBJECTIVE).unwrap(),
+                3,
+                b'o',
+                b'b',
+                b'j',
+                1
+            ]
+        );
+        assert_eq!(decode_exact::<SetObjective>(&bytes[1..]).unwrap(), remove);
     }
 
     #[test]

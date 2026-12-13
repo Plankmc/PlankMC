@@ -170,6 +170,7 @@ fn summarize(report: &Path, version: &str, strict: bool) -> Result<()> {
     let mut seen: BTreeMap<(String, i64), (u64, u64, u64, u64)> = BTreeMap::new();
     let mut names: BTreeMap<(String, i64), String> = BTreeMap::new();
     let mut failures = Vec::new();
+    let mut warned = Vec::new();
     for line in text.lines().filter(|line| !line.trim().is_empty()) {
         let entry: Value =
             serde_json::from_str(line).with_context(|| format!("report line {line}"))?;
@@ -186,6 +187,9 @@ fn summarize(report: &Path, version: &str, strict: bool) -> Result<()> {
         }
         if errors > 0 {
             failures.push((state.clone(), id, entry["first_error"].clone()));
+        }
+        if warnings > 0 {
+            warned.push((state.clone(), id, entry["first_warning"].clone()));
         }
     }
 
@@ -259,6 +263,17 @@ fn summarize(report: &Path, version: &str, strict: bool) -> Result<()> {
                 error["message"].as_str().unwrap_or("?")
             )?;
             if let Some(hex) = error["hex"].as_str() {
+                writeln!(std::io::stdout(), "    first example: {hex}")?;
+            }
+        }
+        for (state, id, warning) in &warned {
+            writeln!(
+                std::io::stdout(),
+                "  WARNED: {state} {id} {}: {}",
+                labels.get(&(state.clone(), *id)).map_or("", String::as_str),
+                warning["message"].as_str().unwrap_or("?")
+            )?;
+            if let Some(hex) = warning["hex"].as_str() {
                 writeln!(std::io::stdout(), "    first example: {hex}")?;
             }
         }
