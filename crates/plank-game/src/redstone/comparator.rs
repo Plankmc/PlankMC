@@ -105,8 +105,17 @@ pub fn input_signal(world: &mut dyn BlockWorld, state: u16, pos: BlockPos) -> i3
     } else if signal < MAX_SIGNAL && behaviour.is_conductor(world.as_dyn(), behind, input) {
         let further = relative(input, facing);
         let far = world.state(further);
-        if behaviour.has_analog_output(far) {
-            signal = analog_towards(world, far, further, facing.opposite());
+        // v1.0: the one item frame facing the way the comparator does (`getItemFrame`).
+        let frame = crate::entity::static_entity::hanging::frame_signal(
+            world.as_dyn(),
+            further,
+            facing as i32,
+        );
+        let analog = behaviour
+            .has_analog_output(far)
+            .then(|| analog_towards(world, far, further, facing.opposite()));
+        if let Some(best) = frame.into_iter().chain(analog).max() {
+            signal = best;
         }
     }
     signal

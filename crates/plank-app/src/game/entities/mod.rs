@@ -58,7 +58,7 @@ mod orb;
 mod player_port;
 mod projectile_view;
 mod pufferfish;
-mod static_view;
+pub(super) mod static_view;
 mod summon;
 mod vehicle_view;
 
@@ -828,6 +828,31 @@ impl ServerState {
         // M11a: the mobs' `detectEquipmentUpdates` of their living tick.
         if self.tick_rate.runs_normally() {
             self.detect_mob_equipment();
+            self.detect_stand_equipment();
+        }
+    }
+
+    /// v1.0: `detectEquipmentUpdates` of every ticking armor stand.
+    fn detect_stand_equipment(&mut self) {
+        let store = &self.block_changes.context.entities;
+        let ids: Vec<i32> = store
+            .iter()
+            .filter(|e| matches!(e.kind, EntityKind::Static(_)))
+            .map(Entity::id)
+            .filter(|id| store.visibility(*id) == Some(Visibility::Ticking))
+            .collect();
+        for id in ids {
+            let Some(packet) = self
+                .block_changes
+                .context
+                .entities
+                .get_mut(id)
+                .and_then(static_view::equipment_changes)
+            else {
+                continue;
+            };
+            self.tracking
+                .send_to_entity_viewers(id, &packet, &mut self.players);
         }
     }
 

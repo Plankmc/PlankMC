@@ -21,7 +21,7 @@
 //! generic view.
 
 use bytes::Bytes;
-use plank_game::entity::static_entity::{StaticEntity, StaticValue};
+use plank_game::entity::static_entity::{StaticEntity, StaticKind, StaticValue};
 use plank_game::entity::{Entity, EntityKind};
 use plank_items::ItemStack;
 use plank_items::components::equippable::EquipmentSlot;
@@ -69,6 +69,37 @@ pub(super) fn view(entity: &Entity) -> Option<EntityView> {
         .map(|block| Vec3::new(f64::from(block.x), f64::from(block.y), f64::from(block.z)));
     view.pairing.dirty_on_add = true;
     view.pairing.data_before_move = kind.is_item_frame();
+    // v1.0: a frame's item and rotation, a painting's variant and a stand's flags and poses
+    // change after the pairing: the tracker compares every value (the defaults too) with the
+    // last update's, so a value that reverts to its default is sent.
+    if matches!(
+        kind,
+        StaticKind::ItemFrame
+            | StaticKind::GlowItemFrame
+            | StaticKind::Painting
+            | StaticKind::ArmorStand
+    ) {
+        view.pairing.kind_values = Some(
+            stored
+                .all_values(base.type_id)
+                .into_iter()
+                .filter_map(|(index, value)| {
+                    Some(EntityDataItem {
+                        index,
+                        value: wire_value(value)?,
+                    })
+                })
+                .collect(),
+        );
+    }
+    if kind.is_item_frame()
+        && let (Some(item), Some(rotation)) = (
+            plank_game::entity::data::index(base.type_id, "DATA_ITEM"),
+            plank_game::entity::data::index(base.type_id, "DATA_ROTATION"),
+        )
+    {
+        view.pairing.kind_links.push((rotation, item));
+    }
     if let Some(map) = stored.attributes(base.type_id) {
         view.pairing.add_attributes(base.id, &map);
     }
@@ -148,7 +179,10 @@ const fn slot_ordinal(slot: EquipmentSlot) -> u8 {
 
 /// The pairing's `set_equipment` of a living entity: its non-empty slots in slot order;
 /// `None` without any.
-fn equipment_packet(entity_id: i32, equipment: &[(EquipmentSlot, ItemStack)]) -> Option<Bytes> {
+pub(in crate::game) fn equipment_packet(
+    entity_id: i32,
+    equipment: &[(EquipmentSlot, ItemStack)],
+) -> Option<Bytes> {
     if equipment.is_empty() {
         return None;
     }
@@ -162,6 +196,46 @@ fn equipment_packet(entity_id: i32, equipment: &[(EquipmentSlot, ItemStack)]) ->
             })
             .collect(),
     })
+}
+
+/// `detectEquipmentUpdates` of the armor stand `entity`: the `set_equipment` of every slot that
+/// differs from the last stacks seen (emptied ones included), which become the current ones;
+/// `None` when nothing changed. The first call only takes the current equipment (the pairing
+/// sent it).
+pub(super) fn equipment_changes(entity: &mut Entity) -> Option<Bytes> {
+    let id = entity.base.id;
+    let EntityKind::Static(stored) = &entity.kind else {
+        return None;
+    };
+    if stored.kind() != Some(plank_game::entity::static_entity::StaticKind::ArmorStand) {
+        return None;
+    }
+    let current = stored.equipment();
+    let Some(last) = entity.base.last_equipment.replace(current.clone()) else {
+        return None;
+    };
+    let stack_in = |list: &[(EquipmentSlot, ItemStack)], slot: EquipmentSlot| {
+        list.iter()
+            .find(|(s, _)| *s == slot)
+            .map(|(_, stack)| stack.clone())
+            .unwrap_or_default()
+    };
+    let slots = [
+        EquipmentSlot::Mainhand,
+        EquipmentSlot::Offhand,
+        EquipmentSlot::Feet,
+        EquipmentSlot::Legs,
+        EquipmentSlot::Chest,
+        EquipmentSlot::Head,
+        EquipmentSlot::Body,
+        EquipmentSlot::Saddle,
+    ];
+    let changed: Vec<(EquipmentSlot, ItemStack)> = slots
+        .into_iter()
+        .filter(|&slot| stack_in(&current, slot) != stack_in(&last, slot))
+        .map(|slot| (slot, stack_in(&current, slot)))
+        .collect();
+    equipment_packet(id, &changed)
 }
 
 #[cfg(test)]

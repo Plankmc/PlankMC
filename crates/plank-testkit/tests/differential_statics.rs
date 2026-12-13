@@ -1,0 +1,247 @@
+//! v1.0: item frames, paintings and armor stands against a throwaway Paper 26.3.
+//!
+//! The scenarios share the lab of [`crate::differential_mobs`]: each one is a script run on
+//! Paper and, beside it, on an in-process Plank, producing the same kind of text (what Alpha
+//! received, normalised), and the texts must be equal. Anything a random decides is masked.
+//!
+//! * [`frame_use`]: a frame placed from its item on a wall, filled, rotated, hit twice.
+//! * [`painting_variant`]: paintings placed on wall spaces of different sizes; the size
+//!   decides the variants that fit (the drawn one among equals is masked).
+//! * [`armor_stand`]: a stand placed from its item, equipped by click height, hit until broken.
+//!
+//! ```text
+//! cargo nextest run -p plank-testkit --features docker --test docker --profile docker \
+//!     --run-ignored all -E 'test(/^differential_statics::/)'
+//! ```
+
+#![cfg(feature = "docker")]
+// Test code: panicking on failure and printing progress are the point.
+#![allow(clippy::unwrap_used, clippy::expect_used, clippy::print_stdout)]
+// Linear scripts.
+#![allow(clippy::too_many_lines, clippy::cast_possible_truncation)]
+
+use anyhow::Result;
+use plank_protocol::packets::play::{Attack, Interact, InteractionHand, Punch};
+use plank_protocol::types::{LpVec3, VarInt};
+use plank_testkit::interaction::face_centre;
+use plank_types::{BlockPos, Vec3};
+
+use crate::differential_mobs::{ALPHA, Lab, Style, differential, is_pickup, mask};
+
+/// `Direction` ids of the wire.
+const SOUTH: u8 = 3;
+const UP: u8 = 1;
+
+async fn preamble(lab: &mut Lab<'_>) -> Result<()> {
+    lab.cmds(&[
+        "gamemode survival Alpha",
+        "tp Alpha 10.5 -60 6.5 0 0",
+        "time set 18000",
+        "difficulty peaceful",
+        "gamerule doMobSpawning false",
+    ])
+    .await
+}
+
+/// A line of the trace: sounds lose their drawn pitch, spawns their drawn position, and the
+/// items a break drops their random motion and position.
+fn line(l: &str) -> Option<String> {
+    if is_pickup(l) {
+        return None;
+    }
+    if let Some(rest) = l.strip_prefix("sound ") {
+        let (head, tail) = rest.split_once(" at ").unwrap_or((rest, ""));
+        let volume = tail
+            .split_once(" volume ")
+            .map_or("", |(_, value)| value.split(' ').next().unwrap_or(""));
+        return Some(format!("sound {head} volume {volume}"));
+    }
+    // A painting's `data` is its direction, which the labels read as an entity id when one
+    // happens to have it: not a fact of the servers.
+    let l = if l.starts_with("add_entity ") && l.contains("item") {
+        mask(l, " at (", ") data")
+    } else {
+        l.to_owned()
+    };
+    if let Some(at) = l.find(" (owner ") {
+        return Some(l[..at].to_owned());
+    }
+    if l.starts_with("motion ") || l.starts_with("sync ") || l.starts_with("move ") {
+        return None;
+    }
+    Some(l)
+}
+
+async fn use_on(lab: &mut Lab<'_>, label: &str, pos: BlockPos, face: u8) -> Result<()> {
+    let marks = lab.s.begin();
+    lab.s
+        .session(ALPHA)?
+        .use_item_on(InteractionHand::MainHand, pos, face, face_centre(face))
+        .await?;
+    lab.s.end(label, &marks).await?;
+    Ok(())
+}
+
+async fn hit(lab: &mut Lab<'_>, label: &str, target: &str) -> Result<()> {
+    let id = lab.entity_id(target)?;
+    let marks = lab.s.begin();
+    let session = lab.s.session(ALPHA)?;
+    session
+        .send(&Attack {
+            entity_id: VarInt(id),
+        })
+        .await?;
+    session.send(&Punch).await?;
+    lab.s.end(label, &marks).await?;
+    Ok(())
+}
+
+async fn interact_at(lab: &mut Lab<'_>, label: &str, target: &str, at: [f64; 3]) -> Result<()> {
+    let id = lab.entity_id(target)?;
+    let marks = lab.s.begin();
+    lab.s
+        .session(ALPHA)?
+        .send(&Interact {
+            entity_id: VarInt(id),
+            hand: InteractionHand::MainHand,
+            location: LpVec3(Vec3::new(at[0], at[1], at[2])),
+            using_secondary_action: false,
+        })
+        .await?;
+    lab.s.end(label, &marks).await?;
+    Ok(())
+}
+
+#[test]
+#[ignore = "Docker: a throwaway Paper beside an in-process Plank"]
+fn frame_use() {
+    differential("statics_frame_use", |lab| {
+        Box::pin(async move {
+            lab.s.set_movement_quiet(true);
+            preamble(lab).await?;
+            lab.cmds(&[
+                "fill 8 -60 4 14 -58 4 minecraft:stone",
+                "give Alpha minecraft:item_frame 2",
+            ])
+            .await?;
+            lab.steps("settle", 3).await?;
+            let from = lab.s.records().len();
+            // A frame from its item on the wall's south face, then a second on the same face.
+            use_on(lab, "place a frame", BlockPos::new(10, -59, 4), SOUTH).await?;
+            use_on(
+                lab,
+                "place on the same face",
+                BlockPos::new(10, -59, 4),
+                SOUTH,
+            )
+            .await?;
+            // The top of a block takes a frame too (facing up).
+            use_on(lab, "place on top", BlockPos::new(10, -58, 4), UP).await?;
+            lab.steps("tick", 3).await?;
+            lab.section("frame placement", from, Style::QUIET, &line);
+
+            // A summoned frame: fill, rotate twice, hit (the item pops), hit (it breaks).
+            lab.cmd("give Alpha minecraft:apple 8").await?;
+            let frame = lab
+                .summon(
+                "frame",
+                "item_frame",
+                [12.5, -58.5, 5.03125],
+                "{Tags:[\"f\"],Facing:3b}",
+            )
+            .await?;
+            lab.steps("settle", 2).await?;
+            let from = lab.s.records().len();
+            interact_at(lab, "fill", &frame, [0.0, 0.0, 0.0]).await?;
+            interact_at(lab, "rotate", &frame, [0.0, 0.0, 0.0]).await?;
+            interact_at(lab, "rotate again", &frame, [0.0, 0.0, 0.0]).await?;
+            hit(lab, "hit the item out", &frame).await?;
+            hit(lab, "break the frame", &frame).await?;
+            lab.steps("drops", 3).await?;
+            // What a break drops reaches the trackers in the action or a tick later: a set.
+            lab.window("frame use and break", from, Style::QUIET, &line);
+            Ok(())
+        })
+    });
+}
+
+#[test]
+#[ignore = "Docker: a throwaway Paper beside an in-process Plank"]
+fn painting_variant() {
+    differential("statics_painting_variant", |lab| {
+        Box::pin(async move {
+            lab.s.set_movement_quiet(true);
+            preamble(lab).await?;
+            lab.cmds(&[
+                // A 1 by 1 space, then a 2 wide by 1 high one, then a 3 by 3 wall.
+                "setblock 4 -60 4 minecraft:stone",
+                "fill 7 -60 4 8 -60 4 minecraft:stone",
+                "fill 12 -60 4 14 -58 4 minecraft:stone",
+                "give Alpha minecraft:painting 8",
+            ])
+            .await?;
+            lab.steps("settle", 3).await?;
+            for (label, at) in [
+                ("1x1 space", BlockPos::new(4, -60, 4)),
+                ("2x1 space", BlockPos::new(7, -60, 4)),
+                ("3x3 wall", BlockPos::new(13, -59, 4)),
+            ] {
+                let from = lab.s.records().len();
+                use_on(lab, label, at, SOUTH).await?;
+                lab.steps("tick", 3).await?;
+                // The drawn variant among equals is masked; the shape of the trace is not.
+                lab.section(label, from, Style::QUIET, &|l| {
+                    let l = line(l)?;
+                    Some(if l.starts_with("entity_data ") {
+                        mask(&l, "[", "]")
+                    } else {
+                        l
+                    })
+                });
+            }
+            Ok(())
+        })
+    });
+}
+
+#[test]
+#[ignore = "Docker: a throwaway Paper beside an in-process Plank"]
+fn armor_stand() {
+    differential("statics_armor_stand", |lab| {
+        Box::pin(async move {
+            lab.s.set_movement_quiet(true);
+            preamble(lab).await?;
+            lab.cmds(&[
+                "fill 8 -61 8 14 -61 8 minecraft:stone",
+                "give Alpha minecraft:armor_stand 1",
+            ])
+            .await?;
+            lab.steps("settle", 3).await?;
+            let from = lab.s.records().len();
+            use_on(lab, "place a stand", BlockPos::new(10, -61, 8), UP).await?;
+            lab.steps("tick", 3).await?;
+            lab.window("stand placement", from, Style::QUIET, &line);
+
+            // A summoned stand with arms: equip by click height, take back, hit, hit.
+            lab.cmd("give Alpha minecraft:iron_helmet 1").await?;
+            let stand = lab
+                .summon(
+                "stand",
+                "armor_stand",
+                [12.5, -60.0, 8.5],
+                "{Tags:[\"s\"],ShowArms:1b,Rotation:[0f,0f]}",
+            )
+            .await?;
+            lab.steps("settle", 2).await?;
+            let from = lab.s.records().len();
+            interact_at(lab, "put a helmet", &stand, [0.0, 1.7, 0.0]).await?;
+            interact_at(lab, "take it back", &stand, [0.0, 1.7, 0.0]).await?;
+            hit(lab, "first hit wobbles", &stand).await?;
+            lab.steps("window", 2).await?;
+            hit(lab, "second hit breaks", &stand).await?;
+            lab.steps("drops", 3).await?;
+            lab.window("stand equip and break", from, Style::QUIET, &line);
+            Ok(())
+        })
+    });
+}

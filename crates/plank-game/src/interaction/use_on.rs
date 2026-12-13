@@ -329,6 +329,13 @@ fn m9b_item_use_on(
             fire::starter::use_on(world, context, hand, stack, hit)
         }
         "minecraft:firework_rocket" => super::shoot::use_on(world, context, hand, stack, hit),
+        // v1.0: item frames, paintings and armor stands.
+        "minecraft:item_frame"
+        | "minecraft:glow_item_frame"
+        | "minecraft:painting"
+        | "minecraft:armor_stand" => {
+            crate::entity::static_entity::place::use_on(world, context.placer, hand, stack, hit)
+        }
         _ if crate::entity::vehicle::record::MinecartKind::of_item(stack.item().name())
             .is_some() =>
         {

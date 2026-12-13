@@ -262,6 +262,11 @@ pub struct EntityBase {
     /// What `Entity.move` remembers between calls (stuck speed, supporting block, piston
     /// deltas, this tick's movements, in water; not saved).
     pub physics: physics::movement::MoveState,
+    /// An armor stand's `lastHit` game time (not saved): the wobble window starts here.
+    pub last_hit: i64,
+    /// An armor stand's equipment as the trackers last saw it (not saved): `None` until the
+    /// first detection, which takes the current one.
+    pub last_equipment: Option<Vec<(plank_items::components::equippable::EquipmentSlot, plank_items::ItemStack)>>,
 }
 
 impl EntityBase {
@@ -315,6 +320,8 @@ impl EntityBase {
             passenger_ids: Vec::new(),
             unknown: Compound::new(),
             physics: physics::movement::MoveState::default(),
+            last_hit: i64::MIN / 2,
+            last_equipment: None,
         }
     }
 
@@ -394,9 +401,12 @@ impl Entity {
         self.base.id
     }
 
-    /// The box.
+    /// The box: a frame's or painting's comes from its block and facing.
     pub fn bounding_box(&self) -> Aabb {
-        self.base.bounding_box()
+        match &self.kind {
+            EntityKind::Static(stored) => stored.bounding_box(&self.base),
+            _ => self.base.bounding_box(),
+        }
     }
 }
 
@@ -546,9 +556,11 @@ fn tick_entity(world: &mut dyn BlockWorld, players: &mut dyn PlayerPort, id: i32
         // M11d SK-V: the boat or minecart (never throttled by Paper's activation range, so
         // `active` is always true; the arm stays the rule).
         Kind::Vehicle if active => vehicle::tick::tick(world, players, id),
-        // Static entities never tick; an inactive orb, cloud, vehicle or fangs does nothing
-        // (`Entity.inactiveTick`, S4).
-        Kind::Static | Kind::Orb | Kind::Cloud | Kind::Fangs | Kind::Vehicle => {}
+        // v1.0: a frame or painting checks that it survives every 101 ticks, an armor stand
+        // falls and burns; the other static entities never tick.
+        Kind::Static => static_entity::tick(world, id),
+        // An inactive orb, cloud, vehicle or fangs does nothing (`Entity.inactiveTick`, S4).
+        Kind::Orb | Kind::Cloud | Kind::Fangs | Kind::Vehicle => {}
     }
     // Paper's `postTick` (M12 Q2): the portal of a live entity. Static entities are not
     // simulated and keep their stored portal state.
