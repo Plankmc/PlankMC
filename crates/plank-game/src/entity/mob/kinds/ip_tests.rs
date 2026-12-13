@@ -816,8 +816,8 @@ fn m11c1_ip_patrol_spawner_matches_the_custom_spawner_oracle() {
                 )
             })
             .collect();
-        world.context().random = LegacyRandom::new(seed);
-        world.context().entity_random = JavaRandom::new(seed + 1000);
+        world.context().random = LegacyRandom::new(seed).with_float_double();
+        world.context().entity_random = JavaRandom::new(seed + 1000).with_float_double();
         let mut next_tick = 0;
         for _ in 0..ticks {
             pillager::patrol_spawner_tick(&mut world, &players, &mut next_tick, true);
