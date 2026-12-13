@@ -222,7 +222,17 @@ fn the_tree_has_vanilla_s_redirects() {
         |index: i32| -> Vec<String> { node(index).children.iter().map(|&c| name(c)).collect() };
     assert_eq!(
         children(execute),
-        ["run", "as", "at", "positioned", "rotated", "anchored", "in"]
+        [
+            "run",
+            "as",
+            "at",
+            "positioned",
+            "rotated",
+            "anchored",
+            "in",
+            "if",
+            "unless"
+        ]
     );
     let child = |parent: i32, wanted: &str| -> i32 {
         *node(parent)
