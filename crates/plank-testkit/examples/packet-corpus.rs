@@ -25,12 +25,29 @@ mod corpus {
         AdvancementProgress, AdvancementUpdate, CriterionEntry, CriterionProgress, DisplayInfo,
         PositionedAdvancement, ProgressEntry, UpdateAdvancements,
     };
+    use plank_protocol::packets::play::block::{
+        BlockChangedAck, BlockDestruction, BlockEntityData, BlockEvent, BlockUpdate, LevelEvent,
+        OpenSignEditor, SectionBlockChange, SectionBlocksUpdate, SignSide, Sound, SoundEventRef,
+        StopSound,
+    };
     use plank_protocol::packets::play::boss::{
         BossBarColor, BossBarOverlay, BossEvent, BossEventOperation,
+    };
+    use plank_protocol::packets::play::entity::{
+        AddEntity, Animate, AttributeModifier, AttributeSnapshot, DeltaStep, EntityEvent,
+        EntityPositionSync, EquipmentEntry, MoveEntityPos, MoveEntityPosRot, MoveEntityRot,
+        PositionMoveRotation, PositionPath, PositionStep, ProjectilePower, RemoveEntities,
+        RotateHead, SetCamera, SetEntityLink, SetEntityMotion, SetEquipment, SetPassengers,
+        SoundEntity, SwingAnimation, TakeItemEntity, TeleportEntity, UpdateAttributes, VecDelta,
     };
     use plank_protocol::packets::play::entity::{EntityDataItem, EntityDataValue, SetEntityData};
     use plank_protocol::packets::play::inventory::{
         ContainerClose, ContainerSetContent, ContainerSetData, ContainerSetSlot,
+    };
+    use plank_protocol::packets::play::light::LIGHT_ARRAY_LEN;
+    use plank_protocol::packets::play::living::{
+        Cooldown, HurtAnimation, PlayerCombatEnd, PlayerCombatKill, RemoveMobEffect, SetExperience,
+        SetHealth, UpdateMobEffect,
     };
     use plank_protocol::packets::play::particles::{
         LevelParticles, ParticleOptions, PositionSource, TrailParticle, VibrationParticle,
@@ -39,9 +56,25 @@ mod corpus {
         NumberFormat, ObjectiveMode, RenderType, SetObjective, SetPlayerTeam, SetScore, TeamMode,
         TeamParameters,
     };
-    use plank_protocol::types::{EncodedStack, EncodedStackTemplate, VarInt};
+    use plank_protocol::packets::play::title::{
+        ClearTitles, SetActionBarText, SetSubtitleText, SetTitleText, SetTitlesAnimation,
+    };
+    use plank_protocol::packets::play::{
+        AwardStats, ChangeDifficulty, ChunkBatchFinished, ClockState, CustomPayload, Disconnect,
+        DisplaySlot, GameEvent, InitializeBorder, KeepAlive, LightUpdate, MapDecoration,
+        MapItemData, MapPatch, OpenScreen, PlayerInfoRemove, PostEffects, ResetScore,
+        SetBorderCenter, SetBorderLerpSize, SetBorderSize, SetBorderWarningDelay,
+        SetBorderWarningDistance, SetCarriedItem, SetChunkCacheCenter, SetChunkCacheRadius,
+        SetCursorItem, SetDefaultSpawnPosition, SetDisplayObjective, SetHeldSlot,
+        SetPlayerInventory, SetSimulationDistance, SetTime, SidebarTeam, StatValue, SystemChat,
+        TickingState, TickingStep,
+    };
+    use plank_protocol::types::{
+        BitSet, ByteArray, EncodedStack, EncodedStackTemplate, LpVec3, Nbt, RawBytes, VarInt,
+        VarLong,
+    };
     use plank_protocol::{Encode, Packet, State, encode_packet};
-    use plank_types::{BlockPos, TextComponent, Vec3};
+    use plank_types::{BlockPos, SectionPos, TextComponent, Vec3};
     use uuid::Uuid;
 
     const BAR_U128: u128 = 0x2c52_9f98_76bc_3d80_aef8_9634_b44a_ee4b;
@@ -83,6 +116,11 @@ mod corpus {
         scoreboards(&mut corpus)?;
         teams(&mut corpus)?;
         scores(&mut corpus)?;
+        blocks(&mut corpus)?;
+        entities(&mut corpus)?;
+        living(&mut corpus)?;
+        titles(&mut corpus)?;
+        misc(&mut corpus)?;
         eprintln!(
             "packet corpus: {} packets in {}",
             corpus.packets,
@@ -479,6 +517,569 @@ mod corpus {
                 })?;
             }
         }
+        Ok(())
+    }
+
+    /// Block, section and level events.
+    fn blocks(corpus: &mut Corpus) -> Result<()> {
+        let pos = BlockPos::new(1, 64, -3);
+        for sequence in [0, 1, i32::MAX] {
+            corpus.push(&BlockChangedAck {
+                sequence: VarInt(sequence),
+            })?;
+        }
+        for progress in [0u8, 5, 10] {
+            corpus.push(&BlockDestruction {
+                entity_id: VarInt(7),
+                pos,
+                progress,
+            })?;
+        }
+        for data in [
+            Nbt(None),
+            Nbt(Some(plank_nbt::Tag::Compound(
+                plank_nbt::Compound::new()
+                    .with("id", plank_nbt::Tag::String("minecraft:chest".to_owned())),
+            ))),
+        ] {
+            corpus.push(&BlockEntityData {
+                pos,
+                kind: VarInt(1),
+                data,
+            })?;
+        }
+        corpus.push(&BlockEvent {
+            pos,
+            b0: 1,
+            b1: 2,
+            block: VarInt(9),
+        })?;
+        for state in [0, 1, 100] {
+            corpus.push(&BlockUpdate {
+                pos,
+                state: VarInt(state),
+            })?;
+        }
+        corpus.push(&SectionBlocksUpdate {
+            section: SectionPos::new(0, 4, 0),
+            changes: vec![
+                SectionBlockChange {
+                    x: 0,
+                    y: 0,
+                    z: 0,
+                    state: 1,
+                },
+                SectionBlockChange {
+                    x: 15,
+                    y: 15,
+                    z: 15,
+                    state: 100,
+                },
+            ],
+        })?;
+        for event in [1000, 1001, 2000] {
+            corpus.push(&LevelEvent {
+                event,
+                pos,
+                data: 0,
+                global: event == 2000,
+            })?;
+        }
+        corpus.push(&OpenSignEditor {
+            pos,
+            side: SignSide::Front,
+        })?;
+        corpus.push(&OpenSignEditor {
+            pos,
+            side: SignSide::Back,
+        })?;
+        for sound in [
+            SoundEventRef::Registry(0),
+            SoundEventRef::Direct {
+                location: id("block.note_block.harp"),
+                fixed_range: None,
+            },
+            SoundEventRef::Direct {
+                location: id("block.note_block.harp"),
+                fixed_range: Some(16.0),
+            },
+        ] {
+            corpus.push(&Sound {
+                sound,
+                source: VarInt(0),
+                x: 1,
+                y: 64,
+                z: -3,
+                volume: 1.0,
+                pitch: 1.5,
+                seed: 42,
+            })?;
+        }
+        for (source, sound) in [
+            (None, None),
+            (Some(VarInt(0)), None),
+            (None, Some(SoundEventRef::Registry(0))),
+            (
+                Some(VarInt(3)),
+                Some(SoundEventRef::Direct {
+                    location: id("music.overworld"),
+                    fixed_range: None,
+                }),
+            ),
+        ] {
+            corpus.push(&StopSound { source, sound })?;
+        }
+        Ok(())
+    }
+
+    /// Entity lifecycle, movement and attribute packets.
+    fn entities(corpus: &mut Corpus) -> Result<()> {
+        corpus.push(&AddEntity {
+            entity_id: VarInt(1),
+            uuid: Uuid::from_u128(9),
+            entity_type: VarInt(72),
+            x: 0.5,
+            y: -58.0,
+            z: 0.5,
+            velocity: LpVec3::ZERO,
+            pitch: 0,
+            yaw: 64,
+            head_yaw: -64,
+            data: VarInt(0),
+        })?;
+        corpus.push(&RemoveEntities {
+            entity_ids: vec![VarInt(1), VarInt(2)],
+        })?;
+        corpus.push(&SetPassengers {
+            vehicle: VarInt(1),
+            passengers: vec![VarInt(2), VarInt(3)],
+        })?;
+        corpus.push(&SetEntityLink { source: 1, dest: 2 })?;
+        for delta in [
+            VecDelta::ZERO,
+            VecDelta::Linear {
+                xa: 1,
+                ya: -2,
+                za: 3,
+            },
+            VecDelta::Stepped(vec![
+                DeltaStep {
+                    ticks: 1,
+                    xa: 10,
+                    ya: 20,
+                    za: 30,
+                },
+                DeltaStep {
+                    ticks: 2,
+                    xa: -10,
+                    ya: 0,
+                    za: 0,
+                },
+            ]),
+        ] {
+            corpus.push(&MoveEntityPos {
+                entity_id: VarInt(1),
+                delta: delta.clone(),
+                on_ground: true,
+            })?;
+            corpus.push(&MoveEntityPosRot {
+                entity_id: VarInt(1),
+                delta,
+                yaw: 10,
+                pitch: -20,
+                on_ground: false,
+            })?;
+        }
+        corpus.push(&MoveEntityRot {
+            entity_id: VarInt(1),
+            on_ground: true,
+            yaw: 90,
+            pitch: 45,
+        })?;
+        corpus.push(&RotateHead {
+            entity_id: VarInt(1),
+            head_yaw: -90,
+        })?;
+        for position in [
+            PositionPath::Linear(Vec3::new(1.0, 2.0, 3.0)),
+            PositionPath::Stepped(vec![
+                PositionStep {
+                    position: Vec3::new(0.0, 1.0, 2.0),
+                    tick_offset: VarInt(1),
+                },
+                PositionStep {
+                    position: Vec3::new(3.0, 4.0, 5.0),
+                    tick_offset: VarInt(2),
+                },
+            ]),
+        ] {
+            corpus.push(&EntityPositionSync {
+                entity_id: VarInt(1),
+                position,
+                yaw: 1.0,
+                pitch: 2.0,
+                on_ground: true,
+            })?;
+        }
+        corpus.push(&UpdateAttributes {
+            entity_id: VarInt(1),
+            attributes: vec![
+                AttributeSnapshot {
+                    attribute: VarInt(0),
+                    base: 20.0,
+                    modifiers: vec![
+                        AttributeModifier {
+                            id: id("test/boost"),
+                            amount: 1.5,
+                            operation: VarInt(0),
+                        },
+                        AttributeModifier {
+                            id: id("test/multiply"),
+                            amount: -2.0,
+                            operation: VarInt(2),
+                        },
+                    ],
+                },
+                AttributeSnapshot {
+                    attribute: VarInt(1),
+                    base: 0.1,
+                    modifiers: Vec::new(),
+                },
+            ],
+        })?;
+        for action in 0..4u8 {
+            corpus.push(&Animate {
+                entity_id: VarInt(1),
+                action,
+            })?;
+        }
+        for hand in 0..2 {
+            corpus.push(&SwingAnimation {
+                entity_id: VarInt(1),
+                hand: VarInt(hand),
+                kind: VarInt(1),
+                duration: VarInt(6),
+            })?;
+        }
+        corpus.push(&SetEntityMotion {
+            entity_id: VarInt(1),
+            velocity: LpVec3(Vec3::new(0.1, -0.5, 2.0)),
+        })?;
+        corpus.push(&TakeItemEntity {
+            item_id: VarInt(1),
+            player_id: VarInt(2),
+            amount: VarInt(3),
+        })?;
+        corpus.push(&SetEquipment {
+            entity_id: VarInt(1),
+            entries: vec![
+                EquipmentEntry {
+                    slot: 0,
+                    stack: EncodedStack::bare(1, 1),
+                },
+                EquipmentEntry {
+                    slot: 5,
+                    stack: EncodedStack::bare(100, 2),
+                },
+            ],
+        })?;
+        for event in [0i8, 3, 35, -1] {
+            corpus.push(&EntityEvent {
+                entity_id: 1,
+                event,
+            })?;
+        }
+        for relatives in [0, 1, 0x1F] {
+            corpus.push(&TeleportEntity {
+                entity_id: VarInt(1),
+                change: PositionMoveRotation {
+                    position: Vec3::new(1.0, 2.0, 3.0),
+                    delta: Vec3::new(0.0, -0.1, 0.0),
+                    yaw: 90.0,
+                    pitch: 45.0,
+                },
+                relatives,
+                on_ground: true,
+            })?;
+        }
+        corpus.push(&MoveVehicle {
+            x: 1.0,
+            y: 2.0,
+            z: 3.0,
+            yaw: 4.0,
+            pitch: 5.0,
+        })?;
+        corpus.push(&SetCamera {
+            camera_id: VarInt(2),
+        })?;
+        corpus.push(&SoundEntity {
+            sound: SoundEventRef::Registry(0),
+            source: VarInt(0),
+            entity_id: VarInt(1),
+            volume: 1.0,
+            pitch: 1.0,
+            seed: 7,
+        })?;
+        corpus.push(&ProjectilePower {
+            entity_id: VarInt(1),
+            acceleration_power: 0.5,
+        })?;
+        Ok(())
+    }
+
+    /// Player health, experience, effects and combat.
+    fn living(corpus: &mut Corpus) -> Result<()> {
+        for (health, food, saturation) in [(20.0f32, 20, 5.0f32), (0.0, 0, 0.0), (7.5, 13, 2.25)] {
+            corpus.push(&SetHealth {
+                health,
+                food: VarInt(food),
+                saturation,
+            })?;
+        }
+        corpus.push(&SetExperience {
+            progress: 0.5,
+            level: VarInt(3),
+            total: VarInt(100),
+        })?;
+        corpus.push(&HurtAnimation {
+            entity_id: VarInt(1),
+            yaw: 90.0,
+        })?;
+        corpus.push(&PlayerCombatEnd {
+            duration: VarInt(20),
+        })?;
+        corpus.push(&PlayerCombatKill {
+            player_id: VarInt(1),
+            message: TextComponent::text("died"),
+        })?;
+        for flags in 0..4u8 {
+            corpus.push(&UpdateMobEffect {
+                entity_id: VarInt(1),
+                effect: VarInt(1),
+                amplifier: VarInt(2),
+                duration: VarInt(100),
+                flags,
+            })?;
+        }
+        corpus.push(&RemoveMobEffect {
+            entity_id: VarInt(1),
+            effect: VarInt(1),
+        })?;
+        corpus.push(&Cooldown {
+            group: id("test/group"),
+            duration: VarInt(20),
+        })?;
+        Ok(())
+    }
+
+    /// Title and action bar text.
+    fn titles(corpus: &mut Corpus) -> Result<()> {
+        for text in [
+            TextComponent::text("Title"),
+            TextComponent::translatable("test.title", Vec::new()),
+        ] {
+            corpus.push(&SetTitleText { text: text.clone() })?;
+            corpus.push(&SetSubtitleText { text: text.clone() })?;
+            corpus.push(&SetActionBarText { text })?;
+        }
+        corpus.push(&SetTitlesAnimation {
+            fade_in: 10,
+            stay: 70,
+            fade_out: 20,
+        })?;
+        corpus.push(&ClearTitles { reset_times: true })?;
+        corpus.push(&ClearTitles { reset_times: false })?;
+        Ok(())
+    }
+
+    /// Small fixed-layout packets: keep-alives, border, time, chat, menus, maps and light.
+    fn misc(corpus: &mut Corpus) -> Result<()> {
+        corpus.push(&KeepAlive { id: 42 })?;
+        for difficulty in 0..4 {
+            corpus.push(&ChangeDifficulty {
+                difficulty: VarInt(difficulty),
+                locked: difficulty % 2 == 1,
+            })?;
+        }
+        for slot in [0, 8, -1] {
+            corpus.push(&SetHeldSlot { slot: VarInt(slot) })?;
+        }
+        corpus.push(&SetChunkCacheCenter {
+            x: VarInt(2),
+            z: VarInt(-3),
+        })?;
+        corpus.push(&SetChunkCacheRadius { radius: VarInt(10) })?;
+        corpus.push(&SetSimulationDistance {
+            distance: VarInt(8),
+        })?;
+        for event in [0u8, 1, 3, 13] {
+            corpus.push(&GameEvent { event, param: 0.5 })?;
+        }
+        for frozen in [false, true] {
+            corpus.push(&TickingState {
+                tick_rate: 20.0,
+                frozen,
+            })?;
+        }
+        corpus.push(&TickingStep { steps: VarInt(5) })?;
+        corpus.push(&SetTime {
+            game_time: 1234,
+            clocks: vec![ClockState {
+                clock: VarInt(0),
+                total_ticks: VarLong(6000),
+                partial_tick: 0.5,
+                rate: 1.0,
+            }],
+        })?;
+        corpus.push(&InitializeBorder {
+            center_x: 0.0,
+            center_z: 0.0,
+            old_size: 100.0,
+            new_size: 200.0,
+            lerp_time: VarLong(20),
+            absolute_max_size: VarInt(29_999_984),
+            warning_blocks: VarInt(5),
+            warning_time: VarInt(15),
+        })?;
+        corpus.push(&SetBorderCenter {
+            center_x: 1.5,
+            center_z: -1.5,
+        })?;
+        corpus.push(&SetBorderLerpSize {
+            old_size: 10.0,
+            new_size: 20.0,
+            lerp_time: VarLong(5),
+        })?;
+        corpus.push(&SetBorderSize { size: 42.0 })?;
+        corpus.push(&SetBorderWarningDelay {
+            warning_delay: VarInt(10),
+        })?;
+        corpus.push(&SetBorderWarningDistance {
+            warning_blocks: VarInt(3),
+        })?;
+        corpus.push(&SetDefaultSpawnPosition {
+            dimension: id("overworld"),
+            pos: BlockPos::new(0, 64, 0),
+            yaw: 90.0,
+            pitch: 0.0,
+        })?;
+        corpus.push(&ChunkBatchFinished {
+            batch_size: VarInt(16),
+        })?;
+        for overlay in [false, true] {
+            corpus.push(&SystemChat {
+                content: TextComponent::text("hello"),
+                overlay,
+            })?;
+        }
+        corpus.push(&CustomPayload {
+            channel: id("minecraft:brand"),
+            data: RawBytes(b"plank".to_vec()),
+        })?;
+        corpus.push(&Disconnect {
+            reason: TextComponent::translatable("multiplayer.disconnect.kicked", Vec::new()),
+        })?;
+        for slot in [0i16, 8, 44] {
+            corpus.push(&SetCarriedItem { slot })?;
+        }
+        corpus.push(&SetCursorItem {
+            stack: EncodedStack::bare(1, 1),
+        })?;
+        corpus.push(&SetPlayerInventory {
+            slot: VarInt(36),
+            stack: EncodedStack::bare(1, 1),
+        })?;
+        corpus.push(&OpenScreen {
+            container_id: VarInt(1),
+            menu_type: VarInt(0),
+            title: TextComponent::text("Chest"),
+        })?;
+        for slot in [
+            DisplaySlot::List,
+            DisplaySlot::Sidebar,
+            DisplaySlot::BelowName,
+            DisplaySlot::Team(SidebarTeam::Black),
+        ] {
+            corpus.push(&SetDisplayObjective {
+                slot,
+                objective: "objective".to_owned(),
+            })?;
+        }
+        corpus.push(&ResetScore {
+            owner: "Alex".to_owned(),
+            objective: Some("objective".to_owned()),
+        })?;
+        corpus.push(&ResetScore {
+            owner: "Alex".to_owned(),
+            objective: None,
+        })?;
+        corpus.push(&AwardStats {
+            stats: vec![StatValue {
+                stat_type: VarInt(0),
+                value: VarInt(0),
+                amount: VarInt(1),
+            }],
+        })?;
+        corpus.push(&PlayerInfoRemove {
+            profile_ids: vec![Uuid::from_u128(1), Uuid::from_u128(2)],
+        })?;
+        for patch in [false, true] {
+            corpus.push(&MapItemData {
+                map_id: 1,
+                scale: 2,
+                locked: patch,
+                decorations: Some(vec![
+                    MapDecoration {
+                        kind: 0,
+                        x: 1,
+                        y: -2,
+                        rot: 3,
+                        name: None,
+                    },
+                    MapDecoration {
+                        kind: 5,
+                        x: -1,
+                        y: 2,
+                        rot: 0,
+                        name: Some(plank_nbt::Tag::String("marker".to_owned())),
+                    },
+                ]),
+                patch: patch.then(|| MapPatch {
+                    start_x: 0,
+                    start_y: 0,
+                    width: 2,
+                    height: 2,
+                    colors: vec![1, 2, 3, 4],
+                }),
+            })?;
+        }
+        corpus.push(&MapItemData {
+            map_id: 2,
+            scale: 0,
+            locked: false,
+            decorations: None,
+            patch: None,
+        })?;
+        let mut sky_mask = BitSet::new();
+        sky_mask.set(5);
+        let mut empty_block_mask = BitSet::new();
+        empty_block_mask.set(0);
+        empty_block_mask.set(9);
+        corpus.push(&LightUpdate {
+            x: VarInt(-1),
+            z: VarInt(2),
+            light: plank_protocol::packets::play::LightData {
+                sky_mask,
+                block_mask: BitSet::new(),
+                empty_sky_mask: BitSet::new(),
+                empty_block_mask,
+                sky_light: vec![ByteArray(vec![0xF0; LIGHT_ARRAY_LEN])],
+                block_light: Vec::new(),
+            },
+        })?;
+        corpus.push(&PostEffects {
+            effects: Vec::new(),
+        })?;
         Ok(())
     }
 }

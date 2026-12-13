@@ -1430,3 +1430,29 @@ archive, starting the shards and merging their reports is not automated yet.
 | `check` | ubuntu, windows | fmt, clippy `-D warnings`, nextest, docs |
 | `policy` | ubuntu | `cargo deny check`, `cargo xtask check-arch`, `cargo xtask codegen --check`, `cargo xtask fixtures verify` |
 | `differential` | ubuntu (Docker), 3 shards | Paper reference container + the `docker` test binary's default set without `#[ignore]`d suites (`--profile docker`) split with `--partition hash:N/3`, two throwaway tests at a time per shard, 120-minute timeout; on failure uploads each container's `latest.log` and `docker logs` |
+
+## Release checklist
+
+Before tagging a release, on a machine with Docker (a cloud machine in this repository's
+workflow):
+
+1. `cargo fmt --all -- --check`
+2. `cargo clippy --workspace --all-targets -- -D warnings`
+3. `cargo clippy --workspace --all-targets --features plank-testkit/docker -- -D warnings`
+4. `cargo nextest run --workspace`
+5. The Docker differential suites: `cargo nextest run --workspace --features plank-testkit/docker --profile docker --run-ignored all`
+6. The world lab: `cargo run --release -p plank-worldlab -- run --radius 8` (plus the tick, mob,
+   entity and survival-soak scenarios; see [World lab](#world-lab))
+7. The packet codec oracle, which no other step can replace (round-trip tests are
+   symmetric): record the suites and the generated corpus with the tap on, then decode every
+   frame with the real client's codecs and require no decode error.
+
+   ```sh
+   cargo run -p plank-testkit --example packet-corpus --features packet-tap
+   cargo nextest run --workspace --features plank-testkit/packet-tap
+   cargo xtask packet-oracle --reencode --strict
+   ```
+
+   The command prints the per-id table and the coverage of the clientbound ids; every id
+   of `play` that Plank can send must be seen, and any never-exercised id is listed with a
+   reason in the coverage table above.
