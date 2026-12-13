@@ -30,6 +30,7 @@ use plank_game::world::BlockWorld;
 use plank_game::world::features::{FeaturePlacer, FeatureRandom};
 use plank_game::world::flags::{UPDATE_LIMIT, UpdateFlags};
 use plank_game::world::ticks::{TickKind, TickPriority, schedule_tick};
+use plank_ports::PlaceLevel;
 use plank_types::{BlockPos, ChunkPos};
 use plank_world::{Chunk, SavedTick};
 use serde_json::Value;
@@ -336,4 +337,79 @@ fn sub_features(configured: &Value, out: &mut Vec<String>) {
         }
         _ => {}
     }
+}
+
+/// Runs `f` over a [`FeatureLevel`] built from a 3�3 snapshot of `level` around `center`
+/// (a command's `/place`), then replays its writes, block entities, entities and ticks into
+/// `level`. The writes are recorded with their flags while the proto chunks keep their block
+/// entities ([`FeatureLevel::recording`]); only block entities that changed are written back.
+/// `random` is the decoration random (vanilla's `level.getRandom()`).
+pub(crate) fn run_place<R>(
+    level: &mut dyn PlaceLevel,
+    center: ChunkPos,
+    seed: i64,
+    random: &mut Random,
+    f: impl FnOnce(&mut FeatureLevel<'_>, &mut Random) -> R,
+) -> R {
+    let heights = HeightContext {
+        min_y: level.min_y(),
+        height: level.height(),
+        sea_level: level.sea_level(),
+    };
+    let zoom_seed = level.biome_zoom_seed();
+    let mut originals = FxHashMap::default();
+    let mut chunks = FxHashMap::default();
+    for dx in -1..=1 {
+        for dz in -1..=1 {
+            let pos = ChunkPos::new(center.x + dx, center.z + dz);
+            let Some(chunk) = level.chunk(pos) else {
+                continue;
+            };
+            originals.insert(pos, chunk.block_entities().clone());
+            let mut proto = ProtoChunk::new(chunk);
+            proto.decorated = true;
+            chunks.insert(pos, proto);
+        }
+    }
+    let mut writes = Vec::new();
+    let result =
+        {
+            let fallback = |_: i32, _: i32, _: i32| crate::plains_biome_id();
+            let mut feature_level =
+                FeatureLevel::new(&mut chunks, center, seed, heights.sea_level, &fallback)
+                    .recording(&mut writes, zoom_seed, random.clone());
+            f(&mut feature_level, random)
+        };
+    for (pos, state, flags) in writes {
+        level.set_block(pos, state, flags);
+    }
+    for (chunk_pos, proto) in chunks {
+        let origin = BlockPos::new(
+            chunk_pos.x.saturating_mul(16),
+            0,
+            chunk_pos.z.saturating_mul(16),
+        );
+        let original = originals.get(&chunk_pos);
+        for (local, entity) in proto.chunk.block_entities().live() {
+            if original.and_then(|chunk| chunk.get(*local)) == Some(entity) {
+                continue;
+            }
+            let pos = BlockPos::new(
+                origin.x + i32::from(local.x),
+                local.y,
+                origin.z + i32::from(local.z),
+            );
+            level.set_block_entity(pos, entity.nbt.clone());
+        }
+        for entity in proto.entities {
+            level.add_entity(entity);
+        }
+        for tick in proto.block_ticks {
+            level.schedule_block_tick(tick.pos, tick.kind, tick.delay);
+        }
+        for tick in proto.fluid_ticks {
+            level.schedule_fluid_tick(tick.pos, tick.kind, tick.delay);
+        }
+    }
+    result
 }
