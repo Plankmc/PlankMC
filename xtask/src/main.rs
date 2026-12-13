@@ -14,6 +14,7 @@ mod extract;
 mod extract_game;
 mod fixtures;
 mod lang;
+mod packet_oracle;
 mod probe;
 mod reference;
 mod templates;
@@ -154,6 +155,26 @@ enum Command {
         #[arg(long)]
         from: Option<std::path::PathBuf>,
     },
+    /// Run the vanilla packet codec oracle over frames recorded by the packet tap and print
+    /// the per packet report and coverage. Downloads and verifies the server jar when needed;
+    /// runs in a JDK container (Docker).
+    PacketOracle {
+        /// Directory with the tap's `.frames` files (relative to the workspace root).
+        #[arg(long, default_value = "target/packet-tap")]
+        frames: std::path::PathBuf,
+        /// Report file (default `target/packet-oracle/report.jsonl`).
+        #[arg(long)]
+        out: Option<std::path::PathBuf>,
+        /// Also re-encode every decoded packet and warn when the bytes differ.
+        #[arg(long)]
+        reencode: bool,
+        /// Fail when any recorded packet does not decode.
+        #[arg(long)]
+        strict: bool,
+        /// Minecraft version to run the oracle against.
+        #[arg(long, default_value = TARGET_VERSION)]
+        version: String,
+    },
     /// Generate Rust tables from `data/<version>/` into the crates' `src/generated/` folders.
     Codegen {
         /// Fail if the generated files differ from what is committed instead of writing them.
@@ -233,6 +254,13 @@ fn main() -> anyhow::Result<()> {
             templates::write(&inner, &out.join("worldgen"))
         }
         Command::ExtractLang { from } => lang::run(from),
+        Command::PacketOracle {
+            frames,
+            out,
+            reencode,
+            strict,
+            version,
+        } => packet_oracle::run(&version, &frames, out.as_deref(), reencode, strict),
         Command::Codegen { check } => codegen::run(check),
         Command::PaperRef { rev } => reference::paper(&rev),
         Command::Decompile { version } => reference::decompile(&version),
