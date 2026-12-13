@@ -229,6 +229,8 @@ fn the_tree_has_vanilla_s_redirects() {
             "positioned",
             "rotated",
             "anchored",
+            "align",
+            "facing",
             "in",
             "if",
             "unless"
