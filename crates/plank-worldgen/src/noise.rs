@@ -294,6 +294,20 @@ impl GradientNoise {
         amplitude: f32,
         fudge: impl Fn(f64, f64) -> f32,
     ) {
+        // The per-Y lattice inputs do not depend on X or Z, so compute them once per volume
+        // invocation instead of once per sample. The values are the same operations in the
+        // same order; only where they are computed changes.
+        let ys: Vec<(i32, f32, f32)> = (0..volume.size_y())
+            .map(|index_y| {
+                let original_y = f64::from(volume.block_y(index_y)) * y_scale;
+                let y = wrap(original_y) + self.offset_y;
+                let floor_y = floor(y);
+                let relative_y = y - f64::from(floor_y);
+                #[allow(clippy::cast_possible_truncation, reason = "Java's (float) narrowing")]
+                let alpha_y = smoothstep(relative_y as f32);
+                (floor_y, alpha_y, fudge(original_y, relative_y))
+            })
+            .collect();
         let mut gradients = CellGradients::default();
         let mut index = 0;
         for index_z in 0..volume.size_z() {
@@ -312,17 +326,12 @@ impl GradientNoise {
                 let alpha_x = smoothstep(rx);
                 let mut last_floor_y = i32::MIN;
                 for index_y in 0..volume.size_y() {
-                    let original_y = f64::from(volume.block_y(index_y)) * y_scale;
-                    let y = wrap(original_y) + self.offset_y;
-                    let floor_y = floor(y);
-                    let relative_y = y - f64::from(floor_y);
-                    #[allow(clippy::cast_possible_truncation, reason = "Java's (float) narrowing")]
-                    let alpha_y = smoothstep(relative_y as f32);
+                    #[allow(clippy::cast_sign_loss, reason = "sizes are positive")]
+                    let (floor_y, alpha_y, ry) = ys[index_y as usize];
                     if last_floor_y != floor_y {
                         gradients = self.cell_gradients(x0, x1, floor_y, floor_z, rx, rz);
                         last_floor_y = floor_y;
                     }
-                    let ry = fudge(original_y, relative_y);
                     let g = &gradients;
                     buffer[index] += amplitude
                         * lerp3(
