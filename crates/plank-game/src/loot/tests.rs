@@ -323,13 +323,14 @@ fn chests_scatter_their_contents_on_removal() {
     assert_eq!(total.get("minecraft:stone"), Some(&64));
     assert_eq!(total.get("minecraft:apple"), Some(&2));
 
-    // A chest with a pending loot table drops nothing (D23).
+    // A chest with a pending loot table rolls it first and drops the loot.
     entity.nbt.insert(
         "LootTable",
         Tag::String("minecraft:chests/simple_dungeon".to_owned()),
     );
+    entity.nbt.remove("Items");
     drops::pre_remove_side_effects(&mut world, &mut random.level, pos, chest, &entity);
-    assert!(world.context().events.events().is_empty());
+    assert!(world.context().events.events().len() >= 5);
 }
 
 #[test]

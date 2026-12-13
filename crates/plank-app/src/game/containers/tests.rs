@@ -599,22 +599,21 @@ fn shulker_box_keeps_its_contents_and_refuses_shulker_boxes() {
 }
 
 #[test]
-fn loot_table_containers_are_refused_without_a_packet() {
+fn loot_table_containers_are_rolled_when_a_player_opens_them() {
     let mut game = Game::new();
     let pos = game.base;
     game.place(pos, state_of("minecraft:chest", &[]));
     game.edit_nbt(pos, |nbt| {
         nbt.insert(LOOT_TABLE, "minecraft:chests/simple_dungeon");
+        nbt.insert("LootTableSeed", Tag::Long(42));
     });
     assert!(game.use_block(ALEX, pos));
-    assert!(game.take(ALEX).is_empty());
-    assert_eq!(game.open_id(ALEX), None);
-    game.ticks(1);
-    assert!(decode::<BlockEvent>(&game.take(ALEX), cb::BLOCK_EVENT).is_empty());
-    assert_eq!(
-        game.nbt(pos).string(LOOT_TABLE),
-        Some("minecraft:chests/simple_dungeon")
-    );
+    assert!(game.open_id(ALEX).is_some());
+    let nbt = game.nbt(pos);
+    assert!(!nbt.contains_key(LOOT_TABLE));
+    assert!(!nbt.contains_key("LootTableSeed"));
+    // The dungeon table gives at least five stacks.
+    assert!(nbt.list(ITEMS).is_some_and(|items| items.len() >= 5));
 }
 
 #[test]

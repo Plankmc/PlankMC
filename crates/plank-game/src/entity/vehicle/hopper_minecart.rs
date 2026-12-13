@@ -169,6 +169,7 @@ fn add_item_entity(world: &mut dyn BlockWorld, cart: i32, item: i32) -> bool {
 /// `addItem(container, stack)` into the cart's container: merge into matching slots, then
 /// the empty ones. Returns what did not fit.
 pub fn add_to_cart(world: &mut dyn BlockWorld, id: i32, mut stack: ItemStack) -> ItemStack {
+    crate::loot::container::unpack_vehicle(world, id, None);
     let Some((size, mut contents)) = cart_contents(world, id) else {
         return stack;
     };
@@ -216,11 +217,12 @@ fn write_cart_contents(world: &mut dyn BlockWorld, id: i32, contents: &Container
 }
 
 /// `AbstractMinecartContainer.dropContents`: every saved slot scattered at the cart's
-/// position (a pending loot table drops nothing).
+/// position (a pending loot table is rolled first, with no player).
 pub fn drop_contents(world: &mut dyn BlockWorld, id: i32) {
     if !world.context_ref().rules.entity_drops {
         return;
     }
+    crate::loot::container::unpack_vehicle(world, id, None);
     let Some((_, contents)) = cart_contents(world, id) else {
         return;
     };
