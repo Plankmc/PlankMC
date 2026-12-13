@@ -36,7 +36,7 @@
 //! (long), `{"@f": x}` (float), `{"@B": [..]}`, `{"@I": [..]}` and `{"@L": [..]}` (byte, int
 //! and long arrays). A real compound never has a key starting with `@`.
 
-use std::collections::{BTreeMap, BTreeSet, VecDeque};
+use std::collections::{BTreeSet, VecDeque};
 use std::fs;
 use std::io::Read;
 
@@ -109,7 +109,7 @@ impl Assets {
             let entry = match read_template(&mut archive, &id)? {
                 Some(root) => serde_json::to_string(
                     &dense_template(&root).with_context(|| format!("template {id}"))?,
-                ),
+                )?,
                 None => r#"{"missing":true}"#.to_owned(),
             };
             out.push((id, entry));
