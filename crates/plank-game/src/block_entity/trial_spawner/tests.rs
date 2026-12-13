@@ -298,10 +298,12 @@ fn m11b_trial_spawner_detection_needs_range_sight_and_survival() {
     // Creative and spectator players are ignored; so is one out of range.
     for player in [
         PlayerFacts {
+            team: None,
             game_mode: GameMode::Creative,
             ..PlayerFacts::standing(1, Vec3::new(-3.5, 64.0, 0.5))
         },
         PlayerFacts {
+            team: None,
             spectator: true,
             ..PlayerFacts::standing(1, Vec3::new(-3.5, 64.0, 0.5))
         },

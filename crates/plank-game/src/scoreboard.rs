@@ -527,6 +527,26 @@ impl Team {
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct TeamRules {
     members: BTreeMap<String, MemberTeam>,
+    /// Per-team settings indexed by the id [`PlayerFacts`](crate::world::PlayerFacts)
+    /// carries.
+    settings: Vec<TeamSettings>,
+    /// The member name to team id.
+    member_ids: BTreeMap<String, u16>,
+}
+
+/// The Copy-able per-team settings a player's facts refer to by id.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct TeamSettings {
+    /// Members may hurt each other.
+    pub friendly_fire: bool,
+    /// Invisible allies stay visible.
+    pub see_friendly_invisibles: bool,
+    /// The name tag rule.
+    pub nametag_visibility: Visibility,
+    /// The death message rule.
+    pub death_message_visibility: Visibility,
+    /// The collision rule.
+    pub collision_rule: CollisionRule,
 }
 
 /// One member's team settings.
@@ -544,8 +564,19 @@ impl TeamRules {
     /// The rules of `board`.
     pub fn from_scoreboard(board: &Scoreboard) -> Self {
         let mut members = BTreeMap::new();
+        let mut settings = Vec::new();
+        let mut member_ids = BTreeMap::new();
         for team in board.all_teams() {
+            let id = u16::try_from(settings.len()).unwrap_or(u16::MAX);
+            settings.push(TeamSettings {
+                friendly_fire: team.friendly_fire,
+                see_friendly_invisibles: team.see_friendly_invisibles,
+                nametag_visibility: team.nametag_visibility,
+                death_message_visibility: team.death_message_visibility,
+                collision_rule: team.collision_rule,
+            });
             for player in &team.players {
+                member_ids.insert(player.clone(), id);
                 members.insert(
                     player.clone(),
                     MemberTeam {
@@ -559,7 +590,79 @@ impl TeamRules {
                 );
             }
         }
-        Self { members }
+        Self {
+            members,
+            settings,
+            member_ids,
+        }
+    }
+
+    /// The team id of a member name (what `PlayerFacts` carries), `None` when teamless.
+    pub fn member_id(&self, name: &str) -> Option<u16> {
+        self.member_ids.get(name).copied()
+    }
+
+    /// The settings of team id `id`.
+    fn settings_of(&self, id: Option<u16>) -> Option<&TeamSettings> {
+        id.and_then(|id| self.settings.get(usize::from(id)))
+    }
+
+    /// Whether two team ids are allies (both on the same team).
+    pub fn is_allied_ids(&self, first: Option<u16>, second: Option<u16>) -> bool {
+        first.is_some() && first == second
+    }
+
+    /// Whether an attacker of team `attacker` may hurt a target of team `target`.
+    pub fn can_hurt_ids(&self, attacker: Option<u16>, target: Option<u16>) -> bool {
+        if attacker.is_some() && attacker == target {
+            self.settings_of(target)
+                .is_none_or(|settings| settings.friendly_fire)
+        } else {
+            true
+        }
+    }
+
+    /// Whether a pusher of team `pusher` may push a pushed entity of team `pushed`, under the
+    /// pushed one's collision rule.
+    pub fn can_collide_ids(&self, pusher: Option<u16>, pushed: Option<u16>) -> bool {
+        let rule = self
+            .settings_of(pushed)
+            .map_or(CollisionRule::Always, |settings| settings.collision_rule);
+        match rule {
+            CollisionRule::Always => true,
+            CollisionRule::Never => false,
+            CollisionRule::PushOtherTeams => pusher != pushed,
+            CollisionRule::PushOwnTeam => pusher == pushed,
+        }
+    }
+
+    /// Whether a viewer of team `viewer` sees the name tag of a subject of team `subject`.
+    pub fn nametag_visible_ids(&self, viewer: Option<u16>, subject: Option<u16>) -> bool {
+        let rule = self
+            .settings_of(subject)
+            .map_or(Visibility::Always, |settings| settings.nametag_visibility);
+        match rule {
+            Visibility::Always => true,
+            Visibility::Never => false,
+            Visibility::HideForOtherTeams => viewer == subject,
+            Visibility::HideForOwnTeam => viewer != subject,
+        }
+    }
+
+    /// Whether a viewer of team `viewer` sees the death message of a subject of team
+    /// `subject`.
+    pub fn death_message_visible_ids(&self, viewer: Option<u16>, subject: Option<u16>) -> bool {
+        let rule = self
+            .settings_of(subject)
+            .map_or(Visibility::Always, |settings| {
+                settings.death_message_visibility
+            });
+        match rule {
+            Visibility::Always => true,
+            Visibility::Never => false,
+            Visibility::HideForOtherTeams => viewer == subject,
+            Visibility::HideForOwnTeam => viewer != subject,
+        }
     }
 
     /// The member's team settings.
@@ -1001,6 +1104,19 @@ mod tests {
         assert!(rules.can_collide("Herobrine", "Alex"));
         assert!(rules.nametag_visible("Herobrine", "Alex"));
         assert!(rules.death_message_visible("Herobrine", "Alex"));
+        // The id-based form used by the running levels.
+        let alex = rules.member_id("Alex");
+        let steve = rules.member_id("Steve");
+        let herobrine = rules.member_id("Herobrine");
+        assert!(rules.is_allied_ids(alex, steve));
+        assert!(!rules.is_allied_ids(alex, herobrine));
+        assert!(
+            !rules.can_collide_ids(steve, alex),
+            "same team, PushOtherTeams"
+        );
+        assert!(rules.can_collide_ids(herobrine, alex), "another team");
+        assert!(rules.can_collide_ids(None, alex), "a teamless pusher");
+        assert_eq!(rules.member_id("Nobody"), None);
         assert_eq!(
             TeamRules::default(),
             TeamRules::from_scoreboard(&Scoreboard::new())

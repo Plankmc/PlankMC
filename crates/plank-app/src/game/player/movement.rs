@@ -1387,6 +1387,7 @@ impl Player {
         let crouching = self.crouching();
         let scale = self.living.attributes.value("minecraft:scale");
         PlayerFacts {
+            team: None,
             entity_id: self.entity_id(),
             feet: pos,
             bounding_box: self.pose_box(pos),
