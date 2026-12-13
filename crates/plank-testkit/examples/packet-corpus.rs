@@ -33,6 +33,7 @@ mod corpus {
     use plank_protocol::packets::play::boss::{
         BossBarColor, BossBarOverlay, BossEvent, BossEventOperation,
     };
+    use plank_protocol::packets::play::debug::{DebugEvent, DebugEventValue};
     use plank_protocol::packets::play::entity::{
         AddEntity, Animate, AttributeModifier, AttributeSnapshot, DeltaStep, EntityEvent,
         EntityPositionSync, EquipmentEntry, MoveEntityPos, MoveEntityPosRot, MoveEntityRot,
@@ -43,7 +44,8 @@ mod corpus {
     };
     use plank_protocol::packets::play::entity::{EntityDataItem, EntityDataValue, SetEntityData};
     use plank_protocol::packets::play::inventory::{
-        ContainerClose, ContainerSetContent, ContainerSetData, ContainerSetSlot,
+        ContainerClose, ContainerSetContent, ContainerSetData, ContainerSetSlot, MerchantOffer,
+        MerchantOffers, MountScreenOpen,
     };
     use plank_protocol::packets::play::light::LIGHT_ARRAY_LEN;
     use plank_protocol::packets::play::living::{
@@ -53,26 +55,30 @@ mod corpus {
     use plank_protocol::packets::play::particles::{
         LevelParticles, ParticleOptions, PositionSource, TrailParticle, VibrationParticle,
     };
+    use plank_protocol::packets::play::recipe::{
+        PlaceGhostRecipe, RecipeBookRemove, RecipeDisplay, SlotDisplay,
+    };
     use plank_protocol::packets::play::scoreboard::{
         NumberFormat, ObjectiveMode, RenderType, SetObjective, SetPlayerTeam, SetScore, TeamMode,
         TeamParameters,
     };
+    use plank_protocol::packets::play::title::Transfer;
     use plank_protocol::packets::play::title::{
         ClearTitles, SetActionBarText, SetSubtitleText, SetTitleText, SetTitlesAnimation,
     };
     use plank_protocol::packets::play::{
         AwardStats, ChangeDifficulty, ChunkBatchFinished, ClockState, CustomPayload, Disconnect,
-        DisplaySlot, GameEvent, InitializeBorder, KeepAlive, LightUpdate, MapDecoration,
-        MapItemData, MapPatch, OpenScreen, PlayerInfoRemove, PostEffects, ResetScore,
-        SetBorderCenter, SetBorderLerpSize, SetBorderSize, SetBorderWarningDelay,
-        SetBorderWarningDistance, SetChunkCacheCenter, SetChunkCacheRadius, SetCursorItem,
-        SetDefaultSpawnPosition, SetDisplayObjective, SetHeldSlot, SetPlayerInventory,
-        SetSimulationDistance, SetTime, SidebarTeam, StatValue, SystemChat, TickingState,
-        TickingStep,
+        DisplaySlot, GameEvent, InitializeBorder, KeepAlive, LightUpdate, LookAtEntity,
+        MapDecoration, MapItemData, MapPatch, OpenScreen, PlayerInfoRemove, PlayerLookAt,
+        PostEffects, ResetScore, SetBorderCenter, SetBorderLerpSize, SetBorderSize,
+        SetBorderWarningDelay, SetBorderWarningDistance, SetChunkCacheCenter, SetChunkCacheRadius,
+        SetCursorItem, SetDefaultSpawnPosition, SetDisplayObjective, SetHeldSlot,
+        SetPlayerInventory, SetSimulationDistance, SetTime, SidebarTeam, StatValue, SystemChat,
+        TickingState, TickingStep,
     };
     use plank_protocol::types::{
-        BitSet, ByteArray, EncodedStack, EncodedStackTemplate, LpVec3, Nbt, RawBytes, VarInt,
-        VarLong,
+        BitSet, BoundedRawBytes, BoundedString, ByteArray, EncodedItemCost, EncodedStack,
+        EncodedStackTemplate, LpVec3, Nbt, RawBytes, VarInt, VarLong,
     };
     use plank_protocol::{Encode, Packet, State, encode_packet};
     use plank_types::{BlockPos, SectionPos, TextComponent, Vec3};
@@ -95,8 +101,12 @@ mod corpus {
 
     impl Corpus {
         fn push<P: Packet + Encode>(&mut self, packet: &P) -> Result<()> {
+            self.push_in(State::Play, packet)
+        }
+
+        fn push_in<P: Packet + Encode>(&mut self, state: State, packet: &P) -> Result<()> {
             let bytes = encode_packet(packet)?;
-            self.writer.write(State::Play, &bytes)?;
+            self.writer.write(state, &bytes)?;
             self.packets += 1;
             Ok(())
         }
@@ -109,6 +119,7 @@ mod corpus {
             writer: FrameWriter::create(&path)?,
             packets: 0,
         };
+        connection(&mut corpus)?;
         boss(&mut corpus)?;
         advancements(&mut corpus)?;
         particles(&mut corpus)?;
@@ -121,12 +132,116 @@ mod corpus {
         entities(&mut corpus)?;
         living(&mut corpus)?;
         titles(&mut corpus)?;
+        reachable(&mut corpus)?;
         misc(&mut corpus)?;
         eprintln!(
             "packet corpus: {} packets in {}",
             corpus.packets,
             path.display()
         );
+        Ok(())
+    }
+
+    /// The login and configuration packets a connection sends before play, in their own states.
+    fn connection(corpus: &mut Corpus) -> Result<()> {
+        use plank_protocol::packets::configuration;
+        use plank_protocol::packets::login;
+
+        corpus.push_in(
+            State::Login,
+            &login::EncryptionRequest {
+                server_id: BoundedString::from(""),
+                public_key: ByteArray(vec![1, 2, 3, 4]),
+                challenge: ByteArray(vec![5, 6, 7, 8]),
+                should_authenticate: true,
+            },
+        )?;
+        corpus.push_in(
+            State::Login,
+            &login::LoginCompression {
+                threshold: VarInt(256),
+            },
+        )?;
+        corpus.push_in(
+            State::Login,
+            &login::CustomQuery {
+                transaction_id: VarInt(7),
+                channel: plank_types::Identifier::new("velocity", "player_info")
+                    .expect("valid identifier"),
+                payload: BoundedRawBytes(vec![1, 2, 3]),
+            },
+        )?;
+        corpus.push_in(
+            State::Configuration,
+            &configuration::Disconnect {
+                reason: TextComponent::text("disconnect"),
+            },
+        )?;
+        corpus.push_in(State::Configuration, &configuration::KeepAlive { id: 42 })?;
+        Ok(())
+    }
+
+    /// The clientbound packets a live connection sends from a send path the suites rarely reach.
+    fn reachable(corpus: &mut Corpus) -> Result<()> {
+        corpus.push(&DebugEvent {
+            event: DebugEventValue::NeighborUpdate(BlockPos::new(1, -2, 3)),
+        })?;
+        corpus.push(&MountScreenOpen {
+            container_id: VarInt(1),
+            inventory_columns: VarInt(9),
+            entity_id: 5,
+        })?;
+        corpus.push(&MerchantOffers {
+            container_id: VarInt(1),
+            offers: vec![MerchantOffer {
+                buy_a: EncodedItemCost::bare(1, 2),
+                sell: EncodedStack::bare(2, 1),
+                buy_b: Some(EncodedItemCost::bare(3, 1)),
+                out_of_stock: false,
+                uses: 1,
+                max_uses: 4,
+                xp: 3,
+                special_price_diff: 0,
+                price_multiplier: 1.0,
+                demand: 0,
+            }],
+            villager_level: VarInt(2),
+            villager_xp: VarInt(10),
+            show_progress: true,
+            can_restock: true,
+        })?;
+        corpus.push(&PlaceGhostRecipe {
+            container_id: VarInt(1),
+            display: RecipeDisplay::CraftingShapeless {
+                ingredients: vec![SlotDisplay::Empty, SlotDisplay::Item(1)],
+                result: SlotDisplay::Item(2),
+                station: SlotDisplay::AnyFuel,
+            },
+        })?;
+        corpus.push(&PlayerLookAt {
+            from_anchor: VarInt(1),
+            x: 1.5,
+            y: 64.0,
+            z: -2.5,
+            entity: Some(LookAtEntity {
+                entity_id: VarInt(5),
+                to_anchor: VarInt(0),
+            }),
+        })?;
+        corpus.push(&PlayerLookAt {
+            from_anchor: VarInt(0),
+            x: 0.0,
+            y: 0.0,
+            z: 0.0,
+            entity: None,
+        })?;
+        corpus.push(&RecipeBookRemove {
+            recipes: vec![VarInt(1), VarInt(2)],
+        })?;
+        corpus.push(&Transfer {
+            host: "localhost".to_owned(),
+            port: VarInt(25565),
+        })?;
         Ok(())
     }
 
