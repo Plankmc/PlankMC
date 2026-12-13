@@ -127,7 +127,15 @@ impl Assets {
             entry.read_to_end(&mut bytes)?;
             bytes
         };
-        write_atomic(&self.inner, &bytes)?;
+        write_atomic(&self.inner, &bytes).or_else(|error| {
+            // Another process may have extracted it first; a rename is atomic, so an existing
+            // file is complete.
+            if self.inner.exists() {
+                Ok(())
+            } else {
+                Err(error)
+            }
+        })?;
         Ok(())
     }
 
@@ -233,8 +241,15 @@ fn download(version: &GameVersion, dest: &Path) -> Result<()> {
         actual == sha1,
         "downloaded server jar checksum mismatch: expected {sha1}, got {actual}"
     );
-    write_atomic(dest, &bytes)?;
-    Ok(())
+    match write_atomic(dest, &bytes) {
+        Ok(()) => Ok(()),
+        // Another process downloaded it at the same time and won the rename.
+        Err(error) if file_has_sha1(dest, sha1) => {
+            tracing::debug!("another process cached {} first: {error:#}", dest.display());
+            Ok(())
+        }
+        Err(error) => Err(error),
+    }
 }
 
 /// A GET with a bounded body.
@@ -265,20 +280,25 @@ fn sha1_hex(bytes: &[u8]) -> String {
 }
 
 /// Writes `bytes` to `path` through a temporary file in the same folder, so a partial
-/// download never looks like a verified jar.
+/// download never looks like a verified jar. Concurrent writers each use their own temporary
+/// file; the last rename wins and all of them leave complete content.
 fn write_atomic(path: &Path, bytes: &[u8]) -> Result<()> {
-    let temp = path.with_extension("tmp");
+    let temp = path.with_extension(format!("{}.tmp", std::process::id()));
     {
         let mut file =
             fs::File::create(&temp).with_context(|| format!("creating {}", temp.display()))?;
         file.write_all(bytes)?;
         file.sync_all()?;
     }
-    if path.exists() {
-        fs::remove_file(path).with_context(|| format!("replacing {}", path.display()))?;
+    if fs::rename(&temp, path).is_err() {
+        // Windows cannot rename over an existing file; another process may have written it.
+        let _ = fs::remove_file(path);
+        if let Err(error) = fs::rename(&temp, path) {
+            let _ = fs::remove_file(&temp);
+            return Err(error)
+                .with_context(|| format!("moving {} to {}", temp.display(), path.display()));
+        }
     }
-    fs::rename(&temp, path)
-        .with_context(|| format!("moving {} to {}", temp.display(), path.display()))?;
     Ok(())
 }
 
@@ -312,7 +332,13 @@ mod tests {
         write_atomic(&path, b"one").unwrap();
         write_atomic(&path, b"two").unwrap();
         assert_eq!(fs::read(&path).unwrap(), b"two");
-        assert!(!path.with_extension("tmp").exists());
+        assert!(fs::read_dir(dir.path()).unwrap().all(|entry| {
+            !entry
+                .unwrap()
+                .file_name()
+                .to_string_lossy()
+                .ends_with(".tmp")
+        }));
     }
 
     #[test]
