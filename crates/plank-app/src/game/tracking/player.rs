@@ -896,6 +896,14 @@ impl Tracking {
         tracked.data.set_flag(FLAG_GLOWING, data.glowing);
     }
 
+    /// The synched pose (index 6) at a sleep start or wake (`LivingEntity.setPose`): the next
+    /// change pass sends it, bundled with the sleeping position when both changed.
+    pub(in crate::game) fn sync_pose(&mut self, connection: ConnectionId, pose: i32) {
+        if let Some(tracked) = self.tracked.get_mut(&connection) {
+            tracked.data.set(player_data::POSE, |value| value.pose = pose);
+        }
+    }
+
     /// The synched sleeping position (index 14) at a sleep start or wake
     /// (`LivingEntity.setSleepingPos` / `clearSleepingPos`): the next change pass sends it.
     pub(in crate::game) fn sync_sleeping_pos(
