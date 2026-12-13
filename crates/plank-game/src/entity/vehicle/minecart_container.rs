@@ -4,8 +4,8 @@
 //! `AbstractMinecartContainer` is a container entity: its `Items` (or `LootTable` and
 //! `LootTableSeed`) live in the vehicle record, and the app lends them to a menu through
 //! [`crate::container::Target::Entity`]. The chest cart has 27 slots and the hopper 5. Using
-//! one opens its menu for any player, sneaking or not ([`interact`]); a pending loot table
-//! cannot be opened (the "Loot-table containers" rule: nothing is sent, the key stays).
+//! one opens its menu for any player, sneaking or not ([`interact`]); a pending loot table is
+//! rolled when the menu opens ([`crate::loot::container::unpack_vehicle`]).
 //!
 //! The saved container is decoded into [`ContainerContents`] by [`contents`] and written back
 //! by [`store_contents`]. [`apply_natural_slowdown`] is the cart's override: a factor of
@@ -69,8 +69,9 @@ pub fn loot_pending(world: &dyn BlockWorld, id: i32) -> bool {
         .is_some_and(|container| container.loot_table.is_some())
 }
 
-/// The cart's container decoded into slots with its size; `None` when it has none or waits
-/// for its loot table (vanilla's `getItem` unpacks first; the tables are not embedded yet).
+/// The cart's container decoded into slots with its size; `None` when it has none or still
+/// waits for its loot table (vanilla's `getItem` unpacks first: callers with a mutable world
+/// run [`crate::loot::container::unpack_vehicle`] before).
 pub fn contents(world: &dyn BlockWorld, id: i32) -> Option<(usize, ContainerContents)> {
     let container = data(world, id)?.container.as_ref()?;
     let size = kind(world, id)?.container_size()?;
@@ -152,18 +153,16 @@ pub fn title(world: &dyn BlockWorld, id: i32) -> TextComponent {
 }
 
 /// `MinecartChest.interact` / `MinecartHopper.interact` (`interactWithContainerVehicle`):
-/// the menu request of a container cart. A pending loot table cannot be opened (the
-/// "Loot-table containers" rule: nothing is sent and the key stays); a spectator is told.
+/// the menu request of a container cart. A pending loot table is rolled by the opening; a
+/// spectator is told it cannot open one.
 pub fn interact(world: &dyn BlockWorld, id: i32, opener: &Opener<'_>) -> UseBlock {
     let Some(kind) = kind(world, id).filter(|kind| kind.container_size().is_some()) else {
         return UseBlock::Pass;
     };
-    if loot_pending(world, id) {
-        return if opener.spectator {
-            UseBlock::SpectatorCantOpen
-        } else {
-            UseBlock::Consumed
-        };
+    // A spectator cannot open a cart with a pending table; anyone else opens it and the
+    // application rolls it with the player first.
+    if loot_pending(world, id) && opener.spectator {
+        return UseBlock::SpectatorCantOpen;
     }
     let (container_kind, menu) = match kind {
         MinecartKind::Hopper => (ContainerKind::Hopper, MenuKind::Hopper),
@@ -275,7 +274,7 @@ mod tests {
     }
 
     #[test]
-    fn a_pending_loot_table_cannot_be_opened() {
+    fn a_pending_loot_table_opens_for_players_and_is_rolled_by_the_opening() {
         let mut world = MemoryWorld::new();
         let id = cart(&mut world, MinecartKind::Chest);
         if let Some(data) = data_mut(&mut world, id)
@@ -288,10 +287,17 @@ mod tests {
             interact(&world, id, &opener(true)),
             UseBlock::SpectatorCantOpen
         );
-        // Anyone else gets nothing sent, and the key stays.
-        assert_eq!(interact(&world, id, &opener(false)), UseBlock::Consumed);
-        assert!(loot_pending(&world, id));
+        // Anyone else opens it; the application unpacks the table with the player first.
+        assert!(matches!(
+            interact(&world, id, &opener(false)),
+            UseBlock::Open(_)
+        ));
         // The contents are not lent while the table is pending.
+        assert!(loot_pending(&world, id));
         assert!(contents(&world, id).is_none());
+        assert!(crate::loot::container::unpack_vehicle(&mut world, id, None));
+        assert!(!loot_pending(&world, id));
+        let (_, slots) = contents(&world, id).expect("the unpacked container");
+        assert!(slots.slots().iter().filter(|s| !s.is_empty()).count() >= 5);
     }
 }

@@ -6,12 +6,14 @@
 //! records the application spawns as item entities, and handles the drops that do not come
 //! from loot tables (container contents, the creative shulker box).
 //!
-//! Entity and gift tables (M11a): [`entity`].
+//! Entity and gift tables (M11a): [`entity`]. Container tables (`chests/`, `barrels/`,
+//! `dispensers/`, `pots/`) live in the same registry and fill containers through [`container`].
 //!
 //! No explosions exist yet, so `survives_explosion` and `explosion_decay` always pass.
 //! Experience orbs and infested blocks' silverfish are not spawned (M10/M11).
 
 pub mod components;
+pub mod container;
 pub mod drops;
 pub mod entity;
 pub mod eval;

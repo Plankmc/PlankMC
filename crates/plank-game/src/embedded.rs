@@ -15,6 +15,11 @@ pub const LOOT_BLOCKS_JSON: &str = include_str!("generated/loot_blocks.json");
 /// they reference by id (`loot_entities.json`), in the shape of [`LOOT_BLOCKS_JSON`].
 pub const LOOT_ENTITIES_JSON: &str = include_str!("generated/loot_entities.json");
 
+/// Container loot tables (`loot_table/chests/`, `barrels/`, `dispensers/` and `pots/`, ids
+/// `minecraft:chests/...`) and the predicates they reference by id (`loot_chests.json`), in the
+/// shape of [`LOOT_BLOCKS_JSON`].
+pub const LOOT_CHESTS_JSON: &str = include_str!("generated/loot_chests.json");
+
 #[cfg(test)]
 mod tests {
     use super::LOOT_ENTITIES_JSON;

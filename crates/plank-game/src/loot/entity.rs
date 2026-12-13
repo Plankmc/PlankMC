@@ -161,46 +161,66 @@ pub fn entity_table(id: &str) -> Option<&'static LootTable> {
     entity_tables().get(id)
 }
 
-/// Decodes a `loot_entities.json` document, then the gift tables.
+/// Decodes a `loot_entities.json` document, then the gift tables, then the container tables
+/// of `loot_chests.json` (the tables a `LootTable` of a container names; `loot_table` entries
+/// of one table find the others here).
 pub fn decode_entity_tables(json: &str) -> EntityTables {
     let mut out = EntityTables::default();
-    let document: serde_json::Value = match serde_json::from_str(json) {
-        Ok(document) => document,
-        Err(e) => {
-            out.errors.push(format!("loot_entities.json: {e}"));
-            return out;
-        }
-    };
     let empty = serde_json::Map::new();
-    let predicates = document
-        .get("predicates")
-        .and_then(serde_json::Value::as_object)
-        .unwrap_or(&empty);
-    let Some(tables) = document
-        .get("tables")
-        .and_then(serde_json::Value::as_object)
-    else {
-        out.errors.push("loot_entities.json: no tables".to_owned());
-        return out;
-    };
-    for (id, value) in tables {
-        match decode_entity_table(value, predicates) {
-            Ok(table) => {
-                out.by_id.insert(id.clone(), table);
-            }
-            Err(e) => out.errors.push(format!("{id}: {e}")),
-        }
-    }
+    let predicates = decode_document(&mut out, "loot_entities.json", json, &empty);
     for &(id, json) in GIFT_TABLES.iter().chain(VILLAGER_GIFTS.iter()) {
         let value: serde_json::Value = serde_json::from_str(json).unwrap_or_default();
-        match decode_entity_table(&value, predicates) {
+        match decode_entity_table(&value, &predicates) {
             Ok(table) => {
                 out.by_id.insert(id.to_owned(), table);
             }
             Err(e) => out.errors.push(format!("{id}: {e}")),
         }
     }
+    decode_document(
+        &mut out,
+        "loot_chests.json",
+        crate::embedded::LOOT_CHESTS_JSON,
+        &empty,
+    );
     out
+}
+
+/// Decodes the tables of one document into `out`; returns the document's predicates.
+fn decode_document(
+    out: &mut EntityTables,
+    name: &str,
+    json: &str,
+    fallback: &serde_json::Map<String, serde_json::Value>,
+) -> serde_json::Map<String, serde_json::Value> {
+    let document: serde_json::Value = match serde_json::from_str(json) {
+        Ok(document) => document,
+        Err(e) => {
+            out.errors.push(format!("{name}: {e}"));
+            return fallback.clone();
+        }
+    };
+    let predicates = document
+        .get("predicates")
+        .and_then(serde_json::Value::as_object)
+        .unwrap_or(fallback)
+        .clone();
+    let Some(tables) = document
+        .get("tables")
+        .and_then(serde_json::Value::as_object)
+    else {
+        out.errors.push(format!("{name}: no tables"));
+        return predicates;
+    };
+    for (id, value) in tables {
+        match decode_entity_table(value, &predicates) {
+            Ok(table) => {
+                out.by_id.insert(id.clone(), table);
+            }
+            Err(e) => out.errors.push(format!("{id}: {e}")),
+        }
+    }
+    predicates
 }
 
 /// The default table of an entity type (`getDefaultLootTable`): `minecraft:entities/<name>`.

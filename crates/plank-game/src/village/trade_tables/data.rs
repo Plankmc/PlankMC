@@ -588,6 +588,10 @@ fn decode_merchant_predicate(value: &Value) -> Result<MerchantPredicate, String>
     clippy::too_many_lines,
     reason = "one arm per modifier type, as the vanilla registry"
 )]
+pub(crate) fn decode_item_modifier(value: &Value) -> Result<ItemModifier, String> {
+    decode_modifier(value)
+}
+
 fn decode_modifier(value: &Value) -> Result<ItemModifier, String> {
     let object = as_object(value, "item modifier")?;
     let kind = string(object.get("type"), "type")?;

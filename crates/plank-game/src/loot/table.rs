@@ -185,6 +185,8 @@ pub enum Condition {
         offset: [i32; 3],
         /// The block there.
         block: Option<BlockMatcher>,
+        /// The biome there (`biomes`: a tag, one biome or a list).
+        biomes: Option<IdSet>,
     },
     /// `entity_properties` with an empty predicate: true when the entity exists.
     EntityPresent,
@@ -308,6 +310,46 @@ pub enum FunctionKind {
         /// The amplifier.
         amplifier: IntProvider,
     },
+    /// `set_damage`: the damage of a damageable stack as a fraction of its durability.
+    SetDamage {
+        /// The remaining durability fraction to set (`1 - damage` is the damage fraction).
+        damage: FloatProvider,
+        /// Add to the current damage fraction instead of replacing it.
+        add: bool,
+    },
+    /// `set_name`: the `custom_name` or `item_name` component.
+    SetName {
+        /// The name.
+        name: Option<plank_items::components::text::Text>,
+        /// Whether the target is `item_name` (else `custom_name`).
+        item_name: bool,
+    },
+    /// `set_instrument`: one of the instruments, at random.
+    SetInstrument {
+        /// `minecraft:instrument` ids, in the order of the options.
+        options: Vec<u32>,
+    },
+    /// `set_enchantments`: sets (or adds to) the levels of the stack's enchantments.
+    SetEnchantments {
+        /// `minecraft:enchantment` ids and their level providers.
+        enchantments: Vec<(u32, IntProvider)>,
+        /// Add to the current level instead of replacing it.
+        add: bool,
+    },
+    /// A function the trade data's item modifiers model too (`enchant_with_levels`,
+    /// `set_stew_effect`, `exploration_map`, `filtered`, `discard`), applied by
+    /// [`crate::village::trade_tables::functions::apply`].
+    Item(ItemModifierRef),
+}
+
+/// A shared item modifier of the trade engine, compared by identity.
+#[derive(Debug, Clone)]
+pub struct ItemModifierRef(pub std::sync::Arc<crate::village::trade_tables::data::ItemModifier>);
+
+impl PartialEq for ItemModifierRef {
+    fn eq(&self, other: &Self) -> bool {
+        std::sync::Arc::ptr_eq(&self.0, &other.0)
+    }
 }
 
 /// An int number provider.
@@ -581,16 +623,26 @@ impl Decoder<'_> {
                     opt_i32(object.get("offsetY"), 0)?,
                     opt_i32(object.get("offsetZ"), 0)?,
                 ];
-                let block = match object.get("predicate") {
+                let (block, biomes) = match object.get("predicate") {
                     Some(predicate) => {
                         let predicate = obj(predicate, "location predicate")?;
-                        check_keys(predicate, &["block"], "location predicate")?;
-                        predicate.get("block").map(block_matcher).transpose()?
+                        check_keys(predicate, &["block", "biomes"], "location predicate")?;
+                        (
+                            predicate.get("block").map(block_matcher).transpose()?,
+                            predicate
+                                .get("biomes")
+                                .map(|b| id_set(b, "minecraft:worldgen/biome"))
+                                .transpose()?,
+                        )
                     }
-                    None => None,
+                    None => (None, None),
                 };
                 (
-                    Condition::LocationCheck { offset, block },
+                    Condition::LocationCheck {
+                        offset,
+                        block,
+                        biomes,
+                    },
                     &["offsetX", "offsetY", "offsetZ", "predicate"],
                 )
             }
@@ -670,6 +722,21 @@ impl Decoder<'_> {
     #[allow(clippy::too_many_lines, reason = "one arm per vanilla function")]
     fn function(&self, value: &Value) -> Result<Function> {
         let object = obj(value, "function")?;
+        if matches!(
+            type_of(object)?,
+            "minecraft:enchant_with_levels"
+                | "minecraft:set_stew_effect"
+                | "minecraft:exploration_map"
+                | "minecraft:filtered"
+                | "minecraft:discard"
+        ) {
+            // The trade data's modifiers: the same decoder and the same draws.
+            let modifier = crate::village::trade_tables::data::decode_item_modifier(value)?;
+            return Ok(Function {
+                kind: FunctionKind::Item(ItemModifierRef(std::sync::Arc::new(modifier))),
+                condition: None,
+            });
+        }
         let (kind, keys): (FunctionKind, &[&str]) = match type_of(object)? {
             "minecraft:set_count" => (
                 FunctionKind::SetCount {
@@ -799,6 +866,55 @@ impl Decoder<'_> {
                 },
                 &["amplifier"],
             ),
+            "minecraft:set_damage" => (
+                FunctionKind::SetDamage {
+                    damage: float_provider(object.get("damage").ok_or("set_damage without damage")?)?,
+                    add: object.get("add").and_then(Value::as_bool).unwrap_or(false),
+                },
+                &["damage", "add"],
+            ),
+            "minecraft:set_name" => {
+                let item_name = match object.get("target").and_then(Value::as_str) {
+                    None | Some("custom_name") => false,
+                    Some("item_name") => true,
+                    Some(other) => return Err(format!("set_name target {other}")),
+                };
+                (
+                    FunctionKind::SetName {
+                        name: object.get("name").map(text_of).transpose()?,
+                        item_name,
+                    },
+                    &["name", "target", "entity"],
+                )
+            }
+            "minecraft:set_instrument" => {
+                let options = match id_set(
+                    object.get("options").ok_or("set_instrument without options")?,
+                    "minecraft:instrument",
+                )? {
+                    IdSet::Tag(tag) => tag.ids.to_vec(),
+                    IdSet::Ids(ids) => ids,
+                };
+                (FunctionKind::SetInstrument { options }, &["options"])
+            }
+            "minecraft:set_enchantments" => {
+                let mut enchantments = Vec::new();
+                if let Some(map) = object.get("enchantments") {
+                    for (name, level) in obj(map, "enchantments")? {
+                        enchantments.push((
+                            registry_id("minecraft:enchantment", name)?,
+                            int_provider(level)?,
+                        ));
+                    }
+                }
+                (
+                    FunctionKind::SetEnchantments {
+                        enchantments,
+                        add: object.get("add").and_then(Value::as_bool).unwrap_or(false),
+                    },
+                    &["enchantments", "add"],
+                )
+            }
             other => return Err(format!("unsupported function {other}")),
         };
         let mut allowed = vec!["type", "condition"];
@@ -808,6 +924,24 @@ impl Decoder<'_> {
             kind,
             condition: self.condition_of(object)?,
         })
+    }
+}
+
+/// A text component given as a string or as `{"translate": key}` (what `set_name` uses).
+fn text_of(value: &Value) -> Result<plank_items::components::text::Text> {
+    use plank_items::components::text::Text;
+    use plank_types::TextComponent;
+    match value {
+        Value::String(text) => Ok(Text::literal(text.clone())),
+        Value::Object(object) => {
+            check_keys(object, &["translate"], "text component")?;
+            let key = string(object.get("translate"), "translate")?;
+            Ok(Text::Component(TextComponent::translatable(
+                key,
+                Vec::new(),
+            )))
+        }
+        other => Err(format!("unsupported text component {other}")),
     }
 }
 
