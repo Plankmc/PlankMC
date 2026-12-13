@@ -36,7 +36,7 @@
 //! (long), `{"@f": x}` (float), `{"@B": [..]}`, `{"@I": [..]}` and `{"@L": [..]}` (byte, int
 //! and long arrays). A real compound never has a key starting with `@`.
 
-use std::collections::{BTreeSet, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::fs;
 use std::io::Read;
 
