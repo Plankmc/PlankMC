@@ -147,6 +147,29 @@ for v1.0 by a cheaper and safer shape:
 
 ## Consequences
 
+### Entries only 26.3 has
+
+The translation tables record entries 26.4 dropped. In 26.3 mode the client must still receive
+exactly what Paper 26.3 sends, so each one has an explicit decision (also in
+`plank_data::translation::LEGACY`, covered by a test):
+
+| registry | 26.3 entry | canonical 26.4 replacement | decision |
+|---|---|---|---|
+| command_argument_type | `brigadier:bool/float/double/integer/long` | `minecraft:bool/float/double/integer/long` | rename for 26.3 sessions |
+| command_argument_type | `brigadier:string` | `minecraft:word`, `greedy_string`, `quoted_string` | all three merge to `brigadier:string` |
+| command_argument_type | `minecraft:resource_key` | `minecraft:resource` | rename |
+| command_argument_type | `minecraft:resource_or_tag_key` | `minecraft:resource_or_tag` | rename |
+| context_key_set | `minecraft:command` | `minecraft:command_predicate`, `command_modifier` | both merge to `minecraft:command` |
+| fluid | `minecraft:flowing_water` | `minecraft:water` | a water state with level > 0 is flowing |
+| fluid | `minecraft:flowing_lava` | `minecraft:lava` | a lava state with level > 0 is flowing |
+| particle_type | `minecraft:item_snowball` | `minecraft:item` | the item particle with a snowball stack |
+| rule_test (10 entries) | `minecraft:all_of`, `always_true`, ... | registry moved to `rule_test_type` | 26.3 registry data is sent verbatim |
+| sound_event | `minecraft:intentionally_empty` | none (empty optional) | silence sends this id to a 26.3 session |
+| worldgen/density_function_type | `minecraft:interpolated` | `minecraft:upscale` | rename |
+| worldgen/feature_type | `minecraft:large_dripstone` | none | content-gated: 26.3 mode uses 26.3 worldgen data |
+
+
+
 - Two committed data trees and per-version generated modules: `cargo xtask codegen --check`
   covers each version, and compile time and binary size grow roughly with the number of
   versions (mitigated by feature-gating shipped versions).

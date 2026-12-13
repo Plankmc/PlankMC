@@ -47,6 +47,191 @@ impl RegistryTranslation {
     }
 }
 
+/// A 26.3-only registry entry and how a 26.3 session still gets it.
+///
+/// The canonical 26.4 tables may have dropped an entry (a registry moved, a concept became
+/// data, two entries replaced one). In 26.3 mode the client must still receive exactly what
+/// Paper 26.3 sends, so the adapter consults this table instead of translating to nothing.
+#[derive(Debug)]
+pub struct LegacyEntry {
+    /// The 26.3 registry name.
+    pub registry: &'static str,
+    /// The 26.3 entry name.
+    pub entry: &'static str,
+    /// Canonical 26.4 entries that stand for it (empty when the concept has no canonical id).
+    pub canonical: &'static [&'static str],
+    /// What the adapter does for a 26.3 session.
+    pub decision: &'static str,
+}
+
+/// Every 26.3-only entry with its decision (see [`RegistryTranslation::only_26_3`]).
+pub static LEGACY: &[LegacyEntry] = &[
+    // 26.4 renamed the Brigadier argument types under the `minecraft` namespace and split
+    // `string` into word/greedy/quoted; the command tree sent to a 26.3 client keeps the old
+    // names.
+    LegacyEntry {
+        registry: "minecraft:command_argument_type",
+        entry: "brigadier:bool",
+        canonical: &["minecraft:bool"],
+        decision: "rename: a 26.3 session writes brigadier:bool",
+    },
+    LegacyEntry {
+        registry: "minecraft:command_argument_type",
+        entry: "brigadier:float",
+        canonical: &["minecraft:float"],
+        decision: "rename: a 26.3 session writes brigadier:float",
+    },
+    LegacyEntry {
+        registry: "minecraft:command_argument_type",
+        entry: "brigadier:double",
+        canonical: &["minecraft:double"],
+        decision: "rename: a 26.3 session writes brigadier:double",
+    },
+    LegacyEntry {
+        registry: "minecraft:command_argument_type",
+        entry: "brigadier:integer",
+        canonical: &["minecraft:integer"],
+        decision: "rename: a 26.3 session writes brigadier:integer",
+    },
+    LegacyEntry {
+        registry: "minecraft:command_argument_type",
+        entry: "brigadier:long",
+        canonical: &["minecraft:long"],
+        decision: "rename: a 26.3 session writes brigadier:long",
+    },
+    LegacyEntry {
+        registry: "minecraft:command_argument_type",
+        entry: "brigadier:string",
+        canonical: &[
+            "minecraft:word",
+            "minecraft:greedy_string",
+            "minecraft:quoted_string",
+        ],
+        decision: "merge: every 26.4 string argument is brigadier:string for a 26.3 session",
+    },
+    LegacyEntry {
+        registry: "minecraft:command_argument_type",
+        entry: "minecraft:resource_key",
+        canonical: &["minecraft:resource"],
+        decision: "rename: a 26.3 session writes resource_key",
+    },
+    LegacyEntry {
+        registry: "minecraft:command_argument_type",
+        entry: "minecraft:resource_or_tag_key",
+        canonical: &["minecraft:resource_or_tag"],
+        decision: "rename: a 26.3 session writes resource_or_tag_key",
+    },
+    // The command context split in two.
+    LegacyEntry {
+        registry: "minecraft:context_key_set",
+        entry: "minecraft:command",
+        canonical: &["minecraft:command_predicate", "minecraft:command_modifier"],
+        decision: "merge: both 26.4 sets are minecraft:command for a 26.3 session",
+    },
+    // Fluid states carry a level; 26.4 has only the source entries.
+    LegacyEntry {
+        registry: "minecraft:fluid",
+        entry: "minecraft:flowing_water",
+        canonical: &["minecraft:water"],
+        decision: "a water fluid state with level > 0 is flowing_water",
+    },
+    LegacyEntry {
+        registry: "minecraft:fluid",
+        entry: "minecraft:flowing_lava",
+        canonical: &["minecraft:lava"],
+        decision: "a lava fluid state with level > 0 is flowing_lava",
+    },
+    // The snowball particle became the item particle with a snowball stack.
+    LegacyEntry {
+        registry: "minecraft:particle_type",
+        entry: "minecraft:item_snowball",
+        canonical: &["minecraft:item"],
+        decision: "the item particle carrying a snowball stack is item_snowball",
+    },
+    // The rule tests moved to their own registry with the same names.
+    LegacyEntry {
+        registry: "minecraft:rule_test",
+        entry: "minecraft:all_of",
+        canonical: &[],
+        decision: "registry moved to rule_test_type; 26.3 registry data is sent verbatim",
+    },
+    LegacyEntry {
+        registry: "minecraft:rule_test",
+        entry: "minecraft:always_true",
+        canonical: &[],
+        decision: "registry moved to rule_test_type; 26.3 registry data is sent verbatim",
+    },
+    LegacyEntry {
+        registry: "minecraft:rule_test",
+        entry: "minecraft:any_of",
+        canonical: &[],
+        decision: "registry moved to rule_test_type; 26.3 registry data is sent verbatim",
+    },
+    LegacyEntry {
+        registry: "minecraft:rule_test",
+        entry: "minecraft:block_match",
+        canonical: &[],
+        decision: "registry moved to rule_test_type; 26.3 registry data is sent verbatim",
+    },
+    LegacyEntry {
+        registry: "minecraft:rule_test",
+        entry: "minecraft:blockstate_match",
+        canonical: &[],
+        decision: "registry moved to rule_test_type; 26.3 registry data is sent verbatim",
+    },
+    LegacyEntry {
+        registry: "minecraft:rule_test",
+        entry: "minecraft:not",
+        canonical: &[],
+        decision: "registry moved to rule_test_type; 26.3 registry data is sent verbatim",
+    },
+    LegacyEntry {
+        registry: "minecraft:rule_test",
+        entry: "minecraft:tag_match",
+        canonical: &[],
+        decision: "registry moved to rule_test_type; 26.3 registry data is sent verbatim",
+    },
+    LegacyEntry {
+        registry: "minecraft:rule_test",
+        entry: "minecraft:height_match",
+        canonical: &[],
+        decision: "registry moved to rule_test_type; 26.3 registry data is sent verbatim",
+    },
+    LegacyEntry {
+        registry: "minecraft:rule_test",
+        entry: "minecraft:random_block_match",
+        canonical: &[],
+        decision: "registry moved to rule_test_type; 26.3 registry data is sent verbatim",
+    },
+    LegacyEntry {
+        registry: "minecraft:rule_test",
+        entry: "minecraft:random_blockstate_match",
+        canonical: &[],
+        decision: "registry moved to rule_test_type; 26.3 registry data is sent verbatim",
+    },
+    // Silence no longer has a sound event; a 26.3 client knows the old one.
+    LegacyEntry {
+        registry: "minecraft:sound_event",
+        entry: "minecraft:intentionally_empty",
+        canonical: &[],
+        decision: "no sound (an empty optional) is intentionally_empty for a 26.3 session",
+    },
+    // A density function was renamed.
+    LegacyEntry {
+        registry: "minecraft:worldgen/density_function_type",
+        entry: "minecraft:interpolated",
+        canonical: &["minecraft:upscale"],
+        decision: "rename: upscale is interpolated for a 26.3 session",
+    },
+    // New worldgen types are gated, never translated: 26.3 mode uses 26.3 worldgen data.
+    LegacyEntry {
+        registry: "minecraft:worldgen/feature_type",
+        entry: "minecraft:large_dripstone",
+        canonical: &[],
+        decision: "content-gated: 26.3 worldgen data is used in 26.3 mode, so it is never translated",
+    },
+];
+
 /// The block state space of both versions, matched by block name and property values.
 #[derive(Debug)]
 pub struct StateTranslation {
@@ -129,6 +314,27 @@ mod tests {
                 .filter(|entry| entry.is_none())
                 .count();
             assert_eq!(only_26_3, registry.only_26_3.len(), "{}", registry.registry);
+        }
+    }
+
+    /// Every entry 26.3 has and 26.4 dropped has an explicit adapter decision.
+    #[test]
+    fn every_only_26_3_entry_has_a_decision() {
+        let expected: usize = REGISTRIES
+            .iter()
+            .map(|registry| registry.only_26_3.len())
+            .sum();
+        assert_eq!(LEGACY.len(), expected);
+        for registry in REGISTRIES {
+            for entry in registry.only_26_3 {
+                assert!(
+                    LEGACY.iter().any(
+                        |legacy| legacy.registry == registry.registry && legacy.entry == *entry
+                    ),
+                    "{} {entry} has no decision",
+                    registry.registry
+                );
+            }
         }
     }
 
