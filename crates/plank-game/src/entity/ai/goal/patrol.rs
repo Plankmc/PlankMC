@@ -25,7 +25,7 @@ use crate::entity::mob::MobCtx;
 use crate::entity::mob::species::RaiderData;
 use crate::util::java_random::JavaRandom;
 use crate::util::mth::{cos, sin};
-use crate::world::{BlockWorld, WORLD_BORDER_LIMIT};
+use crate::world::BlockWorld;
 
 /// The followers' speed modifier (`speedModifier`).
 pub const FOLLOWER_SPEED: f64 = 0.7;
@@ -282,9 +282,10 @@ fn normalize(v: Vec3) -> Vec3 {
 /// column's highest motion-blocking block that is not leaves; the sea level plus one outside
 /// the world border, the bottom of the world in a missing chunk.
 pub fn motion_blocking_no_leaves(world: &dyn BlockWorld, x: i32, z: i32) -> i32 {
-    let inside = (-WORLD_BORDER_LIMIT..WORLD_BORDER_LIMIT).contains(&x)
-        && (-WORLD_BORDER_LIMIT..WORLD_BORDER_LIMIT).contains(&z);
-    if !inside {
+    if !world
+        .world_border()
+        .is_within_bounds(f64::from(x), f64::from(z))
+    {
         return world.context_ref().environment.sea_level + 1;
     }
     let Some(chunk) = world.chunk_at(ChunkPos::new(x >> 4, z >> 4)) else {

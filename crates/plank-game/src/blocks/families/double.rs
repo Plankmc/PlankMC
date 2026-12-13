@@ -126,7 +126,7 @@ pub fn state_for_placement(
             let direction = context.horizontal_direction();
             let head = relative(pos, direction);
             (super::can_be_replaced(world, world.state(head), context)
-                && crate::interaction::rules::within_world_border(head))
+                && crate::interaction::rules::within_world_border(&world.world_border(), head))
             .then(|| with_dir(fresh, "facing", direction))
         }
         Family::DoublePlant => above_free().then_some(fresh),

@@ -7,7 +7,7 @@ use plank_nbt::Tag;
 use plank_types::{BlockPos, GameMode, Vec3};
 
 use super::destroy_speed::{state_in, tool_of};
-use crate::world::BlockWorld;
+use crate::world::{BlockWorld, WorldBorder};
 
 /// `Level.SHORT_PARTICLE_CLIP_RANGE`: Paper ignores digging packets for blocks this far (or
 /// farther) from the player's feet, without even aborting.
@@ -196,12 +196,9 @@ impl SpawnProtection {
     }
 }
 
-/// `WorldBorder.isWithinBounds` of the default border.
-pub const fn within_world_border(pos: BlockPos) -> bool {
-    pos.x >= -WORLD_BORDER_RADIUS
-        && pos.x < WORLD_BORDER_RADIUS
-        && pos.z >= -WORLD_BORDER_RADIUS
-        && pos.z < WORLD_BORDER_RADIUS
+/// `WorldBorder.isWithinBounds(BlockPos)` of `border`.
+pub fn within_world_border(border: &WorldBorder, pos: BlockPos) -> bool {
+    border.is_within_bounds_block(pos)
 }
 
 /// `AABB.distanceToSqr(point)`: squared distance from `point` to the box (0 inside).
@@ -317,12 +314,15 @@ mod tests {
             4.5,
             1.0
         ));
-        assert!(within_world_border(BlockPos::new(
-            29_999_983,
-            0,
-            -29_999_984
-        )));
-        assert!(!within_world_border(BlockPos::new(29_999_984, 0, 0)));
+        let border = WorldBorder::new();
+        assert!(within_world_border(
+            &border,
+            BlockPos::new(29_999_983, 0, -29_999_984)
+        ));
+        assert!(!within_world_border(
+            &border,
+            BlockPos::new(29_999_984, 0, 0)
+        ));
     }
 
     #[test]

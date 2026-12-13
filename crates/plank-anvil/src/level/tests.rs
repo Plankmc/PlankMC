@@ -9,7 +9,7 @@ use plank_nbt::{Compound, Tag};
 use plank_ports::{
     ClockSnapshot, FlatSettings, GameRuleSetting, LevelSave, MapsSave, SpawnPoint, StoredGenerator,
 };
-use plank_types::{BlockPos, Difficulty, GameMode};
+use plank_types::{BlockPos, ChunkPos, Difficulty, GameMode};
 use tempfile::TempDir;
 use uuid::Uuid;
 
@@ -1803,6 +1803,33 @@ fn each_level_reads_its_own_world_border_or_the_defaults() {
         plank_ports::BorderSettings::DEFAULT
     );
     assert_eq!(world.snapshot(), before, "reading writes nothing");
+}
+
+#[test]
+fn the_world_border_and_forced_chunks_are_written_and_read_back() {
+    let world = World::copy_of("flat");
+    let (mut documents, _) = world.read();
+    let border = plank_ports::BorderSettings {
+        center_x: 4.0,
+        size: 64.0,
+        ..plank_ports::BorderSettings::DEFAULT
+    };
+    documents.apply_save(
+        &LevelSave {
+            border: Some(border),
+            forced_chunks: Some(vec![ChunkPos::new(3, -4)]),
+            ..save(10)
+        },
+        5,
+    );
+    documents.write().unwrap();
+    let path = level_file(&world, LevelId::OVERWORLD, saved_data::WORLD_BORDER);
+    let root = doc(&path);
+    assert_eq!(root.int("DataVersion"), Some(DATA_VERSION));
+    assert_eq!(saved_data::read_border(root.compound("data")), border);
+    let (_, info) = world.read();
+    assert_eq!(info.border, border);
+    assert_eq!(info.forced_chunks, vec![ChunkPos::new(3, -4)]);
 }
 
 // --- ender_dragon_fight ---------------------------------------------------------------------

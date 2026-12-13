@@ -603,7 +603,7 @@ impl ServerState {
         };
         if protection.protects(pos) {
             self.send_overlay(connection, spawn_protection_message(pos));
-        } else if within_world_border(pos) {
+        } else if within_world_border(&self.world.border(), pos) {
             self.use_on_block(connection, &placer, hand, face, packet, limits);
         }
         let next = plank_game::world::relative(pos, face);

@@ -392,8 +392,14 @@ fn base_tick(
 
     report.steps.push(TickStep::Suffocation);
     let spectator = input.game_mode == GameMode::Spectator;
-    if !state.is_dead_or_dying() && !spectator && is_in_wall(ctx.world().as_dyn(), input.eyes) {
-        hurt(state, ctx, report, "minecraft:in_wall", 1.0);
+    if !state.is_dead_or_dying() && !spectator {
+        if is_in_wall(ctx.world().as_dyn(), input.eyes) {
+            hurt(state, ctx, report, "minecraft:in_wall", 1.0);
+        } else if let Some(amount) =
+            border_damage(ctx.world().as_dyn(), input.feet, &input.bounding_box)
+        {
+            hurt(state, ctx, report, "minecraft:outside_border", amount);
+        }
     }
     report.steps.push(TickStep::Air);
     if !state.is_dead_or_dying() {
@@ -758,6 +764,32 @@ fn can_freeze(game_mode: GameMode, equipment: &[ItemStack]) -> bool {
             )
         })
         .any(|(_, stack)| !stack.is_empty() && tag.contains(u32::from(stack.item().raw())))
+}
+
+/// The border damage of `LivingEntity.baseTick` for a player: when the box is not inside the
+/// level's border, the distance to the border plus the safe zone is negative, and the damage
+/// per block is positive, `max(1, floor(-distance * damagePerBlock))`.
+pub fn border_damage(border_world: &dyn BlockWorld, feet: Vec3, aabb: &Aabb) -> Option<f32> {
+    let border = border_world.world_border();
+    if border.is_within_bounds_box(aabb) {
+        return None;
+    }
+    let distance = border.distance_to_border(feet.x, feet.z) + border.safe_zone();
+    if distance >= 0.0 {
+        return None;
+    }
+    let damage_per_block = border.damage_per_block();
+    if damage_per_block <= 0.0 {
+        return None;
+    }
+    #[allow(
+        clippy::cast_possible_truncation,
+        reason = "Mth.floor saturates like the cast"
+    )]
+    let amount = (-distance * damage_per_block).floor() as i32;
+    let damage = amount.max(1);
+    #[allow(clippy::cast_precision_loss, reason = "the damage is a small int")]
+    Some(damage as f32)
 }
 
 /// `Entity.isInWall`: a box 0.8 × the width (0.48) wide and 1e-6 high around the eyes

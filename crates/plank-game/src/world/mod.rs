@@ -52,6 +52,7 @@
 
 pub mod be_tickers;
 pub mod block_events;
+pub mod border;
 pub mod difficulty;
 pub mod end_spikes;
 pub mod events;
@@ -77,6 +78,7 @@ use plank_data::shapes::Aabb;
 use plank_types::{BlockPos, ChunkPos, Vec3};
 use plank_world::{BlockEntity, BlockWrite, Chunk, ScheduledTicks};
 
+pub use border::WorldBorder;
 pub use plank_data::shapes::Face as Direction;
 
 use crate::award::{AwardSink, NoAwards};
@@ -114,9 +116,6 @@ pub const UPDATE_SHAPE_ORDER: [Direction; 6] = [
     Direction::Down,
     Direction::Up,
 ];
-
-/// Horizontal world limit: blocks at `|x|` or `|z|` of 30 000 000 or more are out of bounds.
-pub const WORLD_BORDER_LIMIT: i32 = 30_000_000;
 
 /// The block next to `pos` in `direction`.
 pub const fn relative(pos: BlockPos, direction: Direction) -> BlockPos {
@@ -781,6 +780,11 @@ pub trait BlockWorld {
     fn ticks_mut(&mut self, pos: BlockPos) -> Option<&mut ScheduledTicks>;
     /// The level's game time.
     fn game_time(&self) -> i64;
+    /// The level's world border (vanilla `Level.getWorldBorder`). A world that has none
+    /// answers with vanilla's default border.
+    fn world_border(&self) -> WorldBorder {
+        WorldBorder::new()
+    }
     /// The rules' long-lived state ([`WorldContext`]).
     fn context(&mut self) -> &mut WorldContext;
     /// The rules' long-lived state, read-only.
@@ -992,8 +996,7 @@ pub trait BlockWorld {
     fn in_bounds(&self, pos: BlockPos) -> bool {
         let y = i64::from(pos.y) - i64::from(self.min_y());
         (0..i64::from(self.height())).contains(&y)
-            && (-WORLD_BORDER_LIMIT..WORLD_BORDER_LIMIT).contains(&pos.x)
-            && (-WORLD_BORDER_LIMIT..WORLD_BORDER_LIMIT).contains(&pos.z)
+            && self.world_border().is_within_bounds_block(pos)
     }
 }
 

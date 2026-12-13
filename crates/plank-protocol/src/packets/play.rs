@@ -486,7 +486,7 @@ pub struct InitializeBorder {
     pub old_size: f64,
     /// Target diameter.
     pub new_size: f64,
-    /// Milliseconds until the target diameter is reached.
+    /// Ticks until the target diameter is reached.
     pub lerp_time: VarLong,
     /// Maximum diameter (portal teleport bound).
     pub absolute_max_size: VarInt,
@@ -494,6 +494,52 @@ pub struct InitializeBorder {
     pub warning_blocks: VarInt,
     /// Warning time in seconds.
     pub warning_time: VarInt,
+}
+
+/// `minecraft:set_border_center`.
+#[derive(Debug, Clone, PartialEq, Encode, Decode, Packet)]
+#[packet(id = cb::SET_BORDER_CENTER)]
+pub struct SetBorderCenter {
+    /// The new centre X.
+    pub center_x: f64,
+    /// The new centre Z.
+    pub center_z: f64,
+}
+
+/// `minecraft:set_border_lerp_size`.
+#[derive(Debug, Clone, PartialEq, Encode, Decode, Packet)]
+#[packet(id = cb::SET_BORDER_LERP_SIZE)]
+pub struct SetBorderLerpSize {
+    /// The current diameter.
+    pub old_size: f64,
+    /// The target diameter.
+    pub new_size: f64,
+    /// Ticks until the target is reached.
+    pub lerp_time: VarLong,
+}
+
+/// `minecraft:set_border_size`.
+#[derive(Debug, Clone, PartialEq, Encode, Decode, Packet)]
+#[packet(id = cb::SET_BORDER_SIZE)]
+pub struct SetBorderSize {
+    /// The new diameter.
+    pub size: f64,
+}
+
+/// `minecraft:set_border_warning_delay`.
+#[derive(Debug, Clone, PartialEq, Encode, Decode, Packet)]
+#[packet(id = cb::SET_BORDER_WARNING_DELAY)]
+pub struct SetBorderWarningDelay {
+    /// The warning time, in seconds.
+    pub warning_delay: VarInt,
+}
+
+/// `minecraft:set_border_warning_distance`.
+#[derive(Debug, Clone, PartialEq, Encode, Decode, Packet)]
+#[packet(id = cb::SET_BORDER_WARNING_DISTANCE)]
+pub struct SetBorderWarningDistance {
+    /// The warning distance, in blocks.
+    pub warning_blocks: VarInt,
 }
 
 /// The state of one world clock in [`SetTime`].

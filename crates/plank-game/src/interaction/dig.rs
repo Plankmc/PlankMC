@@ -284,7 +284,7 @@ impl DigState {
             out.replies.push(DigReply::SpawnProtection(pos));
             return;
         }
-        if !within_world_border(pos) {
+        if !within_world_border(&world.world_border(), pos) {
             out.replies.push(DigReply::BlockUpdate(pos));
             out.replies.push(DigReply::AckNowWithBlockEntity(pos));
             return;

@@ -102,28 +102,23 @@ const fn component(v: Vec3, axis: Axis) -> f64 {
     }
 }
 
-/// `WorldBorder.isWithinBounds(x, z)` of the default border.
-pub fn within_border(x: f64, z: f64) -> bool {
-    (-BORDER..BORDER).contains(&x) && (-BORDER..BORDER).contains(&z)
+/// `WorldBorder.isWithinBounds(x, z)` of `border`.
+pub fn within_border(border: &crate::world::WorldBorder, x: f64, z: f64) -> bool {
+    border.is_within_bounds(x, z)
 }
 
-/// `WorldBorder.isWithinBounds(BlockPos)`.
-fn block_within_border(pos: BlockPos) -> bool {
-    within_border(f64::from(pos.x), f64::from(pos.z))
+/// `WorldBorder.isWithinBounds(BlockPos)` of `border`.
+fn block_within_border(border: &crate::world::WorldBorder, pos: BlockPos) -> bool {
+    within_border(border, f64::from(pos.x), f64::from(pos.z))
 }
 
-/// `WorldBorder.clampToBounds(x, y, z)` of the default border.
+/// `WorldBorder.clampToBounds(x, y, z)` of `border`.
 #[allow(
     clippy::cast_possible_truncation,
     reason = "Mth.floor of clamped values"
 )]
-pub fn clamp_to_border(x: f64, y: f64, z: f64) -> BlockPos {
-    let max = BORDER - f64::from(1.0e-5_f32);
-    BlockPos::new(
-        x.clamp(-BORDER, max).floor() as i32,
-        y.floor() as i32,
-        z.clamp(-BORDER, max).floor() as i32,
-    )
+pub fn clamp_to_border(border: &crate::world::WorldBorder, x: f64, y: f64, z: f64) -> BlockPos {
+    border.clamp_to_bounds(x, y, z)
 }
 
 /// `BlockUtil.getLargestRectangleAround(center, axis1, limit1, axis2, limit2, test)`.
@@ -299,6 +294,7 @@ pub fn entry_offset(
 /// `PortalForcer.findClosestPortalPosition` over the level's points of interest
 /// `candidates` (see the module documentation). The first of equally close candidates wins.
 pub fn find_closest_portal(
+    border: &crate::world::WorldBorder,
     candidates: impl IntoIterator<Item = BlockPos>,
     approximate: BlockPos,
     radius: i32,
@@ -307,7 +303,7 @@ pub fn find_closest_portal(
     for pos in candidates {
         if (pos.x - approximate.x).abs() > radius
             || (pos.z - approximate.z).abs() > radius
-            || !block_within_border(pos)
+            || !block_within_border(border, pos)
         {
             continue;
         }
@@ -430,6 +426,7 @@ fn find_spot(
 ) -> Option<BlockPos> {
     let direction = frame.0;
     let min_y = view.min_y();
+    let border = view.world_border();
     let mut full: Option<(i64, BlockPos)> = None;
     let mut partial: Option<(i64, BlockPos)> = None;
     let replace = |pos: BlockPos, loaded: &mut HashSet<ChunkPos>| {
@@ -445,7 +442,7 @@ fn find_spot(
         };
         let height = max_placeable.min(surface);
         let next = BlockPos::new(column.x + direction.0, column.y, column.z + direction.1);
-        if !block_within_border(column) || !block_within_border(next) {
+        if !block_within_border(&border, column) || !block_within_border(&border, next) {
             continue;
         }
         let mut y = height;
@@ -530,6 +527,7 @@ pub fn create_portal(
             origin.z - direction.1,
         );
         let corner = clamp_to_border(
+            &world.world_border(),
             f64::from(corner.x),
             f64::from(corner.y),
             f64::from(corner.z),

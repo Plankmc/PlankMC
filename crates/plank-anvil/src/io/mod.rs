@@ -340,7 +340,7 @@ impl WorldStorage for AnvilStorage {
         if !self.send_write(
             self.meta_index(),
             &self.meta_sender,
-            MetaJob::SaveLevel(save),
+            MetaJob::SaveLevel(Box::new(save)),
         ) {
             self.sink.complete(IoCompletion::LevelSaveFailed {
                 error: stopped_error(),
@@ -473,7 +473,7 @@ pub(crate) enum ChunkJob {
 pub(crate) enum MetaJob {
     LoadPlayer(PlayerLoadRequest),
     SavePlayer(Uuid, Box<PlayerSave>),
-    SaveLevel(LevelSave),
+    SaveLevel(Box<LevelSave>),
     SaveMaps(Box<MapsSave>),
     Flush(Arc<FlushBarrier>),
     Shutdown,

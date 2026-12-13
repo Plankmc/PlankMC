@@ -244,7 +244,7 @@ impl ServerState {
             return;
         }
         let (min_y, height) = (world.dimension().min_y, world.dimension().height);
-        let border = world.border;
+        let border = world.border();
         let suggestion = self.world.level_state.spawn().pos;
         let mut radius = self
             .world
@@ -254,13 +254,8 @@ impl ServerState {
             .unwrap_or(10)
             .max(0);
         // `WorldBorder.getDistanceToBorder`, floored.
-        let half = border.size / 2.0;
         let (x, z) = (f64::from(suggestion.x), f64::from(suggestion.z));
-        let to_border = (x - (border.center_x - half))
-            .min((border.center_x + half) - x)
-            .min(z - (border.center_z - half))
-            .min((border.center_z + half) - z)
-            .floor();
+        let to_border = border.distance_to_border(x, z).floor();
         #[allow(
             clippy::cast_possible_truncation,
             reason = "Mth.floor saturates like the cast"
