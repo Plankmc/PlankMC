@@ -451,6 +451,7 @@ impl NbtPath {
     }
 
     /// `countMatching`: how many values the path selects, 0 when none.
+    #[allow(dead_code, reason = "vanilla API; no command needs it yet")]
     pub fn count_matching(&self, tag: &Tag) -> usize {
         let mut current: Vec<&Tag> = vec![tag];
         for node in &self.nodes {

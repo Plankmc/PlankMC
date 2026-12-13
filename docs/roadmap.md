@@ -88,7 +88,8 @@ Items marked v1.x there are the post-v1.0 backlog; the main ones are listed here
   exist (objectives, scores, display slots, teams and `/scoreboard`, `/team`, `/trigger`,
   `/bossbar`) but their combat and targeting integration and the boss bar save are still
   pending; the world border and `forceload` are not simulated; `execute` is minimal and
-  `data`, `item`, `clone`, `locate`, `worldborder` and others are unknown commands; there are
+  `data`, `clone` and `locate poi` exist while `item`, `place`, `locate structure`,
+  `locate biome`, `worldborder` and others are unknown commands; there are
   no datapacks; signed command arguments are relayed unsigned.
 - Worlds: old chunks are not blended; the per-player spawn finder, `random_sequences.dat`
   and the saved world border are not used or kept.
