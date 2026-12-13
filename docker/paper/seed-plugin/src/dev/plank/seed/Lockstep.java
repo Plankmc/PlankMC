@@ -150,6 +150,14 @@ final class Lockstep implements Listener {
 
     private void begin(long seed, int ticks, String runName, String scenario, boolean count) throws IOException, ReflectiveOperationException {
         world = Bukkit.getWorlds().get(0);
+        // Entity activation range: with no player near, an entity older than 200 ticks only
+        // ticks every 20th tick (and the choice reads the server's loop counter, which runs
+        // while frozen). A range of 0 makes every type tick always (entities made from now on).
+        Object spigot = ((CraftWorld) world).getHandle().spigotConfig;
+        for (String name : new String[] {"animalActivationRange", "monsterActivationRange", "raiderActivationRange",
+                "miscActivationRange", "flyingMonsterActivationRange", "waterActivationRange", "villagerActivationRange"}) {
+            spigot.getClass().getField(name).setInt(spigot, 0);
+        }
         recording = null;
         entityRecording = null;
         if (count) {
