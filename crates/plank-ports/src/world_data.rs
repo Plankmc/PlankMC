@@ -64,6 +64,8 @@ pub struct WorldInfo {
     pub maps: Vec<(i32, plank_nbt::Compound)>,
     /// The last map id handed out (the overworld's `maps/last_id` saved data; -1 when none).
     pub last_map_id: i32,
+    /// The level.dat `CustomBossEvents` compound, when it exists and was readable.
+    pub custom_boss_events: Option<plank_nbt::Compound>,
 }
 
 /// A `portal` chunk ticket as a level's `chunk_tickets` saved data keeps it (M12 Q3): vanilla
@@ -113,6 +115,7 @@ impl WorldInfo {
             scoreboard: None,
             maps: Vec::new(),
             last_map_id: -1,
+            custom_boss_events: None,
         }
     }
 }
@@ -597,6 +600,9 @@ pub struct LevelSave {
     /// The root `minecraft:scoreboard` data compound, written when it changed; `None` leaves
     /// the stored data untouched.
     pub scoreboard: Option<Box<plank_nbt::Compound>>,
+    /// The level.dat `CustomBossEvents` compound, written when present; `None` leaves the
+    /// stored data untouched.
+    pub custom_boss_events: Option<Box<plank_nbt::Compound>>,
 }
 
 /// Maps to save: the map documents that changed in a level, and (for the overworld) the map
@@ -629,6 +635,7 @@ impl LevelSave {
             portal_tickets: None,
             raids: None,
             scoreboard: None,
+            custom_boss_events: None,
         }
     }
 }

@@ -17,7 +17,7 @@ use std::collections::BTreeSet;
 
 use plank_game::entity::boss_bar::{
     BossBarColor as GameColor, BossBarOperation, BossBarOverlay as GameOverlay, BossBarUpdate,
-    PlayerId, ServerBossEvent,
+    PlayerId, ServerBossEvent, custom_boss_bar_id,
 };
 use plank_ports::ConnectionId;
 use plank_protocol::packets::play::{BossBarColor, BossBarOverlay, BossEvent, BossEventOperation};
@@ -158,5 +158,188 @@ impl ServerState {
         if let Some(player) = self.players.get_mut(&connection) {
             player.send(&boss_event(update));
         }
+    }
+}
+
+// =============================================================================================
+// Custom boss bars (/bossbar) and their level.dat persistence
+// =============================================================================================
+
+use std::collections::BTreeMap;
+
+use plank_game::entity::boss_bar::CustomBossBar;
+use plank_nbt::{Compound, Tag};
+
+/// The registry name of a color (`BossEvent.BossBarColor.getName()`).
+fn color_name(color: GameColor) -> &'static str {
+    match color {
+        GameColor::Pink => "pink",
+        GameColor::Blue => "blue",
+        GameColor::Red => "red",
+        GameColor::Green => "green",
+        GameColor::Yellow => "yellow",
+        GameColor::Purple => "purple",
+        GameColor::White => "white",
+    }
+}
+
+/// The color of a registry name.
+fn parse_color(name: &str) -> Option<GameColor> {
+    [
+        GameColor::Pink,
+        GameColor::Blue,
+        GameColor::Red,
+        GameColor::Green,
+        GameColor::Yellow,
+        GameColor::Purple,
+        GameColor::White,
+    ]
+    .into_iter()
+    .find(|color| color_name(*color) == name)
+}
+
+/// The registry name of an overlay.
+fn overlay_name(overlay: GameOverlay) -> &'static str {
+    match overlay {
+        GameOverlay::Progress => "progress",
+        GameOverlay::Notched6 => "notched_6",
+        GameOverlay::Notched10 => "notched_10",
+        GameOverlay::Notched12 => "notched_12",
+        GameOverlay::Notched20 => "notched_20",
+    }
+}
+
+/// The overlay of a registry name.
+fn parse_overlay(name: &str) -> Option<GameOverlay> {
+    [
+        GameOverlay::Progress,
+        GameOverlay::Notched6,
+        GameOverlay::Notched10,
+        GameOverlay::Notched12,
+        GameOverlay::Notched20,
+    ]
+    .into_iter()
+    .find(|overlay| overlay_name(*overlay) == name)
+}
+
+/// The `CustomBossEvents` compound vanilla saves in level.dat, from the custom bars.
+pub(crate) fn write_custom_boss_bars(bars: &BTreeMap<String, CustomBossBar>) -> Compound {
+    let mut root = Compound::new();
+    for (id, bar) in bars {
+        let entry = Compound::new()
+            .with("Name", plank_protocol::text::to_nbt(bar.event.name()))
+            .with("Color", color_name(bar.event.color()))
+            .with("Overlay", overlay_name(bar.event.overlay()))
+            .with("Visible", bar.event.visible())
+            .with("Value", bar.value)
+            .with("Max", bar.max)
+            .with(
+                "Players",
+                Tag::List(
+                    bar.players
+                        .iter()
+                        .map(|player| Tag::String(player.clone()))
+                        .collect(),
+                ),
+            );
+        root.insert(id.clone(), entry);
+    }
+    root
+}
+
+/// The custom bars of a stored `CustomBossEvents` compound. Entries that do not decode are
+/// skipped, as vanilla's codec leaves an invalid document empty.
+pub(crate) fn read_custom_boss_bars(data: Option<&Compound>) -> BTreeMap<String, CustomBossBar> {
+    let mut bars = BTreeMap::new();
+    let Some(data) = data else {
+        return bars;
+    };
+    for (id, tag) in data.iter() {
+        let Tag::Compound(entry) = tag else {
+            continue;
+        };
+        let name = entry
+            .get("Name")
+            .and_then(|tag| plank_protocol::text::from_nbt(tag).ok())
+            .unwrap_or_default();
+        let color = entry
+            .string("Color")
+            .and_then(parse_color)
+            .unwrap_or_default();
+        let overlay = entry
+            .string("Overlay")
+            .and_then(parse_overlay)
+            .unwrap_or_default();
+        let mut bar = CustomBossBar::new(custom_boss_bar_id(id), name, color, overlay);
+        bar.max = entry.int("Max").unwrap_or(100).max(1);
+        bar.value = entry.int("Value").unwrap_or(0).clamp(0, bar.max);
+        bar.event.set_progress(bar.progress());
+        if !entry.boolean("Visible").unwrap_or(true) {
+            bar.event.set_visible(false);
+        }
+        if let Some(players) = entry.list("Players") {
+            bar.players = players
+                .iter()
+                .filter_map(|tag| tag.as_str().map(str::to_owned))
+                .collect();
+        }
+        bars.insert(id.to_owned(), bar);
+    }
+    bars
+}
+
+impl ServerState {
+    /// Adds a joining player to the custom bars that name them and sends what each bar queued.
+    pub(in crate::game) fn show_custom_bossbars(&mut self, connection: ConnectionId) {
+        let Some(entity_id) = self.players.get(&connection).map(Player::entity_id) else {
+            return;
+        };
+        let Some(name) = self.players.get(&connection).map(|p| p.name().to_owned()) else {
+            return;
+        };
+        let players = &mut self.players;
+        for bar in self.custom_bossbars.values_mut() {
+            if bar.players.contains(&name) {
+                bar.event.add_player(entity_id);
+            }
+            BossTracker.send(&mut bar.event, players);
+        }
+    }
+
+    /// Forgets a leaving player's entity id from every custom bar (nothing can be sent to it).
+    pub(in crate::game) fn hide_custom_bossbars(&mut self, entity_id: PlayerId) {
+        for bar in self.custom_bossbars.values_mut() {
+            bar.event.forget_player(entity_id);
+        }
+    }
+}
+
+#[cfg(test)]
+mod custom_bar_tests {
+    use super::*;
+    use plank_game::entity::boss_bar::{BossBarColor, BossBarOverlay};
+    use plank_types::TextComponent;
+
+    #[test]
+    fn custom_bars_round_trip_through_level_data() {
+        let mut bars = BTreeMap::new();
+        let mut bar = CustomBossBar::new(
+            custom_boss_bar_id("demo:bar"),
+            TextComponent::text("Bar"),
+            BossBarColor::Red,
+            BossBarOverlay::Notched10,
+        );
+        bar.set_max(50);
+        bar.set_value(20);
+        bar.players.insert("Alex".to_owned());
+        bars.insert("demo:bar".to_owned(), bar);
+
+        let saved = write_custom_boss_bars(&bars);
+        assert_eq!(read_custom_boss_bars(Some(&saved)), bars);
+        assert!(read_custom_boss_bars(None).is_empty());
+        // An entry that is not a compound is skipped.
+        let mut broken = Compound::new();
+        broken.insert("demo:x", 1_i32);
+        assert!(read_custom_boss_bars(Some(&broken)).is_empty());
     }
 }

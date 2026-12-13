@@ -456,6 +456,7 @@ impl ServerState {
         // The root `scoreboard.dat` is global, not per level: read it before the world moves
         // the info.
         let scoreboard = scoreboard::ScoreboardState::from_saved(info.scoreboard.as_ref());
+        let custom_bossbars = boss::read_custom_boss_bars(info.custom_boss_events.as_ref());
         let max_chained_neighbor_updates = settings.max_chained_neighbor_updates;
         let mut world = World::overworld(&info, generator, settings.view_distance, &tuning);
         // The `[light]` table of `plank.toml` (M8 D34, D36).
@@ -515,7 +516,7 @@ impl ServerState {
             debug: debug::DebugSubscriptions::default(),
             channels,
             scoreboard,
-            custom_bossbars: std::collections::BTreeMap::new(),
+            custom_bossbars,
             lockstep,
             map_index: plank_game::map::MapIndex::with_last(info.last_map_id),
         };
@@ -1205,6 +1206,8 @@ impl ServerState {
         self.scoreboard.send_all(&mut player);
         let (pos, address, ticket_chunk) = (player.pos(), player.address(), player.ticket_chunk());
         self.players.insert(connection, player);
+        // Custom boss bars the player's name belongs to show up (and send what they queued).
+        self.show_custom_bossbars(connection);
         // M10 D27, D33: the saved effects reach the player.
         self.resend_player_effects(connection);
         // M10b (B22): the player's saved pearls come back.
@@ -1289,6 +1292,9 @@ impl ServerState {
         // (their `remove_entities` before the player's).
         self.save_pearls(connection);
         self.remove_pearls(connection);
+        if let Some(entity_id) = self.players.get(&connection).map(Player::entity_id) {
+            self.hide_custom_bossbars(entity_id);
+        }
         let Some(mut player) = self.players.remove(&connection) else {
             return;
         };
@@ -1663,6 +1669,9 @@ impl ServerState {
             // The root `scoreboard.dat` is global: only the overworld's save carries it.
             if level == LevelId::OVERWORLD {
                 save.scoreboard = scoreboard.take();
+                save.custom_boss_events = Some(Box::new(boss::write_custom_boss_bars(
+                    &self.custom_bossbars,
+                )));
             }
             // M12 Q3: the persistent `portal` tickets (`chunk_tickets`, dirty every tick).
             save.portal_tickets = self

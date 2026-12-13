@@ -431,6 +431,7 @@ mod tests {
         use crate::world::PlayerFacts;
         use plank_types::Vec3;
         let player = |x: f64, spectator: bool| PlayerFacts {
+            team: None,
             spectator,
             ..PlayerFacts::standing(1, Vec3::new(x, 64.0, 8.0))
         };
