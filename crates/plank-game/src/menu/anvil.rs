@@ -35,9 +35,9 @@ use super::workstation::{
     set_local,
 };
 use super::{Access, Menu, MenuCore, MenuLogic, MenuOutput, MenuPacket, PlayerState};
-use plank_items::hash::HashCache;
-use crate::village::trade_tables::enchant::enchantments;
 use crate::inventory::durability::is_damageable;
+use crate::village::trade_tables::enchant::enchantments;
+use plank_items::hash::HashCache;
 
 /// The input slot.
 pub const SLOT_INPUT: usize = 0;
@@ -193,9 +193,7 @@ impl AnvilMenu {
                 }
                 self.repair_item_count_cost = count;
             } else {
-                if !using_book
-                    && (result.item() != addition.item() || !is_damageable(&result))
-                {
+                if !using_book && (result.item() != addition.item() || !is_damageable(&result)) {
                     self.set_result(core, access, ItemStack::EMPTY);
                     // Paper returns here without its full send.
                     self.set_cost(core, DENIED_COST);
@@ -204,8 +202,7 @@ impl AnvilMenu {
                 if is_damageable(&result) && !using_book {
                     let max = result.max_damage().unwrap_or(0);
                     let remaining_input = input.max_damage().unwrap_or(0) - input.damage();
-                    let remaining_addition =
-                        addition.max_damage().unwrap_or(0) - addition.damage();
+                    let remaining_addition = addition.max_damage().unwrap_or(0) - addition.damage();
                     let additional = remaining_addition + max * 12 / 100;
                     let remaining = remaining_input + additional;
                     let damage = (max - remaining).max(0);
@@ -372,7 +369,16 @@ impl MenuLogic for AnvilMenu {
         index: usize,
         out: &mut MenuOutput,
     ) -> ItemStack {
-        combiner_quick_move(self, core, access, player, index, SLOT_RESULT, &|_| true, out)
+        combiner_quick_move(
+            self,
+            core,
+            access,
+            player,
+            index,
+            SLOT_RESULT,
+            &|_| true,
+            out,
+        )
     }
 
     fn can_take_item_for_pick_all(&self, _core: &MenuCore, slot: usize) -> bool {

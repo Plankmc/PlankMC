@@ -44,6 +44,7 @@
 mod ammo;
 mod bow;
 mod crossbow;
+mod fishing;
 mod throwers;
 mod trident;
 
@@ -111,6 +112,7 @@ pub fn use_item(
     let archer = Archer::of_placer(context.placer, &item_use.shooter);
     match stack.item().name() {
         "minecraft:crossbow" => crossbow::use_charged(world, &archer, context, hand, stack),
+        "minecraft:fishing_rod" => Some(fishing::use_rod(world, context, hand, stack, item_use)),
         "minecraft:firework_rocket" => {
             throwers::firework_while_gliding(world, &archer, item_use.shooter.fall_flying, stack)
         }

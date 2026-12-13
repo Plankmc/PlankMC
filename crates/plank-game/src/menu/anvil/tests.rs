@@ -38,7 +38,9 @@ fn levels_of(stack: &ItemStack) -> Vec<(u32, i32)> {
 
 fn name_of(stack: &ItemStack) -> Option<String> {
     match stack.get(ComponentType::CUSTOM_NAME) {
-        Some(ComponentValue::Text(text)) => text.component().map(plank_types::TextComponent::to_plain_string),
+        Some(ComponentValue::Text(text)) => text
+            .component()
+            .map(plank_types::TextComponent::to_plain_string),
         _ => None,
     }
 }
@@ -53,8 +55,14 @@ fn layout_and_type() {
         menu.core.slots[SLOT_RESULT].kind,
         SlotKind::LevelResult { cost: 0 }
     );
-    assert_eq!(menu.core.slots[3], Slot::new(Source::Inventory, 9, SlotKind::Plain));
-    assert_eq!(menu.core.slots[38], Slot::new(Source::Inventory, 8, SlotKind::Plain));
+    assert_eq!(
+        menu.core.slots[3],
+        Slot::new(Source::Inventory, 9, SlotKind::Plain)
+    );
+    assert_eq!(
+        menu.core.slots[38],
+        Slot::new(Source::Inventory, 8, SlotKind::Plain)
+    );
 }
 
 #[test]
@@ -78,14 +86,24 @@ fn renaming_costs_one_level_and_keeps_the_prior_work() {
     h.put(SLOT_INPUT, stack("minecraft:diamond_sword", 1));
     assert!(h.local(SLOT_RESULT).is_empty());
     assert_eq!(h.data(), vec![0]);
-    assert!(h.with_logic(|core, logic, access| logic.rename_item(core, access, "Excalibur", &mut MenuOutput::default())));
+    assert!(h.with_logic(|core, logic, access| logic.rename_item(
+        core,
+        access,
+        "Excalibur",
+        &mut MenuOutput::default()
+    )));
     let result = h.local(SLOT_RESULT);
     assert_eq!(name_of(&result).as_deref(), Some("Excalibur"));
     assert_eq!(h.data(), vec![1]);
     // A rename alone does not raise the repair cost.
     assert_eq!(repair_cost(&result), 0);
     // The same name again changes nothing.
-    assert!(!h.with_logic(|core, logic, access| logic.rename_item(core, access, "Excalibur", &mut MenuOutput::default())));
+    assert!(!h.with_logic(|core, logic, access| logic.rename_item(
+        core,
+        access,
+        "Excalibur",
+        &mut MenuOutput::default()
+    )));
 }
 
 #[test]
@@ -121,7 +139,10 @@ fn repair_with_material_restores_a_quarter_per_item() {
     assert_eq!(h.local(SLOT_ADDITION).count(), 1);
     assert!(h.local(SLOT_INPUT).is_empty());
     let effects = h.ctx.take_effects();
-    assert_eq!(effects, vec![WorkEffect::ChargeLevels(2), WorkEffect::AnvilUsed]);
+    assert_eq!(
+        effects,
+        vec![WorkEffect::ChargeLevels(2), WorkEffect::AnvilUsed]
+    );
 }
 
 #[test]
@@ -147,7 +168,10 @@ fn a_book_merges_enchantments_and_prices_them() {
         enchanted("minecraft:enchanted_book", &[("minecraft:sharpness", 2)]),
     );
     let result = h.local(SLOT_RESULT);
-    assert_eq!(levels_of(&result), vec![(enchant_id("minecraft:sharpness"), 3)]);
+    assert_eq!(
+        levels_of(&result),
+        vec![(enchant_id("minecraft:sharpness"), 3)]
+    );
     // Sharpness costs 1 (half of 1 is clamped to 1) per level: 3 levels.
     assert_eq!(h.data(), vec![3]);
     assert_eq!(repair_cost(&result), 1);
@@ -208,7 +232,9 @@ fn forty_levels_is_too_expensive_but_a_rename_is_capped_at_39() {
     assert_eq!(h.data(), vec![64]);
     // A rename of a heavily worked item stays possible at 39.
     h.put(SLOT_ADDITION, ItemStack::EMPTY);
-    h.with_logic(|core, logic, access| logic.rename_item(core, access, "Name", &mut MenuOutput::default()));
+    h.with_logic(|core, logic, access| {
+        logic.rename_item(core, access, "Name", &mut MenuOutput::default())
+    });
     assert!(!h.local(SLOT_RESULT).is_empty());
     assert_eq!(h.data(), vec![39]);
 }
@@ -237,7 +263,9 @@ fn a_rename_only_keeps_the_addition() {
     // Nothing to do with a stick: no result.
     assert!(h.local(SLOT_RESULT).is_empty());
     h.put(SLOT_ADDITION, ItemStack::EMPTY);
-    h.with_logic(|core, logic, access| logic.rename_item(core, access, "A", &mut MenuOutput::default()));
+    h.with_logic(|core, logic, access| {
+        logic.rename_item(core, access, "A", &mut MenuOutput::default())
+    });
     h.click(SLOT_RESULT as i32, 0, ClickInput::Pickup);
     assert!(!h.carried().is_empty());
 }
@@ -248,8 +276,7 @@ fn closing_returns_the_inputs() {
     h.put(SLOT_INPUT, stack("minecraft:diamond_sword", 1));
     h.put(SLOT_ADDITION, stack("minecraft:diamond", 3));
     let mut out = MenuOutput::default();
-    h.menus
-        .close(&mut h.inventory, None, &h.player, &mut out);
+    h.menus.close(&mut h.inventory, None, &h.player, &mut out);
     assert_eq!(h.inventory.get(0).stack().map(ItemStack::count), Some(1));
     let total: i32 = (0..36)
         .filter_map(|i| h.inventory.get(i).stack().cloned())
@@ -287,7 +314,15 @@ fn a_quick_move_into_an_empty_input_sends_everything_three_times() {
     let off_hands = out
         .packets
         .iter()
-        .filter(|p| matches!(p, MenuPacket::SetSlot { container_id: 0, .. }))
+        .filter(|p| {
+            matches!(
+                p,
+                MenuPacket::SetSlot {
+                    container_id: 0,
+                    ..
+                }
+            )
+        })
         .count();
     assert_eq!(off_hands, 3);
 }
@@ -297,7 +332,12 @@ fn renaming_sends_the_changes_then_everything() {
     let mut h = harness(5);
     h.put(SLOT_INPUT, stack("minecraft:diamond_sword", 1));
     let mut out = MenuOutput::default();
-    assert!(h.with_logic(|core, logic, access| logic.rename_item(core, access, "Excalibur", &mut out)));
+    assert!(h.with_logic(|core, logic, access| logic.rename_item(
+        core,
+        access,
+        "Excalibur",
+        &mut out
+    )));
     let kinds: Vec<&str> = out
         .packets
         .iter()

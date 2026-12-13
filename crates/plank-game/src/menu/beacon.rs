@@ -9,7 +9,7 @@
 //! Three data slots show the beacon's pyramid level and its primary and secondary effect
 //! (registry id + 1, 0 for none); the application refreshes them from the block entity. The
 //! `set_beacon` packet picks the powers ([`MenuLogic::set_beacon_effects`]): with a payment in
-//! place and powers [`crate::beacon_api::validate_effects`] accepts at the beacon's level,
+//! place and powers [`crate::block_entity::beacon::validate_effects`] accepts at the beacon's level,
 //! the data slots change, one payment item is consumed and the application stores the powers in
 //! the block entity ([`WorkEffect::BeaconEffects`]). Closing the menu drops the payment (it
 //! does not go back to the inventory).
@@ -21,7 +21,7 @@ use super::quick_move::move_item_stack_to;
 use super::slot::{Slot, SlotKind, Source, WsRule};
 use super::workstation::{WorkContext, WorkEffect, local_stack, may_place, set_local};
 use super::{Access, Menu, MenuCore, MenuLogic, MenuOutput, PlayerState};
-use crate::beacon_api::validate_effects;
+use crate::block_entity::beacon::validate_effects;
 use crate::inventory::player::ItemDrop;
 
 /// The payment slot.

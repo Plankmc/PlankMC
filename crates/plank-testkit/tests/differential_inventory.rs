@@ -23,9 +23,10 @@
 //!   clicks and quick moves both ways, swaps (Paper's off-hand resend), throws, closing,
 //!   opening a menu while another is open (no `container_close`, spike S4), two viewers, a
 //!   locked chest, a blocked chest, a spectator, a chest removed while open, a furnace (M9b
-//!   D30), also with a block in hand (the menu opens: nothing is placed), a spear's swing, the
-//!   loot-table chest Plank does not open (pinned), and the stonecutter, smithing table and loom
-//!   (their menus open on both). Then the saved-state cross-load: Paper saves a player
+//!   D30), also with a block in hand (the menu opens: nothing is placed), a spear's swing, a
+//!   seeded loot-table chest (the rolled contents are compared) and the stonecutter, smithing
+//!   table and loom (their menus open on both). Then the saved-state cross-load: Paper saves a
+//!   player
 //!   (inventory, equipment, ender items, selected slot, recipe book) and containers, Plank
 //!   loads them and must send the same join and open packets, Plank saves after changing
 //!   them and Paper must read back what Plank showed; undecodable ("locked", D19) stacks stay
@@ -650,6 +651,14 @@ const DROPPER: BlockPos = BlockPos::new(1, FLOOR, -3);
 const HOPPER: BlockPos = BlockPos::new(3, FLOOR, -3);
 const LOCKED: BlockPos = BlockPos::new(-3, FLOOR, 1);
 const LOOT: BlockPos = BlockPos::new(3, FLOOR, -1);
+/// Seeded loot tables in other containers: a chest (ancient city: enchanted gear), a barrel,
+/// a shulker box (shipwreck treasure), a dispenser (trial chamber) and a hopper (pillager
+/// outpost: more stacks than its five slots).
+const LOOT_CHEST: BlockPos = BlockPos::new(0, FLOOR, 4);
+const LOOT_BARREL: BlockPos = BlockPos::new(-1, FLOOR, 4);
+const LOOT_SHULKER: BlockPos = BlockPos::new(1, FLOOR, 4);
+const LOOT_DISPENSER: BlockPos = BlockPos::new(-2, FLOOR, 4);
+const LOOT_HOPPER: BlockPos = BlockPos::new(2, FLOOR, 4);
 const FURNACE: BlockPos = BlockPos::new(-3, FLOOR, -1);
 /// Workstations M7 does not open (D22 should-tier, not implemented).
 const STONECUTTER: BlockPos = BlockPos::new(-4, FLOOR, 0);
@@ -676,6 +685,11 @@ const CONTAINERS: &[&str] = &[
     r#"setblock 3 -60 -3 minecraft:hopper{Items:[{Slot:2b,id:"minecraft:stone",count:1}]}"#,
     r#"setblock -3 -60 1 minecraft:chest[facing=east]{lock:{items:"minecraft:diamond"}}"#,
     r#"setblock 3 -60 -1 minecraft:chest[facing=west]{LootTable:"minecraft:chests/simple_dungeon",LootTableSeed:42L}"#,
+    r#"setblock 0 -60 4 minecraft:chest[facing=north]{LootTable:"minecraft:chests/ancient_city",LootTableSeed:9L}"#,
+    r#"setblock -1 -60 4 minecraft:barrel[facing=up]{LootTable:"minecraft:barrels/abandoned_camp_barrel",LootTableSeed:7L}"#,
+    r#"setblock 1 -60 4 minecraft:shulker_box{LootTable:"minecraft:chests/shipwreck_treasure",LootTableSeed:5L}"#,
+    r#"setblock -2 -60 4 minecraft:dispenser[facing=up]{LootTable:"minecraft:dispensers/trial_chambers/chamber",LootTableSeed:3L}"#,
+    r#"setblock 2 -60 4 minecraft:hopper{LootTable:"minecraft:chests/pillager_outpost",LootTableSeed:11L}"#,
     "setblock -3 -60 -1 minecraft:furnace[facing=east]",
     "setblock -4 -60 0 minecraft:stonecutter[facing=east]",
     "setblock 4 -60 0 minecraft:smithing_table",
@@ -1029,9 +1043,9 @@ async fn containers(s: &mut Script<'_>) -> Result<()> {
     open(s, "furnace with a block in hand", "Alpha", FURNACE).await?;
     close_quietly(s, "Alpha").await?;
 
-    // ---- Loot-table chest (pinned) and the workstation menus ---------------------------
-    // The loot-table chest comes last: Paper's menu counter moves on where Plank's does not,
-    // which shifts every later window id.
+    // ---- Loot table, then the workstation menus ----------------------
+    // Last: Paper's menu counter moves on where Plank's does not, which shifts every later
+    // window id.
     s.quietly("clear Alpha").await?;
     // A spear in hand (attack_animation stab): the swings viewers see when it opens a chest.
     s.quietly("give Alpha minecraft:wooden_spear 1").await?;
@@ -1040,6 +1054,16 @@ async fn containers(s: &mut Script<'_>) -> Result<()> {
     open(s, "open chest with a spear in hand", "Alpha", CHEST).await?;
     close(s, "close chest with a spear in hand", "Alpha").await?;
     s.quietly("clear Alpha").await?;
+    for (label, pos) in [
+        ("loot table chest (ancient city)", LOOT_CHEST),
+        ("loot table barrel", LOOT_BARREL),
+        ("loot table shulker box", LOOT_SHULKER),
+        ("loot table dispenser", LOOT_DISPENSER),
+        ("loot table hopper", LOOT_HOPPER),
+    ] {
+        open(s, label, "Alpha", pos).await?;
+        close_quietly(s, "Alpha").await?;
+    }
     for (label, pos) in [
         ("stonecutter", STONECUTTER),
         ("smithing table", SMITHING),
@@ -1249,9 +1273,6 @@ fn disk_rows(world: &Path) -> Vec<(String, String)> {
     ]
 }
 
-/// Loot-table containers (D23).
-const WHY_LOOT: &str = "A container with a pending loot table cannot be opened on Plank \
-    (D23, known difference \"Loot-table containers\"): Paper rolls the loot and opens it";
 /// A locked stack (D19) is shown as its bare item.
 const WHY_LOCKED_BARE: &str = "Plank keeps a stack it cannot decode (here an item \
     sub-predicate in can_break) as a locked slot and shows the bare item, id and count \
@@ -1266,18 +1287,7 @@ const WHY_LOCKED_AFTER_REFUSAL: &str = "The locked stack shown bare (D19), and w
 
 /// Paper and Plank differences of [`containers_differential`].
 const KNOWN_CONTAINERS: &[Known] = &[
-    Known {
-        label: "loot table chest @Alpha",
-        paper: Expect::Has(r#"key: "container.chest""#),
-        plank: Expect::Lacks("open_screen"),
-        why: WHY_LOOT,
-    },
-    Known {
-        label: "loot table chest @Bravo",
-        paper: Expect::Has("block_event (3, -60, -1) 1 1"),
-        plank: Expect::Lacks("block_event"),
-        why: WHY_LOOT,
-    },
+    Known {},
     Known {
         label: "crossload Paper-saved open chest Y @Alpha",
         paper: Expect::Is(

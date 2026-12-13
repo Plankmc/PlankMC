@@ -50,6 +50,9 @@ pub const MONSTERS_BURN: &str = "minecraft:gameplay/monsters_burn";
 pub const PIGLINS_ZOMBIFY: &str = "minecraft:gameplay/piglins_zombify";
 /// `minecraft:gameplay/creaking_active` (boolean, default false; true at night, M11c2 CK).
 pub const CREAKING_ACTIVE: &str = "minecraft:gameplay/creaking_active";
+/// `minecraft:gameplay/nether_portal_spawns_piglin` (boolean, default false; true in the
+/// nether and the end).
+pub const NETHER_PORTAL_SPAWNS_PIGLIN: &str = "minecraft:gameplay/nether_portal_spawns_piglin";
 
 /// The value type of an attribute, with its default and range.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -80,7 +83,7 @@ pub struct Definition {
 }
 
 /// The attributes M9b reads, with vanilla's defaults and ranges (`EnvironmentAttributes`).
-pub const DEFINITIONS: [Definition; 10] = [
+pub const DEFINITIONS: [Definition; 11] = [
     Definition {
         id: SKY_LIGHT_LEVEL,
         kind: Kind::Float {
@@ -128,6 +131,10 @@ pub const DEFINITIONS: [Definition; 10] = [
     },
     Definition {
         id: CREAKING_ACTIVE,
+        kind: Kind::Bool { default: false },
+    },
+    Definition {
+        id: NETHER_PORTAL_SPAWNS_PIGLIN,
         kind: Kind::Bool { default: false },
     },
 ];
@@ -644,6 +651,8 @@ pub struct LevelAttributes {
     pub monsters_burn: bool,
     /// `gameplay/creaking_active` (M11c2 CK: the day timeline sets it from 12600 to 23401).
     pub creaking_active: bool,
+    /// `gameplay/nether_portal_spawns_piglin` (the nether and the end set it true).
+    pub nether_portal_spawns_piglin: bool,
 }
 
 /// The level's attribute values in `dimension` (the defaults for an unknown one) with its
@@ -670,6 +679,7 @@ pub fn level_attributes(
         water_evaporates: value(WATER_EVAPORATES).as_bool(false),
         monsters_burn: value(MONSTERS_BURN).as_bool(false),
         creaking_active: value(CREAKING_ACTIVE).as_bool(false),
+        nether_portal_spawns_piglin: value(NETHER_PORTAL_SPAWNS_PIGLIN).as_bool(false),
     }
 }
 

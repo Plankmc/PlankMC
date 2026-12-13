@@ -319,7 +319,7 @@ mod tests {
         assert_eq!((answer.id.0, answer.start.0, answer.length.0), (5, 1, 0));
         let answer = suggest(dispatcher, source(4), 6, "/st").unwrap();
         let texts: Vec<&str> = answer.suggestions.iter().map(|s| s.text.as_str()).collect();
-        assert_eq!(texts, ["stop"]);
+        assert_eq!(texts, ["stop", "stopsound"]);
         assert_eq!((answer.start.0, answer.length.0), (1, 2));
         assert!(
             suggest(dispatcher, source(0), 7, "/st").is_none(),

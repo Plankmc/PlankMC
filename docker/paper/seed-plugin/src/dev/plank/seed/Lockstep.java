@@ -77,6 +77,45 @@ final class Lockstep implements Listener {
             sender.sendMessage(out != null ? "running " + recorded : name == null ? "idle" : "done " + name + " " + recorded);
             return true;
         }
+        try {
+            switch (args[0]) {
+                case "init" -> {
+                    // Test setup by commands (the real-server mode of the world lab): every
+                    // activation range 0 before any entity is made, no scenario built here.
+                    world = Bukkit.getWorlds().get(0);
+                    activationRangesOff();
+                    sender.sendMessage("init");
+                    return true;
+                }
+                case "force" -> {
+                    World w = Bukkit.getWorlds().get(0);
+                    int x1 = Integer.parseInt(args[1]);
+                    int z1 = Integer.parseInt(args[2]);
+                    int x2 = Integer.parseInt(args[3]);
+                    int z2 = Integer.parseInt(args[4]);
+                    int n = 0;
+                    for (int cx = Math.min(x1, x2); cx <= Math.max(x1, x2); cx++) {
+                        for (int cz = Math.min(z1, z2); cz <= Math.max(z1, z2); cz++) {
+                            w.getChunkAt(cx, cz, true);
+                            w.setChunkForceLoaded(cx, cz, true);
+                            n++;
+                        }
+                    }
+                    sender.sendMessage("forced " + n);
+                    return true;
+                }
+                case "seed" -> {
+                    reseedAll(Long.parseLong(args[1]));
+                    sender.sendMessage("seeded");
+                    return true;
+                }
+                default -> {
+                }
+            }
+        } catch (ReflectiveOperationException | RuntimeException e) {
+            sender.sendMessage("error: " + e);
+            return true;
+        }
         if (!args[0].equals("begin") || args.length < 4) {
             return false;
         }
@@ -148,15 +187,22 @@ final class Lockstep implements Listener {
     private Recording recording;
     private ERecording entityRecording;
 
+    /** Sets every activation range to 0 (entities made from now on tick always). */
+    private void activationRangesOff() throws ReflectiveOperationException {
+        Object spigot = ((CraftWorld) world).getHandle().spigotConfig;
+        for (String name : new String[] {"animalActivationRange", "monsterActivationRange", "raiderActivationRange",
+                "miscActivationRange", "flyingMonsterActivationRange", "waterActivationRange", "villagerActivationRange"}) {
+            spigot.getClass().getField(name).setInt(spigot, 0);
+        }
+    }
+
     private void begin(long seed, int ticks, String runName, String scenario, boolean count) throws IOException, ReflectiveOperationException {
         world = Bukkit.getWorlds().get(0);
         // Entity activation range: with no player near, an entity older than 200 ticks only
         // ticks every 20th tick (and the choice reads the server's loop counter, which runs
         // while frozen). A range of 0 makes every type tick always (entities made from now on).
-        Object spigot = ((CraftWorld) world).getHandle().spigotConfig;
-        for (String name : new String[] {"animalActivationRange", "monsterActivationRange", "raiderActivationRange",
-                "miscActivationRange", "flyingMonsterActivationRange", "waterActivationRange", "villagerActivationRange"}) {
-            spigot.getClass().getField(name).setInt(spigot, 0);
+        if (!scenario.equals("setup")) {
+            activationRangesOff();
         }
         recording = null;
         entityRecording = null;
@@ -177,15 +223,17 @@ final class Lockstep implements Listener {
         recorded = 0;
         labels.clear();
         nextLabel = 1;
-        for (int cx = -2; cx <= 2; cx++) {
-            for (int cz = -2; cz <= 2; cz++) {
-                world.getChunkAt(cx, cz, true);
-                world.setChunkForceLoaded(cx, cz, true);
+        if (!scenario.equals("setup")) {
+            for (int cx = -2; cx <= 2; cx++) {
+                for (int cz = -2; cz <= 2; cz++) {
+                    world.getChunkAt(cx, cz, true);
+                    world.setChunkForceLoaded(cx, cz, true);
+                }
             }
-        }
-        for (org.bukkit.entity.Entity e : world.getEntities()) {
-            if (!(e instanceof Player)) {
-                e.remove();
+            for (org.bukkit.entity.Entity e : world.getEntities()) {
+                if (!(e instanceof Player)) {
+                    e.remove();
+                }
             }
         }
         List<String> notes = reseedAll(seed);
@@ -193,10 +241,11 @@ final class Lockstep implements Listener {
         Files.createDirectories(dir);
         out = Files.newBufferedWriter(dir.resolve(runName + ".txt"), StandardCharsets.UTF_8);
         out.write("# lockstep " + scenario + " seed=" + seed + " ticks=" + ticks + " reseeded: " + String.join("; ", notes) + "\n");
-        if (!scenario.equals("pasture")) {
+        if (scenario.equals("pasture")) {
+            pasture();
+        } else if (!scenario.equals("setup")) {
             throw new IllegalArgumentException("unknown scenario " + scenario);
         }
-        pasture();
         startTime = world.getGameTime();
         lastTime = startTime;
         if (recording != null) {

@@ -33,6 +33,8 @@ const MONSTERS_BURN: &str = "minecraft:gameplay/monsters_burn";
 const PIGLINS_ZOMBIFY: &str = "minecraft:gameplay/piglins_zombify";
 /// The creaking activation attribute (`gameplay/creaking_active`, M11c2 CK).
 const CREAKING_ACTIVE: &str = "minecraft:gameplay/creaking_active";
+/// The nether portal piglin attribute (`gameplay/nether_portal_spawns_piglin`).
+const NETHER_PORTAL_SPAWNS_PIGLIN: &str = "minecraft:gameplay/nether_portal_spawns_piglin";
 /// `DimensionType.MOON_BRIGHTNESS_PER_PHASE`.
 const MOON_BRIGHTNESS_PER_PHASE: [f32; 8] = [1.0, 0.75, 0.5, 0.25, 0.0, 0.25, 0.5, 0.75];
 
@@ -95,6 +97,11 @@ impl ServerState {
         let creaking_active = attributes::definition(CREAKING_ACTIVE).is_some_and(|definition| {
             attributes::dimension_value(dimension, definition, &clock_ticks, levels).as_bool(false)
         });
+        let nether_portal_spawns_piglin = attributes::definition(NETHER_PORTAL_SPAWNS_PIGLIN)
+            .is_some_and(|definition| {
+                attributes::dimension_value(dimension, definition, &clock_ticks, levels)
+                    .as_bool(false)
+            });
         let world_seed = level.seed();
         let environment: &mut Environment = &mut self.block_changes.context.environment;
         environment.day_time = day_time;
@@ -102,6 +109,7 @@ impl ServerState {
         environment.monsters_burn = monsters_burn;
         environment.piglins_zombify = piglins_zombify;
         environment.creaking_active = creaking_active;
+        environment.nether_portal_spawns_piglin = nether_portal_spawns_piglin;
         // M11a (design D6): the entity loot sequences, seeded once with the world seed.
         if !self.entities.loot_sequences_seeded {
             self.entities.loot_sequences_seeded = true;

@@ -111,7 +111,11 @@ impl MenuLogic for CartographyMenu {
 /// `CartographyTableMenu` with window id `container_id`.
 pub fn new_menu(container_id: i32, _ctx: WorkContext) -> Menu {
     let mut slots = Vec::with_capacity(SLOT_COUNT);
-    slots.push(Slot::new(Source::Local, SLOT_MAP, SlotKind::Ws(WsRule::Map)));
+    slots.push(Slot::new(
+        Source::Local,
+        SLOT_MAP,
+        SlotKind::Ws(WsRule::Map),
+    ));
     slots.push(Slot::new(
         Source::Local,
         SLOT_ADDITIONAL,

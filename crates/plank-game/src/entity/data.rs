@@ -113,6 +113,21 @@ pub struct SynchedData {
     dirty: u64,
 }
 
+/// The `VarLong` encoding of `value`.
+fn var_long(value: i64) -> Vec<u8> {
+    let mut rest = value.cast_unsigned();
+    let mut out = Vec::new();
+    loop {
+        let low = u8::try_from(rest & 0x7f).unwrap_or(0);
+        rest >>= 7;
+        if rest == 0 {
+            out.push(low);
+            return out;
+        }
+        out.push(low | 0x80);
+    }
+}
+
 impl SynchedData {
     /// `set`: stores `value` at `index`, marking it dirty when it changed.
     pub fn set(&mut self, index: u8, value: DataValue) {
@@ -173,6 +188,38 @@ impl SynchedData {
             .filter(|(i, _)| dirty & (1 << (i & 63)) != 0)
             .cloned()
             .collect()
+    }
+
+    /// `packDirty` for the type `type_id`: [`pack_dirty`](Self::pack_dirty) plus, for every
+    /// dirty slot that was [reset](Self::reset) to its default, the slot's default value, so a
+    /// cleared value (a horse leaving its rear, say) is resent to the clients instead of
+    /// staying stale. Defaults without a simple form (optionals, vectors, other names) are left out.
+    pub fn pack_dirty_typed(&mut self, type_id: i32) -> Vec<(u8, DataValue)> {
+        let dirty = self.dirty;
+        let mut packed = self.pack_dirty();
+        for index in 0..64u8 {
+            if dirty & (1 << index) == 0 || packed.iter().any(|(i, _)| *i == index) {
+                continue;
+            }
+            let default = slot(type_id, index).and_then(|slot| match slot.default {
+                DataDefault::Byte(v) => Some(DataValue::Byte(v.cast_unsigned())),
+                DataDefault::Int(v) => Some(DataValue::Int(v)),
+                DataDefault::Float(v) => Some(DataValue::Float(v)),
+                DataDefault::Bool(v) => Some(DataValue::Boolean(v)),
+                // The `long` serializer is a `VarLong`.
+                DataDefault::Long(v) => Some(DataValue::Encoded(var_long(v))),
+                // The `pose` serializer is the pose's id: standing is 0.
+                DataDefault::Name("standing") if slot.serializer_name() == "pose" => {
+                    Some(DataValue::Int(0))
+                }
+                _ => None,
+            });
+            if let Some(value) = default {
+                packed.push((index, value));
+            }
+        }
+        packed.sort_by_key(|(index, _)| *index);
+        packed
     }
 
     /// Every value set, in index order (the pairing values).

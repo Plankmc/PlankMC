@@ -14,15 +14,20 @@
 //! the user (head and foot) is `too_far_away`; a suffocating block above the head or the foot
 //! is `obstructed`; then the spawn is set at the head with the user's angles when the rule's
 //! `can_set_spawn` holds ([`UseReply::SetRespawn`]), and when its `can_sleep` does not hold the
-//! attempt ends with the rule's error message (`no_sleep` in daylight in the overworld). When
-//! the player could sleep Plank stops there without a message: nobody sleeps (§5
-//! "Sleeping"). Refusals are shown above the hotbar.
+//! attempt ends with the rule's error message (`no_sleep` in daylight in the overworld). A
+//! survival player then sees `not_safe` while a monster that prevents rest stands within 8
+//! blocks horizontally and 5 vertically of the bed's bottom centre (creative players are
+//! exempt); otherwise the use asks the application to start the sleep
+//! ([`UseReply::StartSleep`]). Refusals are shown above the hotbar.
 
-use plank_types::{BlockPos, Vec3};
+use plank_types::{BlockPos, GameMode, Vec3};
 
 use crate::blocks::families::state::{self, get_bool, get_dir};
 use crate::blocks::respawn_anchor::bad_respawn_point_explosion;
 use crate::blocks::sign::play_block_sound;
+use crate::entity::EntityKind;
+use crate::entity::mob::anger;
+use crate::entity::mob::species::Species;
 use crate::interaction::place_context::Hit;
 use crate::interaction::use_on::{
     InteractionResult, SwingSource, UseContext, UseOutcome, UseReply,
@@ -91,15 +96,80 @@ pub fn use_without_item(
     if rule.can_set_spawn.test(world.as_dyn()) {
         replies.push(UseReply::SetRespawn { pos, anchor: false });
     }
-    if !rule.can_sleep.test(world.as_dyn())
-        && let Some(key) = rule.error_message
-    {
-        replies.push(UseReply::Message { key, overlay: true });
+    if !rule.can_sleep.test(world.as_dyn()) {
+        if let Some(key) = rule.error_message {
+            replies.push(UseReply::Message { key, overlay: true });
+        }
+        return Some(UseOutcome {
+            result: success,
+            replies,
+        });
     }
+    if context.placer.mode != GameMode::Creative
+        && monsters_prevent_rest(world.as_dyn_mut(), pos, context.placer.uuid)
+    {
+        replies.push(UseReply::Message {
+            key: "block.minecraft.bed.not_safe",
+            overlay: true,
+        });
+        return Some(UseOutcome {
+            result: success,
+            replies,
+        });
+    }
+    replies.push(UseReply::StartSleep { pos });
     Some(UseOutcome {
         result: success,
         replies,
     })
+}
+
+/// `ServerPlayer.startSleepInBed`'s monster scan: a monster within 8 blocks horizontally and
+/// 5 vertically of the bed's bottom centre that `isPreventingPlayerRest` accepts. A zombified
+/// piglin only prevents rest while angry at the player (its anger target, or every player
+/// under `universal_anger`).
+fn monsters_prevent_rest(world: &mut dyn BlockWorld, bed: BlockPos, player_uuid: u128) -> bool {
+    let center = Vec3::new(
+        f64::from(bed.x) + 0.5,
+        f64::from(bed.y),
+        f64::from(bed.z) + 0.5,
+    );
+    let area = [
+        center.x - 8.0,
+        center.y - 5.0,
+        center.z - 8.0,
+        center.x + 8.0,
+        center.y + 5.0,
+        center.z + 8.0,
+    ];
+    let context = world.context_ref();
+    let universal_anger = context.rules.universal_anger;
+    !context
+        .entities
+        .entities_in(&area, |entity| {
+            let EntityKind::Mob(mob) = &entity.kind else {
+                return false;
+            };
+            if !mob.species.is_monster() {
+                return false;
+            }
+            // `Slime` is an `Enemy` but not a `Monster`: it does not prevent rest.
+            if matches!(&mob.species, Species::Slime(_)) {
+                return false;
+            }
+            if matches!(&mob.species, Species::ZombifiedPiglin(_)) {
+                let Some(anger) = anger::anger(mob) else {
+                    return false;
+                };
+                if anger.end_time <= 0 {
+                    return false;
+                }
+                return anger.angry_at == Some(player_uuid)
+                    || (universal_anger && anger.angry_at.is_none());
+            }
+            true
+        })
+        .is_empty()
 }
 
 /// `destroyOnUse` of the bed whose head is `head` at `pos`: a bed's head, then its foot when
@@ -167,10 +237,19 @@ mod tests {
     }
 
     fn use_bed(world: &mut MemoryWorld, clicked: BlockPos, feet: Vec3) -> UseOutcome {
+        use_bed_as(world, clicked, feet, GameMode::Survival)
+    }
+
+    fn use_bed_as(
+        world: &mut MemoryWorld,
+        clicked: BlockPos,
+        feet: Vec3,
+        mode: GameMode,
+    ) -> UseOutcome {
         let placer = Placer {
             entity_id: 1,
             uuid: 1,
-            mode: GameMode::Survival,
+            mode,
             yaw: 0.0,
             pitch: 0.0,
             eyes: Vec3::new(feet.x, feet.y + 1.62, feet.z),
@@ -232,13 +311,24 @@ mod tests {
                 }
             ]
         );
-        // Night: the spawn only.
+        // Night: the spawn, then the sleep.
         world.set_environment(Environment {
             sky_darken: 11,
             ..Environment::default()
         });
         let outcome = use_bed(&mut world, BlockPos::new(0, 0, 1), near);
-        assert_eq!(outcome.replies.len(), 1);
+        assert_eq!(
+            outcome.replies,
+            [
+                UseReply::SetRespawn {
+                    pos: BlockPos::new(0, 0, 1),
+                    anchor: false
+                },
+                UseReply::StartSleep {
+                    pos: BlockPos::new(0, 0, 1)
+                }
+            ]
+        );
         // Too far, then obstructed.
         let outcome = use_bed(&mut world, BlockPos::new(0, 0, 1), Vec3::new(5.0, 0.0, 0.5));
         assert_eq!(
@@ -298,5 +388,50 @@ mod tests {
         let outcome = use_bed(&mut world, BlockPos::new(0, 0, 0), near);
         assert_eq!(outcome.result, InteractionResult::Consume);
         assert!(outcome.replies.is_empty());
+    }
+
+    #[test]
+    fn monsters_prevent_rest_for_survival_players_only() {
+        let mut world = MemoryWorld::new();
+        world.put(
+            BlockPos::new(0, 0, 0),
+            sw("red_bed", &[("facing", "south"), ("part", "foot")]),
+        );
+        world.put(
+            BlockPos::new(0, 0, 1),
+            sw("red_bed", &[("facing", "south"), ("part", "head")]),
+        );
+        world.set_environment(Environment {
+            sky_darken: 11,
+            ..Environment::default()
+        });
+        let ty = crate::entity::types::type_id("minecraft:zombie").unwrap();
+        let mut zombie =
+            crate::entity::mob::spawn::create(&mut world, ty, Vec3::new(0.5, 0.0, 0.5));
+        crate::entity::mob::spawn::sync_data(&mut zombie);
+        crate::entity::add_fresh_entity(&mut world, zombie);
+        let near = Vec3::new(1.5, 0.0, 0.5);
+        let outcome = use_bed(&mut world, BlockPos::new(0, 0, 1), near);
+        assert_eq!(
+            outcome.replies,
+            [
+                UseReply::SetRespawn {
+                    pos: BlockPos::new(0, 0, 1),
+                    anchor: false
+                },
+                UseReply::Message {
+                    key: "block.minecraft.bed.not_safe",
+                    overlay: true
+                }
+            ]
+        );
+        // A creative player ignores the monsters.
+        let outcome = use_bed_as(&mut world, BlockPos::new(0, 0, 1), near, GameMode::Creative);
+        assert_eq!(
+            outcome.replies.last(),
+            Some(&UseReply::StartSleep {
+                pos: BlockPos::new(0, 0, 1)
+            })
+        );
     }
 }

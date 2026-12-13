@@ -698,16 +698,10 @@ mod m9b {
 
     #[test]
     fn deferred_only_m10_m11() {
-        // M9b mapped every class M9 deferred to M9b; what stays waits for entities (M10) or
-        // mobs and sculk (M11).
-        for (class, milestone) in DEFERRED {
-            assert!(matches!(*milestone, "M10" | "M11"), "{class}: {milestone}");
-        }
-        let classes: Vec<&str> = DEFERRED.iter().map(|(class, _)| *class).collect();
-        // M10 (design D46) mapped big dripleaf; M11d MC mapped detector rails.
-        // M11c2 SC mapped the sculk sensors and shrieker.
-        assert_eq!(classes, ["PotentSulfurBlock"]);
-        assert_eq!(family(s("potent_sulfur")), Family::Deferred);
+        // Every probe class is mapped since v1 (the last one, potent sulfur, follows the water
+        // above and the geyser below).
+        assert!(DEFERRED.is_empty());
+        assert_eq!(family(s("potent_sulfur")), Family::PotentSulfur);
         // M11c2 SC: the sensors and the shrieker place waterlogged (the calibrated one with
         // its facing).
         assert_eq!(family(s("sculk_sensor")), Family::Waterlogged);

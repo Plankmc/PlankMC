@@ -24,7 +24,7 @@
 //! Paper's spam limiter, Efficiency, ore experience and falling sand (M10; the experience orbs'
 //! values are random, so [`canonical_orbs`] compares their packet shape and award ladder), and
 //! the deliberate gaps of M7/M8 (silverfish, status effects, redstone, neighbour updates, mobs,
-//! loot-table containers, workstation menus, light one tick late). At the end Bravo rejoins and the chunks of the
+//! workstation menus, light one tick late; the seeded loot-table chests match). At the end Bravo rejoins and the chunks of the
 //! touched area are compared block by block, with their block entities and light (`world ...`
 //! rows).
 //!
@@ -1433,14 +1433,14 @@ async fn blocks_script(server: &Server) -> Report {
     .await;
 
     // ---- Menus (station 0, 30) ----------------------------------------------------------
-    // The furnace opens its menu on both servers (M9b D30); the loot-table chest only on
-    // Paper. Last of the inventory steps: Paper's menus advance the window-0 state id (the
-    // off-hand slot follows every full send, spike S4), Plank's refusals do not. The loot
+    // The furnace and the loot-table chest (seeded, so both servers roll the same contents)
+    // open their menus on both servers. Last of the inventory steps: Paper's menus advance
+    // the window-0 state id (the off-hand slot follows every full send, spike S4). The loot
     // chest is out of Alpha's pickup reach.
     s.station(0, 30).await;
     s.setup(&[
         "setblock -1 -60 32 minecraft:furnace".to_owned(),
-        "setblock 1 -60 34 minecraft:chest{LootTable:\"minecraft:chests/simple_dungeon\"}"
+        "setblock 1 -60 34 minecraft:chest{LootTable:\"minecraft:chests/simple_dungeon\",LootTableSeed:42L}"
             .to_owned(),
     ])
     .await;
@@ -1470,17 +1470,17 @@ async fn blocks_script(server: &Server) -> Report {
     )
     .await;
     s.setup(&["kill @e[type=minecraft:item]".to_owned()]).await;
-    // D23: survival breaking by hand (75 ticks to 1.0, STOP accepted from 2.6 s). Paper rolls
-    // the loot and drops it with the chest; Plank refuses the break. The chest is removed
-    // afterwards so the rejoin compares the same world.
+    // Survival breaking by hand (75 ticks to 1.0, STOP accepted from 2.6 s): both servers roll
+    // the seeded loot and drop it with the chest. The chest is removed afterwards so the
+    // rejoin compares the same world.
     s.setup(&[
-        "setblock -1 -60 34 minecraft:chest{LootTable:\"minecraft:chests/simple_dungeon\"}"
+        "setblock -1 -60 34 minecraft:chest{LootTable:\"minecraft:chests/simple_dungeon\",LootTableSeed:42L}"
             .to_owned(),
         "gamemode survival Alpha".to_owned(),
     ])
     .await;
     s.dig_for(
-        "survival break a chest with a loot table (refused)",
+        "survival break a chest with a loot table",
         p(-1, FLOOR, 34),
         Duration::from_millis(3000),
         Duration::ZERO,
@@ -1663,14 +1663,10 @@ fn world_rows(paper: &World, plank: &World) -> Vec<Row> {
 // Known differences
 // ---------------------------------------------------------------------------------------------
 
-/// Why the loot-table chest rows differ.
-const LOOT_TABLES: &str = "D23: a container with a pending LootTable is refused without anything \
-                           sent and drops nothing when broken in creative; Paper rolls the loot \
-                           (random), opens it and drops the contents";
-/// Why the survival break of a loot-table chest differs.
-const LOOT_TABLE_SURVIVAL_BREAK: &str = "D23: Plank refuses a survival player's break of a container with a pending LootTable (the \
-     block is resent and acknowledged at once, nothing breaks); Paper rolls the loot and drops \
-     it with the chest";
+/// Why the drops of a broken loot chest differ after the spawns.
+const LOOT_MERGES: &str = "The rolled stacks, their slot order and the spawn packets are equal on both servers; \
+     the item entities then merge by chance (random motion), so which ones merge and vanish \
+     afterwards differs";
 
 /// Paper and Plank differences of [`blocks_differential`] (see the module docs).
 const KNOWN_BLOCKS: &[Known] = &[
@@ -1706,48 +1702,30 @@ const KNOWN_BLOCKS: &[Known] = &[
         why: "as above: an accepted STOP clears the crack overlay for the others, a delayed \
               destroy does not (as in Paper's own delayed destroy)",
     },
-    // ---- Loot-table containers (design §5, D23) ---------------------------------------------
-    Known {
-        label: "open a chest with a loot table @Alpha",
-        paper: Expect::Has("sound block.chest.open"),
-        plank: Expect::Lacks("chest.open"),
-        why: LOOT_TABLES,
-    },
-    Known {
-        label: "open a chest with a loot table @Alpha menu",
-        paper: Expect::Has("container.chest"),
-        plank: Expect::Is(NOTHING),
-        why: LOOT_TABLES,
-    },
-    Known {
-        label: "open a chest with a loot table @Bravo",
-        paper: Expect::Has("sound block.chest.open"),
-        plank: Expect::Lacks("chest.open"),
-        why: LOOT_TABLES,
-    },
+    // ---- Seeded loot chest drops ---------------------------------------------------------------
     Known {
         label: "creative break a chest with a loot table @Alpha",
-        paper: Expect::Has("add_entity e1 item"),
-        plank: Expect::Lacks("add_entity"),
-        why: LOOT_TABLES,
+        paper: Expect::Has("entity_data e18 {8: 1 minecraft:rotten_flesh}"),
+        plank: Expect::Has("entity_data e18 {8: 1 minecraft:rotten_flesh}"),
+        why: LOOT_MERGES,
     },
     Known {
         label: "creative break a chest with a loot table @Bravo",
-        paper: Expect::Has("add_entity e1 item"),
-        plank: Expect::Lacks("add_entity"),
-        why: LOOT_TABLES,
+        paper: Expect::Has("entity_data e18 {8: 1 minecraft:rotten_flesh}"),
+        plank: Expect::Has("entity_data e18 {8: 1 minecraft:rotten_flesh}"),
+        why: LOOT_MERGES,
     },
     Known {
-        label: "survival break a chest with a loot table (refused) @Alpha",
-        paper: Expect::Has("(-1, -60, 34) air"),
-        plank: Expect::Has("block_update (-1, -60, 34) chest"),
-        why: LOOT_TABLE_SURVIVAL_BREAK,
+        label: "survival break a chest with a loot table @Alpha",
+        paper: Expect::Has("entity_data e19 {8: 1 minecraft:chest}"),
+        plank: Expect::Has("entity_data e19 {8: 1 minecraft:chest}"),
+        why: LOOT_MERGES,
     },
     Known {
-        label: "survival break a chest with a loot table (refused) @Bravo",
-        paper: Expect::Has("level_event 2001 (-1, -60, 34) chest"),
-        plank: Expect::Lacks("level_event 2001"),
-        why: LOOT_TABLE_SURVIVAL_BREAK,
+        label: "survival break a chest with a loot table @Bravo",
+        paper: Expect::Has("entity_data e19 {8: 1 minecraft:chest}"),
+        plank: Expect::Has("entity_data e19 {8: 1 minecraft:chest}"),
+        why: LOOT_MERGES,
     },
     // ---- Light timing (design §5, D35) -------------------------------------------------------
     Known {

@@ -434,8 +434,17 @@ impl CommandRegistry {
 
     /// The registry with every built-in command, its trees encoded.
     pub fn vanilla() -> Self {
+        Self::vanilla_with(false)
+    }
+
+    /// [`CommandRegistry::vanilla`], plus the test-only `/lockstep` command when `lockstep`
+    /// (the server runs with `ServerSettings::lockstep` set, ADR 0029).
+    pub fn vanilla_with(lockstep: bool) -> Self {
         let mut registry = Self::new();
         builtin::register_all(&mut registry);
+        if lockstep {
+            builtin::lockstep::register(&mut registry);
+        }
         registry.finish();
         registry
     }

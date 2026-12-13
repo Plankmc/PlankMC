@@ -55,7 +55,10 @@ fn selecting_needs_a_payment_and_a_valid_pair() {
     assert_eq!(select(&mut h, speed, None), Some(false));
     h.put(SLOT_PAYMENT, stack("minecraft:iron_ingot", 1));
     // Haste is level 1 too, but strength needs level 3.
-    assert_eq!(select(&mut h, effect("minecraft:strength"), None), Some(false));
+    assert_eq!(
+        select(&mut h, effect("minecraft:strength"), None),
+        Some(false)
+    );
     assert_eq!(select(&mut h, speed, speed), Some(false));
     assert_eq!(select(&mut h, Some(-1), None), Some(false));
     assert!(!h.local(SLOT_PAYMENT).is_empty());

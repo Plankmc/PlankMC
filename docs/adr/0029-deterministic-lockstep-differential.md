@@ -288,6 +288,35 @@ normal play.
 * **Scope creep.** The tool compares simulation state, not packets; packets stay with the
   Docker suites.
 
+## Phase 2 results: the real server, by command (`worldlab mobs --lockstep`)
+
+`worldlab mobs --scenario S --lockstep [--seed N] [--ticks T]` runs one Paper (with the plugin)
+and one Plank (in-process) with no client and diffs their dumps (`lockstep/paper.txt`,
+`plank.txt`, `report.md`; `--server` runs one side, `--compare-only` diffs dumps already in
+`--out`). Plank's side is `/lockstep`, a test-only command registered only when
+`ServerSettings::lockstep` names an output folder (off by default). The sub-commands exist on
+both servers: `init` (every entity ticks: no activation ranges; before any entity exists),
+`force x1 z1 x2 z2` (chunks that are loaded and entity ticking with no player: Paper
+force-loads them, Plank asks for a ticket every tick), `seed n`, `begin seed ticks name`
+(reseed, record 0, then one record per stepped tick, at the end of the overworld's tick) and
+`status`. The wrapper freezes the game, forces the 5 x 5 chunks around the scenario's first
+stand, sends the scenario's rules, builds and `mob` lines (each `summon` preceded by
+`lockstep seed <seed + k>`, so the draws of a summon do not depend on the summons before it),
+begins and steps. UUIDs are not compared (their draws precede the reseed).
+
+Findings:
+
+* The real server already draws Paper's per-tick `tickChunks` seed (`nextLong`) in its spawning
+  step; the in-memory replay's two bounded draws were the same two steps.
+* A mob decoded from NBT without `Rotation` had the constructor's random yaw (and head and
+  body); `Entity.load` makes all three 0 (fixed: the decode sets yaw, head and body from the
+  tag). It was the first divergence of every summoned mob.
+* `mobs/pasture` (21 mobs, 1800 ticks) and `mobs/rails` (two minecarts, one with a pig, a hopper
+  minecart, a boat, powered and detector rails, a hopper pulling from a chest; 1800 ticks) match
+  Paper bit for bit once the dump's number text matches Java's (`Float.toString` ties to the even
+  digit, at least two digits: `4.9E-324`). The rails' known difference (pig passenger, carts
+  stalling after about 20 s) does not show with no player present.
+
 ## Clean-room and licensing
 
 The plugin is original code under GPLv3 and compiles against the pinned Paper runtime as a

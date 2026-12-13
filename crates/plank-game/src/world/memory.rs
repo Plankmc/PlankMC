@@ -321,13 +321,7 @@ impl MemoryWorld {
     /// (`n - 1` draws per tick, between the scheduled ticks and the random ticks).
     pub fn seed_lockstep(&mut self, seed: i64, spawning_chunks: u32) {
         self.spawning_chunk_shuffle = spawning_chunks;
-        self.context.entity_random =
-            crate::util::java_random::JavaRandom::new(seed).with_float_double();
-        self.context.random =
-            crate::loot::random::LegacyRandom::new(seed).with_float_double();
-        self.context.tick_random = super::random::SimpleRandom::new(seed);
-        // The reference runs with every activation range 0 (no player to keep entities active).
-        self.context.entities.activation.disable();
+        self.context.seed_lockstep(seed);
     }
 
     /// Adds a point of interest at `pos` (the villager POI sensor and behavior tests).
@@ -368,6 +362,16 @@ impl MemoryWorld {
                     amount,
                 } => {
                     players.hurt_with(self, target, &source, amount, HitKnockback::FromSource);
+                }
+                EntityEvent::PlayerEffect { target, effect } => {
+                    players.apply(
+                        self,
+                        target,
+                        PlayerChange::AddEffect {
+                            effect,
+                            source: None,
+                        },
+                    );
                 }
                 other => self.context.events.entities.push(other),
             }
@@ -514,7 +518,10 @@ impl MemoryWorld {
             // `Util.shuffle(spawningChunks, level.getRandom())`: Fisher-Yates from the end.
             for bound in (2..=self.spawning_chunk_shuffle).rev() {
                 let bound = i32::try_from(bound).unwrap_or(i32::MAX);
-                crate::loot::random::RandomSource::next_int_bounded(&mut self.context.random, bound);
+                crate::loot::random::RandomSource::next_int_bounded(
+                    &mut self.context.random,
+                    bound,
+                );
             }
             let mut chunks: Vec<ChunkPos> = self
                 .chunks

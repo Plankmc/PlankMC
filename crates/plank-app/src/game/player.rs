@@ -32,7 +32,9 @@ use super::chat::{ChatState, ChatVisibility};
 use super::chunk_packet::{encode_chunk, excess_block_entities};
 use super::chunk_view::{ChunkTracker, ViewArea};
 use super::chunks::ChunkManager;
+use super::commands::throttle::TickThrottler;
 use super::inventory::InventoryState;
+use super::packet_limiter::PacketLimiter;
 use super::player_data::{PlayerPersistence, PlayerSpawn, abilities_flags};
 use super::secure_chat::PlayerChatState;
 use super::world::World;
@@ -51,9 +53,11 @@ mod pearls;
 mod respawn;
 mod respawn_hold;
 mod rest;
+mod sleep;
 mod using;
 
 use movement::Movement;
+pub(in crate::game) use sleep::wake_up_player;
 
 pub(in crate::game) use dimension::QueuedLevelWork;
 #[allow(
@@ -115,11 +119,13 @@ pub(crate) struct Player {
     /// The jump charge (0 to 100) of the last riding-jump command (M11d SK-R's jump bar).
     /// Not saved.
     jump_power: f32,
-    /// The bed the player sleeps in (M11d CT), `None` when awake. No bed code starts a sleep
-    /// yet; the port exposes it for the cat's goals.
+    /// The bed the player sleeps in (M11d CT), `None` when awake; the cat's goals read it.
     sleeping: Option<plank_game::entity::players::SleepInfo>,
     /// The sleep the player woke from since the cat last read it (M11d CT).
     woke_up: Option<plank_game::entity::players::SleepInfo>,
+    /// `Player.sleepCounter`: ticks spent sleeping (clamped at 100), or the countdown after a
+    /// wake that was not forced (100 to 110, then 0).
+    sleep_counter: i32,
     /// Whether the player saw the end credits (`seenCredits`, M12 Q3; saved).
     seen_credits: bool,
     /// Whether the player is watching the end credits (`wonGame`, M12 Q3): out of its level
@@ -153,6 +159,10 @@ pub(crate) struct Player {
     skin_parts: u8,
     /// Chat visibility and the per-receiver chat index (`game::chat`).
     chat: ChatState,
+    /// Vanilla's chat spam counter (`chatSpamThrottler`).
+    chat_spam: TickThrottler,
+    /// Paper's default packet limiter (`packet-limiter.all-packets`).
+    packet_limiter: PacketLimiter,
     /// Signed chat: profile-key session, decoder, last-seen window and signature cache.
     signed_chat: PlayerChatState,
     chunks: ChunkTracker,
@@ -257,6 +267,7 @@ impl Player {
             jump_power: 0.0,
             sleeping: None,
             woke_up: None,
+            sleep_counter: 0,
             seen_credits: spawn
                 .raw
                 .as_deref()
@@ -279,6 +290,8 @@ impl Player {
             address: request.address,
             skin_parts,
             chat,
+            chat_spam: TickThrottler::chat(),
+            packet_limiter: PacketLimiter::default(),
             signed_chat: PlayerChatState::default(),
             // Replaced in `send_join_sequence` once the server view distance is known.
             chunks: ChunkTracker::new(ViewArea {
@@ -423,22 +436,30 @@ impl Player {
         self.sleeping
     }
 
-    /// Puts the player to sleep in `sleep`, or wakes it with `None` (M11d CT: no bed code
-    /// calls it yet).
-    #[allow(
-        dead_code,
-        reason = "the bed sleeping code that calls it lands after M11d"
-    )]
+    /// Puts the player to sleep in `sleep`, or wakes it with `None`.
     pub(crate) fn set_sleeping(&mut self, sleep: Option<plank_game::entity::players::SleepInfo>) {
         self.sleeping = sleep;
     }
 
+    /// The sleep timer of the player's current sleep (`SleepInfo.timer`, the cat reads it).
+    pub(crate) fn set_sleep_timer(&mut self, timer: i32) {
+        if let Some(sleep) = &mut self.sleeping {
+            sleep.timer = timer;
+        }
+    }
+
+    /// `Player.sleepCounter`.
+    pub(crate) fn sleep_counter(&self) -> i32 {
+        self.sleep_counter
+    }
+
+    /// Sets `Player.sleepCounter`.
+    pub(crate) fn set_sleep_counter(&mut self, counter: i32) {
+        self.sleep_counter = counter;
+    }
+
     /// Wakes the player up: its sleep becomes the wake-up notification the cat reads
     /// (M11d CT).
-    #[allow(
-        dead_code,
-        reason = "the bed sleeping code that calls it lands after M11d"
-    )]
     pub(crate) fn wake_up(&mut self) {
         if let Some(sleep) = self.sleeping.take() {
             self.woke_up = Some(sleep);
@@ -476,6 +497,16 @@ impl Player {
 
     pub fn chat_mut(&mut self) -> &mut ChatState {
         &mut self.chat
+    }
+
+    /// Vanilla's chat spam throttler.
+    pub fn chat_spam_mut(&mut self) -> &mut TickThrottler {
+        &mut self.chat_spam
+    }
+
+    /// Paper's default packet limiter.
+    pub fn packet_limiter_mut(&mut self) -> &mut PacketLimiter {
+        &mut self.packet_limiter
     }
 
     /// Signed chat state (session, decoder, acknowledgements, cache).
@@ -1158,6 +1189,8 @@ impl Player {
         }
         // M11c2 SC: `ServerPlayer` ticks its warden spawn tracker every tick.
         self.warden_tracker.tick();
+        // Vanilla ticks the chat spam counter in the packet listener's tick.
+        self.chat_spam.tick();
         if self.tick_movement() {
             return;
         }

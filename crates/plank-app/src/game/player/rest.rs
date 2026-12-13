@@ -1,9 +1,9 @@
 //! The time since rest (M11c1 PH, decision L4): vanilla's `Stats.TIME_SINCE_REST`, which the
-//! phantom spawner reads. Plank keeps it in memory only: it counts one a tick, starts from
-//! the `minecraft:time_since_rest` of Paper's statistics file when the player joins, and
-//! restarts at 0 when the player dies (and when a player starts sleeping in a bed, once Plank
-//! has beds: Paper resets it when sleeping starts, not when it ends). It is never written
-//! back, so a restart restores the value Paper last wrote (known difference).
+//! phantom spawner reads. Plank keeps it in memory only: it counts one a tick while awake,
+//! starts from the `minecraft:time_since_rest` of Paper's statistics file when the player
+//! joins, and restarts at 0 when the player dies or starts sleeping in a bed (Paper resets it
+//! when sleeping starts, not when it ends). It is never written back, so a restart restores
+//! the value Paper last wrote (known difference).
 
 /// A player's time since rest, in ticks.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]

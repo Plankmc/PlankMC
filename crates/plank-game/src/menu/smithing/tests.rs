@@ -12,7 +12,10 @@ fn harness() -> Harness {
 }
 
 fn netherite_inputs(h: &mut Harness) {
-    h.put(SLOT_TEMPLATE, stack("minecraft:netherite_upgrade_smithing_template", 2));
+    h.put(
+        SLOT_TEMPLATE,
+        stack("minecraft:netherite_upgrade_smithing_template", 2),
+    );
     h.put(SLOT_BASE, stack("minecraft:diamond_sword", 1));
     h.put(SLOT_ADDITION, stack("minecraft:netherite_ingot", 2));
 }
@@ -42,8 +45,14 @@ fn slots_accept_the_recipe_property_sets() {
         WsRule::SmithTemplate,
         &stack("minecraft:bolt_armor_trim_smithing_template", 1)
     ));
-    assert!(may_place(WsRule::SmithBase, &stack("minecraft:iron_chestplate", 1)));
-    assert!(may_place(WsRule::SmithAddition, &stack("minecraft:copper_ingot", 1)));
+    assert!(may_place(
+        WsRule::SmithBase,
+        &stack("minecraft:iron_chestplate", 1)
+    ));
+    assert!(may_place(
+        WsRule::SmithAddition,
+        &stack("minecraft:copper_ingot", 1)
+    ));
 }
 
 #[test]
@@ -51,7 +60,10 @@ fn a_transform_recipe_keeps_the_base_components() {
     let mut h = harness();
     let mut sword = stack("minecraft:diamond_sword", 1);
     sword.set(ComponentType::DAMAGE, ComponentValue::Int(7));
-    h.put(SLOT_TEMPLATE, stack("minecraft:netherite_upgrade_smithing_template", 2));
+    h.put(
+        SLOT_TEMPLATE,
+        stack("minecraft:netherite_upgrade_smithing_template", 2),
+    );
     h.put(SLOT_BASE, sword);
     h.put(SLOT_ADDITION, stack("minecraft:netherite_ingot", 2));
     let result = h.local(SLOT_RESULT);
@@ -63,7 +75,10 @@ fn a_transform_recipe_keeps_the_base_components() {
 #[test]
 fn a_trim_recipe_sets_the_trim() {
     let mut h = harness();
-    h.put(SLOT_TEMPLATE, stack("minecraft:bolt_armor_trim_smithing_template", 1));
+    h.put(
+        SLOT_TEMPLATE,
+        stack("minecraft:bolt_armor_trim_smithing_template", 1),
+    );
     h.put(SLOT_BASE, stack("minecraft:iron_chestplate", 1));
     h.put(SLOT_ADDITION, stack("minecraft:copper_ingot", 1));
     let result = h.local(SLOT_RESULT);
@@ -79,7 +94,10 @@ fn a_trim_recipe_sets_the_trim() {
 #[test]
 fn a_mismatch_flags_the_recipe_error() {
     let mut h = harness();
-    h.put(SLOT_TEMPLATE, stack("minecraft:netherite_upgrade_smithing_template", 1));
+    h.put(
+        SLOT_TEMPLATE,
+        stack("minecraft:netherite_upgrade_smithing_template", 1),
+    );
     h.put(SLOT_BASE, stack("minecraft:iron_chestplate", 1));
     h.put(SLOT_ADDITION, stack("minecraft:netherite_ingot", 1));
     assert!(h.local(SLOT_RESULT).is_empty());

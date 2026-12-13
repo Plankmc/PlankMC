@@ -228,6 +228,8 @@ impl Player {
 )]
 pub(in crate::game) struct PlayerCtx<'a> {
     world: &'a mut dyn BlockWorld,
+    /// The player's scoreboard name.
+    name: String,
     entity_id: i32,
     equipment: [ItemStack; 8],
     changed: Vec<(EquipmentSlot, ItemStack)>,
@@ -266,6 +268,7 @@ impl<'a> PlayerCtx<'a> {
         let vitals = &player.movement.vitals;
         Self {
             world,
+            name: player.profile.name.clone(),
             entity_id: player.entity_id(),
             equipment: crate::game::inventory::equipment::current_equipment(player),
             changed: Vec::new(),
@@ -351,6 +354,10 @@ pub(in crate::game) fn damage_sources<'p>(
 impl LivingCtx for PlayerCtx<'_> {
     fn entity_id(&self) -> i32 {
         self.entity_id
+    }
+
+    fn scoreboard_name(&self) -> Option<&str> {
+        Some(&self.name)
     }
 
     fn world(&mut self) -> &mut dyn BlockWorld {
@@ -559,8 +566,6 @@ impl ServerState {
         for player in self.players.values_mut() {
             tick::common_tick(&mut player.living);
             tick::common_tick_body(&mut player.movement.vitals.body);
-            // M11c1 PH: `ServerPlayer.doTick` awards TIME_SINCE_REST (Plank has no beds yet).
-            player.rest.tick();
         }
     }
 
@@ -580,6 +585,8 @@ impl ServerState {
             {
                 continue;
             }
+            // `Player.tick`'s sleep counter and bed checks, or the rest stat while awake.
+            self.tick_player_sleep(connection);
             // A crossbow that finished loading in this tick's use update shows its
             // `charged_projectiles` to the viewers right after its own loading sound: vanilla's
             // entity tick detects the equipment after the use update, player by player.
@@ -910,6 +917,8 @@ impl ServerState {
         let Some(connection) = self.connection_of(target) else {
             return;
         };
+        // `LivingEntity.hurt`: a sleeping player wakes (forceful) before the damage.
+        self.wake_player(connection, true, true);
         let facts = self.player_facts();
         if let Some((_, events)) = self.with_player_living(connection, &facts, |state, _, ctx| {
             plank_game::living::damage::hurt(state, ctx, source, amount)

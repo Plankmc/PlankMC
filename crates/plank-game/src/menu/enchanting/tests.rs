@@ -27,7 +27,10 @@ fn layout_and_type() {
     assert!(enchanting_menu_type().is_some());
     assert_eq!(menu.logic.data_slots().len(), 10);
     assert_eq!(menu.logic.data_slots()[3], 5);
-    assert_eq!(menu.core.slots[2], Slot::new(Source::Inventory, 9, SlotKind::Plain));
+    assert_eq!(
+        menu.core.slots[2],
+        Slot::new(Source::Inventory, 9, SlotKind::Plain)
+    );
 }
 
 #[test]
@@ -81,7 +84,10 @@ fn offers_need_an_enchantable_item() {
     assert_eq!(costs(&mut h), vec![0, 0, 0]);
     h.put(SLOT_ITEM, stack("minecraft:diamond_sword", 1));
     let offered = costs(&mut h);
-    assert!(offered[0] >= 1 && offered[1] >= 2 && offered[2] >= 3, "{offered:?}");
+    assert!(
+        offered[0] >= 1 && offered[1] >= 2 && offered[2] >= 3,
+        "{offered:?}"
+    );
     assert!(offered[2] >= 30);
     let data = h.data();
     // At least the last button has a clue; every clue is a registry id and a level.
@@ -219,7 +225,12 @@ fn closing_returns_the_item_and_the_lapis() {
     let mut out = MenuOutput::default();
     h.menus.close(&mut h.inventory, None, &h.player, &mut out);
     let held: Vec<_> = (0..36)
-        .filter_map(|i| h.inventory.get(i).stack().map(|s| (s.item().name(), s.count())))
+        .filter_map(|i| {
+            h.inventory
+                .get(i)
+                .stack()
+                .map(|s| (s.item().name(), s.count()))
+        })
         .collect();
     assert!(held.contains(&("minecraft:diamond_sword", 1)));
     assert!(held.contains(&("minecraft:lapis_lazuli", 4)));

@@ -587,7 +587,7 @@ impl ServerState {
         let level = self.world.level;
         let viewers = super::containers::viewer_snapshot(&self.containers, &self.players, level);
         let players = player_snapshot(&self.players, &self.tracking, level);
-        let obstacles = self
+        let mut obstacles: Vec<Aabb> = self
             .players
             .values()
             .filter(|p| p.level() == level && !p.is_spectator())
@@ -603,6 +603,7 @@ impl ServerState {
                 ]
             })
             .collect();
+        obstacles.extend(building_entity_boxes(&self.block_changes.context.entities));
         LevelInputs {
             game_time: self.game_time(),
             obstacles,
@@ -610,6 +611,32 @@ impl ServerState {
             players,
         }
     }
+}
+
+/// The boxes of the entities with `blocksBuilding` (alive): mobs, boats and minecarts,
+/// armor stands, end crystals, primed TNT and falling blocks. Items, experience orbs,
+/// projectiles, frames, paintings and clouds do not block building.
+pub(crate) fn building_entity_boxes(store: &plank_game::entity::store::EntityStore) -> Vec<Aabb> {
+    use plank_game::entity::EntityKind;
+    use plank_game::entity::static_entity::StaticKind;
+    store
+        .iter()
+        .filter(|e| {
+            e.base.is_alive()
+                && match &e.kind {
+                    EntityKind::Mob(_)
+                    | EntityKind::Vehicle(_)
+                    | EntityKind::PrimedTnt(_)
+                    | EntityKind::FallingBlock(_) => true,
+                    EntityKind::Static(stored) => matches!(
+                        stored.kind(),
+                        Some(StaticKind::ArmorStand | StaticKind::EndCrystal)
+                    ),
+                    _ => false,
+                }
+        })
+        .map(plank_game::entity::Entity::bounding_box)
+        .collect()
 }
 
 /// The snapshots a [`LevelBlocks`] of the level is built from ([`ServerState::level_inputs`]).

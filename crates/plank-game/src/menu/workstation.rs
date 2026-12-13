@@ -19,10 +19,10 @@ use plank_items::registry::Ref;
 use plank_items::{ComponentType, ComponentValue, ItemSlot, ItemStack};
 
 use super::quick_move::move_item_stack_to;
-use crate::loot::random::{LegacyRandom, RandomSource};
 use super::slot::WsRule;
 use super::{Access, MenuCore, MenuLogic, MenuOutput, PlayerState, drop_or_place_in_inventory};
 use crate::inventory::durability::is_damageable;
+use crate::loot::random::{LegacyRandom, RandomSource};
 
 /// The pitch of a [`WorkEffect::Sound`].
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -266,9 +266,7 @@ pub fn may_place(rule: WsRule, stack: &ItemStack) -> bool {
         WsRule::Lapis => is_item(stack, "minecraft:lapis_lazuli"),
         WsRule::Grindable => is_damageable(stack) || has_any_enchantments(stack),
         WsRule::Banner => in_item_tag(stack, "minecraft:banners"),
-        WsRule::Dye => {
-            in_item_tag(stack, "minecraft:loom_dyes") && stack.has(ComponentType::DYE)
-        }
+        WsRule::Dye => in_item_tag(stack, "minecraft:loom_dyes") && stack.has(ComponentType::DYE),
         WsRule::BannerPattern => {
             in_item_tag(stack, "minecraft:loom_patterns")
                 && stack.has(ComponentType::PROVIDES_BANNER_PATTERNS)
@@ -352,15 +350,47 @@ pub fn combiner_quick_move<L: MenuLogic>(
     let inventory_end = inventory_start + 27;
     let use_row_end = inventory_end + 9;
     let moved = if index == result {
-        move_item_stack_to(core, access, out, &mut stack, inventory_start, use_row_end, true)
+        move_item_stack_to(
+            core,
+            access,
+            out,
+            &mut stack,
+            inventory_start,
+            use_row_end,
+            true,
+        )
     } else if index < result {
-        move_item_stack_to(core, access, out, &mut stack, inventory_start, use_row_end, false)
+        move_item_stack_to(
+            core,
+            access,
+            out,
+            &mut stack,
+            inventory_start,
+            use_row_end,
+            false,
+        )
     } else if can_move_into_inputs(&stack) && index >= inventory_start && index < use_row_end {
         move_item_stack_to(core, access, out, &mut stack, 0, result, false)
     } else if index >= inventory_start && index < inventory_end {
-        move_item_stack_to(core, access, out, &mut stack, inventory_end, use_row_end, false)
+        move_item_stack_to(
+            core,
+            access,
+            out,
+            &mut stack,
+            inventory_end,
+            use_row_end,
+            false,
+        )
     } else if index >= inventory_end && index < use_row_end {
-        move_item_stack_to(core, access, out, &mut stack, inventory_start, inventory_end, false)
+        move_item_stack_to(
+            core,
+            access,
+            out,
+            &mut stack,
+            inventory_start,
+            inventory_end,
+            false,
+        )
     } else {
         true
     };
@@ -434,7 +464,10 @@ pub(crate) mod harness {
 
         /// The local stack at `index`.
         pub fn local(&mut self, index: usize) -> ItemStack {
-            self.menu().local[index].stack().cloned().unwrap_or_default()
+            self.menu().local[index]
+                .stack()
+                .cloned()
+                .unwrap_or_default()
         }
 
         /// Writes the local slot `index` the way a click does and runs the menu's

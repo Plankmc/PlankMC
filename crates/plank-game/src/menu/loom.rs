@@ -200,11 +200,27 @@ impl MenuLogic for LoomMenu {
         } else if index < SLOT_RESULT {
             move_item_stack_to(core, access, out, &mut stack, 4, 40, false)
         } else if may_place(WsRule::Banner, &stack) {
-            move_item_stack_to(core, access, out, &mut stack, SLOT_BANNER, SLOT_BANNER + 1, false)
+            move_item_stack_to(
+                core,
+                access,
+                out,
+                &mut stack,
+                SLOT_BANNER,
+                SLOT_BANNER + 1,
+                false,
+            )
         } else if may_place(WsRule::Dye, &stack) {
             move_item_stack_to(core, access, out, &mut stack, SLOT_DYE, SLOT_DYE + 1, false)
         } else if may_place(WsRule::BannerPattern, &stack) {
-            move_item_stack_to(core, access, out, &mut stack, SLOT_PATTERN, SLOT_PATTERN + 1, false)
+            move_item_stack_to(
+                core,
+                access,
+                out,
+                &mut stack,
+                SLOT_PATTERN,
+                SLOT_PATTERN + 1,
+                false,
+            )
         } else if (4..31).contains(&index) {
             move_item_stack_to(core, access, out, &mut stack, 31, 40, false)
         } else {
@@ -245,8 +261,7 @@ impl MenuLogic for LoomMenu {
             stack.shrink(1);
             set_local(access, slot, stack);
         }
-        if local_stack(access, SLOT_BANNER).is_empty() || local_stack(access, SLOT_DYE).is_empty()
-        {
+        if local_stack(access, SLOT_BANNER).is_empty() || local_stack(access, SLOT_DYE).is_empty() {
             self.selected = -1;
         }
         let time = self.ctx.lock().game_time;
@@ -310,8 +325,16 @@ impl MenuLogic for LoomMenu {
 /// `LoomMenu` with window id `container_id`.
 pub fn new_menu(container_id: i32, ctx: WorkContext) -> Menu {
     let mut slots = Vec::with_capacity(SLOT_COUNT);
-    slots.push(Slot::new(Source::Local, SLOT_BANNER, SlotKind::Ws(WsRule::Banner)));
-    slots.push(Slot::new(Source::Local, SLOT_DYE, SlotKind::Ws(WsRule::Dye)));
+    slots.push(Slot::new(
+        Source::Local,
+        SLOT_BANNER,
+        SlotKind::Ws(WsRule::Banner),
+    ));
+    slots.push(Slot::new(
+        Source::Local,
+        SLOT_DYE,
+        SlotKind::Ws(WsRule::Dye),
+    ));
     slots.push(Slot::new(
         Source::Local,
         SLOT_PATTERN,

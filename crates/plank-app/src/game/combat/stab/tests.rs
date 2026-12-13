@@ -517,3 +517,23 @@ fn redirectable_attack_deflects_aim() {
     );
     assert_eq!(arena.state.tracking.attack_strength(ATTACKER).ticker, 0);
 }
+
+/// A jab on a mob hurts it with the spear's damage (the mob path of `stabAttack`; before this
+/// the jab reached only players and projectiles). A villager: its box rises above the
+/// attacker's eyes, a cow's does not.
+#[test]
+fn stab_hurts_a_mob() {
+    let mut arena = Arena::new(stack("minecraft:iron_spear", &[]), 9.5);
+    let villager = arena
+        .state
+        .summon_entity("minecraft:villager", Vec3::new(3.0, -60.0, 0.5), None)
+        .unwrap();
+    arena.ticks(2);
+    arena.take_all();
+    let before = arena.state.mob_health(villager).unwrap();
+    arena.stab();
+    let after = arena.state.mob_health(villager).unwrap();
+    assert_eq!(before - after, 3.0, "iron spear damage");
+    let sounds = sound_names(&arena.take(ATTACKER));
+    assert!(sounds.contains(&"item.spear.hit".to_owned()), "{sounds:?}");
+}

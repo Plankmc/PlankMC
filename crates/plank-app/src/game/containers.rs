@@ -1006,9 +1006,6 @@ fn crafter_use(
             ],
         };
     }
-    if loot {
-        return UseBlock::Consumed;
-    }
     UseBlock::Open(OpenRequest {
         kind: ContainerKind::Dropper,
         target: Target::Block {
@@ -1079,7 +1076,7 @@ pub(crate) fn use_block(state: &mut ServerState, connection: ConnectionId, pos: 
 }
 
 /// Performs a container's answer to a use (see the module documentation): `true` when the
-/// use was consumed (a menu opened, or the container refused: blocked, locked, pending loot),
+/// use was consumed (a menu opened, or the container refused: blocked, locked, or a spectator told off),
 /// `false` for [`UseBlock::Pass`].
 pub(crate) fn apply_use(
     state: &mut ServerState,
@@ -1194,6 +1191,19 @@ fn open(state: &mut ServerState, connection: ConnectionId, request: OpenRequest)
             .any(|pos| plank_game::entity::mob::kinds::piglin::is_guarded(world.state(pos)));
         if guarded {
             plank_game::entity::mob::kinds::piglin::anger_nearby_piglins(&mut world, player, true);
+        }
+    }
+    // `createMenu` unpacks a pending loot table with the player (their luck, the
+    // `player_generates_container_loot` trigger) before the menu is built.
+    if let Some(entity) = state.players.get(&connection).map(Player::entity_id) {
+        let looter = plank_game::loot::container::Looter { entity, luck: 0.0 };
+        let mut world = state.level_blocks();
+        if let Some(id) = request.target.entity() {
+            plank_game::loot::container::unpack_vehicle(&mut world, id, Some(looter));
+        } else {
+            for pos in request.target.positions() {
+                plank_game::loot::container::unpack_block_entity(&mut world, pos, Some(looter));
+            }
         }
     }
     let mut generations = [0; 2];
@@ -1330,8 +1340,8 @@ fn open(state: &mut ServerState, connection: ConnectionId, request: OpenRequest)
 /// Opens a chest boat's menu (M11d BT), like a container block: the boat's own 27 slots are
 /// lent to a three-row chest menu, the previous menu closes, then `open_screen`
 /// (`container.chest`, or the boat's custom name) and the full content. Nothing when the
-/// record has no container; a pending loot table is not rolled (the block containers' known
-/// difference), a spectator is told.
+/// record has no container; a pending loot table is rolled by the opening, a spectator is
+/// told it cannot open one.
 pub(crate) fn open_chest_boat(state: &mut ServerState, connection: ConnectionId, id: i32) {
     let Some(player) = state.players.get(&connection) else {
         return;
@@ -1355,8 +1365,8 @@ pub(crate) fn open_chest_boat(state: &mut ServerState, connection: ConnectionId,
             container.loot_table.is_some(),
         )
     };
-    if loot {
-        if spectator && let Some(player) = state.players.get_mut(&connection) {
+    if loot && spectator {
+        if let Some(player) = state.players.get_mut(&connection) {
             player.inventory_mut().menus.next_container_id();
             player.send(&SystemChat {
                 content: TextComponent::translatable("container.spectatorCantOpen", Vec::new())

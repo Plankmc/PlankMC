@@ -155,10 +155,13 @@ impl Scene {
     /// A static entity of `type_name` at `pos`, paired with its viewers.
     fn add_static(&mut self, type_name: &str, pos: Vec3, width: f32, height: f32) -> i32 {
         let type_id = i32::from(entity_type_id(type_name).unwrap());
+        let mut base = EntityBase::new(0, 0, type_id, pos, width, height);
+        // The test world has no ground: a stand would fall out of reach.
+        base.no_gravity = true;
         let entity = Entity {
-            base: EntityBase::new(0, 0, type_id, pos, width, height),
+            base,
             kind: EntityKind::Static(StaticEntity {
-                raw: Compound::new(),
+                raw: Compound::new().with("id", type_name),
             }),
         };
         self.state.add_store_entity(entity)
@@ -590,9 +593,9 @@ fn static_target_accepted_no_effect() {
     );
     scene.clear();
 
-    // An item frame: accepted (the ticker resets), no kick, nothing sent.
+    // An item frame: a hit hurts it without spending the attack (`skipAttackInteraction`),
+    // no kick, nothing sent.
     scene.attack(frame);
-    assert_eq!(scene.ticker(), 0);
     assert!(!closed(&scene.alpha));
     assert!(decoded::<EntityEvent>(&scene.alpha).is_empty());
     assert!(scene.alpha.0.lock().unwrap().is_empty());
@@ -610,7 +613,7 @@ fn static_target_accepted_no_effect() {
         assert!(decoded::<play::DamageEvent>(recorder).is_empty());
     }
 
-    // Not for a creative attacker (it would break the stand: M11).
+    // A creative attacker breaks the stand at once: no wobble.
     scene.console("gamemode creative Alpha");
     scene.ticks(30);
     scene.clear();

@@ -965,3 +965,65 @@ fn set_typed_keeps_defaults_out_of_the_synched_data() {
     synched.set_typed(piglin, baby, data::DataValue::Boolean(false));
     assert!(!synched.is_dirty());
 }
+
+/// A slot reset to its default is resent with that default by the typed pack.
+#[test]
+fn pack_dirty_typed_resends_reset_slots_with_their_default() {
+    let horse = types::type_id("minecraft:horse").unwrap();
+    let flags = data::index(horse, "DATA_ID_FLAGS").unwrap();
+    let mut synched = data::SynchedData::default();
+    synched.set(flags, data::DataValue::Byte(32));
+    assert_eq!(
+        synched.pack_dirty_typed(horse),
+        vec![(flags, data::DataValue::Byte(32))]
+    );
+    assert!(synched.pack_dirty_typed(horse).is_empty());
+    synched.reset(flags);
+    assert_eq!(
+        synched.pack_dirty_typed(horse),
+        vec![(flags, data::DataValue::Byte(0))]
+    );
+    assert!(synched.pack_dirty_typed(horse).is_empty());
+}
+
+/// A value set to true and then back to its default produces two updates: the false is sent
+/// too, so a client never keeps a stale animation flag (the wolf's begging head tilt).
+#[test]
+fn set_true_then_false_produces_two_updates() {
+    let wolf = types::type_id("minecraft:wolf").unwrap();
+    let interested = data::index(wolf, "DATA_INTERESTED_ID").unwrap();
+    let mut synched = data::SynchedData::default();
+    synched.set_typed(wolf, interested, data::DataValue::Boolean(true));
+    assert_eq!(
+        synched.pack_dirty_typed(wolf),
+        vec![(interested, data::DataValue::Boolean(true))]
+    );
+    synched.set_typed(wolf, interested, data::DataValue::Boolean(false));
+    assert_eq!(
+        synched.pack_dirty_typed(wolf),
+        vec![(interested, data::DataValue::Boolean(false))]
+    );
+    assert!(synched.pack_dirty_typed(wolf).is_empty());
+}
+
+/// The camel's pose and pose-change tick (a `pose` and a `long` slot) are resent too when a
+/// sit ends.
+#[test]
+fn pack_dirty_typed_resends_pose_and_long_defaults() {
+    let camel = types::type_id("minecraft:camel").unwrap();
+    let pose = data::index(camel, "DATA_POSE").unwrap();
+    let tick = data::index(camel, "LAST_POSE_CHANGE_TICK").unwrap();
+    let mut synched = data::SynchedData::default();
+    synched.set(pose, data::DataValue::Int(10));
+    synched.set(tick, data::DataValue::Encoded(vec![0x96, 0x01]));
+    synched.pack_dirty_typed(camel);
+    synched.reset(pose);
+    synched.reset(tick);
+    assert_eq!(
+        synched.pack_dirty_typed(camel),
+        vec![
+            (pose, data::DataValue::Int(0)),
+            (tick, data::DataValue::Encoded(vec![0]))
+        ]
+    );
+}

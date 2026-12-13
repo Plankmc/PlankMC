@@ -43,3 +43,9 @@ pub const PHANTOM_INSOMNIA_START_TICKS: i32 = 72_000;
 /// `entities.behavior.phantoms-do-not-spawn-on-creative-players`: creative players are skipped,
 /// as spectators are.
 pub const PHANTOM_EXCLUDE_CREATIVE: bool = true;
+
+/// `fishing-time-range.minimum`: the shortest wait before a fish starts to come, in ticks.
+pub const FISHING_MIN_WAIT_TIME: i32 = 100;
+
+/// `fishing-time-range.maximum`: the longest wait before a fish starts to come, in ticks.
+pub const FISHING_MAX_WAIT_TIME: i32 = 600;

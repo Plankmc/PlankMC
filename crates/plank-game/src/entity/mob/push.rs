@@ -96,14 +96,12 @@ fn pushable_entities(world: &dyn BlockWorld, id: i32) -> Vec<Pushable> {
         .entities
         .query_each(&aabb, |entry, record| {
             let found = match (entry, record) {
-                (IndexEntry::Entity(other), Some(record)) if other != id => {
-                    cart_pushable(record)
-                        .or_else(|| record_pushable(world, record))
-                        .map(|pos| Pushable {
-                            entity: EntityRef::Stored(other),
-                            pos,
-                        })
-                }
+                (IndexEntry::Entity(other), Some(record)) if other != id => cart_pushable(record)
+                    .or_else(|| record_pushable(world, record))
+                    .map(|pos| Pushable {
+                        entity: EntityRef::Stored(other),
+                        pos,
+                    }),
                 (IndexEntry::Player(player), _) => world
                     .players()
                     .iter()

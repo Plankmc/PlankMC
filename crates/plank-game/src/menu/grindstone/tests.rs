@@ -43,7 +43,9 @@ fn layout_and_type() {
     assert_eq!(menu.core.slots[SLOT_RESULT].kind, SlotKind::Result);
     assert!(!menu.core.slots[0].may_place(&stack("minecraft:stone", 1)));
     assert!(menu.core.slots[0].may_place(&stack("minecraft:diamond_sword", 1)));
-    assert!(menu.core.slots[1].may_place(&enchanted("minecraft:stick", &[("minecraft:sharpness", 1)])));
+    assert!(
+        menu.core.slots[1].may_place(&enchanted("minecraft:stick", &[("minecraft:sharpness", 1)]))
+    );
 }
 
 #[test]
@@ -124,7 +126,10 @@ fn merging_keeps_the_better_level_and_curses_of_both() {
         SLOT_ADDITIONAL,
         enchanted(
             "minecraft:diamond_pickaxe",
-            &[("minecraft:efficiency", 4), ("minecraft:vanishing_curse", 1)],
+            &[
+                ("minecraft:efficiency", 4),
+                ("minecraft:vanishing_curse", 1),
+            ],
         ),
     );
     let result = h.local(SLOT_RESULT);
@@ -135,7 +140,10 @@ fn merging_keeps_the_better_level_and_curses_of_both() {
 #[test]
 fn two_equal_stackable_items_stack() {
     let mut h = harness();
-    let a = enchanted("minecraft:enchanted_book", &[("minecraft:vanishing_curse", 1)]);
+    let a = enchanted(
+        "minecraft:enchanted_book",
+        &[("minecraft:vanishing_curse", 1)],
+    );
     h.put(SLOT_INPUT, a.clone());
     h.put(SLOT_ADDITIONAL, a);
     // Enchanted books stack to 1: they do not.
@@ -155,7 +163,10 @@ fn taking_drops_experience_plays_the_event_and_empties_the_inputs() {
     let effects = h.ctx.take_effects();
     // Sharpness 5 costs 1 + 11 * 4 = 45 at the minimum: 23 + [0, 23).
     match effects.as_slice() {
-        [WorkEffect::ExperienceOrbs(amount), WorkEffect::LevelEvent(1042)] => {
+        [
+            WorkEffect::ExperienceOrbs(amount),
+            WorkEffect::LevelEvent(1042),
+        ] => {
             assert!((23..46).contains(amount), "{amount}");
         }
         other => panic!("{other:?}"),
@@ -167,7 +178,10 @@ fn curses_give_no_experience() {
     let mut h = harness();
     h.put(
         SLOT_INPUT,
-        enchanted("minecraft:diamond_sword", &[("minecraft:vanishing_curse", 1)]),
+        enchanted(
+            "minecraft:diamond_sword",
+            &[("minecraft:vanishing_curse", 1)],
+        ),
     );
     h.click(SLOT_RESULT as i32, 0, ClickInput::Pickup);
     assert_eq!(h.ctx.take_effects(), vec![WorkEffect::LevelEvent(1042)]);

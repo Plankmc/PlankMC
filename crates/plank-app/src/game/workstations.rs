@@ -21,8 +21,8 @@ use plank_game::entity::falling_block::damaged_anvil;
 use plank_game::menu::workstation::{Pitch, WorkContext, WorkEffect};
 use plank_game::menu::{Menu, MenuOutput};
 use plank_game::world::BlockWorld;
-use plank_game::world::flags::UpdateFlags;
 use plank_game::world::events::{SoundSource, WorldEvent};
+use plank_game::world::flags::UpdateFlags;
 use plank_ports::ConnectionId;
 use plank_protocol::packets::play::OpenScreen;
 use plank_protocol::types::VarInt;
@@ -124,13 +124,13 @@ fn open_station(state: &ServerState, connection: ConnectionId) -> Option<Station
 
 /// The beacon's `ContainerData`: pyramid level and the two powers of the block entity.
 fn refresh_beacon(state: &mut ServerState, pos: BlockPos, ctx: &WorkContext) {
-    use plank_game::beacon_api::{PRIMARY_EFFECT, SECONDARY_EFFECT, effect, levels};
+    use plank_game::block_entity::beacon::{levels, primary_power, secondary_power};
     use plank_game::menu::beacon::encode_effect;
     let world = state.level_blocks();
     ctx.lock().beacon = [
         levels(&world, pos),
-        encode_effect(effect(&world, pos, PRIMARY_EFFECT)),
-        encode_effect(effect(&world, pos, SECONDARY_EFFECT)),
+        encode_effect(primary_power(&world, pos)),
+        encode_effect(secondary_power(&world, pos)),
     ];
 }
 
@@ -260,9 +260,7 @@ pub(crate) fn tick(state: &mut ServerState) {
     connections.sort_unstable();
     for connection in connections {
         forget(state, connection);
-        if !state.containers.stations.contains_key(&connection)
-            || still_valid(state, connection)
-        {
+        if !state.containers.stations.contains_key(&connection) || still_valid(state, connection) {
             continue;
         }
         let Some(player) = state.players.get(&connection) else {
@@ -313,7 +311,12 @@ fn level_event(state: &mut ServerState, event: i32, pos: BlockPos) {
 }
 
 #[allow(clippy::needless_pass_by_value)]
-fn perform(state: &mut ServerState, connection: ConnectionId, station: &Station, effect: WorkEffect) {
+fn perform(
+    state: &mut ServerState,
+    connection: ConnectionId,
+    station: &Station,
+    effect: WorkEffect,
+) {
     match effect {
         WorkEffect::ChargeLevels(levels) => {
             if let Some(player) = state.players.get_mut(&connection) {
@@ -340,18 +343,14 @@ fn perform(state: &mut ServerState, connection: ConnectionId, station: &Station,
                 }
             };
             let mark = state.outbox_len();
-            state
-                .block_changes
-                .context
-                .events
-                .push(WorldEvent::Sound {
-                    sound,
-                    source: SoundSource::Blocks,
-                    pos: block_center(station.pos),
-                    volume,
-                    pitch,
-                    except: None,
-                });
+            state.block_changes.context.events.push(WorldEvent::Sound {
+                sound,
+                source: SoundSource::Blocks,
+                pos: block_center(station.pos),
+                volume,
+                pitch,
+                except: None,
+            });
             state.drain_phase_outbox(mark);
         }
         WorkEffect::EnchantPerformed { levels, seed } => {
@@ -377,7 +376,12 @@ fn perform(state: &mut ServerState, connection: ConnectionId, station: &Station,
         }
         WorkEffect::BeaconEffects { primary, secondary } => {
             let mut world = state.level_blocks();
-            plank_game::beacon_api::set_effects(&mut world, station.pos, primary, secondary);
+            plank_game::block_entity::beacon::set_effects(
+                &mut world,
+                station.pos,
+                primary,
+                secondary,
+            );
         }
     }
 }

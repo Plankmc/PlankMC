@@ -56,6 +56,9 @@ pub struct WorldInfo {
     /// The overworld's stored `minecraft:raids` data compound (M11e), when the file exists and
     /// was readable. A refused or unreadable file reads as `None` and is never written.
     pub raids: Option<plank_nbt::Compound>,
+    /// The root `minecraft:scoreboard` data compound, when the file exists and was readable.
+    /// A refused or unreadable file reads as `None` and is never written.
+    pub scoreboard: Option<plank_nbt::Compound>,
 }
 
 /// A `portal` chunk ticket as a level's `chunk_tickets` saved data keeps it (M12 Q3): vanilla
@@ -102,6 +105,7 @@ impl WorldInfo {
             border: BorderSettings::DEFAULT,
             portal_tickets: Vec::new(),
             raids: None,
+            scoreboard: None,
         }
     }
 }
@@ -567,6 +571,9 @@ pub struct LevelSave {
     /// The level's `minecraft:raids` data compound (M11e), written when it changed; `None`
     /// leaves the stored data untouched.
     pub raids: Option<Box<plank_nbt::Compound>>,
+    /// The root `minecraft:scoreboard` data compound, written when it changed; `None` leaves
+    /// the stored data untouched.
+    pub scoreboard: Option<Box<plank_nbt::Compound>>,
 }
 
 impl LevelSave {
@@ -585,6 +592,7 @@ impl LevelSave {
             end_fight: None,
             portal_tickets: None,
             raids: None,
+            scoreboard: None,
         }
     }
 }

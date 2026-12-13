@@ -1243,6 +1243,39 @@ mod tests {
     }
 
     #[test]
+    fn sleeping_pose_and_bed_position_reach_the_clients() {
+        use crate::entity::data::{DataValue, index};
+        let mut h = harness();
+        let bed_pos = BlockPos::new(0, 64, 0);
+        h.world.put(bed_pos, bed(false));
+        let type_id = h.mob(|mob| mob.base().type_id);
+        let pose = index(type_id, "DATA_POSE").unwrap();
+        let sleeping = index(type_id, "SLEEPING_POS_ID").unwrap();
+        // Off-centre, as a villager arriving at the bed is.
+        h.run(|cx| cx.mob.base_mut().pos = Vec3::new(0.9, 64.0, 0.2));
+        h.run(|cx| {
+            let _ = cx.mob.base_mut().data.pack_dirty();
+            assert!(cx.mob.start_sleeping(bed_pos));
+        });
+        let pos = h.mob(|mob| mob.base().pos);
+        assert_eq!((pos.x, pos.z), (0.5, 0.5), "centred on the bed");
+        assert!((pos.y - 64.6875).abs() < 1e-9, "lying height: {}", pos.y);
+        let packed = h.mob(|mob| mob.base().data.clone().pack_dirty());
+        assert!(packed.contains(&(pose, DataValue::Int(2))), "pose sleeping");
+        let mut expected = vec![1];
+        expected.extend_from_slice(&(64_i64).to_be_bytes());
+        assert!(packed.contains(&(sleeping, DataValue::Encoded(expected))));
+        // Waking sends the standing pose and the empty position, not nothing.
+        h.run(|cx| {
+            let _ = cx.mob.base_mut().data.pack_dirty();
+            cx.mob.stop_sleeping();
+        });
+        let packed = h.mob(|mob| mob.base().data.clone().pack_dirty());
+        assert!(packed.contains(&(pose, DataValue::Int(0))), "pose standing");
+        assert!(packed.contains(&(sleeping, DataValue::Encoded(vec![0]))));
+    }
+
+    #[test]
     fn m11e_ba_wake_up_stops_sleeping_only_outside_rest() {
         let mut h = harness();
         h.world.put(BlockPos::new(0, 64, 0), bed(false));

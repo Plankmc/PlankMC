@@ -122,7 +122,10 @@ fn quick_move_routes_each_item_to_its_slot() {
     h.click(33, 0, ClickInput::QuickMove);
     assert_eq!(h.local(SLOT_BANNER).item().name(), "minecraft:white_banner");
     assert_eq!(h.local(SLOT_DYE).count(), 5);
-    assert_eq!(h.local(SLOT_PATTERN).item().name(), "minecraft:creeper_banner_pattern");
+    assert_eq!(
+        h.local(SLOT_PATTERN).item().name(),
+        "minecraft:creeper_banner_pattern"
+    );
 }
 
 #[test]

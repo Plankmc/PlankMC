@@ -439,6 +439,10 @@ fn do_player_ride(cx: &mut MobCtx<'_>, player: i32) {
 
 /// `makeMad`: rear up and play the angry sound.
 fn make_mad(cx: &mut MobCtx<'_>) {
+    // Vanilla: only a horse that is not already rearing.
+    if horse_of(cx.mob()).is_some_and(HorseData::is_standing) {
+        return;
+    }
     stand_if_possible(cx);
     if let Some(sound) = super::super::sounds::sound_id(angry_sound(cx.mob())) {
         let volume = super::super::living::sound_volume(cx.type_id());

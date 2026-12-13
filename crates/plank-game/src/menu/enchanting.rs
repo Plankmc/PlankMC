@@ -52,9 +52,8 @@ pub fn enchanting_menu_type() -> Option<i32> {
 pub fn bookshelf_offsets() -> impl Iterator<Item = (i32, i32, i32)> {
     (-2_i32..=2).flat_map(|dx| {
         (0..=1).flat_map(move |dy| {
-            (-2_i32..=2).filter_map(move |dz| {
-                (dx.abs() == 2 || dz.abs() == 2).then_some((dx, dy, dz))
-            })
+            (-2_i32..=2)
+                .filter_map(move |dz| (dx.abs() == 2 || dz.abs() == 2).then_some((dx, dy, dz)))
         })
     })
 }
@@ -144,7 +143,9 @@ fn list_with(random: &mut LegacyRandom, stack: &ItemStack, cost: i32) -> Vec<Enc
 
 /// The menu's `random` seeded for button `slot`: `setSeed(seed + slot)`.
 fn seeded(seed: i32, slot: usize) -> LegacyRandom {
-    LegacyRandom::new(i64::from(seed.wrapping_add(i32::try_from(slot).unwrap_or(0))))
+    LegacyRandom::new(i64::from(
+        seed.wrapping_add(i32::try_from(slot).unwrap_or(0)),
+    ))
 }
 
 /// `getEnchantmentList`: the enchantments button `slot` would apply to `stack` with the

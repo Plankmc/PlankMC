@@ -21,6 +21,8 @@ use crate::{Decode, DecodeError, Encode, EncodeError, Packet};
 pub mod particle_type {
     /// `minecraft:block` (a block state option): the dust of a landing.
     pub const BLOCK: i32 = 1;
+    /// `minecraft:bubble` (no option): a fishing hook's bubbles.
+    pub const BUBBLE: i32 = 3;
     /// `minecraft:crit` (no option).
     pub const CRIT: i32 = 13;
     /// `minecraft:damage_indicator` (no option).
@@ -41,6 +43,8 @@ pub mod particle_type {
     pub const GUST_EMITTER_LARGE: i32 = 33;
     /// `minecraft:gust_emitter_small` (no option).
     pub const GUST_EMITTER_SMALL: i32 = 34;
+    /// `minecraft:fishing` (no option): a fish's wake at a fishing hook.
+    pub const FISHING: i32 = 38;
     /// `minecraft:infested` (no option): infested.
     pub const INFESTED: i32 = 40;
     /// `minecraft:trail` ([`TrailParticle`](super::TrailParticle)).
@@ -57,13 +61,18 @@ pub mod particle_type {
     pub const SMOKE: i32 = 72;
     /// `minecraft:sweep_attack` (no option).
     pub const SWEEP_ATTACK: i32 = 77;
+    /// `minecraft:splash` (no option): a fish stirring the water.
+    pub const SPLASH: i32 = 80;
     /// `minecraft:raid_omen` (no option).
     pub const RAID_OMEN: i32 = 123;
     /// `minecraft:trial_omen` (no option).
     pub const TRIAL_OMEN: i32 = 124;
 
     /// The option-less (`SimpleParticleType`) ids above.
-    pub const SIMPLE: [i32; 17] = [
+    pub const SIMPLE: [i32; 20] = [
+        BUBBLE,
+        FISHING,
+        SPLASH,
         CRIT,
         DAMAGE_INDICATOR,
         ENCHANTED_HIT,

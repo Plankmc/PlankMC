@@ -140,7 +140,11 @@ fn selecting_sends_everything_before_the_result_is_filled() {
     });
     assert!(accepted);
     match &out.packets[..] {
-        [MenuPacket::SetContent { items, .. }, MenuPacket::SetData { value: 1, .. }, MenuPacket::OffHand] => {
+        [
+            MenuPacket::SetContent { items, .. },
+            MenuPacket::SetData { value: 1, .. },
+            MenuPacket::OffHand,
+        ] => {
             assert!(items[SLOT_RESULT].is_empty());
         }
         other => panic!("unexpected packets {other:?}"),

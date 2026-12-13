@@ -469,6 +469,16 @@ impl Names {
         self.0.get(&id).cloned().unwrap_or_else(|| format!("#{id}"))
     }
 
+    /// The id of the last entity named `<type_name>#<id>` (a spawned non-player entity).
+    pub fn id_of_type(&self, type_name: &str) -> Option<i32> {
+        let prefix = format!("{type_name}#");
+        self.0
+            .iter()
+            .rev()
+            .find(|(_, name)| name.starts_with(&prefix))
+            .map(|(id, _)| *id)
+    }
+
     /// Names entity `id`.
     pub fn insert(&mut self, id: i32, name: impl Into<String>) {
         self.0.insert(id, name.into());

@@ -249,6 +249,14 @@ pub enum EntityEvent {
         /// The command, without its leading slash.
         command: String,
     },
+    /// A mob effect a block gives a player (`player.addEffect(...)`: a beacon's or a conduit's
+    /// power). The application adds it to the player's effect map.
+    PlayerEffect {
+        /// The player's entity id.
+        target: i32,
+        /// The effect instance.
+        effect: crate::living::effects::MobEffectInstance,
+    },
 }
 
 /// The outbox; see the module documentation.

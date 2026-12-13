@@ -34,7 +34,6 @@
 
 pub mod attribute;
 pub mod award;
-pub mod beacon_api;
 pub mod block_entity;
 pub mod blocks;
 pub mod combat;
@@ -58,6 +57,7 @@ pub mod providers;
 pub mod rail;
 pub mod recipe;
 pub mod redstone;
+pub mod scoreboard;
 pub mod util;
 pub mod village;
 pub mod world;
