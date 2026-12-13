@@ -107,6 +107,11 @@ pub fn decode(
         }
     }
     super::spawn::sync_data(&mut entity);
+    if let EntityKind::Mob(mob) = &entity.kind
+        && mob.mob.sleeping_pos.is_some()
+    {
+        super::sync_sleep_data(type_id, &mut entity.base.data, mob.mob.sleeping_pos);
+    }
     let EntityKind::Mob(mob) = &entity.kind else {
         return None;
     };

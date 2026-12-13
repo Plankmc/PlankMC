@@ -197,10 +197,24 @@ fn bed_is_occupied(cx: &mut AiCx<'_, '_>, pos: BlockPos) -> bool {
         && !is_sleeping(cx)
 }
 
-/// `ValidateNearbyPoi.bedIsOccupiedByVillager`: a sleeping villager in the bed's box.
-/// Sleeping villagers are BA's; none exists yet.
-fn bed_is_occupied_by_villager(_cx: &mut AiCx<'_, '_>, _pos: BlockPos) -> bool {
-    false
+/// `ValidateNearbyPoi.bedIsOccupiedByVillager`: a sleeping villager in the bed's block box.
+/// While one sleeps there its claim must stay, or the freed ticket lets others take the bed.
+fn bed_is_occupied_by_villager(cx: &mut AiCx<'_, '_>, pos: BlockPos) -> bool {
+    let (x, y, z) = (f64::from(pos.x), f64::from(pos.y), f64::from(pos.z));
+    let aabb = [x, y, z, x + 1.0, y + 1.0, z + 1.0];
+    !cx.mob
+        .world
+        .context_ref()
+        .entities
+        .entities_in(&aabb, |entity| {
+            matches!(
+                &entity.kind,
+                EntityKind::Mob(mob)
+                    if mob.mob.sleeping_pos.is_some()
+                        && matches!(mob.species, crate::entity::mob::species::Species::Villager(_))
+            )
+        })
+        .is_empty()
 }
 
 /// `PoiAccess.dist` as an unsigned long: Java's wrapping long arithmetic compared unsigned.

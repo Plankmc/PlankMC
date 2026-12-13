@@ -391,7 +391,7 @@ The following are open differences in the village systems ([ADR 0028](adr/0028-v
 | Raid banners | The ominous banner is identified by its full item details | It is matched as `white_banner` | Later |
 | Trade acquisition event | A plugin can replace an acquired recipe | The hook can allow or cancel but cannot replace the offer | Later |
 | Cure reload | Loading a converting zombie villager reapplies conversion effects | The conversion time and starter survive, but the load does not reapply the effect | Later |
-| Villager daily behavior | Identity-hash order breaks ties in baby chasing; sleeping uses the sleeping pose and full stand-up search | Chaser ties use insertion order; sleeping does not use that pose or the full stand-up search and has no first-tick bed check on load | Later |
+| Villager daily behavior | Identity-hash order breaks ties in baby chasing; sleeping uses the full stand-up search | Chaser ties use insertion order; sleeping sends the sleeping pose, position and bed state, but waking does not use the full stand-up search and there is no first-tick bed check on load | Later |
 | Bell rings before a raid | In the `raid` world lab villagers gather at the bell during the pre-raid and ring it about 75 times per run | The ring chance and the pre-raid behaviours follow vanilla, but Plank's villagers keep picking new walk targets near the bell and stay within reach of it far less, so it rings about 24 times; raiders, arrows, survivors and villager travel match | To be found with the deterministic lockstep differential |
 
 ## Recipes
