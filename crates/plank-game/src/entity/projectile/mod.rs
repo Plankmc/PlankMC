@@ -29,6 +29,7 @@
 pub mod arrow;
 pub mod deflect;
 pub mod firework;
+pub mod fishing_hook;
 pub mod hit;
 pub mod hurting;
 pub mod llama_spit;
@@ -279,6 +280,8 @@ pub enum ProjectileKind {
     LlamaSpit,
     /// `minecraft:wither_skull` (M11c2 WS).
     WitherSkull(wither_skull::WitherSkullState),
+    /// `minecraft:fishing_bobber`: the fishing hook (not saved, not summonable).
+    FishingHook(fishing_hook::FishingHookState),
 }
 
 /// The `minecraft:entity_type` keys of the 14 projectile kinds, in [`ProjectileKind`] order.
@@ -361,6 +364,7 @@ impl ProjectileKind {
                 Self::ShulkerBullet(shulker_bullet::ShulkerBulletState::default())
             }
             "minecraft:llama_spit" => Self::LlamaSpit,
+            fishing_hook::TYPE => Self::FishingHook(fishing_hook::FishingHookState::default()),
             "minecraft:wither_skull" => {
                 Self::WitherSkull(wither_skull::WitherSkullState::default())
             }
@@ -732,6 +736,7 @@ enum Family {
     ShulkerBullet,
     LlamaSpit,
     WitherSkull,
+    FishingHook,
 }
 
 /// One projectile's tick in the entity phase (B8): dispatches on the kind to
@@ -756,6 +761,7 @@ pub fn tick(world: &mut dyn BlockWorld, players: &mut dyn PlayerPort, id: i32) {
             ProjectileKind::ShulkerBullet(_) => Family::ShulkerBullet,
             ProjectileKind::LlamaSpit => Family::LlamaSpit,
             ProjectileKind::WitherSkull(_) => Family::WitherSkull,
+            ProjectileKind::FishingHook(_) => Family::FishingHook,
         },
         _ => return,
     };
@@ -771,6 +777,7 @@ pub fn tick(world: &mut dyn BlockWorld, players: &mut dyn PlayerPort, id: i32) {
         Family::ShulkerBullet => shulker_bullet::tick(world, players, id),
         Family::LlamaSpit => llama_spit::tick(world, players, id),
         Family::WitherSkull => wither_skull::tick(world, players, id),
+        Family::FishingHook => fishing_hook::tick(world, players, id),
     }
 }
 

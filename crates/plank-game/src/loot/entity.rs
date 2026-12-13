@@ -168,7 +168,11 @@ pub fn decode_entity_tables(json: &str) -> EntityTables {
     let mut out = EntityTables::default();
     let empty = serde_json::Map::new();
     let predicates = decode_document(&mut out, "loot_entities.json", json, &empty);
-    for &(id, json) in GIFT_TABLES.iter().chain(VILLAGER_GIFTS.iter()) {
+    for &(id, json) in GIFT_TABLES
+        .iter()
+        .chain(VILLAGER_GIFTS.iter())
+        .chain(super::fishing::FISHING_TABLES.iter())
+    {
         let value: serde_json::Value = serde_json::from_str(json).unwrap_or_default();
         match decode_entity_table(&value, &predicates) {
             Ok(table) => {

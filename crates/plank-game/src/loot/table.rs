@@ -1397,6 +1397,8 @@ pub struct EntityPredicate {
     pub sheep_sheared: Option<bool>,
     /// `minecraft:type_specific/cube_mob`'s `size`: the inclusive `(min, max)` bounds (M11c1 CU).
     pub cube_size: Option<(Option<i32>, Option<i32>)>,
+    /// `minecraft:type_specific/fishing_hook`'s `in_open_water`.
+    pub fishing_in_open_water: Option<bool>,
     /// A sub-predicate of a species or component the game does not simulate yet (raider
     /// captain): the predicate never matches.
     pub unsupported: bool,
@@ -1763,6 +1765,18 @@ fn entity_predicate_with(value: &Value, lenient: bool) -> Result<EntityPredicate
                             Some(exact) => (Some(exact), Some(exact)),
                             None => (bound("min"), bound("max")),
                         });
+                }
+            }
+            "type_specific/fishing_hook" => {
+                let object = obj(part, "fishing hook predicate")?;
+                if object.keys().any(|key| key != "in_open_water") {
+                    predicate.unsupported = true;
+                }
+                if let Some(open) = object.get("in_open_water") {
+                    predicate.fishing_in_open_water = Some(
+                        open.as_bool()
+                            .ok_or_else(|| "in_open_water: expected a boolean".to_owned())?,
+                    );
                 }
             }
             "components" if lenient => {

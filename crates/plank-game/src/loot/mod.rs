@@ -17,6 +17,7 @@ pub mod container;
 pub mod drops;
 pub mod entity;
 pub mod eval;
+pub mod fishing;
 pub mod random;
 pub mod table;
 
