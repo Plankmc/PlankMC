@@ -42,7 +42,7 @@ use std::time::Duration;
 use anyhow::{Context, Result, bail};
 use plank_protocol::crypto::{Cfb8, random_bytes, server_hash, sign_sha256};
 use plank_protocol::frame::{FrameDecoder, FrameEncoder, split_packet_id};
-use plank_protocol::ids;
+use plank_protocol::ids_26_3 as ids;
 use plank_protocol::packets::configuration::{
     ClientInformation, ClientInformationPacket, FinishConfigurationAck, KeepAliveResponse,
     SelectKnownPacksRequest, SelectKnownPacksResponse,
@@ -59,7 +59,7 @@ use plank_protocol::packets::play::{
 };
 use plank_protocol::packets::status::{PingRequest, StatusRequest};
 use plank_protocol::types::{BoundedByteArray, BoundedRawBytes, BoundedString, ByteArray, VarInt};
-use plank_protocol::{Decode, Encode, Packet, State, decode_exact, encode_packet};
+use plank_protocol::{Decode, Encode, Packet, State, decode_exact, version_ids};
 use rsa::pkcs8::DecodePublicKey;
 use rsa::rand_core::OsRng;
 use rsa::{Pkcs1v15Encrypt, RsaPublicKey};
@@ -571,9 +571,16 @@ pub struct TestClient {
     cipher: Option<Cfb8>,
     addr: SocketAddr,
     buf: Vec<u8>,
+    /// The connection state, which selects the session packet id tables when sending.
+    state: State,
 }
 
 const TIMEOUT: Duration = Duration::from_secs(20);
+
+/// The version the test client speaks. The engine runs on the canonical tables (26.4 after the
+/// flip) and translates to the session; the harness configures the default 26.3, and Paper is
+/// 26.3, so the client speaks 26.3 until it learns the 26.4 login flow.
+const SESSION: plank_data::GameVersion = plank_data::GameVersion::V26_3;
 
 /// How long a real client needs to apply a teleport before confirming it: answering before
 /// the server's next tick trips vanilla's movement checks, and two position packets in one
@@ -594,6 +601,7 @@ impl TestClient {
             cipher: None,
             addr,
             buf: vec![0; 16 * 1024],
+            state: State::Handshake,
         })
     }
 
@@ -607,9 +615,31 @@ impl TestClient {
     }
 
     pub(crate) async fn send<P: Packet + Encode>(&mut self, packet: &P) -> Result<()> {
+        let packet = self.session_packet(packet)?;
         let mut frame = Vec::new();
-        self.encoder.encode(&encode_packet(packet)?, &mut frame)?;
+        self.encoder.encode(&packet, &mut frame)?;
         self.write_frame(frame).await
+    }
+
+    /// The packet as the session's version writes it: the canonical packet's name, looked up
+    /// in the session's id table (the client speaks 26.3 while the tables are 26.4).
+    fn session_packet<P: Packet + Encode>(&self, packet: &P) -> Result<Vec<u8>> {
+        let state = plank_protocol::version::state_name(self.state);
+        let name = version_ids::table(plank_data::version::NAME, state, "serverbound")
+            .and_then(|table| table.name_of(P::ID))
+            .with_context(|| format!("no canonical serverbound {state} packet {}", P::ID))?;
+        let id = version_ids::table(SESSION.name(), state, "serverbound")
+            .and_then(|table| table.id_of(name))
+            .with_context(|| {
+                format!(
+                    "{} has no serverbound {state} packet {name}",
+                    SESSION.name()
+                )
+            })?;
+        let mut out = Vec::new();
+        VarInt(id).encode(&mut out)?;
+        packet.encode(&mut out)?;
+        Ok(out)
     }
 
     /// Sends `packets` in one socket write, so the server reads them together (and handles
@@ -617,7 +647,8 @@ impl TestClient {
     pub(crate) async fn send_batch<P: Packet + Encode>(&mut self, packets: &[P]) -> Result<()> {
         let mut frames = Vec::new();
         for packet in packets {
-            self.encoder.encode(&encode_packet(packet)?, &mut frames)?;
+            self.encoder
+                .encode(&self.session_packet(packet)?, &mut frames)?;
         }
         // The cipher is a stream cipher: one call over the frames equals one call per frame.
         self.write_frame(frames).await
@@ -671,12 +702,17 @@ impl TestClient {
 
     async fn handshake_with(&mut self, intent: Intent, login: &LoginOptions) -> Result<()> {
         self.send(&Intention {
-            protocol_version: VarInt(plank_data::version::PROTOCOL),
+            protocol_version: VarInt(SESSION.protocol()),
             host: BoundedString(login.handshake_host()),
             port: self.addr.port(),
             intent,
         })
-        .await
+        .await?;
+        self.state = match intent {
+            Intent::Status => State::Status,
+            Intent::Login | Intent::Transfer => State::Login,
+        };
+        Ok(())
     }
 
     /// Performs a server list ping.
@@ -884,6 +920,7 @@ impl TestClient {
                     let finished: login::LoginFinished = decode_exact(&body)?;
                     trace.uuid = Some(finished.profile.id);
                     client.send(&LoginAcknowledged).await?;
+                    client.state = State::Configuration;
                     return Ok(());
                 }
                 ids::login::clientbound::LOGIN_DISCONNECT => {
@@ -1030,6 +1067,7 @@ impl TestClient {
 
     async fn configure(&mut self, trace: &mut JoinTrace, known_packs: KnownPacks) -> Result<()> {
         let client = self;
+        client.state = State::Configuration;
         client
             .send(&ClientInformationPacket(ClientInformation {
                 language: BoundedString("en_us".into()),
@@ -1065,6 +1103,7 @@ impl TestClient {
                 }
                 ids::configuration::clientbound::FINISH_CONFIGURATION => {
                     client.send(&FinishConfigurationAck).await?;
+                    client.state = State::Play;
                     return Ok(());
                 }
                 ids::configuration::clientbound::DISCONNECT => {
@@ -1081,6 +1120,7 @@ impl TestClient {
         chunks: usize,
         idle_until: Option<tokio::time::Instant>,
     ) -> Result<()> {
+        self.state = State::Play;
         let mut responder = Responder::default();
         let keep_going = |trace: &JoinTrace| {
             trace.chunks < chunks || idle_until.is_some_and(|t| tokio::time::Instant::now() < t)
@@ -1981,6 +2021,7 @@ mod tests {
 
     use super::*;
     use crate::harness::start_plank;
+    use plank_protocol::encode_packet;
 
     fn runtime() -> tokio::runtime::Runtime {
         tokio::runtime::Builder::new_current_thread()

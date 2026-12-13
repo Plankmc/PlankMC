@@ -1064,7 +1064,7 @@ fn well_lava_follows(session: &Session, mark: usize) -> bool {
     };
     let chunk = packets[from..].iter().position(|p| {
         p.state == plank_protocol::State::Play
-            && p.id == plank_protocol::ids::play::clientbound::LEVEL_CHUNK_WITH_LIGHT
+            && p.id == plank_protocol::ids_26_3::play::clientbound::LEVEL_CHUNK_WITH_LIGHT
             && compare::ChunkView::from_captured(p, TALL_SECTIONS).is_ok_and(|v| v.pos() == (3, 1))
     });
     chunk.is_some_and(|at| {

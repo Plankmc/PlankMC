@@ -30,7 +30,7 @@ use std::time::Duration;
 
 use anyhow::{Context, Result, ensure};
 use plank_nbt::Compound;
-use plank_protocol::ids::play::clientbound as cb;
+use plank_protocol::ids_26_3::play::clientbound as cb;
 use plank_protocol::packets::play::{InteractionHand, PlayerActionKind};
 use plank_testkit::client::Session;
 use plank_testkit::tick_cases::{

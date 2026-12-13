@@ -29,7 +29,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use anyhow::Result;
 use plank_config::PlankConfig;
 use plank_protocol::State;
-use plank_protocol::ids::play::clientbound as cb;
+use plank_protocol::ids_26_3::play::clientbound as cb;
 use plank_protocol::packets::play::{
     Chat, LastSeenUpdate, MessageSignature, PackedSignature, PlayerChat, PlayerInfoUpdate,
     SystemChat, player_info_action,

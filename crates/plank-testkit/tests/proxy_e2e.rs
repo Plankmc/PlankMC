@@ -20,7 +20,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 use anyhow::Result;
 use plank_config::PlankConfig;
 use plank_protocol::State;
-use plank_protocol::ids::login::clientbound as login_cb;
+use plank_protocol::ids_26_3::login::clientbound as login_cb;
 use plank_protocol::packets::login;
 use plank_testkit::client::{JoinTrace, LoginOptions, TestClient, VelocityAnswer, decode};
 use plank_testkit::harness::{

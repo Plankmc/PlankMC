@@ -40,7 +40,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
 
 use plank_nbt::Tag;
-use plank_protocol::ids::play::clientbound as cb;
+use plank_protocol::ids_26_3::play::clientbound as cb;
 use plank_protocol::packets::play::{
     AddEntity, Animate, BlockChangedAck, BlockDestruction, BlockEntityData, BlockEvent,
     BlockUpdate, ContainerSetData, LevelEvent, LightUpdate, OpenScreen, OpenSignEditor,

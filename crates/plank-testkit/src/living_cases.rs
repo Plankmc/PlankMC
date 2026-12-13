@@ -41,7 +41,7 @@ use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, bail};
 use plank_items::ItemStack;
-use plank_protocol::ids::play::clientbound as cb;
+use plank_protocol::ids_26_3::play::clientbound as cb;
 use plank_protocol::packets::configuration::RegistryData;
 use plank_protocol::packets::play::{
     self, AcceptTeleportation, AddEntity, Animate, BlockUpdate, ChangeDifficulty, ChatCommand,
@@ -1379,7 +1379,7 @@ pub fn ticks_close(a: &str, b: &str, slack: i64) -> bool {
 /// The `minecraft:damage_type` entries of the registry data a join received, in network order
 /// (empty when the configuration phase is not in the trace).
 pub fn damage_type_names(trace: &JoinTrace) -> Vec<String> {
-    let id = plank_protocol::ids::configuration::clientbound::REGISTRY_DATA;
+    let id = plank_protocol::ids_26_3::configuration::clientbound::REGISTRY_DATA;
     trace
         .in_state(State::Configuration)
         .filter(|p| p.id == id)

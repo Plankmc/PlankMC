@@ -21,7 +21,7 @@ use std::time::{Duration, Instant};
 use plank_config::PlankConfig;
 use plank_net::RconSettings;
 use plank_protocol::decode_exact;
-use plank_protocol::ids::play::clientbound as cb;
+use plank_protocol::ids_26_3::play::clientbound as cb;
 use plank_protocol::packets::play::{
     BlockChangedAck, BlockDestruction, BlockEntityData, BlockUpdate, LevelEvent, OpenSignEditor,
 };

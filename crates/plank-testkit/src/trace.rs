@@ -31,7 +31,7 @@ pub fn packet_names(trace: &JoinTrace, state: State) -> Vec<String> {
 
 /// Registry data packets keyed by registry name.
 pub fn registries(trace: &JoinTrace) -> Result<BTreeMap<String, RegistryData>> {
-    let id = plank_protocol::ids::configuration::clientbound::REGISTRY_DATA;
+    let id = plank_protocol::ids_26_3::configuration::clientbound::REGISTRY_DATA;
     trace
         .in_state(State::Configuration)
         .filter(|p| p.id == id)
@@ -45,7 +45,7 @@ pub fn registries(trace: &JoinTrace) -> Result<BTreeMap<String, RegistryData>> {
 /// Update Tags as `registry -> tag -> sorted ids` (wire order of maps is hash order, so it is
 /// not compared).
 pub fn tags(trace: &JoinTrace) -> Result<BTreeMap<String, BTreeMap<String, Vec<i32>>>> {
-    let id = plank_protocol::ids::configuration::clientbound::UPDATE_TAGS;
+    let id = plank_protocol::ids_26_3::configuration::clientbound::UPDATE_TAGS;
     let Some(packet) = trace.first(State::Configuration, id) else {
         return Ok(BTreeMap::new());
     };

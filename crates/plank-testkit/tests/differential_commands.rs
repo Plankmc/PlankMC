@@ -45,7 +45,7 @@ use plank_nbt::Tag;
 use plank_net::RconSettings;
 use plank_protocol::State;
 use plank_protocol::decode_exact;
-use plank_protocol::ids::play::clientbound as cb;
+use plank_protocol::ids_26_3::play::clientbound as cb;
 use plank_protocol::packets::configuration::RegistryData;
 use plank_protocol::packets::play::{
     CommandNodeKind, Commands, DisguisedChat, EntityEvent, PlayerChat, PlayerPosition,
@@ -412,7 +412,7 @@ fn hex(bytes: &[u8]) -> String {
 fn chat_types(trace: &JoinTrace) -> Vec<String> {
     trace
         .in_state(State::Configuration)
-        .filter(|p| p.id == plank_protocol::ids::configuration::clientbound::REGISTRY_DATA)
+        .filter(|p| p.id == plank_protocol::ids_26_3::configuration::clientbound::REGISTRY_DATA)
         .filter_map(|p| decode_exact::<RegistryData>(&p.body).ok())
         .find(|r| r.registry.to_string() == "minecraft:chat_type")
         .map_or_else(Vec::new, |r| {

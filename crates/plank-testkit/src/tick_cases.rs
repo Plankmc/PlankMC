@@ -122,7 +122,7 @@ use anyhow::{Context, Result, bail};
 use plank_config::PlankConfig;
 use plank_nbt::{Compound, Tag};
 use plank_net::RconSettings;
-use plank_protocol::ids::play::clientbound as cb;
+use plank_protocol::ids_26_3::play::clientbound as cb;
 use plank_protocol::packets::play::{
     AddEntity, AddTransientBlock, Animate, BlockEntityData, BlockEvent, BlockUpdate, BossEvent,
     BossEventOperation, ContainerClose, ContainerSetData, Cooldown, DamageEvent, DebugEvent,

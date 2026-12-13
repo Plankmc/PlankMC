@@ -184,7 +184,7 @@ impl PlaySession {
 
     /// `level_chunk_with_light` packets received so far, in order.
     pub fn chunk_packets(&self) -> impl Iterator<Item = &Captured> {
-        let id = plank_protocol::ids::play::clientbound::LEVEL_CHUNK_WITH_LIGHT;
+        let id = plank_protocol::ids_26_3::play::clientbound::LEVEL_CHUNK_WITH_LIGHT;
         self.trace
             .in_state(plank_protocol::State::Play)
             .filter(move |p| p.id == id)

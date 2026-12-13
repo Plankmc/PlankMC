@@ -34,8 +34,8 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use anyhow::Result;
 use plank_config::PlankConfig;
 use plank_protocol::State;
-use plank_protocol::ids::login::clientbound as login_cb;
-use plank_protocol::ids::play::clientbound as cb;
+use plank_protocol::ids_26_3::login::clientbound as login_cb;
+use plank_protocol::ids_26_3::play::clientbound as cb;
 use plank_protocol::packets::login::LoginFinished;
 use plank_protocol::packets::play::{
     self, Chat, ChatAck, ChatSessionUpdate, LastSeenUpdate, MessageSignature, PackedSignature,

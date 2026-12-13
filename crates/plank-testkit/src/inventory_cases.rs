@@ -33,7 +33,7 @@ use anyhow::{Context, Result, anyhow, bail};
 use plank_config::PlankConfig;
 use plank_items::ItemStack;
 use plank_net::RconSettings;
-use plank_protocol::ids::play::clientbound as cb;
+use plank_protocol::ids_26_3::play::clientbound as cb;
 use plank_protocol::packets::play::{
     AddEntity, Animate, BlockChangedAck, BlockEvent, BlockUpdate, ClickType, ContainerClose,
     ContainerSetData, EntityDataValue, EntityEvent, OpenScreen, PlaceGhostRecipe, RecipeBookAdd,

@@ -18,7 +18,7 @@ use plank_protocol::text::JsonText;
 use plank_protocol::types::{BoundedRawBytes, BoundedString, ByteArray, VarInt};
 use plank_protocol::version::VersionAdapter;
 use plank_protocol::{
-    DecodeError, Encode, EncodeError, Packet, State, decode_exact, encode_packet,
+    DecodeError, Encode, EncodeError, Packet, State, decode_exact, encode_packet, version_ids,
 };
 use plank_types::{GameProfile, Identifier, TextComponent};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -180,8 +180,22 @@ impl Conn {
 
     async fn send_raw(&mut self, packet: &[u8]) -> Result<()> {
         let packet = self.adapter.clientbound(self.state, packet)?;
+        self.write_packet(&packet).await
+    }
+
+    /// Sends a packet under an id the caller already chose for the session (the login flow
+    /// whose packet names differ between versions).
+    async fn send_untranslated<P: Encode>(&mut self, id: i32, body: &P) -> Result<()> {
+        let mut packet = Vec::new();
+        VarInt(id).encode(&mut packet)?;
+        body.encode(&mut packet)?;
+        self.write_packet(&packet).await
+    }
+
+    /// Frames and writes one packet (`VarInt id` + body), encrypting it when a cipher is set.
+    async fn write_packet(&mut self, packet: &[u8]) -> Result<()> {
         let mut frame = Vec::with_capacity(packet.len() + 5);
-        self.encoder.encode(&packet, &mut frame)?;
+        self.encoder.encode(packet, &mut frame)?;
         if let Some(cipher) = &mut self.cipher {
             cipher.write.encrypt(&mut frame);
         }
@@ -345,6 +359,29 @@ fn log_ignored_login(packet: &[u8], state: &str) {
     }
 }
 
+/// Sends a clientbound login packet: through the adapter when canonical and session share the
+/// table, else under the session's own packet name (26.4 renamed `hello` to `key` and
+/// `login_compression` to `setup_compression`, so the name-keyed adapter cannot map them).
+async fn send_login<P: Packet + Encode>(
+    conn: &mut Conn,
+    session_name: &str,
+    packet: &P,
+) -> Result<()> {
+    let session = conn.adapter.session();
+    if session == conn.adapter.canonical() {
+        return conn.send(packet).await;
+    }
+    let id = version_ids::table(session.name(), "login", "clientbound")
+        .and_then(|table| table.id_of(session_name))
+        .ok_or_else(|| {
+            ConnectionError::Disconnected(format!(
+                "{} has no login packet {session_name}",
+                session.name()
+            ))
+        })?;
+    conn.send_untranslated(id, packet).await
+}
+
 /// Decides the identity of this login: encryption + `hasJoined` in online mode, the proxy
 /// answer or an offline profile otherwise.
 async fn login_phase(
@@ -413,16 +450,24 @@ async fn login_phase(
     info!("UUID of player {} is {}", profile.name, profile.id);
 
     if let Some(threshold) = shared.settings.compression_threshold {
-        conn.send(&login::LoginCompression {
-            threshold: VarInt(i32::try_from(threshold).unwrap_or(i32::MAX)),
-        })
+        send_login(
+            conn,
+            "minecraft:login_compression",
+            &login::LoginCompression {
+                threshold: VarInt(i32::try_from(threshold).unwrap_or(i32::MAX)),
+            },
+        )
         .await?;
         conn.set_compression(Some(threshold));
     }
-    conn.send(&login::LoginFinished {
-        profile: profile.clone(),
-        session_id: shared.session_id,
-    })
+    send_login(
+        conn,
+        "minecraft:login_finished",
+        &login::LoginFinished {
+            profile: profile.clone(),
+            session_id: shared.session_id,
+        },
+    )
     .await?;
 
     loop {
@@ -467,12 +512,16 @@ async fn authenticate(
         return login_disconnect(conn, login_flow::internal_exception("random source")).await;
     };
     let public_key = shared.server_key().public_der();
-    conn.send(&login::EncryptionRequest {
-        server_id: BoundedString::from(""),
-        public_key: ByteArray(public_key.clone()),
-        challenge: ByteArray(challenge.to_vec()),
-        should_authenticate: true,
-    })
+    send_login(
+        conn,
+        "minecraft:hello",
+        &login::EncryptionRequest {
+            server_id: BoundedString::from(""),
+            public_key: ByteArray(public_key.clone()),
+            challenge: ByteArray(challenge.to_vec()),
+            should_authenticate: true,
+        },
+    )
     .await?;
 
     let key = loop {

@@ -23,7 +23,7 @@ use plank_items::components::ComponentValue;
 use plank_items::wire::{Reader, decode_optional_stack};
 use plank_items::{ComponentType, ItemId, ItemStack};
 use plank_protocol::State;
-use plank_protocol::ids::play::clientbound as cb;
+use plank_protocol::ids_26_3::play::clientbound as cb;
 use plank_protocol::packets::play::{
     ContainerSetContent, ContainerSetSlot, EquipmentEntry, SetCursorItem, SetEquipment,
     SetPlayerInventory,

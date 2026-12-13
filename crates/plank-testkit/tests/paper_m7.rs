@@ -39,7 +39,7 @@ use std::time::{Duration, Instant};
 use anyhow::{Context, Result};
 use plank_items::ItemStack;
 use plank_items::hash::component_hash;
-use plank_protocol::ids::play::clientbound as cb;
+use plank_protocol::ids_26_3::play::clientbound as cb;
 use plank_protocol::packets::play::{
     BlockChangedAck, BlockDestruction, BlockEntityData, BlockEvent, BlockUpdate, ContainerClose,
     ContainerSetData, InteractionHand, LevelEvent, LightUpdate, OpenScreen, OpenSignEditor,

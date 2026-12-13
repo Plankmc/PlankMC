@@ -96,7 +96,7 @@ fn generate(data: &Path) -> Result<Vec<(PathBuf, String)>> {
         ),
         (
             protocol_out.join("packet_ids.rs"),
-            gen_packet_ids(&read(data, "packets.json")?)?,
+            gen_packet_ids(&read(data, "packets.json")?, TARGET_VERSION)?,
         ),
         (
             data_out.join("registry_data.rs"),
@@ -135,6 +135,12 @@ fn generate(data: &Path) -> Result<Vec<(PathBuf, String)>> {
     files.push((
         protocol_out.join("packet_ids_versions.rs"),
         gen_packet_id_versions(&root)?,
+    ));
+    // The non-canonical version's constants: the test client speaks 26.3 while the engine runs
+    // on 26.4 (ADR 0030 amendment A1).
+    files.push((
+        protocol_out.join("packet_ids_26_3.rs"),
+        gen_packet_ids(&read(&root.join("data/26.3"), "packets.json")?, "26.3")?,
     ));
     Ok(files)
 }
@@ -632,8 +638,8 @@ fn gen_dimension_types(types: &Value) -> Result<String> {
     Ok(out)
 }
 
-fn gen_packet_ids(packets: &Value) -> Result<String> {
-    let mut out = header("packets.json");
+fn gen_packet_ids(packets: &Value, version: &str) -> Result<String> {
+    let mut out = format!("{HEADER}{version}/packets.json. Do not edit by hand.\n\n");
     out.push_str("//! Packet ids per connection state and direction.\n\n");
     for (state, directions) in packets.as_object().context("packets root")? {
         let _ = writeln!(out, "/// `{state}` state.");

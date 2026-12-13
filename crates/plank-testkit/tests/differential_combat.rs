@@ -100,7 +100,7 @@ use std::pin::Pin;
 use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result};
-use plank_protocol::ids::play::clientbound as cb;
+use plank_protocol::ids_26_3::play::clientbound as cb;
 use plank_protocol::packets::play::InteractionHand;
 use plank_testkit::combat_cases::{
     Act, CombatRecord, CombatScript, CombatServer, CombatSetup, Fix, Kind, KnownCombat,

@@ -23,7 +23,7 @@
 #![allow(clippy::too_many_lines)]
 
 use anyhow::Result;
-use plank_protocol::ids::play::clientbound as cb;
+use plank_protocol::ids_26_3::play::clientbound as cb;
 use plank_protocol::packets::play::{MerchantOffers as OffersPacket, OpenScreen, SelectTrade};
 use plank_protocol::types::VarInt;
 use plank_protocol::{Decode, decode_exact};

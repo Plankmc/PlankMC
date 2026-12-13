@@ -54,7 +54,7 @@ use std::task::Poll;
 use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, bail};
-use plank_protocol::ids::play::clientbound as cb;
+use plank_protocol::ids_26_3::play::clientbound as cb;
 use plank_protocol::packets::play::{
     self, AddEntity, Animate, Attack, ClickType, ClientTickEnd, ContainerSetSlot, Cooldown,
     DamageEvent, EntityEvent, Explode, HurtAnimation, Interact, InteractionHand, LevelEvent,

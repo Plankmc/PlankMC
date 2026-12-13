@@ -34,6 +34,12 @@ pub mod version_ids;
 #[path = "generated/packet_ids.rs"]
 pub mod ids;
 
+/// 26.3 packet ids, for the protocol boundary and the 26.3-speaking test client (ADR 0030
+/// amendment A1: the engine runs on the canonical tables, a 26.3 session reads this table).
+#[rustfmt::skip]
+#[path = "generated/packet_ids_26_3.rs"]
+pub mod ids_26_3;
+
 pub use codec::{Decode, DecodeError, Encode, EncodeError, Packet, decode_exact, encode_packet};
 pub use plank_macros::{Decode, Encode, Packet};
 

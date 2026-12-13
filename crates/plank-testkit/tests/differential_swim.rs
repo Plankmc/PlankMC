@@ -31,7 +31,7 @@ use std::fmt::Write as _;
 use std::time::Duration;
 
 use anyhow::{Context, Result};
-use plank_protocol::ids::play::clientbound as cb;
+use plank_protocol::ids_26_3::play::clientbound as cb;
 use plank_protocol::packets::play::entity::player_data;
 use plank_protocol::packets::play::{
     ClientTickEnd, EntityDataValue, MovePlayerPos, PlayerCommand, PlayerPosition, SetEntityData,

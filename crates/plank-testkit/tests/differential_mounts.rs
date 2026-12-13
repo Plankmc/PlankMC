@@ -259,7 +259,7 @@ fn join_passengers(script: &TickScript<'_>) -> Vec<String> {
     let mut out = Vec::new();
     for packet in &player.session.trace().packets {
         if packet.state != plank_protocol::State::Play
-            || packet.id != plank_protocol::ids::play::clientbound::SET_PASSENGERS
+            || packet.id != plank_protocol::ids_26_3::play::clientbound::SET_PASSENGERS
         {
             continue;
         }

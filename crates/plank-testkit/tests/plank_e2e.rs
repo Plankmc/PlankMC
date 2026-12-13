@@ -7,7 +7,7 @@ use std::collections::BTreeSet;
 use std::time::Duration;
 
 use plank_protocol::State;
-use plank_protocol::ids::{configuration::clientbound as cfg, play::clientbound as play};
+use plank_protocol::ids_26_3::{configuration::clientbound as cfg, play::clientbound as play};
 use plank_protocol::packets::play::{Login, PlayerPosition};
 use plank_testkit::client::{KnownPacks, TestClient, decode};
 use plank_testkit::harness::start_plank;

@@ -68,7 +68,7 @@ use std::time::Duration;
 
 use anyhow::{Context, Result};
 use plank_nbt::{Compound, Tag};
-use plank_protocol::ids::play::clientbound as cb;
+use plank_protocol::ids_26_3::play::clientbound as cb;
 use plank_protocol::packets::play::{ClickType, InteractionHand};
 use plank_testkit::fixtures::staging_dir;
 use plank_testkit::interaction::face_centre;
