@@ -1985,3 +1985,59 @@ fn canonical_forms() {
         "ip,reason"
     );
 }
+
+// ---------------------------------------------------------------------------------------------
+// Test 3: execute store and if/unless against Paper
+// ---------------------------------------------------------------------------------------------
+
+/// A short script of execute commands; their answers and the chat they cause must match.
+async fn execute_script(server: &Server) -> Report {
+    let mut s = Script::new(server, &["Alpha"]);
+    s.join("Alpha").await;
+    // Setup: those commands' own feedback differs between Paper and Plank for reasons
+    // outside /execute (display names in brackets), so only their effects are compared.
+    s.quietly("scoreboard objectives add points dummy");
+    s.quietly("bossbar add test:bar Test");
+    for command in [
+        "execute store result storage test:store value int 3 run setblock 1 -60 1 minecraft:stone",
+        "data get storage test:store value",
+        "execute store result block 0 -60 0 y int 2 run setblock 2 -60 2 minecraft:stone",
+        "data get block 0 -60 0 y",
+        "execute store result score @a points run setblock 3 -60 3 minecraft:stone",
+        "execute store success score Alpha points run data get storage test:missing x",
+        "execute if block 1 -60 1 minecraft:stone run say block-yes",
+        "execute if block 1 -60 1 minecraft:dirt run say block-no",
+        "execute unless block 1 -60 1 minecraft:dirt run say unless-yes",
+        "execute if loaded 0 -60 0 run say loaded",
+        "execute if dimension minecraft:overworld run say dimension",
+        "execute if blocks 1 -60 1 1 -60 1 2 -60 2 all run say blocks-yes",
+        "setblock 2 -60 2 minecraft:dirt",
+        "execute if blocks 1 -60 1 1 -60 1 2 -60 2 all run say blocks-no",
+        "execute if data storage test:store value run say data-yes",
+        "execute if data storage test:store missing run say data-no",
+        "execute store result bossbar test:bar value run setblock 4 -60 4 minecraft:stone",
+        "execute on passengers run say passengers",
+    ] {
+        s.rcon(command).await;
+    }
+    s.finish().await
+}
+
+#[test]
+#[ignore = "differential: needs Docker (throwaway Paper)"]
+fn execute_differential() {
+    log_to_stdout();
+    let setup = Setup::default();
+    let (paper_report, plank_report) = on_both(|kind| {
+        let server = Server::start(kind, &setup);
+        runtime().block_on(execute_script(&server))
+    });
+    let all = rows(&paper_report, &plank_report);
+    for row in &all {
+        println!(
+            "{}\n  Paper: {}\n  Plank: {}",
+            row.label, row.paper, row.plank
+        );
+    }
+    compare("execute_differential", &all, &[]);
+}

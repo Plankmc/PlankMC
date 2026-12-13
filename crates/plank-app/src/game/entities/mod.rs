@@ -1237,6 +1237,7 @@ impl ServerState {
             silent: false,
             anchor: Anchor::Feet,
             signed_command: false,
+            callback: crate::game::commands::ResultCallback::default(),
         };
         self.dispatch_command(source, command, None);
     }
@@ -1522,6 +1523,14 @@ impl ServerState {
             .into_iter()
             .find(|view| view.id == id)
             .map(|view| view.display_name)
+    }
+
+    /// The non-player entity `id` as a selector target, if it exists.
+    pub(crate) fn selector_target_by_id(&self, id: i32) -> Option<SelectorTarget> {
+        self.selector_entities()
+            .into_iter()
+            .find(|view| view.id == id)
+            .map(SelectorTarget::Entity)
     }
 
     /// Whether any entity (record or player) has the UUID `uuid`.

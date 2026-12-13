@@ -310,6 +310,7 @@ fn run_chain(
         let registry = Arc::clone(&exec.registry);
         // The command runs in its source's level (`execute in <dimension> run ...`).
         let level = context.source().level;
+        let callback = context.source().callback.clone();
         let outcome = match registry.executor(stage.command()) {
             Some(executor) => {
                 super::level_change::with_level(exec, level, |exec| executor(&context, exec))
@@ -318,14 +319,12 @@ fn run_chain(
         };
         let value = match outcome {
             Ok(CommandResult::Value(value)) => {
-                if forked {
-                    1
-                } else {
-                    value
-                }
+                callback.report(exec.state(), true, value);
+                if forked { 1 } else { value }
             }
             Ok(CommandResult::Pending(_)) => i32::from(forked),
             Err(error) => {
+                callback.report(exec.state(), false, 0);
                 if forked {
                     0
                 } else {
