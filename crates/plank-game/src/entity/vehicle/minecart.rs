@@ -25,7 +25,7 @@ use super::tick::VehicleCtx;
 use crate::blocks;
 use crate::blocks::families::state::get_bool;
 use crate::entity::physics::inside;
-use crate::entity::physics::movement::{MoveFacts, MoverType, move_with};
+use crate::entity::physics::movement::{MoveFacts, MovementEmissionFacts, MoverType, move_with};
 use crate::entity::physics::support;
 use crate::entity::{EntityBase, EntityKind, EntityRef};
 use crate::fluids::state::fluid_at;
@@ -770,6 +770,11 @@ fn move_minecart(world: &mut dyn BlockWorld, id: i32, delta: Vec3) {
         no_physics: false,
         falling_block: false,
         bounciness: 0.0,
+        // `AbstractMinecart.getMovementEmission`: events only.
+        emission: MovementEmissionFacts {
+            events: true,
+            ..MovementEmissionFacts::default()
+        },
     };
     let mut state = world
         .context()

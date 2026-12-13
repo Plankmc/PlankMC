@@ -1309,6 +1309,7 @@ impl ServerState {
                 {
                     player.push_move(&self.world.chunks, *delta, piston, game_time);
                     self.file_player_proxies();
+                    self.flush_player_game_events(connection);
                 }
             }
             // `pushEntitiesUp` and the lids' `teleportRelative` (D40).

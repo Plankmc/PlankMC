@@ -35,7 +35,9 @@ use plank_types::{BlockPos, Vec3};
 use super::record::{BoatData, BoatStatus, VehicleData, VehicleKind};
 use super::tick::VehicleCtx;
 use crate::blocks::families::state;
-use crate::entity::physics::movement::{self, MoveFacts, MoverType, move_with};
+use crate::entity::physics::movement::{
+    self, MoveFacts, MovementEmissionFacts, MoverType, move_with,
+};
 use crate::entity::physics::{collide, inside, shapes, support};
 use crate::entity::players::PlayerPort;
 use crate::entity::{index::IndexEntry, riding, types};
@@ -652,6 +654,11 @@ fn move_facts(no_gravity: bool) -> MoveFacts {
         no_physics: false,
         falling_block: false,
         bounciness: 0.0,
+        // `AbstractBoat.getMovementEmission`: events only.
+        emission: MovementEmissionFacts {
+            events: true,
+            ..MovementEmissionFacts::default()
+        },
     }
 }
 

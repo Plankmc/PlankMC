@@ -85,8 +85,7 @@ Items marked v1.x there are the post-v1.0 backlog; the main ones are listed here
   on top of v1.0.
 - Smaller gaps: only players block block placement (not mobs, boats, minecarts or falling
   blocks); a sitting cat does not block a chest; nether portals spawn no zombified piglins;
-  potent sulfur places its default state; movement game events (steps, swimming, landing) are
-  not emitted, so sculk sensors do not hear walking.
+  potent sulfur places its default state.
 - Server administration: statistics, advancements, scoreboards and teams do not exist; the
   world border and `forceload` are not simulated; `execute` is minimal and `data`, `item`,
   `clone`, `locate`, `worldborder`, `scoreboard`, `bossbar` and others are unknown commands;

@@ -51,6 +51,10 @@ pub const FLUID_JUMP_THRESHOLD: f64 = 0.4;
 
 /// What the travel changes and remembers between ticks.
 #[derive(Debug, Clone, Copy, Default, PartialEq)]
+#[allow(
+    clippy::struct_excessive_bools,
+    reason = "independent facts of one travel"
+)]
 pub struct TravelState {
     /// `deltaMovement`.
     pub motion: Vec3,
@@ -69,6 +73,8 @@ pub struct TravelState {
     /// `deltaMovement` right after the last move (collisions applied, before the travel's
     /// drag): what a swim sound's volume reads.
     pub emission_motion: Vec3,
+    /// The last move bounced (`restituteMovementAfterCollisions`).
+    pub bounced: bool,
 }
 
 /// What one move step did.
@@ -81,6 +87,8 @@ pub struct MoveResult {
     /// The vertical flags (`verticalCollision`, `verticalCollisionBelow`) when the move set
     /// them (else they keep their values); both false for `noPhysics`.
     pub vertical: Option<(bool, bool)>,
+    /// `restituteMovementAfterCollisions` bounced the entity.
+    pub bounced: bool,
 }
 
 impl MoveResult {
@@ -351,6 +359,7 @@ fn travel_move(
     }
     state.below = result.below(state.below);
     state.emission_motion = state.motion;
+    state.bounced = result.bounced;
     state.moved = Vec3::new(
         state.moved.x + result.movement.x,
         state.moved.y + result.movement.y,
@@ -1017,6 +1026,7 @@ impl TravelBody for MobTravelBody<'_> {
             movement: outcome.movement,
             horizontal: base.horizontal_collision,
             vertical: Some((base.vertical_collision, base.vertical_collision_below)),
+            bounced: outcome.bounced,
         }
     }
 
