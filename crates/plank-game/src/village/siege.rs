@@ -286,9 +286,10 @@ fn player_block(player: crate::world::PlayerFacts) -> BlockPos {
 /// from the chunk's heightmap (a freshly primed one while the stored ones are stale); the
 /// minimum Y when the chunk is not loaded; sea level + 1 outside the horizontal world limit.
 pub(crate) fn height(world: &dyn BlockWorld, x: i32, z: i32) -> i32 {
-    let inside = (-crate::world::WORLD_BORDER_LIMIT..crate::world::WORLD_BORDER_LIMIT).contains(&x)
-        && (-crate::world::WORLD_BORDER_LIMIT..crate::world::WORLD_BORDER_LIMIT).contains(&z);
-    if !inside {
+    if !world
+        .world_border()
+        .is_within_bounds(f64::from(x), f64::from(z))
+    {
         return world.context_ref().environment.sea_level + 1;
     }
     let Some(chunk) = world.chunk_at(plank_types::ChunkPos::new(x >> 4, z >> 4)) else {

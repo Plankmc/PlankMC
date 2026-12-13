@@ -71,8 +71,6 @@ const DEFAULT_REQUIRED_PATH_LENGTH: f32 = 16.0;
 const MAX_FAILURES: i32 = 10;
 /// ...stop the searches for this many ticks after the last one.
 const FAILURE_COOLDOWN: i64 = 40;
-/// The default world border's half size (`5.9999968E7 / 2`).
-const WORLD_BORDER_HALF: i32 = 29_999_984;
 
 /// The kind of a navigation and its own state.
 #[derive(Debug, Clone, PartialEq)]
@@ -319,12 +317,6 @@ pub(crate) fn water_at(world: &dyn BlockWorld, pos: BlockPos) -> bool {
 fn solid_render_at(world: &dyn BlockWorld, pos: BlockPos) -> bool {
     plank_data::light::properties(world.state(pos))
         .is_some_and(|p| p.flags & plank_data::light::SOLID_RENDER != 0)
-}
-
-/// `WorldBorder.isWithinBounds(pos)` of the default border.
-fn within_border(pos: BlockPos) -> bool {
-    (-WORLD_BORDER_HALF..WORLD_BORDER_HALF).contains(&pos.x)
-        && (-WORLD_BORDER_HALF..WORLD_BORDER_HALF).contains(&pos.z)
 }
 
 /// The block position of `entity`, `None` when it is gone.
@@ -781,9 +773,10 @@ impl PathNavigation {
         // Paper: the world border and `entity.pathfind` drop targets.
         let hooks = mob.hooks();
         let scope = mob.world.context_ref().hook_scope();
+        let border = mob.world.world_border();
         let id = mob.id;
         targets.retain(|&pos| {
-            within_border(pos)
+            border.is_within_bounds_block(pos)
                 && !matches!(
                     hooks.entity_pathfind(
                         scope,

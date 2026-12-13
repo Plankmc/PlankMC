@@ -385,10 +385,16 @@ impl ServerState {
                 };
                 let scale = self.world.chunks.dimension().coordinate_scale
                     / destination.chunks.dimension().coordinate_scale;
+                let destination_border = destination.border();
                 let Some((pos, size)) = self.traveller_body(traveller) else {
                     return;
                 };
-                let approximate = forcer::clamp_to_border(pos.x * scale, pos.y, pos.z * scale);
+                let approximate = forcer::clamp_to_border(
+                    &destination_border,
+                    pos.x * scale,
+                    pos.y,
+                    pos.z * scale,
+                );
                 let radius = if to == LevelId::NETHER {
                     NETHER_SEARCH_RADIUS
                 } else {
@@ -605,7 +611,12 @@ impl ServerState {
                 return Step::Wait;
             }
             let candidates = self.world.chunks.portals.in_square(approximate, radius);
-            *stage = match forcer::find_closest_portal(candidates, approximate, radius) {
+            *stage = match forcer::find_closest_portal(
+                &self.world.border(),
+                candidates,
+                approximate,
+                radius,
+            ) {
                 Some(found) => NetherStage::Found(found),
                 None => NetherStage::Create {
                     loaded: self.create_mask(approximate.chunk()),

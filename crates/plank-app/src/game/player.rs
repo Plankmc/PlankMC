@@ -949,7 +949,7 @@ impl Player {
         self.teleport_to(self.pos, self.yaw, self.pitch);
 
         // `PlayerList.sendLevelInfo`.
-        self.send(&dimension::border_packet(&world.border));
+        self.send(&dimension::border_packet(&world.border()));
         self.send(&level.set_time_packet());
         self.send(&level.spawn_packet());
         for event in level.weather().join_events() {

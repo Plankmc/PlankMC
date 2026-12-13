@@ -591,9 +591,8 @@ fn stop_navigation(cx: &mut MobCtx<'_>, nav: Option<&mut dyn Navigator>) {
 /// check: `None` when no destination is valid.
 pub fn random_destination(cx: &MobCtx<'_>, x: f64, y: f64, z: f64) -> Option<Vec3> {
     let world = cx.world.as_dyn();
-    let limit = f64::from(crate::world::WORLD_BORDER_LIMIT);
-    let x = x.clamp(-limit, limit - f64::from(1.0e-5_f32));
-    let z = z.clamp(-limit, limit - f64::from(1.0e-5_f32));
+    let clamped = world.world_border().clamp_vec3_to_bound(x, y, z);
+    let (x, z) = (clamped.x, clamped.z);
     let mut pos = crate::entity::ai::goal::target::block_of(Vec3::new(x, y, z));
     if !world.is_loaded(pos) {
         return None;

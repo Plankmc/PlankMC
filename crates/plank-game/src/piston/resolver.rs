@@ -104,8 +104,8 @@ pub fn is_pushable(
     let max_y = min_y + world.height() - 1;
     if pos.y < min_y
         || pos.y > max_y
-        || !within_world_border(pos)
-        || !within_world_border(relative(pos, movement))
+        || !within_world_border(&world.world_border(), pos)
+        || !within_world_border(&world.world_border(), relative(pos, movement))
     {
         return false;
     }

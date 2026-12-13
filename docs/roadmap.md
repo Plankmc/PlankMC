@@ -83,11 +83,11 @@ Items marked v1.x there are the post-v1.0 backlog; the main ones are listed here
 - Server administration: statistics and advancements do not exist; scoreboards and teams
   exist (objectives, scores, display slots, teams and `/scoreboard`, `/team`, `/trigger`,
   `/bossbar`) with team rules in combat;
-  the boss bar save and the collision rule are still pending; the world border and `forceload` are not simulated; `execute` is minimal and
-  `data`, `item`, `clone`, `locate`, `worldborder` and others are unknown commands; there are
+  the boss bar save and the collision rule are still pending; `execute` is minimal and
+  `data`, `item`, `clone`, `locate` and others are unknown commands; there are
   no datapacks; signed command arguments are relayed unsigned.
-- Worlds: old chunks are not blended; the per-player spawn finder, `random_sequences.dat`
-  and the saved world border are not used or kept.
+- Worlds: old chunks are not blended; the per-player spawn finder and
+  `random_sequences.dat` are not used or kept.
 - Lighting, ticks, fluids, redstone, items, recipes, maps, levels, mobs,
   villagers, raids, projectiles, the ender dragon fight and the other systems up to v1.0 are
   implemented; their remaining per-system differences are in the known differences.

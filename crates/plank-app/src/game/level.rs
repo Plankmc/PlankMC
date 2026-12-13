@@ -264,6 +264,8 @@ impl LevelState {
     pub fn save_request(&self, default_mode: GameMode) -> LevelSave {
         LevelSave {
             portal_tickets: None,
+            forced_chunks: None,
+            border: None,
             raids: None,
             scoreboard: None,
             custom_boss_events: None,
@@ -291,6 +293,8 @@ impl LevelState {
     pub fn derived_save_request(&self, level: LevelId, default_mode: GameMode) -> LevelSave {
         LevelSave {
             portal_tickets: None,
+            forced_chunks: None,
+            border: None,
             raids: None,
             scoreboard: None,
             custom_boss_events: None,

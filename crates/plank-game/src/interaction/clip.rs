@@ -35,7 +35,6 @@ use plank_data::shapes::Aabb;
 use plank_types::{BlockPos, Vec3};
 
 use super::place_context::{Hit, Placer, mth_cos, mth_sin};
-use super::rules::WORLD_BORDER_RADIUS;
 use crate::blocks::families::state::get_dir;
 use crate::entity::physics::shapes::{CollisionContext, collision_shape_for};
 use crate::fluids::state::{FluidState, fluid_state};
@@ -156,20 +155,15 @@ pub fn clip_collider_hit(
 ) -> Option<ColliderHit> {
     let hit = walk(from, to, |pos| clip_collider_cell(world, pos, from, to));
     if border {
+        let world_border = world.world_border();
         let location = hit.map_or(to, |hit| hit.location);
-        if within_border(from) && !within_border(location) {
+        if within_border(&world_border, from) && !within_border(&world_border, location) {
             let face = approximate_nearest(
                 location.x - from.x,
                 location.y - from.y,
                 location.z - from.z,
             );
-            let (min, max) = border_bounds();
-            let limit = max - f64::from(1.0e-5_f32);
-            let clamped = Vec3::new(
-                location.x.clamp(min, limit),
-                location.y,
-                location.z.clamp(min, limit),
-            );
+            let clamped = world_border.clamp_vec3_to_bound(location.x, location.y, location.z);
             return Some(ColliderHit {
                 hit: Hit {
                     pos: BlockPos::new(floor(clamped.x), floor(clamped.y), floor(clamped.z)),
@@ -201,16 +195,9 @@ pub fn aabb_clip(bounds: &Aabb, from: Vec3, to: Vec3) -> Option<Vec3> {
     ))
 }
 
-/// The default world border's bounds (`getMinX`/`getMaxX`; the same on z).
-fn border_bounds() -> (f64, f64) {
-    let radius = f64::from(WORLD_BORDER_RADIUS);
-    (-radius, radius)
-}
-
-/// `WorldBorder.isWithinBounds(x, z)` of the default border.
-fn within_border(pos: Vec3) -> bool {
-    let (min, max) = border_bounds();
-    pos.x >= min && pos.x < max && pos.z >= min && pos.z < max
+/// `WorldBorder.isWithinBounds(x, z)` of `border`.
+fn within_border(border: &crate::world::WorldBorder, pos: Vec3) -> bool {
+    border.is_within_bounds(pos.x, pos.z)
 }
 
 /// The cell walk the modes share (see the module documentation): the first cell `cell_hit`
@@ -604,6 +591,7 @@ mod tests {
     use plank_types::GameMode;
 
     use super::*;
+    use crate::interaction::rules::WORLD_BORDER_RADIUS;
     use crate::world::memory::MemoryWorld;
 
     fn s(name: &str) -> u16 {
