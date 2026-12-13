@@ -34,3 +34,4 @@ ADRs are immutable once accepted; a later ADR supersedes an earlier one instead 
 | [0027](0027-passive-mobs-pets-mounts-and-vehicles.md) | Passive mobs, pets, mounts and vehicles | Accepted |
 | [0028](0028-villagers-trades-and-raids.md) | Villagers, trades and raids | Accepted |
 | [0029](0029-deterministic-lockstep-differential.md) | Deterministic lockstep differential | Proposed (experimental) |
+| [0030](0030-multi-version-26.3-26.4.md) | Multi-version in one build (26.3 and 26.4) | Proposed |
