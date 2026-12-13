@@ -514,6 +514,9 @@ pub struct ActivationState {
     wakeups: [i32; 4],
     /// Paper's `numCollisions` per entity id (`pushEntities`' cap).
     collisions: FxHashMap<i32, i32>,
+    /// Every activation range 0: Paper's `defaultActivationState`, every entity always ticks
+    /// (the lockstep test mode, ADR 0029; not a setting of the server).
+    disabled: bool,
 }
 
 impl Default for ActivationState {
@@ -524,11 +527,18 @@ impl Default for ActivationState {
             entities: FxHashMap::default(),
             wakeups: [0; 4],
             collisions: FxHashMap::default(),
+            disabled: false,
         }
     }
 }
 
 impl ActivationState {
+    /// Sets every activation range to 0, so every entity ticks every tick (the lockstep test
+    /// mode, ADR 0029).
+    pub const fn disable(&mut self) {
+        self.disabled = true;
+    }
+
     /// A state at server tick 0 with no entity seen and the default simulation distance.
     pub fn new() -> Self {
         Self::default()
@@ -659,6 +669,9 @@ impl ActivationState {
 
     /// `ActivationRange.checkIfActive` for the entity described by `facts`.
     pub fn check(&mut self, facts: &ActivationFacts) -> Activity {
+        if self.disabled {
+            return Activity::Active;
+        }
         let type_id = facts.type_id;
         if is_firework(type_id)
             || (is_item(type_id) && facts.tick_count.wrapping_add(facts.id) % 4 == 0)
@@ -698,6 +711,9 @@ impl ActivationState {
     /// same rules as [`ActivationState::check`] plus the leash rule, with the mob immunity
     /// chain ([`mob_immunity`]).
     pub fn check_mob(&mut self, facts: &MobActivationFacts) -> Activity {
+        if self.disabled {
+            return Activity::Active;
+        }
         let base = &facts.base;
         if always_active(base.type_id)
             || base.tick_count < FIRST_TICK_IMMUNITY

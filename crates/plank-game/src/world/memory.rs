@@ -325,6 +325,8 @@ impl MemoryWorld {
         self.context.random =
             crate::loot::random::LegacyRandom::new(seed).with_float_double();
         self.context.tick_random = super::random::SimpleRandom::new(seed);
+        // The reference runs with every activation range 0 (no player to keep entities active).
+        self.context.entities.activation.disable();
     }
 
     /// Adds a point of interest at `pos` (the villager POI sensor and behavior tests).
