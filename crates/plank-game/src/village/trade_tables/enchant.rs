@@ -42,6 +42,8 @@ pub struct Enchantment {
     pub weight: i32,
     /// `max_level`.
     pub max_level: i32,
+    /// `anvil_cost`.
+    pub anvil_cost: i32,
     /// `min_cost`.
     pub min_cost: Cost,
     /// `max_cost`.
@@ -165,6 +167,7 @@ fn decode_one(id: u32, name: &'static str, json: &str) -> Result<Enchantment, St
         name,
         weight: int("weight")?,
         max_level: int("max_level")?,
+        anvil_cost: int("anvil_cost")?,
         min_cost: cost("min_cost")?,
         max_cost: cost("max_cost")?,
         supported_items: TagSet::decode(

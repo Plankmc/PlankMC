@@ -590,6 +590,7 @@ pub(crate) fn select_trade(state: &mut ServerState, connection: ConnectionId, se
             local: &mut menu.local,
             external: None,
             local_changed: false,
+            local_notifications: 0,
         };
         let Some(merchant) = menu.logic.as_merchant() else {
             return;
@@ -920,6 +921,7 @@ pub(crate) fn process_pending_trade(state: &mut ServerState, connection: Connect
                 local: &mut menu.local,
                 external: None,
                 local_changed: false,
+                local_notifications: 0,
             };
             let merchant = menu.logic.as_merchant()?;
             merchant.complete_trade(

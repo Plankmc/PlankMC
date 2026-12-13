@@ -53,6 +53,7 @@ mod differential_trades;
 mod differential_villages;
 mod differential_vehicles;
 mod differential_weather;
+mod differential_workstations;
 mod differential_worlds;
 mod paper_smoke;
 

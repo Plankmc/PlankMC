@@ -34,6 +34,7 @@
 
 pub mod attribute;
 pub mod award;
+pub mod beacon_api;
 pub mod block_entity;
 pub mod blocks;
 pub mod combat;

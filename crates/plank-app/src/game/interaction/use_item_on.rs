@@ -73,6 +73,7 @@ use super::super::block_world::LevelBlocks;
 use super::super::containers::{self, Containers};
 use super::super::entities::spawn_egg_type;
 use super::super::recipes::{self, is_crafting_table};
+use super::super::workstations;
 use super::dig::spawn_protection_message;
 use super::limits::{INCOMING_PACKET_THRESHOLD_MS, check_sequence};
 use plank_game::block_entity::spawner::EggOnSpawner;
@@ -99,6 +100,8 @@ pub(crate) enum BlockMenu {
     CraftingTable(BlockPos),
     /// The lectern at this position, with a book (M9b D35).
     Lectern(BlockPos),
+    /// A workstation (v1 menus) at this position.
+    Station(BlockPos, workstations::StationKind),
     /// A block whose menu is not implemented ([`menu_outside_m7`]): the click is consumed
     /// with this result and nothing opens.
     Unimplemented(InteractionResult),
@@ -108,7 +111,10 @@ impl BlockMenu {
     /// The result the block's use returns to the rules.
     const fn result(&self) -> InteractionResult {
         match self {
-            Self::Container(_) | Self::CraftingTable(_) | Self::Lectern(_) => {
+            Self::Container(_)
+            | Self::CraftingTable(_)
+            | Self::Lectern(_)
+            | Self::Station(..) => {
                 InteractionResult::Success(SwingSource::Client)
             }
             Self::Unimplemented(result) => *result,
@@ -436,6 +442,7 @@ impl ServerState {
             }
             BlockMenu::CraftingTable(pos) => recipes::open_crafting_table(self, connection, pos),
             BlockMenu::Lectern(pos) => containers::open_lectern(self, connection, pos),
+            BlockMenu::Station(pos, kind) => workstations::open(self, connection, pos, kind),
             BlockMenu::Unimplemented(_) => {}
         }
     }
@@ -528,7 +535,7 @@ impl ServerState {
     }
 
     /// `level.getBlockState(pos)` for a resync: void air outside the build height.
-    pub(super) fn block_state_or_void(&self, pos: BlockPos) -> u16 {
+    pub(in crate::game) fn block_state_or_void(&self, pos: BlockPos) -> u16 {
         let dimension = self.world.chunks.dimension();
         let y = pos.y - dimension.min_y;
         if y < 0 || y >= dimension.height {
@@ -871,6 +878,9 @@ fn block_menu(
     if is_crafting_table(state) {
         return Some(BlockMenu::CraftingTable(pos));
     }
+    if let Some(kind) = workstations::StationKind::of_block(state) {
+        return Some(BlockMenu::Station(pos, kind));
+    }
     let spectator = placer.mode == GameMode::Spectator;
     if plank_data::physics::block_of_state(state).is_some_and(|block| block.class == LECTERN_CLASS)
     {
@@ -891,16 +901,7 @@ fn block_menu(
 /// not implement yet (vanilla returns `SUCCESS`, and their `getMenuProvider` lets spectators
 /// in). Furnaces, smokers, blast furnaces and brewing stands left it in M9b (D30): the
 /// containers open them; lecterns too (D35, [`block_menu`]).
-pub(crate) const MENU_CLASSES_OUTSIDE_M7: &[&str] = &[
-    "AnvilBlock",
-    "BeaconBlock",
-    "CartographyTableBlock",
-    "EnchantingTableBlock",
-    "GrindstoneBlock",
-    "LoomBlock",
-    "SmithingTableBlock",
-    "StonecutterBlock",
-];
+pub(crate) const MENU_CLASSES_OUTSIDE_M7: &[&str] = &[];
 
 /// The probe class of lecterns: their menu opens only with a book on them ([`block_menu`]).
 const LECTERN_CLASS: &str = "LecternBlock";

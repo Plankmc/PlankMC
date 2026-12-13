@@ -73,8 +73,8 @@ pub use inventory::{
     BundleItemSelected, ChangedSlot, ClickType, ContainerButtonClick, ContainerClick,
     ContainerClose, ContainerSetContent, ContainerSetData, ContainerSetSlot,
     ContainerSlotStateChanged, MerchantOffer, MerchantOffers, MountScreenOpen, OpenScreen,
-    PickItemFromBlock, PickItemFromEntity, SelectTrade, ServerboundContainerClose, SetCarriedItem,
-    SetCreativeModeSlot, SetCursorItem, SetPlayerInventory,
+    PickItemFromBlock, PickItemFromEntity, RenameItem, SelectTrade, ServerboundContainerClose,
+    SetBeacon, SetCarriedItem, SetCreativeModeSlot, SetCursorItem, SetPlayerInventory,
 };
 pub use light::LightUpdate;
 pub use living::{
@@ -1006,7 +1006,9 @@ serverbound_enum! {
         Punch(Punch),
         RecipeBookChangeSettings(RecipeBookChangeSettings),
         RecipeBookSeenRecipe(RecipeBookSeenRecipe),
+        RenameItem(RenameItem),
         SelectTrade(SelectTrade),
+        SetBeacon(SetBeacon),
         SetCarriedItem(SetCarriedItem),
         SetCreativeModeSlot(SetCreativeModeSlot),
         SignUpdate(SignUpdate),

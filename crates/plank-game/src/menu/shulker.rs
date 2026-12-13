@@ -36,6 +36,7 @@ mod tests {
             creative: false,
             spectator: false,
             present: true,
+            levels: 0,
         };
         let mut menus = PlayerMenus::new();
         let mut inventory = PlayerInventory::default();

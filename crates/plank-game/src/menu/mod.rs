@@ -16,13 +16,18 @@
 //!
 //! [`PlayerMenus`] holds a player's window 0 (always present) and the open container menu.
 
+pub mod anvil;
+pub mod beacon;
 pub mod brewing;
+pub mod cartography;
 pub mod chest;
 pub mod click;
 pub mod crafter;
 pub mod crafting;
+pub mod enchanting;
 pub mod furnace;
 pub mod generic_3x3;
+pub mod grindstone;
 pub mod hopper;
 pub mod horse;
 pub mod inventory_menu;
@@ -36,6 +41,7 @@ pub mod shulker;
 pub mod slot;
 pub mod smithing;
 pub mod stonecutter;
+pub mod workstation;
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicI32, Ordering};
@@ -68,6 +74,8 @@ pub struct PlayerState {
     /// Alive and connected: a returned carried stack goes back into the inventory; otherwise
     /// it is dropped (`dropOrPlaceInInventory`).
     pub present: bool,
+    /// The experience level (workstation menus charge and check it).
+    pub levels: i32,
 }
 
 impl PlayerState {
@@ -113,6 +121,10 @@ pub enum MenuPacket {
         /// Value.
         value: i16,
     },
+    /// Paper's off-hand resend after a full send made inside a menu operation: the caller
+    /// replaces it with window 0's off-hand `container_set_slot` (it needs window 0's state id
+    /// and the inventory).
+    OffHand,
     /// `set_player_inventory` (an inventory index, applied by the client without a state id).
     SetPlayerInventory {
         /// Inventory index.
@@ -250,6 +262,11 @@ pub struct Access<'a> {
     pub external: Option<&'a mut dyn Storage>,
     /// Whether a local slot was written (crafting grids recompute their result).
     pub local_changed: bool,
+    /// How many times vanilla notifies the menu of a change to its input container during
+    /// this operation (`Container.setChanged`, once per `setItem`, `Slot.set`, `removeItem`
+    /// and explicit `Slot.setChanged`): menus that send their whole state on each notification
+    /// repeat it that many times.
+    pub local_notifications: u32,
 }
 
 impl Access<'_> {
@@ -292,6 +309,8 @@ impl Access<'_> {
                 if let Some(target) = self.local.get_mut(slot.index) {
                     *target = value;
                     self.local_changed = true;
+                    // `setItem` and `Slot.set`'s own `setChanged`.
+                    self.notify_local(slot, 2);
                 }
             }
             Source::External => {
@@ -315,8 +334,22 @@ impl Access<'_> {
                 storage.set_in_place(slot.index, ItemSlot::from_stack(stack));
                 storage.set_changed();
             }
+        } else if let Some(target) = self.local.get_mut(slot.index)
+            && slot.source == Source::Local
+        {
+            *target = ItemSlot::from_stack(stack);
+            self.local_changed = true;
+            self.notify_local(slot, 1);
         } else {
             self.put(slot, stack);
+        }
+    }
+
+    /// Counts `times` notifications of the menu's input container for a write to `slot` (the
+    /// result slot's container has no listener).
+    fn notify_local(&mut self, slot: &Slot, times: u32) {
+        if slot.source == Source::Local && !slot.is_result() {
+            self.local_notifications += times;
         }
     }
 
@@ -346,6 +379,7 @@ impl Access<'_> {
                 if let Some(target) = self.local.get_mut(slot.index) {
                     *target = value;
                     self.local_changed = true;
+                    self.notify_local(slot, 1);
                 }
             }
             Source::External => {
@@ -363,6 +397,7 @@ impl Access<'_> {
         {
             storage.set_changed();
         }
+        self.notify_local(slot, 1);
     }
 }
 
@@ -427,7 +462,8 @@ pub trait MenuLogic: Send + std::fmt::Debug {
         _out: &mut MenuOutput,
     ) {
         if let Some(slot) = core.slots.get(index)
-            && !matches!(slot.kind, SlotKind::Result | SlotKind::NonInteractive)
+            && !slot.is_result()
+            && slot.kind != SlotKind::NonInteractive
         {
             access.set_changed(slot);
         }
@@ -441,6 +477,20 @@ pub trait MenuLogic: Send + std::fmt::Debug {
         _access: &mut Access<'_>,
         _out: &mut MenuOutput,
     ) {
+    }
+
+    /// `slotsChanged` after an operation wrote a local slot; `times` is how often vanilla
+    /// notifies the menu for it (once per container write, possibly none for the result slot).
+    /// Only menus whose reaction is visible each time (a full send) honour the count; the rest
+    /// react once.
+    fn slots_changed_times(
+        &mut self,
+        core: &mut MenuCore,
+        access: &mut Access<'_>,
+        out: &mut MenuOutput,
+        _times: u32,
+    ) {
+        self.slots_changed(core, access, out);
     }
 
     /// `slotChangedCraftingGrid` once for the grid as it is now (a grid cell set outside a
@@ -486,6 +536,42 @@ pub trait MenuLogic: Send + std::fmt::Debug {
     /// and `broadcastFullState` trigger before the slots reach the client): a slot derived
     /// from the others (the crafter's result preview) catches up with them.
     fn update_derived_slots(&mut self, _access: &mut Access<'_>) {}
+
+    /// `rename_item`: the client renamed the item (the anvil). Returns whether the menu
+    /// recomputed its result.
+    fn rename_item(
+        &mut self,
+        _core: &mut MenuCore,
+        _access: &mut Access<'_>,
+        _name: &str,
+        _out: &mut MenuOutput,
+    ) -> bool {
+        false
+    }
+
+    /// `clickMenuButton` (`container_button_click` of the enchanting table, stonecutter and
+    /// loom): returns whether the click was accepted (the menu then broadcasts its changes).
+    fn click_button(
+        &mut self,
+        _core: &mut MenuCore,
+        _access: &mut Access<'_>,
+        _player: &PlayerState,
+        _button: i32,
+        _out: &mut MenuOutput,
+    ) -> bool {
+        false
+    }
+
+    /// `BeaconMenu.updateEffects` (`set_beacon`): `Some(accepted)` for a beacon menu, `None`
+    /// for any other menu.
+    fn set_beacon_effects(
+        &mut self,
+        _access: &mut Access<'_>,
+        _primary: Option<i32>,
+        _secondary: Option<i32>,
+    ) -> Option<bool> {
+        None
+    }
 
     /// The merchant menu behind this logic (M11e ME), for the application's trade session.
     fn as_merchant(&mut self) -> Option<&mut merchant::MerchantMenu> {
@@ -795,6 +881,7 @@ macro_rules! split {
                 local,
                 external: $crate::menu::shorten($external),
                 local_changed: false,
+                local_notifications: 0,
             },
         )
     }};
@@ -848,6 +935,27 @@ impl PlayerMenus {
             slot: i16::try_from(SHIELD_SLOT).unwrap_or(i16::MAX),
             stack: inventory.client_view(SLOT_OFFHAND),
         });
+    }
+
+    /// Replaces each [`MenuPacket::OffHand`] marker pushed since `from` with window 0's
+    /// off-hand slot ([`PlayerMenus::send_off_hand`]).
+    pub fn resolve_off_hand(
+        &mut self,
+        inventory: &PlayerInventory,
+        out: &mut MenuOutput,
+        from: usize,
+    ) {
+        for index in from..out.packets.len() {
+            if matches!(out.packets[index], MenuPacket::OffHand) {
+                let state_id = self.inventory.core.increment_state_id();
+                out.packets[index] = MenuPacket::SetSlot {
+                    container_id: INVENTORY_CONTAINER_ID,
+                    state_id,
+                    slot: i16::try_from(SHIELD_SLOT).unwrap_or(i16::MAX),
+                    stack: inventory.client_view(SLOT_OFFHAND),
+                };
+            }
+        }
     }
 
     /// `containerMenu.sendAllDataToRemote()` with Paper's off-hand resend after it.
@@ -944,6 +1052,55 @@ impl PlayerMenus {
         let (core, logic, mut access) = split!(menu, inventory, external);
         logic.update_derived_slots(&mut access);
         core.broadcast_changes(logic.as_ref(), &access, cache, out);
+    }
+
+    /// `rename_item` for the open menu (the anvil): whether the menu changed its result. The
+    /// caller broadcasts.
+    pub fn rename_item(
+        &mut self,
+        inventory: &mut PlayerInventory,
+        name: &str,
+        out: &mut MenuOutput,
+    ) -> bool {
+        let Some(menu) = self.open.as_mut() else {
+            return false;
+        };
+        let (core, logic, mut access) = split!(menu, inventory, None);
+        let from = out.packets.len();
+        let changed = logic.rename_item(core, &mut access, name, out);
+        self.resolve_off_hand(inventory, out, from);
+        changed
+    }
+
+    /// `clickMenuButton` for the open menu: whether the click was accepted (the caller
+    /// broadcasts).
+    pub fn click_menu_button(
+        &mut self,
+        inventory: &mut PlayerInventory,
+        player: &PlayerState,
+        button: i32,
+        out: &mut MenuOutput,
+    ) -> bool {
+        let Some(menu) = self.open.as_mut() else {
+            return false;
+        };
+        let (core, logic, mut access) = split!(menu, inventory, None);
+        let from = out.packets.len();
+        let accepted = logic.click_button(core, &mut access, player, button, out);
+        self.resolve_off_hand(inventory, out, from);
+        accepted
+    }
+
+    /// `BeaconMenu.updateEffects` for the open menu: `None` when it is not a beacon menu.
+    pub fn set_beacon_effects(
+        &mut self,
+        inventory: &mut PlayerInventory,
+        primary: Option<i32>,
+        secondary: Option<i32>,
+    ) -> Option<bool> {
+        let menu = self.open.as_mut()?;
+        let (_, logic, mut access) = split!(menu, inventory, None);
+        logic.set_beacon_effects(&mut access, primary, secondary)
     }
 
     /// `inventoryMenu.broadcastChanges()` (after creative slot changes and pick block).

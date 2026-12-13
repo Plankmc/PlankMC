@@ -64,6 +64,45 @@ pub enum SlotKind {
     BrewingReagent,
     /// A brewing stand's fuel slot (`FuelSlot`): a `brewing_fuel` item.
     BrewingFuel,
+    /// An input slot of a workstation menu (v1 menus): placement follows the rule.
+    Ws(WsRule),
+    /// The anvil's result slot: a [`SlotKind::Result`] that only gives its stack to a player
+    /// who can pay `cost` levels (`AnvilMenu.mayPickup`; the menu keeps `cost` current).
+    LevelResult {
+        /// The levels the result costs (0: nothing may be taken).
+        cost: i32,
+    },
+}
+
+/// Which stacks a workstation input slot takes (`Slot.mayPlace` of the menus).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum WsRule {
+    /// Anything.
+    Any,
+    /// The enchanting table's item slot: anything, one item.
+    EnchantTarget,
+    /// The enchanting table's lapis slot.
+    Lapis,
+    /// A grindstone input: a damageable or enchanted stack.
+    Grindable,
+    /// A banner.
+    Banner,
+    /// A dye.
+    Dye,
+    /// A banner pattern item.
+    BannerPattern,
+    /// A cartography table's map slot.
+    Map,
+    /// A cartography table's second slot: paper, a map or a glass pane.
+    MapExtra,
+    /// A beacon payment: one item.
+    BeaconPayment,
+    /// A smithing template.
+    SmithTemplate,
+    /// A smithing base.
+    SmithBase,
+    /// A smithing addition.
+    SmithAddition,
 }
 
 /// One menu slot.
@@ -90,7 +129,10 @@ impl Slot {
     /// `getMaxStackSize()`: 1 for armor and brewing bottle slots, 99 otherwise.
     pub const fn max_stack_size(&self) -> i32 {
         match self.kind {
-            SlotKind::Armor(_) | SlotKind::MountArmor(_) | SlotKind::BrewingBottle => 1,
+            SlotKind::Armor(_)
+            | SlotKind::MountArmor(_)
+            | SlotKind::BrewingBottle
+            | SlotKind::Ws(WsRule::EnchantTarget | WsRule::BeaconPayment) => 1,
             _ => CONTAINER_MAX_STACK,
         }
     }
@@ -110,7 +152,11 @@ impl Slot {
             SlotKind::Plain | SlotKind::Offhand => true,
             SlotKind::Armor(slot) => is_equippable_in(stack, slot),
             SlotKind::MountArmor(slot) => is_equippable_in_mount(stack, slot),
-            SlotKind::Result | SlotKind::NonInteractive | SlotKind::FurnaceResult => false,
+            SlotKind::Result
+            | SlotKind::LevelResult { .. }
+            | SlotKind::NonInteractive
+            | SlotKind::FurnaceResult => false,
+            SlotKind::Ws(rule) => crate::menu::workstation::may_place(rule, stack),
             SlotKind::Shulker => fits_inside_container_items(stack),
             SlotKind::FurnaceFuel => is_cooking_fuel(stack) || is_bucket(stack),
             SlotKind::BrewingBottle | SlotKind::BrewingReagent | SlotKind::BrewingFuel => {
@@ -127,8 +173,16 @@ impl Slot {
                 item.is_empty() || player.creative || !prevents_armor_change(item)
             }
             SlotKind::NonInteractive => false,
+            SlotKind::LevelResult { cost } => {
+                (player.creative || player.levels >= cost) && cost > 0
+            }
             _ => true,
         }
+    }
+
+    /// Whether this is a result slot whose stack leaves whole (`ResultContainer.removeItem`).
+    pub const fn is_result(&self) -> bool {
+        matches!(self.kind, SlotKind::Result | SlotKind::LevelResult { .. })
     }
 
     /// `allowModification`: pickup and placing back are both allowed.
@@ -314,6 +368,7 @@ mod tests {
             creative: true,
             spectator: false,
             present: true,
+            levels: 0,
         };
         let planks = stack("minecraft:oak_planks", 4);
         assert!(!slot.may_place(&planks));
@@ -341,6 +396,7 @@ mod tests {
             creative: false,
             spectator: false,
             present: true,
+            levels: 0,
         };
         assert!(!result.may_place(&ingot));
         assert!(result.may_pickup(&ingot, &survival));

@@ -55,6 +55,7 @@ impl Harness {
                 creative: false,
                 spectator: false,
                 present: true,
+                levels: 0,
             },
             chest: vec![ItemSlot::Empty; 27],
         };
@@ -970,6 +971,7 @@ fn changes_of(
         creative: false,
         spectator: false,
         present: true,
+        levels: 0,
     };
     let mut local = Vec::new();
     let mut out = MenuOutput::default();
@@ -979,6 +981,7 @@ fn changes_of(
             local: &mut local,
             external: Some(&mut *contents),
             local_changed: false,
+            local_notifications: 0,
         };
         super::do_click(
             core,

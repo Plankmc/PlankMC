@@ -197,6 +197,8 @@ pub(crate) struct Containers {
     data_views: FxHashMap<ConnectionId, DataView>,
     /// The mount screens among them.
     mounts: FxHashMap<ConnectionId, MountView>,
+    /// The workstation menus (v1 menus: anvil, enchanting table, ...).
+    pub(crate) stations: FxHashMap<ConnectionId, super::workstations::Station>,
     /// The merchant menus among them (M11e ME).
     pub(crate) merchants: super::village::merchant::MerchantSessions,
 }
@@ -306,7 +308,7 @@ fn eyes(player: &Player) -> Vec3 {
     Vec3::new(feet.x, feet.y + STANDING_EYE_HEIGHT, feet.z)
 }
 
-fn open_container_id(player: &Player) -> Option<i32> {
+pub(super) fn open_container_id(player: &Player) -> Option<i32> {
     player.inventory().menus.open_menu().map(Menu::container_id)
 }
 
@@ -614,7 +616,9 @@ pub(crate) fn with_menus<R>(
 ) -> Option<R> {
     let valid = still_valid(state, connection)
         && super::village::merchant::still_valid(state, connection)
-        && super::recipes::crafting_table_still_valid(state, connection);
+        && super::recipes::crafting_table_still_valid(state, connection)
+        && super::workstations::still_valid(state, connection);
+    super::workstations::refresh(state, connection);
     let open_id = open_container_id(state.players.get(&connection)?);
     let viewing = state
         .containers
@@ -653,6 +657,7 @@ pub(crate) fn with_menus<R>(
         put_mount_chest_in(block_changes, mount.mount, mount.columns, &chest);
     }
     commit(state, &positions);
+    super::workstations::drain(state, connection);
     // XP (D16): a furnace result taken through the menu pays its RecipesUsed experience.
     if let Some(viewing) = viewing
         && let Some(pos) = viewing.target.positions().next()
@@ -884,6 +889,9 @@ pub(crate) fn button_click(
     container_id: i32,
     button_id: i32,
 ) {
+    if super::workstations::button_click(state, connection, container_id, button_id) {
+        return;
+    }
     let Some(player) = state.players.get(&connection) else {
         return;
     };
@@ -1161,6 +1169,7 @@ pub(crate) fn close_previous_menu(
         menus.close(items, external, &menu_state, out);
     });
     super::village::merchant::menu_removed(state, connection);
+    state.containers.stations.remove(&connection);
     if let Some(previous) = state.containers.viewers.remove(&connection) {
         stop_open(state, &previous);
     }
@@ -1634,6 +1643,7 @@ fn forget_crafter(state: &mut ServerState, connection: ConnectionId, viewing: &V
 pub(crate) fn menu_closed(state: &mut ServerState, connection: ConnectionId) {
     reconcile(state, connection);
     super::village::merchant::menu_closed(state, connection);
+    super::workstations::forget(state, connection);
     let open = state.players.get(&connection).and_then(open_container_id);
     if state
         .containers
@@ -1651,6 +1661,7 @@ pub(crate) fn menu_closed(state: &mut ServerState, connection: ConnectionId) {
 pub(crate) fn player_left(state: &mut ServerState, connection: ConnectionId, player: &mut Player) {
     state.containers.crafters.remove(&connection);
     state.containers.data_views.remove(&connection);
+    state.containers.stations.remove(&connection);
     super::village::merchant::player_left(state, connection, player);
     if let Some(view) = state.containers.mounts.remove(&connection)
         && let Some(slots) = mount_equipment(player, view)
@@ -1761,6 +1772,7 @@ pub(crate) fn tick(state: &mut ServerState) {
     }
     // The merchant menus: replaced sessions are forgotten, invalid ones closed (M11e ME).
     super::village::merchant::tick(state);
+    super::workstations::tick(state);
     // The menus that showed invalidated block entities are closed now.
     let store = &mut state.block_changes.context.block_entities;
     store.clear_detached();

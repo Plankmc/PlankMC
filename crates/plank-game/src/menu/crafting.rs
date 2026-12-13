@@ -506,6 +506,7 @@ pub fn handle_placement(
         local,
         external: None,
         local_changed: false,
+        local_notifications: 0,
     };
     logic.slots_changed(core, &mut access, out);
     Some(action)

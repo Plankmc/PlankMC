@@ -165,6 +165,11 @@ impl Player {
             && let Some(raw) = self.raw.as_deref()
         {
             self.living = LivingState::from_nbt(raw);
+            // `Player.readAdditionalSaveData`: a saved player without a seed draws one (a
+            // player without a save keeps seed 0 until the first enchantment).
+            if self.living.experience.seed == 0 {
+                self.living.experience.seed = self.inventory_mut().random().next_int_unbounded();
+            }
         }
         if self.health_reset {
             self.living.health = tick::max_health(&self.living);

@@ -18,6 +18,7 @@ fn player() -> PlayerState {
         creative: false,
         spectator: false,
         present: true,
+        levels: 0,
     }
 }
 
@@ -223,6 +224,7 @@ fn m11e_me_selection_hint_prefers_its_offer() {
             local: &mut menu.local,
             external: None,
             local_changed: false,
+            local_notifications: 0,
         };
         menu.logic
             .as_merchant()
@@ -274,6 +276,7 @@ fn m11e_me_take_records_a_pending_trade_and_completion_pays() {
             local: &mut menu.local,
             external: None,
             local_changed: false,
+            local_notifications: 0,
         };
         menu.logic
             .as_merchant()
@@ -322,6 +325,7 @@ fn m11e_me_quick_move_result_checks_capacity_then_defers() {
             local: &mut menu.local,
             external: None,
             local_changed: false,
+            local_notifications: 0,
         };
         menu.logic
             .as_merchant()
@@ -397,6 +401,7 @@ fn m11e_me_dry_run_move_sees_the_capacity() {
         local: &mut local,
         external: None,
         local_changed: false,
+        local_notifications: 0,
     };
     assert!(can_move_item_stack_to(
         &menu.core,

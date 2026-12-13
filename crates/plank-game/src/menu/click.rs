@@ -114,15 +114,16 @@ impl PlayerMenus {
     }
 }
 
-/// Paper's `sendOffHandSlotChange` on window 0's core.
-fn off_hand(window0: &mut MenuCore, inventory: &PlayerInventory, out: &mut MenuOutput) {
+/// Paper's `sendOffHandSlotChange` on window 0's core: the off-hand slot update with window
+/// 0's next state id.
+fn off_hand_packet(window0: &mut MenuCore, inventory: &PlayerInventory) -> MenuPacket {
     let state_id = window0.increment_state_id();
-    out.packets.push(MenuPacket::SetSlot {
+    MenuPacket::SetSlot {
         container_id: super::INVENTORY_CONTAINER_ID,
         state_id,
         slot: i16::try_from(super::SHIELD_SLOT).unwrap_or(i16::MAX),
         stack: inventory.client_view(SLOT_OFFHAND),
-    });
+    }
 }
 
 /// `handleContainerClick` for `menu`; `window0` is window 0's core when `menu` is another
@@ -152,14 +153,12 @@ fn handle(
         return;
     }
     let other_menu = window0.is_some();
+    let from = out.packets.len();
     let (core, logic, mut access) = split!(menu, inventory, external);
-    let mut send_off_hand =
-        |core: &mut MenuCore, access: &Access<'_>, out: &mut MenuOutput| match window0
-            .as_deref_mut()
-        {
-            Some(window0) => off_hand(window0, access.inventory, out),
-            None => off_hand(core, access.inventory, out),
-        };
+    let mut off_hand_slot = |core: &mut MenuCore, access: &Access<'_>| match window0.as_deref_mut() {
+        Some(window0) => off_hand_packet(window0, access.inventory),
+        None => off_hand_packet(core, access.inventory),
+    };
     if click.input == ClickInput::QuickCraft || !player.spectator {
         do_click(
             core,
@@ -174,11 +173,17 @@ fn handle(
     }
     if access.local_changed {
         access.local_changed = false;
-        logic.slots_changed(core, &mut access, out);
+        let times = std::mem::take(&mut access.local_notifications);
+        logic.slots_changed_times(core, &mut access, out, times);
+    }
+    for index in from..out.packets.len() {
+        if matches!(out.packets[index], MenuPacket::OffHand) {
+            out.packets[index] = off_hand_slot(core, &access);
+        }
     }
     if click.input != ClickInput::QuickCraft && logic.full_send_after_click(&access, click.slot) {
         core.send_all_data(logic.as_ref(), &access, out);
-        send_off_hand(core, &access, out);
+        out.packets.push(off_hand_slot(core, &access));
     }
     for (slot, hashed) in &click.changed {
         core.set_remote_slot_unsafe(*slot, hashed.clone());
@@ -190,12 +195,12 @@ fn handle(
     logic.update_derived_slots(&mut access);
     if full_resync || refused {
         core.send_all_data(logic.as_ref(), &access, out);
-        send_off_hand(core, &access, out);
+        out.packets.push(off_hand_slot(core, &access));
     } else {
         core.broadcast_changes(logic.as_ref(), &access, cache, out);
     }
     if click.button == OFFHAND_BUTTON && other_menu {
-        send_off_hand(core, &access, out);
+        out.packets.push(off_hand_slot(core, &access));
     }
 }
 
@@ -446,7 +451,7 @@ pub fn try_remove(
         return None;
     }
     let amount = amount.min(max_amount);
-    let result = if slot.kind == super::SlotKind::Result {
+    let result = if slot.is_result() {
         // `ResultContainer.removeItem` takes the whole stack.
         std::mem::take(&mut item)
     } else if amount > 0 {

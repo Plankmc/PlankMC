@@ -49,6 +49,7 @@ mod tick_rate;
 mod tracking;
 mod update_tags;
 mod village;
+mod workstations;
 mod world;
 #[allow(dead_code, reason = "the world commands (M6 W2) call this API")]
 mod world_state;
@@ -652,6 +653,14 @@ impl ServerState {
             S::ContainerButtonClick(p) => {
                 containers::button_click(self, connection, p.container_id.0, p.button_id.0);
             }
+            // v1 menus: the anvil's rename field and the beacon's effect selection.
+            S::RenameItem(p) => workstations::rename(self, connection, &p.name.0),
+            S::SetBeacon(p) => workstations::set_beacon(
+                self,
+                connection,
+                p.primary.map(|id| id.0),
+                p.secondary.map(|id| id.0),
+            ),
             // M11e ME: the merchant screen's offer selection.
             S::SelectTrade(p) => {
                 village::merchant::select_trade(self, connection, p.item.0);
