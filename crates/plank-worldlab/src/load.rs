@@ -14,6 +14,11 @@
 //!
 //! Linux only (`/proc` gives CPU time and RSS), like the rest of the benchmarks.
 
+#![allow(
+    clippy::cast_precision_loss,
+    reason = "durations and counts of a benchmark, far inside every range"
+)]
+
 use std::net::SocketAddr;
 use std::path::PathBuf;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
@@ -241,8 +246,7 @@ pub fn run(options: &LoadOptions) -> Result<LoadResult> {
     let game_ticks = g - g0;
     let cpu_seconds = cpu0
         .zip(cpu1)
-        .map(|(a, b)| (b - a) as f64 / CLOCK_TICKS)
-        .unwrap_or(0.0);
+        .map_or(0.0, |(a, b)| (b - a) as f64 / CLOCK_TICKS);
     let result = LoadResult {
         scenario: scenario.name.clone(),
         server: options.server.clone(),
