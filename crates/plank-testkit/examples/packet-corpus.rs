@@ -619,7 +619,7 @@ mod corpus {
         for (source, sound) in [
             (None, None),
             (Some(VarInt(0)), None),
-            (None, Some(SoundEventRef::Registry(0))),
+            (None, Some(id("ui.button.click"))),
             (Some(VarInt(3)), Some(id("music.overworld"))),
         ] {
             corpus.push(&StopSound { source, sound })?;
