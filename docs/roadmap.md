@@ -86,7 +86,11 @@ Items marked v1.x there are the post-v1.0 backlog; the main ones are listed here
   player-specific state never match yet. Scoreboards, teams and boss bars exist with team rules
   in combat, the collision rule and the boss bar save; `execute` lacks `store`, `on`, `summon`
   and `positioned over/as`; `data`, `clone` and `locate` exist while `item` and `place` do not;
-  there are no datapacks; signed command arguments are relayed unsigned.
+  data packs are not loaded (a world that uses them is refused with a numbered-copy offer);
+  signed command arguments are relayed unsigned.
+- Data packs: full loading is planned for v1.1 in `feat/datapacks`; v1.0 refuses a world
+  that uses them and can start on a cleaned numbered copy instead, leaving the original
+  untouched.
 - Worlds: old chunks are not blended; the per-player spawn finder and
   `random_sequences.dat` are not used or kept.
 - Lighting, ticks, fluids, redstone, items, recipes, maps, levels, mobs,
