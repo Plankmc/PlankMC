@@ -19,10 +19,10 @@ use plank_data::translation;
 
 use crate::packets::play::entity::entity_data_serializer;
 use crate::packets::play::{
-    AddEntity, AddTransientBlock, BlockEvent, BlockUpdate, EntityDataValue, Explode,
-    LevelChunkWithLight, LevelParticles, OpenScreen, ParticleOptions, RemoveMobEffect,
-    SectionBlockChange, SectionBlocksUpdate, SetEntityData, Sound, SoundEntity, SoundEventRef,
-    StopSound, UpdateMobEffect,
+    AddEntity, AddTransientBlock, ArgumentParser, BlockEvent, BlockUpdate, CommandNodeKind,
+    Commands, EntityDataValue, Explode, LevelChunkWithLight, LevelParticles, OpenScreen,
+    ParticleOptions, RemoveMobEffect, SectionBlockChange, SectionBlocksUpdate, SetEntityData,
+    Sound, SoundEntity, SoundEventRef, StopSound, UpdateMobEffect,
 };
 use crate::types::VarInt;
 use crate::{Decode, DecodeError, Encode, EncodeError, State, decode_exact, version_ids};
@@ -95,6 +95,16 @@ impl IdTranslator {
         self.canonical == self.session
     }
 
+    /// The version whose tables the engine uses.
+    pub fn canonical(&self) -> GameVersion {
+        self.canonical
+    }
+
+    /// The version of the session this translator serves.
+    pub fn session(&self) -> GameVersion {
+        self.session
+    }
+
     /// The other version's id for `id` in `registry`, e.g. `minecraft:block`.
     pub fn registry(&self, registry: &'static str, id: i32) -> Result<i32, TranslateError> {
         if self.is_identity() {
@@ -157,8 +167,16 @@ impl IdTranslator {
         )
     }
 
+    /// The version the ids are coming from.
+    pub fn source(&self) -> GameVersion {
+        match self.direction {
+            Direction::ToSession => self.canonical,
+            Direction::ToCanonical => self.session,
+        }
+    }
+
     /// The version ids are being translated to.
-    fn target(&self) -> GameVersion {
+    pub fn target(&self) -> GameVersion {
         match self.direction {
             Direction::ToSession => self.session,
             Direction::ToCanonical => self.canonical,
@@ -647,6 +665,187 @@ fn translate_container(
     Ok(())
 }
 
+/// The registry of argument parser types.
+const ARGUMENT_TYPE_REGISTRY: &str = "minecraft:command_argument_type";
+
+/// The version whose tables are compiled in as canonical.
+fn compiled_in() -> GameVersion {
+    GameVersion::parse(plank_data::version::NAME)
+        .expect("the compiled-in version name is a supported release")
+}
+
+/// The name of registry `id` in `version`.
+///
+/// The compiled-in registry names its own ids directly; for the other version the generated
+/// translation table is walked (shared entries take the name of their counterpart, entries only
+/// that version has come from its `only_*` list, which is in id order).
+fn registry_name(registry: &'static str, version: GameVersion, id: i32) -> Option<&'static str> {
+    let id = usize::try_from(id).ok()?;
+    if version == compiled_in() {
+        return plank_data::registry::static_registry(registry)?.entry(u32::try_from(id).ok()?);
+    }
+    let table = translation::registry(registry)?;
+    let mut only = if version == GameVersion::V26_3 {
+        table.only_26_3.iter()
+    } else {
+        table.only_26_4.iter()
+    };
+    let entries = if version == GameVersion::V26_3 {
+        &table.from_26_3
+    } else {
+        &table.to_26_3
+    };
+    for (index, counterpart) in entries.iter().enumerate() {
+        let name = match counterpart {
+            Some(counterpart) => {
+                registry_name(registry, compiled_in(), i32::try_from(*counterpart).ok()?)
+            }
+            None => only.next().copied(),
+        };
+        if index == id {
+            return name;
+        }
+    }
+    None
+}
+
+/// The id of registry entry `name` in `version` (the inverse of [`registry_name`]).
+fn registry_id(registry: &'static str, version: GameVersion, name: &str) -> Option<i32> {
+    if version == compiled_in() {
+        return plank_data::registry::static_registry(registry)?
+            .id_of(name)
+            .and_then(|id| i32::try_from(id).ok());
+    }
+    let table = translation::registry(registry)?;
+    if let Some(canonical) =
+        plank_data::registry::static_registry(registry).and_then(|registry| registry.id_of(name))
+    {
+        let mapped = if version == GameVersion::V26_3 {
+            table.to_26_3(canonical)
+        } else {
+            table.from_26_3(canonical)
+        };
+        if let Some(mapped) = mapped {
+            return i32::try_from(mapped).ok();
+        }
+    }
+    let (position, entries) = if version == GameVersion::V26_3 {
+        (
+            table.only_26_3.iter().position(|entry| *entry == name)?,
+            &table.from_26_3,
+        )
+    } else {
+        (
+            table.only_26_4.iter().position(|entry| *entry == name)?,
+            &table.to_26_3,
+        )
+    };
+    entries
+        .iter()
+        .enumerate()
+        .filter(|(_, counterpart)| counterpart.is_none())
+        .nth(position)
+        .map(|(id, _)| i32::try_from(id).unwrap_or(i32::MAX))
+}
+
+/// Reads the string kind of `brigadier:string` properties.
+fn string_kind(properties: &[u8]) -> Result<i32, TranslateError> {
+    let mut input = properties;
+    let kind = VarInt::decode(&mut input)?.0;
+    if !input.is_empty() {
+        return Err(DecodeError::TrailingBytes(input.len()).into());
+    }
+    Ok(kind)
+}
+
+/// Translates one argument node's parser id and properties.
+fn translate_command_parser(
+    parser: &mut ArgumentParser,
+    ids: &IdTranslator,
+) -> Result<(), TranslateError> {
+    let source = ids.source();
+    let target = ids.target();
+    let name = registry_name(ARGUMENT_TYPE_REGISTRY, source, parser.id).ok_or(
+        TranslateError::NoTranslation {
+            registry: ARGUMENT_TYPE_REGISTRY,
+            id: parser.id,
+            version: source.name(),
+        },
+    )?;
+    // The string argument changed shape: 26.3 has one parser with a kind, 26.4 has one parser
+    // per kind and no properties.
+    let (target_name, properties) = match name {
+        "brigadier:string" => {
+            let target_name = match string_kind(&parser.properties)? {
+                0 => "minecraft:word",
+                1 => "minecraft:quoted_string",
+                2 => "minecraft:greedy_string",
+                other => {
+                    return Err(DecodeError::InvalidValue {
+                        what: "string argument kind",
+                        value: other.into(),
+                    }
+                    .into());
+                }
+            };
+            (target_name, Vec::new())
+        }
+        "minecraft:word" | "minecraft:quoted_string" | "minecraft:greedy_string" => {
+            if !parser.properties.is_empty() {
+                return Err(DecodeError::TrailingBytes(parser.properties.len()).into());
+            }
+            let kind = match name {
+                "minecraft:word" => 0,
+                "minecraft:quoted_string" => 1,
+                _ => 2,
+            };
+            let mut properties = Vec::new();
+            VarInt(kind).encode(&mut properties)?;
+            ("brigadier:string", properties)
+        }
+        other => (other, parser.properties.clone()),
+    };
+    // A parser renamed or merged between the releases resolves through the LEGACY decisions
+    // when the direct name is absent from the target version.
+    let target_name = if registry_id(ARGUMENT_TYPE_REGISTRY, target, target_name).is_some() {
+        target_name
+    } else if target == GameVersion::V26_3 {
+        translation::LEGACY
+            .iter()
+            .find(|entry| {
+                entry.registry == ARGUMENT_TYPE_REGISTRY && entry.canonical.contains(&target_name)
+            })
+            .map_or(target_name, |entry| entry.entry)
+    } else {
+        translation::LEGACY
+            .iter()
+            .find(|entry| entry.registry == ARGUMENT_TYPE_REGISTRY && entry.entry == target_name)
+            .and_then(|entry| entry.canonical.first().copied())
+            .unwrap_or(target_name)
+    };
+    let target_id = registry_id(ARGUMENT_TYPE_REGISTRY, target, target_name).ok_or(
+        TranslateError::NoTranslation {
+            registry: ARGUMENT_TYPE_REGISTRY,
+            id: parser.id,
+            version: target.name(),
+        },
+    )?;
+    parser.id = target_id;
+    parser.properties = properties;
+    Ok(())
+}
+
+impl VersionTranslate for Commands {
+    fn translate(&mut self, ids: &IdTranslator) -> Result<(), TranslateError> {
+        for node in &mut self.nodes {
+            if let CommandNodeKind::Argument { parser, .. } = &mut node.kind {
+                translate_command_parser(parser, ids)?;
+            }
+        }
+        Ok(())
+    }
+}
+
 /// Decodes a canonical packet body, translates it and re-encodes it, or returns `None` when the
 /// family has no translator yet (the body is copied unchanged).
 fn translate_payload(
@@ -686,6 +885,7 @@ fn translate_payload(
         "play", "clientbound", "minecraft:block_event" => BlockEvent,
         "play", "clientbound", "minecraft:explode" => Explode,
         "play", "clientbound", "minecraft:level_chunk_with_light" => LevelChunkWithLight,
+        "play", "clientbound", "minecraft:commands" => Commands,
     }
 }
 
@@ -694,7 +894,7 @@ mod tests {
     use super::*;
     use crate::packets::play::GlobalPos;
     use crate::{Decode, encode_packet};
-    use plank_types::BlockPos;
+    use plank_types::{BlockPos, Identifier};
 
     /// The first 26.3 id whose 26.4 id differs, `(26.3, 26.4)`.
     fn first_shifted_registry(registry: &str) -> (i32, i32) {
@@ -1045,6 +1245,163 @@ mod tests {
                 level: 2,
             }
         );
+    }
+
+    fn commands_with(parser: ArgumentParser) -> Commands {
+        use crate::packets::play::CommandNode;
+        Commands {
+            nodes: vec![
+                CommandNode {
+                    kind: CommandNodeKind::Root,
+                    executable: false,
+                    restricted: false,
+                    children: vec![1],
+                    redirect: None,
+                },
+                CommandNode {
+                    kind: CommandNodeKind::Argument {
+                        name: "x".to_owned(),
+                        parser,
+                        suggestions: None,
+                    },
+                    executable: true,
+                    restricted: false,
+                    children: Vec::new(),
+                    redirect: None,
+                },
+            ],
+            root_index: VarInt(0),
+        }
+    }
+
+    fn argument_id(version: GameVersion, name: &str) -> i32 {
+        registry_id(ARGUMENT_TYPE_REGISTRY, version, name).unwrap()
+    }
+
+    /// Translates one parser with `ids`.
+    fn translate_argument(
+        ids: IdTranslator,
+        parser: ArgumentParser,
+    ) -> Result<ArgumentParser, TranslateError> {
+        let mut parser = parser;
+        translate_command_parser(&mut parser, &ids)?;
+        Ok(parser)
+    }
+
+    #[test]
+    fn command_argument_ids_and_properties_are_translated() {
+        let ids = adapter().ids_to_session();
+        // brigadier:string greedy -> minecraft:greedy_string, kind dropped.
+        let parser = translate_argument(
+            ids.clone(),
+            ArgumentParser {
+                id: argument_id(GameVersion::V26_3, "brigadier:string"),
+                properties: varint(2),
+            },
+        )
+        .unwrap();
+        assert_eq!(
+            parser.id,
+            argument_id(GameVersion::V26_4, "minecraft:greedy_string")
+        );
+        assert!(parser.properties.is_empty());
+
+        // A renamed parser with unchanged properties.
+        let properties = vec![0x03, 0, 0, 0, 1, 0, 0, 0, 2];
+        let parser = translate_argument(
+            ids.clone(),
+            ArgumentParser {
+                id: argument_id(GameVersion::V26_3, "brigadier:integer"),
+                properties: properties.clone(),
+            },
+        )
+        .unwrap();
+        assert_eq!(
+            parser.id,
+            argument_id(GameVersion::V26_4, "minecraft:integer")
+        );
+        assert_eq!(parser.properties, properties);
+
+        // A parser only 26.3 has resolves through its LEGACY decision.
+        let mut identifier = Vec::new();
+        Identifier::parse("minecraft:worldgen/biome")
+            .unwrap()
+            .encode(&mut identifier)
+            .unwrap();
+        let parser = translate_argument(
+            ids.clone(),
+            ArgumentParser {
+                id: argument_id(GameVersion::V26_3, "minecraft:resource_key"),
+                properties: identifier,
+            },
+        )
+        .unwrap();
+        assert_eq!(
+            parser.id,
+            argument_id(GameVersion::V26_4, "minecraft:resource")
+        );
+    }
+
+    #[test]
+    fn command_argument_ids_translate_back_to_26_3() {
+        let ids = adapter().ids_to_canonical();
+        // word -> brigadier:string with kind 0.
+        let parser = translate_argument(
+            ids.clone(),
+            ArgumentParser {
+                id: argument_id(GameVersion::V26_4, "minecraft:word"),
+                properties: Vec::new(),
+            },
+        )
+        .unwrap();
+        assert_eq!(
+            parser.id,
+            argument_id(GameVersion::V26_3, "brigadier:string")
+        );
+        assert_eq!(parser.properties, varint(0));
+
+        // greedy_string -> kind 2.
+        let parser = translate_argument(
+            ids.clone(),
+            ArgumentParser {
+                id: argument_id(GameVersion::V26_4, "minecraft:greedy_string"),
+                properties: Vec::new(),
+            },
+        )
+        .unwrap();
+        assert_eq!(parser.properties, varint(2));
+
+        // A 26.4-only parser with no LEGACY decision has no 26.3 form.
+        assert!(matches!(
+            translate_argument(
+                ids.clone(),
+                ArgumentParser {
+                    id: argument_id(GameVersion::V26_4, "minecraft:pattern"),
+                    properties: Vec::new(),
+                }
+            ),
+            Err(TranslateError::NoTranslation { .. })
+        ));
+    }
+
+    /// The `commands` family is wired into the payload dispatch.
+    #[test]
+    fn commands_packet_is_dispatched_to_the_translator() {
+        let packet = commands_with(ArgumentParser {
+            id: argument_id(GameVersion::V26_3, "minecraft:entity"),
+            properties: vec![0x02],
+        });
+        let mut body = Vec::new();
+        packet.encode(&mut body).unwrap();
+        let translated = translate_payload(
+            "play",
+            "clientbound",
+            "minecraft:commands",
+            &body,
+            &adapter().ids_to_session(),
+        )
+        .unwrap();
+        assert!(translated.is_some());
     }
 
     #[test]

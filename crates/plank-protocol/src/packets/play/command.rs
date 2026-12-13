@@ -109,13 +109,25 @@ impl ArgumentParser {
     }
 
     /// Reads the properties of parser `id` from `input`, which the layout of each parser
-    /// determines (there is no length prefix).
+    /// determines (there is no length prefix). The parser is identified by its *name* in the
+    /// compiled-in `minecraft:command_argument_type` registry, never by a hard-coded id, so the
+    /// same code decodes either version's tree.
     fn decode_properties(id: i32, input: &mut &[u8]) -> Result<Vec<u8>, DecodeError> {
         let start = *input;
-        match id {
-            parser_id::FLOAT | parser_id::INTEGER => number_bounds(input, 4)?,
-            parser_id::DOUBLE | parser_id::LONG => number_bounds(input, 8)?,
-            parser_id::STRING => {
+        let name = u32::try_from(id)
+            .ok()
+            .and_then(|id| {
+                plank_data::registry::static_registry("minecraft:command_argument_type")
+                    .and_then(|registry| registry.entry(id))
+            })
+            .ok_or(DecodeError::InvalidValue {
+                what: "command argument parser id",
+                value: id.into(),
+            })?;
+        match property_layout(name) {
+            PropertyLayout::None => {}
+            PropertyLayout::NumberBounds(width) => number_bounds(input, width)?,
+            PropertyLayout::StringKind => {
                 let kind = VarInt::decode(input)?.0;
                 if !(0..=2).contains(&kind) {
                     return Err(DecodeError::InvalidValue {
@@ -124,25 +136,63 @@ impl ArgumentParser {
                     });
                 }
             }
-            parser_id::ENTITY | parser_id::SCORE_HOLDER => {
+            PropertyLayout::ByteFlags => {
                 take(input, 1)?;
             }
-            parser_id::TIME => {
+            PropertyLayout::Int => {
                 take(input, 4)?;
             }
-            parser_id::RESOURCE_OR_TAG..=parser_id::RESOURCE_SELECTOR => {
+            PropertyLayout::RegistryId => {
                 Identifier::decode(input)?;
-            }
-            0..=parser_id::LAST => {}
-            other => {
-                return Err(DecodeError::InvalidValue {
-                    what: "command argument parser id",
-                    value: other.into(),
-                });
             }
         }
         let used = start.len() - input.len();
         Ok(start[..used].to_vec())
+    }
+}
+
+/// How an argument parser's properties are laid out on the wire, by parser name.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum PropertyLayout {
+    /// No properties.
+    None,
+    /// `u8` flags then each present bound of this width (`number_bounds`).
+    NumberBounds(usize),
+    /// A `VarInt` string kind (0 word, 1 quotable phrase, 2 greedy).
+    StringKind,
+    /// One flags byte.
+    ByteFlags,
+    /// One big-endian `i32`.
+    Int,
+    /// A registry identifier.
+    RegistryId,
+}
+
+/// The property layout of the parser registered as `name`.
+///
+/// 26.4 split `brigadier:string` into `minecraft:word`, `greedy_string` and `quoted_string`,
+/// which carry no kind (the name is the kind); every other parser keeps its layout across the
+/// two releases.
+pub(crate) fn property_layout(name: &str) -> PropertyLayout {
+    match name {
+        "brigadier:float" | "minecraft:float" | "brigadier:integer" | "minecraft:integer" => {
+            PropertyLayout::NumberBounds(4)
+        }
+        "brigadier:double" | "minecraft:double" | "brigadier:long" | "minecraft:long" => {
+            PropertyLayout::NumberBounds(8)
+        }
+        "brigadier:string" => PropertyLayout::StringKind,
+        "minecraft:word" | "minecraft:greedy_string" | "minecraft:quoted_string" => {
+            PropertyLayout::None
+        }
+        "minecraft:entity" | "minecraft:score_holder" => PropertyLayout::ByteFlags,
+        "minecraft:time" => PropertyLayout::Int,
+        "minecraft:resource"
+        | "minecraft:resource_or_tag"
+        | "minecraft:resource_key"
+        | "minecraft:resource_or_tag_key"
+        | "minecraft:resource_selector" => PropertyLayout::RegistryId,
+        _ => PropertyLayout::None,
     }
 }
 
@@ -510,8 +560,8 @@ mod tests {
 
     #[test]
     fn malformed_nodes_are_rejected() {
-        // Unknown parser id.
-        let node = argument("x", parser_id::LAST + 1, vec![]);
+        // Unknown parser id (outside the registry, which ends at LAST in 26.3).
+        let node = argument("x", parser_id::LAST + 2, vec![]);
         assert!(decode_exact::<CommandNode>(&enc(&node)).is_err());
         // Node type 3.
         assert!(decode_exact::<CommandNode>(&[0x03, 0]).is_err());

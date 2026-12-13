@@ -204,7 +204,7 @@ adapter returns the packet untouched. Packet ids are always looked up by name in
 | chunk palettes | done | the section list is walked to its end (each container is self-describing, so the dimension's section count is not needed): single-value and indirect palettes are translated entry by entry, a direct palette by unpacking, translating and repacking every packed value; the packed words of an indirect palette and the light arrays are untouched |
 | item stacks and their components | pending | `EncodedStack`/`EncodedStackTemplate`/`EncodedItemCost` are produced by `plank-items`; the item id is a prefix, the component types and values need its codec |
 | recipe displays | pending | `SlotDisplay` carries item stacks |
-| command argument types | pending | the parser id selects the property layout, so both the id and its properties must be re-encoded; `parser_id` is also a hard-coded 26.3 id that stage 3c must replace with a name lookup |
+| command argument types | done | the parser is identified by name from the compiled-in registry (the hard-coded 26.3 `parser_id` is gone from decoding), its property layout is selected by name, and the adapter translates the id and re-encodes the properties; `brigadier:string`'s kind becomes `word`/`quoted_string`/`greedy_string` and back, and renamed or merged parsers resolve through the `LEGACY` decisions |
 | registry data | not needed | entries cross the wire by name; the client assigns ids by index |
 
 ## Estimate, risks and order
