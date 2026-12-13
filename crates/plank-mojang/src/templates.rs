@@ -99,7 +99,20 @@ pub fn family(id: &str) -> &str {
 
 impl Assets {
     /// Reads and converts every template the world generation data names, sorted by id.
+    ///
+    /// The converted table is cached next to the verified jar (keyed by its SHA-1), so a host
+    /// converts the templates once and every later process only parses the cached JSON.
     pub fn templates(&self, selection: &TemplateSelection<'_>) -> Result<Vec<(String, String)>> {
+        let cache = self.derived_templates_path();
+        if let Ok(bytes) = fs::read(&cache)
+            && let Ok(cached) = serde_json::from_slice::<BTreeMap<String, String>>(&bytes)
+        {
+            tracing::debug!(
+                "using the cached structure templates in {}",
+                cache.display()
+            );
+            return Ok(cached.into_iter().collect());
+        }
         let file = fs::File::open(self.server_jar())
             .with_context(|| format!("opening {}", self.server_jar().display()))?;
         let mut archive = zip::ZipArchive::new(file)?;
@@ -114,12 +127,26 @@ impl Assets {
             };
             out.push((id, entry));
         }
+        let table: BTreeMap<&String, &String> = out.iter().map(|(id, entry)| (id, entry)).collect();
+        if let Ok(bytes) = serde_json::to_vec(&table) {
+            // Best effort: a read-only cache still serves the templates, just slower.
+            let _ = crate::cache::write_atomic(&cache, &bytes);
+        }
         tracing::debug!(
             "read {} structure templates from {}",
             out.len(),
             self.server_jar().display()
         );
         Ok(out)
+    }
+
+    /// Where the converted template table is cached: beside the jar, keyed by its SHA-1.
+    fn derived_templates_path(&self) -> std::path::PathBuf {
+        let sha1 = &self.version().server_sha1[..12.min(self.version().server_sha1.len())];
+        self.outer_jar().with_file_name(format!(
+            "mojang_{}-{sha1}.templates.json",
+            self.version().id
+        ))
     }
 }
 
