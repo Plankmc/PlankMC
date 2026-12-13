@@ -118,6 +118,14 @@ pub struct SpawnSpec {
     pub thrower: Option<u128>,
 }
 
+/// The yaw `new ItemEntity(...)` gives, after the entity's UUID: the field initializer
+/// `bobOffs` draws one float first (`nextFloat * PI * 2`), then the constructor draws the yaw
+/// (`nextFloat * 360`). Returns the yaw.
+pub fn constructor_yaw(random: &mut JavaRandom) -> f32 {
+    let _bob_offs = random.next_float() * std::f32::consts::PI * 2.0;
+    random.next_float() * 360.0
+}
+
 /// The motion `new ItemEntity(level, x, y, z, stack)` gives: a small random lateral push
 /// and 0.2 up.
 pub fn default_motion(random: &mut JavaRandom) -> [f64; 3] {
@@ -271,7 +279,7 @@ pub fn spawn(world: &mut dyn BlockWorld, stack: ItemStack, spawn: &SpawnSpec) ->
     let context = world.context();
     let id = context.entity_ids.next();
     let uuid = insecure_uuid(&mut context.entity_random);
-    let yaw = context.entity_random.next_float() * 360.0;
+    let yaw = constructor_yaw(&mut context.entity_random);
     Some(add_fresh_entity(
         world,
         new_entity(id, uuid, stack, spawn, yaw),

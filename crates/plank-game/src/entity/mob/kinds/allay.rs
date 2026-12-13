@@ -567,7 +567,7 @@ fn throw_out(cx: &mut MobCtx<'_>, pos: Vec3, stack: ItemStack) {
         let id = context.entity_ids.next();
         let random = &mut context.entity_random;
         let uuid = crate::util::uuid::insecure_uuid(random);
-        let yaw = random.next_float() * 360.0;
+        let yaw = crate::entity::item::constructor_yaw(random);
         let _ = crate::entity::item::default_motion(random);
         let spec = crate::entity::item::SpawnSpec {
             pos: [pos.x, pos.y, pos.z],

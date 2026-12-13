@@ -143,7 +143,7 @@ fn spawn_item(h: &mut Harness, stack: ItemStack) -> i32 {
         (
             id,
             insecure_uuid(random),
-            random.next_float() * 360.0,
+            item::constructor_yaw(random),
             item::default_motion(random),
         )
     };

@@ -138,7 +138,7 @@ impl ServerState {
         // M11a D1: the UUID first (two longs of the entity random), then the yaw.
         let random = &mut self.block_changes.context.entity_random;
         let uuid = plank_game::util::uuid::insecure_uuid(random);
-        let yaw = random.next_float() * 360.0;
+        let yaw = plank_game::entity::item::constructor_yaw(random);
         let entity = new_entity(0, uuid, stack, spawn, yaw);
         Some(self.add_store_entity(entity))
     }

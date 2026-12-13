@@ -837,7 +837,7 @@ fn throw_item(cx: &mut MobCtx<'_>, stack: plank_items::ItemStack) {
     let id = context.entity_ids.next();
     let random = &mut context.entity_random;
     let uuid = crate::util::uuid::insecure_uuid(random);
-    let item_yaw = random.next_float() * 360.0;
+    let item_yaw = crate::entity::item::constructor_yaw(random);
     // The constructor's default motion draws happen before the override.
     let _ = crate::entity::item::default_motion(random);
     let dir = random.next_float() * TAU;
