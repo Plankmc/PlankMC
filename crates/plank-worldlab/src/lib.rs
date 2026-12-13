@@ -93,6 +93,7 @@ pub mod entities;
 pub mod footprint;
 pub mod interrupt;
 pub mod known;
+pub mod load;
 pub mod lockstep;
 pub mod mobs;
 pub mod model;

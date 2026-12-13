@@ -454,11 +454,7 @@ fn bots_phase(
             .block_on(BenchBot::join(addr, &name))
             .with_context(|| format!("bot {name} joining"))?;
         let control = Arc::new(BotControl::default());
-        let walk = Walk {
-            start: [0.0, 64.0, 0.0],
-            length: 0.0,
-            speed: 0.0,
-        };
+        let walk = Walk::along_x([0.0, 64.0, 0.0], 0.0, 0.0);
         handles.push(runtime.spawn(bot.run(walk, Arc::clone(&control))));
         controls.push(control);
     }
