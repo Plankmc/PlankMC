@@ -285,7 +285,7 @@ pub fn throw_item(cx: &mut AiCx<'_, '_>, target_pos: Vec3) {
         let id = context.entity_ids.next();
         let random = &mut context.entity_random;
         let uuid = crate::util::uuid::insecure_uuid(random);
-        let yaw = random.next_float() * 360.0;
+        let yaw = crate::entity::item::constructor_yaw(random);
         // The item constructor's own motion, immediately replaced by `setDeltaMovement`.
         let _ = crate::entity::item::default_motion(random);
         let spec = crate::entity::item::SpawnSpec {

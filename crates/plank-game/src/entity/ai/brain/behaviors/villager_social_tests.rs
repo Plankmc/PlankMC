@@ -245,7 +245,7 @@ fn m11e_wg_socialize_at_bell_draws_once_after_the_accessors() {
         .add_mob("minecraft:villager", Vec3::new(3.5, 64.0, 0.5));
     let seed = level_seed_for(0);
     h.world.seed_randoms(E_SEED, seed, G_SEED);
-    let mut reference = LegacyRandom::new(seed);
+    let mut reference = LegacyRandom::new(seed).with_float_double();
     reference.next_int_bounded(100);
     let mut m = bell_memories();
     m.set(

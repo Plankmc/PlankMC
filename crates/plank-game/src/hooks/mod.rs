@@ -1735,6 +1735,22 @@ pub enum Observed {
     },
 }
 
+/// `server.tick_end` (Paper's `ServerTickEndEvent`): the level finished a tick. Read-only: the
+/// world is lent for the call.
+#[derive(Clone, Copy)]
+pub struct TickEnd<'a> {
+    /// The game time after the tick.
+    pub game_time: i64,
+    /// The level, for reading.
+    pub world: &'a dyn crate::world::BlockWorld,
+}
+
+impl std::fmt::Debug for TickEnd<'_> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("TickEnd").field("game_time", &self.game_time).finish_non_exhaustive()
+    }
+}
+
 /// The hooks the game asks and the observer it tells; see the module documentation. Every
 /// method has a default that allows or ignores, so a host implements only what it listens to.
 ///
@@ -2284,6 +2300,12 @@ pub trait GameHooks: std::fmt::Debug + Send + Sync {
     fn turtle_lay_egg(&self, scope: Scope, event: &TurtleLayEgg) -> Decision<i32> {
         let _ = (scope, event);
         Decision::Allow
+    }
+
+    /// `server.tick_end`: a level finished a tick (called by hosts that opt in, such as the
+    /// in-memory replay world; the lockstep extension listens to it).
+    fn tick_end(&self, scope: Scope, event: &TickEnd<'_>) {
+        let _ = (scope, event);
     }
 
     /// `bell.ring` (cancellable): [`Decision::Cancel`] does not ring the bell (the click still

@@ -33,3 +33,4 @@ ADRs are immutable once accepted; a later ADR supersedes an earlier one instead 
 | [0026](0026-bosses-the-warden-and-sculk.md) | Bosses, the warden and sculk | Accepted |
 | [0027](0027-passive-mobs-pets-mounts-and-vehicles.md) | Passive mobs, pets, mounts and vehicles | Accepted |
 | [0028](0028-villagers-trades-and-raids.md) | Villagers, trades and raids | Accepted |
+| [0029](0029-deterministic-lockstep-differential.md) | Deterministic lockstep differential | Proposed (experimental) |

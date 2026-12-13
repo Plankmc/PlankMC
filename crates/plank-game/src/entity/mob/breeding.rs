@@ -470,6 +470,10 @@ pub fn spawn_child_with(
         child.base.pitch = 0.0;
         child.base.old_yaw = 0.0;
         child.base.old_pitch = 0.0;
+        // Paper's `snapTo` also sets the head rotation (vanilla keeps the constructor's).
+        if let EntityKind::Mob(mob) = &mut child.kind {
+            mob.mob.body.head_yaw = 0.0;
+        }
     }
     let child_id = child.as_ref().map(|child| child.base.id);
     let partner_cause = match cx

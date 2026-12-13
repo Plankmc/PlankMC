@@ -72,6 +72,10 @@ pub struct MemoryWorld {
     chunks: FxHashMap<ChunkPos, Chunk>,
     unloaded: FxHashSet<ChunkPos>,
     not_ticking: FxHashSet<ChunkPos>,
+    /// Lockstep test mode: the size of the list Paper shuffles with the level random in
+    /// `ServerChunkCache.tickChunks` every tick (`Util.shuffle` of the spawning chunks, even
+    /// with `spawn_mobs` off); 0 draws nothing. See [`MemoryWorld::seed_lockstep`].
+    spawning_chunk_shuffle: u32,
     changed: Vec<BlockPos>,
     obstacles: Vec<Aabb>,
     viewers: Vec<ContainerViewer>,
@@ -120,6 +124,7 @@ impl MemoryWorld {
             chunks: FxHashMap::default(),
             unloaded: FxHashSet::default(),
             not_ticking: FxHashSet::default(),
+            spawning_chunk_shuffle: 0,
             changed: Vec::new(),
             obstacles: Vec::new(),
             viewers: Vec::new(),
@@ -301,9 +306,28 @@ impl MemoryWorld {
     /// Seeds the level's three randoms (M11a design D5): the entity random `E`, the level
     /// random `L` and the brains' shuffle random `G`.
     pub fn seed_randoms(&mut self, entity: i64, level: i64, shuffle: i64) {
-        self.context.entity_random = crate::util::java_random::JavaRandom::new(entity);
-        self.context.random = crate::loot::random::LegacyRandom::new(level);
+        self.context.entity_random =
+            crate::util::java_random::JavaRandom::new(entity).with_float_double();
+        self.context.random = crate::loot::random::LegacyRandom::new(level).with_float_double();
         self.context.shuffle_random = crate::util::java_random::JavaRandom::new(shuffle);
+    }
+
+    /// The lockstep test mode's seeding (ADR 0029): the entity random and the level random both
+    /// start at `seed`, as the reference plugin reseeds them, with Paper's `nextDouble`
+    /// precision on the entity random; the random-tick random too.
+    ///
+    /// Paper shuffles its spawning chunks with the level random on every tick (the chunk system
+    /// here has no such list, ADR 0029): `spawning_chunks` is the list's size on the reference
+    /// (`n - 1` draws per tick, between the scheduled ticks and the random ticks).
+    pub fn seed_lockstep(&mut self, seed: i64, spawning_chunks: u32) {
+        self.spawning_chunk_shuffle = spawning_chunks;
+        self.context.entity_random =
+            crate::util::java_random::JavaRandom::new(seed).with_float_double();
+        self.context.random =
+            crate::loot::random::LegacyRandom::new(seed).with_float_double();
+        self.context.tick_random = super::random::SimpleRandom::new(seed);
+        // The reference runs with every activation range 0 (no player to keep entities active).
+        self.context.entities.activation.disable();
     }
 
     /// Adds a point of interest at `pos` (the villager POI sensor and behavior tests).
@@ -487,6 +511,11 @@ impl MemoryWorld {
                 .activation
                 .set_server_tick(server_tick);
             level::scheduled_ticks(self);
+            // `Util.shuffle(spawningChunks, level.getRandom())`: Fisher-Yates from the end.
+            for bound in (2..=self.spawning_chunk_shuffle).rev() {
+                let bound = i32::try_from(bound).unwrap_or(i32::MAX);
+                crate::loot::random::RandomSource::next_int_bounded(&mut self.context.random, bound);
+            }
             let mut chunks: Vec<ChunkPos> = self
                 .chunks
                 .keys()
@@ -501,6 +530,16 @@ impl MemoryWorld {
                 Some(mut dispatch) => be_tickers::run_with(self, &mut dispatch),
                 None => level::block_entities(self),
             }
+            // `ServerTickEndEvent`: the hooks may read the finished tick.
+            let hooks = self.context.hooks.clone();
+            let scope = self.context.hook_scope();
+            hooks.tick_end(
+                scope,
+                &crate::hooks::TickEnd {
+                    game_time: self.game_time,
+                    world: &*self,
+                },
+            );
         }
     }
 

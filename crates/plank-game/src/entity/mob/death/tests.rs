@@ -194,7 +194,7 @@ fn spawn_at_location_draws_like_the_item_constructor() {
     let id = spawn_at_location(&mut world, [0.5, 64.0, 0.5], stack).unwrap();
     let mut reference = JavaRandom::new(5);
     let uuid = insecure_uuid(&mut reference);
-    let _yaw = reference.next_float();
+    let _yaw = item::constructor_yaw(&mut reference);
     let motion = item::default_motion(&mut reference);
     let base = &world.context_ref().entities.get(id).unwrap().base;
     assert_eq!(base.uuid, uuid);

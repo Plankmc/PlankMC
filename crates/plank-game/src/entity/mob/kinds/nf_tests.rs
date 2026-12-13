@@ -458,7 +458,7 @@ fn blaze_height_offset_is_redrawn_every_hundred_ticks_and_lifts_towards_a_high_t
     let (mut h, target) = blaze_and_target(6.0);
     base_mut(&mut h.world, target).pos.y = 90.0;
     h.world.seed_randoms(7, 7, 7);
-    let mut replay = JavaRandom::new(7);
+    let mut replay = JavaRandom::new(7).with_float_double();
     #[allow(clippy::cast_possible_truncation, reason = "vanilla's (float) cast")]
     let offset = replay.triangle(0.5, 6.891) as f32;
     h.run(|cx| blaze::custom_server_ai_step(cx, None));
@@ -494,7 +494,7 @@ fn blaze_height_offset_is_redrawn_every_hundred_ticks_and_lifts_towards_a_high_t
 
 #[test]
 fn blaze_lifts_only_while_the_target_is_above_its_height_offset() {
-    let mut replay = JavaRandom::new(7);
+    let mut replay = JavaRandom::new(7).with_float_double();
     #[allow(clippy::cast_possible_truncation, reason = "vanilla's (float) cast")]
     let offset = f64::from(replay.triangle(0.5, 6.891) as f32);
     // The eyes: the blaze's at 1.53, the zombie's at 1.74 above their feet.

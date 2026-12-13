@@ -862,7 +862,7 @@ fn spawn_at_location(cx: &mut AiCx<'_, '_>, stack: ItemStack, y_offset: f64) -> 
         (
             item_id,
             insecure_uuid(random),
-            random.next_float() * 360.0,
+            item::constructor_yaw(random),
             item::default_motion(random),
         )
     };
@@ -992,7 +992,7 @@ pub fn throw_item(cx: &mut MobCtx<'_>, stack: ItemStack, target_pos: Vec3) {
         let item_id = context.entity_ids.next();
         let random = &mut context.entity_random;
         let uuid = insecure_uuid(random);
-        let yaw = random.next_float() * 360.0;
+        let yaw = crate::entity::item::constructor_yaw(random);
         // The constructor's default motion is drawn and then replaced.
         let _ = item::default_motion(random);
         (item_id, uuid, yaw)

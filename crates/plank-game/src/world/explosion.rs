@@ -1159,7 +1159,7 @@ fn interact_with_blocks(
     }
     if world.context_ref().rules.block_drops {
         for (pos, stack) in drops.stacks {
-            let spawn = crate::entity::item::pop_resource(pos, &mut world.context().entity_random);
+            let spawn = crate::entity::item::pop_resource(pos, &mut world.context().random);
             crate::entity::item::spawn(world, stack, &spawn);
         }
     }

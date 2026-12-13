@@ -118,6 +118,14 @@ pub struct SpawnSpec {
     pub thrower: Option<u128>,
 }
 
+/// The yaw `new ItemEntity(...)` gives, after the entity's UUID: the field initializer
+/// `bobOffs` draws one float first (`nextFloat * PI * 2`), then the constructor draws the yaw
+/// (`nextFloat * 360`). Returns the yaw.
+pub fn constructor_yaw(random: &mut JavaRandom) -> f32 {
+    let _bob_offs = random.next_float() * std::f32::consts::PI * 2.0;
+    random.next_float() * 360.0
+}
+
 /// The motion `new ItemEntity(level, x, y, z, stack)` gives: a small random lateral push
 /// and 0.2 up.
 pub fn default_motion(random: &mut JavaRandom) -> [f64; 3] {
@@ -126,16 +134,22 @@ pub fn default_motion(random: &mut JavaRandom) -> [f64; 3] {
     [x, 0.2, z]
 }
 
+/// A [`SpawnSpec::motion`] that is not set yet: the spawner draws the constructor's random
+/// motion ([`default_motion`]) itself, after the UUID and the yaw, as `new ItemEntity` does.
+pub const RANDOM_MOTION: [f64; 3] = [f64::NAN; 3];
+
 /// `Block.popResource`: a block drop at a random point within a quarter block of the block's
-/// centre (lowered by half the item's height), with the default motion and pickup delay.
-pub fn pop_resource(pos: BlockPos, random: &mut JavaRandom) -> SpawnSpec {
+/// centre (lowered by half the item's height; the three draws come from the level random
+/// `random`), with the constructor's random motion ([`RANDOM_MOTION`]) and the default pickup
+/// delay.
+pub fn pop_resource(pos: BlockPos, random: &mut dyn crate::loot::random::RandomSource) -> SpawnSpec {
     let half_height = SIZE / 2.0;
     let x = f64::from(pos.x) + 0.5 + random.next_double_between(-0.25, 0.25);
     let y = f64::from(pos.y) + 0.5 + random.next_double_between(-0.25, 0.25) - half_height;
     let z = f64::from(pos.z) + 0.5 + random.next_double_between(-0.25, 0.25);
     SpawnSpec {
         pos: [x, y, z],
-        motion: default_motion(random),
+        motion: RANDOM_MOTION,
         pickup_delay: DEFAULT_PICKUP_DELAY,
         thrower: None,
     }
@@ -271,10 +285,14 @@ pub fn spawn(world: &mut dyn BlockWorld, stack: ItemStack, spawn: &SpawnSpec) ->
     let context = world.context();
     let id = context.entity_ids.next();
     let uuid = insecure_uuid(&mut context.entity_random);
-    let yaw = context.entity_random.next_float() * 360.0;
+    let yaw = constructor_yaw(&mut context.entity_random);
+    let mut spawn = spawn.clone();
+    if spawn.motion[0].is_nan() {
+        spawn.motion = default_motion(&mut context.entity_random);
+    }
     Some(add_fresh_entity(
         world,
-        new_entity(id, uuid, stack, spawn, yaw),
+        new_entity(id, uuid, stack, &spawn, yaw),
     ))
 }
 

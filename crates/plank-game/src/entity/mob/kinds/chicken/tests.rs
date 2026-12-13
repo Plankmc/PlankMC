@@ -120,7 +120,7 @@ fn egg_laying_draws_in_order() {
 
     let mut e = JavaRandom::new(77);
     let (_, _) = (e.next_long(), e.next_long());
-    let _yaw = e.next_float();
+    let _bob_and_yaw = (e.next_float(), e.next_float());
     let motion = (e.next_double() * 0.2 - 0.1, e.next_double() * 0.2 - 0.1);
     let pitch = (e.next_float() - e.next_float()) * 0.2 + 1.0;
     let next = e.next_int(6000) + 6000;

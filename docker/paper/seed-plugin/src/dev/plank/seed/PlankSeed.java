@@ -38,8 +38,19 @@ public final class PlankSeed extends JavaPlugin {
         }
     }
 
+    private Lockstep lockstep;
+
+    @Override
+    public void onEnable() {
+        lockstep = new Lockstep(this);
+        getServer().getPluginManager().registerEvents(lockstep, this);
+    }
+
     @Override
     public boolean onCommand(CommandSender sender, Command command, String label, String[] args) {
+        if (command.getName().equals("lockstep")) {
+            return lockstep.command(sender, args);
+        }
         if (command.getName().equals("plankseed")) {
             return seed(sender, args);
         }
@@ -57,20 +68,7 @@ public final class PlankSeed extends JavaPlugin {
             return false;
         }
         try {
-            RandomSource shared = Entity.SHARED_RANDOM;
-            if (shared instanceof Counting counting) {
-                counting.setSeed(seed);
-            } else {
-                Field locked = shared.getClass().getDeclaredField("locked");
-                locked.setAccessible(true);
-                locked.setBoolean(shared, false);
-                shared.setSeed(seed);
-            }
-            if (args.length > 1 && args[1].equals("level")) {
-                for (World world : Bukkit.getWorlds()) {
-                    ((CraftWorld) world).getHandle().getRandom().setSeed(seed);
-                }
-            }
+            reseed(seed, args.length > 1 && args[1].equals("level"));
         } catch (ReflectiveOperationException e) {
             sender.sendMessage("seed failed: " + e);
             return true;
@@ -80,6 +78,28 @@ public final class PlankSeed extends JavaPlugin {
         }
         sender.sendMessage("seeded " + seed + (args.length > 1 ? " +" + args[1] : ""));
         return true;
+    }
+
+    /** Reseeds the shared entity random and, with {@code level}, the random of every world. */
+    static void reseed(long seed, boolean level) throws ReflectiveOperationException {
+        RandomSource shared = Entity.SHARED_RANDOM;
+        if (shared instanceof Counting counting) {
+            counting.setSeed(seed);
+        } else {
+            try {
+                Field locked = shared.getClass().getDeclaredField("locked");
+                locked.setAccessible(true);
+                locked.setBoolean(shared, false);
+            } catch (NoSuchFieldException e) {
+                // a replacement source (the lockstep plugin's recording one) has no lock
+            }
+            shared.setSeed(seed);
+        }
+        if (level) {
+            for (World world : Bukkit.getWorlds()) {
+                ((CraftWorld) world).getHandle().getRandom().setSeed(seed);
+            }
+        }
     }
 
     private boolean draws(CommandSender sender, String[] args) {

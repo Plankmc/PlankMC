@@ -300,7 +300,7 @@ impl WorldContext {
             block_events: BlockEvents::new(),
             tickers: BlockEntityTickers::new(),
             block_entities: BlockEntityStore::new(),
-            random: LegacyRandom::new(seeder.next_long()),
+            random: LegacyRandom::new(seeder.next_long()).with_float_double(),
             tick_random: SimpleRandom::new(seeder.next_long()),
             position_lcg: PositionLcg::new(seeder.next_int()),
             handling_tick: false,
@@ -310,7 +310,7 @@ impl WorldContext {
             entities: EntityStore::new(),
             pending_hurt_by_player: std::collections::BTreeSet::new(),
             // Drawn after the M9 randoms, so their seeds stay as they were.
-            entity_random: JavaRandom::new(seeder.next_long()),
+            entity_random: JavaRandom::new(seeder.next_long()).with_float_double(),
             entity_ids: EntityIds::new(),
             award: Box::new(NoAwards),
             eater: None,

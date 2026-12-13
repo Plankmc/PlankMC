@@ -363,7 +363,7 @@ fn spawn_at_height(cx: &mut MobCtx<'_>, stack: ItemStack) {
     let item_id = context.entity_ids.next();
     let random = &mut context.entity_random;
     let uuid = insecure_uuid(random);
-    let yaw = random.next_float() * 360.0;
+    let yaw = crate::entity::item::constructor_yaw(random);
     let motion = item::default_motion(random);
     let spec = SpawnSpec {
         pos: [pos.x, pos.y + height, pos.z],

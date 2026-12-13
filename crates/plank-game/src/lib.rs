@@ -49,6 +49,7 @@ pub mod hooks;
 pub mod interaction;
 pub mod inventory;
 pub mod living;
+pub mod lockstep;
 pub mod loot;
 pub mod menu;
 pub mod piston;

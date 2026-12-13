@@ -13,6 +13,10 @@ commands:
     description: "Reports (and resets) the draws made from the shared entity random. Needs counting mode."
     usage: "/plankdraws [on|off|reset]"
     permission: plankseed.use
+  lockstep:
+    description: "EXPERIMENTAL lockstep spike: /lockstep begin <seed> <ticks> <name> [scenario] | status"
+    usage: "/lockstep begin <seed> <ticks> <name> [scenario] | /lockstep status"
+    permission: plankseed.use
 permissions:
   plankseed.use:
     default: op

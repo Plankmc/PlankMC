@@ -973,7 +973,7 @@ fn zombie_handle_attributes_use_the_entity_random() {
         SpawnReason::Natural,
         &mut SpawnGroupData::default(),
     );
-    let mut e = JavaRandom::new(1000);
+    let mut e = JavaRandom::new(1000).with_float_double();
     let reinforcement = e.next_double() * f64::from(0.1_f32);
     let base = the_mob(&entity)
         .living
