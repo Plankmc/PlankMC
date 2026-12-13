@@ -17,6 +17,7 @@
 use plank_data::game_version::GameVersion;
 use plank_data::translation;
 
+use crate::packets::play::entity::entity_data_serializer;
 use crate::packets::play::{
     AddEntity, AddTransientBlock, BlockEvent, BlockUpdate, EntityDataValue, Explode,
     LevelChunkWithLight, LevelParticles, OpenScreen, ParticleOptions, RemoveMobEffect,
@@ -374,12 +375,53 @@ impl VersionTranslate for EntityDataValue {
                     particle.translate(ids)?;
                 }
             }
-            // Other values carry no translated id yet (item stacks are opaque bytes, the
-            // variant ids need the serializer's registry, ...).
+            Self::VillagerData {
+                kind, profession, ..
+            } => {
+                *kind = ids.registry("minecraft:villager_type", *kind)?;
+                *profession = ids.registry("minecraft:villager_profession", *profession)?;
+            }
+            Self::Variant { serializer, id } => {
+                if let Some((registry, holder)) = variant_registry(*serializer) {
+                    if holder {
+                        // A holder value is the registry id plus one; zero is an inline
+                        // variant, which the protocol does not model.
+                        if *id > 0 {
+                            *id = ids.registry(registry, *id - 1)? + 1;
+                        }
+                    } else {
+                        *id = ids.registry(registry, *id)?;
+                    }
+                }
+            }
+            // Other values carry no translated id (item stacks are opaque bytes; enum,
+            // pose and direction ids are not registry entries).
             _ => {}
         }
         Ok(())
     }
+}
+
+/// The registry behind a variant serializer and whether the value is a holder (registry id
+/// plus one).
+fn variant_registry(serializer: i32) -> Option<(&'static str, bool)> {
+    use entity_data_serializer as s;
+    Some(match serializer {
+        s::CAT_VARIANT => ("minecraft:cat_variant", false),
+        s::CAT_SOUND_VARIANT => ("minecraft:cat_sound_variant", false),
+        s::COW_VARIANT => ("minecraft:cow_variant", false),
+        s::COW_SOUND_VARIANT => ("minecraft:cow_sound_variant", false),
+        s::WOLF_VARIANT => ("minecraft:wolf_variant", false),
+        s::WOLF_SOUND_VARIANT => ("minecraft:wolf_sound_variant", false),
+        s::FROG_VARIANT => ("minecraft:frog_variant", false),
+        s::PIG_VARIANT => ("minecraft:pig_variant", false),
+        s::PIG_SOUND_VARIANT => ("minecraft:pig_sound_variant", false),
+        s::CHICKEN_VARIANT => ("minecraft:chicken_variant", false),
+        s::CHICKEN_SOUND_VARIANT => ("minecraft:chicken_sound_variant", false),
+        s::ZOMBIE_NAUTILUS_VARIANT => ("minecraft:zombie_nautilus_variant", false),
+        s::PAINTING_VARIANT => ("minecraft:painting_variant", true),
+        _ => return None,
+    })
 }
 
 impl VersionTranslate for BlockUpdate {
@@ -910,6 +952,98 @@ mod tests {
         assert_eq!(
             translated.items[1].value,
             EntityDataValue::Particle(ParticleOptions::Simple(new_particle))
+        );
+    }
+
+    /// The first shifted `(26.3, 26.4)` id of `registry`, or `(0, 0)` when none shifted.
+    fn shifted_or_first(registry: &str) -> (i32, i32) {
+        let table = translation::registry(registry).unwrap();
+        for (old, new) in table.from_26_3.iter().enumerate() {
+            if let Some(new) = new {
+                if usize::try_from(*new).unwrap() != old {
+                    return (i32::try_from(old).unwrap(), i32::try_from(*new).unwrap());
+                }
+            }
+        }
+        (0, 0)
+    }
+
+    #[test]
+    fn entity_data_variant_ids_are_translated() {
+        use crate::packets::play::EntityDataItem;
+        use crate::packets::play::entity::entity_data_serializer as s;
+        let cases = [
+            (s::CAT_VARIANT, "minecraft:cat_variant", false),
+            (s::CAT_SOUND_VARIANT, "minecraft:cat_sound_variant", false),
+            (s::COW_VARIANT, "minecraft:cow_variant", false),
+            (s::COW_SOUND_VARIANT, "minecraft:cow_sound_variant", false),
+            (s::WOLF_VARIANT, "minecraft:wolf_variant", false),
+            (s::WOLF_SOUND_VARIANT, "minecraft:wolf_sound_variant", false),
+            (s::FROG_VARIANT, "minecraft:frog_variant", false),
+            (s::PIG_VARIANT, "minecraft:pig_variant", false),
+            (s::PIG_SOUND_VARIANT, "minecraft:pig_sound_variant", false),
+            (s::CHICKEN_VARIANT, "minecraft:chicken_variant", false),
+            (
+                s::CHICKEN_SOUND_VARIANT,
+                "minecraft:chicken_sound_variant",
+                false,
+            ),
+            (
+                s::ZOMBIE_NAUTILUS_VARIANT,
+                "minecraft:zombie_nautilus_variant",
+                false,
+            ),
+            (s::PAINTING_VARIANT, "minecraft:painting_variant", true),
+        ];
+        for (serializer, registry, holder) in cases {
+            let (old, new) = shifted_or_first(registry);
+            let (wire_old, wire_new) = if holder {
+                (old + 1, new + 1)
+            } else {
+                (old, new)
+            };
+            let packet = SetEntityData {
+                entity_id: VarInt(1),
+                items: vec![EntityDataItem {
+                    index: 0,
+                    value: EntityDataValue::Variant {
+                        serializer,
+                        id: wire_old,
+                    },
+                }],
+            };
+            let translated = round_trip(packet);
+            let EntityDataValue::Variant { id, .. } = translated.items[0].value else {
+                panic!("{registry} did not stay a variant");
+            };
+            assert_eq!(id, wire_new, "{registry}");
+        }
+    }
+
+    #[test]
+    fn entity_data_villager_data_is_translated() {
+        use crate::packets::play::EntityDataItem;
+        let (old_kind, new_kind) = shifted_or_first("minecraft:villager_type");
+        let (old_profession, new_profession) = shifted_or_first("minecraft:villager_profession");
+        let packet = SetEntityData {
+            entity_id: VarInt(1),
+            items: vec![EntityDataItem {
+                index: 0,
+                value: EntityDataValue::VillagerData {
+                    kind: old_kind,
+                    profession: old_profession,
+                    level: 2,
+                },
+            }],
+        };
+        let translated = round_trip(packet);
+        assert_eq!(
+            translated.items[0].value,
+            EntityDataValue::VillagerData {
+                kind: new_kind,
+                profession: new_profession,
+                level: 2,
+            }
         );
     }
 

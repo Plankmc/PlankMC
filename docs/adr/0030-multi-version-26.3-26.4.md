@@ -200,7 +200,7 @@ adapter returns the packet untouched. Packet ids are always looked up by name in
 | particles (`level_particles`, `explode`, entity data) | done | the option shape must survive the id change |
 | effects (`update_mob_effect`, `remove_mob_effect`) | done | `mob_effect` ids are identical in both releases today |
 | menus (`open_screen`) | done | |
-| entity data values | partial | block states and particles translated; variant/villager ids, item stacks and the per-entity index mapping are pending |
+| entity data values | partial | block states, particles, villager type/profession and every registry-backed variant (the painting variant is a holder, id plus one) are translated; item stacks and the per-entity serializer index mapping are pending |
 | chunk palettes | done | the section list is walked to its end (each container is self-describing, so the dimension's section count is not needed): single-value and indirect palettes are translated entry by entry, a direct palette by unpacking, translating and repacking every packed value; the packed words of an indirect palette and the light arrays are untouched |
 | item stacks and their components | pending | `EncodedStack`/`EncodedStackTemplate`/`EncodedItemCost` are produced by `plank-items`; the item id is a prefix, the component types and values need its codec |
 | recipe displays | pending | `SlotDisplay` carries item stacks |
