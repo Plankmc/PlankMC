@@ -20,6 +20,7 @@ pub mod eval;
 pub mod fishing;
 pub mod random;
 pub mod table;
+pub mod trial_chamber;
 
 use std::collections::HashMap;
 use std::sync::OnceLock;

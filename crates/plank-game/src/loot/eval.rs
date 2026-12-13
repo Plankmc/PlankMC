@@ -301,6 +301,7 @@ fn create(entry: &Entry, ctx: &Roll<'_, '_>, random: &mut dyn RandomSource, out:
         }],
         EntryKind::Dynamic(name) if name == SHERDS => sherds(ctx),
         EntryKind::Table(id) => super::entity::entity_table(id)
+            .or_else(|| super::trial_chamber::table(id))
             .map_or_else(Vec::new, |table| roll_raw(table, ctx, random)),
         _ => Vec::new(),
     };

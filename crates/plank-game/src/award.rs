@@ -85,4 +85,6 @@ pub mod trigger {
     pub const ITEM_DURABILITY_CHANGED: &str = "minecraft:item_durability_changed";
     /// `CriteriaTriggers.FISHING_ROD_HOOKED` (a reeled-in catch or hooked entity).
     pub const FISHING_ROD_HOOKED: &str = "minecraft:fishing_rod_hooked";
+    /// `CriteriaTriggers.CONSTRUCT_BEACON`.
+    pub const CONSTRUCT_BEACON: &str = "minecraft:construct_beacon";
 }

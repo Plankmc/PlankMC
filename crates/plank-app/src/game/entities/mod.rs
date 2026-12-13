@@ -1135,6 +1135,13 @@ impl ServerState {
                 EntityEvent::CommandBlock { id, command } => {
                     self.run_command_block(id, &command);
                 }
+                EntityEvent::PlayerEffect { target, effect } => {
+                    if let Some(connection) = self.connection_of(target) {
+                        let _ = self.with_living(connection, |state, ctx| {
+                            plank_game::living::effects::add_effect(state, ctx, effect)
+                        });
+                    }
+                }
                 other => self.apply_entity_event(&other),
             }
         }
@@ -1353,6 +1360,7 @@ impl ServerState {
             | EntityEvent::PlayerIgnite { .. }
             | EntityEvent::PlayerDied { .. }
             | EntityEvent::CommandBlock { .. }
+            | EntityEvent::PlayerEffect { .. }
             | EntityEvent::Explode(_) => {}
         }
     }

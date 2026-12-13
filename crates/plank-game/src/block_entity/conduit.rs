@@ -1,0 +1,355 @@
+//! Conduits (`ConduitBlockEntity`): the prismarine frame, Conduit Power and the eye that
+//! attacks.
+//!
+//! # Saved state
+//!
+//! A conduit saves only `Target`: the UUID of the hostile mob it is attacking (an int array of
+//! four). The rest (the tick count, whether the frame is active, the effect blocks, the next
+//! short ambient sound) is transient and lives in [`ConduitRuntime`], kept per position in
+//! [`WorldContext::conduits`](crate::world::WorldContext::conduits).
+//!
+//! # The tick
+//!
+//! Every 40 ticks the frame is checked: the 3×3×3 blocks around the conduit must all be water,
+//! then the 24 blocks two away along the axes are counted when in
+//! `minecraft:conduit_effect_block` (the prismarine family). Sixteen activate it; 42 make it
+//! hunt. Every activation change plays the activate or deactivate sound. An active conduit
+//! gives Conduit Power (260 ticks, amplifier 0, ambient) to players in range (`size / 7 × 16`
+//! blocks) who are in water or rain, attacks a hostile mob in water within eight blocks when
+//! hunting (4 magic damage and the attack sound), and plays the ambient sounds every 80 ticks
+//! and at random short intervals.
+
+use plank_types::{BlockPos, Vec3};
+
+use crate::blocks::families::state;
+use crate::living::damage::DamageSource;
+use crate::living::effects::MobEffectInstance;
+use crate::living::effects::behaviour::effect_id;
+use crate::loot::random::RandomSource;
+use crate::world::BlockWorld;
+use crate::world::events::{SoundSource, WorldEvent};
+
+/// The radius the hunting eye reaches.
+pub const KILL_RANGE: i32 = 8;
+/// Blocks counted for a fully built frame.
+pub const MIN_KILL_SIZE: usize = 42;
+/// Blocks counted for an active frame.
+pub const MIN_ACTIVE_SIZE: usize = 16;
+/// Duration of Conduit Power, in ticks.
+pub const EFFECT_DURATION: i32 = 260;
+
+/// The transient state of one conduit (vanilla's fields).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ConduitRuntime {
+    /// `tickCount`.
+    pub tick_count: i32,
+    /// `isActive`.
+    pub active: bool,
+    /// `isHunting`.
+    pub hunting: bool,
+    /// `effectBlocks`: the frame blocks counted by the last check.
+    pub effect_blocks: Vec<BlockPos>,
+    /// `nextAmbientSoundActivation`.
+    pub next_ambient_sound_activation: i64,
+}
+
+/// The conduit tick: see the module documentation.
+pub fn ticker(world: &mut dyn BlockWorld, pos: BlockPos) {
+    if state::name(world.state(pos)) != "minecraft:conduit" {
+        return;
+    }
+    let Some(nbt) = world.block_entity(pos).map(|entity| entity.nbt.clone()) else {
+        return;
+    };
+    let mut target = nbt.int_array("Target").and_then(uuid_of);
+    let now = world.game_time();
+    let mut runtime = world.context().conduits.remove(&pos).unwrap_or_default();
+    runtime.tick_count = runtime.tick_count.wrapping_add(1);
+    if now % 40 == 0 {
+        let active = update_shape(world.as_dyn(), pos, &mut runtime.effect_blocks);
+        if active != runtime.active {
+            let sound = if active {
+                "minecraft:block.conduit.activate"
+            } else {
+                "minecraft:block.conduit.deactivate"
+            };
+            play_sound(world, pos, sound);
+        }
+        runtime.active = active;
+        runtime.hunting = runtime.effect_blocks.len() >= MIN_KILL_SIZE;
+        if active {
+            apply_effects(world, pos, &runtime.effect_blocks);
+            let new_target = update_and_attack_target(world, pos, target, runtime.hunting);
+            if new_target != target {
+                target = new_target;
+                if let Some(entity) = world.block_entity_quiet_mut(pos) {
+                    match target {
+                        Some(uuid) => {
+                            entity.nbt.insert("Target", uuid_tag(uuid));
+                        }
+                        None => {
+                            entity.nbt.remove("Target");
+                        }
+                    }
+                }
+                world.block_changed(pos);
+            }
+        }
+    }
+    if runtime.active {
+        if now % 80 == 0 {
+            play_sound(world, pos, "minecraft:block.conduit.ambient");
+        }
+        if now > runtime.next_ambient_sound_activation {
+            let delay = 60 + i64::from(world.context().random.next_int_bounded(40));
+            runtime.next_ambient_sound_activation = now + delay;
+            play_sound(world, pos, "minecraft:block.conduit.ambient.short");
+        }
+    }
+    world.context().conduits.insert(pos, runtime);
+}
+
+/// `ConduitBlockEntity.updateShape`: clears and refills `effect_blocks` from the frame, and
+/// returns whether it is active.
+pub fn update_shape(
+    world: &dyn BlockWorld,
+    pos: BlockPos,
+    effect_blocks: &mut Vec<BlockPos>,
+) -> bool {
+    effect_blocks.clear();
+    for ox in -1..=1 {
+        for oy in -1..=1 {
+            for oz in -1..=1 {
+                let test = BlockPos::new(pos.x + ox, pos.y + oy, pos.z + oz);
+                if !state::is_water(world.state(test)) {
+                    return false;
+                }
+            }
+        }
+    }
+    for ox in -2_i32..=2 {
+        for oy in -2_i32..=2 {
+            for oz in -2_i32..=2 {
+                let (ax, ay, az) = (ox.abs(), oy.abs(), oz.abs());
+                let ring = (ax > 1 || ay > 1 || az > 1)
+                    && (ox == 0 && (ay == 2 || az == 2)
+                        || oy == 0 && (ax == 2 || az == 2)
+                        || oz == 0 && (ax == 2 || ay == 2));
+                if ring {
+                    let test = BlockPos::new(pos.x + ox, pos.y + oy, pos.z + oz);
+                    if state::in_static_tag(world.state(test), "minecraft:conduit_effect_block") {
+                        effect_blocks.push(test);
+                    }
+                }
+            }
+        }
+    }
+    effect_blocks.len() >= MIN_ACTIVE_SIZE
+}
+
+/// `ConduitBlockEntity.applyEffects`: Conduit Power to the players in range and in water or
+/// rain.
+fn apply_effects(world: &mut dyn BlockWorld, pos: BlockPos, effect_blocks: &[BlockPos]) {
+    let size = i32::try_from(effect_blocks.len()).unwrap_or(i32::MAX);
+    let effect_range = size / 7 * 16;
+    let box_ = conduit_box(world.as_dyn(), pos, effect_range);
+    let power = effect_id("minecraft:conduit_power");
+    let players: Vec<i32> = world
+        .players()
+        .iter()
+        .filter(|player| super::beacon::intersects(&player.bounding_box, &box_))
+        .filter(|player| closer_than(pos, containing(player.feet), effect_range))
+        .filter(|player| in_water_or_rain(world.as_dyn(), player.feet, player.eyes.y))
+        .map(|player| player.entity_id)
+        .collect();
+    for player in players {
+        world
+            .context()
+            .events
+            .entities
+            .push(crate::entity::events::EntityEvent::PlayerEffect {
+                target: player,
+                effect: MobEffectInstance::with_flags(power, EFFECT_DURATION, 0, true, true),
+            });
+    }
+}
+
+/// The box effects reach: `new AABB(pos 1×1×1).inflate(range).expandTowards(0, height, 0)`.
+fn conduit_box(world: &dyn BlockWorld, pos: BlockPos, range: i32) -> [f64; 6] {
+    let range = f64::from(range);
+    let (x, y, z) = (f64::from(pos.x), f64::from(pos.y), f64::from(pos.z));
+    [
+        x - range,
+        y - range,
+        z - range,
+        x + 1.0 + range,
+        y + 1.0 + range + f64::from(world.height()),
+        z + 1.0 + range,
+    ]
+}
+
+/// `BlockPos.closerThan(other, distance)`: the squared distance between the block positions
+/// (not their centres) is below `distance²`.
+pub fn closer_than(a: BlockPos, b: BlockPos, distance: i32) -> bool {
+    let (dx, dy, dz) = (
+        i64::from(a.x - b.x),
+        i64::from(a.y - b.y),
+        i64::from(a.z - b.z),
+    );
+    dx * dx + dy * dy + dz * dz < i64::from(distance) * i64::from(distance)
+}
+
+/// The block of a position.
+pub fn containing(pos: Vec3) -> BlockPos {
+    #[allow(clippy::cast_possible_truncation, reason = "vanilla's floor to int")]
+    BlockPos::new(
+        pos.x.floor() as i32,
+        pos.y.floor() as i32,
+        pos.z.floor() as i32,
+    )
+}
+
+/// `Entity.isInWaterOrRain` for a player at `feet` with eye height `eye_y`.
+fn in_water_or_rain(world: &dyn BlockWorld, feet: Vec3, eye_y: f64) -> bool {
+    let feet_pos = containing(feet);
+    let eye_pos = containing(Vec3::new(feet.x, eye_y, feet.z));
+    state::is_water(world.state(feet_pos))
+        || state::is_water(world.state(eye_pos))
+        || crate::world::weather::is_raining_at(world, feet_pos)
+        || crate::world::weather::is_raining_at(world, eye_pos)
+}
+
+/// `ConduitBlockEntity.updateAndAttackTarget`: keeps or finds the eye's target, hurts it and
+/// plays the attack sound; returns the new saved target.
+fn update_and_attack_target(
+    world: &mut dyn BlockWorld,
+    pos: BlockPos,
+    target: Option<u128>,
+    hunting: bool,
+) -> Option<u128> {
+    let new_target = update_destroy_target(world, pos, target, hunting);
+    let hit = {
+        let entities = &world.context_ref().entities;
+        new_target.and_then(|uuid| {
+            entities
+                .iter()
+                .find(|entity| entity.base.uuid == uuid && entity.base.is_alive())
+                .map(|entity| (entity.id(), entity.base.pos))
+        })
+    };
+    if let Some((id, at)) = hit {
+        push_sound(world, at, "minecraft:block.conduit.attack.target");
+        let source = DamageSource::of("minecraft:magic");
+        let _ = crate::entity::mob::living::hurt_stored(world, id, &source, 4.0);
+    }
+    new_target
+}
+
+/// `ConduitBlockEntity.updateDestroyTarget`.
+fn update_destroy_target(
+    world: &mut dyn BlockWorld,
+    pos: BlockPos,
+    target: Option<u128>,
+    hunting: bool,
+) -> Option<u128> {
+    if !hunting {
+        return None;
+    }
+    let Some(target) = target else {
+        return select_new_target(world, pos);
+    };
+    let kept = world
+        .context_ref()
+        .entities
+        .iter()
+        .find(|entity| entity.base.uuid == target)
+        .is_some_and(|entity| {
+            entity.base.is_alive() && closer_than(pos, entity.base.block_pos(), KILL_RANGE)
+        });
+    kept.then_some(target)
+}
+
+/// `ConduitBlockEntity.selectNewTarget`: a random hostile living entity in water or rain
+/// within eight blocks.
+fn select_new_target(world: &mut dyn BlockWorld, pos: BlockPos) -> Option<u128> {
+    let candidates = target_candidates(world.as_dyn(), pos);
+    if candidates.is_empty() {
+        return None;
+    }
+    let bound = i32::try_from(candidates.len()).unwrap_or(i32::MAX);
+    let index = world.context().random.next_int_bounded(bound);
+    usize::try_from(index)
+        .ok()
+        .and_then(|index| candidates.get(index))
+        .copied()
+}
+
+/// The hostile living entities in water or rain within eight blocks, in the index's order.
+fn target_candidates(world: &dyn BlockWorld, pos: BlockPos) -> Vec<u128> {
+    let range = f64::from(KILL_RANGE);
+    let area = [
+        f64::from(pos.x) - range,
+        f64::from(pos.y) - range,
+        f64::from(pos.z) - range,
+        f64::from(pos.x) + 1.0 + range,
+        f64::from(pos.y) + 1.0 + range,
+        f64::from(pos.z) + 1.0 + range,
+    ];
+    let mut candidates = Vec::new();
+    world.context_ref().entities.query_each(&area, |_, entity| {
+        let Some(entity) = entity else {
+            return;
+        };
+        if !entity.base.is_alive()
+            || !crate::entity::ai::goal::target::is_enemy(entity.base.type_id)
+        {
+            return;
+        }
+        let wet = entity.base.physics.in_water
+            || crate::world::weather::is_raining_at(world, entity.base.block_pos());
+        if wet {
+            candidates.push(entity.base.uuid);
+        }
+    });
+    candidates
+}
+
+/// A sound at an arbitrary position (`level.playSound(null, x, y, z, sound, BLOCKS, 1, 1)`).
+fn push_sound(world: &mut dyn BlockWorld, at: Vec3, sound: &str) {
+    if let Some(id) = plank_data::registry::static_registry("minecraft:sound_event")
+        .and_then(|registry| registry.id_of(sound))
+    {
+        world.context().events.push(WorldEvent::Sound {
+            sound: id,
+            source: SoundSource::Blocks,
+            pos: [at.x, at.y, at.z],
+            volume: 1.0,
+            pitch: 1.0,
+            except: None,
+        });
+    }
+}
+
+/// `level.playSound(null, pos, sound, BLOCKS, 1, 1)`.
+pub fn play_sound(world: &mut dyn BlockWorld, pos: BlockPos, sound: &str) {
+    crate::redstone::interact::play_sound(world, pos, sound, SoundSource::Blocks, 1.0, 1.0, None);
+}
+
+/// A UUID as the four-word int array (`UUIDUtil.CODEC`).
+pub fn uuid_tag(uuid: u128) -> plank_nbt::Tag {
+    #[allow(clippy::cast_possible_truncation, reason = "the four 32-bit words")]
+    let word = |shift: u32| ((uuid >> shift) as u32).cast_signed();
+    plank_nbt::Tag::IntArray(vec![word(96), word(64), word(32), word(0)])
+}
+
+/// Reads a UUID from the four-word int array.
+pub fn uuid_of(words: &[i32]) -> Option<u128> {
+    let [a, b, c, d] = words else {
+        return None;
+    };
+    let word = |value: i32| u128::from(value.cast_unsigned());
+    Some((word(*a) << 96) | (word(*b) << 64) | (word(*c) << 32) | word(*d))
+}
+
+#[cfg(test)]
+mod tests;

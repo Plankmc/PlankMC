@@ -368,6 +368,16 @@ impl MemoryWorld {
                 } => {
                     players.hurt_with(self, target, &source, amount, HitKnockback::FromSource);
                 }
+                EntityEvent::PlayerEffect { target, effect } => {
+                    players.apply(
+                        self,
+                        target,
+                        PlayerChange::AddEffect {
+                            effect,
+                            source: None,
+                        },
+                    );
+                }
                 other => self.context.events.entities.push(other),
             }
         }

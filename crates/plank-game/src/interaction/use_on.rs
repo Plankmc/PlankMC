@@ -436,6 +436,24 @@ fn block_use_item_on(
     {
         return outcome;
     }
+    // V1: a vault takes a key while active (its state machine ejects the reward).
+    if state::name(state) == "minecraft:vault" {
+        let vault_state = crate::block_entity::vault::VaultState::of(state);
+        if !stack.is_empty() && vault_state == crate::block_entity::vault::VaultState::Active {
+            let placer = context.placer;
+            crate::block_entity::vault::try_insert_key(
+                world,
+                hit.pos,
+                placer.entity_id,
+                placer.uuid,
+                0.0,
+                placer.infinite_materials(),
+                stack,
+            );
+            return UseOutcome::of(InteractionResult::Success(SwingSource::Server));
+        }
+        return UseOutcome::of(InteractionResult::TryWithEmptyHand);
+    }
     if let Some(outcome) = m10_block_use_item_on(world, context, hand, stack, state, hit) {
         return outcome;
     }
