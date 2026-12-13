@@ -140,6 +140,7 @@ const fn gcd(mut a: i64, mut b: i64) -> i64 {
 
 impl Fraction {
     const ZERO: Self = Self { num: 0, den: 1 };
+    const ONE: Self = Self { num: 1, den: 1 };
 
     fn new(num: i64, den: i64) -> Result<Self> {
         let g = gcd(num, den).max(1);
@@ -162,6 +163,34 @@ impl Fraction {
             (Some(num), Some(den)) => Self::new(num, den),
             _ => Err(Error::invalid("Excessive total bundle weight")),
         }
+    }
+
+    fn subtract(self, other: Self) -> Result<Self> {
+        let num = self.num.checked_mul(other.den).and_then(|a| {
+            other
+                .num
+                .checked_mul(self.den)
+                .and_then(|b| a.checked_sub(b))
+        });
+        let den = self.den.checked_mul(other.den);
+        match (num, den) {
+            (Some(num), Some(den)) => Self::new(num, den),
+            _ => Err(Error::invalid("Excessive total bundle weight")),
+        }
+    }
+
+    fn divide(self, other: Self) -> Result<Self> {
+        let num = self.num.checked_mul(other.den);
+        let den = self.den.checked_mul(other.num);
+        match (num, den) {
+            (Some(num), Some(den)) if den != 0 => Self::new(num, den),
+            _ => Err(Error::invalid("Excessive total bundle weight")),
+        }
+    }
+
+    /// `Fraction.intValue`: truncation toward zero.
+    fn int_value(self) -> i64 {
+        self.num / self.den
     }
 
     fn times(self, count: i32) -> Result<Self> {
@@ -228,6 +257,187 @@ pub fn validate_contents(stack: &ItemStack) -> Result<()> {
         check_sizes(items.iter())?;
     }
     Ok(())
+}
+
+// =============================================================================================
+// Bundle contents (BundleContents.Mutable)
+// =============================================================================================
+
+/// Whether a stack may go into a bundle (`BundleContents.canItemBeInBundle`): not empty and
+/// the item may be stored inside container items.
+pub fn can_item_be_in_bundle(stack: &ItemStack) -> bool {
+    !stack.is_empty()
+        && plank_data::items::item(stack.item().raw())
+            .is_some_and(|item| item.fits_inside_container_items)
+}
+
+/// The weight of one item of `stack` in a bundle (`BundleContents.getWeight`).
+fn stack_weight(stack: &ItemStack) -> Result<Fraction> {
+    let template =
+        ItemStackTemplate::from_stack(stack).ok_or_else(|| Error::invalid("empty stack"))?;
+    item_weight(&template, 0)
+}
+
+/// A bundle's contents being changed (`BundleContents.Mutable`): the stacks, their total
+/// weight (one bundle holds a weight of at most one) and the selected item index.
+#[derive(Debug, Clone, PartialEq)]
+pub struct MutableBundle {
+    items: Vec<ItemStack>,
+    weight: Fraction,
+    selected: i32,
+}
+
+impl MutableBundle {
+    /// The mutable contents of `items`; empty when their weight cannot be computed (vanilla
+    /// `asMutable`).
+    pub fn from_contents(items: &[ItemStackTemplate]) -> Self {
+        match content_weight(items, 0) {
+            Ok(weight) => Self {
+                items: items.iter().map(ItemStackTemplate::create).collect(),
+                weight,
+                selected: -1,
+            },
+            Err(_) => Self {
+                items: Vec::new(),
+                weight: Fraction::ZERO,
+                selected: -1,
+            },
+        }
+    }
+
+    /// Whether the bundle holds nothing.
+    pub fn is_empty(&self) -> bool {
+        self.items.is_empty()
+    }
+
+    /// The selected item index (−1 for none).
+    pub fn selected(&self) -> i32 {
+        self.selected
+    }
+
+    /// `getMaxAmountToAdd`: how many items of `stack`'s weight still fit.
+    fn max_amount_to_add(&self, item_weight: Fraction) -> i32 {
+        let Ok(remaining) = Fraction::ONE.subtract(self.weight) else {
+            return 0;
+        };
+        let Ok(amount) = remaining.divide(item_weight) else {
+            return 0;
+        };
+        i32::try_from(amount.int_value()).unwrap_or(i32::MAX).max(0)
+    }
+
+    /// How many items of `stack` fit (0 when the item cannot go in or the weight is
+    /// excessive).
+    pub fn max_insertable(&self, stack: &ItemStack) -> i32 {
+        if !can_item_be_in_bundle(stack) {
+            return 0;
+        }
+        match stack_weight(stack) {
+            Ok(weight) => self.max_amount_to_add(weight),
+            Err(_) => 0,
+        }
+    }
+
+    /// `tryInsert`: moves as many items of `stack` in as fit, shrinking it; returns how many.
+    pub fn try_insert(&mut self, stack: &mut ItemStack) -> i32 {
+        if !can_item_be_in_bundle(stack) {
+            return 0;
+        }
+        let Ok(item_weight) = stack_weight(stack) else {
+            return 0;
+        };
+        let amount = stack.count().min(self.max_amount_to_add(item_weight));
+        if amount == 0 {
+            return 0;
+        }
+        let Ok(added) = item_weight.times(amount) else {
+            return 0;
+        };
+        let Ok(weight) = self.weight.add(added) else {
+            return 0;
+        };
+        self.weight = weight;
+        let index = if stack.max_stack_size() > 1 {
+            self.items
+                .iter()
+                .position(|item| item.is_same_item_same_components(stack))
+        } else {
+            None
+        };
+        if let Some(index) = index {
+            let removed = self.items.remove(index);
+            let merged = removed.copy_with_count(removed.count() + amount);
+            stack.shrink(amount);
+            self.items.insert(0, merged);
+        } else {
+            let part = stack.split(amount);
+            self.items.insert(0, part);
+        }
+        amount
+    }
+
+    /// `removeOne`: takes the selected stack (the first when none is selected).
+    pub fn remove_one(&mut self) -> Option<ItemStack> {
+        if self.items.is_empty() {
+            return None;
+        }
+        let index = usize::try_from(self.selected)
+            .ok()
+            .filter(|index| *index < self.items.len())
+            .unwrap_or(0);
+        let stack = self.items.remove(index);
+        if let Ok(weight) = stack_weight(&stack)
+            && let Ok(stacked) = weight.times(stack.count())
+            && let Ok(rest) = self.weight.subtract(stacked)
+        {
+            self.weight = rest;
+        }
+        self.toggle_selected(-1);
+        Some(stack)
+    }
+
+    /// `toggleSelectedItem`: selects `selected` unless it is out of bounds or already
+    /// selected, in which case nothing stays selected.
+    pub fn toggle_selected(&mut self, selected: i32) {
+        let in_bounds = usize::try_from(selected).is_ok_and(|index| index < self.items.len());
+        self.selected = if self.selected != selected && in_bounds {
+            selected
+        } else {
+            -1
+        };
+    }
+
+    /// `toImmutable` (merging identical stacks first): the contents as templates.
+    pub fn to_contents(&self) -> Vec<ItemStackTemplate> {
+        let mut items = self.items.clone();
+        let mut index = 0;
+        while index < items.len() {
+            if items[index].is_empty() {
+                items.remove(index);
+                continue;
+            }
+            let found = (items[index].max_stack_size() > 1).then(|| {
+                items
+                    .iter()
+                    .enumerate()
+                    .skip(index + 1)
+                    .find(|(_, other)| other.is_same_item_same_components(&items[index]))
+                    .map(|(at, _)| at)
+            });
+            match found.flatten() {
+                Some(at) => {
+                    let merged = items[index].count() + items[at].count();
+                    items[at] = items[index].copy_with_count(merged);
+                    items.remove(index);
+                }
+                None => index += 1,
+            }
+        }
+        items
+            .iter()
+            .filter_map(ItemStackTemplate::from_stack)
+            .collect()
+    }
 }
 
 #[cfg(test)]

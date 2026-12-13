@@ -14,11 +14,15 @@
 //! Plank's own rule (D19): a click on a locked slot (or a swap with one) changes nothing and
 //! answers with a full resend of the menu.
 //!
-//! Bundles' click overrides (`overrideStackedOnOther`) are not modelled: a bundle behaves like
-//! any other item, and the client's prediction is corrected by the resync.
+//! Bundles' click overrides (`overrideStackedOnOther` / `overrideOtherStackedOnMe`) run
+//! before the normal pickup rules: a bundle in the cursor takes from (primary) or gives to
+//! (secondary on an empty slot) the clicked slot, and a bundle in the slot takes the carried
+//! stack or gives one back, with the weight limit. Their sounds and the selected item are not
+//! modelled (the client's prediction is corrected by the resync).
 
-use plank_items::ItemStack;
+use plank_items::components::container::MutableBundle;
 use plank_items::hash::{HashCache, HashedStackRef};
+use plank_items::{ComponentType, ComponentValue, ItemStack, ItemStackTemplate};
 
 use super::slot::Slot;
 use super::{
@@ -233,7 +237,8 @@ pub fn do_click(
                 }
             } else if input == ClickInput::QuickMove {
                 quick_move(core, logic, access, player, out, slot_index);
-            } else {
+            } else if !try_item_click_override(core, logic, access, player, out, slot_index, button)
+            {
                 pickup(core, logic, access, player, out, slot_index, button);
             }
         }
@@ -591,6 +596,148 @@ fn pickup(
                 stack: core.view(access, 0),
             });
         }
+    }
+}
+
+/// `AbstractContainerMenu.tryItemClickBehaviourOverride`: a bundle in the carried stack
+/// overrides a click on the slot, else a bundle in the slot overrides a click on itself. Returns
+/// whether the override handled the click.
+fn try_item_click_override(
+    core: &mut MenuCore,
+    logic: &mut dyn MenuLogic,
+    access: &mut Access<'_>,
+    player: &PlayerState,
+    out: &mut MenuOutput,
+    slot_index: i32,
+    button: i32,
+) -> bool {
+    let Some(slot) = slot_at(core, slot_index) else {
+        return false;
+    };
+    let index = usize::try_from(slot_index).unwrap_or_default();
+    if is_bundle(&core.carried) {
+        return bundle_stacked_on_other(core, logic, access, player, out, index, &slot, button);
+    }
+    let clicked = access.stack(&slot).unwrap_or_default();
+    is_bundle(&clicked) && bundle_other_stacked_on_me(core, access, player, &slot, &clicked, button)
+}
+
+/// Whether `stack` is a bundle (its item's own defaults carry the contents).
+fn is_bundle(stack: &ItemStack) -> bool {
+    !stack.is_empty()
+        && stack
+            .defaults()
+            .get(ComponentType::BUNDLE_CONTENTS)
+            .is_some()
+}
+
+/// The contents of `stack`'s bundle component (`None` when it has none).
+fn bundle_contents(stack: &ItemStack) -> Option<Vec<ItemStackTemplate>> {
+    match stack.get(ComponentType::BUNDLE_CONTENTS) {
+        Some(ComponentValue::BundleContents(items)) => Some((**items).clone()),
+        _ => None,
+    }
+}
+
+/// Writes `items` into `stack`'s bundle component.
+fn set_bundle_contents(stack: &mut ItemStack, items: Vec<ItemStackTemplate>) {
+    stack.set(
+        ComponentType::BUNDLE_CONTENTS,
+        ComponentValue::BundleContents(std::sync::Arc::new(items)),
+    );
+}
+
+/// `BundleItem.overrideStackedOnOther`: the carried bundle takes from (primary) or gives to
+/// (secondary on an empty slot) the clicked slot. Always handled once the bundle has contents.
+#[allow(clippy::too_many_arguments)] // vanilla's parameters plus the split menu
+fn bundle_stacked_on_other(
+    core: &mut MenuCore,
+    logic: &mut dyn MenuLogic,
+    access: &mut Access<'_>,
+    player: &PlayerState,
+    out: &mut MenuOutput,
+    index: usize,
+    slot: &Slot,
+    button: i32,
+) -> bool {
+    let Some(contents) = bundle_contents(&core.carried) else {
+        return false;
+    };
+    let Some(other) = access.stack(slot) else {
+        out.refused_locked = true;
+        return false;
+    };
+    let mut contents = MutableBundle::from_contents(&contents);
+    let primary = button == 0;
+    if primary && !other.is_empty() {
+        let max = contents.max_insertable(&other);
+        let mut taken = safe_take(core, logic, access, player, out, index, other.count(), max);
+        contents.try_insert(&mut taken);
+        // Vanilla plays the insert (or insert-fail) sound here; the menu has no sound outbox.
+        set_bundle_contents(&mut core.carried, contents.to_contents());
+        access.set_changed(slot);
+        access.local_changed = true;
+        true
+    } else if !primary && other.is_empty() {
+        if let Some(removed) = contents.remove_one() {
+            let mut remainder = safe_insert(access, slot, removed, i32::MAX, out);
+            contents.try_insert(&mut remainder);
+        }
+        set_bundle_contents(&mut core.carried, contents.to_contents());
+        access.set_changed(slot);
+        access.local_changed = true;
+        true
+    } else {
+        false
+    }
+}
+
+/// `BundleItem.overrideOtherStackedOnMe`: the bundle in the slot takes the carried stack
+/// (primary) or gives one stack back to the carried stack (secondary on an empty carried
+/// stack).
+#[allow(clippy::too_many_arguments)] // vanilla's parameters plus the split menu
+fn bundle_other_stacked_on_me(
+    core: &mut MenuCore,
+    access: &mut Access<'_>,
+    player: &PlayerState,
+    slot: &Slot,
+    clicked: &ItemStack,
+    button: i32,
+) -> bool {
+    let primary = button == 0;
+    if primary && core.carried.is_empty() {
+        // `toggleSelectedItem(self, -1)`: the selected item is not modelled.
+        return false;
+    }
+    let Some(contents) = bundle_contents(clicked) else {
+        return false;
+    };
+    let mut clicked = clicked.clone();
+    let mut contents = MutableBundle::from_contents(&contents);
+    if primary && !core.carried.is_empty() {
+        if slot.allow_modification(&clicked, player) {
+            contents.try_insert(&mut core.carried);
+            // Vanilla plays the insert (or insert-fail) sound here.
+        }
+        set_bundle_contents(&mut clicked, contents.to_contents());
+        access.put(slot, clicked);
+        access.set_changed(slot);
+        access.local_changed = true;
+        true
+    } else if !primary && core.carried.is_empty() {
+        if slot.allow_modification(&clicked, player)
+            && let Some(removed) = contents.remove_one()
+        {
+            core.carried = removed;
+        }
+        set_bundle_contents(&mut clicked, contents.to_contents());
+        access.put(slot, clicked);
+        access.set_changed(slot);
+        access.local_changed = true;
+        true
+    } else {
+        // `toggleSelectedItem(self, -1)` in the other cases: not modelled.
+        false
     }
 }
 
