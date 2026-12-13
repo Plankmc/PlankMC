@@ -26,6 +26,7 @@ mod help;
 mod kick;
 mod kill;
 mod list;
+pub(super) mod lockstep;
 mod me;
 mod msg;
 mod op;

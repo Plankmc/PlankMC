@@ -1064,6 +1064,17 @@ scenarios and results); any scenario where they differ must stay in real time.
 Usage details: `crates/plank-worldlab/README.md`. The crate's Docker integration tests run with
 `cargo nextest run -p plank-worldlab --features docker`.
 
+### Lockstep mode (`worldlab mobs --lockstep`)
+
+`worldlab mobs --scenario S --lockstep [--seed N] [--ticks T]` is the deterministic per-tick
+differential of ADR 0029: no clients, the scenario's setup, `T` stepped ticks, one record per
+entity per tick on each server, and the first divergence (tick, entity, field, with the records
+around it) in `lockstep/report.md`. It needs Docker for Paper like the other modes and is one
+Paper plus one Plank, so it is not sharded; `--server paper|plank` and `--compare-only` split it
+anyway. Plank runs with `ServerSettings::lockstep` set (the test-only `/lockstep` command,
+off by default). `--count-draws` prints the reference's level and entity random draws by caller
+to find a missing or extra draw.
+
 ## Worlds (M3)
 
 Anvil storage is tested at four levels: golden parity against committed Paper data (no Docker),

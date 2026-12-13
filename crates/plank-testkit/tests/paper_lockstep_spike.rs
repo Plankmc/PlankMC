@@ -174,10 +174,10 @@ fn parse(text: &str) -> Dump {
         };
         let Some(label) = parts.next() else { continue };
         let mut fields = BTreeMap::new();
-        if label != "#streams" {
-            if let Some(kind) = parts.next() {
-                fields.insert("type".to_owned(), kind.to_owned());
-            }
+        if label != "#streams"
+            && let Some(kind) = parts.next()
+        {
+            fields.insert("type".to_owned(), kind.to_owned());
         }
         for part in parts {
             if let Some((k, v)) = part.split_once('=') {
@@ -308,25 +308,22 @@ fn plank_pasture_dump(seed: i64, trace: Option<(usize, &str)>) -> String {
     for i in 0..6 {
         let id = plank_game::lockstep::spawn_like_plugin(&mut world, "minecraft:cow", at(slot));
         slot += 1;
-        if i < 2 {
-            if let Some(entity) = world.context().entities.get_mut(id) {
-                if let EntityKind::Mob(mob) = &mut entity.kind {
-                    if let Some(ageable) = &mut mob.mob.ageable {
-                        ageable.in_love = 600;
-                    }
-                }
-            }
+        if i < 2
+            && let Some(entity) = world.context().entities.get_mut(id)
+            && let EntityKind::Mob(mob) = &mut entity.kind
+            && let Some(ageable) = &mut mob.mob.ageable
+        {
+            ageable.in_love = 600;
         }
     }
     for i in 0..4 {
         let id = plank_game::lockstep::spawn_like_plugin(&mut world, "minecraft:chicken", at(slot));
         slot += 1;
-        if let Some(entity) = world.context().entities.get_mut(id) {
-            if let EntityKind::Mob(mob) = &mut entity.kind {
-                if let Species::Chicken(data) = &mut mob.species {
-                    data.egg_time = 200 + 700 * i;
-                }
-            }
+        if let Some(entity) = world.context().entities.get_mut(id)
+            && let EntityKind::Mob(mob) = &mut entity.kind
+            && let Species::Chicken(data) = &mut mob.species
+        {
+            data.egg_time = 200 + 700 * i;
         }
     }
     for _ in 0..2 {
@@ -341,16 +338,16 @@ fn plank_pasture_dump(seed: i64, trace: Option<(usize, &str)>) -> String {
     extension.snapshot(&world);
     for record in 1..=TICKS {
         world.step(1);
-        if let Some((at, label)) = trace {
-            if (at.saturating_sub(3)..=at).contains(&record) {
-                let mut labels = BTreeMap::new();
-                for entity in world.context_ref().entities.iter() {
-                    if let Some(l) = extension.label_of(entity.base.id) {
-                        labels.insert(entity.base.id, l);
-                    }
+        if let Some((at, label)) = trace
+            && (at.saturating_sub(3)..=at).contains(&record)
+        {
+            let mut labels = BTreeMap::new();
+            for entity in world.context_ref().entities.iter() {
+                if let Some(l) = extension.label_of(entity.base.id) {
+                    labels.insert(entity.base.id, l);
                 }
-                plank_trace_ai(&world, record, &labels, label);
             }
+            plank_trace_ai(&world, record, &labels, label);
         }
     }
     extension.text()

@@ -32,6 +32,7 @@ mod level;
 mod level_tick;
 mod levels;
 pub mod light;
+mod lockstep;
 mod packet_limiter;
 mod player;
 mod player_data;
@@ -411,6 +412,8 @@ pub(crate) struct ServerState {
     /// Custom boss bars (`/bossbar`), keyed by identifier.
     custom_bossbars:
         std::collections::BTreeMap<String, plank_game::entity::boss_bar::CustomBossBar>,
+    /// Lockstep test mode (ADR 0029): `Some` only when `ServerSettings::lockstep` is set.
+    lockstep: Option<lockstep::Mode>,
 }
 
 impl ServerState {
@@ -445,6 +448,7 @@ impl ServerState {
             features,
         } = setup;
         let tuning = settings.storage;
+        let lockstep = settings.lockstep.clone().map(lockstep::Mode::new);
         let world_seed = info.seed;
         // The root `scoreboard.dat` is global, not per level: read it before the world moves
         // the info.
@@ -484,7 +488,7 @@ impl ServerState {
             tick_count: 0,
             started: Instant::now(),
             tick_times: TickTimes::default(),
-            commands: Arc::new(commands::CommandRegistry::vanilla()),
+            commands: Arc::new(commands::CommandRegistry::vanilla_with(lockstep.is_some())),
             command_players: FxHashMap::default(),
             pending_commands: commands::dispatch::PendingCommands::default(),
             admin,
@@ -509,6 +513,7 @@ impl ServerState {
             channels,
             scoreboard,
             custom_bossbars: std::collections::BTreeMap::new(),
+            lockstep,
         };
         // M12: the other levels the world stores, in vanilla's order.
         for (level, generator) in other_levels {
@@ -1451,6 +1456,7 @@ impl ServerState {
                 game_time: self.game_time(),
                 moon_brightness: environment.moon_brightness,
             });
+        self.lockstep_tick_start();
         let ctx = ChunkCtx {
             storage: self.storage.as_ref(),
             generator: self.world.generator.as_ref(),
@@ -1568,6 +1574,7 @@ impl ServerState {
         // next tick's broadcast.
         let work = self.block_changes.context.events.take_light_work();
         light::pass(&mut self.world.chunks, work);
+        self.lockstep_tick_end(runs);
     }
 
     /// Kicks joins that waited longer than `player_load_timeout_ticks` for their data. Their
