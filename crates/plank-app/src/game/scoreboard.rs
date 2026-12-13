@@ -355,7 +355,7 @@ pub(crate) fn write_board(board: &Scoreboard) -> plank_nbt::Compound {
                     .with("Objective", objective.to_owned())
                     .with_optional(
                         "DisplayName",
-                        score.display_name.as_ref().map(|text| to_nbt(text)),
+                        score.display_name.as_ref().map(to_nbt),
                     )
                     .with_optional(
                         "NumberFormat",

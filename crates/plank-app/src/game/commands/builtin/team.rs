@@ -276,6 +276,10 @@ fn team_join_command(
     Ok(count.into())
 }
 
+#[allow(
+    clippy::unnecessary_wraps,
+    reason = "every command executor returns the same outcome type"
+)]
 fn team_leave_command(
     exec: &mut Exec<'_>,
     members: &[crate::game::commands::arguments::world::PlayerView],

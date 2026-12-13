@@ -375,13 +375,16 @@ pub struct Objective {
     pub number_format: Option<NumberFormat>,
 }
 
+/// Reads a criterion's value for a score holder. The statistics module provides these.
+pub type CriterionReader = fn(&dyn CriterionContext, &str) -> Option<i32>;
+
 /// A criterion's registration.
 #[derive(Debug, Clone, Copy)]
 pub struct Criterion {
     /// Whether its scores may only be changed by the server (`ObjectiveCriteria.readOnly`).
     pub read_only: bool,
     /// The stat reader, when the criterion reads a value from the server.
-    pub reader: Option<fn(&dyn CriterionContext, &str) -> Option<i32>>,
+    pub reader: Option<CriterionReader>,
 }
 
 /// What a stat-based criterion reads from. The statistics module implements it.
@@ -431,7 +434,7 @@ impl Criteria {
         &mut self,
         name: &str,
         read_only: bool,
-        reader: fn(&dyn CriterionContext, &str) -> Option<i32>,
+        reader: CriterionReader,
     ) {
         self.register(
             name,

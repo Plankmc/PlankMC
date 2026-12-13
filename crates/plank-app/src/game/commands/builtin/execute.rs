@@ -1,7 +1,7 @@
 //! `/execute` (level 2; vanilla `ExecuteCommand`), the part M12 needs to run commands in
-//! other levels: `run`, `as`, `at`, `positioned`, `rotated` and `in`. The conditionals (`if`,
-//! `unless`), `store`, `facing`, `align`, `anchored`, `summon`, `on` and `positioned over`
-//! are not there yet, so they are missing from the tree too.
+//! other levels: `run`, `as`, `at`, `positioned`, `rotated`, `anchored` and `in`. The
+//! conditionals (`if`, `unless`), `store`, `facing`, `align`, `summon`, `on` and `positioned
+//! over` are not there yet, so they are missing from the tree too.
 //!
 //! Every subcommand is a Brigadier redirect back to the `execute` node, as in vanilla's tree,
 //! and `run` redirects to the root. The redirects that depend on the game (`as`, `at` and the
@@ -30,8 +30,8 @@ use plank_types::Vec3;
 
 use crate::game::commands::arguments::world::CommandWorld;
 use crate::game::commands::arguments::{
-    Coordinates, DimensionArgument, DimensionId, EntityArgument, EntitySelector, RotationArgument,
-    Vec3Argument,
+    Coordinates, DimensionArgument, DimensionId, EntityAnchorArgument, EntityArgument,
+    EntitySelector, RotationArgument, Vec3Argument,
 };
 use crate::game::commands::world_impl::StateWorld;
 use crate::game::commands::{Anchor, BuilderExt, CommandRegistry, CommandSource, Context, Exec};
@@ -157,6 +157,14 @@ pub(super) fn register(registry: &mut CommandRegistry) {
             }),
         )
         .then(literal("as").then(fork_targets(registry, execute, rotated_as)));
+    let anchored = literal("anchored").then(
+        argument("anchor", EntityAnchorArgument).redirect_game(registry, execute, |context, _| {
+            let anchor = *context.argument::<Anchor>("anchor")?;
+            let mut source = context.source().clone();
+            source.anchor = anchor;
+            Ok(source)
+        }),
+    );
     let in_ = literal("in").then(argument("dimension", DimensionArgument).redirect_game(
         registry,
         execute,
@@ -178,6 +186,7 @@ pub(super) fn register(registry: &mut CommandRegistry) {
             .then(at)
             .then(positioned)
             .then(rotated)
+            .then(anchored)
             .then(in_),
     );
 }

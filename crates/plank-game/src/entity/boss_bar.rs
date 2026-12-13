@@ -469,6 +469,10 @@ impl CustomBossBar {
     }
 
     /// The progress the event broadcasts, in `[0, 1]`.
+    #[allow(
+        clippy::cast_precision_loss,
+        reason = "vanilla computes the progress as a float"
+    )]
     pub fn progress(&self) -> f32 {
         if self.max <= 0 {
             0.0

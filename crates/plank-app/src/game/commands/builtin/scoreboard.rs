@@ -327,6 +327,10 @@ fn display_set(exec: &mut Exec<'_>, slot: &str, objective: Option<&str>) -> Comm
     Ok(1.into())
 }
 
+#[allow(
+    clippy::unnecessary_wraps,
+    reason = "every command executor returns the same outcome type"
+)]
 fn objective_list(exec: &mut Exec<'_>) -> CommandOutcome {
     let names: Vec<TextComponent> = {
         let board = &exec.state().scoreboard.board;
@@ -358,6 +362,10 @@ fn objective_list(exec: &mut Exec<'_>) -> CommandOutcome {
 // players
 // =============================================================================================
 
+#[allow(
+    clippy::too_many_lines,
+    reason = "the whole /scoreboard players tree in one builder"
+)]
 fn players_tree(
     registry: &mut CommandRegistry,
 ) -> plank_brigadier::ArgumentBuilder<crate::game::commands::CommandSource> {
@@ -403,7 +411,7 @@ fn players_tree(
                 argument("objective", word())
                     .runs(registry, |context, exec| {
                         let objective = context.argument::<String>("objective")?.clone();
-                        reset_scores(context, exec, Some(objective))
+                        reset_scores(context, exec, Some(&objective))
                     }),
             ),
     );
@@ -555,20 +563,22 @@ fn score_command(
 fn reset_scores(
     context: &Context,
     exec: &mut Exec<'_>,
-    objective: Option<String>,
+    objective: Option<&str>,
 ) -> CommandOutcome {
     let targets = players(context, exec, "targets")?;
-    if let Some(objective) = &objective {
+    if let Some(objective) = objective {
         require_objective(exec.state(), objective)?;
     }
     for target in &targets {
-        let reset = match &objective {
-            Some(objective) => exec
+        let reset = match objective {
+            Some(objective) => match exec
                 .state()
                 .scoreboard_change()
                 .remove_score(objective, &target.name)
-                .map(|_| vec![objective.clone()])
-                .unwrap_or_default(),
+            {
+                Some(_) => vec![objective.to_owned()],
+                None => Vec::new(),
+            },
             None => exec.state().scoreboard_change().reset_scores(&target.name),
         };
         for objective in reset {
@@ -579,7 +589,7 @@ fn reset_scores(
         }
     }
     let count = i32::try_from(targets.len()).unwrap_or(i32::MAX);
-    let key = match &objective {
+    let key = match objective {
         Some(_) => "commands.scoreboard.players.reset.specific",
         None => "commands.scoreboard.players.reset.all",
     };
@@ -597,6 +607,10 @@ fn reset_scores(
     Ok(count.into())
 }
 
+#[allow(
+    clippy::too_many_lines,
+    reason = "the whole /scoreboard players operation in one executor"
+)]
 fn operation_run(context: &Context, exec: &mut Exec<'_>) -> CommandOutcome {
     let targets = players(context, exec, "targets")?;
     let objective = context.argument::<String>("objective")?.clone();
@@ -622,8 +636,9 @@ fn operation_run(context: &Context, exec: &mut Exec<'_>) -> CommandOutcome {
         else {
             continue;
         };
+        let previous = score.value;
         score.value = match operation.as_str() {
-            "=" => source,
+            "=" | "><" => source,
             "+=" => score.value.saturating_add(source),
             "-=" => score.value.saturating_sub(source),
             "*=" => score.value.saturating_mul(source),
@@ -645,7 +660,6 @@ fn operation_run(context: &Context, exec: &mut Exec<'_>) -> CommandOutcome {
                 }
                 score.value % source
             }
-            "><" => source,
             "<" => score.value.min(source),
             ">" => score.value.max(source),
             _ => {
@@ -670,7 +684,7 @@ fn operation_run(context: &Context, exec: &mut Exec<'_>) -> CommandOutcome {
                 .scoreboard_change()
                 .score_mut(&source_objective, &source_holder.name)
         {
-            let old = std::mem::replace(&mut source_score.value, value);
+            let old = std::mem::replace(&mut source_score.value, previous);
             exec.state().broadcast_scoreboard(&SetScore {
                 owner: source_holder.name.clone(),
                 objective: source_objective.clone(),
@@ -704,6 +718,10 @@ fn operation_run(context: &Context, exec: &mut Exec<'_>) -> CommandOutcome {
     Ok(count.into())
 }
 
+#[allow(
+    clippy::unnecessary_wraps,
+    reason = "every command executor returns the same outcome type"
+)]
 fn list_scores(exec: &mut Exec<'_>, targets: &[crate::game::commands::arguments::world::PlayerView]) -> CommandOutcome {
     let holders: Vec<String> = if targets.is_empty() {
         let mut holders: Vec<String> = {
@@ -756,7 +774,7 @@ fn list_scores(exec: &mut Exec<'_>, targets: &[crate::game::commands::arguments:
                 entries.push(TextComponent::translatable_with(
                     "commands.scoreboard.players.list.entity.entry",
                     vec![
-                        TextComponent::text(objective.to_owned()).into(),
+                        TextComponent::text(objective.clone()).into(),
                         score.value.into(),
                     ],
                 ));

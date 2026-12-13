@@ -164,7 +164,7 @@ fn play_at(
             "commands.playsound.success.multiple",
             vec![
                 TextComponent::text(sound).into(),
-                i32::try_from(played).unwrap_or(i32::MAX).into(),
+                played.into(),
             ],
         ),
     };

@@ -27,6 +27,7 @@ use crate::game::commands::{
 /// `Commands.LEVEL_GAMEMASTERS`.
 const LEVEL: u8 = 2;
 
+#[allow(clippy::too_many_lines, reason = "the whole /bossbar tree in one builder")]
 pub(super) fn register(registry: &mut CommandRegistry) {
     let add = literal("add").then(
         argument("id", IdentifierArgument).then(
@@ -214,6 +215,10 @@ fn remove(exec: &mut Exec<'_>, id: &str) -> CommandOutcome {
     Ok(1.into())
 }
 
+#[allow(
+    clippy::unnecessary_wraps,
+    reason = "every command executor returns the same outcome type"
+)]
 fn list(exec: &mut Exec<'_>) -> CommandOutcome {
     let ids: Vec<String> = exec.state().custom_bossbars.keys().cloned().collect();
     if ids.is_empty() {
@@ -486,6 +491,10 @@ fn join_names(targets: &[crate::game::commands::arguments::world::PlayerView]) -
 }
 
 /// Sends what the bar queued, puts it back and reports `message`.
+#[allow(
+    clippy::unnecessary_wraps,
+    reason = "every command executor returns the same outcome type"
+)]
 fn finish(
     exec: &mut Exec<'_>,
     id: &str,
