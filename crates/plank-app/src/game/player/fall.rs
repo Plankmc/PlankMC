@@ -51,9 +51,13 @@ impl ServerState {
                 step.pitch,
             );
         }
-        for (from, to, was_on_ground, on_ground) in moves {
+        for (from, to, was_on_ground, on_ground, moved_upwards) in moves {
             self.move_exhaustion(connection, from, to, was_on_ground, on_ground);
             self.check_fall_damage(connection, to.y - from.y, on_ground);
+            // `handleMovePlayer`: any upward move (a jump, a climb) resets the fall distance.
+            if moved_upwards && let Some(player) = self.players.get_mut(&connection) {
+                player.living_mut().fall_distance = 0.0;
+            }
             if on_ground {
                 self.try_reset_impulse(connection);
             }

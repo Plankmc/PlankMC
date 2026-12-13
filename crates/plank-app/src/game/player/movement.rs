@@ -551,7 +551,7 @@ impl Player {
             self.movement
                 .vitals
                 .fall_moves
-                .push((start, self.pos, was_on_ground, on_ground));
+                .push((start, self.pos, was_on_ground, on_ground, false));
             return;
         }
 
@@ -576,7 +576,7 @@ impl Player {
         // M10 D25: the accepted move's segment, for the fall check and the contact pass.
         self.movement
             .vitals
-            .record_move(start, self.pos, was_on_ground, on_ground);
+            .record_move(start, self.pos, was_on_ground, on_ground, delta.y > 0.0);
         self.update_chunk_center(settings);
         self.movement.last_good = self.pos;
     }
@@ -846,7 +846,8 @@ impl Player {
             moved: Vec3::ZERO,
             emission_motion: Vec3::ZERO,
         };
-        physics::travel(&world, &input, &mut state);
+        // `handleOnClimbable`: the travel on a climbable block resets the fall distance.
+        let fall_reset = physics::travel(&world, &input, &mut state);
         if emit && !self.is_spectator() {
             self.movement_emission(
                 &world,
@@ -861,6 +862,9 @@ impl Player {
             pos.y + state.moved.y,
             pos.z + state.moved.z,
         );
+        if fall_reset {
+            self.living.fall_distance = 0.0;
+        }
         if state.stop_fall_flying {
             self.living.fall_flying = false;
         }

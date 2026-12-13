@@ -1032,10 +1032,11 @@ pub fn check_fall(
     }
 }
 
-/// `LivingEntity.calculateFallDamage`: `floor((distance − safe_fall_distance) × multiplier ×
+/// `LivingEntity.calculateFallDamage`: `floor((distance + 1e-6 − safe_fall_distance) × multiplier ×
 /// fall_damage_multiplier)` (S13: 23.5 onto stone is 20), 0 at or below the safe distance.
 pub fn fall_damage(fall: &FallDamage, safe_fall_distance: f64, attribute_multiplier: f64) -> i32 {
-    let over = fall.distance - safe_fall_distance;
+    // `calculateFallPower`: a 1e-6 epsilon, so a 4-block fall that sums to 3.9999999 still hurts.
+    let over = fall.distance + 1.0E-6 - safe_fall_distance;
     if over <= 0.0 {
         return 0;
     }

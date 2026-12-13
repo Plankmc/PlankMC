@@ -15,7 +15,7 @@
 //!
 //! Left out (each changes nothing a client can observe in M10): the sneaking back-off from
 //! edges (`maybeBackOffFromEdge`; the client already backed off), step sounds and game events
-//! of these moves, the fall-distance resets of the travel (ladders, the 8-block ray), the
+//! of these moves, the 8-block ray's fall-distance reset, the
 //! swimming pose's travel and riptide.
 //!
 //! M10b (design B31, §7 Q1): a gliding player travels as `travelFallFlying` ([`travel`]): the
@@ -627,6 +627,8 @@ struct PlayerBody<'a> {
     aabb: Aabb,
     context: CollisionContext,
     move_input: MoveInput,
+    /// `handleOnClimbable` reset the fall distance during the travel.
+    fall_reset: bool,
 }
 
 impl TravelBody for PlayerBody<'_> {
@@ -668,6 +670,10 @@ impl TravelBody for PlayerBody<'_> {
         )
     }
 
+    fn reset_fall_distance(&mut self) {
+        self.fall_reset = true;
+    }
+
     /// The fixed box moved by the clipped movement, then by the motion and 0.6 up less the
     /// movement's height.
     fn out_of_fluid_probe(
@@ -694,13 +700,17 @@ impl TravelBody for PlayerBody<'_> {
 
 /// One tick of `Player.travel` with no input on the server: the domain's
 /// [`travel::travel`] with the player's fixed body and no drive.
-pub(super) fn travel(world: &dyn BlockWorld, input: &TravelInput, state: &mut TravelState) {
+///
+/// Returns whether the travel reset the fall distance (`handleOnClimbable`, on a climbable
+/// block).
+pub(super) fn travel(world: &dyn BlockWorld, input: &TravelInput, state: &mut TravelState) -> bool {
     let mut body = PlayerBody {
         world,
         pos: input.pos,
         aabb: input.aabb,
         context: input.context,
         move_input: input.move_input,
+        fall_reset: false,
     };
     let domain = travel::TravelInput {
         gravity: input.gravity,
@@ -733,6 +743,7 @@ pub(super) fn travel(world: &dyn BlockWorld, input: &TravelInput, state: &mut Tr
         dolphin_swim: None,
     };
     travel::travel(&mut body, &domain, state);
+    body.fall_reset
 }
 
 /// The fluids the player at `facts` is in (`updateInWaterStateAndDoFluidPushing`'s heights,
