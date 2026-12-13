@@ -103,6 +103,10 @@ mod enabled {
     /// The output file, opened once per process (`None` when it could not be opened).
     static SINK: OnceLock<Option<Mutex<FrameWriter>>> = OnceLock::new();
 
+    #[allow(
+        clippy::print_stderr,
+        reason = "the tap tells the operator where its frames go"
+    )]
     fn sink() -> Option<&'static Mutex<FrameWriter>> {
         SINK.get_or_init(|| {
             let dir = super::directory();
