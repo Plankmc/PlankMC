@@ -23,11 +23,11 @@
 use plank_types::{BlockPos, GameMode, Vec3};
 
 use crate::blocks::families::state::{self, get_bool, get_dir};
+use crate::blocks::respawn_anchor::bad_respawn_point_explosion;
+use crate::blocks::sign::play_block_sound;
 use crate::entity::EntityKind;
 use crate::entity::mob::anger;
 use crate::entity::mob::species::Species;
-use crate::blocks::respawn_anchor::bad_respawn_point_explosion;
-use crate::blocks::sign::play_block_sound;
 use crate::interaction::place_context::Hit;
 use crate::interaction::use_on::{
     InteractionResult, SwingSource, UseContext, UseOutcome, UseReply,
@@ -406,7 +406,8 @@ mod tests {
             ..Environment::default()
         });
         let ty = crate::entity::types::type_id("minecraft:zombie").unwrap();
-        let mut zombie = crate::entity::mob::spawn::create(&mut world, ty, Vec3::new(0.5, 0.0, 0.5));
+        let mut zombie =
+            crate::entity::mob::spawn::create(&mut world, ty, Vec3::new(0.5, 0.0, 0.5));
         crate::entity::mob::spawn::sync_data(&mut zombie);
         crate::entity::add_fresh_entity(&mut world, zombie);
         let near = Vec3::new(1.5, 0.0, 0.5);

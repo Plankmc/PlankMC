@@ -1172,14 +1172,30 @@ fn sleeping_in_a_bed_skips_the_night_and_wakes_everyone() {
 
     let feet = state.players.get(&1).unwrap().pos();
     #[allow(clippy::cast_possible_truncation, reason = "test coordinates")]
-    let (x, y, z) = (feet.x.floor() as i32, feet.y.floor() as i32, feet.z.floor() as i32);
+    let (x, y, z) = (
+        feet.x.floor() as i32,
+        feet.y.floor() as i32,
+        feet.z.floor() as i32,
+    );
     let foot_pos = BlockPos::new(x, y, z);
     let head_pos = BlockPos::new(x, y, z + 1);
     let bed = plank_data::blocks::block("minecraft:red_bed").unwrap();
-    let foot = bed.state_with(&[("facing", "south"), ("part", "foot")]).unwrap();
-    let head = bed.state_with(&[("facing", "south"), ("part", "head")]).unwrap();
-    assert!(state.level_blocks().set_block_default(foot_pos, foot, UpdateFlags::ALL));
-    assert!(state.level_blocks().set_block_default(head_pos, head, UpdateFlags::ALL));
+    let foot = bed
+        .state_with(&[("facing", "south"), ("part", "foot")])
+        .unwrap();
+    let head = bed
+        .state_with(&[("facing", "south"), ("part", "head")])
+        .unwrap();
+    assert!(
+        state
+            .level_blocks()
+            .set_block_default(foot_pos, foot, UpdateFlags::ALL)
+    );
+    assert!(
+        state
+            .level_blocks()
+            .set_block_default(head_pos, head, UpdateFlags::ALL)
+    );
 
     let hit = plank_protocol::types::BlockHitResult {
         pos: foot_pos,
@@ -1203,7 +1219,10 @@ fn sleeping_in_a_bed_skips_the_night_and_wakes_everyone() {
     assert_eq!(sleep.pos, head_pos);
     // Starting to sleep restarts the time since rest (the phantom spawner's insomnia).
     assert_eq!(state.players.get(&1).unwrap().time_since_rest(), 0);
-    assert!(block_state::get_bool(state.level_blocks().state(head_pos), "occupied"));
+    assert!(block_state::get_bool(
+        state.level_blocks().state(head_pos),
+        "occupied"
+    ));
 
     // 100 sleeping ticks make the player deep asleep; the next tick's level check skips the
     // night and wakes it.
@@ -1240,7 +1259,10 @@ fn sleeping_in_a_bed_skips_the_night_and_wakes_everyone() {
         .unwrap()
         .total_ticks;
     assert_eq!(morning.rem_euclid(24_000), 0);
-    assert!(!block_state::get_bool(state.level_blocks().state(head_pos), "occupied"));
+    assert!(!block_state::get_bool(
+        state.level_blocks().state(head_pos),
+        "occupied"
+    ));
 
     // Waking by leaving the bed, by damage and by the bed breaking.
     let click = |state: &mut ServerState| {
@@ -1286,7 +1308,10 @@ fn sleeping_in_a_bed_skips_the_night_and_wakes_everyone() {
         Instant::now(),
     );
     assert!(state.players.get(&1).unwrap().sleeping().is_none());
-    assert!(!block_state::get_bool(state.level_blocks().state(head_pos), "occupied"));
+    assert!(!block_state::get_bool(
+        state.level_blocks().state(head_pos),
+        "occupied"
+    ));
 
     night_again(&mut state);
     click(&mut state);
@@ -1301,7 +1326,11 @@ fn sleeping_in_a_bed_skips_the_night_and_wakes_everyone() {
     night_again(&mut state);
     click(&mut state);
     assert!(state.players.get(&1).unwrap().sleeping().is_some());
-    assert!(state.level_blocks().set_block_default(head_pos, 0, UpdateFlags::ALL));
+    assert!(
+        state
+            .level_blocks()
+            .set_block_default(head_pos, 0, UpdateFlags::ALL)
+    );
     state.tick(Instant::now());
     assert!(state.players.get(&1).unwrap().sleeping().is_none());
 }

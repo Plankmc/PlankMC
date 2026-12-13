@@ -27,38 +27,36 @@ pub(super) fn register(registry: &mut CommandRegistry) {
         let name = context.argument::<String>("team")?.clone();
         team_add(exec, &name)
     }));
-    let remove = literal("remove").then(argument("team", word()).runs(registry, |context, exec| {
-        let name = context.argument::<String>("team")?.clone();
-        team_remove_command(exec, &name)
-    }));
+    let remove =
+        literal("remove").then(argument("team", word()).runs(registry, |context, exec| {
+            let name = context.argument::<String>("team")?.clone();
+            team_remove_command(exec, &name)
+        }));
     let empty = literal("empty").then(argument("team", word()).runs(registry, |context, exec| {
         let name = context.argument::<String>("team")?.clone();
         team_empty(exec, &name)
     }));
-    let join = literal("join").then(
-        argument("team", word()).then(
-            argument("members", EntityArgument::players()).runs(registry, |context, exec| {
-                let name = context.argument::<String>("team")?.clone();
-                let members = players(context, exec, "members")?;
-                team_join_command(exec, &name, &members)
-            }),
-        ),
-    );
-    let leave = literal("leave").then(
+    let join = literal("join").then(argument("team", word()).then(
         argument("members", EntityArgument::players()).runs(registry, |context, exec| {
+            let name = context.argument::<String>("team")?.clone();
+            let members = players(context, exec, "members")?;
+            team_join_command(exec, &name, &members)
+        }),
+    ));
+    let leave = literal("leave").then(argument("members", EntityArgument::players()).runs(
+        registry,
+        |context, exec| {
             let members = players(context, exec, "members")?;
             team_leave_command(exec, &members)
-        }),
-    );
+        },
+    ));
     let modify = literal("modify").then(argument("team", word()).then(modify_options(registry)));
     let list = literal("list")
         .runs(registry, |_, exec| team_list(exec, None))
-        .then(
-            argument("team", word()).runs(registry, |context, exec| {
-                let name = context.argument::<String>("team")?.clone();
-                team_list(exec, Some(&name))
-            }),
-        );
+        .then(argument("team", word()).runs(registry, |context, exec| {
+            let name = context.argument::<String>("team")?.clone();
+            team_list(exec, Some(&name))
+        }));
 
     registry.register(
         literal("team")
@@ -87,13 +85,14 @@ fn modify_options(
         };
         team_set_color(exec, &name, color)
     }));
-    let friendly_fire = literal("friendlyFire").then(
-        argument("allowed", bool_arg()).runs(registry, |context, exec| {
+    let friendly_fire = literal("friendlyFire").then(argument("allowed", bool_arg()).runs(
+        registry,
+        |context, exec| {
             let name = context.argument::<String>("team")?.clone();
             let allowed = *context.argument::<bool>("allowed")?;
             team_set_friendly_fire(exec, &name, allowed)
-        }),
-    );
+        },
+    ));
     let see_friendly_invisibles = literal("seeFriendlyInvisibles").then(
         argument("allowed", bool_arg()).runs(registry, |context, exec| {
             let name = context.argument::<String>("team")?.clone();
@@ -127,8 +126,8 @@ fn modify_options(
             team_set_death_message_visibility(exec, &name, visibility)
         }),
     );
-    let collision_rule = literal("collisionRule").then(
-        argument("rule", word()).runs(registry, |context, exec| {
+    let collision_rule =
+        literal("collisionRule").then(argument("rule", word()).runs(registry, |context, exec| {
             let name = context.argument::<String>("team")?.clone();
             let rule = context.argument::<String>("rule")?.clone();
             let Some(rule) = CollisionRule::parse(&rule) else {
@@ -138,22 +137,23 @@ fn modify_options(
                 ));
             };
             team_set_collision_rule(exec, &name, rule)
-        }),
-    );
-    let prefix = literal("prefix").then(
-        argument("prefix", ComponentArgument).runs(registry, |context, exec| {
+        }));
+    let prefix = literal("prefix").then(argument("prefix", ComponentArgument).runs(
+        registry,
+        |context, exec| {
             let name = context.argument::<String>("team")?.clone();
             let prefix = resolve(context, exec, "prefix")?;
             team_set_prefix(exec, &name, prefix)
-        }),
-    );
-    let suffix = literal("suffix").then(
-        argument("suffix", ComponentArgument).runs(registry, |context, exec| {
+        },
+    ));
+    let suffix = literal("suffix").then(argument("suffix", ComponentArgument).runs(
+        registry,
+        |context, exec| {
             let name = context.argument::<String>("team")?.clone();
             let suffix = resolve(context, exec, "suffix")?;
             team_set_suffix(exec, &name, suffix)
-        }),
-    );
+        },
+    ));
     let display_name = literal("displayName").then(
         argument("displayName", ComponentArgument).runs(registry, |context, exec| {
             let name = context.argument::<String>("team")?.clone();
@@ -185,13 +185,18 @@ fn resolve(
 fn team_not_found(name: &str) -> plank_brigadier::CommandSyntaxError {
     command_error_key_with(
         "argument.team.notFound",
-        vec![TranslationArg::Component(TextComponent::text(name.to_owned()))],
+        vec![TranslationArg::Component(TextComponent::text(
+            name.to_owned(),
+        ))],
     )
 }
 
 fn team_add(exec: &mut Exec<'_>, name: &str) -> CommandOutcome {
     if exec.state().scoreboard.board.team(name).is_some() {
-        return Err(command_error_key_with("commands.team.add.duplicate", Vec::new()));
+        return Err(command_error_key_with(
+            "commands.team.add.duplicate",
+            Vec::new(),
+        ));
     }
     let team = Team::new(name);
     exec.state().scoreboard_change().add_team(team.clone());
@@ -256,8 +261,7 @@ fn team_join_command(
     for member in &names {
         exec.state().scoreboard_change().join_team(member, name);
     }
-    exec.state()
-        .broadcast_scoreboard(&team_join(name, &names));
+    exec.state().broadcast_scoreboard(&team_join(name, &names));
     let count = i32::try_from(names.len()).unwrap_or(i32::MAX);
     let message = match members {
         [only] => TextComponent::translatable(
@@ -284,7 +288,8 @@ fn team_leave_command(
     exec: &mut Exec<'_>,
     members: &[crate::game::commands::arguments::world::PlayerView],
 ) -> CommandOutcome {
-    let mut by_team: std::collections::BTreeMap<String, Vec<String>> = std::collections::BTreeMap::new();
+    let mut by_team: std::collections::BTreeMap<String, Vec<String>> =
+        std::collections::BTreeMap::new();
     for member in members {
         if let Some(team) = exec.state().scoreboard.board.player_team(&member.name) {
             by_team
@@ -297,8 +302,7 @@ fn team_leave_command(
         for name in names {
             exec.state().scoreboard_change().leave_team(name, team);
         }
-        exec.state()
-            .broadcast_scoreboard(&team_leave(team, names));
+        exec.state().broadcast_scoreboard(&team_leave(team, names));
     }
     let count = i32::try_from(members.len()).unwrap_or(i32::MAX);
     let message = match members {
@@ -543,11 +547,7 @@ fn team_set_death_message_visibility(
     Ok(1.into())
 }
 
-fn team_set_collision_rule(
-    exec: &mut Exec<'_>,
-    name: &str,
-    rule: CollisionRule,
-) -> CommandOutcome {
+fn team_set_collision_rule(exec: &mut Exec<'_>, name: &str, rule: CollisionRule) -> CommandOutcome {
     let packet = {
         let Some(team) = exec.state().scoreboard_change().team_mut(name) else {
             return Err(team_not_found(name));
@@ -585,10 +585,7 @@ fn team_set_prefix(exec: &mut Exec<'_>, name: &str, prefix: TextComponent) -> Co
     };
     exec.state().broadcast_scoreboard(&packet);
     exec.success(
-        TextComponent::translatable(
-            "commands.team.option.prefix.success",
-            vec![prefix],
-        ),
+        TextComponent::translatable("commands.team.option.prefix.success", vec![prefix]),
         true,
     );
     Ok(1.into())
@@ -604,10 +601,7 @@ fn team_set_suffix(exec: &mut Exec<'_>, name: &str, suffix: TextComponent) -> Co
     };
     exec.state().broadcast_scoreboard(&packet);
     exec.success(
-        TextComponent::translatable(
-            "commands.team.option.suffix.success",
-            vec![suffix],
-        ),
+        TextComponent::translatable("commands.team.option.suffix.success", vec![suffix]),
         true,
     );
     Ok(1.into())

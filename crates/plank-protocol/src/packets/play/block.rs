@@ -575,7 +575,9 @@ impl Decode for StopSound {
     fn decode(input: &mut &[u8]) -> Result<Self, DecodeError> {
         let flags = u8::decode(input)?;
         Ok(Self {
-            source: (flags & 1 != 0).then(|| VarInt::decode(input)).transpose()?,
+            source: (flags & 1 != 0)
+                .then(|| VarInt::decode(input))
+                .transpose()?,
             sound: (flags & 2 != 0)
                 .then(|| SoundEventRef::decode(input))
                 .transpose()?,
@@ -611,7 +613,13 @@ mod tests {
             sound: Some(SoundEventRef::Registry(3)),
         };
         assert_eq!(round_trip(&packet), [3, 4, 4]);
-        assert_eq!(round_trip(&StopSound { source: None, sound: None }), [0]);
+        assert_eq!(
+            round_trip(&StopSound {
+                source: None,
+                sound: None
+            }),
+            [0]
+        );
         let direct = StopSound {
             source: None,
             sound: Some(SoundEventRef::Direct {

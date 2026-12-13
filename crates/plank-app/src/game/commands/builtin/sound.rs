@@ -9,8 +9,8 @@ use plank_brigadier::{Requirement, argument, literal};
 use plank_protocol::packets::play::block::{sound_coord, sound_source};
 use plank_protocol::packets::play::{Sound, SoundEventRef, StopSound};
 use plank_protocol::types::VarInt;
-use plank_types::Vec3;
 use plank_types::TextComponent;
+use plank_types::Vec3;
 
 use super::admin_common::players;
 use crate::game::commands::arguments::{Coordinates, EntityArgument, Vec3Argument};
@@ -48,17 +48,18 @@ pub(crate) const SOURCES: [&str; 11] = [
 
 fn sound_ref(name: &str) -> Option<SoundEventRef> {
     let registry = plank_data::registry::static_registry("minecraft:sound_event")?;
-    registry.id_of(name).and_then(|id| i32::try_from(id).ok()).map(SoundEventRef::Registry)
+    registry
+        .id_of(name)
+        .and_then(|id| i32::try_from(id).ok())
+        .map(SoundEventRef::Registry)
 }
 
 pub(super) fn register(registry: &mut CommandRegistry) {
-    let min_volume = argument("minVolume", float_range(0.0, 1.0)).runs(
-        registry,
-        |context, exec| {
+    let min_volume =
+        argument("minVolume", float_range(0.0, 1.0)).runs(registry, |context, exec| {
             let min_volume = *context.argument::<f32>("minVolume")?;
             play(context, exec, min_volume)
-        },
-    );
+        });
     let pitch = argument("pitch", float_range(0.5, 2.0)).runs(registry, |context, exec| {
         let pitch = *context.argument::<f32>("pitch")?;
         play_at(context, exec, None, 1.0, pitch, 1.0)
@@ -81,10 +82,7 @@ pub(super) fn register(registry: &mut CommandRegistry) {
         .then(min_volume);
     let playsound = literal("playsound")
         .requires(Requirement::Level(LEVEL))
-        .then(
-            argument("sound", word())
-                .then(argument("source", word()).then(target)),
-        );
+        .then(argument("sound", word()).then(argument("source", word()).then(target)));
 
     let stopsound_sound = argument("sound", word()).runs(registry, |context, exec| {
         let sound = context.argument::<String>("sound")?.clone();
@@ -95,9 +93,7 @@ pub(super) fn register(registry: &mut CommandRegistry) {
         .then(stopsound_sound);
     let stopsound = literal("stopsound")
         .requires(Requirement::Level(LEVEL))
-        .then(
-            argument("targets", EntityArgument::players()).then(stopsound_source),
-        );
+        .then(argument("targets", EntityArgument::players()).then(stopsound_source));
 
     registry.register(playsound);
     registry.register(stopsound);
@@ -162,10 +158,7 @@ fn play_at(
         ),
         _ => TextComponent::translatable_with(
             "commands.playsound.success.multiple",
-            vec![
-                TextComponent::text(sound).into(),
-                played.into(),
-            ],
+            vec![TextComponent::text(sound).into(), played.into()],
         ),
     };
     exec.success(message, true);
@@ -177,9 +170,9 @@ fn stop(context: &Context, exec: &mut Exec<'_>, sound: Option<String>) -> Comman
         .argument::<String>("source")
         .ok()
         .map(|name| {
-            self::source(name).map(VarInt).ok_or_else(|| {
-                command_error_key_with("argument.sound_source.invalid", Vec::new())
-            })
+            self::source(name)
+                .map(VarInt)
+                .ok_or_else(|| command_error_key_with("argument.sound_source.invalid", Vec::new()))
         })
         .transpose()?;
     let sound = sound
@@ -219,10 +212,9 @@ fn stop(context: &Context, exec: &mut Exec<'_>, sound: Option<String>) -> Comman
             "commands.stopsound.success.sourceless.sound",
             vec![TextComponent::text(name.clone())],
         ),
-        (None, None) => TextComponent::translatable(
-            "commands.stopsound.success.sourceless.any",
-            Vec::new(),
-        ),
+        (None, None) => {
+            TextComponent::translatable("commands.stopsound.success.sourceless.any", Vec::new())
+        }
     };
     exec.success(message, true);
     Ok(i32::try_from(targets.len()).unwrap_or(i32::MAX).into())

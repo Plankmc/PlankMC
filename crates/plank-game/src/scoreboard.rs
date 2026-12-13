@@ -404,8 +404,20 @@ impl Criteria {
     /// writable; the rest are read-only and wait for their reader.
     pub fn vanilla() -> Self {
         let mut criteria = Self::default();
-        criteria.register("dummy", Criterion { read_only: false, reader: None });
-        criteria.register("trigger", Criterion { read_only: false, reader: None });
+        criteria.register(
+            "dummy",
+            Criterion {
+                read_only: false,
+                reader: None,
+            },
+        );
+        criteria.register(
+            "trigger",
+            Criterion {
+                read_only: false,
+                reader: None,
+            },
+        );
         for name in [
             "health",
             "food",
@@ -417,7 +429,13 @@ impl Criteria {
             "playerKillCount",
             "totalKillCount",
         ] {
-            criteria.register(name, Criterion { read_only: true, reader: None });
+            criteria.register(
+                name,
+                Criterion {
+                    read_only: true,
+                    reader: None,
+                },
+            );
         }
         criteria
     }
@@ -430,12 +448,7 @@ impl Criteria {
     /// Registers a stat-based criterion: its name, whether it is read-only, and the reader
     /// that resolves its value from a [`CriterionContext`]. This is the hook the statistics
     /// module uses.
-    pub fn register_reader(
-        &mut self,
-        name: &str,
-        read_only: bool,
-        reader: CriterionReader,
-    ) {
+    pub fn register_reader(&mut self, name: &str, read_only: bool, reader: CriterionReader) {
         self.register(
             name,
             Criterion {
@@ -666,7 +679,9 @@ impl Scoreboard {
 
     /// The team `player` belongs to (`Scoreboard.getPlayersTeam`).
     pub fn player_team(&self, player: &str) -> Option<&Team> {
-        self.teams.values().find(|team| team.players.contains(player))
+        self.teams
+            .values()
+            .find(|team| team.players.contains(player))
     }
 
     /// Adds `player` to `team` (`Scoreboard.addPlayerToTeam`), removing it from its previous
@@ -791,7 +806,10 @@ mod tests {
         board.add_team(Team::new("red"));
         board.join_team("Alex", "red");
         board.join_team("Steve", "red");
-        assert!(board.can_hurt("Alex", "Steve"), "friendly fire is on by default");
+        assert!(
+            board.can_hurt("Alex", "Steve"),
+            "friendly fire is on by default"
+        );
         board.team_mut("red").unwrap().friendly_fire = false;
         assert!(!board.can_hurt("Alex", "Steve"));
         assert!(board.can_hurt("Alex", "Herobrine"));

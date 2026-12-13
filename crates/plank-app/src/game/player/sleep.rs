@@ -12,12 +12,12 @@
 //! rule) and have slept long enough: the overworld clock moves to the `wake_up_from_sleep`
 //! marker, the weather cycle resets when it rains and every sleeper wakes.
 
+use bytes::Bytes;
 use plank_game::blocks::families::state;
 use plank_game::entity::players::SleepInfo;
 use plank_game::living::respawn::bed_rule;
 use plank_game::world::BlockWorld;
 use plank_game::world::flags::UpdateFlags;
-use bytes::Bytes;
 use plank_ports::ConnectionId;
 use plank_protocol::encode_packet;
 use plank_protocol::packets::play::entity::animate_action;
@@ -140,9 +140,9 @@ impl ServerState {
             .unwrap_or(100);
         // The bed may have changed since the use was checked.
         let bed_state = self.level_blocks().state(pos);
-        let Some(sleep_height) = bed_sleep_height(bed_state).filter(|_| {
-            plank_game::blocks::families::state::in_tag(bed_state, "minecraft:beds")
-        }) else {
+        let Some(sleep_height) = bed_sleep_height(bed_state)
+            .filter(|_| plank_game::blocks::families::state::in_tag(bed_state, "minecraft:beds"))
+        else {
             return;
         };
         if state::get_bool(bed_state, "occupied") {
@@ -202,7 +202,8 @@ impl ServerState {
             let (exists, can_sleep) = {
                 let blocks = self.level_blocks();
                 let state = blocks.state(pos);
-                let exists = state::in_tag(state, "minecraft:beds") && bed_sleep_height(state).is_some();
+                let exists =
+                    state::in_tag(state, "minecraft:beds") && bed_sleep_height(state).is_some();
                 let rule = bed_rule(blocks.context_ref().environment.dimension, straw);
                 (exists, rule.can_sleep.test(&blocks))
             };
@@ -265,11 +266,7 @@ impl ServerState {
         for connection in sleepers {
             self.wake_player(connection, false, false);
         }
-        if self
-            .world
-            .level_state
-            .rules()
-            .get_bool("advance_weather")
+        if self.world.level_state.rules().get_bool("advance_weather")
             && self.world.level_state.weather().is_raining()
         {
             self.world.level_state.weather_mut().reset_cycle();
@@ -423,9 +420,7 @@ fn stand_up_position(world: &dyn BlockWorld, bed: BlockPos, bed_state: u16) -> (
         clippy::cast_possible_truncation,
         reason = "vanilla casts the double angle to float"
     )]
-    let yaw = wrap_degrees(
-        (look.z.atan2(look.x) * 180.0 / std::f64::consts::PI) as f32 - 90.0,
-    );
+    let yaw = wrap_degrees((look.z.atan2(look.x) * 180.0 / std::f64::consts::PI) as f32 - 90.0);
     (pos, yaw)
 }
 
