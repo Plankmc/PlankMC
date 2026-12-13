@@ -121,6 +121,10 @@ fn send(rcon: &mut plank_testkit::rcon::Rcon, label: &str, command: &str) -> Res
 }
 
 /// One side: the setup, the stepped run and the dump text.
+#[allow(
+    clippy::too_many_lines,
+    reason = "the setup and the stepped run share one server session"
+)]
 fn run_side(kind: Kind, options: &LockstepOptions) -> Result<String> {
     let scenario = &options.scenario;
     let label = side_label(kind);
