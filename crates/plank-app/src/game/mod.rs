@@ -37,6 +37,7 @@ mod player_data;
 mod portal;
 mod recipes;
 mod riding;
+mod scoreboard;
 mod secure_chat;
 mod spawn_prep;
 mod spawning;
@@ -394,6 +395,13 @@ pub(crate) struct ServerState {
     debug: debug::DebugSubscriptions,
     /// Plugin message channels and the players' registered channels (ADR 0022).
     channels: channels::Channels,
+    /// Objectives, scores, display slots and teams (v1 scoreboard).
+    scoreboard: scoreboard::ScoreboardState,
+    /// Custom boss bars (`/bossbar`), keyed by identifier.
+    custom_bossbars: std::collections::BTreeMap<
+        String,
+        plank_game::entity::boss_bar::CustomBossBar,
+    >,
 }
 
 impl ServerState {
@@ -429,6 +437,9 @@ impl ServerState {
         } = setup;
         let tuning = settings.storage;
         let world_seed = info.seed;
+        // The root `scoreboard.dat` is global, not per level: read it before the world moves
+        // the info.
+        let scoreboard = scoreboard::ScoreboardState::from_saved(info.scoreboard.as_ref());
         let max_chained_neighbor_updates = settings.max_chained_neighbor_updates;
         let mut world = World::overworld(&info, generator, settings.view_distance, &tuning);
         // The `[light]` table of `plank.toml` (M8 D34, D36).
@@ -486,6 +497,8 @@ impl ServerState {
             containers: containers::Containers::default(),
             debug: debug::DebugSubscriptions::default(),
             channels,
+            scoreboard,
+            custom_bossbars: std::collections::BTreeMap::new(),
         };
         // M12: the other levels the world stores, in vanilla's order.
         for (level, generator) in other_levels {
@@ -1145,6 +1158,8 @@ impl ServerState {
         // M4 W1-A: the entity tracker and the locator bar learn about the new player (Paper
         // sends the others' waypoints here, before the tab list entries).
         self.tracking.add_player(&mut player, &self.players);
+        // The scoreboard's objectives, scores, display slots and teams reach the newcomer.
+        self.scoreboard.send_all(&mut player);
         let (pos, address, ticket_chunk) = (player.pos(), player.address(), player.ticket_chunk());
         self.players.insert(connection, player);
         // M10 D27, D33: the saved effects reach the player.
@@ -1552,7 +1567,10 @@ impl ServerState {
     ///
     /// M12: every loaded level is saved, in vanilla's order: the overworld with the server's
     /// level data, each other level with what Paper keeps per level (`level_overrides`).
-    fn save_level(&self) {
+    fn save_level(&mut self) {
+        // The root `scoreboard.dat` is global: taken before the world is borrowed and carried
+        // by the overworld's save only.
+        let mut scoreboard = self.scoreboard.take_changes().map(Box::new);
         let level_state = &self.world.level_state;
         for level in self.level_ids() {
             let mut save = if level == LevelId::OVERWORLD {
@@ -1569,6 +1587,10 @@ impl ServerState {
                 .level_world(level)
                 .and_then(|world| world.raids.take_changes())
                 .map(Box::new);
+            // The root `scoreboard.dat` is global: only the overworld's save carries it.
+            if level == LevelId::OVERWORLD {
+                save.scoreboard = scoreboard.take();
+            }
             // M12 Q3: the persistent `portal` tickets (`chunk_tickets`, dirty every tick).
             save.portal_tickets = self
                 .level_world(level)

@@ -35,13 +35,14 @@ pub mod light;
 pub mod living;
 pub mod particles;
 pub mod recipe;
+pub mod scoreboard;
 pub mod title;
 pub mod waypoint;
 
 pub use block::{
     BlockChangedAck, BlockDestruction, BlockEntityData, BlockEvent, BlockUpdate, InteractionHand,
     LevelEvent, OpenSignEditor, PlayerAction, PlayerActionKind, SectionBlockChange,
-    SectionBlocksUpdate, SignSide, SignUpdate, Sound, SoundEventRef, UseItem, UseItemOn,
+    SectionBlocksUpdate, SignSide, SignUpdate, Sound, SoundEventRef, StopSound, UseItem, UseItemOn,
 };
 
 pub use boss::{BossBarColor, BossBarOverlay, BossEvent, BossEventOperation};
@@ -88,6 +89,10 @@ pub use recipe::{
     RecipeBookChangeSettings, RecipeBookRemove, RecipeBookSeenRecipe, RecipeBookSettings,
     RecipeBookType, RecipeBookTypeSettings, RecipeDisplay, RecipeDisplayEntry, SlotDisplay,
     StonecutterEntry, TrimPattern, TrimPatternRef, UpdateRecipes,
+};
+pub use scoreboard::{
+    DisplaySlot, NumberFormat, ObjectiveMode, RenderType, ResetScore, SetDisplayObjective,
+    SetObjective, SetPlayerTeam, SetScore, SidebarTeam, TeamMode, TeamParameters,
 };
 pub use title::{
     ClearTitles, SetActionBarText, SetSubtitleText, SetTitleText, SetTitlesAnimation, Transfer,
