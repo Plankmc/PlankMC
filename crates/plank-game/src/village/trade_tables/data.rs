@@ -584,6 +584,10 @@ fn decode_merchant_predicate(value: &Value) -> Result<MerchantPredicate, String>
     Ok(out)
 }
 
+pub(crate) fn decode_item_modifier(value: &Value) -> Result<ItemModifier, String> {
+    decode_modifier(value)
+}
+
 #[allow(
     clippy::too_many_lines,
     reason = "one arm per modifier type, as the vanilla registry"

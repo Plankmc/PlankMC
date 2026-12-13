@@ -13,8 +13,8 @@
 //! The offers themselves and their codec live in [`super::offers`].
 
 pub mod data;
-pub(crate) mod enchant;
-mod functions;
+mod enchant;
+pub(crate) mod functions;
 mod generate;
 mod int_provider;
 #[cfg(test)]

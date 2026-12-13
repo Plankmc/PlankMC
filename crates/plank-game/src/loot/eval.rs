@@ -460,16 +460,112 @@ fn apply(
             );
         }
         FunctionKind::SetDamage { damage, add } => {
-            let mut stack = ItemStack::new(drop.item, drop.count.max(1), drop.patch.clone());
-            super::item_functions::set_damage(&mut stack, *add, || float(damage, random));
-            drop.patch = stack.patch().clone();
+            // `isDamageableItem`: a stack with a durability.
+            let max = match drop.get(ComponentType::MAX_DAMAGE) {
+                Some(ComponentValue::Int(max)) => max,
+                _ => 0,
+            };
+            if max > 0 {
+                let current = match drop.get(ComponentType::DAMAGE) {
+                    Some(ComponentValue::Int(current)) => current,
+                    _ => 0,
+                };
+                #[allow(clippy::cast_precision_loss, reason = "vanilla's float arithmetic")]
+                let base = if *add {
+                    1.0 - current as f32 / max as f32
+                } else {
+                    0.0
+                };
+                let rolled = float(damage, random);
+                let pct = 1.0 - (rolled + base).clamp(0.0, 1.0);
+                #[allow(
+                    clippy::cast_precision_loss,
+                    clippy::cast_possible_truncation,
+                    reason = "Mth.floor(pct * maxDamage) in float arithmetic"
+                )]
+                let value = (pct * max as f32).floor() as i32;
+                drop.patch.set(
+                    ComponentType::DAMAGE,
+                    ComponentValue::Int(value.clamp(0, max)),
+                );
+            }
         }
-        FunctionKind::EnchantWithLevels { levels, options } => {
-            let cost = int(levels, random);
-            let mut stack = ItemStack::new(drop.item, drop.count.max(1), drop.patch.clone());
-            super::item_functions::enchant_with_levels(&mut stack, random, cost, options.as_ref());
-            drop.item = stack.item();
-            drop.patch = stack.patch().clone();
+        FunctionKind::SetName { name, item_name } => {
+            if let Some(name) = name {
+                let ty = if *item_name {
+                    ComponentType::ITEM_NAME
+                } else {
+                    ComponentType::CUSTOM_NAME
+                };
+                drop.patch
+                    .set(ty, ComponentValue::Text(std::sync::Arc::new(name.clone())));
+            }
+        }
+        FunctionKind::SetInstrument { options } => {
+            if !options.is_empty() {
+                let len = i32::try_from(options.len()).unwrap_or(i32::MAX);
+                let index = usize::try_from(random.next_int_bounded(len)).unwrap_or(0);
+                if let Some(reference) = plank_items::registry::Ref::<
+                    plank_items::registry::Instruments,
+                >::from_id(options[index])
+                {
+                    drop.patch.set(
+                        ComponentType::INSTRUMENT,
+                        ComponentValue::Instrument(std::sync::Arc::new(
+                            plank_items::registry::Holder::Reference(reference),
+                        )),
+                    );
+                }
+            }
+        }
+        FunctionKind::SetEnchantments { enchantments, add } => {
+            use plank_items::components::records::Enchantments;
+            use plank_items::registry::{Enchantments as Registry, Ref};
+            if drop.item.name() == "minecraft:book" {
+                drop.item = ItemId::from_name("minecraft:enchanted_book").unwrap_or(drop.item);
+            }
+            let ty = if drop.item.name() == "minecraft:enchanted_book" {
+                ComponentType::STORED_ENCHANTMENTS
+            } else {
+                ComponentType::ENCHANTMENTS
+            };
+            let mut levels = match drop.get(ty) {
+                Some(ComponentValue::Enchantments(e)) => e.levels.clone(),
+                _ => std::collections::BTreeMap::new(),
+            };
+            for (id, provider) in enchantments {
+                let Some(enchantment) = Ref::<Registry>::from_id(*id) else {
+                    continue;
+                };
+                let rolled = int(provider, random);
+                let base = if *add {
+                    levels.get(&enchantment).copied().unwrap_or(0)
+                } else {
+                    0
+                };
+                let level = base.saturating_add(rolled).clamp(0, 255);
+                if level > 0 {
+                    levels.insert(enchantment, level);
+                } else {
+                    levels.remove(&enchantment);
+                }
+            }
+            drop.patch.set(
+                ty,
+                ComponentValue::Enchantments(std::sync::Arc::new(Enchantments { levels })),
+            );
+        }
+        FunctionKind::Item(modifier) => {
+            use crate::village::trade_tables::functions::{Outcome, apply};
+            let mut stack = ItemStack::new(drop.item, drop.count, drop.patch.clone());
+            let outcome = apply(&modifier.0, &mut stack, random);
+            if outcome == Outcome::Discard {
+                drop.count = 0;
+            } else {
+                drop.item = stack.item();
+                drop.count = stack.count();
+                drop.patch = stack.patch().clone();
+            }
         }
         FunctionKind::CopyState { properties } => {
             let mut current = match drop.get(ComponentType::BLOCK_STATE) {
@@ -661,17 +757,16 @@ fn test_in(condition: &Condition, ctx: &Roll<'_, '_>, random: &mut dyn RandomSou
                 ctx.pos.y + offset[1],
                 ctx.pos.z + offset[2],
             );
-            let block_ok = match block {
-                Some(matcher) => {
-                    ctx.world.is_loaded(pos) && block_matches(matcher, ctx.world.state(pos))
-                }
-                None => true,
-            };
-            block_ok
-                && biomes.as_ref().is_none_or(|biomes| {
-                    ctx.world.is_loaded(pos)
-                        && biomes
-                            .contains(&crate::environment::biome_zoom::biome_at(ctx.world, pos))
+            if block.is_none() && biomes.is_none() {
+                return true;
+            }
+            // `LocationPredicate.matches`: nothing matches an unloaded position.
+            ctx.world.is_loaded(pos)
+                && block
+                    .as_ref()
+                    .is_none_or(|matcher| block_matches(matcher, ctx.world.state(pos)))
+                && biomes.as_ref().is_none_or(|set| {
+                    set.contains(crate::environment::biome_zoom::biome_at(ctx.world, pos))
                 })
         }
     }

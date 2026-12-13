@@ -32,6 +32,6 @@ mod proxy_e2e;
 mod redstone_e2e;
 mod spawning_e2e;
 mod ticks_e2e;
-mod villages_e2e;
 mod vehicles_e2e;
+mod villages_e2e;
 mod world_e2e;

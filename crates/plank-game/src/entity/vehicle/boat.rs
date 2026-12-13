@@ -1142,9 +1142,9 @@ struct Candidate {
 
 /// `AbstractChestBoat.remove`'s contents drop: `Containers.dropContents` scatters every
 /// container slot at the boat's position with the level random (three draws per slot, empty
-/// ones included). A pending loot table is not rolled - the block containers' known
-/// difference - so nothing drops then.
+/// ones included). A pending loot table is rolled first, with no player.
 pub fn on_remove(world: &mut dyn BlockWorld, id: i32) {
+    crate::loot::container::unpack_vehicle(world, id, None);
     let Some((pos, container)) = world.context_ref().entities.get(id).and_then(|entity| {
         let crate::entity::EntityKind::Vehicle(vehicle) = &entity.kind else {
             return None;
@@ -1159,9 +1159,6 @@ pub fn on_remove(world: &mut dyn BlockWorld, id: i32) {
     let Some(container) = container else {
         return;
     };
-    if container.loot_table.is_some() {
-        return;
-    }
     let slots = container.slots(27);
     let mut events = Vec::new();
     for slot in slots {

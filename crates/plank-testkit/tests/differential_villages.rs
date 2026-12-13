@@ -385,3 +385,66 @@ async fn dump_memories(lab: &mut Lab<'_>, stage: &str, lines: &mut Vec<String>) 
     }
     Ok(())
 }
+
+// =============================================================================================
+// Sleeping and the outfit
+// =============================================================================================
+
+#[test]
+#[ignore = "Docker: a throwaway Paper beside an in-process Plank"]
+fn sleep_and_outfit() {
+    differential("villages_sleep_and_outfit", |lab| {
+        Box::pin(sleep_and_outfit_body(lab))
+    });
+}
+
+/// An unemployed villager beside a lectern and a bed: it takes the job in the day (the
+/// `VILLAGER_DATA` update) and lies down at night (the pose, the sleeping position and the
+/// bed's occupied state). The metadata updates of the whole run are compared as a set, then
+/// the saved sleeping position and the lying height.
+async fn sleep_and_outfit_body(lab: &mut Lab<'_>) -> Result<()> {
+    preamble(lab).await?;
+    lab.cmds(&[
+        "time set 1000",
+        "setblock 4 -60 0 minecraft:red_bed[part=head,facing=north]",
+        "setblock 4 -60 1 minecraft:red_bed[part=foot,facing=north]",
+        "setblock 2 -60 3 minecraft:lectern",
+    ])
+    .await?;
+    let from = lab.s.records().len();
+    lab.summon(
+        "v",
+        "villager",
+        [3.5, -60.0, 2.5],
+        "{Tags:[\"m\"],PersistenceRequired:1b,Silent:1b}",
+    )
+    .await?;
+    lab.steps("settle", 5).await?;
+    lab.s.run_ticks("morning", 400).await?;
+    lab.cmd("time set 13000").await?;
+    lab.s.run_ticks("evening", 600).await?;
+    lab.window("metadata of the run", from, Style::QUIET, &|l| {
+        l.starts_with("entity_data").then(|| pinned(l)).flatten()
+    });
+
+    let saved = saved_with_tag(lab, "m").await?;
+    let mut lines = Vec::new();
+    for entity in &saved {
+        lines.push(format!(
+            "data={}",
+            field(entity, &["VillagerData"]).unwrap_or_default()
+        ));
+        lines.push(format!(
+            "sleeping_pos={}",
+            field(entity, &["sleeping_pos"]).unwrap_or_default()
+        ));
+        let y = entity
+            .list("Pos")
+            .and_then(|pos| pos.get(1))
+            .and_then(plank_nbt::Tag::to_double)
+            .unwrap_or(f64::NAN);
+        lines.push(format!("pos.y={y:.3}"));
+    }
+    push(lab, "saved villager", lines);
+    Ok(())
+}

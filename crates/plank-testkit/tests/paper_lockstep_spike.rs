@@ -113,9 +113,15 @@ fn run_with(name: &str, seed: i64, pace: Pace, dir: &Path, count: bool) -> Resul
         "lockstep begin {seed} {TICKS} {name} pasture{}",
         if count { " count" } else { "" }
     ))?;
-    ensure!(answer.contains("begun"), "lockstep begin answered {answer:?}");
+    ensure!(
+        answer.contains("begun"),
+        "lockstep begin answered {answer:?}"
+    );
     if matches!(pace, Pace::Stepped) {
-        println!("tick step: {}", paper.rcon(&format!("tick step {}", TICKS + 5))?.trim());
+        println!(
+            "tick step: {}",
+            paper.rcon(&format!("tick step {}", TICKS + 5))?.trim()
+        );
     }
     let started = Instant::now();
     loop {
@@ -361,7 +367,9 @@ fn plank_trace_ai(
     use plank_game::entity::ai::Navigator;
     use plank_game::world::BlockWorld;
     for entity in world.context_ref().entities.iter() {
-        let EntityKind::Mob(mob) = &entity.kind else { continue };
+        let EntityKind::Mob(mob) = &entity.kind else {
+            continue;
+        };
         let Some(ai) = mob.ai.as_ref() else { continue };
         if labels.get(&entity.base.id).map(String::as_str) != Some(only) {
             continue;
@@ -379,7 +387,9 @@ fn plank_trace_ai(
             "note: plank trace t{record} {} goals={goals:?} nav_done={} end={:?} target={:?} look={:?} bodyctl={:?} head={} body={} cooldown={}",
             labels.get(&entity.base.id).map_or("?", String::as_str),
             nav.is_done(),
-            nav.path().and_then(|p| p.end_node()).map(|n| (n.x, n.y, n.z)),
+            nav.path()
+                .and_then(|p| p.end_node())
+                .map(|n| (n.x, n.y, n.z)),
             nav.target_pos(),
             ai.look.wanted,
             ai.body,
@@ -447,21 +457,35 @@ fn plank_matches_paper_pasture() {
     }
     let plank = parse(&plank_text);
     let paper = parse(&paper_text);
-    println!("note: paper records {}, plank records {}", paper.records.len(), plank.records.len());
+    println!(
+        "note: paper records {}, plank records {}",
+        paper.records.len(),
+        plank.records.len()
+    );
     for (name, text) in [("paper", &paper_text), ("plank", &plank_text)] {
         for line in text.lines().filter(|l| !l.starts_with('#')).take(5) {
             println!("note: {name} head: {line}");
         }
     }
-    println!("note: E draws per record, paper: {:?}", draws_per_record(&paper, 14));
-    println!("note: E draws per record, plank: {:?}", draws_per_record(&plank, 14));
+    println!(
+        "note: E draws per record, paper: {:?}",
+        draws_per_record(&paper, 14)
+    );
+    println!(
+        "note: E draws per record, plank: {:?}",
+        draws_per_record(&plank, 14)
+    );
     for line in divergences(&paper, &plank, 14) {
         println!("note: DIVERGENCE {line}");
     }
     // The lines of the first divergent entity around it, and Plank's internals there.
     if let Some(first) = first_divergence(&paper, &plank) {
         let mut words = first.split(' ');
-        let tick: usize = words.next().and_then(|t| t.strip_prefix('t')).and_then(|t| t.parse().ok()).unwrap_or(0);
+        let tick: usize = words
+            .next()
+            .and_then(|t| t.strip_prefix('t'))
+            .and_then(|t| t.parse().ok())
+            .unwrap_or(0);
         let label = words.next().unwrap_or("").to_owned();
         let mut labels = vec![label.clone(), "#streams".to_owned()];
         for line in divergences(&paper, &plank, 400) {
@@ -486,7 +510,10 @@ fn plank_matches_paper_pasture() {
         let _ = plank_pasture_dump(SEED, Some((tick, label.as_str())));
     }
     let first = first_divergence(&paper, &plank);
-    println!("note: first divergence: {}", first.as_deref().unwrap_or("NONE: identical"));
+    println!(
+        "note: first divergence: {}",
+        first.as_deref().unwrap_or("NONE: identical")
+    );
     if let Some(first) = first {
         panic!("plank and paper diverge: {first}");
     }
@@ -496,7 +523,9 @@ fn plank_matches_paper_pasture() {
 fn is_early_draw_line(line: &str) -> bool {
     line.strip_prefix("# t")
         .and_then(|rest| rest.split_once(' '))
-        .is_some_and(|(n, rest)| rest.starts_with("E draws") && n.parse::<usize>().is_ok_and(|n| n <= 12))
+        .is_some_and(|(n, rest)| {
+            rest.starts_with("E draws") && n.parse::<usize>().is_ok_and(|n| n <= 12)
+        })
 }
 
 /// Entity-random draws made in each record, from the `#streams` states (LCG steps between two
@@ -562,7 +591,8 @@ fn two_fresh_servers_same_seed() {
         let ac = first_divergence(&a, &control);
         say(format!(
             "A vs control (another seed): {}",
-            ac.as_deref().unwrap_or("IDENTICAL (the comparison is vacuous!)")
+            ac.as_deref()
+                .unwrap_or("IDENTICAL (the comparison is vacuous!)")
         ));
         // Reported, not asserted: the frozen loop counter. Two stepped runs also say whether
         // stepping is deterministic by itself.

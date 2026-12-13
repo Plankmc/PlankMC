@@ -704,9 +704,20 @@ fn a_logout_while_riding_leaves_no_vehicle_in_the_chunk_records() {
             pig
         ));
     }
-    let pos = state.block_changes.context.entities.get(pig).unwrap().base.pos;
+    let pos = state
+        .block_changes
+        .context
+        .entities
+        .get(pig)
+        .unwrap()
+        .base
+        .pos;
     #[allow(clippy::cast_possible_truncation, reason = "a block coordinate")]
-    let pig_block = BlockPos::new(pos.x.floor() as i32, pos.y.floor() as i32, pos.z.floor() as i32);
+    let pig_block = BlockPos::new(
+        pos.x.floor() as i32,
+        pos.y.floor() as i32,
+        pos.z.floor() as i32,
+    );
     let pig_chunk = pig_block.chunk();
     let pigs_in = |state: &mut ServerState| {
         let store = &state.block_changes.context.entities;
@@ -723,7 +734,11 @@ fn a_logout_while_riding_leaves_no_vehicle_in_the_chunk_records() {
     state.refresh_store_records();
     assert_eq!(pigs_in(&mut state), 1);
     state.handle(Inbound::Leave { connection: 1 }, Instant::now());
-    assert_eq!(pigs_in(&mut state), 0, "the pig is saved in RootVehicle only");
+    assert_eq!(
+        pigs_in(&mut state),
+        0,
+        "the pig is saved in RootVehicle only"
+    );
 }
 
 /// A Paper-shaped `RootVehicle` document with a pig at the stored player's position, and the

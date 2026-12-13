@@ -37,8 +37,9 @@
 //! * Ender chests need the same free space above; each player sees their own items.
 //! * Shulker boxes open when their lid has room ([`shulker_lid_free`]) or is not closed.
 //! * A `lock` that the main-hand stack does not satisfy refuses with `container.isLocked`.
-//! * A pending `LootTable` refuses without anything sent (D23, a known difference: vanilla
-//!   rolls the loot first). Spectators get `container.spectatorCantOpen`, like vanilla.
+//! * A pending `LootTable` does not stop the opening: the application rolls it with the player
+//!   just before the menu opens (`createMenu` unpacks it). Spectators get
+//!   `container.spectatorCantOpen`, like vanilla.
 //!   Furnaces and brewing stands have no loot table (they are not randomizable containers):
 //!   only their lock is checked.
 
@@ -225,7 +226,7 @@ impl ContainerKind {
         !matches!(self, Self::EnderChest)
     }
 
-    /// Whether a pending `LootTable` keeps it closed (`RandomizableContainer`): every M7
+    /// Whether a pending `LootTable` keeps a spectator out (`RandomizableContainer`): every M7
     /// container but the ender chest; not furnaces and brewing stands.
     pub const fn randomizable(self) -> bool {
         !matches!(
@@ -441,7 +442,7 @@ pub enum UseBlock {
     /// Not an M7 container: the dispatch goes on (`PASS`).
     Pass,
     /// Used without opening anything (`SUCCESS`): blocked chest, shulker lid without room,
-    /// missing block entity, pending loot table (D23).
+    /// missing block entity.
     Consumed,
     /// Locked (`sendChestLockedNotifications`): `container.isLocked` with `title` in the
     /// action bar, `block.chest.locked` at `sound_pos` (volume 1, pitch 1). A window id is
@@ -720,9 +721,6 @@ fn open_single(
             sound_pos: centre(pos),
         };
     }
-    if loot {
-        return UseBlock::Consumed;
-    }
     UseBlock::Open(OpenRequest {
         kind,
         target: Target::Block {
@@ -762,9 +760,6 @@ fn open_double(
             sound_pos[2] += f64::from(dz) / 2.0;
         }
         return UseBlock::Locked { title, sound_pos };
-    }
-    if loot {
-        return UseBlock::Consumed;
     }
     UseBlock::Open(OpenRequest {
         kind,
@@ -1079,7 +1074,7 @@ mod tests {
     }
 
     #[test]
-    fn loot_table_containers_are_refused() {
+    fn loot_table_containers_open_and_spectators_are_refused() {
         let mut world = MemoryWorld::new();
         let pos = BlockPos::new(0, 64, 0);
         place(
@@ -1094,7 +1089,11 @@ mod tests {
             .nbt
             .insert(block_entity::LOOT_TABLE, "minecraft:chests/simple_dungeon");
         let empty = ItemStack::EMPTY;
-        assert_eq!(use_block(&world, pos, &opener(&empty)), UseBlock::Consumed);
+        // The application rolls the table with the player just before the menu opens.
+        assert!(matches!(
+            use_block(&world, pos, &opener(&empty)),
+            UseBlock::Open(_)
+        ));
         let spectator = Opener {
             spectator: true,
             ..opener(&empty)

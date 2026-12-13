@@ -30,6 +30,7 @@ mod msg;
 mod op;
 mod pardon;
 mod pardon_ip;
+mod plank;
 mod recipe;
 mod save_all;
 mod save_off;
@@ -101,5 +102,6 @@ pub fn register_all(registry: &mut CommandRegistry) {
     save_on::register(registry);
     stop::register(registry);
     transfer::register(registry);
+    plank::register(registry);
     whitelist::register(registry);
 }

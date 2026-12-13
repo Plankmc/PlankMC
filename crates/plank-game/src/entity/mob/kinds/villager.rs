@@ -601,6 +601,20 @@ pub fn post_tick(cx: &mut MobCtx<'_>) {
     if let Some(state) = state_mut(cx.mob_mut()) {
         state.maybe_decay_gossip(game_time);
     }
+    // Profession, level and finalized changes (job site, level up, cure) reach the clients:
+    // the synched values follow the record every tick; unchanged values stay clean.
+    let type_id = cx.type_id();
+    if let Some((unhappy, villager, finalized)) =
+        state(cx.mob()).map(|state| (state.unhappy_counter, state.data, state.finalized))
+    {
+        sync_fields(
+            type_id,
+            unhappy,
+            villager,
+            finalized,
+            &mut cx.base_mut().data,
+        );
+    }
 }
 
 /// `AbstractVillager.playCelebrateSound` and the villager's sounds: sleeping is silent (not
@@ -932,18 +946,39 @@ pub fn zombie_killed_entity(cx: &mut MobCtx<'_>, victim: i32, _source: &DamageSo
 /// The synched values the record decides (VC): the unhappy counter, the villager data and
 /// its finalized flag.
 pub fn sync_data(type_id: i32, data: &VillagerState, synched: &mut SynchedData) {
+    sync_fields(
+        type_id,
+        data.unhappy_counter,
+        data.data,
+        data.finalized,
+        synched,
+    );
+}
+
+/// [`sync_data`] over the record's three synched fields.
+fn sync_fields(
+    type_id: i32,
+    unhappy_counter: i32,
+    villager: VillagerData,
+    finalized: bool,
+    synched: &mut SynchedData,
+) {
     if let Some(slot) = index(type_id, "DATA_UNHAPPY_COUNTER") {
-        synched.set_typed(type_id, slot, DataValue::Int(data.unhappy_counter));
+        synched.set_typed(type_id, slot, DataValue::Int(unhappy_counter));
     }
     if let Some(slot) = index(type_id, "DATA_VILLAGER_DATA") {
-        if data.data == VillagerData::default() {
-            synched.reset(slot);
+        if villager == VillagerData::default() {
+            // A slot that held another value is overwritten with the default's wire form, not
+            // cleared, so the change is always packed and sent to the clients.
+            if synched.get(slot).is_some() {
+                synched.set(slot, DataValue::Encoded(villager.encode()));
+            }
         } else {
-            synched.set(slot, DataValue::Encoded(data.data.encode()));
+            synched.set(slot, DataValue::Encoded(villager.encode()));
         }
     }
     if let Some(slot) = index(type_id, "DATA_VILLAGER_DATA_FINALIZED") {
-        synched.set_typed(type_id, slot, DataValue::Boolean(data.finalized));
+        synched.set_typed(type_id, slot, DataValue::Boolean(finalized));
     }
 }
 

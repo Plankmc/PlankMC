@@ -101,7 +101,7 @@ pub(super) fn view(entity: &Entity, item: &ItemEntity, range: i32) -> EntityView
 pub(super) fn take_dirty(entity: &mut Entity) -> Option<Vec<EntityDataItem>> {
     let base = &mut entity.base;
     let mut dirty = if base.data.is_dirty() {
-        wire_values(base.type_id, &base.data.pack_dirty())
+        wire_values(base.type_id, &base.data.pack_dirty_typed(base.type_id))
     } else {
         Vec::new()
     };

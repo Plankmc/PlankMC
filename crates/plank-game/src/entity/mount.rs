@@ -818,8 +818,12 @@ fn passenger_attachment(vehicle: &Entity, index: usize, passenger: Option<&str>)
             return Vec3::new(0.0, f64::from(vehicle.base.height), 0.0);
         }
         // `AbstractMinecart`: a villager or a trader sits at the cart's origin.
-        Some(cart) if cart.ends_with("minecart")
-            && matches!(passenger, Some("minecraft:villager" | "minecraft:wandering_trader")) =>
+        Some(cart)
+            if cart.ends_with("minecart")
+                && matches!(
+                    passenger,
+                    Some("minecraft:villager" | "minecraft:wandering_trader")
+                ) =>
         {
             return Vec3::default();
         }

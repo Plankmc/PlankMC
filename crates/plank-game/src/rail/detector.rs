@@ -134,6 +134,8 @@ pub fn analog_output(world: &mut dyn BlockWorld, state: u16, pos: BlockPos) -> i
         }
     }
     for cart in carts {
+        // Reading the slots rolls a pending loot table (`getItem` unpacks it).
+        crate::loot::container::unpack_vehicle(world, cart, None);
         let Some(container) = vehicle_container(world.as_dyn(), cart) else {
             continue;
         };

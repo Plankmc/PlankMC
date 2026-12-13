@@ -137,6 +137,53 @@ impl Mob {
     }
 }
 
+/// `Pose.STANDING` and `Pose.SLEEPING`'s enum ids.
+const POSE_STANDING: i32 = 0;
+const POSE_SLEEPING: i32 = 2;
+
+/// `LivingEntity.setPosToBed`'s extra height above the bed's sleep height.
+const SLEEP_HEIGHT_OFFSET: f64 = 0.125;
+
+/// `OptionalStreamCodec` of `BlockPos.STREAM_CODEC`: a present flag byte, then the packed
+/// position as a big-endian long.
+fn optional_block_pos(pos: Option<BlockPos>) -> Vec<u8> {
+    let Some(pos) = pos else {
+        return vec![0];
+    };
+    let packed = (i64::from(pos.x & 0x3FF_FFFF) << 38)
+        | (i64::from(pos.z & 0x3FF_FFFF) << 12)
+        | i64::from(pos.y & 0xFFF);
+    let mut out = vec![1];
+    out.extend_from_slice(&packed.to_be_bytes());
+    out
+}
+
+/// `setPose(SLEEPING or STANDING)` and `setSleepingPos`: the two synched values the clients lie
+/// the mob down by. A value that held another one is overwritten with the default's wire form,
+/// not cleared, so the change is always packed and sent.
+pub(crate) fn sync_sleep_data(
+    type_id: i32,
+    data: &mut crate::entity::data::SynchedData,
+    bed: Option<BlockPos>,
+) {
+    use crate::entity::data::{DataValue, index};
+    if let Some(slot) = index(type_id, "DATA_POSE") {
+        let id = if bed.is_some() {
+            POSE_SLEEPING
+        } else {
+            POSE_STANDING
+        };
+        if id != POSE_STANDING || data.get(slot).is_some() {
+            data.set(slot, DataValue::Int(id));
+        }
+    }
+    if let Some(slot) = index(type_id, "SLEEPING_POS_ID")
+        && (bed.is_some() || data.get(slot).is_some())
+    {
+        data.set(slot, DataValue::Encoded(optional_block_pos(bed)));
+    }
+}
+
 /// `AbstractBedBlock.getSleepHeight`: the highest point of the block's collision shape, as an
 /// absolute Y, `None` for an empty shape.
 fn bed_sleep_height(state: u16, pos: BlockPos) -> Option<f64> {
@@ -495,11 +542,21 @@ impl MobCtx<'_> {
             return false;
         };
         let base = self.base_mut();
-        base.pos.y = sleep_height;
+        base.pos = Vec3::new(
+            f64::from(pos.x) + 0.5,
+            sleep_height + SLEEP_HEIGHT_OFFSET,
+            f64::from(pos.z) + 0.5,
+        );
         base.motion = Vec3::default();
         self.set_block(pos, asleep, UpdateFlags::ALL);
         self.mob_mut().mob.sleeping_pos = Some(pos);
+        self.sync_sleep(Some(pos));
         true
+    }
+
+    fn sync_sleep(&mut self, bed: Option<BlockPos>) {
+        let type_id = self.type_id();
+        sync_sleep_data(type_id, &mut self.base_mut().data, bed);
     }
 
     /// `LivingEntity.stopSleeping`: the bed is freed, the mob stands above it and the
@@ -521,6 +578,7 @@ impl MobCtx<'_> {
         );
         base.motion = Vec3::default();
         self.mob_mut().mob.sleeping_pos = None;
+        self.sync_sleep(None);
     }
 
     /// The entity random (`E`, design D5).

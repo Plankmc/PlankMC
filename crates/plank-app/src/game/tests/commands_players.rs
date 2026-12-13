@@ -1073,3 +1073,26 @@ fn numeric_feedback_arguments_are_numbers() {
         TranslationArg::Long(_)
     ));
 }
+
+/// `/plank tps` (also `/plank:plank tps`): operators get the TPS and the tick times, other
+/// players cannot run it, and the console can.
+#[test]
+fn plank_tps_reports_the_tick_windows_to_operators_only() {
+    let (mut state, alpha, charlie) = op_and_player();
+    for line in ["plank tps", "plank:plank tps"] {
+        command(&mut state, 1, line);
+        let out = lines(&alpha);
+        assert_eq!(out.len(), 2, "{line}: {out:?}");
+        assert_eq!(out[0], "TPS from last 1m, 5m, 15m: 20.0, 20.0, 20.0");
+        assert!(out[1].starts_with("Tick times (avg/min/max ms)"), "{out:?}");
+        clear(&alpha);
+    }
+    command(&mut state, 3, "plank tps");
+    assert!(
+        lines(&charlie).iter().all(|l| l.starts_with("Unknown")),
+        "{:?}",
+        lines(&charlie)
+    );
+    let reply = rcon(&mut state, "plank tps");
+    assert!(reply.contains("TPS from last 1m, 5m, 15m: 20.0"), "{reply}");
+}

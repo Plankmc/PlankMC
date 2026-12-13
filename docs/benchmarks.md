@@ -945,3 +945,139 @@ Three blocks per budget. Every run held 20 TPS except Paper on 2 CPUs (19.7). 0�
   had both changes, the two rejected ones and the per-evaluator floor memo.
   - What remains is mostly the cache lookups themselves, which the cache's stale-entry
     behaviour requires.
+
+## 2026-12-12 — Chunk CPU profile and three experiments
+
+Code under test: `55839ec7` (branch `perf/chunk-cpu`), seed 1234567, structures on, a fresh
+generator per repetition. Machine: a 6-vCPU Linux VM, one job at a time.
+
+Method and its limits:
+- An in-process harness (benchmark-only, not committed) generated the terrain of a square of
+  chunks through `NoiseChunkGenerator::terrain_chunk`, or the whole generation of a smaller
+  square through `decorate_around`. CPU is the process's user plus system time from
+  `/proc/self/stat` divided by the chunks generated; "workers" are generation threads over
+  disjoint chunk slices.
+- This measures the world generator, not the server: scheduling waits, network, compression,
+  light-engine passes after decoration and persistence are outside it. The server-level
+  `worldlab chunkgen` cells of the measurement contract were therefore not reproduced.
+- No Paper cell was measured. The controlled chunkgen job needs a Paper jar, its cache and
+  the Chunky plugin as a payload, which the repository does not carry; the reference
+  containers available through the Docker profile are a fixed superflat world and a
+  persisted normal world capped at view distance 6, so neither is a fresh-world
+  like-for-like control. Paper rows remain open.
+
+### Chunk CPU profile
+
+A symbolized release build with stage guards (an `Instant` per guarded call; the shares are
+meaningful, absolute times are inflated). Two runs: terrain only at radius 16 (1,089 chunks,
+two repetitions) and whole generation at radius 5 (121 chunks, one repetition).
+
+Terrain at radius 16, 1 worker, share of counted CPU:
+
+| Stage | Share |
+|---|---|
+| Surface rules | 27.8 % |
+| Aquifer (upper bound, see below) | 20.4 % |
+| Column fill: block writes, post-processing marks | 19.9 % |
+| Perlin/smeared-perlin noise volumes | 9.9 % |
+| Rest of the density graph (interpolation, splines, lerp, range choice, cache) | 8.5 % |
+| Beardifier (structures) | 5.9 % |
+| Carvers | 3.6 % |
+| Biome fill | 3.0 % |
+| Chunk bookkeeping | 0.5 % |
+| Prime all heightmaps | 0.2 % |
+| Null light | 0.0 % |
+
+Whole generation at radius 5, 1 worker:
+
+| Stage | Share |
+|---|---|
+| Decoration (features, structures, placement) | 27.9 % |
+| Beardifier (structures) | 17.1 % |
+| Surface rules | 16.2 % |
+| Aquifer (upper bound) | 11.2 % |
+| Column fill | 11.0 % |
+| Rest of the density graph | 6.3 % |
+| Perlin/smeared-perlin noise volumes | 5.4 % |
+| Biome fill | 1.8 % |
+| Carvers | 1.8 % |
+| Heightmaps, null light | 0.1 % |
+
+The aquifer row is not a trustworthy measurement: it guards every block's
+`compute_substance` (98,304 calls per chunk), and the measured 46 ns per call is below the
+65 ns a calibration guard costs, so the guard overhead is of the same order as the work it
+attributes. The true aquifer share is smaller than the row, not larger.
+
+**Density evaluation dominates terrain generation.** Surface rules, the aquifer, the density
+graph and its noise together are about 75 % of terrain CPU (surface alone is the largest
+single stage), while heightmaps, light bookkeeping and chunk bookkeeping are under 1 %.
+Decoration is about a quarter of a whole chunk at this radius, with structures next. The
+next phase should compile the density graph and vectorise it over columns.
+
+### Baseline
+
+Terrain, square radius 32 (4,225 chunks), three repetitions, CPU ms per chunk:
+
+| Workers | Rep 1 | Rep 2 | Rep 3 | Median | Spread |
+|---|---|---|---|---|---|
+| 1 | 15.56 | 14.98 | 15.02 | 15.02 | 3.9 % |
+| 4 | 18.38 | 18.33 | 18.62 | 18.38 | 1.6 % |
+
+Four workers use about 22 % more CPU per chunk (SMT contention) but finish in about a third
+of the wall time. The spread between repetitions of one build is the noise band used below.
+
+### Experiment 1: reuse per-Y Perlin lattice inputs across X/Z — kept
+
+`GradientNoise::add_to_volume_with` computed the wrapped Y, its lattice floor, the Y
+smoothing and the (fudged) relative Y once per sample, although none depends on X or Z. They
+are now computed once per volume invocation into a small table. The operations and their
+order are unchanged, only where they run.
+
+Paired A/B in one process, alternating old and new on the same VM:
+
+| Workload | Old (CPU ms/chunk) | New | Paired ratios | Median |
+|---|---|---|---|---|
+| r32 terrain, 1 worker | 14.88, 14.88 | 13.80, 13.75 | 0.927, 0.924 | 0.924 |
+| r32 terrain, 4 workers | 18.37, 18.52 | 17.11, 17.34 | 0.931, 0.936 | 0.931 |
+| r8 whole generation, 1 worker | 57.79 | 56.06 | 0.970 | 0.970 |
+
+(The first paired rep of a run is colder and is excluded from the medians; the earlier
+baseline points already show it.) Every paired rep improved: about 7.6 % less CPU per terrain
+chunk at 1 worker, 6.9 % at 4 workers, 3 % for a whole chunk. Beyond the 3.9 / 1.6 % noise.
+Allocation count rose by about 220 per chunk (the temporary Y table); allocated bytes were
+flat.
+
+### Experiment 2: reuse temporary density storage in `RangeChoice` — dropped
+
+`SamplerContext` leased zeroed buffers from a per-context pool for the `input` and `outside`
+volumes of a general `RangeChoice`, returning them afterwards (at most 8 buffers, each at most
+4 MiB, so at most 32 MiB transient per worker). Evaluation order, zeroing and range tests were
+unchanged.
+
+| Workload | Old (CPU ms/chunk) | New | Paired ratios |
+|---|---|---|---|
+| r32 terrain, 1 worker | 13.99, 13.92 | 13.91, 13.95 | 0.994, 1.002 |
+
+Allocated bytes fell from 6,352 to 5,356 KiB per chunk (16 %), but CPU did not move beyond
+the noise band. No win: dropped.
+
+### Experiment 3: skip overwritten finalization in `build_terrain_chunk` — dropped
+
+The carver and the terrain fill each fill simple light that `build_terrain_chunk` immediately
+replaces with null light, and after the carver had primed the four FINAL heightmaps the
+pipeline primed all six again. The candidate skipped both simple-light fills and re-primed
+only the two world-generation heightmaps.
+
+| Workload | Old (CPU ms/chunk) | New | Paired ratios |
+|---|---|---|---|
+| r32 terrain, 1 worker | 13.96, 13.99 | 14.02, 14.01 | 1.004, 1.001 |
+
+No change beyond noise. The profile agrees: heightmap priming is 0.2 % and null light 0.0 %.
+Dropped.
+
+### Result
+
+One of the three experiments was kept (7.6 / 6.9 % less CPU per terrain chunk at 1 / 4
+workers); the pool reuse and the finalization skip were dropped as noise. The final tree
+passes the workspace suite (6,898 tests, the worldgen goldens for seeds 0 and 1234567 in all
+three dimensions included) and `clippy --workspace --all-targets -D warnings`.

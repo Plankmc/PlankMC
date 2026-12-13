@@ -749,7 +749,13 @@ fn loop_trace_matches_the_reference() {
     }
     rails(&mut world, -10, 0, "powered_rail", &powered("north_south"));
     rails(&mut world, 10, 0, "powered_rail", &powered("north_south"));
-    rails(&mut world, 5, -5, "detector_rail", &[("shape", "east_west")]);
+    rails(
+        &mut world,
+        5,
+        -5,
+        "detector_rail",
+        &[("shape", "east_west")],
+    );
     let ca = spawn(
         &mut world,
         MinecartKind::Rideable,
@@ -824,7 +830,13 @@ fn a_cart_push_marks_the_motion_for_the_tracker() {
     )
     .expect("a cart");
     for id in [a, b] {
-        world.context().entities.get_mut(id).unwrap().base.needs_sync = false;
+        world
+            .context()
+            .entities
+            .get_mut(id)
+            .unwrap()
+            .base
+            .needs_sync = false;
     }
     super::push_and_pickup_entities(&mut world, a);
     let marked = |world: &MemoryWorld, id: i32| {

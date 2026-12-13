@@ -140,9 +140,15 @@ mod tests {
 
     #[test]
     fn lookups_follow_the_vanilla_builders() {
-        assert_eq!(passenger_point("minecraft:pig", 0), Some(Vec3::new(0.0, f64::from(0.86875_f32), 0.0)));
+        assert_eq!(
+            passenger_point("minecraft:pig", 0),
+            Some(Vec3::new(0.0, f64::from(0.86875_f32), 0.0))
+        );
         // A single-point type clamps its index; the ghast's four points do not.
-        assert_eq!(passenger_point("minecraft:llama", 3), passenger_point("minecraft:llama", 0));
+        assert_eq!(
+            passenger_point("minecraft:llama", 3),
+            passenger_point("minecraft:llama", 0)
+        );
         assert_eq!(
             passenger_point("minecraft:happy_ghast", 1),
             Some(Vec3::new(f64::from(-1.7_f32), 4.0, 0.0))

@@ -45,7 +45,7 @@ pub(super) fn register(registry: &mut CommandRegistry) {
 }
 
 /// `CommandSourceStack.sendSystemMessage`: to the sender whatever its feedback settings.
-fn send_system(exec: &mut Exec<'_>, message: TextComponent) {
+pub(super) fn send_system(exec: &mut Exec<'_>, message: TextComponent) {
     match exec.source().sender {
         Sender::Player(connection) => exec.system(connection, message),
         // The console and RCON always accept success feedback; nothing reaches `Null`.

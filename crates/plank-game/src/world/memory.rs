@@ -323,8 +323,7 @@ impl MemoryWorld {
         self.spawning_chunk_shuffle = spawning_chunks;
         self.context.entity_random =
             crate::util::java_random::JavaRandom::new(seed).with_float_double();
-        self.context.random =
-            crate::loot::random::LegacyRandom::new(seed).with_float_double();
+        self.context.random = crate::loot::random::LegacyRandom::new(seed).with_float_double();
         self.context.tick_random = super::random::SimpleRandom::new(seed);
         // The reference runs with every activation range 0 (no player to keep entities active).
         self.context.entities.activation.disable();
@@ -514,7 +513,10 @@ impl MemoryWorld {
             // `Util.shuffle(spawningChunks, level.getRandom())`: Fisher-Yates from the end.
             for bound in (2..=self.spawning_chunk_shuffle).rev() {
                 let bound = i32::try_from(bound).unwrap_or(i32::MAX);
-                crate::loot::random::RandomSource::next_int_bounded(&mut self.context.random, bound);
+                crate::loot::random::RandomSource::next_int_bounded(
+                    &mut self.context.random,
+                    bound,
+                );
             }
             let mut chunks: Vec<ChunkPos> = self
                 .chunks
