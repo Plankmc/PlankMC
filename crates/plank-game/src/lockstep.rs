@@ -7,6 +7,17 @@
 //! [`GameHooks::tick_end`] hook (one dump record per tick) and the dump format is the same text,
 //! number formatting included.
 
+#![allow(
+    clippy::fn_params_excessive_bools,
+    clippy::expect_used,
+    clippy::unwrap_used,
+    clippy::cast_sign_loss,
+    clippy::cast_possible_truncation,
+    clippy::cast_possible_wrap,
+    clippy::missing_panics_doc,
+    reason = "a test-support extension: it formats numbers like Java and panics on a broken scenario"
+)]
+
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
 use std::sync::Mutex;
@@ -60,6 +71,7 @@ fn java_shortest(nan: bool, inf: bool, negative: bool, zero: bool, sci: &str, va
     }
 }
 
+/// `UUID.toString`.
 pub fn java_uuid(uuid: u128) -> String {
     let hex = format!("{uuid:032x}");
     format!("{}-{}-{}-{}-{}", &hex[..8], &hex[8..12], &hex[12..16], &hex[16..20], &hex[20..])
@@ -132,6 +144,8 @@ impl GameHooks for Lockstep {
     }
 }
 
+/// Spawns a `name` mob at `at` as the Paper plugin does: yaw 0, then `finalizeSpawn` with the
+/// command reason, then added. Returns its id.
 pub fn spawn_like_plugin(
     world: &mut crate::world::memory::MemoryWorld,
     name: &str,
