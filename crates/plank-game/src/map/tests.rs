@@ -1,0 +1,521 @@
+//! Unit tests for the map data, its codecs and the colour scan.
+
+use std::collections::{BTreeMap, HashMap};
+
+use plank_data::map_color::{Brightness, MapColor};
+use plank_items::components::nbt::{MapDecoration as ItemMapDecoration, MapDecorations};
+use plank_items::components::scalar::DyeColor;
+use plank_items::components::text::Text;
+use plank_items::registry::{MapDecorationTypes, Ref};
+use plank_items::{ComponentType, ComponentValue, ItemStack};
+use plank_nbt::{Compound, Tag};
+use plank_types::{BlockPos, Identifier, TextComponent};
+
+use super::*;
+
+fn id(name: &str) -> Identifier {
+    Identifier::parse(name).unwrap()
+}
+
+#[test]
+fn map_size_constants_agree() {
+    assert_eq!(usize::try_from(MAP_SIZE_I32).unwrap(), MAP_SIZE);
+    assert_eq!(MAP_PIXELS, MAP_SIZE * MAP_SIZE);
+}
+
+fn state(name: &str) -> u16 {
+    plank_data::blocks::default_state(name).unwrap()
+}
+
+/// A world of stored blocks and column heights.
+struct TestWorld {
+    has_ceiling: bool,
+    min_y: i32,
+    game_time: i64,
+    blocks: HashMap<(i32, i32, i32), u16>,
+    heights: HashMap<(i32, i32), i32>,
+    banners: HashMap<BlockPos, Banner>,
+}
+
+impl TestWorld {
+    fn new() -> Self {
+        Self {
+            has_ceiling: false,
+            min_y: -64,
+            game_time: 0,
+            blocks: HashMap::new(),
+            heights: HashMap::new(),
+            banners: HashMap::new(),
+        }
+    }
+
+    fn with(mut self, x: i32, y: i32, z: i32, state: u16) -> Self {
+        self.blocks.insert((x, y, z), state);
+        self.heights.insert(
+            (x, z),
+            y.max(self.heights.get(&(x, z)).copied().unwrap_or(-65)),
+        );
+        self
+    }
+
+    fn flat(state: u16) -> Self {
+        let mut world = Self::new();
+        for x in -128..128 {
+            for z in -128..128 {
+                world = world.with(x, 0, z, state);
+            }
+        }
+        world
+    }
+}
+
+impl MapWorld for TestWorld {
+    fn has_ceiling(&self) -> bool {
+        self.has_ceiling
+    }
+    fn min_y(&self) -> i32 {
+        self.min_y
+    }
+    fn game_time(&self) -> i64 {
+        self.game_time
+    }
+    fn chunk(&self, _chunk_x: i32, _chunk_z: i32) -> Option<bool> {
+        Some(false)
+    }
+    fn world_surface(&self, x: i32, z: i32) -> i32 {
+        self.heights.get(&(x, z)).copied().unwrap_or(self.min_y - 1)
+    }
+    fn block_state(&self, x: i32, y: i32, z: i32) -> u16 {
+        self.blocks.get(&(x, y, z)).copied().unwrap_or(0)
+    }
+    fn banner(&self, pos: BlockPos) -> Option<Banner> {
+        self.banners.get(&pos).cloned()
+    }
+}
+
+fn flat_map() -> MapData {
+    MapData::fresh(0.0, 0.0, 0, true, false, id("minecraft:overworld"))
+}
+
+#[test]
+fn fresh_maps_snap_to_the_area_grid() {
+    let map = MapData::fresh(0.0, 0.0, 0, true, false, id("minecraft:overworld"));
+    assert_eq!((map.center_x, map.center_z), (0, 0));
+    let map = MapData::fresh(100.0, -100.0, 0, true, false, id("minecraft:overworld"));
+    assert_eq!((map.center_x, map.center_z), (128, -128));
+    // Scale 1: 256 blocks per area, centred on 64.
+    let map = MapData::fresh(0.0, 0.0, 1, true, false, id("minecraft:overworld"));
+    assert_eq!((map.center_x, map.center_z), (64, 64));
+    assert_eq!(map.colors.len(), MAP_PIXELS);
+    assert!(!map.locked);
+}
+
+#[test]
+fn scale_is_clamped() {
+    let map = MapData::fresh(0.0, 0.0, 9, true, false, id("minecraft:overworld"));
+    assert_eq!(map.scale, MAX_SCALE);
+    let map = MapData::fresh(0.0, 0.0, -3, true, false, id("minecraft:overworld"));
+    assert_eq!(map.scale, 0);
+}
+
+#[test]
+fn saved_data_round_trips() {
+    let mut map = flat_map();
+    map.colors[3 + 4 * MAP_SIZE] = 45;
+    map.tracking_position = false;
+    map.unlimited_tracking = true;
+    map.locked = true;
+    let banner = Banner {
+        pos: BlockPos::new(1, 2, 3),
+        color: DyeColor::Red,
+        name: Some(Text::literal("home")),
+    };
+    map.banners.insert(banner.id(), banner);
+    let frame = Frame {
+        pos: BlockPos::new(4, 5, 6),
+        rotation: 90,
+        entity_id: 7,
+    };
+    map.frames.insert(frame.id(), frame);
+    let tag = map.to_nbt();
+    let read = MapData::from_nbt(&tag).unwrap();
+    assert_eq!(read, map);
+    assert_eq!(read.colors[3 + 4 * MAP_SIZE], 45);
+    assert_eq!(read.banners.len(), 1);
+    assert_eq!(read.frames.len(), 1);
+}
+
+#[test]
+fn saved_data_defaults_follow_vanilla() {
+    let mut tag = Compound::new();
+    tag.insert("dimension", Tag::String("minecraft:overworld".to_owned()));
+    tag.insert("xCenter", Tag::Int(10));
+    tag.insert("zCenter", Tag::Int(-10));
+    let map = MapData::from_nbt(&tag).unwrap();
+    assert_eq!(map.scale, 0);
+    assert!(map.tracking_position);
+    assert!(!map.unlimited_tracking);
+    assert!(!map.locked);
+    assert_eq!(map.colors, vec![0; MAP_PIXELS]);
+    assert!(MapData::from_nbt(&Compound::new()).is_err());
+}
+
+#[test]
+fn the_id_counter_starts_at_minus_one_and_wraps() {
+    let mut index = MapIndex::new();
+    assert_eq!(index.last(), -1);
+    assert_eq!(index.next_id(), 0);
+    assert_eq!(index.next_id(), 1);
+    let mut maxed = MapIndex::with_last(i32::MAX);
+    assert_eq!(maxed.next_id(), i32::MIN);
+    assert_eq!(MapIndex::from_nbt(&Compound::new()).last(), -1);
+    let round = MapIndex::from_nbt(&MapIndex::with_last(42).to_nbt());
+    assert_eq!(round.last(), 42);
+}
+
+#[test]
+fn locking_and_scaling() {
+    let mut map = flat_map();
+    map.colors[0] = 7;
+    let banner = Banner {
+        pos: BlockPos::new(1, 2, 3),
+        color: DyeColor::White,
+        name: None,
+    };
+    map.banners.insert(banner.id(), banner);
+    map.frames.insert(
+        frame_key(BlockPos::new(1, 2, 3)),
+        Frame {
+            pos: BlockPos::new(1, 2, 3),
+            rotation: 0,
+            entity_id: 1,
+        },
+    );
+    let locked = map.locked();
+    assert!(locked.locked);
+    assert_eq!(locked.colors[0], 7);
+    assert_eq!(locked.banners.len(), 1);
+    assert!(locked.frames.is_empty());
+    let scaled = map.scaled();
+    assert_eq!(scaled.scale, 1);
+    // `createFresh` re-snaps the centre for the larger scale: scale 1 centres areas on 64.
+    assert_eq!((scaled.center_x, scaled.center_z), (64, 64));
+    assert_eq!(scaled.colors, vec![0; MAP_PIXELS]);
+}
+
+#[test]
+fn the_scan_paints_the_surface() {
+    let world = TestWorld::flat(state("minecraft:stone"));
+    let mut map = flat_map();
+    let mut runtime = MapRuntime::new();
+    map.update_colors(&mut runtime, 1, 0.0, 0.0, &world);
+    // Stone: colour 11, normal brightness: 11 << 2 | 1.
+    assert_eq!(map.color(64, 64), Some(45));
+    assert!(map.is_dirty());
+}
+
+#[test]
+fn water_is_shaded_by_depth() {
+    let mut world = TestWorld::new();
+    for x in -128..128 {
+        for z in -128..128 {
+            world = world.with(x, 0, z, state("minecraft:stone"));
+            world = world.with(x, 1, z, state("minecraft:water"));
+            world = world.with(x, 2, z, state("minecraft:water"));
+        }
+    }
+    let mut map = flat_map();
+    let mut runtime = MapRuntime::new();
+    map.update_colors(&mut runtime, 1, 0.0, 0.0, &world);
+    let color = map.color(64, 64).unwrap();
+    assert_eq!(color >> 2, MapColor::WATER.id());
+    // Depth 2: 0.2 (even) or 0.4 (odd), both high brightness.
+    assert_eq!(color & 3, Brightness::High.id());
+}
+
+#[test]
+fn a_nether_map_uses_the_ceiling_colours() {
+    let world = TestWorld {
+        has_ceiling: true,
+        ..TestWorld::flat(state("minecraft:netherrack"))
+    };
+    let mut map = MapData::fresh(0.0, 0.0, 0, true, false, id("minecraft:the_nether"));
+    let mut runtime = MapRuntime::new();
+    map.update_colors(&mut runtime, 1, 0.0, 0.0, &world);
+    let color = map.color(64, 64).unwrap();
+    assert!(color >> 2 == 10 || color >> 2 == 11, "dirt or stone");
+}
+
+#[test]
+fn players_are_tracked_as_decorations() {
+    let world = TestWorld::flat(state("minecraft:stone"));
+    let map = flat_map();
+    let mut runtime = MapRuntime::new();
+    let mut holders = HashMap::new();
+    holders.insert(
+        1,
+        HolderFacts {
+            name: "Steve".to_owned(),
+            dimension: id("minecraft:overworld"),
+            x: 0.0,
+            y: 0.0,
+            z: 0.0,
+            yaw: 0.0,
+            removed: false,
+            carried_maps: vec![0],
+            invisible_equipment: false,
+        },
+    );
+    let mut map = map;
+    map.tick_carried_by(&mut runtime, 0, 1, None, None, &holders, &world);
+    let decoration = runtime.decoration("Steve").unwrap();
+    assert_eq!(decoration.kind, DecorationType::player());
+    assert_eq!((decoration.x, decoration.y), (0, 0));
+    assert_eq!(decoration.rot, 0);
+    // Dropping the map removes it.
+    holders.get_mut(&1).unwrap().carried_maps.clear();
+    map.tick_carried_by(&mut runtime, 0, 1, None, None, &holders, &world);
+    assert!(runtime.decoration("Steve").is_none());
+}
+
+fn holder(x: f64, z: f64, yaw: f32) -> HolderFacts {
+    HolderFacts {
+        name: "Alex".to_owned(),
+        dimension: id("minecraft:overworld"),
+        x,
+        y: 0.0,
+        z,
+        yaw,
+        removed: false,
+        carried_maps: vec![0],
+        invisible_equipment: false,
+    }
+}
+
+#[test]
+fn decorations_are_clamped_and_rotated() {
+    let world = TestWorld::flat(state("minecraft:stone"));
+    let mut map = flat_map();
+    let mut runtime = MapRuntime::new();
+    let mut holders = HashMap::new();
+    holders.insert(1, holder(400.0, 0.0, -90.0));
+    map.tick_carried_by(&mut runtime, 0, 1, None, None, &holders, &world);
+    // Far outside 320: no decoration for a normal map.
+    assert!(runtime.decoration("Alex").is_none());
+}
+
+#[test]
+fn players_off_the_map_get_a_marker() {
+    let world = TestWorld::flat(state("minecraft:stone"));
+    let mut map = flat_map();
+    let mut runtime = MapRuntime::new();
+    let mut holders = HashMap::new();
+    holders.insert(1, holder(100.0, 0.0, 0.0));
+    map.tick_carried_by(&mut runtime, 0, 1, None, None, &holders, &world);
+    let decoration = runtime.decoration("Alex").unwrap();
+    assert_eq!(decoration.kind.name(), "minecraft:player_off_map");
+    // Unlimited tracking keeps far players as off-limits markers.
+    map.unlimited_tracking = true;
+    holders.insert(1, holder(1000.0, 0.0, 0.0));
+    map.tick_carried_by(&mut runtime, 0, 1, None, None, &holders, &world);
+    assert_eq!(
+        runtime.decoration("Alex").unwrap().kind.name(),
+        "minecraft:player_off_limits"
+    );
+}
+
+#[test]
+fn frames_are_markers() {
+    let world = TestWorld::flat(state("minecraft:stone"));
+    let mut map = flat_map();
+    let mut runtime = MapRuntime::new();
+    let holders = HashMap::from([(1, holder(0.0, 0.0, 0.0))]);
+    let frame = FrameFacts {
+        pos: BlockPos::new(5, 6, 7),
+        rotation: 90,
+        entity_id: 12,
+    };
+    map.tick_carried_by(&mut runtime, 0, 1, None, Some(frame), &holders, &world);
+    assert_eq!(map.frames.len(), 1);
+    let decoration = runtime.decoration(&frame_entity_key(12)).unwrap();
+    assert_eq!(decoration.kind, DecorationType::frame());
+    assert_eq!(decoration.rot, 4); // (90 + 8) * 16 / 360 = 4.35 -> 4
+    map.removed_from_frame(&mut runtime, frame.pos, 12);
+    assert!(runtime.decoration(&frame_entity_key(12)).is_none());
+    assert!(map.frames.is_empty());
+}
+
+#[test]
+fn banners_can_be_toggled() {
+    let mut world = TestWorld::flat(state("minecraft:stone"));
+    let pos = BlockPos::new(2, 1, 3);
+    world.banners.insert(
+        pos,
+        Banner {
+            pos,
+            color: DyeColor::Blue,
+            name: None,
+        },
+    );
+    let mut map = flat_map();
+    let mut runtime = MapRuntime::new();
+    assert!(map.toggle_banner(&mut runtime, &world, pos));
+    let banner = map.banners.values().next().unwrap();
+    assert_eq!(
+        runtime.decoration(&banner.id()).unwrap().kind.name(),
+        "minecraft:banner_blue"
+    );
+    assert!(map.toggle_banner(&mut runtime, &world, pos));
+    assert!(map.banners.is_empty());
+    assert!(runtime.decorations().next().is_none());
+    // A changed banner is dropped by the scan's check.
+    world.banners.insert(
+        pos,
+        Banner {
+            pos,
+            color: DyeColor::Red,
+            name: None,
+        },
+    );
+    assert!(map.toggle_banner(&mut runtime, &world, pos));
+    world.banners.remove(&pos);
+    map.check_banners(&mut runtime, &world, 2, 3);
+    assert!(map.banners.is_empty());
+}
+
+#[test]
+fn static_decorations_apply_once() {
+    let world = TestWorld::flat(state("minecraft:stone"));
+    let mut map = flat_map();
+    let mut runtime = MapRuntime::new();
+    let holders = HashMap::from([(1, holder(0.0, 0.0, 0.0))]);
+    let mut decorations = MapDecorations::default();
+    decorations.decorations.insert(
+        "mansion".to_owned(),
+        ItemMapDecoration {
+            kind: Ref::<MapDecorationTypes>::from_name("minecraft:mansion").unwrap(),
+            x: 40.0,
+            z: -40.0,
+            rotation: 180.0,
+        },
+    );
+    map.tick_carried_by(
+        &mut runtime,
+        0,
+        1,
+        Some(&decorations),
+        None,
+        &holders,
+        &world,
+    );
+    assert_eq!(
+        runtime.decoration("mansion").unwrap().kind.name(),
+        "minecraft:mansion"
+    );
+    // Only the player marker counts toward the tracked-decoration limit; the mansion does not.
+    assert_eq!(runtime.tracked_count(), 1);
+}
+
+#[test]
+fn updates_carry_the_dirty_patch_and_decorations() {
+    let world = TestWorld::flat(state("minecraft:stone"));
+    let mut map = flat_map();
+    let mut runtime = MapRuntime::new();
+    let holders = HashMap::from([(1, holder(0.0, 0.0, 0.0))]);
+    map.tick_carried_by(&mut runtime, 0, 1, None, None, &holders, &world);
+    map.update_colors(&mut runtime, 1, 0.0, 0.0, &world);
+    let update = runtime.next_update(&map, 3, 1).unwrap();
+    assert_eq!(update.id, 3);
+    assert_eq!(update.scale, 0);
+    assert!(!update.locked);
+    assert!(update.patch.is_some());
+    assert_eq!(update.decorations.unwrap().len(), 1);
+    // Nothing new: no packet.
+    assert!(runtime.next_update(&map, 3, 1).is_none());
+}
+
+#[test]
+fn patches_keep_the_rectangle() {
+    let mut map = flat_map();
+    let mut runtime = MapRuntime::new();
+    runtime.viewer(1);
+    // The first update is the whole image; the patch below is what changed after it.
+    assert!(runtime.next_update(&map, 0, 1).unwrap().patch.is_some());
+    map.set_color(&mut runtime, 4, 6, 9);
+    map.set_color(&mut runtime, 2, 8, 7);
+    let patch = runtime.next_update(&map, 0, 1).unwrap().patch.unwrap();
+    assert_eq!((patch.start_x, patch.start_y), (2, 6));
+    assert_eq!((patch.width, patch.height), (3, 3));
+    // Row-major: (2,6)=0 (3,6)=0 (4,6)=9, (2,7)=0 ..., (2,8)=7.
+    assert_eq!(patch.colors[2], 9);
+    assert_eq!(patch.colors[2 * 3], 7);
+}
+
+#[test]
+fn target_decorations_go_on_the_item() {
+    let mut stack = ItemStack::of(
+        plank_items::ItemId::from_name("minecraft:filled_map").unwrap(),
+        1,
+    );
+    let kind = DecorationType::from_name("minecraft:red_x").unwrap();
+    MapData::add_target_decoration(&mut stack, BlockPos::new(9, 70, -9), "x", kind);
+    let Some(ComponentValue::MapDecorations(decorations)) =
+        stack.get(ComponentType::MAP_DECORATIONS)
+    else {
+        panic!("no decorations component");
+    };
+    let entry = &decorations.decorations["x"];
+    assert_eq!(entry.kind.name(), "minecraft:red_x");
+    assert_eq!((entry.x, entry.z), (9.0, -9.0));
+    assert_eq!(entry.rotation, 180.0);
+}
+
+#[test]
+fn decoration_types_track_like_vanilla() {
+    for (name, tracks) in [
+        ("minecraft:player", true),
+        ("minecraft:frame", true),
+        ("minecraft:red_marker", true),
+        ("minecraft:blue_marker", true),
+        ("minecraft:target_x", false),
+        ("minecraft:player_off_map", true),
+        ("minecraft:player_off_limits", true),
+        ("minecraft:mansion", false),
+        ("minecraft:banner_white", true),
+        ("minecraft:red_x", false),
+    ] {
+        assert_eq!(
+            DecorationType::from_name(name).unwrap().tracks_count(),
+            tracks,
+            "{name}"
+        );
+    }
+}
+
+#[test]
+fn a_full_viewer_sends_the_map_once() {
+    let mut map = flat_map();
+    let mut runtime = MapRuntime::new();
+    let viewer = runtime.viewer(7);
+    assert_eq!(viewer.id, 7);
+    let patch = runtime.next_update(&map, 0, 7).unwrap().patch.unwrap();
+    assert_eq!((patch.width, patch.height), (128, 128));
+    map.set_color(&mut runtime, 0, 0, 1);
+    assert!(runtime.next_update(&map, 0, 7).unwrap().patch.is_some());
+    assert!(runtime.remove_viewer(7));
+    assert!(runtime.next_update(&map, 0, 7).is_none());
+}
+
+#[test]
+fn text_components_round_trip_in_banner_names() {
+    let banner = Banner {
+        pos: BlockPos::new(0, 0, 0),
+        color: DyeColor::Lime,
+        name: Some(Text::Component(TextComponent::text("hi"))),
+    };
+    let read = Banner::from_nbt(&banner.to_nbt()).unwrap();
+    assert_eq!(read, banner);
+    let mut markers: BTreeMap<String, Banner> = BTreeMap::new();
+    markers.insert(read.id(), read);
+    assert_eq!(markers.len(), 1);
+}

@@ -152,7 +152,7 @@ fn can_match_count(recipe: &Recipe, n: usize) -> bool {
             | Special::BannerDuplicate { .. }
             | Special::ShieldDecoration { .. } => n == 2,
             Special::DecoratedPot { .. } => n == 4,
-            Special::MapExtending => false,
+            Special::MapExtending { .. } => n == 9,
             _ => n >= 2,
         },
         _ => false,

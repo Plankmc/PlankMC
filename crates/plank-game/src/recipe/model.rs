@@ -146,8 +146,15 @@ pub enum Special {
         /// Result template.
         result: ItemStackTemplate,
     },
-    /// `crafting_special_mapextending` (never matches: Plank has no map data).
-    MapExtending,
+    /// `crafting_special_mapextending`.
+    MapExtending {
+        /// The filled map.
+        map: Ingredient,
+        /// Paper.
+        material: Ingredient,
+        /// Result template.
+        result: TransmuteResult,
+    },
     /// `crafting_special_firework_rocket`.
     FireworkRocket {
         /// Paper.
@@ -635,11 +642,11 @@ fn special(serializer: &str, o: &Obj) -> Result<Special, String> {
                 result: template(o, "result")?,
             }
         }
-        "crafting_special_mapextending" => {
-            ingredient(o, "map")?;
-            ingredient(o, "material")?;
-            Special::MapExtending
-        }
+        "crafting_special_mapextending" => Special::MapExtending {
+            map: ingredient(o, "map")?,
+            material: ingredient(o, "material")?,
+            result: transmute_result(o, "result")?,
+        },
         "crafting_special_firework_rocket" => Special::FireworkRocket {
             shell: ingredient(o, "shell")?,
             fuel: ingredient(o, "fuel")?,

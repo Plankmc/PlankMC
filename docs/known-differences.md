@@ -386,7 +386,7 @@ The following are open differences in the village systems ([ADR 0028](adr/0028-v
 | Raid iteration | The raid map uses JVM hash order | Raids are visited in stored order; their world view is a start-of-tick snapshot, so changes can appear a tick later | Later |
 | Hero awards | Victory also awards a statistic and advancement | The hero effect is applied, but statistics and advancements do not yet exist | Later |
 | Enchantment providers | Difficulty-based equipment providers apply where called | `by_cost_with_difficulty` is a hook without a call site | Later |
-| Trade definitions and maps | Trade data is loaded from the data set; exploration maps locate structures | Trade tables are embedded in the module; `exploration_map` is a hook and map offers requiring a located structure are unavailable | Later |
+| Trade definitions and maps | Trade data is loaded from the data set; exploration maps locate structures | Trade tables are embedded in the module; `exploration_map` is a hook (map target decorations can be added) but no nearest-structure search is exposed, so map offers requiring a located structure are unavailable | Later |
 | POI acquisition retries | The retry cache follows the reference's batch behavior | The job-acquisition retry cache is bounded to six entries | Later |
 | Raid banners | The ominous banner is identified by its full item details | It is matched as `white_banner` | Later |
 | Trade acquisition event | A plugin can replace an acquired recipe | The hook can allow or cancel but cannot replace the offer | Later |
@@ -401,9 +401,23 @@ Crafting and the recipe book (M7).
 | Area | Paper | Plank | Status |
 |---|---|---|---|
 | Stonecutter, smithing and loom recipes | Crafted in their menus | Loaded and sent (`update_recipes`, the recipe book), but the menus do not exist: using these blocks consumes the click without a menu |v1.x |
-| `map_extending` | Extends a filled map with paper in a crafting table | Never matches: Plank has no map data |v1.x (maps) |
 | Advancements | Recipes are unlocked by the hidden recipe advancements; a completed one (any criterion, including knowing the recipe) never fires again, so a recipe taken with `/recipe take` stays locked; progress is saved in `advancements/<uuid>.json` and `update_advancements` is sent | A narrow evaluator grants the same recipes from the same criteria (`inventory_changed`, `enter_block` in water, the first tick), skipping every recipe known since the book was loaded, so a taken recipe stays locked for the session; no progress is written (Paper's file is left untouched), so after a rejoin a recipe taken earlier is unlocked again by its criteria, and no `update_advancements` is sent | v1.x (advancements) |
 | Recipe-book placement | When several items satisfy a tag ingredient, the one placed follows hash-map order | Inventory slot order, then the grid | Equivalent (unordered in Paper) |
+
+## Maps
+
+Map saved data (`maps/<id>` and the `maps/last_id` counter), the colour scan, decorations,
+update patches, locking, scaling and map extending are implemented (`plank_game::map`, the
+application's map store and the `map_item_data` packet).
+
+| Area | Paper | Plank | Status |
+|---|---|---|---|
+| Map data load timing | A map's saved data is read when it is first used (`SavedDataStorage.computeIfAbsent`) | Every map of a level is read when the level opens | Equivalent (timing only) |
+| Colour scan chunks | `level.getChunk` loads or generates a chunk the scan reaches | Only loaded chunks are scanned; a pixel over an unloaded chunk is skipped | Equivalent in practice (the scan stays around its holder) |
+| Map id counter | Stored in the overworld's data storage | Read from the overworld's `maps/last_id` (root `data/` fallback for older worlds); a refused counter continues after the highest stored map id | Equivalent |
+| Exploration maps | `explorationMap` locates the nearest structure of a tag and marks it | Target decorations can be added, but no nearest-structure search is exposed yet | v1.x |
+| Item frame markers | Frames holding maps add and remove their markers as they move | The map hook exists (`map_added_to_frame` / `map_removed_from_frame`); item frames are not implemented yet | v1.x (frames) |
+| Cartography table | Clone, lock and scale through the menu | `clone_map_result`, `lock_map`, `scale_map` and `post_process_map` exist; the menu is built in another branch | v1.x (menus) |
 
 ## Light
 

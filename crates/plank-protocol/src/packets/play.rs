@@ -33,6 +33,7 @@ pub mod explosion;
 pub mod inventory;
 pub mod light;
 pub mod living;
+pub mod map;
 pub mod particles;
 pub mod recipe;
 pub mod title;
@@ -82,6 +83,7 @@ pub use living::{
     PlayerCombatEnter, PlayerCombatKill, RemoveMobEffect, Respawn, SetExperience, SetHealth,
     UpdateMobEffect,
 };
+pub use map::{MapDecoration, MapItemData, MapPatch};
 pub use particles::{LevelParticles, ParticleOptions, TrailParticle, VibrationParticle};
 pub use recipe::{
     OptionalVarInt, PlaceGhostRecipe, PlaceRecipe, PropertySet, RecipeBookAdd, RecipeBookAddEntry,

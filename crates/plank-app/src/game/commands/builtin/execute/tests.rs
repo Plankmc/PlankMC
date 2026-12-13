@@ -136,6 +136,7 @@ fn levels() -> Levels {
             world_uuid: Uuid::from_u128(uuid),
             end_fight: None,
             border: plank_ports::BorderSettings::DEFAULT,
+            maps: Vec::new(),
         });
     }
     let inbox = GameInbox::new();

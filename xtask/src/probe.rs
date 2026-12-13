@@ -72,6 +72,9 @@ const PROBE_SOURCE: &str = "xtask/probe/DataProbe.java";
 /// The climate probe source, relative to the workspace root.
 const CLIMATE_SOURCE: &str = "xtask/probe/ClimateCases.java";
 
+/// The map colour probe source, relative to the workspace root.
+const MAP_COLORS_SOURCE: &str = "xtask/probe/MapColors.java";
+
 /// Where the climate cases are staged, relative to the workspace root.
 const CLIMATE_STAGING: &str = "target/fixture-staging/m9b/climate/climate_cases.txt";
 
@@ -90,6 +93,7 @@ pub const ENTITY_DATA_FILE: &str = "entity_data.json";
 pub const MOB_DATA_FILE: &str = "mob_data.json";
 pub const MOB_EFFECTS_FILE: &str = "mob_effects.json";
 pub const POTIONS_FILE: &str = "potions.json";
+pub const MAP_COLORS_FILE: &str = "map_colors.json";
 
 /// Field names of a state kind, in the order `block_physics.json` lists them.
 pub const STATE_FIELDS: &[&str] = &[
@@ -157,6 +161,20 @@ pub fn run(dir: &Path, version: &str, out: &Path, force: bool) -> Result<()> {
         );
     }
     eprintln!("climate: {summary}");
+
+    let map_path = run_java(
+        dir,
+        version,
+        MAP_COLORS_SOURCE,
+        "map_colors",
+        "map_colors.txt",
+        force,
+    )?;
+    let map_text = fs::read_to_string(&map_path)?;
+    let colors = map_colors(&map_text).context("checking the map colours")?;
+    let json = serde_json::to_string(&colors)?;
+    util::write_if_changed(&out.join(MAP_COLORS_FILE), &json)?;
+    eprintln!("map colours: {} states", colors.len());
 
     let inner = crate::extract::extract_inner_jar(dir, version)?;
     crate::extract::context_providers(&inner, out)
@@ -244,6 +262,48 @@ fn run_java(
     ensure!(raw.exists(), "{file_name} wrote no output");
     fs::write(&stamp, &source_hash)?;
     Ok(raw)
+}
+
+/// Parses `MapColors` output (`block <name> <first state> <colours...>` lines, then
+/// `states <count>`) into the flat per-state colour array, checking that the blocks cover the
+/// states contiguously and that every colour is a `MapColor` id.
+fn map_colors(text: &str) -> Result<Vec<u8>> {
+    let mut colors = Vec::new();
+    let mut expected = None;
+    for line in text.lines() {
+        if let Some(count) = line.strip_prefix("states ") {
+            expected = Some(count.trim().parse::<usize>()?);
+        } else if let Some(rest) = line.strip_prefix("block ") {
+            let mut parts = rest.split(' ');
+            let name = parts.next().context("block name")?;
+            let first: usize = parts.next().context("first state")?.parse()?;
+            ensure!(
+                first == colors.len(),
+                "{name}: starts at state {first} with {} colours before it",
+                colors.len()
+            );
+            for colour in parts {
+                let colour: u8 = colour.parse()?;
+                ensure!(
+                    colour < 64,
+                    "{name}: map colour {colour} is not a MapColor id"
+                );
+                colors.push(colour);
+            }
+        } else if !line.is_empty() {
+            bail!("unexpected map colour line: {line}");
+        }
+    }
+    ensure!(
+        expected == Some(colors.len()),
+        "the map colour probe listed {} states, its header says {expected:?}",
+        colors.len()
+    );
+    ensure!(
+        !colors.is_empty(),
+        "the map colour probe printed no colours"
+    );
+    Ok(colors)
 }
 
 fn collect_jars(dir: &Path, out: &mut Vec<PathBuf>) -> Result<()> {

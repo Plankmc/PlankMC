@@ -48,6 +48,8 @@ pub(super) const ENDER_DRAGON_FIGHT: &str = "minecraft:ender_dragon_fight";
 pub(super) const CHUNK_TICKETS: &str = "minecraft:chunk_tickets";
 /// A level's raids (M11e).
 pub(super) const RAIDS: &str = "minecraft:raids";
+/// The map id counter (`MapIndex`): `maps/last_id`.
+pub(super) const MAPS_INDEX: &str = "minecraft:maps/last_id";
 /// Paper's world UUID.
 pub(super) const METADATA: &str = "paper:metadata";
 /// Paper's per-level spawn, game time, game type and difficulty.

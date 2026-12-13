@@ -81,8 +81,8 @@ Items marked v1.x there are the post-v1.0 backlog; the main ones are listed here
   skipped); anvils, enchanting tables, grindstones, stonecutters, smithing tables, looms,
   cartography tables and beacons do not open; item frames, paintings and armor stands cannot be
   placed, broken or posed (they are shown and saved as stored); beacons, conduits and vaults
-  do not tick; no maps; fishing and loot-table containers (structure chests) are being added
-  on top of v1.0.
+  do not tick; exploration maps need structure locating; fishing and loot-table containers
+  (structure chests) are being added on top of v1.0.
 - Smaller gaps: only players block block placement (not mobs, boats, minecarts or falling
   blocks); a sitting cat does not block a chest; nether portals spawn no zombified piglins;
   potent sulfur places its default state; movement game events (steps, swimming, landing) are
@@ -94,6 +94,6 @@ Items marked v1.x there are the post-v1.0 backlog; the main ones are listed here
   throttle and the global packet limiter are missing.
 - Worlds: old chunks are not blended; the per-player spawn finder, `random_sequences.dat`
   and the saved world border are not used or kept.
-- Lighting, ticks, fluids, redstone, items, recipes (except `map_extending`), levels, mobs,
+- Lighting, ticks, fluids, redstone, items, recipes, maps, levels, mobs,
   villagers, raids, projectiles, the ender dragon fight and the other systems up to v1.0 are
   implemented; their remaining per-system differences are in the known differences.

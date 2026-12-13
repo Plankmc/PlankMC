@@ -32,6 +32,7 @@ mod level;
 mod level_tick;
 mod levels;
 pub mod light;
+mod map;
 mod player;
 mod player_data;
 mod portal;
@@ -59,7 +60,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use bytes::Bytes;
 use plank_ports::{
-    ConnectionId, IoCompletion, IoCompletionSink, JoinRequest, LevelId, Outbound,
+    ConnectionId, IoCompletion, IoCompletionSink, JoinRequest, LevelId, MapsSave, Outbound,
     PlayerLoadRequest, PlayerLoadResult, SpawnGate, SpawnRequest, WorldStorage,
 };
 use plank_protocol::encode_packet;
@@ -394,6 +395,8 @@ pub(crate) struct ServerState {
     debug: debug::DebugSubscriptions,
     /// Plugin message channels and the players' registered channels (ADR 0022).
     channels: channels::Channels,
+    /// The server-wide map id counter (the overworld's `maps/last_id` saved data).
+    map_index: plank_game::map::MapIndex,
 }
 
 impl ServerState {
@@ -486,6 +489,7 @@ impl ServerState {
             containers: containers::Containers::default(),
             debug: debug::DebugSubscriptions::default(),
             channels,
+            map_index: plank_game::map::MapIndex::with_last(info.last_map_id),
         };
         // M12: the other levels the world stores, in vanilla's order.
         for (level, generator) in other_levels {
@@ -1486,6 +1490,9 @@ impl ServerState {
         self.pair_entities_after_players();
         // 6b. Open menus and equipment changes (M7 D7, D24).
         inventory::tick(self);
+        // 6b. Maps: the carried decorations, the colour scan of maps in hand and their update
+        // packets (vanilla's inventory tick and `synchronizeSpecialItemUpdates`).
+        self.tick_maps();
         // Container validity, opener rechecks and lids (M7 D22).
         containers::tick(self);
         // M7 W4-N: recipe unlocks, crafts' awards and crafting table validity.
@@ -1552,7 +1559,26 @@ impl ServerState {
     ///
     /// M12: every loaded level is saved, in vanilla's order: the overworld with the server's
     /// level data, each other level with what Paper keeps per level (`level_overrides`).
-    fn save_level(&self) {
+    fn save_level(&mut self) {
+        // Maps are their own saved-data files, per level; the id counter is the overworld's.
+        let last_map_id = self.map_index.last();
+        for level in self.level_ids() {
+            let maps = self
+                .level_world_mut(level)
+                .map_or_else(Vec::new, |world| world.maps.take_dirty());
+            let overworld = level == LevelId::OVERWORLD;
+            if maps.is_empty() && !overworld {
+                continue;
+            }
+            self.storage.save_maps(MapsSave {
+                level,
+                maps: maps
+                    .into_iter()
+                    .map(|(id, data)| (id, data.to_nbt()))
+                    .collect(),
+                last_map_id: overworld.then_some(last_map_id),
+            });
+        }
         let level_state = &self.world.level_state;
         for level in self.level_ids() {
             let mut save = if level == LevelId::OVERWORLD {

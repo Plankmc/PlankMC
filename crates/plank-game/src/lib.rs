@@ -51,6 +51,7 @@ pub mod inventory;
 pub mod living;
 pub mod lockstep;
 pub mod loot;
+pub mod map;
 pub mod menu;
 pub mod piston;
 pub mod providers;
