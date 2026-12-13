@@ -65,6 +65,7 @@ use plank_game::blocks::families::state as block_state;
 use plank_game::combat::attack::{self, AttackEffect, AttackerSnapshot, TargetSnapshot};
 use plank_game::combat::strength::{self, ATTACK_TICKS_AHEAD, AttackStrength, StrengthEvent};
 use plank_game::entity::mob::{MobCtx, kinds};
+use plank_game::entity::static_entity::{self, StaticKind};
 use plank_game::entity::store::Visibility;
 use plank_game::entity::vehicle::Use;
 use plank_game::entity::{EntityKind, EntityRef};
@@ -79,9 +80,8 @@ use plank_items::components::{ComponentType, ComponentValue};
 use plank_items::creative::is_item_enabled;
 use plank_ports::ConnectionId;
 use plank_protocol::packets::play::entity::{hand as entity_hand, swing_type};
-use plank_protocol::packets::play::{self, EntityEvent, SetCamera, SwingAnimation};
+use plank_protocol::packets::play::{self, SetCamera, SwingAnimation};
 use plank_protocol::types::VarInt;
-use plank_protocol::{Encode, Packet, encode_packet};
 use plank_types::{BlockPos, GameMode, TextComponent, Vec3};
 
 use super::super::ServerState;
@@ -101,8 +101,6 @@ const SELF_INTERACTION_KICK: &str = "Cannot interact with self!";
 const INVALID_ENTITY_ATTACKED: &str = "multiplayer.disconnect.invalid_entity_attacked";
 /// Paper's `misc.client-interaction-leniency-distance` (vanilla's buffer, 3.0).
 const INTERACTION_BUFFER: f64 = 3.0;
-/// `ArmorStand`'s hit wobble (`Level.broadcastEntityEvent(stand, 32)`).
-const ARMOR_STAND_HIT_EVENT: i8 = 32;
 /// The attack strength above which an attack is "strong" (`Player.attack`).
 const STRONG_ATTACK: f32 = 0.9;
 /// The player's box half width (`EntityDimensions` keeps floats: 0.6f / 2 widened).
@@ -144,6 +142,9 @@ enum TargetKind {
     Invalid,
     /// An armor stand (`Invulnerable` when the tag is set).
     ArmorStand { invulnerable: bool },
+    /// v1.0: an item frame, glow item frame or painting: the attack hurts it with no damage
+    /// (`skipAttackInteraction`).
+    Hanging,
     /// A falling block (`isAttackable` is false: an attack does nothing, not even `onAttack`).
     FallingBlock,
     /// Any other static entity or primed TNT: attackable, nothing happens (D38).
@@ -239,7 +240,7 @@ impl ServerState {
     fn attack_target(&mut self, connection: ConnectionId, target: i32) {
         let Some(target) = self
             .combat_target(target)
-            .filter(|t| within_world_border(t.block_pos))
+            .filter(|t| within_world_border(&self.world.border(), t.block_pos))
         else {
             return;
         };
@@ -312,16 +313,13 @@ impl ServerState {
                     .strength_event(connection, StrengthEvent::Attack);
                 self.apply_attack(connection, effects);
             }
-            TargetKind::ArmorStand { invulnerable } => {
+            // v1.0: `ArmorStand.hurtServer` with the player's attack: a first hit wobbles it,
+            // a second one (or a creative player's) breaks it.
+            TargetKind::ArmorStand { .. } => {
                 self.tracking
                     .strength_event(connection, StrengthEvent::Attack);
-                if creative || invulnerable {
+                if !self.hurt_static(connection, target.entity.id()) {
                     return;
-                }
-                let id = target.entity.id();
-                if let Some(bytes) = encode(&EntityEvent::new(id, ARMOR_STAND_HIT_EVENT)) {
-                    self.tracking
-                        .send_to_entity_viewers(id, &bytes, &mut self.players);
                 }
                 let name = if strength > STRONG_ATTACK {
                     "minecraft:entity.player.attack.strong"
@@ -331,6 +329,11 @@ impl ServerState {
                 if let Some(sound) = sound_id(name) {
                     self.apply_attack(connection, vec![AttackEffect::Sound { sound }]);
                 }
+            }
+            // v1.0: `skipAttackInteraction`: the hit hurts the frame or painting (no attack
+            // cooldown is spent).
+            TargetKind::Hanging => {
+                self.hurt_static(connection, target.entity.id());
             }
             // M11d SK-V: the vehicle damage rules (`VehicleEntity.hurtServer`); the item
             // drop and the removal are the game's.
@@ -392,6 +395,24 @@ impl ServerState {
             }
             TargetKind::FallingBlock | TargetKind::Invalid => {}
         }
+    }
+
+    /// Hurts the static entity `id` with `player_attack` caused by the player of `connection`
+    /// (amount 0: the rules read only the source); whether the hurt counted.
+    fn hurt_static(&mut self, connection: ConnectionId, id: i32) -> bool {
+        let Some(player) = self.players.get(&connection).map(Player::entity_id) else {
+            return false;
+        };
+        let mut source = plank_game::living::damage::DamageSource::of("minecraft:player_attack");
+        source.direct = Some(EntityRef::Player(player));
+        source.causing = Some(EntityRef::Player(player));
+        let facts = self.player_facts();
+        let hurt = {
+            let mut world = self.level_blocks().with_players(facts);
+            static_entity::hurt(&mut world, id, &source)
+        };
+        self.drain_entity_events();
+        hurt
     }
 
     /// What the melee resolver reads about the attacking player.
@@ -478,7 +499,6 @@ impl ServerState {
         location: Vec3,
         sneaking: bool,
     ) {
-        let _ = location;
         let Some(player) = self.players.get(&connection) else {
             return;
         };
@@ -490,7 +510,7 @@ impl ServerState {
             return;
         }
         self.tracking.set_shift_key(connection, sneaking);
-        self.interact_target(connection, target, hand, sneaking);
+        self.interact_target(connection, target, hand, location, sneaking);
         self.detect_equipment_updates(connection);
     }
 
@@ -501,11 +521,12 @@ impl ServerState {
         connection: ConnectionId,
         target: i32,
         hand: i32,
+        location: Vec3,
         sneaking: bool,
     ) {
         let Some(target) = self
             .combat_target(target)
-            .filter(|t| within_world_border(t.block_pos))
+            .filter(|t| within_world_border(&self.world.border(), t.block_pos))
         else {
             return;
         };
@@ -530,6 +551,23 @@ impl ServerState {
         // M11d MC/BT: a boat or minecart takes the player as its rider, a furnace cart fuel.
         if target.kind == TargetKind::Vehicle && !player.is_spectator() {
             self.interact_vehicle(connection, target.entity.id(), hand, sneaking, &stack);
+            return;
+        }
+        // v1.0: an item frame turns or takes the item, an armor stand swaps the clicked slot.
+        if matches!(
+            target.kind,
+            TargetKind::Hanging | TargetKind::ArmorStand { .. }
+        ) {
+            if !player.is_spectator() {
+                self.interact_static(
+                    connection,
+                    target.entity.id(),
+                    target.kind,
+                    hand,
+                    &stack,
+                    location,
+                );
+            }
             return;
         }
         // M11d LD: a leash knot moves the player's mobs to it (or its mobs back).
@@ -562,6 +600,80 @@ impl ServerState {
         }
         // `interactOn`: every M10 target passes (static entities' uses are M11).
         tracing::trace!("connection {connection}: interact_on passes");
+    }
+
+    /// v1.0: `interactOn` of an item frame (`ItemFrame.interact`) or an armor stand
+    /// (`ArmorStand.interactAt`): Paper's interact event first, then the rules; an accepted
+    /// use swings the arm.
+    fn interact_static(
+        &mut self,
+        connection: ConnectionId,
+        id: i32,
+        kind: TargetKind,
+        hand: i32,
+        stack: &ItemStack,
+        location: Vec3,
+    ) {
+        let Some(player) = self.players.get(&connection) else {
+            return;
+        };
+        let who = PlayerRef {
+            entity_id: player.entity_id(),
+            uuid: player.uuid().as_u128(),
+        };
+        let player_id = player.entity_id();
+        let creative = player.game_mode() == GameMode::Creative;
+        let scope = self.hook_scope();
+        let cancelled = self
+            .block_changes
+            .context
+            .hooks
+            .ask(|hooks| {
+                let event = InteractEntity {
+                    player: who,
+                    entity: EntityRef::Stored(id),
+                    main_hand: hand == 0,
+                };
+                hooks.interact_entity(scope, &event)
+            })
+            .is_cancelled();
+        if cancelled {
+            return;
+        }
+        let place_hand = if hand == 1 { Hand::Off } else { Hand::Main };
+        let facts = self.player_facts();
+        if kind == TargetKind::Hanging {
+            let used = {
+                let mut world = self.level_blocks().with_players(facts);
+                static_entity::hanging::interact_frame(&mut world, id, player_id, stack)
+            };
+            self.drain_entity_events();
+            match used {
+                static_entity::hanging::FrameUse::Pass => {}
+                static_entity::hanging::FrameUse::Filled => {
+                    self.consume_hand_item(connection, place_hand);
+                    self.swing_for_server(connection, hand);
+                }
+                static_entity::hanging::FrameUse::Rotated => {
+                    self.swing_for_server(connection, hand);
+                }
+            }
+            return;
+        }
+        let names = stack.item().name() == "minecraft:name_tag";
+        let outcome = {
+            let mut world = self.level_blocks().with_players(facts);
+            static_entity::armor_stand::interact(&mut world, id, creative, names, stack, location)
+        };
+        self.drain_entity_events();
+        if outcome.result != static_entity::armor_stand::StandUse::Success {
+            return;
+        }
+        if let Some(held) = outcome.hand {
+            self.set_hand_item(connection, place_hand, held);
+        }
+        // `SUCCESS_SERVER`: the swing reaches the actor too.
+        self.swing_for_server_and_self(connection, hand);
     }
 
     /// M11d MC/BT: `interactOn` of a boat or minecart. Paper's interact event first, then the
@@ -993,10 +1105,9 @@ impl ServerState {
         let camera = match target {
             None => own,
             Some(id) => {
-                let Some(target) = self
-                    .combat_target(id)
-                    .filter(|t| within_world_border(t.block_pos) && t.kind.pickable())
-                else {
+                let Some(target) = self.combat_target(id).filter(|t| {
+                    within_world_border(&self.world.border(), t.block_pos) && t.kind.pickable()
+                }) else {
                     return;
                 };
                 if !self.within_interaction_range(connection, player, &target.bounding_box) {
@@ -1070,6 +1181,14 @@ impl ServerState {
         let kind = match &entity.kind {
             EntityKind::Item(_) | EntityKind::ExperienceOrb(_) => TargetKind::Invalid,
             EntityKind::FallingBlock(_) => TargetKind::FallingBlock,
+            EntityKind::Static(stored)
+                if matches!(
+                    stored.kind(),
+                    Some(StaticKind::ItemFrame | StaticKind::GlowItemFrame | StaticKind::Painting)
+                ) =>
+            {
+                TargetKind::Hanging
+            }
             EntityKind::Static(_) if is_type(entity.base.type_id, "minecraft:armor_stand") => {
                 TargetKind::ArmorStand {
                     invulnerable: entity.base.invulnerable,
@@ -1208,8 +1327,4 @@ fn block_of(pos: Vec3) -> BlockPos {
 /// The `minecraft:sound_event` id of `name`.
 fn sound_id(name: &str) -> Option<u32> {
     plank_data::registry::static_registry("minecraft:sound_event")?.id_of(name)
-}
-
-fn encode<P: Packet + Encode>(packet: &P) -> Option<bytes::Bytes> {
-    encode_packet(packet).ok().map(bytes::Bytes::from)
 }

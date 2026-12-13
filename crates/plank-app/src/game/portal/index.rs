@@ -339,7 +339,12 @@ mod tests {
         index.on_write(BlockPos::new(-4, 64, 3), 0, portal);
         index.on_write(BlockPos::new(3, 64, -4), 0, portal);
         let center = BlockPos::new(0, 64, 0);
-        let found = find_closest_portal(index.in_square(center, 16), center, 16);
+        let found = find_closest_portal(
+            &plank_game::world::WorldBorder::new(),
+            index.in_square(center, 16),
+            center,
+            16,
+        );
         assert_eq!(found, Some(BlockPos::new(3, 64, -4)));
 
         // One section: (5, 64, 8) is read first but hashes to bin 13, (11, 64, 8) to bin 3.
@@ -354,7 +359,12 @@ mod tests {
             index.in_square(center, 16),
             vec![BlockPos::new(11, 64, 8), BlockPos::new(5, 64, 8)]
         );
-        let found = find_closest_portal(index.in_square(center, 16), center, 16);
+        let found = find_closest_portal(
+            &plank_game::world::WorldBorder::new(),
+            index.in_square(center, 16),
+            center,
+            16,
+        );
         assert_eq!(found, Some(BlockPos::new(11, 64, 8)));
     }
 

@@ -612,6 +612,13 @@ pub fn hurt_stored(
     if crate::entity::projectile::shulker_bullet::is_bullet(world.as_dyn(), id) {
         return crate::entity::projectile::shulker_bullet::hurt_server(world, id);
     }
+    // v1.0: frames, paintings and armor stands.
+    if matches!(
+        world.context_ref().entities.get(id).map(|e| &e.kind),
+        Some(EntityKind::Static(_))
+    ) {
+        return crate::entity::static_entity::hurt(world, id, source);
+    }
     // M11a: mobs take the living damage pipeline (MB, design §3.2).
     if matches!(
         world.context_ref().entities.get(id).map(|e| &e.kind),

@@ -133,10 +133,11 @@ fn ticker_activates_with_a_pyramid_and_gives_powers() {
     let sounds: Vec<String> = world
         .context_ref()
         .events
+        .entities
         .events()
         .iter()
         .filter_map(|event| match event {
-            crate::world::events::WorldEvent::Sound { sound, .. } => Some(
+            EntityEvent::Sound { sound, .. } => Some(
                 plank_data::registry::static_registry("minecraft:sound_event")
                     .and_then(|registry| registry.entry(*sound))
                     .unwrap_or("")
@@ -164,7 +165,7 @@ fn effects_reach_players_in_range() {
         Vec3::new(100.5, 70.0, 8.5),
     ));
     let speed = effect_id("minecraft:speed");
-    apply_effects(&mut world, pos, 1, Some(speed), None);
+    apply_effects(&mut world, pos, 1, Some(speed), None, None);
     let events = world.context_ref().events.entities.events();
     assert_eq!(events.len(), 1);
     let EntityEvent::PlayerEffect { target, effect } = &events[0] else {

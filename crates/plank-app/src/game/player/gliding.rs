@@ -33,6 +33,7 @@ use plank_game::entity::EntityRef;
 use plank_game::entity::physics::fluid;
 use plank_game::living::LivingState;
 use plank_game::living::damage::DamageSource;
+use plank_game::world::BlockWorld;
 use plank_items::ItemStack;
 use plank_items::components::ComponentType;
 use plank_items::components::ComponentValue;
@@ -205,10 +206,16 @@ impl ServerState {
             return;
         };
         let mut wear = None;
+        let mut glide = None;
         if player.living().fall_flying {
             let motion_y = player.vitals().body.motion.y;
             check_fall_distance_accumulation(player.living_mut(), motion_y);
             if can_glide(player.glide_facts(false)) {
+                let check = player.living().fall_fly_ticks.wrapping_add(1);
+                // `checkFallFlyTicks % 10 == 0`: `elytra_glide` every ten gliding ticks.
+                if check % 10 == 0 {
+                    glide = Some((player.entity_id(), player.pos()));
+                }
                 if wear_due(player.living().fall_fly_ticks) {
                     let slots = player.glider_slots();
                     if !slots.is_empty() {
@@ -231,6 +238,15 @@ impl ServerState {
         count_fall_fly_ticks(player.living_mut());
         let flying = player.living().fall_flying;
         self.tracking.sync_fall_flying(connection, flying);
+        if let Some((entity_id, pos)) = glide {
+            let context =
+                plank_game::world::game_event::GameEventContext::of(EntityRef::Player(entity_id));
+            self.level_blocks().post_game_event(
+                plank_game::world::game_event::GameEvent::ELYTRA_GLIDE,
+                pos,
+                &context,
+            );
+        }
         if let Some(slot) = wear {
             self.damage_equipment(connection, slot, 1);
         }

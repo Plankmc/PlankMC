@@ -223,6 +223,7 @@ fn particle_options(particle: &Particle) -> ParticleOptions {
             arrival_ticks: VarInt(arrival_ticks),
         }),
         Particle::Simple(id) => ParticleOptions::Simple(i32::try_from(id).unwrap_or(0)),
+        Particle::Block(state) => ParticleOptions::Block(VarInt(i32::from(state))),
     }
 }
 

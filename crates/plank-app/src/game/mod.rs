@@ -34,6 +34,7 @@ mod level_tick;
 mod levels;
 pub mod light;
 mod lockstep;
+mod map;
 mod packet_limiter;
 mod player;
 mod player_data;
@@ -64,7 +65,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use bytes::Bytes;
 use plank_ports::{
-    ConnectionId, IoCompletion, IoCompletionSink, JoinRequest, LevelId, Outbound,
+    ConnectionId, IoCompletion, IoCompletionSink, JoinRequest, LevelId, MapsSave, Outbound,
     PlayerLoadRequest, PlayerLoadResult, SpawnGate, SpawnRequest, WorldStorage,
 };
 use plank_protocol::encode_packet;
@@ -417,6 +418,8 @@ pub(crate) struct ServerState {
         std::collections::BTreeMap<String, plank_game::entity::boss_bar::CustomBossBar>,
     /// Lockstep test mode (ADR 0029): `Some` only when `ServerSettings::lockstep` is set.
     lockstep: Option<lockstep::Mode>,
+    /// The server-wide map id counter (the overworld's `maps/last_id` saved data).
+    map_index: plank_game::map::MapIndex,
 }
 
 impl ServerState {
@@ -457,6 +460,7 @@ impl ServerState {
         // the info.
         let scoreboard = scoreboard::ScoreboardState::from_saved(info.scoreboard.as_ref());
         let command_storage = command_storage::CommandStorage::from_saved(&info.command_storage);
+        let custom_bossbars = boss::read_custom_boss_bars(info.custom_boss_events.as_ref());
         let max_chained_neighbor_updates = settings.max_chained_neighbor_updates;
         let mut world = World::overworld(&info, generator, settings.view_distance, &tuning);
         // The `[light]` table of `plank.toml` (M8 D34, D36).
@@ -517,8 +521,9 @@ impl ServerState {
             channels,
             scoreboard,
             command_storage,
-            custom_bossbars: std::collections::BTreeMap::new(),
+            custom_bossbars,
             lockstep,
+            map_index: plank_game::map::MapIndex::with_last(info.last_map_id),
         };
         // M12: the other levels the world stores, in vanilla's order.
         for (level, generator) in other_levels {
@@ -1206,6 +1211,8 @@ impl ServerState {
         self.scoreboard.send_all(&mut player);
         let (pos, address, ticket_chunk) = (player.pos(), player.address(), player.ticket_chunk());
         self.players.insert(connection, player);
+        // Custom boss bars the player's name belongs to show up (and send what they queued).
+        self.show_custom_bossbars(connection);
         // M10 D27, D33: the saved effects reach the player.
         self.resend_player_effects(connection);
         // M10b (B22): the player's saved pearls come back.
@@ -1290,6 +1297,9 @@ impl ServerState {
         // (their `remove_entities` before the player's).
         self.save_pearls(connection);
         self.remove_pearls(connection);
+        if let Some(entity_id) = self.players.get(&connection).map(Player::entity_id) {
+            self.hide_custom_bossbars(entity_id);
+        }
         let Some(mut player) = self.players.remove(&connection) else {
             return;
         };
@@ -1358,6 +1368,13 @@ impl ServerState {
         self.sync_team_rules();
         self.world.ticking = self.tick_rate.view();
         self.tick_world_state();
+        // Every level's world border advances, a moving one towards its target
+        // (vanilla `ServerLevel.tick`: `getWorldBorder().tick()`).
+        for level in self.level_ids() {
+            if let Some(world) = self.level_world_mut(level) {
+                world.chunks.world_border.tick();
+            }
+        }
         let millis =
             u64::try_from(now.duration_since(self.started).as_millis()).unwrap_or(u64::MAX);
 
@@ -1552,6 +1569,9 @@ impl ServerState {
         self.pair_entities_after_players();
         // 6b. Open menus and equipment changes (M7 D7, D24).
         inventory::tick(self);
+        // 6b. Maps: the carried decorations, the colour scan of maps in hand and their update
+        // packets (vanilla's inventory tick and `synchronizeSpecialItemUpdates`).
+        self.tick_maps();
         // Container validity, opener rechecks and lids (M7 D22).
         containers::tick(self);
         // M7 W4-N: recipe unlocks, crafts' awards and crafting table validity.
@@ -1624,6 +1644,25 @@ impl ServerState {
         // by the overworld's save only.
         let mut scoreboard = self.scoreboard.take_changes().map(Box::new);
         let command_storage = self.command_storage.take_changes();
+        // Maps are their own saved-data files, per level; the id counter is the overworld's.
+        let last_map_id = self.map_index.last();
+        for level in self.level_ids() {
+            let maps = self
+                .level_world_mut(level)
+                .map_or_else(Vec::new, |world| world.maps.take_dirty());
+            let overworld = level == LevelId::OVERWORLD;
+            if maps.is_empty() && !overworld {
+                continue;
+            }
+            self.storage.save_maps(MapsSave {
+                level,
+                maps: maps
+                    .into_iter()
+                    .map(|(id, data)| (id, data.to_nbt()))
+                    .collect(),
+                last_map_id: overworld.then_some(last_map_id),
+            });
+        }
         let level_state = &self.world.level_state;
         for level in self.level_ids() {
             let mut save = if level == LevelId::OVERWORLD {
@@ -1644,11 +1683,21 @@ impl ServerState {
             if level == LevelId::OVERWORLD {
                 save.scoreboard = scoreboard.take();
                 save.command_storage = command_storage.clone();
+                save.custom_boss_events = Some(Box::new(boss::write_custom_boss_bars(
+                    &self.custom_bossbars,
+                )));
             }
             // M12 Q3: the persistent `portal` tickets (`chunk_tickets`, dirty every tick).
             save.portal_tickets = self
                 .level_world(level)
                 .map(|world| world.chunks.stored_portal_tickets());
+            // The `/forceload` tickets and the level's world border.
+            save.forced_chunks = self
+                .level_world(level)
+                .map(|world| world.chunks.stored_forced_chunks());
+            save.border = self
+                .level_world(level)
+                .map(|world| crate::game::world::border_settings(&world.border()));
             self.storage.save_level(save);
         }
     }

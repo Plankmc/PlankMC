@@ -36,7 +36,7 @@ use plank_game::environment::attributes;
 use plank_game::world::events::ChangedBlocks;
 use plank_game::world::flags::DEFAULT_MAX_CHAINED_NEIGHBOR_UPDATES;
 use plank_game::world::{
-    BlockWorld, ContainerViewer, Environment, PlayerFacts, Rules, WorldContext,
+    BlockWorld, ContainerViewer, Environment, PlayerFacts, Rules, WorldBorder, WorldContext,
 };
 use plank_ports::ConnectionId;
 use plank_types::{BlockPos, ChunkPos};
@@ -333,6 +333,10 @@ impl BlockWorld for LevelBlocks<'_> {
         self
     }
 
+    fn world_border(&self) -> WorldBorder {
+        self.chunks.world_border
+    }
+
     fn min_y(&self) -> i32 {
         self.chunks.dimension().min_y
     }
@@ -586,8 +590,13 @@ impl ServerState {
         // M12: only the players in this level (the others may be parked already).
         let level = self.world.level;
         let viewers = super::containers::viewer_snapshot(&self.containers, &self.players, level);
-        let players = player_snapshot(&self.players, &self.tracking, level);
-        let obstacles = self
+        let players = player_snapshot(
+            &self.players,
+            &self.tracking,
+            level,
+            &self.block_changes.context.teams,
+        );
+        let mut obstacles: Vec<Aabb> = self
             .players
             .values()
             .filter(|p| p.level() == level && !p.is_spectator())
@@ -603,6 +612,7 @@ impl ServerState {
                 ]
             })
             .collect();
+        obstacles.extend(building_entity_boxes(&self.block_changes.context.entities));
         LevelInputs {
             game_time: self.game_time(),
             obstacles,
@@ -610,6 +620,32 @@ impl ServerState {
             players,
         }
     }
+}
+
+/// The boxes of the entities with `blocksBuilding` (alive): mobs, boats and minecarts,
+/// armor stands, end crystals, primed TNT and falling blocks. Items, experience orbs,
+/// projectiles, frames, paintings and clouds do not block building.
+pub(crate) fn building_entity_boxes(store: &plank_game::entity::store::EntityStore) -> Vec<Aabb> {
+    use plank_game::entity::EntityKind;
+    use plank_game::entity::static_entity::StaticKind;
+    store
+        .iter()
+        .filter(|e| {
+            e.base.is_alive()
+                && match &e.kind {
+                    EntityKind::Mob(_)
+                    | EntityKind::Vehicle(_)
+                    | EntityKind::PrimedTnt(_)
+                    | EntityKind::FallingBlock(_) => true,
+                    EntityKind::Static(stored) => matches!(
+                        stored.kind(),
+                        Some(StaticKind::ArmorStand | StaticKind::EndCrystal)
+                    ),
+                    _ => false,
+                }
+        })
+        .map(plank_game::entity::Entity::bounding_box)
+        .collect()
 }
 
 /// The snapshots a [`LevelBlocks`] of the level is built from ([`ServerState::level_inputs`]).
@@ -630,6 +666,7 @@ fn player_snapshot(
     players: &rustc_hash::FxHashMap<plank_ports::ConnectionId, super::player::Player>,
     tracking: &super::tracking::Tracking,
     level: plank_ports::LevelId,
+    teams: &plank_game::scoreboard::TeamRules,
 ) -> Vec<PlayerFacts> {
     let mut connections: Vec<_> = players.keys().copied().collect();
     connections.sort_unstable();
@@ -650,6 +687,7 @@ fn player_snapshot(
             let game_mode = player.game_mode();
             let equipment = super::inventory::equipment::current_equipment(player);
             PlayerFacts {
+                team: teams.member_id(player.name()),
                 entity_id: player.entity_id(),
                 feet,
                 bounding_box: [

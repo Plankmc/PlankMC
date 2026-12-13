@@ -97,7 +97,22 @@ pub fn update_body(
         heights.water = water;
         heights.in_water = true;
         if !body.in_water && !first_tick {
-            splash(world, body);
+            // `Player.doWaterSplashEffect` skips a spectator.
+            if !(body.entity.is_player() && body.no_physics) {
+                splash(world, body);
+                // `Entity.doWaterSplashEffect` ends with `gameEvent(splash)`.
+                let context = crate::world::game_event::GameEventContext::of(body.entity)
+                    .with_flags(crate::world::game_event::SourceFlags {
+                        spectator: false,
+                        stepping_carefully: body.sneaking,
+                        dampens_vibrations: false,
+                    });
+                world.post_game_event(
+                    crate::world::game_event::GameEvent::SPLASH,
+                    body.pos,
+                    &context,
+                );
+            }
         }
         body.fall_distance = 0.0;
         body.in_water = true;

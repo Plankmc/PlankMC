@@ -20,6 +20,7 @@
 #![allow(dead_code, reason = "the boss owners (M11c2 WS, DE, DF) use it")]
 
 use plank_types::TextComponent;
+use std::collections::BTreeSet;
 
 /// A player a boss bar is shown to: the player's entity id (the application owns players).
 pub type PlayerId = i32;
@@ -456,6 +457,8 @@ pub struct CustomBossBar {
     pub max: i32,
     /// The current value.
     pub value: i32,
+    /// The names of the players the bar belongs to (the saved form of its viewers).
+    pub players: BTreeSet<String>,
 }
 
 impl CustomBossBar {
@@ -470,6 +473,7 @@ impl CustomBossBar {
             event: ServerBossEvent::new(id, name, color, overlay),
             max: 100,
             value: 0,
+            players: BTreeSet::new(),
         }
     }
 

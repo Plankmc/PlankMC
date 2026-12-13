@@ -310,7 +310,7 @@ impl VaultConfig {
             config.insert("override_loot_table_to_display", table.as_str());
         }
         if config.is_empty() {
-            out.remove(CONFIG);
+            out.insert(CONFIG, Compound::new());
         } else {
             out.insert(CONFIG, config);
         }
@@ -433,7 +433,7 @@ impl VaultSharedData {
             shared.insert("connected_particles_range", self.connected_particles_range);
         }
         if shared.is_empty() {
-            out.remove(SHARED_DATA);
+            out.insert(SHARED_DATA, Compound::new());
         } else {
             out.insert(SHARED_DATA, shared);
         }
@@ -567,7 +567,7 @@ impl VaultServerData {
             server.insert("total_ejections_needed", self.total_ejections_needed);
         }
         if server.is_empty() {
-            out.remove(SERVER_DATA);
+            out.insert(SERVER_DATA, Compound::new());
         } else {
             out.insert(SERVER_DATA, server);
         }
@@ -579,6 +579,9 @@ impl VaultServerData {
 pub struct VaultRuntime {
     /// When a failed key insertion last played its sound.
     pub last_insert_fail_timestamp: i64,
+    /// The shared data changed outside a tick (a key was inserted): the next tick sends the
+    /// block update Paper's dirty-flag flush sends.
+    pub pending_shared_update: bool,
 }
 
 /// The vault tick: see the module documentation.
@@ -586,6 +589,12 @@ pub fn ticker(world: &mut dyn BlockWorld, pos: BlockPos) {
     if state::name(world.state(pos)) != "minecraft:vault" {
         return;
     }
+    let mut runtime = world.context().vaults.remove(&pos).unwrap_or_default();
+    if runtime.pending_shared_update {
+        runtime.pending_shared_update = false;
+        world.block_changed(pos);
+    }
+    world.context().vaults.insert(pos, runtime);
     let Some(nbt) = world.block_entity(pos).map(|entity| entity.nbt.clone()) else {
         return;
     };
@@ -767,6 +776,9 @@ pub fn try_insert_key(
     }
     if shared.dirty {
         world.block_changed(pos);
+        let mut runtime = world.context().vaults.remove(&pos).unwrap_or_default();
+        runtime.pending_shared_update = true;
+        world.context().vaults.insert(pos, runtime);
     }
     Insert::Accepted
 }

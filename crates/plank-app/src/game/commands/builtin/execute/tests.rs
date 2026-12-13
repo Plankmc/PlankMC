@@ -131,11 +131,13 @@ fn levels() -> Levels {
             .push((level, StoredGenerator::Flat(FlatSettings::classic())));
         world.levels.push(LevelData {
             portal_tickets: Vec::new(),
+            forced_chunks: Vec::new(),
             raids: None,
             level,
             world_uuid: Uuid::from_u128(uuid),
             end_fight: None,
             border: plank_ports::BorderSettings::DEFAULT,
+            maps: Vec::new(),
         });
     }
     let inbox = GameInbox::new();
@@ -229,6 +231,8 @@ fn the_tree_has_vanilla_s_redirects() {
             "positioned",
             "rotated",
             "anchored",
+            "align",
+            "facing",
             "in",
             "if",
             "unless"

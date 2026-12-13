@@ -60,6 +60,7 @@ use std::collections::{BTreeMap, VecDeque};
 
 use plank_data::dimension::DimensionType;
 use plank_game::entity::store::{EntityStore, Visibility};
+use plank_game::world::WorldBorder;
 use plank_ports::{
     ChunkGenerator, ChunkKey, ChunkLoadResult, ChunkSave, ConnectionId, EntityLoadResult,
     EntitySave, LevelId, SaveIntent, StorageError, StorageErrorKind, WorldStorage,
@@ -175,6 +176,12 @@ pub(crate) struct ChunkManager {
     /// The `player_spawn` tickets of joins waiting for their spawn area (M12 SP,
     /// `tickets.rs`).
     spawn_tickets: tickets::TimedTickets,
+    /// The level's `forced` chunk tickets (`/forceload`): kept loaded and simulated until
+    /// removed, without a timeout, and saved with the level.
+    forced_chunks: std::collections::BTreeSet<ChunkPos>,
+    /// The level's world border (vanilla `WorldBorder`), kept here so every view over the
+    /// level's chunks (the entity physics, the interaction rules) reads the real one.
+    pub(in crate::game) world_border: WorldBorder,
     /// The level's nether portal points of interest (M12 Q2, `game::portal`).
     pub(in crate::game) portals: super::portal::PortalIndex,
     /// The level's village points of interest (M11e PO, `game::village::poi`): the real
@@ -222,6 +229,8 @@ impl ChunkManager {
             portal_tickets: tickets::TimedTickets::default(),
             travel_tickets: tickets::TimedTickets::default(),
             spawn_tickets: tickets::TimedTickets::default(),
+            forced_chunks: std::collections::BTreeSet::new(),
+            world_border: WorldBorder::new(),
             portals: super::portal::PortalIndex::default(),
             poi: super::village::poi::PoiLevel::new(),
             probes: VecDeque::new(),

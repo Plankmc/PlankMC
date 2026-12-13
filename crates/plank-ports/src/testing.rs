@@ -228,6 +228,10 @@ struct State {
     shut_down: bool,
 }
 
+#[allow(
+    clippy::large_enum_variant,
+    reason = "the test double queues whole saves as the storage port receives them"
+)]
 enum Job {
     LoadChunk(ChunkKey),
     SaveChunk(ChunkKey, ChunkSave),
@@ -237,7 +241,7 @@ enum Job {
     SavePoi(ChunkKey, PoiSave),
     LoadPlayer(PlayerLoadRequest),
     SavePlayer(Uuid, Box<PlayerSave>),
-    SaveLevel(LevelSave),
+    SaveLevel(Box<LevelSave>),
     Flush(u64),
 }
 
@@ -446,7 +450,7 @@ impl State {
                         error: injected(kind),
                     });
                 }
-                self.level = Some(save);
+                self.level = Some(*save);
                 self.report.level_writes += 1;
                 None
             }
@@ -800,7 +804,7 @@ impl WorldStorage for MemoryStorage {
         let mut state = self.state();
         state.requests.push(Request::SaveLevel(save.game_time));
         if !state.shut_down {
-            state.jobs.push_back(Job::SaveLevel(save));
+            state.jobs.push_back(Job::SaveLevel(Box::new(save)));
         }
     }
 

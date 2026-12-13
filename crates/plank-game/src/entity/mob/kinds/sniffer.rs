@@ -428,7 +428,7 @@ pub fn calculate_dig_position(cx: &mut AiCx<'_, '_>, memories: &Memories) -> Opt
             continue;
         };
         let pos = crate::entity::ai::brain::behaviors::containing(found);
-        if !crate::interaction::rules::within_world_border(pos) {
+        if !crate::interaction::rules::within_world_border(&cx.mob.world.world_border(), pos) {
             continue;
         }
         let below = BlockPos::new(pos.x, pos.y - 1, pos.z);

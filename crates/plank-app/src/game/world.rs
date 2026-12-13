@@ -3,6 +3,8 @@
 use std::sync::Arc;
 
 use plank_data::dimension::{DimensionType, dimension_type};
+use plank_game::world::WorldBorder;
+use plank_game::world::border::StoredBorder;
 use plank_ports::{BorderSettings, ChunkGenerator, LevelId, WorldInfo};
 use plank_world::DebugBlocks;
 use uuid::Uuid;
@@ -49,8 +51,8 @@ pub(crate) struct World {
     /// The level's raids (M11e SK-W): the `minecraft:raids` saved data and its dirty flag,
     /// empty until RS loads it.
     pub raids: super::village::RaidsLevel,
-    /// The level's world border as stored (every level has its own; nothing changes it yet).
-    pub border: BorderSettings,
+    /// The level's map saved data (`data/maps/<id>.dat`), by map id.
+    pub maps: super::map::Maps,
 }
 
 impl World {
@@ -89,6 +91,30 @@ impl World {
         for ticket in stored.into_iter().flatten() {
             chunks.restore_portal_ticket(ticket.chunk, ticket.ticks_left);
         }
+        // The world border starts from its stored saved data (vanilla's
+        // `applyInitialSettings` at the stored game time).
+        chunks
+            .world_border
+            .apply_initial(&stored_border(&info.border_of(level)), info.game_time);
+        // The stored `forced` chunk tickets keep their chunks loaded and ticking again.
+        let forced: &[plank_types::ChunkPos] = if level == LevelId::OVERWORLD {
+            &info.forced_chunks
+        } else {
+            info.levels
+                .iter()
+                .find(|data| data.level == level)
+                .map_or(&[], |data| data.forced_chunks.as_slice())
+        };
+        for pos in forced {
+            chunks.restore_forced_chunk(*pos);
+        }
+        let mut maps = super::map::Maps::new();
+        for (id, stored) in info.maps_of(level) {
+            match plank_game::map::MapData::from_nbt(stored) {
+                Ok(data) => maps.insert(*id, data),
+                Err(error) => tracing::warn!("Ignoring map {id}: {error}"),
+            }
+        }
         Some(Self {
             dimension_name,
             level_name: info.level_name.clone(),
@@ -116,8 +142,13 @@ impl World {
                     .find(|data| data.level == level)
                     .and_then(|data| data.raids.as_ref())
             }),
-            border: info.border_of(level),
+            maps,
         })
+    }
+
+    /// The level's world border (vanilla `Level.getWorldBorder`).
+    pub fn border(&self) -> WorldBorder {
+        self.chunks.world_border
     }
 
     /// Makes the level a level of a debug world, when `blocks` is some: its chunks read as the
@@ -161,5 +192,36 @@ impl World {
     /// The generator.
     pub fn generator(&self) -> &dyn ChunkGenerator {
         self.generator.as_ref()
+    }
+}
+
+/// The stored border values as the game's border reads them.
+pub(in crate::game) fn stored_border(border: &BorderSettings) -> StoredBorder {
+    StoredBorder {
+        center_x: border.center_x,
+        center_z: border.center_z,
+        damage_per_block: border.damage_per_block,
+        safe_zone: border.safe_zone,
+        warning_blocks: border.warning_blocks,
+        warning_time: border.warning_time,
+        size: border.size,
+        lerp_time: border.lerp_time,
+        lerp_target: border.lerp_target,
+    }
+}
+
+/// A level border as it is saved.
+pub(in crate::game) fn border_settings(border: &WorldBorder) -> BorderSettings {
+    let stored = border.stored();
+    BorderSettings {
+        center_x: stored.center_x,
+        center_z: stored.center_z,
+        damage_per_block: stored.damage_per_block,
+        safe_zone: stored.safe_zone,
+        warning_blocks: stored.warning_blocks,
+        warning_time: stored.warning_time,
+        size: stored.size,
+        lerp_time: stored.lerp_time,
+        lerp_target: stored.lerp_target,
     }
 }

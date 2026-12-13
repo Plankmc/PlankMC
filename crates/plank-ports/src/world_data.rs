@@ -53,6 +53,9 @@ pub struct WorldInfo {
     pub border: BorderSettings,
     /// The overworld's stored `portal` chunk tickets (M12 Q3).
     pub portal_tickets: Vec<StoredPortalTicket>,
+    /// The overworld's stored `forced` chunk tickets (`/forceload`): they stay loaded and
+    /// ticking until removed.
+    pub forced_chunks: Vec<ChunkPos>,
     /// The overworld's stored `minecraft:raids` data compound (M11e), when the file exists and
     /// was readable. A refused or unreadable file reads as `None` and is never written.
     pub raids: Option<plank_nbt::Compound>,
@@ -62,6 +65,13 @@ pub struct WorldInfo {
     /// The command storage documents read at open: `namespace -> contents` (vanilla's
     /// `command_storage_<namespace>.dat`, each holding `{path: compound}`).
     pub command_storage: Vec<(String, plank_nbt::Compound)>,
+    /// The overworld's saved maps (`maps/<id>` saved data): the map id and the document's
+    /// `data` compound, in id order.
+    pub maps: Vec<(i32, plank_nbt::Compound)>,
+    /// The last map id handed out (the overworld's `maps/last_id` saved data; -1 when none).
+    pub last_map_id: i32,
+    /// The level.dat `CustomBossEvents` compound, when it exists and was readable.
+    pub custom_boss_events: Option<plank_nbt::Compound>,
 }
 
 /// A `portal` chunk ticket as a level's `chunk_tickets` saved data keeps it (M12 Q3): vanilla
@@ -107,9 +117,13 @@ impl WorldInfo {
             world_uuid: None,
             border: BorderSettings::DEFAULT,
             portal_tickets: Vec::new(),
+            forced_chunks: Vec::new(),
             raids: None,
             scoreboard: None,
             command_storage: Vec::new(),
+            maps: Vec::new(),
+            last_map_id: -1,
+            custom_boss_events: None,
         }
     }
 }
@@ -157,6 +171,19 @@ impl WorldInfo {
                 .iter()
                 .find(|data| data.level == level)
                 .map_or(BorderSettings::DEFAULT, |data| data.border)
+        }
+    }
+
+    /// The saved maps of `level` (id and `data` compound, in id order): [`Self::maps`] for the
+    /// overworld, the level's own otherwise.
+    pub fn maps_of(&self, level: LevelId) -> &[(i32, plank_nbt::Compound)] {
+        if level == LevelId::OVERWORLD {
+            &self.maps
+        } else {
+            self.levels
+                .iter()
+                .find(|data| data.level == level)
+                .map_or(&[], |data| &data.maps)
         }
     }
 
@@ -279,11 +306,16 @@ pub struct LevelData {
     pub end_fight: Option<EndFightState>,
     /// The level's stored `portal` chunk tickets (M12 Q3).
     pub portal_tickets: Vec<StoredPortalTicket>,
+    /// The level's stored `forced` chunk tickets (`/forceload`).
+    pub forced_chunks: Vec<ChunkPos>,
     /// The level's stored `minecraft:raids` data compound (M11e), as for
     /// [`WorldInfo::raids`].
     pub raids: Option<plank_nbt::Compound>,
     /// The level's world border (its `world_border` saved data).
     pub border: BorderSettings,
+    /// The level's saved maps (`maps/<id>` saved data): the map id and the document's `data`
+    /// compound, in id order.
+    pub maps: Vec<(i32, plank_nbt::Compound)>,
 }
 
 /// A level's `world_border` saved data (vanilla `WorldBorder.Settings`): every level has its
@@ -305,7 +337,7 @@ pub struct BorderSettings {
     pub warning_time: i32,
     /// `size`: the diameter (the size a moving border starts from).
     pub size: f64,
-    /// `lerp_time`: the milliseconds a moving border has left (0 for a still one).
+    /// `lerp_time`: the ticks a moving border has left (0 for a still one).
     pub lerp_time: i64,
     /// `lerp_target`: the size a moving border reaches.
     pub lerp_target: f64,
@@ -572,6 +604,12 @@ pub struct LevelSave {
     /// The level's `portal` chunk tickets (M12 Q3), replacing the stored ones; `None` leaves
     /// the stored data untouched.
     pub portal_tickets: Option<Vec<StoredPortalTicket>>,
+    /// The level's `forced` chunk tickets, replacing the stored ones; `None` leaves the
+    /// stored data untouched.
+    pub forced_chunks: Option<Vec<ChunkPos>>,
+    /// The level's world border, written when it changed; `None` leaves the stored data
+    /// untouched.
+    pub border: Option<BorderSettings>,
     /// The level's `minecraft:raids` data compound (M11e), written when it changed; `None`
     /// leaves the stored data untouched.
     pub raids: Option<Box<plank_nbt::Compound>>,
@@ -581,6 +619,22 @@ pub struct LevelSave {
     /// Command storage documents to write, as `namespace -> contents`; `None` leaves the
     /// stored data untouched.
     pub command_storage: Option<Vec<(String, plank_nbt::Compound)>>,
+    /// The level.dat `CustomBossEvents` compound, written when present; `None` leaves the
+    /// stored data untouched.
+    pub custom_boss_events: Option<Box<plank_nbt::Compound>>,
+}
+
+/// Maps to save: the map documents that changed in a level, and (for the overworld) the map
+/// id counter. A level's maps are separate saved-data files (`maps/<id>`), so they are not part
+/// of [`LevelSave`].
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct MapsSave {
+    /// The level whose maps are saved.
+    pub level: LevelId,
+    /// Changed maps: the map id and its saved-data `data` compound.
+    pub maps: Vec<(i32, plank_nbt::Compound)>,
+    /// The last map id, when the overworld's counter changed.
+    pub last_map_id: Option<i32>,
 }
 
 impl LevelSave {
@@ -598,9 +652,12 @@ impl LevelSave {
             spawn: None,
             end_fight: None,
             portal_tickets: None,
+            forced_chunks: None,
+            border: None,
             raids: None,
             scoreboard: None,
             command_storage: None,
+            custom_boss_events: None,
         }
     }
 }
@@ -698,6 +755,7 @@ mod tests {
         info.dimensions.push((LevelId::END, StoredGenerator::Debug));
         info.levels.push(LevelData {
             portal_tickets: Vec::new(),
+            forced_chunks: Vec::new(),
             raids: None,
             level: LevelId::END,
             world_uuid: Uuid::from_u128(3),
@@ -706,6 +764,7 @@ mod tests {
                 warning_time: 15,
                 ..BorderSettings::DEFAULT
             },
+            maps: Vec::new(),
         });
         assert_eq!(
             info.generator_of(LevelId::END),

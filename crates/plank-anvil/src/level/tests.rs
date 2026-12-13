@@ -7,9 +7,9 @@ use std::path::{Path, PathBuf};
 
 use plank_nbt::{Compound, Tag};
 use plank_ports::{
-    ClockSnapshot, FlatSettings, GameRuleSetting, LevelSave, SpawnPoint, StoredGenerator,
+    ClockSnapshot, FlatSettings, GameRuleSetting, LevelSave, MapsSave, SpawnPoint, StoredGenerator,
 };
-use plank_types::{BlockPos, Difficulty, GameMode};
+use plank_types::{BlockPos, ChunkPos, Difficulty, GameMode};
 use tempfile::TempDir;
 use uuid::Uuid;
 
@@ -1805,6 +1805,33 @@ fn each_level_reads_its_own_world_border_or_the_defaults() {
     assert_eq!(world.snapshot(), before, "reading writes nothing");
 }
 
+#[test]
+fn the_world_border_and_forced_chunks_are_written_and_read_back() {
+    let world = World::copy_of("flat");
+    let (mut documents, _) = world.read();
+    let border = plank_ports::BorderSettings {
+        center_x: 4.0,
+        size: 64.0,
+        ..plank_ports::BorderSettings::DEFAULT
+    };
+    documents.apply_save(
+        &LevelSave {
+            border: Some(border),
+            forced_chunks: Some(vec![ChunkPos::new(3, -4)]),
+            ..save(10)
+        },
+        5,
+    );
+    documents.write().unwrap();
+    let path = level_file(&world, LevelId::OVERWORLD, saved_data::WORLD_BORDER);
+    let root = doc(&path);
+    assert_eq!(root.int("DataVersion"), Some(DATA_VERSION));
+    assert_eq!(saved_data::read_border(root.compound("data")), border);
+    let (_, info) = world.read();
+    assert_eq!(info.border, border);
+    assert_eq!(info.forced_chunks, vec![ChunkPos::new(3, -4)]);
+}
+
 // --- ender_dragon_fight ---------------------------------------------------------------------
 
 fn fight_state() -> plank_ports::EndFightState {
@@ -2137,4 +2164,73 @@ fn a_saved_raids_compound_is_written_per_level_and_read_back() {
         .find(|data| data.level == LevelId::END)
         .unwrap();
     assert_eq!(end.raids, None);
+}
+
+// --- maps -----------------------------------------------------------------------------------
+
+fn map_data() -> Compound {
+    let mut data = Compound::new();
+    data.insert("dimension", Tag::String("minecraft:overworld".to_owned()));
+    data.insert("xCenter", Tag::Int(0));
+    data.insert("zCenter", Tag::Int(0));
+    data.insert("scale", Tag::Byte(0));
+    data.insert("colors", Tag::ByteArray(vec![0i8; 16384]));
+    data.insert("trackingPosition", Tag::Byte(1));
+    data.insert("unlimitedTracking", Tag::Byte(0));
+    data.insert("locked", Tag::Byte(0));
+    data.insert("banners", Tag::List(Vec::new()));
+    data.insert("frames", Tag::List(Vec::new()));
+    data
+}
+
+#[test]
+fn saved_maps_and_the_id_counter_are_written_and_read_back() {
+    let world = World::copy_of("flat");
+    let (mut documents, info) = world.read();
+    assert!(info.maps.is_empty());
+    assert_eq!(info.last_map_id, -1);
+    documents.apply_maps_save(&MapsSave {
+        level: LevelId::OVERWORLD,
+        maps: vec![(0, map_data()), (3, map_data())],
+        last_map_id: Some(3),
+    });
+    documents.write_maps(LevelId::OVERWORLD).unwrap();
+
+    let path = level_file(&world, LevelId::OVERWORLD, "minecraft:maps/3");
+    assert!(path.ends_with("data/minecraft/maps/3.dat"), "{path:?}");
+    assert_eq!(doc(&path).compound("data"), Some(&map_data()));
+    let index = level_file(&world, LevelId::OVERWORLD, "minecraft:maps/last_id");
+    assert_eq!(
+        doc(&index)
+            .compound("data")
+            .and_then(|data| data.int("map")),
+        Some(3)
+    );
+
+    let (_, info) = world.read();
+    assert_eq!(info.maps.len(), 2);
+    assert_eq!(info.maps[1].0, 3);
+    assert_eq!(info.last_map_id, 3);
+}
+
+#[test]
+fn a_refused_map_file_is_never_rewritten() {
+    let world = World::copy_of("flat");
+    let path = level_file(&world, LevelId::OVERWORLD, "minecraft:maps/1");
+    put(
+        &path,
+        &Compound::new()
+            .with("DataVersion", 1_i32)
+            .with("data", map_data()),
+    );
+    let (mut documents, info) = world.read();
+    assert!(info.maps.is_empty(), "a refused map is not read");
+    assert_eq!(info.last_map_id, 1, "the counter avoids the stored id");
+    documents.apply_maps_save(&MapsSave {
+        level: LevelId::OVERWORLD,
+        maps: vec![(1, map_data())],
+        last_map_id: None,
+    });
+    documents.write_maps(LevelId::OVERWORLD).unwrap();
+    assert_eq!(doc(&path).int("DataVersion"), Some(1));
 }

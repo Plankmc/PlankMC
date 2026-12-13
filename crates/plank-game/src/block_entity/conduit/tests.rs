@@ -119,10 +119,11 @@ fn hunting_conduit_targets_and_hurts_a_wet_monster() {
     let sounds: Vec<u32> = world
         .context_ref()
         .events
+        .entities
         .events()
         .iter()
         .filter_map(|event| match event {
-            crate::world::events::WorldEvent::Sound { sound, .. } => Some(*sound),
+            crate::entity::events::EntityEvent::Sound { sound, .. } => Some(*sound),
             _ => None,
         })
         .collect();

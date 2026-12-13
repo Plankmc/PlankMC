@@ -25,6 +25,7 @@ fn item(name: &str) -> ItemId {
 fn ridden_world(type_name: &str, hand: ItemId) -> (MemoryWorld, i32) {
     let mut world = MemoryWorld::new();
     world.add_player(PlayerFacts {
+        team: None,
         hands: [hand, ItemId::AIR],
         ..PlayerFacts::standing(PLAYER, AT)
     });

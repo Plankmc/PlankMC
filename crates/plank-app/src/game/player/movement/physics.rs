@@ -453,6 +453,7 @@ pub(super) fn entity_move(
             movement: delta,
             horizontal: false,
             vertical: Some((false, false)),
+            bounced: false,
         };
     }
     if length_sqr(*stuck) > 1.0e-7 {
@@ -486,8 +487,9 @@ pub(super) fn entity_move(
     let effect_pos = support::on_pos(world, new_pos, supporting, support::LEGACY_OFFSET);
     let effect_state = world.state(effect_pos);
     let vertically_collided = vertical.is_some_and(|(v, _)| v);
+    let mut bounced = false;
     if vertically_collided || horizontal {
-        *motion = restitute(
+        let (after, did_bounce) = restitute(
             input,
             *motion,
             movement,
@@ -495,6 +497,8 @@ pub(super) fn entity_move(
             vertical.unwrap_or((false, false)),
             effect_state,
         );
+        *motion = after;
+        bounced = did_bounce;
     }
     let facts = player_move_facts(input);
     let base = block_speed_factor(world, new_pos, supporting, &facts);
@@ -508,6 +512,7 @@ pub(super) fn entity_move(
         movement,
         horizontal,
         vertical,
+        bounced,
     }
 }
 
@@ -530,6 +535,7 @@ fn player_move_facts(input: &MoveInput) -> MoveFacts {
         no_physics: input.no_physics,
         falling_block: false,
         bounciness: 0.0,
+        emission: plank_game::entity::physics::movement::MovementEmissionFacts::NONE,
     }
 }
 
@@ -544,7 +550,7 @@ fn restitute(
     (x_collision, z_collision): (bool, bool),
     (vertical, below): (bool, bool),
     effect_state: u16,
-) -> Vec3 {
+) -> (Vec3, bool) {
     let mut restitution = 0.0;
     let mut after = current;
     if x_collision {
@@ -553,6 +559,7 @@ fn restitute(
     if z_collision {
         after.z = -current.z * restitution;
     }
+    let mut bounced = restitution > 0.0 && (x_collision || z_collision);
     if vertical {
         if below {
             restitution = if !(-current.y <= input.gravity)
@@ -566,6 +573,7 @@ fn restitute(
         }
         let (compensation, drag) = if restitution > 0.0 {
             let portion = movement.y / current.y;
+            bounced = true;
             (
                 portion * input.gravity,
                 1.0 + portion * (f64::from(0.98_f32) - 1.0),
@@ -575,7 +583,7 @@ fn restitute(
         };
         after.y = (compensation - current.y) * drag * restitution;
     }
-    after
+    (after, bounced)
 }
 
 /// What the server-side travel reads about the player for one tick.

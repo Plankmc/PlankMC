@@ -223,6 +223,18 @@ impl GameEvent {
         Self::RESONATE_15,
     ];
 
+    /// The movement events (`Entity.move`, `aiStep`, `travel`, `updateFallFlying`): the ones
+    /// this list must keep emitted (the emission audit).
+    pub const MOVEMENT_EVENTS: [Self; 7] = [
+        Self::BOUNCE,
+        Self::ELYTRA_GLIDE,
+        Self::FLAP,
+        Self::HIT_GROUND,
+        Self::SPLASH,
+        Self::STEP,
+        Self::SWIM,
+    ];
+
     /// The event with registry id `id`, `None` outside the registry.
     pub const fn from_id(id: u8) -> Option<Self> {
         if id < COUNT { Some(Self(id)) } else { None }
@@ -622,6 +634,95 @@ mod tests {
             let event = GameEvent::resonance_for_frequency(frequency).unwrap();
             assert_eq!(event.frequency(), frequency);
             assert_eq!(event.id(), frequency + 45);
+        }
+    }
+
+    #[test]
+    fn the_emission_audit_covers_the_full_registry() {
+        // The M11c2 emission audit, extended to every 26.3 event: whether Plank emits the
+        // event somewhere. The movement events are closed; the two gaps are the goat horn's
+        // instrument play and the item-interact start of using an item.
+        let emitted = [
+            (GameEvent::BLOCK_ACTIVATE, true),
+            (GameEvent::BLOCK_ATTACH, true),
+            (GameEvent::BLOCK_CHANGE, true),
+            (GameEvent::BLOCK_CLOSE, true),
+            (GameEvent::BLOCK_DEACTIVATE, true),
+            (GameEvent::BLOCK_DESTROY, true),
+            (GameEvent::BLOCK_DETACH, true),
+            (GameEvent::BLOCK_OPEN, true),
+            (GameEvent::BLOCK_PLACE, true),
+            (GameEvent::BOUNCE, true),
+            (GameEvent::CONTAINER_CLOSE, true),
+            (GameEvent::CONTAINER_OPEN, true),
+            (GameEvent::DRINK, true),
+            (GameEvent::EAT, true),
+            (GameEvent::ELYTRA_GLIDE, true),
+            (GameEvent::ENTITY_DAMAGE, true),
+            (GameEvent::ENTITY_DIE, true),
+            (GameEvent::ENTITY_DISMOUNT, true),
+            (GameEvent::ENTITY_INTERACT, true),
+            (GameEvent::ENTITY_MOUNT, true),
+            (GameEvent::ENTITY_PLACE, true),
+            (GameEvent::ENTITY_ACTION, true),
+            (GameEvent::EQUIP, true),
+            (GameEvent::EXPLODE, true),
+            (GameEvent::FLAP, true),
+            (GameEvent::FLUID_PICKUP, true),
+            (GameEvent::FLUID_PLACE, true),
+            (GameEvent::HIT_GROUND, true),
+            (GameEvent::INSTRUMENT_PLAY, false),
+            (GameEvent::ITEM_INTERACT_FINISH, true),
+            (GameEvent::ITEM_INTERACT_START, false),
+            (GameEvent::JUKEBOX_PLAY, true),
+            (GameEvent::JUKEBOX_STOP_PLAY, true),
+            (GameEvent::LIGHTNING_STRIKE, true),
+            (GameEvent::NOTE_BLOCK_PLAY, true),
+            (GameEvent::PRIME_FUSE, true),
+            (GameEvent::PROJECTILE_LAND, true),
+            (GameEvent::PROJECTILE_SHOOT, true),
+            (GameEvent::SCULK_SENSOR_TENDRILS_CLICKING, true),
+            (GameEvent::SHEAR, true),
+            (GameEvent::SHRIEK, true),
+            (GameEvent::SPLASH, true),
+            (GameEvent::STEP, true),
+            (GameEvent::SWIM, true),
+            (GameEvent::TELEPORT, true),
+            (GameEvent::UNEQUIP, true),
+            (GameEvent::RESONATE_1, true),
+            (GameEvent::RESONATE_2, true),
+            (GameEvent::RESONATE_3, true),
+            (GameEvent::RESONATE_4, true),
+            (GameEvent::RESONATE_5, true),
+            (GameEvent::RESONATE_6, true),
+            (GameEvent::RESONATE_7, true),
+            (GameEvent::RESONATE_8, true),
+            (GameEvent::RESONATE_9, true),
+            (GameEvent::RESONATE_10, true),
+            (GameEvent::RESONATE_11, true),
+            (GameEvent::RESONATE_12, true),
+            (GameEvent::RESONATE_13, true),
+            (GameEvent::RESONATE_14, true),
+            (GameEvent::RESONATE_15, true),
+        ];
+        assert_eq!(emitted.len(), usize::from(COUNT));
+        for (index, (event, _)) in emitted.iter().enumerate() {
+            assert_eq!(
+                *event,
+                GameEvent::ALL[index],
+                "the audit is in registry order"
+            );
+        }
+        let mut seen: Vec<GameEvent> = emitted.iter().map(|(event, _)| *event).collect();
+        seen.sort_unstable();
+        seen.dedup();
+        assert_eq!(seen.len(), emitted.len(), "each event once");
+        for event in GameEvent::MOVEMENT_EVENTS {
+            assert!(
+                emitted.iter().any(|(e, emitted)| *e == event && *emitted),
+                "{} is a movement event and must be emitted",
+                event.name()
+            );
         }
     }
 

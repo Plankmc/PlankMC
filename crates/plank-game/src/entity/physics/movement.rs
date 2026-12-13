@@ -48,7 +48,7 @@ use plank_types::{BlockPos, Vec3};
 use super::collide::collide_entity;
 use super::shapes::CollisionContext;
 use super::support::{self, Support};
-use crate::blocks::families::state::in_tag;
+use crate::blocks::families::state::{in_tag, name};
 use crate::entity::{Entity, EntityBase, EntityKind, EntityRef};
 use crate::fluids::state::fluid_state;
 use crate::world::BlockWorld;
@@ -66,6 +66,162 @@ pub enum MoverType {
     ShulkerBox,
     /// A shulker.
     Shulker,
+}
+
+/// How an entity's `isFlapping` is decided (the movement emission's `processFlappingMovement`).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum FlapRule {
+    /// Never flaps (`Entity.isFlapping`).
+    #[default]
+    Never,
+    /// Flaps whenever it is not on the ground (the allay; a bat while not resting).
+    Airborne,
+    /// Flaps every `period` ticks, offset by `offset` (the phantom, the vex).
+    Every {
+        /// Ticks between flaps.
+        period: i32,
+        /// The phase offset (a phantom's entity id times 3).
+        offset: i32,
+    },
+    /// Flaps every `period` ticks while airborne (the bee).
+    AirborneEvery {
+        /// Ticks between flaps.
+        period: i32,
+        /// The phase offset.
+        offset: i32,
+    },
+    /// Flaps once the distance flown passes `next_flap`, which a flap moves on by half the
+    /// flap speed (the chicken and the parrot).
+    ByDistance,
+}
+
+/// What the movement emission (`Entity.applyMovementEmissionAndPlaySound`) reads of an
+/// entity: whether it emits game events at all, and the class facts the step, swim and flap
+/// rules test.
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+#[allow(
+    clippy::struct_excessive_bools,
+    reason = "independent facts of the entity class"
+)]
+pub struct MovementEmissionFacts {
+    /// `getMovementEmission().emitsEvents()`.
+    pub events: bool,
+    /// `isSwimming()`: a swimming entity makes no step.
+    pub is_swimming: bool,
+    /// `isCrouching()` (a crouching still entity steps).
+    pub is_crouching: bool,
+    /// `isOnRails()`.
+    pub is_on_rails: bool,
+    /// `isPassenger()`: a passenger emits nothing.
+    pub is_passenger: bool,
+    /// The flap rule.
+    pub flap: FlapRule,
+    /// `flapSpeed` of a [`FlapRule::ByDistance`] entity.
+    pub flap_speed: f32,
+    /// `getTickCount()` (the tick-based flap rules).
+    pub tick_count: i32,
+    /// `onGround()` after the move (the airborne flap rule).
+    pub on_ground: bool,
+    /// A spectator: no vibration is heard from it.
+    pub spectator: bool,
+    /// `isSteppingCarefully()` (sneaking).
+    pub stepping_carefully: bool,
+    /// `dampensVibrations()` (a warden digging, an item entity).
+    pub dampens_vibrations: bool,
+}
+
+impl MovementEmissionFacts {
+    /// The default facts, as a constant for the const constructors.
+    pub const NONE: Self = Self {
+        events: false,
+        is_swimming: false,
+        is_crouching: false,
+        is_on_rails: false,
+        is_passenger: false,
+        flap: FlapRule::Never,
+        flap_speed: 0.0,
+        tick_count: 0,
+        on_ground: false,
+        spectator: false,
+        stepping_carefully: false,
+        dampens_vibrations: false,
+    };
+
+    /// The facts of a living entity: `MovementEmission.ALL` unless a species overrides it
+    /// (the bat, the squid, the endermite, the guardian, the silverfish and the breeze emit
+    /// events only, the shulker none).
+    fn for_living(entity: &Entity) -> Self {
+        let EntityKind::Mob(mob) = &entity.kind else {
+            return Self::default();
+        };
+        let type_name = crate::entity::types::type_name(entity.base.type_id);
+        let events = !matches!(type_name, Some("minecraft:shulker"));
+        Self {
+            events,
+            is_crouching: matches!(&mob.species, crate::entity::mob::species::Species::Fox(data) if data.crouching()),
+            flap: flap_rule(mob, type_name, entity.base.id),
+            flap_speed: flap_speed(&mob.species),
+            tick_count: entity.base.tick_count,
+            on_ground: entity.base.on_ground,
+            // `Warden.dampensVibrations`: while digging or emerging.
+            dampens_vibrations: mob.is_digging_or_emerging(),
+            ..Self::default()
+        }
+    }
+
+    /// The context's source facts: spectator, sneaking and dampening.
+    pub fn source_flags(self) -> crate::world::game_event::SourceFlags {
+        crate::world::game_event::SourceFlags {
+            spectator: self.spectator,
+            stepping_carefully: self.stepping_carefully,
+            dampens_vibrations: self.dampens_vibrations,
+        }
+    }
+}
+
+/// The flap rule of an entity type (see [`FlapRule`]).
+fn flap_rule(mob: &crate::entity::mob::Mob, type_name: Option<&str>, id: i32) -> FlapRule {
+    match type_name {
+        Some("minecraft:allay") => FlapRule::Airborne,
+        Some("minecraft:bat") => {
+            if crate::entity::mob::kinds::bat::mob_resting(mob) {
+                FlapRule::Never
+            } else {
+                // `tickCount % 10 == 0`.
+                FlapRule::Every {
+                    period: 10,
+                    offset: 0,
+                }
+            }
+        }
+        // `Mth.ceil(1.4959966F)`, `Mth.ceil(24.166098F)`, `Mth.ceil(π × 5 / 4)`.
+        Some("minecraft:bee") => FlapRule::AirborneEvery {
+            period: 2,
+            offset: 0,
+        },
+        Some("minecraft:phantom") => FlapRule::Every {
+            period: 25,
+            // `getUniqueFlapTickOffset`: the entity id times 3.
+            offset: id.wrapping_mul(3),
+        },
+        Some("minecraft:vex") => FlapRule::Every {
+            period: 4,
+            offset: 0,
+        },
+        Some("minecraft:chicken" | "minecraft:parrot") => FlapRule::ByDistance,
+        _ => FlapRule::Never,
+    }
+}
+
+/// The flap speed of a species that flaps by distance (the chicken and the parrot keep it in
+/// their record).
+fn flap_speed(species: &crate::entity::mob::species::Species) -> f32 {
+    use crate::entity::mob::species::Species;
+    match species {
+        Species::Chicken(data) => data.flap_speed,
+        Species::Parrot(data) => data.flap_speed,
+        _ => 0.0,
+    }
 }
 
 /// Which family of gravity and drag constants an entity uses (cited to the classes, D10).
@@ -129,7 +285,7 @@ pub struct Movement {
 pub const MAX_MOVEMENTS: usize = 100;
 
 /// What `Entity.move` remembers about an entity between calls (fields of `Entity`).
-#[derive(Debug, Clone, Default, PartialEq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct MoveState {
     /// `stuckSpeedMultiplier`, set by cobwebs, powder snow and sweet berry bushes (CF).
     pub stuck_speed_multiplier: Vec3,
@@ -146,6 +302,33 @@ pub struct MoveState {
     /// `finalMovementsThisTick`: what the last [`MoveState::take_movements`] returned, for a
     /// tick without a move (`applyEffectsFromBlocksForLastMovements`, a resting item).
     pub final_movements: Vec<Movement>,
+    /// `moveDist`: the walked distance, for the step cadence.
+    pub move_dist: f32,
+    /// `nextStep`: the walked distance of the next step.
+    pub next_step: f32,
+    /// `flyDist`: the flown distance, for the flap rules.
+    pub fly_dist: f32,
+    /// `nextFlap` of a [`FlapRule::ByDistance`] entity (`None` until the first flap: 1.0).
+    pub next_flap: Option<f32>,
+}
+
+impl Default for MoveState {
+    fn default() -> Self {
+        Self {
+            stuck_speed_multiplier: Vec3::ZERO,
+            support: Support::default(),
+            piston_deltas: [0.0; 3],
+            piston_deltas_game_time: 0,
+            movements: Vec::new(),
+            in_water: false,
+            final_movements: Vec::new(),
+            move_dist: 0.0,
+            // `Entity.nextStep` starts at 1.
+            next_step: 1.0,
+            fly_dist: 0.0,
+            next_flap: None,
+        }
+    }
 }
 
 impl MoveState {
@@ -224,6 +407,8 @@ pub struct MoveFacts {
     pub falling_block: bool,
     /// `getEntityBounciness` (0 for every M10 kind).
     pub bounciness: f64,
+    /// What the movement emission reads (`Entity.applyMovementEmissionAndPlaySound`).
+    pub emission: MovementEmissionFacts,
 }
 
 impl MoveFacts {
@@ -243,6 +428,7 @@ impl MoveFacts {
             no_physics: false,
             falling_block: matches!(kind, MotionKind::FallingBlock),
             bounciness: 0.0,
+            emission: MovementEmissionFacts::NONE,
         }
     }
 
@@ -256,9 +442,21 @@ impl MoveFacts {
             EntityKind::PrimedTnt(_) => MotionKind::PrimedTnt,
             // M11a: mobs move with the living facts (TR).
             EntityKind::Mob(_) => return Self::for_living(entity),
+            // A boat or a minecart emits game events from its moves (`MovementEmission.EVENTS`).
+            EntityKind::Vehicle(_) => {
+                return Self {
+                    gravity: 0.0,
+                    below_offset: support::BELOW_OFFSET,
+                    falling_block: false,
+                    emission: MovementEmissionFacts {
+                        events: true,
+                        ..MovementEmissionFacts::default()
+                    },
+                    ..Self::for_kind(MotionKind::PrimedTnt, true)
+                };
+            }
             // Projectiles move by their own rules (M10b B2); clouds do not move.
             EntityKind::Static(_)
-            | EntityKind::Vehicle(_)
             | EntityKind::Projectile(_)
             | EntityKind::AreaEffectCloud(_)
             | EntityKind::Lightning(_)
@@ -271,7 +469,12 @@ impl MoveFacts {
                 };
             }
         };
-        Self::for_kind(kind, entity.base.no_gravity)
+        let mut facts = Self::for_kind(kind, entity.base.no_gravity);
+        // `ItemEntity.dampensVibrations`.
+        if matches!(&entity.kind, EntityKind::Item(_)) {
+            facts.emission.dampens_vibrations = true;
+        }
+        facts
     }
 
     /// The facts of a living stored entity (M11a design §5 TR): `getGravity` (the
@@ -318,6 +521,7 @@ impl MoveFacts {
             falling_block: false,
             // `LivingEntity.getEntityBounciness`: the attribute (CU: sulfur cubes bounce).
             bounciness: attributes.value("minecraft:bounciness"),
+            emission: MovementEmissionFacts::for_living(entity),
         }
     }
 }
@@ -345,6 +549,9 @@ pub struct MoveOutcome {
     pub landing: Option<Landing>,
     /// The entity bounced (the tracker syncs its position).
     pub bounced: bool,
+    /// The move took the flap branch (the supporting block is air); the species decides
+    /// whether it flapped.
+    pub flap: bool,
 }
 
 /// `Entity.move(mover, delta)` of the stored entity `id` with a fresh [`MoveState`]: position,
@@ -537,6 +744,15 @@ pub fn move_with(
                 EntityRef::Stored(id),
                 fall_distance,
             );
+            // `Entity.checkFallDamage` after the block's `fallOn`: `hit_ground` at the
+            // entity's position, with the supporting block's state (or the on-state).
+            let hit_state = state.support.block.map_or(effect_state, |p| world.state(p));
+            let context = emission_context(facts.emission, EntityRef::Stored(id), Some(hit_state));
+            world.post_game_event(
+                crate::world::game_event::GameEvent::HIT_GROUND,
+                pos,
+                &context,
+            );
             outcome.landing = Some(Landing {
                 pos: effect_pos,
                 state: effect_state,
@@ -545,33 +761,51 @@ pub fn move_with(
         }
         fall_distance = 0.0;
     }
-    let Some(base) = base_mut(world, id) else {
-        return outcome;
-    };
-    base.fall_distance = fall_distance;
-    if base.removal.is_some() {
-        return outcome;
-    }
+    {
+        let Some(base) = base_mut(world, id) else {
+            return outcome;
+        };
+        base.fall_distance = fall_distance;
+        if base.removal.is_some() {
+            return outcome;
+        }
 
-    if (moved_vertically && vertical) || horizontal {
-        let current = base.motion;
-        let (after, bounced) = restitute(
-            facts,
-            current,
-            movement,
-            x_collision,
-            z_collision,
-            vertical,
-            below,
-            effect_state,
-        );
-        base.motion = after;
-        if bounced {
-            // `bounceOn` has no M10 implementer; game event `bounce` (M11).
-            base.sync_position = true;
-            outcome.bounced = true;
+        if (moved_vertically && vertical) || horizontal {
+            let current = base.motion;
+            let (after, bounced) = restitute(
+                facts,
+                current,
+                movement,
+                x_collision,
+                z_collision,
+                vertical,
+                below,
+                effect_state,
+            );
+            base.motion = after;
+            if bounced {
+                // `bounceOn` has no M10 implementer; game event `bounce` (M11).
+                base.sync_position = true;
+                outcome.bounced = true;
+            }
         }
     }
+    if outcome.bounced {
+        let context = emission_context(facts.emission, EntityRef::Stored(id), None);
+        world.post_game_event(crate::world::game_event::GameEvent::BOUNCE, pos, &context);
+    }
+
+    outcome.flap = apply_movement_emission(
+        world,
+        id,
+        state,
+        facts,
+        movement,
+        effect_pos,
+        effect_state,
+        pos,
+        on_ground,
+    );
 
     let factor = f64::from(block_speed_factor(
         world.as_dyn(),
@@ -587,6 +821,190 @@ pub fn move_with(
         );
     }
     outcome
+}
+
+/// `Entity.applyMovementEmissionAndPlaySound` for the stored entity `id` after its move of
+/// `movement` from `effect_pos` (the legacy on-position) to `pos`: the step cadence
+/// (`moveDist`/`nextStep`), the swim fallback and the flap branch. Returns whether the flap
+/// branch ran (a species decides whether it flapped).
+#[allow(
+    clippy::too_many_arguments,
+    reason = "vanilla's method reads the move and the entity"
+)]
+fn apply_movement_emission(
+    world: &mut dyn BlockWorld,
+    id: i32,
+    state: &mut MoveState,
+    facts: &MoveFacts,
+    movement: Vec3,
+    effect_pos: BlockPos,
+    effect_state: u16,
+    pos: Vec3,
+    on_ground: bool,
+) -> bool {
+    use crate::world::game_event::GameEvent;
+
+    let emission = facts.emission;
+    // No sound-only emitters are modelled: an entity that emits no event does nothing.
+    if !emission.events || emission.is_passenger {
+        return false;
+    }
+    let supporting_pos = support::on_pos(
+        world.as_dyn(),
+        pos,
+        state.support.block,
+        support::ON_POS_OFFSET,
+    );
+    let supporting_state = world.state(supporting_pos);
+    let climbable =
+        |state: u16| in_tag(state, "minecraft:climbable") || name(state) == "minecraft:powder_snow";
+    let walk = f64::from(0.6_f32);
+    #[allow(clippy::cast_possible_truncation, reason = "vanilla's float distances")]
+    let (length, lateral) = (
+        (length_sqr(movement).sqrt() * walk) as f32,
+        ((movement.x * movement.x + movement.z * movement.z).sqrt() * walk) as f32,
+    );
+    state.move_dist += if climbable(supporting_state) {
+        length
+    } else {
+        lateral
+    };
+    state.fly_dist += length;
+    let mut flap = false;
+    if state.move_dist > state.next_step && !plank_data::blocks::is_air(supporting_state) {
+        let only = supporting_pos == effect_pos;
+        let mut produced = vibration_and_sound_effects(
+            world,
+            id,
+            emission,
+            effect_state,
+            only,
+            movement,
+            on_ground,
+            pos,
+        );
+        if !only {
+            produced |= vibration_and_sound_effects(
+                world,
+                id,
+                emission,
+                supporting_state,
+                emission.events,
+                movement,
+                on_ground,
+                pos,
+            );
+        }
+        if produced {
+            state.next_step = next_step(state.move_dist);
+        } else if state.in_water {
+            state.next_step = next_step(state.move_dist);
+            if emission.events {
+                let context = emission_context(emission, EntityRef::Stored(id), None);
+                world.post_game_event(GameEvent::SWIM, pos, &context);
+            }
+        }
+    } else if plank_data::blocks::is_air(supporting_state) {
+        flap = true;
+        if emission.events && is_flapping(emission, state, on_ground) {
+            let context = emission_context(emission, EntityRef::Stored(id), None);
+            world.post_game_event(GameEvent::FLAP, pos, &context);
+        }
+    }
+    flap
+}
+
+/// `Entity.nextStep()`: `(int) moveDist + 1`.
+fn next_step(move_dist: f32) -> f32 {
+    #[allow(clippy::cast_possible_truncation, reason = "vanilla's (int) cast")]
+    let walked = move_dist as i32;
+    #[allow(clippy::cast_precision_loss, reason = "a small walked distance")]
+    let next = walked as f32 + 1.0;
+    next
+}
+
+/// `Entity.isFlapping()` for the emission's flap rule; a distance flap moves `nextFlap` on.
+fn is_flapping(emission: MovementEmissionFacts, state: &mut MoveState, on_ground: bool) -> bool {
+    match emission.flap {
+        FlapRule::Never => false,
+        FlapRule::Airborne => !on_ground,
+        FlapRule::Every { period, offset } => {
+            period > 0 && emission.tick_count.wrapping_add(offset).rem_euclid(period) == 0
+        }
+        FlapRule::AirborneEvery { period, offset } => {
+            !on_ground
+                && period > 0
+                && emission.tick_count.wrapping_add(offset).rem_euclid(period) == 0
+        }
+        FlapRule::ByDistance => {
+            let next = state.next_flap.unwrap_or(1.0);
+            if state.fly_dist > next {
+                state.next_flap = Some(state.fly_dist + emission.flap_speed / 2.0);
+                true
+            } else {
+                false
+            }
+        }
+    }
+}
+
+/// `Entity.vibrationAndSoundEffectsFromBlock`: a non-air block under an entity that stands,
+/// climbs, crouches still or rides rails (and is not swimming) is a step; posts `step` when
+/// `vibrate`. The step sound is not modelled here.
+#[allow(
+    clippy::too_many_arguments,
+    clippy::fn_params_excessive_bools,
+    reason = "vanilla's method reads the entity and the block"
+)]
+fn vibration_and_sound_effects(
+    world: &mut dyn BlockWorld,
+    id: i32,
+    emission: MovementEmissionFacts,
+    block_state: u16,
+    vibrate: bool,
+    movement: Vec3,
+    on_ground: bool,
+    pos: Vec3,
+) -> bool {
+    if plank_data::blocks::is_air(block_state) {
+        return false;
+    }
+    let climbable =
+        in_tag(block_state, "minecraft:climbable") || name(block_state) == "minecraft:powder_snow";
+    if (on_ground
+        || climbable
+        || emission.is_crouching && movement.y == 0.0
+        || emission.is_on_rails)
+        && !emission.is_swimming
+    {
+        if vibrate {
+            let context = emission_context(emission, EntityRef::Stored(id), Some(block_state));
+            world.post_game_event(
+                crate::world::game_event::GameEvent::STEP,
+                // `this.position()`, the feet after the move.
+                pos,
+                &context,
+            );
+        }
+        true
+    } else {
+        false
+    }
+}
+
+/// The context of an event of the emission: the source with its flags and, for a block, its
+/// state.
+fn emission_context(
+    emission: MovementEmissionFacts,
+    source: EntityRef,
+    state: Option<u16>,
+) -> crate::world::game_event::GameEventContext {
+    let context =
+        crate::world::game_event::GameEventContext::of(source).with_flags(emission.source_flags());
+    match state {
+        Some(state) => context.with_state(state),
+        None => context,
+    }
 }
 
 /// `restituteMovementAfterCollisions`: the motion after a collision, and whether it bounced.
@@ -984,6 +1402,7 @@ mod tests {
     };
     use crate::entity::{Entity, EntityBase, EntityKind};
     use crate::world::BlockWorld;
+    use crate::world::game_event::{DeliveryMode, GameEvent, ListenerEntry};
     use crate::world::memory::MemoryWorld;
 
     fn st(name: &str) -> u16 {
@@ -1710,5 +2129,177 @@ mod tests {
         // settles depends on the rest-rule phase, and one phase is S7's item exactly.
         let slime = glide("minecraft:slime_block", 1.0, 1);
         assert_eq!(slime[39].0, 2.934_019_610_985_905_6);
+    }
+
+    // --- the movement emission (step, swim, flap, hit_ground, bounce) -----------------------
+
+    /// A listener at the origin so every posted event is recorded.
+    fn listen(world: &mut MemoryWorld) {
+        world.context().game_events.register(ListenerEntry::entity(
+            "minecraft:overworld",
+            EntityRef::Stored(999),
+            Vec3::new(0.5, 0.5, 0.5),
+            64,
+            DeliveryMode::Unspecified,
+        ));
+    }
+
+    /// The events the world received, in order.
+    fn events(world: &MemoryWorld) -> Vec<GameEvent> {
+        world.game_events().iter().map(|post| post.event).collect()
+    }
+
+    /// Facts that emit game events, for an orb record moved by hand.
+    fn emitting_facts() -> MoveFacts {
+        MoveFacts {
+            emission: MovementEmissionFacts {
+                events: true,
+                ..MovementEmissionFacts::NONE
+            },
+            ..item_facts()
+        }
+    }
+
+    /// One move of `dx` east with a small fall, so the entity stands on the floor.
+    fn walk(
+        world: &mut MemoryWorld,
+        id: i32,
+        state: &mut MoveState,
+        facts: &MoveFacts,
+        dx: f64,
+    ) -> MoveOutcome {
+        move_with(
+            world,
+            id,
+            state,
+            facts,
+            MoverType::SelfMove,
+            Vec3::new(dx, -0.01, 0.0),
+        )
+    }
+
+    #[test]
+    fn step_posts_once_per_walked_block() {
+        let mut world = MemoryWorld::new();
+        listen(&mut world);
+        floor(&mut world, -1, (-2, 8), (-2, 2));
+        let id = spawn(&mut world, Vec3::new(0.5, 0.0, 0.5), 0.5, Vec3::ZERO);
+        let mut state = MoveState::default();
+        let facts = emitting_facts();
+        // 0.5 × 0.6 = 0.3 of walked distance per move: the fourth passes the first step.
+        for n in 1..=4 {
+            walk(&mut world, id, &mut state, &facts, 0.5);
+            let steps = events(&world)
+                .iter()
+                .filter(|e| **e == GameEvent::STEP)
+                .count();
+            assert_eq!(steps, usize::from(n == 4), "after {n} moves");
+        }
+        assert_eq!(state.next_step, 2.0);
+        assert!((state.move_dist - 1.2).abs() < 1e-6);
+        let post = world
+            .game_events()
+            .iter()
+            .find(|post| post.event == GameEvent::STEP)
+            .copied()
+            .unwrap();
+        assert_eq!(post.origin, Vec3::new(2.5, 0.0, 0.5));
+        assert_eq!(post.context.source, Some(EntityRef::Stored(id)));
+        assert_eq!(post.context.affected_state, Some(st("minecraft:stone")));
+    }
+
+    #[test]
+    fn swim_posts_in_water_when_no_step_was_made() {
+        let mut world = MemoryWorld::new();
+        listen(&mut world);
+        floor(&mut world, -1, (-2, 8), (-2, 2));
+        let id = spawn(&mut world, Vec3::new(0.5, 0.0, 0.5), 0.5, Vec3::ZERO);
+        let mut state = MoveState {
+            in_water: true,
+            ..MoveState::default()
+        };
+        let facts = MoveFacts {
+            emission: MovementEmissionFacts {
+                events: true,
+                is_swimming: true,
+                ..MovementEmissionFacts::NONE
+            },
+            ..item_facts()
+        };
+        for _ in 0..4 {
+            walk(&mut world, id, &mut state, &facts, 0.5);
+        }
+        assert_eq!(events(&world), [GameEvent::SWIM]);
+        assert_eq!(state.next_step, 2.0);
+    }
+
+    #[test]
+    fn flap_posts_over_air() {
+        let mut world = MemoryWorld::new();
+        listen(&mut world);
+        let id = spawn(&mut world, Vec3::new(0.5, 5.0, 0.5), 0.5, Vec3::ZERO);
+        let mut state = MoveState::default();
+        let facts = MoveFacts {
+            emission: MovementEmissionFacts {
+                events: true,
+                flap: FlapRule::Airborne,
+                ..MovementEmissionFacts::NONE
+            },
+            ..item_facts()
+        };
+        let outcome = move_with(
+            &mut world,
+            id,
+            &mut state,
+            &facts,
+            MoverType::SelfMove,
+            Vec3::new(0.5, 0.0, 0.0),
+        );
+        assert!(outcome.flap);
+        assert_eq!(events(&world), [GameEvent::FLAP]);
+    }
+
+    #[test]
+    fn hit_ground_posts_on_a_landing_with_fall() {
+        let mut world = MemoryWorld::new();
+        listen(&mut world);
+        floor(&mut world, -1, (-2, 8), (-2, 2));
+        let id = spawn(&mut world, Vec3::new(0.5, 2.0, 0.5), 0.5, Vec3::ZERO);
+        let mut state = MoveState::default();
+        let facts = emitting_facts();
+        let outcome = move_with(
+            &mut world,
+            id,
+            &mut state,
+            &facts,
+            MoverType::SelfMove,
+            Vec3::new(0.0, -2.5, 0.0),
+        );
+        assert!(outcome.landing.is_some());
+        assert_eq!(events(&world), [GameEvent::HIT_GROUND]);
+    }
+
+    #[test]
+    fn bounce_posts_on_a_bouncy_landing() {
+        let mut world = MemoryWorld::new();
+        listen(&mut world);
+        put(&mut world, 0, -1, 0, "minecraft:slime_block");
+        let down = Vec3::new(0.0, -3.5, 0.0);
+        let id = spawn(&mut world, Vec3::new(0.5, 3.0, 0.5), 0.5, down);
+        let mut state = MoveState::default();
+        let facts = MoveFacts {
+            living: true,
+            ..emitting_facts()
+        };
+        let outcome = move_with(
+            &mut world,
+            id,
+            &mut state,
+            &facts,
+            MoverType::SelfMove,
+            down,
+        );
+        assert!(outcome.bounced);
+        assert!(events(&world).contains(&GameEvent::BOUNCE));
     }
 }

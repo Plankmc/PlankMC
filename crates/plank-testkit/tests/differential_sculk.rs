@@ -29,7 +29,8 @@
 )]
 
 use anyhow::Result;
-use plank_types::BlockPos;
+use plank_protocol::packets::play::{self, move_flags};
+use plank_types::{BlockPos, Vec3};
 
 use crate::differential_mobs::{ALPHA, Lab, Style, differential, mask, preamble};
 
@@ -123,6 +124,60 @@ async fn sensor_body(lab: &mut Lab<'_>) -> Result<()> {
         from,
         Style::QUIET,
         &sensor_line,
+    );
+    Ok(())
+}
+
+// =============================================================================================
+// Walking
+// =============================================================================================
+
+#[test]
+#[ignore = "Docker: a throwaway Paper beside an in-process Plank"]
+fn player_walking() {
+    differential("sculk_sensor_player_walking", |lab| {
+        Box::pin(walking_body(lab))
+    });
+}
+
+/// Alpha walks six blocks past a sculk sensor on the floor: the `step` events its moves post
+/// activate the sensor, whose power follows the distance.
+async fn walking_body(lab: &mut Lab<'_>) -> Result<()> {
+    preamble(lab).await?;
+    lab.cmds(&[
+        "setblock 3 -60 2 minecraft:sculk_sensor",
+        "tp Alpha 0.5 -60 0.5 0 0",
+    ])
+    .await?;
+    lab.steps("registered", 3).await?;
+    let from = lab.s.records().len();
+    let start = Vec3::new(0.5, -60.0, 0.5);
+    let end = Vec3::new(6.5, -60.0, 0.5);
+    let steps = 60_u32;
+    for i in 1..=steps {
+        let t = f64::from(i) / f64::from(steps);
+        let at = Vec3::new(
+            start.x + (end.x - start.x) * t,
+            start.y + (end.y - start.y) * t,
+            start.z + (end.z - start.z) * t,
+        );
+        let session = lab.s.session(ALPHA)?;
+        session
+            .send(&play::MovePlayerPos {
+                x: at.x,
+                y: at.y,
+                z: at.z,
+                flags: move_flags::ON_GROUND,
+            })
+            .await?;
+        session.send(&play::ClientTickEnd).await?;
+        lab.s.run_ticks("walk", 1).await?;
+    }
+    lab.s.run_ticks("settle", 40).await?;
+    lab.window("the sensor on walking", from, Style::QUIET, &sensor_line);
+    assert!(
+        lab.out.iter().any(|line| line.contains("power=")),
+        "the sensor heard the walk"
     );
     Ok(())
 }

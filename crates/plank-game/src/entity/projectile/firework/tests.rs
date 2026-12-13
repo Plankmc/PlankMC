@@ -267,6 +267,7 @@ fn firework_attached_follows_holder() {
 fn firework_used_on_block_paper_creative() {
     let mut world = world();
     world.add_player(PlayerFacts {
+        team: None,
         game_mode: GameMode::Creative,
         ..PlayerFacts::standing(5, Vec3::new(0.5, 65.0, 2.5))
     });
