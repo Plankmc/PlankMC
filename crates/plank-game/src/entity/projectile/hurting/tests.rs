@@ -296,3 +296,34 @@ fn large_fireball_explodes_mob_rules() {
     assert_eq!(explosion_source(3, None), None);
     assert_eq!(explosion_source(3, Some(EntityRef::Stored(9))), None);
 }
+
+/// A fireball a player owns (it deflected it) that hits a ghast kills it ("return to
+/// sender"): the impact's hurt reaches a mob and the damage source names the player.
+#[test]
+fn a_returned_fireball_kills_the_ghast() {
+    let mut world = world();
+    add_player(&mut world, 5, Vec3::new(40.5, 64.0, 0.5));
+    // A block below loads the chunk (a fireball over unloaded terrain is discarded).
+    world.put(BlockPos::new(0, 40, 0), block("minecraft:stone"));
+    let ghast = world.add_mob("minecraft:ghast", Vec3::new(0.5, 64.0, 0.5));
+    let id = spawn(
+        &mut world,
+        "minecraft:fireball",
+        Vec3::new(0.5, 70.5, 0.5),
+        Vec3::new(0.0, -1.0, 0.0),
+    );
+    accelerate(&mut world, id, 0.0);
+    get_mut(&mut world, id).unwrap().common.owner = Some(5);
+    for _ in 0..12 {
+        if !present(&world, id) {
+            break;
+        }
+        world.step(1);
+    }
+    assert!(!present(&world, id));
+    let dead = match &world.context_ref().entities.get(ghast) {
+        None => true,
+        Some(entity) => matches!(&entity.kind, EntityKind::Mob(mob) if mob.living.is_dead_or_dying()),
+    };
+    assert!(dead, "the returned fireball kills the ghast");
+}
