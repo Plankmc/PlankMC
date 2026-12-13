@@ -1082,7 +1082,8 @@ impl ServerState {
             inputs.obstacles,
         )
         .with_viewers(inputs.viewers)
-        .with_players(inputs.players);
+        .with_players(inputs.players)
+        .with_raids(&mut self.world.raids);
         let players = GamePlayers {
             players: &mut self.players,
             tracking: &mut self.tracking,

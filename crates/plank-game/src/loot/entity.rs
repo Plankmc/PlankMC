@@ -56,6 +56,71 @@ const GIFT_TABLES: [(&str, &str); 7] = [
     ),
 ];
 
+/// M11e WG: the hero-of-the-village gift tables, one per profession (`baby_gift` for a baby,
+/// `unemployed_gift` for the professions without one), from the vanilla data.
+const VILLAGER_GIFTS: [(&str, &str); 15] = [
+    (
+        "minecraft:gameplay/hero_of_the_village/armorer_gift",
+        r#""#,
+    ),
+    (
+        "minecraft:gameplay/hero_of_the_village/butcher_gift",
+        r#""#,
+    ),
+    (
+        "minecraft:gameplay/hero_of_the_village/cartographer_gift",
+        r#""#,
+    ),
+    (
+        "minecraft:gameplay/hero_of_the_village/cleric_gift",
+        r#""#,
+    ),
+    (
+        "minecraft:gameplay/hero_of_the_village/farmer_gift",
+        r#""#,
+    ),
+    (
+        "minecraft:gameplay/hero_of_the_village/fisherman_gift",
+        r#""#,
+    ),
+    (
+        "minecraft:gameplay/hero_of_the_village/fletcher_gift",
+        r#""#,
+    ),
+    (
+        "minecraft:gameplay/hero_of_the_village/leatherworker_gift",
+        r#""#,
+    ),
+    (
+        "minecraft:gameplay/hero_of_the_village/librarian_gift",
+        r#""#,
+    ),
+    (
+        "minecraft:gameplay/hero_of_the_village/mason_gift",
+        r#""#,
+    ),
+    (
+        "minecraft:gameplay/hero_of_the_village/shepherd_gift",
+        r#""#,
+    ),
+    (
+        "minecraft:gameplay/hero_of_the_village/toolsmith_gift",
+        r#""#,
+    ),
+    (
+        "minecraft:gameplay/hero_of_the_village/weaponsmith_gift",
+        r#""#,
+    ),
+    (
+        "minecraft:gameplay/hero_of_the_village/unemployed_gift",
+        r#""#,
+    ),
+    (
+        "minecraft:gameplay/hero_of_the_village/baby_gift",
+        r#""#,
+    ),
+];
+
 /// The decoded entity and gift tables, by table id, and the decoding failures.
 #[derive(Debug, Default)]
 pub struct EntityTables {
@@ -126,7 +191,7 @@ pub fn decode_entity_tables(json: &str) -> EntityTables {
             Err(e) => out.errors.push(format!("{id}: {e}")),
         }
     }
-    for (id, json) in GIFT_TABLES {
+    for &(id, json) in GIFT_TABLES.iter().chain(VILLAGER_GIFTS.iter()) {
         let value: serde_json::Value = serde_json::from_str(json).unwrap_or_default();
         match decode_entity_table(&value, predicates) {
             Ok(table) => {

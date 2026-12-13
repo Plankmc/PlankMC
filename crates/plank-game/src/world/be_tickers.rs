@@ -104,6 +104,8 @@ pub enum TickingKind {
     EndGateway,
     /// `minecraft:shulker_box` (D35).
     ShulkerBox,
+    /// `minecraft:bell`: its shake and resonance (M11e BL).
+    Bell,
     /// `minecraft:mob_spawner`.
     Spawner,
     /// `minecraft:trial_spawner`.
@@ -140,6 +142,7 @@ pub fn ticking_kind(kind: u32) -> Option<TickingKind> {
                 ("minecraft:jukebox", T::Jukebox),
                 ("minecraft:end_gateway", T::EndGateway),
                 ("minecraft:shulker_box", T::ShulkerBox),
+                ("minecraft:bell", T::Bell),
                 ("minecraft:mob_spawner", T::Spawner),
                 ("minecraft:trial_spawner", T::TrialSpawner),
                 ("minecraft:beehive", T::Beehive),
@@ -437,6 +440,7 @@ pub fn dispatch(world: &mut dyn BlockWorld, ticker: Ticker) {
         Some(TickingKind::Jukebox) => jukebox::ticker(world, pos),
         Some(TickingKind::EndGateway) => gateway::ticker(world, pos),
         Some(TickingKind::ShulkerBox) => shulker::ticker(world, pos),
+        Some(TickingKind::Bell) => crate::village::bell::ticker(world, pos),
         Some(TickingKind::Spawner) => crate::block_entity::spawner::ticker(world, pos),
         Some(TickingKind::TrialSpawner) => crate::block_entity::trial_spawner::ticker(world, pos),
         Some(TickingKind::Beehive) => crate::block_entity::beehive::ticker(world, pos),
@@ -632,6 +636,7 @@ mod tests {
             ("minecraft:hopper", "minecraft:hopper"),
             ("minecraft:end_gateway", "minecraft:end_gateway"),
             ("minecraft:shulker_box", "minecraft:red_shulker_box"),
+            ("minecraft:bell", "minecraft:bell"),
         ] {
             assert!(ticks(kind(entity), state(block), &env), "{entity}");
             assert!(ticks(kind(entity), state(block), &nether), "{entity}");
@@ -669,7 +674,6 @@ mod tests {
             "minecraft:sign",
             "minecraft:beacon",
             "minecraft:lectern",
-            "minecraft:bell",
         ] {
             assert_eq!(ticking_kind(kind(entity)), None, "{entity}");
             assert!(

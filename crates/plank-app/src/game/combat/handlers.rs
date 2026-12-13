@@ -743,6 +743,9 @@ impl ServerState {
             let before = self.hand_stack_of(connection, place_hand);
             let age_locked = self.age_locked(id);
             let mob_type = self.store_type(id);
+            // M11e ME: vanilla's `mobInteract` generates the offers before deciding to open
+            // the merchant screen.
+            super::super::village::merchant::prepare_interaction(self, id, before.item());
             // M11d RD: whether a held saddle could equip (the mob was unsaddled before).
             let saddled_before =
                 self.block_changes
@@ -813,6 +816,11 @@ impl ServerState {
             result
         };
         self.drain_entity_events();
+        // M11e ME: the interaction started a trade (the villager or trader set its trading
+        // player): open the merchant screen, as `openTradingScreen` does inside `mobInteract`.
+        if super::super::village::merchant::trading_started(self, id, player_id) {
+            super::super::village::merchant::open_merchant_screen(self, connection, id);
+        }
         if let InteractionResult::Success(SwingSource::Server) = result {
             // `SUCCESS_SERVER`: the client did not predict the swing, so the server sends it
             // to the actor too (vanilla's `sendToSelf`).

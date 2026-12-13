@@ -550,6 +550,31 @@ impl TickServer {
         self.records_in(OVERWORLD_ENTITIES, chunks)
     }
 
+    /// A saved data document of the overworld, `dimensions/minecraft/overworld/data/minecraft/<id>.dat` (run `save-all flush`
+    /// first), as its raw (still compressed) bytes: Plank's file is read in place, Paper's is
+    /// copied out of the container. `None` when the server has not written it.
+    pub fn saved_data(&self, id: &str) -> Result<Option<Vec<u8>>> {
+        // The overworld's saved data lives in its dimension folder.
+        let relative = format!("dimensions/minecraft/overworld/data/minecraft/{id}.dat");
+        match &self.backend {
+            Backend::Plank(plank) => {
+                let path = plank.world_path().join(&relative);
+                if !path.is_file() {
+                    return Ok(None);
+                }
+                Ok(Some(std::fs::read(path)?))
+            }
+            Backend::Paper(paper) => {
+                let copies = tempfile::tempdir().context("creating a temporary folder")?;
+                let dest = copies.path().join("saved.dat");
+                match paper.copy_out(&format!("/data/world/{relative}"), &dest) {
+                    Ok(()) => Ok(Some(std::fs::read(dest)?)),
+                    Err(_) => Ok(None),
+                }
+            }
+        }
+    }
+
     /// The records of `chunks` in the region files of `folder` (relative to the world folder).
     fn records_in(
         &self,

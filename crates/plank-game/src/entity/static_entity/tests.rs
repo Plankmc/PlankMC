@@ -318,8 +318,8 @@ fn displays_markers_still_unsent() {
         "minecraft:text_display",
         "minecraft:marker",
         "minecraft:interaction",
-        // An entity type without a species implementation (the sniffer is an M11d kind).
-        "minecraft:wandering_trader",
+        // A living entity that is no mob: every mob type has a species now.
+        "minecraft:mannequin",
     ] {
         let compound = stored(name);
         assert!(decode(&compound).is_none(), "{name}");

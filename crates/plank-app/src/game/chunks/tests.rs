@@ -21,7 +21,7 @@ fn overworld() -> &'static DimensionType {
 }
 
 /// Generates empty chunks (new content, so unsaved); with `villagers`, the chunk at the origin
-/// carries one generated villager (a kind Plank does not simulate).
+/// carries one generated villager (a simulated kind since M11e VC).
 struct TestGenerator {
     persistent: bool,
     villagers: bool,
@@ -111,6 +111,9 @@ impl Harness {
                 }
                 IoCompletion::ChunkGenerated { key, chunk } => {
                     self.chunks.on_generated(key.pos, chunk, self.now);
+                }
+                IoCompletion::PoiLoaded { key, result } => {
+                    self.chunks.on_poi_loaded(key.pos, result);
                 }
                 _ => {}
             }
@@ -778,12 +781,22 @@ fn generated_entities_join_the_slot_and_are_saved_once() {
     h.chunks.add_player(1, ChunkPos::new(0, 0), h.now);
     h.settle();
     let origin = ChunkPos::new(0, 0);
+    // The villager's codec is live (M11e VC): the generated compound decodes into a record,
+    // so nothing stays opaque in the slot (the record waits in the item store).
+    assert!(matches!(
+        plank_game::entity::nbt::decode(&generated_villager()),
+        plank_game::entity::nbt::Decoded::Record(_)
+    ));
     let slot = h.chunks.holders[&origin].entities.as_ref().unwrap();
-    let [villager] = slot.opaque.as_slice() else {
-        panic!("one opaque villager expected: {:?}", slot.opaque);
-    };
-    assert_eq!(villager.string("id"), Some("minecraft:villager"));
-    assert!(matches!(villager.get("UUID"), Some(Tag::IntArray(ints)) if ints.len() == 4));
+    assert!(
+        slot.opaque.is_empty(),
+        "no opaque entity expected: {:?}",
+        slot.opaque
+    );
+    assert!(
+        slot.generated_unsaved,
+        "the generated entity waits to be saved"
+    );
     assert!(
         matches!(h.chunks.state(origin), Some(HolderState::Ready { chunk, .. })
         if chunk.generated_entities().is_empty())
@@ -1261,4 +1274,69 @@ fn a_failed_offloaded_generation_drops_the_holder() {
     // The other positions were generated normally.
     run_until(&mut h, |h| h.chunks.get(ChunkPos::new(1, 0)).is_some());
     assert_eq!(h.chunks.loaded_count(), 24);
+}
+
+/// M11e BR: a bed ticket taken through the live POI index is written with the chunk and
+/// comes back when the region is loaded again.
+#[test]
+fn m11e_br_bed_ticket_survives_save_and_reload() {
+    use plank_game::village::poi::PoiKind;
+    use plank_game::world::BlockWorld;
+    use plank_types::BlockPos;
+
+    use crate::game::block_world::{BlockChanges, LevelBlocks};
+
+    let mut h = Harness::new(2, unthrottled());
+    let origin = ChunkPos::new(0, 0);
+    h.chunks.add_player(1, origin, h.now);
+    h.settle();
+    // The server's Ready transition reconciles the chunk with the POI index.
+    h.chunks.reconcile_poi(origin);
+
+    // A player places a bed head in the origin chunk: the level's POI index follows.
+    let bed = BlockPos::new(3, -60, 4);
+    let bed_state = plank_data::blocks::block_of_state(
+        plank_data::blocks::default_state("minecraft:red_bed").unwrap(),
+    )
+    .unwrap()
+    .state_with(&[("part", "head")])
+    .unwrap();
+    {
+        let mut changes = BlockChanges::default();
+        let mut world = LevelBlocks::new(&mut h.chunks, &mut changes, 0, Vec::new());
+        assert!(world.write_state(bed, bed_state).is_some());
+        let ticket = world.poi_manager().unwrap().take(
+            |kind| kind == PoiKind::Home,
+            |_, _| true,
+            bed,
+            48,
+            7,
+        );
+        assert!(ticket.is_some());
+    }
+
+    // The shutdown save writes the chunk and its POI record.
+    h.save_all();
+    h.complete_all();
+    let stored = h.storage.poi_sections(key(origin));
+    assert!(stored.iter().any(|section| {
+        section
+            .records
+            .iter()
+            .any(|record| record.pos == bed && record.free_tickets == 0)
+    }));
+
+    // A fresh manager over the same storage: the bed comes back with its ticket taken.
+    let storage = std::mem::replace(&mut h.storage, MemoryStorage::new(h.sink.clone()));
+    let mut reload = Harness::new(2, unthrottled());
+    reload.sink = h.sink.clone();
+    reload.storage = storage;
+    reload.chunks.add_player(1, origin, reload.now);
+    reload.settle();
+    assert_eq!(reload.chunks.poi.get_type(bed), Some(PoiKind::Home));
+    assert_eq!(
+        reload.chunks.poi.free_tickets(bed),
+        Some(0),
+        "the taken ticket survived the region round trip"
+    );
 }

@@ -1026,6 +1026,83 @@ fn write_varint(value: i32, out: &mut Vec<u8>) {
     let _ = VarInt(value).encode(out);
 }
 
+/// An `ItemCost` already in its wire form (`ItemCost.STREAM_CODEC`): `VarInt item`,
+/// `VarInt count`, then the `DataComponentExactPredicate` as a list of typed components (each
+/// a `VarInt` type followed by the value's own stream codec, with no length prefix).
+///
+/// `plank-items` produces these bytes; this crate only copies them. Decoding the predicate
+/// needs a [`ComponentValueLength`], like [`EncodedStack`].
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct EncodedItemCost(Bytes);
+
+impl EncodedItemCost {
+    /// Wraps bytes that are already a valid item cost (from `plank-items`), unchecked.
+    pub fn from_wire(bytes: impl Into<Bytes>) -> Self {
+        Self(bytes.into())
+    }
+
+    /// A cost of `count` × `item` with no component predicate.
+    pub fn bare(item: i32, count: i32) -> Self {
+        let mut out = Vec::with_capacity(8);
+        write_varint(item, &mut out);
+        write_varint(count, &mut out);
+        write_varint(0, &mut out);
+        Self(out.into())
+    }
+
+    /// The item registry id and the count.
+    pub fn item_and_count(&self) -> Option<(i32, i32)> {
+        peek_varints::<2>(&self.0).map(|[item, count]| (item, count))
+    }
+
+    /// The wire bytes.
+    pub fn as_bytes(&self) -> &[u8] {
+        &self.0
+    }
+
+    /// Reads one item cost, delimiting component values with `measure`.
+    pub fn read_with(
+        input: &mut &[u8],
+        measure: Option<ComponentValueLength>,
+    ) -> Result<Self, DecodeError> {
+        let start = *input;
+        VarInt::decode(input)?;
+        VarInt::decode(input)?;
+        let expected = read_length(input)?;
+        for _ in 0..expected {
+            let component_type = VarInt::decode(input)?.0;
+            let Some(measure) = measure else {
+                return Err(DecodeError::InvalidValue {
+                    what: "item cost component (no component reader installed)",
+                    value: component_type.into(),
+                });
+            };
+            let len = measure(component_type, input).ok_or(DecodeError::InvalidValue {
+                what: "item cost component value",
+                value: component_type.into(),
+            })?;
+            take(input, len)?;
+        }
+        Ok(Self(consumed(start, input)))
+    }
+}
+
+impl Encode for EncodedItemCost {
+    fn encode(&self, out: &mut Vec<u8>) -> Result<(), EncodeError> {
+        if self.0.len() < 3 {
+            return Err(EncodeError::InvalidValue("encoded item cost too short"));
+        }
+        out.extend_from_slice(&self.0);
+        Ok(())
+    }
+}
+
+impl Decode for EncodedItemCost {
+    fn decode(input: &mut &[u8]) -> Result<Self, DecodeError> {
+        Self::read_with(input, component_value_length())
+    }
+}
+
 /// One added component of a [`DelimitedStack`]: the type id and the value's wire bytes
 /// (without the length prefix).
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]

@@ -211,11 +211,22 @@ pub struct WorldContext {
     /// The brains' shuffle random (design D14: every `ShufflingList` draws from it). Seeded
     /// after [`WorldContext::entity_random`], so the earlier seeds stay as they were.
     pub shuffle_random: JavaRandom,
+    /// The stand-in for the JVM's static `Random` that `Collections.shuffle(list)` uses
+    /// (M11e BA): the source's stream is seeded nondeterministically and shared by every
+    /// shuffle, so it cannot be reproduced; this per-level stream keeps those shuffles off
+    /// the entity random. Seeded after [`WorldContext::shuffle_random`].
+    pub jvm_shuffle_random: JavaRandom,
     /// What the tick of one mob keeps aside (the detached mob, its pending block updates, the
     /// reusable path node arena; design §3.1).
     pub mob_tick: crate::entity::mob::MobTickScratch,
     /// Paper's per-category despawn distances and distance shape.
     pub despawn_ranges: DespawnRanges,
+    /// The level's raid runtimes (M11e RV): membership by UUID, wave leaders, boss bars and
+    /// each raid's private random. Transient (the saved data is the application's
+    /// [`RaidLevel`](crate::village::raid_store::RaidLevel)); a reload rebuilds it.
+    pub raids: crate::village::raid::RaidRuntimes,
+    /// The raid raiders' book (M11e): what the cleanup keeps of each raid's raiders. Transient.
+    pub raid_book: crate::village::raid_live::RaidBook,
     // M11c2 (GE).
     /// The game event listeners of the level, by chunk section.
     pub game_events: game_event::GameEventListenerRegistry,
@@ -311,8 +322,12 @@ impl WorldContext {
             loot_sequences: RandomSequences::new(0),
             // Drawn after the entity random, so the earlier seeds stay as they were.
             shuffle_random: JavaRandom::new(seeder.next_long()),
+            // The JVM shuffle stand-in, drawn last so every earlier seed stays.
+            jvm_shuffle_random: JavaRandom::new(seeder.next_long()),
             mob_tick: crate::entity::mob::MobTickScratch::default(),
             despawn_ranges: DespawnRanges::default(),
+            raids: crate::village::raid::RaidRuntimes::new(),
+            raid_book: crate::village::raid_live::RaidBook::default(),
             // M11c2 (GE).
             game_events: game_event::GameEventListenerRegistry::new(),
             vibration_particles: Vec::new(),
@@ -416,6 +431,10 @@ pub struct Rules {
     pub spawner_blocks_work: bool,
     /// `spawn_patrols` (default on; M11c1 IP: the patrol spawner).
     pub spawn_patrols: bool,
+    /// `spawn_wandering_traders` (default on; M11e WT: the wandering trader spawner).
+    pub spawn_wandering_traders: bool,
+    /// `raids` (default on; M11e: a raid ticks and a raid omen starts one).
+    pub raids: bool,
     /// `spawn_wardens` (default on; M11c2 WD: the shrieker's warden).
     pub spawn_wardens: bool,
 }
@@ -457,6 +476,8 @@ impl Default for Rules {
             spawn_phantoms: true,
             spawner_blocks_work: true,
             spawn_patrols: true,
+            spawn_wandering_traders: true,
+            raids: true,
             spawn_wardens: true,
         }
     }
@@ -737,6 +758,12 @@ pub trait BlockWorld {
     /// Whether the chunk at `pos` is block ticking (D5): scheduled ticks, block events and
     /// block entities run there.
     fn is_block_ticking(&self, pos: ChunkPos) -> bool;
+    /// Whether the chunk at `pos` is entity ticking (D5, `isPositionEntityTicking`): the
+    /// smaller area where entities move. A world that does not tell them apart answers like
+    /// [`Self::is_block_ticking`].
+    fn is_entity_ticking(&self, pos: ChunkPos) -> bool {
+        self.is_block_ticking(pos)
+    }
     /// The players with a container menu open (D17), as of the world's creation.
     fn container_viewers(&self) -> &[ContainerViewer];
     /// The players in the level (M9b D4), as of the world's creation.
@@ -796,6 +823,98 @@ pub trait BlockWorld {
     /// point-of-interest index.
     fn lightning_rods_in_square(&self, center: BlockPos, radius: i32) -> Vec<BlockPos> {
         crate::blocks::lightning_rod::scan_rods(self.as_dyn(), center, radius)
+    }
+
+    /// `PoiManager.find` for an occupied `minecraft:meeting` point within `radius` of `center`
+    /// (the wandering trader spawner's reference position): the first in the source's query
+    /// order, `None` when none is indexed. The default answers `None`; the application's level
+    /// answers from its POI index once PO supplies it (as [`BlockWorld::lightning_rods_in_square`]).
+    fn meeting_point_near(&self, center: BlockPos, radius: i32) -> Option<BlockPos> {
+        let _ = (center, radius);
+        None
+    }
+
+    /// The level's point-of-interest index, when the level keeps one (M11e BJ and BR: the
+    /// villager job claims, the breeding bed claim and the golem agreement read village
+    /// points of interest). The default answers `None`; a level that owns a
+    /// [`PoiManager`](crate::village::poi::PoiManager) answers it here (the application wires
+    /// its live `PoiLevel`). Searches see only the sections the caller loaded, like vanilla's
+    /// `getOrLoad` after its chunk loads.
+    fn poi_manager(&mut self) -> Option<&mut crate::village::poi::PoiManager> {
+        None
+    }
+
+    /// `PoiManager.getType(pos)`: the point-of-interest type at `pos` when its section is
+    /// loaded. The default has no POI index; the server's level answers from its POI store.
+    fn poi_type(&self, pos: BlockPos) -> Option<crate::village::poi::PoiKind> {
+        let _ = pos;
+        None
+    }
+
+    /// `PoiManager.findAllWithType`: the positions of `kind` within `radius` of `center`
+    /// accepted by `filter`, in the manager's scan order. The default has no POI index.
+    fn poi_find_all_with_type(
+        &self,
+        kind: crate::village::poi::PoiKind,
+        filter: &mut dyn FnMut(BlockPos) -> bool,
+        center: BlockPos,
+        radius: i32,
+        occupancy: crate::village::poi::Occupancy,
+    ) -> Vec<BlockPos> {
+        let _ = (kind, filter, center, radius, occupancy);
+        Vec::new()
+    }
+
+    /// `PoiManager.findClosest`: the closest record of `kind` within `radius` of `center`.
+    /// The default has no POI index.
+    fn poi_find_closest(
+        &self,
+        kind: crate::village::poi::PoiKind,
+        center: BlockPos,
+        radius: i32,
+        occupancy: crate::village::poi::Occupancy,
+    ) -> Option<BlockPos> {
+        let _ = (kind, center, radius, occupancy);
+        None
+    }
+
+    /// `PoiManager.sectionsToVillage`: the section's distance level to the nearest village
+    /// center (`MAX_VILLAGE_DISTANCE + 1` when there is none, the empty manager's answer).
+    fn poi_sections_to_village(&self, pos: plank_types::SectionPos) -> i32 {
+        let _ = pos;
+        crate::village::poi::MAX_VILLAGE_DISTANCE + 1
+    }
+
+    /// `PoiManager.release(pos, entity)`: returns a claimed ticket. The default has no POI
+    /// index.
+    fn poi_release(&mut self, pos: BlockPos, entity: i32) -> Option<bool> {
+        let _ = (pos, entity);
+        None
+    }
+
+    /// The level's raids (M11e RV): the `minecraft:raids` saved data, for the raider goals.
+    /// The default answers `None`; a level that owns a
+    /// [`RaidLevel`](crate::village::raid_store::RaidLevel) answers it here. The transient
+    /// runtimes are in [`WorldContext::raids`].
+    ///
+    /// The villager raid brain (M11e RB) reads the raid at a position through
+    /// `crate::village::raid::raid_at` over this seam and the runtimes.
+    fn raid_level(&mut self) -> Option<&mut dyn crate::village::raid_store::RaidLevel> {
+        None
+    }
+
+    /// The level's raids saved data for a read through a shared view (the omen rules ask the
+    /// level what raid is near a player without changing it). The default has none.
+    fn raid_store(&self) -> Option<&crate::village::raid_store::RaidsStore> {
+        None
+    }
+
+    /// The occupied village points of interest within `radius` of `center`, in the manager's
+    /// query order (`PoiManager.getInRange` over `#minecraft:village` with `IS_OCCUPIED`: the
+    /// raid's village centre is their average). The default has no POI index.
+    fn village_pois_in_range(&self, center: BlockPos, radius: i32) -> Vec<BlockPos> {
+        let _ = (center, radius);
+        Vec::new()
     }
 
     /// The beehives and bee nests (the `beehive` and `bee_nest` points of interest) whose X

@@ -48,6 +48,7 @@ mod spawning;
 mod tick_rate;
 mod tracking;
 mod update_tags;
+mod village;
 mod world;
 #[allow(dead_code, reason = "the world commands (M6 W2) call this API")]
 mod world_state;
@@ -651,6 +652,10 @@ impl ServerState {
             S::ContainerButtonClick(p) => {
                 containers::button_click(self, connection, p.container_id.0, p.button_id.0);
             }
+            // M11e ME: the merchant screen's offer selection.
+            S::SelectTrade(p) => {
+                village::merchant::select_trade(self, connection, p.item.0);
+            }
             // M9 R8: the crafter menu's slot toggles.
             S::ContainerSlotStateChanged(p) => containers::slot_state_changed(
                 self,
@@ -782,6 +787,11 @@ impl ServerState {
             IoCompletion::ChunkSaveFailed { key, error } => {
                 if let Some(world) = self.level_world_mut(key.level) {
                     world.chunks.on_save_failed(key.pos, &error);
+                }
+            }
+            IoCompletion::PoiLoaded { key, result } => {
+                if let Some(world) = self.level_world_mut(key.level) {
+                    world.chunks.on_poi_loaded(key.pos, result);
                 }
             }
             IoCompletion::PlayerLoaded {
@@ -1406,6 +1416,10 @@ impl ServerState {
         self.update_ticking_levels();
         // M12 (D3): the end's fight, without the dragon.
         self.tick_end_fight();
+        // M11e: the level's raids, only while the game runs normally.
+        if runs {
+            self.tick_raids();
+        }
         if runs {
             let players = self.player_facts();
             let level_spawn = self.world.level_state.spawn().pos;
@@ -1551,6 +1565,10 @@ impl ServerState {
                 .level_world(level)
                 .and_then(|world| world.end_fight.as_ref())
                 .and_then(end::EndFight::take_changes);
+            save.raids = self
+                .level_world(level)
+                .and_then(|world| world.raids.take_changes())
+                .map(Box::new);
             // M12 Q3: the persistent `portal` tickets (`chunk_tickets`, dirty every tick).
             save.portal_tickets = self
                 .level_world(level)

@@ -121,13 +121,13 @@ pub fn check_position(
 }
 
 /// Whether the type-rule gate applies to `species`: every typed species except an
-/// unimplemented M11d kind, which keeps the pre-seam generic path (no rule call, so its
-/// generation draws do not change) until its codec is enabled.
+/// unimplemented kind of the M11d/M11e families, which keeps the pre-seam generic path (no
+/// rule call, so its generation draws do not change) until its codec is enabled.
 pub fn has_type_rule(species: &Species) -> bool {
     if matches!(species, Species::Generic) {
         return false;
     }
-    species.has_runtime_codec() || !super::kinds::is_d1(species)
+    species.has_runtime_codec() || !super::kinds::is_pre_codec(species)
 }
 
 /// The registered type-specific spawn rule. `l` is the level random.
@@ -221,9 +221,10 @@ pub fn check_mob_rule(
         Species::Mooshroom(_) => {
             super::kinds::mooshroom::check_mob_spawn_rules(world, mob.base.block_pos())
         }
-        // M11d SK-M: an opaque D1 kind has no goals or codec yet, so a standard spawner
-        // must not create it (a custom spawner bypasses this rule in its caller).
-        species if super::kinds::is_d1(species) && !species.has_runtime_codec() => false,
+        // M11d/M11e SK: an opaque kind of a reserved family has no goals or codec yet, so a
+        // standard spawner must not create it (a custom spawner bypasses this rule in its
+        // caller).
+        species if super::kinds::is_pre_codec(species) => false,
         _ => {
             let _ = (reason, l);
             true
@@ -231,19 +232,15 @@ pub fn check_mob_rule(
     }
 }
 
-/// The constructed mob's collision/obstruction gate.
-pub fn check_obstruction(world: &dyn BlockWorld, mob: &Entity) -> bool {
-    let aabb = mob.base.bounding_box();
-    // M11c1 IP: `Ravager.checkSpawnObstruction` only refuses liquid.
-    if crate::entity::types::type_name(mob.base.type_id) == Some("minecraft:ravager") {
-        return !contains_liquid(world, &aabb);
-    }
-    if !no_collision(world, &aabb, &CollisionContext::empty()) {
+/// `LevelReader.isUnobstructed(entity)` for the box `aabb`: nothing collides with it and no
+/// player, mob, falling block or primed TNT stands in it.
+pub(crate) fn is_unobstructed(world: &dyn BlockWorld, aabb: &plank_data::shapes::Aabb) -> bool {
+    if !no_collision(world, aabb, &CollisionContext::empty()) {
         return false;
     }
     let entities = &world.context_ref().entities;
-    if entities
-        .query(&aabb, |_| true)
+    !entities
+        .query(aabb, |_| true)
         .into_iter()
         .any(|entry| match entry {
             IndexEntry::Player(_) => true,
@@ -255,7 +252,24 @@ pub fn check_obstruction(world: &dyn BlockWorld, mob: &Entity) -> bool {
                     )
             }),
         })
-    {
+}
+
+/// The constructed mob's collision/obstruction gate.
+pub fn check_obstruction(world: &dyn BlockWorld, mob: &Entity) -> bool {
+    let aabb = mob.base.bounding_box();
+    // M11c1 IP: `Ravager.checkSpawnObstruction` only refuses liquid.
+    if crate::entity::types::type_name(mob.base.type_id) == Some("minecraft:ravager") {
+        return !contains_liquid(world, &aabb);
+    }
+    // M11d/M11e IG: `IronGolem.checkSpawnObstruction` (a standable floor, three empty
+    // blocks, then the unobstructed box) replaces the liquid test.
+    if matches!(
+        &mob.kind,
+        EntityKind::Mob(state) if matches!(state.species, Species::IronGolem(_))
+    ) {
+        return super::kinds::iron_golem::check_spawn_obstruction(world, mob);
+    }
+    if !is_unobstructed(world, &aabb) {
         return false;
     }
     // M11c1 GS, IP, PH: the shulker, the vindicator (no restrictions) and the phantom keep

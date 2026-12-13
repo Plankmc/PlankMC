@@ -208,6 +208,19 @@ pub trait Navigator {
         pos: BlockPos,
         reach: i32,
     ) -> Option<Path>;
+    /// `createPath(Set<BlockPos>, reach)` (M11e BJ): a path to any of `targets`, searched
+    /// together so the nearest reached target wins. The default searches the targets one by
+    /// one and keeps the first path found.
+    fn create_path_to_positions(
+        &mut self,
+        mob: &mut MobCtx<'_>,
+        targets: &[BlockPos],
+        reach: i32,
+    ) -> Option<Path> {
+        targets
+            .iter()
+            .find_map(|&pos| self.create_path_to_pos(mob, pos, reach))
+    }
     /// `createPath(entity, reach)`.
     fn create_path_to_entity(
         &mut self,
@@ -293,6 +306,13 @@ pub enum NavRequest {
     CreatePathToPos {
         /// The target.
         pos: BlockPos,
+        /// The reach.
+        reach: i32,
+    },
+    /// `createPath(targets, reach)`.
+    CreatePathToPositions {
+        /// The targets.
+        targets: Vec<BlockPos>,
         /// The reach.
         reach: i32,
     },
@@ -436,6 +456,19 @@ impl Navigator for RecordingNavigator {
     ) -> Option<Path> {
         self.requests
             .push(NavRequest::CreatePathToPos { pos, reach });
+        self.path.clone()
+    }
+
+    fn create_path_to_positions(
+        &mut self,
+        _mob: &mut MobCtx<'_>,
+        targets: &[BlockPos],
+        reach: i32,
+    ) -> Option<Path> {
+        self.requests.push(NavRequest::CreatePathToPositions {
+            targets: targets.to_vec(),
+            reach,
+        });
         self.path.clone()
     }
 
@@ -640,6 +673,17 @@ impl Navigator for VehicleNavigator<'_> {
         reach: i32,
     ) -> Option<Path> {
         self.as_vehicle(mob, |nav, mob| nav.create_path_to_pos(mob, pos, reach))
+    }
+
+    fn create_path_to_positions(
+        &mut self,
+        mob: &mut MobCtx<'_>,
+        targets: &[BlockPos],
+        reach: i32,
+    ) -> Option<Path> {
+        self.as_vehicle(mob, |nav, mob| {
+            Navigator::create_path_to_positions(nav, mob, targets, reach)
+        })
     }
 
     fn create_path_to_entity(

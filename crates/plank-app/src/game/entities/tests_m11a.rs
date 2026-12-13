@@ -14,7 +14,7 @@ use plank_items::components::equippable::EquipmentSlot;
 use plank_items::{ItemId, ItemStack};
 use plank_protocol::ids::play::clientbound as cb;
 use plank_protocol::packets::play::{
-    AddEntity, DamageEvent, RotateHead, SetEntityData, pack_degrees,
+    AddEntity, DamageEvent, EntityDataValue, RotateHead, SetEntityData, pack_degrees,
 };
 use plank_types::{BlockPos, Vec3};
 
@@ -520,4 +520,160 @@ fn sheep_and_pig_uses_change_the_hand_item() {
     hold(&mut state, "minecraft:carrot", 3);
     state.handle_interact(1, pig, 0, Vec3::new(0.0, 0.5, 0.0), false);
     assert_eq!(state.players[&1].main_hand_stack().count(), 2);
+}
+
+/// A glowing effect added to a stored mob reaches the client in its next `entity_data`:
+/// the particle list (index 10) and the glowing bit (6) of the shared flags (index 0).
+#[test]
+fn mob_effect_data_syncs() {
+    let (mut state, _storage, _channel, recorder) = ready(|_| {});
+    let at = feet(&state);
+    let id = summon(
+        &mut state,
+        "minecraft:pillager",
+        Vec3::new(at.x + 4.0, at.y, at.z),
+    );
+    clear(&recorder);
+    {
+        let mut world = state.level_blocks();
+        plank_game::entity::mob::living::with_living(&mut world, id, |living, ctx| {
+            let effect = plank_game::living::effects::MobEffectInstance::new(
+                plank_game::living::effects::effect_id("minecraft:glowing"),
+                60,
+                0,
+            );
+            plank_game::living::effects::add_effect(living, ctx, effect);
+        });
+    }
+    state.tick(Instant::now());
+    let sent = packets(&recorder);
+    let items: Vec<(u8, EntityDataValue)> = sent
+        .iter()
+        .filter(|(kind, _)| *kind == cb::SET_ENTITY_DATA)
+        .flat_map(|(_, body)| decode::<SetEntityData>(body).items)
+        .map(|item| (item.index, item.value))
+        .collect();
+    assert!(
+        items.iter().any(|(index, _)| *index == 10),
+        "the effect particles: {items:?}"
+    );
+    assert!(
+        items.iter().any(|(index, value)| *index == 0
+            && matches!(value, EntityDataValue::Byte(flags) if flags & 64 != 0)),
+        "the glowing flag: {items:?}"
+    );
+}
+
+/// A raider loaded from disk with a saved `RaidId` rejoins that raid's wave, leading it
+/// again when it was its patrol leader (`Raider.readAdditionalSaveData`).
+#[test]
+fn m11e_a_loaded_raider_rejoins_its_saved_raid() {
+    use plank_game::village::raid::RaidData;
+    use plank_game::village::raid_store::RaidLevel;
+
+    let (mut state, _storage, _channel, _recorder) = ready(|_| {});
+    state.world.raids = crate::game::village::RaidsLevel::from_saved(None);
+    RaidLevel::raids_mut(&mut state.world.raids)
+        .unwrap()
+        .put(RaidData::create(2, BlockPos::new(0, -60, 0), 2));
+    let stored = plank_nbt::Compound::new()
+        .with("id", "minecraft:pillager")
+        .with(
+            "Pos",
+            plank_nbt::Tag::List(vec![
+                plank_nbt::Tag::Double(0.5),
+                plank_nbt::Tag::Double(-60.0),
+                plank_nbt::Tag::Double(0.5),
+            ]),
+        )
+        .with("UUID", plank_nbt::Tag::IntArray(vec![0, 0, 0, 7]))
+        .with("Health", 24.0_f32)
+        .with("RaidId", 2_i32)
+        .with("Wave", 3_i32)
+        .with("CanJoinRaid", true)
+        .with("PatrolLeader", true);
+    let Decoded::Record(record) = nbt::decode(&stored) else {
+        panic!("the raider decodes into a record");
+    };
+    let uuid = record.base.uuid;
+    state.world.chunks.items.adopt_records(vec![*record]);
+    state.entity_lifecycle();
+    let runtime = state
+        .block_changes
+        .context
+        .raids
+        .get(2)
+        .expect("the raid's runtime");
+    assert!(runtime.membership().contains(uuid), "the raider rejoined");
+    assert_eq!(
+        runtime.membership().wave_of(uuid),
+        Some(3),
+        "its saved wave"
+    );
+    assert_eq!(
+        runtime.membership().leader_of_wave(3),
+        Some(uuid),
+        "it leads again"
+    );
+}
+
+/// A raid on a village spawns its first wave of live raiders (M11e): the raid's cooldown runs
+/// out, the horn sounds and the raiders stand in the level.
+#[test]
+fn m11e_a_raid_spawns_its_first_wave_of_live_raiders() {
+    use plank_game::village::raid_store::RaidLevel;
+
+    let (mut state, _storage, _channel, _recorder) = ready(|_| {});
+    state.world.raids = crate::game::village::RaidsLevel::from_saved(None);
+    let bell = BlockPos::new(0, -60, -2);
+    {
+        let stone = plank_data::blocks::default_state("minecraft:stone").unwrap();
+        let mut world = state.level_blocks();
+        for x in -30..30 {
+            for z in -30..30 {
+                world.set_block_default(BlockPos::new(x, -61, z), stone, UpdateFlags::CLIENTS);
+            }
+        }
+    }
+    {
+        let state_id = plank_data::blocks::default_state("minecraft:bell").unwrap();
+        let mut world = state.level_blocks();
+        world.set_block_default(bell, state_id, UpdateFlags::CLIENTS);
+    }
+    assert!(state.world.chunks.poi.acquire_meeting(bell, 8, 1).is_some());
+    assert!(state.set_difficulty(plank_types::Difficulty::Hard, true));
+    for i in 0..6 {
+        let at = Vec3::new(f64::from(i) - 2.5, -60.0, 1.5);
+        state.summon_entity("minecraft:villager", at, None).unwrap();
+    }
+    state
+        .with_living(1, |living, ctx| {
+            let instance = plank_game::living::effects::MobEffectInstance::new(
+                plank_game::living::effects::effect_id("minecraft:bad_omen"),
+                1_000_000,
+                0,
+            );
+            plank_game::living::effects::add_effect(living, ctx, instance)
+        })
+        .unwrap();
+    for _ in 0..1500 {
+        state.tick(Instant::now());
+    }
+    let raid = RaidLevel::raids(&state.world.raids)
+        .unwrap()
+        .get(1)
+        .cloned();
+    let raiders = state
+        .block_changes
+        .context
+        .entities
+        .iter()
+        .filter(|entity| {
+            matches!(
+                plank_game::entity::types::type_name(entity.base.type_id),
+                Some("minecraft:pillager" | "minecraft:vindicator" | "minecraft:witch")
+            )
+        })
+        .count();
+    assert!(raiders > 0, "no raiders; the raid is {raid:?}");
 }

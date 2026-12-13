@@ -13,16 +13,18 @@
 //! the victim up by the knockback resistance it does not have, applies the post-attack
 //! enchantment effects and plays its attack sound.
 //!
-//! **Village hooks for M11e**: [`offer_flower`] (the poppy pose), [`defend_village_target`]
-//! (the target a villager's attacker would draw) and the golem spawn of
+//! **Village rules** (wired to the M11e village systems): [`offer_flower`] (the poppy pose and the
+//! gift to a copper golem), the village stroll goals (the POI index and the villagers that
+//! want a golem), the defend-village target goal (a villager's reputation of the player) and
+//! the golem spawn of
 //! [`crate::blocks::golem_pattern`].
 use plank_nbt::Compound;
-use plank_types::Vec3;
+use plank_types::{BlockPos, Vec3};
 
 use super::super::anger::{self, NeutralAnger};
 use super::super::species::Species;
 use super::super::{Mob, MobCtx};
-use crate::entity::EntityRef;
+use crate::entity::{Entity, EntityRef};
 use crate::entity::ai::MobAi;
 use crate::entity::ai::goal::combat::{MeleeAttackGoal, MeleeKind};
 use crate::entity::ai::goal::look::{LookAtPlayerGoal, RandomLookAroundGoal};
@@ -403,6 +405,28 @@ pub fn can_attack(cx: &MobCtx<'_>, target: &LivingFacts) -> bool {
     crate::entity::ai::targeting::can_attack(cx, target)
 }
 
+/// `IronGolem.checkSpawnObstruction`: the block below has a full top face under the golem's
+/// own collision context, the two blocks above the feet block and the feet block itself are
+/// valid empty spawn blocks, and the box is unobstructed. A village summon, a spawner and a
+/// command all ask it; the generic liquid test does not apply.
+pub fn check_spawn_obstruction(world: &dyn BlockWorld, golem: &Entity) -> bool {
+    use crate::entity::physics::shapes::{CollisionContext, collision_shape_for};
+
+    let pos = golem.base.block_pos();
+    let below = BlockPos::new(pos.x, pos.y - 1, pos.z);
+    let shape = collision_shape_for(world, world.state(below), below, &CollisionContext::empty());
+    if !crate::blocks::support::is_face_full(&shape, plank_data::shapes::Face::Up) {
+        return false;
+    }
+    for dy in 1..3 {
+        if !super::zombie::valid_empty(world, BlockPos::new(pos.x, pos.y + dy, pos.z)) {
+            return false;
+        }
+    }
+    super::zombie::valid_empty(world, pos)
+        && crate::entity::mob::placement::is_unobstructed(world, &golem.base.bounding_box())
+}
+
 /// The iron golem's sound events: no ambient sound, the hurt, death and step sounds.
 pub fn sounds() -> super::super::sounds::MobSoundSet {
     use super::super::sounds::{MobSoundSet, sound_id};
@@ -412,14 +436,6 @@ pub fn sounds() -> super::super::sounds::MobSoundSet {
         death: sound_id("minecraft:entity.iron_golem.death"),
         step: sound_id("minecraft:entity.iron_golem.step"),
     }
-}
-
-/// The `DefendVillageTargetGoal` hook for M11e: the player a villager of the golem's village
-/// would report as an attacker (a reputation of −100 or lower), when one is near. No
-/// villagers exist yet, so it is always `None`.
-pub fn defend_village_target(cx: &MobCtx<'_>) -> Option<EntityRef> {
-    let _ = cx;
-    None
 }
 
 /// `IronGolem.doHurtTarget`, when the mob in `cx` is an iron golem: `Some` with whether the
@@ -805,11 +821,12 @@ impl Stroll {
     }
 }
 
-/// Whether the block position of `cx` is inside a village (a POI system M11e adds): without
-/// one, no position is.
+/// `ServerLevel.isVillage(pos)` at the golem's block: within one section of a village center
+/// (the level's POI index; a level without one has no village).
 fn is_village(cx: &MobCtx<'_>) -> bool {
-    let _ = cx;
-    false
+    cx.world
+        .poi_sections_to_village(cx.base().block_pos().section())
+        <= 1
 }
 
 /// `MoveBackToVillageGoal`: a `RandomStrollGoal` (interval 10) that walks towards the village.
@@ -841,11 +858,7 @@ impl MoveBackToVillageGoal {
         if is_village(cx.mob) {
             return false;
         }
-        self.stroll.can_use(cx, |cx| {
-            // `findSectionClosestToVillage`: the current section without a village.
-            let _ = cx;
-            None
-        })
+        self.stroll.can_use(cx, move_back_position)
     }
 
     /// `canContinueToUse`.
@@ -875,6 +888,33 @@ impl MoveBackToVillageGoal {
     pub fn requires_update_every_tick(&self) -> bool {
         false
     }
+}
+
+/// `MoveBackToVillageGoal.getPosition`: a position towards the closest village section of the
+/// cube of radius 2 around the golem's section, when one is closer than its own.
+fn move_back_position(cx: &mut AiCx<'_, '_>) -> Option<Vec3> {
+    let section = cx.mob.base().block_pos().section();
+    let optimal = crate::entity::ai::brain::behaviors::villager_daily::section_closest_to_village(
+        &*cx.mob.world,
+        section,
+        2,
+    );
+    if optimal == section {
+        return None;
+    }
+    let center = crate::entity::ai::brain::behaviors::villager_daily::section_center(optimal);
+    random_pos::default_pos_towards(
+        cx.mob,
+        &*cx.nav,
+        10,
+        7,
+        Vec3::new(
+            f64::from(center.x) + 0.5,
+            f64::from(center.y),
+            f64::from(center.z) + 0.5,
+        ),
+        std::f64::consts::FRAC_PI_2,
+    )
 }
 
 /// `GolemRandomStrollInVillageGoal`: a `RandomStrollGoal` (interval 240) whose position
@@ -936,27 +976,126 @@ impl GolemRandomStrollGoal {
     }
 }
 
-/// `GolemRandomStrollInVillageGoal.getPosition` in a world without villagers or POIs: the
-/// two level-random branches still draw, both searches find nothing, and the fallback is a
-/// land position.
+/// `GolemRandomStrollInVillageGoal.getPosition`: three in ten anywhere; else, seven in ten
+/// towards a villager who wants a golem and then a village point of interest (the other
+/// way round otherwise); a missing target falls back to anywhere.
 fn golem_stroll_position(cx: &mut AiCx<'_, '_>) -> Option<Vec3> {
-    let first = cx.mob.l().next_float();
-    if first < 0.3 {
-        return random_pos::land_pos(cx.mob, &*cx.nav, 10, 7);
+    if cx.mob.l().next_float() < 0.3 {
+        return stroll_anywhere(cx);
     }
-    // The second branch draw; without a village section or a point of interest neither
-    // search draws, in either order.
-    let _ = cx.mob.l().next_float();
+    let target = if cx.mob.l().next_float() < 0.7 {
+        stroll_towards_villager(cx).or_else(|| stroll_towards_poi(cx))
+    } else {
+        stroll_towards_poi(cx).or_else(|| stroll_towards_villager(cx))
+    };
+    target.or_else(|| stroll_anywhere(cx))
+}
+
+/// `getPositionTowardsAnywhere`: `LandRandomPos.getPos(mob, 10, 7)`.
+fn stroll_anywhere(cx: &mut AiCx<'_, '_>) -> Option<Vec3> {
     random_pos::land_pos(cx.mob, &*cx.nav, 10, 7)
 }
 
+/// `getPositionTowardsVillagerWhoWantsGolem`: the villagers within 32 blocks that
+/// `wantsToSpawnGolem` (in index order), one drawn from the level random, then a land
+/// position towards it.
+fn stroll_towards_villager(cx: &mut AiCx<'_, '_>) -> Option<Vec3> {
+    let villager = crate::entity::types::type_id("minecraft:villager")?;
+    let aabb = inflate_box(cx.mob.base().bounding_box(), 32.0, 32.0, 32.0);
+    let nearby = cx
+        .mob
+        .living_in_of(&aabb, &|id, is_player| !is_player && id == villager, &mut |_| true);
+    let mut wanting = Vec::new();
+    for facts in nearby {
+        if let EntityRef::Stored(id) = facts.entity
+            && crate::village::golem::other_wants_golem(cx, id)
+        {
+            wanting.push(facts.pos);
+        }
+    }
+    if wanting.is_empty() {
+        return None;
+    }
+    let bound = i32::try_from(wanting.len()).unwrap_or(i32::MAX);
+    let pick = usize::try_from(cx.mob.l().next_int_bounded(bound)).unwrap_or(0);
+    random_pos::land_pos_towards(cx.mob, &*cx.nav, 10, 7, wanting[pick])
+}
+
+/// `getPositionTowardsPoi`: a random village section of the 5x5x5 cube around the golem's
+/// (`sectionsToVillage == 0`), a random occupied point of interest within 8 blocks of its
+/// center, then a land position towards the point's bottom center.
+fn stroll_towards_poi(cx: &mut AiCx<'_, '_>) -> Option<Vec3> {
+    let center = cx.mob.base().block_pos().section();
+    let mut sections = Vec::new();
+    for z in (center.z - 2)..=(center.z + 2) {
+        for y in (center.y - 2)..=(center.y + 2) {
+            for x in (center.x - 2)..=(center.x + 2) {
+                let section = plank_types::SectionPos::new(x, y, z);
+                if cx.mob.world.poi_sections_to_village(section) == 0 {
+                    sections.push(section);
+                }
+            }
+        }
+    }
+    if sections.is_empty() {
+        return None;
+    }
+    let bound = i32::try_from(sections.len()).unwrap_or(i32::MAX);
+    let section = sections[usize::try_from(cx.mob.l().next_int_bounded(bound)).unwrap_or(0)];
+    let middle = crate::entity::ai::brain::behaviors::villager_daily::section_center(section);
+    let pois: Vec<BlockPos> = cx
+        .mob
+        .world
+        .poi_manager()?
+        .get_in_range(
+            |_| true,
+            middle,
+            8,
+            crate::village::poi::Occupancy::IsOccupied,
+        )
+        .into_iter()
+        .map(crate::village::poi::PoiRecord::pos)
+        .collect();
+    if pois.is_empty() {
+        return None;
+    }
+    let bound = i32::try_from(pois.len()).unwrap_or(i32::MAX);
+    let poi = pois[usize::try_from(cx.mob.l().next_int_bounded(bound)).unwrap_or(0)];
+    random_pos::land_pos_towards(
+        cx.mob,
+        &*cx.nav,
+        10,
+        7,
+        Vec3::new(
+            f64::from(poi.x) + 0.5,
+            f64::from(poi.y),
+            f64::from(poi.z) + 0.5,
+        ),
+    )
+}
+
+/// `AABB.inflate(x, y, z)`.
+fn inflate_box(aabb: plank_data::shapes::Aabb, x: f64, y: f64, z: f64) -> plank_data::shapes::Aabb {
+    [
+        aabb[0] - x,
+        aabb[1] - y,
+        aabb[2] - z,
+        aabb[3] + x,
+        aabb[4] + y,
+        aabb[5] + z,
+    ]
+}
+
 /// `OfferFlowerGoal`: the golem offers a poppy to a nearby villager or copper golem, at most
-/// once in 8000 random checks in daylight. The candidate search is the M11e hook (no
-/// villagers exist yet), but the draws before it are vanilla's.
+/// once in 8000 random checks in daylight. The candidate is the nearest living entity of
+/// `#minecraft:candidate_for_iron_golem_gift` within six blocks of the golem; a copper golem
+/// that is still next to the golem when the offer runs out takes the poppy as its antenna.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct OfferFlowerGoal {
     /// `tick`: the remaining offer ticks (200 from `adjustedTickDelay(400)`).
     pub tick: i32,
+    /// `entity`: the candidate of the offer.
+    pub entity: Option<EntityRef>,
 }
 
 impl OfferFlowerGoal {
@@ -978,9 +1117,8 @@ impl OfferFlowerGoal {
         if cx.mob.e().next_int(8000) != 0 {
             return false;
         }
-        // `getNearestEntity(CANDIDATE_FOR_IRON_GOLEM_GIFT, ...)`: villagers and copper golems,
-        // which M11e (and CG) add. None exists yet.
-        false
+        self.entity = nearest_gift_candidate(cx);
+        self.entity.is_some()
     }
 
     /// `canContinueToUse`: the offer has ticks left.
@@ -994,14 +1132,24 @@ impl OfferFlowerGoal {
         offer_flower(cx.mob, true);
     }
 
-    /// `stop`: stop offering.
+    /// `stop`: stop offering; an accepting mob whose antenna slot is empty and that still
+    /// touches the golem's box (inflated by 6, 2, 6) takes a poppy and is guaranteed to drop
+    /// it, but only when the offer ran its whole time.
     pub fn stop(&mut self, cx: &mut AiCx<'_, '_>) {
         offer_flower(cx.mob, false);
-        self.tick = 0;
+        if self.tick == 0
+            && let Some(EntityRef::Stored(id)) = self.entity
+        {
+            give_poppy(cx, id);
+        }
+        self.entity = None;
     }
 
-    /// `tick`: count down (the look at the candidate is M11e's).
-    pub fn tick(&mut self, _cx: &mut AiCx<'_, '_>) {
+    /// `tick`: look at the candidate, count down.
+    pub fn tick(&mut self, cx: &mut AiCx<'_, '_>) {
+        if let Some(entity) = self.entity {
+            cx.look.set_look_at_entity(cx.mob, entity, 30.0, 30.0);
+        }
         self.tick -= 1;
     }
 
@@ -1016,8 +1164,101 @@ impl OfferFlowerGoal {
     }
 }
 
-/// `DefendVillageTargetGoal`: targets a player who hurt the village's villagers. The
-/// villager reputation and the search are M11e's ([`defend_village_target`]).
+/// The golem's box for the offer: `getBoundingBox().inflate(6, 2, 6)`.
+fn gift_box(cx: &MobCtx<'_>) -> plank_data::shapes::Aabb {
+    inflate_box(cx.base().bounding_box(), 6.0, 2.0, 6.0)
+}
+
+/// `ServerLevel.getNearestEntity(CANDIDATE_FOR_IRON_GOLEM_GIFT, forNonCombat().range(6), ...)`
+/// from the golem's position inside [`gift_box`]: the entity of the tag nearest to the golem
+/// that passes the conditions, the first in index order on a tie.
+fn nearest_gift_candidate(cx: &mut AiCx<'_, '_>) -> Option<EntityRef> {
+    use crate::entity::ai::targeting::TargetingConditions;
+
+    let tag = plank_data::tags::registry_tag(
+        "minecraft:entity_type",
+        "minecraft:candidate_for_iron_golem_gift",
+    )?;
+    let aabb = gift_box(cx.mob);
+    let from = cx.mob.base().pos;
+    let candidates = cx.mob.living_in_of(
+        &aabb,
+        &|id, is_player| {
+            !is_player && u32::try_from(id).is_ok_and(|id| tag.contains(id))
+        },
+        &mut |_| true,
+    );
+    let conditions = TargetingConditions::non_combat().range(6.0);
+    let mut best: Option<(f64, EntityRef)> = None;
+    for facts in candidates {
+        if !conditions.test(cx.mob, Some(&mut *cx.sensing), &facts) {
+            continue;
+        }
+        let (dx, dy, dz) = (
+            facts.pos.x - from.x,
+            facts.pos.y - from.y,
+            facts.pos.z - from.z,
+        );
+        let distance = dx * dx + dy * dy + dz * dz;
+        if best.is_none_or(|(nearest, _)| distance < nearest) {
+            best = Some((distance, facts.entity));
+        }
+    }
+    best.map(|(_, entity)| entity)
+}
+
+/// `OfferFlowerGoal.stop`'s gift: a mob of `#minecraft:accepts_iron_golem_gift` with an empty
+/// antenna slot inside the golem's box gets a poppy, which it always drops.
+fn give_poppy(cx: &mut AiCx<'_, '_>, id: i32) {
+    use crate::entity::mob::kinds::copper_golem::ANTENNA_SLOT;
+
+    let accepts = plank_data::tags::registry_tag(
+        "minecraft:entity_type",
+        "minecraft:accepts_iron_golem_gift",
+    );
+    let aabb = gift_box(cx.mob);
+    let Some(poppy) = plank_items::ItemId::from_name("minecraft:poppy") else {
+        return;
+    };
+    let Some(entity) = cx.mob.world.context().entities.get_mut(id) else {
+        return;
+    };
+    let type_id = entity.base.type_id;
+    let touches = (0..3).all(|axis| {
+        let own = entity.base.bounding_box();
+        own[axis] < aabb[axis + 3] && own[axis + 3] > aabb[axis]
+    });
+    let crate::entity::EntityKind::Mob(mob) = &mut entity.kind else {
+        return;
+    };
+    if accepts.is_some_and(|tag| u32::try_from(type_id).is_ok_and(|id| tag.contains(id)))
+        && mob.mob.equipment.get(ANTENNA_SLOT).is_empty()
+        && touches
+    {
+        let _ = mob
+            .mob
+            .equipment
+            .set(ANTENNA_SLOT, plank_items::ItemStack::of(poppy, 1));
+        mob.mob.drop_chances.set(ANTENNA_SLOT, 2.0);
+    }
+}
+
+/// `Villager.getPlayerReputation(player)` of the villager `id`, 0 when it is not one.
+fn villager_reputation(cx: &MobCtx<'_>, id: i32, player_uuid: u128) -> i32 {
+    cx.world
+        .context_ref()
+        .entities
+        .get(id)
+        .and_then(|entity| match &entity.kind {
+            crate::entity::EntityKind::Mob(mob) => super::villager::state(mob),
+            _ => None,
+        })
+        .map_or(0, |state| state.player_reputation(player_uuid))
+}
+
+/// `DefendVillageTargetGoal`: targets a player whom a villager within the golem's box
+/// (inflated by 10, 8, 10) holds in a reputation of -100 or lower; spectators and creative
+/// players are never targeted.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct DefendVillageTargetGoal {
     /// `potentialTarget`.
@@ -1035,10 +1276,50 @@ impl DefendVillageTargetGoal {
         "DefendVillageTargetGoal"
     }
 
-    /// `canUse`: the player a nearby villager would report (none without villagers).
+    /// `canUse`: every villager and player of the box that pass `forCombat().range(64)` are
+    /// paired; the last player whose reputation with a villager is at most -100 becomes the
+    /// potential target (an earlier one stays when none does, as in vanilla).
     pub fn can_use(&mut self, cx: &mut AiCx<'_, '_>) -> bool {
-        self.potential_target = defend_village_target(cx.mob);
-        self.potential_target.is_some()
+        use crate::entity::ai::targeting::TargetingConditions;
+
+        let Some(villager) = crate::entity::types::type_id("minecraft:villager") else {
+            return false;
+        };
+        let aabb = inflate_box(cx.mob.base().bounding_box(), 10.0, 8.0, 10.0);
+        let conditions = TargetingConditions::combat().range(64.0);
+        let found = cx.mob.living_in_of(
+            &aabb,
+            &|id, is_player| is_player || id == villager,
+            &mut |_| true,
+        );
+        let mut villagers = Vec::new();
+        let mut players = Vec::new();
+        for facts in found {
+            if !conditions.test(cx.mob, Some(&mut *cx.sensing), &facts) {
+                continue;
+            }
+            match facts.entity {
+                EntityRef::Stored(id) if !facts.is_player => villagers.push(id),
+                EntityRef::Player(_) => players.push(facts.entity),
+                EntityRef::Stored(_) => {}
+            }
+        }
+        for villager in villagers {
+            for player in &players {
+                let EntityRef::Player(entity_id) = *player else {
+                    continue;
+                };
+                let Some(uuid) = cx.mob.players.living(entity_id).map(|living| living.uuid) else {
+                    continue;
+                };
+                if villager_reputation(cx.mob, villager, uuid) <= -100 {
+                    self.potential_target = Some(*player);
+                }
+            }
+        }
+        self.potential_target
+            .and_then(|target| cx.mob.living(target))
+            .is_some_and(|facts| !(facts.spectator || facts.creative))
     }
 
     /// `canContinueToUse`: the target goal's default (the target is still valid).
@@ -1057,10 +1338,8 @@ impl DefendVillageTargetGoal {
         }
     }
 
-    /// `stop`: forget the potential target.
-    pub fn stop(&mut self, _cx: &mut AiCx<'_, '_>) {
-        self.potential_target = None;
-    }
+    /// `stop`: the target goal's stop (the potential target is kept, as in vanilla).
+    pub fn stop(&mut self, _cx: &mut AiCx<'_, '_>) {}
 
     /// `tick`: nothing.
     pub fn tick(&mut self, _cx: &mut AiCx<'_, '_>) {}

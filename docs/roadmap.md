@@ -2,6 +2,11 @@
 
 Target version: **Minecraft Java 26.3** (protocol 777, data version 5023).
 
+**M11e — villagers, trades and raids:** implementation landed with persistent POIs,
+villager brains and schedules, commerce, wandering traders, village spawners, curing and
+the live raid chain ([ADR 0028](adr/0028-villagers-trades-and-raids.md)). The final
+differential and world-lab close is pending; see [testing](testing.md#villagers-trades-and-raids-m11e).
+
 | Phase | Scope | Feasibility | Status |
 |---|---|---|---|
 | **P0** | Foundation: toolchain, workspace, lint/CI, data extraction + codegen, Paper reference, docs | Certain | ✅ Done |

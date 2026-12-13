@@ -53,6 +53,16 @@ pub enum SensorKind {
     NautilusTemptations,
     /// `IsInWaterSensor` (M11d FR).
     IsInWater,
+    /// Village bed search (M11e seam).
+    NearestBed,
+    /// Village hostile detection (M11e seam).
+    VillagerHostiles,
+    /// Village baby detection (M11e seam).
+    VillagerBabies,
+    /// Village secondary job-site detection (M11e seam).
+    SecondaryPois,
+    /// Village golem detection (M11e seam).
+    GolemDetected,
     /// `AxolotlAttackablesSensor` (M11d AX).
     AxolotlAttackables,
     /// `BreezeAttackEntitySensor` (M11c2, BR).
@@ -80,6 +90,11 @@ impl SensorKind {
             Self::FrogTemptations => "frog_temptations",
             Self::NautilusTemptations => "nautilus_temptations",
             Self::IsInWater => "is_in_water",
+            Self::NearestBed => "nearest_bed",
+            Self::VillagerHostiles => "villager_hostiles",
+            Self::VillagerBabies => "villager_babies",
+            Self::SecondaryPois => "secondary_pois",
+            Self::GolemDetected => "golem_detected",
             Self::AxolotlAttackables => "axolotl_attackables",
             Self::BreezeAttackEntity => "breeze_attack_entity_sensor",
             Self::WardenEntity => "warden_entity_sensor",
@@ -91,6 +106,8 @@ impl SensorKind {
     pub const fn scan_rate(self) -> i32 {
         match self {
             Self::Mob(kind) => kind.scan_rate(),
+            Self::SecondaryPois => 40,
+            Self::GolemDetected => 200,
             _ => 20,
         }
     }
@@ -118,6 +135,17 @@ impl SensorKind {
             Self::PiglinBruteSpecific => super::sensors::piglin::BRUTE_REQUIRES,
             Self::FrogAttackables => super::sensors::frog::ATTACKABLES_REQUIRES,
             Self::IsInWater => &[MemoryId::IsInWater],
+            Self::NearestBed => &[MemoryId::NearestBed],
+            Self::VillagerHostiles => &[
+                MemoryId::NearestHostile,
+                MemoryId::NearestVisibleLivingEntities,
+            ],
+            Self::VillagerBabies => &[MemoryId::VisibleVillagerBabies],
+            Self::SecondaryPois => &[MemoryId::SecondaryJobSite],
+            Self::GolemDetected => &[
+                MemoryId::NearestLivingEntities,
+                MemoryId::GolemDetectedRecently,
+            ],
             Self::AxolotlAttackables => {
                 crate::entity::mob::kinds::axolotl::ai::ATTACKABLES_REQUIRES
             }
@@ -181,6 +209,42 @@ pub struct Sensor {
     pub kind: SensorKind,
     /// `timeToTick`.
     pub time_to_tick: i64,
+    /// M11e BA: the villager bed search's per-sensor fields (`batchCache`, `triedCount`,
+    /// `lastUpdate`); unused by every other sensor.
+    pub bed_search: BedSearch,
+}
+
+/// `NearestBedSensor`'s per-instance state (M11e BA): the batch cache of positions with
+/// their expiry times, how many were tried this scan and the last update time.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct BedSearch {
+    /// `Long2LongMap batchCache`: position keys with their expiry.
+    pub cache: Vec<(i64, i64)>,
+    /// `triedCount`.
+    pub tried: i32,
+    /// `lastUpdate`.
+    pub last_update: i64,
+}
+
+impl BedSearch {
+    /// `batchCache.containsKey`.
+    pub fn contains(&self, key: i64) -> bool {
+        self.cache.iter().any(|&(cached, _)| cached == key)
+    }
+
+    /// `batchCache.put`.
+    pub fn put(&mut self, key: i64, expiry: i64) {
+        if let Some(entry) = self.cache.iter_mut().find(|(cached, _)| *cached == key) {
+            entry.1 = expiry;
+        } else {
+            self.cache.push((key, expiry));
+        }
+    }
+
+    /// `long2LongEntrySet().removeIf(entry -> entry.getLongValue() < lastUpdate)`.
+    pub fn remove_expired(&mut self, now: i64) {
+        self.cache.retain(|&(_, expiry)| expiry >= now);
+    }
 }
 
 impl Sensor {
@@ -189,6 +253,7 @@ impl Sensor {
         Self {
             kind,
             time_to_tick: i64::from(e.next_int(kind.scan_rate())),
+            bed_search: BedSearch::default(),
         }
     }
 
@@ -206,13 +271,24 @@ impl Sensor {
     /// `Sensor.tick`: counts down and scans when due.
     pub fn tick(&mut self, cx: &mut AiCx<'_, '_>, memories: &mut Memories) {
         if self.advance() {
-            scan(self.kind, cx, memories);
+            scan_with(self.kind, &mut self.bed_search, cx, memories);
         }
     }
 }
 
-/// `doTick` of a sensor of type `kind`.
+/// `doTick` of a sensor of type `kind` (without per-sensor state: a fresh bed search).
 pub fn scan(kind: SensorKind, cx: &mut AiCx<'_, '_>, memories: &mut Memories) {
+    let mut bed_search = BedSearch::default();
+    scan_with(kind, &mut bed_search, cx, memories);
+}
+
+/// `doTick` of a sensor of type `kind`, with the villager bed search's state.
+pub fn scan_with(
+    kind: SensorKind,
+    bed_search: &mut BedSearch,
+    cx: &mut AiCx<'_, '_>,
+    memories: &mut Memories,
+) {
     match kind {
         SensorKind::NearestLivingEntities => nearest_living(cx, memories),
         SensorKind::HurtBy => hurt_by(cx, memories),
@@ -226,6 +302,13 @@ pub fn scan(kind: SensorKind, cx: &mut AiCx<'_, '_>, memories: &mut Memories) {
         SensorKind::PiglinSpecific => super::sensors::piglin::scan(cx, memories),
         SensorKind::PiglinBruteSpecific => super::sensors::piglin::scan_brute(cx, memories),
         SensorKind::FrogAttackables => super::sensors::frog::scan_attackables(cx, memories),
+        SensorKind::NearestBed => super::sensors::villager::scan_bed(bed_search, cx, memories),
+        SensorKind::VillagerHostiles
+        | SensorKind::VillagerBabies
+        | SensorKind::SecondaryPois
+        | SensorKind::GolemDetected => {
+            super::sensors::villager::scan(kind, cx, memories);
+        }
         // `TemptingSensor(FrogAi.getTemptations())`: the `#minecraft:frog_food` item tag (the
         // frog's and the tadpole's temptation).
         SensorKind::FrogTemptations => temptations(cx, memories, TemptationKind::Frog),

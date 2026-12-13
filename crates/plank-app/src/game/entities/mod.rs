@@ -760,7 +760,18 @@ impl ServerState {
             let Some((view, mut extras)) = tracked(entity) else {
                 continue;
             };
-            extras.dirty_data = item::take_dirty(entity);
+            // The base's dirty values and the effects' (one packet, in index order, like
+            // Paper's `sendDirtyEntityData`).
+            let mut dirty = mob_view::take_effect_data(entity);
+            if let Some(items) = item::take_dirty(entity) {
+                for item in items {
+                    if !dirty.iter().any(|own| own.index == item.index) {
+                        dirty.push(item);
+                    }
+                }
+            }
+            dirty.sort_by_key(|item| item.index);
+            extras.dirty_data = (!dirty.is_empty()).then_some(dirty);
             // M11a: a mob's attributes to sync go out with an update that runs.
             let dirty_attributes = mob_view::take_dirty_attributes(entity);
             extras.dirty_attributes = dirty_attributes.as_ref().map(|(packet, _)| packet.clone());
@@ -909,9 +920,54 @@ impl ServerState {
                 // M11a: `readAdditionalSaveData`'s part that needs the level (the skeleton's
                 // weapon goal).
                 plank_game::entity::mob::spawn::on_added(&mut self.level_blocks(), id);
+                // M11e: a raider loaded with a saved RaidId rejoins its raid.
+                self.rejoin_saved_raid(id);
             }
         }
         self.push_chunk_levels();
+    }
+
+    /// `Raider.readAdditionalSaveData`: a raider loaded with a `RaidId` rejoins that raid's
+    /// saved wave (and leads it again when it is a patrol leader). The store is the level's
+    /// saved data; the runtimes are its transient raid state, created on demand and seeded by
+    /// raid id like the raid tick does.
+    fn rejoin_saved_raid(&mut self, id: i32) {
+        let Some((uuid, raid_id, wave, patrol_leader)) = self
+            .block_changes
+            .context
+            .entities
+            .get(id)
+            .and_then(|entity| match &entity.kind {
+                EntityKind::Mob(mob) => mob.species.raider().map(|raider| {
+                    (
+                        entity.base.uuid,
+                        raider.raid,
+                        raider.wave,
+                        raider.patrol_leader,
+                    )
+                }),
+                _ => None,
+            })
+        else {
+            return;
+        };
+        let Some(raid_id) = raid_id else {
+            return;
+        };
+        let loaded = plank_game::village::raid::LoadedRaider {
+            uuid,
+            entity: id,
+            raid_id: Some(raid_id),
+            wave,
+            patrol_leader,
+        };
+        let runtimes = &mut self.block_changes.context.raids;
+        if runtimes.get(raid_id).is_none() {
+            runtimes.entry(raid_id, || i64::from(raid_id));
+        }
+        if let Some(store) = self.world.raids.store() {
+            runtimes.reconcile_raider(store, &loaded);
+        }
     }
 
     /// M11a (design D5): a mob loaded with its chunk makes its constructor draws from the

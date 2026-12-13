@@ -316,3 +316,446 @@ fn a_regenerated_proto_chunk_loses_its_poi_record() {
     );
     engine.flush(2);
 }
+
+// --- M11e PO: authoritative sections --------------------------------------------------------
+
+use plank_anvil::poi::{
+    StoredPoiRecord, StoredPoiSection, rebuild_invalid, section, sections, store_section,
+};
+
+fn stored(x: i32, y: i32, z: i32, kind: &str, free: i32) -> StoredPoiRecord {
+    StoredPoiRecord {
+        pos: BlockPos::new(x, y, z),
+        kind: kind.to_owned(),
+        free_tickets: free,
+    }
+}
+
+/// A POI record with one section holding a home with a taken ticket, a bell, a record of a
+/// type this version does not know, and unknown keys at every level.
+fn mixed_root() -> Compound {
+    let home = Compound::new()
+        .with("free_tickets", 0i32)
+        .with("pos", Tag::IntArray(vec![1, 70, 2]))
+        .with("type", "minecraft:home")
+        .with("Paper.Unknown", "kept");
+    let bell = Compound::new()
+        .with("pos", Tag::IntArray(vec![3, 71, 4]))
+        .with("type", "minecraft:meeting")
+        .with("free_tickets", 30i32);
+    let future = Compound::new()
+        .with("pos", Tag::IntArray(vec![5, 72, 6]))
+        .with("type", "minecraft:future_poi")
+        .with("free_tickets", 2i32);
+    Compound::new()
+        .with("DataVersion", 5023i32)
+        .with("Paper.Marker", 7i32)
+        .with(
+            "Sections",
+            Compound::new()
+                .with(
+                    "4",
+                    Compound::new()
+                        .with(
+                            "Records",
+                            Tag::List(vec![
+                                Tag::Compound(home),
+                                Tag::Compound(bell),
+                                Tag::Compound(future),
+                            ]),
+                        )
+                        .with("Valid", true)
+                        .with("Paper.Section", "kept"),
+                )
+                .with(
+                    "-1",
+                    Compound::new()
+                        .with(
+                            "Records",
+                            Tag::List(vec![Tag::Compound(stored_tag(
+                                -5,
+                                -10,
+                                -6,
+                                "minecraft:armorer",
+                                1,
+                            ))]),
+                        )
+                        .with("Valid", false),
+                ),
+        )
+}
+
+fn stored_tag(x: i32, y: i32, z: i32, kind: &str, free: i32) -> Compound {
+    Compound::new()
+        .with("pos", Tag::IntArray(vec![x, y, z]))
+        .with("type", kind)
+        .with("free_tickets", free)
+}
+
+#[test]
+fn m11e_po_stored_sections_are_read_in_y_order() {
+    let root = mixed_root();
+    let read = sections(&root);
+    assert_eq!(read.len(), 2);
+    assert_eq!(read[0].y, -1);
+    assert!(!read[0].valid);
+    assert_eq!(read[1].y, 4);
+    assert!(read[1].valid);
+    assert_eq!(read[1].records.len(), 3);
+    assert_eq!(read[1].records[0], stored(1, 70, 2, "minecraft:home", 0));
+    assert_eq!(
+        read[1].records[1],
+        stored(3, 71, 4, "minecraft:meeting", 30)
+    );
+    assert_eq!(read[1].records[2].kind, "minecraft:future_poi");
+    // A section without a record for y.
+    assert_eq!(section(&root, 5), None);
+}
+
+#[test]
+fn m11e_po_store_section_is_lossless_and_authoritative() {
+    let mut root = mixed_root();
+    // Keep the home (now at full tickets), add a new bell, drop the old bell.
+    let changed = store_section(
+        &mut root,
+        &StoredPoiSection {
+            y: 4,
+            valid: true,
+            records: vec![
+                stored(1, 70, 2, "minecraft:home", 1),
+                stored(9, 71, 9, "minecraft:meeting", 32),
+            ],
+        },
+    );
+    assert!(changed);
+    // Same content again: no change.
+    assert!(!store_section(
+        &mut root,
+        &StoredPoiSection {
+            y: 4,
+            valid: true,
+            records: vec![
+                stored(1, 70, 2, "minecraft:home", 1),
+                stored(9, 71, 9, "minecraft:meeting", 32),
+            ],
+        }
+    ));
+
+    assert_eq!(root.int("DataVersion"), Some(5023), "root data kept");
+    assert_eq!(root.int("Paper.Marker"), Some(7), "unknown root key kept");
+    let stored_section = root.compound("Sections").unwrap().compound("4").unwrap();
+    assert_eq!(stored_section.get("Valid"), Some(&Tag::Byte(1)));
+    assert_eq!(
+        stored_section.string("Paper.Section"),
+        Some("kept"),
+        "unknown section key kept"
+    );
+    let records = stored_section.list("Records").unwrap();
+    // The home kept its unknown key, the old bell is gone, the new bell is there, and the
+    // record of the unknown type is preserved.
+    let home = records[0].as_compound().unwrap();
+    assert_eq!(home.string("Paper.Unknown"), Some("kept"));
+    assert_eq!(home.int("free_tickets"), Some(1));
+    assert_eq!(home.int_array("pos"), Some(&[1, 70, 2][..]));
+    let kinds: Vec<&str> = records
+        .iter()
+        .filter_map(|r| r.as_compound().and_then(|c| c.string("type")))
+        .collect();
+    assert_eq!(
+        kinds,
+        [
+            "minecraft:home",
+            "minecraft:meeting",
+            "minecraft:future_poi"
+        ]
+    );
+    // The other section is untouched.
+    assert_eq!(
+        root.compound("Sections").unwrap().compound("-1"),
+        mixed_root().compound("Sections").unwrap().compound("-1")
+    );
+}
+
+#[test]
+fn m11e_po_store_section_creates_missing_sections() {
+    let mut root = Compound::new().with("DataVersion", 5023i32);
+    assert!(store_section(
+        &mut root,
+        &StoredPoiSection {
+            y: -2,
+            valid: true,
+            records: vec![stored(-20, -30, -40, "minecraft:home", 1)],
+        }
+    ));
+    let read = section(&root, -2).unwrap();
+    assert_eq!(read.records[0].pos, BlockPos::new(-20, -30, -40));
+}
+
+/// A chunk with a bed head at (1, 70, 2) and a bell at (3, 70, 4).
+fn blocks_chunk() -> Chunk {
+    let dimension = dimension_type("minecraft:overworld").unwrap();
+    let mut chunk = Chunk::empty(ChunkPos::new(0, 0), dimension, 0);
+    let bed = plank_data::blocks::block_of_state(
+        plank_data::blocks::default_state("minecraft:red_bed").unwrap(),
+    )
+    .unwrap()
+    .state_with(&[("part", "head")])
+    .unwrap();
+    chunk.set_block_state(1, 70, 2, bed);
+    chunk.set_block_state(
+        3,
+        70,
+        4,
+        plank_data::blocks::default_state("minecraft:bell").unwrap(),
+    );
+    chunk
+}
+
+fn type_of(state: u16) -> Option<(&'static str, i32)> {
+    let kind = plank_game_free_mapping(state)?;
+    Some((kind.0, kind.1))
+}
+
+/// The mapping the game owns, restated for the anvil test (the anvil crate does not depend on
+/// plank-game).
+fn plank_game_free_mapping(state: u16) -> Option<(&'static str, i32)> {
+    let block = plank_data::blocks::block_of_state(state)?;
+    match block.name {
+        "minecraft:bell" => Some(("minecraft:meeting", 32)),
+        name if name.ends_with("_bed") => Some(("minecraft:home", 1)),
+        _ => None,
+    }
+}
+
+#[test]
+fn m11e_po_invalid_section_rebuilds_from_blocks() {
+    let mut root = Compound::new().with("DataVersion", 5023i32).with(
+        "Sections",
+        Compound::new()
+            .with(
+                "4",
+                Compound::new().with("Valid", false).with(
+                    "Records",
+                    Tag::List(vec![
+                        // The bed still there: keeps its type and taken ticket.
+                        Tag::Compound(stored_tag(1, 70, 2, "minecraft:home", 0)),
+                        // A bell that is not there any more: dropped.
+                        Tag::Compound(stored_tag(5, 70, 5, "minecraft:meeting", 20)),
+                        // A record of an unknown type: kept.
+                        Tag::Compound(stored_tag(7, 70, 7, "minecraft:future_poi", 2)),
+                    ]),
+                ),
+            )
+            .with(
+                "5",
+                Compound::new().with("Valid", true).with(
+                    "Records",
+                    Tag::List(vec![Tag::Compound(stored_tag(
+                        1,
+                        80,
+                        2,
+                        "minecraft:home",
+                        1,
+                    ))]),
+                ),
+            ),
+    );
+    let changed = rebuild_invalid(&mut root, &blocks_chunk(), type_of);
+    assert!(changed);
+    let rebuilt = section(&root, 4).unwrap();
+    assert!(rebuilt.valid);
+    assert_eq!(
+        rebuilt.records,
+        [
+            stored(1, 70, 2, "minecraft:home", 0),
+            stored(3, 70, 4, "minecraft:meeting", 32),
+            stored(7, 70, 7, "minecraft:future_poi", 2),
+        ]
+    );
+    // A valid section is not touched.
+    assert_eq!(
+        section(&root, 5).unwrap().records,
+        [stored(1, 80, 2, "minecraft:home", 1)]
+    );
+    // The second rebuild finds nothing to do.
+    assert!(!rebuild_invalid(&mut root, &blocks_chunk(), type_of));
+}
+
+#[test]
+fn m11e_po_sections_save_and_load_through_the_engine() {
+    use plank_ports::{PoiLoadResult, PoiRecordSave, PoiSave, PoiSectionSave};
+
+    let origin = ChunkPos::new(0, 0);
+    let engine = Engine::new(|world| plant(&folder(world, "poi"), origin, &mixed_root()));
+    let key = ChunkKey::overworld(origin);
+    engine.storage.save_poi(
+        key,
+        PoiSave {
+            sections: vec![PoiSectionSave {
+                y: 4,
+                valid: true,
+                records: vec![
+                    PoiRecordSave {
+                        pos: BlockPos::new(1, 70, 2),
+                        kind: "minecraft:home".to_owned(),
+                        free_tickets: 0,
+                    },
+                    PoiRecordSave {
+                        pos: BlockPos::new(8, 70, 8),
+                        kind: "minecraft:meeting".to_owned(),
+                        free_tickets: 31,
+                    },
+                ],
+            }],
+        },
+    );
+    engine.flush(1);
+
+    let root = inspect::read_chunk_nbt(&engine.poi_dir(), origin)
+        .unwrap()
+        .unwrap();
+    assert_eq!(root.int("DataVersion"), Some(5023));
+    assert_eq!(root.int("Paper.Marker"), Some(7), "unknown root key kept");
+    let written = root.compound("Sections").unwrap().compound("4").unwrap();
+    assert_eq!(written.get("Valid"), Some(&Tag::Byte(1)));
+    assert_eq!(written.string("Paper.Section"), Some("kept"));
+    let kinds: Vec<&str> = written
+        .list("Records")
+        .unwrap()
+        .iter()
+        .filter_map(|r| r.as_compound().and_then(|c| c.string("type")))
+        .collect();
+    assert_eq!(
+        kinds,
+        [
+            "minecraft:home",
+            "minecraft:meeting",
+            "minecraft:future_poi"
+        ],
+        "the old bell is dropped, the unknown type is kept"
+    );
+    assert_eq!(
+        root.compound("Sections").unwrap().compound("-1"),
+        mixed_root().compound("Sections").unwrap().compound("-1"),
+        "unlisted sections are untouched"
+    );
+
+    engine.storage.load_poi(key);
+    let completion = engine.sink.wait(
+        "a POI load",
+        |c| matches!(c, IoCompletion::PoiLoaded { key: k, .. } if *k == key),
+    );
+    let IoCompletion::PoiLoaded { result, .. } = completion else {
+        unreachable!("waited for a POI load")
+    };
+    let PoiLoadResult::Loaded(sections) = result else {
+        panic!("the record is readable: {result:?}");
+    };
+    assert_eq!(sections.len(), 2, "sections -1 and 4");
+    assert!(!sections[0].valid);
+    assert_eq!(sections[0].records[0].kind, "minecraft:armorer");
+    assert!(sections[1].valid);
+    let loaded: Vec<(&str, i32)> = sections[1]
+        .records
+        .iter()
+        .map(|r| (r.kind.as_str(), r.free_tickets))
+        .collect();
+    assert_eq!(loaded, [("minecraft:home", 0), ("minecraft:meeting", 31)]);
+}
+
+#[test]
+fn m11e_po_duplicate_records_are_read_in_order_and_the_last_wins_on_store() {
+    let mut root = Compound::new().with(
+        "Sections",
+        Compound::new().with(
+            "4",
+            Compound::new().with("Valid", true).with(
+                "Records",
+                Tag::List(vec![
+                    Tag::Compound(stored_tag(1, 70, 2, "minecraft:home", 1)),
+                    Tag::Compound(stored_tag(1, 70, 2, "minecraft:meeting", 30)),
+                ]),
+            ),
+        ),
+    );
+    // The record list is read as stored; a section is a map keyed by position in the game.
+    assert_eq!(section(&root, 4).unwrap().records.len(), 2);
+    // Storing the position keeps the last stored compound (its unknown data), with the new
+    // type and tickets.
+    assert!(store_section(
+        &mut root,
+        &StoredPoiSection {
+            y: 4,
+            valid: true,
+            records: vec![stored(1, 70, 2, "minecraft:home", 1)],
+        }
+    ));
+    assert_eq!(
+        section(&root, 4).unwrap().records,
+        [stored(1, 70, 2, "minecraft:home", 1)]
+    );
+}
+
+#[test]
+fn m11e_po_saves_of_unreadable_records_fail_and_write_nothing() {
+    use plank_ports::{PoiRecordSave, PoiSave, PoiSectionSave};
+
+    let origin = ChunkPos::new(0, 0);
+    let engine = Engine::new(|world| plant(&folder(world, "poi"), origin, &poi_root(3000)));
+    let before = inspect::read_chunk_bytes(&engine.poi_dir(), origin)
+        .unwrap()
+        .unwrap();
+    engine.storage.save_poi(
+        ChunkKey::overworld(origin),
+        PoiSave {
+            sections: vec![PoiSectionSave {
+                y: 4,
+                valid: true,
+                records: vec![PoiRecordSave {
+                    pos: BlockPos::new(1, 70, 2),
+                    kind: "minecraft:home".to_owned(),
+                    free_tickets: 1,
+                }],
+            }],
+        },
+    );
+    engine.storage.flush(1);
+    let _ = engine.sink.wait("a flush", |c| {
+        matches!(c, IoCompletion::Flushed { token: 1 })
+    });
+    let failures = engine.sink.failures();
+    assert_eq!(failures.len(), 1);
+    assert!(matches!(failures[0], IoCompletion::PoiSaveFailed { .. }));
+    assert_eq!(
+        inspect::read_chunk_bytes(&engine.poi_dir(), origin)
+            .unwrap()
+            .unwrap(),
+        before
+    );
+}
+
+#[test]
+fn m11e_po_invalid_section_without_poi_blocks_is_cleared() {
+    let dimension = dimension_type("minecraft:overworld").unwrap();
+    let chunk = Chunk::empty(ChunkPos::new(0, 0), dimension, 0);
+    let mut root = Compound::new().with(
+        "Sections",
+        Compound::new().with(
+            "4",
+            Compound::new().with("Valid", false).with(
+                "Records",
+                Tag::List(vec![Tag::Compound(stored_tag(
+                    1,
+                    70,
+                    2,
+                    "minecraft:home",
+                    1,
+                ))]),
+            ),
+        ),
+    );
+    assert!(rebuild_invalid(&mut root, &chunk, type_of));
+    let rebuilt = section(&root, 4).unwrap();
+    assert!(rebuilt.valid);
+    assert!(rebuilt.records.is_empty());
+}

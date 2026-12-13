@@ -197,6 +197,8 @@ pub(crate) struct Containers {
     data_views: FxHashMap<ConnectionId, DataView>,
     /// The mount screens among them.
     mounts: FxHashMap<ConnectionId, MountView>,
+    /// The merchant menus among them (M11e ME).
+    pub(crate) merchants: super::village::merchant::MerchantSessions,
 }
 
 /// A container's storage lent to the menu engine.
@@ -611,6 +613,7 @@ pub(crate) fn with_menus<R>(
     f: impl FnOnce(&mut PlayerMenus, &mut PlayerInventory, Option<&mut dyn Storage>, bool) -> R,
 ) -> Option<R> {
     let valid = still_valid(state, connection)
+        && super::village::merchant::still_valid(state, connection)
         && super::recipes::crafting_table_still_valid(state, connection);
     let open_id = open_container_id(state.players.get(&connection)?);
     let viewing = state
@@ -1157,6 +1160,7 @@ pub(crate) fn close_previous_menu(
     with_menus(state, connection, |menus, items, external, _| {
         menus.close(items, external, &menu_state, out);
     });
+    super::village::merchant::menu_removed(state, connection);
     if let Some(previous) = state.containers.viewers.remove(&connection) {
         stop_open(state, &previous);
     }
@@ -1629,6 +1633,7 @@ fn forget_crafter(state: &mut ServerState, connection: ConnectionId, viewing: &V
 /// mount view of a closed mount screen.
 pub(crate) fn menu_closed(state: &mut ServerState, connection: ConnectionId) {
     reconcile(state, connection);
+    super::village::merchant::menu_closed(state, connection);
     let open = state.players.get(&connection).and_then(open_container_id);
     if state
         .containers
@@ -1646,6 +1651,7 @@ pub(crate) fn menu_closed(state: &mut ServerState, connection: ConnectionId) {
 pub(crate) fn player_left(state: &mut ServerState, connection: ConnectionId, player: &mut Player) {
     state.containers.crafters.remove(&connection);
     state.containers.data_views.remove(&connection);
+    super::village::merchant::player_left(state, connection, player);
     if let Some(view) = state.containers.mounts.remove(&connection)
         && let Some(slots) = mount_equipment(player, view)
     {
@@ -1753,6 +1759,8 @@ pub(crate) fn tick(state: &mut ServerState) {
         deliver_now(state, connection, out);
         reconcile(state, connection);
     }
+    // The merchant menus: replaced sessions are forgotten, invalid ones closed (M11e ME).
+    super::village::merchant::tick(state);
     // The menus that showed invalidated block entities are closed now.
     let store = &mut state.block_changes.context.block_entities;
     store.clear_detached();

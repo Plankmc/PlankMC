@@ -25,6 +25,13 @@ pub mod panic;
 pub mod stroll;
 pub mod swim;
 pub mod temptation;
+pub mod villager;
+pub mod villager_breed;
+pub mod villager_daily;
+pub mod villager_farm;
+pub mod villager_job;
+pub mod villager_raid;
+pub mod villager_social;
 pub mod walk;
 
 // M11d FR: the frog's and tadpole's own behaviors.

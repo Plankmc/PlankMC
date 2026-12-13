@@ -85,6 +85,7 @@ const fn spawn_reason(reason: TransformReason) -> SpawnReason {
         TransformReason::Frozen => SpawnReason::Frozen,
         TransformReason::Lightning => SpawnReason::Lightning,
         TransformReason::PiglinZombified => SpawnReason::PiglinZombified,
+        TransformReason::Infection => SpawnReason::Infection,
         _ => SpawnReason::Default,
     }
 }

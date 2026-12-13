@@ -32,7 +32,8 @@ use plank_data::dimension::{DimensionType, dimension_type};
 use plank_ports::{
     ChunkKey, ChunkLoadResult, ChunkSave, EntityLoadResult, EntitySave, IoCompletion,
     IoCompletionSink, LevelId, LevelSave, PlayerLoadRequest, PlayerLoadResult, PlayerSave,
-    PoiInvalidation, ShutdownReport, StorageBacklog, StorageError, StorageErrorKind, WorldStorage,
+    PoiInvalidation, PoiLoadResult, PoiSave, ShutdownReport, StorageBacklog, StorageError,
+    StorageErrorKind, WorldStorage,
 };
 use tracing::{error, info};
 use uuid::Uuid;
@@ -258,6 +259,47 @@ impl WorldStorage for AnvilStorage {
         }
     }
 
+    fn load_poi(&self, key: ChunkKey) {
+        if self.is_shut_down() {
+            return;
+        }
+        let index = route::worker_for(key, self.chunk_senders.len());
+        let worker = &self.counters.workers[index];
+        let sent = self.counters.submit(index, || {
+            worker.reads.fetch_add(1, Ordering::SeqCst);
+            if self.chunk_senders[index]
+                .send(ChunkJob::LoadPoi(key))
+                .is_ok()
+            {
+                return true;
+            }
+            saturating_dec(&worker.reads);
+            false
+        });
+        if !sent {
+            self.sink.complete(IoCompletion::PoiLoaded {
+                key,
+                result: PoiLoadResult::Corrupt {
+                    reason: WORKER_STOPPED.to_owned(),
+                },
+            });
+        }
+    }
+
+    fn save_poi(&self, key: ChunkKey, save: PoiSave) {
+        if self.is_shut_down() {
+            return;
+        }
+        let index = route::worker_for(key, self.chunk_senders.len());
+        let job = ChunkJob::SavePoi(key, save);
+        if !self.send_write(index, &self.chunk_senders[index], job) {
+            self.sink.complete(IoCompletion::PoiSaveFailed {
+                key,
+                error: stopped_error(),
+            });
+        }
+    }
+
     fn load_player(&self, request: PlayerLoadRequest) {
         if self.is_shut_down() {
             return;
@@ -402,6 +444,8 @@ pub(crate) enum ChunkJob {
     Save(ChunkKey, ChunkSave),
     SaveEntities(ChunkKey, EntitySave),
     InvalidatePoi(ChunkKey, PoiInvalidation),
+    LoadPoi(ChunkKey),
+    SavePoi(ChunkKey, PoiSave),
     Flush(Arc<FlushBarrier>),
     Shutdown,
     /// Stop as if crashed (tests only).

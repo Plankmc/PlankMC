@@ -1,0 +1,39 @@
+# M11e OR tranche 1; official vanilla 26.3 server jar; SHA-1 33680f5f2ac32864d6d7cf5e56a705fdb3e05f4c.
+# Runner image eclipse-temurin:25; two independent runs.
+# Hash is the first 8 bytes (16 lowercase hex digits) of SHA-256 over the exact UTF-8 output line.
+# R: villager, zombie_villager, wandering_trader and cat at two fixture positions with seeds 0-7; C: one creature and one monster single-position trace.
+# R uses independently seeded level/entity randoms; C uses the standard real ServerPlayer spawn-category harness. No injected candidate/result lines.
+C m11e_spawn 0 creature 11 729d14a8e8e729d5
+C m11e_spawn 1 monster 13 077a812c0c8d0076
+R m11e_spawn 0 cat 0 73aea28e547a91bc
+R m11e_spawn 0 cat 1 877b5b3ae5eb6d1d
+R m11e_spawn 0 cat 2 9d22a31c66437d3a
+R m11e_spawn 0 cat 3 00ce70b5aad1a6fa
+R m11e_spawn 0 villager 0 77aab82ec56cdeb3
+R m11e_spawn 0 villager 1 7ea57d0755d43e5c
+R m11e_spawn 0 villager 2 380c0ea1ed804ed0
+R m11e_spawn 0 villager 3 a9033cb7e3b444e7
+R m11e_spawn 0 wandering_trader 0 ceeec930b17d89d4
+R m11e_spawn 0 wandering_trader 1 93437740e8262379
+R m11e_spawn 0 wandering_trader 2 a822753e5ca69657
+R m11e_spawn 0 wandering_trader 3 e87bb9f744dc876e
+R m11e_spawn 0 zombie_villager 0 ca7148f990932526
+R m11e_spawn 0 zombie_villager 1 c298bfea547d6329
+R m11e_spawn 0 zombie_villager 2 aa2b1de3426919ac
+R m11e_spawn 0 zombie_villager 3 800c6f65e8409024
+R m11e_spawn 1 cat 4 47518532b9306570
+R m11e_spawn 1 cat 5 078bc30cd50097f3
+R m11e_spawn 1 cat 6 1b7f6c61a2691e1b
+R m11e_spawn 1 cat 7 a452f2bd0cfd301c
+R m11e_spawn 1 villager 4 039e078a9c757205
+R m11e_spawn 1 villager 5 51d8d6dce2e6f6ab
+R m11e_spawn 1 villager 6 ada93c748080e06e
+R m11e_spawn 1 villager 7 5fd120cbcb36cb14
+R m11e_spawn 1 wandering_trader 4 afa2d6a84afefa18
+R m11e_spawn 1 wandering_trader 5 3735f952633962e5
+R m11e_spawn 1 wandering_trader 6 e8c3965acfb3a1f0
+R m11e_spawn 1 wandering_trader 7 587906414dc6f409
+R m11e_spawn 1 zombie_villager 4 1d02a5e055a77e94
+R m11e_spawn 1 zombie_villager 5 2de8e97b9ac9dc92
+R m11e_spawn 1 zombie_villager 6 d303f062a2a209ea
+R m11e_spawn 1 zombie_villager 7 07bb239089f699f9

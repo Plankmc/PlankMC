@@ -114,6 +114,7 @@ pub fn transform(version: &str) -> Result<()> {
     // The data-driven worldgen registries the noise world generation layers consume (M12),
     // and the structure templates configured features place.
     worldgen(&dynamic, &out)?;
+    enchantment_providers(&dynamic, &out)?;
     crate::templates::write(&inner, &out.join("worldgen"))?;
 
     // Entry data of every synchronized registry, for clients that do not confirm the core
@@ -432,6 +433,28 @@ fn dynamic_registries(pack: &Path) -> Result<BTreeMap<String, DynamicRegistry>> 
         }
     }
     Ok(registries)
+}
+
+/// The committed enchantment-provider file.
+pub const ENCHANTMENT_PROVIDERS_FILE: &str = "enchantment_providers.json";
+
+/// Writes `enchantment_providers.json` from the generated vanilla data pack: every
+/// `enchantment_provider` entry, values unchanged, in vanilla registry order (verified against
+/// `dynamic_registries.json`). The raid and mob-spawn call sites consume them; the item is
+/// enchanted by Plank's own `plank_game::enchant::provider`.
+fn enchantment_providers(dynamic: &BTreeMap<String, DynamicRegistry>, out: &Path) -> Result<()> {
+    let registry = dynamic
+        .get("minecraft:enchantment_provider")
+        .context("no enchantment_provider registry in generated data")?;
+    let mut document = Map::new();
+    for (id, path) in &registry.files {
+        document.insert(id.clone(), read_json(path)?);
+    }
+    write_json(
+        &out.join(ENCHANTMENT_PROVIDERS_FILE),
+        &Value::Object(document),
+    )?;
+    Ok(())
 }
 
 fn read_registry_dir(dir: &Path) -> Result<DynamicRegistry> {

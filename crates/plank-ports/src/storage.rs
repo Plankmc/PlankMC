@@ -8,8 +8,8 @@
 //! message.
 //!
 //! A chunk has three slots on disk, all keyed by [`ChunkKey`]: its terrain (`region/`), its
-//! entities (`entities/`, [`crate::EntitySave`]) and its points of interest (`poi/`, only ever
-//! invalidated, [`PoiInvalidation`]).
+//! entities (`entities/`, [`crate::EntitySave`]) and its points of interest (`poi/`, loaded,
+//! saved and invalidated: [`PoiSave`], [`PoiInvalidation`]).
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -152,6 +152,55 @@ pub struct PoiInvalidation {
     pub changed: Vec<BlockPos>,
 }
 
+/// One POI record the game hands to storage (M11e PO).
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct PoiRecordSave {
+    /// The block position.
+    pub pos: BlockPos,
+    /// The `minecraft:point_of_interest_type` registry id, e.g. `minecraft:home`.
+    pub kind: String,
+    /// The tickets still free.
+    pub free_tickets: i32,
+}
+
+/// One POI section the game hands to storage: authoritative for its section Y.
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Default)]
+pub struct PoiSectionSave {
+    /// The section Y.
+    pub y: i32,
+    /// Whether the records match the section's blocks (`Valid`).
+    pub valid: bool,
+    /// The records.
+    pub records: Vec<PoiRecordSave>,
+}
+
+/// The POI sections of one chunk to store (M11e PO): every listed section replaces the stored
+/// one; sections not listed are left as they are.
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Default)]
+pub struct PoiSave {
+    /// The sections, each authoritative for its Y.
+    pub sections: Vec<PoiSectionSave>,
+}
+
+/// What loading a chunk's POI record found (M11e PO).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum PoiLoadResult {
+    /// The stored sections (empty when the record holds none).
+    Loaded(Vec<PoiSectionSave>),
+    /// Nothing is stored for the chunk.
+    Missing,
+    /// The record was saved by a version Plank does not read (its `DataVersion`, if any).
+    Refused {
+        /// The stored `DataVersion`, `None` when absent.
+        data_version: Option<i32>,
+    },
+    /// The record is stored but unreadable: damaged data or an I/O error.
+    Corrupt {
+        /// Why it could not be read.
+        reason: String,
+    },
+}
+
 /// The kind of a storage failure.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum StorageErrorKind {
@@ -234,12 +283,19 @@ pub enum IoCompletion {
         /// Why.
         error: StorageError,
     },
-    /// A POI invalidation could not be written. Successful ones complete nothing.
+    /// A POI write could not be written. Successful ones complete nothing.
     PoiSaveFailed {
         /// The chunk whose POI record was not rewritten.
         key: ChunkKey,
         /// Why.
         error: StorageError,
+    },
+    /// The result of [`WorldStorage::load_poi`]; exactly one per call.
+    PoiLoaded {
+        /// The requested chunk.
+        key: ChunkKey,
+        /// What was found.
+        result: PoiLoadResult,
     },
     /// The result of [`WorldStorage::load_player`]; exactly one per call.
     PlayerLoaded {
@@ -349,7 +405,9 @@ pub struct PlayerLoadRequest {
 ///   the latest save of a key wins, loads read their writes (an empty pending save loads as
 ///   `Missing`), `Io` failures are kept until close, and a slot loaded as `Refused` or
 ///   `Corrupt` is never written (`Refused`).
-/// * POI invalidations of one key accumulate until written; nothing reads them back.
+/// * POI invalidations of one key accumulate until written. POI saves of one key coalesce per
+///   section (the latest section wins) and merge into the stored document, which keeps its
+///   unknown data; POI loads read the sections saved before them.
 pub trait WorldStorage: Send + Sync {
     /// Loads a chunk; completes with [`IoCompletion::ChunkLoaded`].
     fn load_chunk(&self, key: ChunkKey);
@@ -364,6 +422,14 @@ pub trait WorldStorage: Send + Sync {
     /// Marks the POI sections holding `changed` blocks for a rebuild; completes only on
     /// failure ([`IoCompletion::PoiSaveFailed`]).
     fn invalidate_poi(&self, key: ChunkKey, changed: PoiInvalidation);
+
+    /// Loads a chunk's POI sections; completes with [`IoCompletion::PoiLoaded`].
+    fn load_poi(&self, key: ChunkKey);
+
+    /// Stores sections of a chunk's POI record (each listed section is authoritative, merged
+    /// into the stored document so unknown data survives); completes only on failure
+    /// ([`IoCompletion::PoiSaveFailed`]).
+    fn save_poi(&self, key: ChunkKey, save: PoiSave);
 
     /// Loads a player's data; completes with [`IoCompletion::PlayerLoaded`].
     fn load_player(&self, request: PlayerLoadRequest);
@@ -435,6 +501,17 @@ impl WorldStorage for NullStorage {
     fn save_entities(&self, _key: ChunkKey, _save: EntitySave) {}
 
     fn invalidate_poi(&self, _key: ChunkKey, _changed: PoiInvalidation) {}
+
+    fn load_poi(&self, key: ChunkKey) {
+        if self.running() {
+            self.sink.complete(IoCompletion::PoiLoaded {
+                key,
+                result: PoiLoadResult::Missing,
+            });
+        }
+    }
+
+    fn save_poi(&self, _key: ChunkKey, _save: PoiSave) {}
 
     fn load_player(&self, request: PlayerLoadRequest) {
         if self.running() {
@@ -512,6 +589,10 @@ mod tests {
         plain::<PlayerLoadRequest>();
         ordered::<SaveIntent>();
         plain::<PoiInvalidation>();
+        plain::<PoiRecordSave>();
+        plain::<PoiSectionSave>();
+        plain::<PoiSave>();
+        value::<PoiLoadResult>();
         value::<EntityLoadResult>();
         value::<EntitySave>();
         value::<crate::StoredEntities>();

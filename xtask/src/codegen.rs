@@ -109,6 +109,10 @@ fn generate(data: &Path) -> Result<Vec<(PathBuf, String)>> {
             data_out.join("context_providers.rs"),
             gen_context_providers(&read(data, crate::extract::PROVIDERS_FILE)?)?,
         ),
+        (
+            data_out.join("enchantment_providers.rs"),
+            gen_enchantment_providers(&read(data, crate::extract::ENCHANTMENT_PROVIDERS_FILE)?)?,
+        ),
         (data_out.join("worldgen.rs"), gen_worldgen(data)?),
     ];
     files.extend(gen_probe_tables(data, &data_out, &static_registries)?);
@@ -197,6 +201,31 @@ fn gen_context_providers(providers: &Value) -> Result<String> {
             out.push('\n');
         }
     }
+    Ok(out)
+}
+
+/// The enchantment providers: `(id, JSON)` per entry, sorted by id.
+fn gen_enchantment_providers(providers: &Value) -> Result<String> {
+    let mut out = header(crate::extract::ENCHANTMENT_PROVIDERS_FILE);
+    out.push_str(
+        "/// `minecraft:enchantment_provider` entries: `(id, value as minified JSON)`, sorted by\n\
+         /// id (byte order).\n",
+    );
+    out.push_str("pub static PROVIDERS: &[(&str, &str)] = &[\n");
+    let entries = providers
+        .as_object()
+        .context("enchantment_providers.json is not an object")?;
+    let mut entries: Vec<_> = entries.iter().collect();
+    entries.sort_by_key(|(id, _)| id.as_str());
+    for (id, value) in entries {
+        let _ = writeln!(
+            out,
+            "    ({}, {}),",
+            lit(id),
+            lit(&serde_json::to_string(value)?)
+        );
+    }
+    out.push_str("];\n");
     Ok(out)
 }
 

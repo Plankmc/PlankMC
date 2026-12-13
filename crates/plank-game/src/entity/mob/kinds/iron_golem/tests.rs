@@ -463,19 +463,6 @@ fn m11d_ig_anger_starts_on_a_player_target_with_its_draw() {
 }
 
 #[test]
-fn m11d_ig_village_hooks_are_empty_without_villagers() {
-    let mut world = MemoryWorld::new();
-    let id = world.add_mob("minecraft:iron_golem", AT);
-    let mut players = NoPlayers;
-    let cx = MobCtx {
-        world: &mut world,
-        players: &mut players,
-        id,
-    };
-    assert_eq!(defend_village_target(&cx), None);
-}
-
-#[test]
 fn m11d_ig_iron_golem_drops_poppies_and_ingots() {
     use crate::entity::mob::drops;
     let mut world = MemoryWorld::new();
@@ -1157,4 +1144,210 @@ fn split_top(text: &str) -> Vec<&str> {
     }
     parts.push(&text[start..]);
     parts
+}
+
+// =============================================================================================
+// M11e wiring: the village goals read the villagers, the POI index and the copper golems
+// =============================================================================================
+
+/// Runs `f` with the harness golem's context and a player port holding `players`.
+fn run_golem<R>(
+    h: &mut crate::entity::ai::test_support::Harness,
+    players: &mut crate::world::memory::MemoryPlayers,
+    f: impl FnOnce(&mut AiCx<'_, '_>) -> R,
+) -> R {
+    let mut mob = MobCtx {
+        world: &mut h.world,
+        players,
+        id: h.id,
+    };
+    let mut cx = AiCx {
+        mob: &mut mob,
+        nav: &mut h.nav,
+        moves: &mut h.moves,
+        look: &mut h.look,
+        jump: &mut h.jump,
+        sensing: &mut h.sensing,
+    };
+    f(&mut cx)
+}
+
+/// A golem with a villager two blocks away that holds `value` of major negative gossip about
+/// the player, and the player standing next to both.
+fn defended_village(
+    value: i32,
+) -> (
+    crate::entity::ai::test_support::Harness,
+    crate::world::memory::MemoryPlayers,
+) {
+    let mut h = crate::entity::ai::test_support::Harness::new("minecraft:iron_golem", AT);
+    let villager = h
+        .world
+        .add_mob("minecraft:villager", Vec3::new(AT.x + 2.0, AT.y, AT.z));
+    if value != 0
+        && let EntityKind::Mob(mob) = &mut h.world.context().entities.get_mut(villager).unwrap().kind
+    {
+        crate::entity::mob::kinds::villager::state_mut(mob)
+            .unwrap()
+            .gossips
+            .add(
+                u128::from(PLAYER.cast_unsigned()),
+                crate::village::gossip::GossipType::MajorNegative,
+                value,
+            );
+    }
+    let at = Vec3::new(AT.x - 2.0, AT.y, AT.z);
+    let player = PlayerFacts::standing(PLAYER, at);
+    h.world.add_player(player);
+    let mut players = crate::world::memory::MemoryPlayers::new();
+    players.add(player);
+    (h, players)
+}
+
+#[test]
+fn m11e_ig_defend_village_targets_the_player_a_villager_hates() {
+    let (mut h, mut players) = defended_village(100);
+    let mut goal = DefendVillageTargetGoal::default();
+    assert!(run_golem(&mut h, &mut players, |cx| goal.can_use(cx)));
+    assert_eq!(goal.potential_target, Some(EntityRef::Player(PLAYER)));
+    run_golem(&mut h, &mut players, |cx| goal.start(cx));
+    let golem = mob_of(&h.world, h.id);
+    assert_eq!(golem.mob.target, Some(EntityRef::Player(PLAYER)));
+}
+
+#[test]
+fn m11e_ig_defend_village_needs_a_reputation_of_minus_100_or_lower() {
+    // 19 major negative gossip weighs -95: still tolerated.
+    let (mut h, mut players) = defended_village(19);
+    let mut goal = DefendVillageTargetGoal::default();
+    assert!(!run_golem(&mut h, &mut players, |cx| goal.can_use(cx)));
+    assert_eq!(goal.potential_target, None);
+    // No gossip at all.
+    let (mut h, mut players) = defended_village(0);
+    assert!(!run_golem(&mut h, &mut players, |cx| goal.can_use(cx)));
+}
+
+#[test]
+fn m11e_ig_defend_village_ignores_a_creative_player() {
+    let (mut h, mut players) = defended_village(100);
+    let mut creative = PlayerFacts::standing(PLAYER, Vec3::new(AT.x - 2.0, AT.y, AT.z));
+    creative.game_mode = plank_types::GameMode::Creative;
+    h.world.add_player(creative);
+    players.add(creative);
+    let mut goal = DefendVillageTargetGoal::default();
+    assert!(!run_golem(&mut h, &mut players, |cx| goal.can_use(cx)));
+}
+
+#[test]
+fn m11e_ig_is_village_follows_the_poi_index() {
+    let mut h = crate::entity::ai::test_support::Harness::new("minecraft:iron_golem", AT);
+    assert!(!h.mob(|cx| is_village(cx)));
+    let bed = BlockPos::new(8, 64, 8);
+    let poi = h.world.poi_mut();
+    poi.add(bed, crate::village::poi::PoiKind::Home);
+    assert!(
+        poi.take(|_| true, |_, _| true, bed, 1, 99).is_some(),
+        "an occupied bed makes the section a village center"
+    );
+    assert!(h.mob(|cx| is_village(cx)));
+}
+
+#[test]
+fn m11e_ig_move_back_to_village_stays_put_inside_a_village() {
+    let mut h = crate::entity::ai::test_support::Harness::new("minecraft:iron_golem", AT);
+    let bed = BlockPos::new(8, 64, 8);
+    let poi = h.world.poi_mut();
+    poi.add(bed, crate::village::poi::PoiKind::Home);
+    poi.take(|_| true, |_, _| true, bed, 1, 99);
+    let mut goal = MoveBackToVillageGoal::new(0.6, true);
+    assert!(!h.run(|cx| goal.can_use(cx)), "already in a village");
+}
+
+#[test]
+fn m11e_ig_offer_flower_picks_the_nearest_gift_candidate() {
+    let mut h = crate::entity::ai::test_support::Harness::new("minecraft:iron_golem", AT);
+    h.world
+        .add_mob("minecraft:villager", Vec3::new(AT.x + 4.0, AT.y, AT.z));
+    let near = h
+        .world
+        .add_mob("minecraft:copper_golem", Vec3::new(AT.x - 2.0, AT.y, AT.z));
+    // A mob of another type in range is no candidate.
+    h.world
+        .add_mob("minecraft:cow", Vec3::new(AT.x, AT.y, AT.z + 1.0));
+    let found = h.run(nearest_gift_candidate);
+    assert_eq!(found, Some(EntityRef::Stored(near)));
+}
+
+#[test]
+fn m11e_ig_offer_flower_has_no_candidate_out_of_range() {
+    let mut h = crate::entity::ai::test_support::Harness::new("minecraft:iron_golem", AT);
+    h.world
+        .add_mob("minecraft:villager", Vec3::new(AT.x + 20.0, AT.y, AT.z));
+    assert_eq!(h.run(nearest_gift_candidate), None);
+}
+
+#[test]
+fn m11e_ig_offer_flower_gives_a_copper_golem_its_poppy_when_it_stays() {
+    use crate::entity::mob::kinds::copper_golem::ANTENNA_SLOT;
+
+    let mut h = crate::entity::ai::test_support::Harness::new("minecraft:iron_golem", AT);
+    let copper = h
+        .world
+        .add_mob("minecraft:copper_golem", Vec3::new(AT.x + 1.0, AT.y, AT.z));
+    let mut goal = OfferFlowerGoal {
+        tick: 0,
+        entity: Some(EntityRef::Stored(copper)),
+    };
+    h.run(|cx| goal.stop(cx));
+    let mob = mob_of(&h.world, copper);
+    assert_eq!(mob.mob.equipment.get(ANTENNA_SLOT).item(), item("minecraft:poppy"));
+    assert_eq!(mob.mob.drop_chances.get(ANTENNA_SLOT), 2.0);
+    assert_eq!(goal.entity, None);
+}
+
+#[test]
+fn m11e_ig_offer_flower_gives_nothing_when_the_offer_was_cut_short() {
+    use crate::entity::mob::kinds::copper_golem::ANTENNA_SLOT;
+
+    let mut h = crate::entity::ai::test_support::Harness::new("minecraft:iron_golem", AT);
+    let copper = h
+        .world
+        .add_mob("minecraft:copper_golem", Vec3::new(AT.x + 1.0, AT.y, AT.z));
+    let mut goal = OfferFlowerGoal {
+        tick: 12,
+        entity: Some(EntityRef::Stored(copper)),
+    };
+    h.run(|cx| goal.stop(cx));
+    assert!(mob_of(&h.world, copper).mob.equipment.get(ANTENNA_SLOT).is_empty());
+    // A villager takes no gift either.
+    let villager = h
+        .world
+        .add_mob("minecraft:villager", Vec3::new(AT.x + 1.0, AT.y, AT.z));
+    let mut goal = OfferFlowerGoal {
+        tick: 0,
+        entity: Some(EntityRef::Stored(villager)),
+    };
+    h.run(|cx| goal.stop(cx));
+    assert!(mob_of(&h.world, villager).mob.equipment.get(ANTENNA_SLOT).is_empty());
+}
+
+#[test]
+fn m11e_ig_check_spawn_obstruction_wants_a_floor_and_three_free_blocks() {
+    let mut world = MemoryWorld::new();
+    let stone = block("minecraft:stone");
+    for x in 4..13 {
+        for z in 4..13 {
+            world.put(BlockPos::new(x, 63, z), stone);
+        }
+    }
+    // The golem is built but not added, as a summon checks it.
+    let golem = crate::entity::mob::spawn::create(&mut world, iron_type(), AT);
+    assert!(check_spawn_obstruction(&world, &golem), "an open floor");
+    // A block at head height is not a valid empty spawn block.
+    world.put(BlockPos::new(8, 66, 8), stone);
+    assert!(!check_spawn_obstruction(&world, &golem), "a ceiling");
+    world.put(BlockPos::new(8, 66, 8), 0);
+    // No floor: the block below cannot be stood on.
+    world.put(BlockPos::new(8, 63, 8), 0);
+    assert!(!check_spawn_obstruction(&world, &golem), "no floor");
 }

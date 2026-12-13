@@ -181,7 +181,7 @@ pub fn construct(id: i32, type_id: i32, pos: Vec3, e: &mut JavaRandom) -> Entity
     base.yaw = yaw;
     let mut mob = MobState::default();
     mob.body.head_yaw = yaw;
-    if species.is_ageable() || species.is_ageable_water_creature() {
+    if species.has_ageable_state() {
         mob.ageable = Some(AgeableState::default());
     }
     // The type's navigation first (`Mob`'s constructor), so the goals' flags land on it.
@@ -222,6 +222,10 @@ pub fn construct(id: i32, type_id: i32, pos: Vec3, e: &mut JavaRandom) -> Entity
     }
     // M11d FO: `Fox`'s constructor lets it pick up loot.
     if matches!(record.species, Species::Fox(_)) {
+        record.mob.can_pick_up_loot = true;
+    }
+    // M11e VC: `Villager`'s constructor lets it pick up loot.
+    if matches!(record.species, Species::Villager(_)) {
         record.mob.can_pick_up_loot = true;
     }
     // M11d PN: `Panda`'s constructor lets an adult pick up loot (it is never a baby yet).
@@ -515,6 +519,7 @@ const fn is_conversion(reason: SpawnReason) -> bool {
             | SpawnReason::Frozen
             | SpawnReason::Lightning
             | SpawnReason::PiglinZombified
+            | SpawnReason::Infection
     )
 }
 
@@ -633,7 +638,10 @@ impl Finalize<'_, '_> {
         if let Species::Witch(witch) = &mut self.mob.species {
             witch.raider.can_join_raid = !natural;
         }
-        let _leader_roll = self.l().next_float() < 0.06;
+        // A raid's `EVENT` reason never rolls for a leader.
+        if self.reason != SpawnReason::Raid {
+            let _leader_roll = self.l().next_float() < 0.06;
+        }
     }
 
     /// The cow's, chicken's or pig's variant and sound variant.
@@ -1224,6 +1232,19 @@ pub fn spawn(
     pos: BlockPos,
     reason: SpawnReason,
 ) -> Option<i32> {
+    spawn_with(world, type_id, pos, reason, &mut |_, _| {})
+}
+
+/// [`spawn`] with `configure` run after `finalizeSpawn` and before the entity is added: the
+/// caller's last setup (Paper sets a wandering trader's despawn timer there, so plugins see it
+/// on the spawn event and a cancel leaves nothing).
+pub fn spawn_with(
+    world: &mut dyn BlockWorld,
+    type_id: i32,
+    pos: BlockPos,
+    reason: SpawnReason,
+    configure: &mut dyn FnMut(&mut dyn BlockWorld, &mut Entity),
+) -> Option<i32> {
     let at = Vec3::new(
         f64::from(pos.x) + 0.5,
         f64::from(pos.y),
@@ -1239,6 +1260,7 @@ pub fn spawn(
         mob.mob.body.body_yaw = yaw;
     }
     finalize_spawn(world, &mut entity, reason, &mut SpawnGroupData::default());
+    configure(world, &mut entity);
     let id = add_mob(world, entity, reason)?;
     play_ambient_sound(world, id);
     Some(id)

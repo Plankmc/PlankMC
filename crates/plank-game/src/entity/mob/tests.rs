@@ -766,11 +766,12 @@ fn malformed_leash_is_preserved() {
     assert!(!encode(&loaded).expect("encodes").contains_key("leash"));
 }
 
-/// Other mob types stay static entities (the sniffer is an M11d kind now).
+/// A living entity that is no mob (a mannequin) stays a static entity: every mob type has a
+/// species now.
 #[test]
 fn other_mobs_stay_static() {
     let stored = Compound::new()
-        .with("id", "minecraft:wandering_trader")
+        .with("id", "minecraft:mannequin")
         .with(
             "Pos",
             Tag::List(vec![Tag::Double(0.0), Tag::Double(64.0), Tag::Double(0.0)]),

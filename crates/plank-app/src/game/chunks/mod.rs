@@ -177,6 +177,9 @@ pub(crate) struct ChunkManager {
     spawn_tickets: tickets::TimedTickets,
     /// The level's nether portal points of interest (M12 Q2, `game::portal`).
     pub(in crate::game) portals: super::portal::PortalIndex,
+    /// The level's village points of interest (M11e PO, `game::village::poi`): the real
+    /// `PoiManager` the villager packages reach through `BlockWorld::poi_manager`.
+    pub(in crate::game) poi: super::village::poi::PoiLevel,
     /// Positions a portal search loads only to read their portal blocks, in request order
     /// (M12 Q2).
     probes: VecDeque<ChunkPos>,
@@ -220,6 +223,7 @@ impl ChunkManager {
             travel_tickets: tickets::TimedTickets::default(),
             spawn_tickets: tickets::TimedTickets::default(),
             portals: super::portal::PortalIndex::default(),
+            poi: super::village::poi::PoiLevel::new(),
             probes: VecDeque::new(),
             generation_pool: None,
             debug: None,
@@ -283,6 +287,26 @@ impl ChunkManager {
     /// Takes the lifecycle transitions queued since the last call, in order (step 5b).
     pub fn take_transitions(&mut self) -> Vec<ChunkTransition> {
         std::mem::take(&mut self.transitions)
+    }
+
+    /// M11e BR: reconciles a chunk that became `Ready` (FULL) with the level's POI index
+    /// (`PoiManager.checkConsistencyWithBlocks` for every section).
+    pub fn reconcile_poi(&mut self, pos: ChunkPos) {
+        let Some(chunk) = self.holders.get(&pos).and_then(ChunkHolder::chunk) else {
+            return;
+        };
+        self.poi.on_chunk_ready(chunk);
+    }
+
+    /// M11e BR: a chunk's stored POI sections arrived from storage. A chunk already `Ready`
+    /// reconciles again, so an invalid stored section is rebuilt from its blocks with its
+    /// tickets kept.
+    pub fn on_poi_loaded(&mut self, pos: ChunkPos, result: plank_ports::PoiLoadResult) {
+        let key = self.key(pos);
+        self.poi.on_poi_loaded(key, result);
+        if self.is_ready(pos) {
+            self.reconcile_poi(pos);
+        }
     }
 
     /// Queues a lifecycle transition for step 5b.
@@ -712,14 +736,17 @@ impl ChunkManager {
             if let Some(HolderState::Ready { chunk, intent, .. }) =
                 self.holders.get_mut(pos).map(|h| &mut h.state)
             {
+                let key = ChunkKey::new(level, *pos);
                 ctx.storage.save_chunk(
-                    ChunkKey::new(level, *pos),
+                    key,
                     ChunkSave {
                         chunk: chunk.clone(),
                         game_time: ctx.game_time,
                         intent: *intent,
                     },
                 );
+                // M11e BR: the chunk's dirty POI sections are stored with it.
+                self.poi.save_poi(ctx.storage, key);
                 chunk.mark_saved_at(ctx.game_time);
             }
         }
@@ -735,6 +762,10 @@ impl ChunkManager {
         all.sort_unstable();
         for pos in all {
             self.save_entities(pos, ctx);
+            // M11e BR: every chunk's dirty POI sections are flushed too (the chunk itself
+            // may be clean while a bed ticket changed).
+            let key = self.key(pos);
+            self.poi.save_poi(ctx.storage, key);
             if let Some(slot) = self.holders.get_mut(&pos).and_then(|h| h.entities.as_mut()) {
                 slot.writable = false;
             }
@@ -755,16 +786,18 @@ impl ChunkManager {
     }
 
     /// Hands a `Ready` state's chunk to storage (callers checked [`needs_save`]).
-    fn save_moved(&self, pos: ChunkPos, state: HolderState, ctx: &ChunkCtx<'_>) {
+    fn save_moved(&mut self, pos: ChunkPos, state: HolderState, ctx: &ChunkCtx<'_>) {
         if let HolderState::Ready { chunk, intent, .. } = state {
+            let key = self.key(pos);
             ctx.storage.save_chunk(
-                self.key(pos),
+                key,
                 ChunkSave {
                     chunk,
                     game_time: ctx.game_time,
                     intent,
                 },
             );
+            self.poi.save_poi(ctx.storage, key);
         }
     }
 

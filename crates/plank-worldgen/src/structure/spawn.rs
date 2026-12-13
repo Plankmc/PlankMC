@@ -1598,9 +1598,9 @@ mod tests {
                 Some(decoded.mob.equipment.get(EquipmentSlot::Head).item().name()),
                 head.string("id")
             );
-            // A kind Plank does not simulate stays stored as generated.
+            // The villager is simulated since M11e: a generated one decodes into a runtime record.
             let villager = mob(level, "minecraft:villager", 1, Place::Elsewhere);
-            assert!(matches!(decode(&villager), Decoded::Opaque(stored) if stored == villager));
+            assert!(matches!(decode(&villager), Decoded::Record(_)));
         });
     }
 

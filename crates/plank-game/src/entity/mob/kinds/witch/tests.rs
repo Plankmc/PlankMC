@@ -88,8 +88,7 @@ fn goals_in_insertion_order() {
     );
 }
 
-/// The patrol and raid keys round-trip (`patrol_target` only when set); `RaidId` stays an
-/// unknown key.
+/// The patrol and raid keys round-trip (`patrol_target` and `RaidId` only when set).
 #[test]
 fn raider_codec() {
     let mut h = harness();
@@ -100,17 +99,18 @@ fn raider_codec() {
             patrolling: true,
             wave: 4,
             can_join_raid: true,
+            raid: Some(7),
         };
     }
     let entity = h.world.context_ref().entities.get(h.id).unwrap().clone();
-    let mut stored = encode(&entity).unwrap();
+    let stored = encode(&entity).unwrap();
     assert_eq!(
         stored.get("patrol_target"),
         Some(&Tag::IntArray(vec![1, 2, 3]))
     );
     assert_eq!(stored.int("Wave"), Some(4));
     assert_eq!(stored.boolean("CanJoinRaid"), Some(true));
-    stored.insert("RaidId", 7_i32);
+    assert_eq!(stored.int("RaidId"), Some(7));
     let Decoded::Record(loaded) = decode_with(&stored, &mut JavaRandom::new(0)) else {
         panic!("a witch decodes into a record");
     };
@@ -123,6 +123,7 @@ fn raider_codec() {
     assert_eq!(witch.raider.patrol_target, Some(BlockPos::new(1, 2, 3)));
     assert!(witch.raider.patrolling);
     assert_eq!(witch.raider.wave, 4);
+    assert_eq!(witch.raider.raid, Some(7));
     assert_eq!(encode(&loaded).unwrap().int("RaidId"), Some(7));
 
     let fresh = harness();

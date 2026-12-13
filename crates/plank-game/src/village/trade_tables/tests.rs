@@ -1,0 +1,640 @@
+//! Tests for the TR trade tables and offer generation (M11e TR).
+//!
+//! `m11e_tr_trade_digest` replays the 300 oracle cases of `m11e_trade.digest` (15 registered
+//! professions x 5 levels x 4 seeds) and compares the canonical line's hash. The other tests
+//! pin the data shape, the codec round trip, pricing and the Paper hooks.
+
+use std::fmt::Write as _;
+
+use plank_items::{ComponentType, ComponentValue, ItemId, ItemStack};
+use sha2::{Digest, Sha256};
+
+use super::data::{TagRegistry, TagSet, decode as decode_data, trade_data};
+use super::generate::{MerchantInfo, add_offers_from, create_offer};
+use crate::hooks::recording::Call;
+use crate::hooks::recording::{Answer, RecordingHooks};
+use crate::hooks::{HookId, NoHooks, Scope, VillagerReplenishTrade};
+use crate::loot::random::{LegacyRandom, RandomSource, Xoroshiro};
+use crate::village::offers::{ItemCost, MerchantOffers, Offer};
+
+const SCOPE: Scope = Scope::level("minecraft:overworld");
+
+/// The digest, embedded: header comments then `<profession> <level> seed=<seed> <hash>`.
+const TRADE_DIGEST: &str = include_str!("../../entity/ai/testdata/m11e_trade.digest");
+
+fn info() -> MerchantInfo<'static> {
+    MerchantInfo {
+        entity: 1,
+        profession: 0,
+        level: 1,
+        villager_type: "minecraft:plains",
+    }
+}
+
+fn sha16(text: &str) -> String {
+    let digest = Sha256::digest(text.as_bytes());
+    let mut out = String::new();
+    for byte in &digest[..8] {
+        use std::fmt::Write;
+        let _ = write!(out, "{byte:02x}");
+    }
+    out
+}
+
+/// `Long.toHexString`: unsigned, lowercase, no padding.
+fn hex(value: i64) -> String {
+    format!("{:x}", value.cast_unsigned())
+}
+
+/// `MobSupport.canon`: compounds with sorted keys, lists in order, scalars as vanilla
+/// `Tag.toString`.
+fn canonical(tag: &plank_nbt::Tag) -> String {
+    use plank_nbt::Tag;
+    match tag {
+        Tag::Compound(compound) => {
+            let mut keys: Vec<&str> = compound.iter().map(|(key, _)| key).collect();
+            keys.sort_unstable();
+            let entries: Vec<String> = keys
+                .into_iter()
+                .filter_map(|key| {
+                    compound
+                        .get(key)
+                        .map(|value| format!("{key}:{}", canonical(value)))
+                })
+                .collect();
+            format!("{{{}}}", entries.join(","))
+        }
+        Tag::List(list) => {
+            let items: Vec<String> = list.iter().map(canonical).collect();
+            format!("[{}]", items.join(","))
+        }
+        Tag::Byte(value) => format!("{value}b"),
+        Tag::Short(value) => format!("{value}s"),
+        Tag::Int(value) => format!("{value}"),
+        Tag::Long(value) => format!("{value}L"),
+        Tag::Float(value) => format!("{}f", java_float(*value)),
+        Tag::Double(value) => format!("{}d", java_float_value(*value)),
+        Tag::String(value) => {
+            format!("\"{}\"", value.replace('\\', "\\\\").replace('"', "\\\""))
+        }
+        Tag::ByteArray(values) => {
+            let items: Vec<String> = values.iter().map(|value| format!("{value}b")).collect();
+            format!("[B;{}]", items.join(","))
+        }
+        Tag::IntArray(values) => {
+            let items: Vec<String> = values.iter().map(|value| format!("{value}")).collect();
+            format!("[I;{}]", items.join(","))
+        }
+        Tag::LongArray(values) => {
+            let items: Vec<String> = values.iter().map(|value| format!("{value}L")).collect();
+            format!("[L;{}]", items.join(","))
+        }
+    }
+}
+
+/// `Float.toString`: the shortest round-tripping digits, plain between 1e-3 and 1e7,
+/// computerized scientific notation otherwise, always with a fractional digit.
+fn java_float(value: f32) -> String {
+    if value.is_nan() {
+        return "NaN".to_owned();
+    }
+    if value.is_infinite() {
+        return if value < 0.0 { "-Infinity" } else { "Infinity" }.to_owned();
+    }
+    if value == 0.0 {
+        return if value.is_sign_negative() {
+            "-0.0"
+        } else {
+            "0.0"
+        }
+        .to_owned();
+    }
+    let text = format!("{value}");
+    let (sign, rest) = match text.strip_prefix('-') {
+        Some(rest) => ("-", rest),
+        None => ("", text.as_str()),
+    };
+    let (mantissa, exponent) = match rest.split_once(['e', 'E']) {
+        Some((mantissa, exponent)) => (mantissa, exponent.parse::<i32>().unwrap_or(0)),
+        None => (rest, 0),
+    };
+    let (int_part, frac_part) = match mantissa.split_once('.') {
+        Some((int_part, frac_part)) => (int_part, frac_part),
+        None => (mantissa, ""),
+    };
+    let mut digits = format!("{int_part}{frac_part}");
+    let mut point = i32::try_from(int_part.len()).unwrap_or(0) + exponent;
+    let leading = digits.chars().take_while(|digit| *digit == '0').count();
+    digits.drain(..leading);
+    point -= i32::try_from(leading).unwrap_or(0);
+    while digits.ends_with('0') {
+        digits.pop();
+    }
+    if digits.is_empty() {
+        return format!("{sign}0.0");
+    }
+    let scientific = point - 1;
+    if (-3..7).contains(&scientific) {
+        if point <= 0 {
+            format!(
+                "{sign}0.{}{}",
+                "0".repeat(usize::try_from(-point).unwrap_or(0)),
+                digits
+            )
+        } else if usize::try_from(point).unwrap_or(0) >= digits.len() {
+            format!(
+                "{sign}{}{}.0",
+                digits,
+                "0".repeat(usize::try_from(point).unwrap_or(0) - digits.len())
+            )
+        } else {
+            let point = usize::try_from(point).unwrap_or(0);
+            format!("{sign}{}.{}", &digits[..point], &digits[point..])
+        }
+    } else {
+        let mantissa = if digits.len() > 1 {
+            format!("{}.{}", &digits[..1], &digits[1..])
+        } else {
+            format!("{digits}.0")
+        };
+        format!("{sign}{mantissa}E{scientific}")
+    }
+}
+
+/// `Double.toString` for the values the digest could hold (no double appears today).
+#[allow(clippy::float_cmp, reason = "the comparison is an exact round trip")]
+fn java_float_value(value: f64) -> String {
+    #[allow(clippy::cast_possible_truncation, reason = "a digest value is a float")]
+    let narrowed = value as f32;
+    if f64::from(narrowed) == value {
+        java_float(narrowed)
+    } else {
+        let text = format!("{value}");
+        if text.contains('.') {
+            text
+        } else {
+            format!("{text}.0")
+        }
+    }
+}
+
+/// The G line of one digest case.
+fn trade_line(profession: &str, level: i32, seed: i64) -> String {
+    let data = trade_data();
+    let (set, stream, offers, after) = match data.profession_trade_set(profession, level) {
+        None => {
+            let mut random = LegacyRandom::new(seed);
+            let after = random.next_long();
+            ("-".to_owned(), "level".to_owned(), Vec::new(), after)
+        }
+        Some(set_id) => {
+            let set = data.trade_set(set_id);
+            let sequence = set.and_then(|set| set.random_sequence.clone());
+            let stream = sequence.unwrap_or_else(|| "level".to_owned());
+            let mut random = Xoroshiro::new(seed);
+            let mut merchant = info();
+            merchant.level = level;
+            let offers = add_offers_from(data, set_id, &merchant, &mut random, &NoHooks, SCOPE);
+            let after = random.next_long();
+            (set_id.to_owned(), stream, offers, after)
+        }
+    };
+    let mut line = format!(
+        "G {profession} {level} seed={seed} set={set} stream={stream} injectedSeed={seed} offers={} data=",
+        offers.len()
+    );
+    for (index, offer) in offers.iter().enumerate() {
+        if index > 0 {
+            line.push(';');
+        }
+        line.push_str(&canonical(&plank_nbt::Tag::Compound(
+            offer.to_nbt().expect("the offer encodes"),
+        )));
+    }
+    let _ = write!(line, " after={}", hex(after));
+    line
+}
+
+#[test]
+fn m11e_tr_trade_digest() {
+    let mut checked = 0;
+    for entry in TRADE_DIGEST.lines() {
+        if entry.starts_with('#') || entry.trim().is_empty() {
+            continue;
+        }
+        let mut parts = entry.split(' ');
+        assert_eq!(parts.next(), Some("G"), "{entry}");
+        let profession = parts.next().unwrap_or("");
+        let level: i32 = parts.next().unwrap_or("0").parse().unwrap_or(0);
+        let seed: i64 = parts
+            .next()
+            .unwrap_or("seed=0")
+            .trim_start_matches("seed=")
+            .parse()
+            .unwrap_or(0);
+        let expected = parts.next().unwrap_or("");
+        let line = trade_line(profession, level, seed);
+        assert_eq!(
+            sha16(&line),
+            expected,
+            "{profession} {level} seed={seed}:\n{line}"
+        );
+        checked += 1;
+    }
+    assert_eq!(checked, 300, "every digest case is replayed");
+}
+
+#[test]
+fn m11e_tr_data_shape() {
+    let data = trade_data();
+    assert_eq!(data.trades(), 391);
+    assert_eq!(data.sets(), 68);
+    for profession in [
+        "armorer",
+        "butcher",
+        "cartographer",
+        "cleric",
+        "farmer",
+        "fisherman",
+        "fletcher",
+        "leatherworker",
+        "librarian",
+        "mason",
+        "shepherd",
+        "toolsmith",
+        "weaponsmith",
+    ] {
+        for level in 1..=5 {
+            let set = data
+                .profession_trade_set(profession, level)
+                .unwrap_or_else(|| panic!("{profession} has no level {level}"));
+            let pool = data.trade_set(set).expect("a known set");
+            assert!(!pool.trades.names().is_empty(), "{set} has an empty pool");
+            for id in pool.trades.names() {
+                assert!(data.trade(id).is_some(), "{set} names unknown trade {id}");
+            }
+        }
+    }
+    assert!(data.profession_trade_set("none", 1).is_none());
+    assert!(data.profession_trade_set("nitwit", 5).is_none());
+    for set in data.wandering_trader_trade_sets() {
+        assert!(data.trade_set(set).is_some(), "{set}");
+    }
+    // Nested tags expand in file order: the smith tags start with the common smith pool.
+    let armorer = data.tag_contents("minecraft:armorer/level_1");
+    assert!(armorer.len() > 4);
+    assert!(armorer.contains(&"minecraft:armorer/1/emerald_iron_boots"));
+}
+
+#[test]
+fn m11e_tr_offer_codec_round_trips() {
+    let mut random = Xoroshiro::new(7);
+    let offers = add_offers_from(
+        trade_data(),
+        "minecraft:librarian/level_1",
+        &info(),
+        &mut random,
+        &NoHooks,
+        SCOPE,
+    );
+    assert!(!offers.is_empty());
+    for offer in &offers {
+        let compound = offer.to_nbt().expect("the offer encodes");
+        let decoded = Offer::from_nbt(&compound).expect("the offer decodes");
+        assert_eq!(&decoded, offer);
+    }
+    let mut stored = plank_nbt::Compound::new();
+    let mut offers_nbt = plank_nbt::Compound::new();
+    offers_nbt.insert("PaperFuture", "kept");
+    let recipes: Vec<plank_nbt::Tag> = offers
+        .iter()
+        .map(|offer| plank_nbt::Tag::Compound(offer.to_nbt().expect("the offer encodes")))
+        .collect();
+    offers_nbt.insert("Recipes", plank_nbt::Tag::List(recipes));
+    stored.insert("Offers", offers_nbt);
+    let merchant = MerchantOffers::from_nbt(&stored).expect("the Offers key");
+    assert_eq!(merchant.len(), offers.len());
+    let mut written = plank_nbt::Compound::new();
+    merchant.write(&mut written);
+    let written_offers = written.compound("Offers").expect("the Offers key");
+    assert_eq!(written_offers.string("PaperFuture"), Some("kept"));
+    let reread = MerchantOffers::from_nbt(&written).expect("the Offers key");
+    assert_eq!(reread.recipes(), merchant.recipes());
+    // An empty list writes no Recipes key.
+    let empty_merchant = MerchantOffers::new();
+    let mut empty = plank_nbt::Compound::new();
+    empty_merchant.write(&mut empty);
+    let offers_key = empty.compound("Offers").expect("the Offers key");
+    assert!(!offers_key.contains_key("Recipes"));
+}
+
+#[test]
+fn m11e_tr_modified_price_and_uses() {
+    let buy = ItemCost::simple(ItemId::from_name("minecraft:emerald").unwrap(), 10);
+    let mut offer = Offer::new(
+        buy,
+        None,
+        ItemStack::of(ItemId::from_name("minecraft:bread").unwrap(), 1),
+        12,
+        1,
+        0.05,
+    );
+    assert_eq!(offer.modified_cost_count(&offer.base_cost_a), 10);
+    offer.demand = 4;
+    // floor(10 * 4 * 0.05) = 2.
+    assert_eq!(offer.modified_cost_count(&offer.base_cost_a), 12);
+    offer.special_price_diff = -3;
+    assert_eq!(offer.modified_cost_count(&offer.base_cost_a), 9);
+    // The clamp keeps at least one...
+    offer.special_price_diff = -100;
+    assert_eq!(offer.modified_cost_count(&offer.base_cost_a), 1);
+    // ...and at most a stack.
+    offer.special_price_diff = 100;
+    assert_eq!(
+        offer.modified_cost_count(&offer.base_cost_a),
+        offer.base_cost_a.stack.max_stack_size()
+    );
+    // Demand: uses - (maxUses - uses).
+    offer.demand = 0;
+    offer.uses = 5;
+    offer.update_demand();
+    assert_eq!(offer.demand, 5 - (12 - 5));
+    assert!(offer.needs_restock());
+    assert!(!offer.is_out_of_stock());
+    offer.uses = 12;
+    assert!(offer.is_out_of_stock());
+    offer.reset_uses();
+    assert_eq!(offer.uses, 0);
+}
+
+#[test]
+fn m11e_tr_acquire_hook_cancels_without_extra_draws() {
+    let data = trade_data();
+    let set = "minecraft:armorer/level_1";
+    let mut plain = Xoroshiro::new(3);
+    let allowed = add_offers_from(data, set, &info(), &mut plain, &NoHooks, SCOPE);
+    let plain_after = plain.next_long();
+
+    let hooks = RecordingHooks::new();
+    hooks.answer(HookId::VillagerAcquireTrade, Answer::Cancel);
+    let mut cancelled = Xoroshiro::new(3);
+    let dropped = add_offers_from(data, set, &info(), &mut cancelled, &hooks, SCOPE);
+    let cancelled_after = cancelled.next_long();
+
+    assert!(dropped.is_empty(), "every acquired offer was cancelled");
+    assert_eq!(plain_after, cancelled_after, "a cancel draws nothing extra");
+    assert!(!allowed.is_empty());
+    let calls = hooks.calls_of(HookId::VillagerAcquireTrade);
+    assert_eq!(calls.len(), allowed.len());
+    let pool_len = data.trade_set(set).expect("the set").trades.names().len();
+    match calls[0].clone() {
+        Call::VillagerAcquireTrade(scope, event) => {
+            assert_eq!(scope, SCOPE);
+            assert_eq!(event.villager, 1);
+            assert_eq!(event.profession, 0);
+            assert_eq!(event.level, 1);
+            assert!((0..i32::try_from(pool_len).unwrap()).contains(&event.trade));
+        }
+        other => panic!("unexpected call {other:?}"),
+    }
+}
+
+#[test]
+fn m11e_tr_restock_hook() {
+    let buy = ItemCost::simple(ItemId::from_name("minecraft:emerald").unwrap(), 1);
+    let result = ItemStack::of(ItemId::from_name("minecraft:bread").unwrap(), 1);
+    let mut offers = MerchantOffers::new();
+    offers.push(Offer::new(buy, None, result, 12, 1, 0.0));
+    for inner in offers.offers_mut() {
+        inner.uses = 7;
+    }
+
+    let hooks = RecordingHooks::new();
+    hooks.answer(HookId::VillagerReplenishTrade, Answer::Cancel);
+    offers.restock(&hooks, SCOPE, 4);
+    assert_eq!(offers.offers().next().map(|offer| offer.uses), Some(7));
+    let calls = hooks.calls_of(HookId::VillagerReplenishTrade);
+    assert_eq!(calls.len(), 1);
+    match calls[0].clone() {
+        Call::VillagerReplenishTrade(scope, event) => {
+            assert_eq!(scope, SCOPE);
+            assert_eq!(
+                event,
+                VillagerReplenishTrade {
+                    villager: 4,
+                    offer: 0,
+                    uses: 7,
+                }
+            );
+        }
+        other => panic!("unexpected call {other:?}"),
+    }
+
+    offers.restock(&NoHooks, SCOPE, 4);
+    assert_eq!(offers.offers().next().map(|offer| offer.uses), Some(0));
+}
+
+#[test]
+fn m11e_tr_wandering_trader_sets_generate() {
+    let data = trade_data();
+    for seed in 0..4 {
+        let mut total = 0;
+        for set_id in data.wandering_trader_trade_sets() {
+            let set = data.trade_set(set_id).expect("a wandering trader set");
+            let mut probe = Xoroshiro::new(seed);
+            let amount = set.amount.get(&mut probe);
+            let mut random = Xoroshiro::new(seed);
+            let offers = add_offers_from(data, set_id, &info(), &mut random, &NoHooks, SCOPE);
+            assert_eq!(
+                i32::try_from(offers.len()).unwrap(),
+                amount,
+                "{set_id} seed {seed} generates every offer"
+            );
+            total += offers.len();
+        }
+        assert!(total > 0, "seed {seed} generated no offer");
+    }
+}
+
+#[test]
+fn m11e_tr_empty_pool_and_failed_offers() {
+    // A small synthetic document: an empty pool and a pool whose only trade is discarded.
+    let json = r##"{
+        "tags": {
+            "minecraft:synthetic/empty": [],
+            "minecraft:synthetic/discard": ["minecraft:synthetic/trade_discard"]
+        },
+        "trade_sets": {
+            "minecraft:synthetic/empty": {"amount": 3, "trades": "#minecraft:synthetic/empty", "random_sequence": "minecraft:synthetic/empty"},
+            "minecraft:synthetic/discard": {"amount": 3, "trades": "#minecraft:synthetic/discard", "random_sequence": "minecraft:synthetic/discard"}
+        },
+        "trades": {
+            "minecraft:synthetic/trade_discard": {
+                "wants": {"id": "minecraft:emerald"},
+                "gives": {"id": "minecraft:bread"},
+                "given_item_modifier": {"type": "minecraft:filtered", "item_filter": {"items": "minecraft:stone"}, "on_fail": {"type": "minecraft:discard"}}
+            }
+        }
+    }"##;
+    let data = decode_data(json).expect("the synthetic data decodes");
+    let mut empty = Xoroshiro::new(0);
+    assert!(
+        add_offers_from(
+            &data,
+            "minecraft:synthetic/empty",
+            &info(),
+            &mut empty,
+            &NoHooks,
+            SCOPE
+        )
+        .is_empty()
+    );
+    // No member, no draw beyond the amount (a constant).
+    assert_eq!(empty.next_long(), Xoroshiro::new(0).next_long());
+    let mut discard = Xoroshiro::new(0);
+    assert!(
+        add_offers_from(
+            &data,
+            "minecraft:synthetic/discard",
+            &info(),
+            &mut discard,
+            &NoHooks,
+            SCOPE
+        )
+        .is_empty()
+    );
+    // One index draw, then the trade's discard; the pool empties after one round.
+    let mut expected = Xoroshiro::new(0);
+    expected.next_int_bounded(1);
+    assert_eq!(discard.next_long(), expected.next_long());
+}
+
+#[test]
+fn m11e_tr_unknown_tag_resolves_empty() {
+    let set = TagSet::decode(
+        &serde_json::json!("#minecraft:not_a_villager_trade_tag"),
+        TagRegistry::VillagerTrade,
+    )
+    .expect("a tag");
+    assert!(set.names().is_empty());
+}
+
+fn item(name: &str) -> ItemId {
+    ItemId::from_name(name).unwrap()
+}
+
+#[test]
+fn m11e_tr_allow_duplicates_draws_one_index_per_round() {
+    let json = r##"{
+        "tags": {"minecraft:synthetic/dup": ["minecraft:synthetic/trade_one"]},
+        "trade_sets": {"minecraft:synthetic/dup": {"amount": 3, "trades": "#minecraft:synthetic/dup", "allow_duplicates": true}},
+        "trades": {"minecraft:synthetic/trade_one": {"wants": {"id": "minecraft:emerald"}, "gives": {"id": "minecraft:bread"}}}
+    }"##;
+    let data = decode_data(json).expect("the synthetic data decodes");
+    let mut random = Xoroshiro::new(5);
+    let offers = add_offers_from(
+        &data,
+        "minecraft:synthetic/dup",
+        &info(),
+        &mut random,
+        &NoHooks,
+        SCOPE,
+    );
+    assert_eq!(offers.len(), 3, "the same trade is offered three times");
+    let mut expected = Xoroshiro::new(5);
+    for _ in 0..3 {
+        expected.next_int_bounded(1);
+    }
+    assert_eq!(random.next_long(), expected.next_long());
+}
+
+#[test]
+fn m11e_tr_wants_components_round_trip() {
+    let data = trade_data();
+    let trade = data
+        .trade("minecraft:wandering_trader/water_bottle_emerald")
+        .expect("the water bottle trade");
+    let mut random = Xoroshiro::new(0);
+    let offer = create_offer(trade, &info(), &mut random).expect("the trade gives an offer");
+    assert!(
+        !offer.base_cost_a.components.is_empty(),
+        "the want keeps its potion component"
+    );
+    match offer.base_cost_a.stack.get(ComponentType::POTION_CONTENTS) {
+        Some(ComponentValue::PotionContents(contents)) => {
+            assert_eq!(
+                contents.potion.map(plank_items::registry::Ref::name),
+                Some("minecraft:water")
+            );
+        }
+        other => panic!("the cost has no potion contents: {other:?}"),
+    }
+    let decoded = Offer::from_nbt(&offer.to_nbt().expect("encodes")).expect("decodes");
+    assert_eq!(decoded, offer);
+}
+
+#[test]
+fn m11e_tr_merchant_predicate_selects_variant() {
+    let data = trade_data();
+    let trade = data
+        .trade("minecraft:cartographer/4/emerald_black_banner")
+        .expect("the black banner trade");
+    let mut plains = info();
+    plains.villager_type = "minecraft:plains";
+    let mut random = Xoroshiro::new(0);
+    assert!(create_offer(trade, &plains, &mut random).is_none());
+    let mut swamp = info();
+    swamp.villager_type = "minecraft:swamp";
+    let mut random = Xoroshiro::new(0);
+    assert!(create_offer(trade, &swamp, &mut random).is_some());
+}
+
+#[test]
+fn m11e_tr_exploration_map_is_a_hook() {
+    let json = r##"{
+        "tags": {"minecraft:synthetic/maps": ["minecraft:synthetic/trade_map"]},
+        "trade_sets": {"minecraft:synthetic/maps": {"amount": 1, "trades": "#minecraft:synthetic/maps"}},
+        "trades": {"minecraft:synthetic/trade_map": {
+            "wants": {"id": "minecraft:emerald"},
+            "gives": {"id": "minecraft:compass"},
+            "given_item_modifier": {"type": "minecraft:exploration_map", "destination": "#minecraft:on_jungle_pyramid_maps", "search_radius": 100}
+        }}
+    }"##;
+    let data = decode_data(json).expect("the synthetic data decodes");
+    let trade = data
+        .trade("minecraft:synthetic/trade_map")
+        .expect("the trade");
+    let mut random = Xoroshiro::new(0);
+    let offer = create_offer(trade, &info(), &mut random).expect("the trade gives an offer");
+    assert_eq!(offer.result.item(), item("minecraft:compass"));
+    assert!(
+        offer.result.patch().is_empty(),
+        "no structure located, no map component"
+    );
+}
+
+#[test]
+fn m11e_tr_satisfied_by_and_take() {
+    let offer = Offer::new(
+        ItemCost::simple(item("minecraft:emerald"), 2),
+        Some(ItemCost::simple(item("minecraft:book"), 1)),
+        ItemStack::of(item("minecraft:bread"), 1),
+        12,
+        1,
+        0.0,
+    );
+    let mut emeralds = ItemStack::of(item("minecraft:emerald"), 2);
+    let mut books = ItemStack::of(item("minecraft:book"), 1);
+    assert!(offer.satisfied_by(&emeralds, &books));
+    assert!(offer.take(&mut emeralds, &mut books));
+    assert!(emeralds.is_empty());
+    assert!(books.is_empty());
+    let mut one = ItemStack::of(item("minecraft:emerald"), 1);
+    let mut books = ItemStack::of(item("minecraft:book"), 1);
+    assert!(!offer.satisfied_by(&one, &books));
+    assert!(!offer.take(&mut one, &mut books));
+    assert_eq!(one.count(), 1);
+    // The second cost is required when the offer has one.
+    let emeralds = ItemStack::of(item("minecraft:emerald"), 2);
+    assert!(!offer.satisfied_by(&emeralds, &ItemStack::EMPTY));
+}

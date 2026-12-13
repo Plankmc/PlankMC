@@ -37,7 +37,7 @@ use plank_data::dimension::{DimensionType, dimension_type};
 use plank_data::shapes::Aabb;
 use plank_items::ItemStack;
 use plank_items::components::equippable::EquipmentSlot;
-use plank_types::{BlockPos, ChunkPos, GameMode, Vec3};
+use plank_types::{BlockPos, ChunkPos, GameMode, SectionPos, Vec3};
 use plank_world::light::{AreaChunk, LightArea, LightChunks, LightEngine, VanillaLightTable};
 use plank_world::{
     BlockEntity, BlockWrite, Chunk, ChunkLight, ContainerKind, LightLayer, LightNibble, LocalPos,
@@ -84,6 +84,16 @@ pub struct MemoryWorld {
     context: WorldContext,
     behaviour: &'static dyn BlockBehaviour,
     ticker_dispatch: Option<fn(&mut dyn BlockWorld, Ticker)>,
+    /// The point-of-interest index a test installs (M11e BJ, BR and BA), created on first
+    /// use by [`MemoryWorld::poi_mut`].
+    poi: Option<crate::village::poi::PoiManager>,
+    /// The raids saved data a test installs (M11e RV), absent by default; the transient
+    /// runtimes live in the world context ([`WorldContext::raids`]).
+    raids: Option<crate::village::raid_store::RaidsStore>,
+    /// Whether the raids were handed over for a raid tick and not yet given back.
+    raids_taken: bool,
+    /// Whether the raids asked to be saved ([`MemoryWorld::raids_dirty`]).
+    raids_dirty: bool,
     /// Game event deliveries routed to this world (M11c2 GE tests).
     game_event_deliveries: Vec<super::game_event::Delivery>,
     /// The game events posted to this world, for the emitters' tests (M11c2 GX).
@@ -120,9 +130,44 @@ impl MemoryWorld {
             context: WorldContext::default(),
             behaviour,
             ticker_dispatch: None,
+            poi: None,
+            raids: None,
+            raids_taken: false,
+            raids_dirty: false,
             game_event_deliveries: Vec::new(),
             game_event_records: Vec::new(),
         }
+    }
+
+    /// The points of interest, if a test created them ([`MemoryWorld::poi_mut`]).
+    pub fn poi(&self) -> Option<&crate::village::poi::PoiManager> {
+        self.poi.as_ref()
+    }
+
+    /// The points of interest, created empty on first use.
+    pub fn poi_mut(&mut self) -> &mut crate::village::poi::PoiManager {
+        self.poi
+            .get_or_insert_with(crate::village::poi::PoiManager::new)
+    }
+
+    /// The raids saved data, if a test installed it ([`MemoryWorld::set_raids`]).
+    pub fn raids(&self) -> Option<&crate::village::raid_store::RaidsStore> {
+        self.raids.as_ref()
+    }
+
+    /// The raids saved data, for change.
+    pub fn raids_mut(&mut self) -> Option<&mut crate::village::raid_store::RaidsStore> {
+        self.raids.as_mut()
+    }
+
+    /// Whether the raids marked themselves dirty (their saved data must be written).
+    pub fn raids_dirty(&self) -> bool {
+        self.raids_dirty
+    }
+
+    /// Installs the raids saved data (the transient runtimes stay in the world context).
+    pub fn set_raids(&mut self, raids: crate::village::raid_store::RaidsStore) {
+        self.raids = Some(raids);
     }
 
     /// Replaces the neighbour updater's cap (with a fresh updater).
@@ -259,6 +304,16 @@ impl MemoryWorld {
         self.context.entity_random = crate::util::java_random::JavaRandom::new(entity);
         self.context.random = crate::loot::random::LegacyRandom::new(level);
         self.context.shuffle_random = crate::util::java_random::JavaRandom::new(shuffle);
+    }
+
+    /// Adds a point of interest at `pos` (the villager POI sensor and behavior tests).
+    pub fn add_poi(&mut self, pos: BlockPos, kind: crate::village::poi::PoiKind) {
+        self.poi_mut().add(pos, kind);
+    }
+
+    /// Installs the level's point-of-interest index (M11e BR tests).
+    pub fn set_poi_manager(&mut self, poi: crate::village::poi::PoiManager) {
+        self.poi = Some(poi);
     }
 
     /// The players of the port (M10b B9).
@@ -1019,9 +1074,64 @@ fn local(coord: i32) -> usize {
     local
 }
 
+impl crate::village::raid_store::RaidLevel for MemoryWorld {
+    fn raids(&self) -> Option<&crate::village::raid_store::RaidsStore> {
+        self.raids.as_ref()
+    }
+
+    fn raids_mut(&mut self) -> Option<&mut crate::village::raid_store::RaidsStore> {
+        self.raids.as_mut()
+    }
+
+    fn mark_raids_dirty(&mut self) {
+        self.raids_dirty = true;
+    }
+
+    fn take_raids(&mut self) -> Option<crate::village::raid_store::RaidsStore> {
+        let store = self.raids.take();
+        self.raids_taken = store.is_some();
+        store
+    }
+
+    fn restore_raids(&mut self, store: crate::village::raid_store::RaidsStore) {
+        self.raids = Some(store);
+        self.raids_taken = false;
+    }
+}
+
 impl BlockWorld for MemoryWorld {
     fn as_dyn(&self) -> &dyn BlockWorld {
         self
+    }
+
+    fn poi_manager(&mut self) -> Option<&mut crate::village::poi::PoiManager> {
+        self.poi.as_mut()
+    }
+
+    fn raid_level(&mut self) -> Option<&mut dyn crate::village::raid_store::RaidLevel> {
+        if self.raids.is_none() && !self.raids_taken {
+            return None;
+        }
+        Some(self)
+    }
+
+    fn raid_store(&self) -> Option<&crate::village::raid_store::RaidsStore> {
+        self.raids.as_ref()
+    }
+
+    fn village_pois_in_range(&self, center: BlockPos, radius: i32) -> Vec<BlockPos> {
+        let Some(poi) = self.poi.as_ref() else {
+            return Vec::new();
+        };
+        poi.get_in_range(
+            crate::village::poi::PoiKind::is_village,
+            center,
+            radius,
+            crate::village::poi::Occupancy::IsOccupied,
+        )
+        .into_iter()
+        .map(crate::village::poi::PoiRecord::pos)
+        .collect()
     }
 
     fn as_dyn_mut(&mut self) -> &mut dyn BlockWorld {
@@ -1044,6 +1154,53 @@ impl BlockWorld for MemoryWorld {
         self.chunks
             .get(&pos.chunk())
             .map_or(0, |c| c.block(local(pos.x), pos.y, local(pos.z)))
+    }
+
+    fn poi_type(&self, pos: BlockPos) -> Option<crate::village::poi::PoiKind> {
+        self.poi.as_ref()?.get_type(pos)
+    }
+
+    fn poi_find_all_with_type(
+        &self,
+        kind: crate::village::poi::PoiKind,
+        filter: &mut dyn FnMut(BlockPos) -> bool,
+        center: BlockPos,
+        radius: i32,
+        occupancy: crate::village::poi::Occupancy,
+    ) -> Vec<BlockPos> {
+        let Some(poi) = self.poi.as_ref() else {
+            return Vec::new();
+        };
+        // The manager's scan order, then the caller's filter (which only rejects positions).
+        poi.get_in_range(|k| k == kind, center, radius, occupancy)
+            .into_iter()
+            .map(crate::village::poi::PoiRecord::pos)
+            .filter(|&pos| filter(pos))
+            .collect()
+    }
+
+    fn poi_find_closest(
+        &self,
+        kind: crate::village::poi::PoiKind,
+        center: BlockPos,
+        radius: i32,
+        occupancy: crate::village::poi::Occupancy,
+    ) -> Option<BlockPos> {
+        self.poi
+            .as_ref()?
+            .find_closest(|k| k == kind, center, radius, occupancy)
+    }
+
+    fn poi_sections_to_village(&self, pos: SectionPos) -> i32 {
+        self.poi
+            .as_ref()
+            .map_or(crate::village::poi::MAX_VILLAGE_DISTANCE + 1, |poi| {
+                poi.sections_to_village(pos)
+            })
+    }
+
+    fn poi_release(&mut self, pos: BlockPos, entity: i32) -> Option<bool> {
+        self.poi.as_mut()?.release(pos, entity)
     }
 
     fn for_each_state(&self, min: BlockPos, max: BlockPos, visit: &mut dyn FnMut(BlockPos, u16)) {

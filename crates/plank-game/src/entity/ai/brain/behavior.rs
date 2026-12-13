@@ -149,6 +149,8 @@ pub enum BehaviorKind {
     LongJumpToPreferredBlock(behaviors::frog::LongJumpToPreferredBlock),
     /// `ShootTongue` (M11d FR).
     ShootTongue(behaviors::frog::ShootTongue),
+    /// Reserved, neutral M11e villager timed behavior.
+    Villager(behaviors::villager::VillagerBehavior),
     /// `PlayDead` (M11d AX).
     AxolotlPlayDead(crate::entity::mob::kinds::axolotl::ai::PlayDead),
     /// `SnifferAi.Searching` (M11d SN).
@@ -186,6 +188,8 @@ pub enum BehaviorKind {
 /// The one-shots (BH's generic ones, then CC's).
 #[derive(Debug, Clone, PartialEq)]
 pub enum OneShotKind {
+    /// Reserved, neutral M11e villager behavior.
+    Villager(behaviors::villager::VillagerBehavior),
     /// `SetEntityLookTargetSometimes`.
     SetEntityLookTargetSometimes(behaviors::look::SetEntityLookTargetSometimes),
     /// `BabyFollowAdult`.
@@ -306,6 +310,7 @@ impl BehaviorKind {
             Self::LongJumpMidJump(_) => "LongJumpMidJump",
             Self::LongJumpToPreferredBlock(_) => "LongJumpToPreferredBlock",
             Self::ShootTongue(_) => "ShootTongue",
+            Self::Villager(kind) => kind.name(),
             Self::AxolotlPlayDead(_) => "PlayDead",
             Self::SnifferSearching(_) => "Searching",
             Self::SnifferDigging(_) => "Digging",
@@ -349,6 +354,7 @@ impl BehaviorKind {
             Self::LongJumpMidJump(b) => b.entry_condition(),
             Self::LongJumpToPreferredBlock(b) => b.entry_condition(),
             Self::ShootTongue(b) => b.entry_condition(),
+            Self::Villager(kind) => kind.entry_condition(),
             Self::AxolotlPlayDead(b) => b.entry_condition(),
             Self::SnifferSearching(b) => b.entry_condition(),
             Self::SnifferDigging(b) => b.entry_condition(),
@@ -396,6 +402,7 @@ impl BehaviorKind {
             Self::LongJumpMidJump(b) => b.check_extra_start_conditions(cx, memories),
             Self::LongJumpToPreferredBlock(b) => b.check_extra_start_conditions(cx, memories),
             Self::ShootTongue(b) => b.check_extra_start_conditions(cx, memories),
+            Self::Villager(kind) => kind.check_extra(cx, memories),
             Self::AxolotlPlayDead(b) => b.check_extra_start_conditions(cx, memories),
             Self::SnifferSearching(b) => b.check_extra_start_conditions(cx, memories),
             Self::SnifferDigging(b) => b.check_extra_start_conditions(cx, memories),
@@ -439,6 +446,7 @@ impl BehaviorKind {
             Self::LongJumpMidJump(b) => b.start(cx, memories, time),
             Self::LongJumpToPreferredBlock(b) => b.start(cx, memories, time),
             Self::ShootTongue(b) => b.start(cx, memories, time),
+            Self::Villager(kind) => kind.start(cx, memories, time),
             Self::AxolotlPlayDead(b) => b.start(cx, memories, time),
             Self::SnifferSearching(b) => b.start(cx, memories, time),
             Self::SnifferDigging(b) => b.start(cx, memories, time),
@@ -487,6 +495,7 @@ impl BehaviorKind {
             Self::LongJumpMidJump(b) => b.can_still_use(cx, memories, time),
             Self::LongJumpToPreferredBlock(b) => b.can_still_use(cx, memories, time),
             Self::ShootTongue(b) => b.can_still_use(cx, memories, time),
+            Self::Villager(kind) => kind.can_still_use(cx, memories, time),
             Self::AxolotlPlayDead(b) => b.can_still_use(cx, memories, time),
             Self::SnifferSearching(b) => b.can_still_use(cx, memories, time),
             Self::SnifferDigging(b) => b.can_still_use(cx, memories, time),
@@ -530,6 +539,7 @@ impl BehaviorKind {
             Self::LongJumpMidJump(b) => b.tick(cx, memories, time),
             Self::LongJumpToPreferredBlock(b) => b.tick(cx, memories, time),
             Self::ShootTongue(b) => b.tick(cx, memories, time),
+            Self::Villager(kind) => kind.tick(cx, memories, time),
             Self::AxolotlPlayDead(b) => b.tick(cx, memories, time),
             Self::SnifferSearching(b) => b.tick(cx, memories, time),
             Self::SnifferDigging(b) => b.tick(cx, memories, time),
@@ -573,6 +583,7 @@ impl BehaviorKind {
             Self::LongJumpMidJump(b) => b.stop(cx, memories, time),
             Self::LongJumpToPreferredBlock(b) => b.stop(cx, memories, time),
             Self::ShootTongue(b) => b.stop(cx, memories, time),
+            Self::Villager(kind) => kind.stop(cx, memories, time),
             Self::AxolotlPlayDead(b) => b.stop(cx, memories, time),
             Self::SnifferSearching(b) => b.stop(cx, memories, time),
             Self::SnifferDigging(b) => b.stop(cx, memories, time),
@@ -602,6 +613,7 @@ impl OneShotKind {
     /// The vanilla class name (trace lines and tests).
     pub fn java_name(&self) -> &'static str {
         match self {
+            Self::Villager(kind) => kind.name(),
             Self::SetEntityLookTargetSometimes(_) => "SetEntityLookTargetSometimes",
             Self::BabyFollowAdult(_) => "BabyFollowAdult",
             Self::RandomStroll(_) => "RandomStroll",
@@ -655,6 +667,7 @@ impl OneShotKind {
     /// `trigger`: whether the one-shot ran.
     pub fn trigger(&mut self, cx: &mut AiCx<'_, '_>, memories: &mut Memories, time: i64) -> bool {
         match self {
+            Self::Villager(kind) => kind.trigger(cx, memories, time),
             Self::SetEntityLookTargetSometimes(b) => b.trigger(cx, memories, time),
             Self::BabyFollowAdult(b) => b.trigger(cx, memories, time),
             Self::RandomStroll(b) => b.trigger(cx, memories, time),
@@ -720,6 +733,10 @@ impl OneShotKind {
     /// behaviors whose memories are parameters register their own.
     pub fn required_memories(&self, register: &mut dyn FnMut(MemoryId)) {
         match self {
+            Self::Villager(kind) => kind.required_memories(register),
+            Self::InteractWith(b) => b.register(register),
+            Self::StrollToPoi(b) => b.register(register),
+            Self::StrollAroundPoi(b) => b.register(register),
             Self::SetWalkTargetAwayFrom(b) => b.register(register),
             Self::EraseMemoryIf(b) => b.register(register),
             Self::CopyMemoryWithExpiry(b) => b.register(register),
@@ -772,12 +789,14 @@ impl OneShotKind {
             Self::StopAttackingIfTargetInvalid(_) => behaviors::combat::StopAttackingIfTargetInvalid::REQUIRED,
             Self::MeleeAttack(_) => behaviors::combat::MeleeAttack::REQUIRED,
             Self::SetWalkTargetFromAttackTargetIfTargetOutOfReach(_) => behaviors::combat::SetWalkTargetFromAttackTargetIfTargetOutOfReach::REQUIRED,
-                                                            Self::SetWalkTargetAwayFrom(_)
+            Self::Villager(_)
+            | Self::SetWalkTargetAwayFrom(_)
             | Self::EraseMemoryIf(_)
             | Self::CopyMemoryWithExpiry(_)
             | Self::BecomePassiveIfMemoryPresent(_)
             | Self::TriggerIf(..)
             | Self::TriggerOneShuffled(_)
+            | Self::InteractWith(_)
             | Self::Warden(_)
             | Self::Always => &[],
             Self::StopBeingAngryIfTargetDead(_) => behaviors::anger::StopBeingAngryIfTargetDead::REQUIRED,
@@ -786,7 +805,6 @@ impl OneShotKind {
             Self::DismountOrSkipMounting(_) => behaviors::ride::DismountOrSkipMounting::REQUIRED,
             Self::SetEntityLookTarget(_) => behaviors::interact::SetEntityLookTarget::REQUIRED,
             Self::SetLookAndInteract(_) => behaviors::interact::SetLookAndInteract::REQUIRED,
-            Self::InteractWith(_) => behaviors::interact::InteractWith::REQUIRED,
             Self::InteractWithDoor(_) => behaviors::door::InteractWithDoor::REQUIRED,
             Self::BackUpIfTooClose(_) => behaviors::back_up::BackUpIfTooClose::REQUIRED,
             Self::StartAdmiringItemIfSeen(_) => crate::entity::mob::kinds::piglin_ai::StartAdmiringItemIfSeen::REQUIRED,

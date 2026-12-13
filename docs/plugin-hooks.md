@@ -12,6 +12,22 @@ post-event (into the outbox when it happens inside the rules).
 Columns: **Cancel** says whether `Decision::Cancel` is honoured; **Modify** is the type of
 `Decision::Modify`; **Post-event** is the `Observed` variant.
 
+## M11e: villages and raids
+
+M11e adds the following hook points to `GameHooks`; existing spawn, breeding and transform
+hooks also serve village mechanics. These are domain hooks, not a claim that every Paper
+plugin event has an equivalent payload.
+
+| Paper event | Hook id | Effect |
+|---|---|---|
+| `VillagerAcquireTradeEvent` | `villager.acquire_trade` | Cancel drops the offer; recipe replacement is not supported |
+| `VillagerReplenishTradeEvent` | `villager.replenish_trade` | Cancel skips replenishment; the bonus can be changed |
+| `VillagerCareerChangeEvent` | `villager.career_change` | Cancel or change the profession |
+| `RaidTriggerEvent` | `raid.trigger` | Cancel prevents the raid |
+| `RaidSpawnWaveEvent`, `RaidFinishEvent`, `RaidStopEvent` | `raid.spawn_wave`, `raid.finish`, `raid.stop` | Observed raid lifecycle |
+| `BellRingEvent`, `BellResonateEvent` | `bell.ring`, `bell.resonate` | Cancel the ring or replace resonance targets |
+| `TradeSelectEvent`, `PlayerTradeEvent` | `inventory.trade_select`, `player.trade` | Cancel selection or purchase; purchase can modify its offer and flags |
+
 ## Wired
 
 | Paper event | Hook id | Cancel | Modify | Post-event | Where |

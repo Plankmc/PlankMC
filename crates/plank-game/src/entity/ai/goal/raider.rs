@@ -12,9 +12,97 @@ use super::target::{EntityClass, NearestAttackableTargetGoal, TargetBase, dist_s
 use super::{Flags, LOOK, MOVE, TARGET};
 use crate::entity::EntityRef;
 use crate::entity::ai::AiCx;
+use crate::entity::ai::path::path::Path;
 use crate::entity::mob::MobCtx;
 use crate::entity::mob::species::{Species, WitchData};
-use crate::hooks::TargetReason;
+use crate::hooks::{Decision, EntityPickupItem, ItemRef, TargetReason};
+use crate::village::raid_raider::{
+    CurrentRaid, cannot_pick_up_banner, celebrate_sound, celebration_can_use, current_raid,
+    is_village, join_raid, move_through_village_raid_ok, pathfind_to_raid_can_continue,
+    pathfind_to_raid_can_use, wave_leader,
+};
+use plank_data::shapes::Aabb;
+use plank_items::ItemStack;
+use plank_items::components::equippable::EquipmentSlot;
+use plank_types::BlockPos;
+
+/// `PathfindToRaidGoal`'s state: when it may recruit nearby raiders again.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct PathfindToRaid {
+    recruitment_tick: i32,
+}
+
+impl PathfindToRaid {
+    /// A fresh goal.
+    pub const fn new() -> Self {
+        Self {
+            recruitment_tick: 0,
+        }
+    }
+}
+
+/// `RaiderMoveThroughVillageGoal`'s state: the home it walks to, the homes it already visited
+/// (at most three are kept) and whether it got stuck.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct MoveThroughVillage {
+    poi_pos: Option<BlockPos>,
+    visited: Vec<BlockPos>,
+    stuck: bool,
+}
+
+impl MoveThroughVillage {
+    /// A fresh goal.
+    pub const fn new() -> Self {
+        Self {
+            poi_pos: None,
+            visited: Vec::new(),
+            stuck: false,
+        }
+    }
+}
+
+/// `RaiderCelebration`'s state: whether it is celebrating (the synched `IS_CELEBRATING`).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct RaiderCelebration {
+    celebrating: bool,
+}
+
+impl RaiderCelebration {
+    /// A fresh goal.
+    pub const fn new() -> Self {
+        Self { celebrating: false }
+    }
+
+    /// Whether the goal is celebrating.
+    pub const fn is_celebrating(&self) -> bool {
+        self.celebrating
+    }
+}
+
+/// `ObtainRaidLeaderBannerGoal`'s state: the banners found unreachable (item entity, the game
+/// time to retry after) and the path to the banner it pursues.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct ObtainBanner {
+    unreachable_banners: Vec<(i32, i64)>,
+    path_to_banner: Option<Path>,
+    pursued_banner: Option<i32>,
+}
+
+impl ObtainBanner {
+    /// A fresh goal.
+    pub const fn new() -> Self {
+        Self {
+            unreachable_banners: Vec::new(),
+            path_to_banner: None,
+            pursued_banner: None,
+        }
+    }
+
+    /// The banner it is walking to, if any.
+    pub const fn pursued_banner(&self) -> Option<i32> {
+        self.pursued_banner
+    }
+}
 
 /// The witch fields of the mob in `cx`, `None` for another mob.
 fn witch(cx: &AiCx<'_, '_>) -> Option<WitchData> {
@@ -154,34 +242,39 @@ impl NearestAttackableWitchTargetGoal {
     }
 }
 
-/// `Raider`'s and `AbstractIllager`'s goals (M11c1 IP).
+/// `Raider`'s and `AbstractIllager`'s goals (M11c1 IP, M11e RV).
 ///
-/// Raids are not simulated (M11e), so every goal that needs one never starts and draws
-/// nothing: `ObtainRaidLeaderBannerGoal` (a raider that cannot pick up a banner: no active
-/// raid), `PathfindToRaidGoal`, `RaiderMoveThroughVillageGoal`, `RaiderCelebration` and
-/// `RaiderOpenDoorGoal`.
-///
-/// **`HoldGroundAttackGoal`** (pillager and vindicator, hostile radius 10): outside a raid, a
+/// `HoldGroundAttackGoal` (pillager and vindicator, hostile radius 10): outside a raid, a
 /// patrolling raider with a target that is not aggressive, and not last hurt by a player,
 /// stops its navigation and hands its target to every living raider within 8 blocks (box
 /// grown by 8, no sight test). Every tick it looks at a target farther than the radius (and
 /// `E.nextInt(50) == 0` plays its ambient sound) or turns aggressive within it. On `stop`
 /// with a target, the nearby raiders take that target and turn aggressive, and so does the
 /// mob.
-#[derive(Debug, Clone, PartialEq, Eq)]
+///
+/// The raid goals (RV) read their raid through `BlockWorld::raid_level` and the level's
+/// transient [`RaidRuntimes`](crate::village::raid::RaidRuntimes) in the world context:
+/// `PathfindToRaidGoal` walks to the raid centre and recruits nearby raiders,
+/// `RaiderMoveThroughVillageGoal` visits village homes, and `RaiderCelebration` celebrates
+/// a lost village raid. `ObtainRaidLeaderBannerGoal` follows a dropped ominous banner and the
+/// raider that takes it leads its wave (the head banner, `setLeader` and `setPatrolLeader`).
+///
+/// Every raid goal keeps its own state in the variant, so the selector's goal instance
+/// persists it across ticks.
+#[derive(Debug, Clone, PartialEq)]
 pub enum RaiderGoal {
     /// `HoldGroundAttackGoal` (hostile radius 10).
     HoldGroundAttack,
     /// `ObtainRaidLeaderBannerGoal`.
-    ObtainRaidLeaderBanner,
-    /// `RaiderMoveThroughVillageGoal`.
-    RaiderMoveThroughVillage,
+    ObtainRaidLeaderBanner(ObtainBanner),
+    /// `RaiderMoveThroughVillageGoal` (speed 1.05, distance 1 to the POI).
+    RaiderMoveThroughVillage(MoveThroughVillage),
     /// `RaiderCelebration`.
-    RaiderCelebration,
+    RaiderCelebration(RaiderCelebration),
     /// `RaiderOpenDoorGoal`.
     RaiderOpenDoor,
     /// `PathfindToRaidGoal`.
-    PathfindToRaid,
+    PathfindToRaid(PathfindToRaid),
 }
 
 /// `HoldGroundAttackGoal.hostileRadiusSqr` of the pillager and the vindicator (10²).
@@ -196,21 +289,35 @@ pub fn register_raider_goals(ai: &mut crate::entity::ai::MobAi) {
     use super::GoalKind;
     let goals = &mut ai.goals;
     goals.add(4, GoalKind::Patrol(super::patrol::PatrolGoal::default()));
-    goals.add(1, GoalKind::Raider(RaiderGoal::ObtainRaidLeaderBanner));
-    goals.add(3, GoalKind::Raider(RaiderGoal::PathfindToRaid));
-    goals.add(4, GoalKind::Raider(RaiderGoal::RaiderMoveThroughVillage));
-    goals.add(5, GoalKind::Raider(RaiderGoal::RaiderCelebration));
+    goals.add(
+        1,
+        GoalKind::Raider(RaiderGoal::ObtainRaidLeaderBanner(ObtainBanner::new())),
+    );
+    goals.add(
+        3,
+        GoalKind::Raider(RaiderGoal::PathfindToRaid(PathfindToRaid::new())),
+    );
+    goals.add(
+        4,
+        GoalKind::Raider(RaiderGoal::RaiderMoveThroughVillage(
+            MoveThroughVillage::new(),
+        )),
+    );
+    goals.add(
+        5,
+        GoalKind::Raider(RaiderGoal::RaiderCelebration(RaiderCelebration::new())),
+    );
 }
 
 impl RaiderGoal {
     /// Every goal of the enum, in declaration order.
     pub const ALL: &'static [Self] = &[
         Self::HoldGroundAttack,
-        Self::ObtainRaidLeaderBanner,
-        Self::RaiderMoveThroughVillage,
-        Self::RaiderCelebration,
+        Self::ObtainRaidLeaderBanner(ObtainBanner::new()),
+        Self::RaiderMoveThroughVillage(MoveThroughVillage::new()),
+        Self::RaiderCelebration(RaiderCelebration::new()),
         Self::RaiderOpenDoor,
-        Self::PathfindToRaid,
+        Self::PathfindToRaid(PathfindToRaid::new()),
     ];
 
     /// The goal's flags.
@@ -218,11 +325,11 @@ impl RaiderGoal {
     pub fn flags(&self) -> Flags {
         match self {
             Self::HoldGroundAttack => MOVE | LOOK,
-            Self::ObtainRaidLeaderBanner => MOVE,
-            Self::RaiderMoveThroughVillage => MOVE,
-            Self::RaiderCelebration => MOVE,
+            Self::ObtainRaidLeaderBanner(_) => MOVE,
+            Self::RaiderMoveThroughVillage(_) => MOVE,
+            Self::RaiderCelebration(_) => MOVE,
             Self::RaiderOpenDoor => 0,
-            Self::PathfindToRaid => MOVE,
+            Self::PathfindToRaid(_) => MOVE,
         }
     }
 
@@ -230,25 +337,36 @@ impl RaiderGoal {
     pub fn java_name(&self) -> &'static str {
         match self {
             Self::HoldGroundAttack => "HoldGroundAttackGoal",
-            Self::ObtainRaidLeaderBanner => "ObtainRaidLeaderBannerGoal",
-            Self::RaiderMoveThroughVillage => "RaiderMoveThroughVillageGoal",
-            Self::RaiderCelebration => "RaiderCelebration",
+            Self::ObtainRaidLeaderBanner(_) => "ObtainRaidLeaderBannerGoal",
+            Self::RaiderMoveThroughVillage(_) => "RaiderMoveThroughVillageGoal",
+            Self::RaiderCelebration(_) => "RaiderCelebration",
             Self::RaiderOpenDoor => "RaiderOpenDoorGoal",
-            Self::PathfindToRaid => "PathfindToRaidGoal",
+            Self::PathfindToRaid(_) => "PathfindToRaidGoal",
         }
     }
 
-    /// `canUse`: only the hold-ground goal can start without a raid.
+    /// `canUse`.
     pub fn can_use(&mut self, cx: &mut AiCx<'_, '_>) -> bool {
         match self {
             Self::HoldGroundAttack => hold_ground_can_use(cx),
-            _ => false,
+            Self::ObtainRaidLeaderBanner(goal) => obtain_banner_can_use(cx, goal),
+            Self::RaiderMoveThroughVillage(goal) => move_through_can_use(cx, goal),
+            Self::RaiderCelebration(_) => celebration_can_use_goal(cx),
+            Self::RaiderOpenDoor => false,
+            Self::PathfindToRaid(_) => pathfind_can_use(cx),
         }
     }
 
-    /// `canContinueToUse` (`canUse`).
+    /// `canContinueToUse`.
     pub fn can_continue(&mut self, cx: &mut AiCx<'_, '_>) -> bool {
-        self.can_use(cx)
+        match self {
+            Self::HoldGroundAttack => hold_ground_can_use(cx),
+            Self::RaiderCelebration(_) => celebration_can_use_goal(cx),
+            Self::PathfindToRaid(_) => pathfind_can_continue_goal(cx),
+            Self::RaiderMoveThroughVillage(goal) => move_through_can_continue(cx, goal),
+            Self::ObtainRaidLeaderBanner(goal) => obtain_banner_can_continue(cx, goal),
+            Self::RaiderOpenDoor => false,
+        }
     }
 
     /// `isInterruptable`.
@@ -259,61 +377,62 @@ impl RaiderGoal {
 
     /// `start`.
     pub fn start(&mut self, cx: &mut AiCx<'_, '_>) {
-        if *self == Self::HoldGroundAttack {
-            cx.nav.stop();
-            let target = cx.mob.target();
-            for other in nearby_raiders(cx) {
-                other_mob(cx, other, |mob| {
-                    mob.set_target(target, TargetReason::Unknown);
-                });
+        match self {
+            Self::HoldGroundAttack => {
+                cx.nav.stop();
+                let target = cx.mob.target();
+                for other in nearby_raiders(cx) {
+                    other_mob(cx, other, |mob| {
+                        mob.set_target(target, TargetReason::Unknown);
+                    });
+                }
             }
+            Self::RaiderCelebration(goal) => goal.celebrating = true,
+            Self::RaiderMoveThroughVillage(goal) => move_through_start(cx, goal),
+            Self::ObtainRaidLeaderBanner(goal) => obtain_banner_start(cx, goal),
+            Self::RaiderOpenDoor | Self::PathfindToRaid(_) => {}
         }
     }
 
     /// `stop`.
     pub fn stop(&mut self, cx: &mut AiCx<'_, '_>) {
-        if *self != Self::HoldGroundAttack {
-            return;
-        }
-        let Some(target) = cx.mob.target() else {
-            return;
-        };
-        for other in nearby_raiders(cx) {
-            other_mob(cx, other, |mob| {
-                mob.set_target(Some(target), TargetReason::Unknown);
-                if mob.entity().is_some() {
-                    set_aggressive(mob, true);
+        match self {
+            Self::HoldGroundAttack => {
+                let Some(target) = cx.mob.target() else {
+                    return;
+                };
+                for other in nearby_raiders(cx) {
+                    other_mob(cx, other, |mob| {
+                        mob.set_target(Some(target), TargetReason::Unknown);
+                        if mob.entity().is_some() {
+                            set_aggressive(mob, true);
+                        }
+                    });
                 }
-            });
+                set_aggressive(cx.mob, true);
+            }
+            Self::RaiderCelebration(goal) => goal.celebrating = false,
+            Self::RaiderMoveThroughVillage(goal) => move_through_stop(cx, goal),
+            Self::ObtainRaidLeaderBanner(goal) => obtain_banner_stop(goal),
+            Self::RaiderOpenDoor | Self::PathfindToRaid(_) => {}
         }
-        set_aggressive(cx.mob, true);
     }
 
     /// `tick`.
     pub fn tick(&mut self, cx: &mut AiCx<'_, '_>) {
-        if *self != Self::HoldGroundAttack {
-            return;
-        }
-        let Some(target) = cx.mob.target() else {
-            return;
-        };
-        let Some(facts) = cx.mob.living(target) else {
-            return;
-        };
-        if dist_sqr(cx.mob.base().pos, facts.pos) > HOSTILE_RADIUS_SQR {
-            cx.look.set_look_at_entity(cx.mob, target, 30.0, 30.0);
-            if cx.mob.e().next_int(50) == 0 {
-                let id = cx.mob.id;
-                crate::entity::mob::spawn::play_ambient_sound(cx.mob.world, id);
-            }
-        } else {
-            set_aggressive(cx.mob, true);
+        match self {
+            Self::HoldGroundAttack => hold_ground_tick(cx),
+            Self::RaiderCelebration(_) => celebration_tick(cx),
+            Self::RaiderMoveThroughVillage(goal) => move_through_tick(cx, goal),
+            Self::PathfindToRaid(goal) => pathfind_tick(cx, goal),
+            Self::ObtainRaidLeaderBanner(goal) => obtain_banner_tick(cx, goal),
+            Self::RaiderOpenDoor => {}
         }
     }
 
     /// `requiresUpdateEveryTick`.
     pub fn requires_update_every_tick(&self) -> bool {
-        *self == Self::HoldGroundAttack
+        matches!(self, Self::HoldGroundAttack)
     }
 }
 
@@ -328,6 +447,550 @@ fn hold_ground_can_use(cx: &mut AiCx<'_, '_>) -> bool {
     let aggressive = record.mob.aggressive;
     let hurt_by_player = matches!(record.mob.last_hurt_by_mob, Some((EntityRef::Player(_), _)));
     patrolling && !aggressive && !hurt_by_player && cx.mob.target().is_some()
+}
+
+/// `HoldGroundAttackGoal.tick`.
+fn hold_ground_tick(cx: &mut AiCx<'_, '_>) {
+    let Some(target) = cx.mob.target() else {
+        return;
+    };
+    let Some(facts) = cx.mob.living(target) else {
+        return;
+    };
+    if dist_sqr(cx.mob.base().pos, facts.pos) > HOSTILE_RADIUS_SQR {
+        cx.look.set_look_at_entity(cx.mob, target, 30.0, 30.0);
+        if cx.mob.e().next_int(50) == 0 {
+            let id = cx.mob.id;
+            crate::entity::mob::spawn::play_ambient_sound(cx.mob.world, id);
+        }
+    } else {
+        set_aggressive(cx.mob, true);
+    }
+}
+
+// ---------------------------------------------------------------------------------------------
+// The raid goals (RV)
+// ---------------------------------------------------------------------------------------------
+
+/// `RaiderMoveThroughVillageGoal`'s speed modifier (1.05F).
+const MOVE_THROUGH_SPEED: f64 = 1.05;
+
+/// `(float) (Math.PI / 10)`, widened for the random-position search.
+fn move_through_angle() -> f64 {
+    f64::from(std::f32::consts::PI / 10.0)
+}
+
+/// The mob's own UUID.
+fn uuid(cx: &AiCx<'_, '_>) -> u128 {
+    cx.mob.base().uuid
+}
+
+/// The raid the mob belongs to, if any (`getCurrentRaid`).
+fn current(cx: &mut AiCx<'_, '_>) -> Option<CurrentRaid> {
+    let uuid = uuid(cx);
+    current_raid(cx.mob.world, uuid)
+}
+
+/// `ServerLevel.isVillage(mob.blockPosition())`.
+fn in_village(cx: &mut AiCx<'_, '_>) -> bool {
+    let pos = cx.mob.base().block_pos();
+    is_village(cx.mob.world, pos)
+}
+
+/// `PathfindToRaidGoal.canUse`.
+fn pathfind_can_use(cx: &mut AiCx<'_, '_>) -> bool {
+    let has_target = cx.mob.target().is_some();
+    let controlling =
+        crate::entity::mount::controlling_passenger(cx.mob.world.as_dyn(), cx.mob.id).is_some();
+    let current = current(cx);
+    let in_village = in_village(cx);
+    pathfind_to_raid_can_use(has_target, controlling, current.as_ref(), in_village)
+}
+
+/// `PathfindToRaidGoal.canContinueToUse`.
+fn pathfind_can_continue_goal(cx: &mut AiCx<'_, '_>) -> bool {
+    let current = current(cx);
+    let in_village = in_village(cx);
+    pathfind_to_raid_can_continue(current.as_ref(), in_village)
+}
+
+/// `PathfindToRaidGoal.tick`: recruit every 20 ticks, then walk towards the raid centre when
+/// the mob is not already pathfinding.
+fn pathfind_tick(cx: &mut AiCx<'_, '_>, goal: &mut PathfindToRaid) {
+    let Some(current) = current(cx) else {
+        return;
+    };
+    if !current.raid.active {
+        return;
+    }
+    let tick_count = cx.mob.base().tick_count;
+    if tick_count > goal.recruitment_tick {
+        goal.recruitment_tick = tick_count + 20;
+        recruit_nearby(cx, &current);
+    }
+    if !cx.nav.is_done() {
+        return;
+    }
+    let towards = current.raid.bottom_center();
+    if let Some(pos) = crate::entity::ai::random_pos::default_pos_towards(
+        cx.mob,
+        &*cx.nav,
+        15,
+        4,
+        towards,
+        std::f64::consts::FRAC_PI_2,
+    ) {
+        cx.nav.move_to_pos(cx.mob, pos.x, pos.y, pos.z, 1.0);
+    }
+}
+
+/// `PathfindToRaidGoal.recruitNearby`: the raiders within 16 blocks that have no active raid
+/// and may join one join `current`.
+fn recruit_nearby(cx: &mut AiCx<'_, '_>, current: &CurrentRaid) {
+    if !current.raid.active {
+        return;
+    }
+    let me = cx.mob.id;
+    let area = inflate(cx.mob.base().bounding_box(), 16.0, 16.0, 16.0);
+    let candidates: Vec<i32> = cx
+        .mob
+        .living_in_of(
+            &area,
+            &|type_id, is_player| !is_player && EntityClass::Raider.matches(type_id),
+            &mut |facts| facts.alive && !facts.spectator && facts.entity != EntityRef::Stored(me),
+        )
+        .into_iter()
+        .filter_map(|facts| match facts.entity {
+            EntityRef::Stored(id) => Some(id),
+            EntityRef::Player(_) => None,
+        })
+        .collect();
+    let raid = current.raid.id;
+    let wave = current.raid.groups_spawned;
+    for id in candidates {
+        let Some(uuid) = raider_uuid(cx.mob.world, id) else {
+            continue;
+        };
+        if current_raid(cx.mob.world, uuid).is_some_and(|joined| joined.raid.active) {
+            continue;
+        }
+        if !raider_can_join(cx.mob.world, id) {
+            continue;
+        }
+        let _ = join_raid(cx.mob.world, raid, wave, uuid, false);
+        if let Some(data) = raider_data(cx.mob.world, id) {
+            data.wave = wave;
+            data.can_join_raid = true;
+        }
+    }
+}
+
+/// The UUID of the stored mob `id`.
+fn raider_uuid(world: &mut dyn crate::world::BlockWorld, id: i32) -> Option<u128> {
+    Some(world.context().entities.get(id)?.base.uuid)
+}
+
+/// The stored mob `id`.
+fn stored_mob(
+    world: &mut dyn crate::world::BlockWorld,
+    id: i32,
+) -> Option<&mut crate::entity::mob::Mob> {
+    match &mut world.context().entities.get_mut(id)?.kind {
+        crate::entity::EntityKind::Mob(mob) => Some(mob),
+        _ => None,
+    }
+}
+
+/// The raider fields of the stored mob `id`.
+fn raider_data(
+    world: &mut dyn crate::world::BlockWorld,
+    id: i32,
+) -> Option<&mut crate::entity::mob::species::RaiderData> {
+    stored_mob(world, id)?.species.raider_mut()
+}
+
+/// `Raids.canJoinRaid` of the stored mob `id`: alive, `canJoinRaid`, not stuck.
+fn raider_can_join(world: &mut dyn crate::world::BlockWorld, id: i32) -> bool {
+    let Some(mob) = stored_mob(world, id) else {
+        return false;
+    };
+    let alive = !mob.living.dead;
+    let no_action_time = mob.mob.body.no_action_time;
+    let can_join = mob
+        .species
+        .raider()
+        .is_some_and(|raider| raider.can_join_raid);
+    crate::village::raid_raider::can_join_raid(alive, can_join, no_action_time)
+}
+
+/// The raider kind of a species, `None` for a non-raider.
+fn raider_kind_of(species: &Species) -> Option<crate::village::raid_waves::RaiderKind> {
+    use crate::village::raid_waves::RaiderKind;
+    match species {
+        Species::Pillager(_) => Some(RaiderKind::Pillager),
+        Species::Vindicator(_) => Some(RaiderKind::Vindicator),
+        Species::Evoker(_) => Some(RaiderKind::Evoker),
+        Species::Ravager(_) => Some(RaiderKind::Ravager),
+        Species::Witch(_) => Some(RaiderKind::Witch),
+        _ => None,
+    }
+}
+
+/// `ObtainRaidLeaderBannerGoal.canUse`'s gate: the mob-griefing rule, an active raid, a kind
+/// that can lead, no banner on the head and no leader of the wave.
+fn cannot_pick_up_banner_goal(cx: &mut AiCx<'_, '_>) -> bool {
+    let mob_griefing = cx.mob.world.context_ref().rules.mob_griefing;
+    let Some(current) = current(cx) else {
+        return true;
+    };
+    let can_be_leader = raider_kind_of(&cx.mob.mob().species)
+        .is_some_and(crate::village::raid_waves::RaiderKind::can_be_leader);
+    let has_banner = {
+        let head = cx.mob.mob().mob.equipment.get(EquipmentSlot::Head);
+        is_ominous_banner(head)
+    };
+    let leader_present = wave_leader(cx.mob.world, current.raid.id, current.wave).is_some();
+    cannot_pick_up_banner(
+        mob_griefing,
+        Some(&current),
+        can_be_leader,
+        has_banner,
+        leader_present,
+    )
+}
+
+/// Whether `stack` is the ominous banner. Until the banner components are modelled it is the
+/// white banner the ominous banner is made of.
+fn is_ominous_banner(stack: &ItemStack) -> bool {
+    !stack.is_empty() && stack.item().name() == "minecraft:white_banner"
+}
+
+/// The item entities in `area` a raider may want: alive, not empty, no pickup delay, an
+/// ominous banner (`Raider.ALLOWED_ITEMS`).
+fn banner_items(cx: &AiCx<'_, '_>, area: Aabb) -> Vec<i32> {
+    let entities = &cx.mob.world.context_ref().entities;
+    entities
+        .query(&area, |_| true)
+        .into_iter()
+        .filter_map(|entry| match entry {
+            crate::entity::index::IndexEntry::Entity(id) => Some(id),
+            crate::entity::index::IndexEntry::Player(_) => None,
+        })
+        .filter(|id| {
+            entities.get(*id).is_some_and(|entity| {
+                entity.base.is_alive()
+                    && matches!(
+                        &entity.kind,
+                        crate::entity::EntityKind::Item(item)
+                            if item.pickup_delay == 0
+                                && !item.stack().is_empty()
+                                && is_ominous_banner(item.stack())
+                    )
+            })
+        })
+        .collect()
+}
+
+/// The stack of the item entity `id`.
+fn item_stack(cx: &AiCx<'_, '_>, id: i32) -> Option<ItemStack> {
+    match &cx.mob.world.context_ref().entities.get(id)?.kind {
+        crate::entity::EntityKind::Item(item) => Some(item.stack().clone()),
+        _ => None,
+    }
+}
+
+/// `ObtainRaidLeaderBannerGoal.canUse`: the gate, then the banners in the follow-range box
+/// (the box grown by the follow range horizontally and 8 vertically). A banner whose path is
+/// reachable is pursued; the others are cached as unreachable for 600 ticks. The cached list is
+/// rebuilt on every search, as the source's temporary map.
+fn obtain_banner_can_use(cx: &mut AiCx<'_, '_>, goal: &mut ObtainBanner) -> bool {
+    if cannot_pick_up_banner_goal(cx) {
+        return false;
+    }
+    let follow_range = crate::entity::ai::navigation::base_follow_range(cx.mob.type_id());
+    let area = inflate(
+        cx.mob.base().bounding_box(),
+        follow_range,
+        8.0,
+        follow_range,
+    );
+    let candidates = banner_items(cx, area);
+    let game_time = cx.mob.world.game_time();
+    let mut unreachable = Vec::new();
+    for id in candidates {
+        if let Some((_, until)) = goal
+            .unreachable_banners
+            .iter()
+            .find(|(cached, _)| *cached == id)
+            && game_time < *until
+        {
+            unreachable.push((id, *until));
+            continue;
+        }
+        let path = cx
+            .nav
+            .create_path_to_entity(cx.mob, EntityRef::Stored(id), 1)
+            .filter(|path| path.reached);
+        if let Some(path) = path {
+            goal.path_to_banner = Some(path);
+            goal.pursued_banner = Some(id);
+            return true;
+        }
+        unreachable.push((id, game_time + 600));
+    }
+    goal.unreachable_banners = unreachable;
+    false
+}
+
+/// `ObtainRaidLeaderBannerGoal.canContinueToUse`: the pursued banner still exists, the path
+/// is not done, and the gate still allows it.
+fn obtain_banner_can_continue(cx: &mut AiCx<'_, '_>, goal: &ObtainBanner) -> bool {
+    let (Some(pursued), Some(path)) = (goal.pursued_banner, goal.path_to_banner.as_ref()) else {
+        return false;
+    };
+    let gone = cx
+        .mob
+        .world
+        .context_ref()
+        .entities
+        .get(pursued)
+        .is_none_or(|entity| !entity.base.is_alive());
+    if gone || path.is_done() {
+        return false;
+    }
+    !cannot_pick_up_banner_goal(cx)
+}
+
+/// `ObtainRaidLeaderBannerGoal.start`: follow the path at 1.15.
+fn obtain_banner_start(cx: &mut AiCx<'_, '_>, goal: &ObtainBanner) {
+    let path = goal.path_to_banner.clone();
+    cx.nav.move_to_path(cx.mob, path, 1.15);
+}
+
+/// `ObtainRaidLeaderBannerGoal.stop`.
+fn obtain_banner_stop(goal: &mut ObtainBanner) {
+    goal.path_to_banner = None;
+    goal.pursued_banner = None;
+}
+
+/// Whether the item entity `id` is within `distance` of the mob.
+fn closer_than(cx: &AiCx<'_, '_>, id: i32, distance: f64) -> bool {
+    let Some(entity) = cx.mob.world.context_ref().entities.get(id) else {
+        return false;
+    };
+    let pos = entity.base.pos;
+    let me = cx.mob.base().pos;
+    let (dx, dy, dz) = (pos.x - me.x, pos.y - me.y, pos.z - me.z);
+    dx * dx + dy * dy + dz * dz < distance * distance
+}
+
+/// `Raider.pickUpItem` for the ominous banner: Paper's pickup event, the old head item's drop
+/// chance, the banner on the head with a guaranteed drop, then the take animation.
+fn pick_up_banner(cx: &mut AiCx<'_, '_>, item_entity: i32, stack: &ItemStack) -> bool {
+    let event = EntityPickupItem {
+        entity: cx.mob.id,
+        item_entity,
+        item: ItemRef::of(stack),
+        remaining: 0,
+    };
+    let hooks = cx.mob.hooks();
+    let scope = cx.mob.world.context_ref().hook_scope();
+    if matches!(
+        hooks.ask(|hooks| hooks.entity_pickup_item(scope, &event)),
+        Decision::Cancel
+    ) {
+        return false;
+    }
+    let head = cx.mob.mob().mob.equipment.get(EquipmentSlot::Head).clone();
+    let chance = cx.mob.mob().mob.drop_chances.get(EquipmentSlot::Head);
+    if !head.is_empty() && (cx.mob.e().next_float() - 0.1).max(0.0) < chance {
+        crate::entity::mob::pickup::drop_at_mob(cx.mob, head);
+    }
+    cx.mob
+        .mob_mut()
+        .mob
+        .equipment
+        .set(EquipmentSlot::Head, stack.clone());
+    cx.mob
+        .mob_mut()
+        .mob
+        .drop_chances
+        .set(EquipmentSlot::Head, 2.0);
+    crate::entity::mob::pickup::finish_take(cx.mob, item_entity, stack, stack.count());
+    true
+}
+
+/// `ObtainRaidLeaderBannerGoal.tick`: within 1.414 blocks of the pursued banner, take it.
+/// With an active raid that has no wave leader the taker becomes the leader (the head banner,
+/// a guaranteed drop, `setLeader` and `setPatrolLeader`); otherwise it is the normal equip.
+fn obtain_banner_tick(cx: &mut AiCx<'_, '_>, goal: &mut ObtainBanner) {
+    let Some(pursued) = goal.pursued_banner else {
+        return;
+    };
+    if !closer_than(cx, pursued, 1.414) {
+        return;
+    }
+    let Some(stack) = item_stack(cx, pursued) else {
+        return;
+    };
+    let current = current(cx);
+    let has_leader = current
+        .is_some_and(|current| wave_leader(cx.mob.world, current.raid.id, current.wave).is_some());
+    if let Some(current) = current.filter(|_| !has_leader) {
+        if pick_up_banner(cx, pursued, &stack) {
+            let uuid = uuid(cx);
+            let _ = crate::village::raid_raider::set_wave_leader(
+                cx.mob.world,
+                current.raid.id,
+                current.wave,
+                uuid,
+            );
+            let me = cx.mob.id;
+            if let Some(data) = raider_data(cx.mob.world, me) {
+                data.patrol_leader = true;
+            }
+        }
+    } else if crate::entity::mob::pickup::equip_item_if_possible(cx.mob, pursued) {
+        crate::entity::mob::pickup::finish_take(cx.mob, pursued, &stack, stack.count());
+    }
+}
+
+/// `RaiderCelebration.canUse`.
+fn celebration_can_use_goal(cx: &mut AiCx<'_, '_>) -> bool {
+    let alive = !cx.mob.mob().living.dead;
+    let has_target = cx.mob.target().is_some();
+    let current = current(cx);
+    celebration_can_use(alive, has_target, current.as_ref())
+}
+
+/// `RaiderCelebration.tick`: the celebration sound every `nextInt(50)` and a jump every
+/// `nextInt(25)` (vanilla's `adjustedTickDelay(100)` and `(50)` halve when not every-tick).
+fn celebration_tick(cx: &mut AiCx<'_, '_>) {
+    let silent = cx.mob.base().silent;
+    let passenger = cx.mob.base().vehicle.is_some();
+    if !silent && cx.mob.e().next_int(50) == 0 {
+        let sound = raider_kind_of(&cx.mob.mob().species)
+            .map(celebrate_sound)
+            .and_then(crate::entity::mob::sounds::sound_id);
+        if let Some(sound) = sound {
+            cx.mob.sound(sound, 1.0, 1.0);
+        }
+    }
+    if !passenger && cx.mob.e().next_int(25) == 0 {
+        cx.jump.jump();
+    }
+}
+
+/// `RaiderMoveThroughVillageGoal.canUse`: drop the oldest visited, a valid raid, no target,
+/// and a random unvisited village home.
+fn move_through_can_use(cx: &mut AiCx<'_, '_>, goal: &mut MoveThroughVillage) -> bool {
+    if goal.visited.len() > 2 {
+        goal.visited.remove(0);
+    }
+    if !move_through_village_raid_ok(current(cx).as_ref()) {
+        return false;
+    }
+    if cx.mob.target().is_some() {
+        return false;
+    }
+    goal.poi_pos = find_unvisited_home(cx, &goal.visited);
+    goal.poi_pos.is_some()
+}
+
+/// `PoiManager.getRandom(HOME, hasNotVisited, ANY, pos, 48, raider.random)`: the entity random
+/// is lent out of the world so the POI index and it can be borrowed together.
+fn find_unvisited_home(cx: &mut AiCx<'_, '_>, visited: &[BlockPos]) -> Option<BlockPos> {
+    let pos = cx.mob.base().block_pos();
+    let mut random = std::mem::replace(
+        &mut cx.mob.world.context().entity_random,
+        crate::util::java_random::JavaRandom::new(0),
+    );
+    let found = cx.mob.world.poi_manager().and_then(|manager| {
+        manager.get_random(
+            |kind| kind == crate::village::poi::PoiKind::Home,
+            |poi| !visited.contains(&poi),
+            crate::village::poi::Occupancy::Any,
+            pos,
+            48,
+            &mut random,
+        )
+    });
+    cx.mob.world.context().entity_random = random;
+    found
+}
+
+/// `RaiderMoveThroughVillageGoal.canContinueToUse`.
+fn move_through_can_continue(cx: &mut AiCx<'_, '_>, goal: &MoveThroughVillage) -> bool {
+    if cx.nav.is_done() {
+        return false;
+    }
+    let Some(poi) = goal.poi_pos else {
+        return false;
+    };
+    let distance = f64::from(cx.mob.base().width) + 1.0;
+    cx.mob.target().is_none()
+        && !crate::entity::ai::navigation::closer_to_center_than(poi, cx.mob.base().pos, distance)
+        && !goal.stuck
+}
+
+/// `RaiderMoveThroughVillageGoal.start`: reset the no-action time, then walk to the home.
+fn move_through_start(cx: &mut AiCx<'_, '_>, goal: &mut MoveThroughVillage) {
+    cx.mob.mob_mut().mob.body.no_action_time = 0;
+    if let Some(poi) = goal.poi_pos {
+        cx.nav.move_to_pos(
+            cx.mob,
+            f64::from(poi.x),
+            f64::from(poi.y),
+            f64::from(poi.z),
+            MOVE_THROUGH_SPEED,
+        );
+    }
+    goal.stuck = false;
+}
+
+/// `RaiderMoveThroughVillageGoal.tick`: when the path is done, try to step towards the home.
+fn move_through_tick(cx: &mut AiCx<'_, '_>, goal: &mut MoveThroughVillage) {
+    if !cx.nav.is_done() {
+        return;
+    }
+    let Some(poi) = goal.poi_pos else {
+        return;
+    };
+    let towards = crate::entity::ai::navigation::bottom_center(poi);
+    let next = crate::entity::ai::random_pos::default_pos_towards(
+        cx.mob,
+        &*cx.nav,
+        16,
+        7,
+        towards,
+        move_through_angle(),
+    );
+    let next = next.or_else(|| {
+        crate::entity::ai::random_pos::default_pos_towards(
+            cx.mob,
+            &*cx.nav,
+            8,
+            7,
+            towards,
+            std::f64::consts::FRAC_PI_2,
+        )
+    });
+    match next {
+        Some(pos) => {
+            cx.nav
+                .move_to_pos(cx.mob, pos.x, pos.y, pos.z, MOVE_THROUGH_SPEED);
+        }
+        None => goal.stuck = true,
+    }
+}
+
+/// `RaiderMoveThroughVillageGoal.stop`: a home reached is remembered.
+fn move_through_stop(cx: &mut AiCx<'_, '_>, goal: &mut MoveThroughVillage) {
+    if let Some(poi) = goal.poi_pos
+        && crate::entity::ai::navigation::closer_to_center_than(poi, cx.mob.base().pos, 1.0)
+    {
+        goal.visited.push(poi);
+    }
 }
 
 /// The living raiders within 8 blocks of the mob (its box grown by 8), itself excluded:

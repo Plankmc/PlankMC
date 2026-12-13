@@ -231,6 +231,30 @@ pub enum HookId {
     Leash,
     /// `entity.unleash`: `EntityUnleashEvent`.
     Unleash,
+    // M11e SK-W (villagers and raids).
+    /// `villager.acquire_trade`: `VillagerAcquireTradeEvent`.
+    VillagerAcquireTrade,
+    /// `villager.replenish_trade`: `VillagerReplenishTradeEvent`.
+    VillagerReplenishTrade,
+    /// `villager.career_change`: `VillagerCareerChangeEvent`.
+    VillagerCareerChange,
+    /// `raid.trigger`: `RaidTriggerEvent`.
+    RaidTrigger,
+    /// `raid.spawn_wave`: `RaidSpawnWaveEvent` (observed).
+    RaidSpawnWave,
+    /// `raid.finish`: `RaidFinishEvent` (observed).
+    RaidFinish,
+    /// `raid.stop`: `RaidStopEvent` (observed).
+    RaidStop,
+    /// `bell.ring`: `BellRingEvent`.
+    BellRing,
+    /// `bell.resonate`: `BellResonateEvent`.
+    BellResonate,
+    // M11e ME (merchant menu).
+    /// `inventory.trade_select`: `TradeSelectEvent`.
+    TradeSelect,
+    /// `player.trade`: Paper's `PlayerTradeEvent` (`PlayerPurchaseEvent`).
+    PlayerTrade,
     // M11d BT.
     /// `inventory.open`: `InventoryOpenEvent`.
     InventoryOpen,
@@ -307,6 +331,17 @@ impl HookId {
             Self::VehicleExit => "entity.vehicle_exit",
             Self::Leash => "entity.leash",
             Self::Unleash => "entity.unleash",
+            Self::VillagerAcquireTrade => "villager.acquire_trade",
+            Self::VillagerReplenishTrade => "villager.replenish_trade",
+            Self::VillagerCareerChange => "villager.career_change",
+            Self::RaidTrigger => "raid.trigger",
+            Self::RaidSpawnWave => "raid.spawn_wave",
+            Self::RaidFinish => "raid.finish",
+            Self::RaidStop => "raid.stop",
+            Self::BellRing => "bell.ring",
+            Self::BellResonate => "bell.resonate",
+            Self::TradeSelect => "inventory.trade_select",
+            Self::PlayerTrade => "player.trade",
             Self::InventoryOpen => "inventory.open",
             Self::TurtleGoHome => "entity.turtle_go_home",
             Self::TurtleStartDigging => "entity.turtle_start_digging",
@@ -544,6 +579,14 @@ pub enum SpawnReason {
     PotionEffect,
     /// `PIGLIN_ZOMBIFIED` (M11c1: a piglin's or hoglin's zombification).
     PiglinZombified,
+    /// `INFECTION` (M11e VC: a villager turned by a zombie).
+    Infection,
+    /// `RAID` (M11e: a raid wave's raider).
+    Raid,
+    /// `MOB_SUMMONED` (M11e BR: a village's summoned iron golem).
+    MobSummoned,
+    /// `VILLAGE_INVASION` (M11e SP: a village siege's zombie).
+    VillageInvasion,
     /// `BUILD_IRONGOLEM` (M11d IG: a pumpkin pattern's iron golem).
     BuildIronGolem,
     /// `BUILD_SNOWMAN` (M11d IG: a pumpkin pattern's snow golem).
@@ -1316,6 +1359,142 @@ pub struct Unleash {
     pub drop: bool,
 }
 
+/// `villager.acquire_trade`: a villager or wandering trader is about to gain an offer
+/// (`VillagerAcquireTradeEvent`, cancellable).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct VillagerAcquireTrade {
+    /// The merchant.
+    pub villager: i32,
+    /// The profession's `minecraft:villager_profession` registry id.
+    pub profession: i32,
+    /// The villager's level (1 to 5).
+    pub level: i32,
+    /// The index of the offer in the trade table it comes from (the owning package defines
+    /// it).
+    pub trade: i32,
+}
+
+/// `villager.replenish_trade`: a restock is about to refresh a merchant's offer
+/// (`VillagerReplenishTradeEvent`, cancellable).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct VillagerReplenishTrade {
+    /// The merchant.
+    pub villager: i32,
+    /// The index of the offer in the merchant's list.
+    pub offer: i32,
+    /// The uses left before the restock.
+    pub uses: i32,
+}
+
+/// Why a villager's career changes (Paper's `VillagerCareerChangeEvent.ChangeReason`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum CareerChangeReason {
+    /// `EMPLOYED`: the villager gained employment.
+    Employed,
+    /// `LOSING_JOB`: it lost its job (too little experience, its job site gone).
+    LosingJob,
+}
+
+/// `villager.career_change`: a villager is about to change profession
+/// (`VillagerCareerChangeEvent`, cancellable).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct VillagerCareerChange {
+    /// The villager.
+    pub villager: i32,
+    /// The new profession's `minecraft:villager_profession` registry id.
+    pub profession: i32,
+    /// Why.
+    pub reason: CareerChangeReason,
+}
+
+/// `raid.trigger`: a raid is about to start (`RaidTriggerEvent`, cancellable).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct RaidTrigger {
+    /// The raid.
+    pub raid: i32,
+    /// The player whose omen starts it.
+    pub player: PlayerRef,
+    /// The village centre.
+    pub center: BlockPos,
+    /// The omen level it starts at.
+    pub omen_level: i32,
+}
+
+/// Why a raid stopped (Paper's `RaidStopEvent.Reason`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum RaidStopReason {
+    /// `PEACE`: the difficulty became peaceful.
+    Peace,
+    /// `TIMEOUT`: it ran too long without a result.
+    Timeout,
+    /// `FINISHED`: it finished.
+    Finished,
+    /// `UNSPAWNABLE`: no place could spawn its raiders.
+    Unspawnable,
+    /// `NOT_IN_VILLAGE`: its centre is no longer a village.
+    NotInVillage,
+}
+
+/// `bell.ring`: a bell is about to ring (`BellRingEvent`, cancellable).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct BellRing {
+    /// The bell.
+    pub pos: BlockPos,
+    /// The hit direction.
+    pub direction: crate::world::Direction,
+    /// The entity that rang it, if any.
+    pub entity: Option<i32>,
+}
+
+/// `bell.resonate`: a bell's resonance is about to reveal entities (`BellResonateEvent`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BellResonate {
+    /// The bell.
+    pub pos: BlockPos,
+    /// The entities to reveal (entity ids); the hook may change the list.
+    pub entities: Vec<i32>,
+}
+
+/// `inventory.trade_select`: the player picked an entry of a merchant's trade list
+/// (`TradeSelectEvent`, cancellable; a cancel resends the whole menu).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct TradeSelect {
+    /// The player.
+    pub player: PlayerRef,
+    /// The merchant entity.
+    pub merchant: i32,
+    /// The selected offer index.
+    pub index: i32,
+}
+
+/// What a `player.trade` hook may change: the trade to execute and the two flags
+/// (`PlayerPurchaseEvent`'s setters; the offer replacement is Paper's `setTrade`).
+#[derive(Debug, Clone, PartialEq)]
+pub struct TradeChange {
+    /// The offer to execute instead of the selected one, when replaced.
+    pub offer: Option<crate::village::offers::Offer>,
+    /// Whether the trade counts as a use (`increaseTradeUses`).
+    pub increase_trade_uses: bool,
+    /// Whether the trade rewards experience (`rewardExp`).
+    pub reward_exp: bool,
+}
+
+/// `player.trade`: a player is about to take a merchant's result (`PlayerTradeEvent`, or
+/// `PlayerPurchaseEvent` for a custom merchant; both cancellable).
+#[derive(Debug, Clone, PartialEq)]
+pub struct PlayerTrade {
+    /// The player.
+    pub player: PlayerRef,
+    /// The merchant entity.
+    pub merchant: i32,
+    /// The offer about to be executed.
+    pub offer: crate::village::offers::Offer,
+    /// Whether the trade will count as a use.
+    pub increase_trade_uses: bool,
+    /// Whether the trade will reward experience.
+    pub reward_exp: bool,
+}
+
 /// `entity.turtle_go_home`: a turtle is about to go home (Paper's `TurtleGoHomeEvent`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct TurtleGoHome {
@@ -1527,6 +1706,32 @@ pub enum Observed {
         entity: i32,
         /// Why.
         cause: RemovalReason,
+    },
+    // M11e SK-W (villagers and raids).
+    /// A raid spawned a wave (Paper's `RaidSpawnWaveEvent`).
+    RaidWaveSpawned {
+        /// The raid.
+        raid: i32,
+        /// The wave index (`groupsSpawned`).
+        wave: i32,
+        /// The wave's leader, if one.
+        leader: Option<i32>,
+        /// The raiders of the wave.
+        raiders: Vec<i32>,
+    },
+    /// A raid finished and made its winners heroes (Paper's `RaidFinishEvent`).
+    RaidFinished {
+        /// The raid.
+        raid: i32,
+        /// The winners.
+        winners: Vec<PlayerRef>,
+    },
+    /// A raid stopped (Paper's `RaidStopEvent`).
+    RaidStopped {
+        /// The raid.
+        raid: i32,
+        /// Why.
+        reason: RaidStopReason,
     },
 }
 
@@ -2014,12 +2219,32 @@ pub trait GameHooks: std::fmt::Debug + Send + Sync {
         Decision::Allow
     }
 
+    // M11e SK-W: villagers and raids.
+
+    /// `villager.acquire_trade` (cancellable): [`Decision::Cancel`] drops the new offer.
+    /// [`Decision::Modify`] is ignored.
+    fn villager_acquire_trade(&self, scope: Scope, event: &VillagerAcquireTrade) -> Decision {
+        let _ = (scope, event);
+        Decision::Allow
+    }
+
     // M11d BT: containers.
 
     /// `inventory.open` (cancellable): [`Decision::Cancel`] does not open the menu (the
     /// window id is still spent, as Paper's `openMenu` does). [`Decision::Modify`] is
     /// ignored.
     fn inventory_open(&self, scope: Scope, event: &InventoryOpen) -> Decision {
+        let _ = (scope, event);
+        Decision::Allow
+    }
+
+    /// `villager.replenish_trade` (cancellable): [`Decision::Cancel`] skips the restock;
+    /// [`Decision::Modify`] changes the bonus the offer's uses gain.
+    fn villager_replenish_trade(
+        &self,
+        scope: Scope,
+        event: &VillagerReplenishTrade,
+    ) -> Decision<i32> {
         let _ = (scope, event);
         Decision::Allow
     }
@@ -2033,9 +2258,23 @@ pub trait GameHooks: std::fmt::Debug + Send + Sync {
         Decision::Allow
     }
 
+    /// `villager.career_change` (cancellable): [`Decision::Cancel`] keeps the profession;
+    /// [`Decision::Modify`] sets another `minecraft:villager_profession` registry id.
+    fn villager_career_change(&self, scope: Scope, event: &VillagerCareerChange) -> Decision<i32> {
+        let _ = (scope, event);
+        Decision::Allow
+    }
+
     /// `entity.turtle_start_digging` (cancellable): [`Decision::Cancel`] does not start the
     /// dig and leaves the egg flag alone.
     fn turtle_start_digging(&self, scope: Scope, event: &TurtleStartDigging) -> Decision {
+        let _ = (scope, event);
+        Decision::Allow
+    }
+
+    /// `raid.trigger` (cancellable): [`Decision::Cancel`] starts no raid. [`Decision::Modify`]
+    /// is ignored.
+    fn raid_trigger(&self, scope: Scope, event: &RaidTrigger) -> Decision {
         let _ = (scope, event);
         Decision::Allow
     }
@@ -2047,9 +2286,36 @@ pub trait GameHooks: std::fmt::Debug + Send + Sync {
         Decision::Allow
     }
 
+    /// `bell.ring` (cancellable): [`Decision::Cancel`] does not ring the bell (the click still
+    /// swings). [`Decision::Modify`] is ignored.
+    fn bell_ring(&self, scope: Scope, event: &BellRing) -> Decision {
+        let _ = (scope, event);
+        Decision::Allow
+    }
+
+    /// `bell.resonate`: [`Decision::Modify`] replaces the entities the resonance reveals.
+    fn bell_resonate(&self, scope: Scope, event: &BellResonate) -> Decision<Vec<i32>> {
+        let _ = (scope, event);
+        Decision::Allow
+    }
+
     /// `entity.fertilize_egg` (cancellable): [`Decision::Cancel`] leaves the mother without an
     /// egg (the breed bookkeeping already ran, a known difference from Paper's early return).
     fn entity_fertilize_egg(&self, scope: Scope, event: &EntityFertilizeEgg) -> Decision {
+        let _ = (scope, event);
+        Decision::Allow
+    }
+
+    /// `inventory.trade_select` (cancellable): [`Decision::Cancel`] keeps the merchant's
+    /// selection and resends the menu, as Paper's cancelled `TradeSelectEvent` does.
+    fn trade_select(&self, scope: Scope, event: &TradeSelect) -> Decision {
+        let _ = (scope, event);
+        Decision::Allow
+    }
+
+    /// `player.trade` (cancellable): [`Decision::Cancel`] deletes the taken result and resends
+    /// the menu and the offers; [`Decision::Modify`] replaces the offer and the two flags.
+    fn player_trade(&self, scope: Scope, event: &PlayerTrade) -> Decision<TradeChange> {
         let _ = (scope, event);
         Decision::Allow
     }

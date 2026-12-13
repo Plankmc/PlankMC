@@ -1179,6 +1179,16 @@ impl Navigator for PathNavigation {
         self.create_path_pos(mob, pos, None, reach)
     }
 
+    fn create_path_to_positions(
+        &mut self,
+        mob: &mut MobCtx<'_>,
+        targets: &[BlockPos],
+        reach: i32,
+    ) -> Option<Path> {
+        self.ensure_for(mob);
+        self.create_path_in(mob, targets.to_vec(), None, false, reach)
+    }
+
     fn create_path_to_entity(
         &mut self,
         mob: &mut MobCtx<'_>,

@@ -3,8 +3,9 @@
 //!
 //! Entity packets live in [`entity`], chat packets in [`chat`], commands in [`command`],
 //! titles and the play-state transfer in [`title`], the locator bar in [`waypoint`], block
-//! interaction in [`block`], the boss bar in [`boss`], inventories and menus in [`inventory`], recipes in [`recipe`],
-//! light updates in [`light`], debug subscriptions in [`debug`], server-sent particles in
+//! interaction in [`block`], the boss bar in [`boss`], inventories and menus in [`inventory`],
+//! recipes in [`recipe`], light updates in [`light`], debug subscriptions in [`debug`],
+//! server-sent particles in
 //! [`particles`], living players (health, damage, effects, respawn) in [`living`], combat input
 //! in [`combat`] and explosions in [`explosion`]; all of them are re-exported here.
 
@@ -71,9 +72,9 @@ pub use explosion::{Explode, ExplosionParticleInfo, WeightedExplosionParticle};
 pub use inventory::{
     BundleItemSelected, ChangedSlot, ClickType, ContainerButtonClick, ContainerClick,
     ContainerClose, ContainerSetContent, ContainerSetData, ContainerSetSlot,
-    ContainerSlotStateChanged, MountScreenOpen, OpenScreen, PickItemFromBlock, PickItemFromEntity,
-    ServerboundContainerClose, SetCarriedItem, SetCreativeModeSlot, SetCursorItem,
-    SetPlayerInventory,
+    ContainerSlotStateChanged, MerchantOffer, MerchantOffers, MountScreenOpen, OpenScreen,
+    PickItemFromBlock, PickItemFromEntity, SelectTrade, ServerboundContainerClose, SetCarriedItem,
+    SetCreativeModeSlot, SetCursorItem, SetPlayerInventory,
 };
 pub use light::LightUpdate;
 pub use living::{
@@ -1005,6 +1006,7 @@ serverbound_enum! {
         Punch(Punch),
         RecipeBookChangeSettings(RecipeBookChangeSettings),
         RecipeBookSeenRecipe(RecipeBookSeenRecipe),
+        SelectTrade(SelectTrade),
         SetCarriedItem(SetCarriedItem),
         SetCreativeModeSlot(SetCreativeModeSlot),
         SignUpdate(SignUpdate),

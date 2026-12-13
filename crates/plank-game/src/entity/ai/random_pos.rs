@@ -377,6 +377,33 @@ pub fn move_pos_up_out_of_solid(
     (!refused).then_some(pos)
 }
 
+/// `LandRandomPos.getPos(mob, h, v, weight)`: ten attempts, the best weight wins (the
+/// weight sees the world too: `GoToClosestVillage` weighs by village distance).
+pub fn land_pos_with_weight(
+    cx: &mut MobCtx<'_>,
+    nav: &dyn Navigator,
+    h: i32,
+    v: i32,
+    mut weight: impl FnMut(&mut MobCtx<'_>, BlockPos) -> f64,
+) -> Option<Vec3> {
+    let restrict = mob_restricted(cx, f64::from(h));
+    let mut best: Option<(f64, BlockPos)> = None;
+    for _ in 0..ATTEMPTS {
+        let direction = random_direction(cx, h, v);
+        let Some(pos) = land_candidate(cx, nav, f64::from(h), restrict, direction) else {
+            continue;
+        };
+        let Some(pos) = move_pos_up_out_of_solid(cx, nav, pos) else {
+            continue;
+        };
+        let value = weight(cx, pos);
+        if best.is_none_or(|(best_value, _)| value > best_value) {
+            best = Some((value, pos));
+        }
+    }
+    best.map(|(_, pos)| bottom_center(pos))
+}
+
 /// `LandRandomPos.getPos(mob, h, v)`.
 pub fn land_pos(cx: &mut MobCtx<'_>, nav: &dyn Navigator, h: i32, v: i32) -> Option<Vec3> {
     let restrict = mob_restricted(cx, f64::from(h));

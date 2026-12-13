@@ -166,6 +166,8 @@ pub(crate) struct LevelBlocks<'a> {
     viewers: Vec<ContainerViewer>,
     /// The players in the level (M9b D4).
     players: Vec<PlayerFacts>,
+    /// The level's raids (M11e RV), when the view was built with them.
+    raids: Option<&'a mut super::village::RaidsLevel>,
     behaviour: &'static dyn BlockBehaviour,
 }
 
@@ -187,6 +189,7 @@ impl<'a> LevelBlocks<'a> {
             obstacles,
             viewers: Vec::new(),
             players: Vec::new(),
+            raids: None,
             behaviour: blocks::vanilla(),
         }
     }
@@ -202,6 +205,13 @@ impl<'a> LevelBlocks<'a> {
     #[must_use]
     pub fn with_players(mut self, players: Vec<PlayerFacts>) -> Self {
         self.players = players;
+        self
+    }
+
+    /// The same view with the level's raids (M11e RV).
+    #[must_use]
+    pub fn with_raids(mut self, raids: &'a mut super::village::RaidsLevel) -> Self {
+        self.raids = Some(raids);
         self
     }
 
@@ -276,6 +286,8 @@ fn rules(rules: &GameRules) -> Rules {
         spawn_phantoms: rules.get_bool("spawn_phantoms"),
         spawner_blocks_work: rules.get_bool("spawner_blocks_work"),
         spawn_patrols: rules.get_bool("spawn_patrols"),
+        spawn_wandering_traders: rules.get_bool("spawn_wandering_traders"),
+        raids: rules.get_bool("raids"),
         spawn_wardens: rules.get_bool("spawn_wardens"),
     }
 }
@@ -352,7 +364,89 @@ impl BlockWorld for LevelBlocks<'_> {
         let write = self.chunk_mut(pos)?.set_block_state(x, pos.y, z, state)?;
         // M12 Q2: the level's portal points of interest follow the write.
         self.chunks.portals.on_write(pos, write.old, state);
+        // M11e PO: the level's village points of interest follow the write too.
+        self.chunks.poi.on_block_changed(pos, write.old, state);
         Some(write)
+    }
+
+    /// M11e BR: the level's POI index, the one the villager packages claim beds from.
+    fn poi_manager(&mut self) -> Option<&mut plank_game::village::poi::PoiManager> {
+        Some(self.chunks.poi.manager_mut())
+    }
+
+    /// M11e RV: the level's raids, for the raider goals.
+    fn raid_level(&mut self) -> Option<&mut dyn plank_game::village::raid_store::RaidLevel> {
+        self.raids
+            .as_deref_mut()
+            .map(|raids| raids as &mut dyn plank_game::village::raid_store::RaidLevel)
+    }
+
+    /// M11e RA: the level's raids saved data for a shared read.
+    fn raid_store(&self) -> Option<&plank_game::village::raid_store::RaidsStore> {
+        self.raids
+            .as_deref()
+            .and_then(super::village::RaidsLevel::store)
+    }
+
+    /// M11e RA: the occupied village points within `radius` of `center`.
+    fn village_pois_in_range(&self, center: BlockPos, radius: i32) -> Vec<BlockPos> {
+        self.chunks
+            .poi
+            .manager()
+            .get_in_range(
+                plank_game::village::poi::PoiKind::is_village,
+                center,
+                radius,
+                plank_game::village::poi::Occupancy::IsOccupied,
+            )
+            .into_iter()
+            .map(plank_game::village::poi::PoiRecord::pos)
+            .collect()
+    }
+
+    /// M11e BA: the villager daily queries over the same live index.
+    fn poi_type(&self, pos: BlockPos) -> Option<plank_game::village::poi::PoiKind> {
+        self.chunks.poi.manager().get_type(pos)
+    }
+
+    fn poi_find_all_with_type(
+        &self,
+        kind: plank_game::village::poi::PoiKind,
+        filter: &mut dyn FnMut(BlockPos) -> bool,
+        center: BlockPos,
+        radius: i32,
+        occupancy: plank_game::village::poi::Occupancy,
+    ) -> Vec<BlockPos> {
+        // The manager's scan order, then the caller's filter (which only rejects positions).
+        self.chunks
+            .poi
+            .manager()
+            .get_in_range(|k| k == kind, center, radius, occupancy)
+            .into_iter()
+            .map(plank_game::village::poi::PoiRecord::pos)
+            .filter(|&pos| filter(pos))
+            .collect()
+    }
+
+    fn poi_find_closest(
+        &self,
+        kind: plank_game::village::poi::PoiKind,
+        center: BlockPos,
+        radius: i32,
+        occupancy: plank_game::village::poi::Occupancy,
+    ) -> Option<BlockPos> {
+        self.chunks
+            .poi
+            .manager()
+            .find_closest(|k| k == kind, center, radius, occupancy)
+    }
+
+    fn poi_sections_to_village(&self, pos: plank_types::SectionPos) -> i32 {
+        self.chunks.poi.manager().sections_to_village(pos)
+    }
+
+    fn poi_release(&mut self, pos: BlockPos, entity: i32) -> Option<bool> {
+        self.chunks.poi.manager_mut().release(pos, entity)
     }
 
     fn block_entity(&self, pos: BlockPos) -> Option<&BlockEntity> {
@@ -446,6 +540,10 @@ impl BlockWorld for LevelBlocks<'_> {
         self.chunks.is_block_ticking(pos)
     }
 
+    fn is_entity_ticking(&self, pos: ChunkPos) -> bool {
+        self.chunks.is_entity_ticking(pos)
+    }
+
     fn container_viewers(&self) -> &[ContainerViewer] {
         &self.viewers
     }
@@ -476,6 +574,7 @@ impl ServerState {
         )
         .with_viewers(inputs.viewers)
         .with_players(inputs.players)
+        .with_raids(&mut self.world.raids)
     }
 
     /// What [`ServerState::level_blocks`] builds its world from, with the rules and the
@@ -615,6 +714,48 @@ mod tests {
     fn sound_seeds_differ() {
         let mut changes = BlockChanges::default();
         assert_ne!(changes.next_seed(), changes.next_seed());
+    }
+
+    /// M11e RV: the view answers the level's raid saved data through `BlockWorld::raid_level`.
+    #[test]
+    fn m11e_rv_raid_level_is_the_levels() {
+        use plank_ports::{SpawnPoint, WorldInfo};
+        use plank_types::{BlockPos, Difficulty};
+
+        use super::super::tests::state_with;
+
+        let info = WorldInfo::transient(
+            "world",
+            5,
+            SpawnPoint {
+                pos: BlockPos::new(0, -60, 0),
+                yaw: 0.0,
+                pitch: 0.0,
+                ..Default::default()
+            },
+            Difficulty::Easy,
+            false,
+        );
+        let (mut state, _storage, _channel) = state_with(2, |_| {}, info);
+        {
+            let mut store = plank_game::village::raid_store::RaidsStore::new();
+            store.put(plank_game::village::raid::RaidData::create(
+                2,
+                BlockPos::new(10, 64, 10),
+                2,
+            ));
+            state.world.raids.set_store(store);
+        }
+        let mut world = state.level_blocks();
+        let level = world
+            .raid_level()
+            .expect("the view carries the level's raids");
+        let raid = level
+            .raids()
+            .and_then(|store| store.get(2))
+            .expect("raid 2");
+        assert_eq!(raid.id, 2);
+        assert_eq!(raid.center, BlockPos::new(10, 64, 10));
     }
 
     /// D13: every view refreshes the rules' snapshot of the game rules (a `/gamerule` between
@@ -822,5 +963,80 @@ mod tests {
         let far = BlockPos::new(500, -60, 4);
         assert!(world.put_block_entity(far, entity(piston)).is_none());
         assert!(tickers(&world).is_empty());
+    }
+
+    /// M11e BR: `BlockWorld::poi_manager` is the level's POI index: a bed written into a
+    /// loaded chunk is indexed, and a ticket claimed through one view is still taken in the
+    /// next one.
+    #[test]
+    fn m11e_br_poi_manager_is_the_levels() {
+        use plank_data::dimension::{DimensionType, dimension_type};
+        use plank_game::village::poi::PoiKind;
+        use plank_ports::testing::{CollectingSink, MemoryStorage};
+        use plank_ports::{ChunkGenerator, ChunkLoadResult, LevelId};
+
+        use super::super::chunks::ChunkCtx;
+        use crate::StorageTuning;
+
+        struct Empty;
+        impl ChunkGenerator for Empty {
+            fn generate(&self, pos: ChunkPos, dimension: &'static DimensionType) -> Chunk {
+                Chunk::empty(pos, dimension, 0)
+            }
+            fn spawn_height(&self, _dimension: &'static DimensionType) -> i32 {
+                0
+            }
+        }
+
+        let overworld = dimension_type("minecraft:overworld").unwrap();
+        let mut chunks =
+            ChunkManager::new(LevelId::OVERWORLD, overworld, 2, &StorageTuning::default());
+        let storage = MemoryStorage::new(CollectingSink::new());
+        chunks.add_player(1, ChunkPos::new(0, 0), 0);
+        let ctx = ChunkCtx {
+            storage: &storage,
+            generator: &Empty,
+            game_time: 0,
+            entities: None,
+        };
+        chunks.tick(1, &ctx);
+        let origin = ChunkPos::new(0, 0);
+        chunks.on_loaded(
+            origin,
+            ChunkLoadResult::Loaded(Box::new(Chunk::empty(origin, overworld, 0))),
+            1,
+        );
+        chunks.reconcile_poi(origin);
+
+        // A bed head written through the level view reaches the POI index.
+        let bed = BlockPos::new(3, -60, 4);
+        let bed_state = plank_data::blocks::block_of_state(
+            plank_data::blocks::default_state("minecraft:red_bed").unwrap(),
+        )
+        .unwrap()
+        .state_with(&[("part", "head")])
+        .unwrap();
+        let mut changes = BlockChanges::default();
+        let mut world = LevelBlocks::new(&mut chunks, &mut changes, 0, Vec::new());
+        assert!(world.write_state(bed, bed_state).is_some());
+        let villager = 7;
+        let ticket = world
+            .poi_manager()
+            .expect("the level keeps a POI index")
+            .take(
+                |kind| kind == PoiKind::Home,
+                |_, _| true,
+                BlockPos::new(0, -60, 0),
+                48,
+                villager,
+            );
+        assert_eq!(ticket.map(|ticket| ticket.pos), Some(bed));
+
+        // The next view shares the manager: the ticket is still taken.
+        drop(world);
+        let mut world = LevelBlocks::new(&mut chunks, &mut changes, 0, Vec::new());
+        let manager = world.poi_manager().expect("poi");
+        assert_eq!(manager.get_type(bed), Some(PoiKind::Home));
+        assert_eq!(manager.free_tickets(bed), Some(0));
     }
 }

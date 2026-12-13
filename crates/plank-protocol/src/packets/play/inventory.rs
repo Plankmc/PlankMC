@@ -8,7 +8,7 @@
 use plank_types::{BlockPos, TextComponent};
 
 use crate::ids::play::{clientbound as cb, serverbound as sb};
-use crate::types::{DelimitedStack, EncodedStack, HashedStack, VarInt};
+use crate::types::{DelimitedStack, EncodedItemCost, EncodedStack, HashedStack, VarInt};
 use crate::{Decode, DecodeError, Encode, EncodeError, Packet};
 
 // =============================================================================================
@@ -231,6 +231,14 @@ pub struct BundleItemSelected {
     pub selected_item_index: VarInt,
 }
 
+/// `minecraft:select_trade`: the player picked an entry of a merchant's trade list.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Encode, Decode, Packet)]
+#[packet(id = sb::SELECT_TRADE)]
+pub struct SelectTrade {
+    /// Index of the selected offer.
+    pub item: VarInt,
+}
+
 // =============================================================================================
 // Clientbound
 // =============================================================================================
@@ -294,6 +302,50 @@ pub struct OpenScreen {
     pub menu_type: VarInt,
     /// Window title.
     pub title: TextComponent,
+}
+
+/// One trade of a [`MerchantOffers`] packet (`MerchantOffer.STREAM_CODEC`): the two costs, the
+/// sold stack and the pricing state.
+#[derive(Debug, Clone, PartialEq, Encode, Decode)]
+pub struct MerchantOffer {
+    /// The first cost (`ItemCost`).
+    pub buy_a: EncodedItemCost,
+    /// What the trade sells.
+    pub sell: EncodedStack,
+    /// The optional second cost.
+    pub buy_b: Option<EncodedItemCost>,
+    /// Whether every use is taken (the wire's exhausted flag).
+    pub out_of_stock: bool,
+    /// Uses taken so far.
+    pub uses: i32,
+    /// Uses the trade allows.
+    pub max_uses: i32,
+    /// Experience the trade awards.
+    pub xp: i32,
+    /// The special price adjustment (gossip, hero of the village, demand).
+    pub special_price_diff: i32,
+    /// How much demand moves the price.
+    pub price_multiplier: f32,
+    /// The accumulated demand.
+    pub demand: i32,
+}
+
+/// `minecraft:merchant_offers`: the trade list and level state of an open merchant screen.
+#[derive(Debug, Clone, PartialEq, Encode, Decode, Packet)]
+#[packet(id = cb::MERCHANT_OFFERS)]
+pub struct MerchantOffers {
+    /// The menu.
+    pub container_id: VarInt,
+    /// The trades, in list order.
+    pub offers: Vec<MerchantOffer>,
+    /// The merchant's level (1 for a wandering trader).
+    pub villager_level: VarInt,
+    /// Its experience.
+    pub villager_xp: VarInt,
+    /// Whether the client shows the level progress bar.
+    pub show_progress: bool,
+    /// Whether the merchant can restock.
+    pub can_restock: bool,
 }
 
 /// `minecraft:mount_screen_open`: opens a mount's inventory screen (the horse's saddle and
@@ -597,6 +649,42 @@ mod tests {
             }),
             [7, 0, 0, 0, 0, 42],
             "the container id, the columns and the mount's int id"
+        );
+    }
+
+    #[test]
+    fn merchant_packets_layout() {
+        let select = SelectTrade { item: VarInt(3) };
+        assert_eq!(round_trip(&select), [3]);
+        assert_eq!(serverbound(&select), Serverbound::SelectTrade(select));
+        let offers = MerchantOffers {
+            container_id: VarInt(2),
+            offers: vec![MerchantOffer {
+                buy_a: EncodedItemCost::bare(9, 3),
+                sell: EncodedStack::bare(1, 1),
+                buy_b: None,
+                out_of_stock: false,
+                uses: 1,
+                max_uses: 12,
+                xp: 5,
+                special_price_diff: -2,
+                price_multiplier: 0.05,
+                demand: 4,
+            }],
+            villager_level: VarInt(3),
+            villager_xp: VarInt(40),
+            show_progress: true,
+            can_restock: true,
+        };
+        let bytes = round_trip(&offers);
+        assert_eq!(
+            &bytes[..4],
+            [2, 1, 9, 3],
+            "container, count, cost item, count"
+        );
+        assert!(
+            bytes.ends_with(&[3, 40, 1, 1]),
+            "level, xp, progress, restock"
         );
     }
 

@@ -1,0 +1,75 @@
+# M11e world lab: a raid on a village (M11E plan section 4, WL).
+#
+# A village of six villagers, four beds, six job sites, a bell and an immune (Resistance IV)
+# bot in the middle. At 5 s the bot is given bad omen: standing in the village it becomes a
+# raid omen of 30 s, and when that expires the raid forms around it. Hard difficulty gives
+# seven waves (plus a bonus wave for an omen level above one). Compared over ten runs per
+# server:
+#  * `raid.waves.max/.end` and `raid.wave_time` (from the `minecraft:raids` saved data): the
+#    waves spawned and the time each new one took; `raid.mean_interval`;
+#  * `raid.status=<name>.max/.end`, `raid.heroes.max/.end`, `raid.health.max` and
+#    `raid.ticks.end`: the outcome (ongoing, victory, loss or stopped), hero awards and how the
+#    raid moved;
+#  * `raid.raiders.max`, `raid.waves_seen` and `raid.waves_cleared` (from the census of
+#    pillagers, vindicators, evokers, ravagers, witches and illusioners): waves spawned and
+#    defeated as the raiders appeared and died;
+#  * `raid.golems.max`: iron golems alive (none is summoned: the golem entity is M11d IG; the
+#    village may summon one once that lands);
+#  * `villagers.survivors@T`, the census of the village and of the raiders, and the bot's hurt
+#    events (the raid should not be able to kill it);
+#  * `sounds.event.raid.horn` (a horn per wave), `sounds.block.bell.use` and
+#    `sounds.block.bell.resonate` (the bell the villagers ring and its resonance over raiders);
+#  * `villagers.profession=<name>.max/.end` and `villagers.memory=home|meeting_point.max/.end`.
+# A raid's waves and their timing are driven by the raiders' random spawn search, so the wave
+# times are judged per run (their mean), and every distribution of walked distance is left out
+# (`per_run`): raiders of one run are not independent samples.
+#
+# If the server does not save its raids yet, the saved-data metrics are absent on its side
+# (they count as 0): the census and the sound metrics still judge the raid.
+
+name    raid
+runs    10
+seconds 900
+snapshot 3
+time    1000
+difficulty hard
+
+stand   0 -60 0 tough
+
+set     -6 -60 -6 minecraft:red_bed[facing=south,part=foot]
+set     -6 -60 -5 minecraft:red_bed[facing=south,part=head]
+set      6 -60 -6 minecraft:red_bed[facing=south,part=foot]
+set      6 -60 -5 minecraft:red_bed[facing=south,part=head]
+set     -6 -60  6 minecraft:red_bed[facing=north,part=foot]
+set     -6 -60  5 minecraft:red_bed[facing=north,part=head]
+set      6 -60  6 minecraft:red_bed[facing=north,part=foot]
+set      6 -60  5 minecraft:red_bed[facing=north,part=head]
+
+set     -8 -60 -8 minecraft:composter
+set      8 -60 -8 minecraft:lectern
+set     -8 -60  8 minecraft:brewing_stand
+set      8 -60  8 minecraft:smoker
+set     -8 -60  0 minecraft:stonecutter
+set      8 -60  0 minecraft:loom
+set      0 -60 -2 minecraft:bell[attachment=floor,facing=north]
+
+mob     villagers minecraft:villager 6 0 -60 0 4 9 {VillagerData:{type:"minecraft:plains",profession:"minecraft:none",level:1}}
+
+raid
+sounds   event.raid.horn block.bell.use block.bell.resonate
+professions villagers
+memories villagers home meeting_point
+mark     300
+mark     600
+
+# Bad omen into the village; the raid omen it becomes expires 30 s later and the raid forms.
+at      5 effect give Mob1 minecraft:bad_omen 1000000 0
+# Keep the day for the fight (the raid does not depend on it; the villagers stay awake).
+at      400 time set 1000
+at      700 time set 1000
+
+per_run  villagers.travel villagers.displacement
+
+count_floor  2
+time_floor   15
+share_floor  0.25

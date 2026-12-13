@@ -4,14 +4,14 @@
 //!
 //! After the common keys: `LivingEntity` (`Health`, `HurtTime`, `DeathTime`,
 //! `AbsorptionAmount`, the impulse context, `attributes`, `active_effects` when any,
-//! `FallFlying`, `Brain` always, `last_hurt_by_player` with its memory time, `equipment` when
-//! any), `Mob` (`CanPickUpLoot`, `PersistenceRequired`, `drop_chances` unless default,
-//! `leash`, `home_radius` and `home_pos`, `LeftHanded`, `DeathLootTable` and
-//! `DeathLootTableSeed` when set, `NoAI` when true, Paper's `Bukkit.Aware`), `AgeableMob`
-//! (`Age`, `ForcedAge`, `AgeLocked`), `Animal` (`InLove`, `LoveCause`), then the species keys
-//! ([`super::species`]). Other keys (Paper's `Paper.FrictionState` and
-//! `Paper.DespawnInPeacefulOverride`, `sleeping_pos`, `last_hurt_by_mob`, ...) stay unknown
-//! keys of the base and are written back unchanged.
+//! `FallFlying`, `sleeping_pos` when sleeping, `Brain` always, `last_hurt_by_player` with its
+//! memory time, `equipment` when any), `Mob` (`CanPickUpLoot`, `PersistenceRequired`,
+//! `drop_chances` unless default, `leash`, `home_radius` and `home_pos`, `LeftHanded`,
+//! `DeathLootTable` and `DeathLootTableSeed` when set, `NoAI` when true, Paper's
+//! `Bukkit.Aware`), `AgeableMob` (`Age`, `ForcedAge`, `AgeLocked`), `Animal` (`InLove`,
+//! `LoveCause`), then the species keys ([`super::species`]). Other keys (Paper's
+//! `Paper.FrictionState` and `Paper.DespawnInPeacefulOverride`, `last_hurt_by_mob`, ...) stay
+//! unknown keys of the base and are written back unchanged.
 //!
 //! Only the six reference species decode into records; every other mob type stays a static
 //! entity, as before M11a.
@@ -40,6 +40,7 @@ const MOB_KEYS: &[&str] = &[
     "attributes",
     "active_effects",
     "FallFlying",
+    "sleeping_pos",
     "Brain",
     "last_hurt_by_player",
     "last_hurt_by_player_memory_time",
@@ -142,6 +143,12 @@ fn load(mob: &mut Mob, stored: &Compound, type_id: i32, e: &mut JavaRandom) {
     living.death_time = i32::from(stored.short("DeathTime").unwrap_or(0));
     living.fall_flying = stored.boolean("FallFlying").unwrap_or(false);
     living.impulse = ImpulseContext::from_nbt(stored);
+    // `LivingEntity.readAdditionalSaveData`: the sleeping position (the pose and the bed
+    // check of the first tick are not modelled, a known difference).
+    mob.mob.sleeping_pos = match stored.int_array("sleeping_pos") {
+        Some([x, y, z]) => Some(BlockPos::new(*x, *y, *z)),
+        _ => None,
+    };
     if let (Some(brain), Some(ai)) = (stored.compound("Brain"), mob.ai.as_deref_mut())
         && ai.brain.is_some()
     {
@@ -244,6 +251,9 @@ pub fn encode(out: &mut Compound, base: &EntityBase, mob: &Mob) {
     living.attributes.write_nbt(out);
     living.effects.write_nbt(out);
     out.insert("FallFlying", living.fall_flying);
+    if let Some(pos) = mob.mob.sleeping_pos {
+        out.insert("sleeping_pos", Tag::IntArray(vec![pos.x, pos.y, pos.z]));
+    }
     let mut brain =
         crate::entity::ai::brain::nbt::encode(mob.ai.as_deref().and_then(|ai| ai.brain.as_deref()));
     if !brain.contains_key("memories") {
@@ -289,9 +299,14 @@ pub fn encode(out: &mut Compound, base: &EntityBase, mob: &Mob) {
             out.insert("AgeLocked", ageable.age_locked);
         }
 
-        // `Animal`'s keys: an `AgeableWaterCreature` has none (AQ).
+        // `Animal`'s keys: an `AgeableWaterCreature` has none (AQ), and neither has the
+        // villager or the wandering trader (`AbstractVillager` is an `AgeableMob`, not an
+        // `Animal`; Paper saves no `InLove` for them).
         if !mob.species.is_ageable_water_creature()
-            && !matches!(mob.species, Species::SulfurCube(_))
+            && !matches!(
+                mob.species,
+                Species::SulfurCube(_) | Species::Villager(_) | Species::WanderingTrader(_)
+            )
         {
             out.insert("InLove", ageable.in_love);
             if let Some(cause) = ageable.love_cause {

@@ -38,6 +38,30 @@
 //! * `track L key value`: `L.key=value.max` and `L.key=value.end`, the most mobs of the group
 //!   (and the last count) whose saved string key had that value (an armadillo's `state`); the
 //!   value `*` tracks every value the key took. A tracked value a run never saw counts as 0.
+//! * `professions L`: `L.profession=<name>.max` and `.end`, the most mobs of the group (and the
+//!   last count) whose saved `VillagerData.profession` was `<name>`.
+//! * `memories L name...`: for every saved brain memory `minecraft:<name>`, `L.memory=<name>.max`
+//!   and `.end`, the mobs holding it. A claimed bed, job site or meeting point is a POI ticket
+//!   taken; `last_slept` and `last_worked_at_poi` show rest and work.
+//! * `trades L`: the merchant bookkeeping of the group's villagers: `L.trades.max` and `.end`
+//!   (the uses taken over every offer of a villager), `L.trades.done` (the trades counted
+//!   across restocks), `L.restocks.max`/`.end` (`RestocksToday`), `L.level.max`/`.end` and
+//!   `L.xp.end`.
+//! * `sounds name...`: `sounds.<name>`, how often the first stand's client heard that sound
+//!   event (a bell's ring, the raid horn).
+//! * `raid`: the progress of the level's raids, from the `minecraft:raids` saved data:
+//!   `raid.waves.max`/`.end` (groups spawned), the distribution `raid.wave_time` (the time each
+//!   new wave appeared) and `raid.mean_interval`, `raid.status=<status>.max`/`.end`,
+//!   `raid.heroes.max`/`.end`, `raid.health.max` and `raid.ticks.end`. From the snapshots'
+//!   census: `raid.raiders.max`, `raid.waves_seen` and `raid.waves_cleared` (the raider count
+//!   rising from none and falling back to none: waves spawned and defeated) and
+//!   `raid.golems.max` (iron golems alive).
+//!
+//! A `trade stand label [seconds]` line makes the stand trade with the villagers of the group
+//! every `seconds` (default 5), between snapshots: it interacts with the villager with the
+//! fewest trades so far, reads the offers the server sent, has the payment `give`n to it,
+//! shift-clicks the payment into the merchant slots and shift-clicks the result slot, so the
+//! villager's offers, XP and (once it works again) restocks move as they would for a player.
 //! * `census.<what>`: the final count of every untagged entity group (`census.minecraft:cow`
 //!   are newborn cows, `census.item minecraft:egg` the eggs in units, `census.item
 //!   minecraft:rotten_flesh` the drops), and `census.<what>.max`: its highest count over the
@@ -123,6 +147,11 @@
 //! | `heat` | `label x z width depth cell` | a heat map of a group |
 //! | `mark` | seconds | extra `survivors@T` metric |
 //! | `track` | `label key value` | see above |
+//! | `professions`, `trades` | `label` | see above |
+//! | `memories` | `label name...` | see above |
+//! | `sounds` | `name...` | see above |
+//! | `raid` | | see above |
+//! | `trade` | `stand label [seconds]` | the stand trades with the group's villagers, see above |
 //! | `boss` | `label` | adds `L.alive_time` and `L.destroyed` |
 //! | `blocks` | `name prefix x1 y1 z1 x2 y2 z2` | counts the block states of a box whose id starts with `prefix` |
 //! | `states` | `name prefix x1 y1 z1 x2 y2 z2` | one scalar per full block state of a box (honey level) |
@@ -149,19 +178,26 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
+use std::io::Read as _;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, bail, ensure};
-use plank_nbt::Tag;
+use flate2::read::GzDecoder;
+use plank_nbt::{Compound, Tag};
 use plank_protocol::decode_exact;
 use plank_protocol::ids::play::clientbound as cb;
-use plank_protocol::packets::play::{AddEntity, SetHealth};
-use plank_testkit::living_cases::{LivingCrew, LivingPlayer};
+use plank_protocol::packets::play::{
+    AddEntity, ClickType, ContainerClick, Interact, InteractionHand, MerchantOffers, OpenScreen,
+    SelectTrade, ServerboundContainerClose, SetHealth, Sound,
+};
+use plank_protocol::types::{EncodedItemCost, HashedStack, LpVec3, VarInt};
+use plank_testkit::living_cases::{LivingCrew, LivingPlayer, entry};
+use plank_testkit::stacks::MenuView;
 use plank_testkit::tick_cases::{
     Kind, TickServer, block_state_histogram, saved_block_state, saved_entities,
 };
-use plank_types::{BlockPos, ChunkPos};
+use plank_types::{BlockPos, ChunkPos, Vec3};
 
 use crate::diff::{
     AddedDifferences, Category, CategoryDiff, DiffReport, Example, Scope, add_category,
@@ -384,6 +420,17 @@ pub struct Watch {
     pub pos: [i32; 3],
 }
 
+/// A `trade` line: the stand trades with the villagers of a group.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Trade {
+    /// The stand's index (0-based, `Mob1` is 0).
+    pub stand: usize,
+    /// The group's label.
+    pub label: String,
+    /// Seconds between attempts.
+    pub interval: u32,
+}
+
 /// A box of blocks counted at the end (`blocks` line): the metric is the number of its
 /// states whose block id starts with the prefix.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -462,6 +509,18 @@ pub struct MobScenario {
     pub marks: Vec<u32>,
     /// Tracked string keys.
     pub tracks: Vec<Track>,
+    /// Groups whose villager professions and levels are metrics (`professions`).
+    pub professions: Vec<String>,
+    /// Groups and the brain memories counted for them (`memories`).
+    pub memories: Vec<(String, Vec<String>)>,
+    /// Groups whose trade bookkeeping is a metric (`trades`).
+    pub trades: Vec<String>,
+    /// Sound event names counted for the first stand (`sounds`).
+    pub sounds: Vec<String>,
+    /// Whether the level's raids are read and judged (`raid`).
+    pub raid: bool,
+    /// The stands that trade and with which groups (`trade`).
+    pub traders: Vec<Trade>,
     /// Groups measured as bosses (`alive_time`, `destroyed`).
     pub bosses: Vec<String>,
     /// Block boxes counted at the end.
@@ -541,6 +600,19 @@ fn label(word: Option<&&str>, line: usize) -> Result<String> {
     Ok((*word).to_owned())
 }
 
+/// The index of a stand named `Mob<N>` (`Mob1` is 0).
+fn stand_index(word: &str, line: usize) -> Result<usize> {
+    let index: usize = word
+        .strip_prefix("Mob")
+        .and_then(|n| n.parse().ok())
+        .with_context(|| format!("line {line}: `{word}` is not a stand name (`Mob1`)"))?;
+    ensure!(
+        index >= 1,
+        "line {line}: `{word}` is not a stand name (`Mob1`)"
+    );
+    Ok(index - 1)
+}
+
 impl MobScenario {
     /// Reads and parses a scenario file; the name defaults to the file stem.
     pub fn load(path: &Path) -> Result<Self> {
@@ -571,6 +643,12 @@ impl MobScenario {
             heats: Vec::new(),
             marks: Vec::new(),
             tracks: Vec::new(),
+            professions: Vec::new(),
+            memories: Vec::new(),
+            trades: Vec::new(),
+            sounds: Vec::new(),
+            raid: false,
+            traders: Vec::new(),
             bosses: Vec::new(),
             blocks: Vec::new(),
             watches: Vec::new(),
@@ -732,6 +810,49 @@ impl MobScenario {
                         label: label(words.first(), line)?,
                         key: words[1].to_owned(),
                         value: words[2].to_owned(),
+                    });
+                }
+                "professions" => {
+                    ensure!(words.len() == 1, "line {line}: `professions` takes a label");
+                    scenario.professions.push(label(words.first(), line)?);
+                }
+                "memories" => {
+                    ensure!(
+                        words.len() >= 2,
+                        "line {line}: `memories` takes a label and memory names"
+                    );
+                    scenario.memories.push((
+                        label(words.first(), line)?,
+                        words[1..].iter().map(|w| (*w).to_owned()).collect(),
+                    ));
+                }
+                "trades" => {
+                    ensure!(words.len() == 1, "line {line}: `trades` takes a label");
+                    scenario.trades.push(label(words.first(), line)?);
+                }
+                "sounds" => {
+                    ensure!(!words.is_empty(), "line {line}: `sounds` takes names");
+                    scenario
+                        .sounds
+                        .extend(words.iter().map(|w| (*w).to_owned()));
+                }
+                "raid" => {
+                    ensure!(words.is_empty(), "line {line}: `raid` takes no values");
+                    ensure!(!scenario.raid, "line {line}: `raid` appears twice");
+                    scenario.raid = true;
+                }
+                "trade" => {
+                    ensure!(
+                        words.len() == 2 || words.len() == 3,
+                        "line {line}: `trade` takes stand label [seconds]"
+                    );
+                    scenario.traders.push(Trade {
+                        stand: stand_index(words[0], line)?,
+                        label: label(words.get(1), line)?,
+                        interval: match words.get(2) {
+                            Some(word) => count(word, key, line, 1..=600)?,
+                            None => 5,
+                        },
                     });
                 }
                 "boss" => {
@@ -988,6 +1109,16 @@ impl MobScenario {
             ("heat", scenario.heats.iter().map(|h| &h.label).collect()),
             ("bins", scenario.bins.iter().map(|h| &h.label).collect()),
             ("track", scenario.tracks.iter().map(|t| &t.label).collect()),
+            (
+                "professions",
+                scenario.professions.iter().collect::<Vec<_>>(),
+            ),
+            ("trades", scenario.trades.iter().collect()),
+            (
+                "memories",
+                scenario.memories.iter().map(|(l, _)| l).collect(),
+            ),
+            ("trade", scenario.traders.iter().map(|t| &t.label).collect()),
             ("boss", scenario.bosses.iter().collect()),
             ("owner", scenario.owners.iter().map(|o| &o.label).collect()),
             ("lap", scenario.laps.iter().map(|l| &l.label).collect()),
@@ -1007,6 +1138,14 @@ impl MobScenario {
                     "`{what}` names the unknown group `{l}`"
                 );
             }
+        }
+        for trade in &scenario.traders {
+            ensure!(
+                trade.stand < scenario.stands.len(),
+                "`trade` names the stand `Mob{}` but the scenario has {} stands",
+                trade.stand + 1,
+                scenario.stands.len()
+            );
         }
         for owner in &scenario.owners {
             ensure!(
@@ -1160,8 +1299,13 @@ pub struct MobSample {
     pub index: u32,
     /// Its position.
     pub pos: [f64; 3],
-    /// Its saved scalar keys.
+    /// Its saved UUID as one number, for matching the entity the client was told about.
+    pub uuid: Option<u128>,
+    /// Its saved top-level string keys.
     pub strings: BTreeMap<String, String>,
+    /// The whole saved compound, for the metrics that read nested keys (`VillagerData`,
+    /// `Offers`, `Brain`).
+    pub nbt: Compound,
     /// The item units in its saved `Items` (a hopper minecart's load).
     pub items: BTreeMap<String, f64>,
 }
@@ -1177,6 +1321,25 @@ pub struct CensusSample {
     pub nums: BTreeMap<String, f64>,
 }
 
+/// One raid of a level's `minecraft:raids` saved data, the fields the `raid` metrics read.
+#[derive(Debug, Clone, PartialEq)]
+pub struct RaidRecord {
+    /// The raid's id in the store.
+    pub id: i32,
+    /// `groups_spawned`: the waves spawned so far.
+    pub groups_spawned: i32,
+    /// `group_count`: the waves of the difficulty.
+    pub group_count: i32,
+    /// `status`: `ongoing`, `victory`, `loss` or `stopped`.
+    pub status: String,
+    /// The heroes of the village recorded.
+    pub heroes: usize,
+    /// `ticks_active`.
+    pub ticks_active: i64,
+    /// `total_health`: the health of the raiders the raid tracks.
+    pub total_health: f32,
+}
+
 /// The saved entities at one moment.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct Snapshot {
@@ -1188,6 +1351,8 @@ pub struct Snapshot {
     pub mobs: Vec<MobSample>,
     /// Untagged entities by group (`item minecraft:egg` in units, `minecraft:cow` in entities).
     pub census: BTreeMap<String, f64>,
+    /// The level's raids in the saved data, when the scenario reads them (`raid`).
+    pub raids: Vec<RaidRecord>,
     /// The untagged entities with their saved fields.
     pub census_samples: Vec<CensusSample>,
     /// Where each stand was (`None` before its first teleport).
@@ -1209,6 +1374,11 @@ pub struct RunData {
     pub states: Vec<(String, BTreeMap<String, u32>)>,
     /// Where the first stand's client saw lightning bolts appear (`bolts`).
     pub bolts: Vec<[f64; 3]>,
+    /// Sound events heard by the first stand, by name (`sounds`).
+    pub sounds: BTreeMap<String, f64>,
+    /// Extra numbers for the report only (the trade driver's counters); they are printed as
+    /// `report.*` notes, never judged.
+    pub extra_metrics: BTreeMap<String, f64>,
     /// Replies that were refused (builds, summons, settings).
     pub failures: Vec<String>,
 }
@@ -1509,7 +1679,9 @@ fn read_snapshot(
                     group,
                     index,
                     pos,
+                    uuid: entity.get("UUID").and_then(saved_uuid),
                     strings,
+                    nbt: entity.clone(),
                     items: saved_items(entity),
                 });
                 continue;
@@ -1551,6 +1723,20 @@ fn parse_tag(tag: &str) -> Option<(usize, u32)> {
     Some((group.parse().ok()?, index.parse().ok()?))
 }
 
+/// A saved UUID (`UUIDUtil.CODEC`: four 32-bit words, big endian) as one number.
+fn saved_uuid(tag: &Tag) -> Option<u128> {
+    let words: Vec<i32> = match tag {
+        Tag::IntArray(words) => words.clone(),
+        Tag::List(items) => items.iter().map(Tag::to_int).collect::<Option<_>>()?,
+        _ => return None,
+    };
+    let [a, b, c, d] = words[..] else {
+        return None;
+    };
+    let word = |value: i32| u128::from(value.cast_unsigned());
+    Some(word(a) << 96 | word(b) << 64 | word(c) << 32 | word(d))
+}
+
 /// The hurt events and damage of a player since trace index `mark`.
 fn hurt_stats(player: &LivingPlayer, mark: usize) -> (u32, f64) {
     let decode = |index: usize| -> Option<SetHealth> {
@@ -1587,6 +1773,305 @@ fn bolt_positions(player: &LivingPlayer, mark: usize) -> Vec<[f64; 3]> {
         }
     }
     found
+}
+
+/// The sound events the first stand heard since trace index `mark`, counted per scenario name.
+fn sound_counts(player: &LivingPlayer, mark: usize, names: &[String]) -> BTreeMap<String, f64> {
+    let short = |name: &str| name.trim_start_matches("minecraft:").to_owned();
+    let mut counts: BTreeMap<String, f64> = names.iter().map(|name| (short(name), 0.0)).collect();
+    for packet in player.trace().packets.iter().skip(mark) {
+        if packet.state != plank_protocol::State::Play || packet.id != cb::SOUND {
+            continue;
+        }
+        let Ok(sound) = decode_exact::<Sound>(&packet.body) else {
+            continue;
+        };
+        let name = match &sound.sound {
+            plank_protocol::packets::play::SoundEventRef::Registry(id) => {
+                entry("minecraft:sound_event", *id)
+            }
+            plank_protocol::packets::play::SoundEventRef::Direct { location, .. } => {
+                location.to_string()
+            }
+        };
+        if let Some(count) = counts.get_mut(&short(&name)) {
+            *count += 1.0;
+        }
+    }
+    counts
+}
+
+/// The level's raids from its `minecraft:raids` saved data (`data/minecraft/raids.dat`), in
+/// stored order; empty when the server wrote none.
+fn read_raids(server: &TickServer) -> Result<Vec<RaidRecord>> {
+    let Some(bytes) = server.saved_data("raids")? else {
+        return Ok(Vec::new());
+    };
+    let mut raw = Vec::new();
+    GzDecoder::new(bytes.as_slice())
+        .read_to_end(&mut raw)
+        .context("uncompressing the raids saved data")?;
+    let (_, root) = plank_nbt::from_file_bytes(&raw).context("decoding the raids saved data")?;
+    // The saved data file wraps its document in `data` next to the `DataVersion`.
+    let document = root.compound("data").unwrap_or(&root);
+    Ok(document.list("raids").map_or_else(Vec::new, |list| {
+        list.iter()
+            .filter_map(Tag::as_compound)
+            .map(|raid| RaidRecord {
+                id: raid.int("id").unwrap_or(0),
+                groups_spawned: raid.int("groups_spawned").unwrap_or(0),
+                group_count: raid.int("group_count").unwrap_or(0),
+                status: raid.string("status").unwrap_or("ongoing").to_owned(),
+                heroes: raid.list("heroes_of_the_village").map_or(0, <[Tag]>::len),
+                ticks_active: raid.long("ticks_active").unwrap_or(0),
+                total_health: raid.float("total_health").unwrap_or(0.0),
+            })
+            .collect()
+    }))
+}
+
+/// The runtime state of one `trade` line.
+struct Trader {
+    /// The parsed line.
+    trade: Trade,
+    /// The next attempt's game time, in seconds.
+    next: f64,
+    /// The merchant screen open, if one is: (mob index, container id).
+    open: Option<(u32, i32)>,
+    /// Trades taken per mob index.
+    done: BTreeMap<u32, u32>,
+    /// Attempts made.
+    attempts: u32,
+    /// Result-slot clicks sent.
+    clicks: u32,
+    /// Payment clicks sent.
+    paid: u32,
+    /// Menu packets `plank-items` could not read.
+    skipped: u32,
+}
+
+impl Trader {
+    fn new(trade: Trade) -> Self {
+        Self {
+            trade,
+            next: 5.0,
+            open: None,
+            done: BTreeMap::new(),
+            attempts: 0,
+            clicks: 0,
+            paid: 0,
+            skipped: 0,
+        }
+    }
+}
+
+/// The entity id the client was told for the entity saved as `uuid` (the last spawn, so a
+/// reloaded entity wins).
+fn entity_id(trace: &plank_testkit::client::JoinTrace, uuid: u128) -> Option<i32> {
+    trace
+        .packets
+        .iter()
+        .rev()
+        .filter(|p| p.state == plank_protocol::State::Play && p.id == cb::ADD_ENTITY)
+        .filter_map(|p| decode_exact::<AddEntity>(&p.body).ok())
+        .find(|add| add.uuid.as_u128() == uuid)
+        .map(|add| add.entity_id.0)
+}
+
+/// The container id of the last menu opened since trace index `from`.
+fn last_open_screen(trace: &plank_testkit::client::JoinTrace, from: usize) -> Option<i32> {
+    trace
+        .packets
+        .get(from..)
+        .unwrap_or(&[])
+        .iter()
+        .rev()
+        .filter(|p| p.state == plank_protocol::State::Play && p.id == cb::OPEN_SCREEN)
+        .find_map(|p| decode_exact::<OpenScreen>(&p.body).ok())
+        .map(|screen| screen.container_id.0)
+}
+
+/// The last offer list the server sent for `container` since trace index `from`.
+fn last_offers(
+    trace: &plank_testkit::client::JoinTrace,
+    from: usize,
+    container: i32,
+) -> Option<MerchantOffers> {
+    trace
+        .packets
+        .get(from..)
+        .unwrap_or(&[])
+        .iter()
+        .rev()
+        .filter(|p| p.state == plank_protocol::State::Play && p.id == cb::MERCHANT_OFFERS)
+        .filter_map(|p| decode_exact::<MerchantOffers>(&p.body).ok())
+        .find(|offers| offers.container_id.0 == container)
+}
+
+/// Shift-clicks `slot` of `container` with the state id the client last saw.
+async fn click_quick_move(
+    crew: &mut LivingCrew,
+    name: &str,
+    view: &MenuView,
+    container: i32,
+    slot: i16,
+) -> Result<()> {
+    crew.player(name)?
+        .send(&ContainerClick {
+            container_id: VarInt(container),
+            state_id: VarInt(view.state_id(container)),
+            slot,
+            button: 0,
+            input: ClickType::QuickMove,
+            changed_slots: Vec::new(),
+            carried: HashedStack::EMPTY,
+        })
+        .await
+}
+
+/// One `trade` attempt: interact with the villager of the group that has the fewest trades so
+/// far, pay its first available offer and take up to four trades of it.
+#[allow(
+    clippy::too_many_lines,
+    reason = "open, pay, trade and close in one pass"
+)]
+async fn trade_step(
+    crew: &mut LivingCrew,
+    trader: &mut Trader,
+    alive: &[(u32, u128)],
+    failures: &mut Vec<String>,
+) -> Result<()> {
+    if alive.is_empty() {
+        return Ok(());
+    }
+    trader.attempts += 1;
+    let name = stand_name(trader.trade.stand);
+    let Some(&(index, uuid)) = alive
+        .iter()
+        .min_by_key(|(index, _)| (trader.done.get(index).copied().unwrap_or(0), *index))
+    else {
+        return Ok(());
+    };
+    // Close the screen of another villager.
+    if let Some((open, container)) = trader.open
+        && open != index
+    {
+        crew.player(&name)?
+            .send(&ServerboundContainerClose {
+                container_id: VarInt(container),
+            })
+            .await?;
+        trader.open = None;
+        crew.pump(Duration::from_millis(100)).await?;
+    }
+    if trader.open.is_none() {
+        let Some(entity) = entity_id(crew.get(&name)?.trace(), uuid) else {
+            return Ok(());
+        };
+        let mark = crew.get(&name)?.mark();
+        crew.player(&name)?
+            .send(&Interact {
+                entity_id: VarInt(entity),
+                hand: InteractionHand::MainHand,
+                location: LpVec3(Vec3::new(0.0, 0.0, 0.0)),
+                using_secondary_action: false,
+            })
+            .await?;
+        let stand = trader.trade.stand;
+        let opened = crew
+            .pump_until(Duration::from_millis(800), &mut |players| {
+                players.get(stand).is_some_and(|player| {
+                    player
+                        .trace()
+                        .packets
+                        .get(mark..)
+                        .unwrap_or(&[])
+                        .iter()
+                        .any(|p| p.state == plank_protocol::State::Play && p.id == cb::OPEN_SCREEN)
+                })
+            })
+            .await?;
+        if !opened {
+            failures.push(format!("{name}: no merchant screen for villager {index}"));
+            return Ok(());
+        }
+        trader.open = last_open_screen(crew.get(&name)?.trace(), mark).map(|c| (index, c));
+    }
+    let Some((index, container)) = trader.open else {
+        return Ok(());
+    };
+    let Some(offers) = last_offers(crew.get(&name)?.trace(), 0, container) else {
+        return Ok(());
+    };
+    let Some((offer_index, offer)) = offers
+        .offers
+        .iter()
+        .enumerate()
+        .find(|(_, offer)| !offer.out_of_stock && offer.uses < offer.max_uses)
+    else {
+        return Ok(());
+    };
+    let Some((item_a, count_a)) = offer.buy_a.item_and_count() else {
+        return Ok(());
+    };
+    let mut costs = vec![(item_a, count_a)];
+    if let Some(pair) = offer
+        .buy_b
+        .as_ref()
+        .and_then(EncodedItemCost::item_and_count)
+    {
+        costs.push(pair);
+    }
+    // Pay first: selecting the offer is what pulls the payment from the inventory into the
+    // payment slots and computes the result, so the items must be in the inventory already.
+    for (id, count) in &costs {
+        let item = entry("minecraft:item", *id);
+        if item.starts_with('#') {
+            continue;
+        }
+        let n = (count * 4).clamp(1, 64);
+        let command = format!("give {name} minecraft:{item} {n}");
+        let reply = crew.rcon(&command).await?;
+        if refused(&reply) {
+            failures.push(format!("`{command}` answered `{}`", reply.trim()));
+            return Ok(());
+        }
+    }
+    crew.pump(Duration::from_millis(150)).await?;
+    for _ in 0..4 {
+        crew.player(&name)?
+            .send(&SelectTrade {
+                item: VarInt(i32::try_from(offer_index).unwrap_or(0)),
+            })
+            .await?;
+        crew.pump(Duration::from_millis(100)).await?;
+        trader.paid += 1;
+        let view = MenuView::from_trace(crew.get(&name)?.trace())?;
+        trader.skipped = trader
+            .skipped
+            .saturating_add(u32::try_from(view.skipped.len()).unwrap_or(u32::MAX));
+        if view.open != Some(container) {
+            trader.open = None;
+            break;
+        }
+        // The result slot may hold a stack `plank-items` cannot read, so its view is not
+        // trusted to decide whether a trade is possible: click it and let the server judge.
+        click_quick_move(crew, &name, &view, container, 2).await?;
+        trader.clicks += 1;
+        *trader.done.entry(index).or_default() += 1;
+        crew.pump(Duration::from_millis(150)).await?;
+    }
+    // Leave the screen and the goods of this attempt behind: the next one starts clean.
+    if let Some((_, container)) = trader.open.take() {
+        crew.player(&name)?
+            .send(&ServerboundContainerClose {
+                container_id: VarInt(container),
+            })
+            .await?;
+        crew.pump(Duration::from_millis(100)).await?;
+    }
+    crew.rcon(&format!("clear {name}")).await?;
+    Ok(())
 }
 
 #[allow(clippy::too_many_lines, reason = "the seven steps of a run")]
@@ -1678,6 +2163,7 @@ async fn drive(
     let mut pending: Vec<(u32, &String)> = scenario.timed.iter().map(|(t, c)| (*t, c)).collect();
     pending.sort_by_key(|(t, _)| *t);
     let mut next_timed = 0;
+    let mut traders: Vec<Trader> = scenario.traders.iter().cloned().map(Trader::new).collect();
     let interval = i64::from(scenario.snapshot) * 20;
     let mut previous: Option<i64> = None;
     loop {
@@ -1697,11 +2183,17 @@ async fn drive(
         let (mobs, census, census_samples) = read_snapshot(server, &chunks, scenario)?;
         let stands = crew.players().iter().map(LivingPlayer::position).collect();
         let t = (now - g0) as f64 / 20.0;
+        let raids = if scenario.raid {
+            read_raids(server)?
+        } else {
+            Vec::new()
+        };
         data.snapshots.push(Snapshot {
             t,
             wall: started.elapsed().as_secs_f64(),
             mobs,
             census,
+            raids,
             census_samples,
             stands,
         });
@@ -1718,6 +2210,54 @@ async fn drive(
             }
             next_timed += 1;
         }
+        for trader in &mut traders {
+            if t < trader.next {
+                continue;
+            }
+            trader.next = t + f64::from(trader.trade.interval);
+            let stand = scenario.stands[trader.trade.stand].pos;
+            let alive: Vec<(u32, u128)> = scenario
+                .mobs
+                .iter()
+                .position(|m| m.label == trader.trade.label)
+                .and_then(|group| {
+                    data.snapshots.last().map(|s| {
+                        s.mobs
+                            .iter()
+                            .filter(|m| m.group == group)
+                            // Only villagers with a profession open a merchant screen,
+                            // and only those within the interaction reach of the stand.
+                            .filter(|m| {
+                                m.nbt
+                                    .compound("VillagerData")
+                                    .and_then(|d| d.string("profession"))
+                                    .is_some_and(|p| p != "minecraft:none")
+                            })
+                            .filter(|m| {
+                                let dx = m.pos[0] - (f64::from(stand[0]) + 0.5);
+                                let dz = m.pos[2] - (f64::from(stand[2]) + 0.5);
+                                dx.hypot(dz) <= 5.5 && (m.pos[1] - f64::from(stand[1])).abs() < 2.0
+                            })
+                            .filter_map(|m| m.uuid.map(|uuid| (m.index, uuid)))
+                            .collect()
+                    })
+                })
+                .unwrap_or_default();
+            trade_step(&mut crew, trader, &alive, &mut data.failures)
+                .await
+                .context("trading")?;
+        }
+    }
+    for (i, trader) in traders.iter().enumerate() {
+        let n = i + 1;
+        data.extra_metrics
+            .insert(format!("trade{n}.attempts"), f64::from(trader.attempts));
+        data.extra_metrics
+            .insert(format!("trade{n}.clicks"), f64::from(trader.clicks));
+        data.extra_metrics
+            .insert(format!("trade{n}.paid"), f64::from(trader.paid));
+        data.extra_metrics
+            .insert(format!("trade{n}.skipped"), f64::from(trader.skipped));
     }
     for (player, &mark) in crew.players().iter().zip(&marks) {
         let (events, damage) = hurt_stats(player, mark);
@@ -1728,6 +2268,11 @@ async fn drive(
         && let (Some(player), Some(&mark)) = (crew.players().first(), marks.first())
     {
         data.bolts = bolt_positions(player, mark);
+    }
+    if !scenario.sounds.is_empty()
+        && let (Some(player), Some(&mark)) = (crew.players().first(), marks.first())
+    {
+        data.sounds = sound_counts(player, mark, &scenario.sounds);
     }
     if !scenario.watches.is_empty() {
         let watched: Vec<ChunkPos> = scenario
@@ -1988,6 +2533,150 @@ pub fn derive(scenario: &MobScenario, data: &RunData) -> RunMetrics {
                 m.scalars.insert(format!("{name}.max"), max);
                 m.scalars.insert(format!("{name}.end"), count_in(last));
             }
+        }
+        if scenario.professions.iter().any(|p| p == l) {
+            let profession = |x: &MobSample| -> Option<String> {
+                x.nbt
+                    .compound("VillagerData")
+                    .and_then(|d| d.string("profession"))
+                    .map(|p| p.trim_start_matches("minecraft:").to_owned())
+            };
+            let values: BTreeSet<String> = data
+                .snapshots
+                .iter()
+                .flat_map(|s| s.mobs.iter().filter(|x| x.group == g))
+                .filter_map(profession)
+                .collect();
+            for value in values {
+                let wanted = value.clone();
+                let count_in = |s: &Snapshot| {
+                    s.mobs
+                        .iter()
+                        .filter(|x| {
+                            x.group == g && profession(x).as_deref() == Some(wanted.as_str())
+                        })
+                        .count() as f64
+                };
+                let max = data.snapshots.iter().map(count_in).fold(0.0, f64::max);
+                m.scalars.insert(format!("{l}.profession={value}.max"), max);
+                m.scalars
+                    .insert(format!("{l}.profession={value}.end"), count_in(last));
+            }
+        }
+        for (_, memory_names) in scenario.memories.iter().filter(|(label, _)| label == l) {
+            for memory in memory_names {
+                let key = if memory.starts_with("minecraft:") {
+                    memory.clone()
+                } else {
+                    format!("minecraft:{memory}")
+                };
+                let holds = |x: &MobSample| {
+                    x.nbt
+                        .compound("Brain")
+                        .and_then(|brain| brain.compound("memories"))
+                        .is_some_and(|memories| memories.get(&key).is_some())
+                };
+                let count_in = |s: &Snapshot| {
+                    s.mobs.iter().filter(|x| x.group == g && holds(x)).count() as f64
+                };
+                let name = format!("{l}.memory={}", memory.trim_start_matches("minecraft:"));
+                let max = data.snapshots.iter().map(count_in).fold(0.0, f64::max);
+                m.scalars.insert(format!("{name}.max"), max);
+                m.scalars.insert(format!("{name}.end"), count_in(last));
+            }
+        }
+        if scenario.trades.iter().any(|t| t == l) {
+            let uses = |x: &MobSample| -> i32 {
+                x.nbt
+                    .compound("Offers")
+                    .and_then(|offers| offers.list("Recipes"))
+                    .map_or(0, |recipes| {
+                        recipes
+                            .iter()
+                            .filter_map(Tag::as_compound)
+                            .map(|recipe| recipe.int("uses").unwrap_or(0))
+                            .sum()
+                    })
+            };
+            let sum = |s: &Snapshot| -> f64 {
+                f64::from(
+                    s.mobs
+                        .iter()
+                        .filter(|x| x.group == g)
+                        .map(uses)
+                        .sum::<i32>(),
+                )
+            };
+            let max = data.snapshots.iter().map(sum).fold(0.0, f64::max);
+            m.scalars.insert(format!("{l}.trades.max"), max);
+            m.scalars.insert(format!("{l}.trades.end"), sum(last));
+            // Trades done across restocks: a rise of the uses counts its delta, a fall (a
+            // restock) counts the uses it reset.
+            let mut done = 0.0;
+            let mut previous: BTreeMap<(usize, u32), i32> = BTreeMap::new();
+            for s in &data.snapshots {
+                for x in s.mobs.iter().filter(|x| x.group == g) {
+                    let now = uses(x);
+                    let before = previous.insert((x.group, x.index), now).unwrap_or(0);
+                    if now > before {
+                        done += f64::from(now - before);
+                    } else if now < before {
+                        done += f64::from(before);
+                    }
+                }
+            }
+            m.scalars.insert(format!("{l}.trades.done"), done);
+            let restocks = |x: &MobSample| x.nbt.int("RestocksToday").unwrap_or(0);
+            let restocks_max = data
+                .snapshots
+                .iter()
+                .flat_map(|s| s.mobs.iter().filter(|x| x.group == g))
+                .map(restocks)
+                .max()
+                .unwrap_or(0);
+            let restocks_end = last
+                .mobs
+                .iter()
+                .filter(|x| x.group == g)
+                .map(restocks)
+                .max()
+                .unwrap_or(0);
+            m.scalars
+                .insert(format!("{l}.restocks.max"), f64::from(restocks_max));
+            m.scalars
+                .insert(format!("{l}.restocks.end"), f64::from(restocks_end));
+            let level = |x: &MobSample| -> i32 {
+                x.nbt
+                    .compound("VillagerData")
+                    .and_then(|d| d.int("level"))
+                    .unwrap_or(0)
+            };
+            let level_max = data
+                .snapshots
+                .iter()
+                .flat_map(|s| s.mobs.iter().filter(|x| x.group == g))
+                .map(level)
+                .max()
+                .unwrap_or(0);
+            let level_end = last
+                .mobs
+                .iter()
+                .filter(|x| x.group == g)
+                .map(level)
+                .max()
+                .unwrap_or(0);
+            m.scalars
+                .insert(format!("{l}.level.max"), f64::from(level_max));
+            m.scalars
+                .insert(format!("{l}.level.end"), f64::from(level_end));
+            let xp = last
+                .mobs
+                .iter()
+                .filter(|x| x.group == g)
+                .map(|x| x.nbt.int("Xp").unwrap_or(0))
+                .max()
+                .unwrap_or(0);
+            m.scalars.insert(format!("{l}.xp.end"), f64::from(xp));
         }
         if scenario.bosses.iter().any(|boss| boss == l) {
             // The last snapshot with a survivor is how long the boss lived; the group's count
@@ -2323,6 +3012,15 @@ pub fn derive(scenario: &MobScenario, data: &RunData) -> RunMetrics {
         );
         m.scalars.insert("strikes.rod".to_owned(), at_rod as f64);
     }
+    for (name, count) in &data.sounds {
+        m.scalars.insert(format!("sounds.{name}"), *count);
+    }
+    for (name, value) in &data.extra_metrics {
+        m.scalars.insert(format!("report.{name}"), *value);
+    }
+    if scenario.raid {
+        raid_metrics(&data.snapshots, &mut m);
+    }
     let rates: Vec<f64> = data
         .snapshots
         .windows(2)
@@ -2333,6 +3031,111 @@ pub fn derive(scenario: &MobScenario, data: &RunData) -> RunMetrics {
         m.scalars.insert("perf.tps".to_owned(), mean(&rates));
     }
     m
+}
+
+/// The raider kinds the census counts for the `raid` family.
+const RAIDER_KINDS: [&str; 6] = [
+    "minecraft:pillager",
+    "minecraft:vindicator",
+    "minecraft:evoker",
+    "minecraft:ravager",
+    "minecraft:witch",
+    "minecraft:illusioner",
+];
+
+/// The `raid` metric family (see the module documentation).
+fn raid_metrics(snapshots: &[Snapshot], m: &mut RunMetrics) {
+    let mut wave_time: Vec<f64> = Vec::new();
+    // Waves that already spawned before the first snapshot have no known time.
+    let mut previous_groups = snapshots.first().map_or(0, |s| {
+        s.raids.iter().map(|r| r.groups_spawned).max().unwrap_or(0)
+    });
+    let mut waves_max = 0;
+    let mut waves_end = 0;
+    let mut heroes_max = 0;
+    let mut heroes_end = 0;
+    let mut health_max = 0.0_f64;
+    let mut ticks_end = 0;
+    let mut statuses: BTreeSet<String> = BTreeSet::new();
+    let mut status_end: BTreeMap<String, f64> = BTreeMap::new();
+    let mut raiders_previous = 0.0;
+    let mut raiders_max: f64 = 0.0;
+    let (mut waves_seen, mut waves_cleared) = (0.0, 0.0);
+    let mut golems_max: f64 = 0.0;
+    for s in snapshots {
+        let groups = s.raids.iter().map(|r| r.groups_spawned).max().unwrap_or(0);
+        if groups > previous_groups {
+            for _ in previous_groups..groups {
+                wave_time.push(s.t);
+            }
+            previous_groups = groups;
+        }
+        waves_max = waves_max.max(groups);
+        waves_end = groups;
+        let heroes = s
+            .raids
+            .iter()
+            .map(|r| i32::try_from(r.heroes).unwrap_or(i32::MAX))
+            .max()
+            .unwrap_or(0);
+        heroes_max = heroes_max.max(heroes);
+        if !s.raids.is_empty() {
+            heroes_end = heroes;
+            health_max = health_max.max(
+                s.raids
+                    .iter()
+                    .map(|r| f64::from(r.total_health))
+                    .sum::<f64>(),
+            );
+            ticks_end = s.raids.iter().map(|r| r.ticks_active).max().unwrap_or(0);
+            status_end.clear();
+            for raid in &s.raids {
+                statuses.insert(raid.status.clone());
+                status_end.insert(raid.status.clone(), 1.0);
+            }
+        }
+        let raiders: f64 = RAIDER_KINDS
+            .iter()
+            .map(|kind| s.census.get(*kind).copied().unwrap_or(0.0))
+            .sum();
+        if raiders_previous == 0.0 && raiders > 0.0 {
+            waves_seen += 1.0;
+        } else if raiders_previous > 0.0 && raiders == 0.0 {
+            waves_cleared += 1.0;
+        }
+        raiders_previous = raiders;
+        raiders_max = raiders_max.max(raiders);
+        golems_max = golems_max.max(s.census.get("minecraft:iron_golem").copied().unwrap_or(0.0));
+    }
+    m.scalars
+        .insert("raid.waves.max".to_owned(), f64::from(waves_max));
+    m.scalars
+        .insert("raid.waves.end".to_owned(), f64::from(waves_end));
+    m.scalars
+        .insert("raid.heroes.max".to_owned(), f64::from(heroes_max));
+    m.scalars
+        .insert("raid.heroes.end".to_owned(), f64::from(heroes_end));
+    m.scalars.insert("raid.health.max".to_owned(), health_max);
+    m.scalars
+        .insert("raid.ticks.end".to_owned(), ticks_end as f64);
+    for status in statuses {
+        m.scalars.insert(format!("raid.status={status}.max"), 1.0);
+        m.scalars.insert(
+            format!("raid.status={status}.end"),
+            status_end.get(&status).copied().unwrap_or(0.0),
+        );
+    }
+    m.scalars.insert("raid.raiders.max".to_owned(), raiders_max);
+    m.scalars.insert("raid.waves_seen".to_owned(), waves_seen);
+    m.scalars
+        .insert("raid.waves_cleared".to_owned(), waves_cleared);
+    m.scalars.insert("raid.golems.max".to_owned(), golems_max);
+    if wave_time.len() >= 2 {
+        let intervals: Vec<f64> = wave_time.windows(2).map(|w| w[1] - w[0]).collect();
+        m.scalars
+            .insert("raid.mean_interval".to_owned(), mean(&intervals));
+    }
+    m.dists.insert("raid.wave_time".to_owned(), wave_time);
 }
 
 // =============================================================================================
@@ -2941,8 +3744,8 @@ ks_floor 0.2
             }
         }
         assert_eq!(
-            found, 11,
-            "pasture, siege, maze, herd, storm, dragon_fight, deep_dark, wither_build, farm, pets and rails"
+            found, 14,
+            "pasture, siege, maze, herd, storm, village_day, trade_hall, raid, dragon_fight, deep_dark, wither_build, farm, pets and rails"
         );
     }
 
@@ -2967,11 +3770,14 @@ ks_floor 0.2
                     group,
                     index,
                     pos: [x, -60.0, z],
+                    uuid: None,
                     strings: BTreeMap::new(),
+                    nbt: Compound::new(),
                     items: BTreeMap::new(),
                 })
                 .collect(),
             census: BTreeMap::from([("item minecraft:egg".to_owned(), 2.0)]),
+            raids: Vec::new(),
             census_samples: Vec::new(),
             stands: vec![Some([24.0, -60.0, 24.0])],
         }
@@ -3007,6 +3813,8 @@ ks_floor 0.2
             )],
             states: Vec::new(),
             bolts: Vec::new(),
+            sounds: BTreeMap::new(),
+            extra_metrics: BTreeMap::new(),
             failures: Vec::new(),
         };
         let m = derive(&s, &data);
@@ -3189,7 +3997,9 @@ ks_floor 0.2
             group: 0,
             index: 0,
             pos: [0.0; 3],
+            uuid: None,
             strings: BTreeMap::new(),
+            nbt: Compound::new(),
             items: BTreeMap::new(),
         };
         sample.strings.insert("powered".to_owned(), "1".to_owned());
@@ -3205,6 +4015,169 @@ ks_floor 0.2
         let m = derive(&s, &data);
         assert_eq!(m.scalars["cows.powered=1.max"], 1.0);
         assert_eq!(m.scalars["cows.powered=1.end"], 1.0);
+    }
+
+    #[test]
+    fn saved_uuid_folds_four_words() {
+        assert_eq!(
+            saved_uuid(&Tag::IntArray(vec![1, 2, -1, 0])),
+            Some(1_u128 << 96 | 2 << 64 | 0xFFFF_FFFF_u128 << 32)
+        );
+        assert_eq!(saved_uuid(&Tag::IntArray(vec![1, 2])), None);
+        assert_eq!(saved_uuid(&Tag::String("x".to_owned())), None);
+    }
+
+    #[test]
+    fn village_keys_parse() {
+        let text = format!(
+            "{SCENARIO}professions cows\ntrades cows\nmemories cows home job_site\n\
+             sounds block.bell.resonate event.raid.horn\nraid\ntrade Mob1 cows 3\n"
+        );
+        let s = MobScenario::parse(&text, "x").unwrap();
+        assert_eq!(s.professions, ["cows"]);
+        assert_eq!(s.trades, ["cows"]);
+        assert_eq!(s.memories[0].1, ["home", "job_site"]);
+        assert_eq!(
+            s.sounds,
+            [
+                "block.bell.resonate".to_owned(),
+                "event.raid.horn".to_owned()
+            ]
+        );
+        assert!(s.raid);
+        assert_eq!(s.traders[0].stand, 0);
+        assert_eq!(s.traders[0].interval, 3);
+        let error = |text: &str| format!("{:#}", MobScenario::parse(text, "x").unwrap_err());
+        assert!(error(&format!("{SCENARIO}trade Mob2 cows\n")).contains("stand"));
+        assert!(error(&format!("{SCENARIO}trade Mob1 ghosts\n")).contains("unknown group"));
+        assert!(error(&format!("{SCENARIO}professions ghosts\n")).contains("unknown group"));
+        assert!(error(&format!("{SCENARIO}raid\nraid\n")).contains("twice"));
+        assert!(error(&format!("{SCENARIO}sounds\n")).contains("takes names"));
+    }
+
+    /// A villager sample with the saved keys the village metrics read.
+    fn villager(
+        index: u32,
+        profession: &str,
+        level: i32,
+        uses: i32,
+        memory: Option<&str>,
+    ) -> MobSample {
+        let mut nbt = Compound::new();
+        nbt.insert(
+            "VillagerData",
+            Tag::Compound(
+                Compound::new()
+                    .with("profession", format!("minecraft:{profession}"))
+                    .with("level", level),
+            ),
+        );
+        nbt.insert(
+            "Offers",
+            Tag::Compound(Compound::new().with(
+                "Recipes",
+                Tag::List(vec![Tag::Compound(
+                    Compound::new().with("uses", uses).with("maxUses", 12),
+                )]),
+            )),
+        );
+        nbt.insert("RestocksToday", 2);
+        nbt.insert("Xp", 15);
+        let mut memories = Compound::new();
+        if let Some(memory) = memory {
+            memories.insert(
+                format!("minecraft:{memory}"),
+                Tag::Compound(Compound::new().with("value", Compound::new())),
+            );
+        }
+        nbt.insert(
+            "Brain",
+            Tag::Compound(Compound::new().with("memories", memories)),
+        );
+        MobSample {
+            group: 0,
+            index,
+            pos: [0.0; 3],
+            uuid: None,
+            strings: BTreeMap::new(),
+            nbt,
+            items: BTreeMap::new(),
+        }
+    }
+
+    #[test]
+    fn village_metrics_read_nested_data() {
+        let text =
+            format!("{SCENARIO}professions cows\nmemories cows home job_site\ntrades cows\n");
+        let s = MobScenario::parse(&text, "x").unwrap();
+        let mut first = snapshot(0.0, &[]);
+        first.mobs = vec![
+            villager(0, "farmer", 1, 0, Some("home")),
+            villager(1, "farmer", 1, 0, None),
+        ];
+        let mut last = snapshot(60.0, &[]);
+        last.mobs = vec![
+            villager(0, "farmer", 2, 5, Some("home")),
+            villager(1, "librarian", 1, 2, Some("job_site")),
+        ];
+        let data = RunData {
+            snapshots: vec![first, last],
+            ..RunData::default()
+        };
+        let m = derive(&s, &data);
+        assert_eq!(m.scalars["cows.profession=farmer.max"], 2.0);
+        assert_eq!(m.scalars["cows.profession=farmer.end"], 1.0);
+        assert_eq!(m.scalars["cows.profession=librarian.max"], 1.0);
+        assert_eq!(m.scalars["cows.level.max"], 2.0);
+        assert_eq!(m.scalars["cows.level.end"], 2.0);
+        assert_eq!(m.scalars["cows.memory=home.max"], 1.0);
+        assert_eq!(m.scalars["cows.memory=home.end"], 1.0);
+        assert_eq!(m.scalars["cows.memory=job_site.end"], 1.0);
+        assert_eq!(m.scalars["cows.trades.max"], 7.0);
+        assert_eq!(m.scalars["cows.trades.end"], 7.0);
+        assert_eq!(m.scalars["cows.trades.done"], 7.0);
+        assert_eq!(m.scalars["cows.restocks.max"], 2.0);
+        assert_eq!(m.scalars["cows.xp.end"], 15.0);
+    }
+
+    #[test]
+    fn raid_metrics_read_waves_and_status() {
+        let s = MobScenario::parse(&format!("{SCENARIO}raid\n"), "x").unwrap();
+        let raid = |groups: i32, status: &str, heroes: usize| RaidRecord {
+            id: 2,
+            groups_spawned: groups,
+            group_count: 5,
+            status: status.to_owned(),
+            heroes,
+            ticks_active: 100,
+            total_health: 30.0,
+        };
+        let mut first = snapshot(0.0, &[]);
+        first.raids = vec![raid(1, "ongoing", 0)];
+        first.census = BTreeMap::from([("minecraft:pillager".to_owned(), 2.0)]);
+        let mut second = snapshot(30.0, &[]);
+        second.raids = vec![raid(2, "ongoing", 0)];
+        second.census = BTreeMap::from([("minecraft:pillager".to_owned(), 1.0)]);
+        let mut third = snapshot(45.0, &[]);
+        third.raids = vec![raid(3, "victory", 1)];
+        third.census = BTreeMap::new();
+        let data = RunData {
+            snapshots: vec![first, second, third],
+            ..RunData::default()
+        };
+        let m = derive(&s, &data);
+        assert_eq!(m.scalars["raid.waves.max"], 3.0);
+        assert_eq!(m.scalars["raid.waves.end"], 3.0);
+        assert_eq!(m.scalars["raid.status=victory.max"], 1.0);
+        assert_eq!(m.scalars["raid.status=victory.end"], 1.0);
+        assert_eq!(m.scalars["raid.status=ongoing.max"], 1.0);
+        assert_eq!(m.scalars["raid.status=ongoing.end"], 0.0);
+        assert_eq!(m.scalars["raid.heroes.end"], 1.0);
+        assert_eq!(m.scalars["raid.waves_seen"], 1.0);
+        assert_eq!(m.scalars["raid.waves_cleared"], 1.0);
+        assert_eq!(m.dists["raid.wave_time"], [30.0, 45.0]);
+        assert!((m.scalars["raid.mean_interval"] - 15.0).abs() < 1e-9);
+        assert_eq!(m.scalars["raid.golems.max"], 0.0);
     }
 
     fn runs(shift: f64, n: usize) -> Vec<RunMetrics> {

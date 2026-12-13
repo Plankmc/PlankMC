@@ -266,6 +266,7 @@ impl ServerState {
     /// * M11c1 CU: a sulfur cube sheared or lit with flint and steel: 1 damage; lit with a fire
     ///   charge or fed a swallowable item: one used; picked up with an empty bucket: its bucket
     ///   (`caught`).
+    /// * M11e ZC: a golden apple that started a zombie villager's cure: one item used.
     ///
     /// The changed stack reaches the player with the next menu broadcast.
     #[allow(
@@ -398,6 +399,13 @@ impl ServerState {
             self.store_hand_stack(connection, hand, stack);
         } else if type_name == "minecraft:creeper" {
             self.damage_hand_item(connection, hand, before, 1);
+        } else if type_name == "minecraft:zombie_villager"
+            && name == "minecraft:golden_apple"
+            && result == InteractionResult::Success(SwingSource::Server)
+        {
+            // M11e ZC: `ZombieVillager.mobInteract` consumes the golden apple only when
+            // weakness started the cure.
+            self.consume_hand_item(connection, hand);
         } else if type_name == "minecraft:piglin" && name == "minecraft:gold_ingot" {
             // M11c1 PG: the piglin took one ingot to admire.
             self.consume_hand_item(connection, hand);

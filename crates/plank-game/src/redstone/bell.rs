@@ -62,15 +62,17 @@ pub fn neighbor_changed(
     world.set_block_default(pos, with_bool(state, "powered", signal), UpdateFlags::ALL);
 }
 
-/// `attemptToRing(level, pos, direction)`: with its block entity there, the bell queues its
-/// block event (`direction`, or its `facing` when `None`), plays its sound and posts
-/// `block_change`. Returns whether it rang.
+/// `attemptToRing(entity, level, pos, direction)`: with its block entity there, the bell
+/// asks Paper's `BellRingEvent` (`source` is the ringing entity, `None` when none did; a
+/// cancel does not ring), starts its shake (it queues the block event: `direction`, or its
+/// `facing` when `None`), plays its sound and posts `block_change`. Returns whether it rang.
 pub fn attempt_to_ring(
     world: &mut dyn BlockWorld,
     pos: BlockPos,
     direction: Option<Direction>,
     source: Option<EntityRef>,
 ) -> bool {
+    let entity = source.map(EntityRef::id);
     let state = world.state(pos);
     if !has_bell_entity(world.as_dyn(), state, pos) {
         return false;
@@ -78,6 +80,23 @@ pub fn attempt_to_ring(
     let direction = direction
         .or_else(|| get_dir(state, "facing"))
         .unwrap_or(Direction::North);
+    // Paper's `BellRingEvent`: a cancel does not ring (the caller's click still swings).
+    let scope = world.context_ref().hook_scope();
+    let decision = world.context().hooks.ask(|hooks| {
+        hooks.bell_ring(
+            scope,
+            &crate::hooks::BellRing {
+                pos,
+                direction,
+                entity,
+            },
+        )
+    });
+    if decision.is_cancelled() {
+        return false;
+    }
+    // `BellBlockEntity.onHit(direction)`: the shake starts (it queues the block event).
+    crate::village::bell::on_hit(world, pos, direction);
     let data = i32::try_from(direction.ordinal()).unwrap_or(0);
     block_event(world, pos, state, EVENT_RING, data);
     play_sound(
@@ -94,7 +113,8 @@ pub fn attempt_to_ring(
     true
 }
 
-/// `triggerEvent` (bells): the ring event is sent while the bell's block entity is there.
+/// `triggerEvent` (bells): the ring event is sent while the bell's block entity is there; it
+/// restarts the block entity's shake and refreshes its nearby entities.
 pub fn trigger_event(
     world: &mut dyn BlockWorld,
     state: u16,
@@ -102,8 +122,11 @@ pub fn trigger_event(
     b0: i32,
     b1: i32,
 ) -> bool {
-    let _ = b1;
-    b0 == EVENT_RING && has_bell_entity(world.as_dyn(), state, pos)
+    if b0 != EVENT_RING || !has_bell_entity(world.as_dyn(), state, pos) {
+        return false;
+    }
+    crate::village::bell::trigger(world, pos, crate::piston::from_3d_data(b1));
+    true
 }
 
 /// `isProperHit`: a side face (not the top or bottom), below the top 3/16, on a side the
@@ -274,5 +297,37 @@ mod tests {
         assert!(!trigger_event(&mut world, state, bell, 0, 2));
         world.take_block_entity(bell);
         assert!(!trigger_event(&mut world, state, bell, EVENT_RING, 2));
+    }
+
+    #[test]
+    fn m11e_seam_bell_ring_hook_records_and_cancels() {
+        use std::sync::Arc;
+
+        use crate::hooks::HookId;
+        use crate::hooks::recording::{Answer, RecordingHooks};
+
+        let mut world = MemoryWorld::new();
+        let hooks = Arc::new(RecordingHooks::new());
+        world.context().hooks = hooks.clone();
+        let bell = p(0, 0, 0);
+        set(
+            &mut world,
+            bell,
+            sw("bell", &[("attachment", "floor"), ("facing", "north")]),
+        );
+        // With hooks that allow, the bell rings and the call is recorded.
+        assert!(attempt_to_ring(&mut world, bell, Some(Direction::South), None));
+        assert_eq!(hooks.calls_of(HookId::BellRing).len(), 1);
+        // A cancelled `BellRingEvent` refuses the ring: no block event and no sound.
+        clear_events(&mut world);
+        let events_before = world.context_ref().block_events.records().len();
+        hooks.answer(HookId::BellRing, Answer::Cancel);
+        assert!(!attempt_to_ring(&mut world, bell, Some(Direction::South), None));
+        assert_eq!(
+            world.context_ref().block_events.records().len(),
+            events_before
+        );
+        assert!(sounds(&world).is_empty());
+        assert_eq!(hooks.calls_of(HookId::BellRing).len(), 2);
     }
 }

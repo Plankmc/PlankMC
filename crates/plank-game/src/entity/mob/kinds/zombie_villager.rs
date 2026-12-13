@@ -1,8 +1,10 @@
-//! `minecraft:zombie_villager` (M11c1 ZF): a zombie with villager data; no cure yet (L12).
+//! `minecraft:zombie_villager` (M11c1 ZF): a zombie with villager data. The cure is M11e ZC
+//! ([`cure`]).
 //!
 //! **Data** ([`ZombieVillagerData`]): `VillagerData` (type, profession, level; synched
 //! `DATA_VILLAGER_DATA`), `VillagerDataFinalized`, the opaque `Offers` and `Gossips` tags,
-//! `Xp`, and the cure's `ConversionTime` (-1 when not converting) and `ConversionPlayer`. The
+//! `Xp`, and the cure's [`cure::CureState`] (`ConversionTime`, -1 when not converting, and
+//! `ConversionPlayer`). The
 //! constructor draws the profession from `E` (`BuiltInRegistries.VILLAGER_PROFESSION.getRandom`,
 //! in `Entity`'s constructor before the yaw: [`random_profession`]); `finalizeSpawn` first sets
 //! the type from the biome at the mob's block unless the data is finalized
@@ -12,9 +14,15 @@
 //! convert in water. A zombie villager with experience (or converting) never despawns far
 //! away.
 //!
-//! Known differences (L12): a golden apple on a weakened zombie villager does nothing (vanilla
-//! starts the cure); a loaded conversion keeps its time but never finishes; a villager killed
-//! by a zombie is not infected (M11e); the baby's voice pitch is a zombie's.
+//! Known differences (L12): a villager killed by a zombie is not infected yet in this base
+//! (M11e VC has it); the baby's voice pitch is a zombie's; a loaded conversion keeps its
+//! time but does not re-apply the strength effect or broadcast the cure event on load (the
+//! load has no level); the cure's advancement trigger is not modelled.
+pub mod cure;
+
+#[cfg(test)]
+mod tests;
+
 use plank_items::{ItemId, ItemStack};
 use plank_nbt::{Compound, Tag};
 use plank_types::Vec3;
@@ -31,101 +39,16 @@ use crate::entity::data::{DataValue, SynchedData, index};
 use crate::entity::lightning::ThunderOutcome;
 use crate::entity::physics::movement::Landing;
 use crate::interaction::place_context::Hand;
-use crate::interaction::use_on::InteractionResult;
+use crate::interaction::use_on::{InteractionResult, SwingSource};
 use crate::living::damage::{DamageSource, HurtOutcome};
 use crate::util::java_random::JavaRandom;
 use crate::world::BlockWorld;
 
-/// `VillagerData`: indices into the `minecraft:villager_type` and
-/// `minecraft:villager_profession` registries, and the level.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct VillagerData {
-    /// The type.
-    pub villager_type: u32,
-    /// The profession.
-    pub profession: u32,
-    /// The level.
-    pub level: i32,
-}
-
-impl Default for VillagerData {
-    /// `Villager.createDefaultVillagerData`: plains, none, level 1.
-    fn default() -> Self {
-        Self {
-            villager_type: registry_id(TYPES, "minecraft:plains"),
-            profession: registry_id(PROFESSIONS, "minecraft:none"),
-            level: 1,
-        }
-    }
-}
-
-/// The villager type registry.
-const TYPES: &str = "minecraft:villager_type";
-/// The villager profession registry.
-const PROFESSIONS: &str = "minecraft:villager_profession";
-
-fn registry_id(registry: &str, name: &str) -> u32 {
-    plank_data::registry::static_registry(registry)
-        .and_then(|r| r.id_of(name))
-        .unwrap_or(0)
-}
-
-fn registry_name(registry: &str, id: u32) -> &'static str {
-    plank_data::registry::static_registry(registry)
-        .and_then(|r| r.entry(id))
-        .unwrap_or("minecraft:none")
-}
-
-impl VillagerData {
-    /// `VillagerData.CODEC`'s read (missing fields keep the defaults).
-    fn read(nbt: &Compound) -> Self {
-        let mut data = Self::default();
-        if let Some(name) = nbt.string("type") {
-            data.villager_type = registry_id_or(TYPES, name, data.villager_type);
-        }
-        if let Some(name) = nbt.string("profession") {
-            data.profession = registry_id_or(PROFESSIONS, name, data.profession);
-        }
-        if let Some(level) = nbt.int("level") {
-            data.level = level;
-        }
-        data
-    }
-
-    /// `VillagerData.CODEC`'s write.
-    fn write(self) -> Compound {
-        let mut out = Compound::new();
-        out.insert("level", self.level);
-        out.insert(
-            "profession",
-            Tag::String(registry_name(PROFESSIONS, self.profession).to_owned()),
-        );
-        out.insert(
-            "type",
-            Tag::String(registry_name(TYPES, self.villager_type).to_owned()),
-        );
-        out
-    }
-
-    /// The `VILLAGER_DATA` serializer's wire form: the type, the profession and the level as
-    /// `VarInt`s.
-    fn encode(self) -> Vec<u8> {
-        let id = |value: u32| usize::try_from(value).unwrap_or(0);
-        let mut out = super::cow::varint(id(self.villager_type));
-        out.extend(super::cow::varint(id(self.profession)));
-        out.extend(super::cow::varint(usize::try_from(self.level).unwrap_or(0)));
-        out
-    }
-}
-
-fn registry_id_or(registry: &str, name: &str, fallback: u32) -> u32 {
-    plank_data::registry::static_registry(registry)
-        .and_then(|r| r.id_of(name))
-        .unwrap_or(fallback)
-}
+pub use super::villager::data::VillagerData;
+use super::villager::data::{PROFESSIONS, TYPES, registry_id};
 
 /// `ZombieVillager`'s fields.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, Default, PartialEq)]
 pub struct ZombieVillagerData {
     /// The zombie fields.
     pub zombie: ZombieData,
@@ -137,33 +60,16 @@ pub struct ZombieVillagerData {
     pub offers: Option<Tag>,
     /// `gossips` (`Gossips`), opaque.
     pub gossips: Option<Tag>,
-    /// `villagerConversionTime`; -1 when not converting (`DATA_CONVERTING_ID` off).
-    pub conversion_time: i32,
-    /// `conversionStarter` (`ConversionPlayer`), as its NBT tag.
-    pub conversion_player: Option<Tag>,
+    /// The cure's saved fields (`ConversionTime`, `ConversionPlayer`).
+    pub cure: cure::CureState,
     /// `villagerXp` (`Xp`).
     pub xp: i32,
-}
-
-impl Default for ZombieVillagerData {
-    fn default() -> Self {
-        Self {
-            zombie: ZombieData::default(),
-            villager: VillagerData::default(),
-            finalized: false,
-            offers: None,
-            gossips: None,
-            conversion_time: -1,
-            conversion_player: None,
-            xp: 0,
-        }
-    }
 }
 
 impl ZombieVillagerData {
     /// Whether it is converting (`DATA_CONVERTING_ID`).
     pub const fn converting(&self) -> bool {
-        self.conversion_time != -1
+        self.cure.converting()
     }
 
     /// `readAdditionalSaveData`: the zombie's keys, then the villager's.
@@ -178,12 +84,7 @@ impl ZombieVillagerData {
         }
         self.offers = nbt.get("Offers").cloned();
         self.gossips = nbt.get("Gossips").cloned();
-        self.conversion_time = nbt.int("ConversionTime").unwrap_or(-1);
-        self.conversion_player = if self.conversion_time == -1 {
-            None
-        } else {
-            nbt.get("ConversionPlayer").cloned()
-        };
+        self.cure.load(nbt);
         self.xp = nbt.int("Xp").unwrap_or(0);
     }
 
@@ -198,10 +99,7 @@ impl ZombieVillagerData {
         if let Some(gossips) = &self.gossips {
             out.insert("Gossips", gossips.clone());
         }
-        out.insert("ConversionTime", self.conversion_time);
-        if let Some(player) = &self.conversion_player {
-            out.insert("ConversionPlayer", player.clone());
-        }
+        self.cure.save(out);
         out.insert("Xp", self.xp);
     }
 }
@@ -329,10 +227,11 @@ pub fn ai_step(cx: &mut MobCtx<'_>) {
     super::skeleton::sync_living_flags(cx);
 }
 
-/// The species part of `tick` before the living tick: `true` when the mob left the level.
+/// The species part of `tick` before the living tick: the cure's countdown; `true` when the
+/// mob left the level (it converted).
 pub fn pre_tick(cx: &mut MobCtx<'_>) -> bool {
-    let _ = cx;
-    false
+    cure::tick_conversion(cx);
+    cx.entity().is_none()
 }
 
 /// The species part of `tick` after the living tick.
@@ -361,8 +260,9 @@ pub fn before_hurt(
     None
 }
 
-/// `mobInteract`: a golden apple consumes the action without weakness; with weakness the cure
-/// does not start (L12).
+/// `mobInteract`: a golden apple on a weakened zombie villager consumes one and starts the
+/// cure, drawing the wait from `E`; without weakness it only consumes the action, and any
+/// other item is the zombie's interaction.
 pub fn interact(cx: &mut MobCtx<'_>, player: i32, hand: Hand) -> InteractionResult {
     let Some(item) = super::cow::hand_item(cx, player, hand) else {
         return InteractionResult::Pass;
@@ -372,11 +272,14 @@ pub fn interact(cx: &mut MobCtx<'_>, player: i32, hand: Hand) -> InteractionResu
     }
     let weak = plank_data::effects::mob_effect_id("minecraft:weakness")
         .is_some_and(|effect| cx.mob().living.effects.has(u32::from(effect)));
-    if weak {
-        InteractionResult::Pass
-    } else {
-        InteractionResult::Consume
+    if !weak {
+        return InteractionResult::Consume;
     }
+    // `this.random.nextInt(2401) + 3600`, drawn before the effects change.
+    let time = cx.e().next_int(2401) + cure::VILLAGER_CONVERSION_WAIT_MIN;
+    let uuid = cx.players.living(player).map(|living| living.uuid);
+    cure::start_converting(cx, uuid, time, true);
+    InteractionResult::Success(SwingSource::Server)
 }
 
 /// The mob's sound events.

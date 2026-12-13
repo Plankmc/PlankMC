@@ -137,8 +137,28 @@ impl Mob {
     }
 }
 
-/// The box and eye height of a mob of type `type_id` (`getDefaultDimensions`): the type's
-/// dimensions, or the species' baby dimensions (zombie and husk 0.49 × 0.98, cow 0.45 × 0.7,
+/// `AbstractBedBlock.getSleepHeight`: the highest point of the block's collision shape, as an
+/// absolute Y, `None` for an empty shape.
+fn bed_sleep_height(state: u16, pos: BlockPos) -> Option<f64> {
+    let shape = crate::blocks::support::collision_shape(state);
+    let max_y = shape.iter().map(|box_| box_[4]).reduce(f64::max)?;
+    Some(f64::from(pos.y) + max_y)
+}
+
+/// `state` with the property `name` set to `value`, keeping every other property (unlike
+/// [`plank_data::blocks::Block::state_with`], which starts from the block's default state).
+fn with_property(state: u16, name: &str, value: &str) -> Option<u16> {
+    let block = plank_data::blocks::block_of_state(state)?;
+    let mut properties = block.property_values(state)?;
+    for (key, current) in &mut properties {
+        if *key == name {
+            *current = value;
+        }
+    }
+    block.state_with(&properties)
+}
+
+/// The box and eye height of a mob of type `type_id` (`getDefaultDimensions`): the type's/// dimensions, or the species' baby dimensions (zombie and husk 0.49 × 0.98, cow 0.45 × 0.7,
 /// chicken 0.3 × 0.4, armadillo the adult's × 0.6, squids 0.5 × 0.5, pig 0.45 × 0.45, sheep
 /// 0.45 × 0.65, turtle the adult's × 0.3; other ageable types the adult's × 0.5).
 pub fn dimensions(type_id: i32, species: &Species, baby: bool) -> (f32, f32, f32) {
@@ -215,6 +235,8 @@ pub fn dimensions(type_id: i32, species: &Species, baby: bool) -> (f32, f32, f32
         ),
         // M11d RB: `Rabbit.BABY_DIMENSIONS`.
         Species::Rabbit(_) => (0.24, 0.4, 0.39),
+        // M11e VC: `Villager.BABY_DIMENSIONS`.
+        Species::Villager(_) => (0.49, 0.98, 0.63),
         // M11d PN: `Panda.BABY_DIMENSIONS` (the type's box scaled 0.5, eye 0.28125).
         Species::Panda(_) => (width * 0.5, height * 0.5, 0.281_25),
         // M11d GT: `Goat.BABY_DIMENSIONS` and `PolarBear.BABY_DIMENSIONS`.
@@ -449,6 +471,56 @@ impl MobCtx<'_> {
             entity.base.is_alive()
                 && matches!(&entity.kind, EntityKind::Mob(mob) if mob.living.health > 0.0)
         })
+    }
+
+    /// `LivingEntity.isSleeping`: a sleeping position is set (M11e BA).
+    pub fn is_sleeping(&self) -> bool {
+        self.mob().mob.sleeping_pos.is_some()
+    }
+
+    /// `LivingEntity.getSleepingPos` (M11e BA).
+    pub fn sleeping_pos(&self) -> Option<BlockPos> {
+        self.mob().mob.sleeping_pos
+    }
+
+    /// `LivingEntity.startSleeping(pos)`: only a bed can be slept in (it has an `occupied`
+    /// property and a shape to lie on). The position snaps onto the bed's sleep height, the
+    /// bed becomes occupied and the motion stops.
+    pub fn start_sleeping(&mut self, pos: BlockPos) -> bool {
+        let state = self.world.state(pos);
+        let Some(sleep_height) = bed_sleep_height(state, pos) else {
+            return false;
+        };
+        let Some(asleep) = with_property(state, "occupied", "true") else {
+            return false;
+        };
+        let base = self.base_mut();
+        base.pos.y = sleep_height;
+        base.motion = Vec3::default();
+        self.set_block(pos, asleep, UpdateFlags::ALL);
+        self.mob_mut().mob.sleeping_pos = Some(pos);
+        true
+    }
+
+    /// `LivingEntity.stopSleeping`: the bed is freed, the mob stands above it and the
+    /// position is forgotten. (`AbstractBedBlock.findStandUpPosition`'s fallback position;
+    /// the full dismount search is not ported, a known difference.)
+    pub fn stop_sleeping(&mut self) {
+        let Some(bed) = self.mob().mob.sleeping_pos else {
+            return;
+        };
+        let state = self.world.state(bed);
+        if let Some(awake) = with_property(state, "occupied", "false") {
+            self.set_block(bed, awake, UpdateFlags::ALL);
+        }
+        let base = self.base_mut();
+        base.pos = Vec3::new(
+            f64::from(bed.x) + 0.5,
+            f64::from(bed.y + 1) + 0.1,
+            f64::from(bed.z) + 0.5,
+        );
+        base.motion = Vec3::default();
+        self.mob_mut().mob.sleeping_pos = None;
     }
 
     /// The entity random (`E`, design D5).

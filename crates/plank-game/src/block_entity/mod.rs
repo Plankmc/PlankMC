@@ -135,6 +135,8 @@ pub enum LiveState {
     Jukebox(JukeboxLive),
     /// A lectern (package ST).
     Lectern(LecternLive),
+    /// A bell (package BL): its shake and resonance.
+    Bell(crate::village::bell::BellResonance),
     /// A beehive or bee nest: its occupants and flower position (M11d BE).
     Beehive(BeehiveLive),
     /// A creaking heart (M11c2 CK).
@@ -343,6 +345,8 @@ impl Live {
                 piston.encode(nbt);
                 Ok(())
             }
+            // The bell owns no saved keys: its shake and resonance are transient.
+            LiveState::Bell(_) | LiveState::EnderChest(_) => Ok(()),
             LiveState::Beehive(hive) => {
                 hive.encode(nbt);
                 Ok(())
@@ -355,7 +359,6 @@ impl Live {
                 sculk.encode(nbt);
                 Ok(())
             }
-            LiveState::EnderChest(_) => Ok(()),
         }
     }
 }
@@ -593,6 +596,12 @@ fn decode(kind: u32, nbt: &Compound, pos: BlockPos) -> Option<(LiveState, usize)
         }
         "minecraft:jukebox" => return Some((LiveState::Jukebox(JukeboxLive::decode(nbt)), 0)),
         "minecraft:lectern" => return Some((LiveState::Lectern(LecternLive::decode(nbt)), 0)),
+        "minecraft:bell" => {
+            return Some((
+                LiveState::Bell(crate::village::bell::BellResonance::default()),
+                0,
+            ));
+        }
         "minecraft:beehive" => return Some((LiveState::Beehive(BeehiveLive::decode(nbt)), 0)),
         "minecraft:creaking_heart" => {
             return Some((

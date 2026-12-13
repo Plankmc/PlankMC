@@ -802,6 +802,22 @@ The Docker differential suites for these systems are `differential_pets`, `diffe
 `herd` and `pasture` are EQUAL and `rails` differs on lap times with a mob passenger (see the
 known differences).
 
+## Villagers, trades and raids (M11e)
+
+The official-jar `m11e_*` digests cover villager data, spawning, brain schedules, trades,
+POIs, gossip, breeding and curing, village spawners and raid transitions. Entity-random
+fingerprints are excluded where the shared entity stream prevents a per-entity comparison.
+Gossip lists are compared as sets where JVM identity-hash ordering is unstable. The POI
+capture covers acquisition but not profession assignment, and the breeding capture did not
+produce a child; neither is evidence for those outcomes.
+
+The M11e suites are `differential_villages`, `differential_trades`, `differential_raids`
+and the in-process `villages_e2e`. World-lab scenarios are `village_day`, `trade_hall`
+and `raid`.
+
+At the M11e close `village_day` and `trade_hall` are EQUAL and `raid` differs only on the bell
+ring count during the pre-raid (see the known differences).
+
 ## World lab
 
 The differential tests compare one chunk; the world lab (`crates/plank-worldlab`, binary

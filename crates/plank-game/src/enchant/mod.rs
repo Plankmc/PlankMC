@@ -23,6 +23,7 @@
 pub mod condition;
 pub mod effects;
 pub mod location;
+pub mod provider;
 pub mod registry;
 pub mod summon;
 pub mod value;

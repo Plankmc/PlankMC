@@ -2003,3 +2003,94 @@ fn only_a_save_of_the_end_writes_the_fight() {
     assert!(!level_file(&world, LevelId::END, saved_data::ENDER_DRAGON_FIGHT).exists());
     assert!(!level_file(&world, LevelId::NETHER, saved_data::ENDER_DRAGON_FIGHT).exists());
 }
+
+// --- raids ----------------------------------------------------------------------------------
+
+fn raids_data() -> Compound {
+    let mut raid = Compound::new();
+    raid.insert("id", 1_i32);
+    let mut data = Compound::new();
+    data.insert("next_id", 2_i32);
+    data.insert("tick", 40_i32);
+    data.insert("raids", Tag::List(vec![Tag::Compound(raid)]));
+    data
+}
+
+#[test]
+fn a_level_without_a_raids_file_reads_none_and_writes_nothing_until_saved() {
+    let world = World::copy_of("flat");
+    let raids = level_file(&world, LevelId::OVERWORLD, "minecraft:raids");
+    assert!(!raids.exists());
+    let (documents, info) = world.read();
+    assert!(info.raids.is_none());
+    assert!(info.levels.iter().all(|data| data.raids.is_none()));
+    documents.write().unwrap();
+    assert!(!raids.exists());
+}
+
+#[test]
+fn a_root_level_raids_file_is_accepted_and_written_back() {
+    let world = World::copy_of("flat");
+    let root = world.paths.root().join("data").join("raids.dat");
+    put(
+        &root,
+        &Compound::new()
+            .with("DataVersion", DATA_VERSION)
+            .with("data", raids_data()),
+    );
+    let (mut documents, info) = world.read();
+    assert_eq!(info.raids, Some(raids_data()));
+    documents.apply_save(
+        &LevelSave {
+            raids: Some(Box::new(raids_data())),
+            ..save(10)
+        },
+        5,
+    );
+    documents.write().unwrap();
+    assert_eq!(doc(&root).compound("data"), Some(&raids_data()));
+    assert!(
+        !level_file(&world, LevelId::OVERWORLD, "minecraft:raids").exists(),
+        "the root file the world had is the one written"
+    );
+}
+
+#[test]
+fn a_saved_raids_compound_is_written_per_level_and_read_back() {
+    let world = World::copy_of("flat");
+    let (mut documents, _) = world.read();
+    let overworld = LevelSave {
+        raids: Some(Box::new(raids_data())),
+        ..save(10)
+    };
+    documents.apply_save(&overworld, 5);
+    documents.write().unwrap();
+    let nether = LevelSave {
+        level: LevelId::NETHER,
+        raids: Some(Box::new(raids_data())),
+        ..save(10)
+    };
+    documents.apply_save(&nether, 5);
+    documents.write_level(LevelId::NETHER).unwrap();
+
+    let path = level_file(&world, LevelId::OVERWORLD, "minecraft:raids");
+    assert!(path.ends_with("data/minecraft/raids.dat"));
+    let root = doc(&path);
+    assert_eq!(root.int("DataVersion"), Some(DATA_VERSION));
+    assert_eq!(root.compound("data"), Some(&raids_data()));
+
+    let (_, info) = world.read();
+    assert_eq!(info.raids, Some(raids_data()));
+    let nether = info
+        .levels
+        .iter()
+        .find(|data| data.level == LevelId::NETHER)
+        .unwrap();
+    assert_eq!(nether.raids, Some(raids_data()));
+    let end = info
+        .levels
+        .iter()
+        .find(|data| data.level == LevelId::END)
+        .unwrap();
+    assert_eq!(end.raids, None);
+}

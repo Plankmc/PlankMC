@@ -10,6 +10,7 @@
 
 use plank_types::{BlockPos, Vec3};
 
+use super::activity::Activity;
 use crate::entity::EntityRef;
 use crate::entity::ai::targeting::TargetingConditions;
 use crate::entity::ai::{AiCx, LivingFacts};
@@ -289,6 +290,9 @@ pub enum MemoryValue {
         /// The block.
         pos: BlockPos,
     },
+    /// Positions in dimensions (M11e BJ: `secondary_job_site`, vanilla's
+    /// `List<GlobalPos>`), each as its dimension key and block.
+    GlobalPosList(Vec<(String, BlockPos)>),
     /// Positions in a dimension, newest first (M11d SN: the sniffer's explored positions;
     /// the codec is a list of global positions and is not saved).
     GlobalPositions(Vec<(String, BlockPos)>),
@@ -297,7 +301,11 @@ pub enum MemoryValue {
 impl MemoryValue {
     /// `Brain.isEmptyCollection`.
     fn is_empty_collection(&self) -> bool {
-        matches!(self, Self::Entities(list) if list.is_empty())
+        match self {
+            Self::Entities(list) => list.is_empty(),
+            Self::GlobalPosList(list) => list.is_empty(),
+            _ => false,
+        }
     }
 }
 
@@ -356,6 +364,20 @@ impl Slot {
 pub struct Memories {
     /// The slots, `MemoryId::COUNT` long once anything is registered.
     slots: Vec<Option<Slot>>,
+    /// The brain's active activities (a bit set), published by the brain before its passes
+    /// (M11e BA): behaviors read it where the source asks `brain.isActive(...)`. Not a
+    /// memory: never registered, saved or shown in NBT.
+    active: u32,
+    /// A schedule update some behavior requested this tick (M11e BA): the brain applies it
+    /// right after that behavior, exactly where the source's call sits.
+    schedule_update: bool,
+    /// An activity a behavior asked to activate this tick (M11e RB):
+    /// `brain.setActiveActivityIfPossible(activity)`, applied by the brain right after that
+    /// behavior.
+    activity_request: Option<Activity>,
+    /// An activity a behavior asked to become the default (M11e RB):
+    /// `brain.setDefaultActivity(activity)`, applied right after that behavior.
+    default_activity_request: Option<Activity>,
 }
 
 impl Memories {
@@ -521,6 +543,49 @@ impl Memories {
     /// Whether `memory` is registered.
     pub fn is_registered(&self, memory: MemoryId) -> bool {
         self.slot(memory).is_some()
+    }
+
+    /// The brain's active activities as of its last pass (`Brain.isActive`),
+    /// `activity.isActive`: M11e BA's `WakeUp`, `SleepInBed` and the raid behaviors read it.
+    pub fn is_active(&self, activity: Activity) -> bool {
+        self.active & activity.bit() != 0
+    }
+
+    /// Publishes the brain's active activity bit set (the brain calls it each tick).
+    pub fn set_active_activities(&mut self, active: u32) {
+        self.active = active;
+    }
+
+    /// Requests the source's `brain.updateActivityFromSchedule(...)` call: the brain applies
+    /// it right after the behavior that asked (M11e BA).
+    pub fn request_schedule_update(&mut self) {
+        self.schedule_update = true;
+    }
+
+    /// Takes the pending schedule update request.
+    pub fn take_schedule_update(&mut self) -> bool {
+        std::mem::take(&mut self.schedule_update)
+    }
+
+    /// Requests the source's `brain.setActiveActivityIfPossible(activity)` call: the brain
+    /// applies it right after the behavior that asked (M11e RB).
+    pub fn request_activity(&mut self, activity: Activity) {
+        self.activity_request = Some(activity);
+    }
+
+    /// Requests the source's `brain.setDefaultActivity(activity)` call (M11e RB).
+    pub fn request_default_activity(&mut self, activity: Activity) {
+        self.default_activity_request = Some(activity);
+    }
+
+    /// Takes the pending activity request.
+    pub fn take_activity_request(&mut self) -> Option<Activity> {
+        self.activity_request.take()
+    }
+
+    /// Takes the pending default-activity request.
+    pub fn take_default_activity_request(&mut self) -> Option<Activity> {
+        self.default_activity_request.take()
     }
 
     /// `isMemoryValue(memory, value)`.
