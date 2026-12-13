@@ -490,6 +490,7 @@ fn set_players(
     for player in &ids {
         bar.event.add_player(*player);
     }
+    bar.players = targets.iter().map(|target| target.name.clone()).collect();
     let message = if targets.is_empty() {
         TextComponent::translatable(
             "commands.bossbar.set.players.success.none",

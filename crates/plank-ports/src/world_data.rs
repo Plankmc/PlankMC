@@ -59,6 +59,8 @@ pub struct WorldInfo {
     /// The root `minecraft:scoreboard` data compound, when the file exists and was readable.
     /// A refused or unreadable file reads as `None` and is never written.
     pub scoreboard: Option<plank_nbt::Compound>,
+    /// The level.dat `CustomBossEvents` compound, when it exists and was readable.
+    pub custom_boss_events: Option<plank_nbt::Compound>,
 }
 
 /// A `portal` chunk ticket as a level's `chunk_tickets` saved data keeps it (M12 Q3): vanilla
@@ -106,6 +108,7 @@ impl WorldInfo {
             portal_tickets: Vec::new(),
             raids: None,
             scoreboard: None,
+            custom_boss_events: None,
         }
     }
 }
@@ -574,6 +577,9 @@ pub struct LevelSave {
     /// The root `minecraft:scoreboard` data compound, written when it changed; `None` leaves
     /// the stored data untouched.
     pub scoreboard: Option<Box<plank_nbt::Compound>>,
+    /// The level.dat `CustomBossEvents` compound, written when present; `None` leaves the
+    /// stored data untouched.
+    pub custom_boss_events: Option<Box<plank_nbt::Compound>>,
 }
 
 impl LevelSave {
@@ -593,6 +599,7 @@ impl LevelSave {
             portal_tickets: None,
             raids: None,
             scoreboard: None,
+            custom_boss_events: None,
         }
     }
 }
