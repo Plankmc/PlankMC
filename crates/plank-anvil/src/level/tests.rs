@@ -2004,6 +2004,50 @@ fn only_a_save_of_the_end_writes_the_fight() {
     assert!(!level_file(&world, LevelId::NETHER, saved_data::ENDER_DRAGON_FIGHT).exists());
 }
 
+// --- command storage ------------------------------------------------------------------------
+
+#[test]
+fn command_storage_is_written_per_namespace_and_read_back() {
+    let world = World::copy_of("flat");
+    let (mut documents, info) = world.read();
+    assert!(info.command_storage.is_empty());
+    let contents = Compound::new().with("foo", Compound::new().with("x", 1));
+    let mut save = save(10);
+    save.command_storage = Some(vec![
+        ("minecraft".to_owned(), contents.clone()),
+        ("other".to_owned(), Compound::new()),
+    ]);
+    documents.apply_save(&save, 5);
+    documents.write().unwrap();
+    let path = world
+        .root()
+        .join("data")
+        .join("minecraft")
+        .join("command_storage.dat");
+    assert!(path.exists());
+    assert!(
+        world
+            .root()
+            .join("data")
+            .join("other")
+            .join("command_storage.dat")
+            .exists()
+    );
+    let root = doc(&path);
+    assert_eq!(root.int("DataVersion"), Some(DATA_VERSION));
+    assert_eq!(
+        root.compound("data")
+            .and_then(|data| data.compound("contents")),
+        Some(&Compound::new().with("foo", Compound::new().with("x", 1)))
+    );
+    // Reading it back hands the contents to the application.
+    let (_, info) = world.read();
+    let stored: std::collections::BTreeMap<String, Compound> =
+        info.command_storage.into_iter().collect();
+    assert_eq!(stored.get("minecraft"), Some(&contents));
+    assert_eq!(stored.get("other"), Some(&Compound::new()));
+}
+
 // --- raids ----------------------------------------------------------------------------------
 
 fn raids_data() -> Compound {

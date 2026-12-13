@@ -59,6 +59,9 @@ pub struct WorldInfo {
     /// The root `minecraft:scoreboard` data compound, when the file exists and was readable.
     /// A refused or unreadable file reads as `None` and is never written.
     pub scoreboard: Option<plank_nbt::Compound>,
+    /// The command storage documents read at open: `namespace -> contents` (vanilla's
+    /// `command_storage_<namespace>.dat`, each holding `{path: compound}`).
+    pub command_storage: Vec<(String, plank_nbt::Compound)>,
 }
 
 /// A `portal` chunk ticket as a level's `chunk_tickets` saved data keeps it (M12 Q3): vanilla
@@ -106,6 +109,7 @@ impl WorldInfo {
             portal_tickets: Vec::new(),
             raids: None,
             scoreboard: None,
+            command_storage: Vec::new(),
         }
     }
 }
@@ -574,6 +578,9 @@ pub struct LevelSave {
     /// The root `minecraft:scoreboard` data compound, written when it changed; `None` leaves
     /// the stored data untouched.
     pub scoreboard: Option<Box<plank_nbt::Compound>>,
+    /// Command storage documents to write, as `namespace -> contents`; `None` leaves the
+    /// stored data untouched.
+    pub command_storage: Option<Vec<(String, plank_nbt::Compound)>>,
 }
 
 impl LevelSave {
@@ -593,6 +600,7 @@ impl LevelSave {
             portal_tickets: None,
             raids: None,
             scoreboard: None,
+            command_storage: None,
         }
     }
 }

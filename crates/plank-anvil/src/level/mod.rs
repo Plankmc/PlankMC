@@ -28,7 +28,9 @@ mod world_gen;
 #[cfg(test)]
 mod tests;
 
+use std::collections::BTreeMap;
 use std::collections::hash_map::RandomState;
+use std::fs;
 use std::hash::{BuildHasher, Hasher};
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -89,8 +91,114 @@ pub(crate) struct LevelDocuments {
     raids: RaidsDocument,
     /// The root `scoreboard` document.
     scoreboard: GlobalDocument,
+    /// The command storage documents at the world root, by namespace.
+    command_storage: CommandStorageDocuments,
     /// The documents of every level other than the overworld, in level order.
     others: Vec<OtherLevelDocuments>,
+}
+
+/// The command storage: one `command_storage_<namespace>.dat` saved-data document per
+/// namespace, each holding `{contents: {path: compound}}`.
+#[derive(Debug, Clone, PartialEq)]
+struct CommandStorageDocuments {
+    documents: BTreeMap<String, GlobalDocument>,
+}
+
+/// The saved-data id the command storage documents are gated and logged as.
+const COMMAND_STORAGE: &str = "command_storage";
+
+impl CommandStorageDocuments {
+    /// Reads every `command_storage_*.dat` of the world's root `data` folder.
+    fn read(paths: &WorldPaths) -> Result<Self, OpenError> {
+        let dir = paths.root().join("data");
+        let mut documents = BTreeMap::new();
+        let entries = match fs::read_dir(&dir) {
+            Ok(entries) => entries,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                return Ok(Self { documents });
+            }
+            Err(source) => {
+                return Err(OpenError::Io { path: dir, source });
+            }
+        };
+        for entry in entries {
+            let entry = entry.map_err(|source| OpenError::Io {
+                path: dir.clone(),
+                source,
+            })?;
+            // Each namespace is a folder: `data/<namespace>/command_storage.dat`.
+            let Some(namespace) = entry
+                .file_type()
+                .map_err(|source| OpenError::Io {
+                    path: dir.clone(),
+                    source,
+                })?
+                .is_dir()
+                .then(|| entry.file_name().to_str().map(str::to_owned))
+                .flatten()
+            else {
+                continue;
+            };
+            let path = entry.path().join("command_storage.dat");
+            if !path.exists() {
+                continue;
+            }
+            let (document, _) = GlobalDocument::read_at(path, COMMAND_STORAGE);
+            documents.insert(namespace, document);
+        }
+        Ok(Self { documents })
+    }
+
+    /// The stored contents of every namespace (`namespace -> {path: compound}`).
+    fn contents(&self) -> Vec<(String, Compound)> {
+        self.documents
+            .iter()
+            .filter_map(|(namespace, document)| {
+                let data = document.document.as_ref()?.compound("data")?;
+                Some((
+                    namespace.clone(),
+                    data.compound("contents").cloned().unwrap_or_default(),
+                ))
+            })
+            .collect()
+    }
+
+    /// Merges the save's changed namespaces; a namespace with no file yet gets one.
+    fn apply_save(&mut self, paths: &WorldPaths, changes: &[(String, Compound)]) {
+        for (namespace, contents) in changes {
+            let Ok(path) = saved_data::data_file(
+                paths,
+                DataScope::Root,
+                &format!("{namespace}:command_storage"),
+            ) else {
+                continue;
+            };
+            let document =
+                self.documents
+                    .entry(namespace.clone())
+                    .or_insert_with(|| GlobalDocument {
+                        document: Some(saved_data::wrap(Compound::new())),
+                        path,
+                        saved: false,
+                    });
+            if let Some(data) = &mut document.document {
+                data.insert("DataVersion", DATA_VERSION);
+                data.compound_entry("data")
+                    .insert("contents", contents.clone());
+                document.saved = true;
+            }
+        }
+    }
+
+    fn write(&self) -> Result<(), NbtFileError> {
+        let mut first_error = None;
+        for document in self.documents.values() {
+            if let Err(error) = document.write() {
+                first_error.get_or_insert(error);
+            }
+        }
+        first_error.map_or(Ok(()), Err)
+    }
 }
 
 /// A level's `chunk_tickets` document and where it lives (M12 Q3): written once a save carried
@@ -127,17 +235,22 @@ impl GlobalDocument {
     /// Reads the root saved data `id` into a document and returns the stored `data`.
     fn read(paths: &WorldPaths, id: &'static str) -> Result<(Self, Option<Compound>), OpenError> {
         let path = saved_data::data_file(paths, DataScope::Root, id)?;
+        Ok(Self::read_at(path, id))
+    }
+
+    /// Reads the saved data at `path`, gated and logged as `id`.
+    fn read_at(path: PathBuf, id: &'static str) -> (Self, Option<Compound>) {
         let found = SavedDoc::read(&path, id);
         found.warn_if_ignored(&path);
         let stored = found.data().cloned();
-        Ok((
+        (
             Self {
                 document: writable(found),
                 path,
                 saved: false,
             },
             stored,
-        ))
+        )
     }
 
     /// Merges a save's compound, when it carries one.
@@ -338,6 +451,9 @@ impl LevelDocuments {
         self.chunk_tickets.apply_save(save);
         self.raids.apply_save(save);
         self.scoreboard.apply_save(save.scoreboard.as_deref());
+        if let Some(changes) = &save.command_storage {
+            self.command_storage.apply_save(&self.paths, changes);
+        }
         if let Some(clocks) = &mut self.world_clocks {
             clocks.insert("DataVersion", DATA_VERSION);
             saved_data::write_clocks(clocks.compound_entry("data"), &save.clocks);
@@ -441,6 +557,7 @@ impl LevelDocuments {
         record(self.chunk_tickets.write());
         record(self.raids.write());
         record(self.scoreboard.write());
+        record(self.command_storage.write());
         record(write_level_dat(&self.paths, &self.level_dat));
         first_error.map_or(Ok(()), Err)
     }
@@ -690,6 +807,7 @@ pub(crate) fn read_level(
     let (chunk_tickets, portal_tickets) = TicketsDocument::read(paths, LevelId::OVERWORLD)?;
     let (raids, stored_raids) = RaidsDocument::read(paths, LevelId::OVERWORLD)?;
     let (scoreboard, stored_scoreboard) = GlobalDocument::read(paths, SCOREBOARD)?;
+    let command_storage = CommandStorageDocuments::read(paths)?;
     let override_data = overrides.data();
     let settings = difficulty(override_data, level_data);
     let info = WorldInfo {
@@ -714,6 +832,7 @@ pub(crate) fn read_level(
         portal_tickets,
         raids: stored_raids,
         scoreboard: stored_scoreboard,
+        command_storage: command_storage.contents(),
     };
     let documents = LevelDocuments {
         paths: paths.clone(),
@@ -732,6 +851,7 @@ pub(crate) fn read_level(
         chunk_tickets,
         raids,
         scoreboard,
+        command_storage,
         others,
     };
     Ok(Some((documents, info)))

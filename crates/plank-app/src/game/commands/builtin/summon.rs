@@ -12,15 +12,16 @@
 //! the summonable types.
 
 use plank_brigadier::{
-    ArgumentType, ArgumentValue, ArgumentWire, CommandContext, CommandSyntaxError, MessageArg,
-    Requirement, StringReader, Suggestions, SuggestionsBuilder, argument, literal,
+    CommandContext, CommandSyntaxError, MessageArg, Requirement, Suggestions, SuggestionsBuilder,
+    argument, literal,
 };
 use plank_nbt::Compound;
 use plank_types::Identifier;
 use plank_types::text::TextComponent;
 
 use crate::game::commands::arguments::{
-    Coordinates, ResourceArgument, ResourceRef, Vec3Argument, command_error, suggest_resources,
+    CompoundTagArgument, Coordinates, ResourceArgument, ResourceRef, Vec3Argument, command_error,
+    suggest_resources,
 };
 use crate::game::commands::tree::named_provider;
 use crate::game::commands::world_impl::StateWorld;
@@ -31,42 +32,6 @@ use crate::game::entities::SummonError;
 
 /// `Commands.LEVEL_GAMEMASTERS`.
 const LEVEL: u8 = 2;
-
-/// `compound_tag` (`CompoundTagArgument`): an SNBT compound.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) struct CompoundTagArgument;
-
-impl ArgumentType<CommandSource> for CompoundTagArgument {
-    fn parse(&self, reader: &mut StringReader) -> Result<ArgumentValue, CommandSyntaxError> {
-        match plank_nbt::snbt::parse_compound_prefix(reader.units(), reader.cursor()) {
-            Ok((compound, end)) => {
-                reader.set_cursor(end);
-                Ok(ArgumentValue::new(compound))
-            }
-            Err(error) => {
-                use plank_nbt::snbt::SnbtErrorKind;
-                let base = match &error.kind {
-                    SnbtErrorKind::LiteralIncorrect(expected) => {
-                        plank_brigadier::built_in::literal_incorrect(expected)
-                    }
-                    kind => command_error(
-                        kind.translation_key(),
-                        kind.args().into_iter().map(MessageArg::Text).collect(),
-                    ),
-                };
-                Err(base.with_input(reader.string(), error.cursor))
-            }
-        }
-    }
-
-    fn examples(&self) -> Vec<String> {
-        ["{}", "{foo=bar}"].map(String::from).to_vec()
-    }
-
-    fn wire(&self) -> Option<ArgumentWire> {
-        Some(ArgumentWire::new("minecraft:nbt_compound_tag"))
-    }
-}
 
 /// The name of `SuggestionProviders.SUMMONABLE_ENTITIES` on the wire.
 pub(crate) const SUMMONABLE_ENTITIES: &str = "summonable_entities";

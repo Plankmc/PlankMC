@@ -1,0 +1,966 @@
+//! `/data get|merge|modify|remove <block|entity|storage> ...` (level 2; vanilla
+//! `DataCommands`).
+//!
+//! A target is a block entity at a loaded position (`commands.data.block.invalid` when the
+//! block has none), exactly one entity (`commands.data.entity.invalid` when data is written to a
+//! player), or a command storage entry. `get` prints the value (or the whole compound), `merge`
+//! merges a compound, `remove` removes what an NBT path selects, and `modify` applies an
+//! operation (`insert`, `prepend`, `append`, `set`, `merge`) to the values a path selects, from
+//! another target (`from`), from their string form (`string`, with an optional substring) or
+//! from an SNBT value (`value`).
+//!
+//! Differences from vanilla: `compute` (loot number providers) is not registered, and the
+//! printed NBT is plain SNBT text (vanilla colors it with its tag visitor). A player's data is
+//! the stored document with the live position, rotation and dimension.
+
+use plank_brigadier::{
+    ArgumentType, CommandSyntaxError, Requirement, argument, arguments::double_arg,
+    arguments::get_double, arguments::get_integer, arguments::integer, literal,
+};
+use plank_game::entity::nbt as entity_nbt;
+use plank_game::entity::nbt::Decoded;
+use plank_game::world::BlockWorld;
+use plank_items::components::predicate::to_snbt;
+use plank_nbt::{Compound, Tag};
+use plank_types::text::{TextComponent, TranslationArg};
+use plank_types::{BlockPos, Identifier};
+
+use super::setblock::loaded_block_pos;
+use crate::game::commands::arguments::{
+    BlockPosArgument, CompoundTagArgument, EntityArgument, EntitySelector, IdentifierArgument,
+    NbtPath, NbtPathArgument, NbtTagArgument, is_too_deep,
+};
+use crate::game::commands::{
+    Builder, BuilderExt, CommandOutcome, CommandRegistry, Context, Exec, command_error_key,
+    command_error_key_with, world_impl::StateWorld,
+};
+use crate::game::entities::SelectorTarget;
+
+/// `Commands.LEVEL_GAMEMASTERS`.
+const LEVEL: u8 = 2;
+
+/// A target (or source) of `/data`.
+#[derive(Debug, Clone)]
+enum Target {
+    Block(BlockPos),
+    Entity(SelectorTarget),
+    Storage(Identifier),
+}
+
+/// Reads a target argument named `name`.
+type Access = fn(&Context, &mut Exec<'_>, &str) -> Result<Target, CommandSyntaxError>;
+
+fn block_access(
+    context: &Context,
+    exec: &mut Exec<'_>,
+    name: &str,
+) -> Result<Target, CommandSyntaxError> {
+    loaded_block_pos(context, exec, name).map(Target::Block)
+}
+
+fn entity_access(
+    context: &Context,
+    exec: &mut Exec<'_>,
+    name: &str,
+) -> Result<Target, CommandSyntaxError> {
+    let selector = context.argument::<EntitySelector>(name)?.clone();
+    let source = exec.source().clone();
+    let state = exec.state();
+    let entities = state.command_entities();
+    selector
+        .target(&source, &StateWorld::new(state), &entities)
+        .map(Target::Entity)
+}
+
+fn storage_access(
+    context: &Context,
+    exec: &mut Exec<'_>,
+    name: &str,
+) -> Result<Target, CommandSyntaxError> {
+    let _ = exec;
+    Ok(context.argument::<Identifier>(name)?.clone()).map(Target::Storage)
+}
+
+pub(super) fn register(registry: &mut CommandRegistry) {
+    let merge = with_targets(registry, "merge", |registry, target, access| {
+        target.then(
+            argument("nbt", CompoundTagArgument).runs(registry, move |context, exec| {
+                merge_data(context, exec, access)
+            }),
+        )
+    });
+    let get = with_targets(registry, "get", |registry, target, access| {
+        target
+            .runs(registry, move |context, exec| {
+                get_data(context, exec, access, None)
+            })
+            .then(
+                argument("path", NbtPathArgument)
+                    .runs(registry, move |context, exec| {
+                        get_data(context, exec, access, Some(false))
+                    })
+                    .then(
+                        argument("scale", double_arg()).runs(registry, move |context, exec| {
+                            get_data(context, exec, access, Some(true))
+                        }),
+                    ),
+            )
+    });
+    let remove = with_targets(registry, "remove", |registry, target, access| {
+        target.then(
+            argument("path", NbtPathArgument).runs(registry, move |context, exec| {
+                remove_data(context, exec, access)
+            }),
+        )
+    });
+    let modify = with_targets(registry, "modify", |registry, target, access| {
+        let path = argument("targetPath", NbtPathArgument);
+        target.then(modify_children(registry, access, path))
+    });
+    let node = literal("data")
+        .requires(Requirement::Level(LEVEL))
+        .then(merge)
+        .then(get)
+        .then(remove)
+        .then(modify);
+    registry.register(node);
+}
+
+/// The builder of one target's part of an operation.
+type TargetPart = fn(&mut CommandRegistry, Builder, Access) -> Builder;
+
+/// `ArgProvider.wrap` for every target kind: `<operation> <block|entity|storage> ...`.
+fn with_targets(
+    registry: &mut CommandRegistry,
+    operation: &'static str,
+    part: TargetPart,
+) -> Builder {
+    let block = part(registry, argument("target", BlockPosArgument), block_access);
+    let entity = part(
+        registry,
+        argument("target", EntityArgument::entity()),
+        entity_access,
+    );
+    let storage = part(
+        registry,
+        argument("target", IdentifierArgument),
+        storage_access,
+    );
+    literal(operation)
+        .then(literal("block").then(block))
+        .then(literal("entity").then(entity))
+        .then(literal("storage").then(storage))
+}
+
+/// The operation of `modify`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Op {
+    Insert,
+    Prepend,
+    Append,
+    Set,
+    Merge,
+}
+
+impl Op {
+    const ALL: [Self; 5] = [
+        Self::Insert,
+        Self::Prepend,
+        Self::Append,
+        Self::Set,
+        Self::Merge,
+    ];
+
+    fn name(self) -> &'static str {
+        match self {
+            Self::Insert => "insert",
+            Self::Prepend => "prepend",
+            Self::Append => "append",
+            Self::Set => "set",
+            Self::Merge => "merge",
+        }
+    }
+
+    /// `DataManipulator.modify`: the number of changes, 0 when nothing changed.
+    fn apply(
+        self,
+        path: &NbtPath,
+        target: &mut Compound,
+        source: Vec<Tag>,
+        index: Option<i32>,
+    ) -> Result<i32, CommandSyntaxError> {
+        let mut root = Tag::Compound(std::mem::take(target));
+        let result = match self {
+            Self::Insert => path.insert(index.unwrap_or(0), &mut root, &source),
+            Self::Prepend => path.insert(0, &mut root, &source),
+            Self::Append => path.insert(-1, &mut root, &source),
+            Self::Set => {
+                let last = source.last().ok_or_else(no_change)?;
+                path.set(&mut root, last)
+            }
+            Self::Merge => {
+                let mut combined = Compound::new();
+                for tag in &source {
+                    if is_too_deep(tag, 0) {
+                        return Err(too_deep());
+                    }
+                    let Tag::Compound(compound) = tag else {
+                        return Err(expected_object(tag));
+                    };
+                    merge_compound(&mut combined, compound);
+                }
+                let mut changed = 0;
+                {
+                    let targets =
+                        path.get_or_create(&mut root, &|| Tag::Compound(Compound::new()))?;
+                    for tag in targets {
+                        let Tag::Compound(object) = tag else {
+                            return Err(expected_object(tag));
+                        };
+                        let before = object.clone();
+                        merge_compound(object, &combined);
+                        if *object != before {
+                            changed += 1;
+                        }
+                    }
+                }
+                Ok(changed)
+            }
+        };
+        if let Tag::Compound(updated) = root {
+            *target = updated;
+        }
+        result
+    }
+}
+
+/// How the source values are read.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum SourceMode {
+    Whole,
+    Path,
+    StringWhole,
+    StringPath,
+    StringStart,
+    StringRange,
+    Value,
+}
+
+/// The `from` and `string` branches of one `modify` operation for one provider.
+fn source_branches<A: ArgumentType<crate::game::commands::CommandSource> + Clone + 'static>(
+    registry: &mut CommandRegistry,
+    op: Op,
+    key: &'static str,
+    arg: A,
+    access: Access,
+) -> [Builder; 2] {
+    let from_whole = literal("from").then(
+        literal(key).then(
+            argument("source", arg.clone())
+                .runs(registry, move |context, exec| {
+                    manipulate(context, exec, op, SourceMode::Whole, access)
+                })
+                .then(
+                    argument("sourcePath", NbtPathArgument).runs(registry, move |context, exec| {
+                        manipulate(context, exec, op, SourceMode::Path, access)
+                    }),
+                ),
+        ),
+    );
+    let string = literal("string").then(
+        literal(key).then(
+            argument("source", arg)
+                .runs(registry, move |context, exec| {
+                    manipulate(context, exec, op, SourceMode::StringWhole, access)
+                })
+                .then(
+                    argument("sourcePath", NbtPathArgument)
+                        .runs(registry, move |context, exec| {
+                            manipulate(context, exec, op, SourceMode::StringPath, access)
+                        })
+                        .then(
+                            argument("start", integer())
+                                .runs(registry, move |context, exec| {
+                                    manipulate(context, exec, op, SourceMode::StringStart, access)
+                                })
+                                .then(argument("end", integer()).runs(
+                                    registry,
+                                    move |context, exec| {
+                                        manipulate(
+                                            context,
+                                            exec,
+                                            op,
+                                            SourceMode::StringRange,
+                                            access,
+                                        )
+                                    },
+                                )),
+                        ),
+                ),
+        ),
+    );
+    [from_whole, string]
+}
+
+/// `data modify <target> <targetPath> <operation> <source>`: `path` gets every operation.
+fn modify_children(
+    registry: &mut CommandRegistry,
+    target_access: Access,
+    path: Builder,
+) -> Builder {
+    let mut node = path;
+    for op in Op::ALL {
+        let [from_block, string_block] =
+            source_branches(registry, op, "block", BlockPosArgument, block_access);
+        let [from_entity, string_entity] = source_branches(
+            registry,
+            op,
+            "entity",
+            EntityArgument::entity(),
+            entity_access,
+        );
+        let [from_storage, string_storage] =
+            source_branches(registry, op, "storage", IdentifierArgument, storage_access);
+        let sources = [
+            from_block,
+            from_entity,
+            from_storage,
+            string_block,
+            string_entity,
+            string_storage,
+            literal("value").then(argument("value", NbtTagArgument).runs(
+                registry,
+                move |context, exec| {
+                    manipulate(context, exec, op, SourceMode::Value, target_access)
+                },
+            )),
+        ];
+        let operation = if op == Op::Insert {
+            let mut index = argument("index", integer());
+            for source in sources {
+                index = index.then(source);
+            }
+            literal("insert").then(index)
+        } else {
+            let mut operation = literal(op.name());
+            for source in sources {
+                operation = operation.then(source);
+            }
+            operation
+        };
+        node = node.then(operation);
+    }
+    node
+}
+
+fn manipulate(
+    context: &Context,
+    exec: &mut Exec<'_>,
+    op: Op,
+    mode: SourceMode,
+    access: Access,
+) -> CommandOutcome {
+    let target = access(context, exec, "target")?;
+    let source = match mode {
+        SourceMode::Value => vec![context.argument::<Tag>("value")?.clone()],
+        _ => {
+            let source = access(context, exec, "source")?;
+            let data = source.get_data(exec)?;
+            let path = || context.argument::<NbtPath>("sourcePath");
+            match mode {
+                SourceMode::Whole | SourceMode::StringWhole => vec![Tag::Compound(data)],
+                SourceMode::Path | SourceMode::StringPath => path()?.get(&Tag::Compound(data))?,
+                SourceMode::StringStart => {
+                    let start = get_integer(context, "start")?;
+                    stringify(path()?.get(&Tag::Compound(data))?, |text| {
+                        substring(text, start, None)
+                    })?
+                }
+                SourceMode::StringRange => {
+                    let start = get_integer(context, "start")?;
+                    let end = get_integer(context, "end")?;
+                    stringify(path()?.get(&Tag::Compound(data))?, |text| {
+                        substring(text, start, Some(end))
+                    })?
+                }
+                SourceMode::Value => unreachable!("handled above"),
+            }
+        }
+    };
+    let index = match op {
+        Op::Insert => Some(get_integer(context, "index")?),
+        _ => None,
+    };
+    let path = context.argument::<NbtPath>("targetPath")?.clone();
+    let mut data = target.get_data(exec)?;
+    let changed = op.apply(&path, &mut data, source, index)?;
+    if changed == 0 {
+        return Err(no_change());
+    }
+    target.set_data(exec, data)?;
+    exec.success(target.modified_success(), true);
+    Ok(changed.into())
+}
+
+fn merge_data(context: &Context, exec: &mut Exec<'_>, access: Access) -> CommandOutcome {
+    let target = access(context, exec, "target")?;
+    let nbt = context.argument::<Compound>("nbt")?.clone();
+    let old = target.get_data(exec)?;
+    if is_too_deep(&Tag::Compound(nbt.clone()), 0) {
+        return Err(too_deep());
+    }
+    let mut result = old.clone();
+    merge_compound(&mut result, &nbt);
+    if old == result {
+        return Err(no_change());
+    }
+    target.set_data(exec, result)?;
+    exec.success(target.modified_success(), true);
+    Ok(1.into())
+}
+
+fn remove_data(context: &Context, exec: &mut Exec<'_>, access: Access) -> CommandOutcome {
+    let target = access(context, exec, "target")?;
+    let path = context.argument::<NbtPath>("path")?;
+    let data = target.get_data(exec)?;
+    let mut root = Tag::Compound(data);
+    let count = path.remove(&mut root);
+    let data = match root {
+        Tag::Compound(updated) => updated,
+        _ => unreachable!("remove keeps the root a compound"),
+    };
+    if count == 0 {
+        return Err(no_change());
+    }
+    target.set_data(exec, data)?;
+    exec.success(target.modified_success(), true);
+    Ok(count.into())
+}
+
+fn get_data(
+    context: &Context,
+    exec: &mut Exec<'_>,
+    access: Access,
+    scale: Option<bool>,
+) -> CommandOutcome {
+    let target = access(context, exec, "target")?;
+    let path = context.argument::<NbtPath>("path").ok().cloned();
+    let Some(path) = path else {
+        let data = target.get_data(exec)?;
+        let message = target.query_success(&Tag::Compound(data));
+        exec.success(message, false);
+        return Ok(1.into());
+    };
+    let data = target.get_data(exec)?;
+    let mut tags = path.get(&Tag::Compound(data))?;
+    if tags.len() > 1 {
+        return Err(command_error_key("commands.data.get.multiple", vec![]));
+    }
+    let tag = tags.pop().expect("one tag");
+    if scale == Some(true) {
+        let scale = get_double(context, "scale")?;
+        let Some(value) = tag.to_double() else {
+            return Err(command_error_key_with(
+                "commands.data.get.invalid",
+                vec![TranslationArg::Component(TextComponent::text(
+                    path.as_str(),
+                ))],
+            ));
+        };
+        #[allow(clippy::cast_possible_truncation)]
+        let result = (value * scale).floor() as i32;
+        let message = target.get_success(path.as_str(), scale, result);
+        exec.success(message, false);
+        return Ok(result.into());
+    }
+    let result = match &tag {
+        Tag::Byte(_)
+        | Tag::Short(_)
+        | Tag::Int(_)
+        | Tag::Long(_)
+        | Tag::Float(_)
+        | Tag::Double(_) => tag.to_double().map_or(0, |value| {
+            #[allow(clippy::cast_possible_truncation)]
+            {
+                value.floor() as i32
+            }
+        }),
+        Tag::List(items) => i32::try_from(items.len()).unwrap_or(i32::MAX),
+        Tag::Compound(compound) => i32::try_from(compound.len()).unwrap_or(i32::MAX),
+        Tag::String(text) => {
+            i32::try_from(plank_brigadier::java::to_utf16(text).len()).unwrap_or(i32::MAX)
+        }
+        _ => 0,
+    };
+    let message = target.query_success(&tag);
+    exec.success(message, false);
+    Ok(result.into())
+}
+
+impl Target {
+    /// `DataAccessor.getData`.
+    fn get_data(&self, exec: &mut Exec<'_>) -> Result<Compound, CommandSyntaxError> {
+        match self {
+            Self::Block(pos) => {
+                let world = exec.state().level_blocks();
+                world
+                    .block_entity(*pos)
+                    .map(|entity| entity.nbt.clone())
+                    .ok_or_else(|| command_error_key("commands.data.block.invalid", vec![]))
+            }
+            Self::Storage(id) => Ok(exec.state().command_storage().get(id)),
+            Self::Entity(target) => entity_data(exec, target),
+        }
+    }
+
+    /// `DataAccessor.setData`.
+    fn set_data(&self, exec: &mut Exec<'_>, data: Compound) -> Result<(), CommandSyntaxError> {
+        match self {
+            Self::Block(pos) => {
+                let mut world = exec.state().level_blocks();
+                let entity = world
+                    .block_entity_mut(*pos)
+                    .ok_or_else(|| command_error_key("commands.data.block.invalid", vec![]))?;
+                entity.nbt = data;
+                world.block_changed(*pos);
+                Ok(())
+            }
+            Self::Storage(id) => {
+                exec.state().command_storage_mut().set(id, data);
+                Ok(())
+            }
+            Self::Entity(target) => set_entity_data(exec, target, data),
+        }
+    }
+
+    /// `DataAccessor.getModifiedSuccess`.
+    fn modified_success(&self) -> TextComponent {
+        match self {
+            Self::Block(pos) => TextComponent::translatable_with(
+                "commands.data.block.modified",
+                vec![
+                    TranslationArg::Int(pos.x),
+                    TranslationArg::Int(pos.y),
+                    TranslationArg::Int(pos.z),
+                ],
+            ),
+            Self::Entity(target) => TextComponent::translatable(
+                "commands.data.entity.modified",
+                vec![target.display_name().clone()],
+            ),
+            Self::Storage(id) => TextComponent::translatable_with(
+                "commands.data.storage.modified",
+                vec![TranslationArg::Component(TextComponent::text(
+                    id.to_string(),
+                ))],
+            ),
+        }
+    }
+
+    /// `DataAccessor.getPrintSuccess(data)`.
+    fn query_success(&self, data: &Tag) -> TextComponent {
+        let pretty = TextComponent::text(to_snbt(data));
+        match self {
+            Self::Block(pos) => TextComponent::translatable_with(
+                "commands.data.block.query",
+                vec![
+                    TranslationArg::Int(pos.x),
+                    TranslationArg::Int(pos.y),
+                    TranslationArg::Int(pos.z),
+                    TranslationArg::Component(pretty),
+                ],
+            ),
+            Self::Entity(target) => TextComponent::translatable_with(
+                "commands.data.entity.query",
+                vec![
+                    TranslationArg::Component(target.display_name().clone()),
+                    TranslationArg::Component(pretty),
+                ],
+            ),
+            Self::Storage(id) => TextComponent::translatable_with(
+                "commands.data.storage.query",
+                vec![
+                    TranslationArg::Component(TextComponent::text(id.to_string())),
+                    TranslationArg::Component(pretty),
+                ],
+            ),
+        }
+    }
+
+    /// `DataAccessor.getPrintSuccess(path, scale, value)`.
+    fn get_success(&self, path: &str, scale: f64, value: i32) -> TextComponent {
+        let path = TextComponent::text(path.to_owned());
+        let scale = TextComponent::text(format_scale(scale));
+        match self {
+            Self::Block(pos) => TextComponent::translatable_with(
+                "commands.data.block.get",
+                vec![
+                    TranslationArg::Component(path),
+                    TranslationArg::Int(pos.x),
+                    TranslationArg::Int(pos.y),
+                    TranslationArg::Int(pos.z),
+                    TranslationArg::Component(scale),
+                    TranslationArg::Int(value),
+                ],
+            ),
+            Self::Entity(target) => TextComponent::translatable_with(
+                "commands.data.entity.get",
+                vec![
+                    TranslationArg::Component(path),
+                    TranslationArg::Component(target.display_name().clone()),
+                    TranslationArg::Component(scale),
+                    TranslationArg::Int(value),
+                ],
+            ),
+            Self::Storage(id) => TextComponent::translatable_with(
+                "commands.data.storage.get",
+                vec![
+                    TranslationArg::Component(path),
+                    TranslationArg::Component(TextComponent::text(id.to_string())),
+                    TranslationArg::Component(scale),
+                    TranslationArg::Int(value),
+                ],
+            ),
+        }
+    }
+}
+
+/// `String.format(Locale.ROOT, "%.2f", scale)`.
+fn format_scale(scale: f64) -> String {
+    format!("{scale:.2}")
+}
+
+/// The saved data of one entity (a player's document or the record's `saveWithoutId`).
+fn entity_data(
+    exec: &mut Exec<'_>,
+    target: &SelectorTarget,
+) -> Result<Compound, CommandSyntaxError> {
+    match target {
+        SelectorTarget::Player(player) => Ok(player_data(exec, player.connection)),
+        SelectorTarget::Entity(view) => {
+            let world = exec.state().level_blocks();
+            let entity = world
+                .context_ref()
+                .entities
+                .get(view.id)
+                .ok_or_else(|| command_error_key("commands.data.entity.invalid", vec![]))?;
+            let mut data = entity_nbt::encode(entity)
+                .ok_or_else(|| command_error_key("commands.data.entity.invalid", vec![]))?;
+            // `saveWithoutId` never writes the type id.
+            data.remove("id");
+            Ok(data)
+        }
+    }
+}
+
+fn player_data(exec: &mut Exec<'_>, connection: plank_ports::ConnectionId) -> Compound {
+    let Some(player) = exec.state().players.get(&connection) else {
+        return Compound::new();
+    };
+    let mut data = player
+        .living_save_raw()
+        .map(|raw| std::sync::Arc::unwrap_or_clone(raw))
+        .unwrap_or_default();
+    data.remove("id");
+    let pos = player.pos();
+    data.insert(
+        "Pos",
+        Tag::List(vec![
+            Tag::Double(pos.x),
+            Tag::Double(pos.y),
+            Tag::Double(pos.z),
+        ]),
+    );
+    data.insert(
+        "Rotation",
+        Tag::List(vec![Tag::Float(player.yaw()), Tag::Float(player.pitch())]),
+    );
+    if let Some(name) = player.level().name() {
+        data.insert("Dimension", name.to_owned());
+    }
+    data.insert("playerGameType", i32::from(player.game_mode().id()));
+    data
+}
+
+fn set_entity_data(
+    exec: &mut Exec<'_>,
+    target: &SelectorTarget,
+    data: Compound,
+) -> Result<(), CommandSyntaxError> {
+    let SelectorTarget::Entity(view) = target else {
+        return Err(command_error_key("commands.data.entity.invalid", vec![]));
+    };
+    let mut world = exec.state().level_blocks();
+    let store = &mut world.context().entities;
+    let (id, uuid, type_id) = store
+        .get(view.id)
+        .map(|entity| (entity.base.id, entity.base.uuid, entity.base.type_id))
+        .ok_or_else(|| command_error_key("commands.data.entity.invalid", vec![]))?;
+    let mut data = data;
+    if let Some(name) = plank_game::entity::types::type_name(type_id) {
+        data.insert("id", name);
+    }
+    if data.get("Pos").is_none()
+        && let Some(entity) = store.get(id)
+    {
+        let pos = entity.base.pos;
+        data.insert(
+            "Pos",
+            Tag::List(vec![
+                Tag::Double(pos.x),
+                Tag::Double(pos.y),
+                Tag::Double(pos.z),
+            ]),
+        );
+    }
+    let Decoded::Record(record) = entity_nbt::decode(&data) else {
+        return Err(command_error_key("commands.data.entity.invalid", vec![]));
+    };
+    let Some(entity) = store.get_mut(id) else {
+        return Err(command_error_key("commands.data.entity.invalid", vec![]));
+    };
+    *entity = *record;
+    entity.base.id = id;
+    entity.base.uuid = uuid;
+    entity.base.type_id = type_id;
+    store.moved(id);
+    Ok(())
+}
+
+/// `CompoundTag.merge`: compounds merge key by key, everything else is replaced.
+fn merge_compound(target: &mut Compound, source: &Compound) {
+    for (key, value) in source.iter() {
+        match (target.get_mut(key), value) {
+            (Some(Tag::Compound(existing)), Tag::Compound(incoming)) => {
+                merge_compound(existing, incoming);
+            }
+            _ => {
+                target.insert(key, value.clone());
+            }
+        }
+    }
+}
+
+/// `getAsText`: a string as is, a primitive's text, anything else `expected_value`.
+fn get_as_text(tag: &Tag) -> Result<String, CommandSyntaxError> {
+    match tag {
+        Tag::String(text) => Ok(text.clone()),
+        Tag::Byte(_)
+        | Tag::Short(_)
+        | Tag::Int(_)
+        | Tag::Long(_)
+        | Tag::Float(_)
+        | Tag::Double(_) => Ok(to_snbt(tag)),
+        _ => Err(expected_value(tag)),
+    }
+}
+
+/// `stringifyTagList`.
+fn stringify(
+    tags: Vec<Tag>,
+    process: impl Fn(&str) -> Result<String, CommandSyntaxError>,
+) -> Result<Vec<Tag>, CommandSyntaxError> {
+    tags.iter()
+        .map(|tag| {
+            get_as_text(tag)
+                .and_then(|text| process(&text))
+                .map(Tag::String)
+        })
+        .collect()
+}
+
+/// `DataCommands.substring`: Java's `String.substring` with negative offsets from the end.
+fn substring(text: &str, start: i32, end: Option<i32>) -> Result<String, CommandSyntaxError> {
+    let units = plank_brigadier::java::to_utf16(text);
+    let length = i32::try_from(units.len()).unwrap_or(i32::MAX);
+    let offset = |index: i32| if index >= 0 { index } else { length + index };
+    let start = offset(start);
+    let end = end.map_or(length, offset);
+    if start < 0 || end > length || start > end {
+        return Err(command_error_key_with(
+            "commands.data.modify.invalid_substring",
+            vec![TranslationArg::Int(start), TranslationArg::Int(end)],
+        ));
+    }
+    #[allow(clippy::cast_sign_loss)]
+    let range = (start as usize, end as usize);
+    Ok(plank_brigadier::java::utf16_substring(
+        &units, range.0, range.1,
+    ))
+}
+
+fn no_change() -> CommandSyntaxError {
+    command_error_key("commands.data.merge.failed", vec![])
+}
+
+fn too_deep() -> CommandSyntaxError {
+    command_error_key("arguments.nbtpath.too_deep", vec![])
+}
+
+fn expected_object(tag: &Tag) -> CommandSyntaxError {
+    command_error_key_with(
+        "commands.data.modify.expected_object",
+        vec![TranslationArg::Component(TextComponent::text(to_snbt(tag)))],
+    )
+}
+
+fn expected_value(tag: &Tag) -> CommandSyntaxError {
+    command_error_key_with(
+        "commands.data.modify.expected_value",
+        vec![TranslationArg::Component(TextComponent::text(to_snbt(tag)))],
+    )
+}
+
+#[cfg(test)]
+mod shape {
+    use plank_protocol::packets::play::command::{CommandNodeKind, Commands};
+
+    use crate::game::commands::CommandRegistry;
+    use crate::game::commands::tree::commands_packet;
+
+    fn walk(packet: &Commands, id: i32, path: &str, out: &mut Vec<String>) {
+        let node = &packet.nodes[usize::try_from(id).unwrap()];
+        let name = match &node.kind {
+            CommandNodeKind::Root => unreachable!(),
+            CommandNodeKind::Literal { name } => name.clone(),
+            CommandNodeKind::Argument { name, .. } => name.clone(),
+        };
+        let path = if path.is_empty() {
+            name
+        } else {
+            format!("{path} {name}")
+        };
+        out.push(path.clone());
+        for child in &node.children {
+            walk(packet, *child, &path, out);
+        }
+    }
+
+    #[test]
+    fn modify_string_substring_shape() {
+        let registry = CommandRegistry::vanilla();
+        let packet = commands_packet(registry.dispatcher(), 4);
+        let mut paths = Vec::new();
+        for root in &packet.nodes[0].children {
+            walk(&packet, *root, "", &mut paths);
+        }
+        let modify: Vec<&String> = paths
+            .iter()
+            .filter(|p| p.starts_with("data modify"))
+            .collect();
+        assert!(
+            modify.iter().any(|p| p.as_str()
+                == "data modify storage target targetPath append string storage source sourcePath start end"),
+            "{modify:#?}"
+        );
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::setblock::test_support::{args, key, server};
+    use plank_types::Identifier;
+
+    #[test]
+    fn storage_get_merge_and_modify() {
+        let mut server = server();
+        server.run("data merge storage test:one {a:1,b:{c:2}}");
+        assert_eq!(server.only_key(), "commands.data.storage.modified");
+        server.run("data get storage test:one");
+        let chats = server.chats();
+        assert_eq!(key(&chats[0]), "commands.data.storage.query");
+        server.run("data get storage test:one a");
+        let chats = server.chats();
+        assert_eq!(key(&chats[0]), "commands.data.storage.query");
+        assert_eq!(args(&chats[0]).last().unwrap(), "1");
+        server.run("data get storage test:one b.c");
+        let chats = server.chats();
+        assert_eq!(args(&chats[0]).last().unwrap(), "2");
+        server.run("data get storage test:one missing");
+        assert_eq!(server.only_key(), "arguments.nbtpath.nothing_found");
+        // Merge changes nothing when everything is already there.
+        server.run("data merge storage test:one {a:1}");
+        assert_eq!(server.only_key(), "commands.data.merge.failed");
+        // Remove and modify.
+        server.run("data modify storage test:one b.c set value 5");
+        assert_eq!(server.only_key(), "commands.data.storage.modified");
+        server.run("data get storage test:one b.c");
+        assert_eq!(args(&server.chats()[0]).last().unwrap(), "5");
+        server.run("data remove storage test:one b");
+        assert_eq!(server.only_key(), "commands.data.storage.modified");
+        server.run("data get storage test:one b");
+        assert_eq!(server.only_key(), "arguments.nbtpath.nothing_found");
+    }
+
+    #[test]
+    fn modify_operations() {
+        let mut server = server();
+        server.run("data merge storage test:list {l:[1,2]}");
+        server.chats();
+        server.run("data modify storage test:list l append value 3");
+        assert_eq!(server.only_key(), "commands.data.storage.modified");
+        server.run("data modify storage test:list l prepend value 0");
+        server.chats();
+        server.run("data modify storage test:list l insert 2 value 9");
+        server.chats();
+        server.run("data get storage test:list l");
+        assert_eq!(args(&server.chats()[0]).last().unwrap(), "[0,1,9,2,3]");
+        // A string source with a substring.
+        server.run("data merge storage test:text {s:\"abcdef\"}");
+        server.chats();
+        server.run("data modify storage test:list l append string storage test:text s 1 4");
+        assert_eq!(server.only_key(), "commands.data.storage.modified");
+        server.run("data get storage test:list l");
+        assert_eq!(
+            args(&server.chats()[0]).last().unwrap(),
+            "[0,1,9,2,3,\"bcd\"]"
+        );
+        // Merge into a compound.
+        server.run("data modify storage test:list m merge value {x:1}");
+        server.chats();
+        server.run("data get storage test:list m");
+        assert_eq!(args(&server.chats()[0]).last().unwrap(), "{x:1}");
+    }
+
+    #[test]
+    fn block_data_reads_and_writes() {
+        let mut server = server();
+        server.run("setblock 0 -60 0 chest");
+        server.chats();
+        server.run("data get block 0 -60 0 Items");
+        let chats = server.chats();
+        assert_eq!(key(&chats[0]), "commands.data.block.query");
+        server.run("data merge block 0 -60 0 {CustomName:\"Box\"}");
+        assert_eq!(server.only_key(), "commands.data.block.modified");
+        server.run("data get block 0 -60 0 CustomName");
+        assert_eq!(args(&server.chats()[0]).last().unwrap(), "\"Box\"");
+        // No block entity.
+        server.run("data get block 1 -60 1 Items");
+        assert_eq!(server.only_key(), "commands.data.block.invalid");
+        // Unloaded position.
+        server.run("data get block 10000 -60 0 Items");
+        assert_eq!(server.only_key(), "argument.pos.unloaded");
+    }
+
+    #[test]
+    fn entity_data_reads_and_rejects_players() {
+        let mut server = server();
+        server.run("summon minecraft:pig 0 -60 0");
+        assert_eq!(server.only_key(), "commands.summon.success");
+        server.run("data get entity @e[type=pig,limit=1] Health");
+        let chats = server.chats();
+        assert_eq!(key(&chats[0]), "commands.data.entity.query");
+        // Writing a player's data is refused.
+        server.run("data merge entity Alex {foo:1}");
+        assert_eq!(server.only_key(), "commands.data.entity.invalid");
+    }
+
+    #[test]
+    fn storage_ids_are_identifiers() {
+        let mut server = server();
+        server.run("data get storage a:b:c");
+        assert_eq!(server.only_key(), "argument.id.invalid");
+        let id = Identifier::parse("minecraft:test").unwrap();
+        assert_eq!(id.to_string(), "minecraft:test");
+    }
+}

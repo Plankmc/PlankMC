@@ -20,7 +20,8 @@ mod chunk_packet;
 mod chunk_view;
 mod chunks;
 mod combat;
-pub mod commands;
+pub mod command_storage;
+mod commands;
 mod containers;
 mod debug;
 mod end;
@@ -409,6 +410,8 @@ pub(crate) struct ServerState {
     channels: channels::Channels,
     /// Objectives, scores, display slots and teams (v1 scoreboard).
     scoreboard: scoreboard::ScoreboardState,
+    /// The command storage (`/data ... storage`).
+    command_storage: command_storage::CommandStorage,
     /// Custom boss bars (`/bossbar`), keyed by identifier.
     custom_bossbars:
         std::collections::BTreeMap<String, plank_game::entity::boss_bar::CustomBossBar>,
@@ -453,6 +456,7 @@ impl ServerState {
         // The root `scoreboard.dat` is global, not per level: read it before the world moves
         // the info.
         let scoreboard = scoreboard::ScoreboardState::from_saved(info.scoreboard.as_ref());
+        let command_storage = command_storage::CommandStorage::from_saved(&info.command_storage);
         let max_chained_neighbor_updates = settings.max_chained_neighbor_updates;
         let mut world = World::overworld(&info, generator, settings.view_distance, &tuning);
         // The `[light]` table of `plank.toml` (M8 D34, D36).
@@ -512,6 +516,7 @@ impl ServerState {
             debug: debug::DebugSubscriptions::default(),
             channels,
             scoreboard,
+            command_storage,
             custom_bossbars: std::collections::BTreeMap::new(),
             lockstep,
         };
@@ -1618,6 +1623,7 @@ impl ServerState {
         // The root `scoreboard.dat` is global: taken before the world is borrowed and carried
         // by the overworld's save only.
         let mut scoreboard = self.scoreboard.take_changes().map(Box::new);
+        let command_storage = self.command_storage.take_changes();
         let level_state = &self.world.level_state;
         for level in self.level_ids() {
             let mut save = if level == LevelId::OVERWORLD {
@@ -1637,6 +1643,7 @@ impl ServerState {
             // The root `scoreboard.dat` is global: only the overworld's save carries it.
             if level == LevelId::OVERWORLD {
                 save.scoreboard = scoreboard.take();
+                save.command_storage = command_storage.clone();
             }
             // M12 Q3: the persistent `portal` tickets (`chunk_tickets`, dirty every tick).
             save.portal_tickets = self
