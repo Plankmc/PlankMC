@@ -1529,11 +1529,9 @@ mod tests {
         assert!((body_anchor_y(&sitting_down, true, sitting_height, 10_040) - sitting_final).abs() < 1.0e-6);
     }
 
-    /// A sit then stand sends the standing pose and the new pose tick to the client. The pose
-    /// reset is dropped today (the general dirty-data reset bug fix/play2 owns), so this stays
-    /// ignored until that fix lands.
+    /// A sit then stand sends the standing pose and the new pose tick to the client: the tracker
+    /// packs reset slots with their defaults (`pack_dirty_typed`).
     #[test]
-    #[ignore = "needs the fix/play2 reset fix"]
     fn m11d_rd_stand_up_resends_pose_and_pose_tick() {
         let (mut world, camel) = m11d_ridden("minecraft:camel");
         let mut players = world.memory_players().clone();
@@ -1547,9 +1545,9 @@ mod tests {
         let tick = index(type_id, "LAST_POSE_CHANGE_TICK").unwrap();
         sit_down(&mut cx);
         // The sit's own update goes out first, so the stand's is alone in the next pack.
-        let _ = cx.base_mut().data.pack_dirty();
+        let _ = cx.base_mut().data.pack_dirty_typed(type_id);
         stand_up(&mut cx);
-        let packed = cx.base_mut().data.pack_dirty();
+        let packed = cx.base_mut().data.pack_dirty_typed(type_id);
         assert!(
             packed.contains(&(pose, DataValue::Int(0))),
             "the standing pose is resent: {packed:?}"
