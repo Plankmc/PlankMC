@@ -496,7 +496,21 @@ fn m11e_vc_metadata_sync() {
         Some(&DataValue::Boolean(true))
     );
 
-    // Back to the defaults: the slots are cleared (reset marks them dirty).
+    // Back to the defaults (a job lost): the slot is overwritten with the default's wire
+    // form and packed, so the clients drop the outfit.
+    let _ = synched.pack_dirty();
+    state.data = VillagerData::default();
+    super::sync_data(type_id, &state, &mut synched);
+    let packed = synched.pack_dirty();
+    assert!(
+        packed.contains(&(
+            slot("DATA_VILLAGER_DATA"),
+            DataValue::Encoded(VillagerData::default().encode())
+        )),
+        "the reset is sent: {packed:?}"
+    );
+
+    // Fresh defaults stay unsent.
     let mut synched = SynchedData::default();
     super::sync_data(type_id, &VillagerState::default(), &mut synched);
     assert!(synched.values().is_empty());
@@ -1073,4 +1087,37 @@ fn m11e_vc_tick_decays_the_unhappy_counter() {
     );
     super::post_tick(&mut cx);
     assert_eq!(state_of(cx.world, id).unhappy_counter, 0);
+}
+
+#[test]
+fn villager_data_change_is_sent_by_the_tick() {
+    use crate::entity::data::{DataValue, index};
+
+    let mut world = MemoryWorld::new();
+    let id = world.add_mob("minecraft:villager", Vec3::new(0.5, 64.0, 0.5));
+    let slot = index(type_of("villager"), "DATA_VILLAGER_DATA").unwrap();
+    let mut players = NoPlayers;
+    let farmer = VillagerData::default().with_profession(profession("farmer"));
+    for data in [farmer, VillagerData::default()] {
+        state_of_mut(&mut world, id).set_data(data);
+        let mut cx = MobCtx {
+            world: &mut world,
+            players: &mut players,
+            id,
+        };
+        super::post_tick(&mut cx);
+        let packed = cx
+            .world
+            .context()
+            .entities
+            .get_mut(id)
+            .unwrap()
+            .base
+            .data
+            .pack_dirty();
+        assert!(
+            packed.contains(&(slot, DataValue::Encoded(data.encode()))),
+            "{data:?} sent: {packed:?}"
+        );
+    }
 }
