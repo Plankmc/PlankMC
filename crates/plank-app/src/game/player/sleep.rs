@@ -174,8 +174,7 @@ impl ServerState {
         player.teleport_to(bed, yaw, pitch);
         // Both values change in the same tick in vanilla, so the tracker sends them in one
         // `set_entity_data` (sorted by index: pose 6, sleeping position 14).
-        self.tracking
-            .sync_sleeping_pos(connection, Some(pos));
+        self.tracking.sync_sleeping_pos(connection, Some(pos));
         self.tracking.sync_pose(
             connection,
             plank_protocol::packets::play::entity::pose::SLEEPING,

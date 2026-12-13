@@ -900,7 +900,9 @@ impl Tracking {
     /// change pass sends it, bundled with the sleeping position when both changed.
     pub(in crate::game) fn sync_pose(&mut self, connection: ConnectionId, pose: i32) {
         if let Some(tracked) = self.tracked.get_mut(&connection) {
-            tracked.data.set(player_data::POSE, |value| value.pose = pose);
+            tracked
+                .data
+                .set(player_data::POSE, |value| value.pose = pose);
         }
     }
 
