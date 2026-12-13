@@ -537,7 +537,7 @@ mod corpus {
             })?;
         }
         for data in [
-            Nbt(None),
+            Nbt(Some(plank_nbt::Tag::Compound(plank_nbt::Compound::new()))),
             Nbt(Some(plank_nbt::Tag::Compound(
                 plank_nbt::Compound::new()
                     .with("id", plank_nbt::Tag::String("minecraft:chest".to_owned())),
@@ -968,7 +968,7 @@ mod corpus {
             })?;
         }
         corpus.push(&CustomPayload {
-            channel: id("brand"),
+            channel: id("plank_test"),
             data: RawBytes(b"plank".to_vec()),
         })?;
         corpus.push(&Disconnect {
