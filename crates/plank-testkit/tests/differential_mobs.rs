@@ -37,6 +37,7 @@
 )]
 
 use std::collections::BTreeMap;
+use std::fmt::Write as _;
 use std::future::Future;
 use std::path::Path;
 use std::pin::Pin;
@@ -249,7 +250,7 @@ pub(crate) fn packet_line(
                         .collect();
                     // The decoration list is an ordered map of the server; compare it as a set.
                     decoded.sort();
-                    out.push_str(&format!(" decorations [{}]", decoded.join(", ")));
+                    let _ = write!(out, " decorations [{}]", decoded.join(", "));
                 }
                 if let Some(patch) = &map.patch {
                     // FNV-1a of the colours plus their histogram: compact, and a mismatch shows
@@ -265,14 +266,15 @@ pub(crate) fn packet_line(
                         .iter()
                         .map(|(colour, count)| format!("{colour}:{count}"))
                         .collect();
-                    out.push_str(&format!(
+                    let _ = write!(
+                        out,
                         " patch {},{} {}x{} fnv {hash:016x} palette [{}]",
                         patch.start_x,
                         patch.start_y,
                         patch.width,
                         patch.height,
                         palette.join(", ")
-                    ));
+                    );
                 }
                 out
             })
