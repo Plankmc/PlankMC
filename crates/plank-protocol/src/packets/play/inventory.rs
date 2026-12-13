@@ -8,7 +8,9 @@
 use plank_types::{BlockPos, TextComponent};
 
 use crate::ids::play::{clientbound as cb, serverbound as sb};
-use crate::types::{DelimitedStack, EncodedItemCost, EncodedStack, HashedStack, VarInt};
+use crate::types::{
+    BoundedString, DelimitedStack, EncodedItemCost, EncodedStack, HashedStack, VarInt,
+};
 use crate::{Decode, DecodeError, Encode, EncodeError, Packet};
 
 // =============================================================================================
@@ -237,6 +239,25 @@ pub struct BundleItemSelected {
 pub struct SelectTrade {
     /// Index of the selected offer.
     pub item: VarInt,
+}
+
+/// `minecraft:rename_item`: the anvil screen's name field changed.
+#[derive(Debug, Clone, PartialEq, Eq, Encode, Decode, Packet)]
+#[packet(id = sb::RENAME_ITEM)]
+pub struct RenameItem {
+    /// The name typed (a string of at most 32767 characters).
+    pub name: BoundedString<32767>,
+}
+
+/// `minecraft:set_beacon`: the effects picked on the beacon screen (`minecraft:mob_effect`
+/// registry ids).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Encode, Decode, Packet)]
+#[packet(id = sb::SET_BEACON)]
+pub struct SetBeacon {
+    /// The primary effect.
+    pub primary: Option<VarInt>,
+    /// The secondary effect.
+    pub secondary: Option<VarInt>,
 }
 
 // =============================================================================================
@@ -650,6 +671,21 @@ mod tests {
             [7, 0, 0, 0, 0, 42],
             "the container id, the columns and the mount's int id"
         );
+    }
+
+    #[test]
+    fn rename_item_and_set_beacon_layout() {
+        let rename = RenameItem {
+            name: BoundedString("ab".to_owned()),
+        };
+        assert_eq!(round_trip(&rename), [2, b'a', b'b']);
+        assert_eq!(serverbound(&rename), Serverbound::RenameItem(rename));
+        let beacon = SetBeacon {
+            primary: Some(VarInt(1)),
+            secondary: None,
+        };
+        assert_eq!(round_trip(&beacon), [1, 1, 0]);
+        assert_eq!(serverbound(&beacon), Serverbound::SetBeacon(beacon));
     }
 
     #[test]

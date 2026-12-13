@@ -24,8 +24,9 @@
 //!   opening a menu while another is open (no `container_close`, spike S4), two viewers, a
 //!   locked chest, a blocked chest, a spectator, a chest removed while open, a furnace (M9b
 //!   D30), also with a block in hand (the menu opens: nothing is placed), a spear's swing, a
-//!   seeded loot-table chest (the rolled contents are compared) and the menus Plank does not
-//!   open (stonecutter, smithing table, loom; pinned). Then the saved-state cross-load: Paper saves a player
+//!   seeded loot-table chest (the rolled contents are compared) and the stonecutter, smithing
+//!   table and loom (their menus open on both). Then the saved-state cross-load: Paper saves a
+//!   player
 //!   (inventory, equipment, ender items, selected slot, recipe book) and containers, Plank
 //!   loads them and must send the same join and open packets, Plank saves after changing
 //!   them and Paper must read back what Plank showed; undecodable ("locked", D19) stacks stay
@@ -1042,9 +1043,7 @@ async fn containers(s: &mut Script<'_>) -> Result<()> {
     open(s, "furnace with a block in hand", "Alpha", FURNACE).await?;
     close_quietly(s, "Alpha").await?;
 
-    // ---- Loot table, then the menus Plank does not open (pinned) ----------------------
-    // Last: Paper's menu counter moves on where Plank's does not, which shifts every later
-    // window id.
+    // ---- Loot table, then the workstation menus ----------------------
     s.quietly("clear Alpha").await?;
     // A spear in hand (attack_animation stab): the swings viewers see when it opens a chest.
     s.quietly("give Alpha minecraft:wooden_spear 1").await?;
@@ -1272,11 +1271,6 @@ fn disk_rows(world: &Path) -> Vec<(String, String)> {
     ]
 }
 
-/// Menus M7 does not open (D22).
-const WHY_NO_MENU: &str = "The should-tier stonecutter, smithing table and loom have no \
-    menu on Plank (D22; M7 W4-N known difference): Paper opens them; Plank consumes the \
-    click (M7 W5-V), so viewers see the same swings";
-
 /// A locked stack (D19) is shown as its bare item.
 const WHY_LOCKED_BARE: &str = "Plank keeps a stack it cannot decode (here an item \
     sub-predicate in can_break) as a locked slot and shows the bare item, id and count \
@@ -1291,24 +1285,6 @@ const WHY_LOCKED_AFTER_REFUSAL: &str = "The locked stack shown bare (D19), and w
 
 /// Paper and Plank differences of [`containers_differential`].
 const KNOWN_CONTAINERS: &[Known] = &[
-    Known {
-        label: "stonecutter @Alpha",
-        paper: Expect::Has(r#"key: "container.stonecutter""#),
-        plank: Expect::Lacks("open_screen"),
-        why: WHY_NO_MENU,
-    },
-    Known {
-        label: "smithing table @Alpha",
-        paper: Expect::Has(r#"key: "container.upgrade""#),
-        plank: Expect::Lacks("open_screen"),
-        why: WHY_NO_MENU,
-    },
-    Known {
-        label: "loom @Alpha",
-        paper: Expect::Has(r#"key: "container.loom""#),
-        plank: Expect::Lacks("open_screen"),
-        why: WHY_NO_MENU,
-    },
     Known {
         label: "crossload Paper-saved open chest Y @Alpha",
         paper: Expect::Is(

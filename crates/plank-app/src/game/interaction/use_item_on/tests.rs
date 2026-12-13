@@ -947,34 +947,30 @@ fn sneak(state: &mut ServerState) {
 }
 
 #[test]
-fn menu_blocks_outside_m7_consume_the_click_without_a_menu() {
-    for block in ["minecraft:stonecutter", "minecraft:anvil"] {
+fn workstation_blocks_open_their_menu_and_the_held_block_is_not_placed() {
+    for block in [
+        "minecraft:stonecutter",
+        "minecraft:anvil",
+        "minecraft:grindstone",
+        "minecraft:loom",
+        "minecraft:smithing_table",
+        "minecraft:cartography_table",
+        "minecraft:enchanting_table",
+    ] {
         let mut setup = setup("stone");
         let target = setup.target;
         // The target floats: an anvil would fall (M10 D17), so it gets a floor.
         let below = BlockPos::new(target.x, target.y - 1, target.z);
         put_block(&mut setup, below, "minecraft:stone");
         put_block(&mut setup, target, block);
-        let observer = observe(&mut setup);
         place_on_top(&mut setup.state, target, 1);
-        // Vanilla's `SUCCESS`: the held stone is not placed and nothing opens; the user only
-        // gets the two resyncs, the viewers the two swings.
+        // Vanilla's `SUCCESS`: the held stone is not placed and the menu opens.
         assert_eq!(
             state_name(&mut setup.state, up(target)),
             "minecraft:air",
             "{block}"
         );
-        assert!(open_menu(&setup.state).is_none(), "{block}");
-        assert_eq!(
-            menu_ids(&setup.recorder),
-            [ids::BLOCK_UPDATE, ids::BLOCK_UPDATE],
-            "{block}"
-        );
-        assert_eq!(
-            menu_ids(&observer),
-            [ids::SWING_ANIMATION, ids::SWING_ANIMATION],
-            "{block}"
-        );
+        assert!(open_menu(&setup.state).is_some(), "{block}");
     }
 }
 
@@ -1236,7 +1232,7 @@ fn menu_outside_m7_follows_the_probe_classes_and_game_master_rights() {
 
     use super::{MENU_CLASSES_OUTSIDE_M7, menu_outside_m7};
 
-    // Every listed class is a probe class.
+    // Every listed class is a probe class (none is left: every menu block has its menu).
     for class in MENU_CLASSES_OUTSIDE_M7 {
         assert!(
             (0..plank_data::blocks::BLOCKS.len())
@@ -1260,6 +1256,7 @@ fn menu_outside_m7_follows_the_probe_classes_and_game_master_rights() {
     let mut world = MemoryWorld::new();
     let pos = BlockPos::new(0, 0, 0);
     let survival = placer(GameMode::Survival, 0);
+    // Every menu block has its menu now: the workstations open before this check.
     for name in [
         "minecraft:grindstone",
         "minecraft:cartography_table",
@@ -1270,7 +1267,7 @@ fn menu_outside_m7_follows_the_probe_classes_and_game_master_rights() {
     ] {
         assert_eq!(
             menu_outside_m7(&world, &survival, pos, state(name)),
-            success,
+            None,
             "{name}"
         );
     }

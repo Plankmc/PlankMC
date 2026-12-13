@@ -75,8 +75,8 @@ pub use inventory::{
     BundleItemSelected, ChangedSlot, ClickType, ContainerButtonClick, ContainerClick,
     ContainerClose, ContainerSetContent, ContainerSetData, ContainerSetSlot,
     ContainerSlotStateChanged, MerchantOffer, MerchantOffers, MountScreenOpen, OpenScreen,
-    PickItemFromBlock, PickItemFromEntity, SelectTrade, ServerboundContainerClose, SetCarriedItem,
-    SetCreativeModeSlot, SetCursorItem, SetPlayerInventory,
+    PickItemFromBlock, PickItemFromEntity, RenameItem, SelectTrade, ServerboundContainerClose,
+    SetBeacon, SetCarriedItem, SetCreativeModeSlot, SetCursorItem, SetPlayerInventory,
 };
 pub use light::LightUpdate;
 pub use living::{
@@ -1059,7 +1059,9 @@ serverbound_enum! {
         Punch(Punch),
         RecipeBookChangeSettings(RecipeBookChangeSettings),
         RecipeBookSeenRecipe(RecipeBookSeenRecipe),
+        RenameItem(RenameItem),
         SelectTrade(SelectTrade),
+        SetBeacon(SetBeacon),
         SetCarriedItem(SetCarriedItem),
         SetCreativeModeSlot(SetCreativeModeSlot),
         SignUpdate(SignUpdate),
@@ -1290,10 +1292,10 @@ mod tests {
 
     #[test]
     fn unhandled_serverbound_packets_stay_unknown() {
-        // `minecraft:rename_item` (49) is not modelled yet.
+        // `minecraft:set_jigsaw_block` (59) is not modelled yet.
         assert!(matches!(
-            Serverbound::decode(sb::RENAME_ITEM, &[1, 2, 3]).unwrap(),
-            Serverbound::Unknown(Unknown { id: 49, .. })
+            Serverbound::decode(sb::SET_JIGSAW_BLOCK, &[1, 2, 3]).unwrap(),
+            Serverbound::Unknown(Unknown { id: 59, .. })
         ));
     }
 

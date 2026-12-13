@@ -20,7 +20,7 @@
 //! # Known differences
 //!
 //! * A player without a saved `XpSeed` keeps seed 0 (vanilla draws one from the player's
-//!   random; nothing in M10 reads it).
+//!   random; the application draws it when it loads a saved player).
 
 use plank_nbt::{Compound, Tag};
 
@@ -150,6 +150,20 @@ impl Experience {
             self.level_up = Some(volume * 0.75);
             self.last_level_up_time = self.clock;
         }
+        self.force_sync();
+    }
+
+    /// `onEnchantmentPerformed`: the cost in levels is spent (the experience resets when it
+    /// goes below zero), the enchantment seed becomes `new_seed` and the next tick sends
+    /// `set_experience`.
+    pub fn on_enchantment_performed(&mut self, cost: i32, new_seed: i32) {
+        self.level -= cost;
+        if self.level < 0 {
+            self.level = 0;
+            self.progress = 0.0;
+            self.total = 0;
+        }
+        self.seed = new_seed;
         self.force_sync();
     }
 

@@ -499,7 +499,7 @@ fn award_open(player: &mut Player, candidates: &[RecipeIdx]) {
 }
 
 /// Whether the player is within `stillValid` reach of the block's box.
-fn within_reach(player: &Player, pos: BlockPos) -> bool {
+pub(crate) fn within_reach(player: &Player, pos: BlockPos) -> bool {
     let p = player.pos();
     let eye = [p.x, p.y + EYE_HEIGHT, p.z];
     let creative = player.game_mode() == GameMode::Creative;

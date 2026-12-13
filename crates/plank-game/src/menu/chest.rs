@@ -115,6 +115,7 @@ pub(crate) mod tests {
             creative: false,
             spectator: false,
             present: true,
+            levels: 0,
         }
     }
 

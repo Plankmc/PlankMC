@@ -65,6 +65,11 @@ pub(crate) struct InventoryState {
 }
 
 impl InventoryState {
+    /// The player's random (`Entity.random`).
+    pub(crate) fn random(&mut self) -> &mut JavaRandom {
+        &mut self.random
+    }
+
     /// The state of a player whose items were loaded.
     pub fn new(items: LoadedItems, seed: u64) -> Self {
         Self {
@@ -99,6 +104,7 @@ pub(crate) fn player_state(player: &Player) -> PlayerState {
         creative: player.game_mode() == GameMode::Creative,
         spectator: player.is_spectator(),
         present: !player.is_disconnected(),
+        levels: player.living().experience.level,
     }
 }
 
@@ -155,6 +161,8 @@ pub(crate) fn send_packets(player: &mut Player, packets: Vec<MenuPacket>) {
                 slot: VarInt(slot),
                 stack: encode_stack(&stack),
             }),
+            // Resolved by the menu code before delivery.
+            MenuPacket::OffHand => {}
             MenuPacket::Close { container_id } => player.send(&ContainerClose {
                 container_id: VarInt(container_id),
             }),

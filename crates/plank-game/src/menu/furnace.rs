@@ -397,6 +397,7 @@ mod tests {
         creative: false,
         spectator: false,
         present: true,
+        levels: 0,
     };
 
     fn item(name: &str, count: i32) -> ItemStack {

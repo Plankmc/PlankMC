@@ -1036,6 +1036,7 @@ impl Player {
     // Inbound packets
     // -----------------------------------------------------------------------------------------
 
+    #[allow(clippy::too_many_lines)]
     pub fn handle_packet(
         &mut self,
         packet: play::Serverbound,
@@ -1154,7 +1155,9 @@ impl Player {
             // do not exist yet (M7 D22).
             ignored @ (S::ContainerButtonClick(_)
             | S::ContainerSlotStateChanged(_)
-            | S::SelectTrade(_)) => {
+            | S::SelectTrade(_)
+            | S::RenameItem(_)
+            | S::SetBeacon(_)) => {
                 trace!("{}: ignoring {ignored:?}", self.profile.name);
             }
             S::Unknown(p) => trace!("{}: ignoring play packet {:#04x}", self.profile.name, p.id),
