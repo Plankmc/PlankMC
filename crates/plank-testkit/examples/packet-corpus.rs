@@ -15,7 +15,9 @@
 #[cfg(feature = "packet-tap")]
 #[allow(
     clippy::print_stderr,
-    reason = "a corpus generator reports what it wrote"
+    clippy::expect_used,
+    clippy::too_many_lines,
+    reason = "a corpus generator reports what it wrote and lists each case"
 )]
 mod corpus {
     use anyhow::Result;
