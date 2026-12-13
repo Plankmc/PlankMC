@@ -18,9 +18,10 @@ use plank_data::game_version::GameVersion;
 use plank_data::translation;
 
 use crate::packets::play::{
-    AddEntity, AddTransientBlock, BlockUpdate, EntityDataValue, LevelParticles, OpenScreen,
-    ParticleOptions, RemoveMobEffect, SectionBlockChange, SectionBlocksUpdate, SetEntityData,
-    Sound, SoundEntity, SoundEventRef, StopSound, UpdateMobEffect,
+    AddEntity, AddTransientBlock, BlockEvent, BlockUpdate, EntityDataValue, Explode,
+    LevelParticles, OpenScreen, ParticleOptions, RemoveMobEffect, SectionBlockChange,
+    SectionBlocksUpdate, SetEntityData, Sound, SoundEntity, SoundEventRef, StopSound,
+    UpdateMobEffect,
 };
 use crate::types::VarInt;
 use crate::{DecodeError, Encode, EncodeError, State, decode_exact, version_ids};
@@ -475,6 +476,24 @@ impl VersionTranslate for SetEntityData {
     }
 }
 
+impl VersionTranslate for BlockEvent {
+    fn translate(&mut self, ids: &IdTranslator) -> Result<(), TranslateError> {
+        self.block.0 = ids.registry("minecraft:block", self.block.0)?;
+        Ok(())
+    }
+}
+
+impl VersionTranslate for Explode {
+    fn translate(&mut self, ids: &IdTranslator) -> Result<(), TranslateError> {
+        self.explosion_particle.translate(ids)?;
+        self.explosion_sound.translate(ids)?;
+        for weighted in &mut self.block_particles {
+            weighted.info.particle.translate(ids)?;
+        }
+        Ok(())
+    }
+}
+
 /// Decodes a canonical packet body, translates it and re-encodes it, or returns `None` when the
 /// family has no translator yet (the body is copied unchanged).
 fn translate_payload(
@@ -511,6 +530,8 @@ fn translate_payload(
         "play", "clientbound", "minecraft:remove_mob_effect" => RemoveMobEffect,
         "play", "clientbound", "minecraft:open_screen" => OpenScreen,
         "play", "clientbound", "minecraft:set_entity_data" => SetEntityData,
+        "play", "clientbound", "minecraft:block_event" => BlockEvent,
+        "play", "clientbound", "minecraft:explode" => Explode,
     }
 }
 
@@ -777,6 +798,42 @@ mod tests {
         assert_eq!(
             translated.items[1].value,
             EntityDataValue::Particle(ParticleOptions::Simple(new_particle))
+        );
+    }
+
+    #[test]
+    fn block_event_block_is_translated() {
+        let (old, new) = first_shifted_registry("minecraft:block");
+        let translated = round_trip(BlockEvent {
+            pos: BlockPos::new(1, 2, 3),
+            b0: 1,
+            b1: 0,
+            block: VarInt(old),
+        });
+        assert_eq!(translated.block.0, new);
+    }
+
+    #[test]
+    fn explode_particles_and_sound_are_translated() {
+        let (old_particle, new_particle) = first_shifted_registry("minecraft:particle_type");
+        let (old_sound, new_sound) = first_shifted_registry("minecraft:sound_event");
+        let translated = round_trip(Explode {
+            center: plank_types::Vec3::new(0.0, 1.0, 2.0),
+            radius: 4.0,
+            block_count: 0,
+            player_knockback: None,
+            explosion_particle: ParticleOptions::Simple(old_particle),
+            explosion_sound: SoundEventRef::Registry(old_sound),
+            block_particles: Vec::new(),
+            play_sound: true,
+        });
+        assert_eq!(
+            translated.explosion_particle,
+            ParticleOptions::Simple(new_particle)
+        );
+        assert_eq!(
+            translated.explosion_sound,
+            SoundEventRef::Registry(new_sound)
         );
     }
 

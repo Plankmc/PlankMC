@@ -183,6 +183,30 @@ exactly what Paper 26.3 sends, so each one has an explicit decision (also in
 - v1.0 is unaffected: its default version stays 26.3 and its data and generated code are the
   26.3 module.
 
+### Protocol adapter checklist (stage 3b)
+
+`VersionAdapter` (`plank-protocol::version`) is the per-session boundary: `plank-net` gives
+each connection one (from the configured `GameVersion`), translates every clientbound packet in
+`Conn::send_raw`, the play writer and every serverbound packet before decoding, and an identity
+adapter returns the packet untouched. Packet ids are always looked up by name in
+`version_ids`; payload ids by name in `plank_data::translation`. Status per family:
+
+| family | status | notes |
+|---|---|---|
+| packet ids, all states and directions | done | name-keyed both ways; a renamed packet (login flow) is a `NoSuchPacket` until that flow is rewritten |
+| block updates (`block_update`, `section_blocks_update`, `add_transient_block`) and `block_event` | done | unit-tested with the 26.3->26.4 state and block tables |
+| entity types (`add_entity`) | done | |
+| sounds (`sound`, `sound_entity`, `stop_sound`) | done | a `None` registry entry (silence) still needs its `LEGACY` decision |
+| particles (`level_particles`, `explode`, entity data) | done | the option shape must survive the id change |
+| effects (`update_mob_effect`, `remove_mob_effect`) | done | `mob_effect` ids are identical in both releases today |
+| menus (`open_screen`) | done | |
+| entity data values | partial | block states and particles translated; variant/villager ids, item stacks and the per-entity index mapping are pending |
+| chunk palettes | pending | the section bytes are opaque in `LevelChunkWithLight`; translating a palette needs the dimension's section count, so it belongs where the chunk is serialized |
+| item stacks and their components | pending | `EncodedStack`/`EncodedStackTemplate`/`EncodedItemCost` are produced by `plank-items`; the item id is a prefix, the component types and values need its codec |
+| recipe displays | pending | `SlotDisplay` carries item stacks |
+| command argument types | pending | the parser id selects the property layout, so both the id and its properties must be re-encoded; `parser_id` is also a hard-coded 26.3 id that stage 3c must replace with a name lookup |
+| registry data | not needed | entries cross the wire by name; the client assigns ids by index |
+
 ## Estimate, risks and order
 
 Hand-written lines (code/tests), excluding generated tables (about 35k lines per extra
