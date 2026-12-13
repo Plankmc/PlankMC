@@ -97,7 +97,11 @@ fn ensure_libraries(dir: &Path) -> Result<PathBuf> {
     }
     fs::create_dir_all(&libraries)?;
     let mut archive = zip::ZipArchive::new(fs::File::open(dir.join("server.jar"))?)?;
-    let names: Vec<String> = archive.file_names().map(str::to_owned).collect();
+    let names: Vec<String> = archive
+        .file_names()
+        .filter_map(Result::ok)
+        .map(|name| name.into_owned())
+        .collect();
     let mut count = 0;
     for name in names {
         let Some(rest) = name.strip_prefix("META-INF/libraries/") else {
