@@ -945,6 +945,17 @@ pub(crate) fn process_pending_trade(state: &mut ServerState, connection: Connect
     // The merchant's own copy of the list gets the counted uses back.
     sync_offers_back(state, connection, session.merchant);
     let level_up = apply_trade(state, connection, session.merchant, &completed);
+    // `AbstractVillager.notifyTrade`: the traded-with-villager statistic and the trigger.
+    if let Some(player) = state.players.get_mut(&connection) {
+        player.stats_mut().award(
+            plank_game::stat::StatKey::custom(plank_game::stat::custom::TRADED_WITH_VILLAGER),
+            1,
+        );
+    }
+    state.trigger(
+        connection,
+        crate::game::advancements::TriggerEvent::VillagerTrade,
+    );
     if pending.quick_move {
         play_merchant_sound(state, session.merchant, "minecraft:entity.villager.yes");
     }

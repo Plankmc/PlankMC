@@ -1,0 +1,392 @@
+//! `/advancement (grant|revoke) <targets> (only|from|until|through) <advancement>` and
+//! `/advancement (grant|revoke) <targets> everything` (level 2; vanilla `AdvancementCommands`).
+//!
+//! The mode selects the advancements:
+//!
+//! * `only`: the advancement;
+//! * `from`: it and every descendant;
+//! * `until`: its ancestors (nearest first) and it;
+//! * `through`: its ancestors, it and every descendant;
+//! * `everything`: every advancement.
+//!
+//! Granting awards every unfinished criterion (which grants the rewards), revoking every
+//! obtained one. The response is vanilla's: the number of advancements or players changed,
+//! with the failure key when nothing changed. The criterion variant of the vanilla command
+//! (`only <advancement> <criterion>`) is not registered.
+
+use plank_brigadier::arguments::greedy_string;
+use plank_brigadier::{CommandSyntaxError, Requirement, argument, literal};
+use plank_game::advancement::{AdvancementIdx, AdvancementManager};
+use plank_types::text::TranslationArg;
+use plank_types::{Identifier, TextComponent};
+
+use super::admin_common::players;
+use crate::game::advancements::{advancement_name, select, set_advancement, set_criterion};
+use crate::game::commands::arguments::world::PlayerView;
+use crate::game::commands::arguments::{EntityArgument, ResourceKeyArgument, ResourceRef};
+use crate::game::commands::{
+    Builder, BuilderExt, CommandOutcome, CommandRegistry, Context, Exec, command_error_key,
+};
+
+/// `Commands.LEVEL_GAMEMASTERS`.
+const LEVEL: u8 = 2;
+
+/// `grant` or `revoke`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Action {
+    Grant,
+    Revoke,
+}
+
+impl Action {
+    const fn name(self) -> &'static str {
+        match self {
+            Self::Grant => "grant",
+            Self::Revoke => "revoke",
+        }
+    }
+
+    const fn grant(self) -> bool {
+        matches!(self, Self::Grant)
+    }
+}
+
+/// The advancement selection.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Mode {
+    Only,
+    From,
+    Until,
+    Through,
+    Everything,
+}
+
+impl Mode {
+    const fn name(self) -> &'static str {
+        match self {
+            Self::Only => "only",
+            Self::From => "from",
+            Self::Until => "until",
+            Self::Through => "through",
+            Self::Everything => "everything",
+        }
+    }
+}
+
+fn advancement_id() -> Identifier {
+    Identifier::minecraft("advancement").unwrap_or_else(|_| unreachable!("a valid registry id"))
+}
+
+/// The advancement argument's id, checked against the loaded advancements.
+fn advancement_argument(context: &Context) -> Result<AdvancementIdx, CommandSyntaxError> {
+    let key = context.argument::<ResourceRef>("advancement")?;
+    AdvancementManager::vanilla()
+        .by_id(key.id.as_str())
+        .ok_or_else(|| {
+            command_error_key(
+                "advancement.advancementNotFound",
+                vec![TextComponent::text(key.id.as_str())],
+            )
+        })
+}
+
+fn branch(registry: &mut CommandRegistry, action: Action) -> Builder {
+    let mut targets = argument("targets", EntityArgument::players());
+    for mode in [Mode::Only, Mode::From, Mode::Until, Mode::Through] {
+        let mut selection = argument("advancement", ResourceKeyArgument::new(advancement_id()))
+            .runs(registry, move |context, exec| {
+                let targets = players(context, exec, "targets")?;
+                let advancement = advancement_argument(context)?;
+                run(exec, &targets, action, mode, &[advancement])
+            });
+        if mode == Mode::Only {
+            let criterion = argument("criterion", greedy_string())
+                .suggests(|context, mut builder| {
+                    if let Ok(reference) = context.argument::<ResourceRef>("advancement")
+                        && let Some(advancement) = AdvancementManager::vanilla()
+                            .by_id(reference.id.as_str())
+                            .and_then(|a| AdvancementManager::vanilla().get(a))
+                    {
+                        for criterion in &advancement.criteria {
+                            builder.suggest(criterion.name.clone());
+                        }
+                    }
+                    Ok(builder.build())
+                })
+                .runs(registry, move |context, exec| {
+                    let targets = players(context, exec, "targets")?;
+                    let advancement = advancement_argument(context)?;
+                    let criterion = plank_brigadier::arguments::get_string(context, "criterion")?;
+                    run_criterion(exec, &targets, action, advancement, &criterion)
+                });
+            selection = selection.then(criterion);
+        }
+        targets = targets.then(literal(mode.name()).then(selection));
+    }
+    let everything = literal("everything").runs(registry, move |context, exec| {
+        let targets = players(context, exec, "targets")?;
+        let all: Vec<AdvancementIdx> = (0..AdvancementManager::vanilla().len()).collect();
+        run(exec, &targets, action, Mode::Everything, &all)
+    });
+    literal(action.name()).then(targets.then(everything))
+}
+
+pub(super) fn register(registry: &mut CommandRegistry) {
+    let grant = branch(registry, Action::Grant);
+    let revoke = branch(registry, Action::Revoke);
+    registry.register(
+        literal("advancement")
+            .requires(Requirement::Level(LEVEL))
+            .then(grant)
+            .then(revoke),
+    );
+}
+
+fn run_criterion(
+    exec: &mut Exec<'_>,
+    targets: &[PlayerView],
+    action: Action,
+    advancement: AdvancementIdx,
+    criterion: &str,
+) -> CommandOutcome {
+    let manager = AdvancementManager::vanilla();
+    let Some(advancement_data) = manager.get(advancement) else {
+        return Err(command_error_key("advancement.advancementNotFound", vec![]));
+    };
+    if advancement_data.criterion(criterion).is_none() {
+        return Err(command_error_key(
+            "commands.advancement.criterionNotFound",
+            vec![
+                advancement_name(advancement_data),
+                TextComponent::text(criterion.to_owned()),
+            ],
+        ));
+    }
+    let mut changed_targets: Vec<&PlayerView> = Vec::new();
+    for target in targets {
+        let changed = match exec.state().players.get_mut(&target.connection) {
+            Some(player) => set_criterion(player, advancement, criterion, action.grant()),
+            None => false,
+        };
+        if changed {
+            changed_targets.push(target);
+        }
+    }
+    let name = advancement_name(advancement_data);
+    let key = |suffix: &str| format!("commands.advancement.{}.{suffix}", action.name());
+    if changed_targets.is_empty() {
+        let failure = match (action, targets.len() == 1) {
+            (Action::Grant, true) => "commands.advancement.grant.criterion.to.one.failure",
+            (Action::Grant, false) => "commands.advancement.grant.criterion.to.many.failure",
+            (Action::Revoke, true) => "commands.advancement.revoke.criterion.to.one.failure",
+            (Action::Revoke, false) => "commands.advancement.revoke.criterion.to.many.failure",
+        };
+        return Err(command_error_key(
+            failure,
+            vec![
+                TextComponent::text(criterion.to_owned()),
+                name,
+                if targets.len() == 1 {
+                    targets[0].display_name.clone()
+                } else {
+                    TextComponent::text(targets.len().to_string())
+                },
+            ],
+        ));
+    }
+    let message = if changed_targets.len() == 1 {
+        TextComponent::translatable_with(
+            key("criterion.to.one.success"),
+            vec![
+                TranslationArg::Component(TextComponent::text(criterion.to_owned())),
+                TranslationArg::Component(name),
+                TranslationArg::Component(changed_targets[0].display_name.clone()),
+            ],
+        )
+    } else {
+        TextComponent::translatable_with(
+            key("criterion.to.many.success"),
+            vec![
+                TranslationArg::Component(TextComponent::text(criterion.to_owned())),
+                TranslationArg::Component(name),
+                TranslationArg::Int(i32::try_from(changed_targets.len()).unwrap_or(i32::MAX)),
+            ],
+        )
+    };
+    exec.success(message, true);
+    Ok(i32::try_from(changed_targets.len())
+        .unwrap_or(i32::MAX)
+        .into())
+}
+
+fn run(
+    exec: &mut Exec<'_>,
+    targets: &[PlayerView],
+    action: Action,
+    mode: Mode,
+    selected: &[AdvancementIdx],
+) -> CommandOutcome {
+    // The mode expands a single named advancement; `everything` passes the whole list.
+    let list: Vec<AdvancementIdx> = if mode == Mode::Everything {
+        selected.to_vec()
+    } else {
+        selected.first().map_or_else(Vec::new, |&a| {
+            select(
+                a,
+                matches!(mode, Mode::From | Mode::Through),
+                matches!(mode, Mode::Until | Mode::Through),
+            )
+        })
+    };
+    let mut changed_targets: Vec<&PlayerView> = Vec::new();
+    let mut total = 0;
+    for target in targets {
+        let changed = match exec.state().players.get_mut(&target.connection) {
+            Some(player) => {
+                let mut changed = 0;
+                for &advancement in &list {
+                    if set_advancement(player, advancement, action.grant()) > 0 {
+                        changed += 1;
+                    }
+                }
+                changed
+            }
+            None => 0,
+        };
+        if changed != 0 {
+            changed_targets.push(target);
+        }
+        total += changed;
+    }
+    let message = report(action, &list, targets, &changed_targets, total)?;
+    exec.success(message, true);
+    Ok(total.into())
+}
+
+/// The static failure key of a response.
+fn failure_key(action: Action, single_advancement: bool, single_player: bool) -> &'static str {
+    match (action, single_advancement, single_player) {
+        (Action::Grant, true, true) => "commands.advancement.grant.one.to.one.failure",
+        (Action::Grant, true, false) => "commands.advancement.grant.one.to.many.failure",
+        (Action::Grant, false, true) => "commands.advancement.grant.many.to.one.failure",
+        (Action::Grant, false, false) => "commands.advancement.grant.many.to.many.failure",
+        (Action::Revoke, true, true) => "commands.advancement.revoke.one.to.one.failure",
+        (Action::Revoke, true, false) => "commands.advancement.revoke.one.to.many.failure",
+        (Action::Revoke, false, true) => "commands.advancement.revoke.many.to.one.failure",
+        (Action::Revoke, false, false) => "commands.advancement.revoke.many.to.many.failure",
+    }
+}
+
+/// Vanilla's response: the success message with the changed counts, or the failure when
+/// nothing changed.
+fn report(
+    action: Action,
+    list: &[AdvancementIdx],
+    targets: &[PlayerView],
+    changed: &[&PlayerView],
+    total: i32,
+) -> Result<TextComponent, CommandSyntaxError> {
+    let key = |suffix: &str| format!("commands.advancement.{}.{suffix}", action.name());
+    let manager = AdvancementManager::vanilla();
+    let target_count = i32::try_from(targets.len()).unwrap_or(i32::MAX);
+    let changed_count = i32::try_from(changed.len()).unwrap_or(i32::MAX);
+    let first_name = changed
+        .first()
+        .map_or_else(TextComponent::default, |p| p.display_name.clone());
+    if list.len() == 1 {
+        let Some(advancement) = manager.get(list[0]) else {
+            return Err(command_error_key("advancement.advancementNotFound", vec![]));
+        };
+        let name = advancement_name(advancement);
+        return if total == 0 {
+            Err(command_error_key(
+                failure_key(action, true, targets.len() == 1),
+                vec![name, TextComponent::text(target_count.to_string())],
+            ))
+        } else if changed.len() == 1 {
+            Ok(TextComponent::translatable_with(
+                key("one.to.one.success"),
+                vec![
+                    TranslationArg::Component(name),
+                    TranslationArg::Component(first_name),
+                ],
+            ))
+        } else {
+            Ok(TextComponent::translatable_with(
+                key("one.to.many.success"),
+                vec![
+                    TranslationArg::Component(name),
+                    TranslationArg::Int(changed_count),
+                ],
+            ))
+        };
+    }
+    let count = i32::try_from(list.len()).unwrap_or(i32::MAX);
+    if total == 0 {
+        return Err(command_error_key(
+            failure_key(action, false, targets.len() == 1),
+            vec![
+                TextComponent::text(count.to_string()),
+                TextComponent::text(target_count.to_string()),
+            ],
+        ));
+    }
+    Ok(TextComponent::translatable_with(
+        key(if changed.len() == 1 {
+            "many.to.one.success"
+        } else {
+            "many.to.many.success"
+        }),
+        vec![
+            TranslationArg::Int(count),
+            if changed.len() == 1 {
+                TranslationArg::Component(first_name)
+            } else {
+                TranslationArg::Int(changed_count)
+            },
+        ],
+    ))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::setblock::test_support::{key, server};
+
+    #[test]
+    fn grants_and_revokes_a_named_advancement() {
+        let mut server = server();
+        server.run("advancement grant Alex only minecraft:story/root");
+        assert_eq!(
+            key(&server.chats()[0]),
+            "commands.advancement.grant.one.to.one.success"
+        );
+        // Already done: the failure key.
+        server.run("advancement grant Alex only minecraft:story/root");
+        assert_eq!(
+            server.only_key(),
+            "commands.advancement.grant.one.to.one.failure"
+        );
+        server.run("advancement revoke Alex only minecraft:story/root");
+        assert_eq!(
+            server.only_key(),
+            "commands.advancement.revoke.one.to.one.success"
+        );
+        server.run("advancement grant Alex only minecraft:nope");
+        assert_eq!(server.only_key(), "advancement.advancementNotFound");
+    }
+
+    #[test]
+    fn everything_grants_and_revokes_the_whole_tree() {
+        let mut server = server();
+        server.run("advancement grant Alex everything");
+        assert_eq!(
+            key(&server.chats()[0]),
+            "commands.advancement.grant.many.to.one.success"
+        );
+        server.run("advancement revoke Alex everything");
+        assert_eq!(
+            server.only_key(),
+            "commands.advancement.revoke.many.to.one.success"
+        );
+    }
+}

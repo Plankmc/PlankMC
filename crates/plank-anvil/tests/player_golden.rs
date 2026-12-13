@@ -172,6 +172,8 @@ fn creative_fields() -> PlayerFields {
         health_reset: false,
         items: None,
         recipe_book: None,
+        stats_json: None,
+        advancements_json: None,
     }
 }
 

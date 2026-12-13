@@ -49,8 +49,6 @@ const FOREIGN: &[&str] = &[
     "dimensions/minecraft/the_end/data/minecraft/game_rules.dat",
     "dimensions/minecraft/the_end/data/minecraft/weather.dat",
     "dimensions/minecraft/the_end/data/minecraft/world_clocks.dat",
-    "players/advancements/**",
-    "players/stats/**",
 ];
 
 /// The stored `DiffJoin` player of the flat fixture (49 keys, alive).

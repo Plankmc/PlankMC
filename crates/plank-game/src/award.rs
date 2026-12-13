@@ -13,10 +13,73 @@ pub trait AwardSink: std::fmt::Debug + Send {
         let _ = (player, stat, amount);
     }
 
+    /// `Player.awardStat(stat, amount)` for a typed statistic (`mined`, `crafted`, ...).
+    fn award(&mut self, player: i32, kind: crate::stat::StatKind, value: &str, amount: i32) {
+        let _ = (player, kind, value, amount);
+    }
+
     /// A criteria trigger (`CriteriaTriggers.<trigger>.trigger(player, ...)`) for the player
     /// with entity id `player`.
     fn trigger(&mut self, player: i32, trigger: &'static str) {
         let _ = (player, trigger);
+    }
+
+    /// `CriteriaTriggers.PLACED_BLOCK.trigger(player, pos, stack)`.
+    fn placed_block(&mut self, player: i32, pos: plank_types::BlockPos, state: u16) {
+        let _ = (player, pos, state);
+    }
+
+    /// `CriteriaTriggers.ITEM_USED_ON_BLOCK.trigger(player, pos, stack)`.
+    fn item_used_on_block(
+        &mut self,
+        player: i32,
+        pos: plank_types::BlockPos,
+        state: u16,
+        item: &plank_items::ItemStack,
+    ) {
+        let _ = (player, pos, state, item);
+    }
+
+    /// `CriteriaTriggers.CONSUME_ITEM.trigger(player, stack)` (the item is already consumed).
+    fn consume_item(&mut self, player: i32, item: &plank_items::ItemStack) {
+        let _ = (player, item);
+    }
+
+    /// A trigger whose condition reads the item involved (`fishing_rod_hooked`'s catch,
+    /// `used_totem`, ...).
+    fn trigger_item(&mut self, player: i32, trigger: &'static str, item: &plank_items::ItemStack) {
+        let _ = (player, trigger, item);
+    }
+
+    /// A trigger whose condition reads the entity type involved (`fishing_rod_hooked`'s
+    /// hooked entity, `summoned_entity`, ...).
+    fn trigger_entity(&mut self, player: i32, trigger: &'static str, entity_type: &str) {
+        let _ = (player, trigger, entity_type);
+    }
+
+    /// `CriteriaTriggers.GENERATE_LOOT.trigger(player, lootTable)`.
+    fn trigger_loot(&mut self, player: i32, loot_table: &str) {
+        let _ = (player, loot_table);
+    }
+
+    /// `CriteriaTriggers.CONSTRUCT_BEACON.trigger(player, beacon)`: the beacon's level.
+    fn trigger_beacon(&mut self, player: i32, level: i32) {
+        let _ = (player, level);
+    }
+
+    /// `CriteriaTriggers.BRED_ANIMALS.trigger(player, parent, partner, child)`.
+    fn bred_animals(&mut self, player: i32, child: &str, parent: &str, partner: &str) {
+        let _ = (player, child, parent, partner);
+    }
+
+    /// `CriteriaTriggers.TAME_ANIMAL.trigger(player, animal)`.
+    fn tamed_animal(&mut self, player: i32, entity_type: &str) {
+        let _ = (player, entity_type);
+    }
+
+    /// `CriteriaTriggers.VILLAGER_TRADE.trigger(player, villager, stack)`.
+    fn villager_trade(&mut self, player: i32) {
+        let _ = player;
     }
 }
 

@@ -8,6 +8,9 @@ pub const RECIPES_JSON: &str = include_str!("generated/recipes.json");
 /// Recipe id to the criteria that unlock it, in recipe registry order (`recipe_unlocks.json`).
 pub const RECIPE_UNLOCKS_JSON: &str = include_str!("generated/recipe_unlocks.json");
 
+/// Every vanilla advancement keyed by id (`advancements.json`).
+pub const ADVANCEMENTS_JSON: &str = include_str!("generated/advancements.json");
+
 /// Block loot tables and the predicates they reference by id (`loot_blocks.json`).
 pub const LOOT_BLOCKS_JSON: &str = include_str!("generated/loot_blocks.json");
 

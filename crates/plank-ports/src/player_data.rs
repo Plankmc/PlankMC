@@ -99,6 +99,12 @@ pub struct StoredPlayer {
     /// (M11c1 PH); `None` when there is no file or no such entry. Not part of the player
     /// document: the storage adapter reads the file next to it.
     pub time_since_rest: Option<i32>,
+    /// The player's statistics file (`players/stats/<uuid>.json`), verbatim; `None` when it
+    /// does not exist or cannot be read.
+    pub stats_json: Option<String>,
+    /// The player's advancements file (`players/advancements/<uuid>.json`), verbatim; `None`
+    /// when it does not exist or cannot be read.
+    pub advancements_json: Option<String>,
 }
 
 /// A player's `abilities` compound.
@@ -165,6 +171,12 @@ pub struct PlayerFields {
     pub items: Option<PlayerItems>,
     /// The recipe book. `None` leaves the loaded `recipeBook` as it was; `Some` replaces it.
     pub recipe_book: Option<Compound>,
+    /// The statistics file to write (`players/stats/<uuid>.json`), verbatim; `None` leaves it
+    /// untouched.
+    pub stats_json: Option<String>,
+    /// The advancements file to write (`players/advancements/<uuid>.json`), verbatim; `None`
+    /// leaves it untouched.
+    pub advancements_json: Option<String>,
 }
 
 /// The item keys a save owns when [`PlayerFields::items`] is `Some` (M7 design D19).

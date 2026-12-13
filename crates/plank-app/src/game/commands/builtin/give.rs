@@ -118,7 +118,9 @@ impl CommandInventory for Player {
         }
         inv.menus.broadcast_changes(&mut inv.items, None, &mut out);
         // The inventory trigger runs inside the broadcast, before the slot updates.
-        crate::game::recipes::inventory_changed(self);
+        // (The announcement rule is read where the game loop has the level; the default
+        // is on.)
+        crate::game::recipes::inventory_changed(self, true);
         crate::game::inventory::send_packets(self, out.packets);
     }
 

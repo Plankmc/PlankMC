@@ -22,6 +22,7 @@ use crate::types::{
 };
 use crate::{Decode, DecodeError, Encode, EncodeError, Packet};
 
+pub mod advancement;
 pub mod block;
 pub mod boss;
 pub mod chat;
@@ -40,6 +41,10 @@ pub mod scoreboard;
 pub mod title;
 pub mod waypoint;
 
+pub use advancement::{
+    AdvancementProgress, AdvancementUpdate, AwardStats, CriterionEntry, CriterionProgress,
+    DisplayInfo, PositionedAdvancement, ProgressEntry, StatValue, UpdateAdvancements,
+};
 pub use block::{
     BlockChangedAck, BlockDestruction, BlockEntityData, BlockEvent, BlockUpdate, InteractionHand,
     LevelEvent, OpenSignEditor, PlayerAction, PlayerActionKind, SectionBlockChange,

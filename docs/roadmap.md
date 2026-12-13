@@ -80,13 +80,13 @@ Items marked v1.x there are the post-v1.0 backlog; the main ones are listed here
 - Survival gaps a player notices: armor stand poses cannot
   be changed; exploration maps need structure locating; fishing is simulated;
   loot-table containers (structure chests) are rolled since v1.0.
-- Server administration: statistics and advancements do not exist; scoreboards and teams
-  exist (objectives, scores, display slots, teams and `/scoreboard`, `/team`, `/trigger`,
-  `/bossbar`) with team rules in combat;
-  the boss bar save and the collision rule are still pending; `execute` is minimal and
-  `data`, `clone` and `locate poi` exist while `item`, `place`, `locate structure`,
-  `locate biome` and others are unknown commands; there are
-  no datapacks; signed command arguments are relayed unsigned.
+- Server administration: statistics and advancements exist (per-player persistence, the packets,
+  recipe unlocks through the hidden recipe advancements, toasts and chat announcements, the
+  trigger call sites and `/advancement`); predicates that need NBT, structures, light or
+  player-specific state never match yet. Scoreboards, teams and boss bars exist with team rules
+  in combat, the collision rule and the boss bar save; `execute` lacks `store`, `on`, `summon`
+  and `positioned over/as`; `data`, `clone` and `locate` exist while `item` and `place` do not;
+  there are no datapacks; signed command arguments are relayed unsigned.
 - Worlds: old chunks are not blended; the per-player spawn finder and
   `random_sequences.dat` are not used or kept.
 - Lighting, ticks, fluids, redstone, items, recipes, maps, levels, mobs,

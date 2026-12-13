@@ -123,6 +123,7 @@ fn generate(data: &Path) -> Result<Vec<(PathBuf, String)>> {
         (&game_out, "recipe_unlocks.json"),
         (&game_out, "loot_blocks.json"),
         (&game_out, "loot_entities.json"),
+        (&game_out, "advancements.json"),
         (&game_out, "loot_chests.json"),
     ] {
         files.push((out.join(name), minified(&read(data, name)?)?));

@@ -209,6 +209,20 @@ impl ServerState {
         if stack.is_empty() {
             return None;
         }
+        // `ServerPlayer.drop`: the dropped item's statistic and the `drop` statistic.
+        if let Some(player) = self.players.get_mut(&connection) {
+            player.stats_mut().award(
+                plank_game::stat::StatKey::new(
+                    plank_game::stat::StatKind::Dropped,
+                    stack.item().name(),
+                ),
+                stack.count(),
+            );
+            player.stats_mut().award(
+                plank_game::stat::StatKey::custom(plank_game::stat::custom::DROP),
+                1,
+            );
+        }
         let crouching = self.tracking.is_crouching(connection);
         let player = self.players.get(&connection)?;
         let pos = player.pos();

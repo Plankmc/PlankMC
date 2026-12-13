@@ -446,12 +446,6 @@ const KNOWN_RECIPES: &[Known] = &[
         ),
         why: WHY_COMMANDS_ASYNC,
     },
-    Known {
-        label: "update_advancements packets after the last join",
-        paper: Expect::Is("1"),
-        plank: Expect::Is("0"),
-        why: WHY_ADVANCEMENTS,
-    },
 ];
 
 /// Paper's asynchronous command tree.
@@ -463,10 +457,6 @@ const WHY_COMMANDS_ASYNC: &str = "Paper builds the command tree on its asynchron
 /// `/give` and its fake item.
 const WHY_GIVE: &str = "/give spawns no fake pickup item on Plank (Paper: add_entity, data \
     and remove of the fake item; M7 W3 known difference \"/give pickup animation\")";
-/// Advancements.
-const WHY_ADVANCEMENTS: &str = "Plank writes no advancement progress and sends no \
-    update_advancements (D30, known difference \"Advancements\"); Paper sends one after the \
-    join";
 
 #[test]
 #[ignore = "differential: needs Docker (throwaway Paper)"]

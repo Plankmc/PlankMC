@@ -250,11 +250,16 @@ pub fn use_item_on(
         });
     }
     let something_in_hands = !stack.is_empty() || !other_hand.is_empty();
+    let original = stack.clone();
     let suppress_block = placer.secondary_use && something_in_hands;
     if !suppress_block {
         let outcome = block_use_item_on(world, context, hand, stack, state, hit);
         let result = outcome.result;
         if result.consumes_action() {
+            world
+                .context()
+                .award
+                .item_used_on_block(placer.entity_id, pos, state, &original);
             return outcome;
         }
         if result == InteractionResult::TryWithEmptyHand && hand == Hand::Main {
@@ -272,6 +277,12 @@ pub fn use_item_on(
     if placer.infinite_materials() {
         // `hasInfiniteMaterials`: the count is restored after the use.
         *stack = before.copy_with_count(before.count());
+    }
+    if used.result.consumes_action() {
+        world
+            .context()
+            .award
+            .item_used_on_block(placer.entity_id, pos, state, &original);
     }
     used
 }

@@ -206,6 +206,14 @@ impl ServerState {
             {
                 self.respawn_player(connection);
             }
+            S::ClientCommand(packet)
+                if packet.action == play::ClientCommandAction::RequestStats =>
+            {
+                // `ServerStatsCounter.sendStats`.
+                if let Some(player) = self.players.get_mut(&connection) {
+                    super::super::stats::send_dirty(player);
+                }
+            }
             S::PlayerAction(action) if action.action == play::PlayerActionKind::ReleaseUseItem => {
                 self.release_using_item(connection);
                 // Paper's `RELEASE_USE_ITEM` case detects the equipment changes at once (a

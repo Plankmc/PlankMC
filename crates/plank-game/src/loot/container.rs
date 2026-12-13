@@ -31,7 +31,6 @@ use super::entity::entity_table;
 use super::eval::{LootContext, generate};
 use super::random::{LegacyRandom, RandomSequences, RandomSource};
 use super::table::LootTable;
-use crate::award::trigger;
 use crate::container::block_entity::items_tag;
 use crate::entity::EntityKind;
 use crate::entity::vehicle::VehicleKind;
@@ -215,12 +214,9 @@ pub fn fill(
 }
 
 /// `CriteriaTriggers.GENERATE_LOOT` for a player's unpacking.
-fn award(world: &mut dyn BlockWorld, looter: Option<Looter>) {
+fn award(world: &mut dyn BlockWorld, looter: Option<Looter>, table: &str) {
     if let Some(looter) = looter {
-        world
-            .context()
-            .award
-            .trigger(looter.entity, trigger::GENERATE_LOOT);
+        world.context().award.trigger_loot(looter.entity, table);
     }
 }
 
@@ -241,7 +237,7 @@ pub fn unpack_nbt(
         return false;
     };
     let seed = nbt.long(LOOT_TABLE_SEED).unwrap_or(0);
-    award(world, looter);
+    award(world, looter, &table);
     nbt.remove(LOOT_TABLE);
     nbt.remove(LOOT_TABLE_SEED);
     match storage {
@@ -339,7 +335,7 @@ pub fn unpack_vehicle(world: &mut dyn BlockWorld, id: i32, looter: Option<Looter
         return false;
     };
     let seed = container.loot_table_seed;
-    award(world, looter);
+    award(world, looter, &table);
     let mut slots = container.slots(size);
     fill(world, &table, seed, origin, looter, &mut slots);
     container.set_slots(&slots);

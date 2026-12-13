@@ -351,7 +351,14 @@ pub(crate) fn tick(state: &mut ServerState) {
             continue;
         };
         // Vanilla's inventory listener runs inside the broadcast, before each slot's update.
-        super::recipes::inventory_changed(player);
+        super::recipes::inventory_changed(
+            player,
+            state
+                .world
+                .level_state
+                .rules()
+                .get_bool("show_advancement_messages"),
+        );
         deliver_to(player, &mut state.block_changes.context.events, out);
     }
     // A player who picked an item up this tick is checked at the next tick, like vanilla

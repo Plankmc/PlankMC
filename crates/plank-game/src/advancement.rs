@@ -1,0 +1,1736 @@
+//! Advancements: the vanilla advancement tree from the generated data, and the matching of a
+//! criterion's conditions against what a trigger saw.
+//!
+//! The tree ([`AdvancementManager`]) is decoded once from `advancements.json`: every
+//! advancement's parent and children, its display (icon, title, description, frame, flags), its
+//! rewards (experience and recipes; vanilla 26.3 has no loot or function rewards), its criteria
+//! (trigger id and the raw condition JSON) and its requirements. The x/y positions of the
+//! advancement screen are vanilla's `TreeNodePosition` layout.
+//!
+//! [`Criterion::matches`] evaluates a criterion's conditions against a [`TriggerContext`]: the
+//! facts a call site can supply (the inventory, the item, the block, the entity type, the
+//! position, ...). Predicates are matched structurally: item predicates by item or tag, entity
+//! predicates by entity type and location, location predicates by position, dimension, block
+//! state and biome, and the `terms` combinators (`all_of`, `any_of`, `inverted`,
+//! `location_check`, `match_tool`, `match_block`). Predicates Plank cannot evaluate yet (NBT
+//! data, structures, light, player-specific state) make the criterion fail rather than pass,
+//! so an unsupported condition never awards an advancement by accident.
+
+use std::collections::HashMap;
+use std::sync::OnceLock;
+
+use plank_items::ops::JsonOps;
+use plank_items::{Codec, ItemId, ItemStack, ItemStackTemplate};
+use plank_types::text::{Content, TextColor};
+use plank_types::{BlockPos, GameMode, TextComponent, Vec3};
+use serde_json::Value;
+
+/// An advancement's index in the manager's registry order.
+pub type AdvancementIdx = usize;
+
+/// The visual frame of an advancement (`AdvancementType`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Frame {
+    /// `task` (id 0).
+    #[default]
+    Task,
+    /// `challenge` (id 1).
+    Challenge,
+    /// `goal` (id 2).
+    Goal,
+}
+
+impl Frame {
+    /// The wire id (`AdvancementType.STREAM_CODEC`).
+    pub const fn id(self) -> i32 {
+        match self {
+            Self::Task => 0,
+            Self::Challenge => 1,
+            Self::Goal => 2,
+        }
+    }
+
+    /// The chat announcement key suffix (`task`, `goal`, `challenge`).
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::Task => "task",
+            Self::Goal => "goal",
+            Self::Challenge => "challenge",
+        }
+    }
+
+    /// The frame from its JSON name, defaulting to `task`.
+    fn from_name(name: Option<&str>) -> Self {
+        match name {
+            Some("challenge") => Self::Challenge,
+            Some("goal") => Self::Goal,
+            _ => Self::Task,
+        }
+    }
+}
+
+/// What the advancement screen shows for an advancement (`DisplayInfo`).
+#[derive(Debug, Clone, PartialEq)]
+pub struct DisplayInfo {
+    /// The icon.
+    pub icon: ItemStackTemplate,
+    /// The title.
+    pub title: TextComponent,
+    /// The description.
+    pub description: TextComponent,
+    /// The background texture of a root tab.
+    pub background: Option<String>,
+    /// The frame.
+    pub frame: Frame,
+    /// Whether completing it shows a toast.
+    pub show_toast: bool,
+    /// Whether completing it is announced in chat.
+    pub announce_to_chat: bool,
+    /// Whether it is hidden until its parent is done.
+    pub hidden: bool,
+}
+
+/// The rewards granted when an advancement completes (`AdvancementRewards`).
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Rewards {
+    /// Experience points.
+    pub experience: i32,
+    /// Recipes awarded by key.
+    pub recipes: Vec<String>,
+}
+
+/// One criterion: its name, trigger id and raw conditions.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Criterion {
+    /// The criterion name (a key of the advancement's criteria map).
+    pub name: String,
+    /// The trigger id, e.g. `minecraft:inventory_changed`.
+    pub trigger: String,
+    /// The condition object, or `{}` when absent.
+    pub conditions: Value,
+}
+
+/// One advancement.
+#[derive(Debug, Clone)]
+pub struct Advancement {
+    /// The id, e.g. `minecraft:story/root`.
+    pub id: String,
+    /// The parent, if any.
+    pub parent: Option<AdvancementIdx>,
+    /// The children, in registry order.
+    pub children: Vec<AdvancementIdx>,
+    /// The root of its tree (itself for a root).
+    pub root: AdvancementIdx,
+    /// The display, absent for invisible (recipe) advancements.
+    pub display: Option<DisplayInfo>,
+    /// The rewards.
+    pub rewards: Rewards,
+    /// The criteria, in file order.
+    pub criteria: Vec<Criterion>,
+    /// The requirements: every inner list needs one done criterion.
+    pub requirements: Vec<Vec<usize>>,
+    /// Whether the completion is a telemetry event.
+    pub sends_telemetry_event: bool,
+    /// The screen position (vanilla's tree layout).
+    pub x: f32,
+    /// The screen position (vanilla's tree layout).
+    pub y: f32,
+}
+
+impl Advancement {
+    /// Whether the advancement has no parent.
+    pub fn is_root(&self) -> bool {
+        self.parent.is_none()
+    }
+
+    /// The index of criterion `name`.
+    pub fn criterion(&self, name: &str) -> Option<usize> {
+        self.criteria.iter().position(|c| c.name == name)
+    }
+
+    /// Whether `done` (one flag per criterion) satisfies every requirement.
+    pub fn is_done(&self, done: &[bool]) -> bool {
+        !self.requirements.is_empty()
+            && self
+                .requirements
+                .iter()
+                .all(|set| set.iter().any(|&c| done.get(c).copied().unwrap_or(false)))
+    }
+}
+
+/// Every vanilla advancement, in registry order.
+#[derive(Debug)]
+pub struct AdvancementManager {
+    entries: Vec<Advancement>,
+    by_id: HashMap<String, AdvancementIdx>,
+    /// `(advancement, criterion)` of each criterion, by trigger id.
+    by_trigger: HashMap<String, Vec<(AdvancementIdx, usize)>>,
+    /// `(advancement, criterion)` of each `inventory_changed` criterion, by item that can
+    /// satisfy one of its item predicates.
+    inventory_by_item: HashMap<ItemId, Vec<(AdvancementIdx, usize)>>,
+    /// `inventory_changed` criteria with a slots condition or no item list.
+    inventory_slots: Vec<(AdvancementIdx, usize)>,
+    /// `(advancement, criterion)` of each recipe trigger, by recipe id.
+    by_recipe: HashMap<String, Vec<(AdvancementIdx, usize)>>,
+}
+
+impl AdvancementManager {
+    /// The vanilla advancements, decoded on first use.
+    ///
+    /// # Panics
+    ///
+    /// If the embedded `advancements.json` does not decode (a codegen bug caught by tests).
+    pub fn vanilla() -> &'static Self {
+        static MANAGER: OnceLock<AdvancementManager> = OnceLock::new();
+        MANAGER.get_or_init(|| {
+            Self::from_json(crate::embedded::ADVANCEMENTS_JSON)
+                .unwrap_or_else(|e| panic!("advancements.json: {e}"))
+        })
+    }
+
+    /// Decodes the advancement document (`{id: advancement}`).
+    pub fn from_json(json: &str) -> Result<Self, String> {
+        let value: Value = serde_json::from_str(json).map_err(|e| e.to_string())?;
+        let object = value.as_object().ok_or("advancements: not an object")?;
+        let mut entries = Vec::with_capacity(object.len());
+        let mut by_id = HashMap::with_capacity(object.len());
+        let mut parents: Vec<Option<String>> = Vec::with_capacity(object.len());
+        for (id, raw) in object {
+            by_id.insert(id.clone(), entries.len());
+            let (advancement, parent) = decode_advancement(id, raw)?;
+            entries.push(advancement);
+            parents.push(parent);
+        }
+        for (index, parent) in parents.into_iter().enumerate() {
+            let Some(parent) = parent else {
+                continue;
+            };
+            let parent = *by_id
+                .get(&parent)
+                .ok_or_else(|| format!("{}: unknown parent {parent}", entries[index].id))?;
+            entries[index].parent = Some(parent);
+        }
+        for index in 0..entries.len() {
+            let parent = entries[index].parent;
+            if let Some(parent) = parent {
+                entries[parent].children.push(index);
+            }
+        }
+        // Roots and each node's root: parents may come after their children in the file.
+        let mut roots = vec![0usize; entries.len()];
+        for index in 0..entries.len() {
+            let mut node = index;
+            let mut guard = 0;
+            while let Some(parent) = entries[node].parent {
+                node = parent;
+                guard += 1;
+                if guard > entries.len() {
+                    return Err(format!("{}: parent cycle", entries[index].id));
+                }
+            }
+            roots[index] = node;
+        }
+        for (index, root) in roots.iter().enumerate() {
+            entries[index].root = *root;
+        }
+        // Vanilla's tree layout, root by root, only for roots with a display.
+        for root in 0..entries.len() {
+            if entries[root].parent.is_none() && entries[root].display.is_some() {
+                layout_root(&mut entries, root);
+            }
+        }
+        let mut manager = Self {
+            entries,
+            by_id,
+            by_trigger: HashMap::new(),
+            inventory_by_item: HashMap::new(),
+            inventory_slots: Vec::new(),
+            by_recipe: HashMap::new(),
+        };
+        manager.index();
+        Ok(manager)
+    }
+
+    /// Builds the trigger indexes once the entries exist.
+    fn index(&mut self) {
+        let mut by_trigger: HashMap<String, Vec<(AdvancementIdx, usize)>> = HashMap::new();
+        let mut by_recipe: HashMap<String, Vec<(AdvancementIdx, usize)>> = HashMap::new();
+        let mut inventory_by_item: HashMap<ItemId, Vec<(AdvancementIdx, usize)>> = HashMap::new();
+        let mut inventory_slots = Vec::new();
+        for (a, advancement) in self.entries.iter().enumerate() {
+            for (c, criterion) in advancement.criteria.iter().enumerate() {
+                by_trigger
+                    .entry(criterion.trigger.clone())
+                    .or_default()
+                    .push((a, c));
+                if criterion.trigger == "minecraft:inventory_changed" {
+                    let items = criterion
+                        .conditions
+                        .get("items")
+                        .and_then(Value::as_array)
+                        .map_or_default(Vec::as_slice);
+                    if items.is_empty() || criterion.conditions.get("slots").is_some() {
+                        inventory_slots.push((a, c));
+                    }
+                    for predicate in items {
+                        for item in item_predicate_ids(predicate) {
+                            inventory_by_item.entry(item).or_default().push((a, c));
+                        }
+                    }
+                }
+                if criterion.trigger == "minecraft:recipe_unlocked"
+                    || criterion.trigger == "minecraft:recipe_crafted"
+                {
+                    for recipe in recipe_ids(&criterion.conditions) {
+                        by_recipe.entry(recipe.to_owned()).or_default().push((a, c));
+                    }
+                }
+            }
+        }
+        self.by_trigger = by_trigger;
+        self.by_recipe = by_recipe;
+        self.inventory_by_item = inventory_by_item;
+        self.inventory_slots = inventory_slots;
+    }
+
+    /// The number of advancements.
+    pub fn len(&self) -> usize {
+        self.entries.len()
+    }
+
+    /// Whether there are no advancements.
+    pub fn is_empty(&self) -> bool {
+        self.entries.is_empty()
+    }
+
+    /// One advancement.
+    pub fn get(&self, index: AdvancementIdx) -> Option<&Advancement> {
+        self.entries.get(index)
+    }
+
+    /// The advancement with `id`.
+    pub fn by_id(&self, id: &str) -> Option<AdvancementIdx> {
+        self.by_id.get(id).copied()
+    }
+
+    /// Every advancement, in registry order.
+    pub fn entries(&self) -> impl Iterator<Item = (AdvancementIdx, &Advancement)> {
+        self.entries.iter().enumerate()
+    }
+
+    /// The criteria listening to `trigger`.
+    pub fn trigger_criteria(&self, trigger: &str) -> &[(AdvancementIdx, usize)] {
+        self.by_trigger.get(trigger).map_or_default(Vec::as_slice)
+    }
+
+    /// The `inventory_changed` criteria one of whose item predicates may accept `item`, plus
+    /// the criteria with a slots condition (they are checked on every change).
+    pub fn inventory_candidates(
+        &self,
+        item: Option<ItemId>,
+    ) -> impl Iterator<Item = (AdvancementIdx, usize)> + '_ {
+        let by_item = item
+            .and_then(|item| self.inventory_by_item.get(&item))
+            .map_or_default(Vec::as_slice);
+        by_item
+            .iter()
+            .copied()
+            .chain(self.inventory_slots.iter().copied())
+    }
+
+    /// The criteria of the `recipe_unlocked` and `recipe_crafted` triggers listening to
+    /// `recipe`.
+    pub fn recipe_criteria(&self, recipe: &str) -> &[(AdvancementIdx, usize)] {
+        self.by_recipe.get(recipe).map_or_default(Vec::as_slice)
+    }
+
+    /// The criterion at `(advancement, criterion)`.
+    pub fn criterion(&self, a: AdvancementIdx, c: usize) -> Option<&Criterion> {
+        self.entries.get(a)?.criteria.get(c)
+    }
+}
+
+fn decode_advancement(id: &str, raw: &Value) -> Result<(Advancement, Option<String>), String> {
+    let object = raw
+        .as_object()
+        .ok_or_else(|| format!("{id}: not an object"))?;
+    let parent = object
+        .get("parent")
+        .map(|p| p.as_str().map(str::to_owned).ok_or("parent"))
+        .transpose()?;
+    let display = object
+        .get("display")
+        .map(|d| decode_display(id, d))
+        .transpose()?;
+    let rewards = match as_object(object.get("rewards"), "rewards")? {
+        Some(r) => Rewards {
+            experience: r.get("experience").and_then(Value::as_i64).map_or(0, |v| {
+                i32::try_from(v).unwrap_or(if v < 0 { i32::MIN } else { i32::MAX })
+            }),
+            recipes: r
+                .get("recipes")
+                .and_then(Value::as_array)
+                .map_or_default(|list| {
+                    list.iter()
+                        .filter_map(Value::as_str)
+                        .map(str::to_owned)
+                        .collect()
+                }),
+        },
+        None => Rewards::default(),
+    };
+    let criteria_raw = object
+        .get("criteria")
+        .and_then(Value::as_object)
+        .ok_or_else(|| format!("{id}: no criteria"))?;
+    let mut criteria = Vec::with_capacity(criteria_raw.len());
+    for (name, criterion) in criteria_raw {
+        let trigger = criterion
+            .get("trigger")
+            .and_then(Value::as_str)
+            .ok_or_else(|| format!("{id}: criterion {name} has no trigger"))?;
+        let conditions = criterion
+            .get("conditions")
+            .cloned()
+            .unwrap_or_else(|| Value::Object(serde_json::Map::default()));
+        criteria.push(Criterion {
+            name: name.clone(),
+            trigger: trigger.to_owned(),
+            conditions,
+        });
+    }
+    let requirements: Vec<Vec<usize>> = match object.get("requirements") {
+        Some(raw) => raw
+            .as_array()
+            .ok_or("requirements")?
+            .iter()
+            .map(|set| {
+                set.as_array().ok_or("requirement entry").map(|names| {
+                    names
+                        .iter()
+                        .filter_map(Value::as_str)
+                        .filter_map(|name| criteria.iter().position(|c| c.name == name))
+                        .collect()
+                })
+            })
+            .collect::<Result<_, _>>()?,
+        None => (0..criteria.len()).map(|c| vec![c]).collect(),
+    };
+    Ok((
+        Advancement {
+            id: id.to_owned(),
+            parent: None, // resolved by the caller
+            children: Vec::new(),
+            root: 0,
+            display,
+            rewards,
+            criteria,
+            requirements,
+            sends_telemetry_event: object
+                .get("sends_telemetry_event")
+                .and_then(Value::as_bool)
+                .unwrap_or(false),
+            x: 0.0,
+            y: 0.0,
+        },
+        parent,
+    ))
+}
+
+fn as_object<'a>(
+    value: Option<&'a Value>,
+    what: &str,
+) -> Result<Option<&'a serde_json::Map<String, Value>>, String> {
+    match value {
+        None => Ok(None),
+        Some(Value::Object(object)) => Ok(Some(object)),
+        Some(_) => Err(format!("{what}: not an object")),
+    }
+}
+
+fn decode_display(id: &str, raw: &Value) -> Result<DisplayInfo, String> {
+    let object = raw
+        .as_object()
+        .ok_or_else(|| format!("{id}: display is not an object"))?;
+    let icon = object
+        .get("icon")
+        .ok_or_else(|| format!("{id}: display has no icon"))?;
+    let icon = ItemStackTemplate::decode(&JsonOps, icon)
+        .map_err(|e| format!("{id}: display icon: {e}"))?;
+    Ok(DisplayInfo {
+        icon,
+        title: decode_component(
+            object
+                .get("title")
+                .ok_or_else(|| format!("{id}: display has no title"))?,
+        ),
+        description: decode_component(
+            object
+                .get("description")
+                .ok_or_else(|| format!("{id}: display has no description"))?,
+        ),
+        background: object
+            .get("background")
+            .and_then(Value::as_str)
+            .map(str::to_owned),
+        frame: Frame::from_name(object.get("frame").and_then(Value::as_str)),
+        show_toast: object
+            .get("show_toast")
+            .and_then(Value::as_bool)
+            .unwrap_or(true),
+        announce_to_chat: object
+            .get("announce_to_chat")
+            .and_then(Value::as_bool)
+            .unwrap_or(true),
+        hidden: object
+            .get("hidden")
+            .and_then(Value::as_bool)
+            .unwrap_or(false),
+    })
+}
+
+/// A text component from its JSON form. Vanilla's advancement displays only use
+/// `{"translate": key}` (and plain strings), which every branch handles; unknown contents
+/// become their plain text, so a display always decodes.
+pub fn decode_component(value: &Value) -> TextComponent {
+    match value {
+        Value::String(text) => TextComponent::text(text.clone()),
+        Value::Number(number) => TextComponent::text(number.to_string()),
+        Value::Bool(flag) => TextComponent::text(flag.to_string()),
+        Value::Array(items) => {
+            let mut parts = items.iter().map(decode_component);
+            let mut first = parts.next().unwrap_or_default();
+            for part in parts {
+                first = first.append(part);
+            }
+            first
+        }
+        Value::Object(object) => {
+            let mut component = if let Some(key) = object.get("translate").and_then(Value::as_str) {
+                let args = object
+                    .get("with")
+                    .and_then(Value::as_array)
+                    .map_or_default(|args| {
+                        args.iter()
+                            .map(|arg| {
+                                plank_types::text::TranslationArg::Component(decode_component(arg))
+                            })
+                            .collect()
+                    });
+                let mut component = TextComponent::translatable(key, Vec::new());
+                if let Content::Translatable { args: slot, .. } = &mut component.content {
+                    *slot = args;
+                }
+                component
+            } else if let Some(text) = object.get("text").and_then(Value::as_str) {
+                TextComponent::text(text)
+            } else if let Some(key) = object.get("keybind").and_then(Value::as_str) {
+                TextComponent {
+                    content: Content::Keybind(key.to_owned()),
+                    ..Default::default()
+                }
+            } else {
+                TextComponent::default()
+            };
+            if let Some(color) = object.get("color").and_then(Value::as_str)
+                && let Some(color) = TextColor::parse(color)
+            {
+                component.style.color = Some(color);
+            }
+            for (key, slot) in [
+                ("bold", &mut component.style.bold),
+                ("italic", &mut component.style.italic),
+                ("underlined", &mut component.style.underlined),
+                ("strikethrough", &mut component.style.strikethrough),
+                ("obfuscated", &mut component.style.obfuscated),
+            ] {
+                if let Some(flag) = object.get(key).and_then(Value::as_bool) {
+                    *slot = Some(flag);
+                }
+            }
+            if let Some(extra) = object.get("extra").and_then(Value::as_array) {
+                for child in extra {
+                    component = component.append(decode_component(child));
+                }
+            }
+            component
+        }
+        Value::Null => TextComponent::default(),
+    }
+}
+
+// ---------------------------------------------------------------------------------------------
+// Tree layout (vanilla TreeNodePosition)
+// ---------------------------------------------------------------------------------------------
+
+struct Position {
+    node: AdvancementIdx,
+    parent: Option<usize>,
+    previous_sibling: Option<usize>,
+    child_index: usize,
+    children: Vec<usize>,
+    ancestor: usize,
+    thread: Option<usize>,
+    x: i32,
+    y: f32,
+    modifier: f32,
+    change: f32,
+    shift: f32,
+}
+
+/// Lays out one root's visible tree (vanilla `TreeNodePosition.run`).
+#[allow(clippy::cast_precision_loss)] // tree depth fits in f32 exactly
+fn layout_root(entries: &mut [Advancement], root: AdvancementIdx) {
+    let mut nodes: Vec<Position> = Vec::new();
+    build_position(entries, root, None, None, 1, 0, &mut nodes);
+    first_walk(&mut nodes, 0);
+    let min = second_walk(&mut nodes, 0, 0.0, 0);
+    if min < 0.0 {
+        third_walk(&mut nodes, 0, -min);
+    }
+    for position in &nodes {
+        entries[position.node].x = position.x as f32;
+        entries[position.node].y = position.y;
+    }
+}
+
+fn build_position(
+    entries: &[Advancement],
+    node: AdvancementIdx,
+    parent: Option<usize>,
+    previous_sibling: Option<usize>,
+    child_index: usize,
+    depth: i32,
+    nodes: &mut Vec<Position>,
+) -> usize {
+    let index = nodes.len();
+    nodes.push(Position {
+        node,
+        parent,
+        previous_sibling,
+        child_index,
+        children: Vec::new(),
+        ancestor: index,
+        thread: None,
+        x: depth,
+        y: -1.0,
+        modifier: 0.0,
+        change: 0.0,
+        shift: 0.0,
+    });
+    let mut previous = None;
+    for &child in &entries[node].children {
+        if entries[child].display.is_some() {
+            let child = build_position(
+                entries,
+                child,
+                Some(index),
+                previous,
+                nodes[index].children.len() + 1,
+                depth + 1,
+                nodes,
+            );
+            nodes[index].children.push(child);
+            previous = Some(child);
+        } else {
+            // A hidden node passes its visible descendants to its parent's sibling chain.
+            for &grandchild in &entries[child].children {
+                if entries[grandchild].display.is_some() {
+                    let positioned = build_position(
+                        entries,
+                        grandchild,
+                        Some(index),
+                        previous,
+                        nodes[index].children.len() + 1,
+                        depth + 1,
+                        nodes,
+                    );
+                    nodes[index].children.push(positioned);
+                    previous = Some(positioned);
+                }
+            }
+        }
+    }
+    index
+}
+
+fn first_walk(nodes: &mut Vec<Position>, index: usize) {
+    if nodes[index].children.is_empty() {
+        nodes[index].y = match nodes[index].previous_sibling {
+            Some(sibling) => nodes[sibling].y + 1.0,
+            None => 0.0,
+        };
+        return;
+    }
+    let children = nodes[index].children.clone();
+    let mut default_ancestor: Option<usize> = None;
+    for child in children {
+        first_walk(nodes, child);
+        let ancestor = default_ancestor.unwrap_or(child);
+        default_ancestor = Some(apportion(nodes, child, ancestor));
+    }
+    execute_shifts(nodes, index);
+    let first = nodes[index].children[0];
+    let last = nodes[index].children.last().copied().unwrap_or(first);
+    let midpoint = f32::midpoint(nodes[first].y, nodes[last].y);
+    match nodes[index].previous_sibling {
+        Some(sibling) => {
+            nodes[index].y = nodes[sibling].y + 1.0;
+            nodes[index].modifier = nodes[index].y - midpoint;
+        }
+        None => nodes[index].y = midpoint,
+    }
+}
+
+fn execute_shifts(nodes: &mut [Position], index: usize) {
+    let mut shift = 0.0;
+    let mut change = 0.0;
+    let children = nodes[index].children.clone();
+    for child in children.into_iter().rev() {
+        nodes[child].y += shift;
+        nodes[child].modifier += shift;
+        change += nodes[child].change;
+        shift += nodes[child].shift + change;
+    }
+}
+
+fn previous_or_thread(nodes: &[Position], index: usize) -> Option<usize> {
+    nodes[index]
+        .thread
+        .or_else(|| nodes[index].children.first().copied())
+}
+
+fn next_or_thread(nodes: &[Position], index: usize) -> Option<usize> {
+    nodes[index]
+        .thread
+        .or_else(|| nodes[index].children.last().copied())
+}
+
+#[allow(clippy::too_many_lines)] // vanilla's apportion loop
+fn apportion(nodes: &mut [Position], index: usize, default_ancestor: usize) -> usize {
+    let Some(previous_sibling) = nodes[index].previous_sibling else {
+        return default_ancestor;
+    };
+    let mut vir = index;
+    let mut vor = index;
+    let mut vil = previous_sibling;
+    let mut vol = nodes[nodes[index].parent.unwrap_or(index)].children[0];
+    let mut sir = nodes[index].modifier;
+    let mut sor = nodes[index].modifier;
+    let mut sil = nodes[vil].modifier;
+    let mut sol = nodes[vol].modifier;
+    while let (Some(vil_next), Some(vir_prev)) =
+        (next_or_thread(nodes, vil), previous_or_thread(nodes, vir))
+    {
+        vil = vil_next;
+        vir = vir_prev;
+        vol = previous_or_thread(nodes, vol).unwrap_or(vol);
+        vor = next_or_thread(nodes, vor).unwrap_or(vor);
+        nodes[vor].ancestor = index;
+        let shift = nodes[vil].y + sil - (nodes[vir].y + sir) + 1.0;
+        if shift > 0.0 {
+            let ancestor = get_ancestor(nodes, vil, index, default_ancestor);
+            move_subtree(nodes, ancestor, index, shift);
+            sir += shift;
+            sor += shift;
+        }
+        sil += nodes[vil].modifier;
+        sir += nodes[vir].modifier;
+        sol += nodes[vol].modifier;
+        sor += nodes[vor].modifier;
+    }
+    if next_or_thread(nodes, vil).is_some() && next_or_thread(nodes, vor).is_none() {
+        nodes[vor].thread = next_or_thread(nodes, vil);
+        nodes[vor].modifier += sil - sor;
+    } else {
+        if previous_or_thread(nodes, vir).is_some() && previous_or_thread(nodes, vol).is_none() {
+            nodes[vol].thread = previous_or_thread(nodes, vir);
+            nodes[vol].modifier += sir - sol;
+        }
+        return index;
+    }
+    default_ancestor
+}
+
+fn get_ancestor(nodes: &[Position], vil: usize, index: usize, default_ancestor: usize) -> usize {
+    let ancestor = nodes[vil].ancestor;
+    let parent = nodes[index].parent;
+    parent
+        .filter(|&parent| nodes[parent].children.contains(&ancestor))
+        .map_or(default_ancestor, |_| ancestor)
+}
+
+#[allow(clippy::cast_precision_loss)] // child indices fit in f32 exactly
+fn move_subtree(nodes: &mut [Position], left: usize, right: usize, shift: f32) {
+    let subtrees = nodes[right].child_index as f32 - nodes[left].child_index as f32;
+    if subtrees != 0.0 {
+        nodes[right].change -= shift / subtrees;
+        nodes[left].change += shift / subtrees;
+    }
+    nodes[right].shift += shift;
+    nodes[right].y += shift;
+    nodes[right].modifier += shift;
+}
+
+fn second_walk(nodes: &mut [Position], index: usize, modifier: f32, depth: i32) -> f32 {
+    nodes[index].y += modifier;
+    nodes[index].x = depth;
+    let mut min = nodes[index].y;
+    for child in nodes[index].children.clone() {
+        min = second_walk(nodes, child, modifier + nodes[index].modifier, depth + 1).min(min);
+    }
+    min
+}
+
+fn third_walk(nodes: &mut [Position], index: usize, offset: f32) {
+    nodes[index].y += offset;
+    for child in nodes[index].children.clone() {
+        third_walk(nodes, child, offset);
+    }
+}
+
+// ---------------------------------------------------------------------------------------------
+// Trigger contexts
+// ---------------------------------------------------------------------------------------------
+
+/// A read-only view of the world for the predicates that look around the event position
+/// (`location_check` offsets, biome checks). The application implements it over its level.
+pub trait BlockSource {
+    /// The block state at `pos`, `None` when the chunk is not loaded.
+    fn block_at(&self, pos: BlockPos) -> Option<u16>;
+
+    /// The biome id at `pos`, `None` when the chunk is not loaded.
+    fn biome_at(&self, pos: BlockPos) -> Option<u32>;
+}
+
+/// What a trigger saw: the facts a call site can supply. Fields a trigger does not use stay
+/// at their defaults.
+pub struct TriggerContext<'a> {
+    /// Every occupied inventory slot (including armor and off hand).
+    pub inventory: &'a [ItemStack],
+    /// Number of full slots.
+    pub slots_full: i32,
+    /// Number of empty slots.
+    pub slots_empty: i32,
+    /// Number of occupied slots.
+    pub slots_occupied: i32,
+    /// The changed stack of an inventory event.
+    pub changed_item: Option<&'a ItemStack>,
+    /// The item of an item event.
+    pub item: Option<&'a ItemStack>,
+    /// The tool of a block event.
+    pub tool: Option<&'a ItemStack>,
+    /// The position of the event.
+    pub position: Vec3,
+    /// The dimension name, e.g. `minecraft:overworld`.
+    pub dimension: &'a str,
+    /// The block state at the position, when the event names one.
+    pub block_state: Option<u16>,
+    /// Reads blocks and biomes around the event, when the caller has a world.
+    pub blocks: Option<&'a dyn BlockSource>,
+    /// The entity type of an entity event.
+    pub entity_type: Option<&'a str>,
+    /// The child of a breeding.
+    pub child_type: Option<&'a str>,
+    /// The parent of a breeding.
+    pub parent_type: Option<&'a str>,
+    /// The partner of a breeding.
+    pub partner_type: Option<&'a str>,
+    /// The recipe of a recipe event.
+    pub recipe: Option<&'a str>,
+    /// The ingredients of a crafted recipe.
+    pub ingredients: &'a [ItemStack],
+    /// The dimension left.
+    pub from_dimension: Option<&'a str>,
+    /// The dimension entered.
+    pub to_dimension: Option<&'a str>,
+    /// The damage type of a damage event.
+    pub damage_type: Option<&'a str>,
+    /// The remaining durability of an item event.
+    pub durability: Option<i32>,
+    /// The loot table of a loot event.
+    pub loot_table: Option<&'a str>,
+    /// The redstone signal of a target hit.
+    pub signal_strength: Option<i32>,
+    /// A count (`spear_mobs`).
+    pub count: Option<i32>,
+    /// A distance (`levitation`, `nether_travel`, ...).
+    pub distance: Option<f64>,
+    /// A beacon level.
+    pub level: Option<i32>,
+    /// Bees inside a destroyed nest.
+    pub num_bees: Option<i32>,
+    /// The player's game mode.
+    pub game_mode: Option<GameMode>,
+}
+
+impl<'a> TriggerContext<'a> {
+    /// An empty context for `dimension` at the origin.
+    pub fn new(dimension: &'a str) -> Self {
+        Self {
+            inventory: &[],
+            slots_full: 0,
+            slots_empty: 0,
+            slots_occupied: 0,
+            changed_item: None,
+            item: None,
+            tool: None,
+            position: Vec3::new(0.0, 0.0, 0.0),
+            dimension,
+            block_state: None,
+            blocks: None,
+            entity_type: None,
+            child_type: None,
+            parent_type: None,
+            partner_type: None,
+            recipe: None,
+            ingredients: &[],
+            from_dimension: None,
+            to_dimension: None,
+            damage_type: None,
+            durability: None,
+            loot_table: None,
+            signal_strength: None,
+            count: None,
+            distance: None,
+            level: None,
+            num_bees: None,
+            game_mode: None,
+        }
+    }
+}
+
+impl Criterion {
+    /// Whether this criterion's conditions accept what `context` saw.
+    #[allow(clippy::too_many_lines)] // one arm per vanilla trigger
+    pub fn matches(&self, context: &TriggerContext<'_>) -> bool {
+        match self.trigger.as_str() {
+            "minecraft:inventory_changed" => match_inventory(&self.conditions, context),
+            "minecraft:recipe_unlocked" => context
+                .recipe
+                .is_some_and(|r| recipe_ids(&self.conditions).any(|x| x == r)),
+            "minecraft:recipe_crafted" => {
+                context
+                    .recipe
+                    .is_some_and(|r| recipe_ids(&self.conditions).any(|x| x == r))
+                    && match_ingredients(&self.conditions, context.ingredients)
+            }
+            "minecraft:consume_item"
+            | "minecraft:filled_bucket"
+            | "minecraft:using_item"
+            | "minecraft:used_totem"
+            | "minecraft:shot_crossbow"
+            | "minecraft:fishing_rod_hooked" => {
+                match_item_field(self.conditions.get("item"), context.item)
+            }
+            "minecraft:enter_block" | "minecraft:slide_down_block" => {
+                match_block_field(self.conditions.get("blocks"), context.block_state)
+            }
+            "minecraft:placed_block" | "minecraft:item_used_on_block" => {
+                match_location(self.conditions.get("location"), context)
+                    && match_terms(self.conditions.get("location"), context)
+            }
+            "minecraft:location" | "minecraft:villager_trade" => {
+                match_entity(self.conditions.get("player"), context)
+            }
+            "minecraft:changed_dimension" => {
+                match_id_field(self.conditions.get("from"), context.from_dimension)
+                    && match_id_field(self.conditions.get("to"), context.to_dimension)
+            }
+            "minecraft:player_killed_entity" => {
+                match_entity(self.conditions.get("entity"), context)
+                    && match_damage(self.conditions.get("killing_blow"), context)
+            }
+            "minecraft:entity_killed_player"
+            | "minecraft:tame_animal"
+            | "minecraft:summoned_entity" => match_entity(self.conditions.get("entity"), context),
+            "minecraft:bred_animals" => {
+                match_entity_of(self.conditions.get("child"), context, context.child_type)
+                    && match_entity_of(self.conditions.get("parent"), context, context.parent_type)
+                    && match_entity_of(
+                        self.conditions.get("partner"),
+                        context,
+                        context.partner_type,
+                    )
+            }
+            "minecraft:player_generates_container_loot" => self
+                .conditions
+                .get("loot_table")
+                .is_some_and(|v| id_set_contains(v, context.loot_table)),
+            "minecraft:player_interacted_with_entity"
+            | "minecraft:player_sheared_equipment"
+            | "minecraft:thrown_item_picked_up_by_entity"
+            | "minecraft:thrown_item_picked_up_by_player"
+            | "minecraft:allay_drop_item_on_block" => {
+                match_entity(self.conditions.get("entity"), context)
+                    && match_item_field(self.conditions.get("item"), context.item)
+                    && match_location(self.conditions.get("location"), context)
+            }
+            "minecraft:killed_by_arrow" => {
+                match_entity(self.conditions.get("victims"), context)
+                    && match_item_field(self.conditions.get("fired_from_weapon"), context.tool)
+            }
+            "minecraft:channeled_lightning" | "minecraft:lightning_strike" => {
+                match_entity(self.conditions.get("victims"), context)
+                    && match_entity(self.conditions.get("bystander"), context)
+                    && match_entity(self.conditions.get("lightning"), context)
+            }
+            "minecraft:bee_nest_destroyed" => {
+                match_block_field(self.conditions.get("blocks"), context.block_state)
+                    && match_item_field(self.conditions.get("item"), context.item)
+                    && match_bounds(
+                        self.conditions.get("num_bees_inside"),
+                        context.num_bees.map(f64::from),
+                    )
+            }
+            "minecraft:item_durability_changed" => {
+                match_item_field(self.conditions.get("item"), context.item)
+                    && match_bounds(
+                        self.conditions.get("durability"),
+                        context.durability.map(f64::from),
+                    )
+            }
+            "minecraft:player_hurt_entity" | "minecraft:entity_hurt_player" => {
+                match_damage(self.conditions.get("damage"), context)
+            }
+            "minecraft:target_hit" => match_bounds(
+                self.conditions.get("signal_strength"),
+                context.signal_strength.map(f64::from),
+            ),
+            "minecraft:spear_mobs" => {
+                match_bounds(self.conditions.get("count"), context.count.map(f64::from))
+            }
+            "minecraft:levitation"
+            | "minecraft:nether_travel"
+            | "minecraft:fall_from_height"
+            | "minecraft:ride_entity_in_lava"
+            | "minecraft:fall_after_explosion" => {
+                match_bounds(self.conditions.get("distance"), context.distance)
+            }
+            "minecraft:construct_beacon" => {
+                match_bounds(self.conditions.get("level"), context.level.map(f64::from))
+            }
+            "minecraft:effects_changed" => self.conditions.get("effects").is_none(),
+            "minecraft:hero_of_the_village"
+            | "minecraft:slept_in_bed"
+            | "minecraft:avoid_vibration"
+            | "minecraft:brewed_potion"
+            | "minecraft:enchanted_item"
+            | "minecraft:cured_zombie_villager"
+            | "minecraft:kill_mob_near_sculk_catalyst"
+            | "minecraft:crafter_recipe_crafted"
+            | "minecraft:started_riding" => {
+                // Conditions that need state Plank does not pass (potion contents, entity
+                // predicates of a rider) are not evaluated: an empty condition always holds.
+                self.conditions
+                    .as_object()
+                    .is_some_and(serde_json::Map::is_empty)
+            }
+            "minecraft:tick" => true,
+            "minecraft:impossible" => false,
+            _ => self
+                .conditions
+                .as_object()
+                .is_some_and(serde_json::Map::is_empty),
+        }
+    }
+}
+
+fn match_inventory(conditions: &Value, context: &TriggerContext<'_>) -> bool {
+    let Some(object) = conditions.as_object() else {
+        return false;
+    };
+    if let Some(slots) = object.get("slots")
+        && (!match_bounds(
+            slots.get("occupied"),
+            Some(f64::from(context.slots_occupied)),
+        ) || !match_bounds(slots.get("full"), Some(f64::from(context.slots_full)))
+            || !match_bounds(slots.get("empty"), Some(f64::from(context.slots_empty))))
+    {
+        return false;
+    }
+    let items = object
+        .get("items")
+        .and_then(Value::as_array)
+        .map_or_default(Vec::as_slice);
+    match items {
+        [] => true,
+        [only] => context
+            .changed_item
+            .is_some_and(|stack| match_item_predicate(only, stack)),
+        many => {
+            let mut remaining = many.to_vec();
+            for stack in context.inventory {
+                if remaining.is_empty() {
+                    return true;
+                }
+                if !stack.is_empty() {
+                    remaining.retain(|predicate| !match_item_predicate(predicate, stack));
+                }
+            }
+            remaining.is_empty()
+        }
+    }
+}
+
+fn match_ingredients(conditions: &Value, ingredients: &[ItemStack]) -> bool {
+    let Some(list) = conditions.get("ingredients").and_then(Value::as_array) else {
+        return true;
+    };
+    list.iter().all(|predicate| {
+        ingredients
+            .iter()
+            .any(|stack| match_item_predicate(predicate, stack))
+    })
+}
+
+/// The recipe ids a `recipe_unlocked`/`recipe_crafted` condition names (a string or a list).
+fn recipe_ids(conditions: &Value) -> impl Iterator<Item = &str> {
+    let value = conditions.get("recipes");
+    let single = value.and_then(Value::as_str);
+    let list = value
+        .and_then(Value::as_array)
+        .map_or_default(Vec::as_slice);
+    single
+        .into_iter()
+        .chain(list.iter().filter_map(Value::as_str))
+}
+
+/// The item ids an item predicate can accept (items and tags expanded).
+fn item_predicate_ids(predicate: &Value) -> Vec<ItemId> {
+    let Some(items) = predicate.get("items") else {
+        return Vec::new();
+    };
+    holder_set_items(items)
+}
+
+fn holder_set_items(value: &Value) -> Vec<ItemId> {
+    match value {
+        Value::String(id) => {
+            if let Some(tag) = id.strip_prefix('#') {
+                plank_data::tags::registry_tag("minecraft:item", tag).map_or_default(|tag| {
+                    tag.ids
+                        .iter()
+                        .filter_map(|&id| ItemId::from_raw(id))
+                        .collect()
+                })
+            } else {
+                ItemId::from_name(id).into_iter().collect()
+            }
+        }
+        Value::Array(list) => list.iter().flat_map(holder_set_items).collect(),
+        _ => Vec::new(),
+    }
+}
+
+fn match_item_field(field: Option<&Value>, stack: Option<&ItemStack>) -> bool {
+    match field {
+        None => true,
+        Some(predicate) => stack.is_some_and(|stack| match_item_predicate(predicate, stack)),
+    }
+}
+
+/// An item predicate: `items` (item or tag set), `count` (bounds) and `components`/
+/// `predicates` (data component matchers). The component matchers are not evaluated: a
+/// predicate that has them fails rather than matching every component.
+pub fn match_item_predicate(predicate: &Value, stack: &ItemStack) -> bool {
+    if stack.is_empty() {
+        return false;
+    }
+    let Value::Object(object) = predicate else {
+        return false;
+    };
+    if let Some(items) = object.get("items")
+        && !holder_set_items(items).contains(&stack.item())
+    {
+        return false;
+    }
+    if !match_bounds(object.get("count"), Some(f64::from(stack.count()))) {
+        return false;
+    }
+    for key in ["components", "predicates"] {
+        if object
+            .get(key)
+            .is_some_and(|v| !v.as_object().is_none_or(serde_json::Map::is_empty))
+        {
+            return false;
+        }
+    }
+    true
+}
+
+fn match_block_field(field: Option<&Value>, state: Option<u16>) -> bool {
+    match field {
+        None => true,
+        Some(value) => state.is_some_and(|state| match_holder_set_block(value, state)),
+    }
+}
+
+fn match_holder_set_block(value: &Value, state: u16) -> bool {
+    let Some(block) = plank_data::blocks::block_of_state(state) else {
+        return false;
+    };
+    match value {
+        Value::String(id) => {
+            if let Some(tag) = id.strip_prefix('#') {
+                let Some(index) = plank_data::blocks::block_index(state) else {
+                    return false;
+                };
+                plank_data::tags::registry_tag("minecraft:block", tag)
+                    .is_some_and(|tag| tag.contains(u32::try_from(index).unwrap_or(u32::MAX)))
+            } else {
+                block.name == id
+            }
+        }
+        Value::Array(list) => list.iter().any(|v| match_holder_set_block(v, state)),
+        _ => false,
+    }
+}
+
+fn match_id_field(field: Option<&Value>, actual: Option<&str>) -> bool {
+    match field {
+        None => true,
+        Some(value) => match actual {
+            Some(actual) => id_set_contains(value, Some(actual)),
+            None => false,
+        },
+    }
+}
+
+fn id_set_contains(value: &Value, actual: Option<&str>) -> bool {
+    let Some(actual) = actual else {
+        return false;
+    };
+    match value {
+        Value::String(id) => {
+            if let Some(tag) = id.strip_prefix('#') {
+                // Tags of non-item registries are matched by their resolved entries when a
+                // registry name is known; the callers that need this pass plain ids.
+                let _ = tag;
+                false
+            } else {
+                id == actual
+            }
+        }
+        Value::Array(list) => list.iter().any(|v| id_set_contains(v, Some(actual))),
+        _ => false,
+    }
+}
+
+/// `MinMaxBounds`: a number, `{"min": .., "max": ..}`, or `{}` for any.
+fn match_bounds(value: Option<&Value>, actual: Option<f64>) -> bool {
+    let Some(value) = value else {
+        return true;
+    };
+    let Some(actual) = actual else {
+        return false;
+    };
+    match value {
+        Value::Number(number) => number.as_f64() == Some(actual),
+        Value::Object(object) => {
+            let min = object.get("min").and_then(Value::as_f64);
+            let max = object.get("max").and_then(Value::as_f64);
+            min.is_none_or(|min| actual >= min) && max.is_none_or(|max| actual <= max)
+        }
+        Value::Array(pair) if pair.len() == 2 => {
+            let min = pair[0].as_f64();
+            let max = pair[1].as_f64();
+            min.is_none_or(|min| actual >= min) && max.is_none_or(|max| actual <= max)
+        }
+        _ => false,
+    }
+}
+
+// ---------------------------------------------------------------------------------------------
+// Entity, location and term predicates
+// ---------------------------------------------------------------------------------------------
+
+fn strip_namespace(key: &str) -> &str {
+    key.strip_prefix("minecraft:").unwrap_or(key)
+}
+
+fn match_entity(predicate: Option<&Value>, context: &TriggerContext<'_>) -> bool {
+    match_entity_of(predicate, context, context.entity_type)
+}
+
+fn match_entity_of(
+    predicate: Option<&Value>,
+    context: &TriggerContext<'_>,
+    entity_type: Option<&str>,
+) -> bool {
+    let Some(predicate) = predicate else {
+        return true;
+    };
+    let Value::Object(object) = predicate else {
+        return false;
+    };
+    // `{"type": "minecraft:entity_properties", "entity": "this", "predicate": {...}}`
+    let inner = if object.get("type").and_then(Value::as_str) == Some("minecraft:entity_properties")
+    {
+        match object.get("predicate") {
+            Some(Value::Object(inner)) => inner,
+            _ => return true,
+        }
+    } else {
+        object
+    };
+    for (key, value) in inner {
+        let key = strip_namespace(key);
+        let ok = match key {
+            "entity_type" => {
+                entity_type.is_some_and(|entity| match_holder_set_entity(value, entity))
+            }
+            "location" => match_location_predicate(value, context),
+            "distance" => match_distance(value, context),
+            "equipment" => match_equipment(value, context),
+            "stepping_on" => match_block_predicate(value, context.block_state),
+            "type_specific/player" => match_player_specific(value, context),
+            _ => false,
+        };
+        if !ok {
+            return false;
+        }
+    }
+    true
+}
+
+fn match_holder_set_entity(value: &Value, entity: &str) -> bool {
+    match value {
+        Value::String(id) => {
+            if let Some(tag) = id.strip_prefix('#') {
+                let Some(id) = plank_data::entities::entity_type_id(entity) else {
+                    return false;
+                };
+                plank_data::tags::registry_tag("minecraft:entity_type", tag)
+                    .is_some_and(|tag| tag.contains(u32::from(id)))
+            } else {
+                id == entity
+            }
+        }
+        Value::Array(list) => list.iter().any(|v| match_holder_set_entity(v, entity)),
+        _ => false,
+    }
+}
+
+fn match_distance(value: &Value, context: &TriggerContext<'_>) -> bool {
+    match_bounds(value.get("absolute").or(Some(value)), context.distance)
+}
+
+fn match_equipment(value: &Value, context: &TriggerContext<'_>) -> bool {
+    let Some(object) = value.as_object() else {
+        return false;
+    };
+    // Only the tool in hand is known: other slots cannot be checked.
+    let main = object.get("mainhand");
+    let others = object
+        .iter()
+        .filter(|(slot, _)| slot.as_str() != "mainhand")
+        .any(|(_, predicate)| predicate.as_object().is_some_and(|o| !o.is_empty()));
+    !others
+        && main.is_none_or(|predicate| {
+            context
+                .tool
+                .or(context.item)
+                .is_some_and(|stack| match_item_predicate(predicate, stack))
+        })
+}
+
+fn match_player_specific(value: &Value, context: &TriggerContext<'_>) -> bool {
+    let Some(object) = value.as_object() else {
+        return false;
+    };
+    for (key, value) in object {
+        let key = strip_namespace(key);
+        let ok = match key {
+            "looking_at" => match_entity(Some(value), context),
+            "game_mode" | "gamemode" => match value {
+                Value::String(name) => context
+                    .game_mode
+                    .is_some_and(|mode| game_mode_name(mode) == name),
+                Value::Array(list) => context.game_mode.is_some_and(|mode| {
+                    list.iter()
+                        .any(|v| v.as_str() == Some(game_mode_name(mode)))
+                }),
+                _ => false,
+            },
+            _ => false,
+        };
+        if !ok {
+            return false;
+        }
+    }
+    true
+}
+
+fn game_mode_name(mode: GameMode) -> &'static str {
+    match mode {
+        GameMode::Survival => "survival",
+        GameMode::Creative => "creative",
+        GameMode::Adventure => "adventure",
+        GameMode::Spectator => "spectator",
+    }
+}
+
+fn match_location(predicate: Option<&Value>, context: &TriggerContext<'_>) -> bool {
+    match predicate {
+        None => true,
+        Some(value) => {
+            if value.get("type").is_some() {
+                match_one_term(value, context)
+            } else {
+                match_location_predicate(value, context)
+            }
+        }
+    }
+}
+
+fn match_location_predicate(value: &Value, context: &TriggerContext<'_>) -> bool {
+    let Some(object) = value.as_object() else {
+        return false;
+    };
+    for (key, value) in object {
+        let key = strip_namespace(key);
+        let ok = match key {
+            "position" => match_position(value, context.position),
+            "dimension" => id_set_contains(value, Some(context.dimension)),
+            "block" => match_block_predicate(value, context.block_state),
+            "fluid" => match_fluid_predicate(value, context),
+            "biomes" => match_biomes(value, context),
+            "smokey" => value.as_bool() == Some(false),
+            "terms" => match_terms(Some(value), context),
+            _ => false,
+        };
+        if !ok {
+            return false;
+        }
+    }
+    true
+}
+
+fn match_position(value: &Value, pos: Vec3) -> bool {
+    let Some(object) = value.as_object() else {
+        return false;
+    };
+    match_bounds(object.get("x"), Some(pos.x))
+        && match_bounds(object.get("y"), Some(pos.y))
+        && match_bounds(object.get("z"), Some(pos.z))
+}
+
+fn match_block_predicate(value: &Value, state: Option<u16>) -> bool {
+    let Some(state) = state else {
+        return false;
+    };
+    let Some(object) = value.as_object() else {
+        return false;
+    };
+    if let Some(blocks) = object.get("blocks") {
+        if let Value::Array(list) = blocks {
+            if !list.iter().any(|v| match_holder_set_block(v, state)) {
+                return false;
+            }
+        } else if !match_holder_set_block(blocks, state) {
+            return false;
+        }
+    }
+    if let Some(Value::Object(properties)) = object.get("state") {
+        for (name, expected) in properties {
+            let actual = plank_data::blocks::property_of(state, name);
+            let expected = match expected {
+                Value::String(s) => s.clone(),
+                Value::Bool(b) => b.to_string(),
+                Value::Number(n) => n.to_string(),
+                _ => return false,
+            };
+            if actual != Some(expected.as_str()) {
+                return false;
+            }
+        }
+    }
+    object.get("nbt").is_none()
+}
+
+fn match_fluid_predicate(value: &Value, context: &TriggerContext<'_>) -> bool {
+    let Some(object) = value.as_object() else {
+        return false;
+    };
+    let Some(state) = context.block_state else {
+        return false;
+    };
+    if !plank_data::blocks::has_fluid(state) {
+        return false;
+    }
+    let name = plank_data::blocks::block_of_state(state).map(|b| b.name);
+    for (key, value) in object {
+        match key.as_str() {
+            "fluid" => {
+                if let Some(id) = value.as_str()
+                    && name != Some(id)
+                    && id != "minecraft:water"
+                    && id != "minecraft:flowing_water"
+                    && id != "minecraft:lava"
+                    && id != "minecraft:flowing_lava"
+                {
+                    return false;
+                }
+            }
+            "state" => {}
+            _ => return false,
+        }
+    }
+    true
+}
+
+fn match_biomes(value: &Value, context: &TriggerContext<'_>) -> bool {
+    let Some(blocks) = context.blocks else {
+        return false;
+    };
+    let Some(biome) = blocks.biome_at(block_pos(context.position)) else {
+        return false;
+    };
+    let biome_name = plank_data::registry::synced_registry("minecraft:worldgen/biome")
+        .and_then(|r| r.entries.get(biome as usize))
+        .copied();
+    match value {
+        Value::String(id) => {
+            if let Some(tag) = id.strip_prefix('#') {
+                plank_data::tags::registry_tag("minecraft:worldgen/biome", tag)
+                    .is_some_and(|tag| tag.contains(biome))
+            } else {
+                biome_name == Some(id.as_str())
+            }
+        }
+        Value::Array(list) => list.iter().any(|v| match_biomes(v, context)),
+        _ => false,
+    }
+}
+
+fn block_pos(pos: Vec3) -> BlockPos {
+    #[allow(clippy::cast_possible_truncation)] // world coordinates fit in i32
+    BlockPos::new(
+        pos.x.floor() as i32,
+        pos.y.floor() as i32,
+        pos.z.floor() as i32,
+    )
+}
+
+/// The predicate terms of a block event (`all_of`, `any_of`, `inverted`, `location_check`,
+/// `match_tool`, `match_block`, ...).
+fn match_terms(value: Option<&Value>, context: &TriggerContext<'_>) -> bool {
+    let Some(value) = value else {
+        return true;
+    };
+    let Some(object) = value.as_object() else {
+        return false;
+    };
+    let kind = object
+        .get("type")
+        .and_then(Value::as_str)
+        .unwrap_or("minecraft:all_of");
+    match strip_namespace(kind) {
+        "all_of" => object
+            .get("terms")
+            .and_then(Value::as_array)
+            .is_none_or(|terms| terms.iter().all(|term| match_one_term(term, context))),
+        "any_of" => object
+            .get("terms")
+            .and_then(Value::as_array)
+            .is_some_and(|terms| terms.iter().any(|term| match_one_term(term, context))),
+        "inverted" => !match_one_term(object.get("term").unwrap_or(&Value::Null), context),
+        _ => match_one_term(value, context),
+    }
+}
+
+fn match_one_term(term: &Value, context: &TriggerContext<'_>) -> bool {
+    let Some(object) = term.as_object() else {
+        return false;
+    };
+    let kind = object.get("type").and_then(Value::as_str).unwrap_or("");
+    match strip_namespace(kind) {
+        "location_check" => {
+            let offset_of = |key: &str| {
+                object.get(key).and_then(Value::as_i64).map_or(0, |v| {
+                    i32::try_from(v).unwrap_or(if v < 0 { i32::MIN } else { i32::MAX })
+                })
+            };
+            let offset = BlockPos::new(
+                offset_of("offsetX"),
+                offset_of("offsetY"),
+                offset_of("offsetZ"),
+            );
+            let base = block_pos(context.position);
+            let pos = BlockPos::new(
+                base.x.wrapping_add(offset.x),
+                base.y.wrapping_add(offset.y),
+                base.z.wrapping_add(offset.z),
+            );
+            let state = context.blocks.and_then(|blocks| blocks.block_at(pos));
+            let predicate = object.get("predicate").cloned().unwrap_or_default();
+            let local = TriggerContext {
+                block_state: state,
+                position: Vec3::new(f64::from(pos.x), f64::from(pos.y), f64::from(pos.z)),
+                blocks: context.blocks,
+                ..TriggerContext::new(context.dimension)
+            };
+            match_location_predicate(&predicate, &local)
+        }
+        "match_tool" => object.get("predicate").is_some_and(|predicate| {
+            context
+                .tool
+                .or(context.item)
+                .is_some_and(|stack| match_item_predicate(predicate, stack))
+        }),
+        "match_block" => object.get("blocks").is_some_and(|blocks| {
+            context
+                .block_state
+                .is_some_and(|state| match_holder_set_block(blocks, state))
+        }),
+        "entity_properties" => match_entity(Some(term), context),
+        "all_of" | "any_of" | "inverted" => match_terms(Some(term), context),
+        _ => false,
+    }
+}
+
+fn match_damage(value: Option<&Value>, context: &TriggerContext<'_>) -> bool {
+    let Some(value) = value else {
+        return true;
+    };
+    let Some(object) = value.as_object() else {
+        return false;
+    };
+    // `{"type": {...}, "dealt": {...}, "taken": {...}}`
+    if let Some(kind) = object.get("type")
+        && !match_damage_source(kind, context)
+    {
+        return false;
+    }
+    if object.get("dealt").is_some() {
+        // The dealt/taken damage amounts are not part of a call site's facts yet.
+        return false;
+    }
+    true
+}
+
+fn match_damage_source(value: &Value, context: &TriggerContext<'_>) -> bool {
+    let Some(object) = value.as_object() else {
+        return false;
+    };
+    for (key, value) in object {
+        let key = strip_namespace(key);
+        let ok = match key {
+            "damage_type" => id_set_contains(value, context.damage_type),
+            "tags" => {
+                let Some(damage_type) = context.damage_type else {
+                    return false;
+                };
+                let Some(list) = value.as_array() else {
+                    return false;
+                };
+                list.iter().all(|entry| {
+                    let expected = entry
+                        .get("expected")
+                        .and_then(Value::as_bool)
+                        .unwrap_or(true);
+                    let Some(id) = entry.get("id").and_then(Value::as_str) else {
+                        return false;
+                    };
+                    let Some(tag) = id.strip_prefix('#') else {
+                        return false;
+                    };
+                    let contains = plank_data::registry::static_registry("minecraft:damage_type")
+                        .and_then(|r| r.id_of(damage_type))
+                        .and_then(|id| {
+                            plank_data::tags::registry_tag("minecraft:damage_type", tag)
+                                .map(|tag| tag.contains(id))
+                        })
+                        .unwrap_or(false);
+                    contains == expected
+                })
+            }
+            "direct_entity" | "source_entity" => match_entity(Some(value), context),
+            _ => false,
+        };
+        if !ok {
+            return false;
+        }
+    }
+    true
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn decodes_the_vanilla_tree() {
+        let manager = AdvancementManager::vanilla();
+        assert!(manager.len() > 1000);
+        let root = manager.by_id("minecraft:story/root").unwrap();
+        let advancement = manager.get(root).unwrap();
+        assert!(advancement.is_root());
+        assert!(advancement.display.is_some());
+        assert!(!advancement.children.is_empty());
+        // Children resolve both ways.
+        let child = advancement.children[0];
+        assert_eq!(manager.get(child).unwrap().parent, Some(root));
+        // Recipe advancements are invisible.
+        let recipe = manager
+            .by_id("minecraft:recipes/decorations/crafting_table")
+            .unwrap();
+        assert!(manager.get(recipe).unwrap().display.is_none());
+    }
+
+    #[test]
+    fn positions_follow_the_tree() {
+        let manager = AdvancementManager::vanilla();
+        let root = manager.by_id("minecraft:story/root").unwrap();
+        let root_adv = manager.get(root).unwrap();
+        assert_eq!(root_adv.x, 0.0);
+        for &child in &root_adv.children {
+            let child = manager.get(child).unwrap();
+            assert_eq!(child.x, 1.0);
+        }
+    }
+
+    #[test]
+    fn inventory_conditions_match_items_and_tags() {
+        let log = ItemStack::of(ItemId::from_name("minecraft:oak_log").unwrap(), 1);
+        let predicate = serde_json::json!({"items": "#minecraft:logs"});
+        assert!(match_item_predicate(&predicate, &log));
+        let predicate = serde_json::json!({"items": "minecraft:stone"});
+        assert!(!match_item_predicate(&predicate, &log));
+        let predicate = serde_json::json!({"items": "minecraft:oak_log", "count": {"min": 2}});
+        assert!(!match_item_predicate(&predicate, &log));
+    }
+
+    #[test]
+    fn recipe_ids_are_string_or_list() {
+        let one = serde_json::json!({"recipes": "minecraft:stick"});
+        assert_eq!(recipe_ids(&one).collect::<Vec<_>>(), ["minecraft:stick"]);
+        let many = serde_json::json!({"recipes": ["a:b", "c:d"]});
+        assert_eq!(recipe_ids(&many).collect::<Vec<_>>(), ["a:b", "c:d"]);
+    }
+
+    #[test]
+    fn components_decode_translate_and_text() {
+        let value = serde_json::json!({"translate": "advancements.story.root.title"});
+        let component = decode_component(&value);
+        assert_eq!(
+            component,
+            TextComponent::translatable("advancements.story.root.title", vec![])
+        );
+        assert_eq!(
+            decode_component(&serde_json::json!("hi")),
+            TextComponent::text("hi")
+        );
+    }
+
+    #[test]
+    fn bounds_accept_numbers_and_ranges() {
+        assert!(match_bounds(Some(&serde_json::json!(3)), Some(3.0)));
+        assert!(!match_bounds(Some(&serde_json::json!(3)), Some(4.0)));
+        let range = serde_json::json!({"min": 2.0, "max": 4.0});
+        assert!(match_bounds(Some(&range), Some(3.0)));
+        assert!(!match_bounds(Some(&range), Some(5.0)));
+        assert!(match_bounds(None, None));
+    }
+}

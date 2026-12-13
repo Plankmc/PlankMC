@@ -241,9 +241,30 @@ impl ServerState {
         if result == Durability::Unchanged {
             return;
         }
-        items.set_main_hand(stack);
+        items.set_main_hand(stack.clone());
         if result == Durability::Broke {
             self.broadcast_entity_event_and_self(connection, MAINHAND_BREAK_EVENT);
+        }
+        // `ItemStack.hurtAndBreak`: the `item_durability_changed` trigger with the new damage
+        // value, and `onEquippedItemBroken` awards the `broken` statistic.
+        let remaining = stack
+            .max_damage()
+            .map_or(0, |max| max.saturating_sub(stack.damage()));
+        let broken = (result == Durability::Broke).then(|| stack.item().name().to_owned());
+        self.trigger(
+            connection,
+            super::advancements::TriggerEvent::ItemDurabilityChanged {
+                item: stack,
+                durability: remaining,
+            },
+        );
+        if let Some(item) = broken
+            && let Some(player) = self.players.get_mut(&connection)
+        {
+            player.stats_mut().award(
+                plank_game::stat::StatKey::new(plank_game::stat::StatKind::Broken, item),
+                1,
+            );
         }
     }
 

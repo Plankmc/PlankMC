@@ -166,6 +166,9 @@ impl ServerState {
         player.movement.vitals.body.motion = Vec3::default();
         player.set_sleeping_pose();
         player.rest.reset();
+        player.stats_mut().reset(plank_game::stat::StatKey::custom(
+            plank_game::stat::custom::TIME_SINCE_REST,
+        ));
         let bed = Vec3::new(
             f64::from(pos.x) + 0.5,
             f64::from(pos.y) + sleep_height + 0.125,
@@ -184,6 +187,11 @@ impl ServerState {
             self.send_player_message(connection, "sleep.not_possible", true);
         }
         self.announce_sleep_status();
+        // `CriteriaTriggers.SLEPT_IN_BED.trigger(player)`.
+        self.trigger(
+            connection,
+            crate::game::advancements::TriggerEvent::SleptInBed,
+        );
     }
 
     /// One tick of a player's sleep counter and bed checks (`Player.tick` and
@@ -230,8 +238,6 @@ impl ServerState {
             let counter = counter + 1;
             player.set_sleep_counter(if counter >= 110 { 0 } else { counter });
         }
-        // `ServerPlayer.doTick` awards TIME_SINCE_REST only while not sleeping.
-        player.rest.tick();
     }
 
     /// The level's sleep check at the top of its tick (`ServerLevel.tick`): when enough

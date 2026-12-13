@@ -47,7 +47,6 @@ use plank_items::ItemStack;
 use plank_nbt::{Compound, Tag};
 use plank_types::BlockPos;
 
-use crate::award::stat;
 use crate::blocks::families::state;
 use crate::loot::eval::{self, LootContext};
 use crate::loot::random::{RandomSequences, RandomSource};
@@ -746,7 +745,10 @@ pub fn try_insert_key(
     if items.is_empty() {
         return Insert::NotOpen;
     }
-    world.context().award.award_stat(player, stat::ITEM_USED, 1);
+    world
+        .context()
+        .award
+        .award(player, crate::stat::StatKind::Used, stack.item().name(), 1);
     if !creative {
         stack.shrink(config.key_item.count());
     }

@@ -49,8 +49,6 @@ const FOREIGN: &[&str] = &[
     "dimensions/minecraft/the_end/entities/**",
     "dimensions/minecraft/the_end/poi/**",
     "dimensions/minecraft/the_end/data/minecraft/**",
-    "players/advancements/**",
-    "players/stats/**",
 ];
 /// `level.dat` `Data` keys a Plank level save may change (R54).
 const LEVEL_KEYS: &[&str] = &[

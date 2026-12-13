@@ -304,6 +304,7 @@ impl SourceEntities {
 
 /// `LivingEntity.hurtServer(level, source, amount)` (and `ServerPlayer`'s and `Player`'s
 /// stages) in Paper's form; see the module documentation for the events.
+#[allow(clippy::too_many_lines)] // vanilla's hurt order in one place
 pub fn hurt(
     state: &mut LivingState,
     ctx: &mut dyn LivingCtx,
@@ -397,6 +398,24 @@ pub fn hurt(
     if state.is_dead_or_dying() {
         if !check_totem(state, ctx, source) {
             died = true;
+            // `ServerPlayer.awardKillScore`: the killer's `killed` statistic and
+            // `player_killed_entity` trigger. A killed player is handled by the
+            // application's death (it owns the player's stats).
+            if !ctx.is_player()
+                && let Some(killer) = state.kill_credit_at(game_time)
+            {
+                let victim = ctx.entity_type();
+                let world = ctx.world();
+                world
+                    .context()
+                    .award
+                    .award(killer, crate::stat::StatKind::Killed, victim, 1);
+                world.context().award.trigger_entity(
+                    killer,
+                    crate::award::trigger::PLAYER_KILLED_ENTITY,
+                    victim,
+                );
+            }
             ctx.events().push(LivingEvent::Died {
                 source: source.clone(),
                 silent: !full,

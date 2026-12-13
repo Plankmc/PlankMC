@@ -39,6 +39,7 @@ use plank_game::hooks::{self, Observed, PlayerRef};
 use plank_game::living::damage::DamageSource;
 use plank_game::living::death_message::death_message;
 use plank_game::living::effects::{self, Body};
+use plank_game::stat::{StatKey, custom};
 use plank_ports::ConnectionId;
 use plank_protocol::packets::play::command::EntityEvent;
 use plank_protocol::packets::play::{PlayerCombatEnd, PlayerCombatKill, SystemChat};
@@ -111,6 +112,11 @@ impl ServerState {
         let keep_inventory = rules.get_bool("keep_inventory");
         let show_messages = rules.get_bool("show_death_messages");
         let game_time = self.world.level_state.game_time();
+        // The killer's entity type, for the `killed_by` statistic and the advancement
+        // triggers (a player, or a stored entity).
+        let killer = source.causing.or(source.direct);
+        let killer_type = killer.map(|entity| self.entity_type_name(entity));
+        let killer_id = killer.map(plank_game::entity::EntityRef::id);
         // M11d SK-R3: a dying player leaves its vehicle first.
         crate::game::riding::dismount_now(self, connection);
         let Some(player) = self.players.get_mut(&connection) else {
@@ -122,6 +128,19 @@ impl ServerState {
         player.living.dead = true;
         // `ServerPlayer.die` resets TIME_SINCE_REST.
         player.rest.reset();
+        player
+            .stats_mut()
+            .reset(StatKey::custom(custom::TIME_SINCE_REST));
+        player
+            .stats_mut()
+            .reset(StatKey::custom(custom::TIME_SINCE_DEATH));
+        player.stats_mut().award(StatKey::custom(custom::DEATHS), 1);
+        if let Some(killer) = &killer_type {
+            player.stats_mut().award(
+                StatKey::new(plank_game::stat::StatKind::KilledBy, killer.clone()),
+                1,
+            );
+        }
         let spectator = player.game_mode() == GameMode::Spectator;
         let pos = player.pos();
         let victim = crate::game::chat::display_name(player.name(), player.uuid());
@@ -224,6 +243,34 @@ impl ServerState {
         player.loaded = false;
         let scope = self.hook_scope();
         self.ports.hooks.tell(scope, || Observed::Died(who));
+        // The victim's `entity_killed_player`, and the killer's kill credit when it is a
+        // player (`awardKillScore`).
+        if let Some(killer) = killer_type {
+            self.trigger(
+                connection,
+                crate::game::advancements::TriggerEvent::KilledByEntity(killer.clone()),
+            );
+            let killer_connection = killer_id
+                .and_then(|id| self.players.iter().find(|(_, p)| p.entity_id() == id))
+                .map(|(c, _)| *c);
+            if let Some(killer_connection) = killer_connection
+                && killer_connection != connection
+            {
+                self.trigger(
+                    killer_connection,
+                    crate::game::advancements::TriggerEvent::KilledEntity {
+                        entity_type: "minecraft:player".to_owned(),
+                        killing_blow: Some(source.kind.clone()),
+                        weapon: None,
+                    },
+                );
+                if let Some(player) = self.players.get_mut(&killer_connection) {
+                    player
+                        .stats_mut()
+                        .award(StatKey::custom(custom::PLAYER_KILLS), 1);
+                }
+            }
+        }
     }
 
     /// ADR 0022: `player.death`, where Paper fires `PlayerDeathEvent` (before any of the death

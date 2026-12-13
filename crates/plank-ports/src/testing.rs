@@ -1032,6 +1032,8 @@ fn player_data(save: &PlayerSave) -> PlayerData {
                 .clone()
                 .or_else(|| raw.compound("recipeBook").cloned()),
             time_since_rest: None,
+            stats_json: fields.stats_json.clone(),
+            advancements_json: fields.advancements_json.clone(),
         },
         raw,
     }
@@ -1131,6 +1133,8 @@ mod tests {
             health_reset: false,
             items: None,
             recipe_book: None,
+            stats_json: None,
+            advancements_json: None,
         }
     }
 

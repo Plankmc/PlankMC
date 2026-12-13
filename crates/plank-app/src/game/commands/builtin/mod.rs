@@ -5,6 +5,7 @@
 use super::CommandRegistry;
 
 pub(crate) mod admin_common;
+mod advancement;
 mod attribute;
 mod ban;
 mod ban_ip;
@@ -70,6 +71,7 @@ mod worldborder;
 pub fn register_all(registry: &mut CommandRegistry) {
     // M10 (design D43): the entity and living commands' stubs register nothing until their
     // owners fill them; their calls already sit in vanilla's order.
+    advancement::register(registry);
     attribute::register(registry);
     execute::register(registry);
     clear::register(registry);

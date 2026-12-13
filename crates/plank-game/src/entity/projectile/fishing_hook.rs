@@ -1002,10 +1002,19 @@ pub fn retrieve(world: &mut dyn BlockWorld, hook_id: i32, fisher: &Fisher, rod: 
     let mut damage = 0;
     if let Some(hooked) = hook.hooked_in {
         pull_entity(world, hook_id, hooked, fisher.feet);
-        world
+        let entity_type = world
             .context()
-            .award
-            .trigger(fisher.entity_id, trigger::FISHING_ROD_HOOKED);
+            .entities
+            .get(hooked.id())
+            .map(|entity| entity.base.type_id)
+            .and_then(crate::entity::types::type_name)
+            .unwrap_or("minecraft:unknown")
+            .to_owned();
+        world.context().award.trigger_entity(
+            fisher.entity_id,
+            trigger::FISHING_ROD_HOOKED,
+            &entity_type,
+        );
         world
             .context()
             .events
@@ -1103,10 +1112,21 @@ fn catch(
         origin,
         luck,
     );
-    world
-        .context()
-        .award
-        .trigger(fisher.entity_id, trigger::FISHING_ROD_HOOKED);
+    if items.is_empty() {
+        world.context().award.trigger_item(
+            fisher.entity_id,
+            trigger::FISHING_ROD_HOOKED,
+            &ItemStack::EMPTY,
+        );
+    } else {
+        for stack in &items {
+            world.context().award.trigger_item(
+                fisher.entity_id,
+                trigger::FISHING_ROD_HOOKED,
+                stack,
+            );
+        }
+    }
     let fishes = plank_data::tags::registry_tag("minecraft:item", "minecraft:fishes");
     for stack in items {
         let is_fish = !stack.is_empty()
