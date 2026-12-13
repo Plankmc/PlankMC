@@ -76,9 +76,9 @@ impl TickHistory {
     /// TPS over `window`; `default_tps` (the tick rate) before any tick.
     #[allow(clippy::cast_precision_loss)] // counts and nanoseconds far below 2^52
     pub fn tps(&self, window: Duration, default_tps: f64) -> f64 {
-        let (count, total) = self
-            .recent(window)
-            .fold((0u64, 0u64), |(c, t), f| (c + 1, t.saturating_add(f.interval)));
+        let (count, total) = self.recent(window).fold((0u64, 0u64), |(c, t), f| {
+            (c + 1, t.saturating_add(f.interval))
+        });
         if count == 0 || total == 0 {
             return default_tps;
         }

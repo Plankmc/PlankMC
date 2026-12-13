@@ -1429,9 +1429,7 @@ mod tests {
     // M11d RD: the rider seats, the pose animation and the dash.
 
     /// A camel at `pos` in a world whose game time is 1000, with no player.
-    fn camel_world(
-        pos: plank_types::Vec3,
-    ) -> (crate::world::memory::MemoryWorld, i32) {
+    fn camel_world(pos: plank_types::Vec3) -> (crate::world::memory::MemoryWorld, i32) {
         let mut world = crate::world::memory::MemoryWorld::new();
         world.set_game_time(1000);
         let camel = world.add_mob("minecraft:camel", pos);
@@ -1489,8 +1487,7 @@ mod tests {
         }
         // Past the sit-down animation (40 ticks), the anchor rests at its sitting point.
         world.set_game_time(1040);
-        let expected =
-            f64::from(2.375_f32 - 1.43) - 0.375 + f64::from(1.43_f32 - (1.43_f32 - 0.2));
+        let expected = f64::from(2.375_f32 - 1.43) - 0.375 + f64::from(1.43_f32 - (1.43_f32 - 0.2));
         for index in 0..2 {
             assert!(
                 (seat(&world, camel, index, 2, false).y - expected).abs() < 1.0e-6,
@@ -1518,7 +1515,10 @@ mod tests {
             last_pose_tick: 10_000,
             ..CamelState::default()
         };
-        assert!((body_anchor_y(&standing_up, true, standing_height, 10_000) - sitting_final).abs() < 1.0e-6);
+        assert!(
+            (body_anchor_y(&standing_up, true, standing_height, 10_000) - sitting_final).abs()
+                < 1.0e-6
+        );
         assert!((body_anchor_y(&standing_up, true, standing_height, 10_052) - 2.0).abs() < 1.0e-6);
         // Sitting down starts at the standing anchor and finishes where sitting sits.
         let sitting_down = CamelState {
@@ -1526,7 +1526,10 @@ mod tests {
             ..CamelState::default()
         };
         assert!((body_anchor_y(&sitting_down, true, sitting_height, 10_000) - 2.0).abs() < 1.0e-6);
-        assert!((body_anchor_y(&sitting_down, true, sitting_height, 10_040) - sitting_final).abs() < 1.0e-6);
+        assert!(
+            (body_anchor_y(&sitting_down, true, sitting_height, 10_040) - sitting_final).abs()
+                < 1.0e-6
+        );
     }
 
     /// A sit then stand sends the standing pose and the new pose tick to the client: the tracker
@@ -1568,8 +1571,7 @@ mod tests {
             camel_state.dash_cooldown = 1;
             camel_state.dashing = true;
         }
-        let sound =
-            crate::entity::mob::sounds::sound_id(dash_ready_sound(m11d_mob(&world, camel)));
+        let sound = crate::entity::mob::sounds::sound_id(dash_ready_sound(m11d_mob(&world, camel)));
         assert!(sound.is_some(), "the dash-ready sound is known");
         let mut players = world.memory_players().clone();
         let mut cx = MobCtx {

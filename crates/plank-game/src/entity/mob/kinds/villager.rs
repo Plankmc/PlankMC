@@ -607,7 +607,13 @@ pub fn post_tick(cx: &mut MobCtx<'_>) {
     if let Some((unhappy, villager, finalized)) =
         state(cx.mob()).map(|state| (state.unhappy_counter, state.data, state.finalized))
     {
-        sync_fields(type_id, unhappy, villager, finalized, &mut cx.base_mut().data);
+        sync_fields(
+            type_id,
+            unhappy,
+            villager,
+            finalized,
+            &mut cx.base_mut().data,
+        );
     }
 }
 
@@ -940,7 +946,13 @@ pub fn zombie_killed_entity(cx: &mut MobCtx<'_>, victim: i32, _source: &DamageSo
 /// The synched values the record decides (VC): the unhappy counter, the villager data and
 /// its finalized flag.
 pub fn sync_data(type_id: i32, data: &VillagerState, synched: &mut SynchedData) {
-    sync_fields(type_id, data.unhappy_counter, data.data, data.finalized, synched);
+    sync_fields(
+        type_id,
+        data.unhappy_counter,
+        data.data,
+        data.finalized,
+        synched,
+    );
 }
 
 /// [`sync_data`] over the record's three synched fields.

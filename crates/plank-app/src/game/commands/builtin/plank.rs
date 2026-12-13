@@ -96,7 +96,10 @@ fn tps_lines(report: &TickReport) -> Vec<TextComponent> {
         }
         tps = tps.append(colored(format!("{value:.1}"), tps_color(*value)));
     }
-    let mut times = colored("Tick times (avg/min/max ms) from last 5s, 10s, 1m: ".to_owned(), NamedColor::Gold);
+    let mut times = colored(
+        "Tick times (avg/min/max ms) from last 5s, 10s, 1m: ".to_owned(),
+        NamedColor::Gold,
+    );
     for (i, mspt) in report.mspt.iter().enumerate() {
         if i > 0 {
             times = times.append(gray(", "));
@@ -134,6 +137,10 @@ mod tests {
         assert_eq!(colors[0], named(NamedColor::Green));
         assert_eq!(colors[2], named(NamedColor::Yellow));
         assert_eq!(colors[4], named(NamedColor::Red));
-        assert!(lines[1].to_plain_string().contains("12.3/1.0/55.0, 0.0/0.0/0.0"));
+        assert!(
+            lines[1]
+                .to_plain_string()
+                .contains("12.3/1.0/55.0, 0.0/0.0/0.0")
+        );
     }
 }

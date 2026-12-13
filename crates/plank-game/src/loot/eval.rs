@@ -484,8 +484,10 @@ fn apply(
                     reason = "Mth.floor(pct * maxDamage) in float arithmetic"
                 )]
                 let value = (pct * max as f32).floor() as i32;
-                drop.patch
-                    .set(ComponentType::DAMAGE, ComponentValue::Int(value.clamp(0, max)));
+                drop.patch.set(
+                    ComponentType::DAMAGE,
+                    ComponentValue::Int(value.clamp(0, max)),
+                );
             }
         }
         FunctionKind::SetName { name, item_name } => {
@@ -503,10 +505,9 @@ fn apply(
             if !options.is_empty() {
                 let len = i32::try_from(options.len()).unwrap_or(i32::MAX);
                 let index = usize::try_from(random.next_int_bounded(len)).unwrap_or(0);
-                if let Some(reference) =
-                    plank_items::registry::Ref::<plank_items::registry::Instruments>::from_id(
-                        options[index],
-                    )
+                if let Some(reference) = plank_items::registry::Ref::<
+                    plank_items::registry::Instruments,
+                >::from_id(options[index])
                 {
                     drop.patch.set(
                         ComponentType::INSTRUMENT,

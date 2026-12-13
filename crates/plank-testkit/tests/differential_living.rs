@@ -1109,7 +1109,12 @@ async fn falls_script(server: &TickServer) -> Result<Report> {
         l.crew.fall(a, 0.5, -9.5, -55.0, -59.0, step, false).await?;
         l.record(case, &m, a, View::only(HURTS))?;
         // The sounds go to the others only: Bravo hears the fall sound when it hurt.
-        l.record(&format!("{case}_sound"), &m, "Bravo", View::only(&["sound"]))?;
+        l.record(
+            &format!("{case}_sound"),
+            &m,
+            "Bravo",
+            View::only(&["sound"]),
+        )?;
     }
 
     // Feather Falling IV boots, equipped with a shift click.
@@ -1168,12 +1173,7 @@ async fn walks_script(server: &TickServer) -> Result<Report> {
     l.crew
         .walk(a, (40.2, -60.0, -13.5), (40.2, -60.0, -6.5), 0.2)
         .await?;
-    l.record(
-        "bamboo_walk_past",
-        &m,
-        a,
-        View::only(&["player_position"]),
-    )?;
+    l.record("bamboo_walk_past", &m, a, View::only(&["player_position"]))?;
     Ok(l.finish())
 }
 

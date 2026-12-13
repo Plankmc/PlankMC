@@ -27,17 +27,38 @@ use crate::world::BlockWorld;
 
 /// `Double.toString`.
 pub fn java_double(value: f64) -> String {
-    java_shortest(value.is_nan(), value.is_infinite(), value < 0.0 || (value == 0.0 && value.is_sign_negative()), value == 0.0, &format!("{:e}", value.abs()), value)
+    java_shortest(
+        value.is_nan(),
+        value.is_infinite(),
+        value < 0.0 || (value == 0.0 && value.is_sign_negative()),
+        value == 0.0,
+        &format!("{:e}", value.abs()),
+        value,
+    )
 }
 
 /// `Float.toString`.
 pub fn java_float(value: f32) -> String {
-    java_shortest(value.is_nan(), value.is_infinite(), value < 0.0 || (value == 0.0 && value.is_sign_negative()), value == 0.0, &format!("{:e}", value.abs()), f64::from(value))
+    java_shortest(
+        value.is_nan(),
+        value.is_infinite(),
+        value < 0.0 || (value == 0.0 && value.is_sign_negative()),
+        value == 0.0,
+        &format!("{:e}", value.abs()),
+        f64::from(value),
+    )
 }
 
 /// Java's text of a number from Rust's shortest scientific form (`d.ddde-5`): plain decimal
 /// between 1e-3 and 1e7, else `d.dddE-5` with at least one digit after the point.
-fn java_shortest(nan: bool, inf: bool, negative: bool, zero: bool, sci: &str, value: f64) -> String {
+fn java_shortest(
+    nan: bool,
+    inf: bool,
+    negative: bool,
+    zero: bool,
+    sci: &str,
+    value: f64,
+) -> String {
     if nan {
         return "NaN".to_owned();
     }
@@ -67,16 +88,25 @@ fn java_shortest(nan: bool, inf: bool, negative: bool, zero: bool, sci: &str, va
         }
     } else {
         let (first, rest) = digits.split_at(1);
-        format!("{sign}{first}.{}E{exp}", if rest.is_empty() { "0" } else { rest })
+        format!(
+            "{sign}{first}.{}E{exp}",
+            if rest.is_empty() { "0" } else { rest }
+        )
     }
 }
 
 /// `UUID.toString`.
 pub fn java_uuid(uuid: u128) -> String {
     let hex = format!("{uuid:032x}");
-    format!("{}-{}-{}-{}-{}", &hex[..8], &hex[8..12], &hex[12..16], &hex[16..20], &hex[20..])
+    format!(
+        "{}-{}-{}-{}-{}",
+        &hex[..8],
+        &hex[8..12],
+        &hex[12..16],
+        &hex[16..20],
+        &hex[20..]
+    )
 }
-
 
 /// The plugin-shaped extension: install it as the level's hooks and call [`Lockstep::begin`].
 #[derive(Debug, Default)]
@@ -111,8 +141,15 @@ impl Lockstep {
 
     /// Appends the record of the current state (record 0 is the setup, taken by the caller).
     pub fn snapshot(&self, world: &dyn BlockWorld) {
-        let mut state = self.state.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-        let State { labels, out, record } = &mut *state;
+        let mut state = self
+            .state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let State {
+            labels,
+            out,
+            record,
+        } = &mut *state;
         dump_world(world, *record, labels, out);
         *record += 1;
     }
@@ -174,8 +211,12 @@ pub fn spawn_like_plugin(
     spawn::add_mob(world, entity, SpawnReason::Command).expect("the spawn was cancelled")
 }
 
-
-fn dump_world(world: &dyn BlockWorld, record: usize, labels: &mut BTreeMap<i32, String>, out: &mut String) {
+fn dump_world(
+    world: &dyn BlockWorld,
+    record: usize,
+    labels: &mut BTreeMap<i32, String>,
+    out: &mut String,
+) {
     use crate::entity::EntityKind;
     use crate::entity::mob::species::Species;
     let context = world.context_ref();
@@ -239,4 +280,3 @@ fn dump_world(world: &dyn BlockWorld, record: usize, labels: &mut BTreeMap<i32, 
         out.push('\n');
     }
 }
-

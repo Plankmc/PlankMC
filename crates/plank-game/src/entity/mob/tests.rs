@@ -770,12 +770,10 @@ fn malformed_leash_is_preserved() {
 /// species now.
 #[test]
 fn other_mobs_stay_static() {
-    let stored = Compound::new()
-        .with("id", "minecraft:mannequin")
-        .with(
-            "Pos",
-            Tag::List(vec![Tag::Double(0.0), Tag::Double(64.0), Tag::Double(0.0)]),
-        );
+    let stored = Compound::new().with("id", "minecraft:mannequin").with(
+        "Pos",
+        Tag::List(vec![Tag::Double(0.0), Tag::Double(64.0), Tag::Double(0.0)]),
+    );
     if let Decoded::Record(entity) = decode_with(&stored, &mut JavaRandom::new(0)) {
         assert!(!matches!(entity.kind, EntityKind::Mob(_)));
     }

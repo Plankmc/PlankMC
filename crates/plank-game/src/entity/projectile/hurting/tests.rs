@@ -323,7 +323,9 @@ fn a_returned_fireball_kills_the_ghast() {
     assert!(!present(&world, id));
     let dead = match &world.context_ref().entities.get(ghast) {
         None => true,
-        Some(entity) => matches!(&entity.kind, EntityKind::Mob(mob) if mob.living.is_dead_or_dying()),
+        Some(entity) => {
+            matches!(&entity.kind, EntityKind::Mob(mob) if mob.living.is_dead_or_dying())
+        }
     };
     assert!(dead, "the returned fireball kills the ghast");
 }

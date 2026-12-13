@@ -556,10 +556,13 @@ impl Player {
             // `internalTeleport` back to the start, then `doCheckFallDamage` of no movement;
             // the move's contact record is dropped (`removeLatestMovementRecording`).
             self.teleport_to(start, target_yaw, target_pitch);
-            self.movement
-                .vitals
-                .fall_moves
-                .push((start, self.pos, was_on_ground, on_ground, false));
+            self.movement.vitals.fall_moves.push((
+                start,
+                self.pos,
+                was_on_ground,
+                on_ground,
+                false,
+            ));
             return;
         }
 

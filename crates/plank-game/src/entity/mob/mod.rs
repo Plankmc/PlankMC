@@ -168,7 +168,11 @@ pub(crate) fn sync_sleep_data(
 ) {
     use crate::entity::data::{DataValue, index};
     if let Some(slot) = index(type_id, "DATA_POSE") {
-        let id = if bed.is_some() { POSE_SLEEPING } else { POSE_STANDING };
+        let id = if bed.is_some() {
+            POSE_SLEEPING
+        } else {
+            POSE_STANDING
+        };
         if id != POSE_STANDING || data.get(slot).is_some() {
             data.set(slot, DataValue::Int(id));
         }

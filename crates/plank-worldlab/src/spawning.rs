@@ -1415,7 +1415,10 @@ pub fn run_spawning(options: &SpawningOptions, known: &KnownDifferences) -> Resu
     let (fingerprint, build) = (shard::fingerprint(scenario), shard::build_id());
     let pace = match (options.pace, scenario.sprint_blocker()) {
         (Pace::Sprint, Some(why)) => {
-            println!("[spawning] {}: runs in real time, it cannot sprint: {why}", scenario.name);
+            println!(
+                "[spawning] {}: runs in real time, it cannot sprint: {why}",
+                scenario.name
+            );
             Pace::Realtime
         }
         (pace, _) => pace,
@@ -1431,8 +1434,10 @@ pub fn run_spawning(options: &SpawningOptions, known: &KnownDifferences) -> Resu
                 scenario.name
             );
             let began = Instant::now();
-            let data = run_side(server, scenario, &plan, &out, &plank_bin, seconds, pace, &runtime)
-                .with_context(|| format!("run {run} on {label}"))?;
+            let data = run_side(
+                server, scenario, &plan, &out, &plank_bin, seconds, pace, &runtime,
+            )
+            .with_context(|| format!("run {run} on {label}"))?;
             report.stages.push(StageInfo {
                 name: format!("{label} run {run}"),
                 seconds: began.elapsed().as_secs_f64(),
@@ -1576,13 +1581,18 @@ fn run_side(
         &running, addr, &mut rcon, scenario, plan, &run_dir, seconds, pace, runtime,
     );
     running.stop(Some(&mut rcon));
-    result.map_err(|e| match (server, std::fs::read_to_string(run_dir.join("plank/stdout.log"))) {
-        (Server::Plank, Ok(log)) if !log.is_empty() => {
-            let tail: Vec<&str> = log.lines().rev().take(80).collect();
-            let tail: Vec<&str> = tail.into_iter().rev().collect();
-            e.context(format!("server log tail:\n{}", tail.join("\n")))
+    result.map_err(|e| {
+        match (
+            server,
+            std::fs::read_to_string(run_dir.join("plank/stdout.log")),
+        ) {
+            (Server::Plank, Ok(log)) if !log.is_empty() => {
+                let tail: Vec<&str> = log.lines().rev().take(80).collect();
+                let tail: Vec<&str> = tail.into_iter().rev().collect();
+                e.context(format!("server log tail:\n{}", tail.join("\n")))
+            }
+            _ => e,
         }
-        _ => e,
     })
 }
 
@@ -1655,7 +1665,11 @@ fn measure(
     if sprint {
         // From here the game only runs inside a sprint, so a snapshot is of one exact tick.
         let reply = rcon.command("tick freeze")?;
-        ensure!(!refused(&reply), "`tick freeze` answered `{}`", reply.trim());
+        ensure!(
+            !refused(&reply),
+            "`tick freeze` answered `{}`",
+            reply.trim()
+        );
         data.sprinted = true;
     }
     let g0 = game_time(rcon)?;

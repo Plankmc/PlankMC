@@ -242,7 +242,10 @@ pub struct Function {
 }
 
 /// The kinds of functions block tables use.
-#[allow(clippy::large_enum_variant, reason = "decoded once per table; boxing would add an indirection per roll")]
+#[allow(
+    clippy::large_enum_variant,
+    reason = "decoded once per table; boxing would add an indirection per roll"
+)]
 #[derive(Debug, Clone, PartialEq)]
 pub enum FunctionKind {
     /// `set_count`.
@@ -869,7 +872,9 @@ impl Decoder<'_> {
             ),
             "minecraft:set_damage" => (
                 FunctionKind::SetDamage {
-                    damage: float_provider(object.get("damage").ok_or("set_damage without damage")?)?,
+                    damage: float_provider(
+                        object.get("damage").ok_or("set_damage without damage")?,
+                    )?,
                     add: object.get("add").and_then(Value::as_bool).unwrap_or(false),
                 },
                 &["damage", "add"],
@@ -890,7 +895,9 @@ impl Decoder<'_> {
             }
             "minecraft:set_instrument" => {
                 let options = match id_set(
-                    object.get("options").ok_or("set_instrument without options")?,
+                    object
+                        .get("options")
+                        .ok_or("set_instrument without options")?,
                     "minecraft:instrument",
                 )? {
                     IdSet::Tag(tag) => tag.ids.to_vec(),

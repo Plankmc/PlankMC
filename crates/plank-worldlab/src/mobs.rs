@@ -1454,7 +1454,10 @@ pub fn run_mobs(options: &MobsOptions, known: &KnownDifferences) -> Result<RunRe
     let (fingerprint, build) = (shard::fingerprint(scenario), shard::build_id());
     let pace = match (options.pace, scenario.sprint_blocker()) {
         (Pace::Sprint, Some(why)) => {
-            println!("[mobs] {}: runs in real time, it cannot sprint: {why}", scenario.name);
+            println!(
+                "[mobs] {}: runs in real time, it cannot sprint: {why}",
+                scenario.name
+            );
             Pace::Realtime
         }
         (pace, _) => pace,
@@ -1470,8 +1473,15 @@ pub fn run_mobs(options: &MobsOptions, known: &KnownDifferences) -> Result<RunRe
                 scenario.name
             );
             let started = Instant::now();
-            let data = run_side(kind, scenario, seconds, options.view_distance, pace, &runtime)
-                .with_context(|| format!("run {run} on {label}"))?;
+            let data = run_side(
+                kind,
+                scenario,
+                seconds,
+                options.view_distance,
+                pace,
+                &runtime,
+            )
+            .with_context(|| format!("run {run} on {label}"))?;
             report.stages.push(StageInfo {
                 name: format!("{label} run {run}"),
                 seconds: started.elapsed().as_secs_f64(),
@@ -1689,7 +1699,10 @@ async fn sprint_to(
         if now >= target {
             break;
         }
-        ensure!(Instant::now() < deadline, "`{command}` did not finish in time (game time {now})");
+        ensure!(
+            Instant::now() < deadline,
+            "`{command}` did not finish in time (game time {now})"
+        );
     }
     // Frozen again once the game time stops: the snapshot must see no more ticks.
     loop {
@@ -2225,7 +2238,11 @@ async fn drive(
     if sprint {
         // From here the game only runs inside a sprint, so a snapshot is of one exact tick.
         let reply = crew.rcon("tick freeze").await?;
-        ensure!(!refused(&reply), "`tick freeze` on {label} answered `{}`", reply.trim());
+        ensure!(
+            !refused(&reply),
+            "`tick freeze` on {label} answered `{}`",
+            reply.trim()
+        );
         data.sprinted = true;
     }
     let g0 = game(crew.rcon("time query gametime").await?)?;

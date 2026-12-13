@@ -387,7 +387,11 @@ fn steer(cx: &mut PhaseCx<'_>, phases: &super::phases::PhaseStates, target: Vec3
     } else {
         body.motion
     };
-    body.pos = Vec3::new(body.pos.x + delta.x, body.pos.y + delta.y, body.pos.z + delta.z);
+    body.pos = Vec3::new(
+        body.pos.x + delta.x,
+        body.pos.y + delta.y,
+        body.pos.z + delta.z,
+    );
     let actual = normalize(body.motion);
     let slide = 0.8 + 0.15 * (actual.x * dir.x + actual.y * dir.y + actual.z * dir.z + 1.0) / 2.0;
     body.motion = Vec3::new(

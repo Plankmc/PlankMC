@@ -1088,7 +1088,11 @@ fn plank_tps_reports_the_tick_windows_to_operators_only() {
         clear(&alpha);
     }
     command(&mut state, 3, "plank tps");
-    assert!(lines(&charlie).iter().all(|l| l.starts_with("Unknown")), "{:?}", lines(&charlie));
+    assert!(
+        lines(&charlie).iter().all(|l| l.starts_with("Unknown")),
+        "{:?}",
+        lines(&charlie)
+    );
     let reply = rcon(&mut state, "plank tps");
     assert!(reply.contains("TPS from last 1m, 5m, 15m: 20.0"), "{reply}");
 }

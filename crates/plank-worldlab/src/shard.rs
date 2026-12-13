@@ -330,7 +330,9 @@ pub fn decode(text: &str) -> Result<Shard> {
         seconds: get("seconds")?.parse()?,
         view_distance: get("view_distance")?.parse()?,
         build: get("build")?,
-        pace: fields.get("pace").map_or(Ok(Pace::Realtime), |p| Pace::parse(p))?,
+        pace: fields
+            .get("pace")
+            .map_or(Ok(Pace::Realtime), |p| Pace::parse(p))?,
         server: get("server")?,
         run: get("run")?.parse()?,
         wall: get("wall")?.parse()?,

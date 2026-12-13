@@ -567,23 +567,24 @@ fn first_difference_window(paper: &[String], plank: &[String]) -> String {
 /// neighbouring tick, or one entity sent before another, shifts every later line but changes no
 /// entity's own sequence. Shows the record label each side had the line in.
 fn flat_first_difference(paper: &[String], plank: &[String]) -> String {
-    let by_entity = |lines: &[String]| -> std::collections::BTreeMap<String, Vec<(String, String)>> {
-        let mut label = String::new();
-        let mut out: std::collections::BTreeMap<String, Vec<(String, String)>> =
-            std::collections::BTreeMap::new();
-        for l in lines {
-            if l.starts_with('[') {
-                label.clone_from(l);
-            } else if let Some(entity) = l.split_whitespace().nth(1) {
-                let lines = out.entry(entity.to_owned()).or_default();
-                // The same packet again (a resend of the tracker) is not a difference.
-                if lines.last().is_none_or(|(_, last)| last != l) {
-                    lines.push((label.clone(), l.clone()));
+    let by_entity =
+        |lines: &[String]| -> std::collections::BTreeMap<String, Vec<(String, String)>> {
+            let mut label = String::new();
+            let mut out: std::collections::BTreeMap<String, Vec<(String, String)>> =
+                std::collections::BTreeMap::new();
+            for l in lines {
+                if l.starts_with('[') {
+                    label.clone_from(l);
+                } else if let Some(entity) = l.split_whitespace().nth(1) {
+                    let lines = out.entry(entity.to_owned()).or_default();
+                    // The same packet again (a resend of the tracker) is not a difference.
+                    if lines.last().is_none_or(|(_, last)| last != l) {
+                        lines.push((label.clone(), l.clone()));
+                    }
                 }
             }
-        }
-        out
-    };
+            out
+        };
     let (a, b) = (by_entity(paper), by_entity(plank));
     let mut text: Vec<String> = Vec::new();
     for (entity, left) in &a {
@@ -604,7 +605,11 @@ fn flat_first_difference(paper: &[String], plank: &[String]) -> String {
                 v.get(i)
                     .map_or("(none)".to_owned(), |(label, l)| format!("{label} {l}"))
             };
-            text.push(format!("{i}: Paper {} || Plank {}", show(left), show(right)));
+            text.push(format!(
+                "{i}: Paper {} || Plank {}",
+                show(left),
+                show(right)
+            ));
         }
     }
     for entity in b.keys().filter(|k| !a.contains_key(*k)) {

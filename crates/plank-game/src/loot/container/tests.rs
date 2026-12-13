@@ -242,7 +242,13 @@ fn a_container_that_is_not_randomizable_keeps_its_key() {
         .nbt
         .insert(LOOT_TABLE, "minecraft:chests/simple_dungeon");
     assert!(!unpack_block_entity(&mut world, pos, None));
-    assert!(world.block_entity(pos).unwrap().nbt.contains_key(LOOT_TABLE));
+    assert!(
+        world
+            .block_entity(pos)
+            .unwrap()
+            .nbt
+            .contains_key(LOOT_TABLE)
+    );
 }
 
 #[test]

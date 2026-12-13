@@ -1040,7 +1040,11 @@ fn travel_in_a_climbable_block_resets_the_fall_distance() {
         let mut rig = Rig::new();
         let at = rig.offset(0.0, 4.0, 0.0);
         rig.move_to(at, 0);
-        let feet = BlockPos::new(at.x.floor() as i32, at.y.floor() as i32, at.z.floor() as i32);
+        let feet = BlockPos::new(
+            at.x.floor() as i32,
+            at.y.floor() as i32,
+            at.z.floor() as i32,
+        );
         rig.set_block(feet, block);
         rig.player().living.fall_distance = 2.5;
         rig.state.players_server_travel();

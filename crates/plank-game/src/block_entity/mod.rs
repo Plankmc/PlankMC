@@ -672,10 +672,9 @@ pub fn ensure(world: &mut dyn BlockWorld, pos: BlockPos) -> Option<u64> {
     let expected = expected?;
     // `RandomizableContainer`: reading a container's contents rolls its pending loot table
     // first (every access but a player's opening, which unpacks with the player).
-    if world
-        .block_entity(pos)
-        .is_some_and(|e| e.kind == expected && e.nbt.contains_key(crate::loot::container::LOOT_TABLE))
-    {
+    if world.block_entity(pos).is_some_and(|e| {
+        e.kind == expected && e.nbt.contains_key(crate::loot::container::LOOT_TABLE)
+    }) {
         crate::loot::container::unpack_block_entity(world, pos, None);
     }
     let entity = world.block_entity(pos).filter(|e| e.kind == expected)?;

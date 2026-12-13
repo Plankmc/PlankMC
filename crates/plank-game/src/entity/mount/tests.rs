@@ -571,7 +571,10 @@ fn mounting_teleports_the_rider_client_once() {
     let (mut world, mut players) = riding_world();
     let chicken = world.add_mob("minecraft:chicken", AT);
     assert!(!mount_player(&mut world, &mut players, PLAYER, 9999));
-    assert!(players.teleported.is_empty(), "a refused mount sends nothing");
+    assert!(
+        players.teleported.is_empty(),
+        "a refused mount sends nothing"
+    );
     assert!(mount_player(&mut world, &mut players, PLAYER, chicken));
     assert_eq!(players.teleported, vec![PLAYER]);
     assert!(!mount_player(&mut world, &mut players, PLAYER, chicken));
@@ -918,7 +921,10 @@ fn a_player_sits_at_the_passenger_attachment_of_each_mount() {
     ] {
         let (mut world, mut players) = riding_world();
         let vehicle = world.add_mob(kind, AT);
-        assert!(mount_player(&mut world, &mut players, PLAYER, vehicle), "{kind}");
+        assert!(
+            mount_player(&mut world, &mut players, PLAYER, vehicle),
+            "{kind}"
+        );
         let ridden = entity(&world, vehicle).base.clone();
         let feet = players.inner.get(PLAYER).unwrap().facts.feet;
         let z: f32 = if kind == "minecraft:llama" { -0.3 } else { 0.0 };
