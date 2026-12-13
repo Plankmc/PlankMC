@@ -713,6 +713,10 @@ impl ServerState {
     /// First, Paper's `MinecraftServer.currentTick` for the activation range (D7, EA): the
     /// store's server tick is this tick's count, frozen ticks included, with the server's
     /// simulation distance.
+    #[allow(
+        clippy::too_many_lines,
+        reason = "one vanilla tracker pass, in its order, plus the framed maps"
+    )]
     pub(super) fn tick_entity_trackers(&mut self) {
         let activation = &mut self.block_changes.context.entities.activation;
         activation.set_server_tick(i64::try_from(self.tick_count).unwrap_or(i64::MAX));
@@ -738,6 +742,9 @@ impl ServerState {
         }
         // Paper's order: the tracked entities in tracker order, then the ones loaded since
         // (they join the tracker list at the end, in id order).
+        // Framed maps on their 10-tick period, ticked after the loop (they need the whole
+        // server state): the map stack, the frame's block, marker rotation and entity id.
+        let mut frame_map_ticks: Vec<(ItemStack, BlockPos, i32, i32)> = Vec::new();
         let tracked_ids = &self.entities.store_tracked;
         let ids: Vec<i32> = tracked_ids
             .iter()
@@ -772,6 +779,26 @@ impl ServerState {
             }
             dirty.sort_by_key(|item| item.index);
             extras.dirty_data = (!dirty.is_empty()).then_some(dirty);
+            // `ServerEntity.sendChanges`: a frame's map updates every 10 ticks for every
+            // player of the level (`MapItemSavedData.tickCarriedBy` with the frame).
+            if self.tracking.frame_map_due(id)
+                && let EntityKind::Static(stored) = &entity.kind
+                && stored
+                    .kind()
+                    .is_some_and(plank_game::entity::static_entity::StaticKind::is_item_frame)
+            {
+                let stack = stored.frame_item();
+                if stack.has(plank_items::ComponentType::MAP_ID)
+                    && let (Some(pos), Some(facing)) = (stored.block_pos(), stored.facing())
+                {
+                    frame_map_ticks.push((
+                        stack,
+                        pos,
+                        super::map::frame_marker_rotation(facing),
+                        id,
+                    ));
+                }
+            }
             // M11a: a mob's attributes to sync go out with an update that runs.
             let dirty_attributes = mob_view::take_dirty_attributes(entity);
             extras.dirty_attributes = dirty_attributes.as_ref().map(|(packet, _)| packet.clone());
@@ -800,6 +827,16 @@ impl ServerState {
                 && let Some(entity) = self.block_changes.context.entities.get_mut(id)
             {
                 mob_view::keep_dirty_attributes(entity, &names);
+            }
+        }
+        if !frame_map_ticks.is_empty() {
+            let mut connections: Vec<plank_ports::ConnectionId> =
+                self.players.keys().copied().collect();
+            connections.sort_unstable();
+            for (stack, pos, rotation, entity_id) in frame_map_ticks {
+                for connection in &connections {
+                    self.map_ticked_in_frame(*connection, &stack, pos, rotation, entity_id);
+                }
             }
         }
     }

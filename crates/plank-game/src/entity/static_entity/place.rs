@@ -1,8 +1,8 @@
 //! Placing static entities from items (v1.0): `HangingEntityItem` (item frames, glow item
 //! frames, paintings) and `ArmorStandItem`.
 //!
-//! * A painting item needs a horizontal face (a frame any); the entity hangs in the block in front of
-//!   it ([`hanging::Spec`]). A painting takes the placeable variant of the largest area that
+//! * A painting or frame item needs a horizontal face (`mayPlace`); the entity hangs in the
+//!   block in front of it ([`hanging::Spec`]). A painting takes the placeable variant of the largest area that
 //!   fits (the candidates in the tag's order, one of the equals drawn at random); none fitting
 //!   consumes the click, as does an entity that cannot stay. The item's name goes onto the
 //!   entity.
@@ -60,10 +60,10 @@ fn use_hanging(
 ) -> UseOutcome {
     let direction = hit.face as i32;
     let block = relative(hit.pos, hit.face);
-    // A painting needs a wall; a frame also hangs on floors and ceilings. Neither goes outside
-    // the build height.
+    // `HangingEntityItem.mayPlace`: paintings and frames need a horizontal face (not the
+    // floor or ceiling), and the entity must be inside the build height.
     let outside = block.y < world.min_y() || block.y >= world.min_y() + world.height();
-    if (name == "minecraft:painting" && !hanging::is_horizontal(direction)) || outside {
+    if !hanging::is_horizontal(direction) || outside {
         return UseOutcome::of(InteractionResult::Fail);
     }
     let (kind, entity_name) = match name {

@@ -205,6 +205,19 @@ impl MapWorld for LevelMapWorld<'_> {
     }
 }
 
+/// The rotation a frame's map marker uses (`Direction.get2DDataValue() * 90`), from the 3D
+/// direction value stored on the frame.
+pub(crate) fn frame_marker_rotation(facing: i32) -> i32 {
+    let two_d = match facing {
+        2 => 2,  // north
+        3 => 0,  // south
+        4 => 1,  // west
+        5 => 3,  // east
+        _ => -1, // vertical: no 2D data value
+    };
+    two_d * 90
+}
+
 /// The in-chunk coordinate of a block coordinate (0..=15).
 fn local(value: i32) -> usize {
     usize::try_from(value & 15).unwrap_or(0)
@@ -686,8 +699,25 @@ impl ServerState {
         }
     }
 
+    /// The map id and block of the map an item frame holds, if any.
+    pub(crate) fn frame_map_id(&self, entity_id: i32) -> Option<(MapId, BlockPos)> {
+        let entity = self.block_changes.context.entities.get(entity_id)?;
+        let plank_game::entity::EntityKind::Static(stored) = &entity.kind else {
+            return None;
+        };
+        if !stored
+            .kind()
+            .is_some_and(plank_game::entity::static_entity::StaticKind::is_item_frame)
+        {
+            return None;
+        }
+        match stored.frame_item().get(ComponentType::MAP_ID) {
+            Some(ComponentValue::Int(id)) => Some((*id, stored.block_pos()?)),
+            _ => None,
+        }
+    }
+
     /// The hook for the item frame code: a map removed from a frame stops tracking it.
-    #[allow(dead_code, reason = "the item frame code (v1/statics) calls it")]
     pub(crate) fn map_removed_from_frame(&mut self, id: MapId, pos: BlockPos, entity_id: i32) {
         if let Some(entry) = self.world.maps.get_mut(id) {
             entry

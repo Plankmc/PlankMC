@@ -233,6 +233,50 @@ pub(crate) fn packet_line(
                 passengers.join(", ")
             )
         }),
+        cb::MAP_ITEM_DATA => {
+            decode::<plank_protocol::packets::play::MapItemData>(body).map(|map| {
+                let mut out = format!("map scale {} locked {}", map.scale, map.locked);
+                if let Some(decorations) = &map.decorations {
+                    let mut decoded: Vec<String> = decorations
+                        .iter()
+                        .map(|d| {
+                            let name = d
+                                .name
+                                .as_ref()
+                                .map_or_else(String::new, |n| format!(" {n:?}"));
+                            format!("d{}@{},{}:{}{name}", d.kind, d.x, d.y, d.rot)
+                        })
+                        .collect();
+                    // The decoration list is an ordered map of the server; compare it as a set.
+                    decoded.sort();
+                    out.push_str(&format!(" decorations [{}]", decoded.join(", ")));
+                }
+                if let Some(patch) = &map.patch {
+                    // FNV-1a of the colours plus their histogram: compact, and a mismatch shows
+                    // which pixels changed by colour.
+                    let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
+                    let mut counts: BTreeMap<u8, usize> = BTreeMap::new();
+                    for byte in &patch.colors {
+                        hash ^= u64::from(*byte);
+                        hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
+                        *counts.entry(*byte).or_default() += 1;
+                    }
+                    let palette: Vec<String> = counts
+                        .iter()
+                        .map(|(colour, count)| format!("{colour}:{count}"))
+                        .collect();
+                    out.push_str(&format!(
+                        " patch {},{} {}x{} fnv {hash:016x} palette [{}]",
+                        patch.start_x,
+                        patch.start_y,
+                        patch.width,
+                        patch.height,
+                        palette.join(", ")
+                    ));
+                }
+                out
+            })
+        }
         cb::SET_ENTITY_LINK => decode::<SetEntityLink>(body).map(|link| {
             let dest = if link.dest == 0 {
                 "none".to_owned()

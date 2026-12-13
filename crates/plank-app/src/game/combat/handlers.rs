@@ -643,11 +643,18 @@ impl ServerState {
         let place_hand = if hand == 1 { Hand::Off } else { Hand::Main };
         let facts = self.player_facts();
         if kind == TargetKind::Hanging {
+            // A framed map that leaves the frame (taken out or replaced) drops its marker.
+            let framed = self.frame_map_id(id);
             let used = {
                 let mut world = self.level_blocks().with_players(facts);
                 static_entity::hanging::interact_frame(&mut world, id, player_id, stack)
             };
             self.drain_entity_events();
+            if let Some((map_id, pos)) = framed
+                && self.frame_map_id(id).is_none_or(|(now, _)| now != map_id)
+            {
+                self.map_removed_from_frame(map_id, pos, id);
+            }
             match used {
                 static_entity::hanging::FrameUse::Pass => {}
                 static_entity::hanging::FrameUse::Filled => {
