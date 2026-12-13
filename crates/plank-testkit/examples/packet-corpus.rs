@@ -32,7 +32,8 @@ mod corpus {
         LevelParticles, ParticleOptions, PositionSource, TrailParticle, VibrationParticle,
     };
     use plank_protocol::packets::play::scoreboard::{
-        NumberFormat, ObjectiveMode, RenderType, SetObjective,
+        NumberFormat, ObjectiveMode, RenderType, SetObjective, SetPlayerTeam, SetScore, TeamMode,
+        TeamParameters,
     };
     use plank_protocol::types::{EncodedStack, EncodedStackTemplate, VarInt};
     use plank_protocol::{Encode, Packet, State, encode_packet};
@@ -76,6 +77,8 @@ mod corpus {
         entity_data(&mut corpus)?;
         inventory(&mut corpus)?;
         scoreboards(&mut corpus)?;
+        teams(&mut corpus)?;
+        scores(&mut corpus)?;
         eprintln!(
             "packet corpus: {} packets in {}",
             corpus.packets,
@@ -394,6 +397,80 @@ mod corpus {
                     display_name: shows.then(|| TextComponent::text("Objective")),
                     render_type: shows.then_some(RenderType::Hearts),
                     number_format: format.clone(),
+                })?;
+            }
+        }
+        Ok(())
+    }
+
+    /// Every team mode with every options flag, three colours, players present and absent, and
+    /// each nametag visibility and collision rule.
+    fn teams(corpus: &mut Corpus) -> Result<()> {
+        let parameters = |flags: u8, color: i32, nametag: &str, collision: &str| TeamParameters {
+            display_name: TextComponent::text("Team"),
+            friendly_fire: flags & 1 != 0,
+            see_friendly_invisibles: flags & 2 != 0,
+            nametag_visibility: nametag.to_owned(),
+            collision_rule: collision.to_owned(),
+            color: VarInt(color),
+            prefix: TextComponent::text("["),
+            suffix: TextComponent::text("]"),
+        };
+        for mode in [
+            TeamMode::Add,
+            TeamMode::Remove,
+            TeamMode::Change,
+            TeamMode::Join,
+            TeamMode::Leave,
+        ] {
+            for flags in 0..4u8 {
+                for color in [0, 1, 15] {
+                    corpus.push(&SetPlayerTeam {
+                        team: "team".to_owned(),
+                        mode,
+                        parameters: Some(parameters(flags, color, "always", "always")),
+                        players: Some(vec!["Alpha".to_owned(), "Bravo".to_owned()]),
+                    })?;
+                }
+            }
+            corpus.push(&SetPlayerTeam {
+                team: "team".to_owned(),
+                mode,
+                parameters: None,
+                players: None,
+            })?;
+        }
+        for (nametag, collision) in [
+            ("always", "always"),
+            ("never", "never"),
+            ("hide_for_other_teams", "push_other_teams"),
+            ("hide_for_own_team", "push_own_team"),
+        ] {
+            corpus.push(&SetPlayerTeam {
+                team: "team".to_owned(),
+                mode: TeamMode::Change,
+                parameters: Some(parameters(3, 5, nametag, collision)),
+                players: None,
+            })?;
+        }
+        Ok(())
+    }
+
+    /// Scores with and without a display name, each number format kind, and both reset forms.
+    fn scores(corpus: &mut Corpus) -> Result<()> {
+        for display in [None, Some(TextComponent::text("Seven"))] {
+            for format in [
+                None,
+                Some(NumberFormat::Blank),
+                Some(NumberFormat::Styled(plank_types::text::Style::default())),
+                Some(NumberFormat::Fixed(TextComponent::text("fixed"))),
+            ] {
+                corpus.push(&SetScore {
+                    owner: "Alex".to_owned(),
+                    objective: "objective".to_owned(),
+                    value: VarInt(7),
+                    display_name: display.clone(),
+                    number_format: format,
                 })?;
             }
         }

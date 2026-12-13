@@ -88,7 +88,49 @@ pub fn run(
             .args(reencode.then_some("--reencode")),
     )?;
     ensure!(report.exists(), "the oracle wrote no report");
+    let registry_ids = out_dir.join("registry_ids.txt");
+    if registry_ids.exists() {
+        print_registry_ids(&registry_ids)?;
+    }
     summarize(&report, version, strict)
+}
+
+/// Prints the registry ids the oracle dumped, one line per registry.
+fn print_registry_ids(path: &Path) -> Result<()> {
+    let text = fs::read_to_string(path)?;
+    let mut registries: BTreeMap<String, Vec<(i64, String)>> = BTreeMap::new();
+    for line in text.lines() {
+        let mut parts = line.split('\t');
+        let registry = parts.next().unwrap_or_default().to_owned();
+        let Some(id) = parts.next() else {
+            registries.entry(registry).or_default();
+            continue;
+        };
+        let entry = parts.next().unwrap_or("?");
+        if let Ok(id) = id.parse::<i64>() {
+            registries
+                .entry(registry)
+                .or_default()
+                .push((id, entry.to_owned()));
+        }
+    }
+    for (registry, mut entries) in registries {
+        entries.sort();
+        let list: Vec<String> = entries
+            .into_iter()
+            .map(|(id, key)| format!("{id}={key}"))
+            .collect();
+        writeln!(
+            std::io::stdout(),
+            "registry {registry}: {}",
+            if list.is_empty() {
+                "missing".to_owned()
+            } else {
+                list.join(" ")
+            }
+        )?;
+    }
+    Ok(())
 }
 
 /// Extracts the libraries bundled in the server jar into `<dir>/libraries` once.

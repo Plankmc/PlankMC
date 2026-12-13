@@ -55,6 +55,7 @@ import net.minecraft.network.protocol.game.ClientGamePacketListener;
 import net.minecraft.network.protocol.game.GameProtocols;
 import net.minecraft.network.protocol.login.ClientLoginPacketListener;
 import net.minecraft.network.protocol.login.LoginProtocols;
+import net.minecraft.resources.Identifier;
 import net.minecraft.resources.RegistryDataLoader;
 import net.minecraft.server.Bootstrap;
 import net.minecraft.server.RegistryLayer;
@@ -165,6 +166,7 @@ public final class PacketOracle {
     codecs.add(new StateCodec("login", LoginProtocols.CLIENTBOUND));
     codecs.add(new StateCodec("configuration", ConfigurationProtocols.CLIENTBOUND));
     codecs.add(new StateCodec("play", GameProtocols.CLIENTBOUND_TEMPLATE.bind(RegistryFriendlyByteBuf.decorator(registries))));
+    dumpRegistries(out);
 
     List<Path> files = new ArrayList<>();
     try (var stream = Files.list(in)) {
@@ -227,6 +229,41 @@ public final class PacketOracle {
             Stream.concat(
                 layers.getLayer(RegistryLayer.STATIC).registries(), loaded.registries()))
         .freeze();
+  }
+
+  /**
+   * Writes the ids of the registries whose ordinals Plank hard-codes to `registry_ids.txt`
+   * next to the report, so the oracle settles them against the real jar.
+   */
+  static void dumpRegistries(final Path report) throws Exception {
+    String[] names = {
+      "minecraft:particle_type",
+      "minecraft:slot_display_type",
+      "minecraft:recipe_display_type",
+      "minecraft:entity_data_serializer",
+      "minecraft:command_argument_type",
+      "minecraft:debug_subscription",
+      "minecraft:number_format_type",
+      "minecraft:painting_variant",
+      "minecraft:world_clock"
+    };
+    StringBuilder text = new StringBuilder();
+    for (String name : names) {
+      Registry<?> registry = BuiltInRegistries.REGISTRY.getValue(Identifier.parse(name));
+      if (registry == null) {
+        text.append(name).append("\tmissing\n");
+        continue;
+      }
+      for (var entry : registry.entrySet()) {
+        text.append(name)
+            .append('\t')
+            .append(registry.getId(entry.getValue()))
+            .append('\t')
+            .append(entry.getKey().identifier())
+            .append('\n');
+      }
+    }
+    Files.writeString(report.resolveSibling("registry_ids.txt"), text, StandardCharsets.UTF_8);
   }
 
   /** Reads one tap file, decoding every record. Returns the number of records. */
