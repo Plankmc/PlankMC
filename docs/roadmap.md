@@ -77,8 +77,7 @@ reusing warm Paper containers between tests.
 Details and the Paper behaviour for each item are in [`known-differences.md`](known-differences.md).
 Items marked v1.x there are the post-v1.0 backlog; the main ones are listed here.
 
-- Survival gaps a player notices: no sleeping (beds set the spawn only, the night is not
-  skipped); anvils, enchanting tables, grindstones, stonecutters, smithing tables, looms,
+- Survival gaps a player notices: anvils, enchanting tables, grindstones, stonecutters, smithing tables, looms,
   cartography tables and beacons do not open; item frames, paintings and armor stands cannot be
   placed, broken or posed (they are shown and saved as stored); beacons, conduits and vaults
   do not tick; no maps; fishing is being added on top of v1.0;

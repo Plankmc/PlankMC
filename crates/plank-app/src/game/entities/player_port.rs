@@ -491,6 +491,16 @@ impl GamePlayers<'_> {
         if self.players.get(&connection)?.body_removed() {
             return None;
         }
+        // `LivingEntity.hurt`: a sleeping player wakes (forceful) before the damage. The
+        // level's sleeping status is announced by the next level tick.
+        super::super::player::wake_up_player(
+            self.players,
+            self.tracking,
+            world,
+            connection,
+            true,
+            None,
+        );
         let outcome = self.run_living(world, connection, knockback, |state, ctx| {
             plank_game::living::damage::hurt(state, ctx, source, amount)
         })?;

@@ -146,6 +146,12 @@ pub enum UseReply {
         /// Above the hotbar.
         overlay: bool,
     },
+    /// A bed the user may sleep in: the application starts the sleep at the bed's head `pos`
+    /// (`ServerPlayer.startSleepInBed`'s `super` call, the sleep itself).
+    StartSleep {
+        /// The bed's head.
+        pos: BlockPos,
+    },
 }
 
 /// What a use did.

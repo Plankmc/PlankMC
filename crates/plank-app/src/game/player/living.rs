@@ -554,8 +554,6 @@ impl ServerState {
         for player in self.players.values_mut() {
             tick::common_tick(&mut player.living);
             tick::common_tick_body(&mut player.movement.vitals.body);
-            // M11c1 PH: `ServerPlayer.doTick` awards TIME_SINCE_REST (Plank has no beds yet).
-            player.rest.tick();
         }
     }
 
@@ -575,6 +573,8 @@ impl ServerState {
             {
                 continue;
             }
+            // `Player.tick`'s sleep counter and bed checks, or the rest stat while awake.
+            self.tick_player_sleep(connection);
             // A crossbow that finished loading in this tick's use update shows its
             // `charged_projectiles` to the viewers right after its own loading sound: vanilla's
             // entity tick detects the equipment after the use update, player by player.
@@ -905,6 +905,8 @@ impl ServerState {
         let Some(connection) = self.connection_of(target) else {
             return;
         };
+        // `LivingEntity.hurt`: a sleeping player wakes (forceful) before the damage.
+        self.wake_player(connection, true, true);
         let facts = self.player_facts();
         if let Some((_, events)) = self.with_player_living(connection, &facts, |state, _, ctx| {
             plank_game::living::damage::hurt(state, ctx, source, amount)

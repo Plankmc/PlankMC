@@ -478,6 +478,8 @@ impl ServerState {
                 UseReply::Message { key, overlay } => {
                     self.send_player_message(connection, key, overlay);
                 }
+                // The bed's sleep (M11d CT's state, started here).
+                UseReply::StartSleep { pos } => self.start_sleep(connection, pos),
             }
         }
     }
