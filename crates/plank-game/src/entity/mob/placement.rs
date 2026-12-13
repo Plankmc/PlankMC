@@ -13,7 +13,7 @@ use crate::entity::physics::shapes::CollisionContext;
 use crate::hooks::SpawnReason;
 use crate::loot::random::RandomSource;
 use crate::world::light;
-use crate::world::{BlockWorld, WORLD_BORDER_LIMIT};
+use crate::world::BlockWorld;
 
 /// Vanilla's four spawn placement types.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -299,9 +299,10 @@ pub fn top_position(
     x: i32,
     z: i32,
 ) -> BlockPos {
-    let inside = (-WORLD_BORDER_LIMIT..WORLD_BORDER_LIMIT).contains(&x)
-        && (-WORLD_BORDER_LIMIT..WORLD_BORDER_LIMIT).contains(&z);
-    if !inside {
+    if !world
+        .world_border()
+        .is_within_bounds(f64::from(x), f64::from(z))
+    {
         return BlockPos::new(x, world.context_ref().environment.sea_level + 1, z);
     }
     let Some(chunk) = world.chunk_at(ChunkPos::new(x >> 4, z >> 4)) else {

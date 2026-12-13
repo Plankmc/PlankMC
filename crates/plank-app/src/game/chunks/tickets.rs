@@ -68,6 +68,9 @@ pub(crate) const SPAWN_TICKET_TIMEOUT: i64 = 20;
 /// The radius of the end's `dragon` ticket's square (`addTicketWithRadius(DRAGON, (0, 0), 9)`).
 pub(crate) const DRAGON_TICKET_RADIUS: i32 = 9;
 
+/// The radius of a `forced` ticket's square (ticket level 31: chunks within two are FULL).
+pub(crate) const FORCED_TICKET_RADIUS: i32 = 2;
+
 /// The kinds of timed tickets (B22; M12 Q2).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(in crate::game) enum TimedTicket {
@@ -317,6 +320,80 @@ impl ChunkManager {
         self.timed_centres(TimedTicket::Portal)
     }
 
+    /// The centres of the `forced` chunk tickets, in ascending packed-key order (they
+    /// simulate their chunk like a ticket level 31).
+    pub(super) fn forced_chunk_centres(&self) -> Vec<ChunkPos> {
+        self.forced_chunk_keys()
+    }
+
+    /// The `forced` chunk tickets to save, in ascending packed-key order.
+    pub(in crate::game) fn stored_forced_chunks(&self) -> Vec<ChunkPos> {
+        self.forced_chunk_keys()
+    }
+
+    /// The forced chunks in vanilla's `LongSet` order (ascending packed key: Z major, then X).
+    fn forced_chunk_keys(&self) -> Vec<ChunkPos> {
+        let mut chunks: Vec<ChunkPos> = self.forced_chunks.iter().copied().collect();
+        chunks.sort_unstable_by_key(|pos| pos.pack());
+        chunks
+    }
+
+    /// Whether `/forceload` keeps `pos` forced.
+    pub(in crate::game) fn is_forced_chunk(&self, pos: ChunkPos) -> bool {
+        self.forced_chunks.contains(&pos)
+    }
+
+    /// A stored `forced` ticket comes back at `pos`, keeping its chunk loaded and ticking
+    /// (`activateAllDeactivatedTickets`). Like a ticket at level 31, it references the 5×5
+    /// square around it (radius 2).
+    pub(in crate::game) fn restore_forced_chunk(&mut self, pos: ChunkPos) {
+        if self.forced_chunks.insert(pos) {
+            for chunk in Self::square_of(pos, FORCED_TICKET_RADIUS) {
+                self.add_ref(chunk);
+            }
+        }
+    }
+
+    /// `ServerLevel.setChunkForced` for `pos`: adds or removes a forced ticket. Returns whether
+    /// it changed (the command's tracker counts it). A removed ticket's chunks unload after the
+    /// usual delay.
+    pub(in crate::game) fn set_chunk_forced(&mut self, pos: ChunkPos, forced: bool, now: u64) -> bool {
+        if forced {
+            if !self.forced_chunks.insert(pos) {
+                return false;
+            }
+            for chunk in Self::square_of(pos, FORCED_TICKET_RADIUS) {
+                self.add_ref(chunk);
+            }
+            true
+        } else {
+            if !self.forced_chunks.remove(&pos) {
+                return false;
+            }
+            for chunk in Self::square_of(pos, FORCED_TICKET_RADIUS) {
+                self.remove_ref(chunk, now);
+            }
+            true
+        }
+    }
+
+    /// Issues the loads the `forced` tickets wait for, in ascending packed-key order, within
+    /// the global in-flight cap; positions no longer queued are skipped.
+    fn issue_forced_loads(&mut self, storage: &dyn WorldStorage) -> u32 {
+        let mut issued = 0;
+        for pos in self.forced_chunk_keys() {
+            for chunk in Self::square_of(pos, FORCED_TICKET_RADIUS) {
+                if self.in_flight >= self.tuning.max_in_flight_chunk_loads {
+                    return issued;
+                }
+                if self.issue_load(chunk, storage) {
+                    issued += 1;
+                }
+            }
+        }
+        issued
+    }
+
     /// The ticks left of the `ender_pearl` ticket at `center`, if there is one.
     #[cfg(test)]
     pub(in crate::game) fn pearl_ticket_left(&self, center: ChunkPos) -> Option<i64> {
@@ -349,7 +426,7 @@ impl ChunkManager {
                 }
             }
         }
-        issued + self.issue_probe_loads(storage)
+        issued + self.issue_forced_loads(storage) + self.issue_probe_loads(storage)
     }
 
     /// Issues the load of a `Queued` holder no player's budget pays for; `false` when the
@@ -843,6 +920,39 @@ mod tests {
             h.tick();
         }
         assert!(h.chunks.stored_portal_tickets().is_empty());
+    }
+
+    /// `/forceload`: a forced chunk stays loaded with no player and no timeout, is saved, comes
+    /// back in a fresh manager, and unloads after the delay once removed.
+    #[test]
+    fn forced_chunks_stay_loaded_and_round_trip() {
+        let mut h = Harness::new();
+        let center = ChunkPos::new(12, -9);
+        assert!(h.chunks.set_chunk_forced(center, true, h.now));
+        assert!(!h.chunks.set_chunk_forced(center, true, h.now), "already forced");
+        assert!(h.chunks.is_forced_chunk(center));
+        assert_eq!(h.chunks.forced_chunk_centres(), vec![center]);
+        assert_eq!(h.chunks.stored_forced_chunks(), vec![center]);
+        h.tick_until_ready(center);
+        for _ in 0..200 {
+            h.tick();
+        }
+        assert!(h.ready(center), "no timeout unloads it");
+
+        let mut restored = Harness::new();
+        for pos in h.chunks.stored_forced_chunks() {
+            restored.chunks.restore_forced_chunk(pos);
+        }
+        restored.tick_until_ready(center);
+        assert!(restored.ready(center));
+
+        assert!(h.chunks.set_chunk_forced(center, false, h.now));
+        assert!(!h.chunks.is_forced_chunk(center));
+        let delay = StorageTuning::default().chunk_unload_delay_ticks;
+        for _ in 0..=delay {
+            h.tick();
+        }
+        assert!(!h.ready(center), "removed, then unloaded after the delay");
     }
 
     /// M12 Q2: a `portal` ticket loads its 7×7 square, simulates its centre and the ring

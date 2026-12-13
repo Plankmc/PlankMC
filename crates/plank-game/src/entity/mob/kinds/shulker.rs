@@ -617,7 +617,11 @@ pub fn teleport_somewhere(cx: &mut MobCtx<'_>) -> bool {
         let target = BlockPos::new(old.x + dx, old.y + dy, old.z + dz);
         if target.y <= cx.world.min_y()
             || !is_air(cx.world.state(target))
-            || !crate::fire::portal::forcer::within_border(f64::from(target.x), f64::from(target.z))
+            || !crate::fire::portal::forcer::within_border(
+                &cx.world.world_border(),
+                f64::from(target.x),
+                f64::from(target.z),
+            )
         {
             continue;
         }

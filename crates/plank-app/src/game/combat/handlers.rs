@@ -239,7 +239,7 @@ impl ServerState {
     fn attack_target(&mut self, connection: ConnectionId, target: i32) {
         let Some(target) = self
             .combat_target(target)
-            .filter(|t| within_world_border(t.block_pos))
+            .filter(|t| within_world_border(&self.world.border(), t.block_pos))
         else {
             return;
         };
@@ -505,7 +505,7 @@ impl ServerState {
     ) {
         let Some(target) = self
             .combat_target(target)
-            .filter(|t| within_world_border(t.block_pos))
+            .filter(|t| within_world_border(&self.world.border(), t.block_pos))
         else {
             return;
         };
@@ -995,7 +995,7 @@ impl ServerState {
             Some(id) => {
                 let Some(target) = self
                     .combat_target(id)
-                    .filter(|t| within_world_border(t.block_pos) && t.kind.pickable())
+                    .filter(|t| within_world_border(&self.world.border(), t.block_pos) && t.kind.pickable())
                 else {
                     return;
                 };

@@ -636,7 +636,9 @@ pub fn may_interact(
 ) -> bool {
     match owner {
         None => true,
-        Some(EntityRef::Player(_)) => crate::interaction::use_on::may_interact(protection, pos),
+        Some(EntityRef::Player(_)) => {
+            crate::interaction::use_on::may_interact(protection, &world.world_border(), pos)
+        }
         Some(EntityRef::Stored(_)) => world.context_ref().rules.mob_griefing,
     }
 }

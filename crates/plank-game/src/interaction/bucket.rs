@@ -165,7 +165,7 @@ pub fn use_item_with(
     };
     let pos = hit.pos;
     let may_use = placer.may_build() || can_place_on(stack, world.as_dyn(), pos);
-    if !may_interact(item_use.protection.as_ref(), pos) || !may_use {
+    if !may_interact(item_use.protection.as_ref(), &world.world_border(), pos) || !may_use {
         return Some(UseOutcome::of(InteractionResult::Fail));
     }
     let success = UseOutcome::of(InteractionResult::Success(SwingSource::Client));
@@ -315,7 +315,7 @@ fn use_sulfur_bucket(
     };
     let pos = hit.pos;
     let may_use = placer.may_build() || can_place_on(stack, world.as_dyn(), pos);
-    if !may_interact(item_use.protection.as_ref(), pos) || !may_use {
+    if !may_interact(item_use.protection.as_ref(), &world.world_border(), pos) || !may_use {
         return UseOutcome::of(InteractionResult::Fail);
     }
     let target = relative(pos, hit.face);
@@ -1300,8 +1300,9 @@ mod tests {
         let outcome = use_bucket(&mut world, &survival(), &mut stack, &mut item_use).unwrap();
         assert_eq!(outcome.result, SUCCESS);
         // The world border refuses too.
-        assert!(may_interact(None, p(0, 0, 0)));
-        assert!(!may_interact(None, p(30_000_000, 0, 0)));
+        let border = crate::world::WorldBorder::new();
+        assert!(may_interact(None, &border, p(0, 0, 0)));
+        assert!(!may_interact(None, &border, p(30_000_000, 0, 0)));
         // Adventure players need a matching `can_place_on`.
         let mut world = floor();
         let mut stack = item("water_bucket", 1);

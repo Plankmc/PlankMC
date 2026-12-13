@@ -11,7 +11,8 @@ use plank_ports::NameAndId;
 use plank_protocol::Packet;
 use plank_protocol::packets::play::command::{ChatCommand, CommandNodeKind, Commands};
 use plank_protocol::packets::play::{
-    ChangeDifficulty, EntityEvent, Serverbound, SetDefaultSpawnPosition, SetTime, SystemChat,
+    ChangeDifficulty, EntityEvent, Serverbound, SetBorderCenter, SetBorderLerpSize, SetBorderSize,
+    SetBorderWarningDelay, SetBorderWarningDistance, SetDefaultSpawnPosition, SetTime, SystemChat,
     TickingState, TickingStep,
 };
 use plank_protocol::types::BoundedString;
@@ -917,4 +918,75 @@ fn time_suggests_markers_and_timelines_of_the_clock() {
     assert!(!suggest("time of minecraft:the_end query ").contains(&"minecraft:day".to_owned()));
     assert_eq!(suggest("tick rate "), ["20"]);
     assert_eq!(suggest("tick sprint "), ["1d", "3d", "60s", "stop"]);
+}
+
+// --- worldborder ------------------------------------------------------------------------------
+
+#[test]
+fn worldborder_changes_the_border_and_tells_its_players() {
+    let (mut state, alpha, bravo) = two_ops();
+    command(&mut state, 1, "worldborder get");
+    command(&mut state, 1, "worldborder set 100");
+    command(&mut state, 1, "worldborder center 10 -5");
+    command(&mut state, 1, "worldborder add 20 100");
+    command(&mut state, 1, "worldborder warning distance 12");
+    command(&mut state, 1, "worldborder warning time 200");
+    command(&mut state, 1, "worldborder damage amount 0.5");
+    command(&mut state, 1, "worldborder damage buffer 2");
+    let border = state.world.border();
+    // `vec2` centres integral absolute values on the block.
+    assert_eq!((border.center_x(), border.center_z()), (10.5, -4.5));
+    assert_eq!(border.lerp_target(), 120.0);
+    assert_eq!(border.lerp_time(), 100);
+    assert_eq!(border.warning_blocks(), 12);
+    assert_eq!(border.warning_time(), 200);
+    assert_eq!(border.damage_per_block(), 0.5);
+    assert_eq!(border.safe_zone(), 2.0);
+    assert_eq!(
+        lines(&alpha),
+        [
+            "The world border is currently 59999968 block(s) wide",
+            "Set the world border to 100.0 block(s) wide",
+            "Set the center of the world border to 10.50, -4.50",
+            "Growing the world border to 120.0 block(s) wide over 5.00 second(s)",
+            "Set the world border warning distance to 12 block(s)",
+            "Set the world border warning time to 10.00 second(s)",
+            "Set the world border damage to 0.50 per block each second",
+            "Set the world border damage buffer to 2.00 block(s)",
+        ]
+    );
+    let _ = &bravo;
+    assert_eq!(sent::<SetBorderSize>(&bravo).len(), 1);
+    assert_eq!(sent::<SetBorderCenter>(&bravo).len(), 1);
+    let lerp = &sent::<SetBorderLerpSize>(&bravo)[0];
+    assert_eq!((lerp.old_size, lerp.new_size, lerp.lerp_time.0), (100.0, 120.0, 100));
+    assert_eq!(sent::<SetBorderWarningDelay>(&bravo)[0].warning_delay.0, 200);
+    assert_eq!(sent::<SetBorderWarningDistance>(&bravo)[0].warning_blocks.0, 12);
+}
+
+// --- forceload --------------------------------------------------------------------------------
+
+#[test]
+fn forceload_marks_queries_and_unmarks_chunks() {
+    let (mut state, alpha, _bravo) = two_ops();
+    let chunk = plank_types::ChunkPos::new(0, 0);
+    command(&mut state, 1, "forceload add 0 0");
+    assert!(state.world.chunks.is_forced_chunk(chunk));
+    command(&mut state, 1, "forceload query 0 0");
+    command(&mut state, 1, "forceload add 0 0");
+    command(&mut state, 1, "forceload query");
+    command(&mut state, 1, "forceload remove 0 0");
+    command(&mut state, 1, "forceload query 0 0");
+    assert!(!state.world.chunks.is_forced_chunk(chunk));
+    assert_eq!(
+        lines(&alpha),
+        [
+            "Marked chunk [0, 0] in minecraft:overworld to be force loaded",
+            "Chunk at [0, 0] in minecraft:overworld is marked for force loading",
+            "No chunks were marked for force loading",
+            "A force loaded chunk was found in minecraft:overworld at: [0, 0]",
+            "Unmarked chunk [0, 0] in minecraft:overworld for force loading",
+            "Chunk at [0, 0] in minecraft:overworld is not marked for force loading",
+        ]
+    );
 }

@@ -18,6 +18,7 @@ pub(crate) mod effect;
 mod execute;
 mod experience;
 mod fill;
+mod forceload;
 mod gamemode;
 mod gamerule;
 pub(crate) mod give;
@@ -50,6 +51,7 @@ mod transfer;
 mod version;
 mod weather;
 mod whitelist;
+mod worldborder;
 
 /// Registers every built-in command. Keep vanilla's registration order: it is the order of
 /// the root's children in the `commands` packet and in `help`.
@@ -66,6 +68,7 @@ pub fn register_all(registry: &mut CommandRegistry) {
     me::register(registry);
     experience::register(registry);
     fill::register(registry);
+    forceload::register(registry);
     gamemode::register(registry);
     gamerule::register(registry);
     give::register(registry);
@@ -88,6 +91,7 @@ pub fn register_all(registry: &mut CommandRegistry) {
     time::register(registry);
     title::register(registry);
     weather::register(registry);
+    worldborder::register(registry);
     // Dedicated server only (`commandSelection.includeDedicated`).
     ban_ip::register(registry);
     banlist::register(registry);

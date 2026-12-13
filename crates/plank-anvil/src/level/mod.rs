@@ -35,8 +35,10 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use plank_nbt::Compound;
 use plank_ports::{
-    LevelData, LevelId, LevelSave, SpawnPoint, StoredGenerator, StoredPortalTicket, WorldInfo,
+    BorderSettings, LevelData, LevelId, LevelSave, SpawnPoint, StoredGenerator,
+    StoredPortalTicket, WorldInfo,
 };
+use plank_types::ChunkPos;
 use tracing::warn;
 use uuid::Uuid;
 
@@ -85,6 +87,8 @@ pub(crate) struct LevelDocuments {
     weather_saved: bool,
     /// The overworld's `chunk_tickets` document (M12 Q3).
     chunk_tickets: TicketsDocument,
+    /// The overworld's `world_border` document.
+    border: BorderDocument,
     /// The overworld's `raids` document (M11e).
     raids: RaidsDocument,
     /// The documents of every level other than the overworld, in level order.
@@ -167,37 +171,98 @@ impl RaidsDocument {
     }
 }
 
+/// A level's `world_border` document and where it lives: written once a save carried the
+/// border (`None` inside: refused or unreadable, never written).
+#[derive(Debug, Clone, PartialEq)]
+struct BorderDocument {
+    document: Option<Compound>,
+    path: PathBuf,
+    /// The border as stored (or as last written), so an unchanged border writes nothing
+    /// (vanilla saves its `SavedData` only when dirty).
+    stored: BorderSettings,
+    /// Whether a save has carried the border this session.
+    saved: bool,
+}
+
+impl BorderDocument {
+    /// Keeps the document read at `path` (`found`) and its border values.
+    fn read(path: PathBuf, found: SavedDoc) -> (Self, BorderSettings) {
+        let border = saved_data::read_border(found.data());
+        (
+            Self {
+                document: writable(found),
+                path,
+                stored: border,
+                saved: false,
+            },
+            border,
+        )
+    }
+
+    /// Merges the save's border, when it carries it and changed.
+    fn apply_save(&mut self, save: &LevelSave) {
+        if let (Some(border), Some(document)) = (save.border, &mut self.document)
+            && border != self.stored
+        {
+            document.insert("DataVersion", DATA_VERSION);
+            saved_data::write_border(document.compound_entry("data"), &border);
+            self.stored = border;
+            self.saved = true;
+        }
+    }
+
+    /// Writes the document once a save carried the border.
+    fn write(&self) -> Result<(), NbtFileError> {
+        match &self.document {
+            Some(document) if self.saved => write_saved_data(&self.path, document),
+            _ => Ok(()),
+        }
+    }
+}
+
 impl TicketsDocument {
-    /// Reads `level`'s `chunk_tickets` and the `portal` tickets it holds.
+    /// Reads `level`'s `chunk_tickets` and the `portal` and `forced` tickets it holds.
     fn read(
         paths: &WorldPaths,
         level: LevelId,
-    ) -> Result<(Self, Vec<StoredPortalTicket>), OpenError> {
+    ) -> Result<(Self, Vec<StoredPortalTicket>, Vec<ChunkPos>), OpenError> {
         let path = saved_data::data_file(paths, DataScope::Dimension(level), CHUNK_TICKETS)?;
         let found = SavedDoc::read(&path, CHUNK_TICKETS);
         found.warn_if_ignored(&path);
-        let stored = found
-            .data()
-            .map_or_else(Vec::new, saved_data::read_portal_tickets);
+        let (stored, forced) = found.data().map_or_else(
+            || (Vec::new(), Vec::new()),
+            |data| {
+                (
+                    saved_data::read_portal_tickets(data),
+                    saved_data::read_forced_chunks(data),
+                )
+            },
+        );
         let document = Self {
             document: writable(found),
             path,
             saved: false,
         };
-        Ok((document, stored))
+        Ok((document, stored, forced))
     }
 
-    /// Merges the save's `portal` tickets, when it carries them.
+    /// Merges the save's `portal` and `forced` tickets, when it carries them.
     fn apply_save(&mut self, save: &LevelSave) {
-        if let (Some(tickets), Some(document)) = (&save.portal_tickets, &mut self.document) {
-            // Vanilla saves a `chunk_tickets` document only once its tickets changed, so a
-            // level that never held a ticket gets no file.
-            let before = document.compound("data").cloned().unwrap_or_default();
+        let Some(document) = &mut self.document else {
+            return;
+        };
+        // Vanilla saves a `chunk_tickets` document only once its tickets changed, so a
+        // level that never held a ticket gets no file.
+        let before = document.compound("data").cloned().unwrap_or_default();
+        if let Some(tickets) = &save.portal_tickets {
             saved_data::write_portal_tickets(document.compound_entry("data"), tickets);
-            if *document.compound_entry("data") != before {
-                document.insert("DataVersion", DATA_VERSION);
-                self.saved = true;
-            }
+        }
+        if let Some(forced) = &save.forced_chunks {
+            saved_data::write_forced_chunks(document.compound_entry("data"), forced);
+        }
+        if *document.compound_entry("data") != before {
+            document.insert("DataVersion", DATA_VERSION);
+            self.saved = true;
         }
     }
 
@@ -230,6 +295,8 @@ struct OtherLevelDocuments {
     end_fight: Option<EndFightDocument>,
     /// The level's `chunk_tickets` document (M12 Q3).
     chunk_tickets: TicketsDocument,
+    /// The level's `world_border` document.
+    border: BorderDocument,
     /// The level's `raids` document (M11e).
     raids: RaidsDocument,
 }
@@ -290,6 +357,7 @@ impl LevelDocuments {
         }
         level_dat::apply_save(&mut self.level_dat, save, &self.level_name, now_ms);
         self.chunk_tickets.apply_save(save);
+        self.border.apply_save(save);
         self.raids.apply_save(save);
         if let Some(clocks) = &mut self.world_clocks {
             clocks.insert("DataVersion", DATA_VERSION);
@@ -392,6 +460,7 @@ impl LevelDocuments {
             record(write_saved_data(&self.weather_path, weather));
         }
         record(self.chunk_tickets.write());
+        record(self.border.write());
         record(self.raids.write());
         record(write_level_dat(&self.paths, &self.level_dat));
         first_error.map_or(Ok(()), Err)
@@ -422,6 +491,7 @@ impl OtherLevelDocuments {
         let border_path = saved_data::data_file(paths, scope, WORLD_BORDER)?;
         let border = SavedDoc::read(&border_path, WORLD_BORDER);
         border.warn_if_ignored(&border_path);
+        let (border, stored_border) = BorderDocument::read(border_path, border);
         let level_overrides_path = saved_data::data_file(paths, scope, LEVEL_OVERRIDES)?;
         let overrides = SavedDoc::read(&level_overrides_path, LEVEL_OVERRIDES);
         overrides.warn_if_ignored(&level_overrides_path);
@@ -439,7 +509,7 @@ impl OtherLevelDocuments {
         } else {
             (None, None)
         };
-        let (chunk_tickets, portal_tickets) = TicketsDocument::read(paths, level)?;
+        let (chunk_tickets, portal_tickets, forced_chunks) = TicketsDocument::read(paths, level)?;
         let (raids, stored_raids) = RaidsDocument::read(paths, level)?;
         let documents = Self {
             level,
@@ -450,6 +520,7 @@ impl OtherLevelDocuments {
             saved: false,
             end_fight,
             chunk_tickets,
+            border,
             raids,
         };
         Ok((
@@ -459,8 +530,9 @@ impl OtherLevelDocuments {
                 world_uuid,
                 end_fight: stored_fight,
                 raids: stored_raids,
-                border: saved_data::read_border(border.data()),
+                border: stored_border,
                 portal_tickets,
+                forced_chunks,
             },
         ))
     }
@@ -482,6 +554,7 @@ impl OtherLevelDocuments {
     fn apply_save(&mut self, save: &LevelSave, level_data: &Compound) {
         self.saved = true;
         self.chunk_tickets.apply_save(save);
+        self.border.apply_save(save);
         self.raids.apply_save(save);
         if let (Some(state), Some(fight)) = (&save.end_fight, &mut self.end_fight)
             && let Some(document) = &mut fight.document
@@ -534,6 +607,9 @@ impl OtherLevelDocuments {
             first_error.get_or_insert(error);
         }
         if let Err(error) = self.chunk_tickets.write() {
+            first_error.get_or_insert(error);
+        }
+        if let Err(error) = self.border.write() {
             first_error.get_or_insert(error);
         }
         if let Err(error) = self.raids.write() {
@@ -596,7 +672,8 @@ pub(crate) fn read_level(
     let (_, clocks) = lookup(paths, WORLD_CLOCKS, fallback)?;
     let (_, game_rules) = lookup(paths, GAME_RULES, fallback)?;
     let (_, weather) = lookup(paths, WEATHER, fallback)?;
-    let (_, border) = lookup(paths, WORLD_BORDER, fallback)?;
+    let (border_path, border) = lookup(paths, WORLD_BORDER, fallback)?;
+    let (border, stored_border) = BorderDocument::read(border_path, border);
     let overrides_path = saved_data::overworld_file(paths, LEVEL_OVERRIDES)?;
     let mut overrides = SavedDoc::read(&overrides_path, LEVEL_OVERRIDES);
     overrides.warn_if_ignored(&overrides_path);
@@ -639,7 +716,8 @@ pub(crate) fn read_level(
         }
     }
 
-    let (chunk_tickets, portal_tickets) = TicketsDocument::read(paths, LevelId::OVERWORLD)?;
+    let (chunk_tickets, portal_tickets, forced_chunks) =
+        TicketsDocument::read(paths, LevelId::OVERWORLD)?;
     let (raids, stored_raids) = RaidsDocument::read(paths, LevelId::OVERWORLD)?;
     let override_data = overrides.data();
     let settings = difficulty(override_data, level_data);
@@ -661,8 +739,9 @@ pub(crate) fn read_level(
         difficulty_locked: settings.locked,
         hardcore: settings.hardcore,
         world_uuid,
-        border: saved_data::read_border(border.data()),
+        border: stored_border,
         portal_tickets,
+        forced_chunks,
         raids: stored_raids,
     };
     let documents = LevelDocuments {
@@ -680,6 +759,7 @@ pub(crate) fn read_level(
         weather_path: saved_data::overworld_file(paths, WEATHER)?,
         weather_saved: false,
         chunk_tickets,
+        border,
         raids,
         others,
     };

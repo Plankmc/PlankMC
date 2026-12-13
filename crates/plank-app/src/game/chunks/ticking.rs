@@ -334,7 +334,13 @@ impl ChunkManager {
             .filter(|(connection, _)| simulates(**connection))
             .map(|(_, p)| p.center)
             .collect();
-        let tickets = (self.pearl_ticket_centres(), self.portal_ticket_centres());
+        // Pearls and forced chunks simulate their centre (ticket level 31); portal tickets
+        // their centre and ring (level 30).
+        let mut zero_distance = self.pearl_ticket_centres();
+        zero_distance.extend(self.forced_chunk_centres());
+        zero_distance.sort_unstable_by_key(|pos| pos.pack());
+        zero_distance.dedup();
+        let tickets = (zero_distance, self.portal_ticket_centres());
         let holders = &self.holders;
         self.ticking
             .update_with_tickets(centers, tickets, distance, changed, |pos| {
@@ -621,6 +627,28 @@ mod tests {
         chunks.update_ticking(2, false);
         assert!(chunks.ticking.entity_ticking().is_empty());
         assert!(!chunks.is_block_ticking(ChunkPos::new(3, 0)));
+    }
+
+    /// `/forceload`: a forced chunk is entity ticking (and block ticking) with no player near
+    /// it, and stops once the ticket is removed.
+    #[test]
+    fn forced_chunks_tick_without_players() {
+        let (mut chunks, storage) = manager();
+        let forced = ChunkPos::new(8, 8);
+        // The forced ticket references its 5×5 square; those loads are issued and completed.
+        chunks.restore_forced_chunk(forced);
+        chunks.issue_loads(&storage);
+        for pos in square(forced, 2) {
+            chunks.on_loaded(pos, ChunkLoadResult::Loaded(stored(pos)), 1);
+        }
+        light_all(&mut chunks);
+        chunks.update_ticking(2, true);
+        assert!(chunks.is_entity_ticking(forced));
+        assert!(chunks.is_block_ticking(forced));
+        assert!(chunks.set_chunk_forced(forced, false, 2));
+        chunks.update_ticking(2, true);
+        assert!(!chunks.is_entity_ticking(forced));
+        assert!(!chunks.is_block_ticking(forced));
     }
 
     /// The M11b inhabited-time fixture: the view-distance-2 manager, its 9×9 loaded and lit,

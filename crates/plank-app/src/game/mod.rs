@@ -1296,6 +1296,13 @@ impl ServerState {
         self.tick_rate.tick();
         self.world.ticking = self.tick_rate.view();
         self.tick_world_state();
+        // Every level's world border advances, a moving one towards its target
+        // (vanilla `ServerLevel.tick`: `getWorldBorder().tick()`).
+        for level in self.level_ids() {
+            if let Some(world) = self.level_world_mut(level) {
+                world.chunks.world_border.tick();
+            }
+        }
         let millis =
             u64::try_from(now.duration_since(self.started).as_millis()).unwrap_or(u64::MAX);
 
@@ -1573,6 +1580,13 @@ impl ServerState {
             save.portal_tickets = self
                 .level_world(level)
                 .map(|world| world.chunks.stored_portal_tickets());
+            // The `/forceload` tickets and the level's world border.
+            save.forced_chunks = self
+                .level_world(level)
+                .map(|world| world.chunks.stored_forced_chunks());
+            save.border = self
+                .level_world(level)
+                .map(|world| crate::game::world::border_settings(&world.border()));
             self.storage.save_level(save);
         }
     }

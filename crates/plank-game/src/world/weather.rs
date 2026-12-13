@@ -18,7 +18,7 @@ use plank_world::HeightmapKind;
 
 use super::light::{MAX_LIGHT, block_light, sky_light};
 use super::precipitation::Precipitation;
-use super::{BlockWorld, Direction, WORLD_BORDER_LIMIT, relative};
+use super::{BlockWorld, Direction, relative};
 use crate::environment::{biome_zoom, climate};
 use crate::fluids::state::{fluid_state, is_liquid_block};
 
@@ -30,9 +30,10 @@ const FREEZE_BLOCK_LIGHT: i32 = 10;
 /// while the stored ones are stale); the minimum Y in a chunk that is not loaded; sea level + 1
 /// outside the horizontal world limit.
 pub fn motion_blocking_height(world: &dyn BlockWorld, x: i32, z: i32) -> i32 {
-    let inside = (-WORLD_BORDER_LIMIT..WORLD_BORDER_LIMIT).contains(&x)
-        && (-WORLD_BORDER_LIMIT..WORLD_BORDER_LIMIT).contains(&z);
-    if !inside {
+    if !world
+        .world_border()
+        .is_within_bounds(f64::from(x), f64::from(z))
+    {
         return world.context_ref().environment.sea_level + 1;
     }
     let Some(chunk) = world.chunk_at(ChunkPos::new(x >> 4, z >> 4)) else {

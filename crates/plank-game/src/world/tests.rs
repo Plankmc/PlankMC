@@ -254,7 +254,8 @@ fn bounds_and_unloaded_chunks_refuse_writes() {
     assert!(!world.set_block_default(BlockPos::new(0, 320, 0), stone, UpdateFlags::ALL));
     assert!(!world.set_block_default(BlockPos::new(0, -65, 0), stone, UpdateFlags::ALL));
     assert!(!world.set_block_default(BlockPos::new(30_000_000, 0, 0), stone, UpdateFlags::ALL));
-    assert!(world.set_block_default(BlockPos::new(29_999_999, 0, 0), stone, UpdateFlags::ALL));
+    assert!(!world.set_block_default(BlockPos::new(29_999_984, 0, 0), stone, UpdateFlags::ALL));
+    assert!(world.set_block_default(BlockPos::new(29_999_983, 0, 0), stone, UpdateFlags::ALL));
     world.unload(P.chunk());
     assert!(!world.set_block_default(P, stone, UpdateFlags::ALL));
     assert_eq!(world.state(P), 0);

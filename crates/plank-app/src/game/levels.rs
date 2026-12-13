@@ -297,6 +297,88 @@ impl ServerState {
         self.players.contains_key(&connection) || self.levels.away.contains_key(&connection)
     }
 
+    /// Encodes `packet` once and queues it for every player of `level`, in connection order
+    /// (vanilla's `PlayerList.broadcastAll(packet, dimension)`).
+    pub(crate) fn send_to_level<P: Packet + Encode>(&mut self, level: LevelId, packet: &P) {
+        let bytes = match encode_packet(packet) {
+            Ok(bytes) => Bytes::from(bytes),
+            Err(e) => {
+                warn!("failed to encode {}: {e}", P::NAME);
+                return;
+            }
+        };
+        let mut players: Vec<&mut Player> = self
+            .players
+            .values_mut()
+            .filter(|player| player.level() == level)
+            .chain(
+                self.levels
+                    .away
+                    .values_mut()
+                    .filter(|player| player.level() == level),
+            )
+            .collect();
+        players.sort_unstable_by_key(|player| player.connection_id());
+        for player in players {
+            player.send_bytes(&bytes);
+        }
+    }
+
+    /// Tells the players of `level` about a border change (vanilla's `BorderChangeListener`
+    /// in `PlayerList`).
+    pub(crate) fn broadcast_border(
+        &mut self,
+        level: LevelId,
+        change: plank_game::world::border::BorderChange,
+    ) {
+        use plank_game::world::border::BorderChange;
+        use plank_protocol::packets::play::{
+            SetBorderCenter, SetBorderLerpSize, SetBorderSize, SetBorderWarningDelay,
+            SetBorderWarningDistance,
+        };
+        use plank_protocol::types::VarInt;
+
+        let Some(border) = self.level_world(level).map(World::border) else {
+            return;
+        };
+        match change {
+            BorderChange::Center => self.send_to_level(
+                level,
+                &SetBorderCenter {
+                    center_x: border.center_x(),
+                    center_z: border.center_z(),
+                },
+            ),
+            // The client is given the target, which for a still border is its size.
+            BorderChange::Size => self.send_to_level(
+                level,
+                &SetBorderSize {
+                    size: border.lerp_target(),
+                },
+            ),
+            BorderChange::Lerp => self.send_to_level(
+                level,
+                &SetBorderLerpSize {
+                    old_size: border.size(),
+                    new_size: border.lerp_target(),
+                    lerp_time: plank_protocol::types::VarLong(border.lerp_time()),
+                },
+            ),
+            BorderChange::WarningTime => self.send_to_level(
+                level,
+                &SetBorderWarningDelay {
+                    warning_delay: VarInt(border.warning_time()),
+                },
+            ),
+            BorderChange::WarningBlocks => self.send_to_level(
+                level,
+                &SetBorderWarningDistance {
+                    warning_blocks: VarInt(border.warning_blocks()),
+                },
+            ),
+        }
+    }
+
     /// Encodes `packet` once and queues it for every player of every level, parked or not,
     /// in connection order (server-wide messages such as death messages).
     pub(crate) fn send_to_everyone<P: Packet + Encode>(&mut self, packet: &P) {

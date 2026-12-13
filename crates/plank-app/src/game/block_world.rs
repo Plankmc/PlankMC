@@ -36,7 +36,7 @@ use plank_game::environment::attributes;
 use plank_game::world::events::ChangedBlocks;
 use plank_game::world::flags::DEFAULT_MAX_CHAINED_NEIGHBOR_UPDATES;
 use plank_game::world::{
-    BlockWorld, ContainerViewer, Environment, PlayerFacts, Rules, WorldContext,
+    BlockWorld, ContainerViewer, Environment, PlayerFacts, Rules, WorldBorder, WorldContext,
 };
 use plank_ports::ConnectionId;
 use plank_types::{BlockPos, ChunkPos};
@@ -331,6 +331,10 @@ impl BlockWorld for LevelBlocks<'_> {
 
     fn as_dyn_mut(&mut self) -> &mut dyn BlockWorld {
         self
+    }
+
+    fn world_border(&self) -> WorldBorder {
+        self.chunks.world_border
     }
 
     fn min_y(&self) -> i32 {

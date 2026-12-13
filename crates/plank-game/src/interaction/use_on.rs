@@ -804,8 +804,12 @@ pub struct GiveItem {
 
 /// `ServerLevel.mayInteract(player, pos)`: `pos` is not spawn protected for the player and lies
 /// inside the world border.
-pub fn may_interact(protection: Option<&SpawnProtection>, pos: BlockPos) -> bool {
-    protection.is_none_or(|p| !p.protects(pos)) && within_world_border(pos)
+pub fn may_interact(
+    protection: Option<&SpawnProtection>,
+    border: &crate::world::WorldBorder,
+    pos: BlockPos,
+) -> bool {
+    protection.is_none_or(|p| !p.protects(pos)) && within_world_border(border, pos)
 }
 
 /// [`use_item_with`] with no spawn protection.

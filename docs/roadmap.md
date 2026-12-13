@@ -87,13 +87,12 @@ Items marked v1.x there are the post-v1.0 backlog; the main ones are listed here
   blocks); a sitting cat does not block a chest; nether portals spawn no zombified piglins;
   potent sulfur places its default state; movement game events (steps, swimming, landing) are
   not emitted, so sculk sensors do not hear walking.
-- Server administration: statistics, advancements, scoreboards and teams do not exist; the
-  world border and `forceload` are not simulated; `execute` is minimal and `data`, `item`,
-  `clone`, `locate`, `worldborder`, `scoreboard`, `bossbar` and others are unknown commands;
-  there are no datapacks; signed command arguments are relayed unsigned; the chat spam
-  throttle and the global packet limiter are missing.
-- Worlds: old chunks are not blended; the per-player spawn finder, `random_sequences.dat`
-  and the saved world border are not used or kept.
+- Server administration: statistics, advancements, scoreboards and teams do not exist;
+  `execute` is minimal and `data`, `item`, `clone`, `locate`, `scoreboard`, `bossbar` and
+  others are unknown commands; there are no datapacks; signed command arguments are relayed
+  unsigned; the chat spam throttle and the global packet limiter are missing.
+- Worlds: old chunks are not blended; the per-player spawn finder and
+  `random_sequences.dat` are not used or kept.
 - Lighting, ticks, fluids, redstone, items, recipes (except `map_extending`), levels, mobs,
   villagers, raids, projectiles, the ender dragon fight and the other systems up to v1.0 are
   implemented; their remaining per-system differences are in the known differences.
