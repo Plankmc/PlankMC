@@ -408,6 +408,23 @@ pub fn decode_function(value: &Value) -> Result<Function> {
     .function(value)
 }
 
+/// Decodes one standalone loot condition: an inline `LootItemCondition`, as the `predicate`
+/// argument of `/execute if|unless` takes it. It is the table decoder's condition rule with
+/// entity sub-predicates enabled and no predicate registry, so a condition by id fails (there
+/// is no `minecraft:predicate` data to resolve it).
+///
+/// # Errors
+///
+/// When the value is not a condition this engine knows.
+pub fn decode_condition(value: &Value) -> Result<Condition> {
+    let predicates = Map::new();
+    Decoder {
+        predicates: &predicates,
+        lenient: true,
+    }
+    .condition(value)
+}
+
 fn decode_table_of(
     value: &Value,
     predicates: &Map<String, Value>,
@@ -587,7 +604,15 @@ impl Decoder<'_> {
                 .map(|t| self.condition(t))
                 .collect()
         };
-        let (condition, keys): (Condition, &[&str]) = match type_of(object)? {
+        // Vanilla's condition codec names the type field `condition`; Plank's data uses
+        // `type`. Either is accepted, but not both.
+        let type_key = if object.contains_key("type") {
+            "type"
+        } else {
+            "condition"
+        };
+        let condition_type = string(object.get(type_key), type_key)?;
+        let (condition, keys): (Condition, &[&str]) = match condition_type {
             "minecraft:survives_explosion" => (Condition::SurvivesExplosion, &[]),
             "minecraft:block_state_property" | "minecraft:match_block" => {
                 let blocks = object.get("block").or_else(|| object.get("blocks"));
@@ -717,7 +742,7 @@ impl Decoder<'_> {
             ),
             other => return Err(format!("unsupported condition {other}")),
         };
-        let mut allowed = vec!["type"];
+        let mut allowed = vec![type_key];
         allowed.extend_from_slice(keys);
         check_keys(object, &allowed, "condition")?;
         Ok(condition)

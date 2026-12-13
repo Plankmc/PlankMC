@@ -620,6 +620,165 @@ fn if_and_unless_conditions() {
 }
 
 #[test]
+fn the_items_and_predicate_nodes_exist() {
+    use plank_protocol::packets::play::command::CommandNodeKind;
+
+    use crate::game::commands::tree::commands_packet;
+
+    let registry = CommandRegistry::vanilla();
+    let packet = commands_packet(registry.dispatcher(), 4);
+    let root = usize::try_from(packet.root_index.0).unwrap();
+    let mut paths = vec![None::<String>; packet.nodes.len()];
+    paths[root] = Some(String::new());
+    let mut queue = std::collections::VecDeque::from([root]);
+    while let Some(index) = queue.pop_front() {
+        let base = paths[index].clone().unwrap();
+        for &child in &packet.nodes[index].children {
+            let child = usize::try_from(child).unwrap();
+            if paths[child].is_some() {
+                continue;
+            }
+            let name = match &packet.nodes[child].kind {
+                CommandNodeKind::Literal { name } => name.clone(),
+                CommandNodeKind::Argument { name, parser, .. } => {
+                    format!("<{name} {}>", parser.id)
+                }
+                CommandNodeKind::Root => String::new(),
+            };
+            let path = format!("{base} {name}").trim().to_owned();
+            paths[child] = Some(path);
+            queue.push_back(child);
+        }
+    }
+    let mut interesting: Vec<String> = paths
+        .into_iter()
+        .flatten()
+        .filter(|path| {
+            (path.starts_with("execute if ") || path.starts_with("execute unless "))
+                && (path.contains(" items ") || path.contains(" predicate"))
+        })
+        .collect();
+    interesting.sort();
+    for (source, literal) in [("entity", "items"), ("block", "items")] {
+        let branch: Vec<&String> = interesting
+            .iter()
+            .filter(|path| path.starts_with(&format!("execute if items {source} ")))
+            .collect();
+        assert_eq!(branch.len(), 3, "{source}: {interesting:#?}");
+        assert!(branch[0].contains("<source "), "{branch:?}");
+        assert!(branch[1].contains("<slots "), "{branch:?}");
+        assert!(
+            branch[2].contains("<slots ") && branch[2].contains("<item_predicate "),
+            "{literal} {source}: {branch:?}"
+        );
+    }
+    for expected in ["execute if predicate", "execute unless predicate"] {
+        assert!(
+            interesting.iter().any(|path| path.starts_with(expected)),
+            "{expected} in {interesting:#?}"
+        );
+    }
+}
+
+#[test]
+fn if_items_counts_matching_stacks() {
+    let mut levels = levels();
+    levels.rcon("scoreboard objectives add points dummy");
+    levels.rcon("item replace entity Alex weapon.mainhand with minecraft:stick 5");
+    // The result is the total item count of matching stacks, like vanilla.
+    levels.rcon(
+        "execute store result score Alex points run execute if items entity Alex weapon.mainhand minecraft:stick",
+    );
+    assert_eq!(
+        levels
+            .state
+            .scoreboard
+            .board
+            .score("points", "Alex")
+            .unwrap()
+            .value,
+        5
+    );
+    levels.rcon(
+        "execute if items entity Alex weapon.mainhand minecraft:stick run setblock 12 64 12 minecraft:stone",
+    );
+    assert_eq!(
+        levels.block_in(LevelId::OVERWORLD, BlockPos::new(12, 64, 12)),
+        stone()
+    );
+    levels.rcon(
+        "execute if items entity Alex weapon.mainhand minecraft:dirt run setblock 12 64 13 minecraft:stone",
+    );
+    assert_ne!(
+        levels.block_in(LevelId::OVERWORLD, BlockPos::new(12, 64, 13)),
+        stone()
+    );
+    levels.rcon(
+        "execute unless items entity Alex weapon.mainhand minecraft:dirt run setblock 12 64 14 minecraft:stone",
+    );
+    assert_eq!(
+        levels.block_in(LevelId::OVERWORLD, BlockPos::new(12, 64, 14)),
+        stone()
+    );
+    // A block container, and a block that is not one.
+    levels.rcon("setblock 0 -60 0 chest");
+    levels.rcon("item replace block 0 -60 0 container.0 with minecraft:apple 3");
+    levels.rcon(
+        "execute if items block 0 -60 0 container.0 minecraft:apple run setblock 13 64 13 minecraft:stone",
+    );
+    assert_eq!(
+        levels.block_in(LevelId::OVERWORLD, BlockPos::new(13, 64, 13)),
+        stone()
+    );
+    let answer = levels.rcon(
+        "execute if items block 0 -59 0 container.0 minecraft:apple run setblock 12 64 15 minecraft:stone",
+    );
+    assert_ne!(
+        levels.block_in(LevelId::OVERWORLD, BlockPos::new(12, 64, 15)),
+        stone(),
+        "{answer}"
+    );
+}
+
+#[test]
+fn if_predicate_evaluates_inline_conditions() {
+    let mut levels = levels();
+    levels.rcon("setblock 3 64 3 minecraft:stone");
+    levels.rcon(
+        "execute positioned 3 64 3 if predicate {condition:\"minecraft:location_check\",predicate:{block:{blocks:\"minecraft:stone\"}}} run setblock 14 64 14 minecraft:stone",
+    );
+    assert_eq!(
+        levels.block_in(LevelId::OVERWORLD, BlockPos::new(14, 64, 14)),
+        stone()
+    );
+    levels.rcon(
+        "execute unless predicate {condition:\"minecraft:random_chance\",chance:0.0} run setblock 15 64 15 minecraft:stone",
+    );
+    assert_eq!(
+        levels.block_in(LevelId::OVERWORLD, BlockPos::new(15, 64, 15)),
+        stone()
+    );
+    // THIS_ENTITY is the source's entity.
+    levels.rcon(
+        "execute as Alex if predicate {condition:\"minecraft:entity_properties\",entity:\"this\",predicate:{}} run setblock 16 64 16 minecraft:stone",
+    );
+    assert_eq!(
+        levels.block_in(LevelId::OVERWORLD, BlockPos::new(16, 64, 16)),
+        stone()
+    );
+    levels.rcon(
+        "execute if predicate {condition:\"minecraft:entity_properties\",entity:\"this\",predicate:{}} run setblock 17 64 17 minecraft:stone",
+    );
+    assert_ne!(
+        levels.block_in(LevelId::OVERWORLD, BlockPos::new(17, 64, 17)),
+        stone()
+    );
+    // A predicate id does not resolve without registry data.
+    let answer = levels.rcon("execute if predicate minecraft:nope run say no");
+    assert!(answer.contains("minecraft:predicate"), "{answer}");
+}
+
+#[test]
 fn if_blocks_compares_regions() {
     let mut levels = levels();
     levels.rcon("fill 0 64 0 1 64 1 minecraft:stone");

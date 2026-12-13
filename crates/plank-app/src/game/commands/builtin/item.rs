@@ -64,7 +64,7 @@ const COUNT_RANGE: (i32, i32) = (1, 99);
 
 /// Which argument kind an access reads (`target` or `source`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Access {
+pub(super) enum Access {
     Block,
     Entity,
 }
@@ -442,6 +442,33 @@ fn read_slots(
                 .collect())
         }
     }
+}
+
+/// The stacks in `ids` of every target of `name`, for `/execute if|unless items`: the `source`
+/// access of `/item`. A block that is not a container fails with
+/// `commands.item.source.not_a_container`; entity slots that do not resolve are skipped, as
+/// in vanilla's `SlotCollection`.
+pub(super) fn slots_of(
+    context: &Context,
+    exec: &mut Exec<'_>,
+    access: Access,
+    name: &str,
+    ids: &[i32],
+) -> Result<Vec<ItemStack>, CommandSyntaxError> {
+    let targets = resolve_targets(context, exec, access, name)?;
+    let mut stacks = Vec::new();
+    for named in targets {
+        match read_slots(exec.state(), named.target, ids) {
+            Ok(found) => stacks.extend(found.into_iter().map(|(_, stack)| stack)),
+            Err(()) => {
+                let Target::Block(pos) = named.target else {
+                    continue;
+                };
+                return Err(not_a_container(pos, true));
+            }
+        }
+    }
+    Ok(stacks)
 }
 
 /// Writes `writes` into `target`, returning how many slots took their stack; `Err(())` when
