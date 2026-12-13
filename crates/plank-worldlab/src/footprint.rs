@@ -434,7 +434,7 @@ fn idle_window(
     })
 }
 
-/// Joins `options.bots` bots, lets the server settle and measures one window.
+/// Joins `options.bots` bots, lets the server settle (60 s, while the join chunks are generated) and measures one window.
 fn bots_phase(
     options: &FootprintOptions,
     pid: u32,
@@ -467,14 +467,14 @@ fn bots_phase(
         "[footprint] {} bots joined in {join_seconds:.1} s",
         options.bots
     );
-    std::thread::sleep(Duration::from_secs(20));
+    std::thread::sleep(Duration::from_secs(60));
     let window = options.idle_secs.max(10);
     let begun = Instant::now();
     let (cpu0, _) = cpu_seconds(pid)?;
     let g0 = game_time(rcon)?;
     let mut rss = Vec::new();
     let mut tick_samples: Vec<[f64; 4]> = Vec::new();
-    let mut next_query = Duration::from_secs(10);
+    let mut next_query = Duration::from_secs(5);
     while begun.elapsed() < Duration::from_secs(window) {
         rss.push(proc_rss(pid)? as f64 / 1024.0);
         if begun.elapsed() >= next_query {

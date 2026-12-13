@@ -1153,12 +1153,26 @@ fn provision_vanilla_plan(
     plan.add_tree(&cache.dir, "", &|_| true)?;
     if world.is_dir() && fs::read_dir(world)?.next().is_some() {
         plan.add_tree(world, "world", &|rel| rel != Path::new("session.lock"))?;
+        // Paper keeps the overworld's `world_gen_settings.dat` only under the dimension's own
+        // folder; vanilla reads it from the world's root `data/minecraft/` and refuses a world
+        // without it ("Overworld settings missing"). Give it the same file there.
+        let own = world.join(VANILLA_SETTINGS_OWN);
+        if own.is_file() && !world.join(VANILLA_SETTINGS_ROOT).exists() {
+            plan.add_file(&format!("world/{VANILLA_SETTINGS_ROOT}"), &own)?;
+        }
     }
     for (path, contents) in &extras.files {
         plan.add_bytes(path.trim_start_matches('/'), contents.clone());
     }
     Ok(plan)
 }
+
+/// The overworld's world generation settings inside a Paper 26.3 world folder.
+const VANILLA_SETTINGS_OWN: &str =
+    "dimensions/minecraft/overworld/data/minecraft/world_gen_settings.dat";
+
+/// Where vanilla 26.3 reads the world generation settings from.
+const VANILLA_SETTINGS_ROOT: &str = "data/minecraft/world_gen_settings.dat";
 
 /// A tar archive (POSIX ustar, PAX headers for long paths) streamed into a container with one
 /// `docker cp - <container>:<dir>`: one Docker round trip for a whole runtime, world and
@@ -2182,6 +2196,29 @@ fn tail(text: &str, lines: usize) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn vanilla_plan_copies_the_overworld_settings_to_the_world_root() {
+        let runtime = tempfile::tempdir().unwrap();
+        fs::write(runtime.path().join("vanilla.jar"), b"jar").unwrap();
+        let cache = RuntimeCache::vanilla(runtime.path(), "vanilla.jar").unwrap();
+        let world = tempfile::tempdir().unwrap();
+        let own = world.path().join(VANILLA_SETTINGS_OWN);
+        fs::create_dir_all(own.parent().unwrap()).unwrap();
+        fs::write(&own, b"settings").unwrap();
+        let plan =
+            provision_vanilla_plan(&cache, world.path(), &ThrowawayExtras::default()).unwrap();
+        let names = plan.names();
+        assert!(
+            names.contains(&format!("world/{VANILLA_SETTINGS_ROOT}").as_str()),
+            "{names:?}"
+        );
+        assert!(names.contains(&"vanilla.jar"), "{names:?}");
+        assert!(
+            !names.iter().any(|n| n.contains("paper-global")),
+            "{names:?}"
+        );
+    }
 
     #[test]
     fn vanilla_props_run_the_given_jar_without_paper_settings() {
