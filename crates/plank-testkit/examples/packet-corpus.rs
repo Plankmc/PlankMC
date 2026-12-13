@@ -36,9 +36,10 @@ mod corpus {
     use plank_protocol::packets::play::entity::{
         AddEntity, Animate, AttributeModifier, AttributeSnapshot, DeltaStep, EntityEvent,
         EntityPositionSync, EquipmentEntry, MoveEntityPos, MoveEntityPosRot, MoveEntityRot,
-        PositionMoveRotation, PositionPath, PositionStep, ProjectilePower, RemoveEntities,
-        RotateHead, SetCamera, SetEntityLink, SetEntityMotion, SetEquipment, SetPassengers,
-        SoundEntity, SwingAnimation, TakeItemEntity, TeleportEntity, UpdateAttributes, VecDelta,
+        MoveVehicle, PositionMoveRotation, PositionPath, PositionStep, ProjectilePower,
+        RemoveEntities, RotateHead, SetCamera, SetEntityLink, SetEntityMotion, SetEquipment,
+        SetPassengers, SoundEntity, SwingAnimation, TakeItemEntity, TeleportEntity,
+        UpdateAttributes, VecDelta,
     };
     use plank_protocol::packets::play::entity::{EntityDataItem, EntityDataValue, SetEntityData};
     use plank_protocol::packets::play::inventory::{
@@ -619,13 +620,7 @@ mod corpus {
             (None, None),
             (Some(VarInt(0)), None),
             (None, Some(SoundEventRef::Registry(0))),
-            (
-                Some(VarInt(3)),
-                Some(SoundEventRef::Direct {
-                    location: id("music.overworld"),
-                    fixed_range: None,
-                }),
-            ),
+            (Some(VarInt(3)), Some(id("music.overworld"))),
         ] {
             corpus.push(&StopSound { source, sound })?;
         }
