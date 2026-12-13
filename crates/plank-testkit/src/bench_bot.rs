@@ -30,23 +30,39 @@ const TELEPORT_CONFIRM_DELAY: Duration = Duration::from_millis(100);
 /// How long the join may take (login to `player_loaded`).
 const JOIN_TIMEOUT: Duration = Duration::from_secs(60);
 
-/// Where a bot walks once told to: from `start` to `start + length` along +x and back, at
-/// `speed` blocks per client tick, at the fixed height `start[1]`.
+/// Where a bot walks once told to: from `start` along `direction` at `speed` blocks per
+/// client tick, at the fixed height `start[1]`. A ping-pong walk goes `length` blocks out and
+/// back (the mob benchmark's line); a straight walk keeps going (exploration).
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Walk {
     /// The first end of the line (feet position).
     pub start: [f64; 3],
-    /// The line's length along +x, in blocks.
+    /// The line's length in blocks (ping-pong only).
     pub length: f64,
     /// Blocks per client tick.
     pub speed: f64,
+    /// Horizontal unit direction of the walk.
+    pub direction: [f64; 2],
+    /// Whether the walk turns around at `length` (true) or keeps going (false).
+    pub ping_pong: bool,
 }
 
 impl Walk {
-    /// The position `ticks` client ticks after the walk started (a triangle wave along x).
+    /// A ping-pong walk along +x (the mob benchmark's line).
+    pub const fn along_x(start: [f64; 3], length: f64, speed: f64) -> Self {
+        Self {
+            start,
+            length,
+            speed,
+            direction: [1.0, 0.0],
+            ping_pong: true,
+        }
+    }
+
+    /// The position `ticks` client ticks after the walk started.
     pub fn at(&self, ticks: u64) -> [f64; 3] {
         let [x, y, z] = self.start;
-        if self.length <= 0.0 || self.speed <= 0.0 {
+        if self.speed <= 0.0 {
             return self.start;
         }
         #[allow(
@@ -54,14 +70,25 @@ impl Walk {
             reason = "tick counts stay far below 2^52"
         )]
         let travelled = ticks as f64 * self.speed;
-        let period = 2.0 * self.length;
-        let phase = travelled % period;
-        let offset = if phase <= self.length {
-            phase
+        let offset = if !self.ping_pong {
+            travelled
         } else {
-            period - phase
+            if self.length <= 0.0 {
+                return self.start;
+            }
+            let period = 2.0 * self.length;
+            let phase = travelled % period;
+            if phase <= self.length {
+                phase
+            } else {
+                period - phase
+            }
         };
-        [x + offset, y, z]
+        [
+            x + offset * self.direction[0],
+            y,
+            z + offset * self.direction[1],
+        ]
     }
 }
 
@@ -80,6 +107,12 @@ pub struct BotControl {
     pub corrections: AtomicU64,
     /// Teleports received in the play state (the join's counts as one).
     pub teleports: AtomicU64,
+    /// Chunks (`level_chunk_with_light`) received in the play state.
+    pub chunks: AtomicU64,
+    /// Longest gap between two chunk arrivals, milliseconds (0 until a second chunk).
+    pub chunk_gap_max_ms: AtomicU64,
+    /// Unix milliseconds of the last chunk arrival (0: none yet).
+    last_chunk_ms: AtomicU64,
     /// The bot's horizontal position (x and z, `f64` bits): where the last teleport put it or
     /// its last walking step took it.
     x_bits: AtomicU64,
@@ -253,6 +286,18 @@ impl BenchBot {
                     })
                     .await?;
             }
+            cb::LEVEL_CHUNK_WITH_LIGHT => {
+                control.chunks.fetch_add(1, Ordering::Relaxed);
+                let now = std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .map_or(0, |d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX));
+                let last = control.last_chunk_ms.swap(now, Ordering::Relaxed);
+                if last != 0 {
+                    control
+                        .chunk_gap_max_ms
+                        .fetch_max(now.saturating_sub(last), Ordering::Relaxed);
+                }
+            }
             cb::GAME_EVENT => {
                 if body.first() == Some(&play::game_event::LEVEL_CHUNKS_LOAD_START) {
                     self.load_start_seen = true;
@@ -284,11 +329,7 @@ mod tests {
 
     #[test]
     fn a_walk_is_a_triangle_wave_along_x() {
-        let walk = Walk {
-            start: [10.0, 70.0, -5.0],
-            length: 8.0,
-            speed: 0.5,
-        };
+        let walk = Walk::along_x([10.0, 70.0, -5.0], 8.0, 0.5);
         assert_eq!(walk.at(0), [10.0, 70.0, -5.0]);
         assert_eq!(walk.at(8), [14.0, 70.0, -5.0]);
         assert_eq!(walk.at(16), [18.0, 70.0, -5.0]);
@@ -299,5 +340,24 @@ mod tests {
             ..walk
         };
         assert_eq!(still.at(100), [10.0, 70.0, -5.0]);
+    }
+
+    #[test]
+    fn a_straight_walk_keeps_its_direction() {
+        let walk = Walk {
+            start: [0.0, 70.0, 0.0],
+            length: 0.0,
+            speed: 0.5,
+            direction: [0.0, -1.0],
+            ping_pong: false,
+        };
+        assert_eq!(walk.at(0), [0.0, 70.0, 0.0]);
+        assert_eq!(walk.at(10), [0.0, 70.0, -5.0]);
+        assert_eq!(walk.at(1000), [0.0, 70.0, -500.0]);
+        let diagonal = Walk {
+            direction: [0.6, 0.8],
+            ..walk
+        };
+        assert_eq!(diagonal.at(10), [3.0, 70.0, 4.0]);
     }
 }

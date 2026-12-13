@@ -1,0 +1,28 @@
+# Exploration benchmark with 25 bots (see explore-10.txt for the method).
+
+name        explore-25
+kind        explore
+seed        1234567890
+center      0 0
+radius      6
+spacing     20
+bots        25
+
+walk        1 0.28
+walk_ticks  600
+
+view_distance       10
+simulation_distance 10
+memory      2G
+warmup      0
+max_window  600
+
+rule        spawn_mobs false
+rule        spawn_monsters false
+rule        advance_time false
+rule        advance_weather false
+rule        random_tick_speed 3
+rule        mob_griefing false
+time        18000
+weather     clear 1000000
+difficulty  normal

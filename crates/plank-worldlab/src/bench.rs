@@ -97,9 +97,30 @@ const SAMPLE_TICKS: i64 = 100;
 // Scenario
 // =============================================================================================
 
+/// What a bench scenario measures.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum BenchKind {
+    /// Many mobs kept active by bots on a pregenerated world (M11a).
+    #[default]
+    Mobs,
+    /// Bots walking outward through fresh terrain, so the servers generate, light, send
+    /// and tick new chunks while players move.
+    Explore,
+}
+
 /// A benchmark scenario (`scenarios/bench/*.txt`; see the README for the keys).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct BenchScenario {
+    /// What is measured.
+    #[serde(default)]
+    pub kind: BenchKind,
+    /// Explore: how many client ticks the bots walk (100-tick samples = ticks / 100).
+    #[serde(default = "default_walk_ticks")]
+    pub walk_ticks: u32,
+    /// Explore: bots in all (0: `grid * grid`).
+    #[serde(default)]
+    pub bots: u32,
     /// Name.
     pub name: String,
     /// World seed.
@@ -167,6 +188,9 @@ impl BenchScenario {
     #[allow(clippy::too_many_lines, reason = "one arm per key")]
     pub fn parse(text: &str, default_name: &str) -> Result<Self> {
         let mut s = Self {
+            kind: BenchKind::Mobs,
+            walk_ticks: default_walk_ticks(),
+            bots: 0,
             name: default_name.to_owned(),
             seed: 0,
             placement_seed: 1,
@@ -214,6 +238,15 @@ impl BenchScenario {
                     .with_context(at)
             };
             match key {
+                "kind" => {
+                    s.kind = match words.first().copied() {
+                        Some("mobs") => BenchKind::Mobs,
+                        Some("explore") => BenchKind::Explore,
+                        _ => bail!("`kind` is `mobs` or `explore` in {}", at()),
+                    };
+                }
+                "walk_ticks" => s.walk_ticks = u32::try_from(int(0)?)?,
+                "bots" => s.bots = u32::try_from(int(0)?)?,
                 "name" => rest.clone_into(&mut s.name),
                 "seed" => seed = Some(int(0)?),
                 "placement_seed" => s.placement_seed = u64::try_from(int(0)?).with_context(at)?,
@@ -276,7 +309,11 @@ impl BenchScenario {
 
     /// Bots in all.
     pub fn bot_count(&self) -> u32 {
-        self.grid * self.grid
+        if self.bots > 0 {
+            self.bots
+        } else {
+            self.grid * self.grid
+        }
     }
 
     /// The pregenerated square.
@@ -294,6 +331,10 @@ impl BenchScenario {
 
 fn default_max_window() -> u32 {
     300
+}
+
+fn default_walk_ticks() -> u32 {
+    600
 }
 
 /// `minecraft:<id>` unless namespaced.
@@ -318,6 +359,13 @@ pub struct BotPlan {
     pub stand: [f64; 3],
     /// The item it holds (tempts its pathers).
     pub item: String,
+    /// Horizontal unit direction of its walk (mobs: +x).
+    #[serde(default = "default_direction")]
+    pub direction: [f64; 2],
+}
+
+fn default_direction() -> [f64; 2] {
+    [1.0, 0.0]
 }
 
 /// A mob of the plan.
@@ -365,6 +413,8 @@ impl BenchPlan {
             start: self.bots[bot].stand,
             length: self.scenario.walk_length,
             speed: self.scenario.walk_speed,
+            direction: self.bots[bot].direction,
+            ping_pong: self.scenario.kind == BenchKind::Mobs,
         }
     }
 }
@@ -449,9 +499,67 @@ impl Terrain<'_> {
     }
 }
 
+/// Plans the exploring bots: `bots` of them on a ring around the centre, each walking outward
+/// in its own direction through terrain that is generated while it moves.
+fn plan_explore(scenario: &BenchScenario, world: &NormalizedWorld) -> Result<BenchPlan> {
+    let terrain = Terrain { world };
+    let count = scenario.bot_count().max(1);
+    let ring = f64::from(scenario.spacing.max(8));
+    let mut bots = Vec::new();
+    for index in 0..count {
+        #[allow(clippy::cast_precision_loss, reason = "a handful of bots")]
+        let angle = std::f64::consts::TAU * f64::from(index) / f64::from(count);
+        let direction = [angle.cos(), angle.sin()];
+        let base = [
+            scenario.center[0] + (ring * direction[0]).round() as i32,
+            scenario.center[1] + (ring * direction[1]).round() as i32,
+        ];
+        let mut found = None;
+        'search: for radius in 0..=12i32 {
+            for dz in -radius..=radius {
+                for dx in -radius..=radius {
+                    if dx.abs() != radius && dz.abs() != radius {
+                        continue;
+                    }
+                    if let Some(y) = terrain.land(base[0] + dx, base[1] + dz) {
+                        found = Some([base[0] + dx, y, base[1] + dz]);
+                        break 'search;
+                    }
+                }
+            }
+        }
+        let [x, y, z] = found.with_context(|| {
+            format!("no land near the explore stand {base:?}; choose another centre or seed")
+        })?;
+        bots.push(BotPlan {
+            name: format!("Bench{:02}", index + 1),
+            stand: [f64::from(x) + 0.5, f64::from(y), f64::from(z) + 0.5],
+            item: "minecraft:wheat".to_owned(),
+            direction,
+        });
+    }
+    let spawn_y = terrain
+        .height(
+            HeightmapType::MotionBlocking,
+            scenario.center[0],
+            scenario.center[1],
+        )
+        .context("no terrain at the centre")?;
+    Ok(BenchPlan {
+        scenario: scenario.clone(),
+        spawn: [scenario.center[0], spawn_y, scenario.center[1]],
+        bots,
+        mobs: Vec::new(),
+        land_share: 1.0,
+    })
+}
+
 /// Plans bots and mobs on the read terrain (see the module documentation).
 #[allow(clippy::too_many_lines, reason = "bots, then the mobs of each cell")]
 pub fn plan(scenario: &BenchScenario, world: &NormalizedWorld) -> Result<BenchPlan> {
+    if scenario.kind == BenchKind::Explore {
+        return plan_explore(scenario, world);
+    }
     let terrain = Terrain { world };
     let mut rng = Rng(scenario.placement_seed.max(1));
     let grid = i32::try_from(scenario.grid)?;
@@ -521,6 +629,7 @@ pub fn plan(scenario: &BenchScenario, world: &NormalizedWorld) -> Result<BenchPl
                 name: format!("Bench{:02}", index + 1),
                 stand: [f64::from(bx) + 0.5, f64::from(top), f64::from(bz) + 0.5],
                 item,
+                direction: default_direction(),
             });
         }
     }
@@ -679,6 +788,20 @@ pub fn build_world(options: &WorldOptions) -> Result<BenchPlan> {
     );
     std::fs::write(out.join(PLAN_FILE), serde_json::to_string_pretty(&plan)?)?;
     if options.plan_only {
+        return Ok(plan);
+    }
+    // Exploration starts from the small pregenerated spawn square and generates the rest while
+    // the bots walk; there is nothing to summon.
+    if scenario.kind == BenchKind::Explore {
+        let dest = out.join("world");
+        ensure!(!dest.exists(), "{} already exists", dest.display());
+        copy_tree(&gen_world, &dest)?;
+        let generated = dest.join(ENTITIES);
+        if generated.exists() {
+            std::fs::remove_dir_all(&generated)
+                .with_context(|| format!("removing {}", generated.display()))?;
+        }
+        println!("[bench] explore world ready: {}", dest.display());
         return Ok(plan);
     }
     // Paper's generation placed animals: start without them.
@@ -1112,6 +1235,12 @@ pub struct RunResult {
     pub bot_kib_per_s: f64,
     /// Position corrections the bots received while walking.
     pub bot_corrections: u64,
+    /// Chunks the bots received during the window.
+    #[serde(default)]
+    pub bot_chunks: u64,
+    /// Longest gap between two chunk arrivals of one bot during the window, milliseconds.
+    #[serde(default)]
+    pub bot_chunk_gap_max_ms: u64,
     /// The sanity checks.
     pub sanity: Sanity,
 }
@@ -1407,7 +1536,13 @@ fn run_once(
 ) -> Result<RunResult> {
     let scenario = &plan.scenario;
     let warmup = options.warmup.unwrap_or(scenario.warmup);
-    let windows = options.windows.unwrap_or(scenario.windows);
+    let windows = options
+        .windows
+        .unwrap_or(if scenario.kind == BenchKind::Explore {
+            (scenario.walk_ticks / 100).max(1)
+        } else {
+            scenario.windows
+        });
     let run_dir = out.join(format!("work-{}", options.server.label()));
     std::fs::create_dir_all(&run_dir)?;
     let (server, addr, target, version) = start(options.server, plan, bench, &run_dir, plank_bin)?;
@@ -1515,6 +1650,10 @@ fn measure(
         .iter()
         .map(|c| c.bytes.load(Ordering::Relaxed))
         .sum();
+    let chunks0: u64 = controls
+        .iter()
+        .map(|c| c.chunks.load(Ordering::Relaxed))
+        .sum();
     let g0 = game_time(rcon)?;
     let (cpu0, _) = proc_cpu(pid)?;
     let started = Instant::now();
@@ -1566,6 +1705,15 @@ fn measure(
         .iter()
         .map(|c| c.bytes.load(Ordering::Relaxed))
         .sum();
+    let chunks1: u64 = controls
+        .iter()
+        .map(|c| c.chunks.load(Ordering::Relaxed))
+        .sum();
+    let chunk_gap_max_ms = controls
+        .iter()
+        .map(|c| c.chunk_gap_max_ms.load(Ordering::Relaxed))
+        .max()
+        .unwrap_or(0);
     let corrections = controls
         .iter()
         .map(|c| c.corrections.load(Ordering::Relaxed))
@@ -1605,6 +1753,8 @@ fn measure(
         bot_packets_per_s: (packets1 - packets0) as f64 / wall / bots,
         bot_kib_per_s: (bytes1 - bytes0) as f64 / 1024.0 / wall / bots,
         bot_corrections: corrections,
+        bot_chunks: chunks1.saturating_sub(chunks0),
+        bot_chunk_gap_max_ms: chunk_gap_max_ms,
         samples,
         sanity: Sanity {
             live_before,
@@ -1894,5 +2044,53 @@ mod tests {
         assert_eq!(s.wanderers, 2000);
         assert_eq!(s.pathers_per_bot * s.bot_count(), 200);
         assert!(s.settings.iter().any(|c| c == "gamerule spawn_mobs false"));
+    }
+
+    #[test]
+    fn the_explore_scenarios_parse() {
+        let dir = crate::ticks::scenarios_dir().join("bench");
+        let ten = BenchScenario::load(&dir.join("explore-10.txt")).unwrap();
+        assert_eq!(ten.kind, BenchKind::Explore);
+        assert_eq!(ten.bot_count(), 10);
+        assert_eq!(ten.view_distance, 10);
+        assert_eq!(ten.walk_ticks, 600);
+        let twenty_five = BenchScenario::load(&dir.join("explore-25.txt")).unwrap();
+        assert_eq!(twenty_five.bot_count(), 25);
+        assert!(
+            twenty_five
+                .settings
+                .iter()
+                .any(|c| c == "gamerule spawn_mobs false")
+        );
+    }
+
+    #[test]
+    fn explore_bots_walk_outward_on_a_ring() {
+        // A tiny synthetic terrain would need a whole NormalizedWorld; the walk itself is what
+        // is checked here: each bot's direction points away from the centre.
+        let scenario = BenchScenario::parse(
+            "kind explore\nseed 1\ncenter 0 0\nspacing 24\nbots 4\nwalk 1 0.25\n",
+            "t",
+        )
+        .unwrap();
+        assert_eq!(scenario.bot_count(), 4);
+        let directions = [[1.0, 0.0], [0.0, 1.0], [-1.0, 0.0], [0.0, -1.0]];
+        for (index, direction) in directions.iter().enumerate() {
+            #[allow(clippy::cast_precision_loss)]
+            let angle = std::f64::consts::TAU * index as f64 / 4.0;
+            assert!((angle.cos() - direction[0]).abs() < 1e-12);
+            assert!((angle.sin() - direction[1]).abs() < 1e-12);
+        }
+        // A straight walk goes five blocks in ten ticks at half a block per tick, and never
+        // turns around.
+        let walk = Walk {
+            start: [0.0, 64.0, 0.0],
+            length: 0.0,
+            speed: 0.5,
+            direction: [0.0, 1.0],
+            ping_pong: false,
+        };
+        assert_eq!(walk.at(10), [0.0, 64.0, 5.0]);
+        assert_eq!(walk.at(1000), [0.0, 64.0, 500.0]);
     }
 }
