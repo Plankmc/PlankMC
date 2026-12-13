@@ -464,8 +464,42 @@ fn plank_pasture_dump(seed: i64) -> String {
     for record in 1..=TICKS {
         world.step(1);
         plank_dump_world(&world, record, &mut labels, &mut out);
+        if (5..=9).contains(&record) {
+            plank_trace_ai(&world, record, &labels);
+        }
     }
     out
+}
+
+/// Debug lines of the mobs' running goals and navigation (a divergence's first ticks).
+fn plank_trace_ai(
+    world: &plank_game::world::memory::MemoryWorld,
+    record: usize,
+    labels: &BTreeMap<i32, String>,
+) {
+    use plank_game::entity::EntityKind;
+    use plank_game::entity::ai::Navigator;
+    use plank_game::world::BlockWorld;
+    for entity in world.context_ref().entities.iter() {
+        let EntityKind::Mob(mob) = &entity.kind else { continue };
+        let Some(ai) = mob.ai.as_ref() else { continue };
+        let goals: Vec<String> = ai
+            .goals
+            .running()
+            .map(|(p, g)| {
+                let text = format!("{g:?}");
+                format!("{p}:{}", text.chars().take(28).collect::<String>())
+            })
+            .collect();
+        let nav = &ai.navigation;
+        println!(
+            "note: plank trace t{record} {} goals={goals:?} nav_done={} end={:?} target={:?}",
+            labels.get(&entity.base.id).map_or("?", String::as_str),
+            nav.is_done(),
+            nav.path().and_then(|p| p.end_node()).map(|n| (n.x, n.y, n.z)),
+            nav.target_pos()
+        );
+    }
 }
 
 /// Up to `limit` field divergences, record by record, for a readable report.
