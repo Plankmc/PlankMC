@@ -58,6 +58,7 @@ mod coordinates;
 mod entity;
 mod item;
 mod message;
+mod nbt_path;
 mod profile;
 mod resource;
 mod selector;
@@ -81,6 +82,7 @@ pub use item::{
     display_name, hover_name,
 };
 pub use message::{MessageArgument, MessagePart, ParsedMessage};
+pub use nbt_path::{CompoundTagArgument, NbtPath, NbtPathArgument, NbtTagArgument, is_too_deep};
 pub use profile::{GameProfileArgument, GameProfileTarget, unknown_player};
 pub use resource::{
     DimensionArgument, DimensionId, IdentifierArgument, ResourceArgument, ResourceKeyArgument,

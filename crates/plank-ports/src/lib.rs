@@ -78,7 +78,7 @@ use bytes::Bytes;
 use plank_data::dimension::DimensionType;
 use plank_protocol::packets::configuration::{ClientInformation, KnownPack};
 use plank_protocol::packets::play;
-use plank_types::{ChunkPos, GameProfile, TextComponent};
+use plank_types::{BlockPos, ChunkPos, GameProfile, Identifier, TextComponent};
 use plank_world::Chunk;
 
 pub use plank_protocol::packets::status::ServerStatus;
@@ -337,6 +337,34 @@ pub trait ChunkGenerator: Send + Sync {
     /// nothing ignores them.
     fn set_generation_facts(&self, facts: GenerationFacts) {
         let _ = facts;
+    }
+
+    /// `/locate structure`: the nearest valid start of one of `structures` (registry ids)
+    /// within `radius` chunks of `origin`, as its reference position (the start chunk's
+    /// corner at y 0) and the structure found. The default knows no structures.
+    fn locate_structure(
+        &self,
+        structures: &[Identifier],
+        origin: BlockPos,
+        radius: i32,
+    ) -> Option<(BlockPos, Identifier)> {
+        let _ = (structures, origin, radius);
+        None
+    }
+
+    /// `/locate biome`: the first position in vanilla's spiral around `origin` whose biome is
+    /// one of `biomes` (registry ids), sampling every `horizontal` blocks in a column and
+    /// every `vertical` blocks in Y, within `radius` blocks. The default knows no biomes.
+    fn locate_biome(
+        &self,
+        biomes: &[Identifier],
+        origin: BlockPos,
+        radius: i32,
+        horizontal: i32,
+        vertical: i32,
+    ) -> Option<BlockPos> {
+        let _ = (biomes, origin, radius, horizontal, vertical);
+        None
     }
 }
 

@@ -1,0 +1,658 @@
+//! `/clone <begin> <end> <destination> [replace|masked|filtered <filter>] [force|move|normal]
+//! [strict]`, with vanilla's `from <dimension>` and `to <dimension>` forms (level 2; vanilla
+//! `CloneCommands`).
+//!
+//! Both corners and the destination must be loaded (`argument.pos.unloaded`) and inside the
+//! build height (`argument.pos.outofworld`). The volume is limited by the
+//! `max_block_modifications` game rule (`commands.clone.toobig`: the limit, the volume). A
+//! normal clone whose destination overlaps its source fails with `commands.clone.overlap`
+//! (`force` and `move` may overlap). A destination in a debug world fails with
+//! `commands.clone.failed`.
+//!
+//! Blocks are read x fastest, then y, then z. Only blocks the filter accepts are copied:
+//! `replace` (all), `masked` (non-air) or `filtered <predicate>`. Block entities are written
+//! after their blocks (their custom data merged into the destination block entity); `move`
+//! clears the source region afterwards. Unless `strict`, the destination's neighbours are
+//! told each block changed. The feedback is `commands.clone.success` (count) broadcast to
+//! ops; no block copied is `commands.clone.failed`.
+//!
+//! Differences from vanilla: scheduled block and fluid ticks are not copied yet, and a block
+//! entity's components are kept as its NBT only.
+
+use std::collections::VecDeque;
+
+use plank_brigadier::{CommandSyntaxError, Requirement, argument, literal};
+use plank_game::world::flags::UpdateFlags;
+use plank_game::world::{BlockWorld, update_neighbours_on_block_set};
+use plank_nbt::Compound;
+use plank_ports::LevelId;
+use plank_types::BlockPos;
+use plank_types::text::{TextComponent, TranslationArg};
+
+use super::setblock::place_flags;
+use crate::game::commands::arguments::{
+    BlockPosArgument, BlockPredicate, BlockPredicateArgument, Coordinates, DimensionArgument,
+    DimensionId,
+};
+use crate::game::commands::{
+    Builder, BuilderExt, CommandOutcome, CommandRegistry, Context, Exec, command_error_key,
+    command_error_key_with, world_impl::StateWorld,
+};
+
+/// `Commands.LEVEL_GAMEMASTERS`.
+const LEVEL: u8 = 2;
+
+/// The game rule limiting the region's volume.
+const MAX_BLOCK_MODIFICATIONS: &str = "max_block_modifications";
+
+/// Its default.
+const DEFAULT_MAX_BLOCK_MODIFICATIONS: i32 = 32_768;
+
+/// What the clone does with the source after copying.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Mode {
+    Normal,
+    Force,
+    Move,
+}
+
+impl Mode {
+    /// `Mode.canOverlap`: `force` and `move` may write over their source.
+    const fn can_overlap(self) -> bool {
+        matches!(self, Self::Force | Self::Move)
+    }
+}
+
+/// Which blocks are copied.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum FilterKind {
+    All,
+    Air,
+    Predicate,
+}
+
+/// A dimension of the command: the source's, or one named by a `dimension` argument.
+#[derive(Debug, Clone, Copy)]
+enum Dimension {
+    Source,
+    Named(&'static str),
+}
+
+impl Dimension {
+    fn level(self, context: &Context, exec: &mut Exec<'_>) -> Result<LevelId, CommandSyntaxError> {
+        match self {
+            Self::Source => Ok(exec.source().level),
+            Self::Named(name) => {
+                let id = context.argument::<DimensionId>(name)?.clone();
+                let state = exec.state();
+                id.resolve(&StateWorld::new(state))
+            }
+        }
+    }
+}
+
+pub(super) fn register(registry: &mut CommandRegistry) {
+    let plain = begin_end(registry, Dimension::Source, Dimension::Source);
+    let from = begin_end(
+        registry,
+        Dimension::Named("sourceDimension"),
+        Dimension::Source,
+    );
+    let from_to = begin_end(
+        registry,
+        Dimension::Named("sourceDimension"),
+        Dimension::Named("targetDimension"),
+    );
+    let node = literal("clone")
+        .requires(Requirement::Level(LEVEL))
+        .then(plain)
+        .then(
+            literal("from").then(
+                argument("sourceDimension", DimensionArgument)
+                    .then(from)
+                    .then(from_to),
+            ),
+        );
+    registry.register(node);
+}
+
+/// `<begin> <end> <destination> [modes]`, and the `to <dimension>` alternative.
+fn begin_end(registry: &mut CommandRegistry, from: Dimension, to: Dimension) -> Builder {
+    argument("begin", BlockPosArgument).then(
+        argument("end", BlockPosArgument)
+            .then(destination(registry, from, to))
+            .then(
+                literal("to").then(argument("targetDimension", DimensionArgument).then(
+                    destination(registry, from, Dimension::Named("targetDimension")),
+                )),
+            ),
+    )
+}
+
+/// The `destination` argument with every filter and mode (and `strict`).
+fn destination(registry: &mut CommandRegistry, from: Dimension, to: Dimension) -> Builder {
+    let strict_group = |registry: &mut CommandRegistry| {
+        literal("strict").then(modes_of_filters(registry, from, to, true))
+    };
+    let target = argument("destination", BlockPosArgument).runs(registry, move |context, exec| {
+        clone(
+            context,
+            exec,
+            from,
+            to,
+            FilterKind::All,
+            Mode::Normal,
+            false,
+        )
+    });
+    target
+        .then(mode_group(
+            registry,
+            "replace",
+            from,
+            to,
+            FilterKind::All,
+            false,
+        ))
+        .then(mode_group(
+            registry,
+            "masked",
+            from,
+            to,
+            FilterKind::Air,
+            false,
+        ))
+        .then(literal("filtered").then(with_modes(
+            registry,
+            argument("filter", BlockPredicateArgument),
+            from,
+            to,
+            FilterKind::Predicate,
+            false,
+        )))
+        .then(strict_group(registry))
+}
+
+/// The plain `replace`/`masked`/`filtered` group of the strict form.
+fn modes_of_filters(
+    registry: &mut CommandRegistry,
+    from: Dimension,
+    to: Dimension,
+    strict: bool,
+) -> Builder {
+    let base = literal("replace");
+    let base = with_modes(registry, base, from, to, FilterKind::All, strict);
+    base.then(mode_group(
+        registry,
+        "masked",
+        from,
+        to,
+        FilterKind::Air,
+        strict,
+    ))
+    .then(literal("filtered").then(with_modes(
+        registry,
+        argument("filter", BlockPredicateArgument),
+        from,
+        to,
+        FilterKind::Predicate,
+        strict,
+    )))
+}
+
+/// A filter literal with its modes.
+fn mode_group(
+    registry: &mut CommandRegistry,
+    name: &'static str,
+    from: Dimension,
+    to: Dimension,
+    filter: FilterKind,
+    strict: bool,
+) -> Builder {
+    with_modes(registry, literal(name), from, to, filter, strict)
+}
+
+/// `builder` gets the default executor and the `force`, `move` and `normal` children.
+fn with_modes(
+    registry: &mut CommandRegistry,
+    builder: Builder,
+    from: Dimension,
+    to: Dimension,
+    filter: FilterKind,
+    strict: bool,
+) -> Builder {
+    let runner = move |mode: Mode| {
+        move |context: &Context, exec: &mut Exec<'_>| {
+            clone(context, exec, from, to, filter, mode, strict)
+        }
+    };
+    builder
+        .runs(registry, runner(Mode::Normal))
+        .then(literal("force").runs(registry, runner(Mode::Force)))
+        .then(literal("move").runs(registry, runner(Mode::Move)))
+        .then(literal("normal").runs(registry, runner(Mode::Normal)))
+}
+
+/// A box of blocks, both corners inclusive (`BoundingBox.fromCorners`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Region {
+    min: BlockPos,
+    max: BlockPos,
+}
+
+impl Region {
+    fn from_corners(a: BlockPos, b: BlockPos) -> Self {
+        Self {
+            min: BlockPos::new(a.x.min(b.x), a.y.min(b.y), a.z.min(b.z)),
+            max: BlockPos::new(a.x.max(b.x), a.y.max(b.y), a.z.max(b.z)),
+        }
+    }
+
+    fn volume(&self) -> i64 {
+        let span = |min: i32, max: i32| i64::from(max) - i64::from(min) + 1;
+        span(self.min.x, self.max.x) * span(self.min.y, self.max.y) * span(self.min.z, self.max.z)
+    }
+
+    /// The positions in `BoundingBox` order: x fastest, then y, then z.
+    fn positions(&self) -> impl Iterator<Item = BlockPos> + use<> {
+        let (min, max) = (self.min, self.max);
+        (min.z..=max.z).flat_map(move |z| {
+            (min.y..=max.y).flat_map(move |y| (min.x..=max.x).map(move |x| BlockPos::new(x, y, z)))
+        })
+    }
+
+    /// `BoundingBox.intersects`.
+    fn intersects(&self, other: &Self) -> bool {
+        self.min.x <= other.max.x
+            && self.max.x >= other.min.x
+            && self.min.y <= other.max.y
+            && self.max.y >= other.min.y
+            && self.min.z <= other.max.z
+            && self.max.z >= other.min.z
+    }
+
+    fn offset(&self, by: BlockPos) -> Self {
+        Self {
+            min: BlockPos::new(self.min.x + by.x, self.min.y + by.y, self.min.z + by.z),
+            max: BlockPos::new(self.max.x + by.x, self.max.y + by.y, self.max.z + by.z),
+        }
+    }
+}
+
+/// One copied block.
+#[derive(Debug, Clone)]
+struct CopyBlock {
+    pos: BlockPos,
+    state: u16,
+    block_entity: Option<Compound>,
+}
+
+/// What the source region holds.
+#[derive(Debug, Default)]
+struct Collected {
+    solid: Vec<CopyBlock>,
+    block_entities: Vec<CopyBlock>,
+    other: Vec<CopyBlock>,
+    clear: VecDeque<BlockPos>,
+}
+
+#[allow(clippy::too_many_arguments)]
+fn clone(
+    context: &Context,
+    exec: &mut Exec<'_>,
+    from_dimension: Dimension,
+    to_dimension: Dimension,
+    filter: FilterKind,
+    mode: Mode,
+    strict: bool,
+) -> CommandOutcome {
+    let from_level = from_dimension.level(context, exec)?;
+    let to_level = to_dimension.level(context, exec)?;
+    let begin = unloaded_pos(context, exec, "begin")?;
+    let end = unloaded_pos(context, exec, "end")?;
+    let destination = unloaded_pos(context, exec, "destination")?;
+    let from = Region::from_corners(begin, end);
+    let destination_region = from.offset(BlockPos::new(
+        destination.x - from.min.x,
+        destination.y - from.min.y,
+        destination.z - from.min.z,
+    ));
+    if !mode.can_overlap() && from_level == to_level && destination_region.intersects(&from) {
+        return Err(command_error_key("commands.clone.overlap", vec![]));
+    }
+    let volume = from.volume();
+    let limit = exec
+        .state()
+        .game_rule_int(MAX_BLOCK_MODIFICATIONS)
+        .unwrap_or(DEFAULT_MAX_BLOCK_MODIFICATIONS);
+    if volume > i64::from(limit) {
+        return Err(command_error_key_with(
+            "commands.clone.toobig",
+            vec![TranslationArg::Int(limit), TranslationArg::Long(volume)],
+        ));
+    }
+    with_level(exec, from_level, |exec| ensure_loaded(exec, &from))?;
+    with_level(exec, to_level, |exec| {
+        ensure_loaded(exec, &destination_region)
+    })?;
+    if exec.state().world.is_debug() {
+        return Err(command_error_key("commands.clone.failed", vec![]));
+    }
+    let predicate = match filter {
+        FilterKind::Predicate => Some(context.argument::<BlockPredicate>("filter")?.clone()),
+        FilterKind::All | FilterKind::Air => None,
+    };
+    let collected = with_level(exec, from_level, |exec| {
+        collect(exec, &from, filter, predicate.as_ref())
+    });
+    if mode == Mode::Move {
+        with_level(exec, from_level, |exec| {
+            clear_source(exec, &collected.clear, strict);
+        });
+    }
+    let count = with_level(exec, to_level, |exec| {
+        place(exec, destination, from.min, collected, strict)
+    });
+    if count == 0 {
+        return Err(command_error_key("commands.clone.failed", vec![]));
+    }
+    exec.success(
+        TextComponent::translatable_with(
+            "commands.clone.success",
+            vec![TranslationArg::Int(count)],
+        ),
+        true,
+    );
+    Ok(count.into())
+}
+
+/// Runs `f` with `level` as the level the game works on (see `level_change::with_level`).
+fn with_level<R>(exec: &mut Exec<'_>, level: LevelId, f: impl FnOnce(&mut Exec<'_>) -> R) -> R {
+    crate::game::commands::level_change::with_level(exec, level, f)
+}
+
+/// The position of an argument relative to the source, without its loaded check (the check
+/// runs in the dimension the position belongs to).
+fn unloaded_pos(
+    context: &Context,
+    exec: &mut Exec<'_>,
+    name: &str,
+) -> Result<BlockPos, CommandSyntaxError> {
+    let coordinates = *context.argument::<Coordinates>(name)?;
+    let source = exec.source().clone();
+    Ok(coordinates.block_pos(&source, &StateWorld::new(exec.state())))
+}
+
+/// `BlockPosArgument.getLoadedBlockPos` for every position of `region` in the current level.
+fn ensure_loaded(exec: &mut Exec<'_>, region: &Region) -> Result<(), CommandSyntaxError> {
+    let min_chunk = plank_types::ChunkPos::new(region.min.x >> 4, region.min.z >> 4);
+    let max_chunk = plank_types::ChunkPos::new(region.max.x >> 4, region.max.z >> 4);
+    for z in min_chunk.z..=max_chunk.z {
+        for x in min_chunk.x..=max_chunk.x {
+            if !exec
+                .state()
+                .world
+                .chunks
+                .is_held(plank_types::ChunkPos::new(x, z))
+            {
+                return Err(BlockPosArgument::not_loaded());
+            }
+        }
+    }
+    let world = exec.state().level_blocks();
+    if !world.in_bounds(region.min) || !world.in_bounds(region.max) {
+        return Err(BlockPosArgument::out_of_world());
+    }
+    Ok(())
+}
+
+/// Reads the accepted blocks of `region` in the current level.
+fn collect(
+    exec: &mut Exec<'_>,
+    region: &Region,
+    filter: FilterKind,
+    predicate: Option<&BlockPredicate>,
+) -> Collected {
+    let world = exec.state().level_blocks();
+    let mut collected = Collected::default();
+    for pos in region.positions() {
+        let state = world.state(pos);
+        let accepted = match filter {
+            FilterKind::All => true,
+            FilterKind::Air => !plank_data::blocks::is_air(state),
+            FilterKind::Predicate => predicate.is_none_or(|predicate| predicate.test(&world, pos)),
+        };
+        if !accepted {
+            continue;
+        }
+        let block_entity = world.block_entity(pos).map(|entity| entity.nbt.clone());
+        let block = CopyBlock {
+            pos,
+            state,
+            block_entity,
+        };
+        if block.block_entity.is_some() {
+            collected.block_entities.push(block);
+            collected.clear.push_back(pos);
+        } else if !is_solid_render(state)
+            && !plank_game::blocks::support::is_collision_shape_full_block(state)
+        {
+            collected.other.push(block);
+            collected.clear.push_front(pos);
+        } else {
+            collected.solid.push(block);
+            collected.clear.push_back(pos);
+        }
+    }
+    collected
+}
+
+/// `BlockState.isSolidRender` from the light tables' `SOLID_RENDER` flag.
+fn is_solid_render(state: u16) -> bool {
+    plank_data::light::flags(state) & plank_data::light::SOLID_RENDER != 0
+}
+
+/// `move`: barrier at every cleared position, then air.
+fn clear_source(exec: &mut Exec<'_>, clear: &VecDeque<BlockPos>, strict: bool) {
+    let barrier = plank_data::blocks::default_state("minecraft:barrier").unwrap_or(0);
+    let air = plank_data::blocks::default_state("minecraft:air").unwrap_or(0);
+    let flags = place_flags(strict);
+    let mut world = exec.state().level_blocks();
+    for pos in clear {
+        world.set_block_default(*pos, barrier, flags | UpdateFlags::SKIP_ALL_SIDE_EFFECTS);
+    }
+    let flags = if strict {
+        flags
+    } else {
+        UpdateFlags::CLIENTS | UpdateFlags::NEIGHBORS
+    };
+    for pos in clear {
+        world.set_block_default(*pos, air, flags);
+    }
+}
+
+/// Writes the collected blocks at `destination` and returns how many blocks were set.
+fn place(
+    exec: &mut Exec<'_>,
+    destination: BlockPos,
+    from_min: BlockPos,
+    mut collected: Collected,
+    strict: bool,
+) -> i32 {
+    let offset = BlockPos::new(
+        destination.x - from_min.x,
+        destination.y - from_min.y,
+        destination.z - from_min.z,
+    );
+    let mut blocks: Vec<CopyBlock> = Vec::new();
+    blocks.append(&mut collected.solid);
+    blocks.append(&mut collected.block_entities);
+    blocks.append(&mut collected.other);
+    for block in &mut blocks {
+        block.pos = BlockPos::new(
+            block.pos.x + offset.x,
+            block.pos.y + offset.y,
+            block.pos.z + offset.z,
+        );
+    }
+    let barrier = plank_data::blocks::default_state("minecraft:barrier").unwrap_or(0);
+    let flags = place_flags(strict);
+    let mut world = exec.state().level_blocks();
+    let previous: Vec<(BlockPos, u16)> = blocks
+        .iter()
+        .map(|block| (block.pos, world.state(block.pos)))
+        .collect();
+    for block in blocks.iter().rev() {
+        world.set_block_default(
+            block.pos,
+            barrier,
+            flags | UpdateFlags::SKIP_ALL_SIDE_EFFECTS,
+        );
+    }
+    let mut count = 0;
+    for block in &blocks {
+        if world.set_block_default(block.pos, block.state, flags) {
+            count += 1;
+        }
+    }
+    // Block entities after their blocks: their data is merged into the destination entity.
+    for block in &blocks {
+        let Some(source) = &block.block_entity else {
+            continue;
+        };
+        if let Some(entity) = world.block_entity_mut(block.pos) {
+            merge_block_entity(&mut entity.nbt, source, block.pos);
+        }
+        world.set_block_default(block.pos, block.state, flags);
+    }
+    if !strict {
+        for (pos, old) in previous.into_iter().rev() {
+            update_neighbours_on_block_set(&mut world, pos, old);
+        }
+    }
+    count
+}
+
+/// `BlockEntity.loadCustomOnly`: every key of `source` except `id`, `x`, `y` and `z` replaces
+/// the destination's.
+fn merge_block_entity(destination: &mut Compound, source: &Compound, pos: BlockPos) {
+    for (key, value) in source.iter() {
+        if matches!(key, "id" | "x" | "y" | "z") {
+            continue;
+        }
+        destination.insert(key, value.clone());
+    }
+    destination.insert("x", pos.x);
+    destination.insert("y", pos.y);
+    destination.insert("z", pos.z);
+}
+
+#[cfg(test)]
+mod tests {
+    use plank_game::world::BlockWorld;
+    use plank_types::BlockPos;
+
+    use super::super::setblock::test_support::{args, key, server, state_of};
+
+    #[test]
+    fn clones_a_region_and_reports_the_count() {
+        let mut server = server();
+        server.run("setblock 0 -60 0 stone");
+        server.run("setblock 1 -60 0 dirt");
+        server.chats();
+        server.run("clone 0 -60 0 1 -60 0 5 -60 5");
+        let chats = server.chats();
+        assert_eq!(key(&chats[0]), "commands.clone.success");
+        assert_eq!(args(&chats[0]), ["2"]);
+        assert_eq!(
+            server.block(BlockPos::new(5, -60, 5)),
+            state_of("minecraft:stone")
+        );
+        assert_eq!(
+            server.block(BlockPos::new(6, -60, 5)),
+            state_of("minecraft:dirt")
+        );
+    }
+
+    #[test]
+    fn masked_copies_only_non_air() {
+        let mut server = server();
+        server.run("setblock 0 -60 0 stone");
+        server.chats();
+        server.run("clone 0 -60 0 1 -60 0 5 -60 5 masked");
+        let chats = server.chats();
+        assert_eq!(args(&chats[0]), ["1"]);
+        assert_eq!(
+            server.block(BlockPos::new(5, -60, 5)),
+            state_of("minecraft:stone")
+        );
+        assert_eq!(server.block(BlockPos::new(6, -60, 5)), 0);
+    }
+
+    #[test]
+    fn filtered_uses_the_predicate() {
+        let mut server = server();
+        server.run("setblock 0 -60 0 stone");
+        server.run("setblock 1 -60 0 dirt");
+        server.chats();
+        server.run("clone 0 -60 0 1 -60 0 5 -60 5 filtered dirt");
+        let chats = server.chats();
+        assert_eq!(args(&chats[0]), ["1"]);
+        assert_eq!(server.block(BlockPos::new(5, -60, 5)), 0);
+        assert_eq!(
+            server.block(BlockPos::new(6, -60, 5)),
+            state_of("minecraft:dirt")
+        );
+    }
+
+    #[test]
+    fn overlapping_needs_a_mode_that_allows_it() {
+        let mut server = server();
+        server.run("setblock 0 -60 0 stone");
+        server.chats();
+        server.run("clone 0 -60 0 1 -60 0 0 -60 0");
+        let chats = server.chats();
+        assert_eq!(key(&chats[0]), "commands.clone.overlap");
+        server.run("clone 0 -60 0 1 -60 0 0 -60 0 replace force");
+        let chats = server.chats();
+        assert_eq!(key(&chats[0]), "commands.clone.success");
+    }
+
+    #[test]
+    fn move_clears_the_source() {
+        let mut server = server();
+        server.run("setblock 0 -60 0 stone");
+        server.chats();
+        server.run("clone 0 -60 0 0 -60 0 5 -60 5 replace move");
+        let chats = server.chats();
+        assert_eq!(key(&chats[0]), "commands.clone.success");
+        assert_eq!(
+            server.block(BlockPos::new(5, -60, 5)),
+            state_of("minecraft:stone")
+        );
+        assert_eq!(server.block(BlockPos::new(0, -60, 0)), 0);
+    }
+
+    #[test]
+    fn block_entities_travel() {
+        let mut server = server();
+        server.run("setblock 0 -60 0 chest{CustomName:\"Box\"}");
+        server.chats();
+        server.run("clone 0 -60 0 0 -60 0 5 -60 5");
+        let chats = server.chats();
+        assert_eq!(key(&chats[0]), "commands.clone.success");
+        let world = server.state.level_blocks();
+        let entity = world.block_entity(BlockPos::new(5, -60, 5)).unwrap();
+        assert_eq!(entity.nbt.string("CustomName"), Some("Box"));
+        assert_eq!(entity.nbt.int("x"), Some(5));
+    }
+
+    #[test]
+    fn too_big_reports_the_limit_and_volume() {
+        let mut server = server();
+        server.run("clone 0 -64 0 31 0 31 100 -64 100");
+        let chats = server.chats();
+        assert_eq!(key(&chats[0]), "commands.clone.toobig");
+        assert_eq!(args(&chats[0]), ["32768", "66560"]);
+    }
+}

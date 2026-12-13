@@ -41,7 +41,7 @@ use std::sync::Arc;
 use plank_data::dimension::{DimensionType, dimension_type};
 use plank_data::{blocks, registry};
 use plank_ports::{ChunkGenerator, FlatSettings};
-use plank_types::ChunkPos;
+use plank_types::{BlockPos, ChunkPos, Identifier};
 use plank_world::{Chunk, HeightmapKind};
 
 pub mod biome;
@@ -350,6 +350,20 @@ impl ChunkGenerator for FlatGenerator {
         if let Some(world) = &self.world {
             world.prepare(pos);
         }
+    }
+
+    fn locate_biome(
+        &self,
+        biomes: &[Identifier],
+        origin: BlockPos,
+        _radius: i32,
+        _horizontal: i32,
+        _vertical: i32,
+    ) -> Option<BlockPos> {
+        biomes
+            .iter()
+            .any(|id| crate::biome_id(id.as_str()) == Some(self.biome))
+            .then_some(origin)
     }
 
     fn generate(&self, pos: ChunkPos, dimension: &'static DimensionType) -> Chunk {

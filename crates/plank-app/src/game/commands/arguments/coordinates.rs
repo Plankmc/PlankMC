@@ -616,7 +616,7 @@ pub struct ParsedAngle {
 
 impl ParsedAngle {
     /// The resolved yaw, wrapped to `[-180, 180)` (`SingleAngle.getAngle`).
-    pub fn resolve(&self, source: &CommandSource) -> f32 {
+    pub fn resolve(self, source: &CommandSource) -> f32 {
         wrap_degrees(if self.relative {
             self.angle + source.rot.1
         } else {

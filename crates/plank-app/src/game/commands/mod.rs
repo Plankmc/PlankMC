@@ -53,6 +53,14 @@
 //! completion. Failures that end the command are returned as [`CommandSyntaxError`]s
 //! ([`command_error`], [`command_error_key`]), which the dispatcher sends in red like vanilla.
 
+// The command tree mirrors vanilla's argument and command modules; parts of it exist ahead of
+// the commands that use them (stubs and vanilla-shaped APIs), and they are kept for those.
+#![allow(
+    dead_code,
+    unused_imports,
+    reason = "vanilla-shaped command APIs exist ahead of the commands that use them"
+)]
+
 pub mod arguments;
 pub mod builtin;
 pub mod dispatch;
@@ -158,13 +166,13 @@ impl PermissionSet {
     }
 
     /// The command level 0-4.
-    pub const fn level(&self) -> u8 {
+    pub const fn level(self) -> u8 {
         self.level
     }
 
     /// Whether the set grants `permission`: a level passes at that level or higher; the only
     /// atom granted is `commands/entity_selectors`, from level 2.
-    pub fn has(&self, permission: &Permission) -> bool {
+    pub fn has(self, permission: &Permission) -> bool {
         match permission {
             Permission::CommandLevel(level) => self.level >= *level,
             Permission::Atom(atom) => {
@@ -176,7 +184,7 @@ impl PermissionSet {
     }
 
     /// Shorthand for `has(&Permission::CommandLevel(level))`.
-    pub fn has_level(&self, level: u8) -> bool {
+    pub fn has_level(self, level: u8) -> bool {
         self.level >= level
     }
 }

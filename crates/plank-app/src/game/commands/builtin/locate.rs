@@ -1,0 +1,327 @@
+//! `/locate structure|biome|poi` (level 2; vanilla `LocateCommand`).
+//!
+//! `structure` asks the level's generator for the nearest valid start of the structure within
+//! 100 chunks (`commands.locate.structure.not_found`; the `resource_key` argument means an
+//! unknown id is `commands.locate.structure.invalid`). `biome` asks it for the first biome in
+//! vanilla's spiral within 6400 blocks, sampling every 32 blocks horizontally and 64
+//! vertically (`commands.locate.biome.not_found`). `poi` searches the source level's
+//! point-of-interest index within 256 blocks, any occupancy
+//! (`commands.locate.poi.not_found`).
+//!
+//! Each success is `commands.locate.<kind>.success` (the requested name, the coordinates as a
+//! green `[x, y, z]` with a click to teleport, the distance), sent to the source only. A
+//! structure and a POI report the horizontal distance and print `~` for Y; a biome includes Y.
+//!
+//! Difference from vanilla: the arguments accept plain identifiers, not `#tags`.
+
+use plank_brigadier::{Requirement, argument, literal};
+use plank_game::village::poi::{Occupancy, PoiKind};
+use plank_game::world::BlockWorld;
+use plank_types::text::{ClickEvent, HoverEvent, NamedColor, TextColor, TranslationArg};
+use plank_types::{BlockPos, Identifier, TextComponent};
+
+use crate::game::commands::arguments::{ResourceArgument, ResourceKeyArgument, ResourceRef};
+use crate::game::commands::{
+    BuilderExt, CommandOutcome, CommandRegistry, Context, Exec, command_error_key_with,
+};
+
+/// `Commands.LEVEL_GAMEMASTERS`.
+const LEVEL: u8 = 2;
+
+/// `LocateCommand.MAX_STRUCTURE_SEARCH_RADIUS`, in chunks.
+const MAX_STRUCTURE_SEARCH_RADIUS: i32 = 100;
+/// `LocateCommand.MAX_BIOME_SEARCH_RADIUS`, in blocks.
+const MAX_BIOME_SEARCH_RADIUS: i32 = 6400;
+/// `LocateCommand.BIOME_SAMPLE_RESOLUTION_HORIZONTAL`.
+const BIOME_SAMPLE_RESOLUTION_HORIZONTAL: i32 = 32;
+/// `LocateCommand.BIOME_SAMPLE_RESOLUTION_VERTICAL`.
+const BIOME_SAMPLE_RESOLUTION_VERTICAL: i32 = 64;
+/// `LocateCommand.POI_SEARCH_RADIUS`.
+const POI_SEARCH_RADIUS: i32 = 256;
+
+pub(super) fn register(registry: &mut CommandRegistry) {
+    let Ok(biomes) = Identifier::minecraft("worldgen/biome") else {
+        return;
+    };
+    let Ok(poi_types) = Identifier::minecraft("point_of_interest_type") else {
+        return;
+    };
+    let Ok(structures) = Identifier::minecraft("worldgen/structure") else {
+        return;
+    };
+    let structure = argument("structure", ResourceKeyArgument::new(structures))
+        .runs(registry, locate_structure);
+    let biome = argument("biome", ResourceArgument::new(biomes)).runs(registry, locate_biome);
+    let poi = argument("poi", ResourceArgument::new(poi_types)).runs(registry, locate_poi);
+    let node = literal("locate")
+        .requires(Requirement::Level(LEVEL))
+        .then(literal("structure").then(structure))
+        .then(literal("biome").then(biome))
+        .then(literal("poi").then(poi));
+    registry.register(node);
+}
+
+/// The block position of the source (`BlockPos.containing`).
+fn source_pos(exec: &mut Exec<'_>) -> BlockPos {
+    let pos = exec.source().pos;
+    #[allow(clippy::cast_possible_truncation)] // vanilla floors to an int too
+    BlockPos::new(
+        pos.x.floor() as i32,
+        pos.y.floor() as i32,
+        pos.z.floor() as i32,
+    )
+}
+
+fn locate_structure(context: &Context, exec: &mut Exec<'_>) -> CommandOutcome {
+    let id = context.argument::<ResourceRef>("structure")?.id.clone();
+    let printable = id.to_string();
+    if !plank_data::worldgen::STRUCTURES
+        .iter()
+        .any(|(known, _)| *known == id.as_str())
+    {
+        return Err(command_error_key_with(
+            "commands.locate.structure.invalid",
+            vec![TranslationArg::Component(TextComponent::text(printable))],
+        ));
+    }
+    let origin = source_pos(exec);
+    let found = exec.state().world.generator().locate_structure(
+        std::slice::from_ref(&id),
+        origin,
+        MAX_STRUCTURE_SEARCH_RADIUS,
+    );
+    let Some((pos, found_id)) = found else {
+        return Err(not_found("structure", &printable));
+    };
+    let distance = horizontal_distance(origin, pos);
+    let message = TextComponent::translatable_with(
+        "commands.locate.structure.success",
+        vec![
+            TranslationArg::Component(TextComponent::text(found_id.to_string())),
+            TranslationArg::Component(coordinates(pos, false)),
+            TranslationArg::Int(distance),
+        ],
+    );
+    exec.success(message, false);
+    Ok(distance.into())
+}
+
+fn locate_biome(context: &Context, exec: &mut Exec<'_>) -> CommandOutcome {
+    let id = context.argument::<ResourceRef>("biome")?.id.clone();
+    let printable = id.to_string();
+    let origin = source_pos(exec);
+    let found = exec.state().world.generator().locate_biome(
+        std::slice::from_ref(&id),
+        origin,
+        MAX_BIOME_SEARCH_RADIUS,
+        BIOME_SAMPLE_RESOLUTION_HORIZONTAL,
+        BIOME_SAMPLE_RESOLUTION_VERTICAL,
+    );
+    let Some(pos) = found else {
+        return Err(not_found("biome", &printable));
+    };
+    let distance = distance(origin, pos);
+    let message = TextComponent::translatable_with(
+        "commands.locate.biome.success",
+        vec![
+            TranslationArg::Component(TextComponent::text(printable)),
+            TranslationArg::Component(coordinates(pos, true)),
+            TranslationArg::Int(distance),
+        ],
+    );
+    exec.success(message, false);
+    Ok(distance.into())
+}
+
+fn locate_poi(context: &Context, exec: &mut Exec<'_>) -> CommandOutcome {
+    let id = context.argument::<ResourceRef>("poi")?.id.clone();
+    let printable = id.to_string();
+    let Some(kind) = PoiKind::from_name(id.as_str()) else {
+        return Err(not_found("poi", &printable));
+    };
+    let center = source_pos(exec);
+    let found = exec.state().level_blocks().poi_find_closest(
+        kind,
+        center,
+        POI_SEARCH_RADIUS,
+        Occupancy::Any,
+    );
+    let Some(pos) = found else {
+        return Err(not_found("poi", &printable));
+    };
+    let distance = horizontal_distance(center, pos);
+    let message = TextComponent::translatable_with(
+        "commands.locate.poi.success",
+        vec![
+            TranslationArg::Component(TextComponent::text(printable)),
+            TranslationArg::Component(coordinates(pos, false)),
+            TranslationArg::Int(distance),
+        ],
+    );
+    exec.success(message, false);
+    Ok(distance.into())
+}
+
+/// `commands.locate.<kind>.not_found`.
+fn not_found(kind: &str, name: &str) -> plank_brigadier::CommandSyntaxError {
+    let key = match kind {
+        "structure" => "commands.locate.structure.not_found",
+        "biome" => "commands.locate.biome.not_found",
+        _ => "commands.locate.poi.not_found",
+    };
+    command_error_key_with(
+        key,
+        vec![TranslationArg::Component(TextComponent::text(
+            name.to_owned(),
+        ))],
+    )
+}
+
+/// `Mth.floor(dist(x1, z1, x2, z2))`.
+fn horizontal_distance(a: BlockPos, b: BlockPos) -> i32 {
+    let dx = f64::from(b.x - a.x);
+    let dz = f64::from(b.z - a.z);
+    #[allow(clippy::cast_possible_truncation)] // vanilla floors the distance
+    {
+        (dx * dx + dz * dz).sqrt().floor() as i32
+    }
+}
+
+/// `Mth.floor(sqrt(distSqr))` in 3D.
+fn distance(a: BlockPos, b: BlockPos) -> i32 {
+    let dx = f64::from(b.x - a.x);
+    let dy = f64::from(b.y - a.y);
+    let dz = f64::from(b.z - a.z);
+    #[allow(clippy::cast_possible_truncation)] // vanilla floors the distance
+    {
+        (dx * dx + dy * dy + dz * dz).sqrt().floor() as i32
+    }
+}
+
+/// The green `[x, y, z]` coordinates with a click to teleport and a hover tooltip.
+fn coordinates(pos: BlockPos, include_y: bool) -> TextComponent {
+    let y = if include_y {
+        TranslationArg::Int(pos.y)
+    } else {
+        TranslationArg::Component(TextComponent::text("~"))
+    };
+    let inner = TextComponent::translatable_with(
+        "chat.coordinates",
+        vec![TranslationArg::Int(pos.x), y, TranslationArg::Int(pos.z)],
+    );
+    let mut component = TextComponent::translatable("chat.square_brackets", vec![inner]);
+    component.style.color = Some(TextColor::Named(NamedColor::Green));
+    let displayed_y = if include_y {
+        pos.y.to_string()
+    } else {
+        "~".to_owned()
+    };
+    component.style.click_event = Some(ClickEvent::SuggestCommand(format!(
+        "/tp @s {} {} {}",
+        pos.x, displayed_y, pos.z
+    )));
+    component.style.hover_event = Some(HoverEvent::ShowText(Box::new(
+        TextComponent::translatable("chat.coordinates.tooltip", Vec::new()),
+    )));
+    component
+}
+
+/// A shape check: the three kinds hang directly under `locate`.
+#[cfg(test)]
+mod shape {
+    use plank_protocol::packets::play::command::CommandNodeKind;
+
+    use crate::game::commands::CommandRegistry;
+    use crate::game::commands::tree::commands_packet;
+
+    #[test]
+    fn locates_three_kinds() {
+        let registry = CommandRegistry::vanilla();
+        let packet = commands_packet(registry.dispatcher(), 4);
+        let mut found = Vec::new();
+        for root in &packet.nodes[0].children {
+            let node = &packet.nodes[usize::try_from(*root).unwrap()];
+            if let CommandNodeKind::Literal { name } = &node.kind
+                && name == "locate"
+            {
+                for child in &node.children {
+                    if let CommandNodeKind::Literal { name } =
+                        &packet.nodes[usize::try_from(*child).unwrap()].kind
+                    {
+                        found.push(name.clone());
+                    }
+                }
+            }
+        }
+        found.sort();
+        assert_eq!(found, ["biome", "poi", "structure"]);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::setblock::test_support::{args, key, server};
+
+    #[test]
+    fn locates_a_poi() {
+        let mut server = server();
+        server.run("setblock 4 -60 0 bell");
+        server.chats();
+        server.run("locate poi minecraft:meeting");
+        let chats = server.chats();
+        assert_eq!(key(&chats[0]), "commands.locate.poi.success");
+        assert_eq!(args(&chats[0])[0], "minecraft:meeting");
+    }
+
+    #[test]
+    fn reports_a_missing_poi() {
+        let mut server = server();
+        server.run("locate poi minecraft:meeting");
+        let chats = server.chats();
+        assert_eq!(key(&chats[0]), "commands.locate.poi.not_found");
+    }
+
+    #[test]
+    fn a_generator_that_knows_no_biomes_reports_not_found() {
+        // The test generator does not implement the biome search.
+        let mut server = server();
+        server.run("locate biome minecraft:plains");
+        let chats = server.chats();
+        assert_eq!(key(&chats[0]), "commands.locate.biome.not_found");
+    }
+
+    #[test]
+    fn reports_a_missing_structure_in_a_flat_world() {
+        let mut server = server();
+        server.run("locate structure minecraft:village_plains");
+        let chats = server.chats();
+        assert_eq!(key(&chats[0]), "commands.locate.structure.not_found");
+    }
+
+    #[test]
+    fn unknown_structure_ids_are_rejected() {
+        let mut server = server();
+        server.run("locate structure minecraft:nope");
+        let chats = server.chats();
+        assert_eq!(key(&chats[0]), "commands.locate.structure.invalid");
+    }
+
+    #[test]
+    fn unknown_biome_and_poi_ids_are_argument_errors() {
+        let mut server = server();
+        server.run("locate biome minecraft:nope");
+        assert_eq!(server.only_key(), "argument.resource.not_found");
+        server.run("locate poi minecraft:nope");
+        assert_eq!(server.only_key(), "argument.resource.not_found");
+    }
+
+    #[test]
+    fn permission_is_required() {
+        let mut server = server();
+        let uuid = plank_types::GameProfile::offline("Alex").id;
+        let _ = server.state.admin.deop(uuid, &[]);
+        server.run("locate poi minecraft:meeting");
+        let chats = server.chats();
+        assert_ne!(key(&chats[0]), "commands.locate.poi.success");
+    }
+}

@@ -36,7 +36,7 @@ use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 
 use plank_data::dimension::DimensionType;
 use plank_ports::{ChunkGenerator, GenerationFacts, RegionRandomSeed};
-use plank_types::{BlockPos, ChunkPos};
+use plank_types::{BlockPos, ChunkPos, Identifier};
 use plank_world::{Chunk, HeightmapKind};
 
 use crate::biome::BiomeSource;
@@ -52,10 +52,12 @@ use crate::material::SurfaceGenerator;
 use crate::plains_biome_id;
 use crate::random::Random;
 use crate::structure::beard::Beardifier;
+use crate::structure::placement::potential_structure_chunk;
 use crate::structure::starts::{ChunkReferences, REFERENCE_RANGE, SharedStart};
 use crate::structure::{
     BaseTerrain, BoundingBox, GenerationStep, PostProcessContext, StartCache, Structure,
-    StructureEnv, StructureGenerator, StructureRegistry, StructureStart, TerrainAdaptation, nbt,
+    StructureEnv, StructureGenerator, StructurePlacement, StructureRegistry, StructureStart,
+    TerrainAdaptation, nbt,
 };
 use rustc_hash::{FxHashMap, FxHashSet};
 
@@ -1322,6 +1324,286 @@ impl StructurePlacer for ChunkStructures<'_> {
     }
 }
 
+#[cfg(test)]
+mod locate_tests {
+    use super::Spiral;
+
+    #[test]
+    fn spiral_follows_vanillas_order() {
+        let positions: Vec<(i32, i32)> = Spiral::new((0, 0), 1).collect();
+        assert_eq!(
+            positions,
+            [
+                (0, 0),
+                (1, 0),
+                (1, 1),
+                (0, 1),
+                (-1, 1),
+                (-1, 0),
+                (-1, -1),
+                (0, -1),
+                (1, -1)
+            ]
+        );
+        assert_eq!(Spiral::new((5, 7), 0).collect::<Vec<_>>(), [(5, 7)]);
+        assert_eq!(Spiral::new((0, 0), 2).count(), 25);
+    }
+}
+
+/// Squared horizontal distance between `origin` and `pos`.
+fn horizontal_distance_sqr(origin: BlockPos, pos: BlockPos) -> f64 {
+    let dx = f64::from(pos.x - origin.x);
+    let dz = f64::from(pos.z - origin.z);
+    dx * dx + dz * dz
+}
+
+/// The positions `BlockPos.spiralAround(centre, radius, EAST, SOUTH)` yields, in order.
+struct Spiral {
+    directions: [(i32, i32); 4],
+    legs: i32,
+    leg: i32,
+    leg_size: i32,
+    leg_index: i32,
+    cursor: (i32, i32),
+    last: (i32, i32),
+    done: bool,
+}
+
+impl Spiral {
+    fn new(center: (i32, i32), radius: i32) -> Self {
+        let directions = [(1, 0), (0, 1), (-1, 0), (0, -1)];
+        let cursor = (center.0 + directions[1].0, center.1 + directions[1].1);
+        Self {
+            directions,
+            legs: 4 * radius,
+            leg: -1,
+            leg_size: 0,
+            leg_index: 0,
+            cursor,
+            last: cursor,
+            done: false,
+        }
+    }
+}
+
+impl Iterator for Spiral {
+    type Item = (i32, i32);
+
+    fn next(&mut self) -> Option<Self::Item> {
+        if self.done {
+            return None;
+        }
+        let direction = self.directions[usize::try_from((self.leg + 4) % 4).unwrap_or(0)];
+        self.cursor = (self.last.0 + direction.0, self.last.1 + direction.1);
+        self.last = self.cursor;
+        if self.leg_index >= self.leg_size {
+            if self.leg >= self.legs {
+                self.done = true;
+                return None;
+            }
+            self.leg += 1;
+            self.leg_index = 0;
+            self.leg_size = self.leg / 2 + 1;
+        }
+        self.leg_index += 1;
+        Some(self.cursor)
+    }
+}
+
+/// `Mth.outFromOrigin(origin, lower, upper, step)` as a list.
+fn out_from_origin(origin: i32, lower: i32, upper: i32, step: i32) -> Vec<i32> {
+    let origin = origin.clamp(lower, upper);
+    let mut out = Vec::new();
+    let mut cursor = origin;
+    loop {
+        out.push(cursor);
+        let distance = (origin - cursor).abs();
+        if !(origin - distance >= lower || origin + distance <= upper) {
+            break;
+        }
+        let previous_was_negative = cursor <= origin;
+        let can_move_positive = origin + distance + step <= upper;
+        let next = if !previous_was_negative || !can_move_positive {
+            let attempted = origin - distance - if previous_was_negative { step } else { 0 };
+            if attempted >= lower {
+                attempted
+            } else {
+                origin + distance + step
+            }
+        } else {
+            origin + distance + step
+        };
+        cursor = next;
+    }
+    out
+}
+
+impl NoiseChunkGenerator {
+    /// `/locate structure` (see [`ChunkGenerator::locate_structure`]): a ring scan of the
+    /// structure sets holding a wanted structure, checking each placement's candidate chunk.
+    pub fn locate_structure(
+        &self,
+        targets: &[Identifier],
+        origin: BlockPos,
+        radius: i32,
+    ) -> Option<(BlockPos, Identifier)> {
+        if !self.structures {
+            return None;
+        }
+        let env = self.structure_env();
+        let placement = self.starts.placement(env);
+        let wanted: Vec<usize> = self
+            .structure_registry
+            .structures()
+            .iter()
+            .filter(|structure| targets.iter().any(|target| target.as_str() == structure.id))
+            .map(|structure| structure.index)
+            .collect();
+        if wanted.is_empty() {
+            return None;
+        }
+        let contains = |index: usize| wanted.contains(&index);
+        // Stronghold rings first, like vanilla.
+        let mut nearest: Option<(BlockPos, Identifier)> = None;
+        let mut nearest_distance = f64::MAX;
+        for set in self.structure_registry.sets() {
+            if !matches!(set.placement, StructurePlacement::ConcentricRings { .. })
+                || !set
+                    .structures
+                    .iter()
+                    .any(|selection| contains(selection.structure.index))
+            {
+                continue;
+            }
+            let Some(rings) = placement.rings().positions(&env, set) else {
+                continue;
+            };
+            for chunk in rings.positions() {
+                if let Some(found) = self.structure_at(&env, *chunk, &contains) {
+                    let distance = horizontal_distance_sqr(origin, found.0);
+                    if distance < nearest_distance {
+                        nearest_distance = distance;
+                        nearest = Some(found);
+                    }
+                }
+            }
+        }
+        if nearest.is_some() {
+            return nearest;
+        }
+        let origin_chunk = ChunkPos::new(origin.x >> 4, origin.z >> 4);
+        for radius in 0..=radius {
+            let mut found_here: Option<(BlockPos, Identifier)> = None;
+            let mut here_distance = f64::MAX;
+            for set in self.structure_registry.sets() {
+                if !set
+                    .structures
+                    .iter()
+                    .any(|selection| contains(selection.structure.index))
+                {
+                    continue;
+                }
+                let StructurePlacement::RandomSpread {
+                    common,
+                    spacing,
+                    separation,
+                    spread_type,
+                } = &set.placement
+                else {
+                    continue;
+                };
+                for x in -radius..=radius {
+                    for z in -radius..=radius {
+                        if x != -radius && x != radius && z != -radius && z != radius {
+                            continue;
+                        }
+                        let chunk = potential_structure_chunk(
+                            env.seed,
+                            *spacing,
+                            *separation,
+                            *spread_type,
+                            common.salt,
+                            origin_chunk.x.wrapping_add(spacing.wrapping_mul(x)),
+                            origin_chunk.z.wrapping_add(spacing.wrapping_mul(z)),
+                        );
+                        if !placement.is_structure_chunk(set, chunk.x, chunk.z) {
+                            continue;
+                        }
+                        if let Some(found) = self.structure_at(&env, chunk, &contains) {
+                            let distance = horizontal_distance_sqr(origin, found.0);
+                            if distance < here_distance {
+                                here_distance = distance;
+                                found_here = Some(found);
+                            }
+                        }
+                    }
+                }
+            }
+            if found_here.is_some() {
+                return found_here;
+            }
+        }
+        None
+    }
+
+    /// The first wanted valid start of `chunk`, at the chunk's corner.
+    fn structure_at(
+        &self,
+        env: &StructureEnv<'_>,
+        chunk: ChunkPos,
+        wanted: &dyn Fn(usize) -> bool,
+    ) -> Option<(BlockPos, Identifier)> {
+        let starts = self.starts.starts(env, chunk);
+        for shared in &starts.starts {
+            let start = shared.lock().ok()?;
+            let Some(structure) = &start.structure else {
+                continue;
+            };
+            if !start.is_valid() || !wanted(structure.index) {
+                continue;
+            }
+            let id = Identifier::parse(&structure.id).ok()?;
+            return Some((BlockPos::new(chunk.x * 16, 0, chunk.z * 16), id));
+        }
+        None
+    }
+
+    /// `/locate biome` (see [`ChunkGenerator::locate_biome`]): vanilla's spiral of sample
+    /// columns, each sampling Y from the origin outwards.
+    pub fn locate_biome(
+        &self,
+        targets: &[Identifier],
+        origin: BlockPos,
+        radius: i32,
+        horizontal: i32,
+        vertical: i32,
+    ) -> Option<BlockPos> {
+        let wanted: Vec<u32> = targets
+            .iter()
+            .filter_map(|target| crate::biome_id(target.as_str()))
+            .collect();
+        if wanted.is_empty() {
+            return None;
+        }
+        let sample_radius = radius.div_euclid(horizontal);
+        let min_y = self.dimension.min_y;
+        let max_y = self.dimension.min_y + self.dimension.height;
+        let ys = out_from_origin(origin.y, min_y + 1, max_y + 1, vertical);
+        for (dx, dz) in Spiral::new((0, 0), sample_radius) {
+            let block_x = origin.x.wrapping_add(dx.wrapping_mul(horizontal));
+            let block_z = origin.z.wrapping_add(dz.wrapping_mul(horizontal));
+            let (quart_x, quart_z) = (block_x >> 2, block_z >> 2);
+            for block_y in &ys {
+                let biome = self.noise_biome(quart_x, block_y >> 2, quart_z);
+                if wanted.contains(&biome) {
+                    return Some(BlockPos::new(block_x, *block_y, block_z));
+                }
+            }
+        }
+        None
+    }
+}
+
 impl ChunkGenerator for NoiseChunkGenerator {
     fn offload(&self) -> bool {
         true
@@ -1393,6 +1675,26 @@ impl ChunkGenerator for NoiseChunkGenerator {
 
     fn set_generation_facts(&self, facts: GenerationFacts) {
         self.facts.set(facts);
+    }
+
+    fn locate_structure(
+        &self,
+        structures: &[Identifier],
+        origin: BlockPos,
+        radius: i32,
+    ) -> Option<(BlockPos, Identifier)> {
+        self.locate_structure(structures, origin, radius)
+    }
+
+    fn locate_biome(
+        &self,
+        biomes: &[Identifier],
+        origin: BlockPos,
+        radius: i32,
+        horizontal: i32,
+        vertical: i32,
+    ) -> Option<BlockPos> {
+        self.locate_biome(biomes, origin, radius, horizontal, vertical)
     }
 }
 
@@ -1498,6 +1800,27 @@ impl ChunkGenerator for OverworldGenerator {
 
     fn set_generation_facts(&self, facts: GenerationFacts) {
         self.0.set_generation_facts(facts);
+    }
+
+    fn locate_structure(
+        &self,
+        structures: &[Identifier],
+        origin: BlockPos,
+        radius: i32,
+    ) -> Option<(BlockPos, Identifier)> {
+        self.0.locate_structure(structures, origin, radius)
+    }
+
+    fn locate_biome(
+        &self,
+        biomes: &[Identifier],
+        origin: BlockPos,
+        radius: i32,
+        horizontal: i32,
+        vertical: i32,
+    ) -> Option<BlockPos> {
+        self.0
+            .locate_biome(biomes, origin, radius, horizontal, vertical)
     }
 }
 

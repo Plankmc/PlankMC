@@ -62,6 +62,9 @@ pub struct WorldInfo {
     /// The root `minecraft:scoreboard` data compound, when the file exists and was readable.
     /// A refused or unreadable file reads as `None` and is never written.
     pub scoreboard: Option<plank_nbt::Compound>,
+    /// The command storage documents read at open: `namespace -> contents` (vanilla's
+    /// `command_storage_<namespace>.dat`, each holding `{path: compound}`).
+    pub command_storage: Vec<(String, plank_nbt::Compound)>,
     /// The overworld's saved maps (`maps/<id>` saved data): the map id and the document's
     /// `data` compound, in id order.
     pub maps: Vec<(i32, plank_nbt::Compound)>,
@@ -117,6 +120,7 @@ impl WorldInfo {
             forced_chunks: Vec::new(),
             raids: None,
             scoreboard: None,
+            command_storage: Vec::new(),
             maps: Vec::new(),
             last_map_id: -1,
             custom_boss_events: None,
@@ -612,6 +616,9 @@ pub struct LevelSave {
     /// The root `minecraft:scoreboard` data compound, written when it changed; `None` leaves
     /// the stored data untouched.
     pub scoreboard: Option<Box<plank_nbt::Compound>>,
+    /// Command storage documents to write, as `namespace -> contents`; `None` leaves the
+    /// stored data untouched.
+    pub command_storage: Option<Vec<(String, plank_nbt::Compound)>>,
     /// The level.dat `CustomBossEvents` compound, written when present; `None` leaves the
     /// stored data untouched.
     pub custom_boss_events: Option<Box<plank_nbt::Compound>>,
@@ -649,6 +656,7 @@ impl LevelSave {
             border: None,
             raids: None,
             scoreboard: None,
+            command_storage: None,
             custom_boss_events: None,
         }
     }

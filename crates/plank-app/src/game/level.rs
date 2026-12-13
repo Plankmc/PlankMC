@@ -283,6 +283,7 @@ impl LevelState {
             }),
             spawn: Some(self.spawn),
             end_fight: None,
+            command_storage: None,
         }
     }
 
@@ -310,6 +311,7 @@ impl LevelState {
             }),
             spawn: None,
             end_fight: None,
+            command_storage: None,
         }
     }
 

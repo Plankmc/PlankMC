@@ -84,7 +84,8 @@ Items marked v1.x there are the post-v1.0 backlog; the main ones are listed here
   exist (objectives, scores, display slots, teams and `/scoreboard`, `/team`, `/trigger`,
   `/bossbar`) with team rules in combat;
   the boss bar save and the collision rule are still pending; `execute` is minimal and
-  `data`, `item`, `clone`, `locate` and others are unknown commands; there are
+  `data`, `clone` and `locate poi` exist while `item`, `place`, `locate structure`,
+  `locate biome` and others are unknown commands; there are
   no datapacks; signed command arguments are relayed unsigned.
 - Worlds: old chunks are not blended; the per-player spawn finder and
   `random_sequences.dat` are not used or kept.
