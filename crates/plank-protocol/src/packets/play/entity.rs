@@ -661,6 +661,18 @@ impl Encode for EntityDataValue {
             Self::Int(v) | Self::Direction(v) | Self::BlockState(v) | Self::Pose(v) => {
                 VarInt(*v).encode(out)
             }
+            Self::Variant { serializer, id }
+                if *serializer == entity_data_serializer::PAINTING_VARIANT =>
+            {
+                // A painting variant is a `holder`: `id + 1`, 0 being an inline variant.
+                let raw =
+                    id.checked_add(1)
+                        .filter(|&raw| raw > 0)
+                        .ok_or(EncodeError::InvalidValue(
+                            "painting variant id out of range",
+                        ))?;
+                VarInt(raw).encode(out)
+            }
             Self::Variant { id, .. } | Self::Enum { id, .. } => VarInt(*id).encode(out),
             Self::Long(v) => VarLong(*v).encode(out),
             Self::Float(v) => v.encode(out),
@@ -759,10 +771,25 @@ impl Decode for EntityDataValue {
             s::OPTIONAL_GLOBAL_POS => Self::OptionalGlobalPos(Option::decode(input)?),
             s::VECTOR3 => Self::Vector3(floats(input)?),
             s::QUATERNION => Self::Quaternion(floats(input)?),
-            id if is_variant_serializer(id) => Self::Variant {
-                serializer: id,
-                id: varint(input)?,
-            },
+            id if is_variant_serializer(id) => {
+                let raw = varint(input)?;
+                let value = if id == s::PAINTING_VARIANT {
+                    // `holder`: `id + 1`, 0 being an inline variant (not modelled).
+                    if raw <= 0 {
+                        return Err(DecodeError::InvalidValue {
+                            what: "painting variant holder (inline variants are not modelled)",
+                            value: raw.into(),
+                        });
+                    }
+                    raw - 1
+                } else {
+                    raw
+                };
+                Self::Variant {
+                    serializer: id,
+                    id: value,
+                }
+            }
             id if is_enum_serializer(id) => Self::Enum {
                 serializer: id,
                 id: varint(input)?,
@@ -1599,6 +1626,29 @@ mod tests {
             }],
         };
         assert!(bad.encode(&mut Vec::new()).is_err());
+    }
+
+    #[test]
+    fn painting_variant_is_a_holder_id_plus_one() {
+        let value = EntityDataValue::Variant {
+            serializer: entity_data_serializer::PAINTING_VARIANT,
+            id: 24,
+        };
+        let mut out = Vec::new();
+        value.encode(&mut out).unwrap();
+        assert_eq!(out, [34, 25]);
+        assert_eq!(decode_exact::<EntityDataValue>(&[34, 25]).unwrap(), value);
+        // 0 is an inline variant, which Plank does not model.
+        assert!(decode_exact::<EntityDataValue>(&[34, 0]).is_err());
+        // Other variant serializers stay raw registry ids.
+        let cat = EntityDataValue::Variant {
+            serializer: entity_data_serializer::CAT_VARIANT,
+            id: 3,
+        };
+        let mut out = Vec::new();
+        cat.encode(&mut out).unwrap();
+        assert_eq!(out, [21, 3]);
+        assert_eq!(decode_exact::<EntityDataValue>(&[21, 3]).unwrap(), cat);
     }
 
     #[test]
