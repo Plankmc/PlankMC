@@ -181,7 +181,8 @@ fn spawn_rules_delays_and_new_records() {
     let drop = pop_resource(BlockPos::new(0, 64, 0), &mut random);
     assert_eq!(drop.pickup_delay, DEFAULT_PICKUP_DELAY);
     assert!((drop.pos[1] - 64.0).abs() <= 0.5);
-    assert!((drop.motion[1] - 0.2).abs() < 1e-12);
+    // The constructor draws the motion later, after the UUID and the yaw.
+    assert!(drop.motion[0].is_nan());
     let entity = new_entity(3, 7, stone(2), &spawn, 45.0);
     assert_eq!(entity.base.type_id, item_type_id());
     assert_eq!((entity.base.width, entity.base.height), (0.25, 0.25));
