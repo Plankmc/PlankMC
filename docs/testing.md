@@ -184,6 +184,144 @@ cargo nextest run -p plank-testkit --test inprocess --features plank-testkit/pac
 cargo xtask packet-oracle --reencode
 ```
 
+### Coverage
+
+Every clientbound id the recorded runs saw (the Docker differential subset plus the generated
+corpus), with its source and the oracle result:
+
+| id | packet | sources | result |
+|---|---|---|---|
+| login 0 | clientbound/minecraft:login_disconnect | tap | ok |
+| login 2 | clientbound/minecraft:login_finished | tap | ok |
+| configuration 1 | clientbound/minecraft:custom_payload | tap | ok |
+| configuration 3 | clientbound/minecraft:finish_configuration | tap | ok |
+| configuration 7 | clientbound/minecraft:registry_data | tap | ok |
+| configuration 13 | clientbound/minecraft:update_enabled_features | tap | ok |
+| configuration 14 | clientbound/minecraft:update_tags | tap | ok, 57 non-canonical |
+| configuration 15 | clientbound/minecraft:select_known_packs | tap | ok |
+| play 0 | clientbound/minecraft:bundle_delimiter | tap | ok |
+| play 1 | clientbound/minecraft:add_entity | corpus, tap | ok |
+| play 2 | clientbound/minecraft:animate | corpus, tap | ok |
+| play 3 | clientbound/minecraft:award_stats | corpus, tap | ok |
+| play 4 | clientbound/minecraft:block_changed_ack | corpus, tap | ok |
+| play 5 | clientbound/minecraft:block_destruction | corpus, tap | ok |
+| play 6 | clientbound/minecraft:block_entity_data | corpus, tap | ok |
+| play 7 | clientbound/minecraft:block_event | corpus, tap | ok |
+| play 8 | clientbound/minecraft:block_update | corpus, tap | ok |
+| play 9 | clientbound/minecraft:boss_event | corpus, tap | ok |
+| play 10 | clientbound/minecraft:change_difficulty | corpus, tap | ok |
+| play 11 | clientbound/minecraft:chunk_batch_finished | corpus, tap | ok |
+| play 12 | clientbound/minecraft:chunk_batch_start | tap | ok |
+| play 14 | clientbound/minecraft:clear_titles | corpus, tap | ok |
+| play 15 | clientbound/minecraft:command_suggestions | tap | ok |
+| play 16 | clientbound/minecraft:commands | tap | ok |
+| play 17 | clientbound/minecraft:container_close | corpus, tap | ok |
+| play 18 | clientbound/minecraft:container_set_content | corpus, tap | ok |
+| play 19 | clientbound/minecraft:container_set_data | corpus, tap | ok |
+| play 20 | clientbound/minecraft:container_set_slot | corpus, tap | ok |
+| play 22 | clientbound/minecraft:cooldown | corpus, tap | ok |
+| play 24 | ? | corpus, tap | ok, 1 non-canonical |
+| play 25 | clientbound/minecraft:damage_event | tap | ok |
+| play 32 | clientbound/minecraft:disconnect | corpus, tap | ok |
+| play 33 | clientbound/minecraft:disguised_chat | tap | ok, 16 non-canonical |
+| play 34 | clientbound/minecraft:entity_event | corpus, tap | ok |
+| play 35 | clientbound/minecraft:entity_position_sync | corpus, tap | ok |
+| play 36 | clientbound/minecraft:explode | tap | ok |
+| play 37 | clientbound/minecraft:add_transient_block | tap | ok |
+| play 38 | clientbound/minecraft:forget_level_chunk | tap | ok |
+| play 39 | clientbound/minecraft:game_event | corpus, tap | ok |
+| play 43 | clientbound/minecraft:hurt_animation | corpus, tap | ok |
+| play 44 | clientbound/minecraft:initialize_border | corpus, tap | ok |
+| play 45 | clientbound/minecraft:keep_alive | corpus, tap | ok |
+| play 46 | clientbound/minecraft:level_chunk_with_light | tap | ok |
+| play 47 | clientbound/minecraft:level_event | corpus, tap | ok |
+| play 48 | clientbound/minecraft:level_particles | corpus, tap | ok |
+| play 49 | clientbound/minecraft:light_update | corpus, tap | ok |
+| play 50 | clientbound/minecraft:login | tap | ok, 1 non-canonical |
+| play 52 | clientbound/minecraft:map_item_data | corpus, tap | ok |
+| play 54 | clientbound/minecraft:move_entity_pos | corpus, tap | ok |
+| play 55 | clientbound/minecraft:move_entity_pos_rot | corpus, tap | ok |
+| play 57 | clientbound/minecraft:move_entity_rot | corpus, tap | ok |
+| play 58 | clientbound/minecraft:move_vehicle | corpus, tap | ok |
+| play 60 | clientbound/minecraft:open_screen | corpus, tap | ok |
+| play 61 | clientbound/minecraft:open_sign_editor | corpus, tap | ok |
+| play 65 | clientbound/minecraft:player_abilities | tap | ok |
+| play 66 | clientbound/minecraft:player_chat | tap | ok |
+| play 67 | clientbound/minecraft:player_combat_end | corpus, tap | ok |
+| play 68 | clientbound/minecraft:player_combat_enter | tap | ok |
+| play 69 | clientbound/minecraft:player_combat_kill | corpus, tap | ok |
+| play 70 | clientbound/minecraft:player_info_remove | corpus, tap | ok |
+| play 71 | clientbound/minecraft:player_info_update | tap | ok |
+| play 73 | clientbound/minecraft:player_position | tap | ok |
+| play 75 | clientbound/minecraft:recipe_book_add | tap | ok |
+| play 77 | clientbound/minecraft:recipe_book_settings | tap | ok |
+| play 78 | clientbound/minecraft:remove_entities | corpus, tap | ok |
+| play 79 | clientbound/minecraft:remove_mob_effect | corpus, tap | ok |
+| play 80 | clientbound/minecraft:reset_score | corpus, tap | ok |
+| play 83 | clientbound/minecraft:post_effects | corpus, tap | ok |
+| play 84 | clientbound/minecraft:respawn | tap | ok |
+| play 85 | clientbound/minecraft:rotate_head | corpus, tap | ok |
+| play 86 | clientbound/minecraft:section_blocks_update | corpus, tap | ok |
+| play 89 | clientbound/minecraft:set_action_bar_text | corpus, tap | ok |
+| play 90 | clientbound/minecraft:set_border_center | corpus, tap | ok |
+| play 91 | clientbound/minecraft:set_border_lerp_size | corpus, tap | ok |
+| play 92 | clientbound/minecraft:set_border_size | corpus, tap | ok |
+| play 93 | clientbound/minecraft:set_border_warning_delay | corpus, tap | ok |
+| play 94 | clientbound/minecraft:set_border_warning_distance | corpus, tap | ok |
+| play 95 | clientbound/minecraft:set_camera | corpus, tap | ok |
+| play 96 | clientbound/minecraft:set_chunk_cache_center | corpus, tap | ok |
+| play 97 | clientbound/minecraft:set_chunk_cache_radius | corpus, tap | ok |
+| play 98 | clientbound/minecraft:set_cursor_item | corpus, tap | ok |
+| play 99 | clientbound/minecraft:set_default_spawn_position | corpus, tap | ok |
+| play 100 | clientbound/minecraft:set_display_objective | corpus, tap | ok |
+| play 101 | clientbound/minecraft:set_entity_data | corpus, tap | ok |
+| play 102 | clientbound/minecraft:set_entity_link | corpus, tap | ok |
+| play 103 | clientbound/minecraft:set_entity_motion | corpus, tap | ok |
+| play 104 | clientbound/minecraft:set_equipment | corpus, tap | ok |
+| play 105 | clientbound/minecraft:set_experience | corpus, tap | ok |
+| play 106 | clientbound/minecraft:set_health | corpus, tap | ok |
+| play 107 | clientbound/minecraft:set_held_slot | corpus, tap | ok |
+| play 108 | clientbound/minecraft:set_objective | corpus, tap | ok |
+| play 109 | clientbound/minecraft:set_passengers | corpus, tap | ok |
+| play 110 | clientbound/minecraft:set_player_inventory | corpus, tap | ok |
+| play 111 | clientbound/minecraft:set_player_team | corpus, tap | ok |
+| play 112 | clientbound/minecraft:set_score | corpus, tap | ok |
+| play 113 | clientbound/minecraft:set_simulation_distance | corpus, tap | ok |
+| play 114 | clientbound/minecraft:set_subtitle_text | corpus, tap | ok |
+| play 115 | clientbound/minecraft:set_time | corpus, tap | ok |
+| play 116 | clientbound/minecraft:set_title_text | corpus, tap | ok |
+| play 117 | clientbound/minecraft:set_titles_animation | corpus, tap | ok |
+| play 118 | clientbound/minecraft:sound_entity | corpus, tap | ok |
+| play 119 | clientbound/minecraft:sound | corpus, tap | ok |
+| play 121 | clientbound/minecraft:stop_sound | corpus, tap | ok |
+| play 123 | clientbound/minecraft:swing_animation | corpus, tap | ok |
+| play 124 | clientbound/minecraft:system_chat | corpus, tap | ok |
+| play 127 | clientbound/minecraft:take_item_entity | corpus, tap | ok |
+| play 128 | clientbound/minecraft:teleport_entity | corpus, tap | ok |
+| play 130 | clientbound/minecraft:ticking_state | corpus, tap | ok |
+| play 131 | clientbound/minecraft:ticking_step | corpus, tap | ok |
+| play 133 | clientbound/minecraft:update_advancements | corpus, tap | ok, 32 non-canonical |
+| play 134 | clientbound/minecraft:update_attributes | corpus, tap | ok |
+| play 135 | clientbound/minecraft:update_mob_effect | corpus, tap | ok |
+| play 136 | clientbound/minecraft:update_recipes | tap | ok, 57 non-canonical |
+| play 138 | clientbound/minecraft:projectile_power | corpus, tap | ok |
+| play 141 | clientbound/minecraft:waypoint | tap | ok |
+
+Never exercised (56 ids, from the same runs): login 1 hello, 3 login_compression, 4 custom_query,
+5 cookie_request; configuration 0 cookie_request, 2 disconnect, 4 keep_alive, 5 ping,
+6 reset_chat, 8 resource_pack_pop, 9 resource_pack_push, 10 post_effects, 11 store_cookie,
+12 transfer, 16 custom_report_details, 17 server_links, 18 clear_dialog, 19 show_dialog,
+20 code_of_conduct; play 13 chunks_biomes, 21 cookie_request, 23 custom_chat_completions,
+26-30 the debug subscriptions, 31 delete_chat, 40 game_rule_values, 41 game_test_highlight_pos,
+42 mount_screen_open, 51 low_disk_space_warning, 53 merchant_offers, 56 move_minecart_along_track,
+59 open_book, 62 ping, 63 pong_response, 64 place_ghost_recipe, 72 player_look_at,
+74 player_rotation, 76 recipe_book_remove, 81 resource_pack_pop, 82 resource_pack_push,
+87 select_advancements_tab, 88 server_data, 120 start_configuration, 122 store_cookie,
+125 tab_list, 126 tag_query, 129 test_instance_block_status, 132 transfer,
+137 update_tags, 139 custom_report_details, 140 server_links, 142 clear_dialog,
+143 show_dialog. These are either not implemented in Plank yet or not reached by these
+suites; the release checklist requires each to get a case or a documented reason.
+
 ## Ticks, fluids and redstone (M9)
 
 Scheduled ticks, block events, random ticks, fluids, redstone and pistons
@@ -1430,3 +1568,29 @@ archive, starting the shards and merging their reports is not automated yet.
 | `check` | ubuntu, windows | fmt, clippy `-D warnings`, nextest, docs |
 | `policy` | ubuntu | `cargo deny check`, `cargo xtask check-arch`, `cargo xtask codegen --check`, `cargo xtask fixtures verify` |
 | `differential` | ubuntu (Docker), 3 shards | Paper reference container + the `docker` test binary's default set without `#[ignore]`d suites (`--profile docker`) split with `--partition hash:N/3`, two throwaway tests at a time per shard, 120-minute timeout; on failure uploads each container's `latest.log` and `docker logs` |
+
+## Release checklist
+
+Before tagging a release, on a machine with Docker (a cloud machine in this repository's
+workflow):
+
+1. `cargo fmt --all -- --check`
+2. `cargo clippy --workspace --all-targets -- -D warnings`
+3. `cargo clippy --workspace --all-targets --features plank-testkit/docker -- -D warnings`
+4. `cargo nextest run --workspace`
+5. The Docker differential suites: `cargo nextest run --workspace --features plank-testkit/docker --profile docker --run-ignored all`
+6. The world lab: `cargo run --release -p plank-worldlab -- run --radius 8` (plus the tick, mob,
+   entity and survival-soak scenarios; see [World lab](#world-lab))
+7. The packet codec oracle, which no other step can replace (round-trip tests are
+   symmetric): record the suites and the generated corpus with the tap on, then decode every
+   frame with the real client's codecs and require no decode error.
+
+   ```sh
+   cargo run -p plank-testkit --example packet-corpus --features packet-tap
+   cargo nextest run --workspace --features plank-testkit/packet-tap
+   cargo xtask packet-oracle --reencode --strict
+   ```
+
+   The command prints the per-id table and the coverage of the clientbound ids; every id
+   of `play` that Plank can send must be seen, and any never-exercised id is listed with a
+   reason in the coverage table above.

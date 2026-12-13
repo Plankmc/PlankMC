@@ -95,6 +95,34 @@ pub fn run(
     summarize(&report, version, strict)
 }
 
+/// Runs a cargo command with the packet tap on and keeps its frames even when the suite
+/// fails: an audit of a failing differential is still useful.
+pub fn audit(frames: &Path, command: &[String]) -> Result<()> {
+    ensure!(
+        !command.is_empty(),
+        "no cargo command: use `cargo xtask packet-audit -- <cargo args...>`"
+    );
+    let root = util::workspace_root();
+    let frames = if frames.is_absolute() {
+        frames.to_path_buf()
+    } else {
+        root.join(frames)
+    };
+    fs::create_dir_all(&frames)?;
+    eprintln!(
+        "$ cargo {} (packet tap in {})",
+        command.join(" "),
+        frames.display()
+    );
+    let status = Command::new("cargo")
+        .args(command)
+        .env("PLANK_PACKET_TAP", &frames)
+        .status()
+        .context("running cargo")?;
+    eprintln!("packet audit: cargo exited {status}; its frames are kept");
+    Ok(())
+}
+
 /// Prints the registry ids the oracle dumped, one line per registry.
 fn print_registry_ids(path: &Path) -> Result<()> {
     let text = fs::read_to_string(path)?;
