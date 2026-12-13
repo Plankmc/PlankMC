@@ -1271,6 +1271,7 @@ mod tests {
 
     #[test]
     fn rcon_commands_reach_the_game_and_admin_files_are_written() {
+        plank_mojang::testing::install_templates().expect("official server jar");
         let dir = tempfile::tempdir().unwrap();
         let config = LaunchConfig {
             rcon: Some(RconSettings {
@@ -1321,6 +1322,7 @@ mod tests {
 
     #[test]
     fn a_new_world_takes_the_searched_spawn_and_keeps_it() {
+        plank_mojang::testing::install_templates().expect("official server jar");
         let dir = tempfile::tempdir().unwrap();
         let mut config = config(dir.path());
         config.settings.seed = 1_234_567_890;
@@ -1341,6 +1343,7 @@ mod tests {
 
     #[test]
     fn rcon_properties() {
+        plank_mojang::testing::install_templates().expect("official server jar");
         let mut props = Properties::default();
         let parse = |props: &Properties| {
             LaunchConfig::from_properties(
@@ -1367,6 +1370,7 @@ mod tests {
 
     #[test]
     fn stop_closes_the_listener_before_stopping_the_game() {
+        plank_mojang::testing::install_templates().expect("official server jar");
         let dir = tempfile::tempdir().unwrap();
         let mut running = launch(config(dir.path())).expect("launch");
         let addr = running.local_addr();
@@ -1392,6 +1396,7 @@ mod tests {
 
     #[test]
     fn a_cancelled_start_returns_none_and_releases_the_lock() {
+        plank_mojang::testing::install_templates().expect("official server jar");
         let dir = tempfile::tempdir().unwrap();
         let config = config(dir.path());
         let world_dir = config.world.dir.clone();
@@ -1404,6 +1409,7 @@ mod tests {
 
     #[test]
     fn properties_map_onto_the_world_config() {
+        plank_mojang::testing::install_templates().expect("official server jar");
         let server_dir = Path::new("srv");
         let mut props = Properties::default();
         props.set("level-name", "my world");
@@ -1451,6 +1457,7 @@ mod tests {
 
     #[test]
     fn from_properties_uses_the_default_plank_config() {
+        plank_mojang::testing::install_templates().expect("official server jar");
         let parsed = ServerProperties::from_properties(&Properties::default()).unwrap();
         let config = LaunchConfig::from_properties(&parsed, None, Path::new("srv"));
         assert_eq!(config.plank, PlankConfig::default());
@@ -1459,6 +1466,7 @@ mod tests {
 
     #[test]
     fn from_parts_maps_plank_transfer_keys_and_login_timeout() {
+        plank_mojang::testing::install_templates().expect("official server jar");
         let mut props = Properties::default();
         props.set("prevent-proxy-connections", "true");
         props.set("accepts-transfers", "TRUE");
@@ -1476,6 +1484,7 @@ mod tests {
 
     #[test]
     fn proxy_online_mode_covers_online_and_proxy_combinations() {
+        plank_mojang::testing::install_templates().expect("official server jar");
         for online_mode in [false, true] {
             for bungee_enabled in [false, true] {
                 for bungee_online in [false, true] {
@@ -1517,6 +1526,7 @@ mod tests {
 
     #[test]
     fn plank_toml_light_table_reaches_the_server_settings() {
+        plank_mojang::testing::install_templates().expect("official server jar");
         let dir = tempfile::tempdir().unwrap();
         let config = LaunchConfig::load(dir.path()).unwrap();
         assert_eq!(config.settings.light, LightSettings::default());
@@ -1537,6 +1547,7 @@ mod tests {
 
     #[test]
     fn plank_toml_ticks_table_reaches_the_server_settings() {
+        plank_mojang::testing::install_templates().expect("official server jar");
         let dir = tempfile::tempdir().unwrap();
         let config = LaunchConfig::load(dir.path()).unwrap();
         assert_eq!(config.settings.max_block_ticks, 65_536);
@@ -1563,6 +1574,7 @@ max-fluid-ticks = 2
     /// either one off leaves its level out, as Paper's world loader does.
     #[test]
     fn the_level_switches_come_from_both_files() {
+        plank_mojang::testing::install_templates().expect("official server jar");
         let dir = tempfile::tempdir().unwrap();
         let config = LaunchConfig::load(dir.path()).unwrap();
         assert!(config.world.allow_nether && config.world.allow_end);
@@ -1590,6 +1602,7 @@ max-fluid-ticks = 2
 
     #[test]
     fn launch_takes_the_light_settings_from_the_plank_config() {
+        plank_mojang::testing::install_templates().expect("official server jar");
         // A config built in code that sets only `plank.light` starts like a loaded one.
         let dir = tempfile::tempdir().unwrap();
         let mut config = LaunchConfig::load(dir.path()).unwrap();
@@ -1608,6 +1621,7 @@ max-fluid-ticks = 2
 
     #[test]
     fn load_reads_plank_toml_and_refuses_a_malformed_one() {
+        plank_mojang::testing::install_templates().expect("official server jar");
         let dir = tempfile::tempdir().unwrap();
         let config = LaunchConfig::load(dir.path()).unwrap();
         assert_eq!(config.plank, PlankConfig::default());
@@ -1640,6 +1654,7 @@ max-fluid-ticks = 2
 
     #[test]
     fn a_malformed_plank_toml_never_reaches_the_startup_log_chain() {
+        plank_mojang::testing::install_templates().expect("official server jar");
         const MARKER: &str = "W0-6-SECRET-MARKER-12345";
         let dir = tempfile::tempdir().unwrap();
         std::fs::write(
@@ -1671,6 +1686,7 @@ max-fluid-ticks = 2
 
     #[test]
     fn default_thread_counts() {
+        plank_mojang::testing::install_templates().expect("official server jar");
         assert!((1..=4).contains(&default_io_threads()));
         assert!(default_pregen_threads() >= 1);
         assert_eq!(WorldConfig::new(PathBuf::from("w")).level_name, "world");
@@ -1678,6 +1694,7 @@ max-fluid-ticks = 2
 
     #[test]
     fn flat_level_types() {
+        plank_mojang::testing::install_templates().expect("official server jar");
         for flat in ["flat", "FLAT", "minecraft:flat", " minecraft:FLAT "] {
             assert!(is_flat_level_type(flat), "{flat}");
         }
@@ -1695,6 +1712,7 @@ max-fluid-ticks = 2
 
     #[test]
     fn flat_settings_choose_a_flat_generator() {
+        plank_mojang::testing::install_templates().expect("official server jar");
         let generator = choose_generator(
             &StoredGenerator::Flat(FlatSettings::classic()),
             overworld(),
@@ -1708,6 +1726,7 @@ max-fluid-ticks = 2
 
     #[test]
     fn an_unknown_flat_block_gives_an_empty_flat_generator() {
+        plank_mojang::testing::install_templates().expect("official server jar");
         let mut settings = FlatSettings::classic();
         settings
             .layers
@@ -1734,6 +1753,7 @@ max-fluid-ticks = 2
 
     #[test]
     fn the_overworld_noise_settings_give_the_overworld_generator() {
+        plank_mojang::testing::install_templates().expect("official server jar");
         for generate_structures in [true, false] {
             let stored = StoredGenerator::Noise {
                 settings: Some("minecraft:overworld".to_owned()),
@@ -1749,6 +1769,7 @@ max-fluid-ticks = 2
 
     #[test]
     fn every_level_type_stem_gives_a_persistent_noise_generator() {
+        plank_mojang::testing::install_templates().expect("official server jar");
         for stored in [
             noise("minecraft:amplified", multi_noise()),
             noise("minecraft:large_biomes", multi_noise()),
@@ -1768,6 +1789,7 @@ max-fluid-ticks = 2
 
     #[test]
     fn the_nether_and_end_stems_build_their_generators() {
+        plank_mojang::testing::install_templates().expect("official server jar");
         let nether_type = dimension_type("minecraft:the_nether").unwrap();
         let nether = noise(
             "minecraft:nether",
@@ -1790,6 +1812,7 @@ max-fluid-ticks = 2
 
     #[test]
     fn the_debug_stem_gives_the_debug_generator() {
+        plank_mojang::testing::install_templates().expect("official server jar");
         let generator = choose_generator(&StoredGenerator::Debug, overworld(), 1, 0);
         assert!(!generator.is_flat());
         assert!(generator.persistent());
@@ -1806,6 +1829,7 @@ max-fluid-ticks = 2
 
     #[test]
     fn only_a_debug_world_saves_spectator_as_its_default_game_mode() {
+        plank_mojang::testing::install_templates().expect("official server jar");
         let flat = StoredGenerator::Flat(plank_ports::FlatSettings::classic());
         assert_eq!(
             new_world_game_mode(&StoredGenerator::Debug, GameMode::Creative),
@@ -1819,6 +1843,7 @@ max-fluid-ticks = 2
 
     #[test]
     fn unbuildable_noise_and_other_generators_give_an_empty_generator() {
+        plank_mojang::testing::install_templates().expect("official server jar");
         for stored in [
             StoredGenerator::Noise {
                 settings: None,
@@ -1855,6 +1880,7 @@ max-fluid-ticks = 2
 
     #[test]
     fn level_types_resolve_like_vanilla() {
+        plank_mojang::testing::install_templates().expect("official server jar");
         for (value, preset) in [
             ("minecraft:normal", WorldPreset::Normal),
             ("normal", WorldPreset::Normal),
@@ -1889,6 +1915,7 @@ max-fluid-ticks = 2
 
     #[test]
     fn new_world_spawn_heights_follow_the_preset() {
+        plank_mojang::testing::install_templates().expect("official server jar");
         let overworld = overworld();
         assert_eq!(new_world_spawn_y(&WorldPreset::Debug, 0, overworld), 80);
         assert_eq!(
@@ -1913,6 +1940,7 @@ max-fluid-ticks = 2
 
     #[test]
     fn panic_messages() {
+        plank_mojang::testing::install_templates().expect("official server jar");
         assert_eq!(panic_message(&"boom"), "boom");
         assert_eq!(panic_message(&String::from("bang")), "bang");
         assert_eq!(panic_message(&3_u8), "unknown panic");
@@ -1920,6 +1948,7 @@ max-fluid-ticks = 2
 
     #[test]
     fn auth_and_proxy_settings_map_plank_toml() {
+        plank_mojang::testing::install_templates().expect("official server jar");
         let mut plank = PlankConfig::default();
         plank.auth.discovery_url = Some("https://example.invalid/discovery".to_owned());
         plank.proxies.velocity.enabled = true;
@@ -1952,6 +1981,7 @@ max-fluid-ticks = 2
 
     #[test]
     fn the_user_cache_lives_in_the_server_directory() {
+        plank_mojang::testing::install_templates().expect("official server jar");
         let config = config(Path::new("srv"));
         assert_eq!(server_dir(&config), Path::new("srv"));
         assert_eq!(
