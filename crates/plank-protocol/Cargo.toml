@@ -11,6 +11,7 @@ publish.workspace = true
 [dependencies]
 plank-types.workspace = true
 plank-nbt.workspace = true
+plank-data.workspace = true
 plank-macros.workspace = true
 bytes.workspace = true
 flate2.workspace = true

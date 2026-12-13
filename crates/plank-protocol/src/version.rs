@@ -1,0 +1,815 @@
+//! Per-session version adapter (ADR 0030 amendment A1).
+//!
+//! The engine runs on one canonical table set ([`plank_data::version::NAME`]); a session that
+//! speaks another supported release translates at the protocol boundary. Everything that crosses
+//! the boundary passes through [`VersionAdapter`]:
+//!
+//! * the packet id, looked up by packet *name* in [`crate::version_ids`] (never assumed), and
+//! * every registry id inside the payload, looked up by name in
+//!   [`plank_data::translation`].
+//!
+//! Translation is applied to the encoded bytes: the canonical packet is decoded with its typed
+//! codec, its ids are translated, and it is re-encoded for the session. A packet family without
+//! a translator is copied unchanged (its payload carries no versioned id yet), and an identity
+//! adapter copies the packet untouched, so a session of the canonical version sees exactly the
+//! bytes the rest of the server produced.
+
+use plank_data::game_version::GameVersion;
+use plank_data::translation;
+
+use crate::packets::play::{
+    AddEntity, AddTransientBlock, BlockUpdate, EntityDataValue, LevelParticles, OpenScreen,
+    ParticleOptions, RemoveMobEffect, SectionBlockChange, SectionBlocksUpdate, SetEntityData,
+    Sound, SoundEntity, SoundEventRef, StopSound, UpdateMobEffect,
+};
+use crate::types::VarInt;
+use crate::{DecodeError, Encode, EncodeError, State, decode_exact, version_ids};
+
+/// Why a packet could not be translated for a session.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum TranslateError {
+    /// The packet id or body could not be read.
+    #[error("decode: {0}")]
+    Decode(#[from] DecodeError),
+    /// The translated packet could not be written.
+    #[error("encode: {0}")]
+    Encode(#[from] EncodeError),
+    /// The packet id is not in the canonical version's table.
+    #[error("unknown {direction} {state} packet id {id} in {version}")]
+    UnknownPacket {
+        /// `clientbound` or `serverbound`.
+        direction: &'static str,
+        /// Connection state.
+        state: &'static str,
+        /// The id on the wire.
+        id: i32,
+        /// The version whose table was searched.
+        version: &'static str,
+    },
+    /// The packet exists in the canonical version but not in the session's.
+    #[error("{version} has no {direction} {state} packet {name}")]
+    NoSuchPacket {
+        /// `clientbound` or `serverbound`.
+        direction: &'static str,
+        /// Connection state.
+        state: &'static str,
+        /// The canonical packet name.
+        name: &'static str,
+        /// The session version.
+        version: &'static str,
+    },
+    /// A registry entry has no counterpart in the other version.
+    #[error("{registry} id {id} does not exist in {version}")]
+    NoTranslation {
+        /// Registry identifier.
+        registry: &'static str,
+        /// The id in the source version.
+        id: i32,
+        /// The target version.
+        version: &'static str,
+    },
+}
+
+/// Which way an [`IdTranslator`] maps ids.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Direction {
+    /// From the canonical tables to the session's id space (clientbound).
+    ToSession,
+    /// From the session's id space to the canonical tables (serverbound).
+    ToCanonical,
+}
+
+/// Translates registry ids for one direction, using the name-keyed tables.
+#[derive(Debug, Clone)]
+pub struct IdTranslator {
+    canonical: GameVersion,
+    session: GameVersion,
+    direction: Direction,
+}
+
+impl IdTranslator {
+    /// Whether the versions are equal, so every id maps to itself.
+    pub fn is_identity(&self) -> bool {
+        self.canonical == self.session
+    }
+
+    /// The other version's id for `id` in `registry`, e.g. `minecraft:block`.
+    pub fn registry(&self, registry: &'static str, id: i32) -> Result<i32, TranslateError> {
+        if self.is_identity() {
+            return Ok(id);
+        }
+        let Some(table) = translation::registry(registry) else {
+            return Err(TranslateError::NoTranslation {
+                registry,
+                id,
+                version: self.target().name(),
+            });
+        };
+        let mapped = match self.direction {
+            Direction::ToSession if self.canonical == GameVersion::V26_3 => {
+                table.from_26_3(id.cast_unsigned())
+            }
+            Direction::ToSession => table.to_26_3(id.cast_unsigned()),
+            Direction::ToCanonical if self.canonical == GameVersion::V26_3 => {
+                table.to_26_3(id.cast_unsigned())
+            }
+            Direction::ToCanonical => table.from_26_3(id.cast_unsigned()),
+        };
+        mapped.map_or_else(
+            || {
+                Err(TranslateError::NoTranslation {
+                    registry,
+                    id,
+                    version: self.target().name(),
+                })
+            },
+            |mapped| Ok(mapped.cast_signed()),
+        )
+    }
+
+    /// The other version's id for a global block state.
+    pub fn block_state(&self, id: i32) -> Result<i32, TranslateError> {
+        if self.is_identity() {
+            return Ok(id);
+        }
+        let states = &translation::BLOCK_STATES;
+        let mapped = match self.direction {
+            Direction::ToSession if self.canonical == GameVersion::V26_3 => {
+                states.from_26_3(id.cast_unsigned())
+            }
+            Direction::ToSession => states.to_26_3(id.cast_unsigned()),
+            Direction::ToCanonical if self.canonical == GameVersion::V26_3 => {
+                states.to_26_3(id.cast_unsigned())
+            }
+            Direction::ToCanonical => states.from_26_3(id.cast_unsigned()),
+        };
+        mapped.map_or_else(
+            || {
+                Err(TranslateError::NoTranslation {
+                    registry: "minecraft:block_state",
+                    id,
+                    version: self.target().name(),
+                })
+            },
+            |mapped| Ok(mapped.cast_signed()),
+        )
+    }
+
+    /// The version ids are being translated to.
+    fn target(&self) -> GameVersion {
+        match self.direction {
+            Direction::ToSession => self.session,
+            Direction::ToCanonical => self.canonical,
+        }
+    }
+}
+
+/// The per-session adapter: canonical tables in, one session's wire bytes out.
+#[derive(Debug, Clone)]
+pub struct VersionAdapter {
+    canonical: GameVersion,
+    session: GameVersion,
+}
+
+impl VersionAdapter {
+    /// An adapter from the compiled-in canonical version to `session`.
+    pub fn new(session: GameVersion) -> Self {
+        let canonical = GameVersion::parse(plank_data::version::NAME)
+            .expect("the compiled-in version name is a supported release");
+        Self::explicit(canonical, session)
+    }
+
+    /// An adapter between two explicit versions (used by the translation tests and by tools
+    /// that read another version's data).
+    pub fn explicit(canonical: GameVersion, session: GameVersion) -> Self {
+        Self { canonical, session }
+    }
+
+    /// The version whose tables the engine uses.
+    pub fn canonical(&self) -> GameVersion {
+        self.canonical
+    }
+
+    /// The version of the session this adapter serves.
+    pub fn session(&self) -> GameVersion {
+        self.session
+    }
+
+    /// Whether no translation is needed.
+    pub fn is_identity(&self) -> bool {
+        self.canonical == self.session
+    }
+
+    /// Translates ids from the canonical tables to the session.
+    pub fn ids_to_session(&self) -> IdTranslator {
+        IdTranslator {
+            canonical: self.canonical,
+            session: self.session,
+            direction: Direction::ToSession,
+        }
+    }
+
+    /// Translates ids from the session to the canonical tables.
+    pub fn ids_to_canonical(&self) -> IdTranslator {
+        IdTranslator {
+            canonical: self.canonical,
+            session: self.session,
+            direction: Direction::ToCanonical,
+        }
+    }
+
+    /// The session's id of a canonical packet, by name.
+    pub fn session_packet_id(
+        &self,
+        state: State,
+        direction: &'static str,
+        canonical_id: i32,
+    ) -> Result<i32, TranslateError> {
+        let state = state_name(state);
+        let name = self.packet_name(self.canonical, state, direction, canonical_id)?;
+        version_ids::table(self.session.name(), state, direction)
+            .and_then(|table| table.id_of(name))
+            .ok_or(TranslateError::NoSuchPacket {
+                direction,
+                state,
+                name,
+                version: self.session.name(),
+            })
+    }
+
+    /// The canonical id of a packet the session sent, by name.
+    pub fn canonical_packet_id(
+        &self,
+        state: State,
+        direction: &'static str,
+        session_id: i32,
+    ) -> Result<i32, TranslateError> {
+        let state = state_name(state);
+        let name = self.packet_name(self.session, state, direction, session_id)?;
+        version_ids::table(self.canonical.name(), state, direction)
+            .and_then(|table| table.id_of(name))
+            .ok_or(TranslateError::NoSuchPacket {
+                direction,
+                state,
+                name,
+                version: self.session.name(),
+            })
+    }
+
+    fn packet_name(
+        &self,
+        version: GameVersion,
+        state: &'static str,
+        direction: &'static str,
+        id: i32,
+    ) -> Result<&'static str, TranslateError> {
+        version_ids::table(version.name(), state, direction)
+            .and_then(|table| table.name_of(id))
+            .ok_or(TranslateError::UnknownPacket {
+                direction,
+                state,
+                id,
+                version: version.name(),
+            })
+    }
+
+    /// The bytes to send to the session for a canonical clientbound packet.
+    pub fn clientbound(&self, state: State, packet: &[u8]) -> Result<Vec<u8>, TranslateError> {
+        self.rewrite(state, "clientbound", packet, true)
+    }
+
+    /// The canonical packet for bytes the session sent.
+    pub fn serverbound(&self, state: State, packet: &[u8]) -> Result<Vec<u8>, TranslateError> {
+        self.rewrite(state, "serverbound", packet, false)
+    }
+
+    fn rewrite(
+        &self,
+        state: State,
+        direction: &'static str,
+        packet: &[u8],
+        to_session: bool,
+    ) -> Result<Vec<u8>, TranslateError> {
+        if self.is_identity() {
+            return Ok(packet.to_vec());
+        }
+        let (id, body) = crate::frame::split_packet_id(packet)?;
+        let state_name = state_name(state);
+        let (source, target) = if to_session {
+            (self.canonical, self.session)
+        } else {
+            (self.session, self.canonical)
+        };
+        let name = self.packet_name(source, state_name, direction, id)?;
+        let target_id = version_ids::table(target.name(), state_name, direction)
+            .and_then(|table| table.id_of(name))
+            .ok_or(TranslateError::NoSuchPacket {
+                direction,
+                state: state_name,
+                name,
+                version: target.name(),
+            })?;
+        let translator = if to_session {
+            self.ids_to_session()
+        } else {
+            self.ids_to_canonical()
+        };
+        let translated = translate_payload(state_name, direction, name, body, &translator)?
+            .unwrap_or_else(|| body.to_vec());
+        let mut out = Vec::with_capacity(translated.len() + 5);
+        VarInt(target_id).encode(&mut out)?;
+        out.extend_from_slice(&translated);
+        Ok(out)
+    }
+}
+
+/// The packet name of a [`State`] in the generated tables.
+pub const fn state_name(state: State) -> &'static str {
+    match state {
+        State::Handshake => "handshake",
+        State::Status => "status",
+        State::Login => "login",
+        State::Configuration => "configuration",
+        State::Play => "play",
+    }
+}
+
+/// A packet whose payload carries ids that depend on the game version.
+pub trait VersionTranslate {
+    /// Rewrites this packet's ids for `ids`.
+    fn translate(&mut self, ids: &IdTranslator) -> Result<(), TranslateError>;
+}
+
+impl VersionTranslate for SoundEventRef {
+    fn translate(&mut self, ids: &IdTranslator) -> Result<(), TranslateError> {
+        if let Self::Registry(id) = self {
+            *id = ids.registry("minecraft:sound_event", *id)?;
+        }
+        Ok(())
+    }
+}
+
+impl VersionTranslate for ParticleOptions {
+    fn translate(&mut self, ids: &IdTranslator) -> Result<(), TranslateError> {
+        match self {
+            Self::Block(state) => state.0 = ids.block_state(state.0)?,
+            Self::Simple(id) => *id = ids.registry("minecraft:particle_type", *id)?,
+            // The option's shape (colour, trail, vibration) has no registry id.
+            Self::Trail(_) | Self::Vibration(_) | Self::EntityEffect(_) => {}
+        }
+        Ok(())
+    }
+}
+
+impl VersionTranslate for EntityDataValue {
+    fn translate(&mut self, ids: &IdTranslator) -> Result<(), TranslateError> {
+        match self {
+            Self::BlockState(state) => *state = ids.block_state(*state)?,
+            Self::OptionalBlockState(Some(state)) => *state = ids.block_state(*state)?,
+            Self::OptionalBlockState(None) => {}
+            Self::Particle(particle) => particle.translate(ids)?,
+            Self::Particles(particles) => {
+                for particle in particles {
+                    particle.translate(ids)?;
+                }
+            }
+            // Other values carry no translated id yet (item stacks are opaque bytes, the
+            // variant ids need the serializer's registry, ...).
+            _ => {}
+        }
+        Ok(())
+    }
+}
+
+impl VersionTranslate for BlockUpdate {
+    fn translate(&mut self, ids: &IdTranslator) -> Result<(), TranslateError> {
+        self.state.0 = ids.block_state(self.state.0)?;
+        Ok(())
+    }
+}
+
+impl VersionTranslate for SectionBlockChange {
+    fn translate(&mut self, ids: &IdTranslator) -> Result<(), TranslateError> {
+        self.state = ids.block_state(self.state)?;
+        Ok(())
+    }
+}
+
+impl VersionTranslate for SectionBlocksUpdate {
+    fn translate(&mut self, ids: &IdTranslator) -> Result<(), TranslateError> {
+        for change in &mut self.changes {
+            change.translate(ids)?;
+        }
+        Ok(())
+    }
+}
+
+impl VersionTranslate for AddTransientBlock {
+    fn translate(&mut self, ids: &IdTranslator) -> Result<(), TranslateError> {
+        self.block_state.0 = ids.block_state(self.block_state.0)?;
+        Ok(())
+    }
+}
+
+impl VersionTranslate for AddEntity {
+    fn translate(&mut self, ids: &IdTranslator) -> Result<(), TranslateError> {
+        self.entity_type.0 = ids.registry("minecraft:entity_type", self.entity_type.0)?;
+        Ok(())
+    }
+}
+
+impl VersionTranslate for Sound {
+    fn translate(&mut self, ids: &IdTranslator) -> Result<(), TranslateError> {
+        self.sound.translate(ids)
+    }
+}
+
+impl VersionTranslate for SoundEntity {
+    fn translate(&mut self, ids: &IdTranslator) -> Result<(), TranslateError> {
+        self.sound.translate(ids)
+    }
+}
+
+impl VersionTranslate for StopSound {
+    fn translate(&mut self, ids: &IdTranslator) -> Result<(), TranslateError> {
+        if let Some(sound) = &mut self.sound {
+            sound.translate(ids)?;
+        }
+        Ok(())
+    }
+}
+
+impl VersionTranslate for LevelParticles {
+    fn translate(&mut self, ids: &IdTranslator) -> Result<(), TranslateError> {
+        self.particle.translate(ids)
+    }
+}
+
+impl VersionTranslate for UpdateMobEffect {
+    fn translate(&mut self, ids: &IdTranslator) -> Result<(), TranslateError> {
+        self.effect.0 = ids.registry("minecraft:mob_effect", self.effect.0)?;
+        Ok(())
+    }
+}
+
+impl VersionTranslate for RemoveMobEffect {
+    fn translate(&mut self, ids: &IdTranslator) -> Result<(), TranslateError> {
+        self.effect.0 = ids.registry("minecraft:mob_effect", self.effect.0)?;
+        Ok(())
+    }
+}
+
+impl VersionTranslate for OpenScreen {
+    fn translate(&mut self, ids: &IdTranslator) -> Result<(), TranslateError> {
+        self.menu_type.0 = ids.registry("minecraft:menu", self.menu_type.0)?;
+        Ok(())
+    }
+}
+
+impl VersionTranslate for SetEntityData {
+    fn translate(&mut self, ids: &IdTranslator) -> Result<(), TranslateError> {
+        for item in &mut self.items {
+            item.value.translate(ids)?;
+        }
+        Ok(())
+    }
+}
+
+/// Decodes a canonical packet body, translates it and re-encodes it, or returns `None` when the
+/// family has no translator yet (the body is copied unchanged).
+fn translate_payload(
+    state: &'static str,
+    direction: &'static str,
+    name: &'static str,
+    body: &[u8],
+    ids: &IdTranslator,
+) -> Result<Option<Vec<u8>>, TranslateError> {
+    macro_rules! families {
+        ($($state:literal, $direction:literal, $name:literal => $ty:ty),* $(,)?) => {
+            match (state, direction, name) {
+                $(($state, $direction, $name) => {
+                    let mut packet = decode_exact::<$ty>(body)?;
+                    packet.translate(ids)?;
+                    let mut out = Vec::with_capacity(body.len());
+                    packet.encode(&mut out)?;
+                    Ok(Some(out))
+                })*
+                _ => Ok(None),
+            }
+        };
+    }
+    families! {
+        "play", "clientbound", "minecraft:block_update" => BlockUpdate,
+        "play", "clientbound", "minecraft:section_blocks_update" => SectionBlocksUpdate,
+        "play", "clientbound", "minecraft:add_transient_block" => AddTransientBlock,
+        "play", "clientbound", "minecraft:add_entity" => AddEntity,
+        "play", "clientbound", "minecraft:sound" => Sound,
+        "play", "clientbound", "minecraft:sound_entity" => SoundEntity,
+        "play", "clientbound", "minecraft:stop_sound" => StopSound,
+        "play", "clientbound", "minecraft:level_particles" => LevelParticles,
+        "play", "clientbound", "minecraft:update_mob_effect" => UpdateMobEffect,
+        "play", "clientbound", "minecraft:remove_mob_effect" => RemoveMobEffect,
+        "play", "clientbound", "minecraft:open_screen" => OpenScreen,
+        "play", "clientbound", "minecraft:set_entity_data" => SetEntityData,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::packets::play::GlobalPos;
+    use crate::{Decode, encode_packet};
+    use plank_types::BlockPos;
+
+    /// The first 26.3 id whose 26.4 id differs, `(26.3, 26.4)`.
+    fn first_shifted_registry(registry: &str) -> (i32, i32) {
+        let table = translation::registry(registry).unwrap();
+        for (old, new) in table.from_26_3.iter().enumerate() {
+            if let Some(new) = new {
+                if usize::try_from(*new).unwrap() != old {
+                    return (i32::try_from(old).unwrap(), i32::try_from(*new).unwrap());
+                }
+            }
+        }
+        panic!("{registry} has no shifted id");
+    }
+
+    fn first_shifted_state() -> (i32, i32) {
+        for (old, new) in translation::BLOCK_STATES.from_26_3.iter().enumerate() {
+            if let Some(new) = new {
+                if usize::try_from(*new).unwrap() != old {
+                    return (i32::try_from(old).unwrap(), i32::try_from(*new).unwrap());
+                }
+            }
+        }
+        panic!("no shifted block state");
+    }
+
+    fn adapter() -> VersionAdapter {
+        // A non-identity adapter, independent of the compiled-in canonical version.
+        VersionAdapter::explicit(GameVersion::V26_3, GameVersion::V26_4)
+    }
+
+    fn round_trip<P: VersionTranslate + crate::Packet + Encode + Decode + PartialEq + Clone>(
+        packet: P,
+    ) -> P {
+        let bytes = encode_packet(&packet).unwrap();
+        let translated = adapter().clientbound(State::Play, &bytes).unwrap();
+        let (id, body) = crate::frame::split_packet_id(&translated).unwrap();
+        assert_eq!(
+            id,
+            version_ids::table("26.4", "play", "clientbound")
+                .unwrap()
+                .id_of(
+                    version_ids::table("26.3", "play", "clientbound")
+                        .unwrap()
+                        .name_of(P::ID)
+                        .unwrap()
+                )
+                .unwrap()
+        );
+        decode_exact::<P>(body).unwrap()
+    }
+
+    #[test]
+    fn identity_adapter_returns_the_same_bytes() {
+        let packet = BlockUpdate {
+            pos: BlockPos::new(1, 2, 3),
+            state: VarInt(42),
+        };
+        let bytes = encode_packet(&packet).unwrap();
+        let adapter = VersionAdapter::explicit(GameVersion::V26_3, GameVersion::V26_3);
+        assert_eq!(adapter.clientbound(State::Play, &bytes).unwrap(), bytes);
+        assert_eq!(adapter.serverbound(State::Play, &bytes).unwrap(), bytes);
+    }
+
+    #[test]
+    fn packet_ids_are_mapped_by_name_both_ways() {
+        let adapter = adapter();
+        let old = version_ids::table("26.3", "play", "clientbound").unwrap();
+        let new = version_ids::table("26.4", "play", "clientbound").unwrap();
+        // add_entity_motion exists only in 26.4 and shifts the ids after it.
+        let animate = old.id_of("minecraft:animate").unwrap();
+        let expected = new.id_of("minecraft:animate").unwrap();
+        assert_ne!(animate, expected);
+        assert_eq!(
+            adapter
+                .session_packet_id(State::Play, "clientbound", animate)
+                .unwrap(),
+            expected
+        );
+        assert_eq!(
+            adapter
+                .canonical_packet_id(State::Play, "clientbound", expected)
+                .unwrap(),
+            animate
+        );
+    }
+
+    #[test]
+    fn block_update_state_is_translated() {
+        let (old, new) = first_shifted_state();
+        let packet = BlockUpdate {
+            pos: BlockPos::new(4, 5, 6),
+            state: VarInt(old),
+        };
+        let translated = round_trip(packet);
+        assert_eq!(translated.state.0, new);
+    }
+
+    #[test]
+    fn section_blocks_update_translates_every_change() {
+        let (old, new) = first_shifted_state();
+        let packet = SectionBlocksUpdate {
+            section: plank_types::SectionPos::new(0, 0, 0),
+            changes: vec![
+                SectionBlockChange {
+                    x: 1,
+                    y: 2,
+                    z: 3,
+                    state: old,
+                },
+                SectionBlockChange {
+                    x: 4,
+                    y: 5,
+                    z: 6,
+                    state: 0,
+                },
+            ],
+        };
+        let translated = round_trip(packet);
+        assert_eq!(translated.changes[0].state, new);
+        assert_eq!(translated.changes[0].x, 1);
+        assert_eq!(translated.changes[1].state, 0);
+    }
+
+    #[test]
+    fn add_transient_block_state_is_translated() {
+        let (old, new) = first_shifted_state();
+        let translated = round_trip(AddTransientBlock {
+            pos: BlockPos::new(0, 0, 0),
+            block_state: VarInt(old),
+        });
+        assert_eq!(translated.block_state.0, new);
+    }
+
+    #[test]
+    fn add_entity_type_is_translated() {
+        let (old, new) = first_shifted_registry("minecraft:entity_type");
+        let packet = AddEntity {
+            entity_id: VarInt(7),
+            uuid: uuid::Uuid::nil(),
+            entity_type: VarInt(old),
+            x: 1.0,
+            y: 2.0,
+            z: 3.0,
+            velocity: Default::default(),
+            pitch: 0,
+            yaw: 0,
+            head_yaw: 0,
+            data: VarInt(0),
+        };
+        let translated = round_trip(packet);
+        assert_eq!(translated.entity_type.0, new);
+        assert_eq!(translated.entity_id.0, 7);
+    }
+
+    #[test]
+    fn sound_event_is_translated() {
+        let (old, new) = first_shifted_registry("minecraft:sound_event");
+        let packet = Sound {
+            sound: SoundEventRef::Registry(old),
+            source: VarInt(0),
+            x: 0,
+            y: 0,
+            z: 0,
+            volume: 1.0,
+            pitch: 1.0,
+            seed: 0,
+        };
+        let translated = round_trip(packet);
+        assert_eq!(translated.sound, SoundEventRef::Registry(new));
+    }
+
+    #[test]
+    fn stop_sound_translates_the_optional_sound() {
+        let (old, new) = first_shifted_registry("minecraft:sound_event");
+        let translated = round_trip(StopSound {
+            source: Some(VarInt(0)),
+            sound: Some(SoundEventRef::Registry(old)),
+        });
+        assert_eq!(translated.sound, Some(SoundEventRef::Registry(new)));
+        assert_eq!(translated.source, Some(VarInt(0)));
+    }
+
+    #[test]
+    fn level_particles_translates_the_particle() {
+        let (old, new) = first_shifted_registry("minecraft:particle_type");
+        // Find a shifted particle whose 26.4 id is still a simple particle.
+        let packet = LevelParticles::single(ParticleOptions::Simple(old), 0.0, 0.0, 0.0);
+        let bytes = encode_packet(&packet).unwrap();
+        let translated = adapter().clientbound(State::Play, &bytes).unwrap();
+        let (_, body) = crate::frame::split_packet_id(&translated).unwrap();
+        let decoded = decode_exact::<LevelParticles>(body).unwrap();
+        assert_eq!(decoded.particle, ParticleOptions::Simple(new));
+    }
+
+    /// `minecraft:mob_effect` ids did not shift between the two releases, so the effect
+    /// packets translate to themselves; the path is still exercised end to end.
+    #[test]
+    fn mob_effect_packets_round_trip() {
+        let table = translation::registry("minecraft:mob_effect").unwrap();
+        assert!(
+            table
+                .from_26_3
+                .iter()
+                .enumerate()
+                .all(|(old, new)| new.is_none_or(|new| usize::try_from(new).unwrap() == old))
+        );
+        let packet = UpdateMobEffect {
+            entity_id: VarInt(1),
+            effect: VarInt(3),
+            amplifier: VarInt(0),
+            duration: VarInt(20),
+            flags: 0,
+        };
+        assert_eq!(round_trip(packet).effect.0, 3);
+        let removed = round_trip(RemoveMobEffect {
+            entity_id: VarInt(1),
+            effect: VarInt(3),
+        });
+        assert_eq!(removed.effect.0, 3);
+    }
+
+    #[test]
+    fn open_screen_menu_is_translated() {
+        let (old, new) = first_shifted_registry("minecraft:menu");
+        let translated = round_trip(OpenScreen {
+            container_id: VarInt(1),
+            menu_type: VarInt(old),
+            title: plank_types::TextComponent::text("x"),
+        });
+        assert_eq!(translated.menu_type.0, new);
+    }
+
+    #[test]
+    fn entity_data_block_state_and_particle_are_translated() {
+        let (old_state, new_state) = first_shifted_state();
+        let (old_particle, new_particle) = first_shifted_registry("minecraft:particle_type");
+        let packet = SetEntityData {
+            entity_id: VarInt(9),
+            items: vec![
+                crate::packets::play::EntityDataItem {
+                    index: 8,
+                    value: EntityDataValue::BlockState(old_state),
+                },
+                crate::packets::play::EntityDataItem {
+                    index: 9,
+                    value: EntityDataValue::Particle(ParticleOptions::Simple(old_particle)),
+                },
+            ],
+        };
+        let translated = round_trip(packet);
+        assert_eq!(
+            translated.items[0].value,
+            EntityDataValue::BlockState(new_state)
+        );
+        assert_eq!(
+            translated.items[1].value,
+            EntityDataValue::Particle(ParticleOptions::Simple(new_particle))
+        );
+    }
+
+    #[test]
+    fn optionless_family_is_copied_unchanged() {
+        // A packet family without a translator keeps its body byte for byte.
+        let packet = crate::packets::play::Disconnect {
+            reason: plank_types::TextComponent::text("bye"),
+        };
+        let bytes = encode_packet(&packet).unwrap();
+        let translated = adapter().clientbound(State::Play, &bytes).unwrap();
+        let (id, body) = crate::frame::split_packet_id(&translated).unwrap();
+        let (_, canonical_body) = crate::frame::split_packet_id(&bytes).unwrap();
+        assert_eq!(body, canonical_body);
+        assert_eq!(
+            id,
+            version_ids::table("26.4", "play", "clientbound")
+                .unwrap()
+                .id_of("minecraft:disconnect")
+                .unwrap()
+        );
+    }
+
+    #[test]
+    fn global_pos_is_not_versioned() {
+        // Sanity: shared payload types still round-trip through the codecs.
+        let pos = GlobalPos {
+            dimension: plank_types::Identifier::parse("minecraft:overworld").unwrap(),
+            pos: BlockPos::new(1, 2, 3),
+        };
+        let mut bytes = Vec::new();
+        pos.encode(&mut bytes).unwrap();
+        let mut input = bytes.as_slice();
+        assert_eq!(GlobalPos::decode(&mut input).unwrap(), pos);
+    }
+}

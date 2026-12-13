@@ -16,7 +16,10 @@ use plank_protocol::packets::handshake::{Intent, Intention};
 use plank_protocol::packets::{login, play, status};
 use plank_protocol::text::JsonText;
 use plank_protocol::types::{BoundedRawBytes, BoundedString, ByteArray, VarInt};
-use plank_protocol::{DecodeError, Encode, EncodeError, Packet, decode_exact, encode_packet};
+use plank_protocol::version::VersionAdapter;
+use plank_protocol::{
+    DecodeError, Encode, EncodeError, Packet, State, decode_exact, encode_packet,
+};
 use plank_types::{GameProfile, Identifier, TextComponent};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpStream;
@@ -52,6 +55,9 @@ pub enum ConnectionError {
     /// A packet could not be encoded.
     #[error("encode: {0}")]
     Encode(#[from] EncodeError),
+    /// A packet could not be translated for the client's game version.
+    #[error("version translation: {0}")]
+    Translate(#[from] plank_protocol::version::TranslateError),
     /// No data for [`READ_TIMEOUT`] or the login deadline expired.
     #[error("timed out")]
     Timeout,
@@ -91,10 +97,14 @@ struct Conn {
     cipher: Option<CipherPair>,
     /// Absolute login deadline; no login read may wait past it.
     deadline: Option<TokioInstant>,
+    /// The connection state, which selects the packet id tables.
+    state: State,
+    /// Translates the canonical packet ids and payload ids to the client's version.
+    adapter: VersionAdapter,
 }
 
 impl Conn {
-    fn new(stream: TcpStream) -> Self {
+    fn new(stream: TcpStream, adapter: VersionAdapter) -> Self {
         let (reader, writer) = stream.into_split();
         Self {
             reader,
@@ -104,7 +114,13 @@ impl Conn {
             read_buf: vec![0; 16 * 1024],
             cipher: None,
             deadline: None,
+            state: State::Handshake,
+            adapter,
         }
+    }
+
+    fn set_state(&mut self, state: State) {
+        self.state = state;
     }
 
     fn set_deadline(&mut self, deadline: Option<TokioInstant>) {
@@ -126,10 +142,15 @@ impl Conn {
                 return Err(ConnectionError::Timeout);
             }
             if let Some(packet) = self.decoder.next_packet()? {
-                return Ok(packet);
+                return self.translate_serverbound(packet);
             }
             self.fill().await?;
         }
+    }
+
+    /// Maps a packet the client sent into the canonical id space.
+    fn translate_serverbound(&self, packet: Vec<u8>) -> Result<Vec<u8>> {
+        Ok(self.adapter.serverbound(self.state, &packet)?)
     }
 
     /// Reads more bytes from the socket into the decoder. Cancel-safe.
@@ -158,8 +179,9 @@ impl Conn {
     }
 
     async fn send_raw(&mut self, packet: &[u8]) -> Result<()> {
+        let packet = self.adapter.clientbound(self.state, packet)?;
         let mut frame = Vec::with_capacity(packet.len() + 5);
-        self.encoder.encode(packet, &mut frame)?;
+        self.encoder.encode(&packet, &mut frame)?;
         if let Some(cipher) = &mut self.cipher {
             cipher.write.encrypt(&mut frame);
         }
@@ -192,7 +214,8 @@ pub(crate) async fn handle(
 ) -> Result<()> {
     stream.set_nodelay(true)?;
     let deadline = TokioInstant::now() + shared.settings.login_timeout;
-    let mut conn = Conn::new(stream);
+    let adapter = VersionAdapter::new(shared.settings.game_version);
+    let mut conn = Conn::new(stream, adapter);
     conn.set_deadline(Some(deadline));
 
     let packet = conn.read_packet().await?;
@@ -212,10 +235,12 @@ pub(crate) async fn handle(
 
     match intention.intent {
         Intent::Status => {
+            conn.set_state(State::Status);
             conn.set_deadline(None);
             status_phase(&mut conn, &shared).await
         }
         Intent::Login | Intent::Transfer => {
+            conn.set_state(State::Login);
             let game_version = shared.settings.game_version;
             if intention.protocol_version.0 != game_version.protocol() {
                 let key = if intention.protocol_version.0 < game_version.protocol() {
@@ -242,6 +267,7 @@ pub(crate) async fn handle(
                 address,
             };
             let client_info = configuration_phase(&mut conn, &shared, spawn).await?;
+            conn.set_state(State::Play);
             play_phase(id, conn, &shared, profile, client_info, address).await
         }
     }
@@ -644,6 +670,7 @@ async fn configuration_loop(
     asked: &mut bool,
 ) -> Result<Option<ClientInformation>> {
     let plan = shared.ports.configuration.plan();
+    conn.set_state(State::Configuration);
     for packet in &plan.initial {
         conn.send_raw(packet).await?;
     }
@@ -662,6 +689,7 @@ async fn configuration_loop(
     loop {
         // Drain every complete packet before waiting for more bytes.
         while let Some(packet) = conn.decoder.next_packet()? {
+            let packet = conn.translate_serverbound(packet)?;
             match cfg::Serverbound::decode_packet(&packet)? {
                 cfg::Serverbound::ClientInformation(info) => client_info = Some(info.0),
                 cfg::Serverbound::SelectKnownPacks(response) => {
@@ -776,12 +804,15 @@ async fn play_phase(
         encoder,
         mut read_buf,
         cipher,
-        ..
+        state,
+        adapter,
+        deadline: _,
     } = conn;
     let (read_cipher, write_cipher) = match cipher {
         Some(pair) => (Some(pair.read), Some(pair.write)),
         None => (None, None),
     };
+    let writer_adapter = adapter.clone();
 
     let (tx, rx) = flume::bounded(QUEUE_CAPACITY);
     let name = profile.name.clone();
@@ -792,12 +823,19 @@ async fn play_phase(
         address: Some(peer),
         sink: Box::new(QueueSink(tx)),
     });
-    let writer_task = tokio::spawn(write_loop(writer, encoder, rx, write_cipher));
+    let writer_task = tokio::spawn(write_loop(
+        writer,
+        encoder,
+        rx,
+        write_cipher,
+        writer_adapter,
+    ));
 
     let mut read_cipher = read_cipher;
     let result = async {
         loop {
             while let Some(packet) = decoder.next_packet()? {
+                let packet = adapter.serverbound(state, &packet)?;
                 let decoded = play::Serverbound::decode_packet(&packet)?;
                 shared.ports.game.packet(id, decoded);
             }
@@ -828,9 +866,22 @@ async fn write_loop(
     encoder: FrameEncoder,
     rx: flume::Receiver<Outbound>,
     mut cipher: Option<Cfb8>,
+    adapter: VersionAdapter,
 ) {
     let mut buffer = Vec::with_capacity(64 * 1024);
     while let Ok(message) = rx.recv_async().await {
+        // Every clientbound packet of the session passes through the adapter, which maps the
+        // packet id and the ids inside the payload to the client's game version.
+        let message = match message {
+            Outbound::Packet(packet) => match adapter.clientbound(State::Play, &packet) {
+                Ok(packet) => Outbound::Packet(packet.into()),
+                Err(error) => {
+                    warn!("dropping a packet that could not be translated: {error}");
+                    continue;
+                }
+            },
+            other => other,
+        };
         let is_flush = message == Outbound::Flush;
         let result = match message {
             Outbound::Packet(packet) => encode_into(&encoder, &packet, &mut buffer),
@@ -886,6 +937,7 @@ fn encode_into(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use plank_data::game_version::GameVersion;
     use tokio::net::TcpListener;
 
     async fn loopback_conn() -> (Conn, TcpStream) {
@@ -893,7 +945,10 @@ mod tests {
         let address = listener.local_addr().expect("address");
         let peer = TcpStream::connect(address).await.expect("connect");
         let accepted = listener.accept().await.expect("accept").0;
-        (Conn::new(accepted), peer)
+        (
+            Conn::new(accepted, VersionAdapter::new(GameVersion::V26_3)),
+            peer,
+        )
     }
 
     fn ignored_packet_frame() -> Vec<u8> {
