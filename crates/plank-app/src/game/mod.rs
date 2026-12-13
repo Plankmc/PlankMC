@@ -40,6 +40,7 @@ mod riding;
 mod secure_chat;
 mod spawn_prep;
 mod spawning;
+mod tick_history;
 // The `/tick` API is called by the W2 world commands.
 #[allow(
     dead_code,
@@ -200,6 +201,7 @@ impl GameLoop {
         let mut next_tick = Instant::now() + self.state.tick_rate.period();
         let mut last_warning = Instant::now();
         let mut sprint_work = false;
+        let mut last_start: Option<Instant> = None;
         loop {
             // Handle messages until the next tick is due (vanilla's `waitUntilNextTick`); when
             // the tick is already due, only the messages waiting now.
@@ -247,6 +249,11 @@ impl GameLoop {
             self.state.tick(start);
             let elapsed = start.elapsed();
             self.state.tick_times.record(elapsed);
+            if let Some(previous) = last_start.replace(start) {
+                self.state
+                    .tick_history
+                    .record(start.saturating_duration_since(previous), elapsed);
+            }
             self.state
                 .tick_samples
                 .record(self.state.tick_count, elapsed);
@@ -380,6 +387,8 @@ pub(crate) struct ServerState {
     tick_rate: TickRateManager,
     /// The last 100 tick durations for `/tick query`.
     tick_samples: TickSamples,
+    /// The tick history for `/plank tps`.
+    tick_history: tick_history::TickHistory,
     /// Block changes waiting for the broadcast, the rules' outbox and the acks (M7 D6, D7).
     block_changes: block_world::BlockChanges,
     /// Item entity state outside the chunks: the drop limits (M7 D26).
@@ -470,6 +479,7 @@ impl ServerState {
             admin,
             tick_rate: TickRateManager::default(),
             tick_samples: TickSamples::default(),
+            tick_history: tick_history::TickHistory::default(),
             // Vanilla seeds the level's randoms from the clock (M9 D12).
             block_changes: {
                 let mut changes =
