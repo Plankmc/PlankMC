@@ -27,12 +27,36 @@ use crate::world::BlockWorld;
 
 /// `Double.toString`.
 pub fn java_double(value: f64) -> String {
-    java_shortest(value.is_nan(), value.is_infinite(), value < 0.0 || (value == 0.0 && value.is_sign_negative()), value == 0.0, &format!("{:e}", value.abs()), value)
+    let mut sci = format!("{:e}", value.abs());
+    // Java renders at least two digits, the closest pair (`Double.MIN_VALUE` is 4.9E-324).
+    if value.is_finite() && !sci.split('e').next().is_some_and(|m| m.contains('.')) {
+        sci = format!("{:.1e}", value.abs());
+    }
+    java_shortest(value.is_nan(), value.is_infinite(), value < 0.0 || (value == 0.0 && value.is_sign_negative()), value == 0.0, &sci, value)
 }
 
 /// `Float.toString`.
 pub fn java_float(value: f32) -> String {
-    java_shortest(value.is_nan(), value.is_infinite(), value < 0.0 || (value == 0.0 && value.is_sign_negative()), value == 0.0, &format!("{:e}", value.abs()), f64::from(value))
+    let mut sci = format!("{:e}", value.abs());
+    // An exact tie between two shortest digit strings (471.140625 is 471.14062 and 471.14063):
+    // Java takes the even last digit, Rust's formatter the odd one.
+    if value.is_finite() && let Some((mantissa, exp)) = sci.split_once('e') {
+        let last = mantissa.chars().last().and_then(|c| c.to_digit(10));
+        if let Some(d) = last.filter(|d| d % 2 == 1 && mantissa.len() > 2) {
+            let lower = format!("{}{}e{exp}", &mantissa[..mantissa.len() - 1], d - 1);
+            let exact = f64::from(value.abs());
+            if let (Ok(down), Ok(up), Ok(back)) = (lower.parse::<f64>(), sci.parse::<f64>(), lower.parse::<f32>())
+                && back.to_bits() == value.abs().to_bits()
+                && ((up - exact).abs() - (exact - down).abs()).abs() < exact * 1e-12
+            {
+                sci = lower;
+            }
+        }
+    }
+    if value.is_finite() && !sci.split('e').next().is_some_and(|m| m.contains('.')) {
+        sci = format!("{:.1e}", value.abs());
+    }
+    java_shortest(value.is_nan(), value.is_infinite(), value < 0.0 || (value == 0.0 && value.is_sign_negative()), value == 0.0, &sci, f64::from(value))
 }
 
 /// Java's text of a number from Rust's shortest scientific form (`d.ddde-5`): plain decimal
@@ -51,6 +75,8 @@ fn java_shortest(nan: bool, inf: bool, negative: bool, zero: bool, sci: &str, va
     let (mantissa, exp) = sci.split_once('e').expect("scientific form");
     let exp: i32 = exp.parse().expect("exponent");
     let digits: String = mantissa.chars().filter(|c| *c != '.').collect();
+    let digits = digits.trim_end_matches('0');
+    let digits = if digits.is_empty() { "0".to_owned() } else { digits.to_owned() };
     let abs = value.abs();
     if (1e-3..1e7).contains(&abs) {
         if exp >= 0 {
@@ -240,3 +266,19 @@ fn dump_world(world: &dyn BlockWorld, record: usize, labels: &mut BTreeMap<i32, 
     }
 }
 
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn java_float_breaks_exact_ties_to_the_even_digit() {
+        assert_eq!(java_float(f32::from_bits(0x43eb_9200)), "471.14062");
+        assert_eq!(java_double(f64::from_bits(1)), "4.9E-324");
+        assert_eq!(java_double(100.0), "100.0");
+        assert_eq!(java_double(1e-5), "1.0E-5");
+        assert_eq!(java_float(1.5), "1.5");
+        assert_eq!(java_float(0.1), "0.1");
+        assert_eq!(java_float(-5.189_553_3), "-5.1895533");
+    }
+}

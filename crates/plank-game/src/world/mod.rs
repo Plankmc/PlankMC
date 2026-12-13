@@ -287,6 +287,16 @@ impl Default for WorldContext {
 }
 
 impl WorldContext {
+    /// Lockstep test mode (ADR 0029): the entity random, the level random and the random-tick
+    /// random restart from `seed`, and every entity ticks (no activation range), as on the
+    /// reference server with its ranges at 0.
+    pub fn seed_lockstep(&mut self, seed: i64) {
+        self.entity_random = JavaRandom::new(seed).with_float_double();
+        self.random = LegacyRandom::new(seed).with_float_double();
+        self.tick_random = random::SimpleRandom::new(seed);
+        self.entities.activation.disable();
+    }
+
     /// A context whose updater caps runs at `max_chained_neighbor_updates`, with its randoms
     /// seeded from `seed` (the application seeds it from the clock, like vanilla).
     pub fn new(max_chained_neighbor_updates: i32, seed: i64) -> Self {
