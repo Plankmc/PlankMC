@@ -29,7 +29,7 @@
 
 use std::sync::Arc;
 
-use plank_game::entity::item::{SpawnSpec, default_motion, player_drop};
+use plank_game::entity::item::{SpawnSpec, player_drop};
 use plank_game::hooks::{self, ItemRef, Observed, PlayerRef};
 use plank_game::world::events::WorldEvent;
 use plank_items::ItemStack;
@@ -122,9 +122,8 @@ impl ServerState {
                     thrower,
                     owner,
                 } => {
-                    let motion = motion.unwrap_or_else(|| {
-                        default_motion(&mut self.block_changes.context.entity_random)
-                    });
+                    // The constructor's random motion is drawn after the UUID and the yaw.
+                    let motion = motion.unwrap_or(plank_game::entity::item::RANDOM_MOTION);
                     let spawn = SpawnSpec {
                         pos,
                         motion,

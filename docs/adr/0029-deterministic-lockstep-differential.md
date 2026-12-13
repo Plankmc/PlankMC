@@ -1,6 +1,6 @@
 # ADR 0029: Deterministic lockstep differential
 
-- Status: Proposed (experimental; spike in `docker/paper/seed-plugin`, phase 0)
+- Status: Proposed (experimental; phase 0 and phase 1 done: the pasture matches Paper for 1200 ticks)
 - Builds on: [ADR 0023](0023-mobs-ai-and-pathfinding.md) (the three randoms, the seeded
   Paper of spike X1, `differential_mobs::seeded_lockstep`), [ADR 0027](0027-passive-mobs-pets-mounts-and-vehicles.md)
   and the world lab (`crates/plank-worldlab`).
@@ -141,12 +141,15 @@ Each item is either a parity bug or a known structural difference
    desynchronise at the first draw in a second level. Fix: one shared source behind the levels,
    or a test mode that interleaves per level in Paper's order.
 2. **`nextDouble` precision.** Paper's entity and level randoms compute `nextDouble` as
-   `(26-bit << 27 + 27-bit) * 1.110223E-16F` (a float constant); Plank's `JavaRandom` and
-   `LegacyRandom` use the exact `2^-53` (known differences: "Shared entity random precision",
+   `(long) * 1.110223E-16F`: a float multiplication, so the value has float precision
+   (vanilla's `BitRandomSource` default is the same). Plank's `JavaRandom` and `LegacyRandom`
+   multiply by the exact `2^-53` (known differences: "Shared entity random precision",
    "Phantom spawn bonus precision"). The streams stay aligned (the same two `next` calls) but
-   every double drawn differs in its low bits, which a bit-exact diff reports at once. Fix: a
-   `float_double` mode on both, on by default for `E` and `L` (and kept as the vanilla form for
-   worldgen).
+   every double drawn differs in its low bits. Phase 1 added an opt-in `float_double` mode to
+   both (`with_float_double`), switched on by `MemoryWorld::seed_lockstep`; the global default
+   is unchanged because oracle fixtures (the `mobdata` oracle, conversion and spawner tests)
+   round to the exact form. Making it the default is a decision for the lead, not part of
+   this ADR.
 3. **Brain shuffles.** Paper has one source per `ShufflingList`; Plank draws every shuffle from
    `shuffle_random`, one per level ("Piglin idle trace", "Brain internals"). Brain mobs
    (villagers, piglins, axolotls, armadillos, ...) cannot be lockstepped until each list has its
@@ -157,12 +160,12 @@ Each item is either a parity bug or a known structural difference
    scenarios.
 5. **Unseeded start.** `BlockChanges::new(.., now_ms())` seeds `L`, `tick_random`,
    `position_lcg`, `E`, `shuffle_random` and `jvm_shuffle_random` from the clock through a seeder,
-   so `E == L == S` (Paper's plugin rule) cannot be expressed. The test mode must take the
-   scenario seed and set `E` and `L` directly (what `MemoryWorld::seed_randoms` does), then the
-   others from fixed derivations.
+   so `E == L == S` (Paper's plugin rule) cannot be expressed. Phase 1: `MemoryWorld::seed_lockstep(seed,
+   spawning_chunks)` sets `E`, `L` and `tick_random` directly from the scenario seed (the others
+   are not drawn by goal-based scenarios).
 6. **UUID draws.** ADR 0023 draws UUIDs from `E` (`insecure_uuid`) as Paper does; the
-   known-differences row "Entity random" still says UUIDs come from the operating system. The
-   row is stale, and every constructor path must be audited the same way (items, orbs, falling
+   known-differences row "Entity random" said UUIDs come from the operating system (fixed in
+   phase 1). Every constructor path must be audited the same way (items, orbs, falling
    blocks, TNT, projectiles, summons): a missing or extra constructor draw is the most likely
    first divergence in every new scenario.
 7. **Order of creation and of ticking.** Paper ticks entities in Moonrise's per-chunk lookup
@@ -170,9 +173,12 @@ Each item is either a parity bug or a known structural difference
    id order. Equal for a scenario that spawns in a fixed order inside one chunk; scenarios that
    span chunks need the lookup order emulated (the store already has a brute-force model of
    Moonrise's query order).
-8. **Clocks.** Paper's activation range and trackers read the loop counter, not game time. In
-   free pace the two agree; under `/tick freeze` they do not. Plank's equivalents read its own
-   tick count. The plugin can normalise the counter by reflection at `begin` (phase 1).
+8. **Clocks and activation range.** Paper's entity activation range reads the loop counter
+   (`MinecraftServer.currentTick`), not game time, and with no player near, an entity older than
+   200 ticks only ticks every 20th tick. That is the cause of the phase 0 free-versus-stepped
+   difference at record 210. Plank implements the same activation range (M10 D7). The lockstep
+   mode turns it off on both sides (the plugin sets every activation range of the world to 0
+   before it spawns the scenario; `MemoryWorld::seed_lockstep` calls `ActivationState::disable`).
 9. **Hash orders** (brain memories, attribute and effect maps, goal selector sets) are
    "Intentional" in the known differences. They matter to a bit-exact diff only where an order
    changes which random draws happen first (a shuffle over a hash-ordered list). Each such case
@@ -206,6 +212,36 @@ default is therefore free pace plus an offline diff, and the stepped mode stays 
 the cause is found. Not yet shown (the spike did not try): brain mobs, several levels, and any
 Plank-side run.
 
+## Phase 1 results: the pasture matches for 1200 ticks
+
+`paper_lockstep_spike::plank_matches_paper_pasture`: the same scenario (superflat floor, fence ring,
+6 cows with 2 in love, 4 hens, 2 sheep) built in `plank-game`'s `MemoryWorld` after
+`seed_lockstep`, stepped 1200 ticks and dumped in the plugin's format (positions, motion, yaws,
+head and body yaw, health, navigation target, age, love, egg time, UUIDs and the two stream
+states), diffed against one Paper run: **identical, every field of every entity, both streams,
+1201 records** (breeding, a calf, egg laying and the eggs included).
+
+The first divergences, in the order the diff showed them, and what each was:
+
+| First divergence | Cause | Kind |
+|---|---|---|
+| `t1 #streams L` | Paper's `ServerChunkCache.tickChunks` shuffles its spawning chunks with `L` every tick even with spawning off (`n - 1` draws; 3 chunks here) | Plank side: `MemoryWorld` draws the same shuffle in lockstep mode (the chunk system has no such list) |
+| `t7` cow E5 stroll | the test floor was one layer thick, so candidate positions inside the ground were rejected | test setup (superflat layers) |
+| `t36` E4 `head` (1 float ulp) | `nextDouble` at float precision (item 2): the head turn angle `TAU * nextDouble` | opt-in float double in lockstep mode |
+| `t55` E11 stroll | the test floor ended 16 blocks out; Paper's superflat is infinite and the stroll reaches 17 | test setup (floor 48 blocks out) |
+| `t58` calf E13 `head` | Paper's `Entity.snapTo` also sets the head rotation (a Paper patch); vanilla keeps the constructor's | **Plank parity bug, fixed globally** (a bred child's head rotation) |
+| `t200` (Paper) / `t211` | entity activation range (item 8) | plugin and Plank lockstep mode turn it off |
+| `t200` hen egg item `yaw`, `mot`, egg time | `ItemEntity`'s field initializer `bobOffs` draws one float between the UUID and the yaw; Plank never drew it, at any of its 20 item spawn sites | **Plank parity bug, fixed globally**: `item::constructor_yaw` draws both; every later `E` draw after any item spawn was shifted |
+
+The last two are genuine parity bugs: they change real behaviour (the `E` stream after every item
+drop, and a calf's head rotation on the tick it is born), not only the test mode. They are the
+kind of finding the differential exists for: none of the existing oracle suites could see them,
+because those compare aggregates, not the stream.
+
+Not covered yet: the real server (the replay world is `plank-game`'s `MemoryWorld`), several
+levels, brains, and larger scenarios (phases 2 and 3).  Cost: each iteration is one Paper
+boot plus a build, about 8 to 10 minutes on a cold VM.
+
 ## Risks
 
 * **Residual nondeterminism on Paper** that the plugin does not know about (a source not in
@@ -236,7 +272,7 @@ reflects on.
 
 0. **Spike (this ADR's code).** Pasture on Paper: two fresh servers, same seed, identical dumps;
    a different seed differs; frozen-and-stepped compared and reported.
-1. **Plank pasture.** Seed hook (`BlockChanges::new` takes the test seed), the dumper in
+1. **Plank pasture (done for the in-memory replay, see Phase 1 results).** Seed hook (`BlockChanges::new` takes the test seed), the dumper in
    Plank's format (in-memory replay first, then the real server), the diff and report in
    `plank-worldlab` (`lockstep` subcommand), reusing the scenario files' `fill` and `mob`
    lines for setup on both sides. Fix mismatches 2, 5 and 6 as the first divergences show them.
