@@ -19,7 +19,7 @@ use plank_types::{BlockPos, ChunkPos};
 use plank_world::{Chunk, ProtoCarry};
 use uuid::Uuid;
 
-use crate::{EntityLoadResult, EntitySave, LevelSave, PlayerLoadResult, PlayerSave};
+use crate::{EntityLoadResult, EntitySave, LevelSave, MapsSave, PlayerLoadResult, PlayerSave};
 
 /// Identifies a level (dimension) of the world.
 ///
@@ -439,6 +439,10 @@ pub trait WorldStorage: Send + Sync {
 
     /// Saves the level data; completes only on failure ([`IoCompletion::LevelSaveFailed`]).
     fn save_level(&self, save: LevelSave);
+
+    /// Saves changed map documents (and the map id counter) of a level. Storage without
+    /// persistent maps ignores it.
+    fn save_maps(&self, _save: MapsSave) {}
 
     /// Completes with [`IoCompletion::Flushed`] once every write pending at submission is
     /// written (or failed) and synced to disk.

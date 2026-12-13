@@ -9,17 +9,24 @@
 //! | 3 .. 30 | main inventory (9-35) |
 //! | 30 .. 39 | hotbar (0-8) |
 //!
-//! Plank has no maps (no saved map data), so the table only has its slot behaviour: the
-//! placement rules, the quick moves and returning the inputs on close. Vanilla's result needs
-//! the map's saved data (zoom out, lock and copy all read it), so the result slot stays empty
-//! here, exactly as it does in vanilla for a map without data.
+//! The result needs the map's saved data (the application hands the level's maps' scale and
+//! lock over in the [`WorkContext`]): with paper and a map that is neither locked nor of the
+//! largest scale, the map again with the `scale` post-processing; with a glass pane and an
+//! unlocked map, the map with the `lock` post-processing; with an empty map (the item `map`),
+//! two stacks of the same map (a copy). A map without saved data gives no result. Taking the
+//! result removes one of each input and plays the take sound once per tick; the application
+//! gives the post-processed map its new id and data (`map_post_processing`).
 
-use plank_items::{ItemSlot, ItemStack};
+use plank_items::components::scalar::MapPostProcessing;
+use plank_items::{ComponentType, ComponentValue, ItemSlot, ItemStack};
 
 use super::chest::menu_type_id;
 use super::quick_move::move_item_stack_to;
 use super::slot::{Slot, SlotKind, Source, WsRule};
-use super::workstation::{WorkContext, clear_container, may_place, set_local};
+use super::workstation::{
+    Pitch, WorkContext, WorkEffect, clear_container, in_item_tag, is_item, local_stack, may_place,
+    set_local,
+};
 use super::{Access, Menu, MenuCore, MenuLogic, MenuOutput, PlayerState};
 
 /// The map slot.
@@ -37,8 +44,66 @@ pub fn cartography_menu_type() -> Option<i32> {
 }
 
 /// The cartography table's rules.
-#[derive(Debug, Default)]
-pub struct CartographyMenu;
+#[derive(Debug)]
+pub struct CartographyMenu {
+    ctx: WorkContext,
+    last_sound_time: i64,
+}
+
+impl CartographyMenu {
+    /// A cartography table's rules.
+    pub const fn new(ctx: WorkContext) -> Self {
+        Self {
+            ctx,
+            last_sound_time: -1,
+        }
+    }
+
+    /// `slotsChanged` and `setupResultSlot`.
+    fn update(&self, access: &mut Access<'_>) {
+        let map = local_stack(access, SLOT_MAP);
+        let additional = local_stack(access, SLOT_ADDITIONAL);
+        let result = local_stack(access, SLOT_RESULT);
+        if result.is_empty() || (!map.is_empty() && !additional.is_empty()) {
+            if map.is_empty() || additional.is_empty() {
+                return;
+            }
+            let Some(ComponentValue::Int(id)) = map.get(ComponentType::MAP_ID).cloned() else {
+                return;
+            };
+            let Some((scale, locked)) = self.ctx.lock().maps.get(&id).copied() else {
+                return;
+            };
+            let new_result = if is_item(&additional, "minecraft:paper")
+                && in_item_tag(&map, "minecraft:extendable_maps")
+                && !locked
+                && scale < 4
+            {
+                let mut stack = map.copy_with_count(1);
+                stack.set(
+                    ComponentType::MAP_POST_PROCESSING,
+                    ComponentValue::Enum(MapPostProcessing::Scale as u8),
+                );
+                stack
+            } else if is_item(&additional, "minecraft:glass_pane") && !locked {
+                let mut stack = map.copy_with_count(1);
+                stack.set(
+                    ComponentType::MAP_POST_PROCESSING,
+                    ComponentValue::Enum(MapPostProcessing::Lock as u8),
+                );
+                stack
+            } else if is_item(&additional, "minecraft:map") {
+                map.copy_with_count(2)
+            } else {
+                set_local(access, SLOT_RESULT, ItemStack::EMPTY);
+                return;
+            };
+            set_local(access, SLOT_RESULT, new_result);
+        } else {
+            set_local(access, SLOT_RESULT, ItemStack::EMPTY);
+        }
+    }
+}
 
 impl MenuLogic for CartographyMenu {
     fn menu_type(&self) -> Option<i32> {
@@ -96,6 +161,43 @@ impl MenuLogic for CartographyMenu {
         slot != SLOT_RESULT
     }
 
+    fn on_take(
+        &mut self,
+        _core: &mut MenuCore,
+        access: &mut Access<'_>,
+        index: usize,
+        _taken: &ItemStack,
+        _out: &mut MenuOutput,
+    ) {
+        if index != SLOT_RESULT {
+            return;
+        }
+        for slot in [SLOT_MAP, SLOT_ADDITIONAL] {
+            let mut stack = local_stack(access, slot);
+            stack.shrink(1);
+            set_local(access, slot, stack);
+        }
+        let time = self.ctx.lock().game_time;
+        if self.last_sound_time != time {
+            self.ctx.push(WorkEffect::Sound {
+                name: "minecraft:ui.cartography_table.take_result",
+                volume: 1.0,
+                pitch: Pitch::Fixed(1.0),
+            });
+            self.last_sound_time = time;
+        }
+        self.update(access);
+    }
+
+    fn slots_changed(
+        &mut self,
+        _core: &mut MenuCore,
+        access: &mut Access<'_>,
+        _out: &mut MenuOutput,
+    ) {
+        self.update(access);
+    }
+
     fn removed(
         &mut self,
         _core: &mut MenuCore,
@@ -109,7 +211,7 @@ impl MenuLogic for CartographyMenu {
 }
 
 /// `CartographyTableMenu` with window id `container_id`.
-pub fn new_menu(container_id: i32, _ctx: WorkContext) -> Menu {
+pub fn new_menu(container_id: i32, ctx: WorkContext) -> Menu {
     let mut slots = Vec::with_capacity(SLOT_COUNT);
     slots.push(Slot::new(
         Source::Local,
@@ -131,7 +233,7 @@ pub fn new_menu(container_id: i32, _ctx: WorkContext) -> Menu {
     Menu::new(
         MenuCore::new(container_id, slots),
         vec![ItemSlot::Empty; 3],
-        Box::new(CartographyMenu),
+        Box::new(CartographyMenu::new(ctx)),
     )
 }
 

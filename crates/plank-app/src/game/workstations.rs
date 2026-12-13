@@ -219,6 +219,21 @@ pub(crate) fn refresh(state: &mut ServerState, connection: ConnectionId) {
     if station.kind == StationKind::Beacon {
         refresh_beacon(state, station.pos, &station.ctx);
     }
+    if station.kind == StationKind::CartographyTable {
+        let maps = state
+            .world
+            .maps
+            .ids()
+            .filter_map(|id| {
+                state
+                    .world
+                    .maps
+                    .get(id)
+                    .map(|entry| (id, (entry.data.scale, entry.data.locked)))
+            })
+            .collect();
+        station.ctx.lock().maps = maps;
+    }
     if station.kind == StationKind::EnchantingTable {
         let pos = station.pos;
         let bookshelves = plank_game::menu::enchanting::count_bookshelves(&|dx, dy, dz| {

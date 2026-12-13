@@ -17,7 +17,7 @@ use std::sync::mpsc::Receiver;
 use std::time::SystemTime;
 
 use plank_ports::{
-    IoCompletion, LevelSave, PlayerData, PlayerLoadRequest, PlayerLoadResult, PlayerSave,
+    IoCompletion, LevelSave, MapsSave, PlayerData, PlayerLoadRequest, PlayerLoadResult, PlayerSave,
     StorageError, StorageErrorKind,
 };
 use tracing::error;
@@ -82,6 +82,7 @@ impl MetaWorker {
                 MetaJob::Flush(barrier) => barrier.arrive(),
                 MetaJob::SavePlayer(..)
                 | MetaJob::SaveLevel(_)
+                | MetaJob::SaveMaps(_)
                 | MetaJob::Shutdown
                 | MetaJob::Die => {}
             });
@@ -97,6 +98,7 @@ impl MetaWorker {
                 MetaJob::LoadPlayer(request) => self.load_player(&request),
                 MetaJob::SavePlayer(uuid, save) => self.save_player(uuid, *save),
                 MetaJob::SaveLevel(save) => self.save_level(&save),
+                MetaJob::SaveMaps(save) => self.save_maps(&save),
                 // Jobs run in order and each write is synced as it completes, so everything
                 // submitted before the flush is already on disk.
                 MetaJob::Flush(barrier) => barrier.arrive(),
@@ -249,6 +251,28 @@ impl MetaWorker {
         self.documents.write_level(save.level).map_err(|e| {
             error!("Failed to save level data to {}: {e}", e.path().display());
             file_error(&e, "level data")
+        })
+    }
+
+    /// Writes changed map documents (and the id counter).
+    fn save_maps(&mut self, save: &MapsSave) {
+        let outcome = catch_unwind(AssertUnwindSafe(|| self.write_maps(save)));
+        saturating_dec(&self.env.me().writes);
+        match outcome {
+            Ok(Ok(())) => self.level_failed = false,
+            Ok(Err(error)) => {
+                error!("Failed to save map data: {error}");
+                self.level_failed = error.kind == StorageErrorKind::Io;
+            }
+            Err(payload) => self.env.log_panic("saving map data", payload.as_ref()),
+        }
+    }
+
+    fn write_maps(&mut self, save: &MapsSave) -> Result<(), StorageError> {
+        self.documents.apply_maps_save(save);
+        self.documents.write_maps(save.level).map_err(|e| {
+            error!("Failed to save map data: {e}");
+            file_error(&e, "map data")
         })
     }
 

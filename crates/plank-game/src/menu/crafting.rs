@@ -35,9 +35,10 @@
 //! sends a result update for every cell the placement sets.
 
 use std::cell::Cell;
+use std::collections::HashMap;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
-use plank_items::{ItemSlot, ItemStack};
+use plank_items::{ComponentType, ComponentValue, ItemSlot, ItemStack};
 
 use super::inventory_menu::InventoryMenu;
 use super::quick_move::move_item_stack_to;
@@ -63,6 +64,8 @@ pub struct CraftingShared {
     pub book: RecipeBook,
     /// The `limited_crafting` game rule.
     pub limited_crafting: bool,
+    /// The scale of every map the level knows, by map id: map extending needs the map data.
+    pub map_scales: HashMap<i32, i8>,
     /// Set by a recipe-book placement in a crafting table: the next result update uses this
     /// recipe as its hint and is sent once (`finishPlacingRecipe`).
     pending_place: Option<RecipeIdx>,
@@ -82,6 +85,7 @@ impl CraftingContext {
         Self(Arc::new(Mutex::new(CraftingShared {
             book,
             limited_crafting: false,
+            map_scales: HashMap::new(),
             pending_place: None,
             pending_sets: None,
         })))
@@ -192,7 +196,19 @@ impl CraftingLogic {
         hint: Option<RecipeIdx>,
     ) {
         let size = self.kind.size();
-        let input = CraftingInput::of_grid(size, size, grid);
+        let mut input = CraftingInput::of_grid(size, size, grid);
+        // Map extending reads the level's map data: the application keeps the scales here.
+        if let Some(id) =
+            input
+                .items
+                .iter()
+                .find_map(|stack| match stack.get(ComponentType::MAP_ID) {
+                    Some(ComponentValue::Int(id)) => Some(*id),
+                    _ => None,
+                })
+        {
+            input.map_scale = self.ctx.lock().map_scales.get(&id).copied();
+        }
         let manager = manager();
         let found = manager.find_crafting(&input, hint.or(self.current));
         self.current = found;

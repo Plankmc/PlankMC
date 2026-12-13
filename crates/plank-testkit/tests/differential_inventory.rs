@@ -1287,7 +1287,6 @@ const WHY_LOCKED_AFTER_REFUSAL: &str = "The locked stack shown bare (D19), and w
 
 /// Paper and Plank differences of [`containers_differential`].
 const KNOWN_CONTAINERS: &[Known] = &[
-    Known {},
     Known {
         label: "crossload Paper-saved open chest Y @Alpha",
         paper: Expect::Is(

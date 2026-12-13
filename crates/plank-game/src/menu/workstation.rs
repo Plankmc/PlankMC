@@ -86,6 +86,9 @@ pub struct WorkShared {
     /// The beacon's `ContainerData`: pyramid level, primary and secondary effect (encoded
     /// as registry id + 1, 0 for none), refreshed by the application.
     pub beacon: [i32; 3],
+    /// The saved maps of the level the station is in, by map id: scale and whether locked
+    /// (the cartography table reads them), refreshed by the application.
+    pub maps: std::collections::HashMap<i32, (i8, bool)>,
     /// The player's random for the seeds it draws (`Player.random.nextInt()`).
     pub random: LegacyRandom,
     /// What the menus asked for since the application last drained them.
@@ -114,6 +117,7 @@ impl WorkContext {
             bookshelves: 0,
             game_time: 0,
             beacon: [0; 3],
+            maps: std::collections::HashMap::new(),
             random: LegacyRandom::new(random_seed),
             effects: Vec::new(),
         })))
@@ -274,7 +278,7 @@ pub fn may_place(rule: WsRule, stack: &ItemStack) -> bool {
         WsRule::Map => stack.has(ComponentType::MAP_ID),
         WsRule::MapExtra => {
             is_item(stack, "minecraft:paper")
-                || is_item(stack, "minecraft:filled_map")
+                || is_item(stack, "minecraft:map")
                 || is_item(stack, "minecraft:glass_pane")
         }
         WsRule::BeaconPayment => in_item_tag(stack, "minecraft:beacon_payment_items"),
