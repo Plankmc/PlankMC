@@ -1274,3 +1274,205 @@ Caveats:
 - Each VM built its own Plank binary (same source, same toolchain), so the binaries are not
   byte-identical across VMs.
 - Raw results (JSON, logs, host details per VM) are kept outside the repository.
+
+## 2026-12-14 — v1.0 baseline: exploration, redstone/entity load, pregeneration
+
+A baseline before the v1.0 optimisation work, so method and reproducibility matter more than a
+verdict. Code under test: `bench/v1-more` (from `feat/foundation` `089d538e`, plus the
+benchmark-tooling commits of this branch; the server crates are unchanged), release build,
+every setting at its default. Controls: Paper 26.3 build 259 and vanilla 26.3 (the same jar as
+in the 2026-12-13 section, sha1 `33680f5f...`, downloaded for the run and never committed), both
+on Temurin 25.0.5.1.
+
+Method (the same as the 2026-12-13 section):
+- 48 fresh, isolated 6-vCPU / 16 GiB cloud VMs, one block per VM. Each VM builds the release
+  binaries from the same source and toolchain (rustc 1.100.1) before its runs, outside every
+  measured window; the server order is rotated between blocks.
+- Equal thread budgets: the server runs on 2 or 4 logical CPUs (one or two SMT core pairs);
+  the bench client, when there is one, runs on the last core. Host processes are pinned with
+  `taskset`, Paper's and vanilla's containers through `--cpuset-cpus`.
+- Ratios are taken inside a block and reported as median [min–max] over 3 blocks; a table cell
+  is the median of the three blocks with the range.
+- The Java servers run with Aikar's flags and a fixed, pre-touched 6 GiB heap for the
+  pregeneration runs and a 2 GiB heap (`MEMORY=2G`) for the exploration and load runs, where
+  they are the `itzg/minecraft-server:java25` defaults; the exploration and load JVMs are host
+  processes with the same flags (the same arrangement for all three servers). Plank is always a
+  host process.
+- Same properties everywhere (view and simulation distance, seed, difficulty, game rules,
+  `online-mode=false`, `pause-when-empty-seconds=-1`, compression threshold 256).
+
+Reproduce: `worldlab bench run --server plank|paper|vanilla` (exploration), `worldlab load`
+(load, on a server the caller started), `worldlab chunkgen chunky|plank-pregen` plus
+`worldlab chunkgen scan` (pregeneration). Raw results: dev-notes/bench/v1-more/raw.
+
+New tooling of this round: `worldlab bench` gained `kind explore` (bots walk straight outward
+from a ring instead of pacing a line, the world is only a small spawn square and the rest is
+generated while they move, and each bot records the chunks it received and the longest gap
+between two of them), and `worldlab load` runs a `ticks`-format scenario on one already-running
+server over RCON and reads `/tick query` every 100 game ticks. The scaled load scenarios are
+`scenarios/bench/load/load-{hopper-chain,observer-clocks,piston-doors,crop-farm,tnt-field}.txt`
+(16 hopper chains, 16 observer clocks, 8 piston doors, 4 crop farms, a 12 × 12 TNT field).
+
+### Exploration (`bench explore-10` / `explore-25`)
+
+Ten or 25 bots start on a ring 24 or 20 blocks from the centre of a fresh noise world (fixed
+seed 1234567890; only a 13 × 13-chunk spawn square is pregenerated so the servers start alike)
+and walk straight outward at sprint speed (0.28 blocks per client tick) for 600 ticks, view
+distance 10, simulation distance 10. The window is six samples of 100 game ticks; there is no
+warm-up, so it starts as the walk does. MSPT is each server's own `/tick query`.
+
+| Bots | CPUs | Server | MSPT mean | p95 | p99 | TPS | CPU ms/tick | RSS MiB |
+|---:|---:|---|---:|---:|---:|---:|---:|---:|
+| 10 | 2 | Plank | 10.32 [9.70–10.33] | 17.18 | 20.98 | 20.0 | 56.17 | 250 |
+| 10 | 2 | Paper | 14.58 [13.12–14.80] | 24.47 | 57.97 | 20.0 | 94.38 | 2,201 |
+| 10 | 2 | vanilla | 14.33 [14.07–14.65] | 27.18 | 44.28 | 20.0 | 92.27 | 1,810 |
+| 10 | 4 | Plank | 6.87 [6.63–7.08] | 13.22 | 15.70 | 20.0 | 47.92 | 280 |
+| 10 | 4 | Paper | 6.38 [6.32–6.73] | 11.58 | 25.33 | 20.0 | 70.62 | 2,439 |
+| 10 | 4 | vanilla | 9.20 [8.95–9.35] | 19.70 | 32.65 | 20.0 | 93.00 | 1,892 |
+| 25 | 2 | Plank | 15.97 [14.78–17.40] | 25.10 | 31.93 | 20.0 | 73.02 | 260 |
+| 25 | 2 | Paper | 19.25 [17.75–21.12] | 31.90 | 59.57 | 20.0 | 98.47 | 2,117 |
+| 25 | 2 | vanilla | 18.87 [17.20–21.40] | 34.63 | 58.43 | 20.0 | 97.12 | 1,816 |
+| 25 | 4 | Plank | 9.65 [9.58–9.85] | 17.08 | 19.68 | 20.0 | 67.02 | 293 |
+| 25 | 4 | Paper | 8.23 [8.05–9.00] | 15.82 | 30.97 | 20.0 | 82.18 | 2,459 |
+| 25 | 4 | vanilla | 12.70 [12.48–12.82] | 28.02 | 45.68 | 20.0 | 119.43 | 1,935 |
+
+Ratios inside a block, median [min–max]:
+
+| Bots | CPUs | Ratio | Mean | p95 | p99 | CPU/tick | RSS |
+|---:|---:|---|---|---|---|---|---|
+| 10 | 2 | Plank / Paper | 0.698 [0.665–0.787] | 0.702 | 0.361 | 0.600 | 0.113 |
+| 10 | 2 | Plank / vanilla | 0.721 [0.662–0.733] | 0.645 | 0.472 | 0.609 | 0.139 |
+| 10 | 4 | Plank / Paper | 1.052 [1.050–1.076] | 1.175 | 0.590 | 0.679 | 0.115 |
+| 10 | 4 | Plank / vanilla | 0.767 [0.709–0.770] | 0.640 | 0.458 | 0.515 | 0.148 |
+| 25 | 2 | Plank / Paper | 0.824 [0.768–0.900] | 0.781 | 0.623 | 0.744 | 0.119 |
+| 25 | 2 | Plank / vanilla | 0.813 [0.784–0.928] | 0.757 | 0.530 | 0.760 | 0.141 |
+| 25 | 4 | Plank / Paper | 1.172 [1.094–1.190] | 1.061 | 0.636 | 0.819 | 0.119 |
+| 25 | 4 | Plank / vanilla | 0.773 [0.748–0.776] | 0.620 | 0.431 | 0.568 | 0.151 |
+
+Chunks per bot and chunk arrival lag (client side, over the window): Plank 376–402 chunks per
+bot, Paper 349–456, vanilla 272–343; the longest gap between two chunk packets of one bot is
+2.7–4.4 s on Plank, 3.7–7.8 s on Paper and 3.3–4.3 s on vanilla. Paper sent the most chunks at
+4 CPUs (456 against Plank's 377 for 10 bots), so per-chunk work is not equal across the rows.
+
+### Redstone and entity load (`worldlab load`)
+
+Each scaled scenario runs on a fresh classic-flat world, frozen while it is built, then steps
+for its fixed window (hopper 240, observer 400, piston 40, crop 600, TNT 200 ticks) with
+`random_tick_speed` 4096 for the crop farm (the scenario's own rule) and 0 otherwise. The
+window is read in 100-tick samples. All three servers accept the same `setblock`/`fill`
+commands. MSPT is the server's `/tick query`.
+
+| Scenario | CPUs | Server | MSPT mean | p95 | p99 | TPS | CPU ms/tick | RSS MiB |
+|---|---:|---|---:|---:|---:|---:|---:|---:|
+| hopper ×16 | 2 | Plank | 0.33 | 0.60 | 4.00 | 20.1 | 0.54 | 60 |
+| hopper ×16 | 2 | Paper | 0.57 | 1.40 | 2.57 | 20.0 | 3.83 | 2,422 |
+| hopper ×16 | 2 | vanilla | 0.53 | 1.60 | 3.27 | 20.0 | 3.62 | 2,325 |
+| hopper ×16 | 4 | Plank | 0.33 | 0.57 | 4.03 | 20.0 | 0.58 | 60 |
+| hopper ×16 | 4 | Paper | 0.50 | 1.17 | 2.20 | 20.0 | 3.33 | 2,452 |
+| hopper ×16 | 4 | vanilla | 0.43 | 1.23 | 2.27 | 20.0 | 4.54 | 2,353 |
+| observer ×16 | 2 | Plank | 0.60 | 1.40 | 1.52 | 20.0 | 0.82 | 55 |
+| observer ×16 | 2 | Paper | 0.55 | 1.30 | 4.47 | 20.0 | 5.22 | 2,420 |
+| observer ×16 | 2 | vanilla | 0.52 | 1.22 | 2.65 | 20.0 | 4.20 | 2,319 |
+| observer ×16 | 4 | Plank | 0.60 | 1.40 | 1.50 | 20.0 | 0.82 | 55 |
+| observer ×16 | 4 | Paper | 0.45 | 0.93 | 2.12 | 20.0 | 4.55 | 2,444 |
+| observer ×16 | 4 | vanilla | 0.45 | 0.98 | 1.95 | 20.0 | 4.80 | 2,358 |
+| piston doors ×8 | 2 | Plank | 0.20 | 0.30 | 1.50 | 20.0 | 0.50 | 56 |
+| piston doors ×8 | 2 | Paper | 0.70 | 1.10 | 18.30 | 20.0 | 7.50 | 2,422 |
+| piston doors ×8 | 2 | vanilla | 0.70 | 1.90 | 22.40 | 20.1 | 8.00 | 2,318 |
+| piston doors ×8 | 4 | Plank | 0.20 | 0.30 | 1.50 | 20.0 | 0.25 | 56 |
+| piston doors ×8 | 4 | Paper | 0.60 | 0.80 | 16.00 | 20.2 | 8.00 | 2,439 |
+| piston doors ×8 | 4 | vanilla | 0.50 | 1.30 | 14.20 | 20.0 | 8.50 | 2,355 |
+| crop farm ×4 | 2 | Plank | 0.20 | 0.20 | 0.20 | 20.0 | 0.40 | 54 |
+| crop farm ×4 | 2 | Paper | 24.13 | 28.20 | 62.42 | 20.0 | 28.97 | 2,420 |
+| crop farm ×4 | 2 | vanilla | 45.25 | 48.98 | 66.53 | 19.5 | 51.82 | 2,325 |
+| crop farm ×4 | 4 | Plank | 0.18 | 0.20 | 0.20 | 20.0 | 0.38 | 54 |
+| crop farm ×4 | 4 | Paper | 23.42 | 25.20 | 46.77 | 20.0 | 27.62 | 2,474 |
+| crop farm ×4 | 4 | vanilla | 47.50 | 49.20 | 57.28 | 19.8 | 52.60 | 2,355 |
+| TNT field 12×12 | 2 | Plank | 1.05 | 0.35 | 74.35 | 20.0 | 1.25 | 63 |
+| TNT field 12×12 | 2 | Paper | 2.85 | 4.80 | 170.10 | 20.0 | 13.25 | 2,432 |
+| TNT field 12×12 | 2 | vanilla | 5.65 | 7.50 | 405.70 | 20.0 | 16.55 | 2,325 |
+| TNT field 12×12 | 4 | Plank | 1.05 | 0.35 | 74.30 | 20.0 | 1.25 | 63 |
+| TNT field 12×12 | 4 | Paper | 2.20 | 3.55 | 115.00 | 20.0 | 14.75 | 2,463 |
+| TNT field 12×12 | 4 | vanilla | 3.65 | 4.65 | 248.45 | 20.0 | 15.30 | 2,350 |
+
+Plank / Paper and Plank / vanilla ratios of the mean, median [min–max]:
+
+| Scenario | CPUs | Plank / Paper | Plank / vanilla | Plank / Paper CPU/tick |
+|---|---:|---|---|---|
+| hopper ×16 | 2 | 0.588 [0.556–0.625] | 0.625 [0.588–0.625] | 0.146 |
+| hopper ×16 | 4 | 0.667 [0.625–0.714] | 0.769 [0.667–0.769] | 0.169 |
+| observer ×16 | 2 | 1.091 [0.857–1.143] | 1.143 [1.091–1.143] | 0.163 |
+| observer ×16 | 4 | 1.333 [1.333–1.500] | 1.333 [1.091–1.412] | 0.176 |
+| piston doors ×8 | 2 | 0.286 [0.250–0.286] | 0.286 [0.286–0.333] | 0.067 |
+| piston doors ×8 | 4 | 0.333 [0.333–0.333] | 0.400 [0.333–0.400] | 0.037 |
+| crop farm ×4 | 2 | 0.008 | 0.004 | 0.014 |
+| crop farm ×4 | 4 | 0.008 [0.005–0.008] | 0.004 [0.002–0.004] | 0.014 |
+| TNT field 12×12 | 2 | 0.368 [0.344–0.389] | 0.186 [0.181–0.191] | 0.098 |
+| TNT field 12×12 | 4 | 0.477 [0.477–0.553] | 0.288 [0.273–0.304] | 0.086 |
+
+### Pregeneration (`worldlab chunkgen`, radius 32 chunks = 4,225 chunks, 1,025 blocks wide)
+
+Fresh world, seed 1234567, structures on, view distance 32. Paper pregenerates with the Chunky
+plugin (1.5.66), Plank with its own start-up pregeneration (`plank-pregen-radius=32`, light
+written trusted). The measured window is `chunky start` to Chunky's finished line plus
+`save-all flush`, or the `Pregenerating` to `Time elapsed` lines of Plank's log; CPU is the
+server process over that window. Vanilla cannot run plugins and so has no bulk pregenerator:
+it is left out.
+
+| CPUs | Server | Seconds | Chunks/s | CPU s | Region MiB | Peak RSS MiB |
+|---|---:|---:|---:|---:|---:|---:|
+| 2 | Plank | 93.6 [93.5–93.8] | 45.1 | 98.8 | 36.9 | 342 |
+| 2 | Paper | 80.0 [79.6–80.9] | 52.8 | 114.7 | 53.2 | 6,693 |
+| 4 | Plank | 40.9 [40.2–45.4] | 103.3 | 111.0 | 36.9 | 448 |
+| 4 | Paper | 69.8 [68.9–70.2] | 60.6 | 101.2 | 53.2 | 6,873 |
+
+Paper / Plank ratios inside a block, median [min–max]:
+
+| CPUs | Seconds | Chunks/s | CPU s | Region bytes |
+|---|---:|---:|---:|---:|
+| 2 | 0.853 [0.851–0.864] | 1.173 [1.157–1.174] | 1.162 [1.150–1.197] | 1.441 |
+| 4 | 1.684 [1.539–1.745] | 0.594 [0.573–0.650] | 0.912 [0.865–0.933] | 1.441 |
+
+### Findings
+
+- Exploration is ahead of both Java servers at 2 CPUs (mean 0.70–0.82 of Paper's, p99
+  0.36–0.62) and uses 0.60–0.74 of Paper's CPU per tick. At 4 CPUs it is behind Paper on the
+  mean: 5 % slower with 10 bots and 17 % slower with 25 (p95 18 % and 6 % higher).
+- The load benchmarks are mostly ahead on the mean (hopper 0.59–0.67, piston 0.29–0.33, TNT
+  0.37–0.48 of Paper), and Plank uses 0.04–0.18 of Paper's CPU per tick. It is not ahead on the
+  observer clock (1.09× at 2 CPUs, 1.33× at 4) and on the hopper chain's p99 (1.5–1.8×).
+- Pregeneration is behind Paper at 2 CPUs (93.6 s against 80.0 s) and ahead at 4 (40.9
+  against 69.8). Its CPU is lower at 2 CPUs and higher at 4. Its region files are 31 %
+  smaller (36.9 against 53.2 MiB), and its RSS is 0.05–0.07 of the JVM's.
+
+### Where Plank is NOT ahead
+
+- **Exploration at 4 CPUs:** mean 1.05× Paper with 10 bots and 1.17× with 25; p95 also higher.
+- **Observer clocks:** mean 1.09× Paper at 2 CPUs and 1.33× at 4.
+- **Hopper chain p99:** 1.55× Paper at 2 CPUs and 1.83× at 4 (mean and p95 are better).
+- **Pregeneration at 2 CPUs:** 17 % slower than Paper (Plank's CPU is 14 % lower, so it does
+  not use the second core as well).
+- **Pregeneration CPU at 4 CPUs:** 10 % more CPU seconds than Paper for 41 % less time.
+
+### Caveats
+
+- Three blocks per cell, one VM per block, so the ranges are the spread between VMs, not a
+  confidence interval.
+- Exploration generates animals as new chunks are created (both servers do, with different
+  draws): the end-of-run census counted falling blocks and dropped items on both, and the
+  entity cost is part of the tick but not controlled.
+- The chunk sets differ between servers (Paper sent more chunks per bot at 4 CPUs), so MSPT is
+  the cost of each server's own work, not of an identical chunk set. The chunk arrival gap is
+  measured on the bench client and includes send pacing and the network.
+- The piston-door and TNT runs are bursts (one trigger, then the explosion); a 100-tick sample
+  spreads a spike over its p99, and the TNT field's p95 is below its mean for that reason.
+- The crop-farm numbers are not trustworthy yet: Plank's 0.2 ms against Paper's 24 ms and
+  vanilla's 45 ms is far beyond the other scenarios' gaps, so either Plank's random-tick cost
+  is genuinely much lower or its 4096 random-tick rule did not take effect for the same set of
+  blocks. It is reported as measured but not counted as an advantage.
+- The Java pregeneration RSS includes the fixed, pre-touched 6 GiB heap, so the memory
+  comparison there is a flags comparison (as in the 2026-12-13 section); the 2 GiB heap of the
+  exploration and load runs is the image default.
+- Plank's pregeneration CPU is reconstructed from the job's CPU sampler between its
+  `Pregenerating` and `Time elapsed` log lines; Paper's is read from the server process.
+
