@@ -93,6 +93,9 @@ pub struct LaunchConfig {
     pub admin_dir: Option<PathBuf>,
     /// The remote console (`enable-rcon`); `None` when it is off.
     pub rcon: Option<RconSettings>,
+    /// Where the official server jar is cached (`cache/` in the server folder when `None`).
+    /// Tests point every server at one shared folder so the jar is downloaded once per host.
+    pub mojang_cache: Option<PathBuf>,
 }
 
 /// The world part of a [`LaunchConfig`].
@@ -278,6 +281,7 @@ impl LaunchConfig {
             world,
             admin_dir: Some(server_dir.to_path_buf()),
             rcon,
+            mojang_cache: None,
         }
     }
 
@@ -440,6 +444,28 @@ fn server_dir(config: &LaunchConfig) -> &Path {
     }
 }
 
+/// Reads the game assets Plank may not redistribute (English translations, structure
+/// templates) from the official server jar, downloading it into the cache when it is missing.
+///
+/// Runs before the world opens: a server that cannot get the jar must not start. A jar already
+/// in the cache with the pinned SHA-1 is used without network access.
+fn load_game_assets(config: &LaunchConfig) -> Result<()> {
+    let cache = config
+        .mojang_cache
+        .clone()
+        .unwrap_or_else(|| server_dir(config).join("cache"));
+    let assets = plank_mojang::Assets::ensure(plank_mojang::current(), &cache)
+        .context("preparing the official Minecraft server jar")?;
+    plank_data::lang::install(assets.lang_subset()?);
+    let templates = assets.templates(&plank_mojang::TemplateSelection {
+        features: plank_data::worldgen::FEATURES,
+        template_pools: plank_data::worldgen::TEMPLATE_POOLS,
+        structures: plank_data::worldgen::STRUCTURES,
+    })?;
+    plank_data::worldgen::install_structure_templates(templates);
+    Ok(())
+}
+
 /// Makes `plank` the source of the game settings it configures, so a [`LaunchConfig`] built in
 /// code starts like one loaded from `plank.toml`: the `[light]` table replaces
 /// `settings.light` and the `[ticks]` table the tick caps (the file loader fills both from the
@@ -550,6 +576,7 @@ pub fn launch_cancellable(
     }
 
     let inbox = GameInbox::new();
+    load_game_assets(&config)?;
     let Some(world) = prepare_world(&config, inbox.io_sink(), cancel)? else {
         return Ok(None);
     };
@@ -1223,6 +1250,7 @@ mod tests {
             },
             admin_dir: Some(dir.to_path_buf()),
             rcon: None,
+            mojang_cache: Some(plank_mojang::testing::cache_dir()),
         }
     }
 

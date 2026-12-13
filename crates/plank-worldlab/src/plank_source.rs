@@ -137,6 +137,7 @@ pub fn plank_server_gen(
         },
         admin_dir: None,
         rcon: None,
+        mojang_cache: Some(plank_mojang::testing::cache_dir()),
     };
     plank_server::launch(config)
         .context("starting Plank")?

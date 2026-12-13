@@ -1,60 +1,19 @@
-//! The English translation subset (`data/<version>/lang_en_us.json`).
+//! `cargo xtask extract-lang`: dump the English translation subset for debugging.
 //!
-//! The server jar ships `assets/minecraft/lang/en_us.json`. Plank renders command feedback for
-//! the console and RCON in English, so it keeps the keys whose prefix is in
-//! [`LANG_PREFIXES`], sorted by key, in a committed JSON file that
-//! `cargo xtask codegen` turns into `plank-data/src/generated/lang.rs`.
-//!
-//! The subset is refreshed by `cargo xtask extract-data` (from the downloaded jar) or by
-//! `cargo xtask extract-lang` (from a local copy of `en_us.json`, by default the decompiled
-//! reference in `reference/vanilla-src/assets/minecraft/lang/en_us.json`).
+//! The subset is Mojang's content and is not committed: Plank reads it from the official
+//! server jar at runtime (`plank-mojang`). This command writes it into the ignored
+//! `target/xtask-cache/` folder for inspection, from a local `en_us.json` (default: the
+//! decompiled reference under `reference/vanilla-src`).
 
-use std::collections::BTreeMap;
 use std::fs;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 
 use anyhow::{Context, Result};
 use serde_json::Value;
 
 use crate::util::{self, workspace_root};
-use crate::{LANG_PREFIXES, TARGET_VERSION};
 
-/// Path of the jar entry holding the English translations.
-pub const JAR_ENTRY: &str = "assets/minecraft/lang/en_us.json";
-
-/// File name of the subset under `data/<version>/`.
-pub const DATA_FILE: &str = "lang_en_us.json";
-
-/// Whether `key` belongs to the subset.
-pub fn wanted(key: &str) -> bool {
-    LANG_PREFIXES.iter().any(|prefix| key.starts_with(prefix))
-}
-
-/// The subset of a full `en_us.json`, sorted by key (byte order).
-pub fn subset(full: &Value) -> Result<BTreeMap<String, String>> {
-    let object = full.as_object().context("en_us.json must be an object")?;
-    object
-        .iter()
-        .filter(|(key, _)| wanted(key))
-        .map(|(key, value)| {
-            let text = value
-                .as_str()
-                .with_context(|| format!("translation {key} is not a string"))?;
-            Ok((key.clone(), text.to_owned()))
-        })
-        .collect()
-}
-
-/// Writes the subset of `full` into `data/<version>/` (pretty JSON, trailing newline).
-pub fn write_subset(out_dir: &Path, full: &Value) -> Result<usize> {
-    let subset = subset(full)?;
-    let mut text = serde_json::to_string_pretty(&subset)?;
-    text.push('\n');
-    util::write_if_changed(&out_dir.join(DATA_FILE), &text)?;
-    Ok(subset.len())
-}
-
-/// `cargo xtask extract-lang`: refresh the subset from a local `en_us.json`.
+/// Reads `en_us.json` and writes the kept subset to the target cache.
 pub fn run(from: Option<PathBuf>) -> Result<()> {
     let source = from.unwrap_or_else(default_source);
     let text = fs::read_to_string(&source).with_context(|| {
@@ -64,13 +23,13 @@ pub fn run(from: Option<PathBuf>) -> Result<()> {
         )
     })?;
     let full: Value = serde_json::from_str(&text)?;
-    let out = workspace_root().join("data").join(TARGET_VERSION);
-    let count = write_subset(&out, &full)?;
-    println!(
-        "wrote {count} translations into {}",
-        out.join(DATA_FILE).display()
-    );
-    println!("Next: cargo xtask codegen");
+    let full = full.as_object().context("en_us.json must be an object")?;
+    let subset = plank_mojang::lang::subset(full)?;
+    let out = util::cache_dir("lang")?.join("lang_en_us.json");
+    let mut json = serde_json::to_string_pretty(&subset)?;
+    json.push('\n');
+    util::write_if_changed(&out, &json)?;
+    println!("wrote {} translations into {}", subset.len(), out.display());
     Ok(())
 }
 
@@ -78,31 +37,7 @@ pub fn run(from: Option<PathBuf>) -> Result<()> {
 fn default_source() -> PathBuf {
     let reference = std::env::var_os("PLANK_REFERENCE_DIR")
         .map_or_else(|| workspace_root().join("reference"), PathBuf::from);
-    reference.join("vanilla-src").join(JAR_ENTRY)
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn subset_keeps_listed_prefixes_sorted() {
-        let full = serde_json::json!({
-            "commands.say.success": "x",
-            "gui.done": "Done",
-            "argument.id.invalid": "Invalid ID",
-            "options.difficulty.easy": "Easy",
-            "options.difficulty": "Difficulty",
-        });
-        let subset = subset(&full).unwrap();
-        let keys: Vec<&str> = subset.keys().map(String::as_str).collect();
-        assert_eq!(
-            keys,
-            [
-                "argument.id.invalid",
-                "commands.say.success",
-                "options.difficulty.easy"
-            ]
-        );
-    }
+    reference
+        .join("vanilla-src")
+        .join(plank_mojang::lang::JAR_ENTRY)
 }

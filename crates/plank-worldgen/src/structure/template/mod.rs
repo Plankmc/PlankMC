@@ -918,6 +918,7 @@ mod tests {
 
     #[test]
     fn the_missing_ancient_city_wall_is_empty() {
+        plank_mojang::testing::install_templates().expect("official server jar");
         let wall =
             template("minecraft:ancient_city/walls/intact_horizontal_wall_stairs_5").unwrap();
         assert_eq!(wall.palette_count(), 0);
@@ -1090,6 +1091,7 @@ mod tests {
 
     #[test]
     fn data_markers_and_jigsaws_are_found() {
+        plank_mojang::testing::install_templates().expect("official server jar");
         let igloo = template("minecraft:igloo/bottom").unwrap();
         let mut random = Random::legacy(0);
         let markers = igloo.filter_blocks(

@@ -1,29 +1,45 @@
 //! English translations and Java-compatible translation formatting.
 //!
-//! [`get`] looks a key up in the generated subset of vanilla's `en_us.json` (the key prefixes
-//! listed in `xtask`'s `LANG_PREFIXES`: command feedback, argument and parse errors, chat
-//! formats, disconnect messages, game mode and difficulty names, item and block names). It is
-//! what the server uses to render translatable components as plain English for the console and
-//! RCON; clients translate on their side.
+//! [`get`] looks a key up in the English translation subset of vanilla's `en_us.json` (the key
+//! prefixes listed in `plank_mojang::lang::LANG_PREFIXES`: command feedback, argument and parse
+//! errors, chat formats, disconnect messages, game mode and difficulty names, item and block
+//! names). It is what the server uses to render translatable components as plain English for
+//! the console and RCON; clients translate on their side.
+//!
+//! The translations are Mojang's content and are not in the repository: the startup code reads
+//! them from the official server jar and calls [`install`] before the world opens. Tests
+//! install them with `plank_mojang::testing::install_lang`; before that [`get`] returns `None`
+//! and [`get_or_key`] the key.
 //!
 //! [`decompose`] and [`format()`] follow vanilla's `TranslatableContents`: `%s` takes the next
 //! argument, `%<n>$s` takes argument `n` (1-based), `%%` is a literal `%`. Any other `%`
 //! sequence, or a reference to a missing argument, makes the whole template render verbatim.
 
 use std::fmt::Write as _;
+use std::sync::OnceLock;
 
-#[rustfmt::skip]
-#[path = "generated/lang.rs"]
-mod generated;
+/// The installed table, sorted by key (byte order).
+static EN_US: OnceLock<Vec<(String, String)>> = OnceLock::new();
 
-pub use generated::EN_US;
+/// Installs the English translation subset (idempotent: later calls are ignored). Sorts by key.
+pub fn install(entries: impl IntoIterator<Item = (String, String)>) {
+    let mut sorted: Vec<(String, String)> = entries.into_iter().collect();
+    sorted.sort_by(|a, b| a.0.cmp(&b.0));
+    let _ = EN_US.set(sorted);
+}
+
+/// Whether the translations have been installed.
+pub fn is_installed() -> bool {
+    EN_US.get().is_some()
+}
 
 /// The English text of `key`, if it is in the kept subset.
 pub fn get(key: &str) -> Option<&'static str> {
-    EN_US
-        .binary_search_by(|(k, _)| (*k).cmp(key))
+    let table = EN_US.get()?;
+    table
+        .binary_search_by(|(k, _)| k.as_str().cmp(key))
         .ok()
-        .map(|index| EN_US[index].1)
+        .map(|index| table[index].1.as_str())
 }
 
 /// The English text of `key`, or the key itself when unknown (vanilla's
@@ -133,14 +149,21 @@ pub fn translate<S: AsRef<str>>(key: &str, args: &[S]) -> String {
 mod tests {
     use super::*;
 
+    fn install() {
+        plank_mojang::testing::install_lang().expect("official server jar");
+    }
+
     #[test]
     fn table_is_sorted_and_unique() {
-        assert!(EN_US.windows(2).all(|w| w[0].0 < w[1].0));
-        assert!(EN_US.len() > 900, "{}", EN_US.len());
+        install();
+        let table = EN_US.get().expect("installed");
+        assert!(table.windows(2).all(|w| w[0].0 < w[1].0));
+        assert!(table.len() > 900, "{}", table.len());
     }
 
     #[test]
     fn lookups() {
+        install();
         assert_eq!(
             get("command.unknown.command"),
             Some("Unknown or incomplete command. See below for error")
@@ -184,6 +207,7 @@ mod tests {
 
     #[test]
     fn vanilla_test_strings() {
+        install();
         // `translation.test.*` are vanilla's own formatter test strings.
         assert_eq!(
             translate("translation.test.none", &[] as &[&str]),

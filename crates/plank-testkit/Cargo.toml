@@ -57,6 +57,7 @@ tempfile.workspace = true
 plank-anvil.workspace = true
 plank-ports.workspace = true
 plank-worldgen.workspace = true
+plank-mojang.workspace = true
 
 [dev-dependencies]
 # The seeded lockstep of `tests/differential_mobs.rs` replays a mob in plank-game's in-memory world.

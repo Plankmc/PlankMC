@@ -30,6 +30,7 @@ plank-server.workspace = true
 plank-net.workspace = true
 plank-config.workspace = true
 plank-testkit.workspace = true
+plank-mojang.workspace = true
 tokio = { workspace = true, features = ["rt", "rt-multi-thread", "time", "macros", "net", "signal"] }
 flate2.workspace = true
 serde.workspace = true

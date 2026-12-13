@@ -202,6 +202,7 @@ pub fn launch_config_with(
         },
         admin_dir: Some(world.server_dir().to_path_buf()),
         rcon: None,
+        mojang_cache: Some(plank_mojang::testing::cache_dir()),
     })
 }
 

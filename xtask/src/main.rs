@@ -73,32 +73,6 @@ pub const BIOME_NETWORK_FIELDS: &[&str] = &[
     "effects",
 ];
 
-/// Key prefixes of the English translations Plank keeps (`data/<version>/lang_en_us.json`,
-/// see [`lang`]): what command feedback, argument and parse errors, permission errors, chat
-/// formats, disconnect and join/quit messages, game mode and difficulty names need when they
-/// are rendered for the console or RCON. Item names (`item.minecraft.`, and
-/// `block.minecraft.` for block items) appear in `/give` feedback; `/clear` fails with
-/// `clear.failed.*`. `translation.test.` pins the formatter against the vanilla test strings.
-pub const LANG_PREFIXES: &[&str] = &[
-    "argument.",
-    "arguments.",
-    "block.minecraft.",
-    "chat.",
-    "clear.",
-    "command.",
-    "commands.",
-    "disconnect.",
-    "entity.minecraft.",
-    "gameMode.",
-    "item.minecraft.",
-    "multiplayer.",
-    "options.difficulty.",
-    "parsing.",
-    "permissions.",
-    "snbt.",
-    "translation.test.",
-];
-
 #[derive(Parser)]
 #[command(name = "cargo xtask", about = "Plank developer automation")]
 struct Cli {
@@ -129,9 +103,8 @@ enum Command {
         #[arg(long)]
         transform_only: bool,
     },
-    /// Refresh only `data/<version>/worldgen/structure_template.json` (the structure templates
-    /// configured features place) from the server jar (downloaded and SHA-1 verified into the
-    /// cache when missing); needs no Java.
+    /// Dump the structure templates into the ignored target cache for debugging (they are read
+    /// from the official server jar at runtime, never committed).
     ExtractTemplates {
         /// Minecraft version to extract.
         #[arg(long, default_value = TARGET_VERSION)]
@@ -148,8 +121,8 @@ enum Command {
         #[arg(long)]
         force: bool,
     },
-    /// Refresh `data/<version>/lang_en_us.json` (the English translation subset) from a local
-    /// `en_us.json` (default: the decompiled reference under `reference/vanilla-src`).
+    /// Dump the English translation subset into the ignored target cache for debugging (it is
+    /// read from the official server jar at runtime, never committed).
     ExtractLang {
         /// The full `en_us.json` to read.
         #[arg(long)]
@@ -247,12 +220,7 @@ fn main() -> anyhow::Result<()> {
             extract::run_datagen(&version, force)?;
             Ok(())
         }
-        Command::ExtractTemplates { version } => {
-            let dir = extract::ensure_server_jar(&version)?;
-            let inner = extract::extract_inner_jar(&dir, &version)?;
-            let out = util::workspace_root().join("data").join(&version);
-            templates::write(&inner, &out.join("worldgen"))
-        }
+        Command::ExtractTemplates { version } => templates::dump(&version),
         Command::ExtractLang { from } => lang::run(from),
         Command::PacketOracle {
             frames,
