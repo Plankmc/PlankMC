@@ -35,7 +35,7 @@ use std::ops::Deref;
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 
 use plank_data::dimension::DimensionType;
-use plank_ports::{ChunkGenerator, GenerationFacts, PlaceLevel, RegionRandomSeed};
+use plank_ports::{ChunkGenerator, GenerationFacts, PlaceLevel, PlaceOutcome, RegionRandomSeed};
 use plank_types::{BlockPos, ChunkPos, Identifier};
 use plank_world::{Chunk, HeightmapKind};
 
@@ -1610,7 +1610,7 @@ impl NoiseChunkGenerator {
         structure_id: &str,
         pos: BlockPos,
         level: &mut dyn PlaceLevel,
-    ) -> bool {
+    ) -> PlaceOutcome {
         place_structure_in(
             &self.structure_registry,
             self.structure_env(),
@@ -1636,7 +1636,7 @@ impl NoiseChunkGenerator {
         seed: i64,
         strict: bool,
         level: &mut dyn PlaceLevel,
-    ) -> bool {
+    ) -> PlaceOutcome {
         place_template_in(
             level,
             template_id,
@@ -1658,7 +1658,7 @@ impl NoiseChunkGenerator {
         max_depth: i32,
         pos: BlockPos,
         level: &mut dyn PlaceLevel,
-    ) -> bool {
+    ) -> PlaceOutcome {
         crate::structure::jigsaw::place_jigsaw(
             &self.structure_env(),
             level,
@@ -1677,20 +1677,26 @@ pub(crate) fn place_structure_in(
     structure_id: &str,
     pos: BlockPos,
     level: &mut dyn PlaceLevel,
-) -> bool {
+) -> PlaceOutcome {
     let Some(structure) = registry.structure(structure_id).cloned() else {
-        return false;
+        return PlaceOutcome::Failed;
     };
     if structure.generator.is_none() {
-        return false;
+        return PlaceOutcome::Failed;
     }
     let mut start = structure.generate(&env, pos.chunk(), 0);
     if !start.is_valid() {
-        return false;
+        return PlaceOutcome::Failed;
     }
     let Some(bbox) = start.bbox() else {
-        return false;
+        return PlaceOutcome::Failed;
     };
+    // Vanilla refuses a structure whose whole box is not loaded (`argument.pos.unloaded`).
+    for chunk in bbox.intersecting_chunks() {
+        if level.chunk(chunk).is_none() {
+            return PlaceOutcome::NotLoaded;
+        }
+    }
     let mut random = crate::random::Random::legacy(level.next_random());
     let min_y = level.min_y();
     let max_y = min_y + level.height();
@@ -1720,7 +1726,7 @@ pub(crate) fn place_structure_in(
             },
         );
     }
-    true
+    PlaceOutcome::Placed
 }
 
 /// `/place template` on any live level.
@@ -1737,13 +1743,13 @@ pub(crate) fn place_template_in(
     integrity: f32,
     seed: i64,
     strict: bool,
-) -> bool {
+) -> PlaceOutcome {
     use crate::structure::template::{
         PlaceSettings, Processor, SettingsRandom, place_in_world, template,
     };
 
     let Ok(template) = template(template_id) else {
-        return false;
+        return PlaceOutcome::Failed;
     };
     let mut settings = PlaceSettings {
         rotation,
@@ -1758,11 +1764,22 @@ pub(crate) fn place_template_in(
             integrity,
         });
     }
+    // Vanilla checks every chunk from the position to the template's far corner is loaded.
+    let size = template.raw_size();
+    let min_chunk = pos.chunk();
+    let max_chunk = BlockPos::new(pos.x + size.0, pos.y + size.1, pos.z + size.2).chunk();
+    for chunk_x in min_chunk.x..=max_chunk.x {
+        for chunk_z in min_chunk.z..=max_chunk.z {
+            if level.chunk(ChunkPos::new(chunk_x, chunk_z)).is_none() {
+                return PlaceOutcome::NotLoaded;
+            }
+        }
+    }
     let flags = 2 | if strict { 816 } else { 0 };
     let mut random = crate::random::Random::legacy(seed);
     let chunk = pos.chunk();
     let world_seed = level.seed();
-    crate::live::run_place(
+    let placed = crate::live::run_place(
         level,
         chunk,
         world_seed,
@@ -1770,7 +1787,12 @@ pub(crate) fn place_template_in(
         |feature_level, random| {
             place_in_world(feature_level, &template, pos, pos, &settings, random, flags).placed
         },
-    )
+    );
+    if placed {
+        PlaceOutcome::Placed
+    } else {
+        PlaceOutcome::Failed
+    }
 }
 
 impl ChunkGenerator for NoiseChunkGenerator {
@@ -1866,7 +1888,12 @@ impl ChunkGenerator for NoiseChunkGenerator {
         self.locate_biome(biomes, origin, radius, horizontal, vertical)
     }
 
-    fn place_structure(&self, structure: &str, pos: BlockPos, level: &mut dyn PlaceLevel) -> bool {
+    fn place_structure(
+        &self,
+        structure: &str,
+        pos: BlockPos,
+        level: &mut dyn PlaceLevel,
+    ) -> PlaceOutcome {
         self.place_structure_at(structure, pos, level)
     }
 
@@ -1877,7 +1904,7 @@ impl ChunkGenerator for NoiseChunkGenerator {
         max_depth: i32,
         pos: BlockPos,
         level: &mut dyn PlaceLevel,
-    ) -> bool {
+    ) -> PlaceOutcome {
         self.place_jigsaw_at(pool, target, max_depth, pos, level)
     }
 
@@ -1891,7 +1918,7 @@ impl ChunkGenerator for NoiseChunkGenerator {
         seed: i64,
         strict: bool,
         level: &mut dyn PlaceLevel,
-    ) -> bool {
+    ) -> PlaceOutcome {
         let rotation = match rotation {
             1 => Rotation::Clockwise90,
             2 => Rotation::Clockwise180,
@@ -2034,7 +2061,12 @@ impl ChunkGenerator for OverworldGenerator {
             .locate_biome(biomes, origin, radius, horizontal, vertical)
     }
 
-    fn place_structure(&self, structure: &str, pos: BlockPos, level: &mut dyn PlaceLevel) -> bool {
+    fn place_structure(
+        &self,
+        structure: &str,
+        pos: BlockPos,
+        level: &mut dyn PlaceLevel,
+    ) -> PlaceOutcome {
         self.0.place_structure(structure, pos, level)
     }
 
@@ -2045,7 +2077,7 @@ impl ChunkGenerator for OverworldGenerator {
         max_depth: i32,
         pos: BlockPos,
         level: &mut dyn PlaceLevel,
-    ) -> bool {
+    ) -> PlaceOutcome {
         self.0.place_jigsaw(pool, target, max_depth, pos, level)
     }
 
@@ -2059,7 +2091,7 @@ impl ChunkGenerator for OverworldGenerator {
         seed: i64,
         strict: bool,
         level: &mut dyn PlaceLevel,
-    ) -> bool {
+    ) -> PlaceOutcome {
         self.0.place_template(
             template, pos, rotation, mirror, integrity, seed, strict, level,
         )

@@ -10,7 +10,7 @@ use plank_game::loot::random::{LegacyRandom, RandomSource};
 use plank_game::world::BlockWorld;
 use plank_game::world::memory::MemoryWorld;
 use plank_nbt::Compound;
-use plank_ports::{ChunkGenerator, PlaceLevel};
+use plank_ports::{ChunkGenerator, PlaceLevel, PlaceOutcome};
 use plank_types::{BlockPos, ChunkPos};
 use plank_world::Chunk;
 use plank_worldgen::pipeline::{GeneratorSpec, NoiseChunkGenerator};
@@ -121,7 +121,7 @@ fn places_a_template_with_rotation_and_integrity() {
         false,
         &mut level,
     );
-    assert!(placed);
+    assert_eq!(placed, PlaceOutcome::Placed);
     assert!(level.writes > 100, "{} writes", level.writes);
     assert!(level.filled(BlockPos::new(0, 64, 0), 12) > 100);
 }
@@ -137,7 +137,7 @@ fn places_a_jigsaw_structure() {
         BlockPos::new(0, 64, 0),
         &mut level,
     );
-    assert!(placed);
+    assert_eq!(placed, PlaceOutcome::Placed);
     assert!(level.writes > 100, "{} writes", level.writes);
 }
 
@@ -152,11 +152,9 @@ fn places_a_structure_found_by_locate() {
         return;
     };
     let mut level = TestPlace::new();
-    assert!(ChunkGenerator::place_structure(
-        &generator,
-        id.as_str(),
-        pos,
-        &mut level
-    ));
+    assert_eq!(
+        ChunkGenerator::place_structure(&generator, id.as_str(), pos, &mut level),
+        PlaceOutcome::Placed
+    );
     assert!(level.writes > 0);
 }

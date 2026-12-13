@@ -28,7 +28,7 @@ use plank_game::world::features::FeatureRandom;
 use plank_game::world::flags::{UPDATE_LIMIT, UpdateFlags};
 use plank_game::world::ticks::{TickKind, TickPriority, schedule_tick};
 use plank_nbt::{Compound, Tag};
-use plank_ports::PlaceLevel;
+use plank_ports::{PlaceLevel, PlaceOutcome};
 use plank_types::text::TranslationArg;
 use plank_types::{BlockPos, ChunkPos, Identifier, TextComponent, Vec3};
 use plank_world::Chunk;
@@ -71,10 +71,19 @@ fn source_pos(exec: &Exec<'_>) -> BlockPos {
     )
 }
 
+/// Vanilla's message for a `/place` outcome: `failed` is the command's failure key, and an
+/// unloaded structure or template position is `argument.pos.unloaded`.
+fn require_placed(outcome: PlaceOutcome, failed: &'static str) -> Result<(), CommandSyntaxError> {
+    match outcome {
+        PlaceOutcome::Placed => Ok(()),
+        PlaceOutcome::NotLoaded => Err(BlockPosArgument::not_loaded()),
+        PlaceOutcome::Failed => Err(command_error_key(failed, Vec::new())),
+    }
+}
+
 // =============================================================================================
 // feature
 // =============================================================================================
-
 fn feature_tree(registry: &mut CommandRegistry) -> Builder {
     let pos = argument("pos", BlockPosArgument).runs(registry, |context, exec| {
         let pos = super::setblock::loaded_block_pos(context, exec, "pos")?;
@@ -157,22 +166,17 @@ fn place_structure(context: &Context, exec: &mut Exec<'_>, pos: BlockPos) -> Com
         ));
     }
     let generator = Arc::clone(&exec.state().world.generator);
-    let (placed, entities) = {
+    let (outcome, entities) = {
         let mut level = CommandLevel::new(exec.state());
-        let placed = generator.place_structure(id.as_str(), pos, &mut level);
+        let outcome = generator.place_structure(id.as_str(), pos, &mut level);
         let entities = std::mem::take(&mut level.entities);
         let random = level.random.clone();
         drop(level);
         exec.state().block_changes.context.random = random;
-        (placed, entities)
+        (outcome, entities)
     };
     spawn_entities(exec.state(), entities);
-    if !placed {
-        return Err(command_error_key(
-            "commands.place.structure.failed",
-            Vec::new(),
-        ));
-    }
+    require_placed(outcome, "commands.place.structure.failed")?;
     exec.success(
         TextComponent::translatable_with(
             "commands.place.structure.success",
@@ -218,23 +222,18 @@ fn place_jigsaw(context: &Context, exec: &mut Exec<'_>, pos: BlockPos) -> Comman
         ));
     }
     let generator = Arc::clone(&exec.state().world.generator);
-    let (placed, entities) = {
+    let (outcome, entities) = {
         let mut level = CommandLevel::new(exec.state());
-        let placed =
+        let outcome =
             generator.place_jigsaw(pool.as_str(), target.as_str(), max_depth, pos, &mut level);
         let entities = std::mem::take(&mut level.entities);
         let random = level.random.clone();
         drop(level);
         exec.state().block_changes.context.random = random;
-        (placed, entities)
+        (outcome, entities)
     };
     spawn_entities(exec.state(), entities);
-    if !placed {
-        return Err(command_error_key(
-            "commands.place.jigsaw.failed",
-            Vec::new(),
-        ));
-    }
+    require_placed(outcome, "commands.place.jigsaw.failed")?;
     exec.success(
         TextComponent::translatable_with(
             "commands.place.jigsaw.success",
@@ -332,9 +331,9 @@ fn place_template(
         .argument::<i32>("seed")
         .map_or(0, |value| i64::from(*value));
     let generator = Arc::clone(&exec.state().world.generator);
-    let (placed, entities) = {
+    let (outcome, entities) = {
         let mut level = CommandLevel::new(exec.state());
-        let placed = generator.place_template(
+        let outcome = generator.place_template(
             id.as_str(),
             pos,
             rotation,
@@ -348,15 +347,10 @@ fn place_template(
         let random = level.random.clone();
         drop(level);
         exec.state().block_changes.context.random = random;
-        (placed, entities)
+        (outcome, entities)
     };
     spawn_entities(exec.state(), entities);
-    if !placed {
-        return Err(command_error_key(
-            "commands.place.template.failed",
-            Vec::new(),
-        ));
-    }
+    require_placed(outcome, "commands.place.template.failed")?;
     exec.success(
         TextComponent::translatable_with(
             "commands.place.template.success",

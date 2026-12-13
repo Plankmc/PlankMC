@@ -28,7 +28,7 @@ use std::sync::Arc;
 
 use serde_json::Value;
 
-use plank_ports::PlaceLevel;
+use plank_ports::{PlaceLevel, PlaceOutcome};
 use plank_types::BlockPos;
 use plank_world::HeightmapKind;
 
@@ -293,19 +293,19 @@ pub(crate) fn place_jigsaw(
     target: &str,
     max_depth: i32,
     pos: BlockPos,
-) -> bool {
+) -> PlaceOutcome {
     let mut random = Random::legacy(level.next_random());
     let lookup = AliasLookup::create(&[], pos, env.seed);
     let center_rotation = Rotation::random(&mut random);
     let Some(center_pool) = pool::pool(lookup.lookup(pool_id)).or_else(|| pool::pool(pool_id))
     else {
-        return false;
+        return PlaceOutcome::Failed;
     };
     let Some(center_element) = center_pool.random_template(&mut random) else {
-        return false;
+        return PlaceOutcome::Failed;
     };
     if center_element.is_empty() {
-        return false;
+        return PlaceOutcome::Failed;
     }
     let anchored = center_element
         .shuffled_jigsaws(pos, center_rotation, &mut random)
@@ -344,7 +344,7 @@ pub(crate) fn place_jigsaw(
     placer.run(&outer.shared(), &mut random);
     let mut pieces = placer.pieces;
     if pieces.is_empty() {
-        return false;
+        return PlaceOutcome::Failed;
     }
     let mut total = crate::structure::BoundingBox::infinite();
     for piece in &pieces {
@@ -383,7 +383,7 @@ pub(crate) fn place_jigsaw(
             }
         });
     }
-    true
+    PlaceOutcome::Placed
 }
 
 #[cfg(test)]
