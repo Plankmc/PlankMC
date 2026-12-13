@@ -460,7 +460,12 @@ pub struct CustomBossBar {
 
 impl CustomBossBar {
     /// A bar with a name, a color and an overlay, at maximum value 100, value 0.
-    pub fn new(id: u128, name: TextComponent, color: BossBarColor, overlay: BossBarOverlay) -> Self {
+    pub fn new(
+        id: u128,
+        name: TextComponent,
+        color: BossBarColor,
+        overlay: BossBarOverlay,
+    ) -> Self {
         Self {
             event: ServerBossEvent::new(id, name, color, overlay),
             max: 100,

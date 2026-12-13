@@ -6,8 +6,8 @@
 //! of a score are written as presence flags. A number format is dispatched by its
 //! `number_format_type` registry id ([`number_format_type`]).
 
-use plank_types::text::Style;
 use plank_types::TextComponent;
+use plank_types::text::Style;
 
 use crate::ids::play::clientbound as cb;
 use crate::text::{style_from_nbt, style_to_nbt};
@@ -533,7 +533,18 @@ mod tests {
             objective: None,
         };
         let bytes = encode_packet(&reset).unwrap();
-        assert_eq!(bytes, [u8::try_from(cb::RESET_SCORE).unwrap(), 4, b'A', b'l', b'e', b'x', 0]);
+        assert_eq!(
+            bytes,
+            [
+                u8::try_from(cb::RESET_SCORE).unwrap(),
+                4,
+                b'A',
+                b'l',
+                b'e',
+                b'x',
+                0
+            ]
+        );
         assert_eq!(decode_exact::<ResetScore>(&bytes[1..]).unwrap(), reset);
     }
 
@@ -546,7 +557,14 @@ mod tests {
         let bytes = encode_packet(&packet).unwrap();
         assert_eq!(
             bytes,
-            [u8::try_from(cb::SET_DISPLAY_OBJECTIVE).unwrap(), 1, 3, b'o', b'b', b'j']
+            [
+                u8::try_from(cb::SET_DISPLAY_OBJECTIVE).unwrap(),
+                1,
+                3,
+                b'o',
+                b'b',
+                b'j'
+            ]
         );
         assert_eq!(
             decode_exact::<SetDisplayObjective>(&bytes[1..]).unwrap(),
@@ -557,9 +575,8 @@ mod tests {
     #[test]
     fn team_layouts_round_trip() {
         let parameters = TeamParameters {
-            display_name: TextComponent::text("Red").color(TextColor::Named(
-                plank_types::text::NamedColor::Red,
-            )),
+            display_name: TextComponent::text("Red")
+                .color(TextColor::Named(plank_types::text::NamedColor::Red)),
             friendly_fire: true,
             see_friendly_invisibles: false,
             nametag_visibility: "hideForOtherTeams".into(),

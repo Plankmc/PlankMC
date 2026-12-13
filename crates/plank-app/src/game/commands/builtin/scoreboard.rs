@@ -7,9 +7,7 @@
 
 use plank_brigadier::arguments::{integer, word};
 use plank_brigadier::{Requirement, argument, literal};
-use plank_game::scoreboard::{
-    DisplaySlot, NumberFormat, Objective, RenderType,
-};
+use plank_game::scoreboard::{DisplaySlot, NumberFormat, Objective, RenderType};
 use plank_protocol::packets::play::{ResetScore, SetDisplayObjective, SetScore};
 use plank_protocol::types::VarInt;
 use plank_types::TextComponent;
@@ -24,9 +22,7 @@ use crate::game::commands::world_impl::StateWorld;
 use crate::game::commands::{
     BuilderExt, CommandOutcome, CommandRegistry, Context, Exec, command_error_key_with,
 };
-use crate::game::scoreboard::{
-    set_objective_add, set_objective_change, set_objective_remove,
-};
+use crate::game::scoreboard::{set_objective_add, set_objective_change, set_objective_remove};
 
 /// `Commands.LEVEL_GAMEMASTERS`.
 const LEVEL: u8 = 2;
@@ -46,7 +42,9 @@ pub(super) fn register(registry: &mut CommandRegistry) {
 // objectives
 // =============================================================================================
 
-fn objectives(registry: &mut CommandRegistry) -> plank_brigadier::ArgumentBuilder<crate::game::commands::CommandSource> {
+fn objectives(
+    registry: &mut CommandRegistry,
+) -> plank_brigadier::ArgumentBuilder<crate::game::commands::CommandSource> {
     let add = argument("objective", word()).then(
         argument("criteria", word())
             .runs(registry, |context, exec| {
@@ -54,17 +52,16 @@ fn objectives(registry: &mut CommandRegistry) -> plank_brigadier::ArgumentBuilde
                 let criteria = context.argument::<String>("criteria")?.clone();
                 objective_add(exec, &name, &criteria, TextComponent::text(name.clone()))
             })
-            .then(argument("displayName", ComponentArgument).runs(
-                registry,
-                |context, exec| {
+            .then(
+                argument("displayName", ComponentArgument).runs(registry, |context, exec| {
                     let name = context.argument::<String>("objective")?.clone();
                     let criteria = context.argument::<String>("criteria")?.clone();
                     let display = context.argument::<ParsedComponent>("displayName")?.clone();
                     let source = exec.source().clone();
                     let resolved = display.resolve(&source, &StateWorld::new(exec.state()))?;
                     objective_add(exec, &name, &criteria, resolved)
-                },
-            )),
+                }),
+            ),
     );
 
     let remove = argument("objective", word()).runs(registry, |context, exec| {
@@ -91,8 +88,12 @@ fn objectives(registry: &mut CommandRegistry) -> plank_brigadier::ArgumentBuilde
         objective_set_render_type(exec, &name, render_type)
     });
     let numberformat = numberformat(registry);
-    let modify = literal("modify")
-        .then(argument("objective", word()).then(displayname).then(rendertype).then(numberformat));
+    let modify = literal("modify").then(
+        argument("objective", word())
+            .then(displayname)
+            .then(rendertype)
+            .then(numberformat),
+    );
 
     let setdisplay = literal("setdisplay").then(
         argument("slot", word())
@@ -100,11 +101,13 @@ fn objectives(registry: &mut CommandRegistry) -> plank_brigadier::ArgumentBuilde
                 let slot = context.argument::<String>("slot")?.clone();
                 display_set(exec, &slot, None)
             })
-            .then(argument("objective", word()).runs(registry, |context, exec| {
-                let slot = context.argument::<String>("slot")?.clone();
-                let objective = context.argument::<String>("objective")?.clone();
-                display_set(exec, &slot, Some(&objective))
-            })),
+            .then(
+                argument("objective", word()).runs(registry, |context, exec| {
+                    let slot = context.argument::<String>("slot")?.clone();
+                    let objective = context.argument::<String>("objective")?.clone();
+                    display_set(exec, &slot, Some(&objective))
+                }),
+            ),
     );
 
     let list = literal("list").runs(registry, |_, exec| objective_list(exec));
@@ -117,7 +120,9 @@ fn objectives(registry: &mut CommandRegistry) -> plank_brigadier::ArgumentBuilde
         .then(literal("list").then(list))
 }
 
-fn numberformat(registry: &mut CommandRegistry) -> plank_brigadier::ArgumentBuilder<crate::game::commands::CommandSource> {
+fn numberformat(
+    registry: &mut CommandRegistry,
+) -> plank_brigadier::ArgumentBuilder<crate::game::commands::CommandSource> {
     let blank = literal("blank").runs(registry, |context, exec| {
         let name = context.argument::<String>("objective")?.clone();
         objective_set_number_format(exec, &name, NumberFormat::Blank)
@@ -183,10 +188,18 @@ fn objective_add(
 }
 
 fn objective_remove(exec: &mut Exec<'_>, name: &str) -> CommandOutcome {
-    if exec.state().scoreboard.board.remove_objective(name).is_none() {
+    if exec
+        .state()
+        .scoreboard
+        .board
+        .remove_objective(name)
+        .is_none()
+    {
         return Err(command_error_key_with(
             "arguments.objective.notFound",
-            vec![TranslationArg::Component(TextComponent::text(name.to_owned()))],
+            vec![TranslationArg::Component(TextComponent::text(
+                name.to_owned(),
+            ))],
         ));
     }
     exec.state()
@@ -280,7 +293,9 @@ fn display_set(exec: &mut Exec<'_>, slot: &str, objective: Option<&str>) -> Comm
     let Some(slot) = DisplaySlot::parse(slot) else {
         return Err(command_error_key_with(
             "argument.scoreboardDisplaySlot.invalid",
-            vec![TranslationArg::Component(TextComponent::text(slot.to_owned()))],
+            vec![TranslationArg::Component(TextComponent::text(
+                slot.to_owned(),
+            ))],
         ));
     };
     if let Some(objective) = objective
@@ -376,111 +391,98 @@ fn players_tree(
     let remove = score_command(registry, "remove", |score, value| {
         score.value = score.value.saturating_sub(value);
     });
-    let get = literal("get").then(
-        argument("targets", EntityArgument::players())
-            .then(argument("objective", word()).runs(registry, |context, exec| {
-                let targets = players(context, exec, "targets")?;
-                let objective = context.argument::<String>("objective")?.clone();
-                require_objective(exec.state(), &objective)?;
-                for target in &targets {
-                    let score = exec
-                        .state()
-                        .scoreboard
-                        .board
-                        .score(&objective, &target.name)
-                        .map_or(0, |score| score.value);
-                    exec.success(
-                        TextComponent::translatable_with(
-                            "commands.scoreboard.players.get.success",
-                            vec![
-                                target.display_name.clone().into(),
-                                score.into(),
-                                TextComponent::text(objective.clone()).into(),
-                            ],
-                        ),
-                        false,
-                    );
-                }
-                Ok(i32::try_from(targets.len()).unwrap_or(i32::MAX).into())
-            })),
-    );
+    let get = literal("get").then(argument("targets", EntityArgument::players()).then(
+        argument("objective", word()).runs(registry, |context, exec| {
+            let targets = players(context, exec, "targets")?;
+            let objective = context.argument::<String>("objective")?.clone();
+            require_objective(exec.state(), &objective)?;
+            for target in &targets {
+                let score = exec
+                    .state()
+                    .scoreboard
+                    .board
+                    .score(&objective, &target.name)
+                    .map_or(0, |score| score.value);
+                exec.success(
+                    TextComponent::translatable_with(
+                        "commands.scoreboard.players.get.success",
+                        vec![
+                            target.display_name.clone().into(),
+                            score.into(),
+                            TextComponent::text(objective.clone()).into(),
+                        ],
+                    ),
+                    false,
+                );
+            }
+            Ok(i32::try_from(targets.len()).unwrap_or(i32::MAX).into())
+        }),
+    ));
     let reset = literal("reset").then(
         argument("targets", EntityArgument::players())
             .runs(registry, |context, exec| reset_scores(context, exec, None))
             .then(
-                argument("objective", word())
-                    .runs(registry, |context, exec| {
-                        let objective = context.argument::<String>("objective")?.clone();
-                        reset_scores(context, exec, Some(&objective))
-                    }),
+                argument("objective", word()).runs(registry, |context, exec| {
+                    let objective = context.argument::<String>("objective")?.clone();
+                    reset_scores(context, exec, Some(&objective))
+                }),
             ),
     );
-    let enable = literal("enable").then(
-        argument("targets", EntityArgument::players()).then(
-            argument("objective", word()).runs(registry, |context, exec| {
-                let targets = players(context, exec, "targets")?;
-                let objective = context.argument::<String>("objective")?.clone();
-                require_objective(exec.state(), &objective)?;
-                if exec
-                    .state()
+    let enable = literal("enable").then(argument("targets", EntityArgument::players()).then(
+        argument("objective", word()).runs(registry, |context, exec| {
+            let targets = players(context, exec, "targets")?;
+            let objective = context.argument::<String>("objective")?.clone();
+            require_objective(exec.state(), &objective)?;
+            if exec
+                .state()
+                .scoreboard
+                .board
+                .objective(&objective)
+                .is_none_or(|o| o.criteria != "trigger")
+            {
+                return Err(command_error_key_with(
+                    "commands.scoreboard.players.enable.invalid",
+                    Vec::new(),
+                ));
+            }
+            for target in &targets {
+                exec.state()
                     .scoreboard
-                    .board
-                    .objective(&objective)
-                    .is_none_or(|o| o.criteria != "trigger")
-                {
-                    return Err(command_error_key_with(
-                        "commands.scoreboard.players.enable.invalid",
-                        Vec::new(),
-                    ));
-                }
-                for target in &targets {
-                    exec.state()
-                        .scoreboard
-                        .enabled_triggers
-                        .insert((target.name.clone(), objective.clone()));
-                }
-                let count = i32::try_from(targets.len()).unwrap_or(i32::MAX);
-                let message = match targets.as_slice() {
-                    [only] => TextComponent::translatable(
-                        "commands.scoreboard.players.enable.success.single",
-                        vec![TextComponent::text(objective), only.display_name.clone()],
-                    ),
-                    _ => TextComponent::translatable_with(
-                        "commands.scoreboard.players.enable.success.multiple",
-                        vec![
-                            TextComponent::text(objective).into(),
-                            count.into(),
-                        ],
-                    ),
-                };
-                exec.success(message, true);
-                Ok(count.into())
-            }),
+                    .enabled_triggers
+                    .insert((target.name.clone(), objective.clone()));
+            }
+            let count = i32::try_from(targets.len()).unwrap_or(i32::MAX);
+            let message = match targets.as_slice() {
+                [only] => TextComponent::translatable(
+                    "commands.scoreboard.players.enable.success.single",
+                    vec![TextComponent::text(objective), only.display_name.clone()],
+                ),
+                _ => TextComponent::translatable_with(
+                    "commands.scoreboard.players.enable.success.multiple",
+                    vec![TextComponent::text(objective).into(), count.into()],
+                ),
+            };
+            exec.success(message, true);
+            Ok(count.into())
+        }),
+    ));
+    let operation = literal("operation").then(
+        argument("targets", EntityArgument::players()).then(
+            argument("objective", word()).then(
+                argument("operation", word()).then(
+                    argument("sourceTargets", EntityArgument::players())
+                        .then(argument("sourceObjective", word()).runs(registry, operation_run)),
+                ),
+            ),
         ),
     );
-    let operation = literal("operation").then(
-        argument("targets", EntityArgument::players())
-            .then(
-                argument("objective", word())
-                    .then(
-                        argument("operation", word())
-                            .then(
-                                argument("sourceTargets", EntityArgument::players())
-                                    .then(
-                                        argument("sourceObjective", word())
-                                            .runs(registry, operation_run),
-                                    ),
-                            ),
-                    ),
-            ),
-    );
-    let list = literal("list").then(
-        argument("targets", EntityArgument::players())
-            .runs(registry, |context, exec| {
-                let targets = players(context, exec, "targets")?;
-                list_scores(exec, &targets)
-            }),
-    );
+    let list = literal("list").then(argument("targets", EntityArgument::players()).runs(
+        registry,
+        |context, exec| {
+            let targets = players(context, exec, "targets")?;
+            list_scores(exec, &targets)
+        },
+    ));
 
     literal("players")
         .then(set)
@@ -498,73 +500,65 @@ fn score_command(
     name: &'static str,
     apply: fn(&mut plank_game::scoreboard::Score, i32),
 ) -> plank_brigadier::ArgumentBuilder<crate::game::commands::CommandSource> {
-    literal(name).then(
-        argument("targets", EntityArgument::players())
-            .then(
-                argument("objective", word())
-                    .then(
-                        argument("score", integer())
-                            .runs(registry, move |context, exec| {
-                                let targets = players(context, exec, "targets")?;
-                                let objective = context.argument::<String>("objective")?.clone();
-                                let value = *context.argument::<i32>("score")?;
-                                require_objective(exec.state(), &objective)?;
-                                for target in &targets {
-                                    let Some(score) = exec
-                                        .state()
-                                        .scoreboard_change()
-                                        .score_mut(&objective, &target.name)
-                                    else {
-                                        continue;
-                                    };
-                                    apply(score, value);
-                                    let score = score.clone();
-                                    exec.state().broadcast_scoreboard(&SetScore {
-                                        owner: target.name.clone(),
-                                        objective: objective.clone(),
-                                        value: VarInt(score.value),
-                                        display_name: score.display_name,
-                                        number_format: None,
-                                    });
-                                }
-                                let count = i32::try_from(targets.len()).unwrap_or(i32::MAX);
-                                let message = match targets.as_slice() {
-                                    [only] => TextComponent::translatable_with(
-                                        format!("commands.scoreboard.players.{name}.success.single"),
-                                        vec![
-                                            value.into(),
-                                            TextComponent::text(objective.clone()).into(),
-                                            only.display_name.clone().into(),
-                                            exec.state()
-                                                .scoreboard
-                                                .board
-                                                .score(&objective, &only.name)
-                                                .map_or(0, |s| s.value)
-                                                .into(),
-                                        ],
-                                    ),
-                                    _ => TextComponent::translatable_with(
-                                        format!("commands.scoreboard.players.{name}.success.multiple"),
-                                        vec![
-                                            value.into(),
-                                            TextComponent::text(objective.clone()).into(),
-                                            count.into(),
-                                        ],
-                                    ),
-                                };
-                                exec.success(message, true);
-                                Ok(count.into())
-                            }),
+    literal(name).then(argument("targets", EntityArgument::players()).then(
+        argument("objective", word()).then(argument("score", integer()).runs(
+            registry,
+            move |context, exec| {
+                let targets = players(context, exec, "targets")?;
+                let objective = context.argument::<String>("objective")?.clone();
+                let value = *context.argument::<i32>("score")?;
+                require_objective(exec.state(), &objective)?;
+                for target in &targets {
+                    let Some(score) = exec
+                        .state()
+                        .scoreboard_change()
+                        .score_mut(&objective, &target.name)
+                    else {
+                        continue;
+                    };
+                    apply(score, value);
+                    let score = score.clone();
+                    exec.state().broadcast_scoreboard(&SetScore {
+                        owner: target.name.clone(),
+                        objective: objective.clone(),
+                        value: VarInt(score.value),
+                        display_name: score.display_name,
+                        number_format: None,
+                    });
+                }
+                let count = i32::try_from(targets.len()).unwrap_or(i32::MAX);
+                let message = match targets.as_slice() {
+                    [only] => TextComponent::translatable_with(
+                        format!("commands.scoreboard.players.{name}.success.single"),
+                        vec![
+                            value.into(),
+                            TextComponent::text(objective.clone()).into(),
+                            only.display_name.clone().into(),
+                            exec.state()
+                                .scoreboard
+                                .board
+                                .score(&objective, &only.name)
+                                .map_or(0, |s| s.value)
+                                .into(),
+                        ],
                     ),
-            ),
-    )
+                    _ => TextComponent::translatable_with(
+                        format!("commands.scoreboard.players.{name}.success.multiple"),
+                        vec![
+                            value.into(),
+                            TextComponent::text(objective.clone()).into(),
+                            count.into(),
+                        ],
+                    ),
+                };
+                exec.success(message, true);
+                Ok(count.into())
+            },
+        )),
+    ))
 }
 
-fn reset_scores(
-    context: &Context,
-    exec: &mut Exec<'_>,
-    objective: Option<&str>,
-) -> CommandOutcome {
+fn reset_scores(context: &Context, exec: &mut Exec<'_>, objective: Option<&str>) -> CommandOutcome {
     let targets = players(context, exec, "targets")?;
     if let Some(objective) = objective {
         require_objective(exec.state(), objective)?;
@@ -594,14 +588,10 @@ fn reset_scores(
         None => "commands.scoreboard.players.reset.all",
     };
     let message = match targets.as_slice() {
-        [only] => TextComponent::translatable(
-            format!("{key}.single"),
-            vec![only.display_name.clone()],
-        ),
-        _ => TextComponent::translatable_with(
-            format!("{key}.multiple"),
-            vec![count.into()],
-        ),
+        [only] => {
+            TextComponent::translatable(format!("{key}.single"), vec![only.display_name.clone()])
+        }
+        _ => TextComponent::translatable_with(format!("{key}.multiple"), vec![count.into()]),
     };
     exec.success(message, true);
     Ok(count.into())
@@ -722,14 +712,20 @@ fn operation_run(context: &Context, exec: &mut Exec<'_>) -> CommandOutcome {
     clippy::unnecessary_wraps,
     reason = "every command executor returns the same outcome type"
 )]
-fn list_scores(exec: &mut Exec<'_>, targets: &[crate::game::commands::arguments::world::PlayerView]) -> CommandOutcome {
+fn list_scores(
+    exec: &mut Exec<'_>,
+    targets: &[crate::game::commands::arguments::world::PlayerView],
+) -> CommandOutcome {
     let holders: Vec<String> = if targets.is_empty() {
         let mut holders: Vec<String> = {
             let board = &exec.state().scoreboard.board;
             board
                 .objective_names()
                 .flat_map(|objective| {
-                    board.score_holders(objective).map(str::to_owned).collect::<Vec<_>>()
+                    board
+                        .score_holders(objective)
+                        .map(str::to_owned)
+                        .collect::<Vec<_>>()
                 })
                 .collect()
         };
@@ -747,7 +743,12 @@ fn list_scores(exec: &mut Exec<'_>, targets: &[crate::game::commands::arguments:
         return Ok(0.into());
     }
     if targets.is_empty() {
-        let names = join(holders.iter().map(|h| TextComponent::text(h.clone())).collect());
+        let names = join(
+            holders
+                .iter()
+                .map(|h| TextComponent::text(h.clone()))
+                .collect(),
+        );
         exec.success(
             TextComponent::translatable_with(
                 "commands.scoreboard.players.list.success",
@@ -814,11 +815,16 @@ fn list_scores(exec: &mut Exec<'_>, targets: &[crate::game::commands::arguments:
 fn objective_not_found(name: &str) -> plank_brigadier::CommandSyntaxError {
     command_error_key_with(
         "arguments.objective.notFound",
-        vec![TranslationArg::Component(TextComponent::text(name.to_owned()))],
+        vec![TranslationArg::Component(TextComponent::text(
+            name.to_owned(),
+        ))],
     )
 }
 
-fn require_objective(state: &ServerState, name: &str) -> Result<(), plank_brigadier::CommandSyntaxError> {
+fn require_objective(
+    state: &ServerState,
+    name: &str,
+) -> Result<(), plank_brigadier::CommandSyntaxError> {
     if state.scoreboard.board.objective(name).is_some() {
         Ok(())
     } else {

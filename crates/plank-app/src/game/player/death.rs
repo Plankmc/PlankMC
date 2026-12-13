@@ -100,10 +100,7 @@ impl ServerState {
 
     /// `ServerPlayer.die(source)` for `connection`, without the death sound when `silent`
     /// (Paper's `silentDeath`); see the module documentation.
-    #[allow(
-        clippy::too_many_lines,
-        reason = "vanilla's die order in one place"
-    )]
+    #[allow(clippy::too_many_lines, reason = "vanilla's die order in one place")]
     pub(in crate::game) fn player_died_from(
         &mut self,
         connection: ConnectionId,

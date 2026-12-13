@@ -10,8 +10,8 @@ use plank_protocol::packets::play::SetScore;
 use plank_protocol::types::VarInt;
 use plank_types::TextComponent;
 
-use crate::game::commands::{BuilderExt, CommandOutcome, CommandRegistry, Context, Exec};
 use crate::game::commands::command_error_key_with;
+use crate::game::commands::{BuilderExt, CommandOutcome, CommandRegistry, Context, Exec};
 
 /// What the command does with the value.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -26,16 +26,17 @@ enum Mode {
 
 pub(super) fn register(registry: &mut CommandRegistry) {
     let value = |registry: &mut CommandRegistry, name: &'static str, mode: Mode| {
-        literal(name).then(argument("value", integer()).runs(
-            registry,
-            move |context, exec| {
+        literal(name).then(
+            argument("value", integer()).runs(registry, move |context, exec| {
                 let value = *context.argument::<i32>("value")?;
                 run(context, exec, mode, value)
-            },
-        ))
+            }),
+        )
     };
     let objective = argument("objective", word())
-        .runs(registry, |context, exec| run(context, exec, Mode::Simple, 0))
+        .runs(registry, |context, exec| {
+            run(context, exec, Mode::Simple, 0)
+        })
         .then(value(registry, "add", Mode::Add))
         .then(value(registry, "set", Mode::Set));
     registry.register(literal("trigger").then(objective));
