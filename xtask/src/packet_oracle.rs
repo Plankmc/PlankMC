@@ -24,7 +24,13 @@ const ORACLE_SOURCE: &str = "tools/packet-oracle/PacketOracle.java";
 const REPORT: &str = "report.jsonl";
 
 /// Runs the oracle over the frames in `frames` and prints the report.
-pub fn run(version: &str, frames: &Path, out: Option<&Path>, reencode: bool) -> Result<()> {
+pub fn run(
+    version: &str,
+    frames: &Path,
+    out: Option<&Path>,
+    reencode: bool,
+    strict: bool,
+) -> Result<()> {
     let root = util::workspace_root();
     let frames = if frames.is_absolute() {
         frames.to_path_buf()
@@ -82,7 +88,7 @@ pub fn run(version: &str, frames: &Path, out: Option<&Path>, reencode: bool) -> 
             .args(reencode.then_some("--reencode")),
     )?;
     ensure!(report.exists(), "the oracle wrote no report");
-    summarize(&report, version)
+    summarize(&report, version, strict)
 }
 
 /// Extracts the libraries bundled in the server jar into `<dir>/libraries` once.
@@ -159,7 +165,7 @@ fn collect_jars(dir: &Path, out: &mut Vec<PathBuf>) -> Result<()> {
 }
 
 /// Prints the per packet table and the coverage against `data/<version>/packets.json`.
-fn summarize(report: &Path, version: &str) -> Result<()> {
+fn summarize(report: &Path, version: &str, strict: bool) -> Result<()> {
     let text = fs::read_to_string(report)?;
     let mut seen: BTreeMap<(String, i64), (u64, u64, u64, u64)> = BTreeMap::new();
     let mut names: BTreeMap<(String, i64), String> = BTreeMap::new();
@@ -262,6 +268,9 @@ fn summarize(report: &Path, version: &str) -> Result<()> {
             "no {} to compute coverage against",
             packets_path.display()
         )?;
+    }
+    if strict && !failures.is_empty() {
+        anyhow::bail!("{} packet ids failed to decode", failures.len());
     }
     Ok(())
 }

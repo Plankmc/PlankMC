@@ -168,6 +168,9 @@ enum Command {
         /// Also re-encode every decoded packet and warn when the bytes differ.
         #[arg(long)]
         reencode: bool,
+        /// Fail when any recorded packet does not decode.
+        #[arg(long)]
+        strict: bool,
         /// Minecraft version to run the oracle against.
         #[arg(long, default_value = TARGET_VERSION)]
         version: String,
@@ -255,8 +258,9 @@ fn main() -> anyhow::Result<()> {
             frames,
             out,
             reencode,
+            strict,
             version,
-        } => packet_oracle::run(&version, &frames, out.as_deref(), reencode),
+        } => packet_oracle::run(&version, &frames, out.as_deref(), reencode, strict),
         Command::Codegen { check } => codegen::run(check),
         Command::PaperRef { rev } => reference::paper(&rev),
         Command::Decompile { version } => reference::decompile(&version),

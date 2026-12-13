@@ -36,7 +36,11 @@ import java.util.HexFormat;
 import java.util.List;
 import java.util.Map;
 import java.util.TreeMap;
+import java.util.stream.Stream;
 import net.minecraft.SharedConstants;
+import net.minecraft.core.HolderLookup;
+import net.minecraft.core.LayeredRegistryAccess;
+import net.minecraft.core.Registry;
 import net.minecraft.core.RegistryAccess;
 import net.minecraft.core.component.DataComponentInitializers;
 import net.minecraft.core.registries.BuiltInRegistries;
@@ -51,7 +55,14 @@ import net.minecraft.network.protocol.game.ClientGamePacketListener;
 import net.minecraft.network.protocol.game.GameProtocols;
 import net.minecraft.network.protocol.login.ClientLoginPacketListener;
 import net.minecraft.network.protocol.login.LoginProtocols;
+import net.minecraft.resources.RegistryDataLoader;
 import net.minecraft.server.Bootstrap;
+import net.minecraft.server.RegistryLayer;
+import net.minecraft.server.packs.PackResources;
+import net.minecraft.server.packs.PackType;
+import net.minecraft.server.packs.repository.ServerPacksSource;
+import net.minecraft.server.packs.resources.MultiPackResourceManager;
+import net.minecraft.tags.TagLoader;
 
 public final class PacketOracle {
   static final HexFormat HEX = HexFormat.of();
@@ -148,7 +159,7 @@ public final class PacketOracle {
     BuiltInRegistries.DATA_COMPONENT_INITIALIZERS
         .build(VanillaRegistries.createWorldLookup())
         .forEach(DataComponentInitializers.PendingComponents::apply);
-    RegistryAccess registries = (RegistryAccess) VanillaRegistries.createWorldLookup();
+    RegistryAccess registries = loadClientRegistries();
 
     List<StateCodec> codecs = new ArrayList<>();
     codecs.add(new StateCodec("login", LoginProtocols.CLIENTBOUND));
@@ -186,14 +197,36 @@ public final class PacketOracle {
     System.err.printf(
         "oracle: %d frames in %d files, %d packet ids, %d decode errors, %d re-encode warnings%n",
         records, files.size(), codecs.stream().mapToInt(c -> c.stats.size()).sum(), errors, warnings);
-    if (errors > 0) {
-      System.exit(1);
-    }
   }
 
   static void usage() {
     System.err.println("usage: PacketOracle --in <frames dir> --out <report.jsonl> [--reencode]");
     System.exit(2);
+  }
+
+  /**
+   * The registry access a client has after configuration: the static registries plus the
+   * synchronized registries loaded from the vanilla pack (the core known pack).
+   */
+  static RegistryAccess loadClientRegistries() {
+    MultiPackResourceManager resources =
+        new MultiPackResourceManager(
+            PackType.SERVER_DATA,
+            List.<PackResources>of(ServerPacksSource.createVanillaPackSource().fullResources()));
+    LayeredRegistryAccess<RegistryLayer> layers = RegistryLayer.createRegistryAccess();
+    List<Registry.PendingTags<?>> staticTags =
+        TagLoader.loadTagsForExistingRegistries(resources, layers.getLayer(RegistryLayer.STATIC));
+    List<HolderLookup.RegistryLookup<?>> context =
+        TagLoader.buildUpdatedLookups(layers.getAccessForLoading(RegistryLayer.WORLD), staticTags);
+    RegistryAccess.Frozen loaded =
+        RegistryDataLoader.load(
+                resources, context, RegistryDataLoader.SYNCHRONIZED_REGISTRIES, Runnable::run)
+            .join();
+    staticTags.forEach(Registry.PendingTags::apply);
+    return new RegistryAccess.ImmutableRegistryAccess(
+            Stream.concat(
+                layers.getLayer(RegistryLayer.STATIC).registries(), loaded.registries()))
+        .freeze();
   }
 
   /** Reads one tap file, decoding every record. Returns the number of records. */
