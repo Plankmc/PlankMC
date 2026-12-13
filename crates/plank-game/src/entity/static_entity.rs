@@ -36,15 +36,24 @@
 //! recomputes the position from the block).
 
 use plank_data::entities::{DataDefault, entity_type, entity_type_named};
+use plank_data::shapes::Aabb;
 use plank_items::ItemStack;
 use plank_items::components::equippable::EquipmentSlot;
+use plank_items::components::{ComponentType, ComponentValue};
+use plank_items::ops::NbtOps;
 use plank_nbt::{Compound, Tag};
 use plank_types::{BlockPos, Vec3};
 
-use super::{EntityBase, data, nbt};
+use super::{EntityBase, EntityRef, data, nbt};
 use crate::attribute::map::AttributeMap;
+use crate::world::BlockWorld;
+use crate::world::events::SoundSource;
+use crate::world::game_event::{GameEvent, GameEventContext};
 
+pub mod armor_stand;
 pub mod end_crystal;
+pub mod hanging;
+pub mod place;
 
 /// A stored, unsimulated entity.
 #[derive(Debug, Clone, PartialEq)]
@@ -611,6 +620,223 @@ impl StaticEntity {
     }
 }
 
+impl StaticEntity {
+    /// An item frame's stored item (`Item`), the empty stack when absent.
+    pub fn frame_item(&self) -> ItemStack {
+        stack(self.raw.get("Item"))
+    }
+
+    /// Stores `item` in a frame (`setItem`: one of it, nothing for the empty stack).
+    pub fn set_frame_item(&mut self, item: &ItemStack) {
+        if item.is_empty() {
+            self.raw.remove("Item");
+            return;
+        }
+        match item.copy_with_count(1).to_nbt() {
+            Ok(compound) => {
+                self.raw.insert("Item", compound);
+            }
+            Err(_) => {
+                self.raw.remove("Item");
+            }
+        }
+    }
+
+    /// A frame's item rotation (`ItemRotation`, 0 to 7).
+    pub fn item_rotation(&self) -> i32 {
+        i32::from(self.raw.byte("ItemRotation").unwrap_or(0)).rem_euclid(8)
+    }
+
+    /// Sets a frame's item rotation (`rotation % 8`).
+    pub fn set_item_rotation(&mut self, rotation: i32) {
+        #[allow(clippy::cast_possible_truncation, reason = "0 to 7")]
+        self.raw
+            .insert("ItemRotation", Tag::Byte(rotation.rem_euclid(8) as i8));
+    }
+
+    /// A frame's `Fixed` flag.
+    pub fn is_fixed(&self) -> bool {
+        self.flag("Fixed")
+    }
+
+    /// A frame's or armor stand's `Invisible` flag.
+    pub fn is_invisible(&self) -> bool {
+        self.flag("Invisible")
+    }
+
+    /// A frame's `ItemDropChance` (1 by default).
+    pub fn item_drop_chance(&self) -> f32 {
+        self.raw.float("ItemDropChance").unwrap_or(1.0)
+    }
+
+    /// A painting's variant id and size in blocks (`width`, `height`); the registry's first
+    /// variant when the key is missing or unknown (`VariantUtils.getAny`).
+    pub fn painting_size(&self) -> (i32, i32) {
+        let id = self
+            .raw
+            .string("variant")
+            .and_then(painting_variant_id)
+            .unwrap_or(0);
+        painting_variant_size(id)
+    }
+
+    /// The facing of a frame or painting as a 3D direction value (`None` for other kinds).
+    pub fn facing(&self) -> Option<i32> {
+        self.direction()
+    }
+
+    /// The bounding box of the record: a frame's or painting's from its block, facing and
+    /// size (`recalculateBoundingBox`), an armor stand's from its flags (a marker has none), any
+    /// other kind's from the base's size.
+    pub fn bounding_box(&self, base: &EntityBase) -> Aabb {
+        hanging::Spec::of(self).map_or_else(|| base.bounding_box(), |spec| spec.bounding_box())
+    }
+
+    /// Every synched value derived from the record, the defaults included, by index (the
+    /// tracker compares them with the last update's to send a reverted value).
+    pub fn all_values(&self, type_id: i32) -> Vec<(u8, StaticValue)> {
+        let mut out: Vec<(u8, StaticValue)> = self
+            .named_values(type_id)
+            .into_iter()
+            .filter_map(|(name, value)| Some((data::index(type_id, name)?, value)))
+            .collect();
+        out.sort_by_key(|(index, _)| *index);
+        out
+    }
+}
+
+/// The size in blocks of the painting variant with registry id `id`, `(1, 1)` when unknown.
+pub fn painting_variant_size(id: i32) -> (i32, i32) {
+    static SIZES: std::sync::OnceLock<Vec<(i32, i32)>> = std::sync::OnceLock::new();
+    let sizes = SIZES.get_or_init(|| {
+        plank_data::registry::registry_data("minecraft:painting_variant")
+            .unwrap_or(&[])
+            .iter()
+            .map(|(_, json)| {
+                let value: serde_json::Value = serde_json::from_str(json).unwrap_or_default();
+                let read = |key: &str| {
+                    value
+                        .get(key)
+                        .and_then(serde_json::Value::as_i64)
+                        .and_then(|v| i32::try_from(v).ok())
+                        .unwrap_or(1)
+                };
+                (read("width"), read("height"))
+            })
+            .collect()
+    });
+    usize::try_from(id)
+        .ok()
+        .and_then(|i| sizes.get(i).copied())
+        .unwrap_or((1, 1))
+}
+
+/// The tick of a static entity: frames and paintings check their survival, armor stands burn
+/// and fall; the others never tick.
+pub fn tick(world: &mut dyn BlockWorld, id: i32) {
+    let kind = match world.context_ref().entities.get(id).map(|e| &e.kind) {
+        Some(super::EntityKind::Static(stored)) => stored.kind(),
+        _ => None,
+    };
+    match kind {
+        Some(StaticKind::ItemFrame | StaticKind::GlowItemFrame | StaticKind::Painting) => {
+            hanging::tick(world, id);
+        }
+        Some(StaticKind::ArmorStand) => armor_stand::tick(world, id),
+        _ => {}
+    }
+}
+
+/// `hurtServer` of a static entity: frames, paintings and armor stands apply their rules; any
+/// other kind refuses (an end crystal is handled by [`end_crystal::destroy`]).
+pub fn hurt(
+    world: &mut dyn BlockWorld,
+    id: i32,
+    source: &crate::living::damage::DamageSource,
+) -> bool {
+    let kind = match world.context_ref().entities.get(id).map(|e| &e.kind) {
+        Some(super::EntityKind::Static(stored)) => stored.kind(),
+        _ => None,
+    };
+    match kind {
+        Some(StaticKind::ItemFrame | StaticKind::GlowItemFrame | StaticKind::Painting) => {
+            hanging::hurt(world, id, source)
+        }
+        Some(StaticKind::ArmorStand) => armor_stand::hurt(world, id, source),
+        _ => false,
+    }
+}
+
+/// A sound at `pos` heard by everyone in range (`Level.playSound(null, ...)`).
+pub(crate) fn play_sound(
+    world: &mut dyn BlockWorld,
+    pos: Vec3,
+    name: &str,
+    source: SoundSource,
+    volume: f32,
+    pitch: f32,
+) {
+    if let Some(sound) = crate::blocks::sign::sound_id(name) {
+        world
+            .context()
+            .events
+            .entities
+            .push(crate::entity::events::EntityEvent::Sound {
+                sound,
+                source,
+                pos,
+                volume,
+                pitch,
+                except: None,
+            });
+    }
+}
+
+/// Posts a game event at `pos`, caused by `source`.
+pub(crate) fn post_event(
+    world: &mut dyn BlockWorld,
+    event: GameEvent,
+    pos: Vec3,
+    source: Option<EntityRef>,
+) {
+    let context = source.map_or_else(GameEventContext::default, GameEventContext::of);
+    world.post_game_event(event, pos, &context);
+}
+
+/// The block id of air, the `Blocks.AIR` of `updateNeighbourForOutputSignal`.
+pub(crate) fn air_block() -> u32 {
+    crate::world::block_id(plank_data::blocks::default_state("minecraft:air").unwrap_or(0))
+}
+
+/// Converts a stored `CustomName` into the item's `custom_name` component.
+pub(crate) fn name_for_item(raw: &Compound) -> Option<ComponentValue> {
+    let tag = raw.get("CustomName")?;
+    ComponentValue::decode(ComponentType::CUSTOM_NAME, &NbtOps, tag).ok()
+}
+
+/// A new stack of the item `name` named like the stored entity.
+pub(crate) fn item_named_like(name: &str, raw: &Compound) -> Option<ItemStack> {
+    let mut item = ItemStack::of(plank_items::ItemId::from_name(name)?, 1);
+    if let Some(value) = name_for_item(raw) {
+        item.set(ComponentType::CUSTOM_NAME, value);
+    }
+    Some(item)
+}
+
+/// The facts of the player `id` in the world's snapshot.
+pub(crate) fn player_facts(world: &dyn BlockWorld, id: i32) -> Option<crate::world::PlayerFacts> {
+    world.players().iter().find(|p| p.entity_id == id).copied()
+}
+
+/// Whether `entity` is a creative player (`Abilities.instabuild`, `hasInfiniteMaterials`).
+pub(crate) fn is_creative_player(world: &dyn BlockWorld, entity: Option<EntityRef>) -> bool {
+    match entity {
+        Some(EntityRef::Player(id)) => player_facts(world, id)
+            .is_some_and(|facts| facts.game_mode == plank_types::GameMode::Creative),
+        _ => false,
+    }
+}
+
 /// The synched values every entity derives from `Entity.load`'s common keys, by accessor name
 /// (defaults included): `reads_invisible` when the kind's `Invisible` key sets the shared
 /// flag, `fall_flying` when it reads `FallFlying` (an armor stand).
@@ -674,5 +900,7 @@ pub(crate) fn filter_defaults(
     out
 }
 
+#[cfg(test)]
+mod rules_tests;
 #[cfg(test)]
 mod tests;

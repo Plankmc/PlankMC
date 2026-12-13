@@ -107,6 +107,9 @@ pub(in crate::game) struct Pairing {
     /// Item frames: dirty data go out before the move, every 10 tracker ticks
     /// (`sendChanges`' frame branch).
     pub data_before_move: bool,
+    /// Pairs `(source, linked)` of kind value indices: a source value sent in an update takes
+    /// the linked value with it (Paper resends a frame's item with its rotation).
+    pub kind_links: Vec<(u8, u8)>,
     /// Every update sends `entity_position_sync`, like `requiresPrecisePosition` (boats and
     /// minecarts: Paper syncs a resting one at each of its updates, M10 W4 capture).
     pub precise_position: bool,
@@ -292,6 +295,16 @@ impl EntityTracker {
                 .collect(),
         };
         self.kind_values = Some(current.clone());
+        let mut dirty = dirty;
+        for &(source, linked) in &view.pairing.kind_links {
+            if dirty.iter().any(|v| v.index == source)
+                && !dirty.iter().any(|v| v.index == linked)
+                && let Some(value) = current.iter().find(|v| v.index == linked)
+            {
+                dirty.push(value.clone());
+            }
+        }
+        dirty.sort_by_key(|v| v.index);
         (!dirty.is_empty()).then_some(dirty)
     }
 

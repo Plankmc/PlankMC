@@ -396,6 +396,24 @@ impl ServerState {
         }
     }
 
+    /// Puts `stack` into the player's `hand` (`setItemInHand`).
+    pub(crate) fn set_hand_item(&mut self, connection: ConnectionId, hand: Hand, stack: ItemStack) {
+        let Some(player) = self.players.get_mut(&connection) else {
+            return;
+        };
+        let items = &mut player.inventory_mut().items;
+        match hand {
+            Hand::Main => {
+                items.set_main_hand(stack);
+            }
+            Hand::Off => {
+                if !items.off_hand().is_locked() {
+                    items.set_stack(OFF_HAND_INDEX, stack);
+                }
+            }
+        }
+    }
+
     /// An item for `/summon`: decoded with the item codec, at `pos`, in a loaded chunk, paired
     /// at once; its stack data goes out again with its first update (D8).
     fn summon_item(&mut self, tag: &Compound, pos: Vec3) -> Result<i32, SummonError> {
