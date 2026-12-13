@@ -2234,3 +2234,56 @@ fn a_refused_map_file_is_never_rewritten() {
     documents.write_maps(LevelId::OVERWORLD).unwrap();
     assert_eq!(doc(&path).int("DataVersion"), Some(1));
 }
+
+// --- custom boss events ---------------------------------------------------------------------
+
+fn boss_events_data() -> Compound {
+    Compound::new().with(
+        "audit:bar",
+        Compound::new()
+            .with("Name", Tag::from("Audit"))
+            .with("Color", "red")
+            .with("Overlay", "progress")
+            .with("Visible", 1_i8)
+            .with("Value", 7_i32)
+            .with("Max", 20_i32)
+            .with("Players", Tag::List(Vec::new())),
+    )
+}
+
+#[test]
+fn custom_boss_events_are_written_as_root_saved_data() {
+    let world = World::copy_of("flat");
+    // An older world kept them in level.dat: they are read from there...
+    world.edit_level_dat(|data| {
+        data.insert("CustomBossEvents", boss_events_data());
+    });
+    let (mut documents, info) = world.read();
+    assert_eq!(info.custom_boss_events, Some(boss_events_data()));
+
+    // ... and written to the 26.x saved-data file, the stale level.dat copy removed.
+    documents.apply_save(
+        &LevelSave {
+            custom_boss_events: Some(Box::new(boss_events_data())),
+            ..LevelSave::new(1, Vec::new(), GameMode::Survival)
+        },
+        FLAT_TIME * 1000,
+    );
+    documents.write().unwrap();
+    let path = world.root_copy("minecraft:custom_boss_events");
+    assert!(
+        path.ends_with("data/minecraft/custom_boss_events.dat"),
+        "{path:?}"
+    );
+    assert_eq!(doc(&path).compound("data"), Some(&boss_events_data()));
+    let level = doc(&world.paths.level_dat());
+    assert_eq!(
+        level
+            .compound("Data")
+            .and_then(|data| data.compound("CustomBossEvents")),
+        None
+    );
+
+    let (_, info) = world.read();
+    assert_eq!(info.custom_boss_events, Some(boss_events_data()));
+}

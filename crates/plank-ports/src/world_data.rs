@@ -70,7 +70,8 @@ pub struct WorldInfo {
     pub maps: Vec<(i32, plank_nbt::Compound)>,
     /// The last map id handed out (the overworld's `maps/last_id` saved data; -1 when none).
     pub last_map_id: i32,
-    /// The level.dat `CustomBossEvents` compound, when it exists and was readable.
+    /// The `custom_boss_events` saved-data `data` compound (the custom boss bars), when it
+    /// exists and was readable; older worlds kept it as `level.dat`'s `CustomBossEvents`.
     pub custom_boss_events: Option<plank_nbt::Compound>,
 }
 
@@ -619,8 +620,8 @@ pub struct LevelSave {
     /// Command storage documents to write, as `namespace -> contents`; `None` leaves the
     /// stored data untouched.
     pub command_storage: Option<Vec<(String, plank_nbt::Compound)>>,
-    /// The level.dat `CustomBossEvents` compound, written when present; `None` leaves the
-    /// stored data untouched.
+    /// The `custom_boss_events` saved-data `data` compound, written when present (and the
+    /// legacy `level.dat` copy removed); `None` leaves the stored data untouched.
     pub custom_boss_events: Option<Box<plank_nbt::Compound>>,
 }
 
