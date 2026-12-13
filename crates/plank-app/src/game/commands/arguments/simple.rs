@@ -210,6 +210,42 @@ impl ArgumentType<CommandSource> for EntityAnchorArgument {
     }
 }
 
+/// `swizzle` (`SwizzleArgument.swizzle()`): one to three of `x`, `y`, `z`, each at most once.
+/// The value is the axes string.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct SwizzleArgument;
+
+impl ArgumentType<CommandSource> for SwizzleArgument {
+    fn parse(&self, reader: &mut StringReader) -> Result<ArgumentValue, CommandSyntaxError> {
+        let start = reader.cursor();
+        let text = reader.read_unquoted_string();
+        let mut seen = [false; 3];
+        let valid = !text.is_empty()
+            && text.chars().all(|c| match c {
+                'x' => !std::mem::replace(&mut seen[0], true),
+                'y' => !std::mem::replace(&mut seen[1], true),
+                'z' => !std::mem::replace(&mut seen[2], true),
+                _ => false,
+            });
+        if !valid {
+            reader.set_cursor(start);
+            return Err(
+                command_error("argument.swizzle.invalid", vec![text_arg(text)])
+                    .with_context(reader),
+            );
+        }
+        Ok(ArgumentValue::new(text))
+    }
+
+    fn examples(&self) -> Vec<String> {
+        ["xyz", "x"].map(String::from).to_vec()
+    }
+
+    fn wire(&self) -> Option<ArgumentWire> {
+        Some(ArgumentWire::new("minecraft:swizzle"))
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::super::parser_id;

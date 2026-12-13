@@ -22,7 +22,6 @@
 //!
 //! A command at the end of the chain runs in its source's level.
 
-use plank_brigadier::arguments::word;
 use plank_brigadier::{
     ArgumentBuilder, CommandSyntaxError, NodeId, Requirement, argument, literal,
 };
@@ -32,7 +31,9 @@ use plank_types::Vec3;
 use crate::game::commands::arguments::world::CommandWorld;
 use crate::game::commands::arguments::{
     Coordinates, DimensionArgument, DimensionId, EntityAnchorArgument, EntityArgument,
-    EntitySelector, RotationArgument, Vec3Argument,
+    EntitySelector, IntBounds, IntRangeArgument, ObjectiveArgument, RotationArgument,
+    ScoreHolderArgument, ScoreHolderName, SwizzleArgument, Vec3Argument, score_holder_names,
+    score_holder_suggestions,
 };
 use crate::game::commands::world_impl::StateWorld;
 use crate::game::commands::{
@@ -170,28 +171,6 @@ impl Compare {
     }
 }
 
-/// The first entity an entity argument matches (`EntityArgument.getEntities`' first).
-fn first_entity(
-    context: &Context,
-    exec: &mut Exec<'_>,
-    name: &str,
-) -> Result<Option<SelectorTarget>, CommandSyntaxError> {
-    let selector = context.argument::<EntitySelector>(name)?.clone();
-    let source = context.source().clone();
-    let state = exec.state();
-    let entities = state.command_entities();
-    let found = selector.find_targets(&source, &StateWorld::new(state), &entities)?;
-    Ok(found.into_iter().next())
-}
-
-/// A target's score holder name.
-fn holder_name(target: &SelectorTarget) -> &str {
-    match target {
-        SelectorTarget::Player(player) => &player.name,
-        SelectorTarget::Entity(entity) => &entity.name,
-    }
-}
-
 /// Whether `if score` (or `unless`, with `negate`) holds: the first target's score compared
 /// with the first source's (a missing score is 0).
 fn score_condition(
@@ -200,23 +179,35 @@ fn score_condition(
     compare: Compare,
     negate: bool,
 ) -> Result<bool, CommandSyntaxError> {
-    let target = first_entity(context, exec, "target")?;
+    let target = holder_of(context, exec, "target")?;
     let target_objective = context.argument::<String>("targetObjective")?.clone();
-    let source = first_entity(context, exec, "source")?;
+    let source = holder_of(context, exec, "source")?;
     let source_objective = context.argument::<String>("sourceObjective")?.clone();
-    let (Some(target), Some(source)) = (target, source) else {
-        return Ok(false);
-    };
-    let target_name = holder_name(&target).to_owned();
-    let source_name = holder_name(&source).to_owned();
     let board = &exec.state().scoreboard.board;
     let target_score = board
-        .score(&target_objective, &target_name)
+        .score(&target_objective, &target.name)
         .map_or(0, |score| score.value);
     let source_score = board
-        .score(&source_objective, &source_name)
+        .score(&source_objective, &source.name)
         .map_or(0, |score| score.value);
     Ok(compare.test(target_score, source_score) != negate)
+}
+
+/// The first score holder of `score_holder` argument `name`.
+fn holder_of(
+    context: &Context,
+    exec: &mut Exec<'_>,
+    name: &str,
+) -> Result<ScoreHolderName, CommandSyntaxError> {
+    let source = exec.source().clone();
+    let names = {
+        let state = exec.state();
+        score_holder_names(context, &source, &StateWorld::new(state), name, false)?
+    };
+    names
+        .into_iter()
+        .next()
+        .ok_or_else(|| command_error_key_with("argument.scoreHolder.empty", Vec::new()))
 }
 
 /// `if|unless score <target> <targetObjective> <source> <sourceObjective> <comparator>`: the
@@ -226,25 +217,68 @@ fn score_condition_node(
     execute: NodeId,
     negate: bool,
 ) -> ArgumentBuilder<CommandSource> {
-    let mut comparators = argument("sourceObjective", word());
+    let mut target_objective = argument("targetObjective", ObjectiveArgument);
     for compare in Compare::ALL {
-        comparators = comparators.then(literal(compare.name()).fork_game(
-            registry,
-            execute,
-            move |context, exec| {
-                let matched = score_condition(context, exec, compare, negate)?;
-                Ok(if matched {
-                    vec![context.source().clone()]
-                } else {
-                    Vec::new()
-                })
-            },
-        ));
+        target_objective = target_objective.then(
+            literal(compare.name()).then(
+                argument("source", ScoreHolderArgument::single())
+                    .suggests_shared(score_holder_suggestions())
+                    .then(
+                        argument("sourceObjective", ObjectiveArgument)
+                            .runs(registry, move |context, exec| {
+                                let matched = score_condition(context, exec, compare, negate)?;
+                                Ok(if matched { 1.into() } else { 0.into() })
+                            })
+                            .fork_game(registry, execute, move |context, exec| {
+                                let matched = score_condition(context, exec, compare, negate)?;
+                                Ok(if matched {
+                                    vec![context.source().clone()]
+                                } else {
+                                    Vec::new()
+                                })
+                            }),
+                    ),
+            ),
+        );
     }
-    argument("target", EntityArgument::entities()).then(
-        argument("targetObjective", word())
-            .then(argument("source", EntityArgument::entities()).then(comparators)),
-    )
+    target_objective = target_objective.then(
+        literal("matches").then(
+            argument("range", IntRangeArgument)
+                .runs(registry, move |context, exec| {
+                    let matched = score_matches(context, exec, negate)?;
+                    Ok(if matched { 1.into() } else { 0.into() })
+                })
+                .fork_game(registry, execute, move |context, exec| {
+                    let matched = score_matches(context, exec, negate)?;
+                    Ok(if matched {
+                        vec![context.source().clone()]
+                    } else {
+                        Vec::new()
+                    })
+                }),
+        ),
+    );
+    argument("target", ScoreHolderArgument::single())
+        .suggests_shared(score_holder_suggestions())
+        .then(target_objective)
+}
+
+/// Whether the target's score is in the `matches` range (negated for `unless`).
+fn score_matches(
+    context: &Context,
+    exec: &mut Exec<'_>,
+    negate: bool,
+) -> Result<bool, CommandSyntaxError> {
+    let target = holder_of(context, exec, "target")?;
+    let objective = context.argument::<String>("targetObjective")?.clone();
+    let range = *context.argument::<IntBounds>("range")?;
+    let value = exec
+        .state()
+        .scoreboard
+        .board
+        .score(&objective, &target.name)
+        .map_or(0, |score| score.value);
+    Ok(range.matches(value) != negate)
 }
 
 /// The source's anchor position (feet, or eyes at 1.62 above for a player).
@@ -320,15 +354,12 @@ pub(super) fn register(registry: &mut CommandRegistry) {
             Ok(source)
         }),
     );
-    let facing_pos = argument("pos", Vec3Argument::new(false)).redirect_game(
-        registry,
-        execute,
-        |context, exec| {
+    let facing_pos =
+        argument("pos", Vec3Argument::vec3()).redirect_game(registry, execute, |context, exec| {
             let coordinates = *context.argument::<Coordinates>("pos")?;
             let target = coordinates.position(context.source(), &StateWorld::new(exec.state()));
             Ok(facing(context.source(), target))
-        },
-    );
+        });
     let facing_entity =
         literal("entity").then(argument("targets", EntityArgument::entities()).then(
             argument("anchor", EntityAnchorArgument).fork_game(
@@ -353,7 +384,7 @@ pub(super) fn register(registry: &mut CommandRegistry) {
             ),
         ));
     let facing = literal("facing").then(facing_pos).then(facing_entity);
-    let align = literal("align").then(argument("axes", word()).redirect_game(
+    let align = literal("align").then(argument("axes", SwizzleArgument).redirect_game(
         registry,
         execute,
         |context, _| {

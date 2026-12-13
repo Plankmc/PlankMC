@@ -489,6 +489,15 @@ fn write_slots(
                     inventory.inventory_slots_changed();
                 }
             }
+            // Vanilla's advancement listener announces inside the broadcast, so the
+            // announcement precedes the command's feedback.
+            let messages = state
+                .players
+                .get_mut(&connection)
+                .map_or_default(crate::game::player::Player::take_advancement_messages);
+            for message in messages {
+                crate::game::chat::broadcast_advancement(&mut state.players, message);
+            }
             Ok(count)
         }
         Target::Entity(entity) => {
@@ -931,7 +940,7 @@ mod tests {
     use plank_game::world::BlockWorld;
     use plank_items::{ItemId, ItemStack};
 
-    use super::super::setblock::test_support::server;
+    use super::super::setblock::test_support::{key, server};
     use super::*;
 
     fn stack(name: &str, count: i32) -> ItemStack {
@@ -942,8 +951,11 @@ mod tests {
     fn replaces_the_main_hand() {
         let mut server = server();
         server.run("item replace entity @s weapon.mainhand with minecraft:diamond");
+        // Vanilla announces the advancement it completes before the command's feedback.
+        let chats = server.chats();
+        assert_eq!(key(&chats[0]), "chat.type.advancement.task");
         assert_eq!(
-            server.only_key(),
+            key(&chats[1]),
             "commands.item.entity.replace.success.single.known_item"
         );
         let inventory = &server.state.players[&1].inventory().items;

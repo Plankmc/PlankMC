@@ -40,6 +40,12 @@ pub(crate) struct SuggestionData {
     pub admin: Arc<AdminSnapshot>,
     /// The current time in epoch milliseconds.
     pub now_ms: i64,
+    /// The scoreboard's objective names, sorted.
+    pub objectives: Vec<String>,
+    /// The custom boss bar identifiers, sorted.
+    pub bossbars: Vec<String>,
+    /// The command storage identifiers, sorted.
+    pub storages: Vec<String>,
 }
 
 thread_local! {
@@ -68,6 +74,23 @@ pub(crate) fn with_suggestion_data<R>(state: &ServerState, compute: impl FnOnce(
             .collect(),
         admin: Arc::clone(state.admin.snapshot()),
         now_ms: crate::game::now_ms(),
+        objectives: {
+            let mut names: Vec<String> = state
+                .scoreboard
+                .board
+                .objective_names()
+                .map(str::to_owned)
+                .collect();
+            names.sort();
+            names
+        },
+        bossbars: state.custom_bossbars.keys().cloned().collect(),
+        storages: state
+            .command_storage
+            .keys()
+            .into_iter()
+            .map(|id| id.to_string())
+            .collect(),
     });
     let previous = SUGGESTION_DATA.with(|slot| slot.borrow_mut().replace(data));
     let _restore = Restore(previous);
@@ -104,6 +127,16 @@ pub(crate) fn level_names() -> Vec<String> {
         slot.borrow()
             .as_ref()
             .map_or_else(Vec::new, |data| data.levels.clone())
+    })
+}
+
+/// The command storage identifiers of the current suggestion snapshot (none outside
+/// [`with_suggestion_data`]): what `storage` arguments suggest.
+pub(crate) fn storage_names() -> Vec<String> {
+    SUGGESTION_DATA.with(|slot| {
+        slot.borrow()
+            .as_ref()
+            .map_or_else(Vec::new, |data| data.storages.clone())
     })
 }
 

@@ -4,12 +4,13 @@
 //! `/scoreboard players enable`. The objective's score is set (or added to), the change is
 //! broadcast, and the objective is disabled again.
 
-use plank_brigadier::arguments::{integer, word};
+use plank_brigadier::arguments::integer;
 use plank_brigadier::{argument, literal};
 use plank_protocol::packets::play::SetScore;
 use plank_protocol::types::VarInt;
 use plank_types::TextComponent;
 
+use crate::game::commands::arguments::ObjectiveArgument;
 use crate::game::commands::command_error_key_with;
 use crate::game::commands::{BuilderExt, CommandOutcome, CommandRegistry, Context, Exec};
 
@@ -33,7 +34,10 @@ pub(super) fn register(registry: &mut CommandRegistry) {
             }),
         )
     };
-    let objective = argument("objective", word())
+    let objective = argument("objective", ObjectiveArgument)
+        .suggests_shared(super::admin_common::suggest_from(|data| {
+            data.objectives.clone()
+        }))
         .runs(registry, |context, exec| {
             run(context, exec, Mode::Simple, 0)
         })

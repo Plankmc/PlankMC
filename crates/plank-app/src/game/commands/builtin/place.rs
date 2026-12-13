@@ -17,7 +17,7 @@ use plank_types::text::TranslationArg;
 use plank_types::{BlockPos, TextComponent};
 
 use crate::game::commands::arguments::{
-    BlockPosArgument, ResourceKeyArgument, ResourceRef, command_error as arg_error, text_arg,
+    BlockPosArgument, FeatureArgument, ResourceRef, command_error as arg_error, text_arg,
 };
 use crate::game::commands::{
     BuilderExt, CommandOutcome, CommandRegistry, Context, Exec, command_error_key,
@@ -27,14 +27,11 @@ use crate::game::commands::{
 const LEVEL: u8 = 2;
 
 pub(super) fn register(registry: &mut CommandRegistry) {
-    let Ok(features) = plank_types::Identifier::minecraft("worldgen/feature") else {
-        return;
-    };
     let pos = argument("pos", BlockPosArgument).runs(registry, |context, exec| {
         let pos = super::setblock::loaded_block_pos(context, exec, "pos")?;
         place_feature(context, exec, pos)
     });
-    let feature = argument("feature", ResourceKeyArgument::new(features))
+    let feature = argument("feature", FeatureArgument)
         .runs(registry, |context, exec| {
             let pos = source_pos(exec);
             place_feature(context, exec, pos)

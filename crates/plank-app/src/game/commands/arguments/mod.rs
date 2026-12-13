@@ -59,8 +59,10 @@ mod entity;
 mod item;
 mod message;
 mod nbt_path;
+mod nbt_pretty;
 mod profile;
 mod resource;
+mod scoreboard;
 mod selector;
 mod simple;
 mod slot;
@@ -84,16 +86,26 @@ pub use item::{
 };
 pub use message::{MessageArgument, MessagePart, ParsedMessage};
 pub use nbt_path::{CompoundTagArgument, NbtPath, NbtPathArgument, NbtTagArgument, is_too_deep};
+pub use nbt_pretty::to_pretty_component;
 pub use profile::{GameProfileArgument, GameProfileTarget, unknown_player};
 pub use resource::{
-    DimensionArgument, DimensionId, IdentifierArgument, ResourceArgument, ResourceKeyArgument,
-    ResourceRef,
+    ContextFloatProviderArgument, ContextIntProviderArgument, DimensionArgument, DimensionId,
+    FeatureArgument, IdentifierArgument, ProviderRef, ResourceArgument, ResourceKeyArgument,
+    ResourceOrTagArgument, ResourceOrTagKeyArgument, ResourceOrTagRef, ResourceRef,
+    StorageArgument,
+};
+pub use scoreboard::{
+    ObjectiveArgument, ObjectiveCriteriaArgument, OperationArgument, ScoreHolderArgument,
+    ScoreHolderName, ScoreHolderTarget, ScoreboardSlotArgument, TeamArgument, TeamColorArgument,
+    score_holder_names, score_holder_suggestions,
 };
 pub use selector::{
     Aabb, AdvancementCheck, EntitySelector, EntitySelectorParser, Order, SelectorPredicate,
     join_names, wrap_degrees,
 };
-pub use simple::{EntityAnchorArgument, GameModeArgument, TimeArgument, UuidArgument};
+pub use simple::{
+    EntityAnchorArgument, GameModeArgument, SwizzleArgument, TimeArgument, UuidArgument,
+};
 pub use slot::{
     LootModifierArgument, LootModifierValue, SlotSourceArgument, SlotSourceValue, slot_range,
 };

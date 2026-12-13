@@ -231,7 +231,18 @@ impl ArgumentType<CommandSource> for LootModifierArgument {
             return match plank_nbt::snbt::parse_prefix(reader.units(), reader.cursor()) {
                 Ok((tag, end)) => {
                     reader.set_cursor(end);
-                    Ok(ArgumentValue::new(LootModifierValue::Inline(tag)))
+                    let value = LootModifierValue::Inline(tag);
+                    if let Some(json) = value.inline_json()
+                        && let Err(error) = plank_game::loot::table::decode_function(&json)
+                    {
+                        let text = function_parse_error(&value, &error);
+                        return Err(command_error(
+                            "argument.resource_or_id.failed_to_parse",
+                            vec![text_arg(text)],
+                        )
+                        .with_input(reader.string(), reader.cursor()));
+                    }
+                    Ok(ArgumentValue::new(value))
                 }
                 Err(error) => {
                     use plank_nbt::snbt::SnbtErrorKind;
@@ -275,6 +286,26 @@ impl ArgumentType<CommandSource> for LootModifierArgument {
     fn wire(&self) -> Option<ArgumentWire> {
         Some(ArgumentWire::new("minecraft:loot_modifier"))
     }
+}
+
+/// Vanilla's codec error text for an inline loot function (`LootItemFunctions.DIRECT_CODEC`):
+/// an unknown `type` id is reported by the dispatch codec's two attempts, the second of which
+/// nests the inline codec's own two attempts.
+fn function_parse_error(value: &LootModifierValue, error: &str) -> String {
+    let LootModifierValue::Inline(tag) = value else {
+        return error.to_owned();
+    };
+    let Tag::Compound(compound) = tag else {
+        return error.to_owned();
+    };
+    let Some(id) = compound.string("type") else {
+        return error.to_owned();
+    };
+    let registry = "minecraft:loot_function_type";
+    let snbt = plank_items::components::predicate::to_snbt(tag);
+    format!(
+        "Failed to parse either. First: Unknown registry key in ResourceKey[minecraft:root / {registry}]: {id}; Second: Failed to parse either. First: Not a string; Second: Failed to parse either. First: Not a list: {snbt}; Second: Unknown registry key in ResourceKey[minecraft:root / {registry}]: {id}"
+    )
 }
 
 #[cfg(test)]
