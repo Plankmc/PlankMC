@@ -276,6 +276,10 @@ fn facing(source: &CommandSource, target: Vec3) -> CommandSource {
     source
 }
 
+#[allow(
+    clippy::too_many_lines,
+    reason = "vanilla's whole execute tree in one builder"
+)]
 pub(super) fn register(registry: &mut CommandRegistry) {
     // Like vanilla, the bare node first: the redirects point at it and the second
     // registration merges its children into it.

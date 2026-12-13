@@ -645,8 +645,8 @@ impl Default for Environment {
 pub struct PlayerFacts {
     /// The player's entity id.
     pub entity_id: i32,
-    /// The id of the player's scoreboard team ([`Scoreboard team rules`]
-    /// (crate::scoreboard::TeamRules)), `None` when teamless.
+    /// The id of the player's scoreboard team (`crate::scoreboard::TeamRules`), `None` when
+    /// teamless.
     pub team: Option<u16>,
     /// The player's feet position (`Entity.position`).
     pub feet: Vec3,
