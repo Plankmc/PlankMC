@@ -1,7 +1,7 @@
 //! `plank.toml`: Plank's own configuration next to `server.properties`.
 //!
 //! Tables: `[proxies.velocity]`, `[proxies.bungee-cord]`, `[auth]`, `[light]`, `[ticks]` and
-//! `[levels]`.
+//! `[levels]`; `world-copy-on-incompatible` is a top-level key.
 //!
 //! Missing tables and missing fields use the defaults below. Unknown keys, wrong types and
 //! malformed TOML are startup errors, so a typo never silently disables a setting.
@@ -68,6 +68,34 @@ pub struct PlankConfig {
     pub ticks: TicksConfig,
     /// Which levels are loaded (M12).
     pub levels: LevelsConfig,
+    /// What to do when a world needs a copy before it can run (v1.0: data packs).
+    pub world_copy_on_incompatible: WorldCopyPolicy,
+}
+
+/// What to do when a world cannot run as it is and a copy would keep the original intact:
+/// `world-copy-on-incompatible` in `plank.toml`, overridden by `--world-copy` on the
+/// command line.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, serde::Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum WorldCopyPolicy {
+    /// Ask on the console (a non-interactive start acts as `no`).
+    #[default]
+    Ask,
+    /// Make the copy and start on it without asking.
+    Yes,
+    /// Stop the server instead.
+    No,
+}
+
+impl WorldCopyPolicy {
+    /// The value as written in `plank.toml`.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Ask => "ask",
+            Self::Yes => "yes",
+            Self::No => "no",
+        }
+    }
 }
 
 /// Which levels are loaded: `[levels]` (M12).
@@ -325,6 +353,7 @@ mod tests {
             light: LightConfig::default(),
             ticks: TicksConfig::default(),
             levels: LevelsConfig::default(),
+            world_copy_on_incompatible: WorldCopyPolicy::Ask,
         };
 
         for rendered in [
@@ -427,6 +456,39 @@ mod tests {
                 ..
             })
         ));
+    }
+
+    /// The top-level `world-copy-on-incompatible` policy: ask by default, yes/no when set.
+    #[test]
+    fn world_copy_policy_is_read_with_defaults() {
+        assert_eq!(
+            PlankConfig::default().world_copy_on_incompatible,
+            WorldCopyPolicy::Ask
+        );
+        assert_eq!(WorldCopyPolicy::default().as_str(), "ask");
+        assert_eq!(
+            load_text("").unwrap().world_copy_on_incompatible,
+            WorldCopyPolicy::Ask
+        );
+        for (text, expected) in [
+            (
+                "world-copy-on-incompatible = \"yes\"\n",
+                WorldCopyPolicy::Yes,
+            ),
+            ("world-copy-on-incompatible = \"no\"\n", WorldCopyPolicy::No),
+            (
+                "world-copy-on-incompatible = \"ask\"\n",
+                WorldCopyPolicy::Ask,
+            ),
+        ] {
+            assert_eq!(
+                load_text(text).unwrap().world_copy_on_incompatible,
+                expected
+            );
+        }
+        assert!(load_text("world-copy-on-incompatible = \"maybe\"\n").is_err());
+        assert!(load_text("world-copy-on-incompatible = true\n").is_err());
+        assert!(load_text("world-copy = \"yes\"\n").is_err());
     }
 
     /// M9 D4: `[ticks] max-block-ticks` and `max-fluid-ticks`, Paper's 65 536 by default, at

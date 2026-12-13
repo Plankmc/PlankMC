@@ -30,6 +30,7 @@
 #![forbid(unsafe_code)]
 
 pub mod logging;
+pub mod world_copy;
 
 use std::any::Any;
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
@@ -1416,6 +1417,7 @@ mod tests {
             light: plank_config::LightConfig::default(),
             ticks: plank_config::TicksConfig::default(),
             levels: plank_config::LevelsConfig::default(),
+            ..PlankConfig::default()
         }
     }
 
