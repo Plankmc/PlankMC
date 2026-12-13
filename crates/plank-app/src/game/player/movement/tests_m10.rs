@@ -1048,3 +1048,16 @@ fn travel_in_a_climbable_block_resets_the_fall_distance() {
         assert_eq!(distance == 0.0, resets, "{block}: {distance}");
     }
 }
+
+/// `handleClientTickEnd`: the known movement (a spear's speed) is the last accepted move's
+/// delta, and a client tick without a move leaves none.
+#[test]
+fn known_movement_resets_on_a_client_tick_without_a_move() {
+    let mut rig = Rig::new();
+    let start = rig.pos();
+    rig.move_to(Vec3::new(start.x + 0.25, start.y, start.z), 1);
+    let moved = rig.player().vitals().known_movement;
+    assert!((moved.x - 0.25).abs() < 1e-9, "{moved:?}");
+    rig.send(play::Serverbound::ClientTickEnd(ClientTickEnd));
+    assert_eq!(rig.player().vitals().known_movement, Vec3::ZERO);
+}

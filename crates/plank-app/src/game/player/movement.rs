@@ -113,6 +113,8 @@ pub(super) struct Movement {
     known_move_packets: i32,
     /// A move with a position arrived since the last `client_tick_end`.
     received_position_this_tick: bool,
+    /// An accepted move arrived this client tick (`receivedMovementThisTick`).
+    received_movement_this_tick: bool,
     /// Ticks until the client counts as loaded without `player_loaded`.
     client_load_timer: i32,
     /// `waitingForRespawn`: dead and not respawned yet (`markClientUnloadedAfterDeath`, M10
@@ -209,6 +211,7 @@ impl Movement {
             received_move_packets: 0,
             known_move_packets: 0,
             received_position_this_tick: false,
+            received_movement_this_tick: false,
             client_load_timer: CLIENT_LOAD_TIMEOUT_TICKS,
             waiting_for_respawn: false,
             allowed_player_ticks: 1,
@@ -384,6 +387,11 @@ impl Player {
 
     /// `handleClientTickEnd`.
     pub(super) fn handle_client_tick_end(&mut self) {
+        // A client tick without an accepted move leaves no known movement (the spear's speed).
+        if !self.movement.received_movement_this_tick {
+            self.movement.vitals.known_movement = Vec3::ZERO;
+        }
+        self.movement.received_movement_this_tick = false;
         self.movement.received_position_this_tick = false;
     }
 
@@ -577,6 +585,7 @@ impl Player {
         self.movement
             .vitals
             .record_move(start, self.pos, was_on_ground, on_ground, delta.y > 0.0);
+        self.movement.received_movement_this_tick = true;
         self.update_chunk_center(settings);
         self.movement.last_good = self.pos;
     }

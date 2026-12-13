@@ -549,7 +549,13 @@ pub(super) fn hurt_entity(
             {
                 entity.base.sync_velocity = true;
             }
-            false
+            // `hurtOrSimulate`: a mob takes the living pipeline (a ghast hit by a fireball a
+            // player returned dies), the other records their own rules.
+            let is_mob = matches!(
+                world.context_ref().entities.get(other).map(|e| &e.kind),
+                Some(EntityKind::Mob(_))
+            );
+            is_mob && inside::hurt_stored(world, other, &source, amount)
         }
     }
 }
