@@ -84,7 +84,7 @@ pub fn run(
             .arg(classpath.join(":"))
             .arg("/probe/PacketOracle.java")
             .args(["--in", "/frames", "--out"])
-            .arg(format!("/out/{}", REPORT))
+            .arg(format!("/out/{REPORT}"))
             .args(reencode.then_some("--reencode")),
     )?;
     ensure!(report.exists(), "the oracle wrote no report");
@@ -148,14 +148,17 @@ fn ensure_libraries(dir: &Path) -> Result<PathBuf> {
     let names: Vec<String> = archive
         .file_names()
         .filter_map(Result::ok)
-        .map(|name| name.into_owned())
+        .map(std::borrow::Cow::into_owned)
         .collect();
     let mut count = 0;
     for name in names {
         let Some(rest) = name.strip_prefix("META-INF/libraries/") else {
             continue;
         };
-        if !rest.ends_with(".jar") {
+        if !Path::new(rest)
+            .extension()
+            .is_some_and(|e| e.eq_ignore_ascii_case("jar"))
+        {
             continue;
         }
         let mut entry = archive.by_name(&name)?;
@@ -207,6 +210,10 @@ fn collect_jars(dir: &Path, out: &mut Vec<PathBuf>) -> Result<()> {
 }
 
 /// Prints the per packet table and the coverage against `data/<version>/packets.json`.
+#[allow(
+    clippy::too_many_lines,
+    reason = "the table, the registry dump and the coverage"
+)]
 fn summarize(report: &Path, version: &str, strict: bool) -> Result<()> {
     let text = fs::read_to_string(report)?;
     let mut seen: BTreeMap<(String, i64), (u64, u64, u64, u64)> = BTreeMap::new();
@@ -288,13 +295,20 @@ fn summarize(report: &Path, version: &str, strict: bool) -> Result<()> {
             never.len(),
             failed
         )?;
-        for key in never {
+        for key in never.iter().take(20) {
             writeln!(
                 std::io::stdout(),
                 "  never: {} {} {}",
                 key.0,
                 key.1,
                 labels.get(key).map_or("", String::as_str)
+            )?;
+        }
+        if never.len() > 20 {
+            writeln!(
+                std::io::stdout(),
+                "  ... {} more never-exercised ids",
+                never.len() - 20
             )?;
         }
         for (state, id, error) in &failures {
