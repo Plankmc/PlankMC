@@ -317,6 +317,23 @@ impl Player {
         if self.won_game {
             return;
         }
+        // `ServerGamePacketListenerImpl.handleMovePlayer`: a sleeping player's moves are
+        // ignored, except that a move of more than one block is teleported back.
+        if self.sleeping.is_some() {
+            let (yaw, pitch) = rot.unwrap_or((self.yaw, self.pitch));
+            if let Some(target) = pos {
+                let (dx, dy, dz) = (
+                    target.x - self.pos.x,
+                    target.y - self.pos.y,
+                    target.z - self.pos.z,
+                );
+                if dx * dx + dy * dy + dz * dz > 1.0 {
+                    let at = self.pos;
+                    self.teleport_to(at, yaw, pitch);
+                }
+            }
+            return;
+        }
         if self.movement.tick_count == 0 {
             self.reset_position();
         }
@@ -741,17 +758,20 @@ impl Player {
         self.movement.tick_count = self.movement.tick_count.wrapping_add(1);
         self.movement.known_move_packets = self.movement.received_move_packets;
         self.movement.travel_due = (self.movement.travel_due + 1).min(MAX_TRAVEL_CATCH_UP);
-        if self.movement.client_is_floating {
-            // Dead players are not counted (`isDeadOrDying`).
-            if !self.living.is_dead_or_dying() {
-                self.movement.above_ground_ticks += 1;
-                if self.movement.above_ground_ticks > self.max_flying_ticks() {
-                    warn!("{} was kicked for floating too long!", self.profile.name);
-                    self.kick(TextComponent::translatable(FLYING, vec![]));
-                    return true;
-                }
+        // `tickPlayer`: dead players and sleeping ones are not counted (`isDeadOrDying`,
+        // `isSleeping`), and the flag clears in every other case.
+        if self.movement.client_is_floating
+            && self.sleeping.is_none()
+            && !self.living.is_dead_or_dying()
+        {
+            self.movement.above_ground_ticks += 1;
+            if self.movement.above_ground_ticks > self.max_flying_ticks() {
+                warn!("{} was kicked for floating too long!", self.profile.name);
+                self.kick(TextComponent::translatable(FLYING, vec![]));
+                return true;
             }
         } else {
+            self.movement.client_is_floating = false;
             self.movement.above_ground_ticks = 0;
         }
         false
@@ -1188,6 +1208,16 @@ impl Player {
         self.movement.pose
     }
 
+    /// `LivingEntity.setPose(Pose.SLEEPING)` (a sleep started).
+    pub(in crate::game) fn set_sleeping_pose(&mut self) {
+        self.movement.pose = physics::Pose::Sleeping;
+    }
+
+    /// `LivingEntity.setPose(Pose.STANDING)` (a wake).
+    pub(in crate::game) fn set_standing_pose(&mut self) {
+        self.movement.pose = physics::Pose::Standing;
+    }
+
     /// Whether the pose of the last entity tick is one of the 0.6-tall ones (swimming or
     /// crawling, gliding, Riptide's spin).
     pub(in crate::game) fn in_low_pose(&self) -> bool {
@@ -1241,6 +1271,14 @@ impl Player {
         let world = ChunkBlocks::new(chunks, None);
         let context = self.collision_context(pos);
         let fits = |pose: Pose| physics::fits(&world, &context, pos, pose, scale);
+        if self.sleeping.is_some() {
+            // `Player.getDesiredPose`: a sleeping player wants the sleeping pose, which
+            // almost always fits (0.2 × 0.2), so the fallback poses never matter.
+            if fits(Pose::Sleeping) {
+                self.movement.pose = Pose::Sleeping;
+                return;
+            }
+        }
         if !fits(Pose::Swimming) {
             return;
         }

@@ -62,13 +62,17 @@ pub(super) const CROUCHING: (f32, f32) = (0.6, 1.5);
 /// The width and height of a player swimming, crawling, gliding or spinning (`Avatar.POSES`:
 /// `SWIMMING`, `FALL_FLYING`, `SPIN_ATTACK`).
 const LOW: (f32, f32) = (0.6, 0.6);
+/// The width and height of a sleeping player (`LivingEntity.SLEEPING_DIMENSIONS`).
+const SLEEPING: (f32, f32) = (0.2, 0.2);
 /// A crouching player's eye height and a standing one's.
 const EYES: (f32, f32) = (1.27, 1.62);
 /// The eye height of the low poses.
 const LOW_EYES: f32 = 0.4;
+/// The eye height of a sleeping player.
+const SLEEPING_EYES: f32 = 0.2;
 
-/// The poses of a player the server models (`Pose`; Plank has no sleeping). The pose decides
-/// the player's box ([`Pose::size`]) and eye height ([`Pose::eye_height`]).
+/// The poses of a player the server models (`Pose`). The pose decides the player's box
+/// ([`Pose::size`]) and eye height ([`Pose::eye_height`]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub(in crate::game) enum Pose {
     /// `STANDING`.
@@ -82,6 +86,8 @@ pub(in crate::game) enum Pose {
     FallFlying,
     /// `SPIN_ATTACK` (Riptide).
     SpinAttack,
+    /// `SLEEPING` (in a bed).
+    Sleeping,
 }
 
 impl Pose {
@@ -91,6 +97,7 @@ impl Pose {
             Self::Standing => STANDING,
             Self::Crouching => CROUCHING,
             Self::Swimming | Self::FallFlying | Self::SpinAttack => LOW,
+            Self::Sleeping => SLEEPING,
         }
     }
 
@@ -102,6 +109,7 @@ impl Pose {
             Self::Standing => EYES.1,
             Self::Crouching => EYES.0,
             Self::Swimming | Self::FallFlying | Self::SpinAttack => LOW_EYES,
+            Self::Sleeping => SLEEPING_EYES,
         };
         f64::from(eyes * scale)
     }
@@ -115,6 +123,7 @@ impl Pose {
             Self::Swimming => pose::SWIMMING,
             Self::FallFlying => pose::FALL_FLYING,
             Self::SpinAttack => pose::SPIN_ATTACK,
+            Self::Sleeping => pose::SLEEPING,
         }
     }
 }

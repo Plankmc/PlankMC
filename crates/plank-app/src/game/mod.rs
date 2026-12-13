@@ -705,6 +705,12 @@ impl ServerState {
             S::CustomPayload(packet) => self.custom_payload(connection, packet),
             // M11d SK-R: the client's vehicle move (validated with Paper's rules).
             S::MoveVehicle(packet) => riding::on_move_vehicle(self, connection, &packet),
+            // Leaving a bed: the client's "Leave Bed" button.
+            S::PlayerCommand(command)
+                if command.action.0 == play::player_command_action::STOP_SLEEPING =>
+            {
+                self.wake_player(connection, false, true);
+            }
             // M11d SK-R: the jump bar's start and stop commands.
             S::PlayerCommand(command)
                 if matches!(
@@ -1225,6 +1231,8 @@ impl ServerState {
 
     /// The quit path of a placed player, once the game works on the player's level.
     fn remove_placed(&mut self, connection: ConnectionId, reason: &str) {
+        // `ServerPlayer.disconnect`: a sleeping player leaves its bed first.
+        self.wake_player(connection, true, false);
         // M10b (B22): the player's pearls are taken for the save, then leave the level
         // (their `remove_entities` before the player's).
         self.save_pearls(connection);
@@ -1383,6 +1391,9 @@ impl ServerState {
         // 4b. The rules' per-tick environment snapshot (M9b D4, D41): after the clocks and the
         // weather, before any phase reads it.
         self.refresh_environment();
+        // The level's sleep check (vanilla at the top of `ServerLevel.tick`): enough players
+        // sleeping and deeply asleep skip the night.
+        self.tick_level_sleep();
         // M10 D6: the players' proxies in the entity index, after this tick's moves and quits.
         self.file_player_proxies();
 
