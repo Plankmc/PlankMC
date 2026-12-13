@@ -552,6 +552,54 @@ fn an_interrupted_move_to_an_external_file_leaves_a_valid_copy() {
 }
 
 #[test]
+fn an_interrupted_internal_write_keeps_a_valid_copy() {
+    let pos = ChunkPos::new(2, 3);
+    let old = chunk_nbt(pos, 60);
+    let new = chunk_nbt(pos, 120);
+    for (step, survivor_is_new) in [
+        (WriteStep::RecordWritten, false),
+        (WriteStep::HeaderWritten, true),
+    ] {
+        let (_dir, path) = temp_region();
+        let mut region = open_rw(&path);
+        region
+            .write(pos, RegionCompression::None, &old, TIME)
+            .unwrap();
+        region.close().unwrap();
+
+        open_rw(&path)
+            .crash_during_write(pos, RegionCompression::None, &new, TIME + 1, step)
+            .unwrap();
+
+        // The header on disk points at a complete record either way.
+        let mut region = open_ro(&path);
+        let record = region.read(pos).unwrap().unwrap();
+        assert_eq!(
+            record.bytes.as_slice(),
+            if survivor_is_new {
+                new.as_slice()
+            } else {
+                old.as_slice()
+            },
+            "{step:?}"
+        );
+        drop(region);
+
+        // The region stays usable: the next write replaces the surviving copy.
+        let mut region = open_rw(&path);
+        region
+            .write(pos, RegionCompression::None, &old, TIME + 2)
+            .unwrap();
+        assert_eq!(
+            region.read(pos).unwrap().unwrap().bytes.as_slice(),
+            old.as_slice(),
+            "{step:?}"
+        );
+        region.close().unwrap();
+    }
+}
+
+#[test]
 fn new_sectors_are_allocated_before_old_ones_are_freed_first_fit() {
     let (_dir, path) = temp_region();
     let small = |n: usize| vec![u8::try_from(n).unwrap(); 100];
