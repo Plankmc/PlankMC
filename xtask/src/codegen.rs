@@ -1821,12 +1821,13 @@ fn gen_sound_types(sounds: &Value, sound_ids: &IndexMap<&str, usize>) -> Result<
     out.push_str("/// Block sound types; sound events are `minecraft:sound_event` registry ids.\n");
     out.push_str("pub static SOUND_TYPES: &[SoundType] = &[\n");
     for sound in sounds.as_array().context("sound_types.json")? {
-        let event = |key: &str| -> Result<usize> {
-            id_of(
-                sound_ids,
-                "minecraft:sound_event",
-                sound[key].as_str().context("sound event")?,
-            )
+        let event = |key: &str| -> Result<String> {
+            let event = sound[key].as_str().context("sound event")?;
+            // A block sound set without this event: the generated table marks it u32::MAX.
+            if event.is_empty() {
+                return Ok("u32::MAX".to_owned());
+            }
+            Ok(id_of(sound_ids, "minecraft:sound_event", event)?.to_string())
         };
         let _ = writeln!(
             out,

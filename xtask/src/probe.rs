@@ -975,7 +975,10 @@ fn sound_types(raw: &Value, data: &Inputs) -> Result<Vec<Value>> {
         }
         for key in ["break", "step", "place", "hit", "fall"] {
             let event = sound[key].as_str().context("sound event")?;
-            data.check("minecraft:sound_event", event)?;
+            // 26.4's block sound sets have optional events; "" means the set has none.
+            if !event.is_empty() {
+                data.check("minecraft:sound_event", event)?;
+            }
             entry.insert(key.into(), json!(event));
         }
         out.push(Value::Object(entry));

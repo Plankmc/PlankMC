@@ -1,6 +1,12 @@
 //! Block sound types from Plank's data probe (ADR 0013): the five sound events (break, step,
 //! place, hit, fall) with their volume and pitch. Each block state names one sound type
 //! ([`crate::physics::StatePhysics::sound`]).
+//!
+//! A sound event id of [`NO_SOUND`] means the sound set has no such event (26.4's block sound
+//! sets have optional events; 26.3 always has one).
+
+/// The sound event id of an event a sound set does not have.
+pub const NO_SOUND: u32 = u32::MAX;
 
 /// A block sound type (`SoundType`).
 #[derive(Debug, Clone, Copy, PartialEq)]
