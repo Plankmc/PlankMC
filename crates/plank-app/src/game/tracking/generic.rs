@@ -742,6 +742,15 @@ impl Tracking {
         self.entities.insert(view.id, tracker);
     }
 
+    /// Whether the tracker of `id` is on its item-frame map period (`ServerEntity.tickCount
+    /// % 10 == 0`, read before this tick's `sendChanges`): a framed map then updates for every
+    /// player of the level.
+    pub(in crate::game) fn frame_map_due(&self, id: i32) -> bool {
+        self.entities
+            .get(&id)
+            .is_some_and(|tracker| tracker.tick_count.is_multiple_of(ITEM_FRAME_DATA_PERIOD))
+    }
+
     /// `ChunkMap.removeEntity`: every viewer gets `remove_entities`.
     pub(in crate::game) fn remove_entity(
         &mut self,

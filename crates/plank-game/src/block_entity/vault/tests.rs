@@ -77,6 +77,7 @@ fn trial_chamber_tables_decode() {
         "minecraft:chests/trial_chambers/reward_ominous_common",
         "minecraft:chests/trial_chambers/reward_ominous_rare",
         "minecraft:chests/trial_chambers/reward_ominous_unique",
+        "minecraft:chests/trial_chambers/reward_rare",
     ] {
         assert!(loot_table(id).is_some(), "{id}");
     }

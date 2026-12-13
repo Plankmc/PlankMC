@@ -32,6 +32,7 @@ mod differential_hostiles;
 mod differential_interop;
 mod differential_inventory;
 mod differential_living;
+mod differential_maps;
 mod differential_mobs;
 mod differential_mounts;
 mod differential_multiplayer;
