@@ -211,14 +211,11 @@ pub(super) fn equipment_changes(entity: &mut Entity) -> Option<Bytes> {
         return None;
     }
     let current = stored.equipment();
-    let Some(last) = entity.base.last_equipment.replace(current.clone()) else {
-        return None;
-    };
+    let last = entity.base.last_equipment.replace(current.clone())?;
     let stack_in = |list: &[(EquipmentSlot, ItemStack)], slot: EquipmentSlot| {
         list.iter()
             .find(|(s, _)| *s == slot)
-            .map(|(_, stack)| stack.clone())
-            .unwrap_or_default()
+            .map_or_else(ItemStack::default, |(_, stack)| stack.clone())
     };
     let slots = [
         EquipmentSlot::Mainhand,
