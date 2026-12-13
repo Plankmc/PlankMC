@@ -406,16 +406,17 @@ mod corpus {
     /// Every team mode with every options flag, three colours, players present and absent, and
     /// each nametag visibility and collision rule.
     fn teams(corpus: &mut Corpus) -> Result<()> {
-        let parameters = |flags: u8, color: i32, nametag: &str, collision: &str| TeamParameters {
-            display_name: TextComponent::text("Team"),
-            friendly_fire: flags & 1 != 0,
-            see_friendly_invisibles: flags & 2 != 0,
-            nametag_visibility: nametag.to_owned(),
-            collision_rule: collision.to_owned(),
-            color: VarInt(color),
-            prefix: TextComponent::text("["),
-            suffix: TextComponent::text("]"),
-        };
+        let parameters =
+            |flags: u8, color: Option<i32>, nametag: &str, collision: &str| TeamParameters {
+                display_name: TextComponent::text("Team"),
+                friendly_fire: flags & 1 != 0,
+                see_friendly_invisibles: flags & 2 != 0,
+                nametag_visibility: nametag.to_owned(),
+                collision_rule: collision.to_owned(),
+                color: color.map(VarInt),
+                prefix: TextComponent::text("["),
+                suffix: TextComponent::text("]"),
+            };
         for mode in [
             TeamMode::Add,
             TeamMode::Remove,
@@ -424,7 +425,7 @@ mod corpus {
             TeamMode::Leave,
         ] {
             for flags in 0..4u8 {
-                for color in [0, 1, 15] {
+                for color in [None, Some(0), Some(1), Some(15)] {
                     corpus.push(&SetPlayerTeam {
                         team: "team".to_owned(),
                         mode,
@@ -449,7 +450,7 @@ mod corpus {
             corpus.push(&SetPlayerTeam {
                 team: "team".to_owned(),
                 mode: TeamMode::Change,
-                parameters: Some(parameters(3, 5, nametag, collision)),
+                parameters: Some(parameters(3, Some(5), nametag, collision)),
                 players: None,
             })?;
         }
