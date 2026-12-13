@@ -1430,7 +1430,10 @@ pub struct MobsOptions {
 }
 
 /// `worldlab mobs` (see the module documentation).
-#[allow(clippy::too_many_lines, reason = "one driver loop for both paces and the traders")]
+#[allow(
+    clippy::too_many_lines,
+    reason = "one driver loop for both paces and the traders"
+)]
 pub fn run_mobs(options: &MobsOptions, known: &KnownDifferences) -> Result<RunReport> {
     let scenario = &options.scenario;
     scenario.check(options.view_distance)?;
