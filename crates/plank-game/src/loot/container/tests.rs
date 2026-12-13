@@ -27,20 +27,18 @@ fn chest_world(table: &str, seed: i64) -> (MemoryWorld, BlockPos) {
 }
 
 fn items_of(nbt: &Compound) -> Vec<(i8, String, i32)> {
-    nbt.list("Items")
-        .map(|list| {
-            list.iter()
-                .filter_map(|tag| match tag {
-                    Tag::Compound(c) => Some((
-                        c.byte("Slot").unwrap_or(-1),
-                        c.string("id").unwrap_or_default().to_owned(),
-                        c.int("count").unwrap_or(1),
-                    )),
-                    _ => None,
-                })
-                .collect()
-        })
-        .unwrap_or_default()
+    nbt.list("Items").map_or_else(Vec::new, |list| {
+        list.iter()
+            .filter_map(|tag| match tag {
+                Tag::Compound(c) => Some((
+                    c.byte("Slot").unwrap_or(-1),
+                    c.string("id").unwrap_or_default().to_owned(),
+                    c.int("count").unwrap_or(1),
+                )),
+                _ => None,
+            })
+            .collect()
+    })
 }
 
 #[test]

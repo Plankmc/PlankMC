@@ -242,6 +242,7 @@ pub struct Function {
 }
 
 /// The kinds of functions block tables use.
+#[allow(clippy::large_enum_variant, reason = "decoded once per table; boxing would add an indirection per roll")]
 #[derive(Debug, Clone, PartialEq)]
 pub enum FunctionKind {
     /// `set_count`.
