@@ -62,7 +62,7 @@ fn arrow_draws_damage_and_aim() {
         let (mut world, skeleton, target) = arena(difficulty);
         world.seed_randoms(42, 43, 44);
         let arrow = shoot_at(&mut world, skeleton, target, 1.0).expect("an arrow");
-        let mut expected = JavaRandom::new(42);
+        let mut expected = JavaRandom::new(42).with_float_double();
         let uuid = insecure_uuid(&mut expected);
         let damage = 2.0 + expected.triangle(f64::from(difficulty) * 0.11, 0.57425);
         let eye = SKELETON_AT.y

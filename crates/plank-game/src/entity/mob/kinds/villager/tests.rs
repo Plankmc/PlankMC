@@ -662,7 +662,7 @@ fn m11e_vc_zombie_infects_a_villager() {
     let villager = world.add_mob("minecraft:villager", Vec3::new(0.5, 64.0, 0.5));
     let zombie = world.add_mob("minecraft:zombie", Vec3::new(1.5, 64.0, 0.5));
     world.seed_randoms(77, 0, 0);
-    let mut expected = JavaRandom::new(77);
+    let mut expected = JavaRandom::new(77).with_float_double();
     expected.next_double();
     let mut players = NoPlayers;
     let mut cx = MobCtx {
