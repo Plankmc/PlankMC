@@ -379,7 +379,7 @@ fn pre_raid_package() -> ActivitySpec {
                         6,
                     ),
                     (
-                        OneShotKind::Villager(V::VillageBoundRandomStroll(VillageStroll::INITIAL)),
+                        OneShotKind::Villager(V::VillageBoundRandomStroll(VillageStroll::PRE_RAID)),
                         2,
                     ),
                 ])),
@@ -401,9 +401,7 @@ fn raid_package() -> ActivitySpec {
                     Box::new(OneShotKind::TriggerOneShuffled(vec![
                         (OneShotKind::Villager(V::MoveToSkySeeingSpot), 5),
                         (
-                            OneShotKind::Villager(V::VillageBoundRandomStroll(
-                                VillageStroll::INITIAL,
-                            )),
+                            OneShotKind::Villager(V::VillageBoundRandomStroll(VillageStroll::RAID)),
                             2,
                         ),
                     ])),

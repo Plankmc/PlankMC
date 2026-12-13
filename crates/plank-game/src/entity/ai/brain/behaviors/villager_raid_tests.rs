@@ -446,6 +446,19 @@ fn m11e_rb_ring_bell_rings_at_the_meeting_point() {
     assert!(h.world.context_ref().block_events.is_empty());
 }
 
+#[test]
+fn m11e_bell_raid_strolls_use_the_packages_speed_modifiers() {
+    use super::super::villager_daily::VillageStroll;
+
+    // `getPreRaidPackage` strolls at `speedModifier * 1.5`, `getRaidPackage` at `* 1.1`, both
+    // from the villagers' 0.5 base (the daily packages use the plain 0.5).
+    assert!((VillageStroll::PRE_RAID.speed() - 0.75).abs() < 1e-6);
+    assert!((VillageStroll::RAID.speed() - 0.55).abs() < 1e-6);
+    assert!((VillageStroll::INITIAL.speed() - 0.5).abs() < 1e-6);
+    assert_eq!(VillageStroll::PRE_RAID.max_xz(), 10);
+    assert_eq!(VillageStroll::RAID.max_y(), 7);
+}
+
 // =============================================================================================
 // Sky and hiding
 // =============================================================================================
