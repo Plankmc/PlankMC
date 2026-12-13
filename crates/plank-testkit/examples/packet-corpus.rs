@@ -437,7 +437,7 @@ mod corpus {
             corpus.push(&SetPlayerTeam {
                 team: "team".to_owned(),
                 mode,
-                parameters: None,
+                parameters: Some(parameters(0, None, "always", "always")),
                 players: None,
             })?;
         }
