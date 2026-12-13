@@ -1,6 +1,6 @@
 # ADR 0030: Multi-version in one build (26.3 and 26.4)
 
-- Status: Proposed (2026-12-13)
+- Status: Accepted with amendment A1 (2026-12-13): v1.0 ships 26.3 and 26.4 in one build
 - Research: [measured 26.3 -> 26.4 diff](../research/26.4-diff.md)
 
 ## Context
@@ -115,6 +115,35 @@ an owned runtime snapshot (`plank-datapack::Snapshot`, installed through
    it on the remote VM. Paper 26.4 builds are experimental and used only where they work.
    26.3 golden worlds (saved by vanilla 26.3) test the upgrader: open the copy with the 26.4
    server and compare level/player data. Docker differentials stay on the cloud VM.
+
+## Amendment A1 (2026-12-13): one canonical engine, 26.3 as a translated mode
+
+Decision 2 (separate per-version tables read through the snapshot on every lookup) is replaced
+for v1.0 by a cheaper and safer shape:
+
+- **The engine runs on the newest tables (26.4) only.** Codegen emits the 26.4 tables as the
+  canonical ids every crate already uses through constants; the hot path does not change.
+- **26.3 is a mode, not a second engine.** Codegen also emits, from `data/26.3/`, translation
+  tables keyed by name: for every synced registry (blocks and block states, items, entity types,
+  sounds, particles, effects, data components, menus, ...) a canonical-id -> 26.3-id map
+  (`None` when 26.3 lacks the entry), plus the 26.3 packet id tables, registry data, tags and
+  the 26.3 commands tree. The protocol adapter translates at the boundary: packet ids, the
+  fields that changed, and every id inside a packet (block states in chunks and updates,
+  items in slots, entity types, sounds, particles, entity data).
+- **Content gating keeps 26.3 worlds pure.** In 26.3 mode the content a 26.3 client cannot know
+  never exists: worldgen uses the 26.3 worldgen data, the 26.4 blocks, items, mobs, effects,
+  potions and recipes are absent from creative tabs, commands, loot and spawning
+  (`GameVersion::has(...)` on the few entry points: registries, commands, loot, recipes,
+  spawning, worldgen), so the translation's `None` case is an error path that is tested, not
+  hit.
+- **World files store names**, so ids never cross the disk; the DataVersion check and the
+  `_vN` copy guard decide what opens (a 26.3 world in 26.4 mode is copied and upgraded; a 26.4
+  world in 26.3 mode is refused).
+- **Oracles**: in 26.3 mode the whole existing Paper 26.3 differential suite is the regression
+  oracle (it must stay green); 26.4 mode is checked against vanilla 26.4 and Paper 26.4
+  (experimental, pinned build).
+- The `plank-datapack` snapshot (v1.1) stays independent of the version: it carries the
+  version's built-in layer but does not own id translation.
 
 ## Consequences
 
