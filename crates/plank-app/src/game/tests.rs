@@ -337,6 +337,46 @@ fn shutdown_saves_every_dirty_chunk_then_shuts_storage_down() {
 }
 
 #[test]
+fn a_panic_while_handling_a_message_disconnects_the_player_and_saves() {
+    let (mut state, storage, rx) = state(2);
+    let client = join(&mut state, &storage, &rx, 1, "Alex");
+    state.tick(Instant::now());
+    pump(&mut state, &storage, &rx);
+    state.tick(Instant::now());
+    storage.clear_requests();
+
+    let payload: Box<dyn std::any::Any + Send> = Box::new("boom");
+    state.recover_from_panic(payload.as_ref(), Some(1));
+
+    assert!(!state.players.contains_key(&1));
+    assert!(
+        client
+            .packet_ids()
+            .contains(&plank_protocol::ids::play::clientbound::DISCONNECT)
+    );
+    let requests = storage.requests();
+    assert!(requests.contains(&Request::SavePlayer(GameProfile::offline("Alex").id)));
+    assert!(requests.iter().any(|r| matches!(r, Request::SaveChunk(..))));
+    assert!(requests.iter().any(|r| matches!(r, Request::SaveLevel(_))));
+}
+
+#[test]
+fn a_panic_during_a_tick_saves_and_stops_storage() {
+    let (mut state, storage, rx) = state(2);
+    join(&mut state, &storage, &rx, 1, "Alex");
+    state.tick(Instant::now());
+    pump(&mut state, &storage, &rx);
+    state.tick(Instant::now());
+    storage.clear_requests();
+
+    let payload: Box<dyn std::any::Any + Send> = Box::new("boom");
+    state.stop_after_panic(payload.as_ref());
+
+    assert!(storage.requests().contains(&Request::Shutdown));
+    assert!(state.players.is_empty());
+}
+
+#[test]
 fn moving_moves_the_tickets() {
     let (mut state, storage, rx) = state(2);
     join(&mut state, &storage, &rx, 1, "Alex");

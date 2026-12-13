@@ -534,6 +534,42 @@ impl<'a> MakeWriter<'a> for Logs {
     }
 }
 
+/// A player who drops right after joining three times in a row gets one loud line naming them
+/// and the last packets sent to them (`game::join_guard`).
+#[test]
+fn a_join_loop_is_reported_with_the_last_packets() {
+    let logs = Logs::default();
+    let subscriber = tracing_subscriber::fmt()
+        .with_writer(logs.clone())
+        .with_ansi(false)
+        .without_time()
+        .with_level(false)
+        .with_target(false)
+        .finish();
+    super::with_subscriber(subscriber, || {
+        let (mut state, storage, rx) = state(2);
+        for _ in 0..2 {
+            join_full(&mut state, &storage, &rx, 1, "Loop");
+            state.handle(Inbound::Leave { connection: 1 }, Instant::now());
+        }
+        assert!(
+            !String::from_utf8(logs.0.lock().unwrap().clone())
+                .unwrap()
+                .contains("join loop")
+        );
+        join_full(&mut state, &storage, &rx, 1, "Loop");
+        state.handle(Inbound::Leave { connection: 1 }, Instant::now());
+    });
+    let text = String::from_utf8(logs.0.lock().unwrap().clone()).unwrap();
+    assert!(
+        text.contains("Loop disconnected 3 times in a row"),
+        "{text}"
+    );
+    assert!(text.contains("last packets sent:"), "{text}");
+    // The ring names the last packets (some are raw broadcasts, shown by id only).
+    assert!(text.contains(" (#"), "{text}");
+}
+
 #[test]
 fn console_lines_match_paper() {
     let logs = Logs::default();

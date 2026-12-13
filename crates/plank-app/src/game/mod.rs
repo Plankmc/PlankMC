@@ -30,6 +30,7 @@ mod entities;
 mod environment;
 mod interaction;
 mod inventory;
+mod join_guard;
 mod level;
 mod level_tick;
 mod levels;
@@ -220,7 +221,24 @@ impl GameLoop {
                         self.state.shutdown();
                         return;
                     }
-                    Ok(message) => self.state.handle(message, Instant::now()),
+                    Ok(message) => {
+                        // A panic while handling one message must not lose the world: the
+                        // player behind it is disconnected (their quit path saves them) and
+                        // everything else is saved before the loop continues.
+                        let suspect = match &message {
+                            Inbound::Packet { connection, .. } | Inbound::Leave { connection } => {
+                                Some(*connection)
+                            }
+                            _ => None,
+                        };
+                        let handled =
+                            std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                                self.state.handle(message, Instant::now());
+                            }));
+                        if let Err(payload) = handled {
+                            self.state.recover_from_panic(payload.as_ref(), suspect);
+                        }
+                    }
                     Err(flume::RecvTimeoutError::Timeout) => break,
                 }
             }
@@ -255,7 +273,14 @@ impl GameLoop {
             sprint_work = sprinting;
 
             let start = Instant::now();
-            self.state.tick(start);
+            // A panic in a tick leaves the state half-updated: save everything, then stop.
+            let ticked = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                self.state.tick(start);
+            }));
+            if let Err(payload) = ticked {
+                self.state.stop_after_panic(payload.as_ref());
+                return;
+            }
             let elapsed = start.elapsed();
             self.state.tick_times.record(elapsed);
             if let Some(previous) = last_start.replace(start) {
@@ -377,6 +402,8 @@ pub(crate) struct ServerState {
     held_respawns: FxHashMap<ConnectionId, Option<i32>>,
     /// The rolling player autosave (R66).
     player_saves: PlayerSaveSchedule,
+    /// Counts players dropping right after joining (`game::join_guard`).
+    join_guard: join_guard::JoinLoopGuard,
     /// The tab list latency broadcast timer (D14).
     latency_timer: chat::LatencyTimer,
     /// Players seeing each other and the locator bar (M4 W1-A).
@@ -488,6 +515,7 @@ impl ServerState {
                 tuning.autosave_period_ticks,
                 tuning.max_player_saves_per_tick,
             ),
+            join_guard: join_guard::JoinLoopGuard::default(),
             storage,
             settings,
             shared,
@@ -1320,6 +1348,19 @@ impl ServerState {
             return;
         };
         info!("{} lost connection: {reason}", player.name());
+        if let Some(count) = self
+            .join_guard
+            .left(player.uuid(), player.login_ms(), now_ms())
+        {
+            warn!(
+                "{} disconnected {} times in a row within {} ms of joining; last packets sent: \
+                 {}; this looks like a join loop (client crash, proxy or resource-pack problem)",
+                player.name(),
+                count,
+                join_guard::FAST_LEAVE_MS,
+                player.recent_packets().describe()
+            );
+        }
         self.command_players.remove(&connection);
         self.debug.player_left(connection);
         self.channels.player_left(connection);
@@ -1816,6 +1857,59 @@ impl ServerState {
             self.tick_times.average_mspt()
         );
     }
+
+    /// Recovers after a panic while handling one inbound message: the player behind it is
+    /// disconnected (their quit path saves them) and everything is saved, so the loop can
+    /// continue. A second panic during the recovery is logged, never propagated.
+    fn recover_from_panic(
+        &mut self,
+        payload: &(dyn std::any::Any + Send),
+        suspect: Option<ConnectionId>,
+    ) {
+        error!(
+            "The game thread panicked while handling a message: {}",
+            panic_text(payload)
+        );
+        let recovered = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            if let Some(connection) = suspect {
+                if let Some(player) = self.players.get_mut(&connection) {
+                    warn!("Disconnecting {} after the panic", player.name());
+                    player.kick(TextComponent::text("Internal server error"));
+                }
+                self.remove(connection, "Internal error");
+            }
+            commands::builtin::save_everything(self);
+        }));
+        if recovered.is_err() {
+            error!(
+                "The recovery after the panic failed as well; the shutdown sequence will save \
+                 what it can"
+            );
+        }
+    }
+
+    /// After a panic in a tick the state may be half-updated, so ticking on is not safe: save
+    /// everything through the normal shutdown sequence (which also reports lost writes) and
+    /// let the loop return.
+    fn stop_after_panic(&mut self, payload: &(dyn std::any::Any + Send)) {
+        error!(
+            "The game thread panicked during a tick: {}; saving the world and stopping",
+            panic_text(payload)
+        );
+        let stopped = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| self.shutdown()));
+        if stopped.is_err() {
+            error!("The shutdown after the panic failed as well; storage reports what was lost");
+        }
+    }
+}
+
+/// The text of a panic payload.
+fn panic_text(payload: &(dyn std::any::Any + Send)) -> String {
+    payload
+        .downcast_ref::<&str>()
+        .map(|s| (*s).to_owned())
+        .or_else(|| payload.downcast_ref::<String>().cloned())
+        .unwrap_or_else(|| "unknown panic".to_owned())
 }
 
 /// The server clock in milliseconds since the Unix epoch (chat timestamps).

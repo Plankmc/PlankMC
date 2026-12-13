@@ -48,8 +48,8 @@ fn save_all(exec: &mut Exec<'_>, flush: bool) -> CommandResult {
 }
 
 /// Hands the players, every dirty chunk and the level data to storage (in that order, like
-/// vanilla's `saveEverything`).
-fn save_everything(state: &mut ServerState) {
+/// vanilla's `saveEverything`). Also used by the panic recovery of the game loop.
+pub(crate) fn save_everything(state: &mut ServerState) {
     let mut connections: Vec<_> = state
         .players
         .values()

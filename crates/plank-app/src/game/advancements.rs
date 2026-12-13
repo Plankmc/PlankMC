@@ -85,6 +85,7 @@ impl PlayerAdvancements {
             return state;
         };
         let Ok(value) = serde_json::from_str::<Value>(json) else {
+            tracing::warn!("Ignoring an unreadable advancements file: it is not valid JSON");
             return state;
         };
         let Some(entries) = value.as_object() else {
@@ -98,6 +99,12 @@ impl PlayerAdvancements {
                 continue;
             };
             let Some(advancement) = manager.get(index) else {
+                continue;
+            };
+            // Vanilla's codec refuses anything but an object (a number or list is logged and
+            // skipped), so a damaged entry never counts as a started advancement.
+            let Some(raw) = raw.as_object() else {
+                tracing::warn!("Ignoring advancement progress for {id}: it is not an object");
                 continue;
             };
             let mut progress = Progress {
@@ -1438,6 +1445,21 @@ mod tests {
         let json = r#"{"minecraft:not/an_advancement":{"criteria":{}}}"#;
         let state = PlayerAdvancements::load(Some(json));
         assert!(state.progress.iter().all(Option::is_none));
+    }
+
+    #[test]
+    fn a_damaged_advancements_file_loads_as_no_progress() {
+        // Not JSON at all, and entries vanilla's codec refuses: a known advancement with a
+        // non-object progress is skipped, not counted as started.
+        for json in [
+            "not json",
+            "[]",
+            r#"{"minecraft:story/root": 7}"#,
+            r#"{"minecraft:story/root": []}"#,
+        ] {
+            let state = PlayerAdvancements::load(Some(json));
+            assert!(state.progress.iter().all(Option::is_none), "{json}");
+        }
     }
 
     #[test]
