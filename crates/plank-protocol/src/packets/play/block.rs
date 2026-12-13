@@ -540,6 +540,49 @@ pub struct Sound {
     pub seed: i64,
 }
 
+/// `minecraft:stop_sound`: stops the sounds a player is hearing. A flags byte says which of
+/// the two optional fields follow (bit 0: source, bit 1: sound).
+#[derive(Debug, Clone, PartialEq, Packet)]
+#[packet(id = cb::STOP_SOUND)]
+pub struct StopSound {
+    /// The source category to stop, every one when absent.
+    pub source: Option<VarInt>,
+    /// The sound to stop, every one when absent.
+    pub sound: Option<SoundEventRef>,
+}
+
+impl Encode for StopSound {
+    fn encode(&self, out: &mut Vec<u8>) -> Result<(), EncodeError> {
+        let mut flags = 0u8;
+        if self.source.is_some() {
+            flags |= 1;
+        }
+        if self.sound.is_some() {
+            flags |= 2;
+        }
+        flags.encode(out)?;
+        if let Some(source) = &self.source {
+            source.encode(out)?;
+        }
+        if let Some(sound) = &self.sound {
+            sound.encode(out)?;
+        }
+        Ok(())
+    }
+}
+
+impl Decode for StopSound {
+    fn decode(input: &mut &[u8]) -> Result<Self, DecodeError> {
+        let flags = u8::decode(input)?;
+        Ok(Self {
+            source: (flags & 1 != 0).then(|| VarInt::decode(input)).transpose()?,
+            sound: (flags & 2 != 0)
+                .then(|| SoundEventRef::decode(input))
+                .transpose()?,
+        })
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -559,6 +602,24 @@ mod tests {
         let bytes = enc(value);
         assert_eq!(&decode_exact::<T>(&bytes).unwrap(), value);
         bytes
+    }
+
+    #[test]
+    fn stop_sound_layout_and_round_trip() {
+        let packet = StopSound {
+            source: Some(VarInt(4)),
+            sound: Some(SoundEventRef::Registry(3)),
+        };
+        assert_eq!(round_trip(&packet), [3, 4, 4]);
+        assert_eq!(round_trip(&StopSound { source: None, sound: None }), [0]);
+        let direct = StopSound {
+            source: None,
+            sound: Some(SoundEventRef::Direct {
+                location: Identifier::minecraft("entity.pig.ambient").unwrap(),
+                fixed_range: Some(16.0),
+            }),
+        };
+        round_trip(&direct);
     }
 
     fn serverbound<T: Encode + Packet>(packet: &T) -> Serverbound {

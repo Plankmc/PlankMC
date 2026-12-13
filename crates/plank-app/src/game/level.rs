@@ -265,6 +265,7 @@ impl LevelState {
         LevelSave {
             portal_tickets: None,
             raids: None,
+            scoreboard: None,
             // The overworld holds the server's level data (M12: `derived_save_request` for
             // the other levels).
             level: LevelId::OVERWORLD,
@@ -290,6 +291,7 @@ impl LevelState {
         LevelSave {
             portal_tickets: None,
             raids: None,
+            scoreboard: None,
             level,
             game_time: self.game_time,
             clocks: Vec::new(),

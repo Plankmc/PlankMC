@@ -20,7 +20,7 @@ use plank_types::Identifier;
 use plank_types::ResolvableProfile;
 use plank_types::text::{
     ClickEvent, Content, DataSource, DialogRef, HoverEvent, NbtContent, NbtValue, ObjectContent,
-    ObjectInfo, TextColor, TextComponent, TranslationArg, uuid_from_ints, uuid_to_ints,
+    ObjectInfo, Style, TextColor, TextComponent, TranslationArg, uuid_from_ints, uuid_to_ints,
 };
 
 use crate::types::{BoundedString, Nbt};
@@ -278,29 +278,7 @@ fn to_compound(component: &TextComponent) -> Compound {
         entries.push(("extra", component_list(&component.extra)));
     }
     let style = &component.style;
-    if let Some(color) = style.color {
-        entries.push(("color", Tag::String(color.serialized())));
-    }
-    if let Some(shadow) = style.shadow_color {
-        entries.push(("shadow_color", Tag::Int(shadow)));
-    }
-    for (name, value) in style.flags() {
-        if let Some(value) = value {
-            entries.push((name, Tag::from(value)));
-        }
-    }
-    if let Some(event) = &style.click_event {
-        entries.push(("click_event", Tag::Compound(click_event_compound(event))));
-    }
-    if let Some(event) = &style.hover_event {
-        entries.push(("hover_event", Tag::Compound(hover_event_compound(event))));
-    }
-    if let Some(insertion) = &style.insertion {
-        entries.push(("insertion", Tag::String(insertion.clone())));
-    }
-    if let Some(font) = &style.font {
-        entries.push(("font", Tag::String(font.to_string())));
-    }
+    entries.extend(style_entries(style));
     paper_compound(entries)
 }
 
@@ -579,7 +557,13 @@ fn from_compound(compound: &Compound, depth: usize) -> Result<TextComponent, Dec
         Some(_) => return Err(invalid("extra")),
         None => {}
     }
-    let style = &mut component.style;
+    component.style = style_from_compound(compound, depth)?;
+    Ok(component)
+}
+
+/// The style fields of a component compound (vanilla's `Style.Serializer`).
+fn style_from_compound(compound: &Compound, depth: usize) -> Result<Style, DecodeError> {
+    let mut style = Style::default();
     if let Some(color) = compound.get("color") {
         style.color = Some(
             TextColor::parse(color.as_str().ok_or(invalid("color"))?).ok_or(invalid("color"))?,
@@ -611,7 +595,55 @@ fn from_compound(compound: &Compound, depth: usize) -> Result<TextComponent, Dec
     if compound.get("font").is_some() {
         style.font = Some(identifier_field(compound, "font")?);
     }
-    Ok(component)
+    Ok(style)
+}
+
+/// The NBT form of a bare style (`Style.Serializer` over NBT), as the number format's styled
+/// form writes it.
+pub fn style_to_nbt(style: &Style) -> Tag {
+    Tag::Compound(style_to_compound(style))
+}
+
+/// A style from its NBT form (see [`style_to_nbt`]).
+pub fn style_from_nbt(tag: &Tag) -> Result<Style, DecodeError> {
+    match tag {
+        Tag::Compound(compound) => style_from_compound(compound, 0),
+        _ => Err(invalid("style")),
+    }
+}
+
+/// The style fields in vanilla's codec order.
+fn style_entries(style: &Style) -> Vec<(&'static str, Tag)> {
+    let mut entries: Vec<(&'static str, Tag)> = Vec::new();
+    if let Some(color) = style.color {
+        entries.push(("color", Tag::String(color.serialized())));
+    }
+    if let Some(shadow) = style.shadow_color {
+        entries.push(("shadow_color", Tag::Int(shadow)));
+    }
+    for (name, value) in style.flags() {
+        if let Some(value) = value {
+            entries.push((name, Tag::from(value)));
+        }
+    }
+    if let Some(event) = &style.click_event {
+        entries.push(("click_event", Tag::Compound(click_event_compound(event))));
+    }
+    if let Some(event) = &style.hover_event {
+        entries.push(("hover_event", Tag::Compound(hover_event_compound(event))));
+    }
+    if let Some(insertion) = &style.insertion {
+        entries.push(("insertion", Tag::String(insertion.clone())));
+    }
+    if let Some(font) = &style.font {
+        entries.push(("font", Tag::String(font.to_string())));
+    }
+    entries
+}
+
+/// A bare style as a compound.
+fn style_to_compound(style: &Style) -> Compound {
+    paper_compound(style_entries(style))
 }
 
 /// `ExtraCodecs.ARGB_COLOR_CODEC`: an int, or four floats `[r, g, b, a]` in 0..=1.

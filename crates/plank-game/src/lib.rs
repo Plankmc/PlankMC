@@ -57,6 +57,7 @@ pub mod providers;
 pub mod rail;
 pub mod recipe;
 pub mod redstone;
+pub mod scoreboard;
 pub mod util;
 pub mod village;
 pub mod world;
