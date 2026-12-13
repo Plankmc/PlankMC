@@ -63,6 +63,7 @@ mod profile;
 mod resource;
 mod selector;
 mod simple;
+mod slot;
 mod suggest;
 pub mod world;
 
@@ -85,15 +86,19 @@ pub use message::{MessageArgument, MessagePart, ParsedMessage};
 pub use nbt_path::{CompoundTagArgument, NbtPath, NbtPathArgument, NbtTagArgument, is_too_deep};
 pub use profile::{GameProfileArgument, GameProfileTarget, unknown_player};
 pub use resource::{
-    BiomeArgument, BiomeOrTag, DimensionArgument, DimensionId, IdentifierArgument,
-    ResourceArgument, ResourceKeyArgument, ResourceRef,
+    BiomeArgument, BiomeOrTag, DimensionArgument, DimensionId, FeatureArgument, IdentifierArgument,
+    ResourceArgument, ResourceKeyArgument, ResourceOrTagKeyArgument, ResourceRef,
 };
 pub use selector::{
     Aabb, AdvancementCheck, EntitySelector, EntitySelectorParser, Order, SelectorPredicate,
     join_names, wrap_degrees,
 };
 pub use simple::{
-    EntityAnchorArgument, GameModeArgument, HeightmapTypeArgument, TimeArgument, UuidArgument,
+    EntityAnchorArgument, GameModeArgument, HeightmapTypeArgument, TemplateMirrorArgument,
+    TemplateRotationArgument, TimeArgument, UuidArgument,
+};
+pub use slot::{
+    LootModifierArgument, LootModifierValue, SlotSourceArgument, SlotSourceValue, slot_range,
 };
 pub use suggest::{matches_sub_str, suggest_resources, suggest_strings};
 pub use world::{CommandWorld, PlayerView};

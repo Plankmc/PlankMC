@@ -914,6 +914,14 @@ impl PlayerMenus {
         self.open.as_ref().unwrap_or(&self.inventory)
     }
 
+    /// `containerMenu`, mutably: the open menu, else window 0.
+    pub fn container_menu_mut(&mut self) -> &mut Menu {
+        match &mut self.open {
+            Some(menu) => menu,
+            None => &mut self.inventory,
+        }
+    }
+
     /// `nextContainerCounter`: 1..=100, cycling.
     pub fn next_container_id(&mut self) -> i32 {
         self.counter = self.counter % 100 + 1;

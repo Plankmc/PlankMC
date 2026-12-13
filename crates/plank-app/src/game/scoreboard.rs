@@ -157,7 +157,7 @@ pub(crate) fn team_packet(team: &Team, mode: TeamMode) -> SetPlayerTeam {
             see_friendly_invisibles: team.see_friendly_invisibles,
             nametag_visibility: team.nametag_visibility.name().to_owned(),
             collision_rule: team.collision_rule.name().to_owned(),
-            color: VarInt(i32::from(team.color.ordinal())),
+            color: Some(VarInt(i32::from(team.color.ordinal()))),
             prefix: team.prefix.clone(),
             suffix: team.suffix.clone(),
         }),

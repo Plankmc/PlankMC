@@ -189,6 +189,8 @@ pub(crate) struct Player {
     advancements: super::advancements::PlayerAdvancements,
     /// Advancement chat messages waiting for the game loop to broadcast them.
     advancement_messages: Vec<plank_types::TextComponent>,
+    /// The last packets sent to this player, for a join-loop report (`game::join_guard`).
+    recent_packets: super::join_guard::PacketRing,
 }
 
 impl Player {
@@ -322,7 +324,18 @@ impl Player {
                 spawn.advancements_json.as_deref(),
             ),
             advancement_messages: Vec::new(),
+            recent_packets: super::join_guard::PacketRing::default(),
         }
+    }
+
+    /// The last packets sent to this player, oldest first (`game::join_guard`).
+    pub(super) fn recent_packets(&self) -> &super::join_guard::PacketRing {
+        &self.recent_packets
+    }
+
+    /// When this session joined, in milliseconds since the Unix epoch (`Paper.LastLogin`).
+    pub(in crate::game) fn login_ms(&self) -> i64 {
+        self.login_ms
     }
 
     /// The warden spawn tracker (M11c2 SC).
@@ -862,7 +875,10 @@ impl Player {
     /// are logged and the player is disconnected rather than crashing the server.
     pub fn send<P: Packet + Encode>(&mut self, packet: &P) {
         match encode_packet(packet) {
-            Ok(bytes) => self.send_bytes(&Bytes::from(bytes)),
+            Ok(bytes) => {
+                self.recent_packets.record_named(P::ID, P::NAME);
+                self.send_bytes(&Bytes::from(bytes));
+            }
             Err(e) => {
                 warn!(
                     "failed to encode {} for {}: {e}",
@@ -879,6 +895,7 @@ impl Player {
         if self.disconnected {
             return;
         }
+        self.recent_packets.record_bytes(packet);
         if self.sink.send(Outbound::Packet(packet.clone())).is_err() {
             debug!(
                 "{} (connection {}): connection closed or too slow, removing",

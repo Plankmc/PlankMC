@@ -1,0 +1,440 @@
+//! The startup guard for worlds Plank cannot run as they are (v1.0: data packs).
+//!
+//! Before the console command reader starts, [`guard_before_start`] inspects the world
+//! read-only. When it uses data packs, Plank v1.0 refuses to run it (it would silently change
+//! or lose content) and offers to work on a numbered copy instead, keeping the original as
+//! the backup. The answer comes from `--world-copy`, then `plank.toml`'s
+//! `world-copy-on-incompatible`, then the console.
+//!
+//! The copy itself is [`plank_anvil::world_copy`]'s work; this module decides, asks, and
+//! rewrites `server.properties`' `level-name` before the world opens.
+
+use std::path::{Path, PathBuf};
+
+use anyhow::{Context, Result, anyhow};
+use plank_anvil::world_copy::{self, Incompatibility};
+use plank_config::{WorldCopyPolicy, set_property};
+use tracing::{info, warn};
+
+use crate::LaunchConfig;
+
+/// The `--world-copy` command-line value, which only accepts an explicit answer.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, clap::ValueEnum)]
+pub enum WorldCopyFlag {
+    /// Make the copy and start on it.
+    Yes,
+    /// Stop instead.
+    No,
+}
+
+impl From<WorldCopyFlag> for WorldCopyPolicy {
+    fn from(flag: WorldCopyFlag) -> Self {
+        match flag {
+            WorldCopyFlag::Yes => Self::Yes,
+            WorldCopyFlag::No => Self::No,
+        }
+    }
+}
+
+/// One answer from the console.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum PromptAnswer {
+    /// A line was typed (it may be empty).
+    Line(String),
+    /// No line could be read: end of input, or no interactive console.
+    NoInput,
+}
+
+/// The console question, injected so tests never read the process's stdin.
+pub trait WorldCopyPrompt {
+    /// Shows `message` and reads one answer.
+    fn ask(&mut self, message: &str) -> PromptAnswer;
+}
+
+/// The real console: a terminal waits for the operator, anything else reads one line if it is
+/// already there and otherwise acts as "no" instead of blocking forever (Docker without
+/// `-it`, systemd).
+#[derive(Debug, Default)]
+pub struct StdinPrompt;
+
+impl WorldCopyPrompt for StdinPrompt {
+    fn ask(&mut self, message: &str) -> PromptAnswer {
+        use std::io::{IsTerminal, Write};
+
+        let mut out = std::io::stdout();
+        let _ = writeln!(out, "{message}");
+        let _ = out.flush();
+        if std::io::stdin().is_terminal() {
+            return read_line();
+        }
+        // Not a terminal: do not block forever on a pipe nobody writes to. The reader may
+        // stay blocked after the timeout, which is fine because the caller then stops the
+        // process.
+        let (sender, receiver) = std::sync::mpsc::channel();
+        let spawned = std::thread::Builder::new()
+            .name("World copy prompt".to_owned())
+            .spawn(move || {
+                let _ = sender.send(read_line());
+            });
+        if spawned.is_err() {
+            return PromptAnswer::NoInput;
+        }
+        receiver
+            .recv_timeout(std::time::Duration::from_secs(1))
+            .unwrap_or(PromptAnswer::NoInput)
+    }
+}
+
+/// Reads one line from stdin.
+fn read_line() -> PromptAnswer {
+    let mut line = String::new();
+    match std::io::stdin().read_line(&mut line) {
+        Ok(0) | Err(_) => PromptAnswer::NoInput,
+        Ok(_) => PromptAnswer::Line(line),
+    }
+}
+
+/// The effective policy: the flag wins over `plank.toml`, which wins over asking.
+pub fn policy(flag: Option<WorldCopyFlag>, configured: WorldCopyPolicy) -> WorldCopyPolicy {
+    flag.map_or(configured, WorldCopyPolicy::from)
+}
+
+/// Runs the guard before the world opens and before the console reader starts.
+///
+/// A world that does not use data packs (including a world that does not exist yet) is left
+/// alone. Otherwise the policy decides: `yes` copies the world and points the configuration
+/// at the copy, `no` stops with an error, and `ask` puts the question to `prompt` (no input
+/// counts as `no`). Nothing in the original world is ever written.
+pub fn guard_before_start(
+    config: &mut LaunchConfig,
+    flag: Option<WorldCopyFlag>,
+    prompt: &mut dyn WorldCopyPrompt,
+) -> Result<()> {
+    let Some(reason) = world_copy::inspect(&config.world.dir)
+        .with_context(|| format!("checking {} for data packs", config.world.dir.display()))?
+    else {
+        return Ok(());
+    };
+    let packs = reason.packs().unwrap_or_default().join(", ");
+    warn!(
+        "The world \"{}\" uses data packs: {packs}",
+        config.world.level_name
+    );
+    warn!(
+        "Plank v1.0 does not support data packs; running this world would silently change or \
+         lose its content"
+    );
+
+    let (target, copy_name) = copy_target(&config.world.dir);
+    let new_level_name = renamed_level_name(&config.world.level_name, &copy_name);
+    let accepted = match policy(flag, config.plank.world_copy_on_incompatible) {
+        WorldCopyPolicy::Yes => true,
+        WorldCopyPolicy::No => false,
+        WorldCopyPolicy::Ask => match prompt.ask(&proposal(&copy_name)) {
+            PromptAnswer::Line(answer) if is_yes(&answer) => true,
+            PromptAnswer::Line(_) => false,
+            PromptAnswer::NoInput => return Err(stopping(&reason, config, true)),
+        },
+    };
+    if !accepted {
+        return Err(stopping(&reason, config, false));
+    }
+
+    world_copy::copy_world(&config.world.dir, &target, &reason)
+        .with_context(|| format!("copying the world to {}", target.display()))?;
+    if let Some(server_dir) = server_dir(config) {
+        let properties = server_dir.join("server.properties");
+        set_property(&properties, "level-name", &new_level_name)
+            .with_context(|| format!("updating {}", properties.display()))?;
+    }
+    info!(
+        "Starting on the copy \"{copy_name}\" without data packs; the original world \"{}\" is \
+         untouched",
+        config.world.level_name
+    );
+    config.world.level_name = new_level_name;
+    config.world.dir = target;
+    Ok(())
+}
+
+/// The question the operator answers.
+fn proposal(copy_name: &str) -> String {
+    format!(
+        "Create a copy named {copy_name} without data packs and start it? The original world is \
+         left untouched. [Y/N]"
+    )
+}
+
+/// Whether an answer means yes (`y` or `yes`, any case).
+fn is_yes(answer: &str) -> bool {
+    let answer = answer.trim();
+    answer.eq_ignore_ascii_case("y") || answer.eq_ignore_ascii_case("yes")
+}
+
+/// The error that stops the server, saying why and whether the non-interactive ways apply.
+fn stopping(reason: &Incompatibility, config: &LaunchConfig, no_input: bool) -> anyhow::Error {
+    let packs = reason.packs().unwrap_or_default().join(", ");
+    let mut text = format!(
+        "stopping the server: the world \"{}\" uses data packs ({packs}), which Plank v1.0 does \
+         not support; the world was not modified",
+        config.world.level_name
+    );
+    if no_input {
+        text.push_str(
+            " There was no answer to read. Accept without a terminal with --world-copy=yes, or \
+             set world-copy-on-incompatible = \"yes\" in plank.toml",
+        );
+    }
+    anyhow!(text)
+}
+
+/// The folder holding `server.properties`: the configured admin folder, else the world's
+/// parent.
+fn server_dir(config: &LaunchConfig) -> Option<PathBuf> {
+    config
+        .admin_dir
+        .clone()
+        .or_else(|| config.world.dir.parent().map(Path::to_path_buf))
+}
+
+/// The free copy name and path for the world: the level folder's name, numbered from v2, and
+/// no name taken by a legacy sibling dimension folder either.
+fn copy_target(world_dir: &Path) -> (PathBuf, String) {
+    let parent = world_dir.parent().unwrap_or_else(|| Path::new("."));
+    let base = world_dir.file_name().map_or_else(
+        || "world".to_owned(),
+        |name| name.to_string_lossy().into_owned(),
+    );
+    let exists = |name: &str| {
+        parent.join(name).exists()
+            || parent.join(format!("{name}_nether")).exists()
+            || parent.join(format!("{name}_the_end")).exists()
+    };
+    let name = world_copy::next_copy_name(&base, exists);
+    (parent.join(&name), name)
+}
+
+/// The `level-name` that points at the copy, keeping a folder prefix.
+fn renamed_level_name(level_name: &str, copy_name: &str) -> String {
+    let path = Path::new(level_name);
+    match path.parent() {
+        Some(parent) if !parent.as_os_str().is_empty() => {
+            parent.join(copy_name).to_string_lossy().into_owned()
+        }
+        _ => copy_name.to_owned(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::fs;
+
+    use plank_config::Properties;
+
+    use super::*;
+
+    struct FakePrompt {
+        answers: Vec<PromptAnswer>,
+        asked: Vec<String>,
+    }
+
+    impl FakePrompt {
+        fn new(answers: Vec<PromptAnswer>) -> Self {
+            Self {
+                answers,
+                asked: Vec::new(),
+            }
+        }
+    }
+
+    impl WorldCopyPrompt for FakePrompt {
+        fn ask(&mut self, message: &str) -> PromptAnswer {
+            self.asked.push(message.to_owned());
+            if self.answers.is_empty() {
+                PromptAnswer::NoInput
+            } else {
+                self.answers.remove(0)
+            }
+        }
+    }
+
+    fn config(dir: &Path) -> LaunchConfig {
+        let mut config = LaunchConfig::from_properties(
+            &plank_config::ServerProperties::from_properties(&Properties::default()).unwrap(),
+            None,
+            dir,
+        );
+        config.world.dir = dir.join("world");
+        config.world.level_name = "world".to_owned();
+        config.admin_dir = Some(dir.to_path_buf());
+        config
+    }
+
+    fn write_world(dir: &Path) {
+        fs::create_dir_all(dir.join("world/datapacks")).unwrap();
+        fs::write(dir.join("world/datapacks/pack.zip"), b"pack").unwrap();
+        fs::write(dir.join("world/region.mca"), b"region").unwrap();
+        fs::write(
+            dir.join("server.properties"),
+            "level-name=world\nmotd=Hello\n",
+        )
+        .unwrap();
+    }
+
+    fn snapshot(root: &Path) -> Vec<(PathBuf, Vec<u8>)> {
+        fn walk(dir: &Path, out: &mut Vec<(PathBuf, Vec<u8>)>) {
+            let mut entries: Vec<_> = fs::read_dir(dir)
+                .unwrap()
+                .map(|entry| entry.unwrap().path())
+                .collect();
+            entries.sort();
+            for path in entries {
+                if path.is_dir() {
+                    walk(&path, out);
+                } else {
+                    out.push((path.clone(), fs::read(&path).unwrap()));
+                }
+            }
+        }
+        let mut out = Vec::new();
+        walk(root, &mut out);
+        out
+    }
+
+    #[test]
+    fn the_flag_wins_over_the_config_then_ask() {
+        for configured in [
+            WorldCopyPolicy::Ask,
+            WorldCopyPolicy::Yes,
+            WorldCopyPolicy::No,
+        ] {
+            assert_eq!(
+                policy(Some(WorldCopyFlag::Yes), configured),
+                WorldCopyPolicy::Yes
+            );
+            assert_eq!(
+                policy(Some(WorldCopyFlag::No), configured),
+                WorldCopyPolicy::No
+            );
+            assert_eq!(policy(None, configured), configured);
+        }
+    }
+
+    #[test]
+    fn a_fresh_world_is_not_asked_about() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut config = config(dir.path());
+        let mut prompt = FakePrompt::new(vec![]);
+        guard_before_start(&mut config, None, &mut prompt).unwrap();
+        assert!(prompt.asked.is_empty());
+        assert!(!dir.path().join("world").exists());
+    }
+
+    #[test]
+    fn yes_copies_the_world_and_points_at_it() {
+        let dir = tempfile::tempdir().unwrap();
+        write_world(dir.path());
+        let original = snapshot(&dir.path().join("world"));
+        let mut config = config(dir.path());
+        let mut prompt = FakePrompt::new(vec![]);
+        guard_before_start(&mut config, Some(WorldCopyFlag::Yes), &mut prompt).unwrap();
+        assert!(prompt.asked.is_empty());
+        // The original is untouched and the copy has no data packs.
+        assert_eq!(snapshot(&dir.path().join("world")), original);
+        assert_eq!(
+            fs::read_dir(dir.path().join("world_v2/datapacks"))
+                .unwrap()
+                .count(),
+            0
+        );
+        // The configuration and server.properties point at the copy.
+        assert_eq!(config.world.dir, dir.path().join("world_v2"));
+        assert_eq!(config.world.level_name, "world_v2");
+        let props =
+            Properties::parse(&fs::read_to_string(dir.path().join("server.properties")).unwrap());
+        assert_eq!(props.get("level-name"), Some("world_v2"));
+        assert_eq!(props.get("motd"), Some("Hello"));
+    }
+
+    #[test]
+    fn a_yes_answer_copies_and_no_other_answer_stops() {
+        for answer in ["y", "Y", "yes", " YES "] {
+            let dir = tempfile::tempdir().unwrap();
+            write_world(dir.path());
+            let mut config = config(dir.path());
+            let mut prompt = FakePrompt::new(vec![PromptAnswer::Line(answer.to_owned())]);
+            guard_before_start(&mut config, None, &mut prompt).unwrap();
+            assert!(dir.path().join("world_v2").is_dir(), "{answer}");
+        }
+        for answer in ["n", "no", "", "maybe"] {
+            let dir = tempfile::tempdir().unwrap();
+            write_world(dir.path());
+            let before = snapshot(dir.path());
+            let mut config = config(dir.path());
+            let mut prompt = FakePrompt::new(vec![PromptAnswer::Line(answer.to_owned())]);
+            let error = guard_before_start(&mut config, None, &mut prompt).unwrap_err();
+            assert!(error.to_string().contains("does not support"), "{error}");
+            assert_eq!(snapshot(dir.path()), before, "{answer:?}");
+        }
+    }
+
+    #[test]
+    fn no_input_stops_with_the_non_interactive_ways() {
+        let dir = tempfile::tempdir().unwrap();
+        write_world(dir.path());
+        let before = snapshot(dir.path());
+        let mut config = config(dir.path());
+        let mut prompt = FakePrompt::new(vec![]);
+        let error = guard_before_start(&mut config, None, &mut prompt).unwrap_err();
+        let text = error.to_string();
+        assert!(text.contains("--world-copy=yes"), "{text}");
+        assert!(text.contains("world-copy-on-incompatible"), "{text}");
+        assert_eq!(snapshot(dir.path()), before);
+        // The question was shown once, and it proposes the numbered copy.
+        assert_eq!(prompt.asked.len(), 1);
+        assert!(prompt.asked[0].contains("world_v2"), "{:?}", prompt.asked);
+        assert!(prompt.asked[0].contains("[Y/N]"), "{:?}", prompt.asked);
+    }
+
+    #[test]
+    fn the_config_answers_when_the_flag_does_not() {
+        let dir = tempfile::tempdir().unwrap();
+        write_world(dir.path());
+        let mut config = config(dir.path());
+        config.plank.world_copy_on_incompatible = WorldCopyPolicy::No;
+        let mut prompt = FakePrompt::new(vec![PromptAnswer::Line("y".to_owned())]);
+        assert!(guard_before_start(&mut config, None, &mut prompt).is_err());
+        // The flag overrides the config.
+        guard_before_start(&mut config, Some(WorldCopyFlag::Yes), &mut prompt).unwrap();
+        assert!(dir.path().join("world_v2").is_dir());
+    }
+
+    #[test]
+    fn names_keep_counting_and_skip_taken_ones() {
+        let dir = tempfile::tempdir().unwrap();
+        write_world(dir.path());
+        fs::create_dir(dir.path().join("world_v2")).unwrap();
+        fs::create_dir(dir.path().join("world_v3")).unwrap();
+        let (target, name) = copy_target(&dir.path().join("world"));
+        assert_eq!(name, "world_v4");
+        assert_eq!(target, dir.path().join("world_v4"));
+        // A sibling dimension folder also reserves the name.
+        fs::remove_dir(dir.path().join("world_v2")).unwrap();
+        fs::create_dir(dir.path().join("world_v2_nether")).unwrap();
+        let (_, name) = copy_target(&dir.path().join("world"));
+        assert_eq!(name, "world_v4");
+    }
+
+    #[test]
+    fn level_name_prefixes_are_kept() {
+        assert_eq!(renamed_level_name("world", "world_v2"), "world_v2");
+        assert_eq!(
+            renamed_level_name("saves/world", "world_v2"),
+            "saves/world_v2"
+        );
+        // The original world_v2 counts as v2 and the copy is v3.
+        let dir = tempfile::tempdir().unwrap();
+        fs::create_dir_all(dir.path().join("world_v2")).unwrap();
+        assert_eq!(copy_target(&dir.path().join("world_v2")).1, "world_v3");
+    }
+}

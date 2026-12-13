@@ -393,6 +393,21 @@ pub fn decode_entity_table(value: &Value, predicates: &Map<String, Value>) -> Re
     decode_table_of(value, predicates, ty)
 }
 
+/// Decodes one standalone loot function: the body of an item modifier (`/item ... with` and
+/// `/item ... modifier`, or a file of the `minecraft:item_modifier` registry).
+///
+/// # Errors
+///
+/// When the value is not a function this engine knows.
+pub fn decode_function(value: &Value) -> Result<Function> {
+    let predicates = Map::new();
+    Decoder {
+        predicates: &predicates,
+        lenient: true,
+    }
+    .function(value)
+}
+
 fn decode_table_of(
     value: &Value,
     predicates: &Map<String, Value>,
@@ -745,7 +760,7 @@ impl Decoder<'_> {
             "minecraft:set_count" => (
                 FunctionKind::SetCount {
                     count: int_provider(object.get("count").ok_or("set_count without count")?)?,
-                    add: object.get("add").and_then(Value::as_bool).unwrap_or(false),
+                    add: bool_of(object.get("add")).unwrap_or(false),
                 },
                 &["count", "add"],
             ),
@@ -853,10 +868,7 @@ impl Decoder<'_> {
                             IdSet::Ids(ids) => ids,
                         }),
                     },
-                    only_compatible: object
-                        .get("only_compatible")
-                        .and_then(Value::as_bool)
-                        .unwrap_or(true),
+                    only_compatible: bool_of(object.get("only_compatible")).unwrap_or(true),
                 },
                 &[
                     "options",
@@ -875,7 +887,7 @@ impl Decoder<'_> {
                     damage: float_provider(
                         object.get("damage").ok_or("set_damage without damage")?,
                     )?,
-                    add: object.get("add").and_then(Value::as_bool).unwrap_or(false),
+                    add: bool_of(object.get("add")).unwrap_or(false),
                 },
                 &["damage", "add"],
             ),
@@ -918,7 +930,7 @@ impl Decoder<'_> {
                 (
                     FunctionKind::SetEnchantments {
                         enchantments,
-                        add: object.get("add").and_then(Value::as_bool).unwrap_or(false),
+                        add: bool_of(object.get("add")).unwrap_or(false),
                     },
                     &["enchantments", "add"],
                 )
@@ -963,6 +975,16 @@ fn arr<'v>(value: &'v Value, what: &str) -> Result<&'v Vec<Value>> {
     value
         .as_array()
         .ok_or_else(|| format!("{what}: expected a list"))
+}
+
+/// A boolean field: JSON `true`/`false`, or a number that is non-zero (SNBT bytes decode as
+/// numbers, so an inline modifier's `add:1b` reads as a boolean too).
+fn bool_of(value: Option<&Value>) -> Option<bool> {
+    match value? {
+        Value::Bool(value) => Some(*value),
+        Value::Number(number) => number.as_i64().map(|value| value != 0),
+        _ => None,
+    }
 }
 
 fn string<'v>(value: Option<&'v Value>, what: &str) -> Result<&'v str> {
@@ -1852,4 +1874,24 @@ fn damage_source_predicate_with(value: &Value, lenient: bool) -> Result<DamageSo
 /// Decodes a holder set of `registry` (`#tag`, one id or a list).
 pub fn decode_id_set(value: &Value, registry: &str) -> Result<IdSet> {
     id_set(value, registry)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn standalone_functions_decode_like_table_modifiers() {
+        let value = serde_json::json!({
+            "type": "minecraft:set_count",
+            "count": {"type": "minecraft:uniform", "min": 1, "max": 3},
+            "add": 1,
+        });
+        let function = decode_function(&value).unwrap();
+        assert!(matches!(
+            function.kind,
+            FunctionKind::SetCount { add: true, .. }
+        ));
+        assert!(decode_function(&serde_json::json!({"type": "minecraft:nope"})).is_err());
+    }
 }

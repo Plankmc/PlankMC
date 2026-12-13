@@ -34,6 +34,7 @@ impl PlayerStats {
             return Self::default();
         };
         let Ok(value) = serde_json::from_str::<Value>(json) else {
+            tracing::warn!("Ignoring an unreadable statistics file: it is not valid JSON");
             return Self::default();
         };
         let mut stats = Self::default();

@@ -1629,11 +1629,7 @@ fn measure(
         let bot = runtime.block_on(BenchBot::join(addr, &name))?;
         let control = Arc::new(BotControl::default());
         let (length, speed) = scenario.walk.unwrap_or((0.0, 0.0));
-        let walk = Walk {
-            start: *stand,
-            length,
-            speed,
-        };
+        let walk = Walk::along_x(*stand, length, speed);
         handles.push(runtime.spawn(bot.run(walk, Arc::clone(&control))));
         controls.push(control);
         for command in [

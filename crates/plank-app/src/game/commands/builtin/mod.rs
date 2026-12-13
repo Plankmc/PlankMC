@@ -42,6 +42,7 @@ mod place;
 mod plank;
 mod recipe;
 mod save_all;
+pub(crate) use save_all::save_everything;
 mod save_off;
 mod save_on;
 mod say;

@@ -7,8 +7,8 @@ use std::time::{Duration, Instant};
 use bytes::Bytes;
 use plank_data::version;
 use plank_ports::{
-    AuthOutcome, AuthenticatedProfile, ConnectionId, ForwardedPlayer, JoinRequest, LoginAttempt,
-    LoginDecision, Outbound, SessionQuery, SpawnGate, SpawnRequest,
+    AuthOutcome, AuthenticatedProfile, ConnectionId, ForwardedPlayer, GameGateway, JoinRequest,
+    LoginAttempt, LoginDecision, Outbound, SessionQuery, SpawnGate, SpawnRequest,
 };
 use plank_protocol::crypto::{self, Cfb8};
 use plank_protocol::frame::{FrameDecoder, FrameEncoder, FrameError, split_packet_id};
@@ -17,7 +17,9 @@ use plank_protocol::packets::handshake::{Intent, Intention};
 use plank_protocol::packets::{login, play, status};
 use plank_protocol::text::JsonText;
 use plank_protocol::types::{BoundedRawBytes, BoundedString, ByteArray, VarInt};
-use plank_protocol::{DecodeError, Encode, EncodeError, Packet, decode_exact, encode_packet};
+use plank_protocol::{
+    DecodeError, Encode, EncodeError, Packet, State, decode_exact, encode_packet,
+};
 use plank_types::{GameProfile, Identifier, TextComponent};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpStream;
@@ -28,6 +30,7 @@ use tracing::{debug, info, trace, warn};
 use crate::Shared;
 use crate::login as login_flow;
 use crate::sink::{QUEUE_CAPACITY, QueueSink};
+use crate::tap;
 
 /// Vanilla's `ReadTimeoutHandler(30)`.
 const READ_TIMEOUT: Duration = Duration::from_secs(30);
@@ -92,6 +95,8 @@ struct Conn {
     cipher: Option<CipherPair>,
     /// Absolute login deadline; no login read may wait past it.
     deadline: Option<TokioInstant>,
+    /// The connection state, for the packet tap.
+    state: State,
 }
 
 impl Conn {
@@ -105,6 +110,7 @@ impl Conn {
             read_buf: vec![0; 16 * 1024],
             cipher: None,
             deadline: None,
+            state: State::Handshake,
         }
     }
 
@@ -159,6 +165,7 @@ impl Conn {
     }
 
     async fn send_raw(&mut self, packet: &[u8]) -> Result<()> {
+        tap::record(self.state, packet);
         let mut frame = Vec::with_capacity(packet.len() + 5);
         self.encoder.encode(packet, &mut frame)?;
         if let Some(cipher) = &mut self.cipher {
@@ -214,6 +221,7 @@ pub(crate) async fn handle(
     match intention.intent {
         Intent::Status => {
             conn.set_deadline(None);
+            conn.state = State::Status;
             status_phase(&mut conn, &shared).await
         }
         Intent::Login | Intent::Transfer => {
@@ -231,6 +239,7 @@ pub(crate) async fn handle(
                 return login_disconnect(&mut conn, login_flow::transfers_disabled()).await;
             }
             // The address is the forwarded one behind a proxy (design D13).
+            conn.state = State::Login;
             let (profile, address) =
                 login_phase(&mut conn, &shared, peer, &intention.host.0, deadline).await?;
             conn.set_deadline(None);
@@ -239,6 +248,7 @@ pub(crate) async fn handle(
                 profile: &profile,
                 address,
             };
+            conn.state = State::Configuration;
             let client_info = configuration_phase(&mut conn, &shared, spawn).await?;
             play_phase(id, conn, &shared, profile, client_info, address).await
         }
@@ -759,6 +769,20 @@ async fn config_disconnect<T>(conn: &mut Conn, reason: TextComponent) -> Result<
 // Play
 // =============================================================================================
 
+/// Tells the game a connection is gone on every exit, including a panic in the reader task:
+/// the game then runs the quit path, which saves the player. Without it a panicking task would
+/// leave the player in the level forever (its sink is only dropped when the game removes it).
+struct LeaveOnDrop {
+    game: Arc<dyn GameGateway>,
+    connection: ConnectionId,
+}
+
+impl Drop for LeaveOnDrop {
+    fn drop(&mut self) {
+        self.game.leave(self.connection);
+    }
+}
+
 async fn play_phase(
     id: ConnectionId,
     conn: Conn,
@@ -783,6 +807,11 @@ async fn play_phase(
 
     let (tx, rx) = flume::bounded(QUEUE_CAPACITY);
     let name = profile.name.clone();
+    // Also on a panic: the quit path must run to save the player.
+    let leave = LeaveOnDrop {
+        game: Arc::clone(&shared.ports.game),
+        connection: id,
+    };
     shared.ports.game.join(JoinRequest {
         connection: id,
         profile,
@@ -815,8 +844,9 @@ async fn play_phase(
     .await;
 
     debug!("{name} ({id}) reader finished: {result:?}");
-    shared.ports.game.leave(id);
-    // The game drops the sink when it removes the player, which ends the writer.
+    // Tell the game now: it drops the sink when it removes the player, which ends the writer
+    // waited for below. On a panic the guard still runs while unwinding.
+    drop(leave);
     let _ = writer_task.await;
     result
 }
@@ -831,7 +861,10 @@ async fn write_loop(
     while let Ok(message) = rx.recv_async().await {
         let is_flush = message == Outbound::Flush;
         let result = match message {
-            Outbound::Packet(packet) => encode_into(&encoder, &packet, &mut buffer),
+            Outbound::Packet(packet) => {
+                tap::record(State::Play, &packet);
+                encode_into(&encoder, &packet, &mut buffer)
+            }
             Outbound::Flush => Ok(()),
             Outbound::Close => {
                 let _ = flush_writer(&mut writer, &mut buffer, &mut cipher).await;
@@ -900,6 +933,33 @@ mod tests {
             .encode(&[0x00, 0x00], &mut frame)
             .expect("frame");
         frame
+    }
+
+    /// Records the connections the game is told to leave.
+    #[derive(Default)]
+    struct LeaveRecorder(std::sync::Mutex<Vec<ConnectionId>>);
+
+    impl GameGateway for LeaveRecorder {
+        fn join(&self, _request: JoinRequest) {}
+        fn packet(&self, _connection: ConnectionId, _packet: play::Serverbound) {}
+        fn leave(&self, connection: ConnectionId) {
+            self.0.lock().unwrap().push(connection);
+        }
+    }
+
+    #[test]
+    fn the_leave_guard_reports_the_connection_while_unwinding() {
+        let recorder = std::sync::Arc::new(LeaveRecorder::default());
+        let game: std::sync::Arc<dyn GameGateway> = recorder.clone();
+        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let _leave = LeaveOnDrop {
+                game,
+                connection: 7,
+            };
+            panic!("reader panic");
+        }));
+        assert!(result.is_err());
+        assert_eq!(*recorder.0.lock().unwrap(), vec![7]);
     }
 
     #[tokio::test]
