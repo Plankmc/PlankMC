@@ -24,13 +24,13 @@ pub fn dump(version: &str) -> Result<()> {
     let features = read_map(&worldgen.join("feature.json"))?;
     let pools = read_map(&worldgen.join("template_pool.json"))?;
     let structures = read_map(&worldgen.join("structure.json"))?;
-    let refs = refs(&features);
+    let feature_refs = refs(&features);
     let pool_refs = refs(&pools);
     let structure_refs = refs(&structures);
 
     let assets = plank_mojang::Assets::ensure(game, &util::cache_dir("mojang")?)?;
     let templates = assets.templates(&plank_mojang::TemplateSelection {
-        features: &refs,
+        features: &feature_refs,
         template_pools: &pool_refs,
         structures: &structure_refs,
     })?;
