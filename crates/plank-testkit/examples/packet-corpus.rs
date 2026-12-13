@@ -13,6 +13,10 @@
 //! The output directory is `$PLANK_PACKET_TAP` (default `target/packet-tap`).
 
 #[cfg(feature = "packet-tap")]
+#[allow(
+    clippy::print_stderr,
+    reason = "a corpus generator reports what it wrote"
+)]
 mod corpus {
     use anyhow::Result;
     use plank_net::tap::FrameWriter;
@@ -479,14 +483,12 @@ mod corpus {
     }
 }
 
+#[cfg(feature = "packet-tap")]
 fn main() -> anyhow::Result<()> {
-    #[cfg(feature = "packet-tap")]
-    {
-        return corpus::run();
-    }
-    #[cfg(not(feature = "packet-tap"))]
-    {
-        eprintln!("packet corpus: run with --features packet-tap");
-        Ok(())
-    }
+    corpus::run()
+}
+
+#[cfg(not(feature = "packet-tap"))]
+fn main() -> anyhow::Result<()> {
+    anyhow::bail!("packet corpus: run with --features packet-tap")
 }
