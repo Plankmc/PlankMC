@@ -84,6 +84,7 @@ fn check(seed: i64, expected: &[(&str, usize, u64)], rings: &[(i32, i32)]) {
 #[test]
 #[ignore = "writes a full placement trace for a manual diff against the oracle"]
 fn placement_trace() {
+    plank_mojang::testing::install_templates().expect("official server jar");
     let seed = std::env::var("PLANK_PLACEMENT_SEED").map_or(0, |seed| seed.parse().unwrap());
     let radius = std::env::var("PLANK_PLACEMENT_RADIUS").map_or(256, |r| r.parse().unwrap());
     let out = std::env::var("PLANK_PLACEMENT_OUT").unwrap();
@@ -99,6 +100,7 @@ fn placement_trace() {
 
 #[test]
 fn seed_0_matches_the_oracle() {
+    plank_mojang::testing::install_templates().expect("official server jar");
     check(
         0,
         &[
@@ -127,6 +129,7 @@ fn seed_0_matches_the_oracle() {
 
 #[test]
 fn seed_1234567_matches_the_oracle() {
+    plank_mojang::testing::install_templates().expect("official server jar");
     check(
         1_234_567,
         &[

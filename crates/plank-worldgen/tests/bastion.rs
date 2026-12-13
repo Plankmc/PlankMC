@@ -341,6 +341,7 @@ fn parse_chunk(line: &str) -> ChunkPos {
 
 #[test]
 fn starts_match_the_oracle() {
+    plank_mojang::testing::install_templates().expect("official server jar");
     let mut failures = Vec::new();
     for seed in [0, 1_234_567] {
         let generator = nether_generator(seed);
@@ -370,6 +371,7 @@ fn starts_match_the_oracle() {
 /// there is found.
 #[test]
 fn only_the_oracle_starts_exist_near_the_origin() {
+    plank_mojang::testing::install_templates().expect("official server jar");
     const RADIUS: i32 = 128;
     for seed in [0, 1_234_567] {
         let generator = nether_generator(seed);
@@ -589,6 +591,7 @@ fn check(case: &Case) {
 
 #[test]
 fn decorated_bastions_match_the_official_server() {
+    plank_mojang::testing::install_templates().expect("official server jar");
     for case in CASES {
         check(case);
     }

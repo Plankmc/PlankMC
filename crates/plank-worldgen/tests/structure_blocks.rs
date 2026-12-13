@@ -118,6 +118,7 @@ fn check(expected: &Expected) {
 
 #[test]
 fn desert_pyramid_matches_the_official_server() {
+    plank_mojang::testing::install_templates().expect("official server jar");
     check(&Expected {
         seed: 0,
         chunk: (0, -188),
@@ -167,6 +168,7 @@ fn desert_pyramid_matches_the_official_server() {
 
 #[test]
 fn jungle_temple_matches_the_official_server() {
+    plank_mojang::testing::install_templates().expect("official server jar");
     check(&Expected {
         seed: 0,
         chunk: (8, 69),
@@ -193,6 +195,7 @@ fn jungle_temple_matches_the_official_server() {
 
 #[test]
 fn stronghold_matches_the_official_server() {
+    plank_mojang::testing::install_templates().expect("official server jar");
     check(&Expected {
         seed: 0,
         chunk: (-87, 71),
@@ -263,6 +266,7 @@ fn stronghold_matches_the_official_server() {
 
 #[test]
 fn ocean_monument_matches_the_official_server() {
+    plank_mojang::testing::install_templates().expect("official server jar");
     check(&Expected {
         seed: 1_234_567,
         chunk: (-21, 13),
@@ -347,6 +351,7 @@ fn ocean_monument_matches_the_official_server() {
 
 #[test]
 fn mineshaft_matches_the_official_server() {
+    plank_mojang::testing::install_templates().expect("official server jar");
     check(&Expected {
         seed: 1_234_567,
         chunk: (-4, 1),

@@ -366,12 +366,14 @@ fn check(seed: i64) -> Vec<String> {
 
 #[test]
 fn seed_0_structure_entities_match_the_official_server() {
+    plank_mojang::testing::install_templates().expect("official server jar");
     let failures = check(0);
     assert!(failures.is_empty(), "{}", failures.join("\n"));
 }
 
 #[test]
 fn seed_1234567_structure_entities_match_the_official_server() {
+    plank_mojang::testing::install_templates().expect("official server jar");
     let failures = check(1_234_567);
     assert!(failures.is_empty(), "{}", failures.join("\n"));
 }

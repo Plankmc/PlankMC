@@ -45,6 +45,7 @@ fn count(chunk: &Chunk, state: u16) -> usize {
 
 #[test]
 fn nether_chunks_generate_below_the_noise_ceiling() {
+    plank_mojang::testing::install_templates().expect("official server jar");
     let spec = GeneratorSpec::nether().unwrap();
     let dimension = spec.dimension;
     assert_eq!((dimension.min_y, dimension.height), (0, 256));
@@ -73,6 +74,7 @@ fn nether_chunks_generate_below_the_noise_ceiling() {
 
 #[test]
 fn end_chunks_generate_with_end_biomes() {
+    plank_mojang::testing::install_templates().expect("official server jar");
     let spec = GeneratorSpec::end().unwrap();
     let dimension = spec.dimension;
     let generator = NoiseChunkGenerator::new(SEED, spec).unwrap();
@@ -95,6 +97,7 @@ fn end_chunks_generate_with_end_biomes() {
 
 #[test]
 fn fixed_biome_source_fills_one_biome() {
+    plank_mojang::testing::install_templates().expect("official server jar");
     let plains = biome_id("minecraft:plains").unwrap();
     let spec = GeneratorSpec::new(
         "minecraft:overworld",
@@ -114,6 +117,7 @@ fn fixed_biome_source_fills_one_biome() {
 
 #[test]
 fn unknown_specs_are_errors() {
+    plank_mojang::testing::install_templates().expect("official server jar");
     assert!(BiomeSource::fixed("minecraft:not_a_biome").is_err());
     assert!(BiomeSource::multi_noise("minecraft:the_end").is_err());
     assert!(

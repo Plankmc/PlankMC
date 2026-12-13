@@ -460,6 +460,7 @@ fn parse_chunk(line: &str) -> ChunkPos {
 
 #[test]
 fn starts_match_the_oracle() {
+    plank_mojang::testing::install_templates().expect("official server jar");
     for seed in [0, 1_234_567] {
         let generator = nether_generator(seed);
         let mut failures = Vec::new();
@@ -479,6 +480,7 @@ fn starts_match_the_oracle() {
 /// (Hits that draw the bastion first hold a fortress only when the bastion is invalid there.)
 #[test]
 fn fortress_first_hits_hold_oracle_starts() {
+    plank_mojang::testing::install_templates().expect("official server jar");
     const RADIUS: i32 = 128;
     for seed in [0, 1_234_567] {
         let generator = nether_generator(seed);
@@ -686,6 +688,7 @@ actual   {block_entities:?}"
 
 #[test]
 fn decorated_fortresses_match_the_official_server() {
+    plank_mojang::testing::install_templates().expect("official server jar");
     let failures: Vec<String> = CASES.iter().flat_map(check).collect();
     assert!(failures.is_empty(), "{}", failures.join("\n"));
 }

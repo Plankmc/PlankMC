@@ -174,6 +174,7 @@ const NAMED_SEED: i64 = 1_234_567;
 
 #[test]
 fn end_density_points_match_vanilla_26_3() {
+    plank_mojang::testing::install_templates().expect("official server jar");
     for &(seed, x, y, z, density_bits, surface_bits) in DENSITY {
         let settings = DensityCompiler::new(seed)
             .compile_settings("minecraft:end")
@@ -239,6 +240,7 @@ fn biome_hash(chunk: &Chunk) -> i64 {
 
 #[test]
 fn end_biome_chunks_match_vanilla_26_3() {
+    plank_mojang::testing::install_templates().expect("official server jar");
     let end = dimension_type("minecraft:the_end").unwrap();
     let names = registry::synced_registry("minecraft:worldgen/biome").unwrap();
     let source = BiomeSource::the_end().unwrap();
@@ -266,6 +268,7 @@ fn end_biome_chunks_match_vanilla_26_3() {
 
 #[test]
 fn end_surface_chunks_match_vanilla_26_3() {
+    plank_mojang::testing::install_templates().expect("official server jar");
     let end = dimension_type("minecraft:the_end").unwrap();
     let end_stone = blocks::default_state("minecraft:end_stone").unwrap();
     let source = BiomeSource::the_end().unwrap();
@@ -587,6 +590,7 @@ const DECORATED: &[Decorated] = &[
 
 #[test]
 fn end_decorated_chunks_match_vanilla_26_3() {
+    plank_mojang::testing::install_templates().expect("official server jar");
     use plank_world::HeightmapKind;
     use plank_worldgen::feature::level::mix;
     use plank_worldgen::pipeline::{

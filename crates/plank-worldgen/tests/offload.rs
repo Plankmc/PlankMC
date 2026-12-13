@@ -14,6 +14,7 @@ const SEED: i64 = 1_234_567_890;
 
 #[test]
 fn concurrent_terrain_builds_give_the_single_thread_chunks() {
+    plank_mojang::testing::install_templates().expect("official server jar");
     let dimension = dimension_type("minecraft:overworld").unwrap();
     let positions = [
         ChunkPos::new(0, 0),
@@ -50,6 +51,7 @@ fn concurrent_terrain_builds_give_the_single_thread_chunks() {
 
 #[test]
 fn prepared_then_generated_equals_generated_alone_for_terrain_only_chunks() {
+    plank_mojang::testing::install_templates().expect("official server jar");
     let dimension = dimension_type("minecraft:overworld").unwrap();
     let positions = [
         ChunkPos::new(-1, 0),

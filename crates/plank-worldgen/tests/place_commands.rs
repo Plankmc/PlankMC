@@ -109,6 +109,7 @@ fn generator() -> NoiseChunkGenerator {
 
 #[test]
 fn places_a_template_with_rotation_and_integrity() {
+    plank_mojang::testing::install_templates().expect("official server jar");
     let generator = generator();
     let mut level = TestPlace::new();
     let placed = generator.place_template(
@@ -128,6 +129,7 @@ fn places_a_template_with_rotation_and_integrity() {
 
 #[test]
 fn places_a_jigsaw_structure() {
+    plank_mojang::testing::install_templates().expect("official server jar");
     let generator = generator();
     let mut level = TestPlace::new();
     let placed = generator.place_jigsaw_at(
@@ -143,6 +145,7 @@ fn places_a_jigsaw_structure() {
 
 #[test]
 fn places_a_structure_found_by_locate() {
+    plank_mojang::testing::install_templates().expect("official server jar");
     let generator = generator();
     let id = plank_types::Identifier::minecraft("mineshaft").unwrap();
     let Some((pos, _)) =
