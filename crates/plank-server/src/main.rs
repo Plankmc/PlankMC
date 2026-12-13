@@ -9,6 +9,7 @@ use std::sync::{Arc, Mutex};
 use anyhow::Result;
 use clap::Parser;
 use plank_app::ConsoleInput;
+use plank_server::world_copy::{self, StdinPrompt, WorldCopyFlag};
 use plank_server::{LaunchConfig, launch_cancellable, logging};
 use tracing::{error, info};
 
@@ -22,6 +23,11 @@ struct Args {
     /// Override `server-port`.
     #[arg(long)]
     port: Option<u16>,
+    /// What to do when the world needs a copy before it can run (v1.0: it uses data packs):
+    /// `yes` copies it and starts on the copy, `no` stops. Overrides `plank.toml`; without it
+    /// the console asks, and a non-interactive start acts as `no`.
+    #[arg(long, value_name = "yes|no")]
+    world_copy: Option<WorldCopyFlag>,
     /// Accepted for compatibility with Paper start scripts; Plank never opens a GUI.
     #[arg(long)]
     nogui: bool,
@@ -41,6 +47,13 @@ fn main() -> Result<()> {
     };
     if let Some(port) = args.port {
         config.net.bind.set_port(port);
+    }
+
+    // Before the console reader starts (it would compete for stdin): refuse a world
+    // Plank cannot run, and offer to work on a numbered copy instead.
+    if let Err(e) = world_copy::guard_before_start(&mut config, args.world_copy, &mut StdinPrompt) {
+        error!("{e:#}");
+        return Err(e);
     }
 
     // The stop handlers are installed before the world is opened, so Ctrl-C or `stop` during

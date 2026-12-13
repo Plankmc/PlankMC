@@ -541,14 +541,15 @@ pub struct Sound {
 }
 
 /// `minecraft:stop_sound`: stops the sounds a player is hearing. A flags byte says which of
-/// the two optional fields follow (bit 0: source, bit 1: sound).
+/// the two optional fields follow (bit 0: source, bit 1: sound). The sound is a plain
+/// identifier, not a sound-event holder.
 #[derive(Debug, Clone, PartialEq, Packet)]
 #[packet(id = cb::STOP_SOUND)]
 pub struct StopSound {
     /// The source category to stop, every one when absent.
     pub source: Option<VarInt>,
     /// The sound to stop, every one when absent.
-    pub sound: Option<SoundEventRef>,
+    pub sound: Option<Identifier>,
 }
 
 impl Encode for StopSound {
@@ -579,7 +580,7 @@ impl Decode for StopSound {
                 .then(|| VarInt::decode(input))
                 .transpose()?,
             sound: (flags & 2 != 0)
-                .then(|| SoundEventRef::decode(input))
+                .then(|| Identifier::decode(input))
                 .transpose()?,
         })
     }
@@ -610,9 +611,11 @@ mod tests {
     fn stop_sound_layout_and_round_trip() {
         let packet = StopSound {
             source: Some(VarInt(4)),
-            sound: Some(SoundEventRef::Registry(3)),
+            sound: Some(Identifier::minecraft("entity.pig.ambient").unwrap()),
         };
-        assert_eq!(round_trip(&packet), [3, 4, 4]);
+        let mut expected = vec![3, 4, 28];
+        expected.extend_from_slice(b"minecraft:entity.pig.ambient");
+        assert_eq!(round_trip(&packet), expected);
         assert_eq!(
             round_trip(&StopSound {
                 source: None,
@@ -620,14 +623,13 @@ mod tests {
             }),
             [0]
         );
-        let direct = StopSound {
+        let only_sound = StopSound {
             source: None,
-            sound: Some(SoundEventRef::Direct {
-                location: Identifier::minecraft("entity.pig.ambient").unwrap(),
-                fixed_range: Some(16.0),
-            }),
+            sound: Some(Identifier::minecraft("ui.button.click").unwrap()),
         };
-        round_trip(&direct);
+        let mut expected = vec![2, 25];
+        expected.extend_from_slice(b"minecraft:ui.button.click");
+        assert_eq!(round_trip(&only_sound), expected);
     }
 
     fn serverbound<T: Encode + Packet>(packet: &T) -> Serverbound {

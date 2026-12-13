@@ -81,6 +81,27 @@ online-mode = true
 
 Unknown keys and malformed values stop the server at startup; the Velocity secret is never logged.
 
+## Worlds with data packs
+
+Plank v1.0 loads Minecraft's built-in data only. A world that uses data packs (anything in its
+`datapacks/` folder, or a non-built-in pack enabled in `level.dat`) would silently change or lose
+content, so Plank refuses to open it and offers to work on a numbered copy instead:
+
+```
+Create a copy named world_v2 without data packs and start it? The original world is left untouched. [Y/N]
+```
+
+The copy has the packs removed (their files deleted, their entries moved to `Disabled` in
+`level.dat`) and `level-name` in `server.properties` is pointed at it; the original world is
+never modified, so it stays as the backup. The numbering continues from an existing `_vN`
+(`world_v2` becomes `world_v3`) and skips names that already exist.
+
+Answer `Y` or `N` on the console, or choose without a prompt: `--world-copy=yes` copies and
+starts, `--world-copy=no` stops, and `world-copy-on-incompatible = "ask" | "yes" | "no"` in
+`plank.toml` sets the default (the command-line flag wins). In a non-interactive start (Docker
+without `-it`, systemd) there is nobody to ask: it reads one line if one is already available
+and otherwise acts as `N`, so an incompatible world never blocks forever.
+
 ## Commands, operators and RCON
 
 Plank runs vanilla's commands (the list is in `docs/known-differences.md`) from players, the

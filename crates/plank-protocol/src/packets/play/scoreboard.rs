@@ -291,6 +291,10 @@ fn style_from_network(input: &mut &[u8]) -> Result<Style, DecodeError> {
 }
 
 /// `minecraft:set_objective`.
+///
+/// The fields after the mode are not optionals on the wire: vanilla writes the display name and
+/// render type only when the mode is add or change, and the number format as a presence flag
+/// inside that branch.
 #[derive(Debug, Clone, PartialEq, Eq, Packet)]
 #[packet(id = cb::SET_OBJECTIVE)]
 pub struct SetObjective {
@@ -298,9 +302,9 @@ pub struct SetObjective {
     pub name: String,
     /// What the packet does.
     pub mode: ObjectiveMode,
-    /// The display name (add and change).
+    /// The display name (add and change; an empty text when absent).
     pub display_name: Option<TextComponent>,
-    /// How scores are drawn (add and change).
+    /// How scores are drawn (add and change; integer when absent).
     pub render_type: Option<RenderType>,
     /// The default number format (add and change); `None` is vanilla's absent format.
     pub number_format: Option<NumberFormat>,
@@ -310,17 +314,12 @@ impl Encode for SetObjective {
     fn encode(&self, out: &mut Vec<u8>) -> Result<(), EncodeError> {
         self.name.encode(out)?;
         self.mode.encode(out)?;
-        // Remove carries nothing after the mode; add and change carry the display name,
-        // the render type and the optional number format (no presence byte before the first
-        // two).
         if matches!(self.mode, ObjectiveMode::Add | ObjectiveMode::Change) {
             self.display_name
-                .as_ref()
-                .ok_or(EncodeError::InvalidValue("set_objective display name"))?
+                .clone()
+                .unwrap_or_else(|| TextComponent::text(""))
                 .encode(out)?;
-            self.render_type
-                .ok_or(EncodeError::InvalidValue("set_objective render type"))?
-                .encode(out)?;
+            self.render_type.unwrap_or_default().encode(out)?;
             self.number_format.encode(out)?;
         }
         Ok(())
@@ -336,7 +335,7 @@ impl Decode for SetObjective {
                 (
                     Some(TextComponent::decode(input)?),
                     Some(RenderType::decode(input)?),
-                    Option::<NumberFormat>::decode(input)?,
+                    Option::decode(input)?,
                 )
             } else {
                 (None, None, None)
@@ -449,6 +448,9 @@ impl Decode for TeamMode {
 }
 
 /// The parameters of a team (`ClientboundSetPlayerTeamPacket.Parameters`).
+///
+/// The wire order is display name, prefix, suffix, name-tag visibility id, collision-rule id,
+/// optional color and the options byte (bit 0 friendly fire, bit 1 see friendly invisibles).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TeamParameters {
     /// The display name.
@@ -461,17 +463,62 @@ pub struct TeamParameters {
     pub nametag_visibility: String,
     /// The collision rule (`always`, `pushOtherTeams`, `pushOwnTeam`, `never`).
     pub collision_rule: String,
-    /// The team color (a `ChatFormatting` id).
-    pub color: VarInt,
+    /// The team color id, if the team has one.
+    pub color: Option<VarInt>,
     /// The prefix shown before player names.
     pub prefix: TextComponent,
     /// The suffix shown after player names.
     pub suffix: TextComponent,
 }
 
+/// Wire id of a name-tag visibility rule (`Team.Visibility`).
+fn visibility_id(name: &str) -> i32 {
+    match name {
+        "never" => 1,
+        "hideForOtherTeams" => 2,
+        "hideForOwnTeam" => 3,
+        _ => 0,
+    }
+}
+
+/// The name of a wire visibility id (unknown ids are `always`, like vanilla's id map).
+fn visibility_name(id: i32) -> &'static str {
+    match id {
+        1 => "never",
+        2 => "hideForOtherTeams",
+        3 => "hideForOwnTeam",
+        _ => "always",
+    }
+}
+
+/// Wire id of a collision rule (`Team.CollisionRule`).
+fn collision_id(name: &str) -> i32 {
+    match name {
+        "never" => 1,
+        "pushOtherTeams" => 2,
+        "pushOwnTeam" => 3,
+        _ => 0,
+    }
+}
+
+/// The name of a wire collision-rule id (unknown ids are `always`).
+fn collision_name(id: i32) -> &'static str {
+    match id {
+        1 => "never",
+        2 => "pushOtherTeams",
+        3 => "pushOwnTeam",
+        _ => "always",
+    }
+}
+
 impl Encode for TeamParameters {
     fn encode(&self, out: &mut Vec<u8>) -> Result<(), EncodeError> {
         self.display_name.encode(out)?;
+        self.prefix.encode(out)?;
+        self.suffix.encode(out)?;
+        VarInt(visibility_id(&self.nametag_visibility)).encode(out)?;
+        VarInt(collision_id(&self.collision_rule)).encode(out)?;
+        self.color.encode(out)?;
         let mut flags = 0u8;
         if self.friendly_fire {
             flags |= 1;
@@ -479,34 +526,37 @@ impl Encode for TeamParameters {
         if self.see_friendly_invisibles {
             flags |= 2;
         }
-        flags.encode(out)?;
-        self.nametag_visibility.encode(out)?;
-        self.collision_rule.encode(out)?;
-        self.color.encode(out)?;
-        self.prefix.encode(out)?;
-        self.suffix.encode(out)
+        flags.encode(out)
     }
 }
 
 impl Decode for TeamParameters {
     fn decode(input: &mut &[u8]) -> Result<Self, DecodeError> {
         let display_name = TextComponent::decode(input)?;
+        let prefix = TextComponent::decode(input)?;
+        let suffix = TextComponent::decode(input)?;
+        let nametag_visibility = visibility_name(VarInt::decode(input)?.0).to_owned();
+        let collision_rule = collision_name(VarInt::decode(input)?.0).to_owned();
+        let color = Option::<VarInt>::decode(input)?;
         let flags = u8::decode(input)?;
         Ok(Self {
             display_name,
             friendly_fire: flags & 1 != 0,
             see_friendly_invisibles: flags & 2 != 0,
-            nametag_visibility: String::decode(input)?,
-            collision_rule: String::decode(input)?,
-            color: VarInt::decode(input)?,
-            prefix: TextComponent::decode(input)?,
-            suffix: TextComponent::decode(input)?,
+            nametag_visibility,
+            collision_rule,
+            color,
+            prefix,
+            suffix,
         })
     }
 }
 
 /// `minecraft:set_player_team`.
-#[derive(Debug, Clone, PartialEq, Eq, Encode, Decode, Packet)]
+///
+/// The parameters and the player list are flag-gated by the mode, not optionals with a presence
+/// byte: parameters follow for create and change, the player list for create, join and leave.
+#[derive(Debug, Clone, PartialEq, Eq, Packet)]
 #[packet(id = cb::SET_PLAYER_TEAM)]
 pub struct SetPlayerTeam {
     /// The team name.
@@ -517,6 +567,46 @@ pub struct SetPlayerTeam {
     pub parameters: Option<TeamParameters>,
     /// The players added or removed (create, join and leave).
     pub players: Option<Vec<String>>,
+}
+
+impl Encode for SetPlayerTeam {
+    fn encode(&self, out: &mut Vec<u8>) -> Result<(), EncodeError> {
+        self.team.encode(out)?;
+        self.mode.encode(out)?;
+        if self.mode.has_parameters() {
+            self.parameters
+                .as_ref()
+                .ok_or(EncodeError::InvalidValue("team parameters missing"))?
+                .encode(out)?;
+        }
+        if self.mode.has_players() {
+            self.players.as_deref().unwrap_or_default().encode(out)?;
+        }
+        Ok(())
+    }
+}
+
+impl Decode for SetPlayerTeam {
+    fn decode(input: &mut &[u8]) -> Result<Self, DecodeError> {
+        let team = String::decode(input)?;
+        let mode = TeamMode::decode(input)?;
+        let parameters = if mode.has_parameters() {
+            Some(TeamParameters::decode(input)?)
+        } else {
+            None
+        };
+        let players = if mode.has_players() {
+            Some(Vec::<String>::decode(input)?)
+        } else {
+            None
+        };
+        Ok(Self {
+            team,
+            mode,
+            parameters,
+            players,
+        })
+    }
 }
 
 #[cfg(test)]
@@ -555,8 +645,8 @@ mod tests {
         let bytes = encode_packet(&packet).unwrap();
         let mut expected = vec![u8::try_from(cb::SET_OBJECTIVE).unwrap(), 3];
         expected.extend_from_slice(b"obj");
-        // Mode 0, then the display name (no presence byte), the render type (a VarInt, hearts)
-        // and the optional number format (absent).
+        // Mode 0, then the display name (no presence byte), the render type (hearts) and the
+        // optional number format (absent).
         expected.extend_from_slice(&[0, 8, 0, 3, b'O', b'b', b'j', 1, 0]);
         assert_eq!(bytes, expected);
         assert_eq!(decode_exact::<SetObjective>(&bytes[1..]).unwrap(), packet);
@@ -582,6 +672,30 @@ mod tests {
             ]
         );
         assert_eq!(decode_exact::<SetObjective>(&bytes[1..]).unwrap(), remove);
+    }
+
+    #[test]
+    fn objective_remove_writes_nothing_after_the_mode() {
+        let packet = SetObjective {
+            name: "obj".into(),
+            mode: ObjectiveMode::Remove,
+            display_name: None,
+            render_type: None,
+            number_format: None,
+        };
+        let bytes = encode_packet(&packet).unwrap();
+        assert_eq!(
+            bytes,
+            [
+                u8::try_from(cb::SET_OBJECTIVE).unwrap(),
+                3,
+                b'o',
+                b'b',
+                b'j',
+                1
+            ]
+        );
+        assert_eq!(decode_exact::<SetObjective>(&bytes[1..]).unwrap(), packet);
     }
 
     #[test]
@@ -648,7 +762,7 @@ mod tests {
             see_friendly_invisibles: false,
             nametag_visibility: "hideForOtherTeams".into(),
             collision_rule: "pushOwnTeam".into(),
-            color: VarInt(12),
+            color: Some(VarInt(12)),
             prefix: TextComponent::text("["),
             suffix: TextComponent::text("]"),
         };
@@ -692,6 +806,74 @@ mod tests {
                 packet.mode
             );
         }
+    }
+
+    #[test]
+    fn team_parameters_wire_order_and_mode_gates() {
+        let parameters = TeamParameters {
+            display_name: TextComponent::text("d"),
+            friendly_fire: true,
+            see_friendly_invisibles: true,
+            nametag_visibility: "never".into(),
+            collision_rule: "pushOtherTeams".into(),
+            color: Some(VarInt(7)),
+            prefix: TextComponent::text("p"),
+            suffix: TextComponent::text("s"),
+        };
+        // display name, prefix, suffix, visibility id, collision id, optional color, options.
+        let mut expected = vec![8, 0, 1, b'd', 8, 0, 1, b'p', 8, 0, 1, b's', 1, 2, 1, 7, 3];
+        let mut out = Vec::new();
+        parameters.encode(&mut out).unwrap();
+        assert_eq!(out, expected);
+
+        // Change: team, mode 2, then the parameters and no player list.
+        let change = SetPlayerTeam {
+            team: "t".into(),
+            mode: TeamMode::Change,
+            parameters: Some(parameters),
+            players: None,
+        };
+        let bytes = encode_packet(&change).unwrap();
+        let mut change_expected = vec![u8::try_from(cb::SET_PLAYER_TEAM).unwrap(), 1, b't', 2];
+        change_expected.append(&mut expected);
+        assert_eq!(bytes, change_expected);
+        assert_eq!(decode_exact::<SetPlayerTeam>(&bytes[1..]).unwrap(), change);
+
+        // Remove: only the team and the mode.
+        let remove = SetPlayerTeam {
+            team: "t".into(),
+            mode: TeamMode::Remove,
+            parameters: None,
+            players: None,
+        };
+        let bytes = encode_packet(&remove).unwrap();
+        assert_eq!(
+            bytes,
+            [u8::try_from(cb::SET_PLAYER_TEAM).unwrap(), 1, b't', 1]
+        );
+        assert_eq!(decode_exact::<SetPlayerTeam>(&bytes[1..]).unwrap(), remove);
+
+        // Join: only the team, the mode and the player list.
+        let join = SetPlayerTeam {
+            team: "t".into(),
+            mode: TeamMode::Join,
+            parameters: None,
+            players: Some(vec!["a".into()]),
+        };
+        let bytes = encode_packet(&join).unwrap();
+        assert_eq!(
+            bytes,
+            [
+                u8::try_from(cb::SET_PLAYER_TEAM).unwrap(),
+                1,
+                b't',
+                3,
+                1,
+                1,
+                b'a'
+            ]
+        );
+        assert_eq!(decode_exact::<SetPlayerTeam>(&bytes[1..]).unwrap(), join);
     }
 
     #[test]

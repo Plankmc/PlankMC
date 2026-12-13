@@ -63,6 +63,7 @@ mod profile;
 mod resource;
 mod selector;
 mod simple;
+mod slot;
 mod suggest;
 pub mod world;
 
@@ -93,6 +94,9 @@ pub use selector::{
     join_names, wrap_degrees,
 };
 pub use simple::{EntityAnchorArgument, GameModeArgument, TimeArgument, UuidArgument};
+pub use slot::{
+    LootModifierArgument, LootModifierValue, SlotSourceArgument, SlotSourceValue, slot_range,
+};
 pub use suggest::{matches_sub_str, suggest_resources, suggest_strings};
 pub use world::{CommandWorld, PlayerView};
 
