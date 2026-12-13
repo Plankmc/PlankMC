@@ -30,7 +30,7 @@ impl TimeArgument {
     }
 
     /// The minimum tick count.
-    pub const fn minimum(&self) -> i32 {
+    pub const fn minimum(self) -> i32 {
         self.minimum
     }
 }

@@ -121,14 +121,14 @@ pub fn red_failure(message: TextComponent) -> TextComponent {
 pub fn plan_feedback(
     source: &CommandSource,
     feedback: Feedback,
-    rules: &FeedbackRules,
+    rules: FeedbackRules,
     online_ops: &[ConnectionId],
 ) -> Vec<Delivery> {
     let mut out = Vec::new();
     match feedback {
         Feedback::Success { message, broadcast } => {
-            let to_self = accepts_success(source.sender, *rules) && !source.silent;
-            let to_admins = broadcast && informs_admins(source.sender, *rules) && !source.silent;
+            let to_self = accepts_success(source.sender, rules) && !source.silent;
+            let to_admins = broadcast && informs_admins(source.sender, rules) && !source.silent;
             if to_admins {
                 if to_self {
                     out.extend(to_sender(source.sender, message.clone()));
@@ -263,7 +263,7 @@ impl ServerState {
         } else {
             Vec::new()
         };
-        for delivery in plan_feedback(source, feedback, &rules, &ops) {
+        for delivery in plan_feedback(source, feedback, rules, &ops) {
             self.deliver(delivery, rcon);
         }
     }
@@ -330,14 +330,14 @@ mod tests {
     #[test]
     fn success_goes_to_the_sender_only_unless_broadcast() {
         let rules = FeedbackRules::default();
-        let plan = plan_feedback(&player(1), success("hi", false), &rules, &[1, 2]);
+        let plan = plan_feedback(&player(1), success("hi", false), rules, &[1, 2]);
         assert_eq!(plan, vec![Delivery::Player(1, TextComponent::text("hi"))]);
     }
 
     #[test]
     fn broadcasts_reach_other_ops_and_the_log() {
         let rules = FeedbackRules::default();
-        let plan = plan_feedback(&player(1), success("done", true), &rules, &[1, 2, 3]);
+        let plan = plan_feedback(&player(1), success("done", true), rules, &[1, 2, 3]);
         assert_eq!(
             plan,
             vec![
@@ -362,17 +362,17 @@ mod tests {
             send_command_feedback: false,
             ..FeedbackRules::default()
         };
-        let plan = plan_feedback(&player(1), success("done", true), &rules, &[1, 2]);
+        let plan = plan_feedback(&player(1), success("done", true), rules, &[1, 2]);
         assert_eq!(plan, vec![Delivery::Console(admin("Alex", "done"))]);
         // The console still accepts its own success.
-        let plan = plan_feedback(&console(), success("done", false), &rules, &[2]);
+        let plan = plan_feedback(&console(), success("done", false), rules, &[2]);
         assert_eq!(plan, vec![Delivery::Console(TextComponent::text("done"))]);
     }
 
     #[test]
     fn the_console_never_logs_its_own_broadcast() {
         let rules = FeedbackRules::default();
-        let plan = plan_feedback(&console(), success("Stopping", true), &rules, &[2]);
+        let plan = plan_feedback(&console(), success("Stopping", true), rules, &[2]);
         assert_eq!(
             plan,
             vec![
@@ -384,7 +384,7 @@ mod tests {
             broadcast_console_to_ops: false,
             ..rules
         };
-        let plan = plan_feedback(&console(), success("Stopping", true), &quiet, &[2]);
+        let plan = plan_feedback(&console(), success("Stopping", true), quiet, &[2]);
         assert_eq!(
             plan,
             vec![Delivery::Console(TextComponent::text("Stopping"))]
@@ -395,7 +395,7 @@ mod tests {
     fn rcon_collects_and_logs_admin_broadcasts() {
         let rules = FeedbackRules::default();
         let source = CommandSource::rcon(7, LevelId::OVERWORLD, Vec3::new(0.0, 0.0, 0.0));
-        let plan = plan_feedback(&source, success("Saved", true), &rules, &[]);
+        let plan = plan_feedback(&source, success("Saved", true), rules, &[]);
         assert_eq!(
             plan,
             vec![
@@ -408,7 +408,7 @@ mod tests {
             broadcast_rcon_to_ops: false,
             ..rules
         };
-        let plan = plan_feedback(&source, success("Saved", true), &no_log, &[4]);
+        let plan = plan_feedback(&source, success("Saved", true), no_log, &[4]);
         assert_eq!(plan, vec![Delivery::Rcon(TextComponent::text("Saved"))]);
     }
 
@@ -418,7 +418,7 @@ mod tests {
         let plan = plan_feedback(
             &player(1),
             Feedback::Failure(TextComponent::text("no")),
-            &rules,
+            rules,
             &[],
         );
         let red = red_failure(TextComponent::text("no"));
@@ -426,19 +426,19 @@ mod tests {
         assert_eq!(red.style.color, Some(TextColor::Named(NamedColor::Red)));
         let mut silent = player(1);
         silent.silent = true;
-        assert!(plan_feedback(&silent, success("x", true), &rules, &[2]).is_empty());
+        assert!(plan_feedback(&silent, success("x", true), rules, &[2]).is_empty());
         assert!(
             plan_feedback(
                 &silent,
                 Feedback::Failure(TextComponent::text("x")),
-                &rules,
+                rules,
                 &[]
             )
             .is_empty()
         );
         let mut null = console();
         null.sender = Sender::Null;
-        assert!(plan_feedback(&null, success("x", true), &rules, &[2]).is_empty());
+        assert!(plan_feedback(&null, success("x", true), rules, &[2]).is_empty());
     }
 
     #[test]
@@ -451,7 +451,7 @@ mod tests {
                 to: 5,
                 message: TextComponent::text("mode"),
             },
-            &FeedbackRules::default(),
+            FeedbackRules::default(),
             &[],
         );
         assert_eq!(plan, vec![Delivery::Player(5, TextComponent::text("mode"))]);

@@ -53,12 +53,12 @@ impl EntityArgument {
     }
 
     /// Whether at most one target is allowed.
-    pub const fn is_single(&self) -> bool {
+    pub const fn is_single(self) -> bool {
         self.single
     }
 
     /// Whether only players are allowed.
-    pub const fn is_players_only(&self) -> bool {
+    pub const fn is_players_only(self) -> bool {
         self.players_only
     }
 
