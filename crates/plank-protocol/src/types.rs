@@ -3,6 +3,7 @@
 use std::sync::OnceLock;
 
 use bytes::Bytes;
+use plank_data::game_version::GameVersion;
 use plank_nbt::Tag;
 use plank_types::{BlockPos, GameProfile, Identifier, ProfileProperty, SectionPos, Vec3};
 use uuid::Uuid;
@@ -826,6 +827,42 @@ pub fn install_component_value_length(measure: ComponentValueLength) -> bool {
 /// The installed [`ComponentValueLength`], if any.
 pub fn component_value_length() -> Option<ComponentValueLength> {
     COMPONENT_VALUE_LENGTH.get().copied()
+}
+
+/// One encoded stack form that carries item and component registry ids.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum StackForm {
+    /// `ItemStack.OPTIONAL_STREAM_CODEC` ([`EncodedStack`]).
+    Optional,
+    /// `ItemStackTemplate.STREAM_CODEC` ([`EncodedStackTemplate`]).
+    Template,
+    /// `ItemCost.STREAM_CODEC` ([`EncodedItemCost`]).
+    ItemCost,
+    /// `ItemStack.OPTIONAL_UNTRUSTED_STREAM_CODEC` ([`DelimitedStack`]).
+    Delimited,
+}
+
+/// Translates one encoded stack from `from`'s registry ids to `to`'s, returning the rewritten
+/// bytes. `plank-items` implements it (it owns the component codecs) and the crate that owns
+/// the running process installs it with [`install_stack_translate`].
+pub type StackTranslate = fn(
+    form: StackForm,
+    stack: &[u8],
+    from: GameVersion,
+    to: GameVersion,
+) -> Result<Vec<u8>, String>;
+
+static STACK_TRANSLATE: OnceLock<StackTranslate> = OnceLock::new();
+
+/// Installs the process-wide [`StackTranslate`]. Returns `false` (and keeps the first one) if
+/// a translator was already installed.
+pub fn install_stack_translate(translate: StackTranslate) -> bool {
+    STACK_TRANSLATE.set(translate).is_ok()
+}
+
+/// The installed [`StackTranslate`], if any.
+pub fn stack_translate() -> Option<StackTranslate> {
+    STACK_TRANSLATE.get().copied()
 }
 
 /// Skips a regular component patch (`DataComponentPatch.STREAM_CODEC`): `VarInt` added count,

@@ -73,9 +73,14 @@ impl ItemId {
             .ok_or_else(|| Error::invalid(format!("unknown item id {id}")))
     }
 
-    /// Reads `Item.STREAM_CODEC`.
+    /// Reads `Item.STREAM_CODEC`, translating the id when the reader carries a translation.
     pub fn read_wire(r: &mut Reader<'_>) -> Result<Self> {
-        Self::from_wire_id(r.var_int()?)
+        let id = u32::try_from(r.var_int()?).map_err(|_| Error::invalid("negative item id"))?;
+        let id = match r.translation() {
+            Some(translation) => translation.map("minecraft:item", id)?,
+            None => id,
+        };
+        Self::from_raw(id).ok_or_else(|| Error::invalid(format!("unknown item id {id}")))
     }
 }
 
@@ -115,7 +120,11 @@ impl Codec for ItemId {
 
 impl Wire for ItemId {
     fn write(&self, w: &mut Writer<'_>) -> Result<()> {
-        w.var_int(i32::from(self.0));
+        let id = match w.translation() {
+            Some(translation) => translation.map("minecraft:item", u32::from(self.0))?,
+            None => u32::from(self.0),
+        };
+        w.var_int(id.cast_signed());
         Ok(())
     }
 

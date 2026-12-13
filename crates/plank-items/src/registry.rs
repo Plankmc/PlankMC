@@ -13,6 +13,7 @@ use std::marker::PhantomData;
 use std::sync::OnceLock;
 
 use plank_data::Registry;
+use plank_data::game_version::GameVersion;
 use plank_types::Identifier;
 
 use crate::codec::{Codec, Error, Result};
@@ -23,6 +24,65 @@ use crate::wire::{Reader, Wire, Writer};
 pub trait RegistryKind: 'static {
     /// The registry identifier, e.g. `minecraft:sound_event`.
     const NAME: &'static str;
+}
+
+/// One direction of a session's id translation: a registry id in `from`'s space becomes the id
+/// of the same entry in `to`'s space, matched by name.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct IdTranslation {
+    from: GameVersion,
+    to: GameVersion,
+}
+
+impl IdTranslation {
+    /// A translation from `from` to `to`.
+    pub const fn new(from: GameVersion, to: GameVersion) -> Self {
+        Self { from, to }
+    }
+
+    /// The version ids are read in.
+    pub const fn from(self) -> GameVersion {
+        self.from
+    }
+
+    /// The version ids are written in.
+    pub const fn to(self) -> GameVersion {
+        self.to
+    }
+
+    /// The `to` id of `id` in `registry`.
+    pub fn map(self, registry: &str, id: u32) -> Result<u32> {
+        if self.from == self.to {
+            return Ok(id);
+        }
+        let id = i32::try_from(id)
+            .map_err(|_| Error::invalid(format!("{registry} id {id} is out of range")))?;
+        plank_data::translation::map_id(registry, id, self.from, self.to)
+            .and_then(|id| u32::try_from(id).ok())
+            .ok_or_else(|| {
+                Error::invalid(format!("{registry} id {id} has no {} translation", self.to))
+            })
+    }
+}
+
+/// Reads a registry id, translating it when the reader carries a translation.
+fn read_registry_id<R: RegistryKind>(r: &mut Reader<'_>) -> Result<u32> {
+    let id = u32::try_from(r.var_int()?)
+        .map_err(|_| Error::invalid(format!("negative id of {}", R::NAME)))?;
+    match r.translation() {
+        Some(translation) => translation.map(R::NAME, id),
+        None => Ok(id),
+    }
+}
+
+/// Writes a registry id, translating it when the writer carries a translation.
+fn write_registry_id<R: RegistryKind>(w: &mut Writer<'_>, id: u32) -> Result<()> {
+    let id = match w.translation() {
+        Some(translation) => translation.map(R::NAME, id)?,
+        None => id,
+    };
+    w.var_int(id.cast_signed());
+    Ok(())
 }
 
 /// The registry table of `name` (built-in or synchronized).
@@ -240,16 +300,12 @@ impl<R: RegistryKind> Codec for Ref<R> {
 
 impl<R: RegistryKind> Wire for Ref<R> {
     fn write(&self, w: &mut Writer<'_>) -> Result<()> {
-        w.var_int(self.id.cast_signed());
-        Ok(())
+        write_registry_id::<R>(w, self.id)
     }
 
     fn read(r: &mut Reader<'_>) -> Result<Self> {
-        let id = r.var_int()?;
-        u32::try_from(id)
-            .ok()
-            .and_then(Self::from_id)
-            .ok_or_else(|| Error::invalid(format!("unknown id {id} of {}", R::NAME)))
+        let id = read_registry_id::<R>(r)?;
+        Self::from_id(id).ok_or_else(|| Error::invalid(format!("unknown id {id} of {}", R::NAME)))
     }
 }
 
@@ -288,7 +344,13 @@ impl<R: RegistryKind, D: Codec> Codec for Holder<R, D> {
 impl<R: RegistryKind, D: Wire> Wire for Holder<R, D> {
     fn write(&self, w: &mut Writer<'_>) -> Result<()> {
         match self {
-            Self::Reference(r) => w.var_int(r.id().cast_signed() + 1),
+            Self::Reference(r) => {
+                let id = match w.translation() {
+                    Some(translation) => translation.map(R::NAME, r.id())?,
+                    None => r.id(),
+                };
+                w.var_int(id.cast_signed() + 1);
+            }
             Self::Direct(d) => {
                 w.var_int(0);
                 d.write(w)?;
@@ -302,11 +364,15 @@ impl<R: RegistryKind, D: Wire> Wire for Holder<R, D> {
         if id == 0 {
             return Ok(Self::Direct(Box::new(D::read(r)?)));
         }
-        u32::try_from(id - 1)
-            .ok()
-            .and_then(Ref::from_id)
+        let id = u32::try_from(id - 1)
+            .map_err(|_| Error::invalid(format!("negative id of {}", R::NAME)))?;
+        let id = match r.translation() {
+            Some(translation) => translation.map(R::NAME, id)?,
+            None => id,
+        };
+        Ref::from_id(id)
             .map(Self::Reference)
-            .ok_or_else(|| Error::invalid(format!("unknown id {} of {}", id - 1, R::NAME)))
+            .ok_or_else(|| Error::invalid(format!("unknown id {id} of {}", R::NAME)))
     }
 }
 

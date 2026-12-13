@@ -17,14 +17,26 @@
 use plank_data::game_version::GameVersion;
 use plank_data::translation;
 
-use crate::packets::play::entity::entity_data_serializer;
+use crate::packets::play::advancement::{AdvancementUpdate, DisplayInfo, UpdateAdvancements};
+use crate::packets::play::entity::{EquipmentEntry, SetEquipment, entity_data_serializer};
+use crate::packets::play::inventory::{
+    ContainerSetContent, ContainerSetSlot, MerchantOffer, MerchantOffers, SetCreativeModeSlot,
+    SetCursorItem, SetPlayerInventory,
+};
+use crate::packets::play::recipe::{
+    PlaceGhostRecipe, RecipeBookAdd, RecipeBookAddEntry, RecipeDisplay, RecipeDisplayEntry,
+    SlotDisplay, StonecutterEntry, TrimPatternRef, UpdateRecipes,
+};
 use crate::packets::play::{
     AddEntity, AddTransientBlock, ArgumentParser, BlockEvent, BlockUpdate, CommandNodeKind,
     Commands, EntityDataValue, Explode, LevelChunkWithLight, LevelParticles, OpenScreen,
     ParticleOptions, RemoveMobEffect, SectionBlockChange, SectionBlocksUpdate, SetEntityData,
     Sound, SoundEntity, SoundEventRef, StopSound, UpdateMobEffect,
 };
-use crate::types::VarInt;
+use crate::types::{
+    DelimitedStack, EncodedItemCost, EncodedStack, EncodedStackTemplate, HolderSet, StackForm,
+    VarInt,
+};
 use crate::{Decode, DecodeError, Encode, EncodeError, State, decode_exact, version_ids};
 
 /// Why a packet could not be translated for a session.
@@ -70,6 +82,12 @@ pub enum TranslateError {
         /// The target version.
         version: &'static str,
     },
+    /// No item-stack translator is installed (see [`crate::types::install_stack_translate`]).
+    #[error("no item-stack translator installed")]
+    MissingStackTranslator,
+    /// An item stack could not be translated.
+    #[error("item stack: {0}")]
+    Stack(String),
 }
 
 /// Which way an [`IdTranslator`] maps ids.
@@ -360,6 +378,74 @@ pub trait VersionTranslate {
     fn translate(&mut self, ids: &IdTranslator) -> Result<(), TranslateError>;
 }
 
+/// Rewrites one pre-encoded stack from the source to the target version.
+fn translate_stack(
+    form: StackForm,
+    bytes: &[u8],
+    ids: &IdTranslator,
+) -> Result<Vec<u8>, TranslateError> {
+    let translate =
+        crate::types::stack_translate().ok_or(TranslateError::MissingStackTranslator)?;
+    translate(form, bytes, ids.source(), ids.target()).map_err(TranslateError::Stack)
+}
+
+impl VersionTranslate for EncodedStack {
+    fn translate(&mut self, ids: &IdTranslator) -> Result<(), TranslateError> {
+        if ids.is_identity() {
+            return Ok(());
+        }
+        *self = Self::from_wire(translate_stack(StackForm::Optional, self.as_bytes(), ids)?);
+        Ok(())
+    }
+}
+
+impl VersionTranslate for EncodedStackTemplate {
+    fn translate(&mut self, ids: &IdTranslator) -> Result<(), TranslateError> {
+        if ids.is_identity() {
+            return Ok(());
+        }
+        *self = Self::from_wire(translate_stack(StackForm::Template, self.as_bytes(), ids)?);
+        Ok(())
+    }
+}
+
+impl VersionTranslate for EncodedItemCost {
+    fn translate(&mut self, ids: &IdTranslator) -> Result<(), TranslateError> {
+        if ids.is_identity() {
+            return Ok(());
+        }
+        *self = Self::from_wire(translate_stack(StackForm::ItemCost, self.as_bytes(), ids)?);
+        Ok(())
+    }
+}
+
+impl VersionTranslate for DelimitedStack {
+    fn translate(&mut self, ids: &IdTranslator) -> Result<(), TranslateError> {
+        if ids.is_identity() {
+            return Ok(());
+        }
+        let mut bytes = Vec::new();
+        self.encode(&mut bytes)?;
+        let translated = translate_stack(StackForm::Delimited, &bytes, ids)?;
+        *self = decode_exact::<DelimitedStack>(&translated)?;
+        Ok(())
+    }
+}
+
+/// Translates a holder set's direct entries; tags carry no id.
+fn translate_holder_set(
+    set: &mut HolderSet,
+    registry: &'static str,
+    ids: &IdTranslator,
+) -> Result<(), TranslateError> {
+    if let HolderSet::Direct(entries) = set {
+        for entry in entries {
+            *entry = ids.registry(registry, *entry)?;
+        }
+    }
+    Ok(())
+}
+
 impl VersionTranslate for SoundEventRef {
     fn translate(&mut self, ids: &IdTranslator) -> Result<(), TranslateError> {
         if let Self::Registry(id) = self {
@@ -412,8 +498,9 @@ impl VersionTranslate for EntityDataValue {
                     }
                 }
             }
-            // Other values carry no translated id (item stacks are opaque bytes; enum,
-            // pose and direction ids are not registry entries).
+            Self::ItemStack(stack) => stack.translate(ids)?,
+            // Other values carry no translated id (enum, pose and direction ids are not
+            // registry entries).
             _ => {}
         }
         Ok(())
@@ -668,84 +755,14 @@ fn translate_container(
 /// The registry of argument parser types.
 const ARGUMENT_TYPE_REGISTRY: &str = "minecraft:command_argument_type";
 
-/// The version whose tables are compiled in as canonical.
-fn compiled_in() -> GameVersion {
-    GameVersion::parse(plank_data::version::NAME)
-        .expect("the compiled-in version name is a supported release")
-}
-
-/// The name of registry `id` in `version`.
-///
-/// The compiled-in registry names its own ids directly; for the other version the generated
-/// translation table is walked (shared entries take the name of their counterpart, entries only
-/// that version has come from its `only_*` list, which is in id order).
+/// The name of registry `id` in `version` (see [`translation::entry_name`]).
 fn registry_name(registry: &'static str, version: GameVersion, id: i32) -> Option<&'static str> {
-    let id = usize::try_from(id).ok()?;
-    if version == compiled_in() {
-        return plank_data::registry::static_registry(registry)?.entry(u32::try_from(id).ok()?);
-    }
-    let table = translation::registry(registry)?;
-    let mut only = if version == GameVersion::V26_3 {
-        table.only_26_3.iter()
-    } else {
-        table.only_26_4.iter()
-    };
-    let entries = if version == GameVersion::V26_3 {
-        &table.from_26_3
-    } else {
-        &table.to_26_3
-    };
-    for (index, counterpart) in entries.iter().enumerate() {
-        let name = match counterpart {
-            Some(counterpart) => {
-                registry_name(registry, compiled_in(), i32::try_from(*counterpart).ok()?)
-            }
-            None => only.next().copied(),
-        };
-        if index == id {
-            return name;
-        }
-    }
-    None
+    translation::entry_name(registry, version, id)
 }
 
-/// The id of registry entry `name` in `version` (the inverse of [`registry_name`]).
+/// The id of registry entry `name` in `version` (see [`translation::entry_id`]).
 fn registry_id(registry: &'static str, version: GameVersion, name: &str) -> Option<i32> {
-    if version == compiled_in() {
-        return plank_data::registry::static_registry(registry)?
-            .id_of(name)
-            .and_then(|id| i32::try_from(id).ok());
-    }
-    let table = translation::registry(registry)?;
-    if let Some(canonical) =
-        plank_data::registry::static_registry(registry).and_then(|registry| registry.id_of(name))
-    {
-        let mapped = if version == GameVersion::V26_3 {
-            table.to_26_3(canonical)
-        } else {
-            table.from_26_3(canonical)
-        };
-        if let Some(mapped) = mapped {
-            return i32::try_from(mapped).ok();
-        }
-    }
-    let (position, entries) = if version == GameVersion::V26_3 {
-        (
-            table.only_26_3.iter().position(|entry| *entry == name)?,
-            &table.from_26_3,
-        )
-    } else {
-        (
-            table.only_26_4.iter().position(|entry| *entry == name)?,
-            &table.to_26_3,
-        )
-    };
-    entries
-        .iter()
-        .enumerate()
-        .filter(|(_, counterpart)| counterpart.is_none())
-        .nth(position)
-        .map(|(id, _)| i32::try_from(id).unwrap_or(i32::MAX))
+    translation::entry_id(registry, version, name)
 }
 
 /// Reads the string kind of `brigadier:string` properties.
@@ -846,6 +863,272 @@ impl VersionTranslate for Commands {
     }
 }
 
+// ---------------------------------------------------------------------------------------------
+// Item stacks in inventory, equipment and specialty packets
+// ---------------------------------------------------------------------------------------------
+
+impl VersionTranslate for ContainerSetContent {
+    fn translate(&mut self, ids: &IdTranslator) -> Result<(), TranslateError> {
+        for stack in &mut self.items {
+            stack.translate(ids)?;
+        }
+        self.carried.translate(ids)
+    }
+}
+
+impl VersionTranslate for ContainerSetSlot {
+    fn translate(&mut self, ids: &IdTranslator) -> Result<(), TranslateError> {
+        self.stack.translate(ids)
+    }
+}
+
+impl VersionTranslate for MerchantOffer {
+    fn translate(&mut self, ids: &IdTranslator) -> Result<(), TranslateError> {
+        self.buy_a.translate(ids)?;
+        self.sell.translate(ids)?;
+        if let Some(buy_b) = &mut self.buy_b {
+            buy_b.translate(ids)?;
+        }
+        Ok(())
+    }
+}
+
+impl VersionTranslate for MerchantOffers {
+    fn translate(&mut self, ids: &IdTranslator) -> Result<(), TranslateError> {
+        for offer in &mut self.offers {
+            offer.translate(ids)?;
+        }
+        Ok(())
+    }
+}
+
+impl VersionTranslate for SetCursorItem {
+    fn translate(&mut self, ids: &IdTranslator) -> Result<(), TranslateError> {
+        self.stack.translate(ids)
+    }
+}
+
+impl VersionTranslate for SetPlayerInventory {
+    fn translate(&mut self, ids: &IdTranslator) -> Result<(), TranslateError> {
+        self.stack.translate(ids)
+    }
+}
+
+impl VersionTranslate for SetCreativeModeSlot {
+    fn translate(&mut self, ids: &IdTranslator) -> Result<(), TranslateError> {
+        self.stack.translate(ids)
+    }
+}
+
+impl VersionTranslate for EquipmentEntry {
+    fn translate(&mut self, ids: &IdTranslator) -> Result<(), TranslateError> {
+        self.stack.translate(ids)
+    }
+}
+
+impl VersionTranslate for SetEquipment {
+    fn translate(&mut self, ids: &IdTranslator) -> Result<(), TranslateError> {
+        for entry in &mut self.entries {
+            entry.translate(ids)?;
+        }
+        Ok(())
+    }
+}
+
+// ---------------------------------------------------------------------------------------------
+// Advancements
+// ---------------------------------------------------------------------------------------------
+
+impl VersionTranslate for DisplayInfo {
+    fn translate(&mut self, ids: &IdTranslator) -> Result<(), TranslateError> {
+        self.icon.translate(ids)
+    }
+}
+
+impl VersionTranslate for AdvancementUpdate {
+    fn translate(&mut self, ids: &IdTranslator) -> Result<(), TranslateError> {
+        if let Some(display) = &mut self.display {
+            display.translate(ids)?;
+        }
+        Ok(())
+    }
+}
+
+impl VersionTranslate for UpdateAdvancements {
+    fn translate(&mut self, ids: &IdTranslator) -> Result<(), TranslateError> {
+        for positioned in &mut self.added {
+            positioned.advancement.translate(ids)?;
+        }
+        Ok(())
+    }
+}
+
+// ---------------------------------------------------------------------------------------------
+// Recipe and slot displays
+// ---------------------------------------------------------------------------------------------
+
+impl VersionTranslate for SlotDisplay {
+    fn translate(&mut self, ids: &IdTranslator) -> Result<(), TranslateError> {
+        match self {
+            Self::Empty | Self::AnyFuel => {}
+            Self::WithAnyPotion(inner) => inner.translate(ids)?,
+            Self::OnlyWithComponent { source, component } => {
+                source.translate(ids)?;
+                *component = ids.registry("minecraft:data_component_type", *component)?;
+            }
+            Self::Item(item) => *item = ids.registry("minecraft:item", *item)?,
+            Self::ItemStack(stack) => stack.translate(ids)?,
+            Self::Tag(set) => translate_holder_set(set, "minecraft:item", ids)?,
+            Self::Dyed { dye, target } => {
+                dye.translate(ids)?;
+                target.translate(ids)?;
+            }
+            Self::SmithingTrim {
+                base,
+                material,
+                pattern,
+            } => {
+                base.translate(ids)?;
+                material.translate(ids)?;
+                if let TrimPatternRef::Registry(id) = pattern {
+                    *id = ids.registry("minecraft:trim_pattern", *id)?;
+                }
+            }
+            Self::WithRemainder { input, remainder } => {
+                input.translate(ids)?;
+                remainder.translate(ids)?;
+            }
+            Self::Composite(contents) => {
+                for display in contents {
+                    display.translate(ids)?;
+                }
+            }
+        }
+        Ok(())
+    }
+}
+
+impl VersionTranslate for RecipeDisplay {
+    fn translate(&mut self, ids: &IdTranslator) -> Result<(), TranslateError> {
+        let mut slots = |displays: &mut [SlotDisplay]| -> Result<(), TranslateError> {
+            for display in displays {
+                display.translate(ids)?;
+            }
+            Ok(())
+        };
+        match self {
+            Self::CraftingShapeless {
+                ingredients,
+                result,
+                station,
+            } => {
+                slots(ingredients)?;
+                result.translate(ids)?;
+                station.translate(ids)?;
+            }
+            Self::CraftingShaped {
+                ingredients,
+                result,
+                station,
+                ..
+            } => {
+                slots(ingredients)?;
+                result.translate(ids)?;
+                station.translate(ids)?;
+            }
+            Self::Furnace {
+                ingredient,
+                fuel,
+                result,
+                station,
+                ..
+            } => {
+                ingredient.translate(ids)?;
+                fuel.translate(ids)?;
+                result.translate(ids)?;
+                station.translate(ids)?;
+            }
+            Self::Stonecutter {
+                input,
+                result,
+                station,
+            } => {
+                input.translate(ids)?;
+                result.translate(ids)?;
+                station.translate(ids)?;
+            }
+            Self::Smithing {
+                template,
+                base,
+                addition,
+                result,
+                station,
+            } => {
+                template.translate(ids)?;
+                base.translate(ids)?;
+                addition.translate(ids)?;
+                result.translate(ids)?;
+                station.translate(ids)?;
+            }
+        }
+        Ok(())
+    }
+}
+
+impl VersionTranslate for RecipeDisplayEntry {
+    fn translate(&mut self, ids: &IdTranslator) -> Result<(), TranslateError> {
+        self.display.translate(ids)?;
+        if let Some(requirements) = &mut self.crafting_requirements {
+            for set in requirements {
+                translate_holder_set(set, "minecraft:item", ids)?;
+            }
+        }
+        Ok(())
+    }
+}
+
+impl VersionTranslate for PlaceGhostRecipe {
+    fn translate(&mut self, ids: &IdTranslator) -> Result<(), TranslateError> {
+        self.display.translate(ids)
+    }
+}
+
+impl VersionTranslate for RecipeBookAddEntry {
+    fn translate(&mut self, ids: &IdTranslator) -> Result<(), TranslateError> {
+        self.contents.translate(ids)
+    }
+}
+
+impl VersionTranslate for RecipeBookAdd {
+    fn translate(&mut self, ids: &IdTranslator) -> Result<(), TranslateError> {
+        for entry in &mut self.entries {
+            entry.translate(ids)?;
+        }
+        Ok(())
+    }
+}
+
+impl VersionTranslate for StonecutterEntry {
+    fn translate(&mut self, ids: &IdTranslator) -> Result<(), TranslateError> {
+        translate_holder_set(&mut self.input, "minecraft:item", ids)?;
+        self.display.translate(ids)
+    }
+}
+
+impl VersionTranslate for UpdateRecipes {
+    fn translate(&mut self, ids: &IdTranslator) -> Result<(), TranslateError> {
+        for set in &mut self.property_sets {
+            for item in &mut set.items {
+                item.0 = ids.registry("minecraft:item", item.0)?;
+            }
+        }
+        for entry in &mut self.stonecutter {
+            entry.translate(ids)?;
+        }
+        Ok(())
+    }
+}
+
 /// Decodes a canonical packet body, translates it and re-encodes it, or returns `None` when the
 /// family has no translator yet (the body is copied unchanged).
 fn translate_payload(
@@ -886,6 +1169,17 @@ fn translate_payload(
         "play", "clientbound", "minecraft:explode" => Explode,
         "play", "clientbound", "minecraft:level_chunk_with_light" => LevelChunkWithLight,
         "play", "clientbound", "minecraft:commands" => Commands,
+        "play", "clientbound", "minecraft:container_set_content" => ContainerSetContent,
+        "play", "clientbound", "minecraft:container_set_slot" => ContainerSetSlot,
+        "play", "clientbound", "minecraft:merchant_offers" => MerchantOffers,
+        "play", "clientbound", "minecraft:set_cursor_item" => SetCursorItem,
+        "play", "clientbound", "minecraft:set_player_inventory" => SetPlayerInventory,
+        "play", "clientbound", "minecraft:set_equipment" => SetEquipment,
+        "play", "clientbound", "minecraft:update_advancements" => UpdateAdvancements,
+        "play", "clientbound", "minecraft:place_ghost_recipe" => PlaceGhostRecipe,
+        "play", "clientbound", "minecraft:recipe_book_add" => RecipeBookAdd,
+        "play", "clientbound", "minecraft:update_recipes" => UpdateRecipes,
+        "play", "serverbound", "minecraft:set_creative_mode_slot" => SetCreativeModeSlot,
     }
 }
 
@@ -1592,5 +1886,109 @@ mod tests {
         pos.encode(&mut bytes).unwrap();
         let mut input = bytes.as_slice();
         assert_eq!(GlobalPos::decode(&mut input).unwrap(), pos);
+    }
+
+    // -----------------------------------------------------------------------------------------
+    // Item stacks and recipe/slot displays (through plank-items, a dev-dependency)
+    // -----------------------------------------------------------------------------------------
+
+    /// Installs `plank-items`' stack translation once for the process.
+    fn install_items() {
+        fn translate(
+            form: StackForm,
+            stack: &[u8],
+            from: GameVersion,
+            to: GameVersion,
+        ) -> Result<Vec<u8>, String> {
+            use plank_items::translate as items;
+            let result = match form {
+                StackForm::Optional => items::optional_stack(stack, from, to),
+                StackForm::Template => items::stack_template(stack, from, to),
+                StackForm::ItemCost => items::item_cost(stack, from, to),
+                StackForm::Delimited => items::delimited_stack(stack, from, to),
+            };
+            result.map_err(|e| e.to_string())
+        }
+        let _ = crate::types::install_stack_translate(translate);
+    }
+
+    /// The same shifted entry as `(canonical id, session id)` for the 26.3 session adapter.
+    fn canonical_and_session(registry: &str) -> (i32, i32) {
+        let (old, new) = first_shifted_registry(registry);
+        if GameVersion::parse(plank_data::version::NAME) == Some(GameVersion::V26_3) {
+            (old, new)
+        } else {
+            (new, old)
+        }
+    }
+
+    #[test]
+    fn entity_data_item_stack_is_translated() {
+        install_items();
+        use crate::packets::play::EntityDataItem;
+        let (canonical, session) = canonical_and_session("minecraft:item");
+        let packet = SetEntityData {
+            entity_id: VarInt(1),
+            items: vec![EntityDataItem {
+                index: 0,
+                value: EntityDataValue::ItemStack(EncodedStack::bare(canonical, 1)),
+            }],
+        };
+        let translated = round_trip(packet);
+        let EntityDataValue::ItemStack(stack) = &translated.items[0].value else {
+            panic!("the stack did not stay a stack");
+        };
+        assert_eq!(stack.item_and_count(), Some((session, 1)));
+    }
+
+    #[test]
+    fn container_set_contents_translate_every_stack() {
+        install_items();
+        let (canonical, session) = canonical_and_session("minecraft:item");
+        let packet = ContainerSetContent {
+            container_id: VarInt(0),
+            state_id: VarInt(0),
+            items: vec![EncodedStack::EMPTY, EncodedStack::bare(canonical, 4)],
+            carried: EncodedStack::bare(canonical, 2),
+        };
+        let translated = round_trip(packet);
+        assert_eq!(translated.items[0], EncodedStack::EMPTY);
+        assert_eq!(translated.items[1].item_and_count(), Some((session, 4)));
+        assert_eq!(translated.carried.item_and_count(), Some((session, 2)));
+    }
+
+    #[test]
+    fn slot_display_carries_translated_stacks_and_items() {
+        install_items();
+        let (canonical, session) = canonical_and_session("minecraft:item");
+        let ids = adapter().ids_to_session();
+        let mut stack = SlotDisplay::ItemStack(EncodedStackTemplate::bare(canonical, 3));
+        stack.translate(&ids).unwrap();
+        let SlotDisplay::ItemStack(stack) = stack else {
+            panic!("the display changed type");
+        };
+        assert_eq!(stack.item_and_count(), Some((session, 3)));
+
+        let mut item = SlotDisplay::Item(canonical);
+        item.translate(&ids).unwrap();
+        assert_eq!(item, SlotDisplay::Item(session));
+    }
+
+    #[test]
+    fn recipe_display_translates_every_slot() {
+        install_items();
+        use crate::packets::play::recipe::RecipeDisplay;
+        let (canonical, session) = canonical_and_session("minecraft:item");
+        let mut display = RecipeDisplay::Stonecutter {
+            input: SlotDisplay::Item(canonical),
+            result: SlotDisplay::ItemStack(EncodedStackTemplate::bare(canonical, 1)),
+            station: SlotDisplay::Item(0),
+        };
+        display.translate(&adapter().ids_to_session()).unwrap();
+        let RecipeDisplay::Stonecutter { input, station, .. } = &display else {
+            panic!("the display changed type");
+        };
+        assert_eq!(*input, SlotDisplay::Item(session));
+        assert_eq!(*station, SlotDisplay::Item(0));
     }
 }

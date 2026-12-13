@@ -9,6 +9,8 @@
 //! The tables are generated from `data/26.3` and `data/26.4` and are independent of which
 //! version's tables are compiled in as canonical.
 
+use crate::game_version::GameVersion;
+
 /// One registry's id translation.
 #[derive(Debug)]
 pub struct RegistryTranslation {
@@ -268,6 +270,106 @@ pub use generated::{BLOCK_STATES, REGISTRIES};
 /// The translation of registry `name`, e.g. `minecraft:block`.
 pub fn registry(name: &str) -> Option<&'static RegistryTranslation> {
     REGISTRIES.iter().find(|registry| registry.registry == name)
+}
+
+/// The version whose tables are compiled in as canonical.
+fn compiled_in() -> GameVersion {
+    GameVersion::parse(crate::version::NAME)
+        .expect("the compiled-in version name is a supported release")
+}
+
+/// The compiled-in registry `name` (built-in or synchronized).
+fn compiled_registry(name: &str) -> Option<&'static crate::Registry> {
+    crate::registry::static_registry(name).or_else(|| crate::registry::synced_registry(name))
+}
+
+/// The name of entry `id` of `registry` in `version`.
+///
+/// The compiled-in registry names its own ids directly; for the other version the translation
+/// table is walked (shared entries take the name of their counterpart in the other version,
+/// entries only that version has come from its `only_*` list, which is in id order).
+pub fn entry_name(registry: &str, version: GameVersion, id: i32) -> Option<&'static str> {
+    let id = usize::try_from(id).ok()?;
+    if version == compiled_in() {
+        return compiled_registry(registry)?.entry(u32::try_from(id).ok()?);
+    }
+    let other = if version == GameVersion::V26_3 {
+        GameVersion::V26_4
+    } else {
+        GameVersion::V26_3
+    };
+    let table = self::registry(registry)?;
+    let mut only = if version == GameVersion::V26_3 {
+        table.only_26_3.iter()
+    } else {
+        table.only_26_4.iter()
+    };
+    let entries = if version == GameVersion::V26_3 {
+        &table.from_26_3
+    } else {
+        &table.to_26_3
+    };
+    for (index, counterpart) in entries.iter().enumerate() {
+        let name = match counterpart {
+            Some(counterpart) => entry_name(registry, other, i32::try_from(*counterpart).ok()?),
+            None => only.next().copied(),
+        };
+        if index == id {
+            return name;
+        }
+    }
+    None
+}
+
+/// The id of registry entry `name` in `version` (the inverse of [`entry_name`]).
+pub fn entry_id(registry: &str, version: GameVersion, name: &str) -> Option<i32> {
+    if version == compiled_in() {
+        return compiled_registry(registry)?
+            .id_of(name)
+            .and_then(|id| i32::try_from(id).ok());
+    }
+    let other = if version == GameVersion::V26_3 {
+        GameVersion::V26_4
+    } else {
+        GameVersion::V26_3
+    };
+    let table = self::registry(registry)?;
+    if let Some(counterpart) = entry_id(registry, other, name) {
+        let counterpart = u32::try_from(counterpart).ok()?;
+        let mapped = if version == GameVersion::V26_3 {
+            table.to_26_3(counterpart)
+        } else {
+            table.from_26_3(counterpart)
+        };
+        if let Some(mapped) = mapped {
+            return i32::try_from(mapped).ok();
+        }
+    }
+    let (position, entries) = if version == GameVersion::V26_3 {
+        (
+            table.only_26_3.iter().position(|entry| *entry == name)?,
+            &table.from_26_3,
+        )
+    } else {
+        (
+            table.only_26_4.iter().position(|entry| *entry == name)?,
+            &table.to_26_3,
+        )
+    };
+    entries
+        .iter()
+        .enumerate()
+        .filter(|(_, counterpart)| counterpart.is_none())
+        .nth(position)
+        .map(|(id, _)| i32::try_from(id).unwrap_or(i32::MAX))
+}
+
+/// Maps registry entry `id` from `from`'s id space to `to`'s, by name.
+pub fn map_id(registry: &str, id: i32, from: GameVersion, to: GameVersion) -> Option<i32> {
+    if from == to {
+        return Some(id);
+    }
+    entry_id(registry, to, entry_name(registry, from, id)?)
 }
 
 #[cfg(test)]

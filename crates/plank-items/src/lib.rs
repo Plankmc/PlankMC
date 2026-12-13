@@ -29,6 +29,7 @@ pub mod raw;
 pub mod registry;
 pub mod slot;
 pub mod stack;
+pub mod translate;
 pub mod wire;
 
 pub use codec::{Codec, Error, ErrorKind};

@@ -324,16 +324,23 @@ impl Codec for ComponentType {
 /// `DataComponentType.STREAM_CODEC`: the network id.
 impl Wire for ComponentType {
     fn write(&self, w: &mut Writer<'_>) -> Result<()> {
-        w.var_int(i32::from(self.0));
+        let id = u32::from(self.0);
+        let id = match w.translation() {
+            Some(translation) => translation.map("minecraft:data_component_type", id)?,
+            None => id,
+        };
+        w.var_int(id.cast_signed());
         Ok(())
     }
 
     fn read(r: &mut Reader<'_>) -> Result<Self> {
-        let id = r.var_int()?;
-        u32::try_from(id)
-            .ok()
-            .and_then(Self::from_raw)
-            .ok_or_else(|| Error::invalid(format!("unknown component type id {id}")))
+        let id = u32::try_from(r.var_int()?)
+            .map_err(|_| Error::invalid("negative component type id"))?;
+        let id = match r.translation() {
+            Some(translation) => translation.map("minecraft:data_component_type", id)?,
+            None => id,
+        };
+        Self::from_raw(id).ok_or_else(|| Error::invalid(format!("unknown component type id {id}")))
     }
 }
 
@@ -752,7 +759,11 @@ impl ComponentValue {
             }
             (Spec::Id, Self::Id(id)) => w.identifier(id),
             (Spec::Enum(table), Self::Enum(i)) => table.write(usize::from(*i), w),
-            (Spec::Ref(_, wire), Self::Ref(id)) => {
+            (Spec::Ref(registry, wire), Self::Ref(id)) => {
+                let id = match w.translation() {
+                    Some(translation) => translation.map(registry, *id)?,
+                    None => *id,
+                };
                 let id = id.cast_signed() + i32::from(wire == RefWire::IdPlusOne);
                 w.var_int(id);
                 Ok(())
@@ -793,6 +804,11 @@ impl ComponentValue {
                 };
                 let id = u32::try_from(id)
                     .ok()
+                    .map(|id| match r.translation() {
+                        Some(translation) => translation.map(registry, id),
+                        None => Ok(id),
+                    })
+                    .transpose()?
                     .filter(|id| crate::registry::entry_of(registry, *id).is_some())
                     .ok_or_else(|| Error::invalid(format!("unknown id {id} of {registry}")))?;
                 Self::Ref(id)
