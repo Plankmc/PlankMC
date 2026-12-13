@@ -71,15 +71,15 @@ fn trial_chamber_tables_decode() {
     for id in [
         DEFAULT_LOOT_TABLE,
         "minecraft:chests/trial_chambers/reward_common",
+        "minecraft:chests/trial_chambers/reward_rare",
         "minecraft:chests/trial_chambers/reward_unique",
         "minecraft:chests/trial_chambers/reward_ominous",
         "minecraft:chests/trial_chambers/reward_ominous_common",
+        "minecraft:chests/trial_chambers/reward_ominous_rare",
         "minecraft:chests/trial_chambers/reward_ominous_unique",
     ] {
         assert!(loot_table(id).is_some(), "{id}");
     }
-    // The rare tables use loot functions Plank does not decode yet.
-    assert!(loot_table("minecraft:chests/trial_chambers/reward_rare").is_none());
     assert!(loot_table("minecraft:chests/trial_chambers/not_a_table").is_none());
 }
 

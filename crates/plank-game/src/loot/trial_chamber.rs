@@ -3,9 +3,7 @@
 //!
 //! They are decoded with the entity-table decoder (a chest table has no entity parameters) and
 //! looked up by id, both by the vault and by [`super::eval`] when a table entry rolls another
-//! table. A table whose functions Plank's loot engine does not support is skipped: the two
-//! `rare` tables use `set_damage`, `enchant_with_levels` and `set_enchantments`, so a vault
-//! rolling the rare branch of a reward table gets nothing from it.
+//! table.
 
 use std::sync::OnceLock;
 
