@@ -24,6 +24,7 @@ mod connection;
 mod login;
 pub mod rcon;
 mod sink;
+pub mod tap;
 
 use std::net::SocketAddr;
 use std::sync::Arc;

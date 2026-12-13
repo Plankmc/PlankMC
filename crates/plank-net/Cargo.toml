@@ -21,6 +21,11 @@ tracing.workspace = true
 thiserror.workspace = true
 uuid = { workspace = true, features = ["v4"] }
 
+[features]
+# Records every clientbound frame into `$PLANK_PACKET_TAP` (see `tap`); used by the
+# packet oracle. Off by default: the tap compiles to nothing.
+packet-tap = []
+
 [dev-dependencies]
 rsa.workspace = true
 
