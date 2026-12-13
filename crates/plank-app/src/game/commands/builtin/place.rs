@@ -20,7 +20,7 @@ use std::sync::Arc;
 
 use plank_brigadier::{
     CommandSyntaxError, Requirement, argument, arguments::float_range, arguments::get_integer,
-    arguments::integer, arguments::integer_range, arguments::word, literal,
+    arguments::integer, arguments::integer_range, literal,
 };
 use plank_game::loot::random::RandomSource;
 use plank_game::world::BlockWorld;
@@ -36,7 +36,8 @@ use plank_world::Chunk;
 use crate::game::ServerState;
 use crate::game::block_world::LevelBlocks;
 use crate::game::commands::arguments::{
-    BlockPosArgument, IdentifierArgument, ResourceKeyArgument, ResourceRef, command_error, text_arg,
+    BlockPosArgument, FeatureArgument, IdentifierArgument, ResourceKeyArgument, ResourceRef,
+    TemplateMirrorArgument, TemplateRotationArgument, command_error, suggest_resources, text_arg,
 };
 use crate::game::commands::{
     Builder, BuilderExt, CommandOutcome, CommandRegistry, Context, Exec, command_error_key,
@@ -47,16 +48,15 @@ use crate::game::commands::{
 const LEVEL: u8 = 2;
 
 pub(super) fn register(registry: &mut CommandRegistry) {
-    let feature = feature_tree(registry);
-    let structure = structure_tree(registry);
-    let jigsaw = jigsaw_tree(registry);
-    let template = template_tree(registry);
-    let node = literal("place")
-        .requires(Requirement::Level(LEVEL))
-        .then(literal("feature").then(feature))
-        .then(literal("structure").then(structure))
-        .then(literal("jigsaw").then(jigsaw))
-        .then(literal("template").then(template));
+    let mut node = literal("place").requires(Requirement::Level(LEVEL));
+    if let Ok(id) = Identifier::minecraft("worldgen/structure") {
+        node = node.then(literal("structure").then(structure_tree(registry, id)));
+    }
+    if let Ok(id) = Identifier::minecraft("worldgen/template_pool") {
+        node = node.then(literal("jigsaw").then(jigsaw_tree(registry, id)));
+    }
+    node = node.then(literal("feature").then(feature_tree(registry)));
+    node = node.then(literal("template").then(template_tree(registry)));
     registry.register(node);
 }
 
@@ -80,18 +80,12 @@ fn feature_tree(registry: &mut CommandRegistry) -> Builder {
         let pos = super::setblock::loaded_block_pos(context, exec, "pos")?;
         place_feature(context, exec, pos)
     });
-    let feature = argument(
-        "feature",
-        ResourceKeyArgument::new(
-            Identifier::minecraft("worldgen/feature").expect("static identifier"),
-        ),
-    )
-    .runs(registry, |context, exec| {
-        let pos = source_pos(exec);
-        place_feature(context, exec, pos)
-    })
-    .then(pos);
-    feature
+    argument("feature", FeatureArgument)
+        .runs(registry, |context, exec| {
+            let pos = source_pos(exec);
+            place_feature(context, exec, pos)
+        })
+        .then(pos)
 }
 
 fn place_feature(context: &Context, exec: &mut Exec<'_>, pos: BlockPos) -> CommandOutcome {
@@ -141,22 +135,17 @@ fn place_feature(context: &Context, exec: &mut Exec<'_>, pos: BlockPos) -> Comma
 // structure
 // =============================================================================================
 
-fn structure_tree(registry: &mut CommandRegistry) -> Builder {
+fn structure_tree(registry: &mut CommandRegistry, registry_id: Identifier) -> Builder {
     let pos = argument("pos", BlockPosArgument).runs(registry, |context, exec| {
         let pos = super::setblock::loaded_block_pos(context, exec, "pos")?;
         place_structure(context, exec, pos)
     });
-    argument(
-        "structure",
-        ResourceKeyArgument::new(
-            Identifier::minecraft("worldgen/structure").expect("static identifier"),
-        ),
-    )
-    .runs(registry, |context, exec| {
-        let pos = source_pos(exec);
-        place_structure(context, exec, pos)
-    })
-    .then(pos)
+    argument("structure", ResourceKeyArgument::new(registry_id))
+        .runs(registry, |context, exec| {
+            let pos = source_pos(exec);
+            place_structure(context, exec, pos)
+        })
+        .then(pos)
 }
 
 fn place_structure(context: &Context, exec: &mut Exec<'_>, pos: BlockPos) -> CommandOutcome {
@@ -203,7 +192,7 @@ fn place_structure(context: &Context, exec: &mut Exec<'_>, pos: BlockPos) -> Com
 // jigsaw
 // =============================================================================================
 
-fn jigsaw_tree(registry: &mut CommandRegistry) -> Builder {
+fn jigsaw_tree(registry: &mut CommandRegistry, pool_id: Identifier) -> Builder {
     let position = argument("position", BlockPosArgument).runs(registry, |context, exec| {
         let pos = super::setblock::loaded_block_pos(context, exec, "position")?;
         place_jigsaw(context, exec, pos)
@@ -215,13 +204,7 @@ fn jigsaw_tree(registry: &mut CommandRegistry) -> Builder {
         })
         .then(position);
     let target = argument("target", IdentifierArgument).then(max_depth);
-    argument(
-        "pool",
-        ResourceKeyArgument::new(
-            Identifier::minecraft("worldgen/template_pool").expect("static identifier"),
-        ),
-    )
-    .then(target)
+    argument("pool", ResourceKeyArgument::new(pool_id)).then(target)
 }
 
 fn place_jigsaw(context: &Context, exec: &mut Exec<'_>, pos: BlockPos) -> CommandOutcome {
@@ -271,80 +254,66 @@ fn place_jigsaw(context: &Context, exec: &mut Exec<'_>, pos: BlockPos) -> Comman
 // =============================================================================================
 
 fn template_tree(registry: &mut CommandRegistry) -> Builder {
-    let seed = argument("seed", integer()).runs(registry, |context, exec| {
+    let strict = literal("strict").runs(registry, |context, exec| {
         let pos = source_pos(exec);
-        place_template(context, exec, pos)
+        place_template(context, exec, pos, true)
     });
+    let seed = argument("seed", integer())
+        .runs(registry, |context, exec| {
+            let pos = source_pos(exec);
+            place_template(context, exec, pos, false)
+        })
+        .then(strict);
     let integrity = argument("integrity", float_range(0.0, 1.0))
         .runs(registry, |context, exec| {
             let pos = source_pos(exec);
-            place_template(context, exec, pos)
+            place_template(context, exec, pos, false)
         })
         .then(seed);
-    let mirror = argument("mirror", word())
+    let mirror = argument("mirror", TemplateMirrorArgument)
         .runs(registry, |context, exec| {
             let pos = source_pos(exec);
-            place_template(context, exec, pos)
+            place_template(context, exec, pos, false)
         })
         .then(integrity);
-    let rotation = argument("rotation", word())
+    let rotation = argument("rotation", TemplateRotationArgument)
         .runs(registry, |context, exec| {
             let pos = source_pos(exec);
-            place_template(context, exec, pos)
+            place_template(context, exec, pos, false)
         })
         .then(mirror);
     let pos = argument("pos", BlockPosArgument).runs(registry, |context, exec| {
         let pos = super::setblock::loaded_block_pos(context, exec, "pos")?;
-        place_template(context, exec, pos)
+        place_template(context, exec, pos, false)
     });
     let with_pos = pos.then(rotation);
     argument("template", IdentifierArgument)
+        .suggests(|_context, mut builder| {
+            suggest_resources(plank_data::worldgen::structure_template_ids(), &mut builder);
+            Ok(builder.build())
+        })
         .runs(registry, |context, exec| {
             let pos = source_pos(exec);
-            place_template(context, exec, pos)
+            place_template(context, exec, pos, false)
         })
         .then(with_pos)
 }
 
-/// The rotation argument (`none`, `clockwise_90`, `180`, `counterclockwise_90`) as the port's
-/// code.
-fn rotation_code(context: &Context) -> Result<u8, CommandSyntaxError> {
-    match context
-        .argument::<String>("rotation")
-        .map_or("none", String::as_str)
-    {
-        "none" => Ok(0),
-        "clockwise_90" => Ok(1),
-        "180" => Ok(2),
-        "counterclockwise_90" => Ok(3),
-        other => Err(command_error_key_with(
-            "argument.enum.invalid",
-            vec![TranslationArg::Component(TextComponent::text(
-                other.to_owned(),
-            ))],
-        )),
-    }
+fn rotation_code(context: &Context) -> u8 {
+    context.argument::<u8>("rotation").copied().unwrap_or(0)
 }
 
-/// The mirror argument (`none`, `left_right`, `front_back`) as the port's code.
-fn mirror_code(context: &Context) -> Result<u8, CommandSyntaxError> {
-    match context
-        .argument::<String>("mirror")
-        .map_or("none", String::as_str)
-    {
-        "none" => Ok(0),
-        "left_right" => Ok(1),
-        "front_back" => Ok(2),
-        other => Err(command_error_key_with(
-            "argument.enum.invalid",
-            vec![TranslationArg::Component(TextComponent::text(
-                other.to_owned(),
-            ))],
-        )),
-    }
+/// The mirror argument as the port's code.
+fn mirror_code(context: &Context) -> u8 {
+    context.argument::<u8>("mirror").copied().unwrap_or(0)
 }
 
-fn place_template(context: &Context, exec: &mut Exec<'_>, pos: BlockPos) -> CommandOutcome {
+fn place_template(
+    context: &Context,
+    exec: &mut Exec<'_>,
+    pos: BlockPos,
+    strict: bool,
+) -> CommandOutcome {
     let id = context.argument::<Identifier>("template")?.clone();
     if plank_data::worldgen::structure_template(id.as_str()).is_none() {
         return Err(command_error_key_with(
@@ -354,8 +323,8 @@ fn place_template(context: &Context, exec: &mut Exec<'_>, pos: BlockPos) -> Comm
             ))],
         ));
     }
-    let rotation = rotation_code(context)?;
-    let mirror = mirror_code(context)?;
+    let rotation = rotation_code(context);
+    let mirror = mirror_code(context);
     let integrity = context
         .argument::<f32>("integrity")
         .map_or(1.0, |value| *value);
@@ -372,7 +341,7 @@ fn place_template(context: &Context, exec: &mut Exec<'_>, pos: BlockPos) -> Comm
             mirror,
             integrity,
             seed,
-            false,
+            strict,
             &mut level,
         );
         let entities = std::mem::take(&mut level.entities);

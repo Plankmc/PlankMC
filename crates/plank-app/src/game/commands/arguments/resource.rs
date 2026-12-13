@@ -273,6 +273,74 @@ impl ArgumentType<CommandSource> for ResourceKeyArgument {
     }
 }
 
+/// `resource_or_tag_key(registry)` (`ResourceOrIdArgument`'s argument type): like
+/// [`ResourceKeyArgument`], announced as `minecraft:resource_or_tag_key`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ResourceOrTagKeyArgument {
+    registry: Identifier,
+}
+
+impl ResourceOrTagKeyArgument {
+    /// An argument for keys of `registry`.
+    pub fn new(registry: Identifier) -> Self {
+        Self { registry }
+    }
+}
+
+impl ArgumentType<CommandSource> for ResourceOrTagKeyArgument {
+    fn parse(&self, reader: &mut StringReader) -> Result<ArgumentValue, CommandSyntaxError> {
+        read_identifier(reader).map(|id| {
+            ArgumentValue::new(ResourceRef {
+                registry: self.registry.clone(),
+                id,
+            })
+        })
+    }
+
+    fn list_suggestions(
+        &self,
+        _context: &CommandContext<CommandSource>,
+        mut builder: SuggestionsBuilder,
+    ) -> Result<Suggestions, CommandSyntaxError> {
+        if let Some(entries) = registry_entries(self.registry.as_str()) {
+            suggest_resources(entries.iter().copied(), &mut builder);
+        }
+        Ok(builder.build())
+    }
+
+    fn examples(&self) -> Vec<String> {
+        IDENTIFIER_EXAMPLES.map(String::from).to_vec()
+    }
+
+    fn wire(&self) -> Option<ArgumentWire> {
+        Some(ArgumentWire::with_properties(
+            "minecraft:resource_or_tag_key",
+            encode_identifier(self.registry.as_str()),
+        ))
+    }
+}
+
+/// `feature` (`ResourceOrIdArgument.feature`): a key of `minecraft:worldgen/feature`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct FeatureArgument;
+
+impl ArgumentType<CommandSource> for FeatureArgument {
+    fn parse(&self, reader: &mut StringReader) -> Result<ArgumentValue, CommandSyntaxError> {
+        let Ok(registry) = Identifier::minecraft("worldgen/feature") else {
+            return Err(command_error("argument.id.invalid", Vec::new()).with_context(reader));
+        };
+        read_identifier(reader).map(|id| ArgumentValue::new(ResourceRef { registry, id }))
+    }
+
+    fn examples(&self) -> Vec<String> {
+        IDENTIFIER_EXAMPLES.map(String::from).to_vec()
+    }
+
+    fn wire(&self) -> Option<ArgumentWire> {
+        Some(ArgumentWire::new("minecraft:feature"))
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::super::test_support::{failure, value};

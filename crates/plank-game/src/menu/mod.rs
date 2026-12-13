@@ -916,10 +916,9 @@ impl PlayerMenus {
 
     /// `containerMenu`, mutably: the open menu, else window 0.
     pub fn container_menu_mut(&mut self) -> &mut Menu {
-        if let Some(menu) = &mut self.open {
-            menu
-        } else {
-            &mut self.inventory
+        match &mut self.open {
+            Some(menu) => menu,
+            None => &mut self.inventory,
         }
     }
 

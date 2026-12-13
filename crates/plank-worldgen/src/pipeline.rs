@@ -1724,6 +1724,10 @@ pub(crate) fn place_structure_in(
 }
 
 /// `/place template` on any live level.
+#[allow(
+    clippy::too_many_arguments,
+    reason = "one call of vanilla's placeTemplate"
+)]
 pub(crate) fn place_template_in(
     level: &mut dyn PlaceLevel,
     template_id: &str,

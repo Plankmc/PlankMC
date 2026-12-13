@@ -86,14 +86,17 @@ pub use message::{MessageArgument, MessagePart, ParsedMessage};
 pub use nbt_path::{CompoundTagArgument, NbtPath, NbtPathArgument, NbtTagArgument, is_too_deep};
 pub use profile::{GameProfileArgument, GameProfileTarget, unknown_player};
 pub use resource::{
-    DimensionArgument, DimensionId, IdentifierArgument, ResourceArgument, ResourceKeyArgument,
-    ResourceRef,
+    DimensionArgument, DimensionId, FeatureArgument, IdentifierArgument, ResourceArgument,
+    ResourceKeyArgument, ResourceOrTagKeyArgument, ResourceRef,
 };
 pub use selector::{
     Aabb, AdvancementCheck, EntitySelector, EntitySelectorParser, Order, SelectorPredicate,
     join_names, wrap_degrees,
 };
-pub use simple::{EntityAnchorArgument, GameModeArgument, TimeArgument, UuidArgument};
+pub use simple::{
+    EntityAnchorArgument, GameModeArgument, TemplateMirrorArgument, TemplateRotationArgument,
+    TimeArgument, UuidArgument,
+};
 pub use slot::{
     LootModifierArgument, LootModifierValue, SlotSourceArgument, SlotSourceValue, slot_range,
 };
