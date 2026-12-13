@@ -249,11 +249,13 @@ public final class PacketOracle {
     };
     StringBuilder text = new StringBuilder();
     for (String name : names) {
-      Registry<?> registry = BuiltInRegistries.REGISTRY.getValue(Identifier.parse(name));
-      if (registry == null) {
+      Registry<?> found = BuiltInRegistries.REGISTRY.getValue(Identifier.parse(name));
+      if (found == null) {
         text.append(name).append("\tmissing\n");
         continue;
       }
+      @SuppressWarnings("unchecked")
+      Registry<Object> registry = (Registry<Object>) found;
       for (var entry : registry.entrySet()) {
         text.append(name)
             .append('\t')
