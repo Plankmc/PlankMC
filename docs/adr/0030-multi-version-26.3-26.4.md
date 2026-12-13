@@ -1,0 +1,178 @@
+# ADR 0030: Multi-version in one build (26.3 and 26.4)
+
+- Status: Proposed (2026-12-13)
+- Research: [measured 26.3 -> 26.4 diff](../research/26.4-diff.md)
+
+## Context
+
+Plank v1.0 targets one Minecraft version (26.3, protocol 777, data version 5023) and its
+tables are compiled in: `data/26.3/` is transformed by `cargo xtask codegen` into
+`crates/*/src/generated/`, and `TARGET_VERSION` in `xtask/src/main.rs` selects it. Roadmap M15
+asks for one build that can run more than one version, with the game version as a
+configuration setting.
+
+26.4 (protocol 778, data version 5136) is not a cosmetic update. The measured diff shows:
+5148 static-registry id slots changed (blocks, items, sounds, entity types, components), the
+block state space grew by 2117 states and 958 blocks changed their first state id, 142 play
+packet ids shifted, the login flow was reworked (key/options packets replace hello/compression
+negotiation), the commands packet moved to the configuration state, chunk storage gained a
+generalized retrogen and an explicit noise-biome chunk, and 26.3 and 26.4 clients cannot join
+each other's servers.
+
+Two in-flight branches matter here: `feat/datapacks` is replacing the static tag lookup with
+an owned runtime snapshot (`plank-datapack::Snapshot`, installed through
+`plank_data::tags::install`), and `v1/datapack-guard` already has the world-copy guard with an
+`Incompatibility::GameVersion` extension point.
+
+## Decision
+
+1. **The game version is a configuration setting.** `plank.toml` gains
+   `[world] game-version` (default: the build's default, 26.3 for the v1.x line) and the
+   server accepts `--game-version`. It is resolved before the world opens and is part of the
+   running snapshot. A world whose stored `DataVersion` differs goes through the world-copy
+   guard (see 6), never through a silent open. `server.properties` is not extended: it is
+   vanilla's file.
+
+2. **Per-version data is compiled in as separate tables, not as version-gated shared
+   tables.** `data/<version>/` stays the committed fact set. `xtask` keeps a
+   `SUPPORTED_VERSIONS` list; `extract-data` and `codegen` take one version (already
+   parameterized) and codegen emits one module per version,
+   `crates/plank-data/src/generated/v26_3/` and `v26_4/`, behind a `GameVersion` enum with
+   accessors (`protocol()`, `data_version()`, `name()`, `tables()`). Rationale: almost every id
+   in the diff moves, so a gate on each lookup would touch the whole hot path and every
+   constant; separate tables keep the per-version fast path static and make the generated diff
+   reviewable. Logic (behaviour, algorithms) is shared; only the data is duplicated. A build
+   may feature-gate versions it does not ship to keep compile time and binary size down.
+
+3. **Content that did not exist in a version is gated by the tables, not by scattered
+   conditionals.** The version's registry tables simply lack the entries (`brittle_ice`,
+   `frostbite`, `freezing`, `ice_caves`, ...). A small `Content` lookup maps a game-level kind
+   to `Option<id>` for the few places that need "does this version have it" (block kind, item
+   kind, entity kind, effect, biome). Any id that crosses a subsystem boundary is read from
+   the snapshot; no constant id is shared across versions. Behaviour differences that are not
+   content (ice formation rules, freezing damage, brittle ice cracking) read
+   `GameVersion::at_least(V26_4)` at the call site, with a unit test per rule.
+
+4. **One snapshot owns version, registries and tags.**
+   `plank-datapack::Snapshot` gains the `GameVersion` and the per-version registry tables;
+   `plank_data::tags`' installed snapshot becomes the built-in layer of that same snapshot
+   (generation 0 = the configured version's built-in data) instead of a second global.
+   `Resources::load(version, stack)` installs version, tags and registry view atomically, so a
+   tick that took an `Arc<Snapshot>` sees one consistent world, and a `/reload` swaps all of
+   it at once. This is the same ownership `feat/datapacks` introduces; the two branches must
+   not grow parallel snapshots.
+
+   Touch points:
+   - `crates/plank-data/src/tags.rs`: the installed snapshot, `NETWORK_TAGS` as the built-in
+     layer, `install`/`generation`.
+   - `crates/plank-data/src/registry.rs` and `generated/registries.rs`: registry tables per
+     version.
+   - `crates/plank-data/src/lib.rs` and `generated/version.rs`: `GameVersion` and its
+     accessors.
+   - `crates/plank-datapack/src/snapshot.rs` and `tags.rs`: `Snapshot { version, stack, tags }`,
+     `TagTable::load(version, stack)`.
+   - `crates/plank-app/src/configuration.rs`: `build_plan` reads the snapshot's synchronized
+     registries and tags instead of the static functions.
+   - `crates/plank-app/src/game/datapacks.rs` and `crates/plank-app/src/lib.rs`: snapshot
+     installation and the `WorldSetup` wiring.
+   - `crates/plank-server/src/lib.rs`: resolve the configured version, run the world guard,
+     load the snapshot before the world opens.
+   - `crates/plank-ports/src/world_data.rs`: the level's data-pack selection and level save.
+   - `crates/plank-anvil`: world inspection (`level.dat` `DataVersion`) and the copy.
+   - `xtask/src/extract.rs`, `xtask/src/codegen.rs`, `xtask/src/main.rs`: the version list and
+     per-version output paths.
+
+5. **The protocol layer is per-version.** `plank-protocol` gets per-version packet id tables
+   and per-version codecs for the packets whose payload changed. Unchanged packets keep one
+   type; changed ones get a version-specific type or an enum tagged by version. The connection
+   learns the version from the handshake, advertises the configured version in status, and
+   disconnects a client of another version with the vanilla message (no ViaVersion in this
+   ADR; the per-version adapter is its base). The login flow is the largest piece: 26.3's
+   hello/compression exchange and 26.4's key/setup-compression/apply-options exchange are two
+   implementations behind the same state machine. Packet ids are never assumed: encode and
+   decode go through the version's table.
+
+6. **World handling uses the existing copy guard plus a small adjacent-version upgrader.**
+   - On open, `level.dat`'s `DataVersion` is compared with the configured version.
+   - Equal: normal open.
+   - Older (26.3 world on 26.4): `world_copy::inspect` returns
+     `Incompatibility::GameVersion { stored, supported }` (the enum already exists in
+     `v1/datapack-guard`). The operator answers Y/N (flag, `plank.toml` policy or console); on
+     yes the world is copied to `world_vN`, the original is untouched, and the upgrader runs
+     only on the copy: set `DataVersion`, fill missing registry entries from 26.4's built-ins,
+     remap saved block/item/entity palettes by name and properties to the new ids (ids shifted,
+     so raw ids must never be carried over), rewrite the chunk retrogen/biome fields, and drop
+     or convert data components the new version no longer knows.
+   - Newer (26.4 world on 26.3): refused by default with the same guard, or copy-with-removal:
+     the console lists the blocks, items, entities, effects and biomes the target lacks, and
+     only a confirmed copy is written. The original is never modified.
+   - The upgrader is deliberately only for adjacent versions. A full DataFixerUpper port is a
+     separate, larger effort (roadmap M15's low-confidence phase); worlds that skip versions
+     are refused.
+
+7. **Oracles.** Vanilla 26.4 is the primary oracle: worldlab already runs vanilla as a server
+   (`--server vanilla`), so world-generation, world-open and protocol comparisons run against
+   it on the remote VM. Paper 26.4 builds are experimental and used only where they work.
+   26.3 golden worlds (saved by vanilla 26.3) test the upgrader: open the copy with the 26.4
+   server and compare level/player data. Docker differentials stay on the cloud VM.
+
+## Consequences
+
+- Two committed data trees and per-version generated modules: `cargo xtask codegen --check`
+  covers each version, and compile time and binary size grow roughly with the number of
+  versions (mitigated by feature-gating shipped versions).
+- The id-shift problem is handled once, in the snapshot/codegen layer, instead of at every
+  call site; but any remaining hard-coded id is a latent bug, so tests must build every
+  version's tables.
+- The protocol and login work is the largest risk: a 26.4 client must authenticate and play
+  through a different exchange than 26.3.
+- The world upgrader is a small, well-scoped subset of DataFixerUpper for adjacent versions;
+  downgrades may lose content and must be explicit.
+- v1.0 is unaffected: its default version stays 26.3 and its data and generated code are the
+  26.3 module.
+
+## Estimate, risks and order
+
+Hand-written lines (code/tests), excluding generated tables (about 35k lines per extra
+version, machine-written) and excluding a full DataFixerUpper port. Calibrated against
+`plank-protocol` (17k lines), `plank-anvil` (25k), the world-copy guard (805 + 402 lines) and
+`plank-data`'s generated tables (35k).
+
+| phase | code | tests | basis |
+|---|---|---|---|
+| 1. `GameVersion`, config, snapshot ownership | 600-900 | 250-400 | guard + snapshot are ~1.2k lines today |
+| 2. Multi-version extraction/codegen (incl. probe port) | 800-1200 | 300-500 | `xtask` 8.9k; data probe is the breakage |
+| 3. Protocol tables, login flow, packet codecs | 2500-4500 | 1200-2500 | 25 changed protocol classes; login rewrite |
+| 4. Content gating and behaviour | 1500-3000 | 800-1500 | grows with each gated mechanic |
+| 5. World guard wiring + 26.3->26.4 upgrader | 1200-2500 | 700-1500 | anvil 25k; one version step |
+| 6. Oracles, differentials, golden worlds | 300-600 | 800-1500 | worldlab + Paper harness exists |
+
+Total for 26.3 <-> 26.4: roughly 7k-13k hand-written lines, plus the generated tables. A
+full DataFixerUpper port would add 5k-15k or more and is out of scope here.
+
+Main risks, highest first:
+
+1. **Login/encryption rewrite** (26.4 key + options handshake) breaks authentication, proxies
+   and the test client.
+2. **Id shifts**: any constant block/item/entity/sound/component id, or saved palette carried
+   across versions, silently corrupts worlds.
+3. **Chunk format and retrogen**: the NBT keys are not yet measured; the upgrader needs a real
+   world-open test.
+4. **Overlap with `feat/datapacks` and `v1/datapack-guard`**: the version must join their
+   snapshot and guard, not duplicate them.
+5. **Incomplete 26.4 data** until `DataProbe.java` is ported.
+6. **Weak Paper 26.4 oracle** (experimental): vanilla is the reference.
+7. **Compile time/binary size** with every version's tables.
+
+Suggested order (each step ends with its own tests and gate):
+
+1. Land `feat/datapacks` and `v1/datapack-guard`; add `GameVersion` to their snapshot and the
+   `DataVersion` check to the guard.
+2. Port the data probe to 26.4, then make extraction/codegen loop over versions and commit
+   both generated module sets.
+3. Protocol version tables and the login-flow adapter; keep the 26.3 path passing.
+4. Wire the version into the handshake, status and configuration plan.
+5. Implement the 26.3 -> 26.4 upgrader behind the copy guard, then the explicit downgrade.
+6. Gate the 26.4 content and behaviour, with a unit test per rule.
+7. Run the vanilla 26.4 worldlab differential and the 26.3 golden-world upgrade test on cloud;
+   then re-measure against 26.4.1.
