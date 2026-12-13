@@ -168,7 +168,12 @@ impl Player {
             // `Player.readAdditionalSaveData`: a saved player without a seed draws one (a
             // player without a save keeps seed 0 until the first enchantment).
             if self.living.experience.seed == 0 {
-                self.living.experience.seed = self.inventory_mut().random().next_int_unbounded();
+                // A random of its own (seeded by the player's id) so that the draw does not
+                // shift the sequence the player's other behaviour consumes.
+                let (high, low) = self.uuid().as_u64_pair();
+                let mut random =
+                    plank_game::entity::item::JavaRandom::new((high ^ low).cast_signed());
+                self.living.experience.seed = random.next_int_unbounded();
             }
         }
         if self.health_reset {
