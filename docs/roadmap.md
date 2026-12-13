@@ -82,8 +82,8 @@ Items marked v1.x there are the post-v1.0 backlog; the main ones are listed here
   be changed; exploration maps need structure locating; fishing is simulated;
   loot-table containers (structure chests) are rolled since v1.0.
 - Server administration: statistics and advancements have their core (per-player persistence, the packets,
-  recipe unlocks through the hidden recipe advancements, toasts and chat announcements) but several trigger
-  call sites and `/advancement` are still missing; scoreboards and teams exist (objectives, scores, display
+  recipe unlocks through the hidden recipe advancements, toasts and chat announcements, and `/advancement`) but
+  several trigger call sites are still missing; scoreboards and teams exist (objectives, scores, display
   slots, teams and `/scoreboard`, `/team`, `/trigger`, `/bossbar`) with team rules in combat; the boss bar save
   and the collision rule are still pending; `execute` is minimal and `data`, `item`, `clone`, `locate` and
   others are unknown commands; there are no datapacks; signed command arguments are relayed unsigned.
