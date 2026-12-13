@@ -32,6 +32,7 @@ mod level;
 mod level_tick;
 mod levels;
 pub mod light;
+mod packet_limiter;
 mod player;
 mod player_data;
 mod portal;
@@ -65,6 +66,7 @@ use plank_ports::{
 use plank_protocol::encode_packet;
 use plank_protocol::packets::play;
 use plank_types::TextComponent;
+use plank_types::text::{NamedColor, TextColor};
 use rustc_hash::FxHashMap;
 use tracing::{debug, error, info, warn};
 use uuid::Uuid;
@@ -607,16 +609,34 @@ impl ServerState {
         {
             return;
         }
+        // Paper's default packet limiter: 500 packets per 7 s, then a kick.
+        let now = u64::try_from(now_ms()).unwrap_or(0);
+        let over = self
+            .players
+            .get_mut(&connection)
+            .is_some_and(|player| !player.packet_limiter_mut().allow(now));
+        if over {
+            if let Some(player) = self.players.get_mut(&connection) {
+                player.kick(
+                    TextComponent::translatable("disconnect.exceeded_packet_rate", vec![])
+                        .color(TextColor::Named(NamedColor::Red)),
+                );
+            }
+            return;
+        }
         match packet {
             S::Chat(chat) => {
                 let enforce = self.enforces_secure_chat();
                 let scope = self.hook_scope();
+                let uuid = self.players.get(&connection).map(Player::uuid);
+                let is_op = uuid.is_some_and(|uuid| self.is_op(uuid));
                 chat::handle_chat(
                     &mut self.players,
                     connection,
                     &chat,
                     now_ms(),
                     enforce,
+                    is_op,
                     self.ports.hooks.as_ref(),
                     scope,
                 );
