@@ -227,6 +227,9 @@ pub struct TickSetup {
     /// `minecraft:flat_all_dimensions`), as `PaperProps::with_dimensions` does for Paper;
     /// `None` loads the overworld only.
     pub dimensions: Option<String>,
+    /// Plank runs in lockstep test mode (ADR 0029): `/lockstep` exists and writes its dumps
+    /// to `<server folder>/lockstep/`. Paper's side is the seed plugin (`paper_files`).
+    pub lockstep: bool,
 }
 
 impl Default for TickSetup {
@@ -244,6 +247,7 @@ impl Default for TickSetup {
             paper_files: Vec::new(),
             paper_properties: Vec::new(),
             dimensions: None,
+            lockstep: false,
         }
     }
 }
@@ -464,6 +468,9 @@ impl TickServer {
                 std::fs::write(world.server_dir().join("ops.json"), ops)
                     .context("writing ops.json")?;
                 let mut settings = reference_settings();
+                if setup.lockstep {
+                    settings.lockstep = Some(world.server_dir().join("lockstep"));
+                }
                 settings.view_distance = setup.view_distance;
                 settings.simulation_distance = setup.simulation_distance;
                 settings.spawn_protection = 0;
@@ -490,6 +497,23 @@ impl TickServer {
         };
         server.prepare(setup)?;
         Ok(server)
+    }
+
+    /// The dump `/lockstep begin .. <name>` wrote (see [`TickSetup::lockstep`]): Plank's file in
+    /// place, the seed plugin's copied out of the container.
+    pub fn lockstep_dump(&self, name: &str) -> Result<String> {
+        match &self.backend {
+            Backend::Plank(plank) => {
+                let path = plank.server_dir().join("lockstep").join(format!("{name}.txt"));
+                std::fs::read_to_string(&path).with_context(|| format!("reading {}", path.display()))
+            }
+            Backend::Paper(paper) => {
+                let dir = tempfile::tempdir().context("creating a temporary folder")?;
+                let dest = dir.path().join("dump.txt");
+                paper.copy_out(&format!("/data/plugins/PlankSeed/{name}.txt"), &dest)?;
+                std::fs::read_to_string(&dest).context("reading the copied dump")
+            }
+        }
     }
 
     /// Which server this is.

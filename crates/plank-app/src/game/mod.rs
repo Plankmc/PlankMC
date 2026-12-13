@@ -31,6 +31,7 @@ mod inventory;
 mod level;
 mod level_tick;
 mod levels;
+mod lockstep;
 pub mod light;
 mod player;
 mod player_data;
@@ -394,6 +395,8 @@ pub(crate) struct ServerState {
     debug: debug::DebugSubscriptions,
     /// Plugin message channels and the players' registered channels (ADR 0022).
     channels: channels::Channels,
+    /// Lockstep test mode (ADR 0029): `Some` only when `ServerSettings::lockstep` is set.
+    lockstep: Option<lockstep::Mode>,
 }
 
 impl ServerState {
@@ -428,6 +431,7 @@ impl ServerState {
             features,
         } = setup;
         let tuning = settings.storage;
+        let lockstep = settings.lockstep.clone().map(lockstep::Mode::new);
         let world_seed = info.seed;
         let max_chained_neighbor_updates = settings.max_chained_neighbor_updates;
         let mut world = World::overworld(&info, generator, settings.view_distance, &tuning);
@@ -464,7 +468,7 @@ impl ServerState {
             tick_count: 0,
             started: Instant::now(),
             tick_times: TickTimes::default(),
-            commands: Arc::new(commands::CommandRegistry::vanilla()),
+            commands: Arc::new(commands::CommandRegistry::vanilla_with(lockstep.is_some())),
             command_players: FxHashMap::default(),
             pending_commands: commands::dispatch::PendingCommands::default(),
             admin,
@@ -486,6 +490,7 @@ impl ServerState {
             containers: containers::Containers::default(),
             debug: debug::DebugSubscriptions::default(),
             channels,
+            lockstep,
         };
         // M12: the other levels the world stores, in vanilla's order.
         for (level, generator) in other_levels {
@@ -1397,6 +1402,7 @@ impl ServerState {
                 game_time: self.game_time(),
                 moon_brightness: environment.moon_brightness,
             });
+        self.lockstep_tick_start();
         let ctx = ChunkCtx {
             storage: self.storage.as_ref(),
             generator: self.world.generator.as_ref(),
@@ -1514,6 +1520,7 @@ impl ServerState {
         // next tick's broadcast.
         let work = self.block_changes.context.events.take_light_work();
         light::pass(&mut self.world.chunks, work);
+        self.lockstep_tick_end(runs);
     }
 
     /// Kicks joins that waited longer than `player_load_timeout_ticks` for their data. Their

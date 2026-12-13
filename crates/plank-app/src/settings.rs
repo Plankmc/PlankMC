@@ -88,6 +88,10 @@ pub struct ServerSettings {
     /// `plank.toml [ticks] max-fluid-ticks` (M9 D4, default 65 536): the same cap for
     /// scheduled fluid ticks.
     pub max_fluid_ticks: usize,
+    /// Lockstep test mode (ADR 0029), off (`None`) by default: the folder the per-tick dumps
+    /// of `/lockstep begin` are written to. With it set the server registers the test-only
+    /// `/lockstep` command; nothing in normal play reads it.
+    pub lockstep: Option<std::path::PathBuf>,
 }
 
 impl Default for ServerSettings {
@@ -124,6 +128,7 @@ impl Default for ServerSettings {
             light: LightSettings::default(),
             max_block_ticks: DEFAULT_MAX_TICKS,
             max_fluid_ticks: DEFAULT_MAX_TICKS,
+            lockstep: None,
         }
     }
 }
