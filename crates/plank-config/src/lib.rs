@@ -35,7 +35,7 @@ use tracing::info;
 
 pub use plank_toml::{
     AuthConfig, BungeeConfig, DEFAULT_LIGHT_CHUNKS_PER_TICK, DEFAULT_MAX_TICKS, LevelsConfig,
-    LightConfig, PlankConfig, ProxiesConfig, TicksConfig, VelocityConfig,
+    LightConfig, PlankConfig, ProxiesConfig, TicksConfig, VelocityConfig, WorldCopyPolicy,
 };
 pub use properties::Properties;
 pub use writer::{PropertiesWriter, set_property};
