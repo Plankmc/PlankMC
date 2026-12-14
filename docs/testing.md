@@ -25,8 +25,8 @@ the default everywhere:
 | Reference | How to select | Pin |
 |---|---|---|
 | Paper 26.4 | `PAPER_VERSION=26.4 PAPER_BUILD=67 docker compose -f docker/paper/compose.yml up -d` | build 67 (`paper-26.4-67.jar`, SHA-256 `ad51e20a08f65ba808db3a7d22e39c780a6e26c948232262a23ffcd7715e7215`), experimental |
-| Vanilla 26.4 | the official server jar, never committed: `cargo xtask extract-data --version 26.4` downloads it from Mojang's manifest into the cache, SHA-1 verified, and it is passed to `PaperProps::with_vanilla(dir, jar)` | Mojang's manifest SHA-1 |
-| World lab | `--version 26.4` on the Paper side (`worldlab run --server paper --version 26.4`) | as above |
+| Vanilla 26.4 | the official server jar, never committed: `cargo xtask extract-data --version 26.4` downloads it from Mojang's manifest into the cache, SHA-1 verified, and it is passed to `PaperProps::with_vanilla(dir, jar)`; the bench and chunkgen scripts take it through `PLANK_VANILLA_JAR` | Mojang's manifest SHA-1 |
+| World lab | `--version 26.4` on the Paper side (`worldlab run --server paper --version 26.4`); the vanilla side uses `PLANK_VANILLA_JAR` | as above |
 
 Paper 26.4 builds are published on Paper's downloads API (`fill.papermc.io/v3`) as ALPHA
 builds. Build 67 is pinned because unpinned containers take the newest build at every start;
