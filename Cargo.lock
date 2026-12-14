@@ -996,6 +996,7 @@ dependencies = [
 name = "plank-config"
 version = "0.0.1"
 dependencies = [
+ "plank-data",
  "plank-ports",
  "plank-types",
  "serde",
@@ -1098,6 +1099,7 @@ dependencies = [
  "cfb8",
  "flate2",
  "getrandom 0.4.3",
+ "plank-data",
  "plank-items",
  "plank-macros",
  "plank-nbt",
