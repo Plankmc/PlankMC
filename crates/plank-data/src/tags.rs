@@ -272,8 +272,8 @@ mod tests {
         assert!(tag("minecraft:is_ocean").contains(id("minecraft:warm_ocean")));
         // Anchors around the reported off-by-one: `minecraft:sulfur_caves` sorts before
         // `minecraft:warm_ocean`, so a shifted numbering would move every tag id after it.
-        assert_eq!(id("minecraft:sulfur_caves"), 54);
-        assert_eq!(id("minecraft:warm_ocean"), 60);
+        assert_eq!(id("minecraft:sulfur_caves"), 55);
+        assert_eq!(id("minecraft:warm_ocean"), 61);
     }
 
     #[test]

@@ -66,9 +66,9 @@ pub struct LoginDisconnect {
     pub reason: JsonText,
 }
 
-/// `minecraft:hello` (clientbound): encryption request.
+/// `minecraft:hello` (clientbound, 26.3; `minecraft:key` from 26.4): encryption request.
 #[derive(Debug, Clone, PartialEq, Eq, Encode, Decode, Packet)]
-#[packet(id = cb::HELLO)]
+#[packet(id = cb::KEY)]
 pub struct EncryptionRequest {
     /// Server id (vanilla sends an empty string).
     pub server_id: BoundedString<20>,
@@ -80,9 +80,10 @@ pub struct EncryptionRequest {
     pub should_authenticate: bool,
 }
 
-/// `minecraft:login_compression` (clientbound): enables compression.
+/// `minecraft:login_compression` (clientbound, 26.3; `minecraft:setup_compression` from 26.4):
+/// enables compression.
 #[derive(Debug, Clone, PartialEq, Eq, Encode, Decode, Packet)]
-#[packet(id = cb::LOGIN_COMPRESSION)]
+#[packet(id = cb::SETUP_COMPRESSION)]
 pub struct LoginCompression {
     /// Packets of at least this many bytes are compressed.
     pub threshold: VarInt,
@@ -123,6 +124,7 @@ pub enum Clientbound {
 impl Clientbound {
     /// Decodes a whole packet (`VarInt id` + body).
     pub fn decode_packet(packet: &[u8]) -> Result<Self, crate::DecodeError> {
+        use crate::ids_26_3::login::clientbound as cb;
         let (id, body) = crate::frame::split_packet_id(packet)?;
         Ok(match id {
             cb::LOGIN_DISCONNECT => Self::LoginDisconnect(crate::decode_exact(body)?),

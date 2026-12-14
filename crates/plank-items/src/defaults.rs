@@ -96,14 +96,23 @@ fn build(version: plank_data::GameVersion) -> Result<Defaults> {
         .get("items")
         .and_then(Value::as_object)
         .ok_or_else(|| Error::invalid("item_components.json: no items map"))?;
-    let registry = crate::registry::registry("minecraft:item")
+    // The document is the version's, but a stack's `ItemId` is canonical: read the version's
+    // item order and place each entry at its canonical id by name (ADR 0030 amendment A1).
+    let version_registry = plank_data::registry::static_registry_for(version, "minecraft:item")
+        .ok_or_else(|| Error::invalid(format!("no item registry for {version}")))?;
+    let canonical = crate::registry::registry("minecraft:item")
         .ok_or_else(|| Error::invalid("no item registry"))?;
-    let mut out = Vec::with_capacity(registry.len());
-    for name in registry.entries {
-        let own = items
-            .get(*name)
-            .and_then(Value::as_object)
-            .ok_or_else(|| Error::invalid(format!("item_components.json: no entry for {name}")))?;
+    let mut out = vec![ItemDefaults::default(); canonical.len()];
+    for name in version_registry.entries {
+        let Some(own) = items.get(*name).and_then(Value::as_object) else {
+            return Err(Error::invalid(format!(
+                "item_components.json: no entry for {name}"
+            )));
+        };
+        // An entry the canonical tables lack (a newer release's item) has no stack id yet.
+        let Some(canonical_id) = canonical.id_of(name) else {
+            continue;
+        };
         let mut components = common.clone();
         for (ty, value) in decode_map(own).map_err(|e| e.at(name))? {
             match components.iter_mut().find(|(t, _)| *t == ty) {
@@ -112,7 +121,9 @@ fn build(version: plank_data::GameVersion) -> Result<Defaults> {
             }
         }
         components.sort_by_key(|(t, _)| *t);
-        out.push(ItemDefaults { components });
+        if let Some(slot) = out.get_mut(usize::try_from(canonical_id).unwrap_or(usize::MAX)) {
+            *slot = ItemDefaults { components };
+        }
     }
     Ok(Defaults { items: out })
 }

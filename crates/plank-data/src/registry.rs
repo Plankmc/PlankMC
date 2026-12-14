@@ -186,7 +186,7 @@ mod tests {
     fn biome_and_dimension_ids_match_vanilla_order() {
         let biomes = synced_registry("minecraft:worldgen/biome").unwrap();
         assert_eq!(biomes.id_of("minecraft:badlands"), Some(0));
-        assert_eq!(biomes.id_of("minecraft:plains"), Some(41));
+        assert_eq!(biomes.id_of("minecraft:plains"), Some(42));
         let dims = synced_registry("minecraft:dimension_type").unwrap();
         assert_eq!(dims.id_of("minecraft:overworld"), Some(0));
         assert_eq!(dims.id_of("minecraft:the_nether"), Some(3));

@@ -629,6 +629,7 @@ mod tests {
         // full cube (bamboo, scaffolding, powder snow, moving pistons, ...) look like the default.
         let named = [
             "beacon",
+            "brittle_ice",
             "chorus_flower",
             "frosted_ice",
             "glowstone",
