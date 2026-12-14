@@ -186,8 +186,9 @@ cargo xtask packet-oracle --reencode
 
 ### Coverage
 
-Every clientbound id the recorded runs saw (the Docker differential subset plus the generated
-corpus), with its source and the oracle result:
+Every clientbound id the recorded runs saw (all 44 modules of the Docker profile, tapped in
+groups, plus the generated corpus), with its source and the oracle result. The per-group
+tables are in [research/packet-oracle-runs.md](research/packet-oracle-runs.md):
 
 | id | packet | sources | result |
 |---|---|---|---|
