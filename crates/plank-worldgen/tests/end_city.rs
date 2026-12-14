@@ -199,8 +199,8 @@ fn starts_match_the_oracle() {
 /// is found.
 #[test]
 fn only_the_oracle_starts_exist_near_the_origin() {
-    plank_mojang::testing::install_templates().expect("official server jar");
     const RADIUS: i32 = 128;
+    plank_mojang::testing::install_templates().expect("official server jar");
     for seed in [0, 1_234_567] {
         let generator = end_generator(seed);
         let env = generator.structure_env();

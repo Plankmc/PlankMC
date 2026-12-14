@@ -1654,8 +1654,8 @@ max-fluid-ticks = 2
 
     #[test]
     fn a_malformed_plank_toml_never_reaches_the_startup_log_chain() {
-        plank_mojang::testing::install_templates().expect("official server jar");
         const MARKER: &str = "W0-6-SECRET-MARKER-12345";
+        plank_mojang::testing::install_templates().expect("official server jar");
         let dir = tempfile::tempdir().unwrap();
         std::fs::write(
             dir.path().join("plank.toml"),
