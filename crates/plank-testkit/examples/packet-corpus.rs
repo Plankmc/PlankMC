@@ -18,7 +18,7 @@
     reason = "a corpus generator reports what it wrote"
 )]
 mod corpus {
-    use anyhow::Result;
+    use anyhow::{Context, Result};
     use plank_net::tap::FrameWriter;
     use plank_protocol::packets::play::GlobalPos;
     use plank_protocol::packets::play::advancement::{
@@ -124,6 +124,7 @@ mod corpus {
         advancements(&mut corpus)?;
         particles(&mut corpus)?;
         entity_data(&mut corpus)?;
+        item_components(&mut corpus)?;
         inventory(&mut corpus)?;
         scoreboards(&mut corpus)?;
         teams(&mut corpus)?;
@@ -134,6 +135,7 @@ mod corpus {
         titles(&mut corpus)?;
         reachable(&mut corpus)?;
         displays(&mut corpus)?;
+        chunks(&mut corpus)?;
         misc(&mut corpus)?;
         eprintln!(
             "packet corpus: {} packets in {}",
@@ -507,7 +509,7 @@ mod corpus {
 
     /// Every modelled entity data serializer, with each optional present and absent.
     fn entity_data(corpus: &mut Corpus) -> Result<()> {
-        let values = vec![
+        let mut values = vec![
             EntityDataValue::Byte(0),
             EntityDataValue::Byte(255),
             EntityDataValue::Int(-1),
@@ -561,6 +563,31 @@ mod corpus {
             EntityDataValue::Vector3([1.0, 2.0, 3.0]),
             EntityDataValue::Quaternion([0.0, 0.0, 0.0, 1.0]),
         ];
+        // Every registry-backed variant serializer (id 0 is valid in every registry; a
+        // painting variant is a holder, so its first entry is 1) and every enum serializer
+        // with each of its ordinals, plus every pose.
+        for serializer in 21..=32 {
+            values.push(EntityDataValue::Variant { serializer, id: 0 });
+        }
+        values.push(EntityDataValue::Variant {
+            serializer: 34,
+            id: 1,
+        });
+        for (serializer, ordinals) in [
+            (35, 6),  // sniffer state
+            (36, 4),  // armadillo state
+            (37, 5),  // copper golem state
+            (38, 4),  // weathering copper state
+            (42, 2),  // humanoid arm
+            (43, 16), // dye color
+        ] {
+            for id in 0..ordinals {
+                values.push(EntityDataValue::Enum { serializer, id });
+            }
+        }
+        for id in 0..=7 {
+            values.push(EntityDataValue::Pose(id));
+        }
         let items = values
             .into_iter()
             .enumerate()
@@ -578,6 +605,74 @@ mod corpus {
             entity_id: VarInt(42),
             items: Vec::new(),
         })?;
+        Ok(())
+    }
+
+    /// Item stacks with data components: every item's default stack (every default component
+    /// type with a valid value), each default type once removed (its absent form), and a simple
+    /// value for the types no default carries, kept only when the type's schema encodes it.
+    fn item_components(corpus: &mut Corpus) -> Result<()> {
+        use plank_items::components::ComponentValue;
+        use plank_items::{ComponentType, ItemId, ItemStack};
+        use plank_testkit::stacks::encode_stack;
+
+        let stone = ItemId::from_name("minecraft:stone").context("stone")?;
+        let items: Vec<ItemId> = plank_items::defaults::raw_json()?
+            .iter()
+            .filter_map(|(name, _)| ItemId::from_name(name))
+            .collect();
+        let slot = |corpus: &mut Corpus, stack: &ItemStack| -> Result<()> {
+            corpus.push(&ContainerSetSlot {
+                container_id: VarInt(0),
+                state_id: VarInt(0),
+                slot: 36,
+                stack: encode_stack(stack)?,
+            })
+        };
+        for item in &items {
+            let stack = ItemStack::of(*item, 1);
+            if !stack.is_empty() {
+                slot(corpus, &stack)?;
+            }
+        }
+        let mut removed = std::collections::BTreeSet::new();
+        for item in &items {
+            for (ty, _) in plank_items::defaults::of(*item).iter() {
+                if !removed.insert(ty) {
+                    continue;
+                }
+                let mut stack = ItemStack::of(*item, 1);
+                stack.remove(ty);
+                slot(corpus, &stack)?;
+            }
+        }
+        let candidates = [
+            ComponentValue::Unit,
+            ComponentValue::Int(1),
+            ComponentValue::Float(1.0),
+            ComponentValue::Bool(true),
+            ComponentValue::Id(id("test")),
+            ComponentValue::Enum(0),
+            ComponentValue::Ref(0),
+        ];
+        for ty in ComponentType::all() {
+            if removed.contains(&ty) {
+                continue;
+            }
+            for candidate in &candidates {
+                let mut stack = ItemStack::of(stone, 1);
+                stack.set(ty, candidate.clone());
+                if let Ok(encoded) = encode_stack(&stack) {
+                    corpus.push(&ContainerSetSlot {
+                        container_id: VarInt(0),
+                        state_id: VarInt(0),
+                        slot: 36,
+                        stack: encoded,
+                    })?;
+                    break;
+                }
+            }
+        }
         Ok(())
     }
 
@@ -1081,6 +1176,182 @@ mod corpus {
         })?;
         corpus.push(&ClearTitles { reset_times: true })?;
         corpus.push(&ClearTitles { reset_times: false })?;
+        // A show_dialog click event, by reference and inline (the dialog itself is registry data).
+        let inline = plank_types::text::NbtValue::Compound(vec![
+            (
+                "type".to_owned(),
+                plank_types::text::NbtValue::String("minecraft:notice".to_owned()),
+            ),
+            (
+                "title".to_owned(),
+                plank_types::text::NbtValue::Compound(vec![(
+                    "text".to_owned(),
+                    plank_types::text::NbtValue::String("Dialog".to_owned()),
+                )]),
+            ),
+        ]);
+        for dialog in [
+            plank_types::text::DialogRef::Reference(id("server_links")),
+            plank_types::text::DialogRef::Inline(Box::new(inline)),
+        ] {
+            corpus.push(&SystemChat {
+                content: TextComponent::text("dialog")
+                    .click(plank_types::text::ClickEvent::ShowDialog(dialog)),
+                overlay: false,
+            })?;
+        }
+        Ok(())
+    }
+
+    /// Chunk and light data: section blobs with the single, indirect and global palettes of
+    /// blocks and biomes, one block entity of every type, and light masks with and without
+    /// arrays.
+    fn chunks(corpus: &mut Corpus) -> Result<()> {
+        use plank_protocol::packets::play::{
+            ChunkBlockEntity, ChunkData, LevelChunkWithLight, LightData,
+        };
+        use plank_world::{ContainerKind, Palette, PalettedContainer};
+
+        fn container(container: &PalettedContainer, out: &mut Vec<u8>) {
+            let storage = container.storage();
+            out.push(u8::try_from(storage.bits()).expect("bits fit"));
+            let id = |value: u32| VarInt(i32::try_from(value).unwrap_or(i32::MAX));
+            match container.palette() {
+                Palette::Single(value) => id(*value).encode(out).expect("single palette"),
+                Palette::Indirect(values) => {
+                    VarInt(i32::try_from(values.len()).expect("palette length"))
+                        .encode(out)
+                        .expect("palette length");
+                    for value in values {
+                        id(*value).encode(out).expect("palette entry");
+                    }
+                }
+                Palette::Global => {}
+            }
+            for word in storage.words() {
+                i64::from_ne_bytes(word.to_ne_bytes())
+                    .encode(out)
+                    .expect("storage word");
+            }
+        }
+
+        // 24 sections, cycling single, indirect and global palettes for blocks and biomes.
+        let mut sections = Vec::new();
+        for index in 0..24usize {
+            let blocks = match index % 4 {
+                0 => PalettedContainer::filled(ContainerKind::BlockStates, 0),
+                1 => {
+                    let mut c = PalettedContainer::filled(ContainerKind::BlockStates, 0);
+                    c.set(0, 1);
+                    c.set(1, 2);
+                    c.set(2, 3);
+                    c
+                }
+                2 => {
+                    let mut c = PalettedContainer::filled(ContainerKind::BlockStates, 0);
+                    for i in 0..600u16 {
+                        c.set(usize::from(i) * 6, u32::from(i) * 7 + 1);
+                    }
+                    c
+                }
+                _ => PalettedContainer::filled(ContainerKind::BlockStates, 100),
+            };
+            let biomes = match index % 3 {
+                0 => PalettedContainer::filled(ContainerKind::Biomes, 41),
+                1 => {
+                    let mut c = PalettedContainer::filled(ContainerKind::Biomes, 41);
+                    c.set(0, 1);
+                    c.set(1, 2);
+                    c
+                }
+                _ => {
+                    let mut c = PalettedContainer::filled(ContainerKind::Biomes, 41);
+                    for i in 0..64u32 {
+                        c.set(usize::try_from(i).expect("index"), i);
+                    }
+                    c
+                }
+            };
+            i16::try_from(index).expect("count").encode(&mut sections)?;
+            i16::try_from(index).expect("count").encode(&mut sections)?;
+            container(&blocks, &mut sections);
+            container(&biomes, &mut sections);
+        }
+
+        // One block entity of every type, with an empty compound tag, plus one with content.
+        let mut block_entities = Vec::new();
+        if let Some(registry) = plank_data::registry::static_registry("minecraft:block_entity_type")
+        {
+            for index in 0..registry.entries.len() {
+                let Ok(kind) = i32::try_from(index) else {
+                    break;
+                };
+                block_entities.push(ChunkBlockEntity {
+                    packed_xz: u8::try_from((index % 16) * 16 + (index / 16) % 16)
+                        .expect("packed xz"),
+                    y: i16::try_from(index / 256).unwrap_or(0) - 64,
+                    kind: VarInt(kind),
+                    data: Nbt(Some(plank_nbt::Tag::Compound(plank_nbt::Compound::new()))),
+                });
+            }
+        }
+        block_entities.push(ChunkBlockEntity {
+            packed_xz: 0,
+            y: 0,
+            kind: VarInt(0),
+            data: Nbt(Some(plank_nbt::Tag::Compound(
+                plank_nbt::Compound::new()
+                    .with("id", plank_nbt::Tag::String("minecraft:chest".to_owned())),
+            ))),
+        });
+
+        let array = || ByteArray(vec![0xAB; LIGHT_ARRAY_LEN]);
+        for (sky, block, empty_sky, empty_block) in [
+            (true, true, false, false),
+            (false, false, true, true),
+            (true, false, true, false),
+            (false, true, false, true),
+        ] {
+            let mut light = LightData {
+                sky_mask: BitSet::new(),
+                block_mask: BitSet::new(),
+                empty_sky_mask: BitSet::new(),
+                empty_block_mask: BitSet::new(),
+                sky_light: Vec::new(),
+                block_light: Vec::new(),
+            };
+            for index in 0..3 {
+                if sky {
+                    light.sky_mask.set(index);
+                    light.sky_light.push(array());
+                }
+                if block {
+                    light.block_mask.set(index);
+                    light.block_light.push(array());
+                }
+                if empty_sky {
+                    light.empty_sky_mask.set(index);
+                }
+                if empty_block {
+                    light.empty_block_mask.set(index);
+                }
+            }
+            corpus.push(&LevelChunkWithLight {
+                x: 2,
+                z: -3,
+                chunk: ChunkData {
+                    heightmaps: Vec::new(),
+                    sections: ByteArray(sections.clone()),
+                    block_entities: block_entities.clone(),
+                },
+                light: light.clone(),
+            })?;
+            corpus.push(&LightUpdate {
+                x: VarInt(2),
+                z: VarInt(-3),
+                light,
+            })?;
+        }
         Ok(())
     }
 

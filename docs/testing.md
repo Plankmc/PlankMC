@@ -241,7 +241,7 @@ tables are in [research/packet-oracle-runs.md](research/packet-oracle-runs.md):
 | play 43 | clientbound/minecraft:hurt_animation | corpus, tap | ok |
 | play 44 | clientbound/minecraft:initialize_border | corpus, tap | ok |
 | play 45 | clientbound/minecraft:keep_alive | corpus, tap | ok |
-| play 46 | clientbound/minecraft:level_chunk_with_light | tap | ok |
+| play 46 | clientbound/minecraft:level_chunk_with_light | corpus, tap | ok |
 | play 47 | clientbound/minecraft:level_event | corpus, tap | ok |
 | play 48 | clientbound/minecraft:level_particles | corpus, tap | ok |
 | play 49 | clientbound/minecraft:light_update | corpus, tap | ok |
