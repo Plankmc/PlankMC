@@ -72,8 +72,8 @@ players since M10, and the pushes add motion packets); send
 | Differential (Docker) | `differential_online.rs`, `differential_proxy.rs`, `differential_signed_chat.rs` | The same cases on a throwaway Paper and on Plank: online login with fake services, proxy forwarding, signed chat with fake services keys |
 
 Paper is pointed at the fake services with `PaperProps::with_discovery` (a JVM property passed as
-`JVM_DD_OPTS` with `key:value` pairs) and reaches the host through
-`host.docker.internal:host-gateway`; the fake listens on `0.0.0.0`. Start the fake before
+`JVM_DD_OPTS` with `key:value` pairs); its throwaway container runs on the host's network, so it
+reaches the fake on the host's loopback (the fake listens on `0.0.0.0`). Start the fake before
 Paper: Paper retries discovery only after five minutes. Against Paper only, wait one tick after
 `chat_session_update` before the first `chat`. The `ip` sent to `hasJoined` is the Docker
 gateway for Paper and `127.0.0.1` for Plank, so only its presence is compared.

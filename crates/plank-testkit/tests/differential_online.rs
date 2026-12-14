@@ -1,9 +1,10 @@
 //! M5 W2-2: online-mode login on Plank and on a throwaway Paper 26.3, both pointed at the same
 //! fake Minecraft services (M5 design D15, D18).
 //!
-//! One [`FakeServices`] is bound on `0.0.0.0` at a fixed port for the whole test: Paper reaches
-//! it as `host.docker.internal:<port>` (`--add-host ...:host-gateway`, discovery URL through
-//! `JVM_DD_OPTS` with the colon separator), Plank as `127.0.0.1:<port>`. Each case restarts the
+//! One [`FakeServices`] is bound on `0.0.0.0` at a fixed port for the whole test: Paper's
+//! throwaway shares the host's network ([`PaperProps::with_discovery`]) and reaches it as
+//! `127.0.0.1:<port>` (discovery URL through `JVM_DD_OPTS` with the colon separator), as Plank
+//! does. Each case restarts the
 //! fake on that port with the case's [`FakeMode`] before each server's login, so a delayed fault
 //! answer for one server never stalls the other, and the discovery URL both servers hold stays
 //! valid. Paper fetches discovery lazily at the first login, so the fake only has to run before
@@ -353,8 +354,8 @@ fn prevent_proxy_connections_sends_the_ip() {
     let on_plank = login(&mut slot, FakeMode::Online, plank.addr(), "ProxyCheck");
     drop(plank);
 
-    // The `ip` value differs by construction (the Docker gateway vs 127.0.0.1); only its
-    // presence is compared.
+    // The `ip` value differs by construction when Paper is not on the host network; here both
+    // name 127.0.0.1, and only its presence is compared.
     assert_eq!(on_paper, on_plank);
     assert_eq!(on_paper.outcome, Ok(expected_profile("ProxyCheck")));
     assert_eq!(

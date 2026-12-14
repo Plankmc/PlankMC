@@ -125,8 +125,8 @@ const RUNTIME_DIRS: [&str; 4] = ["libraries", "cache", "versions", "config"];
 /// `http://host.docker.internal:18080/minecraft/client`.
 pub const DISCOVERY_HOST_PROPERTY: &str = "minecraft.api.discovery.host";
 
-/// The host name a throwaway uses to reach services on the Docker host; pair it with
-/// [`PaperProps::with_add_host`]`(DOCKER_HOST, "host-gateway")` so it also resolves on Linux.
+/// The host name tests use in a discovery URL; [`PaperProps::with_discovery`] rewrites it to
+/// the host's loopback and runs the container on the host's network.
 pub const DOCKER_HOST: &str = "host.docker.internal";
 
 /// Paper's Velocity modern forwarding settings (`paper-global.yml`, `proxies.velocity`).
@@ -169,6 +169,11 @@ pub struct PaperProps {
     pub jvm_props: Vec<(String, String)>,
     /// `--add-host HOST:TARGET` entries for `docker create`.
     pub add_hosts: Vec<(String, String)>,
+    /// Runs the container on the host's network (`--network host`): the only way a container
+    /// reaches a service listening on the host when the Docker bridge cannot (some sandboxes
+    /// drop container-to-host traffic). The server and RCON ports are then chosen by
+    /// [`create`](ThrowawayPaper) and passed as `SERVER_PORT` and `RCON_PORT`.
+    pub host_network: bool,
     /// Velocity modern forwarding, patched into `paper-global.yml` before the first boot.
     pub velocity: Option<PaperVelocity>,
     /// `BungeeCord` forwarding with this `proxies.bungee-cord.online-mode`; also writes a
@@ -198,6 +203,7 @@ impl PaperProps {
             env: Vec::new(),
             jvm_props: Vec::new(),
             add_hosts: Vec::new(),
+            host_network: false,
             velocity: None,
             bungee: None,
             dimensions: false,
@@ -278,12 +284,21 @@ impl PaperProps {
     }
 
     /// Points Paper's authlib at a fake discovery document on the Docker host:
-    /// [`DISCOVERY_HOST_PROPERTY`] goes into `JVM_DD_OPTS` and [`DOCKER_HOST`] resolves to the
-    /// host gateway (deterministic on Docker Desktop, required on Linux).
+    /// [`DISCOVERY_HOST_PROPERTY`] goes into `JVM_DD_OPTS` and the container shares the host's
+    /// network, so the fake is reached on the host's loopback. (`--add-host host-gateway` is
+    /// not enough: some sandboxes drop container-to-host traffic on the Docker bridge.)
     #[must_use]
     pub fn with_discovery(self, discovery_url: &str) -> Self {
-        self.with_jvm_prop(DISCOVERY_HOST_PROPERTY, discovery_url)
-            .with_add_host(DOCKER_HOST, "host-gateway")
+        let url = discovery_url.replace(DOCKER_HOST, "127.0.0.1");
+        self.with_jvm_prop(DISCOVERY_HOST_PROPERTY, &url)
+            .with_host_network()
+    }
+
+    /// Runs the container on the host's network (see [`PaperProps::host_network`]).
+    #[must_use]
+    pub fn with_host_network(mut self) -> Self {
+        self.host_network = true;
+        self
     }
 
     /// The `docker create` arguments these settings add before the image (`--add-host`).
@@ -517,6 +532,8 @@ pub struct ThrowawayPaper {
     started_before: bool,
     /// A vanilla server ([`PaperProps::vanilla`]).
     vanilla: bool,
+    /// The server and RCON addresses of a host-network container (nothing is published).
+    host_ports: Option<(SocketAddr, SocketAddr)>,
     /// How long the last start took, from `docker start` to the `Done` line.
     last_boot: Duration,
 }
@@ -590,10 +607,6 @@ impl ThrowawayPaper {
             &format!("{LABEL_PID}={}", std::process::id()),
             "--stop-timeout",
             &STOP_TIMEOUT_SECS.to_string(),
-            "-p",
-            "127.0.0.1::25565",
-            "-p",
-            "127.0.0.1::25575",
             // Readiness is Paper's `Done` line (`DoneWatch`); a health check would only run
             // `mc-health` in the container every few seconds for nothing.
             "--no-healthcheck",
@@ -601,12 +614,33 @@ impl ThrowawayPaper {
         .iter()
         .map(|s| (*s).to_owned())
         .collect();
+        // On the host's network there is nothing to publish: the server binds the host's
+        // ports directly, so it gets two free ones.
+        let host_ports = if props.host_network {
+            args.push("--network".to_owned());
+            args.push("host".to_owned());
+            let (server, rcon) = free_port_pair()?;
+            Some((
+                SocketAddr::from(([127, 0, 0, 1], server)),
+                SocketAddr::from(([127, 0, 0, 1], rcon)),
+            ))
+        } else {
+            for mapping in ["127.0.0.1::25565", "127.0.0.1::25575"] {
+                args.push("-p".to_owned());
+                args.push(mapping.to_owned());
+            }
+            None
+        };
         if let Some(host) = host_identity() {
             args.push("--label".to_owned());
             args.push(format!("{LABEL_HOST}={host}"));
         }
         // Validate and build everything before the container exists.
         let mut environment = props.environment(&cache.jar)?;
+        if let Some((server, rcon)) = host_ports {
+            environment.push(("SERVER_PORT".to_owned(), server.port().to_string()));
+            environment.push(("RCON_PORT".to_owned(), rcon.port().to_string()));
+        }
         let mut plan = if props.vanilla.is_some() {
             provision_vanilla_plan(cache, world, extras)?
         } else {
@@ -659,6 +693,7 @@ impl ThrowawayPaper {
             running: false,
             started_before: false,
             vanilla: props.vanilla.is_some(),
+            host_ports,
             last_boot: Duration::ZERO,
         };
         // Root-owned files (`TarPlan::new(0, 0)`): the server runs as root (`UID=0`, see
@@ -685,6 +720,11 @@ impl ThrowawayPaper {
         self.started_before = true;
         self.wait_done(seen)?;
         self.last_boot = started.elapsed();
+        if let Some((addr, rcon)) = self.host_ports {
+            self.addr = addr;
+            self.rcon_addr = rcon;
+            return Ok(());
+        }
         let ports = docker(["port", self.id.as_str()])?;
         self.addr = published_port(&ports, 25565).with_context(|| {
             format!(
@@ -2076,6 +2116,16 @@ where
     Ok(text)
 }
 
+/// Two free IPv4 ports for a host-network container: both listeners stay bound (so the ports
+/// differ) and are released before Paper starts.
+fn free_port_pair() -> Result<(u16, u16)> {
+    let first = std::net::TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0))
+        .context("finding a free server port")?;
+    let second = std::net::TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0))
+        .context("finding a free RCON port")?;
+    Ok((first.local_addr()?.port(), second.local_addr()?.port()))
+}
+
 /// The IPv4 host address `port/tcp` is published on, from `docker port <id>` output
 /// (`25565/tcp -> 127.0.0.1:49153`, one line per published address).
 fn published_port(text: &str, port: u16) -> Option<SocketAddr> {
@@ -2352,15 +2402,14 @@ mod tests {
         let env = props.environment_with("x.jar", DEFAULT_MEMORY).unwrap();
         let opts = &env.iter().find(|(k, _)| k == "JVM_DD_OPTS").unwrap().1;
         // The spike's exact value: the image maps only the first colon of an entry to `=`.
+        // The container shares the host's network, so the URL names the host's loopback.
         assert_eq!(
             opts,
             "paper.disableMigrationDelay=true \
-             minecraft.api.discovery.host:http://host.docker.internal:18080/minecraft/client"
+             minecraft.api.discovery.host:http://127.0.0.1:18080/minecraft/client"
         );
-        assert_eq!(
-            props.create_args(),
-            ["--add-host", "host.docker.internal:host-gateway"]
-        );
+        assert!(props.host_network);
+        assert!(props.create_args().is_empty());
         for (key, value) in [("a:b", "1"), ("a b", "1"), ("a", "1 2"), ("", "1")] {
             assert!(
                 PaperProps::flat(4)
