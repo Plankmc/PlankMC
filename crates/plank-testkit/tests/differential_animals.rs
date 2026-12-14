@@ -83,7 +83,21 @@ async fn hatching_body(lab: &mut Lab<'_>) -> Result<()> {
     ])
     .await?;
     let from = lab.s.records().len();
-    lab.steps("turtle", 3).await?;
+    // Random ticks select the egg by chance: step until a turtle spawned, not a fixed count.
+    let mut hatched = false;
+    for step in 1..=100 {
+        lab.steps(&format!("turtle {step}"), 1).await?;
+        let record = lab.s.records().len() - 1;
+        let lines = lab.record_lines(record, Style::QUIET);
+        if lines
+            .iter()
+            .any(|line| line.starts_with("add_entity ") && line.split(' ').nth(2) == Some("turtle"))
+        {
+            hatched = true;
+            break;
+        }
+    }
+    anyhow::ensure!(hatched, "the turtle eggs did not hatch in 100 ticks");
     lab.cmd("gamerule random_tick_speed 0").await?;
     lab.cmd("kill @e[type=minecraft:turtle]").await?;
     lab.window("turtle eggs hatch at night", from, Style::QUIET, &|l| {
