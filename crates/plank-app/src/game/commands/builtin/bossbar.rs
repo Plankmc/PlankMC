@@ -5,7 +5,6 @@
 //! and queries them. Every change is queued by the game's [`ServerBossEvent`] and sent to the
 //! bar's viewers by the app's [`BossTracker`].
 
-use plank_brigadier::arguments::word;
 use plank_brigadier::{Requirement, argument, literal};
 use plank_game::entity::boss_bar::{
     BossBarColor, BossBarOverlay, CustomBossBar, custom_boss_bar_id,
@@ -21,7 +20,7 @@ use crate::game::commands::arguments::{
 };
 use crate::game::commands::world_impl::StateWorld;
 use crate::game::commands::{
-    BuilderExt, CommandOutcome, CommandRegistry, Context, Exec, command_error_key_with,
+    Builder, BuilderExt, CommandOutcome, CommandRegistry, Context, Exec, command_error_key_with,
 };
 
 /// `Commands.LEVEL_GAMEMASTERS`.
@@ -32,6 +31,7 @@ const LEVEL: u8 = 2;
     reason = "the whole /bossbar tree in one builder"
 )]
 pub(super) fn register(registry: &mut CommandRegistry) {
+    let suggest_id = super::admin_common::suggest_from(|data| data.bossbars.clone());
     let add = literal("add").then(argument("id", IdentifierArgument).then(
         argument("name", ComponentArgument).runs(registry, |context, exec| {
             let id = context.argument::<Identifier>("id")?.to_string();
@@ -39,89 +39,18 @@ pub(super) fn register(registry: &mut CommandRegistry) {
             add(exec, &id, name)
         }),
     ));
-    let remove = literal("remove").then(argument("id", IdentifierArgument).runs(
-        registry,
-        |context, exec| {
-            let id = context.argument::<Identifier>("id")?.to_string();
-            remove(exec, &id)
-        },
-    ));
-    let list = literal("list").runs(registry, |_, exec| list(exec));
-    let get = literal("get").then(argument("id", IdentifierArgument).then(
-        argument("setting", word()).runs(registry, |context, exec| {
-            let id = context.argument::<Identifier>("id")?.to_string();
-            let setting = context.argument::<String>("setting")?.clone();
-            get(exec, &id, &setting)
-        }),
-    ));
-    let set = literal("set").then(
-        argument("id", IdentifierArgument).then(
-            literal("name")
-                .then(
-                    argument("name", ComponentArgument).runs(registry, |context, exec| {
-                        let id = context.argument::<Identifier>("id")?.to_string();
-                        let name = resolve(context, exec, "name")?;
-                        set_name(exec, &id, name)
-                    }),
-                )
-                .then(literal("color").then(argument("color", word()).runs(
-                    registry,
-                    |context, exec| {
-                        let id = context.argument::<Identifier>("id")?.to_string();
-                        let color = context.argument::<String>("color")?.clone();
-                        set_color(exec, &id, &color)
-                    },
-                )))
-                .then(literal("style").then(argument("style", word()).runs(
-                    registry,
-                    |context, exec| {
-                        let id = context.argument::<Identifier>("id")?.to_string();
-                        let style = context.argument::<String>("style")?.clone();
-                        set_style(exec, &id, &style)
-                    },
-                )))
-                .then(literal("value").then(
-                    argument("value", plank_brigadier::arguments::integer()).runs(
-                        registry,
-                        |context, exec| {
-                            let id = context.argument::<Identifier>("id")?.to_string();
-                            let value = *context.argument::<i32>("value")?;
-                            set_value(exec, &id, value)
-                        },
-                    ),
-                ))
-                .then(literal("max").then(
-                    argument("max", plank_brigadier::arguments::integer()).runs(
-                        registry,
-                        |context, exec| {
-                            let id = context.argument::<Identifier>("id")?.to_string();
-                            let max = *context.argument::<i32>("max")?;
-                            set_max(exec, &id, max)
-                        },
-                    ),
-                ))
-                .then(
-                    literal("players").then(argument("players", EntityArgument::players()).runs(
-                        registry,
-                        |context, exec| {
-                            let id = context.argument::<Identifier>("id")?.to_string();
-                            let targets = players(context, exec, "players")?;
-                            set_players(exec, &id, &targets)
-                        },
-                    )),
-                )
-                .then(literal("visible").then(
-                    argument("visible", plank_brigadier::arguments::bool_arg()).runs(
-                        registry,
-                        |context, exec| {
-                            let id = context.argument::<Identifier>("id")?.to_string();
-                            let visible = *context.argument::<bool>("visible")?;
-                            set_visible(exec, &id, visible)
-                        },
-                    ),
-                )),
-        ),
+    let remove = literal("remove").then(
+        argument("id", IdentifierArgument)
+            .suggests_shared(suggest_id.clone())
+            .runs(registry, |context, exec| {
+                let id = context.argument::<Identifier>("id")?.to_string();
+                remove(exec, &id)
+            }),
     );
+    let list = literal("list").runs(registry, |_, exec| list(exec));
+    let get = literal("get").then(get_branches(registry, suggest_id.clone()));
+    let set = literal("set").then(set_branches(registry, suggest_id));
+
     registry.register(
         literal("bossbar")
             .requires(Requirement::Level(LEVEL))
@@ -131,6 +60,104 @@ pub(super) fn register(registry: &mut CommandRegistry) {
             .then(get)
             .then(set),
     );
+}
+
+fn get_branches(
+    registry: &mut CommandRegistry,
+    suggest_id: plank_brigadier::SuggestionProvider<crate::game::commands::CommandSource>,
+) -> Builder {
+    let mut node = argument("id", IdentifierArgument).suggests_shared(suggest_id);
+    for setting in ["max", "players", "value", "visible"] {
+        node = node.then(literal(setting).runs(registry, move |context, exec| {
+            let id = context.argument::<Identifier>("id")?.to_string();
+            get(exec, &id, setting)
+        }));
+    }
+    node
+}
+
+fn set_branches(
+    registry: &mut CommandRegistry,
+    suggest: plank_brigadier::SuggestionProvider<crate::game::commands::CommandSource>,
+) -> Builder {
+    let id = argument("id", IdentifierArgument).suggests_shared(suggest);
+    let name = literal("name").then(argument("name", ComponentArgument).runs(
+        registry,
+        |context, exec| {
+            let id = context.argument::<Identifier>("id")?.to_string();
+            let name = resolve(context, exec, "name")?;
+            set_name(exec, &id, name)
+        },
+    ));
+    let mut color = literal("color");
+    for name in ["pink", "blue", "red", "green", "yellow", "purple", "white"] {
+        color = color.then(literal(name).runs(registry, move |context, exec| {
+            let id = context.argument::<Identifier>("id")?.to_string();
+            set_color(exec, &id, name)
+        }));
+    }
+    let mut style = literal("style");
+    for name in [
+        "progress",
+        "notched_6",
+        "notched_10",
+        "notched_12",
+        "notched_20",
+    ] {
+        style = style.then(literal(name).runs(registry, move |context, exec| {
+            let id = context.argument::<Identifier>("id")?.to_string();
+            set_style(exec, &id, name)
+        }));
+    }
+    let value = literal("value").then(
+        argument("value", plank_brigadier::arguments::integer_min(0)).runs(
+            registry,
+            |context, exec| {
+                let id = context.argument::<Identifier>("id")?.to_string();
+                let value = *context.argument::<i32>("value")?;
+                set_value(exec, &id, value)
+            },
+        ),
+    );
+    let max = literal("max").then(
+        argument("max", plank_brigadier::arguments::integer_min(1)).runs(
+            registry,
+            |context, exec| {
+                let id = context.argument::<Identifier>("id")?.to_string();
+                let max = *context.argument::<i32>("max")?;
+                set_max(exec, &id, max)
+            },
+        ),
+    );
+    let visible = literal("visible").then(
+        argument("visible", plank_brigadier::arguments::bool_arg()).runs(
+            registry,
+            |context, exec| {
+                let id = context.argument::<Identifier>("id")?.to_string();
+                let visible = *context.argument::<bool>("visible")?;
+                set_visible(exec, &id, visible)
+            },
+        ),
+    );
+    let players_node = literal("players")
+        .runs(registry, |context, exec| {
+            let id = context.argument::<Identifier>("id")?.to_string();
+            set_players(exec, &id, &[])
+        })
+        .then(
+            argument("targets", EntityArgument::players()).runs(registry, |context, exec| {
+                let id = context.argument::<Identifier>("id")?.to_string();
+                let targets = players(context, exec, "targets")?;
+                set_players(exec, &id, &targets)
+            }),
+        );
+    id.then(name)
+        .then(color)
+        .then(style)
+        .then(value)
+        .then(max)
+        .then(visible)
+        .then(players_node)
 }
 
 fn resolve(

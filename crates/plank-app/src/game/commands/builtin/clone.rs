@@ -132,7 +132,33 @@ fn begin_end(registry: &mut CommandRegistry, from: Dimension, to: Dimension) -> 
 /// The `destination` argument with every filter and mode (and `strict`).
 fn destination(registry: &mut CommandRegistry, from: Dimension, to: Dimension) -> Builder {
     let strict_group = |registry: &mut CommandRegistry| {
-        literal("strict").then(modes_of_filters(registry, from, to, true))
+        let node = literal("strict").runs(registry, move |context, exec| {
+            clone(context, exec, from, to, FilterKind::All, Mode::Normal, true)
+        });
+        node.then(mode_group(
+            registry,
+            "replace",
+            from,
+            to,
+            FilterKind::All,
+            true,
+        ))
+        .then(mode_group(
+            registry,
+            "masked",
+            from,
+            to,
+            FilterKind::Air,
+            true,
+        ))
+        .then(literal("filtered").then(with_modes(
+            registry,
+            argument("filter", BlockPredicateArgument),
+            from,
+            to,
+            FilterKind::Predicate,
+            true,
+        )))
     };
     let target = argument("destination", BlockPosArgument).runs(registry, move |context, exec| {
         clone(
@@ -171,33 +197,6 @@ fn destination(registry: &mut CommandRegistry, from: Dimension, to: Dimension) -
             false,
         )))
         .then(strict_group(registry))
-}
-
-/// The plain `replace`/`masked`/`filtered` group of the strict form.
-fn modes_of_filters(
-    registry: &mut CommandRegistry,
-    from: Dimension,
-    to: Dimension,
-    strict: bool,
-) -> Builder {
-    let base = literal("replace");
-    let base = with_modes(registry, base, from, to, FilterKind::All, strict);
-    base.then(mode_group(
-        registry,
-        "masked",
-        from,
-        to,
-        FilterKind::Air,
-        strict,
-    ))
-    .then(literal("filtered").then(with_modes(
-        registry,
-        argument("filter", BlockPredicateArgument),
-        from,
-        to,
-        FilterKind::Predicate,
-        strict,
-    )))
 }
 
 /// A filter literal with its modes.

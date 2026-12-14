@@ -157,7 +157,7 @@ pub(crate) fn team_packet(team: &Team, mode: TeamMode) -> SetPlayerTeam {
             see_friendly_invisibles: team.see_friendly_invisibles,
             nametag_visibility: team.nametag_visibility.name().to_owned(),
             collision_rule: team.collision_rule.name().to_owned(),
-            color: Some(VarInt(i32::from(team.color.ordinal()))),
+            color: team.color.map(|color| VarInt(i32::from(color.ordinal()))),
             prefix: team.prefix.clone(),
             suffix: team.suffix.clone(),
         }),
@@ -215,7 +215,7 @@ fn packet_slot(slot: DisplaySlot) -> play::DisplaySlot {
     }
 }
 
-fn packet_format(format: &NumberFormat) -> play::NumberFormat {
+pub(crate) fn packet_format(format: &NumberFormat) -> play::NumberFormat {
     match format {
         NumberFormat::Blank => play::NumberFormat::Blank,
         NumberFormat::Styled(style) => play::NumberFormat::Styled(style.clone()),
@@ -244,6 +244,7 @@ pub(crate) fn read_board(data: &plank_nbt::Compound) -> Scoreboard {
                 .and_then(RenderType::parse)
                 .unwrap_or_default(),
             number_format: entry.get("NumberFormat").and_then(read_format),
+            display_auto_update: entry.boolean("display_auto_update").unwrap_or(false),
         };
         board.add_objective(objective);
     }
@@ -274,10 +275,7 @@ pub(crate) fn read_board(data: &plank_nbt::Compound) -> Scoreboard {
         team.display_name = component(entry.get("DisplayName"));
         team.prefix = component(entry.get("Prefix"));
         team.suffix = component(entry.get("Suffix"));
-        team.color = entry
-            .string("Color")
-            .and_then(TeamColor::parse)
-            .unwrap_or_default();
+        team.color = entry.string("Color").and_then(TeamColor::parse);
         team.friendly_fire = entry.boolean("FriendlyFire").unwrap_or(true);
         team.see_friendly_invisibles = entry.boolean("SeeFriendlyInvisibles").unwrap_or(false);
         team.nametag_visibility = entry
@@ -335,6 +333,7 @@ pub(crate) fn write_board(board: &Scoreboard) -> plank_nbt::Compound {
                             .with("CriteriaName", objective.criteria.clone())
                             .with("DisplayName", to_nbt(&objective.display_name))
                             .with("RenderType", objective.render_type.name())
+                            .with("display_auto_update", objective.display_auto_update)
                             .with_optional(
                                 "NumberFormat",
                                 objective.number_format.as_ref().map(write_format),
@@ -384,7 +383,7 @@ pub(crate) fn write_board(board: &Scoreboard) -> plank_nbt::Compound {
                             .with("DisplayName", to_nbt(&team.display_name))
                             .with("Prefix", to_nbt(&team.prefix))
                             .with("Suffix", to_nbt(&team.suffix))
-                            .with("Color", team.color.name())
+                            .with("Color", team.color.map_or("reset", TeamColor::name))
                             .with("FriendlyFire", team.friendly_fire)
                             .with("SeeFriendlyInvisibles", team.see_friendly_invisibles)
                             .with("NameTagVisibility", team.nametag_visibility.name())
@@ -495,6 +494,7 @@ mod tests {
             criteria: "dummy".to_owned(),
             display_name: TextComponent::text("Points"),
             render_type: RenderType::Hearts,
+            display_auto_update: false,
             number_format: Some(NumberFormat::Fixed(TextComponent::text("many"))),
         });
         board.set_score("points", "Alex", 5);

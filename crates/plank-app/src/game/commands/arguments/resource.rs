@@ -149,7 +149,6 @@ pub struct ResourceRef {
     /// The element, e.g. `minecraft:overworld`.
     pub id: Identifier,
 }
-
 /// The elements of a registry Plank knows (built-in registries and the synchronized
 /// data-driven ones), from the generated tables.
 pub fn registry_entries(registry: &str) -> Option<&'static [&'static str]> {
@@ -273,31 +272,86 @@ impl ArgumentType<CommandSource> for ResourceKeyArgument {
     }
 }
 
-/// A biome named by id or by tag (`ResourceOrTagArgument` over `minecraft:worldgen/biome`):
-/// `#minecraft:is_forest` or `minecraft:plains`.
+/// A registry element or tag named by a `resource_or_tag` argument.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
-pub enum BiomeOrTag {
-    /// One biome.
-    Biome(Identifier),
-    /// Every biome of a tag.
-    Tag(Identifier),
+pub struct ResourceOrTagRef {
+    /// The registry, e.g. `minecraft:worldgen/biome`.
+    pub registry: Identifier,
+    /// The element or tag, e.g. `minecraft:plains`.
+    pub id: Identifier,
+    /// Whether `id` names a tag (`#minecraft:is_forest`) instead of an element.
+    pub tag: bool,
 }
 
-/// The biome argument of `execute if biome`: an id or a `#tag`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub struct BiomeArgument;
-
-impl ArgumentType<CommandSource> for BiomeArgument {
-    fn parse(&self, reader: &mut StringReader) -> Result<ArgumentValue, CommandSyntaxError> {
-        let tagged = reader.can_read() && reader.peek() == u16::from(b'#');
-        if tagged {
-            reader.skip();
-        }
-        let id = read_identifier(reader)?;
-        Ok(ArgumentValue::new(if tagged {
-            BiomeOrTag::Tag(id)
+impl ResourceOrTagRef {
+    /// The identifier as written, with `#` for a tag.
+    pub fn printable(&self) -> String {
+        if self.tag {
+            format!("#{}", self.id)
         } else {
-            BiomeOrTag::Biome(id)
+            self.id.to_string()
+        }
+    }
+}
+
+/// Reads an optional `#` and an identifier: `(id, is_tag)`.
+fn read_tagged_identifier(
+    reader: &mut StringReader,
+) -> Result<(Identifier, bool), CommandSyntaxError> {
+    let tag = reader.can_read() && reader.peek() == u16::from(b'#');
+    if tag {
+        reader.skip();
+    }
+    read_identifier(reader).map(|id| (id, tag))
+}
+
+/// `resource_or_tag(registry)` (`ResourceOrTagArgument`): an element or a tag of a registry,
+/// both checked while parsing.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ResourceOrTagArgument {
+    registry: Identifier,
+}
+
+impl ResourceOrTagArgument {
+    /// An argument for elements and tags of `registry`.
+    pub fn new(registry: Identifier) -> Self {
+        Self { registry }
+    }
+
+    /// The registry.
+    pub fn registry(&self) -> &Identifier {
+        &self.registry
+    }
+}
+
+impl ArgumentType<CommandSource> for ResourceOrTagArgument {
+    fn parse(&self, reader: &mut StringReader) -> Result<ArgumentValue, CommandSyntaxError> {
+        let (id, tag) = read_tagged_identifier(reader)?;
+        let exists = if tag {
+            plank_data::tags::registry_tag(self.registry.as_str(), id.as_str()).is_some()
+        } else {
+            registry_entries(self.registry.as_str())
+                .is_some_and(|entries| entries.contains(&id.as_str()))
+        };
+        if !exists {
+            let key = if tag {
+                "argument.resource_tag.not_found"
+            } else {
+                "argument.resource.not_found"
+            };
+            return Err(command_error(
+                key,
+                vec![
+                    text_arg(id.to_string()),
+                    text_arg(self.registry.to_string()),
+                ],
+            )
+            .with_context(reader));
+        }
+        Ok(ArgumentValue::new(ResourceOrTagRef {
+            registry: self.registry.clone(),
+            id,
+            tag,
         }))
     }
 
@@ -306,48 +360,65 @@ impl ArgumentType<CommandSource> for BiomeArgument {
         _context: &CommandContext<CommandSource>,
         mut builder: SuggestionsBuilder,
     ) -> Result<Suggestions, CommandSyntaxError> {
-        if let Some(entries) = registry_entries("minecraft:worldgen/biome") {
+        if let Some(entries) = registry_entries(self.registry.as_str()) {
+            let remaining = builder.remaining().to_owned();
+            if remaining.starts_with('#') {
+                let mut tagged = builder.create_offset(builder.start() + 1);
+                suggest_resources(entries.iter().copied(), &mut tagged);
+                return Ok(tagged.build());
+            }
             suggest_resources(entries.iter().copied(), &mut builder);
         }
         Ok(builder.build())
     }
 
     fn examples(&self) -> Vec<String> {
-        ["minecraft:plains", "#minecraft:is_forest"]
-            .map(String::from)
-            .to_vec()
+        [
+            "foo",
+            "foo:bar",
+            "012",
+            "#skeletons",
+            "#minecraft:skeletons",
+        ]
+        .map(String::from)
+        .to_vec()
     }
 
     fn wire(&self) -> Option<ArgumentWire> {
         Some(ArgumentWire::with_properties(
             "minecraft:resource_or_tag",
-            encode_identifier("minecraft:worldgen/biome"),
+            encode_identifier(self.registry.as_str()),
         ))
     }
 }
 
-/// `resource_or_tag_key(registry)` (`ResourceOrIdArgument`'s argument type): like
-/// [`ResourceKeyArgument`], announced as `minecraft:resource_or_tag_key`.
+/// `resource_or_tag_key(registry)` (`ResourceOrTagKeyArgument`): an element or tag key of a
+/// registry; the command checks existence.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ResourceOrTagKeyArgument {
     registry: Identifier,
 }
 
 impl ResourceOrTagKeyArgument {
-    /// An argument for keys of `registry`.
+    /// An argument for element and tag keys of `registry`.
     pub fn new(registry: Identifier) -> Self {
         Self { registry }
+    }
+
+    /// The registry.
+    pub fn registry(&self) -> &Identifier {
+        &self.registry
     }
 }
 
 impl ArgumentType<CommandSource> for ResourceOrTagKeyArgument {
     fn parse(&self, reader: &mut StringReader) -> Result<ArgumentValue, CommandSyntaxError> {
-        read_identifier(reader).map(|id| {
-            ArgumentValue::new(ResourceRef {
-                registry: self.registry.clone(),
-                id,
-            })
-        })
+        let (id, tag) = read_tagged_identifier(reader)?;
+        Ok(ArgumentValue::new(ResourceOrTagRef {
+            registry: self.registry.clone(),
+            id,
+            tag,
+        }))
     }
 
     fn list_suggestions(
@@ -362,7 +433,15 @@ impl ArgumentType<CommandSource> for ResourceOrTagKeyArgument {
     }
 
     fn examples(&self) -> Vec<String> {
-        IDENTIFIER_EXAMPLES.map(String::from).to_vec()
+        [
+            "foo",
+            "foo:bar",
+            "012",
+            "#skeletons",
+            "#minecraft:skeletons",
+        ]
+        .map(String::from)
+        .to_vec()
     }
 
     fn wire(&self) -> Option<ArgumentWire> {
@@ -373,16 +452,116 @@ impl ArgumentType<CommandSource> for ResourceOrTagKeyArgument {
     }
 }
 
-/// `feature` (`ResourceOrIdArgument.feature`): a key of `minecraft:worldgen/feature`.
+/// `feature` (`ResourceOrIdArgument.feature`): a worldgen feature id. The network form is the
+/// bare `minecraft:feature` parser (no properties).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct FeatureArgument;
 
 impl ArgumentType<CommandSource> for FeatureArgument {
     fn parse(&self, reader: &mut StringReader) -> Result<ArgumentValue, CommandSyntaxError> {
-        let Ok(registry) = Identifier::minecraft("worldgen/feature") else {
-            return Err(command_error("argument.id.invalid", Vec::new()).with_context(reader));
-        };
-        read_identifier(reader).map(|id| ArgumentValue::new(ResourceRef { registry, id }))
+        let id = read_identifier(reader)?;
+        if plank_data::worldgen::feature(id.as_str()).is_none() {
+            return Err(command_error(
+                "argument.resource_or_id.no_such_element",
+                vec![
+                    text_arg(id.to_string()),
+                    text_arg("minecraft:worldgen/feature".to_owned()),
+                ],
+            )
+            .with_context(reader));
+        }
+        Ok(ArgumentValue::new(ResourceRef {
+            registry: Identifier::minecraft("worldgen/feature").unwrap_or_else(|_| id.clone()),
+            id,
+        }))
+    }
+
+    fn examples(&self) -> Vec<String> {
+        ["foo", "foo:bar", "012", "{}", "true"]
+            .map(String::from)
+            .to_vec()
+    }
+
+    fn wire(&self) -> Option<ArgumentWire> {
+        Some(ArgumentWire::new("minecraft:feature"))
+    }
+}
+
+/// A context number provider named by an argument (`ResourceOrIdArgument.floatProvider` and
+/// `intProvider`): a registry id, or an inline definition as SNBT.
+#[derive(Debug, Clone, PartialEq)]
+pub enum ProviderRef {
+    /// A registered provider id.
+    Id(Identifier),
+    /// An inline provider definition.
+    Inline(plank_nbt::Tag),
+}
+
+/// `context_float_provider` (`ResourceOrIdArgument.floatProvider`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct ContextFloatProviderArgument;
+
+/// `context_int_provider` (`ResourceOrIdArgument.intProvider`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct ContextIntProviderArgument;
+
+impl ArgumentType<CommandSource> for ContextFloatProviderArgument {
+    fn parse(&self, reader: &mut StringReader) -> Result<ArgumentValue, CommandSyntaxError> {
+        read_provider(reader)
+    }
+
+    fn wire(&self) -> Option<ArgumentWire> {
+        Some(ArgumentWire::new("minecraft:context_float_provider"))
+    }
+}
+
+impl ArgumentType<CommandSource> for ContextIntProviderArgument {
+    fn parse(&self, reader: &mut StringReader) -> Result<ArgumentValue, CommandSyntaxError> {
+        read_provider(reader)
+    }
+
+    fn wire(&self) -> Option<ArgumentWire> {
+        Some(ArgumentWire::new("minecraft:context_int_provider"))
+    }
+}
+
+/// Reads an identifier, or an inline SNBT value (`ResourceOrIdArgument`'s grammar: an id, or
+/// any SNBT value).
+fn read_provider(reader: &mut StringReader) -> Result<ArgumentValue, CommandSyntaxError> {
+    let start = reader.cursor();
+    if reader.can_read() && !is_allowed_in_identifier(reader.peek()) {
+        let remaining = &reader.units()[start..];
+        let (tag, used) = plank_nbt::snbt::parse_prefix(remaining, 0).map_err(|_| {
+            command_error(
+                "argument.resource_or_id.failed_to_parse",
+                vec![text_arg(reader.substring(start, reader.total_length()))],
+            )
+            .with_context(reader)
+        })?;
+        reader.set_cursor(start + used);
+        return Ok(ArgumentValue::new(ProviderRef::Inline(tag)));
+    }
+    let id = read_identifier(reader)?;
+    Ok(ArgumentValue::new(ProviderRef::Id(id)))
+}
+
+/// The `storage` target of `/data` (`IdentifierArgument.id()` with the storage ids suggested).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct StorageArgument;
+
+impl ArgumentType<CommandSource> for StorageArgument {
+    fn parse(&self, reader: &mut StringReader) -> Result<ArgumentValue, CommandSyntaxError> {
+        read_identifier(reader).map(ArgumentValue::new)
+    }
+
+    fn list_suggestions(
+        &self,
+        _context: &CommandContext<CommandSource>,
+        mut builder: SuggestionsBuilder,
+    ) -> Result<Suggestions, CommandSyntaxError> {
+        let names = crate::game::commands::builtin::admin_common::storage_names();
+        suggest_resources(names.iter().map(String::as_str), &mut builder);
+        Ok(builder.build())
     }
 
     fn examples(&self) -> Vec<String> {
@@ -390,7 +569,7 @@ impl ArgumentType<CommandSource> for FeatureArgument {
     }
 
     fn wire(&self) -> Option<ArgumentWire> {
-        Some(ArgumentWire::new("minecraft:feature"))
+        Some(ArgumentWire::new("minecraft:resource_location"))
     }
 }
 

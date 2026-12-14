@@ -30,7 +30,7 @@ use plank_protocol::packets::play::{
     ProgressEntry, UpdateAdvancements,
 };
 use plank_protocol::types::EncodedStackTemplate;
-use plank_types::text::{NamedColor, TextColor};
+use plank_types::text::{HoverEvent, NamedColor, TextColor};
 use plank_types::{BlockPos, Identifier, TextComponent, Vec3};
 use serde_json::{Map, Value};
 
@@ -1208,15 +1208,15 @@ fn apply_rewards(player: &mut Player, announce: bool, a: AdvancementIdx) {
         player.push_advancement_message(TextComponent::translatable(
             format!("chat.type.advancement.{}", display.frame.name()),
             vec![
-                TextComponent::text(player.name().to_owned()),
+                super::chat::display_name(player.name(), player.uuid()),
                 advancement_name(advancement),
             ],
         ));
     }
 }
 
-/// The advancement's decorated name (`Advancement.name`): its title in brackets, colored by
-/// frame, or the id.
+/// The advancement's decorated name (`Advancement.name`): its title in square brackets,
+/// colored by frame, with a hover tooltip (title and description), or the id.
 pub(crate) fn advancement_name(
     advancement: &plank_game::advancement::Advancement,
 ) -> TextComponent {
@@ -1227,9 +1227,17 @@ pub(crate) fn advancement_name(
         Frame::Task | Frame::Goal => NamedColor::Green,
         Frame::Challenge => NamedColor::DarkPurple,
     };
-    TextComponent::text("[")
-        .append(display.title.clone().color(TextColor::Named(color)))
-        .append(TextComponent::text("]"))
+    // `decorateName`: the tooltip is the title in the frame's color, then a newline and the
+    // description; the title carries it as its hover event.
+    let mut tooltip = display.title.clone();
+    tooltip.style.color = Some(TextColor::Named(color));
+    tooltip.extra.push(TextComponent::text("\n"));
+    tooltip.extra.push(display.description.clone());
+    let mut title = display.title.clone();
+    title.style.hover_event = Some(HoverEvent::ShowText(Box::new(tooltip)));
+    let mut name = TextComponent::translatable("chat.square_brackets", vec![title]);
+    name.style.color = Some(TextColor::Named(color));
+    name
 }
 
 /// The advancements a mode selects around `a`: `a` itself, its ancestors when `parents`, and

@@ -64,7 +64,7 @@ const COUNT_RANGE: (i32, i32) = (1, 99);
 
 /// Which argument kind an access reads (`target` or `source`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) enum Access {
+pub(crate) enum Access {
     Block,
     Entity,
 }
@@ -94,7 +94,7 @@ impl Distributor {
 
 /// A resolved target of an operation.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Target {
+pub(crate) enum Target {
     Block(BlockPos),
     Player(ConnectionId),
     Entity(i32),
@@ -102,8 +102,8 @@ enum Target {
 
 /// A target with its display name.
 #[derive(Debug, Clone)]
-struct NamedTarget {
-    target: Target,
+pub(crate) struct NamedTarget {
+    pub(crate) target: Target,
     name: TextComponent,
 }
 
@@ -193,7 +193,7 @@ fn source_branch(
 // =============================================================================================
 
 /// The targets of `name` (block position or entity selector), with their display names.
-fn resolve_targets(
+pub(crate) fn resolve_targets(
     context: &Context,
     exec: &mut Exec<'_>,
     access: Access,
@@ -402,7 +402,7 @@ fn with_block_storage<R>(
 
 /// The slots of `ids` that resolve in `target`, in order with their ids; `Err(())` when a
 /// block target is not a container.
-fn read_slots(
+pub(crate) fn read_slots(
     state: &mut ServerState,
     target: Target,
     ids: &[i32],
@@ -514,6 +514,15 @@ fn write_slots(
                 if crafting {
                     inventory.inventory_slots_changed();
                 }
+            }
+            // Vanilla's advancement listener announces inside the broadcast, so the
+            // announcement precedes the command's feedback.
+            let messages = state
+                .players
+                .get_mut(&connection)
+                .map_or_default(crate::game::player::Player::take_advancement_messages);
+            for message in messages {
+                crate::game::chat::broadcast_advancement(&mut state.players, message);
             }
             Ok(count)
         }
@@ -957,7 +966,7 @@ mod tests {
     use plank_game::world::BlockWorld;
     use plank_items::{ItemId, ItemStack};
 
-    use super::super::setblock::test_support::server;
+    use super::super::setblock::test_support::{key, server};
     use super::*;
 
     fn stack(name: &str, count: i32) -> ItemStack {
@@ -968,8 +977,11 @@ mod tests {
     fn replaces_the_main_hand() {
         let mut server = server();
         server.run("item replace entity @s weapon.mainhand with minecraft:diamond");
+        // Vanilla announces the advancement it completes before the command's feedback.
+        let chats = server.chats();
+        assert_eq!(key(&chats[0]), "chat.type.advancement.task");
         assert_eq!(
-            server.only_key(),
+            key(&chats[1]),
             "commands.item.entity.replace.success.single.known_item"
         );
         let inventory = &server.state.players[&1].inventory().items;

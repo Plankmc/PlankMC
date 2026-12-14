@@ -42,12 +42,14 @@ use plank_types::{BlockPos, ChunkPos, Identifier, TextComponent, Vec3};
 
 use crate::game::commands::arguments::world::CommandWorld;
 use crate::game::commands::arguments::{
-    BiomeArgument, BiomeOrTag, BlockPosArgument, BlockPredicate, BlockPredicateArgument,
-    Coordinates, DimensionArgument, DimensionId, EntityAnchorArgument, EntityArgument,
-    EntitySelector, HeightmapTypeArgument, IdentifierArgument, ItemPredicate,
+    BlockPosArgument, BlockPredicate, BlockPredicateArgument, Coordinates, DimensionArgument,
+    DimensionId, EntityAnchorArgument, EntityArgument, EntitySelector, FloatRangeArgument,
+    HeightmapTypeArgument, IdentifierArgument, IntBounds, IntRangeArgument, ItemPredicate,
     ItemPredicateArgument, LootPredicateArgument, LootPredicateValue, NbtPath, NbtPathArgument,
-    ResourceArgument, ResourceRef, RotationArgument, SlotSourceArgument, SlotSourceValue,
-    Vec3Argument, command_error,
+    ObjectiveArgument, ResourceArgument, ResourceOrTagArgument, ResourceOrTagRef, ResourceRef,
+    RotationArgument, ScoreHolderArgument, ScoreHolderName, SlotSourceArgument, SlotSourceValue,
+    SwizzleArgument, Vec3Argument, command_error, score_holder_names, score_holder_suggestions,
+    suggest_resources,
 };
 use crate::game::commands::builtin::data::Target;
 use crate::game::commands::tree::named_provider;
@@ -416,34 +418,53 @@ fn store_node(
     execute: NodeId,
     store_result: bool,
 ) -> ArgumentBuilder<CommandSource> {
-    let score = literal("score").then(argument("targets", EntityArgument::entities()).then(
-        argument("objective", word()).redirect_game(registry, execute, move |context, exec| {
-            let names = optional_entities(context, exec)?
-                .iter()
-                .map(|target| holder_name(target).to_owned())
-                .collect();
-            let objective = context.argument::<String>("objective")?.clone();
-            if exec
-                .state()
-                .scoreboard
-                .board
-                .objective(&objective)
-                .is_none()
-            {
-                return Err(objective_not_found(&objective));
-            }
-            let store = Store {
-                target: StoreTarget::Score {
-                    names: ScoreNames::Names(names),
-                    objective,
+    let score = literal("score").then(
+        argument("targets", ScoreHolderArgument::multiple())
+            .suggests_shared(score_holder_suggestions())
+            .then(argument("objective", ObjectiveArgument).redirect_game(
+                registry,
+                execute,
+                move |context, exec| {
+                    let source = exec.source().clone();
+                    let names = {
+                        let state = exec.state();
+                        score_holder_names(
+                            context,
+                            &source,
+                            &StateWorld::new(state),
+                            "targets",
+                            true,
+                        )?
+                        .into_iter()
+                        .map(|holder| holder.name)
+                        .collect()
+                    };
+                    let objective = context.argument::<String>("objective")?.clone();
+                    if exec
+                        .state()
+                        .scoreboard
+                        .board
+                        .objective(&objective)
+                        .is_none()
+                    {
+                        return Err(objective_not_found(&objective));
+                    }
+                    let store = Store {
+                        target: StoreTarget::Score {
+                            names: ScoreNames::Names(names),
+                            objective,
+                        },
+                        store_result,
+                    };
+                    Ok(store.source(context.source()))
                 },
-                store_result,
-            };
-            Ok(store.source(context.source()))
-        }),
-    ));
+            )),
+    );
     let bossbar = literal("bossbar").then(
         argument("id", IdentifierArgument)
+            .suggests_shared(super::admin_common::suggest_from(|data| {
+                data.bossbars.clone()
+            }))
             .then(
                 literal("value").redirect_game(registry, execute, move |context, exec| {
                     bossbar_store(context, exec, store_result, true)
@@ -473,7 +494,7 @@ fn store_node(
         registry,
         execute,
         store_result,
-        argument("target", IdentifierArgument),
+        argument("target", IdentifierArgument).suggests_shared(super::data::storage_suggestions()),
         super::data::storage_access,
     ));
     literal(if store_result { "result" } else { "success" })
@@ -552,6 +573,16 @@ fn summon_error(error: SummonError) -> CommandSyntaxError {
     }
 }
 
+/// `SuggestionProviders.SUMMONABLE_ENTITIES`: every entity type id.
+fn summonable_entities() -> plank_brigadier::SuggestionProvider<CommandSource> {
+    named_provider("summonable_entities", |_, mut builder| {
+        if let Some(registry) = plank_data::registry::static_registry("minecraft:entity_type") {
+            suggest_resources(registry.entries.iter().copied(), &mut builder);
+        }
+        Ok(builder.build())
+    })
+}
+
 /// `execute summon <entity>`: summons at the source's position with no NBT and continues as
 /// the new entity.
 fn summon_node(registry: &mut CommandRegistry, execute: NodeId) -> ArgumentBuilder<CommandSource> {
@@ -559,10 +590,9 @@ fn summon_node(registry: &mut CommandRegistry, execute: NodeId) -> ArgumentBuild
         return literal("summon");
     };
     literal("summon").then(
-        argument("entity", ResourceArgument::new(entity_types)).redirect_game(
-            registry,
-            execute,
-            |context, exec| {
+        argument("entity", ResourceArgument::new(entity_types))
+            .suggests_shared(summonable_entities())
+            .redirect_game(registry, execute, |context, exec| {
                 let entity = context.argument::<ResourceRef>("entity")?.id.clone();
                 let name = entity.as_str();
                 if !plank_data::entities::entity_type_named(name)
@@ -583,8 +613,7 @@ fn summon_node(registry: &mut CommandRegistry, execute: NodeId) -> ArgumentBuild
                     .selector_target_by_id(id)
                     .ok_or_else(|| command_error_key("commands.summon.failed", Vec::new()))?;
                 Ok(with_entity(context.source(), &target))
-            },
-        ),
+            }),
     )
 }
 
@@ -891,16 +920,15 @@ fn biome_at(world: &dyn plank_game::world::BlockWorld, pos: BlockPos) -> Option<
 }
 
 /// Whether a biome id matches an id or a tag of the biome registry.
-fn biome_matches(wanted: &BiomeOrTag, id: u32) -> bool {
+fn biome_matches(wanted: &ResourceOrTagRef, id: u32) -> bool {
     let Some(registry) = plank_data::registry::synced_registry("minecraft:worldgen/biome") else {
         return false;
     };
-    match wanted {
-        BiomeOrTag::Biome(name) => registry.id_of(name.as_str()) == Some(id),
-        BiomeOrTag::Tag(name) => {
-            plank_data::tags::registry_tag("minecraft:worldgen/biome", name.as_str())
-                .is_some_and(|tag| tag.contains(id))
-        }
+    if wanted.tag {
+        plank_data::tags::registry_tag("minecraft:worldgen/biome", wanted.id.as_str())
+            .is_some_and(|tag| tag.contains(id))
+    } else {
+        registry.id_of(wanted.id.as_str()) == Some(id)
     }
 }
 
@@ -1014,13 +1042,44 @@ fn data_condition(
         argument("path", NbtPathArgument),
         expected,
         Arc::new(move |context, exec| {
-            let target = access(context, exec, "target")?;
+            let target = access(context, exec, "source")?;
             let path = context.argument::<NbtPath>("path")?;
             let data = target.get_data(exec.state())?;
             Ok(i32::try_from(path.count_matching(&Tag::Compound(data))).unwrap_or(i32::MAX))
         }),
     );
     target.then(path)
+}
+
+/// The `slots <block|entity> <source> <slots>` condition: the number of slots in the range.
+fn slots_condition(
+    registry: &mut CommandRegistry,
+    execute: NodeId,
+    expected: bool,
+    access: super::item::Access,
+) -> ArgumentBuilder<CommandSource> {
+    let slots = numeric_condition(
+        registry,
+        execute,
+        argument("slots", SlotSourceArgument),
+        expected,
+        Arc::new(move |context, exec| {
+            let slots = context.argument::<SlotSourceValue>("slots")?;
+            let targets = super::item::resolve_targets(context, exec, access, "source")?;
+            let mut count = 0i32;
+            for named in &targets {
+                if let Ok(found) = super::item::read_slots(exec.state(), named.target, &slots.slots)
+                {
+                    count = count.saturating_add(i32::try_from(found.len()).unwrap_or(i32::MAX));
+                }
+            }
+            Ok(count)
+        }),
+    );
+    match access {
+        super::item::Access::Block => argument("source", BlockPosArgument).then(slots),
+        super::item::Access::Entity => argument("source", EntityArgument::entities()).then(slots),
+    }
 }
 
 /// The source's position as a block position (`BlockPos.containing`), the loot origin.
@@ -1142,6 +1201,9 @@ fn conditionals(
     execute: NodeId,
     expected: bool,
 ) -> ArgumentBuilder<CommandSource> {
+    let Ok(biome_registry) = Identifier::minecraft("worldgen/biome") else {
+        return literal(if expected { "if" } else { "unless" });
+    };
     let block = literal("block").then(argument("pos", BlockPosArgument).then(boolean_condition(
         registry,
         execute,
@@ -1157,11 +1219,11 @@ fn conditionals(
     let biome = literal("biome").then(argument("pos", BlockPosArgument).then(boolean_condition(
         registry,
         execute,
-        argument("biome", BiomeArgument),
+        argument("biome", ResourceOrTagArgument::new(biome_registry)),
         expected,
         Arc::new(|context, exec| {
             let pos = loaded_block_pos(context, exec, "pos")?;
-            let wanted = context.argument::<BiomeOrTag>("biome")?.clone();
+            let wanted = context.argument::<ResourceOrTagRef>("biome")?.clone();
             let world = exec.state().level_blocks();
             Ok(biome_at(&world, pos).is_some_and(|id| biome_matches(&wanted, id)))
         }),
@@ -1214,24 +1276,65 @@ fn conditionals(
             registry,
             execute,
             expected,
-            argument("target", BlockPosArgument),
+            argument("source", BlockPosArgument),
             super::data::block_access,
         )))
         .then(literal("entity").then(data_condition(
             registry,
             execute,
             expected,
-            argument("target", EntityArgument::entity()),
+            argument("source", EntityArgument::entity()),
             super::data::entity_access,
         )))
-        .then(literal("storage").then(data_condition(
+        .then(
+            literal("storage").then(data_condition(
+                registry,
+                execute,
+                expected,
+                argument("source", IdentifierArgument)
+                    .suggests_shared(super::data::storage_suggestions()),
+                super::data::storage_access,
+            )),
+        );
+    let score = literal("score").then(score_condition_node(registry, execute, !expected));
+    let slots = literal("slots")
+        .then(literal("block").then(slots_condition(
             registry,
             execute,
             expected,
-            argument("target", IdentifierArgument),
-            super::data::storage_access,
+            super::item::Access::Block,
+        )))
+        .then(literal("entity").then(slots_condition(
+            registry,
+            execute,
+            expected,
+            super::item::Access::Entity,
         )));
-    let score = score_condition_node(registry, execute, !expected);
+    let stopwatch = literal("stopwatch").then(
+        argument("id", IdentifierArgument)
+            .suggests_shared(super::admin_common::suggest_from(|_| Vec::new()))
+            .then(
+                argument("range", FloatRangeArgument)
+                    .runs(registry, |context, _| {
+                        let id = context.argument::<Identifier>("id")?;
+                        Err(command_error_key_with(
+                            "commands.stopwatch.does_not_exist",
+                            vec![TranslationArg::Component(TextComponent::text(
+                                id.to_string(),
+                            ))],
+                        ))
+                    })
+                    .fork_game(registry, execute, |context, _| {
+                        let id = context.argument::<Identifier>("id")?;
+                        Err(command_error_key_with(
+                            "commands.stopwatch.does_not_exist",
+                            vec![TranslationArg::Component(TextComponent::text(
+                                id.to_string(),
+                            ))],
+                        ))
+                    }),
+            ),
+    );
     let items = literal("items")
         .then(literal("entity").then(items_condition(
             registry,
@@ -1255,21 +1358,24 @@ fn conditionals(
         .then(blocks)
         .then(entity)
         .then(data)
+        .then(slots)
+        .then(stopwatch)
         .then(items)
         .then(predicate)
 }
 
 /// Whether `if score` (or `unless`, with `negate`) holds: the first target's score compared
-/// with the first source's (a missing score is false, like vanilla).
+/// with the first source's (an unknown objective is an error, a missing score is false, like
+/// vanilla).
 fn score_condition(
     context: &Context,
     exec: &mut Exec<'_>,
     compare: Compare,
     negate: bool,
 ) -> Result<bool, CommandSyntaxError> {
-    let target = first_entity(context, exec, "target")?;
+    let target = holder_of(context, exec, "target")?;
     let target_objective = context.argument::<String>("targetObjective")?.clone();
-    let source = first_entity(context, exec, "source")?;
+    let source = holder_of(context, exec, "source")?;
     let source_objective = context.argument::<String>("sourceObjective")?.clone();
     let board = &exec.state().scoreboard.board;
     if board.objective(&target_objective).is_none() {
@@ -1278,45 +1384,101 @@ fn score_condition(
     if board.objective(&source_objective).is_none() {
         return Err(objective_not_found(&source_objective));
     }
-    let (Some(target), Some(source)) = (target, source) else {
-        return Ok(false);
-    };
     let (Some(target_score), Some(source_score)) = (
-        board.score(&target_objective, holder_name(&target)),
-        board.score(&source_objective, holder_name(&source)),
+        board.score(&target_objective, &target.name),
+        board.score(&source_objective, &source.name),
     ) else {
         return Ok(false);
     };
     Ok(compare.test(target_score.value, source_score.value) != negate)
 }
 
-/// `if|unless score <target> <targetObjective> <comparator> <source> <sourceObjective>`: forks
-/// back to `execute` only when the condition holds.
+/// The first score holder of `score_holder` argument `name`.
+fn holder_of(
+    context: &Context,
+    exec: &mut Exec<'_>,
+    name: &str,
+) -> Result<ScoreHolderName, CommandSyntaxError> {
+    let source = exec.source().clone();
+    let names: Vec<ScoreHolderName> = {
+        let state = exec.state();
+        score_holder_names(context, &source, &StateWorld::new(state), name, false)?
+    };
+    names
+        .into_iter()
+        .next()
+        .ok_or_else(|| command_error_key_with("argument.scoreHolder.empty", Vec::new()))
+}
+
+/// `if|unless score <target> <targetObjective> <source> <sourceObjective> <comparator>`: the
+/// comparator forks back to `execute` only when the condition holds.
 fn score_condition_node(
     registry: &mut CommandRegistry,
     execute: NodeId,
     negate: bool,
 ) -> ArgumentBuilder<CommandSource> {
-    let mut objective = argument("targetObjective", word());
+    let mut target_objective = argument("targetObjective", ObjectiveArgument);
     for compare in Compare::ALL {
-        objective = objective.then(literal(compare.name()).then(
-            argument("source", EntityArgument::entities()).then(
-                argument("sourceObjective", word()).fork_game(
-                    registry,
-                    execute,
-                    move |context, exec| {
-                        let matched = score_condition(context, exec, compare, negate)?;
-                        Ok(if matched {
-                            vec![context.source().clone()]
-                        } else {
-                            Vec::new()
-                        })
-                    },
-                ),
+        target_objective = target_objective.then(
+            literal(compare.name()).then(
+                argument("source", ScoreHolderArgument::single())
+                    .suggests_shared(score_holder_suggestions())
+                    .then(
+                        argument("sourceObjective", ObjectiveArgument)
+                            .runs(registry, move |context, exec| {
+                                let matched = score_condition(context, exec, compare, negate)?;
+                                Ok(if matched { 1.into() } else { 0.into() })
+                            })
+                            .fork_game(registry, execute, move |context, exec| {
+                                let matched = score_condition(context, exec, compare, negate)?;
+                                Ok(if matched {
+                                    vec![context.source().clone()]
+                                } else {
+                                    Vec::new()
+                                })
+                            }),
+                    ),
             ),
-        ));
+        );
     }
-    argument("target", EntityArgument::entities()).then(objective)
+    target_objective = target_objective.then(
+        literal("matches").then(
+            argument("range", IntRangeArgument)
+                .runs(registry, move |context, exec| {
+                    let matched = score_matches(context, exec, negate)?;
+                    Ok(if matched { 1.into() } else { 0.into() })
+                })
+                .fork_game(registry, execute, move |context, exec| {
+                    let matched = score_matches(context, exec, negate)?;
+                    Ok(if matched {
+                        vec![context.source().clone()]
+                    } else {
+                        Vec::new()
+                    })
+                }),
+        ),
+    );
+    argument("target", ScoreHolderArgument::single())
+        .suggests_shared(score_holder_suggestions())
+        .then(target_objective)
+}
+
+/// Whether the target's score is in the `matches` range (negated for `unless`).
+fn score_matches(
+    context: &Context,
+    exec: &mut Exec<'_>,
+    negate: bool,
+) -> Result<bool, CommandSyntaxError> {
+    let target = holder_of(context, exec, "target")?;
+    let objective = context.argument::<String>("targetObjective")?.clone();
+    let range = *context.argument::<IntBounds>("range")?;
+    let value = exec
+        .state()
+        .scoreboard
+        .board
+        .score(&objective, &target.name)
+        .map_or(0, |score| score.value);
+    Ok(range.matches(value) != negate)
 }
 
 /// The source's anchor position (feet, or eyes at 1.62 above for a player).
@@ -1422,15 +1584,12 @@ pub(super) fn register(registry: &mut CommandRegistry) {
             Ok(source)
         }),
     );
-    let facing_pos = argument("pos", Vec3Argument::new(false)).redirect_game(
-        registry,
-        execute,
-        |context, exec| {
+    let facing_pos =
+        argument("pos", Vec3Argument::vec3()).redirect_game(registry, execute, |context, exec| {
             let coordinates = *context.argument::<Coordinates>("pos")?;
             let target = coordinates.position(context.source(), &StateWorld::new(exec.state()));
             Ok(facing(context.source(), target))
-        },
-    );
+        });
     let facing_entity =
         literal("entity").then(argument("targets", EntityArgument::entities()).then(
             argument("anchor", EntityAnchorArgument).fork_game(
@@ -1455,7 +1614,7 @@ pub(super) fn register(registry: &mut CommandRegistry) {
             ),
         ));
     let facing = literal("facing").then(facing_pos).then(facing_entity);
-    let align = literal("align").then(argument("axes", word()).redirect_game(
+    let align = literal("align").then(argument("axes", SwizzleArgument).redirect_game(
         registry,
         execute,
         |context, _| {

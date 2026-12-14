@@ -3,7 +3,7 @@
 Measurements are only comparable on the same machine with the same settings. Record new rows,
 never edit old ones.
 
-## 2026-11-14 — M2 baseline
+## 2026-11-14 â€” M2 baseline
 
 - Machine: Windows 11, development laptop; Docker Desktop (WSL2) for Paper.
 - Plank: release build (`lto = "thin"`), offline, superflat, view distance 10.
@@ -14,7 +14,7 @@ never edit old ones.
 | Server | Idle memory | With 5 bots | Startup | Chunks sent per bot |
 |---|---|---|---|---|
 | Plank | 13.4 MB working set (5.9 MB private) | 18.4 MB working set (11.5 MB private); 3.1 s total CPU | 0.011 s | 385 |
-| Paper | 2.78 GiB container | 2.80–2.82 GiB container | 20.7 s | 473 |
+| Paper | 2.78 GiB container | 2.80â€“2.82 GiB container | 20.7 s | 473 |
 
 **Read this carefully.** This is a *baseline*, not a verdict:
 
@@ -29,11 +29,11 @@ never edit old ones.
   sends vanilla's 473 chunks at view distance 10, like Paper. The row is kept as measured; M3
   benchmarks are the first comparable ones for chunk counts.
 
-## 2026-11-15 — M3 (Anvil worlds)
+## 2026-11-15 â€” M3 (Anvil worlds)
 
 - Machine: the same Windows 11 laptop; Docker Desktop (WSL2) for Paper.
 - Plank: release build, offline, superflat, view distance 10, a **new** world with the default
-  pregeneration (`plank-pregen-radius` 32: 65×65 = 4225 chunks written before `Done`).
+  pregeneration (`plank-pregen-radius` 32: 65Ã—65 = 4225 chunks written before `Done`).
 - Paper: `26.3-251-main@da964e3` in `itzg/minecraft-server:java25` (`plank-paper-reference`,
   `MEMORY=2G`), offline, superflat, view distance 10, its existing world.
 - Load: `examples/bots.rs`, 5 bots joining 4.2 s apart (fresh names on Paper: `Calm00`..`Calm04`),
@@ -42,7 +42,7 @@ never edit old ones.
 | Server | Startup | Idle memory | With 5 bots | CPU during the bot run | MSPT |
 |---|---|---|---|---|---|
 | Plank | 0.35 s, including pregeneration of 4225 chunks in 177 ms (16.6 MB of region files) | 19.1 MB working set (13.6 MB private) | 34.4 MB working set (28.8 MB private) | 0.25 s | 0.02 average over 1441 ticks |
-| Paper | 8.7 s (world already generated) | 1.86 GiB container | 2.13–2.53 GiB container | 4–100 % of one core while bots join | 0.5 (5 s); 1.8 average, 219.9 max (1 min) |
+| Paper | 8.7 s (world already generated) | 1.86 GiB container | 2.13â€“2.53 GiB container | 4â€“100 % of one core while bots join | 0.5 (5 s); 1.8 average, 219.9 max (1 min) |
 
 Notes:
 
@@ -56,7 +56,7 @@ Notes:
 - The same caveats as the M2 baseline apply: Plank still implements a small fraction of Paper,
   and the JVM commits its configured heap up front.
 
-## 2026-11-18 — M8 light engine (`plank-world/benches/light.rs`)
+## 2026-11-18 â€” M8 light engine (`plank-world/benches/light.rs`)
 
 - Machine: the Linux QA host (AMD Ryzen 5 5500U, 6 cores / 12 threads, 7 GB RAM, Linux 6.6),
   nothing else running (the QA lock held); rustc 1.100.0.
@@ -66,39 +66,39 @@ Notes:
   scatter, as the game's light pass does it), never the block edits or the world set-up. One
   thread: the engine runs on the game thread.
 - Worlds: classic flat chunks, and synthetic terrain standing in for noise terrain (rolling
-  hills y 50–90, water up to y 62, caves with lava pockets, oak trees with leaves), because the
+  hills y 50â€“90, water up to y 62, caves with lava pockets, oak trees with leaves), because the
   noise fixtures are compressed region records `plank-world` cannot decode without new
   dependencies. Light table: `VanillaLightTable` (the data probe's real block facts).
 
 | Case | Median | p90 | N | What |
 |---|---|---|---|---|
-| `light_chunk/flat` | 223.8 µs | 227.4 µs | 200 | one chunk lit from scratch, its 8 neighbours lit |
-| `light_chunk/terrain` | 632.2 µs | 636.3 µs | 200 | the same on synthetic terrain |
-| `square_33/flat` | 223.5 ms | 227.3 ms | 7 | 1089 chunks lit in load order (rings from the centre): 205 µs per chunk |
-| `square_33/terrain` | 558.9 ms | 562.4 ms | 7 | the same on terrain: 513 µs per chunk |
-| `torch/place` | 99.7 µs | 100.0 µs | 200 | a torch on the surface, one light pass |
-| `torch/remove` | 107.8 µs | 108.1 µs | 200 | the torch removed |
-| `glowstone_cave/remove` | 17.4 µs | 17.5 µs | 200 | glowstone removed in a cave |
-| `roof_16/place` | 356.6 µs | 359.7 µs | 50 | a 16 × 16 stone roof above the terrain (256 blocks, sky decrease) |
-| `roof_16/remove` | 281.4 µs | 284.8 µs | 50 | the roof removed (sky increase) |
-| `fill_air_64` | 19.8 ms | 19.8 ms | 9 | a 64 × 64 × 8 fill of air over the terrain (32768 blocks, 16 chunks) |
+| `light_chunk/flat` | 223.8 Âµs | 227.4 Âµs | 200 | one chunk lit from scratch, its 8 neighbours lit |
+| `light_chunk/terrain` | 632.2 Âµs | 636.3 Âµs | 200 | the same on synthetic terrain |
+| `square_33/flat` | 223.5 ms | 227.3 ms | 7 | 1089 chunks lit in load order (rings from the centre): 205 Âµs per chunk |
+| `square_33/terrain` | 558.9 ms | 562.4 ms | 7 | the same on terrain: 513 Âµs per chunk |
+| `torch/place` | 99.7 Âµs | 100.0 Âµs | 200 | a torch on the surface, one light pass |
+| `torch/remove` | 107.8 Âµs | 108.1 Âµs | 200 | the torch removed |
+| `glowstone_cave/remove` | 17.4 Âµs | 17.5 Âµs | 200 | glowstone removed in a cave |
+| `roof_16/place` | 356.6 Âµs | 359.7 Âµs | 50 | a 16 Ã— 16 stone roof above the terrain (256 blocks, sky decrease) |
+| `roof_16/remove` | 281.4 Âµs | 284.8 Âµs | 50 | the roof removed (sky increase) |
+| `fill_air_64` | 19.8 ms | 19.8 ms | 9 | a 64 Ã— 64 Ã— 8 fill of air over the terrain (32768 blocks, 16 chunks) |
 
-| Memory after the 33 × 33 square | Materialised 2048-byte arrays | Light per chunk |
+| Memory after the 33 Ã— 33 square | Materialised 2048-byte arrays | Light per chunk |
 |---|---|---|
 | flat | 1.0 | 3.2 KiB |
 | terrain | 4.1 | 9.4 KiB |
 
-("Light per chunk" counts the 2 × 26 nibble states and every non-uniform array; uniform
+("Light per chunk" counts the 2 Ã— 26 nibble states and every non-uniform array; uniform
 layers, such as all-15 sky above the terrain, stay one byte.)
 
-**Per-tick light budget.** Lighting a chunk costs about 0.2 ms (flat) to 0.5–0.6 ms
+**Per-tick light budget.** Lighting a chunk costs about 0.2 ms (flat) to 0.5â€“0.6 ms
 (terrain-like). The default `[light] chunks-per-tick = 32` (D34) is therefore at most about
-7 ms of a 50 ms tick on flat worlds and about 16–20 ms on terrain, reached only while a join
+7 ms of a 50 ms tick on flat worlds and about 16â€“20 ms on terrain, reached only while a join
 or a teleport bursts new chunks in; the queue drains in a few ticks. That is affordable, so
 the default stays at 32; servers that want join bursts to stay under a 10 ms light share per
-tick can lower it to 16 (about 8–10 ms on terrain). Incremental light is small next to the
-tick: a torch or a 16 × 16 roof costs 0.1–0.4 ms per light pass, and only very large edits
-(the 64 × 64 × 8 fill: 20 ms, two fifths of a tick) are worth spreading over ticks, which the
+tick can lower it to 16 (about 8â€“10 ms on terrain). Incremental light is small next to the
+tick: a torch or a 16 Ã— 16 roof costs 0.1â€“0.4 ms per light pass, and only very large edits
+(the 64 Ã— 64 Ã— 8 fill: 20 ms, two fifths of a tick) are worth spreading over ticks, which the
 game does not do yet (one light pass per tick, D35).
 
 ## T1 baseline (2026-11-19)
@@ -107,10 +107,10 @@ game does not do yet (one light pass per tick, D35).
   swap, NVMe 84 % full, Linux 6.6); rustc 1.100.0, cargo-nextest 0.9.152, image
   `itzg/minecraft-server:java25`, Paper 26.3-256. Commit c65a827, the QA lock held,
   `CARGO_INCREMENTAL=0 CARGO_BUILD_JOBS=6`.
-- Always running: `plank-paper-reference` (0.6–1.2 GiB resident), `plank-paper-terrain`
-  (0.8–0.95 GiB) and a desktop session. With no throwaway the host had about 4.0 GB used,
+- Always running: `plank-paper-reference` (0.6â€“1.2 GiB resident), `plank-paper-terrain`
+  (0.8â€“0.95 GiB) and a desktop session. With no throwaway the host had about 4.0 GB used,
   3.2 GB available and 6.7 GB of swap in use; during the rebuilds below swap stood at
-  7.1–8.3 GB.
+  7.1â€“8.3 GB.
 - Docker suite totals come from the full runs of the same day (nextest output). The breakdowns
   come from single-suite runs with temporary timers around the throwaway lifecycle, the settle
   helpers and the quiet waits, plus `docker events` and `docker stats` sampling.
@@ -126,13 +126,13 @@ game does not do yet (one light pass per tick, D35).
 | Release `plank-worldlab` after the same change set (world lab log) | 7 min 54 s | |
 | `plank-types/src/lib.rs` touched: workspace test build (20:13) | 1 min 41 s | 84 units, every workspace crate; longest unit the `plank-app` unit-test binary, 65.6 s |
 | `plank-types/src/lib.rs` touched: Docker test build | 7 min 5 s | 46 units; the 14 library units done after 13 s, the rest is the 30 test binaries |
-| `plank-testkit` library and 5 Docker test binaries, nothing else running | 18.7 s | library 3.4 s; each binary 2.3–15.2 s, link included |
-| `plank-testkit` library and the other 25 Docker test binaries, 6 jobs | 15 min 18 s | single links of 3–9 min |
+| `plank-testkit` library and 5 Docker test binaries, nothing else running | 18.7 s | library 3.4 s; each binary 2.3â€“15.2 s, link included |
+| `plank-testkit` library and the other 25 Docker test binaries, 6 jobs | 15 min 18 s | single links of 3â€“9 min |
 
 | Test build | Binaries | Size | |
 |---|---|---|---|
 | Workspace | 73 | 5.7 GB | 18 over 100 MB (`plank-testkit`, `plank-worldlab`, `plank-app`, `plank-server`) |
-| Docker (`-p plank-testkit --features docker`) | 30 | 6.9 GB | 195–243 MB each |
+| Docker (`-p plank-testkit --features docker`) | 30 | 6.9 GB | 195â€“243 MB each |
 
 - Linker: the bundled `rust-lld` (LLD 23.1.5), rustc's default on x86_64 Linux. mold, a
   system lld or clang and sccache are not installed.
@@ -148,11 +148,11 @@ game does not do yet (one light pass per tick, D35).
   second time (13 s of library units in the 7 min 5 s build). Without the feature the 14
   Docker test files compile to empty binaries.
 - The test binaries dominate. In the 7 min 5 s Docker build the 32 `plank-testkit` units sum
-  to 2447 s: six binaries compiled and linked side by side took 300–332 s each, the others
-  28–50 s. The same scope of rebuild varied by a factor of 4–5 with the memory state (9 min 16 s
+  to 2447 s: six binaries compiled and linked side by side took 300â€“332 s each, the others
+  28â€“50 s. The same scope of rebuild varied by a factor of 4â€“5 with the memory state (9 min 16 s
   against 1 min 41 s, 27 min 45 s against 7 min 5 s).
-- During the 18:32 rebuild the CPUs were 75–90 % idle and I/O pressure ("full") was about
-  20 %; each `rust-lld` held 0.4–0.8 GB and wrote 1.4–1.6 GB for a 225 MB binary.
+- During the 18:32 rebuild the CPUs were 75â€“90 % idle and I/O pressure ("full") was about
+  20 %; each `rust-lld` held 0.4â€“0.8 GB and wrote 1.4â€“1.6 GB for a 225 MB binary.
 - `target/debug` holds 37 GB, 20 GB of it in 442 artifact directories of `plank-testkit`.
 
 ### Workspace tests
@@ -188,7 +188,7 @@ and is the last to finish.
 
 ### Docker suites
 
-One test at a time (test group `docker`). Every M6–M7 suite runs its Plank half, then its
+One test at a time (test group `docker`). Every M6â€“M7 suite runs its Plank half, then its
 Paper half. A *settle* reads each player until no rendered packet arrived for a quiet period:
 700 ms per player, one player after the other (`inventory_cases`); 500 ms slices, both
 players at once (`differential_blocks.rs`); any packet restarts the 800 ms window, one player
@@ -196,12 +196,12 @@ after the other (`differential_commands.rs`).
 
 | Test | Time | Paper starts | Where the time goes |
 |---|---|---|---|
-| `commands_differential` | 1013–1074 s | 1 | 536 quiet waits 970 s (96 %). Plank half 290 s: 266 waits, mean 1.04 s. Paper half 722 s (start 18.7 s): 270 waits, mean 2.56 s, median 2.0 s, 81 at the 5 s cap |
-| `blocks_differential` | 579–580 s | 1 | 364 settles 356 s (61 %, median 1.00 s = two slices). 6 quiet waits of 1.5 s take 104 s: both Paper joins run to their 20 s cap, both rejoin captures to 30 s. Paper start 20.2 s with a fixed 2 s sleep. Plank half 256 s, Paper half 324 s |
-| `inventory_differential` | 539–541 s | 1 | not instrumented; the Paper container was alive 272 s |
-| `containers_differential` | 424–427 s | 2 | 519 per-player settles 373 s (87 %, mean 719 ms against 700 ms of quiet). 2 starts 38 s. Plank 163 s, Paper 218 s, Plank cross-load 18 s, Paper cross-load 28 s |
+| `commands_differential` | 1013â€“1074 s | 1 | 536 quiet waits 970 s (96 %). Plank half 290 s: 266 waits, mean 1.04 s. Paper half 722 s (start 18.7 s): 270 waits, mean 2.56 s, median 2.0 s, 81 at the 5 s cap |
+| `blocks_differential` | 579â€“580 s | 1 | 364 settles 356 s (61 %, median 1.00 s = two slices). 6 quiet waits of 1.5 s take 104 s: both Paper joins run to their 20 s cap, both rejoin captures to 30 s. Paper start 20.2 s with a fixed 2 s sleep. Plank half 256 s, Paper half 324 s |
+| `inventory_differential` | 539â€“541 s | 1 | not instrumented; the Paper container was alive 272 s |
+| `containers_differential` | 424â€“427 s | 2 | 519 per-player settles 373 s (87 %, mean 719 ms against 700 ms of quiet). 2 starts 38 s. Plank 163 s, Paper 218 s, Plank cross-load 18 s, Paper cross-load 28 s |
 | `recipes_differential` | 120 s | 1 | 116 settles 81 s (67 %, mean 0.70 s), fixed waits 14.6 s, start 18.2 s, fixed 2 s sleep. Plank half 50 s, Paper half 69 s |
-| `terrain_world_parity` | 124–125 s | 3 | settle procedure about 22 s |
+| `terrain_world_parity` | 124â€“125 s | 3 | settle procedure about 22 s |
 | `movement_checks_match_paper` | 85 s | 1 | |
 | `admin_files_differential` | 80 s | 2 | |
 | `flat_world_parity` | 70 s | 1, restarted once | |
@@ -211,7 +211,7 @@ after the other (`differential_commands.rs`).
 | `plank_world_opens_in_paper`, `vanilla_layout_import_opens_in_paper` | 45, 27 s | 1 each | |
 | `online_login`, `prevent_proxy_connections` | 32, 22 s | 1 each | |
 | `bungee_forwarding`, `velocity_forwarding` | 25, 24 s | 1 each | |
-| `paper_smoke` | 36–41 s | 1, restarted once | |
+| `paper_smoke` | 36â€“41 s | 1, restarted once | |
 | `differential_interop` (2) | 7 s | 0 | JDK containers |
 | **Total** | **3575 s (59.6 min)** | **24 containers, 26 starts** | |
 
@@ -221,35 +221,35 @@ A `ThrowawayPaper` start, measured in `paper_smoke` on a quiet host (ranges: the
 
 | Phase | Time |
 |---|---|
-| `RuntimeCache::ensure` (`docker exec ls` in the reference container) | 0.07–0.49 s |
-| `docker create` | 0.12–1.30 s |
-| Runtime copy (216 MB: jar, `libraries/`, `cache/`, `versions/`, `config/`) | 0.6–2.3 s |
-| World, `bukkit.yml`, `paper-global.yml` and extra files | 0–2.2 s |
-| `docker start` | 0.3–0.5 s |
+| `RuntimeCache::ensure` (`docker exec ls` in the reference container) | 0.07â€“0.49 s |
+| `docker create` | 0.12â€“1.30 s |
+| Runtime copy (216 MB: jar, `libraries/`, `cache/`, `versions/`, `config/`) | 0.6â€“2.3 s |
+| World, `bukkit.yml`, `paper-global.yml` and extra files | 0â€“2.2 s |
+| `docker start` | 0.3â€“0.5 s |
 | itzg init until `server.properties` is written | 3.9 s |
 | Until the JVM's first line | about 1 s |
-| Paper boot (its `Done`) | 8.9 s; 7.9 s mean, 7–11 s over 102 starts |
+| Paper boot (its `Done`) | 8.9 s; 7.9 s mean, 7â€“11 s over 102 starts |
 | `Done` until Docker reports healthy (`mc-health`, every 2 s) | 2.7 s |
 | Until the harness notices (polls every 2 s) | 0.5 s |
-| **`ThrowawayPaper::start`** | **21.4 s; 18.0–20.2 s in the suites** |
-| Clean stop (`docker stop`) | 1.0–1.5 s |
-| Removal (`save_logs`, `docker rm -f -v`) | 0.1–0.9 s |
+| **`ThrowawayPaper::start`** | **21.4 s; 18.0â€“20.2 s in the suites** |
+| Clean stop (`docker stop`) | 1.0â€“1.5 s |
+| Removal (`save_logs`, `docker rm -f -v`) | 0.1â€“0.9 s |
 
 - Over the 102 starts logged that day, Paper spent 6.0 s from the JVM to `Loading properties`
   (class loading, DataConverter, data packs, 1866 advancements), 0.8 s preparing the level and
   at most 0.7 s on the spawn area. No start patched the jar: the paperclip output in `cache/`
   and `versions/` comes with the runtime cache.
-- RCON through `docker exec rcon-cli` costs 57–90 ms per short command; the native client
-  2–8 ms.
+- RCON through `docker exec rcon-cli` costs 57â€“90 ms per short command; the native client
+  2â€“8 ms.
 
 ### Memory
 
 | Process | Resident |
 |---|---|
-| Throwaway, `MEMORY=1500M` | peak 1.75–1.87 GiB (blocks 1.75, recipes 1.83, containers 1.86, commands 1.87); up to 370 % CPU while booting |
-| Throwaway, `MEMORY=768M` | peak 1.09–1.15 GiB |
+| Throwaway, `MEMORY=1500M` | peak 1.75â€“1.87 GiB (blocks 1.75, recipes 1.83, containers 1.86, commands 1.87); up to 370 % CPU while booting |
+| Throwaway, `MEMORY=768M` | peak 1.09â€“1.15 GiB |
 | World lab container, `MEMORY=2G` | 2.34 GiB once healthy |
-| `plank-paper-reference`, `plank-paper-terrain` | 0.63–1.18 GiB, 0.78–0.95 GiB |
+| `plank-paper-reference`, `plank-paper-terrain` | 0.63â€“1.18 GiB, 0.78â€“0.95 GiB |
 
 At `MEMORY=768M`, `paper_smoke` (36.2 s), `recipes_differential` (119.2 s),
 `flat_world_parity` (70.2 s) and `terrain_world_parity` (123.9 s) pass in the same time as at
@@ -260,9 +260,9 @@ long-lived containers up and no throwaway: 3.2 GB.
 
 - The milestone-close set of the same day (`run` on flat, flat with custom generator settings,
   noise `paper-gen` at radius 12 with two relights, `edits`, `run --plank-anvil`) took about
-  7 minutes. Its five Paper containers were ready after 53–69 s each (`run` starts two at a
+  7 minutes. Its five Paper containers were ready after 53â€“69 s each (`run` starts two at a
   time, `MEMORY=2G`); Chunky took 2.0 s for 289 chunks and 8.1 s for 625, the network captures
-  6.5–12 s, Plank's generation and the comparisons under 1 s.
+  6.5â€“12 s, Plank's generation and the comparisons under 1 s.
 - One container started as the world lab starts it (`TYPE=PAPER`, Chunky from Modrinth), alone:
   healthy after 48.6 s. Paper jar download 12.8 s, Chunky download 4.4 s, configuration
   defaults downloaded from GitHub 4.5 s, the rest of the image init 4.2 s, `mojang_26.3.jar`
@@ -291,31 +291,31 @@ every stage after `rm -rf target/debug`:
 
 | Docker test | Baseline | T1 (in the two-slot run) |
 |---|---|---|
-| `commands_differential` | 1013–1074 s | 101 s (107–108 s alone) |
+| `commands_differential` | 1013â€“1074 s | 101 s (107â€“108 s alone) |
 | `admin_files_differential` | 80 s | 78 s (46 s alone) |
-| `blocks_differential` | 579–580 s | 184 s |
-| `inventory_differential` | 539–541 s | 165 s |
-| `containers_differential` | 424–427 s | 127 s |
+| `blocks_differential` | 579â€“580 s | 184 s |
+| `inventory_differential` | 539â€“541 s | 165 s |
+| `containers_differential` | 424â€“427 s | 127 s |
 | `recipes_differential` | 120 s | 45 s |
-| `terrain_world_parity` | 124–125 s | 117 s |
+| `terrain_world_parity` | 124â€“125 s | 117 s |
 | `movement_checks_match_paper` | 85 s | 83 s |
 | `flat_world_parity` | 70 s | 64 s |
 | `signed_chat_matches_paper` | 62 s | 58 s |
 | `differential` (4 M2 tests) | 61 s | 22 s |
-| `paper_smoke` | 36–41 s | 34 s |
+| `paper_smoke` | 36â€“41 s | 34 s |
 
-- `ThrowawayPaper::start`: 18–21 s → 13.4–15.1 s (one tar copy, the `Done` line instead of a
-  health check, a JDK AOT cache); a throwaway peaks at 1.1–1.2 GiB at `MEMORY=768M` instead of
-  1.75–1.87 GiB. With two throwaways up next to the long-lived containers, the lowest free
+- `ThrowawayPaper::start`: 18â€“21 s â†’ 13.4â€“15.1 s (one tar copy, the `Done` line instead of a
+  health check, a JDK AOT cache); a throwaway peaks at 1.1â€“1.2 GiB at `MEMORY=768M` instead of
+  1.75â€“1.87 GiB. With two throwaways up next to the long-lived containers, the lowest free
   memory sampled was 632 MB.
 - World lab containers start from the runtime cache with no network: ready after about 22 s
-  instead of 49–78 s.
-- The slowest suites are now bound by their Paper half: Paper's start (13–15 s) plus one
+  instead of 49â€“78 s.
+- The slowest suites are now bound by their Paper half: Paper's start (13â€“15 s) plus one
   quiet window per step.
 
-## 2026-11-29 — M12: no pregeneration by default
+## 2026-11-29 â€” M12: no pregeneration by default
 
-- Machine: a Linux build host (6 cores, 16 GB RAM), shared with other builds (load average 4–6
+- Machine: a Linux build host (6 cores, 16 GB RAM), shared with other builds (load average 4â€“6
   during the runs).
 - Plank: release build, offline, a **new** world each run, `level-seed` 12345, defaults
   otherwise. `plank-pregen-radius` now defaults to 0: like vanilla 26.3 and Paper (which have no
@@ -325,7 +325,7 @@ every stage after `rm -rf target/debug`:
 | World | Before (`plank-pregen-radius` 32: 4225 noise chunks with structures and light) | Now (default) |
 |---|---|---|
 | Normal, structures on | 185 s to `Done` | 6.8 s to `Done` (spawn search 6.3 s; two runs: 6.787 s, 6.791 s) |
-| Superflat | — | 0.29 s to `Done` (spawn search 32 ms) |
+| Superflat | â€” | 0.29 s to `Done` (spawn search 32 ms) |
 
 - The log follows vanilla's stages: `Selecting global world spawn...`, `Loading 0 persistent
   chunks...`, `Time elapsed: N ms`, then `Done`. With an explicit radius, pregeneration runs
@@ -336,11 +336,11 @@ every stage after `rm -rf target/debug`:
   `PrepareSpawnTask` does (see [known differences](known-differences.md), "Spawn chunks before
   a join").
 
-## 2026-11-29 — M11a mobs (`plank-game/examples/mobs_bench.rs`)
+## 2026-11-29 â€” M11a mobs (`plank-game/examples/mobs_bench.rs`)
 
 - Machine: a Linux QA node (6 cores), shared with other builds; rustc 1.100.0.
 - Command: `cargo run --release -p plank-game --example mobs_bench` (release: `lto = "thin"`).
-  One thread. Each scenario: a fresh `MemoryWorld` (200 × 200 stone floor, about 4 % of the
+  One thread. Each scenario: a fresh `MemoryWorld` (200 Ã— 200 stone floor, about 4 % of the
   columns two-block pillars), 25 creative players on a 40-block grid so that every mob stays
   active and within 32 blocks of a player (the worst case: no inactive ticks), seeded randoms;
   100 warm-up ticks, then 400 timed whole ticks of `MemoryWorld::step`.
@@ -381,18 +381,18 @@ are the bench's own counts: 536 searches, 1 failed). What it removed, in order o
   player.
 
 **The target (25 ms) is still missed, by about 35 %.** A fully active wandering mob now costs
-about 15 µs per tick. The profile is flat and memory bound: block reads for collisions and the
+about 15 Âµs per tick. The profile is flat and memory bound: block reads for collisions and the
 supporting block (about 20 %, two scans of 50 to 80 blocks per mob and tick), pushing (about
 10 %: every record near the mob is read for its box), goal scans and sensors, and the living
 rules. The next steps are structural: keeping the entity boxes beside the index (every
 position change would have to notify the store), and a struct-of-arrays layout for the hot
 entity fields (ADR 0003).
 
-## 2026-12-01 — M11a server benchmark (`worldlab bench`, scenario `mobs-2200`)
+## 2026-12-01 â€” M11a server benchmark (`worldlab bench`, scenario `mobs-2200`)
 
 - Scenario `crates/plank-worldlab/scenarios/bench/mobs.txt`: one noise-terrain world generated and
   populated once by Paper (2,000 wanderers of the six M11a species, 200 tempted cows and
-  chickens), copied fresh for every run of both servers; 25 scripted bots walking on a 5 × 5
+  chickens), copied fresh for every run of both servers; 25 scripted bots walking on a 5 Ã— 5
   grid; view distance 8, simulation distance 6; 120 s warm-up, then 36 samples of vanilla's
   100-tick MSPT (`/tick query`). Paper 26.3 runs in a throwaway container; Plank is the release
   `plank` binary (`lto = "thin"`).
@@ -423,7 +423,7 @@ run kept all 2,200 mobs and no bot was corrected. Plank's tick is now mostly the
 (about half: travel and collisions, goal selection, pathfinding), then entity tracking; the
 next gains are the ones listed for the in-memory benchmark above.
 
-## 2026-12-03/04 UTC — M11b server baseline (`mobs-2200`)
+## 2026-12-03/04 UTC â€” M11b server baseline (`mobs-2200`)
 
 - Plank `a2f5c4d`, rustc 1.100.0, locked release build with thin LTO.
   Paper 26.3 build 259, Temurin 25.0.5+8, scenario heap 2 GiB, harness AOT
@@ -438,16 +438,16 @@ next gains are the ones listed for the in-memory benchmark above.
 
 | Server | Mean MSPT (run SD) | p95 MSPT | p99 MSPT | TPS | CPU | RSS |
 |---|---:|---:|---:|---:|---:|---:|
-| Paper | 61.60 ± 2.32 | 82.05 | 98.27 | 15.79 | 190% | 2,549 MiB |
-| Plank | 68.59 ± 1.14 | 87.93 | 102.45 | 13.85 | 125% | 446 MiB |
+| Paper | 61.60 Â± 2.32 | 82.05 | 98.27 | 15.79 | 190% | 2,549 MiB |
+| Plank | 68.59 Â± 1.14 | 87.93 | 102.45 | 13.85 | 125% | 446 MiB |
 
 The reported percentiles are averages of 100-tick window percentiles,
 not percentiles pooled across all ticks. On this host Plank took 11.3%
-longer per tick on average and 7.2% longer at p95, but used 5.7× less
+longer per tick on average and 7.2% longer at p95, but used 5.7Ã— less
 resident memory. Plank was behind Paper on mean and p95 in each pair.
 
 No bot corrections were recorded. Activity estimated by the harness was
-95.9–96.8% for Plank and 95.8–96.5% for Paper. Plank saved 2,200 mobs in
+95.9â€“96.8% for Plank and 95.8â€“96.5% for Paper. Plank saved 2,200 mobs in
 each run. Paper saved 2,199 in two runs (one missing mob per run, also
 seen in the live count), and 2,200 in the third. For the pair with no mob
 loss, Plank was at 69.34 ms mean and 90.03 ms p95 versus Paper at 59.02
@@ -514,12 +514,12 @@ returned stdout but no artifact archive.
 
 The candidate improved mean MSPT by 4.9% and p95 by 0.6% over baseline
 in the rotated block. Versus Paper, it was 0.7% slower on mean and 4.3%
-slower at p95. Across both isolated runs the mean was within ±2% of
+slower at p95. Across both isolated runs the mean was within Â±2% of
 Paper, but p95 was not consistently within that band, and p99 was higher
 in both. This is a repeatable improvement over baseline in mean MSPT,
 not a demonstrated match on tail latency.
 
-## 2026-12-04 — Block-row traversal candidate (`mobs-2200`)
+## 2026-12-04 â€” Block-row traversal candidate (`mobs-2200`)
 
 Base `6afbe9f` includes the damage-credit fix. The candidate selects the
 chunk section once per contiguous X run, not once per block. Each
@@ -567,7 +567,7 @@ mixed and effectively unchanged on average. This supports keeping the
 patch as an improvement over Plank base, not claiming a win over
 Paper; no Paper runs were included in this follow-up.
 
-## 2026-12-04 — Chunk generation (`worldlab chunkgen`), partial
+## 2026-12-04 â€” Chunk generation (`worldlab chunkgen`), partial
 
 Two identical 6-vCPU cloud VMs, fresh world each run, the same seed (1234567), Paper 26.3-259 with a 6 GB heap
 (Moonrise reported one worker thread), Plank release. Three repetitions per workload; only the first round of the
@@ -591,12 +591,12 @@ Findings:
 - Follow-up: profile the radius-32 player case, fix the superlinear path, then rerun the full crossed schedule
   (both orders, three repetitions).
 
-## 2026-12-06 — Terrain cache sized from the view distance (`worldlab chunkgen view`)
+## 2026-12-06 â€” Terrain cache sized from the view distance (`worldlab chunkgen view`)
 
 A diagnostic of the radius-32 cliff counted 8.0 terrain builds per requested chunk at r32
 and 5.8 at r24 with the old 1,024-chunk FIFO terrain cache: generation rings moving outwards
 reread the terrain of the rings behind them after it had been dropped. The cache now keeps
-the terrain window of the generated square, (2 × (radius + 3) + 1)² chunks, from 1,024
+the terrain window of the generated square, (2 Ã— (radius + 3) + 1)Â² chunks, from 1,024
 (view 10 or less) up to 5,041 (view 32). Generated chunks are the same at any size.
 
 One 6-vCPU Linux VM, a fresh world per run (seed 1234567, structures on), one client joining
@@ -605,19 +605,19 @@ the stream ended; RSS is the server's peak.
 
 | View | Variant | Runs | Seconds | CPU s | Peak RSS |
 |---|---|---:|---:|---:|---:|
-| 10 | 1,024 FIFO | 2 | 13.7–14.3 | 36.0–36.1 | 226 MiB |
-| 10 | 4,096 FIFO | 2 | 13.6–14.0 | 35.9–36.5 | 226 MiB |
-| 10 | view-sized (1,024) | 2 | 13.4 | 35.8 | 224–226 MiB |
+| 10 | 1,024 FIFO | 2 | 13.7â€“14.3 | 36.0â€“36.1 | 226 MiB |
+| 10 | 4,096 FIFO | 2 | 13.6â€“14.0 | 35.9â€“36.5 | 226 MiB |
+| 10 | view-sized (1,024) | 2 | 13.4 | 35.8 | 224â€“226 MiB |
 | 32 | 1,024 FIFO | 1 | 437.0 | 982 | 458 MiB |
-| 32 | 4,096 FIFO | 2 | 71.1–71.2 | 199 | 540 MiB |
-| 32 | view-sized (5,041) | 2 | 70.3–72.9 | 199–200 | 565–567 MiB |
+| 32 | 4,096 FIFO | 2 | 71.1â€“71.2 | 199 | 540 MiB |
+| 32 | view-sized (5,041) | 2 | 70.3â€“72.9 | 199â€“200 | 565â€“567 MiB |
 
 Every run sent the same chunks (473 at view 10, 3,725 at view 32), all saved at FULL. At
-view 32 the sized cache is 6.1× faster than the old one for about 108 MiB more, and matches
+view 32 the sized cache is 6.1Ã— faster than the old one for about 108 MiB more, and matches
 a fixed 4,096-chunk cache; unlike that one, a server with a view of 10 or less never holds
 more than the old 1,024 terrain chunks, however far its players explore.
 
-## 2026-12-06 — Integrated optimizations at equal thread budgets (`mobs-2200`, `worldlab chunkgen`)
+## 2026-12-06 â€” Integrated optimizations at equal thread budgets (`mobs-2200`, `worldlab chunkgen`)
 
 Code under test: the integrated optimization branch (damage credit without a store scan, one
 section lookup per block row, autosave encoding only due chunks, the view-sized terrain
@@ -630,7 +630,7 @@ Method:
   most 0.5 on every VM.
 - Release binaries built once and shipped, so every VM ran the same files.
 - Each block runs every variant once, in an order rotated between blocks. Ratios are taken
-  inside a block and reported as median [min–max] over 3 blocks.
+  inside a block and reported as median [minâ€“max] over 3 blocks.
 - Equal thread budgets: the server is pinned to the same logical CPUs on every run (2 = one
   core, both SMT threads; 4 = two cores). Plank goes through `taskset`, Paper's container
   through `--cpuset-cpus`. The bench client runs on the remaining core.
@@ -639,7 +639,7 @@ Method:
 
 ### Mobs (`mobs-2200`: canonical fixture, 120 s warm-up, 36 windows of 100 ticks)
 
-Every run held 20 TPS except Paper on 2 CPUs (19.7–19.9). 0–3 of the 2,200 mobs were missing
+Every run held 20 TPS except Paper on 2 CPUs (19.7â€“19.9). 0â€“3 of the 2,200 mobs were missing
 at the end of a run, for both servers.
 
 | CPUs | Variant | MSPT mean | p50 | p95 | p99 | CPU ms/tick | RSS |
@@ -656,28 +656,28 @@ compare the ratios inside each block:
 
 | CPUs | Ratio | Mean | p95 | p99 | CPU/tick |
 |---|---|---|---|---|---|
-| 2 | integrated / Paper | 0.845 [0.792–0.854] | 0.834 [0.694–0.865] | 0.688 [0.609–0.706] | 0.624 [0.568–0.639] |
-| 2 | integrated / baseline | 0.936 [0.933–0.960] | 0.973 [0.968–0.977] | 0.963 [0.936–0.982] | 0.945 [0.945–0.966] |
-| 4 | integrated / Paper | 1.028 [1.027–1.028] | 1.039 [0.991–1.088] | 0.960 [0.953–1.022] | 0.680 [0.672–0.682] |
-| 4 | integrated / baseline | 0.959 [0.946–0.974] | 0.943 [0.923–0.982] | 0.944 [0.914–0.959] | 0.968 [0.958–0.985] |
+| 2 | integrated / Paper | 0.845 [0.792â€“0.854] | 0.834 [0.694â€“0.865] | 0.688 [0.609â€“0.706] | 0.624 [0.568â€“0.639] |
+| 2 | integrated / baseline | 0.936 [0.933â€“0.960] | 0.973 [0.968â€“0.977] | 0.963 [0.936â€“0.982] | 0.945 [0.945â€“0.966] |
+| 4 | integrated / Paper | 1.028 [1.027â€“1.028] | 1.039 [0.991â€“1.088] | 0.960 [0.953â€“1.022] | 0.680 [0.672â€“0.682] |
+| 4 | integrated / baseline | 0.959 [0.946â€“0.974] | 0.943 [0.923â€“0.982] | 0.944 [0.914â€“0.959] | 0.968 [0.958â€“0.985] |
 
-The A/A noise is 0.993–1.018 on the mean and 0.988–1.001 on p95 (strict against strict,
+The A/A noise is 0.993â€“1.018 on the mean and 0.988â€“1.001 on p95 (strict against strict,
 below).
-- The integrated build beats the baseline by 4–6% on mean, p95 and p99 in every block at
+- The integrated build beats the baseline by 4â€“6% on mean, p95 and p99 in every block at
   both budgets, outside that noise.
 - On 2 CPUs Plank is 15% faster than Paper on mean and 31% on p99. Paper's JVM runs its
   garbage collector and helper threads on the same two CPUs.
 - On 4 CPUs Plank is 2.8% slower on mean, in all three blocks. It is even on p95 and 4%
   faster on p99.
-- Plank uses 32–38% less CPU per tick and about 5.5× less memory at both budgets.
+- Plank uses 32â€“38% less CPU per tick and about 5.5Ã— less memory at both budgets.
 
 ### Execution profiles (same scenario, 4 CPUs, 3 blocks)
 
 | Ratio to strict | Mean | p95 | p99 | CPU/tick |
 |---|---|---|---|---|
-| strict (A/A) | 1.000 [0.993–1.018] | 0.994 [0.988–1.001] | 0.992 [0.990–0.996] | 1.001 [0.997–1.016] |
-| adaptive | 1.028 [0.996–1.029] | 1.044 [0.960–1.062] | 1.046 [0.979–1.069] | 1.023 [0.997–1.028] |
-| trusted | 1.010 [0.999–1.032] | 1.003 [0.970–1.009] | 1.037 [0.999–1.037] | 1.010 [1.001–1.030] |
+| strict (A/A) | 1.000 [0.993â€“1.018] | 0.994 [0.988â€“1.001] | 0.992 [0.990â€“0.996] | 1.001 [0.997â€“1.016] |
+| adaptive | 1.028 [0.996â€“1.029] | 1.044 [0.960â€“1.062] | 1.046 [0.979â€“1.069] | 1.023 [0.997â€“1.028] |
+| trusted | 1.010 [0.999â€“1.032] | 1.003 [0.970â€“1.009] | 1.037 [0.999â€“1.037] | 1.010 [1.001â€“1.030] |
 
 Neither profile is faster than strict. Adaptive was about 3% slower in two of three blocks.
 Trusted runs the same checks as strict, and its result is within noise.
@@ -692,39 +692,39 @@ Paper's default on 4 CPUs is 1 worker (its log says so), so the default rows equ
 
 | Workload | Workers | Baseline | Integrated | Paper | Integrated / Paper time | Integrated / Paper CPU per chunk | Integrated / baseline time |
 |---|---:|---:|---:|---:|---|---|---|
-| spawn r16 | 1 | 63.5 s | 61.0 s | 30.7 s | 1.98 [1.94–1.99] | 1.06 [1.05–1.07] | 0.96 [0.95–0.97] |
-| spawn r16 | 4 | 30.6 s | 30.3 s | 19.2 s | 1.60 [1.49–1.73] | 1.24 [1.22–1.36] | 0.99 [0.76–1.09] |
-| spawn r32 | 1 | 1,138 s | 167 s | 67.0 s | 2.52 [2.47–2.53] | 1.57 [1.54–1.59] | 0.147 [0.146–0.149] |
-| spawn r32 | 4 | 325 s | 79.0 s | 37.1 s | 2.11 [2.10–2.15] | 1.76 [1.75–1.80] | 0.243 [0.203–0.250] |
-| bulk r32 | 1 | 262 s | 195 s | 69.0 s | 2.84 [2.82–2.86] | 1.98 [1.97–1.98] | 0.744 [0.744–0.754] |
-| bulk r32 | 4 | 181 s | 82.4 s | 35.3 s | 2.30 [2.30–2.35] | 1.96 [1.93–1.97] | 0.458 [0.446–0.459] |
+| spawn r16 | 1 | 63.5 s | 61.0 s | 30.7 s | 1.98 [1.94â€“1.99] | 1.06 [1.05â€“1.07] | 0.96 [0.95â€“0.97] |
+| spawn r16 | 4 | 30.6 s | 30.3 s | 19.2 s | 1.60 [1.49â€“1.73] | 1.24 [1.22â€“1.36] | 0.99 [0.76â€“1.09] |
+| spawn r32 | 1 | 1,138 s | 167 s | 67.0 s | 2.52 [2.47â€“2.53] | 1.57 [1.54â€“1.59] | 0.147 [0.146â€“0.149] |
+| spawn r32 | 4 | 325 s | 79.0 s | 37.1 s | 2.11 [2.10â€“2.15] | 1.76 [1.75â€“1.80] | 0.243 [0.203â€“0.250] |
+| bulk r32 | 1 | 262 s | 195 s | 69.0 s | 2.84 [2.82â€“2.86] | 1.98 [1.97â€“1.98] | 0.744 [0.744â€“0.754] |
+| bulk r32 | 4 | 181 s | 82.4 s | 35.3 s | 2.30 [2.30â€“2.35] | 1.96 [1.93â€“1.97] | 0.458 [0.446â€“0.459] |
 
 With 4 workers, the integrated build against Paper's default is at 0.99 (spawn r16), 1.17
-(spawn r32) and 1.21 (bulk r32) of Paper's time, while using 1.6–2.8× its CPU per chunk.
+(spawn r32) and 1.21 (bulk r32) of Paper's time, while using 1.6â€“2.8Ã— its CPU per chunk.
 
 Like-for-like notes:
 - At view 32 all three servers sent the same 3,725 chunks in every block.
 - At view 16 the sets differ: Plank sends 1,057 chunks and Paper 1,169, so the r16 rows are
   not like-for-like.
-- In the view runs Paper also brings more chunks to FULL beyond the sent set (2,686–3,008 against
-  1,192–1,612 at r16; 4,761 against 3,773–4,278 at r32), so it does more work per sent chunk.
+- In the view runs Paper also brings more chunks to FULL beyond the sent set (2,686â€“3,008 against
+  1,192â€“1,612 at r16; 4,761 against 3,773â€“4,278 at r32), so it does more work per sent chunk.
 - In bulk runs Plank's pregeneration stores its 4,225 chunks at `light` status, and Chunky
   leaves them at `full` on Paper.
 - Plank's bulk CPU time comes from a sampler bracketed by the pregeneration log lines.
-- Peak RSS is 0.3–0.6 GiB for Plank against 6.8 GiB for Paper, but Paper runs with a fixed,
+- Peak RSS is 0.3â€“0.6 GiB for Plank against 6.8 GiB for Paper, but Paper runs with a fixed,
   pre-touched 6 GiB heap.
 
 Findings:
-- The view-sized terrain cache removes the radius-32 cliff: 6.8× faster than the baseline
-  with one worker and 4.1× with four. The pregeneration path gains 1.3–2.2×.
-- Generation is still Plank's main gap. At equal workers Plank needs 1.6–2.8× Paper's wall
-  time and 1.06–2.0× its CPU per chunk. Plank's per-chunk CPU also grows with the worker
-  count (bulk: 47 → 65 ms per chunk from 1 to 4 workers, Paper 24 → 33), which points to
+- The view-sized terrain cache removes the radius-32 cliff: 6.8Ã— faster than the baseline
+  with one worker and 4.1Ã— with four. The pregeneration path gains 1.3â€“2.2Ã—.
+- Generation is still Plank's main gap. At equal workers Plank needs 1.6â€“2.8Ã— Paper's wall
+  time and 1.06â€“2.0Ã— its CPU per chunk. Plank's per-chunk CPU also grows with the worker
+  count (bulk: 47 â†’ 65 ms per chunk from 1 to 4 workers, Paper 24 â†’ 33), which points to
   contention.
 - With one worker on spawn r32, Plank uses about 1.1 cores and Paper about 1.8: Paper
   overlaps other work with its worker.
 
-## 2026-12-07 — Chunk generation pipeline (`worldlab chunkgen`)
+## 2026-12-07 â€” Chunk generation pipeline (`worldlab chunkgen`)
 
 Code under test: six changes to chunk generation on top of the integrated build of the previous
 section ("start" below). Control: Paper 26.3 build 259. Generated chunks are unchanged (see
@@ -756,7 +756,7 @@ workers.
 - **Pregeneration decorated one request at a time.** With 4 threads the decoration lock was
   held for 39 s of an 88 s run, and threads waited 23 s for it.
 - **The per-chunk CPU growth with workers is mostly SMT.** The benchmark VMs' 4 CPUs are two
-  cores with two threads each, and Paper's CPU per chunk grows too (bulk: 24 → 33 ms from 1 to
+  cores with two threads each, and Paper's CPU per chunk grows too (bulk: 24 â†’ 33 ms from 1 to
   4 workers).
 - **Paper's "1 worker" is not one busy thread.** With `worker-threads: 1` Paper's process uses
   1.5-1.8 cores, Plank's 1.0-1.2 with one generation worker.
@@ -776,7 +776,7 @@ over the build before it, median [min-max] over 3 blocks, time / CPU per chunk.
 | Zoom cell jitter hashed once per surface column | 0.978 [0.977-0.984] / 0.978 | 0.974 [0.953-0.978] / 0.989 | 0.980 [0.978-0.983] / 0.980 | 0.991 [0.985-0.997] / 0.982 |
 | Terrain passes write blocks without per-block heightmap updates; column heights skip air sections | 0.900 [0.881-0.910] / 0.904 | 0.891 [0.885-0.896] / 0.868 | 0.901 [0.899-0.903] / 0.905 | 0.890 [0.890-0.911] / 0.881 |
 | Workers prepare ahead instead of waiting for their turn | 0.985 [0.982-0.992] / 0.988 | 0.887 [0.878-0.903] / 1.082 | 1.000 [0.996-1.000] / 0.997 | 0.993 [0.989-0.995] / 0.994 |
-| Pregeneration decorates requests in separate 7×7 areas at the same time | 0.999 [0.999-1.004] / 0.997 | 1.001 [0.990-1.004] / 1.001 | 0.993 [0.993-1.001] / 0.992 | 0.897 [0.894-0.904] / 1.055 |
+| Pregeneration decorates requests in separate 7Ã—7 areas at the same time | 0.999 [0.999-1.004] / 0.997 | 1.001 [0.990-1.004] / 1.001 | 0.993 [0.993-1.001] / 0.992 | 0.897 [0.894-0.904] / 1.055 |
 | Fx hashing for decoration windows and position-keyed state; array-backed column zoom | 0.912 [0.907-0.918] / 0.919 | 0.933 [0.921-0.935] / 0.929 | 0.901 [0.901-0.922] / 0.903 | 0.921 [0.917-0.922] / 0.910 |
 
 Changes that do not touch a path measure the noise: the turn order does not affect
@@ -799,7 +799,7 @@ view 16, so both send the same 1,169 chunks (see below); at r32 all servers send
 | bulk r32 | 1 | 196.0 s | 98.2 s | 68.7 s | 1.431 [1.423-1.449] | 1.003 [0.983-1.017] | 0.501 [0.500-0.504] |
 | bulk r32 | 4 | 82.4 s | 39.6 s | 35.8 s | 1.105 [1.104-1.106] | 1.002 [0.998-1.008] | 0.480 [0.480-0.481] |
 
-- The final build generates 2.0-2.3× faster than the start build in every workload, with about
+- The final build generates 2.0-2.3Ã— faster than the start build in every workload, with about
   half the CPU per chunk (0.50-0.64).
 - With 4 workers Plank is now faster than Paper when a player joins: 23% at r16 and 7% at r32,
   in every block. Pregeneration with 4 workers is 10% slower.
@@ -831,7 +831,7 @@ No change alters what is generated:
 - The zoom and column-height helpers are checked against the code they replace; the heightmap
   change only drops updates that the end-of-pass prime overwrote.
 - The ordered part of the server's pool still runs one request at a time, in request order.
-  The area claims let only requests whose 7×7 areas do not overlap decorate together; one
+  The area claims let only requests whose 7Ã—7 areas do not overlap decorate together; one
   thread alone performs the same steps in the same order as before.
 - Gates on the final tree: the `plank-worldgen`, `plank-app`, `plank-game` and `plank-world`
   release suites (the M12 worldgen and structure-entity goldens against the official server,
@@ -843,7 +843,7 @@ No change alters what is generated:
 
 ### What remains
 
-- With one worker Plank is still behind on wall time (1.08-1.43× Paper) while using at most
+- With one worker Plank is still behind on wall time (1.08-1.43Ã— Paper) while using at most
   Paper's CPU per chunk: Paper's single worker is helped by other threads. Plank keeps its default thread
   budget; more parallelism would have to be opt-in.
 - Bulk with 4 workers is about 10% behind. Pregeneration threads take whole region files and
@@ -852,7 +852,7 @@ No change alters what is generated:
   of which the biome zoom and stored-biome lookups are 9%) and decoration (about 19%, half of it
   ore placement).
 
-## 2026-12-07 — Mob navigation cost (`mobs-2200`)
+## 2026-12-07 â€” Mob navigation cost (`mobs-2200`)
 
 Code under test: five candidate changes to the path search, each measured on top of the one
 before it, starting from the integrated optimization branch above ("baseline"). Control:
@@ -895,28 +895,28 @@ after the warm-up. Per-tick counters come from an instrumented build of the same
 
 Method: the same as the integrated run above.
 - Fresh 6-vCPU / 16 GiB cloud VMs, one block per VM, the server pinned to 4 CPUs.
-- Order rotated between blocks; ratios taken inside a block and reported as median [min–max].
+- Order rotated between blocks; ratios taken inside a block and reported as median [minâ€“max].
 - Blocks of four to six variants kept the VM count down.
-- A/A noise is about ±1–2 % on the mean, so a change inside it is rejected.
+- A/A noise is about Â±1â€“2 % on the mean, so a change inside it is rejected.
 
 | Change | Blocks | Mean | p95 | p99 | CPU/tick | Verdict |
 |---|---:|---|---|---|---|---|
-| FxHash for the per-search maps (node arena, mob-sized type, collision, swim and fly memos) | 6 | 0.985 [0.963–1.011] | 0.971 [0.929–1.017] | 0.961 [0.929–1.024] | 0.988 [0.967–1.011] | accepted |
-| Path type cache slots side by side, one chunk lookup per miss | 3 | 0.992 [0.988–1.041] | 0.988 [0.986–1.013] | 0.985 [0.975–1.009] | 0.991 [0.989–1.039] | rejected: noise |
-| Floor level read once per position and search, memo on each mob's evaluator | 3 | 0.993 [0.925–1.001] | 0.936 [0.924–0.969] | 0.909 [0.903–0.938] | 0.995 [0.934–1.004] | replaced: +20 MiB RSS |
-| The same memo kept in the level's node arena | 3 | 0.974 [0.945–0.990] | 0.946 [0.882–0.953] | 0.928 [0.868–0.942] | 0.987 [0.955–0.992] | accepted |
-| Open heap and closed list storage reused between searches | 3 | 1.015 [0.980–1.039] | 1.020 [0.969–1.064] | 1.028 [0.994–1.080] | 1.013 [0.984–1.037] | rejected: noise |
+| FxHash for the per-search maps (node arena, mob-sized type, collision, swim and fly memos) | 6 | 0.985 [0.963â€“1.011] | 0.971 [0.929â€“1.017] | 0.961 [0.929â€“1.024] | 0.988 [0.967â€“1.011] | accepted |
+| Path type cache slots side by side, one chunk lookup per miss | 3 | 0.992 [0.988â€“1.041] | 0.988 [0.986â€“1.013] | 0.985 [0.975â€“1.009] | 0.991 [0.989â€“1.039] | rejected: noise |
+| Floor level read once per position and search, memo on each mob's evaluator | 3 | 0.993 [0.925â€“1.001] | 0.936 [0.924â€“0.969] | 0.909 [0.903â€“0.938] | 0.995 [0.934â€“1.004] | replaced: +20 MiB RSS |
+| The same memo kept in the level's node arena | 3 | 0.974 [0.945â€“0.990] | 0.946 [0.882â€“0.953] | 0.928 [0.868â€“0.942] | 0.987 [0.955â€“0.992] | accepted |
+| Open heap and closed list storage reused between searches | 3 | 1.015 [0.980â€“1.039] | 1.020 [0.969â€“1.064] | 1.028 [0.994â€“1.080] | 1.013 [0.984â€“1.037] | rejected: noise |
 
 Notes on the table:
-- The heap reuse also measured 0.992 [0.968–0.995] on the mean in three other blocks, at an
+- The heap reuse also measured 0.992 [0.968â€“0.995] on the mean in three other blocks, at an
   earlier place in the chain.
-- On top of the final build it measured 1.009 [1.003–1.017].
+- On top of the final build it measured 1.009 [1.003â€“1.017].
 - The per-evaluator floor memo kept its capacity on each of the 2,200 mobs. The arena version
   costs no memory.
 
 ### Result: FxHash and the floor memo
 
-Three blocks per budget. Every run held 20 TPS except Paper on 2 CPUs (19.7). 0–2 of the
+Three blocks per budget. Every run held 20 TPS except Paper on 2 CPUs (19.7). 0â€“2 of the
 2,200 mobs were missing at the end of a run, for every server.
 
 | CPUs | Variant | MSPT mean | p50 | p95 | p99 | CPU ms/tick | RSS |
@@ -930,15 +930,15 @@ Three blocks per budget. Every run held 20 TPS except Paper on 2 CPUs (19.7). 0�
 
 | CPUs | Ratio | Mean | p95 | p99 | CPU/tick |
 |---|---|---|---|---|---|
-| 2 | navigation / Paper | 0.812 [0.773–0.827] | 0.665 [0.635–0.746] | 0.569 [0.507–0.613] | 0.590 [0.567–0.600] |
-| 2 | navigation / baseline | 0.969 [0.938–0.981] | 0.926 [0.886–0.928] | 0.878 [0.860–0.908] | 0.980 [0.947–0.989] |
-| 4 | navigation / Paper | 0.979 [0.968–0.999] | 0.941 [0.909–0.954] | 0.850 [0.814–0.897] | 0.643 [0.642–0.643] |
-| 4 | navigation / baseline | 0.953 [0.940–0.972] | 0.890 [0.888–0.906] | 0.872 [0.829–0.890] | 0.967 [0.953–0.981] |
+| 2 | navigation / Paper | 0.812 [0.773â€“0.827] | 0.665 [0.635â€“0.746] | 0.569 [0.507â€“0.613] | 0.590 [0.567â€“0.600] |
+| 2 | navigation / baseline | 0.969 [0.938â€“0.981] | 0.926 [0.886â€“0.928] | 0.878 [0.860â€“0.908] | 0.980 [0.947â€“0.989] |
+| 4 | navigation / Paper | 0.979 [0.968â€“0.999] | 0.941 [0.909â€“0.954] | 0.850 [0.814â€“0.897] | 0.643 [0.642â€“0.643] |
+| 4 | navigation / baseline | 0.953 [0.940â€“0.972] | 0.890 [0.888â€“0.906] | 0.872 [0.829â€“0.890] | 0.967 [0.953â€“0.981] |
 
 - **4 CPUs, against Paper:** Plank is now faster in all three blocks: 2.1 % on mean, 6 % on p95
   and 15 % on p99. One block is within a tenth of a percent on the mean.
   - The baseline in the same blocks was 3.0 % slower than Paper on mean.
-- **Against the baseline:** the two changes take 3–5 % off the mean and 7–13 % off p95 and p99
+- **Against the baseline:** the two changes take 3â€“5 % off the mean and 7â€“13 % off p95 and p99
   at both budgets. Most of the gain is in the slow ticks, where more searches run.
 - **2 CPUs, against Paper:** Plank is 19 % faster on mean and 43 % on p99.
 - **Same-host profile:** path search fell from 6.8 % to 4.5 % of the server thread. That build
@@ -946,7 +946,7 @@ Three blocks per budget. Every run held 20 TPS except Paper on 2 CPUs (19.7). 0�
   - What remains is mostly the cache lookups themselves, which the cache's stale-entry
     behaviour requires.
 
-## 2026-12-12 — Chunk CPU profile and three experiments
+## 2026-12-12 â€” Chunk CPU profile and three experiments
 
 Code under test: `55839ec7` (branch `perf/chunk-cpu`), seed 1234567, structures on, a fresh
 generator per repetition. Machine: a 6-vCPU Linux VM, one job at a time.
@@ -1026,7 +1026,7 @@ Terrain, square radius 32 (4,225 chunks), three repetitions, CPU ms per chunk:
 Four workers use about 22 % more CPU per chunk (SMT contention) but finish in about a third
 of the wall time. The spread between repetitions of one build is the noise band used below.
 
-### Experiment 1: reuse per-Y Perlin lattice inputs across X/Z — kept
+### Experiment 1: reuse per-Y Perlin lattice inputs across X/Z â€” kept
 
 `GradientNoise::add_to_volume_with` computed the wrapped Y, its lattice floor, the Y
 smoothing and the (fudged) relative Y once per sample, although none depends on X or Z. They
@@ -1047,7 +1047,7 @@ chunk at 1 worker, 6.9 % at 4 workers, 3 % for a whole chunk. Beyond the 3.9 / 1
 Allocation count rose by about 220 per chunk (the temporary Y table); allocated bytes were
 flat.
 
-### Experiment 2: reuse temporary density storage in `RangeChoice` — dropped
+### Experiment 2: reuse temporary density storage in `RangeChoice` â€” dropped
 
 `SamplerContext` leased zeroed buffers from a per-context pool for the `input` and `outside`
 volumes of a general `RangeChoice`, returning them afterwards (at most 8 buffers, each at most
@@ -1061,7 +1061,7 @@ unchanged.
 Allocated bytes fell from 6,352 to 5,356 KiB per chunk (16 %), but CPU did not move beyond
 the noise band. No win: dropped.
 
-### Experiment 3: skip overwritten finalization in `build_terrain_chunk` — dropped
+### Experiment 3: skip overwritten finalization in `build_terrain_chunk` â€” dropped
 
 The carver and the terrain fill each fill simple light that `build_terrain_chunk` immediately
 replaces with null light, and after the carver had primed the four FINAL heightmaps the
@@ -1082,7 +1082,7 @@ workers); the pool reuse and the finalization skip were dropped as noise. The fi
 passes the workspace suite (6,898 tests, the worldgen goldens for seeds 0 and 1234567 in all
 three dimensions included) and `clippy --workspace --all-targets -D warnings`.
 
-## 2026-12-13 — v1.0 against Paper and vanilla (`mobs-2200`, `worldlab chunkgen`, footprint)
+## 2026-12-13 â€” v1.0 against Paper and vanilla (`mobs-2200`, `worldlab chunkgen`, footprint)
 
 First run with the official vanilla 26.3 server as a third control. Code under test: Plank
 `feat/foundation` `99863d9d` plus two benchmark-tooling commits (`bench/v1-vanilla`; the server
@@ -1102,7 +1102,7 @@ Method (the one of "Integrated optimizations at equal thread budgets", with vani
   logical CPUs; the bench client runs on the last core. Plank goes through `taskset`, the
   containers through `--cpuset-cpus`, the host Java processes of the chunk runs through
   `taskset`.
-- Ratios are taken inside a block and reported as median [min–max] over 3 blocks. A table cell
+- Ratios are taken inside a block and reported as median [minâ€“max] over 3 blocks. A table cell
   is the median of the three blocks with the range.
 - `mobs-2200` and the footprint run Paper and vanilla in the same `itzg/minecraft-server:java25`
   container with the image's JVM defaults and a 2 GiB heap (`MEMORY=2G`; the JVM saw 2 or 4
@@ -1115,7 +1115,7 @@ Method (the one of "Integrated optimizations at equal thread budgets", with vani
   scenario, `online-mode=false`, `pause-when-empty-seconds=-1`, compression threshold 256).
   Paper's chunk send/load/generate rate limits are off in the chunk runs, as before.
 - Reproduce: `worldlab bench run --server plank|paper|vanilla` (vanilla reads the jar named by
-  `PLANK_VANILLA_JAR`), `worldlab bench footprint --server …`, `worldlab chunkgen view …`.
+  `PLANK_VANILLA_JAR`), `worldlab bench footprint --server â€¦`, `worldlab chunkgen view â€¦`.
 
 What vanilla lacks, and why that is part of the comparison: no asynchronous chunk system (chunks
 generate on its worker pool but load and unload through the main thread), no entity activation
@@ -1124,8 +1124,8 @@ Plank's differences from vanilla come from exactly these.
 
 ### Mobs (`mobs-2200`: canonical fixture, 120 s warm-up, 36 windows of 100 ticks)
 
-TPS held at 20 for Plank in every run; Paper held 19.7–19.9 on 2 CPUs and 20 on 4; vanilla did
-not hold 20 on either (16.0–16.5 on 2 CPUs, 18.1–18.9 on 4). 0–2 of the 2,200 mobs were missing
+TPS held at 20 for Plank in every run; Paper held 19.7â€“19.9 on 2 CPUs and 20 on 4; vanilla did
+not hold 20 on either (16.0â€“16.5 on 2 CPUs, 18.1â€“18.9 on 4). 0â€“2 of the 2,200 mobs were missing
 at the end of a run on every server. The fixture is a Paper-written world: Paper keeps the
 overworld's `world_gen_settings.dat` only under the dimension folder, vanilla refuses a world
 without it at the root, so the vanilla runs get a copy of that one file there (the world is
@@ -1133,26 +1133,26 @@ otherwise the same files).
 
 | CPUs | Server | MSPT mean | p50 | p95 | p99 | TPS | CPU ms/tick | RSS |
 |---|---|---:|---:|---:|---:|---:|---:|---:|
-| 2 | Plank | 34.5 [34.3–36.1] | 33.6 | 40.9 | 45.6 | 20.00 | 43.4 | 451 MiB |
-| 2 | Paper | 39.9 [39.0–40.7] | 37.5 | 49.9 | 70.4 | 19.92 | 68.5 | 2,383 MiB |
-| 2 | vanilla | 46.3 [45.9–46.7] | 43.5 | 62.8 | 76.6 | 16.33 | 99.9 | 2,027 MiB |
-| 4 | Plank | 35.1 [34.1–37.0] | 34.1 | 41.8 | 45.7 | 20.00 | 47.6 | 451 MiB |
-| 4 | Paper | 34.3 [32.4–34.9] | 33.0 | 42.6 | 50.8 | 20.00 | 70.5 | 2,491 MiB |
-| 4 | vanilla | 43.3 [42.1–43.7] | 40.4 | 58.2 | 82.8 | 18.23 | 99.0 | 2,087 MiB |
+| 2 | Plank | 34.5 [34.3â€“36.1] | 33.6 | 40.9 | 45.6 | 20.00 | 43.4 | 451 MiB |
+| 2 | Paper | 39.9 [39.0â€“40.7] | 37.5 | 49.9 | 70.4 | 19.92 | 68.5 | 2,383 MiB |
+| 2 | vanilla | 46.3 [45.9â€“46.7] | 43.5 | 62.8 | 76.6 | 16.33 | 99.9 | 2,027 MiB |
+| 4 | Plank | 35.1 [34.1â€“37.0] | 34.1 | 41.8 | 45.7 | 20.00 | 47.6 | 451 MiB |
+| 4 | Paper | 34.3 [32.4â€“34.9] | 33.0 | 42.6 | 50.8 | 20.00 | 70.5 | 2,491 MiB |
+| 4 | vanilla | 43.3 [42.1â€“43.7] | 40.4 | 58.2 | 82.8 | 18.23 | 99.0 | 2,087 MiB |
 
 | CPUs | Ratio | Mean | p95 | p99 | CPU/tick | RSS |
 |---|---|---|---|---|---|---|
-| 2 | Plank / Paper | 0.880 [0.848–0.904] | 0.818 [0.684–0.860] | 0.636 [0.576–0.681] | 0.639 [0.616–0.660] | 0.190 |
-| 2 | Plank / vanilla | 0.748 [0.746–0.773] | 0.652 [0.651–0.671] | 0.593 [0.590–0.618] | 0.438 [0.434–0.439] | 0.222 |
-| 2 | Paper / vanilla | 0.855 [0.850–0.879] | 0.798 [0.780–0.951] | 0.932 [0.907–1.025] | 0.686 [0.666–0.705] | 1.175 |
-| 4 | Plank / Paper | 1.051 [1.023–1.059] | 0.981 [0.972–1.005] | 0.901 [0.898–0.919] | 0.686 [0.674–0.689] | 0.182 |
-| 4 | Plank / vanilla | 0.809 [0.803–0.854] | 0.734 [0.696–0.751] | 0.567 [0.547–0.639] | 0.486 [0.478–0.504] | 0.216 |
-| 4 | Paper / vanilla | 0.785 [0.770–0.806] | 0.747 [0.710–0.755] | 0.617 [0.607–0.711] | 0.709 [0.708–0.731] | 1.194 |
+| 2 | Plank / Paper | 0.880 [0.848â€“0.904] | 0.818 [0.684â€“0.860] | 0.636 [0.576â€“0.681] | 0.639 [0.616â€“0.660] | 0.190 |
+| 2 | Plank / vanilla | 0.748 [0.746â€“0.773] | 0.652 [0.651â€“0.671] | 0.593 [0.590â€“0.618] | 0.438 [0.434â€“0.439] | 0.222 |
+| 2 | Paper / vanilla | 0.855 [0.850â€“0.879] | 0.798 [0.780â€“0.951] | 0.932 [0.907â€“1.025] | 0.686 [0.666â€“0.705] | 1.175 |
+| 4 | Plank / Paper | 1.051 [1.023â€“1.059] | 0.981 [0.972â€“1.005] | 0.901 [0.898â€“0.919] | 0.686 [0.674â€“0.689] | 0.182 |
+| 4 | Plank / vanilla | 0.809 [0.803â€“0.854] | 0.734 [0.696â€“0.751] | 0.567 [0.547â€“0.639] | 0.486 [0.478â€“0.504] | 0.216 |
+| 4 | Paper / vanilla | 0.785 [0.770â€“0.806] | 0.747 [0.710â€“0.755] | 0.617 [0.607â€“0.711] | 0.709 [0.708â€“0.731] | 1.194 |
 
 - On 2 CPUs Plank is 12% faster than Paper on mean and 36% on p99, and 25% / 41% faster than
   vanilla. On 4 CPUs Plank is 5% slower than Paper on mean (all three blocks; 2.8% on
   2026-12-06), even on p95 and 10% faster on p99.
-- Plank uses 31–36% less CPU per tick than Paper and 51–56% less than vanilla, and a fifth of
+- Plank uses 31â€“36% less CPU per tick than Paper and 51â€“56% less than vanilla, and a fifth of
   the memory of either (the JVMs run a fixed 2 GiB heap).
 
 ### Chunk generation (`worldlab chunkgen view`, fresh world, seed 1234567)
@@ -1165,20 +1165,20 @@ process CPU over the stream divided by the chunks the client received.
 
 | CPUs | Workload | Server (workers) | Time | CPU ms/chunk | Chunks sent | FULL on disk |
 |---|---|---|---:|---:|---:|---:|
-| 2 | spawn r16 | Plank (default) | 29.4 s | 38.4 | 1,057 | 1,403–1,418 |
-| 2 | spawn r16 | Plank (4) | 25.0 s | 56.6 | 1,057 | 1,609–1,631 |
-| 2 | spawn r16 | Paper (default) | 43.3 s | 72.5 | 1,169 | 2,654–2,686 |
-| 2 | spawn r16 | Paper (4) | 37.7 s | 73.1 | 1,169 | 2,641–2,679 |
-| 2 | spawn r16 | vanilla | 51.9 s | 97.7 | 1,057 | 1,555–1,622 |
-| 2 | spawn r32 | Plank (default) | 77.7 s | 26.6 | 3,725 | 4,247–4,259 |
+| 2 | spawn r16 | Plank (default) | 29.4 s | 38.4 | 1,057 | 1,403â€“1,418 |
+| 2 | spawn r16 | Plank (4) | 25.0 s | 56.6 | 1,057 | 1,609â€“1,631 |
+| 2 | spawn r16 | Paper (default) | 43.3 s | 72.5 | 1,169 | 2,654â€“2,686 |
+| 2 | spawn r16 | Paper (4) | 37.7 s | 73.1 | 1,169 | 2,641â€“2,679 |
+| 2 | spawn r16 | vanilla | 51.9 s | 97.7 | 1,057 | 1,555â€“1,622 |
+| 2 | spawn r32 | Plank (default) | 77.7 s | 26.6 | 3,725 | 4,247â€“4,259 |
 | 2 | spawn r32 | Plank (4) | 65.9 s | 38.0 | 3,725 | 4,489 |
 | 2 | spawn r32 | Paper (default) | 82.7 s | 37.2 | 3,725 | 4,761 |
 | 2 | spawn r32 | Paper (4) | 78.4 s | 44.8 | 3,725 | 4,761 |
 | 2 | spawn r32 | vanilla | 129.2 s | 54.6 | 3,725 | 4,761 |
-| 4 | spawn r16 | Plank (default) | 16.4 s | 44.8 | 1,057 | 1,814–1,916 |
-| 4 | spawn r16 | Plank (4) | 13.9 s | 68.0 | 1,057 | 2,066–2,143 |
+| 4 | spawn r16 | Plank (default) | 16.4 s | 44.8 | 1,057 | 1,814â€“1,916 |
+| 4 | spawn r16 | Plank (4) | 13.9 s | 68.0 | 1,057 | 2,066â€“2,143 |
 | 4 | spawn r16 | Paper (default) | 31.6 s | 64.0 | 1,169 | 2,686 |
-| 4 | spawn r16 | Paper (4) | 19.9 s | 84.3 | 1,169 | 2,974–3,009 |
+| 4 | spawn r16 | Paper (4) | 19.9 s | 84.3 | 1,169 | 2,974â€“3,009 |
 | 4 | spawn r16 | vanilla | 24.4 s | 97.6 | 1,057 | 1,849 |
 | 4 | spawn r32 | Plank (default) | 39.6 s | 27.3 | 3,725 | 4,489 |
 | 4 | spawn r32 | Plank (4) | 33.0 s | 39.2 | 3,725 | 4,489 |
@@ -1189,14 +1189,14 @@ process CPU over the stream divided by the chunks the client received.
 (Medians over 3 blocks; the per-block ranges are in the raw results. One vanilla r16/r32 run on
 4 CPUs took 34.8 s / 73.3 s against 24.3 s / 63.0 s for the other two.)
 
-Time ratios inside a block, median [min–max] (CPU per chunk in the second figure):
+Time ratios inside a block, median [minâ€“max] (CPU per chunk in the second figure):
 
 | Ratio | r16, 2 CPUs | r32, 2 CPUs | r16, 4 CPUs | r32, 4 CPUs |
 |---|---|---|---|---|
-| Plank default / Paper default | 0.682 [0.661–0.695]; 0.534 | 0.937 [0.934–0.947]; 0.720 | 0.519 [0.494–0.520]; 0.692 | 0.581 [0.575–0.585]; 0.811 |
-| Plank 4 / Paper 4 | 0.663 [0.640–0.675]; 0.775 | 0.840 [0.836–0.858]; 0.849 | 0.700 [0.693–0.709]; 0.804 | 0.873 [0.852–0.875]; 0.911 |
+| Plank default / Paper default | 0.682 [0.661â€“0.695]; 0.534 | 0.937 [0.934â€“0.947]; 0.720 | 0.519 [0.494â€“0.520]; 0.692 | 0.581 [0.575â€“0.585]; 0.811 |
+| Plank 4 / Paper 4 | 0.663 [0.640â€“0.675]; 0.775 | 0.840 [0.836â€“0.858]; 0.849 | 0.700 [0.693â€“0.709]; 0.804 | 0.873 [0.852â€“0.875]; 0.911 |
 | Plank 4 / Paper default | 0.578; 0.781 | 0.796; 1.023 | 0.437; 1.062 | 0.491; 1.177 |
-| Plank default / vanilla | 0.567 [0.499–0.589]; 0.398 | 0.609 [0.573–0.613]; 0.487 | 0.630 [0.482–0.672]; 0.458 | 0.608 [0.540–0.631]; 0.487 |
+| Plank default / vanilla | 0.567 [0.499â€“0.589]; 0.398 | 0.609 [0.573â€“0.613]; 0.487 | 0.630 [0.482â€“0.672]; 0.458 | 0.608 [0.540â€“0.631]; 0.487 |
 | Plank 4 / vanilla | 0.484; 0.580 | 0.517; 0.697 | 0.565; 0.696 | 0.521; 0.698 |
 | Paper default / vanilla | 0.847; 0.770 | 0.652; 0.676 | 1.275; 0.656 | 1.057; 0.591 |
 | Plank 4 / Plank default | 0.848; 1.473 | 0.849; 1.432 | 0.841; 1.518 | 0.839; 1.433 |
@@ -1204,14 +1204,14 @@ Time ratios inside a block, median [min–max] (CPU per chunk in the second figu
 Like-for-like notes:
 - At view 32 all three servers sent the same 3,725 chunks in every run. At view 16 Plank and
   vanilla sent 1,057 and Paper 1,169, so the Paper r16 rows cover a different chunk set.
-- Paper also brings far more chunks to FULL beyond the sent set at r16 (2,650–3,009 against
-  1,400–2,140 for Plank and 1,555–1,849 for vanilla) and at r32 (4,761 against 4,247–4,489
+- Paper also brings far more chunks to FULL beyond the sent set at r16 (2,650â€“3,009 against
+  1,400â€“2,140 for Plank and 1,555â€“1,849 for vanilla) and at r32 (4,761 against 4,247â€“4,489
   for Plank), so per sent chunk it does more work. Plank's counts differ from Paper's the way
   they did on 2026-12-06.
-- Peak RSS is 0.3–0.6 GiB for Plank against 6.6–6.9 GiB for Paper and vanilla, but both run a
+- Peak RSS is 0.3â€“0.6 GiB for Plank against 6.6â€“6.9 GiB for Paper and vanilla, but both run a
   fixed, pre-touched 6 GiB heap, so that comparison measures the flags.
 - Plank's `Done` line comes about 2 s (4 CPUs) to 2.8 s (2 CPUs) after the process starts on a
-  fresh world, vanilla's 3.2–5.1 s and Paper's 11.1–15.4 s (the figures each server prints;
+  fresh world, vanilla's 3.2â€“5.1 s and Paper's 11.1â€“15.4 s (the figures each server prints;
   host process, 6 GiB heap).
 
 ### Idle footprint (`worldlab bench footprint`)
@@ -1220,10 +1220,10 @@ Per server: a fresh start on an empty folder (a new normal world, seed 123456789
 on, view and simulation distance 10), an idle window of 60 s, a clean stop, a second start on
 the saved world and another 60 s window, then 50 idle bots (each answers keep-alives and sends
 client ticks), 60 s of settling while the join chunks generate, and a 60 s window with one
-`/tick query` at 5, 15, … 55 s (six samples). Idle CPU is over the last 30 s of the window. "Wall" is from the
+`/tick query` at 5, 15, â€¦ 55 s (six samples). Idle CPU is over the last 30 s of the window. "Wall" is from the
 start of the process (containers: `docker start`) to the `Done` line, so for the containers it
-includes the image's own entry script and the JVM start (10–14 s on these VMs: vanilla's own
-`Done` figure is 2.7–4.5 s against 13–19 s of wall). RSS is at the end of the window.
+includes the image's own entry script and the JVM start (10â€“14 s on these VMs: vanilla's own
+`Done` figure is 2.7â€“4.5 s against 13â€“19 s of wall). RSS is at the end of the window.
 
 | CPUs | Server | Start fresh (wall / own `Done`) | Start existing (wall / own `Done`) | RSS fresh | RSS existing | Idle CPU | Threads |
 |---|---|---|---|---:|---:|---:|---:|
@@ -1249,23 +1249,23 @@ RSS gap is an upper bound on what a tuned JVM would show.
 
 Findings:
 - Plank is ahead of both Java servers on start-up (an existing world is ready in 0.1 s, a fresh
-  one in 1.8–2.7 s), idle memory (53–70 MiB against 1.1–2.1 GiB), idle CPU and the cost of
-  50 idle players (10 % of the memory and 74–84 % of the CPU of Paper).
+  one in 1.8â€“2.7 s), idle memory (53â€“70 MiB against 1.1â€“2.1 GiB), idle CPU and the cost of
+  50 idle players (10 % of the memory and 74â€“84 % of the CPU of Paper).
 - It is not ahead on the tick time of those 50 idle bots: Paper's mean is 19% lower on 2 CPUs
-  and 32% lower on 4 (Plank 7.8–8.2 ms against 5.6–6.3 ms), and Plank's mean is within 10% of
+  and 32% lower on 4 (Plank 7.8â€“8.2 ms against 5.6â€“6.3 ms), and Plank's mean is within 10% of
   vanilla's (5% lower on 2 CPUs, 10% higher on 4). Plank's p99 is much lower on 2 CPUs (8.5 against 19.1 ms) and 11% lower on 4.
-- Chunk generation: Plank is now faster than Paper in every cell (0.52–0.94 of its time at the
-  servers' defaults), and 0.57–0.63 of vanilla's. It is not ahead on CPU per chunk when its
-  worker count is raised: with 4 workers it spends 1.02–1.18× the CPU per chunk of Paper's
-  single default worker on three of the four cells, and its CPU per chunk grows 1.4–1.5× from
+- Chunk generation: Plank is now faster than Paper in every cell (0.52â€“0.94 of its time at the
+  servers' defaults), and 0.57â€“0.63 of vanilla's. It is not ahead on CPU per chunk when its
+  worker count is raised: with 4 workers it spends 1.02â€“1.18Ã— the CPU per chunk of Paper's
+  single default worker on three of the four cells, and its CPU per chunk grows 1.4â€“1.5Ã— from
   its default to 4 workers.
 - On 4 CPUs the mob scenario's mean tick is 5% slower than Paper's (p99 10% better).
-- Vanilla at 2 and 4 CPUs does not hold 20 TPS with 2,200 mobs and needs 2× Plank's CPU per
+- Vanilla at 2 and 4 CPUs does not hold 20 TPS with 2,200 mobs and needs 2Ã— Plank's CPU per
   tick.
 
 Caveats:
 - Three blocks per cell; the ranges above are the spread between VMs. The one-minute load
-  average at the start of a block was 5.7–6.3 (the compile that had just ended; the five-minute
+  average at the start of a block was 5.7â€“6.3 (the compile that had just ended; the five-minute
   figure 3.2), unlike the near-idle starts of 2026-12-06. No server ran during the compile.
 - The 50-bot window is six `/tick query` samples of 100 ticks per run.
 - Vanilla's `Done` figure is measured from its own start, after the JVM and bundler; the
@@ -1275,7 +1275,7 @@ Caveats:
   byte-identical across VMs.
 - Raw results (JSON, logs, host details per VM) are kept outside the repository.
 
-## 2026-12-14 — v1.0 baseline: exploration, redstone/entity load, pregeneration
+## 2026-12-14 â€” v1.0 baseline: exploration, redstone/entity load, pregeneration
 
 A baseline before the v1.0 optimisation work, so method and reproducibility matter more than a
 verdict. Code under test: `bench/v1-more` (from `feat/foundation` `089d538e`, plus the
@@ -1291,7 +1291,7 @@ Method (the same as the 2026-12-13 section):
 - Equal thread budgets: the server runs on 2 or 4 logical CPUs (one or two SMT core pairs);
   the bench client, when there is one, runs on the last core. Host processes are pinned with
   `taskset`, Paper's and vanilla's containers through `--cpuset-cpus`.
-- Ratios are taken inside a block and reported as median [min–max] over 3 blocks; a table cell
+- Ratios are taken inside a block and reported as median [minâ€“max] over 3 blocks; a table cell
   is the median of the three blocks with the range.
 - The Java servers run with Aikar's flags and a fixed, pre-touched 6 GiB heap for the
   pregeneration runs and a 2 GiB heap (`MEMORY=2G`) for the exploration and load runs, where
@@ -1311,47 +1311,47 @@ generated while they move, and each bot records the chunks it received and the l
 between two of them), and `worldlab load` runs a `ticks`-format scenario on one already-running
 server over RCON and reads `/tick query` every 100 game ticks. The scaled load scenarios are
 `scenarios/bench/load/load-{hopper-chain,observer-clocks,piston-doors,crop-farm,tnt-field}.txt`
-(16 hopper chains, 16 observer clocks, 8 piston doors, 4 crop farms, a 12 × 12 TNT field).
+(16 hopper chains, 16 observer clocks, 8 piston doors, 4 crop farms, a 12 Ã— 12 TNT field).
 
 ### Exploration (`bench explore-10` / `explore-25`)
 
 Ten or 25 bots start on a ring 24 or 20 blocks from the centre of a fresh noise world (fixed
-seed 1234567890; only a 13 × 13-chunk spawn square is pregenerated so the servers start alike)
+seed 1234567890; only a 13 Ã— 13-chunk spawn square is pregenerated so the servers start alike)
 and walk straight outward at sprint speed (0.28 blocks per client tick) for 600 ticks, view
 distance 10, simulation distance 10. The window is six samples of 100 game ticks; there is no
 warm-up, so it starts as the walk does. MSPT is each server's own `/tick query`.
 
 | Bots | CPUs | Server | MSPT mean | p95 | p99 | TPS | CPU ms/tick | RSS MiB |
 |---:|---:|---|---:|---:|---:|---:|---:|---:|
-| 10 | 2 | Plank | 10.32 [9.70–10.33] | 17.18 | 20.98 | 20.0 | 56.17 | 250 |
-| 10 | 2 | Paper | 14.58 [13.12–14.80] | 24.47 | 57.97 | 20.0 | 94.38 | 2,201 |
-| 10 | 2 | vanilla | 14.33 [14.07–14.65] | 27.18 | 44.28 | 20.0 | 92.27 | 1,810 |
-| 10 | 4 | Plank | 6.87 [6.63–7.08] | 13.22 | 15.70 | 20.0 | 47.92 | 280 |
-| 10 | 4 | Paper | 6.38 [6.32–6.73] | 11.58 | 25.33 | 20.0 | 70.62 | 2,439 |
-| 10 | 4 | vanilla | 9.20 [8.95–9.35] | 19.70 | 32.65 | 20.0 | 93.00 | 1,892 |
-| 25 | 2 | Plank | 15.97 [14.78–17.40] | 25.10 | 31.93 | 20.0 | 73.02 | 260 |
-| 25 | 2 | Paper | 19.25 [17.75–21.12] | 31.90 | 59.57 | 20.0 | 98.47 | 2,117 |
-| 25 | 2 | vanilla | 18.87 [17.20–21.40] | 34.63 | 58.43 | 20.0 | 97.12 | 1,816 |
-| 25 | 4 | Plank | 9.65 [9.58–9.85] | 17.08 | 19.68 | 20.0 | 67.02 | 293 |
-| 25 | 4 | Paper | 8.23 [8.05–9.00] | 15.82 | 30.97 | 20.0 | 82.18 | 2,459 |
-| 25 | 4 | vanilla | 12.70 [12.48–12.82] | 28.02 | 45.68 | 20.0 | 119.43 | 1,935 |
+| 10 | 2 | Plank | 10.32 [9.70â€“10.33] | 17.18 | 20.98 | 20.0 | 56.17 | 250 |
+| 10 | 2 | Paper | 14.58 [13.12â€“14.80] | 24.47 | 57.97 | 20.0 | 94.38 | 2,201 |
+| 10 | 2 | vanilla | 14.33 [14.07â€“14.65] | 27.18 | 44.28 | 20.0 | 92.27 | 1,810 |
+| 10 | 4 | Plank | 6.87 [6.63â€“7.08] | 13.22 | 15.70 | 20.0 | 47.92 | 280 |
+| 10 | 4 | Paper | 6.38 [6.32â€“6.73] | 11.58 | 25.33 | 20.0 | 70.62 | 2,439 |
+| 10 | 4 | vanilla | 9.20 [8.95â€“9.35] | 19.70 | 32.65 | 20.0 | 93.00 | 1,892 |
+| 25 | 2 | Plank | 15.97 [14.78â€“17.40] | 25.10 | 31.93 | 20.0 | 73.02 | 260 |
+| 25 | 2 | Paper | 19.25 [17.75â€“21.12] | 31.90 | 59.57 | 20.0 | 98.47 | 2,117 |
+| 25 | 2 | vanilla | 18.87 [17.20â€“21.40] | 34.63 | 58.43 | 20.0 | 97.12 | 1,816 |
+| 25 | 4 | Plank | 9.65 [9.58â€“9.85] | 17.08 | 19.68 | 20.0 | 67.02 | 293 |
+| 25 | 4 | Paper | 8.23 [8.05â€“9.00] | 15.82 | 30.97 | 20.0 | 82.18 | 2,459 |
+| 25 | 4 | vanilla | 12.70 [12.48â€“12.82] | 28.02 | 45.68 | 20.0 | 119.43 | 1,935 |
 
-Ratios inside a block, median [min–max]:
+Ratios inside a block, median [minâ€“max]:
 
 | Bots | CPUs | Ratio | Mean | p95 | p99 | CPU/tick | RSS |
 |---:|---:|---|---|---|---|---|---|
-| 10 | 2 | Plank / Paper | 0.698 [0.665–0.787] | 0.702 | 0.361 | 0.600 | 0.113 |
-| 10 | 2 | Plank / vanilla | 0.721 [0.662–0.733] | 0.645 | 0.472 | 0.609 | 0.139 |
-| 10 | 4 | Plank / Paper | 1.052 [1.050–1.076] | 1.175 | 0.590 | 0.679 | 0.115 |
-| 10 | 4 | Plank / vanilla | 0.767 [0.709–0.770] | 0.640 | 0.458 | 0.515 | 0.148 |
-| 25 | 2 | Plank / Paper | 0.824 [0.768–0.900] | 0.781 | 0.623 | 0.744 | 0.119 |
-| 25 | 2 | Plank / vanilla | 0.813 [0.784–0.928] | 0.757 | 0.530 | 0.760 | 0.141 |
-| 25 | 4 | Plank / Paper | 1.172 [1.094–1.190] | 1.061 | 0.636 | 0.819 | 0.119 |
-| 25 | 4 | Plank / vanilla | 0.773 [0.748–0.776] | 0.620 | 0.431 | 0.568 | 0.151 |
+| 10 | 2 | Plank / Paper | 0.698 [0.665â€“0.787] | 0.702 | 0.361 | 0.600 | 0.113 |
+| 10 | 2 | Plank / vanilla | 0.721 [0.662â€“0.733] | 0.645 | 0.472 | 0.609 | 0.139 |
+| 10 | 4 | Plank / Paper | 1.052 [1.050â€“1.076] | 1.175 | 0.590 | 0.679 | 0.115 |
+| 10 | 4 | Plank / vanilla | 0.767 [0.709â€“0.770] | 0.640 | 0.458 | 0.515 | 0.148 |
+| 25 | 2 | Plank / Paper | 0.824 [0.768â€“0.900] | 0.781 | 0.623 | 0.744 | 0.119 |
+| 25 | 2 | Plank / vanilla | 0.813 [0.784â€“0.928] | 0.757 | 0.530 | 0.760 | 0.141 |
+| 25 | 4 | Plank / Paper | 1.172 [1.094â€“1.190] | 1.061 | 0.636 | 0.819 | 0.119 |
+| 25 | 4 | Plank / vanilla | 0.773 [0.748â€“0.776] | 0.620 | 0.431 | 0.568 | 0.151 |
 
-Chunks per bot and chunk arrival lag (client side, over the window): Plank 376–402 chunks per
-bot, Paper 349–456, vanilla 272–343; the longest gap between two chunk packets of one bot is
-2.7–4.4 s on Plank, 3.7–7.8 s on Paper and 3.3–4.3 s on vanilla. Paper sent the most chunks at
+Chunks per bot and chunk arrival lag (client side, over the window): Plank 376â€“402 chunks per
+bot, Paper 349â€“456, vanilla 272â€“343; the longest gap between two chunk packets of one bot is
+2.7â€“4.4 s on Plank, 3.7â€“7.8 s on Paper and 3.3â€“4.3 s on vanilla. Paper sent the most chunks at
 4 CPUs (456 against Plank's 377 for 10 bots), so per-chunk work is not equal across the rows.
 
 ### Redstone and entity load (`worldlab load`)
@@ -1364,51 +1364,51 @@ commands. MSPT is the server's `/tick query`.
 
 | Scenario | CPUs | Server | MSPT mean | p95 | p99 | TPS | CPU ms/tick | RSS MiB |
 |---|---:|---|---:|---:|---:|---:|---:|---:|
-| hopper ×16 | 2 | Plank | 0.33 | 0.60 | 4.00 | 20.1 | 0.54 | 60 |
-| hopper ×16 | 2 | Paper | 0.57 | 1.40 | 2.57 | 20.0 | 3.83 | 2,422 |
-| hopper ×16 | 2 | vanilla | 0.53 | 1.60 | 3.27 | 20.0 | 3.62 | 2,325 |
-| hopper ×16 | 4 | Plank | 0.33 | 0.57 | 4.03 | 20.0 | 0.58 | 60 |
-| hopper ×16 | 4 | Paper | 0.50 | 1.17 | 2.20 | 20.0 | 3.33 | 2,452 |
-| hopper ×16 | 4 | vanilla | 0.43 | 1.23 | 2.27 | 20.0 | 4.54 | 2,353 |
-| observer ×16 | 2 | Plank | 0.60 | 1.40 | 1.52 | 20.0 | 0.82 | 55 |
-| observer ×16 | 2 | Paper | 0.55 | 1.30 | 4.47 | 20.0 | 5.22 | 2,420 |
-| observer ×16 | 2 | vanilla | 0.52 | 1.22 | 2.65 | 20.0 | 4.20 | 2,319 |
-| observer ×16 | 4 | Plank | 0.60 | 1.40 | 1.50 | 20.0 | 0.82 | 55 |
-| observer ×16 | 4 | Paper | 0.45 | 0.93 | 2.12 | 20.0 | 4.55 | 2,444 |
-| observer ×16 | 4 | vanilla | 0.45 | 0.98 | 1.95 | 20.0 | 4.80 | 2,358 |
-| piston doors ×8 | 2 | Plank | 0.20 | 0.30 | 1.50 | 20.0 | 0.50 | 56 |
-| piston doors ×8 | 2 | Paper | 0.70 | 1.10 | 18.30 | 20.0 | 7.50 | 2,422 |
-| piston doors ×8 | 2 | vanilla | 0.70 | 1.90 | 22.40 | 20.1 | 8.00 | 2,318 |
-| piston doors ×8 | 4 | Plank | 0.20 | 0.30 | 1.50 | 20.0 | 0.25 | 56 |
-| piston doors ×8 | 4 | Paper | 0.60 | 0.80 | 16.00 | 20.2 | 8.00 | 2,439 |
-| piston doors ×8 | 4 | vanilla | 0.50 | 1.30 | 14.20 | 20.0 | 8.50 | 2,355 |
-| crop farm ×4 | 2 | Plank | 0.20 | 0.20 | 0.20 | 20.0 | 0.40 | 54 |
-| crop farm ×4 | 2 | Paper | 24.13 | 28.20 | 62.42 | 20.0 | 28.97 | 2,420 |
-| crop farm ×4 | 2 | vanilla | 45.25 | 48.98 | 66.53 | 19.5 | 51.82 | 2,325 |
-| crop farm ×4 | 4 | Plank | 0.18 | 0.20 | 0.20 | 20.0 | 0.38 | 54 |
-| crop farm ×4 | 4 | Paper | 23.42 | 25.20 | 46.77 | 20.0 | 27.62 | 2,474 |
-| crop farm ×4 | 4 | vanilla | 47.50 | 49.20 | 57.28 | 19.8 | 52.60 | 2,355 |
-| TNT field 12×12 | 2 | Plank | 1.05 | 0.35 | 74.35 | 20.0 | 1.25 | 63 |
-| TNT field 12×12 | 2 | Paper | 2.85 | 4.80 | 170.10 | 20.0 | 13.25 | 2,432 |
-| TNT field 12×12 | 2 | vanilla | 5.65 | 7.50 | 405.70 | 20.0 | 16.55 | 2,325 |
-| TNT field 12×12 | 4 | Plank | 1.05 | 0.35 | 74.30 | 20.0 | 1.25 | 63 |
-| TNT field 12×12 | 4 | Paper | 2.20 | 3.55 | 115.00 | 20.0 | 14.75 | 2,463 |
-| TNT field 12×12 | 4 | vanilla | 3.65 | 4.65 | 248.45 | 20.0 | 15.30 | 2,350 |
+| hopper Ã—16 | 2 | Plank | 0.33 | 0.60 | 4.00 | 20.1 | 0.54 | 60 |
+| hopper Ã—16 | 2 | Paper | 0.57 | 1.40 | 2.57 | 20.0 | 3.83 | 2,422 |
+| hopper Ã—16 | 2 | vanilla | 0.53 | 1.60 | 3.27 | 20.0 | 3.62 | 2,325 |
+| hopper Ã—16 | 4 | Plank | 0.33 | 0.57 | 4.03 | 20.0 | 0.58 | 60 |
+| hopper Ã—16 | 4 | Paper | 0.50 | 1.17 | 2.20 | 20.0 | 3.33 | 2,452 |
+| hopper Ã—16 | 4 | vanilla | 0.43 | 1.23 | 2.27 | 20.0 | 4.54 | 2,353 |
+| observer Ã—16 | 2 | Plank | 0.60 | 1.40 | 1.52 | 20.0 | 0.82 | 55 |
+| observer Ã—16 | 2 | Paper | 0.55 | 1.30 | 4.47 | 20.0 | 5.22 | 2,420 |
+| observer Ã—16 | 2 | vanilla | 0.52 | 1.22 | 2.65 | 20.0 | 4.20 | 2,319 |
+| observer Ã—16 | 4 | Plank | 0.60 | 1.40 | 1.50 | 20.0 | 0.82 | 55 |
+| observer Ã—16 | 4 | Paper | 0.45 | 0.93 | 2.12 | 20.0 | 4.55 | 2,444 |
+| observer Ã—16 | 4 | vanilla | 0.45 | 0.98 | 1.95 | 20.0 | 4.80 | 2,358 |
+| piston doors Ã—8 | 2 | Plank | 0.20 | 0.30 | 1.50 | 20.0 | 0.50 | 56 |
+| piston doors Ã—8 | 2 | Paper | 0.70 | 1.10 | 18.30 | 20.0 | 7.50 | 2,422 |
+| piston doors Ã—8 | 2 | vanilla | 0.70 | 1.90 | 22.40 | 20.1 | 8.00 | 2,318 |
+| piston doors Ã—8 | 4 | Plank | 0.20 | 0.30 | 1.50 | 20.0 | 0.25 | 56 |
+| piston doors Ã—8 | 4 | Paper | 0.60 | 0.80 | 16.00 | 20.2 | 8.00 | 2,439 |
+| piston doors Ã—8 | 4 | vanilla | 0.50 | 1.30 | 14.20 | 20.0 | 8.50 | 2,355 |
+| crop farm Ã—4 | 2 | Plank | 0.20 | 0.20 | 0.20 | 20.0 | 0.40 | 54 |
+| crop farm Ã—4 | 2 | Paper | 24.13 | 28.20 | 62.42 | 20.0 | 28.97 | 2,420 |
+| crop farm Ã—4 | 2 | vanilla | 45.25 | 48.98 | 66.53 | 19.5 | 51.82 | 2,325 |
+| crop farm Ã—4 | 4 | Plank | 0.18 | 0.20 | 0.20 | 20.0 | 0.38 | 54 |
+| crop farm Ã—4 | 4 | Paper | 23.42 | 25.20 | 46.77 | 20.0 | 27.62 | 2,474 |
+| crop farm Ã—4 | 4 | vanilla | 47.50 | 49.20 | 57.28 | 19.8 | 52.60 | 2,355 |
+| TNT field 12Ã—12 | 2 | Plank | 1.05 | 0.35 | 74.35 | 20.0 | 1.25 | 63 |
+| TNT field 12Ã—12 | 2 | Paper | 2.85 | 4.80 | 170.10 | 20.0 | 13.25 | 2,432 |
+| TNT field 12Ã—12 | 2 | vanilla | 5.65 | 7.50 | 405.70 | 20.0 | 16.55 | 2,325 |
+| TNT field 12Ã—12 | 4 | Plank | 1.05 | 0.35 | 74.30 | 20.0 | 1.25 | 63 |
+| TNT field 12Ã—12 | 4 | Paper | 2.20 | 3.55 | 115.00 | 20.0 | 14.75 | 2,463 |
+| TNT field 12Ã—12 | 4 | vanilla | 3.65 | 4.65 | 248.45 | 20.0 | 15.30 | 2,350 |
 
-Plank / Paper and Plank / vanilla ratios of the mean, median [min–max]:
+Plank / Paper and Plank / vanilla ratios of the mean, median [minâ€“max]:
 
 | Scenario | CPUs | Plank / Paper | Plank / vanilla | Plank / Paper CPU/tick |
 |---|---:|---|---|---|
-| hopper ×16 | 2 | 0.588 [0.556–0.625] | 0.625 [0.588–0.625] | 0.146 |
-| hopper ×16 | 4 | 0.667 [0.625–0.714] | 0.769 [0.667–0.769] | 0.169 |
-| observer ×16 | 2 | 1.091 [0.857–1.143] | 1.143 [1.091–1.143] | 0.163 |
-| observer ×16 | 4 | 1.333 [1.333–1.500] | 1.333 [1.091–1.412] | 0.176 |
-| piston doors ×8 | 2 | 0.286 [0.250–0.286] | 0.286 [0.286–0.333] | 0.067 |
-| piston doors ×8 | 4 | 0.333 [0.333–0.333] | 0.400 [0.333–0.400] | 0.037 |
-| crop farm ×4 | 2 | 0.008 | 0.004 | 0.014 |
-| crop farm ×4 | 4 | 0.008 [0.005–0.008] | 0.004 [0.002–0.004] | 0.014 |
-| TNT field 12×12 | 2 | 0.368 [0.344–0.389] | 0.186 [0.181–0.191] | 0.098 |
-| TNT field 12×12 | 4 | 0.477 [0.477–0.553] | 0.288 [0.273–0.304] | 0.086 |
+| hopper Ã—16 | 2 | 0.588 [0.556â€“0.625] | 0.625 [0.588â€“0.625] | 0.146 |
+| hopper Ã—16 | 4 | 0.667 [0.625â€“0.714] | 0.769 [0.667â€“0.769] | 0.169 |
+| observer Ã—16 | 2 | 1.091 [0.857â€“1.143] | 1.143 [1.091â€“1.143] | 0.163 |
+| observer Ã—16 | 4 | 1.333 [1.333â€“1.500] | 1.333 [1.091â€“1.412] | 0.176 |
+| piston doors Ã—8 | 2 | 0.286 [0.250â€“0.286] | 0.286 [0.286â€“0.333] | 0.067 |
+| piston doors Ã—8 | 4 | 0.333 [0.333â€“0.333] | 0.400 [0.333â€“0.400] | 0.037 |
+| crop farm Ã—4 | 2 | 0.008 | 0.004 | 0.014 |
+| crop farm Ã—4 | 4 | 0.008 [0.005â€“0.008] | 0.004 [0.002â€“0.004] | 0.014 |
+| TNT field 12Ã—12 | 2 | 0.368 [0.344â€“0.389] | 0.186 [0.181â€“0.191] | 0.098 |
+| TNT field 12Ã—12 | 4 | 0.477 [0.477â€“0.553] | 0.288 [0.273â€“0.304] | 0.086 |
 
 ### Pregeneration (`worldlab chunkgen`, radius 32 chunks = 4,225 chunks, 1,025 blocks wide)
 
@@ -1421,36 +1421,36 @@ it is left out.
 
 | CPUs | Server | Seconds | Chunks/s | CPU s | Region MiB | Peak RSS MiB |
 |---|---:|---:|---:|---:|---:|---:|
-| 2 | Plank | 93.6 [93.5–93.8] | 45.1 | 98.8 | 36.9 | 342 |
-| 2 | Paper | 80.0 [79.6–80.9] | 52.8 | 114.7 | 53.2 | 6,693 |
-| 4 | Plank | 40.9 [40.2–45.4] | 103.3 | 111.0 | 36.9 | 448 |
-| 4 | Paper | 69.8 [68.9–70.2] | 60.6 | 101.2 | 53.2 | 6,873 |
+| 2 | Plank | 93.6 [93.5â€“93.8] | 45.1 | 98.8 | 36.9 | 342 |
+| 2 | Paper | 80.0 [79.6â€“80.9] | 52.8 | 114.7 | 53.2 | 6,693 |
+| 4 | Plank | 40.9 [40.2â€“45.4] | 103.3 | 111.0 | 36.9 | 448 |
+| 4 | Paper | 69.8 [68.9â€“70.2] | 60.6 | 101.2 | 53.2 | 6,873 |
 
-Paper / Plank ratios inside a block, median [min–max]:
+Paper / Plank ratios inside a block, median [minâ€“max]:
 
 | CPUs | Seconds | Chunks/s | CPU s | Region bytes |
 |---|---:|---:|---:|---:|
-| 2 | 0.853 [0.851–0.864] | 1.173 [1.157–1.174] | 1.162 [1.150–1.197] | 1.441 |
-| 4 | 1.684 [1.539–1.745] | 0.594 [0.573–0.650] | 0.912 [0.865–0.933] | 1.441 |
+| 2 | 0.853 [0.851â€“0.864] | 1.173 [1.157â€“1.174] | 1.162 [1.150â€“1.197] | 1.441 |
+| 4 | 1.684 [1.539â€“1.745] | 0.594 [0.573â€“0.650] | 0.912 [0.865â€“0.933] | 1.441 |
 
 ### Findings
 
-- Exploration is ahead of both Java servers at 2 CPUs (mean 0.70–0.82 of Paper's, p99
-  0.36–0.62) and uses 0.60–0.74 of Paper's CPU per tick. At 4 CPUs it is behind Paper on the
+- Exploration is ahead of both Java servers at 2 CPUs (mean 0.70â€“0.82 of Paper's, p99
+  0.36â€“0.62) and uses 0.60â€“0.74 of Paper's CPU per tick. At 4 CPUs it is behind Paper on the
   mean: 5 % slower with 10 bots and 17 % slower with 25 (p95 18 % and 6 % higher).
-- The load benchmarks are mostly ahead on the mean (hopper 0.59–0.67, piston 0.29–0.33, TNT
-  0.37–0.48 of Paper), and Plank uses 0.04–0.18 of Paper's CPU per tick. It is not ahead on the
-  observer clock (1.09× at 2 CPUs, 1.33× at 4) and on the hopper chain's p99 (1.5–1.8×). The
-  crop farm's 100× gap is a draw-model difference, not a skipped workload (see Caveats).
+- The load benchmarks are mostly ahead on the mean (hopper 0.59â€“0.67, piston 0.29â€“0.33, TNT
+  0.37â€“0.48 of Paper), and Plank uses 0.04â€“0.18 of Paper's CPU per tick. It is not ahead on the
+  observer clock (1.09Ã— at 2 CPUs, 1.33Ã— at 4) and on the hopper chain's p99 (1.5â€“1.8Ã—). The
+  crop farm's 100Ã— gap is a draw-model difference, not a skipped workload (see Caveats).
 - Pregeneration is behind Paper at 2 CPUs (93.6 s against 80.0 s) and ahead at 4 (40.9
   against 69.8). Its CPU is lower at 2 CPUs and higher at 4. Its region files are 31 %
-  smaller (36.9 against 53.2 MiB), and its RSS is 0.05–0.07 of the JVM's.
+  smaller (36.9 against 53.2 MiB), and its RSS is 0.05â€“0.07 of the JVM's.
 
 ### Where Plank is NOT ahead
 
-- **Exploration at 4 CPUs:** mean 1.05× Paper with 10 bots and 1.17× with 25; p95 also higher.
-- **Observer clocks:** mean 1.09× Paper at 2 CPUs and 1.33× at 4.
-- **Hopper chain p99:** 1.55× Paper at 2 CPUs and 1.83× at 4 (mean and p95 are better).
+- **Exploration at 4 CPUs:** mean 1.05Ã— Paper with 10 bots and 1.17Ã— with 25; p95 also higher.
+- **Observer clocks:** mean 1.09Ã— Paper at 2 CPUs and 1.33Ã— at 4.
+- **Hopper chain p99:** 1.55Ã— Paper at 2 CPUs and 1.83Ã— at 4 (mean and p95 are better).
 - **Pregeneration at 2 CPUs:** 17 % slower than Paper (Plank's CPU is 14 % lower, so it does
   not use the second core as well).
 - **Pregeneration CPU at 4 CPUs:** 10 % more CPU seconds than Paper for 41 % less time.
@@ -1483,4 +1483,3 @@ Paper / Plank ratios inside a block, median [min–max]:
   exploration and load runs is the image default.
 - Plank's pregeneration CPU is reconstructed from the job's CPU sampler between its
   `Pregenerating` and `Time elapsed` log lines; Paper's is read from the server process.
-

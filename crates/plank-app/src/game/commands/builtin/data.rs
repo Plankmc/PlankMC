@@ -9,9 +9,8 @@
 //! another target (`from`), from their string form (`string`, with an optional substring) or
 //! from an SNBT value (`value`).
 //!
-//! Differences from vanilla: `compute` (loot number providers) is not registered, and the
-//! printed NBT is plain SNBT text (vanilla colors it with its tag visitor). A player's data is
-//! the stored document with the live position, rotation and dimension.
+//! Differences from vanilla: `compute` (loot number providers) is not registered. A player's
+//! data is the stored document with the live position, rotation and dimension.
 
 use plank_brigadier::{
     ArgumentType, CommandSyntaxError, Requirement, argument, arguments::double_arg,
@@ -27,8 +26,8 @@ use plank_types::{BlockPos, Identifier};
 
 use super::setblock::loaded_block_pos;
 use crate::game::commands::arguments::{
-    BlockPosArgument, CompoundTagArgument, EntityArgument, EntitySelector, IdentifierArgument,
-    NbtPath, NbtPathArgument, NbtTagArgument, is_too_deep,
+    BlockPosArgument, CompoundTagArgument, EntityArgument, EntitySelector, NbtPath,
+    NbtPathArgument, NbtTagArgument, StorageArgument, is_too_deep, to_pretty_component,
 };
 use crate::game::commands::{
     Builder, BuilderExt, CommandOutcome, CommandRegistry, Context, Exec, command_error_key,
@@ -85,6 +84,12 @@ pub(crate) fn storage_access(
     Ok(Target::Storage(
         context.argument::<Identifier>(name)?.clone(),
     ))
+}
+
+/// `CommandStorage.keys()` as suggestions: the argument is announced as `ask_server`.
+pub(crate) fn storage_suggestions()
+-> plank_brigadier::SuggestionProvider<crate::game::commands::CommandSource> {
+    super::admin_common::suggest_from(|data| data.storages.clone())
 }
 
 pub(super) fn register(registry: &mut CommandRegistry) {
@@ -149,7 +154,7 @@ fn with_targets(
     );
     let storage = part(
         registry,
-        argument("target", IdentifierArgument),
+        argument("target", StorageArgument).suggests_shared(storage_suggestions()),
         storage_access,
     );
     literal(operation)
@@ -259,10 +264,15 @@ fn source_branches<A: ArgumentType<crate::game::commands::CommandSource> + Clone
     key: &'static str,
     arg: A,
     access: Access,
+    suggestions: Option<plank_brigadier::SuggestionProvider<crate::game::commands::CommandSource>>,
 ) -> [Builder; 2] {
+    let mut source = argument("source", arg.clone());
+    if let Some(provider) = suggestions.clone() {
+        source = source.suggests_shared(provider);
+    }
     let from_whole = literal("from").then(
         literal(key).then(
-            argument("source", arg.clone())
+            source
                 .runs(registry, move |context, exec| {
                     manipulate(context, exec, op, SourceMode::Whole, access)
                 })
@@ -273,9 +283,13 @@ fn source_branches<A: ArgumentType<crate::game::commands::CommandSource> + Clone
                 ),
         ),
     );
+    let mut string_source = argument("source", arg);
+    if let Some(provider) = suggestions {
+        string_source = string_source.suggests_shared(provider);
+    }
     let string = literal("string").then(
         literal(key).then(
-            argument("source", arg)
+            string_source
                 .runs(registry, move |context, exec| {
                     manipulate(context, exec, op, SourceMode::StringWhole, access)
                 })
@@ -317,16 +331,23 @@ fn modify_children(
     let mut node = path;
     for op in Op::ALL {
         let [from_block, string_block] =
-            source_branches(registry, op, "block", BlockPosArgument, block_access);
+            source_branches(registry, op, "block", BlockPosArgument, block_access, None);
         let [from_entity, string_entity] = source_branches(
             registry,
             op,
             "entity",
             EntityArgument::entity(),
             entity_access,
+            None,
         );
-        let [from_storage, string_storage] =
-            source_branches(registry, op, "storage", IdentifierArgument, storage_access);
+        let [from_storage, string_storage] = source_branches(
+            registry,
+            op,
+            "storage",
+            StorageArgument,
+            storage_access,
+            Some(storage_suggestions()),
+        );
         let sources = [
             from_block,
             from_entity,
@@ -570,7 +591,7 @@ impl Target {
 
     /// `DataAccessor.getPrintSuccess(data)`.
     fn query_success(&self, data: &Tag) -> TextComponent {
-        let pretty = TextComponent::text(to_snbt(data));
+        let pretty = to_pretty_component(data);
         match self {
             Self::Block(pos) => TextComponent::translatable_with(
                 "commands.data.block.query",
@@ -918,7 +939,7 @@ mod tests {
         server.run("data modify storage test:list l insert 2 value 9");
         server.chats();
         server.run("data get storage test:list l");
-        assert_eq!(args(&server.chats()[0]).last().unwrap(), "[0,1,9,2,3]");
+        assert_eq!(args(&server.chats()[0]).last().unwrap(), "[0, 1, 9, 2, 3]");
         // A string source with a substring.
         server.run("data merge storage test:text {s:\"abcdef\"}");
         server.chats();
@@ -927,13 +948,13 @@ mod tests {
         server.run("data get storage test:list l");
         assert_eq!(
             args(&server.chats()[0]).last().unwrap(),
-            "[0,1,9,2,3,\"bcd\"]"
+            "[0, 1, 9, 2, 3, \"bcd\"]"
         );
         // Merge into a compound.
         server.run("data modify storage test:list m merge value {x:1}");
         server.chats();
         server.run("data get storage test:list m");
-        assert_eq!(args(&server.chats()[0]).last().unwrap(), "{x:1}");
+        assert_eq!(args(&server.chats()[0]).last().unwrap(), "{x: 1}");
     }
 
     #[test]

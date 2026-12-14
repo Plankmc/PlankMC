@@ -1,9 +1,9 @@
 //! `/locate structure|biome|poi` (level 2; vanilla `LocateCommand`).
 //!
 //! `structure` asks the level's generator for the nearest valid start of the structure within
-//! 100 chunks (`commands.locate.structure.not_found`; the `resource_key` argument means an
-//! unknown id is `commands.locate.structure.invalid`). `biome` asks it for the first biome in
-//! vanilla's spiral within 6400 blocks, sampling every 32 blocks horizontally and 64
+//! 100 chunks (`commands.locate.structure.not_found`; the `resource_or_tag_key` argument means
+//! an unknown id is `commands.locate.structure.invalid`). `biome` asks it for the first biome
+//! in vanilla's spiral within 6400 blocks, sampling every 32 blocks horizontally and 64
 //! vertically (`commands.locate.biome.not_found`). `poi` searches the source level's
 //! point-of-interest index within 256 blocks, any occupancy
 //! (`commands.locate.poi.not_found`).
@@ -20,7 +20,9 @@ use plank_game::world::BlockWorld;
 use plank_types::text::{ClickEvent, HoverEvent, NamedColor, TextColor, TranslationArg};
 use plank_types::{BlockPos, Identifier, TextComponent};
 
-use crate::game::commands::arguments::{ResourceArgument, ResourceKeyArgument, ResourceRef};
+use crate::game::commands::arguments::{
+    ResourceOrTagArgument, ResourceOrTagKeyArgument, ResourceOrTagRef,
+};
 use crate::game::commands::{
     BuilderExt, CommandOutcome, CommandRegistry, Context, Exec, command_error_key_with,
 };
@@ -49,10 +51,10 @@ pub(super) fn register(registry: &mut CommandRegistry) {
     let Ok(structures) = Identifier::minecraft("worldgen/structure") else {
         return;
     };
-    let structure = argument("structure", ResourceKeyArgument::new(structures))
+    let structure = argument("structure", ResourceOrTagKeyArgument::new(structures))
         .runs(registry, locate_structure);
-    let biome = argument("biome", ResourceArgument::new(biomes)).runs(registry, locate_biome);
-    let poi = argument("poi", ResourceArgument::new(poi_types)).runs(registry, locate_poi);
+    let biome = argument("biome", ResourceOrTagArgument::new(biomes)).runs(registry, locate_biome);
+    let poi = argument("poi", ResourceOrTagArgument::new(poi_types)).runs(registry, locate_poi);
     let node = literal("locate")
         .requires(Requirement::Level(LEVEL))
         .then(literal("structure").then(structure))
@@ -73,7 +75,10 @@ fn source_pos(exec: &mut Exec<'_>) -> BlockPos {
 }
 
 fn locate_structure(context: &Context, exec: &mut Exec<'_>) -> CommandOutcome {
-    let id = context.argument::<ResourceRef>("structure")?.id.clone();
+    let id = context
+        .argument::<ResourceOrTagRef>("structure")?
+        .id
+        .clone();
     let printable = id.to_string();
     if !plank_data::worldgen::STRUCTURES
         .iter()
@@ -107,7 +112,7 @@ fn locate_structure(context: &Context, exec: &mut Exec<'_>) -> CommandOutcome {
 }
 
 fn locate_biome(context: &Context, exec: &mut Exec<'_>) -> CommandOutcome {
-    let id = context.argument::<ResourceRef>("biome")?.id.clone();
+    let id = context.argument::<ResourceOrTagRef>("biome")?.id.clone();
     let printable = id.to_string();
     let origin = source_pos(exec);
     let found = exec.state().world.generator().locate_biome(
@@ -134,7 +139,7 @@ fn locate_biome(context: &Context, exec: &mut Exec<'_>) -> CommandOutcome {
 }
 
 fn locate_poi(context: &Context, exec: &mut Exec<'_>) -> CommandOutcome {
-    let id = context.argument::<ResourceRef>("poi")?.id.clone();
+    let id = context.argument::<ResourceOrTagRef>("poi")?.id.clone();
     let printable = id.to_string();
     let Some(kind) = PoiKind::from_name(id.as_str()) else {
         return Err(not_found("poi", &printable));

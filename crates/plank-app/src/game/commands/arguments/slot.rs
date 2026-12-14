@@ -221,6 +221,26 @@ fn read_inline_tag(reader: &mut StringReader) -> Result<Tag, CommandSyntaxError>
     }
 }
 
+/// Vanilla's codec error text for an inline loot function (`LootItemFunctions.DIRECT_CODEC`):
+/// an unknown `type` id is reported by the dispatch codec's two attempts, the second of which
+/// nests the inline codec's own two attempts.
+fn function_parse_error(value: &LootModifierValue, error: &str) -> String {
+    let LootModifierValue::Inline(tag) = value else {
+        return error.to_owned();
+    };
+    let Tag::Compound(compound) = tag else {
+        return error.to_owned();
+    };
+    let Some(id) = compound.string("type") else {
+        return error.to_owned();
+    };
+    let registry = "minecraft:loot_function_type";
+    let snbt = plank_items::components::predicate::to_snbt(tag);
+    format!(
+        "Failed to parse either. First: Unknown registry key in ResourceKey[minecraft:root / {registry}]: {id}; Second: Failed to parse either. First: Not a string; Second: Failed to parse either. First: Not a list: {snbt}; Second: Unknown registry key in ResourceKey[minecraft:root / {registry}]: {id}"
+    )
+}
+
 /// An NBT value as the JSON the loot engine's decoder reads (the inverse of
 /// `plank_nbt::json::from_json` for the shapes item modifiers use).
 fn tag_to_json(tag: &Tag) -> Value {
@@ -261,7 +281,18 @@ impl ArgumentType<CommandSource> for LootModifierArgument {
     fn parse(&self, reader: &mut StringReader) -> Result<ArgumentValue, CommandSyntaxError> {
         if reader.can_read() && reader.peek() == u16::from(b'{') {
             let tag = read_inline_tag(reader)?;
-            return Ok(ArgumentValue::new(LootModifierValue::Inline(tag)));
+            let value = LootModifierValue::Inline(tag);
+            if let Some(json) = value.inline_json()
+                && let Err(error) = plank_game::loot::table::decode_function(&json)
+            {
+                let text = function_parse_error(&value, &error);
+                return Err(command_error(
+                    "argument.resource_or_id.failed_to_parse",
+                    vec![text_arg(text)],
+                )
+                .with_input(reader.string(), reader.cursor()));
+            }
+            return Ok(ArgumentValue::new(value));
         }
         let id = read_identifier(reader)?;
         // No `minecraft:item_modifier` registry data exists, so no id resolves.
