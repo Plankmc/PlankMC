@@ -21,6 +21,9 @@ mod tests {
     fn layout() {
         let menu = new_menu(4);
         assert_eq!(menu.core.slots.len(), 41);
-        assert_eq!(menu.logic.menu_type(), Some(16));
+        assert_eq!(
+            menu.logic.menu_type(),
+            super::super::chest::menu_type_id("minecraft:hopper")
+        );
     }
 }

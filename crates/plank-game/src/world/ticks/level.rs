@@ -571,18 +571,16 @@ mod tests {
             TickPriority::Normal
         ));
         assert!(schedule(&mut world, p, "sand", 1, TickPriority::Normal));
-        // A water source holds `water`, not `flowing_water`; air holds `empty`.
+        // A water source holds `water` (26.4 has no `flowing_water` id); air holds `empty`.
         world.put(w, state("water"));
-        for fluid in [fluids::FLOWING_WATER, fluids::WATER] {
-            schedule_tick(
-                &mut world,
-                TickKind::Fluid,
-                w,
-                fluid,
-                1,
-                TickPriority::Normal,
-            );
-        }
+        schedule_tick(
+            &mut world,
+            TickKind::Fluid,
+            w,
+            fluids::WATER,
+            1,
+            TickPriority::Normal,
+        );
         schedule_tick(
             &mut world,
             TickKind::Fluid,

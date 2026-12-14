@@ -17,6 +17,7 @@ use plank_worldgen::density::{
     ChunkNoise, DensityCompiler, DensityContext, DensityPos, NoiseGenerator,
 };
 use plank_worldgen::material::SurfaceGenerator;
+use plank_worldgen::pipeline::oracle_state;
 use plank_worldgen::plains_biome_id;
 
 /// `seed x y z <final_density bits> <chunk_surface_level bits>`: the centre, the 64-chunk ring
@@ -288,7 +289,7 @@ fn end_surface_chunks_match_vanilla_26_3() {
             for z in 0..16 {
                 for x in 0..16 {
                     let state = chunk.block(x, y, z);
-                    hash ^= u64::from(state);
+                    hash ^= u64::from(oracle_state(state).cast_unsigned());
                     hash = hash.wrapping_mul(0x100_0000_01b3);
                     count += usize::from(state == end_stone);
                 }

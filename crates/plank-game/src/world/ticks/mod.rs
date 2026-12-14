@@ -170,11 +170,17 @@ mod tests {
         ));
         assert!(has_scheduled_tick(&world, TickKind::Block, pos, sand()));
         assert!(!has_scheduled_tick(&world, TickKind::Fluid, pos, sand()));
+        assert!(has_scheduled_tick(
+            &world,
+            TickKind::Fluid,
+            pos,
+            fluids::WATER
+        ));
         assert!(!has_scheduled_tick(
             &world,
             TickKind::Fluid,
             pos,
-            fluids::FLOWING_WATER
+            fluids::LAVA
         ));
         assert!(!will_tick_this_tick(&world, TickKind::Block, pos, sand()));
         let ticks = world.ticks(pos).unwrap();

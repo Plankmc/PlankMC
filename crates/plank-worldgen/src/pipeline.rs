@@ -1836,14 +1836,32 @@ fn material_rule(settings_id: &str) -> Result<String, PipelineError> {
         .ok_or_else(|| error(format!("{settings_id}: missing material_rule")))
 }
 
-/// The oracle's block hash of a chunk: FNV over every state id, Y then Z then X.
+/// The id the official-jar oracle numbers `state` with.
+///
+/// The engine's ids are the canonical ones (the newest tables), but the oracle the goldens
+/// come from is the 26.3 jar, so in 26.3 mode a state is numbered by its 26.3 counterpart
+/// through the adapter's translation tables (ADR 0030 amendment A1): the same golden then
+/// proves the same 26.3 world. A state 26.3 does not have cannot occur in a 26.3 world and is
+/// numbered `-1`, which no real id is.
+pub fn oracle_state(state: u16) -> i32 {
+    if plank_data::game_data::current() == plank_data::GameVersion::V26_3 {
+        return plank_data::translation::BLOCK_STATES
+            .to_26_3(u32::from(state))
+            .and_then(|id| i32::try_from(id).ok())
+            .unwrap_or(-1);
+    }
+    i32::from(state)
+}
+
+/// The oracle's block hash of a chunk: FNV over every state id, Y then Z then X, in the
+/// oracle's id space ([`oracle_state`]).
 pub fn chunk_block_hash(chunk: &Chunk) -> i64 {
     let mut hash = 0xcbf2_9ce4_8422_2325u64;
     let top = chunk.min_y() + i32::try_from(chunk.height()).unwrap_or(0);
     for y in chunk.min_y()..top {
         for z in 0..16 {
             for x in 0..16 {
-                hash = mix(hash, i32::from(chunk.block(x, y, z)));
+                hash = mix(hash, oracle_state(chunk.block(x, y, z)));
             }
         }
     }

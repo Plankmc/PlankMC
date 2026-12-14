@@ -117,13 +117,17 @@ impl TagSet {
                 // Structure tags are not shipped: the exploration map is a hook.
                 TagRegistry::Structure => Vec::new(),
                 registry => {
-                    plank_data::tags::registry_tag(registry.name(), tag).map_or_default(|found| {
-                        found
-                            .ids
-                            .iter()
-                            .filter_map(|id| plank_items::registry::entry_of(registry.name(), *id))
-                            .collect()
-                    })
+                    // The running version's tag, in canonical ids: 26.3 mode draws from
+                    // 26.3's pool, as the oracle did.
+                    let version = plank_data::game_data::current();
+                    plank_data::tags::canonical_tag_ids(version, registry.name(), tag)
+                        .map_or_default(|ids| {
+                            ids.iter()
+                                .filter_map(|id| {
+                                    plank_items::registry::entry_of(registry.name(), *id)
+                                })
+                                .collect()
+                        })
                 }
             },
         }

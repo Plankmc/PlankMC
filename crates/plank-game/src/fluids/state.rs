@@ -22,7 +22,7 @@ use std::sync::OnceLock;
 use plank_data::physics::Fluid;
 use plank_types::BlockPos;
 
-use super::{EMPTY, FLOWING_LAVA, FLOWING_WATER, LAVA, WATER};
+use super::{EMPTY, LAVA, WATER};
 use crate::world::{BlockWorld, Direction, relative};
 
 /// `FluidState.AMOUNT_FULL`: the amount of a source and of a falling fluid.
@@ -74,9 +74,10 @@ impl FluidState {
         self.fluid == EMPTY
     }
 
-    /// Whether this is a source (`isSource`).
+    /// Whether this is a source (`isSource`): a full, non-falling fluid. 26.4 has one water and
+    /// one lava fluid, so the level (not the id) tells a source from a flowing state.
     pub fn is_source(self) -> bool {
-        matches!(self.fluid, WATER | LAVA)
+        !self.is_empty() && self.amount == AMOUNT_FULL && !self.falling
     }
 
     /// `is(FluidTags.WATER)`: water, source or flowing.
@@ -163,20 +164,16 @@ impl FluidState {
 /// The source id of `fluid`'s kind (`getSource()`): [`WATER`] or [`LAVA`], [`EMPTY`] otherwise.
 pub const fn source_of(fluid: u32) -> u32 {
     match fluid {
-        WATER | FLOWING_WATER => WATER,
-        LAVA | FLOWING_LAVA => LAVA,
+        WATER => WATER,
+        LAVA => LAVA,
         _ => EMPTY,
     }
 }
 
-/// The flowing id of `fluid`'s kind (`getFlowing()`): [`FLOWING_WATER`] or
-/// [`FLOWING_LAVA`], [`EMPTY`] otherwise.
+/// The flowing id of `fluid`'s kind (`getFlowing()`): 26.4 has one id per kind, and the level
+/// of the fluid state says whether it flows ([`FluidState::legacy_level`]).
 pub const fn flowing_of(fluid: u32) -> u32 {
-    match fluid {
-        WATER | FLOWING_WATER => FLOWING_WATER,
-        LAVA | FLOWING_LAVA => FLOWING_LAVA,
-        _ => EMPTY,
-    }
+    source_of(fluid)
 }
 
 /// `Fluid.isSame`: water and flowing water are the same fluid, as are lava and flowing lava.
@@ -186,21 +183,20 @@ pub fn same_fluid(a: u32, b: u32) -> bool {
 
 /// Whether the `minecraft:fluid` id is in `#minecraft:water`.
 pub fn is_water_type(fluid: u32) -> bool {
-    matches!(fluid, WATER | FLOWING_WATER)
+    fluid == WATER
 }
 
 /// Whether the `minecraft:fluid` id is in `#minecraft:lava`.
 pub fn is_lava_type(fluid: u32) -> bool {
-    matches!(fluid, LAVA | FLOWING_LAVA)
+    fluid == LAVA
 }
 
 /// The `minecraft:fluid` id of the fluid in `state` ([`EMPTY`] for none or an unknown state).
 pub fn fluid_type(state: u16) -> u32 {
     match plank_data::physics::state(state).map(|p| p.fluid) {
-        Some(Fluid::Water) => WATER,
-        Some(Fluid::FlowingWater) => FLOWING_WATER,
-        Some(Fluid::Lava) => LAVA,
-        Some(Fluid::FlowingLava) => FLOWING_LAVA,
+        // 26.4 has one id per kind; a 26.3 probe entry of a flowing state is the same fluid.
+        Some(Fluid::Water | Fluid::FlowingWater) => WATER,
+        Some(Fluid::Lava | Fluid::FlowingLava) => LAVA,
         Some(Fluid::Empty) | None => EMPTY,
     }
 }
@@ -266,6 +262,7 @@ fn liquids() -> &'static Liquids {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::fluids::{FLOWING_LAVA, FLOWING_WATER};
     use crate::world::memory::MemoryWorld;
     use plank_data::blocks::{BLOCKS, block, default_state};
 

@@ -14,7 +14,7 @@ use plank_world::{Chunk, ContainerKind};
 use plank_worldgen::biome::BiomeSource;
 use plank_worldgen::density::{ChunkNoise, DensityContext, NoiseGenerator};
 use plank_worldgen::material::SurfaceGenerator;
-use plank_worldgen::pipeline::{GeneratorSpec, NoiseChunkGenerator};
+use plank_worldgen::pipeline::{GeneratorSpec, NoiseChunkGenerator, oracle_state};
 use plank_worldgen::plains_biome_id;
 
 /// `seed, chunk x, chunk z, hash` (the oracle prints the hash as a signed long).
@@ -132,7 +132,10 @@ fn surface_hash(settings: &str, source: &BiomeSource, seed: i64, x: i32, z: i32)
     for y in chunk.min_y()..chunk.min_y() + i32::try_from(chunk.height()).unwrap() {
         for z in 0..16 {
             for x in 0..16 {
-                fnv(&mut hash, u64::from(chunk.block(x, y, z)));
+                fnv(
+                    &mut hash,
+                    u64::from(oracle_state(chunk.block(x, y, z)).cast_unsigned()),
+                );
             }
         }
     }

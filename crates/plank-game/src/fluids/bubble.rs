@@ -24,7 +24,7 @@ use plank_items::ItemStack;
 use plank_types::BlockPos;
 
 use super::WATER;
-use super::state::{AMOUNT_FULL, fluid_state, is_liquid_block};
+use super::state::{fluid_state, is_liquid_block};
 use crate::blocks::families::schedule_water_tick;
 use crate::blocks::families::state::{default_of, in_tag, name, with_bool};
 use crate::blocks::shape_update::ShapeUpdate;
@@ -124,7 +124,7 @@ pub fn can_occupy(state: u16) -> bool {
         return true;
     }
     let fluid = fluid_state(state);
-    is_liquid_block(state) && fluid.fluid == WATER && fluid.amount >= AMOUNT_FULL
+    is_liquid_block(state) && fluid.fluid == WATER && fluid.is_source()
 }
 
 /// Whether `state` is a bubble column.

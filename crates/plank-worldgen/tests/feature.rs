@@ -12,6 +12,7 @@ use plank_worldgen::feature::provider::{
     BlockStateProvider, FloatProvider, HeightContext, HeightProvider, IntProvider,
 };
 use plank_worldgen::feature::{FeatureCompiler, FeatureErrorKind};
+use plank_worldgen::pipeline::oracle_state;
 use plank_worldgen::random::Random;
 
 use plank_types::BlockPos;
@@ -324,22 +325,38 @@ fn state_samples(json: &str) -> (Vec<u16>, i64) {
     (values, random.next_long())
 }
 
+/// The state of block `name` with `property` = `value`: goldens name blocks, never ids,
+/// because the oracle's numeric ids are one version's.
+fn named(name: &str, property: &str, value: u32) -> u16 {
+    plank_data::blocks::block(name)
+        .unwrap()
+        .state_with(&[(property, &value.to_string())])
+        .unwrap()
+}
+
 #[test]
 fn state_providers_match_vanilla_26_3() {
+    let (stone, dirt) = (
+        default_state("minecraft:stone").unwrap(),
+        default_state("minecraft:dirt").unwrap(),
+    );
     assert_eq!(
         state_samples(
             r#"{"type":"minecraft:weighted","entries":[{"data":"minecraft:stone","weight":3},{"data":"minecraft:dirt","weight":1}]}"#
         ),
-        (vec![1, 1, 10, 10, 10, 1, 1, 1], 4_344_647_195_749_500_666)
+        (
+            vec![stone, stone, dirt, dirt, dirt, stone, stone, stone],
+            4_344_647_195_749_500_666
+        )
     );
+    // The kelp ages the oracle reports, in draw order.
+    let ages = [21, 22, 23, 23, 23, 20, 21, 20];
     assert_eq!(
         state_samples(
             r#"{"type":"minecraft:randomized_int","property":"age","source":{"id":"minecraft:kelp","properties":{"age":"0"}},"values":{"type":"minecraft:uniform","min_inclusive":20,"max_inclusive":23}}"#
         ),
         (
-            vec![
-                18_440, 18_441, 18_442, 18_442, 18_442, 18_439, 18_440, 18_439
-            ],
+            ages.map(|age| named("minecraft:kelp", "age", age)).to_vec(),
             4_344_647_195_749_500_666
         )
     );
@@ -423,7 +440,7 @@ fn ore_family_matches_the_fixed_origin_26_3_golden_across_chunk_edges() {
                 if state != base {
                     changed.push((x, y, z, state));
                 }
-                hash ^= u64::from(state);
+                hash ^= u64::from(oracle_state(state).cast_unsigned());
                 hash = hash.wrapping_mul(0x0100_0000_01b3);
             }
         }
@@ -470,7 +487,7 @@ fn scattered_ore_matches_the_fixed_origin_26_3_golden() {
             for x in -17..=15 {
                 let state = block_at(&region, x, y, z);
                 changed += usize::from(state != base);
-                hash ^= u64::from(state);
+                hash ^= u64::from(oracle_state(state).cast_unsigned());
                 hash = hash.wrapping_mul(0x0100_0000_01b3);
             }
         }
@@ -500,7 +517,7 @@ fn disk_family_matches_the_fixed_origin_26_3_golden_and_marks_neighbors() {
                 if state != base {
                     changed.push((x, y, z, state));
                 }
-                hash ^= u64::from(state);
+                hash ^= u64::from(oracle_state(state).cast_unsigned());
                 hash = hash.wrapping_mul(0x0100_0000_01b3);
             }
         }

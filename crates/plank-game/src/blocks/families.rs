@@ -335,6 +335,7 @@ fn family_of_class(class: &str, name: &str) -> Option<Family> {
         | "TntBlock"
         | "WebBlock"
         | "RedStoneOreBlock"
+        | "BrittleIceBlock"
         | "RootedDirtBlock"
         | "SculkBlock"
         | "SculkCatalystBlock"
@@ -436,7 +437,7 @@ fn family_of_class(class: &str, name: &str) -> Option<Family> {
         },
         "LanternBlock" | "WeatheringLanternBlock" => F::Lantern,
         "EndRodBlock" | "LightningRodBlock" | "WeatheringLightningRodBlock" => F::Rod,
-        "AmethystClusterBlock" => F::AmethystCluster,
+        "AmethystClusterBlock" | "IceCrystalBlock" => F::AmethystCluster,
         "HopperBlock" => F::Hopper,
         "ChestBlock" | "TrappedChestBlock" | "CopperChestBlock" | "WeatheringCopperChestBlock" => {
             F::Chest
@@ -538,7 +539,7 @@ fn family_of_class(class: &str, name: &str) -> Option<Family> {
         "ShelfMushroomBlock" => F::ShelfMushroom,
         "MushroomBlock" => F::Mushroom,
         "DriedGhastBlock" => F::DriedGhast,
-        "PointedDripstoneBlock" | "SulfurSpikeBlock" => F::Speleothem,
+        "PointedDripstoneBlock" | "SulfurSpikeBlock" | "IcicleBlock" => F::Speleothem,
         "FireBlock" | "SoulFireBlock" => F::Fire,
         "NetherPortalBlock" => F::NetherPortal,
         "RailBlock" | "PoweredRailBlock" | "DetectorRailBlock" => F::Rail,

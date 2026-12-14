@@ -8,8 +8,11 @@
 //! chests, ...) gets that block entity with its default fields, as vanilla's chunk promotion
 //! creates it.
 
-use plank_data::blocks::{self, STATE_COUNT};
+use plank_data::blocks;
 use plank_data::dimension::DimensionType;
+use plank_data::game_data;
+use plank_data::game_version::GameVersion;
+use plank_data::translation::BLOCK_STATES;
 use plank_game::blocks::families::block_entity::new_for_block;
 use plank_ports::ChunkGenerator;
 use plank_types::{BlockPos, ChunkPos};
@@ -65,6 +68,30 @@ impl DebugGenerator {
         grid_size().1
     }
 
+    /// The number of block states the running version has: the canonical count in 26.4 mode,
+    /// the 26.3 count in 26.3 mode (the grid holds only states its client knows).
+    pub fn state_count() -> usize {
+        match game_data::current() {
+            GameVersion::V26_3 => BLOCK_STATES.from_26_3.len(),
+            GameVersion::V26_4 => BLOCK_STATES.to_26_3.len(),
+        }
+    }
+
+    /// The engine's block state at protocol index `index` of the running version: the
+    /// canonical state in 26.4 mode, its canonical counterpart in 26.3 mode, so a 26.3 client
+    /// (which sees the translated ids) gets its own state order.
+    fn state_at_index(index: usize) -> Option<u16> {
+        match game_data::current() {
+            GameVersion::V26_3 => BLOCK_STATES
+                .from_26_3
+                .get(index)
+                .copied()
+                .flatten()
+                .and_then(|id| u16::try_from(id).ok()),
+            GameVersion::V26_4 => u16::try_from(index).ok(),
+        }
+    }
+
     /// The block state a debug level reads at `(x, y, z)`, whatever is stored: a barrier at
     /// [`BARRIER_Y`], [`DebugGenerator::state_at`] at [`GRID_Y`] and air elsewhere.
     pub fn block_at(x: i32, y: i32, z: i32) -> u16 {
@@ -87,8 +114,10 @@ impl DebugGenerator {
             let (cell_x, cell_z) = (x / 2, z / 2);
             if cell_x <= width && cell_z <= height {
                 let index = i64::from(cell_x) * i64::from(width) + i64::from(cell_z);
-                if index < i64::from(STATE_COUNT) {
-                    return u16::try_from(index).unwrap_or_default();
+                if let Ok(index) = usize::try_from(index)
+                    && index < Self::state_count()
+                {
+                    return Self::state_at_index(index).unwrap_or_default();
                 }
             }
         }
@@ -99,7 +128,7 @@ impl DebugGenerator {
 /// `(width, height)`: `ceil(sqrt(n))` as an `f32`, then `ceil(n / width)` as an `f32` division.
 #[allow(clippy::cast_precision_loss, clippy::cast_possible_truncation)]
 fn grid_size() -> (i32, i32) {
-    let count = STATE_COUNT as f32;
+    let count = DebugGenerator::state_count() as f32;
     let width = count.sqrt().ceil() as i32;
     let height = (count / width as f32).ceil() as i32;
     (width, height)
@@ -164,20 +193,48 @@ mod tests {
 
     #[test]
     fn the_grid_is_190_by_189() {
-        assert_eq!(STATE_COUNT, 35_723);
-        assert_eq!(DebugGenerator::grid_width(), 190);
-        assert_eq!(DebugGenerator::grid_height(), 189);
+        // The 26.3 oracle's grid: 35 723 states laid out 190 by 189.
+        game_data::with_version(GameVersion::V26_3, || {
+            assert_eq!(DebugGenerator::state_count(), 35_723);
+            assert_eq!(DebugGenerator::grid_width(), 190);
+            assert_eq!(DebugGenerator::grid_height(), 189);
+        });
+    }
+
+    #[test]
+    fn the_canonical_grid_covers_every_state() {
+        game_data::with_version(GameVersion::V26_4, || {
+            let count = usize::try_from(blocks::STATE_COUNT).unwrap();
+            assert_eq!(DebugGenerator::state_count(), count);
+            let cells =
+                i64::from(DebugGenerator::grid_width()) * i64::from(DebugGenerator::grid_height());
+            let count = i64::try_from(count).unwrap();
+            // Every state has a cell, and the grid is one row of slack at most.
+            assert!(cells >= count);
+            assert!(cells - count < i64::from(DebugGenerator::grid_width()));
+            // The canonical order is the cell order.
+            assert_eq!(DebugGenerator::state_at(1, 1), 0);
+            assert_eq!(DebugGenerator::state_at(1, 3), 1);
+        });
+    }
+
+    /// The canonical state with 26.3 id `old`, which is what the 26.3 grid stores.
+    fn canonical(old: u32) -> u16 {
+        plank_data::translation::BLOCK_STATES
+            .from_26_3(old)
+            .and_then(|id| u16::try_from(id).ok())
+            .unwrap()
     }
 
     #[test]
     fn states_sit_on_odd_positive_columns_in_state_order() {
-        // Cell (x / 2, z / 2) holds state x / 2 * width + z / 2.
-        assert_eq!(DebugGenerator::state_at(1, 1), 0);
-        assert_eq!(DebugGenerator::state_at(1, 3), 1);
-        assert_eq!(DebugGenerator::state_at(1, 5), 2);
-        assert_eq!(DebugGenerator::state_at(3, 1), 190);
-        assert_eq!(DebugGenerator::state_at(3, 3), 191);
-        assert_eq!(DebugGenerator::state_at(5, 7), 2 * 190 + 3);
+        // Cell (x / 2, z / 2) holds state x / 2 * width + z / 2, the 26.3 id.
+        assert_eq!(DebugGenerator::state_at(1, 1), canonical(0));
+        assert_eq!(DebugGenerator::state_at(1, 3), canonical(1));
+        assert_eq!(DebugGenerator::state_at(1, 5), canonical(2));
+        assert_eq!(DebugGenerator::state_at(3, 1), canonical(190));
+        assert_eq!(DebugGenerator::state_at(3, 3), canonical(191));
+        assert_eq!(DebugGenerator::state_at(5, 7), canonical(2 * 190 + 3));
         for (x, z) in [(0, 1), (2, 1), (1, 2), (-1, 1), (1, -1), (-3, -3), (4, 4)] {
             assert_eq!(DebugGenerator::state_at(x, z), 0, "({x}, {z})");
         }
@@ -186,7 +243,7 @@ mod tests {
     #[test]
     fn the_grid_ends_at_the_last_state_or_the_edge() {
         // The last state is 35722 = 188 * 190 + 2: cell (188, 2) is world (377, 5).
-        assert_eq!(DebugGenerator::state_at(377, 5), 35_722);
+        assert_eq!(DebugGenerator::state_at(377, 5), canonical(35_722));
         // Cell (188, 3) would be state 35723, past the end.
         assert_eq!(DebugGenerator::state_at(377, 7), 0);
         // Cells past the width, or past the height, are empty.

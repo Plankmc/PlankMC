@@ -25,7 +25,7 @@ use plank_items::{ItemId, ItemStack};
 use plank_types::BlockPos;
 
 use super::hold::{self, Holder};
-use super::state::{AMOUNT_FULL, fluid_state, is_liquid_block};
+use super::state::{fluid_state, is_liquid_block};
 use super::{WATER, bubble, flow, lava};
 use crate::blocks::families::state::{default_of, get_bool, has, name, with_bool};
 use crate::blocks::shape_update::ShapeUpdate;
@@ -210,7 +210,7 @@ fn schedule_own_tick(world: &mut dyn BlockWorld, state: u16, pos: BlockPos) {
 /// is the water source): only a water block at level 0.
 fn hosts_bubble_column(state: u16) -> bool {
     let fluid = fluid_state(state);
-    fluid.fluid == WATER && fluid.amount == AMOUNT_FULL
+    fluid.fluid == WATER && fluid.is_source()
 }
 
 /// `tryScheduleBubbleBlockColumn`: over soul sand or magma, the block tick (typed by the

@@ -21,7 +21,7 @@ use plank_worldgen::density::{
 use plank_worldgen::feature::level::mix;
 use plank_worldgen::material::SurfaceGenerator;
 use plank_worldgen::pipeline::{
-    GeneratorSpec, NoiseChunkGenerator, chunk_block_hash, heightmap_hash,
+    GeneratorSpec, NoiseChunkGenerator, chunk_block_hash, heightmap_hash, oracle_state,
 };
 use plank_worldgen::{biome_id, plains_biome_id};
 
@@ -337,7 +337,7 @@ fn nether_surface_chunks_match_vanilla_26_3() {
             for z in 0..16 {
                 for x in 0..16 {
                     let state = chunk.block(x, y, z);
-                    hash ^= u64::from(state);
+                    hash ^= u64::from(oracle_state(state).cast_unsigned());
                     hash = hash.wrapping_mul(0x100_0000_01b3);
                     let name = blocks::block_of_state(state).unwrap().name;
                     if let Some(index) = counted.iter().position(|value| *value == name) {

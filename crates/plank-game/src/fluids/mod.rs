@@ -25,16 +25,21 @@ use plank_types::BlockPos;
 
 use crate::world::BlockWorld;
 
+// The canonical tables are 26.4's, which has one water fluid and one lava fluid: a fluid
+// state's level carries what 26.3 kept in separate `flowing_water`/`flowing_lava` entries
+// (`FluidState::amount` and `falling`). The `FLOWING_*` names stay as aliases for the code
+// that reads "flowing or source" of a kind; they are not separate registry ids.
+
 /// `minecraft:empty` (`minecraft:fluid` id 0).
 pub const EMPTY: u32 = 0;
-/// `minecraft:flowing_water` (`minecraft:fluid` id 1).
-pub const FLOWING_WATER: u32 = 1;
-/// `minecraft:water` (`minecraft:fluid` id 2).
-pub const WATER: u32 = 2;
-/// `minecraft:flowing_lava` (`minecraft:fluid` id 3).
-pub const FLOWING_LAVA: u32 = 3;
-/// `minecraft:lava` (`minecraft:fluid` id 4).
-pub const LAVA: u32 = 4;
+/// `minecraft:water` (`minecraft:fluid` id 1; source or flowing by its state).
+pub const WATER: u32 = 1;
+/// `minecraft:lava` (`minecraft:fluid` id 2; source or flowing by its state).
+pub const LAVA: u32 = 2;
+/// The 26.3 client's `minecraft:flowing_water`: 26.4 folded it into [`WATER`].
+pub const FLOWING_WATER: u32 = WATER;
+/// The 26.3 client's `minecraft:flowing_lava`: 26.4 folded it into [`LAVA`].
+pub const FLOWING_LAVA: u32 = LAVA;
 
 /// The fluid tick of `fluid` at `pos` (in block state `state`), dispatched by the runner when
 /// the position's fluid type is exactly `fluid` ([`BlockBehaviour::fluid_tick`]): water and
@@ -55,12 +60,29 @@ mod tests {
         let registry = plank_data::registry::static_registry("minecraft:fluid").unwrap();
         for (id, name) in [
             (EMPTY, "minecraft:empty"),
-            (FLOWING_WATER, "minecraft:flowing_water"),
             (WATER, "minecraft:water"),
-            (FLOWING_LAVA, "minecraft:flowing_lava"),
             (LAVA, "minecraft:lava"),
         ] {
             assert_eq!(registry.id_of(name), Some(id), "{name}");
+        }
+        assert_eq!(registry.len(), 3, "26.4 has no flowing fluid entries");
+        // 26.3 still has them; the adapter's decision is a water/lava state with a level.
+        let old = plank_data::registry::static_registry_for(
+            plank_data::GameVersion::V26_3,
+            "minecraft:fluid",
+        )
+        .unwrap();
+        let table = plank_data::translation::registry("minecraft:fluid").unwrap();
+        assert_eq!(old.len(), 5);
+        for name in ["minecraft:flowing_water", "minecraft:flowing_lava"] {
+            assert!(old.id_of(name).is_some(), "{name}");
+            assert!(table.only_26_3.contains(&name), "{name}");
+            assert!(
+                plank_data::translation::LEGACY
+                    .iter()
+                    .any(|entry| entry.registry == "minecraft:fluid" && entry.entry == name),
+                "{name} has no adapter decision"
+            );
         }
     }
 }

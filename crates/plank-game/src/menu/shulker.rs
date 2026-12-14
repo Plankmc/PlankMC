@@ -31,7 +31,10 @@ mod tests {
     fn quick_move_skips_shulker_boxes() {
         let menu = new_menu(2);
         assert_eq!(menu.core.slots.len(), 63);
-        assert_eq!(menu.logic.menu_type(), Some(20));
+        assert_eq!(
+            menu.logic.menu_type(),
+            crate::menu::chest::menu_type_id("minecraft:shulker_box")
+        );
         let player = PlayerState {
             creative: false,
             spectator: false,

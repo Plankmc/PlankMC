@@ -570,14 +570,18 @@ mod tests {
 
     #[test]
     fn layout_types_and_data_slots() {
-        for (name, id) in [
-            ("minecraft:furnace", 14),
-            ("minecraft:smoker", 22),
-            ("minecraft:blast_furnace", 10),
+        for name in [
+            "minecraft:furnace",
+            "minecraft:smoker",
+            "minecraft:blast_furnace",
         ] {
             let data = SharedData::new(&[1600, 1600, 1, 200]);
             let menu = new_menu(3, name, Arc::clone(&data));
-            assert_eq!(menu.logic.menu_type(), Some(id), "{name}");
+            assert_eq!(
+                menu.logic.menu_type(),
+                crate::menu::chest::menu_type_id(name),
+                "{name}"
+            );
             assert_eq!(menu.core.slots.len(), 39);
             for (i, slot) in menu.core.slots.iter().take(SLOTS).enumerate() {
                 assert_eq!((slot.source, slot.index), (Source::External, i));

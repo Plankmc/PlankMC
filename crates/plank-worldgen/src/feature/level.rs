@@ -104,7 +104,10 @@ impl Trace {
     fn record(&mut self, pos: BlockPos, state: u16) {
         if let Some((_, feature, writes, hash)) = &mut self.current {
             *writes += 1;
-            *hash = mix(mix(mix(mix(*hash, pos.x), pos.y), pos.z), i32::from(state));
+            *hash = mix(
+                mix(mix(mix(*hash, pos.x), pos.y), pos.z),
+                crate::pipeline::oracle_state(state),
+            );
             if self.dump.as_deref() == Some(feature.as_str()) {
                 self.dumped.push((pos.x, pos.y, pos.z, state));
             }

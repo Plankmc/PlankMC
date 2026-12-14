@@ -65,6 +65,13 @@ fn id(name: &str) -> u32 {
     effect_id(&format!("minecraft:{name}"))
 }
 
+/// The id of a particle type, looked up by name (ids are the canonical tables').
+fn particle(name: &str) -> u32 {
+    plank_data::registry::static_registry("minecraft:particle_type")
+        .and_then(|registry| registry.id_of(name))
+        .unwrap()
+}
+
 fn instance(name: &str, duration: i32, amplifier: i32) -> MobEffectInstance {
     MobEffectInstance::new(id(name), duration, amplifier)
 }
@@ -539,7 +546,7 @@ fn particles_and_ambience_data() {
         changes.particles.unwrap(),
         [
             EffectParticle::Colored(0x26D9_C043),
-            EffectParticle::Simple(63)
+            EffectParticle::Simple(particle("minecraft:item_cobweb"))
         ]
     );
     assert_eq!(changes.ambient, Some(false));
@@ -708,8 +715,13 @@ fn m11_effects_inert() {
         "nothing spawned or placed"
     );
     assert_eq!(names_of::RAID_OMEN, "minecraft:raid_omen");
-    // Every vanilla effect exists.
-    assert_eq!(plank_data::effects::MOB_EFFECTS.len(), 40);
+    // Every vanilla effect exists, as many as the registry has.
+    assert_eq!(
+        plank_data::effects::MOB_EFFECTS.len(),
+        plank_data::registry::static_registry("minecraft:mob_effect")
+            .unwrap()
+            .len()
+    );
 }
 
 #[test]

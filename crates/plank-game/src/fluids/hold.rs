@@ -87,29 +87,36 @@ pub fn can_hold_any_fluid(world: &dyn BlockWorld, pos: BlockPos, state: u16) -> 
     holder(state) != Holder::None
 }
 
-/// `canHoldSpecificFluid(level, pos, state, fluid)` for the `minecraft:fluid` id `fluid`:
-/// containers decide (`canPlaceLiquid` with no user), every other block takes anything.
-pub fn can_hold_fluid(world: &dyn BlockWorld, pos: BlockPos, state: u16, fluid: u32) -> bool {
+/// `canHoldSpecificFluid(level, pos, state, fluid)`: containers decide (`canPlaceLiquid` with
+/// no user), every other block takes anything.
+pub fn can_hold_fluid(
+    world: &dyn BlockWorld,
+    pos: BlockPos,
+    state: u16,
+    fluid: FluidState,
+) -> bool {
     let _ = (world, pos);
     !is_container(state) || can_place_liquid(state, fluid, false)
 }
 
 /// `canHoldFluid(level, pos, state, fluid)`: [`can_hold_any_fluid`] and [`can_hold_fluid`].
-pub fn can_hold(world: &dyn BlockWorld, pos: BlockPos, state: u16, fluid: u32) -> bool {
+pub fn can_hold(world: &dyn BlockWorld, pos: BlockPos, state: u16, fluid: FluidState) -> bool {
     can_hold_any_fluid(world, pos, state) && can_hold_fluid(world, pos, state, fluid)
 }
 
 /// `LiquidBlockContainer.canPlaceLiquid(owner, level, pos, state, fluid)`: whether the
-/// container `state` accepts `fluid` (a `minecraft:fluid` id); `creative_player` is whether the
-/// owner is a player in creative mode (only barriers ask: they take water from a creative
-/// player and nothing otherwise). `false` for a block that is not a container.
-pub fn can_place_liquid(state: u16, fluid: u32, creative_player: bool) -> bool {
+/// container `state` accepts `fluid`. 26.4 has one water id, so the fluid state (not the id)
+/// says whether it is the water source the containers take; `creative_player` is whether the
+/// owner is a player in creative mode (only barriers ask). `false` for a block that is not a
+/// container.
+pub fn can_place_liquid(state: u16, fluid: FluidState, creative_player: bool) -> bool {
+    if fluid.fluid != WATER || !fluid.is_source() {
+        return false;
+    }
     match holder(state) {
-        Holder::Waterloggable | Holder::Campfire | Holder::Candle | Holder::DriedGhast => {
-            fluid == WATER
-        }
-        Holder::Slab => fluid == WATER && !is_double_slab(state),
-        Holder::Barrier => creative_player && fluid == WATER,
+        Holder::Waterloggable | Holder::Campfire | Holder::Candle | Holder::DriedGhast => true,
+        Holder::Slab => !is_double_slab(state),
+        Holder::Barrier => creative_player,
         Holder::Submerged | Holder::None | Holder::WashedAway => false,
     }
 }
@@ -134,7 +141,7 @@ pub fn place_liquid(
         Holder::Slab => !is_double_slab(state),
         Holder::Submerged | Holder::None | Holder::WashedAway => false,
     };
-    if !accepts || get_bool(state, "waterlogged") || fluid.fluid != WATER {
+    if !accepts || get_bool(state, "waterlogged") || fluid.fluid != WATER || !fluid.is_source() {
         return false;
     }
     let wet = with_bool(state, "waterlogged", true);
@@ -238,7 +245,7 @@ fn washed_away() -> &'static [bool] {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::fluids::{FLOWING_WATER, LAVA};
+    use crate::fluids::LAVA;
     use crate::world::events::WorldEvent;
     use crate::world::memory::MemoryWorld;
     use plank_data::blocks::{block, default_state};
@@ -257,6 +264,9 @@ mod tests {
         let p = BlockPos::new(0, 64, 0);
         let any = |state| can_hold_any_fluid(&world, p, state);
         let specific = |state, fluid| can_hold_fluid(&world, p, state, fluid);
+        let water = FluidState::source(WATER);
+        let flowing = FluidState::flowing(WATER, 7, false);
+        let lava = FluidState::source(LAVA);
         // Washed away: air, plants, torches, water and lava themselves.
         for name in [
             "air",
@@ -269,7 +279,7 @@ mod tests {
         ] {
             let state = default_state(&format!("minecraft:{name}")).unwrap();
             assert_eq!(holder(state), Holder::WashedAway, "{name}");
-            assert!(any(state) && specific(state, FLOWING_WATER) && specific(state, LAVA));
+            assert!(any(state) && specific(state, flowing) && specific(state, lava));
         }
         // Neither: stone, doors, signs.
         for name in ["stone", "oak_door", "glass"] {
@@ -281,9 +291,9 @@ mod tests {
         let stairs = default_state("minecraft:oak_stairs").unwrap();
         assert_eq!(holder(stairs), Holder::Waterloggable);
         assert!(any(stairs));
-        assert!(specific(stairs, WATER));
-        assert!(!specific(stairs, FLOWING_WATER));
-        assert!(!specific(stairs, LAVA));
+        assert!(specific(stairs, water));
+        assert!(!specific(stairs, flowing));
+        assert!(!specific(stairs, lava));
         // Containers in the tag stay containers (scaffolding, candles, light).
         let scaffolding = default_state("minecraft:scaffolding").unwrap();
         assert!(is_washed_away(scaffolding));
@@ -301,20 +311,20 @@ mod tests {
             Holder::None
         );
         // Slabs: never double.
-        assert!(specific(s("oak_slab", &[("type", "top")]), WATER));
-        assert!(!specific(s("oak_slab", &[("type", "double")]), WATER));
+        assert!(specific(s("oak_slab", &[("type", "top")]), water));
+        assert!(!specific(s("oak_slab", &[("type", "double")]), water));
         assert!(!specific(
             s("cut_copper_slab", &[("type", "double")]),
-            WATER
+            water
         ));
         // Barriers only for creative players; plants accept nothing.
         let barrier = default_state("minecraft:barrier").unwrap();
-        assert!(!specific(barrier, WATER));
-        assert!(can_place_liquid(barrier, WATER, true));
+        assert!(!specific(barrier, water));
+        assert!(can_place_liquid(barrier, water, true));
         for name in ["kelp", "kelp_plant", "seagrass", "tall_seagrass"] {
             let state = default_state(&format!("minecraft:{name}")).unwrap();
             assert_eq!(holder(state), Holder::Submerged);
-            assert!(any(state) && !specific(state, WATER), "{name}");
+            assert!(any(state) && !specific(state, water), "{name}");
         }
         // Every block with `waterlogged` is a container.
         for b in BLOCKS {
@@ -329,10 +339,15 @@ mod tests {
         // `BarrierBlock.canPlaceLiquid`: a creative player falls back to the waterloggable
         // rule (water only); anyone else is refused.
         let barrier = default_state("minecraft:barrier").unwrap();
-        assert!(can_place_liquid(barrier, WATER, true));
-        assert!(!can_place_liquid(barrier, WATER, false));
-        assert!(!can_place_liquid(barrier, LAVA, true));
-        assert!(!can_place_liquid(barrier, FLOWING_WATER, true));
+        let water = FluidState::source(WATER);
+        assert!(can_place_liquid(barrier, water, true));
+        assert!(!can_place_liquid(barrier, water, false));
+        assert!(!can_place_liquid(barrier, FluidState::source(LAVA), true));
+        assert!(!can_place_liquid(
+            barrier,
+            FluidState::flowing(WATER, 7, false),
+            true
+        ));
     }
 
     #[test]

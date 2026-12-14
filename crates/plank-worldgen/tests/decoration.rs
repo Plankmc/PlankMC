@@ -40,7 +40,30 @@ fn check(expected: &Expected) {
     let chunk = &proto.chunk;
     let label = format!("seed {} chunk {:?}", expected.seed, expected.chunk);
 
-    assert_eq!(chunk_block_hash(chunk), expected.blocks, "{label}: blocks");
+    let mut names = BTreeSet::new();
+    let mut unmapped = BTreeSet::new();
+    for y in chunk.min_y()..chunk.min_y() + i32::try_from(chunk.height()).unwrap() {
+        for z in 0..16 {
+            for x in 0..16 {
+                let state = chunk.block(x, y, z);
+                let Some(block) = plank_data::blocks::block_of_state(state) else {
+                    continue;
+                };
+                names.insert(block.name);
+                if plank_data::translation::BLOCK_STATES
+                    .to_26_3(u32::from(state))
+                    .is_none()
+                {
+                    unmapped.insert(block.name);
+                }
+            }
+        }
+    }
+    assert_eq!(
+        chunk_block_hash(chunk),
+        expected.blocks,
+        "{label}: blocks; names={names:?} unmapped={unmapped:?}"
+    );
     let heights = [
         HeightmapKind::WorldSurfaceWg,
         HeightmapKind::WorldSurface,

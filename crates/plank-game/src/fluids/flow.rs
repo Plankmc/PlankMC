@@ -259,7 +259,7 @@ fn spread(world: &mut dyn BlockWorld, kind: Kind, pos: BlockPos, state: u16, flu
     ) {
         let new = new_liquid(world.as_dyn(), kind, below, below_state);
         if below_fluid.can_be_replaced_with(world.as_dyn(), below, new.fluid, Direction::Down)
-            && hold::can_hold_fluid(world.as_dyn(), below, below_state, new.fluid)
+            && hold::can_hold_fluid(world.as_dyn(), below, below_state, new)
         {
             spread_to(world, kind, below, below_state, Direction::Down, new);
             if source_neighbour_count(world.as_dyn(), kind, pos) >= 3 {
@@ -333,7 +333,7 @@ pub fn spread_targets(
             continue;
         }
         let new = new_liquid(world, kind, target, target_state);
-        if !hold::can_hold_fluid(world, target, target_state, new.fluid) {
+        if !hold::can_hold_fluid(world, target, target_state, new) {
             continue;
         }
         let context = context.get_or_insert_with(|| SpreadContext::new(pos));
@@ -458,7 +458,12 @@ fn can_pass_through(
         target,
         target_state,
         target_fluid,
-    ) && hold::can_hold_fluid(world, target, target_state, kind.flowing())
+    ) && hold::can_hold_fluid(
+        world,
+        target,
+        target_state,
+        FluidState::flowing(kind.flowing(), 7, false),
+    )
 }
 
 /// `isWaterHole(level, top, topState, bottom, bottomState)`: fluid at `top` could fall into
@@ -475,7 +480,12 @@ fn is_hole(
         return false;
     }
     fluid_state(bottom_state).is_same(kind.source())
-        || hold::can_hold(world, bottom, bottom_state, kind.flowing())
+        || hold::can_hold(
+            world,
+            bottom,
+            bottom_state,
+            FluidState::flowing(kind.flowing(), 7, false),
+        )
 }
 
 /// `sourceNeighborCount`: side neighbours holding a source of this fluid (no wall test).
