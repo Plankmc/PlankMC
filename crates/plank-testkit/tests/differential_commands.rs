@@ -2017,6 +2017,23 @@ async fn execute_script(server: &Server) -> Report {
         "execute if data storage test:store missing run say data-no",
         "execute store result bossbar test:bar value run setblock 4 -60 4 minecraft:stone",
         "execute on passengers run say passengers",
+        "item replace entity Alpha weapon.mainhand with minecraft:stick 5",
+        "execute if items entity Alpha weapon.mainhand minecraft:stick run say items-yes",
+        "execute if items entity Alpha weapon.mainhand minecraft:dirt run say items-no",
+        "execute unless items entity Alpha weapon.mainhand minecraft:dirt run say items-unless",
+        "execute if items entity Alpha weapon.mainhand minecraft:stick",
+        "setblock 0 -60 0 minecraft:chest",
+        "item replace block 0 -60 0 container.0 with minecraft:apple 3",
+        "execute if items block 0 -60 0 container.0 minecraft:apple run say block-items-yes",
+        "execute if items block 0 -60 0 container.0 minecraft:apple",
+        "execute if items block 0 -59 0 container.0 minecraft:apple run say not-a-container",
+        "execute if predicate {type:\"minecraft:random_chance\",chance:1.0} run say predicate-yes",
+        "execute if predicate {type:\"minecraft:random_chance\",chance:0.0} run say predicate-no",
+        "execute unless predicate {type:\"minecraft:random_chance\",chance:0.0} run say predicate-unless",
+        "execute positioned 1 -60 1 if predicate {type:\"minecraft:location_check\",predicate:{block:{blocks:\"minecraft:stone\"}}} run say predicate-location",
+        "execute if predicate minecraft:nope run say predicate-id",
+        "execute as Alpha if predicate {type:\"minecraft:entity_properties\",entity:\"this\",predicate:{}} run say predicate-entity",
+        "execute if predicate {type:\"minecraft:entity_properties\",entity:\"this\",predicate:{}} run say predicate-console",
     ] {
         s.rcon(command).await;
     }

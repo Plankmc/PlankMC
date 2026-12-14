@@ -408,6 +408,23 @@ pub fn decode_function(value: &Value) -> Result<Function> {
     .function(value)
 }
 
+/// Decodes one standalone loot condition: an inline `LootItemCondition`, as the `predicate`
+/// argument of `/execute if|unless` takes it. It is the table decoder's condition rule with
+/// entity sub-predicates enabled and no predicate registry, so a condition by id fails (there
+/// is no `minecraft:predicate` data to resolve it).
+///
+/// # Errors
+///
+/// When the value is not a condition this engine knows.
+pub fn decode_condition(value: &Value) -> Result<Condition> {
+    let predicates = Map::new();
+    Decoder {
+        predicates: &predicates,
+        lenient: true,
+    }
+    .condition(value)
+}
+
 fn decode_table_of(
     value: &Value,
     predicates: &Map<String, Value>,

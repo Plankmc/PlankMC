@@ -1,7 +1,7 @@
 //! `/execute` (level 2; vanilla `ExecuteCommand`): `run`, `as`, `at`, `positioned`,
-//! `rotated`, `anchored`, `align`, `facing`, `in` and the `if`/`unless score` conditions.
-//! `store`, `on`, `summon` and `positioned over` are not there yet, so they are missing from
-//! the tree too.
+//! `rotated`, `anchored`, `align`, `facing`, `in`, `store`, `summon`, `on` and the `if`/`unless`
+//! conditions (block, biome, loaded, dimension, score, blocks, entity, data, items and
+//! predicate; `function` and `stopwatch` are not there).
 //!
 //! Every subcommand is a Brigadier redirect back to the `execute` node, as in vanilla's tree,
 //! and `run` redirects to the root. The redirects that depend on the game (`as`, `at` and the
@@ -28,8 +28,10 @@ use plank_brigadier::arguments::{double_arg, get_double, word};
 use plank_brigadier::{
     ArgumentBuilder, CommandSyntaxError, MessageArg, NodeId, Requirement, argument, literal,
 };
+use plank_game::enchant::condition::{EntityFacts, player_type};
 use plank_game::entity::nbt as entity_nbt;
 use plank_game::entity::{EntityKind, EntityRef, mount};
+use plank_game::loot::eval::{EntityRoll, LootContext, test_with_entity};
 use plank_game::world::BlockWorld;
 use plank_nbt::Tag;
 use plank_ports::LevelId;
@@ -42,8 +44,10 @@ use crate::game::commands::arguments::world::CommandWorld;
 use crate::game::commands::arguments::{
     BiomeArgument, BiomeOrTag, BlockPosArgument, BlockPredicate, BlockPredicateArgument,
     Coordinates, DimensionArgument, DimensionId, EntityAnchorArgument, EntityArgument,
-    EntitySelector, HeightmapTypeArgument, IdentifierArgument, NbtPath, NbtPathArgument,
-    ResourceArgument, ResourceRef, RotationArgument, Vec3Argument, command_error,
+    EntitySelector, HeightmapTypeArgument, IdentifierArgument, ItemPredicate,
+    ItemPredicateArgument, LootPredicateArgument, LootPredicateValue, NbtPath, NbtPathArgument,
+    ResourceArgument, ResourceRef, RotationArgument, SlotSourceArgument, SlotSourceValue,
+    Vec3Argument, command_error,
 };
 use crate::game::commands::builtin::data::Target;
 use crate::game::commands::tree::named_provider;
@@ -54,6 +58,7 @@ use crate::game::commands::{
 };
 use crate::game::entities::{SelectorTarget, SummonError};
 
+use super::item::{self, Access as ItemAccess};
 use super::setblock::loaded_block_pos;
 
 /// `Commands.LEVEL_GAMEMASTERS`.
@@ -1018,8 +1023,120 @@ fn data_condition(
     target.then(path)
 }
 
+/// The source's position as a block position (`BlockPos.containing`), the loot origin.
+fn source_block_pos(source: &CommandSource) -> BlockPos {
+    let pos = source.pos;
+    #[allow(
+        clippy::cast_possible_truncation,
+        reason = "vanilla floors to an int too"
+    )]
+    BlockPos::new(
+        pos.x.floor() as i32,
+        pos.y.floor() as i32,
+        pos.z.floor() as i32,
+    )
+}
+
+/// The command source's entity as loot facts (`THIS_ENTITY`), when it has one.
+fn source_facts(source: &CommandSource, state: &crate::game::ServerState) -> Option<EntityFacts> {
+    let reference = match (source.entity, source.store_entity) {
+        (Some(connection), _) => EntityRef::Player(state.players.get(&connection)?.entity_id()),
+        (None, Some(id)) => EntityRef::Stored(id),
+        _ => return None,
+    };
+    let type_id = match reference {
+        EntityRef::Player(_) => player_type(),
+        EntityRef::Stored(id) => state
+            .block_changes
+            .context
+            .entities
+            .get(id)
+            .and_then(|entity| u32::try_from(entity.base.type_id).ok()),
+    };
+    let mut facts = EntityFacts::at(reference, source.pos);
+    facts.type_id = type_id;
+    Some(facts)
+}
+
+/// `if|unless items <source> <slots> <item_predicate>`: the total count of matching stacks.
+fn items_condition(
+    registry: &mut CommandRegistry,
+    execute: NodeId,
+    expected: bool,
+    access: ItemAccess,
+) -> ArgumentBuilder<CommandSource> {
+    let source = match access {
+        ItemAccess::Block => argument("source", BlockPosArgument),
+        ItemAccess::Entity => argument("source", EntityArgument::entities()),
+    };
+    let predicate = numeric_condition(
+        registry,
+        execute,
+        argument("item_predicate", ItemPredicateArgument),
+        expected,
+        Arc::new(move |context, exec| {
+            let slots = context.argument::<SlotSourceValue>("slots")?.clone();
+            let predicate = context.argument::<ItemPredicate>("item_predicate")?.clone();
+            let stacks = item::slots_of(context, exec, access, "source", &slots.slots)?;
+            Ok(stacks
+                .iter()
+                .filter(|stack| predicate.test(stack))
+                .fold(0_i32, |sum, stack| sum.saturating_add(stack.count())))
+        }),
+    );
+    source.then(argument("slots", SlotSourceArgument).then(predicate))
+}
+
+/// Whether an inline `predicate` holds, with the command source's origin and `THIS_ENTITY`.
+fn predicate_condition(context: &Context, exec: &mut Exec<'_>) -> Result<bool, CommandSyntaxError> {
+    let condition = context
+        .argument::<LootPredicateValue>("predicate")?
+        .condition
+        .clone();
+    let source = context.source().clone();
+    let pos = source_block_pos(&source);
+    let facts = source_facts(&source, exec.state());
+    let mut world = exec.state().level_blocks();
+    let mut random = world.context().random.clone();
+    let entity = facts.as_ref().map(|facts| EntityRoll {
+        this: facts,
+        attacker: None,
+        direct_attacker: None,
+        source: None,
+        killed_by_player: false,
+    });
+    let loot = LootContext {
+        world: &world,
+        pos,
+        state: 0,
+        block_entity: None,
+        tool: None,
+        entity_present: entity.is_some(),
+        luck: 0.0,
+    };
+    let matched = test_with_entity(&condition, &loot, entity.as_ref(), &mut random);
+    world.context().random = random;
+    Ok(matched)
+}
+
+/// `if|unless predicate <predicate>`.
+fn predicate_node(
+    registry: &mut CommandRegistry,
+    execute: NodeId,
+    expected: bool,
+) -> ArgumentBuilder<CommandSource> {
+    literal("predicate").then(boolean_condition(
+        registry,
+        execute,
+        argument("predicate", LootPredicateArgument),
+        expected,
+        Arc::new(predicate_condition),
+    ))
+}
+
 /// `if|unless ...`: every condition Plank implements, forking back to `execute` when it
 /// holds (`expected`) or not (`unless`).
+#[allow(clippy::too_many_lines, reason = "one branch per vanilla condition")]
 fn conditionals(
     registry: &mut CommandRegistry,
     execute: NodeId,
@@ -1115,6 +1232,20 @@ fn conditionals(
             super::data::storage_access,
         )));
     let score = score_condition_node(registry, execute, !expected);
+    let items = literal("items")
+        .then(literal("entity").then(items_condition(
+            registry,
+            execute,
+            expected,
+            ItemAccess::Entity,
+        )))
+        .then(literal("block").then(items_condition(
+            registry,
+            execute,
+            expected,
+            ItemAccess::Block,
+        )));
+    let predicate = predicate_node(registry, execute, expected);
     literal(if expected { "if" } else { "unless" })
         .then(block)
         .then(biome)
@@ -1124,6 +1255,8 @@ fn conditionals(
         .then(blocks)
         .then(entity)
         .then(data)
+        .then(items)
+        .then(predicate)
 }
 
 /// Whether `if score` (or `unless`, with `negate`) holds: the first target's score compared
