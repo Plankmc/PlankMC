@@ -186,15 +186,21 @@ cargo xtask packet-oracle --reencode
 
 ### Coverage
 
-Every clientbound id the recorded runs saw (the Docker differential subset plus the generated
-corpus), with its source and the oracle result:
+Every clientbound id the recorded runs saw (all 44 modules of the Docker profile, tapped in
+groups, plus the generated corpus), with its source and the oracle result. The per-group
+tables are in [research/packet-oracle-runs.md](research/packet-oracle-runs.md):
 
 | id | packet | sources | result |
 |---|---|---|---|
 | login 0 | clientbound/minecraft:login_disconnect | tap | ok |
+| login 1 | clientbound/minecraft:hello | corpus | ok |
 | login 2 | clientbound/minecraft:login_finished | tap | ok |
+| login 3 | clientbound/minecraft:login_compression | corpus | ok |
+| login 4 | clientbound/minecraft:custom_query | corpus | ok, 1 non-canonical |
 | configuration 1 | clientbound/minecraft:custom_payload | tap | ok |
+| configuration 2 | clientbound/minecraft:disconnect | corpus | ok |
 | configuration 3 | clientbound/minecraft:finish_configuration | tap | ok |
+| configuration 4 | clientbound/minecraft:keep_alive | corpus | ok |
 | configuration 7 | clientbound/minecraft:registry_data | tap | ok |
 | configuration 13 | clientbound/minecraft:update_enabled_features | tap | ok |
 | configuration 14 | clientbound/minecraft:update_tags | tap | ok, 57 non-canonical |
@@ -222,6 +228,7 @@ corpus), with its source and the oracle result:
 | play 22 | clientbound/minecraft:cooldown | corpus, tap | ok |
 | play 24 | ? | corpus, tap | ok, 1 non-canonical |
 | play 25 | clientbound/minecraft:damage_event | tap | ok |
+| play 29 | clientbound/minecraft:debug/event | corpus | ok |
 | play 32 | clientbound/minecraft:disconnect | corpus, tap | ok |
 | play 33 | clientbound/minecraft:disguised_chat | tap | ok, 16 non-canonical |
 | play 34 | clientbound/minecraft:entity_event | corpus, tap | ok |
@@ -230,21 +237,24 @@ corpus), with its source and the oracle result:
 | play 37 | clientbound/minecraft:add_transient_block | tap | ok |
 | play 38 | clientbound/minecraft:forget_level_chunk | tap | ok |
 | play 39 | clientbound/minecraft:game_event | corpus, tap | ok |
+| play 42 | clientbound/minecraft:mount_screen_open | corpus | ok |
 | play 43 | clientbound/minecraft:hurt_animation | corpus, tap | ok |
 | play 44 | clientbound/minecraft:initialize_border | corpus, tap | ok |
 | play 45 | clientbound/minecraft:keep_alive | corpus, tap | ok |
-| play 46 | clientbound/minecraft:level_chunk_with_light | tap | ok |
+| play 46 | clientbound/minecraft:level_chunk_with_light | corpus, tap | ok |
 | play 47 | clientbound/minecraft:level_event | corpus, tap | ok |
 | play 48 | clientbound/minecraft:level_particles | corpus, tap | ok |
 | play 49 | clientbound/minecraft:light_update | corpus, tap | ok |
 | play 50 | clientbound/minecraft:login | tap | ok, 1 non-canonical |
 | play 52 | clientbound/minecraft:map_item_data | corpus, tap | ok |
+| play 53 | clientbound/minecraft:merchant_offers | corpus | ok |
 | play 54 | clientbound/minecraft:move_entity_pos | corpus, tap | ok |
 | play 55 | clientbound/minecraft:move_entity_pos_rot | corpus, tap | ok |
 | play 57 | clientbound/minecraft:move_entity_rot | corpus, tap | ok |
 | play 58 | clientbound/minecraft:move_vehicle | corpus, tap | ok |
 | play 60 | clientbound/minecraft:open_screen | corpus, tap | ok |
 | play 61 | clientbound/minecraft:open_sign_editor | corpus, tap | ok |
+| play 64 | clientbound/minecraft:place_ghost_recipe | corpus | ok |
 | play 65 | clientbound/minecraft:player_abilities | tap | ok |
 | play 66 | clientbound/minecraft:player_chat | tap | ok |
 | play 67 | clientbound/minecraft:player_combat_end | corpus, tap | ok |
@@ -252,8 +262,10 @@ corpus), with its source and the oracle result:
 | play 69 | clientbound/minecraft:player_combat_kill | corpus, tap | ok |
 | play 70 | clientbound/minecraft:player_info_remove | corpus, tap | ok |
 | play 71 | clientbound/minecraft:player_info_update | tap | ok |
+| play 72 | clientbound/minecraft:player_look_at | corpus | ok |
 | play 73 | clientbound/minecraft:player_position | tap | ok |
 | play 75 | clientbound/minecraft:recipe_book_add | tap | ok |
+| play 76 | clientbound/minecraft:recipe_book_remove | corpus | ok |
 | play 77 | clientbound/minecraft:recipe_book_settings | tap | ok |
 | play 78 | clientbound/minecraft:remove_entities | corpus, tap | ok |
 | play 79 | clientbound/minecraft:remove_mob_effect | corpus, tap | ok |
@@ -300,6 +312,7 @@ corpus), with its source and the oracle result:
 | play 128 | clientbound/minecraft:teleport_entity | corpus, tap | ok |
 | play 130 | clientbound/minecraft:ticking_state | corpus, tap | ok |
 | play 131 | clientbound/minecraft:ticking_step | corpus, tap | ok |
+| play 132 | clientbound/minecraft:transfer | corpus | ok |
 | play 133 | clientbound/minecraft:update_advancements | corpus, tap | ok, 32 non-canonical |
 | play 134 | clientbound/minecraft:update_attributes | corpus, tap | ok |
 | play 135 | clientbound/minecraft:update_mob_effect | corpus, tap | ok |
@@ -307,20 +320,19 @@ corpus), with its source and the oracle result:
 | play 138 | clientbound/minecraft:projectile_power | corpus, tap | ok |
 | play 141 | clientbound/minecraft:waypoint | tap | ok |
 
-Never exercised (56 ids, from the same runs): login 1 hello, 3 login_compression, 4 custom_query,
-5 cookie_request; configuration 0 cookie_request, 2 disconnect, 4 keep_alive, 5 ping,
-6 reset_chat, 8 resource_pack_pop, 9 resource_pack_push, 10 post_effects, 11 store_cookie,
-12 transfer, 16 custom_report_details, 17 server_links, 18 clear_dialog, 19 show_dialog,
-20 code_of_conduct; play 13 chunks_biomes, 21 cookie_request, 23 custom_chat_completions,
-26-30 the debug subscriptions, 31 delete_chat, 40 game_rule_values, 41 game_test_highlight_pos,
-42 mount_screen_open, 51 low_disk_space_warning, 53 merchant_offers, 56 move_minecart_along_track,
-59 open_book, 62 ping, 63 pong_response, 64 place_ghost_recipe, 72 player_look_at,
-74 player_rotation, 76 recipe_book_remove, 81 resource_pack_pop, 82 resource_pack_push,
-87 select_advancements_tab, 88 server_data, 120 start_configuration, 122 store_cookie,
-125 tab_list, 126 tag_query, 129 test_instance_block_status, 132 transfer,
-137 update_tags, 139 custom_report_details, 140 server_links, 142 clear_dialog,
-143 show_dialog. These are either not implemented in Plank yet or not reached by these
-suites; the release checklist requires each to get a case or a documented reason.
+Never exercised (44 ids, from the same runs): login 5 cookie_request;
+configuration 0 cookie_request, 5 ping, 6 reset_chat, 8 resource_pack_pop, 9 resource_pack_push,
+10 post_effects, 11 store_cookie, 12 transfer, 16 custom_report_details, 17 server_links,
+18 clear_dialog, 19 show_dialog, 20 code_of_conduct; play 13 chunks_biomes, 21 cookie_request,
+23 custom_chat_completions, 26-28 and 30 the debug subscriptions, 31 delete_chat,
+40 game_rule_values, 41 game_test_highlight_pos, 51 low_disk_space_warning,
+56 move_minecart_along_track, 59 open_book, 62 ping, 63 pong_response, 74 player_rotation,
+81 resource_pack_pop, 82 resource_pack_push, 87 select_advancements_tab, 88 server_data,
+120 start_configuration, 122 store_cookie, 125 tab_list, 126 tag_query,
+129 test_instance_block_status, 137 update_tags, 139 custom_report_details, 140 server_links,
+142 clear_dialog, 143 show_dialog. These have no server send path in Plank today; the release
+checklist requires each to get a case if a path appears, and the per-id reasons are in
+[research/packet-oracle-never.md](research/packet-oracle-never.md).
 
 ## Ticks, fluids and redstone (M9)
 
