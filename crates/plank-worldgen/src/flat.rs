@@ -518,6 +518,7 @@ mod tests {
     /// The copied terrain sections equal the block by block writes, containers included.
     #[test]
     fn terrain_chunks_equal_the_block_by_block_writes() {
+        plank_mojang::testing::install_templates().expect("official server jar");
         for (dimension, layers, biome) in [
             (
                 "minecraft:overworld",

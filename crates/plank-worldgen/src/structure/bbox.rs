@@ -295,18 +295,21 @@ mod tests {
 
     #[test]
     fn inverted_bounds_are_sorted() {
+        plank_mojang::testing::install_templates().expect("official server jar");
         let bbox = BoundingBox::new(5, 2, 9, 1, 8, 3);
         assert_eq!(bbox.to_array(), [1, 2, 3, 5, 8, 9]);
     }
 
     #[test]
     fn center_rounds_like_vanilla() {
+        plank_mojang::testing::install_templates().expect("official server jar");
         let bbox = BoundingBox::new(-3, 0, 0, 0, 3, 1);
         assert_eq!(bbox.center(), BlockPos::new(-1, 2, 1));
     }
 
     #[test]
     fn orient_box_follows_direction() {
+        plank_mojang::testing::install_templates().expect("official server jar");
         assert_eq!(
             BoundingBox::orient_box(10, 64, 20, -1, 0, 0, 5, 3, 7, Direction::North).to_array(),
             [9, 64, 14, 13, 66, 20]
@@ -319,6 +322,7 @@ mod tests {
 
     #[test]
     fn intersecting_chunks_cover_the_columns() {
+        plank_mojang::testing::install_templates().expect("official server jar");
         let bbox = BoundingBox::new(-1, 0, 15, 16, 0, 16);
         let chunks: Vec<_> = bbox.intersecting_chunks().collect();
         assert_eq!(

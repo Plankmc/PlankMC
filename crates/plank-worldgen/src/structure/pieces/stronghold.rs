@@ -1632,6 +1632,7 @@ mod tests {
 
     #[test]
     fn starts_match_the_oracle() {
+        plank_mojang::testing::install_templates().expect("official server jar");
         let mut generators: Vec<(i64, OverworldGenerator)> = Vec::new();
         for (seed, x, z, count, bbox, hash) in ORACLE {
             if !generators.iter().any(|(s, _)| *s == seed) {
@@ -1668,6 +1669,7 @@ mod tests {
     fn portal_room_places_frames_and_a_silverfish_spawner() {
         use crate::feature::level::ProtoChunk;
         use rustc_hash::FxHashMap;
+        plank_mojang::testing::install_templates().expect("official server jar");
 
         let generator = OverworldGenerator::new(0).unwrap();
         let env = generator.structure_env();
@@ -1735,6 +1737,7 @@ mod tests {
 
     #[test]
     fn pieces_are_rigid_bury_boxes_for_the_beardifier() {
+        plank_mojang::testing::install_templates().expect("official server jar");
         let generator = OverworldGenerator::new(0).unwrap();
         let start = generate(&generator, -13, -106);
         let structure = start.structure.as_ref().unwrap();
@@ -1752,6 +1755,7 @@ mod tests {
 
     #[test]
     fn save_writes_the_entry_door_and_type_fields() {
+        plank_mojang::testing::install_templates().expect("official server jar");
         let bbox = BoundingBox::new(0, 20, 0, 4, 24, 6);
         let mut piece = StrongholdPiece::new(
             Room::Straight {
@@ -1772,6 +1776,7 @@ mod tests {
 
     #[test]
     fn every_state_resolves() {
+        plank_mojang::testing::install_templates().expect("official server jar");
         let s = states();
         for state in [
             s.stone_bricks,

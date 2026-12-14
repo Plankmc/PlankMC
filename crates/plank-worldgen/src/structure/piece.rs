@@ -539,6 +539,7 @@ mod tests {
 
     #[test]
     fn world_coordinates_follow_the_orientation() {
+        plank_mojang::testing::install_templates().expect("official server jar");
         let mut header = PieceHeader::new(
             "minecraft:tedp",
             0,
@@ -555,6 +556,7 @@ mod tests {
 
     #[test]
     fn make_bounding_box_swaps_width_and_depth_on_x() {
+        plank_mojang::testing::install_templates().expect("official server jar");
         assert_eq!(
             make_bounding_box(0, 0, 0, Direction::East, 3, 2, 5).to_array(),
             [0, 0, 0, 4, 1, 2]

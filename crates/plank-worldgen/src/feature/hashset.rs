@@ -828,6 +828,7 @@ mod tests {
 
     #[test]
     fn iterates_by_bucket_then_insertion() {
+        plank_mojang::testing::install_templates().expect("official server jar");
         let mut set = JavaHashSet::new();
         for y in (0..40).rev() {
             assert!(set.insert(BlockPos::new(3, y, -7)));
@@ -846,6 +847,7 @@ mod tests {
 
     #[test]
     fn crowded_bins_stay_consistent() {
+        plank_mojang::testing::install_templates().expect("official server jar");
         let mut set = JavaHashSet::new();
         let mut all = Vec::new();
         for y in 0..12 {

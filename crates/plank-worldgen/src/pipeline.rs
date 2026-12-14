@@ -559,6 +559,7 @@ mod claim_tests {
     /// chunks apart on both axes) and runs at once next to it.
     #[test]
     fn overlapping_claims_wait_and_separate_claims_do_not() {
+        plank_mojang::testing::install_templates().expect("official server jar");
         let claims = Claims::default();
         let held = claims.claim(ChunkPos::new(0, 0));
         std::thread::scope(|scope| {
@@ -604,6 +605,7 @@ mod terrain_cache_tests {
 
     #[test]
     fn the_cache_follows_the_terrain_window_of_the_radius() {
+        plank_mojang::testing::install_templates().expect("official server jar");
         assert_eq!(terrain_cache_for_radius(0), MIN_TERRAIN_CACHE);
         assert_eq!(terrain_cache_for_radius(10), MIN_TERRAIN_CACHE);
         assert_eq!(terrain_cache_for_radius(12), MIN_TERRAIN_CACHE);
@@ -616,6 +618,7 @@ mod terrain_cache_tests {
 
     #[test]
     fn a_default_generator_drops_the_oldest_cell_past_1024_chunks() {
+        plank_mojang::testing::install_templates().expect("official server jar");
         let generator =
             NoiseChunkGenerator::new(1_234_567, GeneratorSpec::overworld().unwrap()).unwrap();
         fill(&generator, 1024);
@@ -630,6 +633,7 @@ mod terrain_cache_tests {
 
     #[test]
     fn a_view_sized_cache_keeps_a_working_set_larger_than_1024_chunks() {
+        plank_mojang::testing::install_templates().expect("official server jar");
         let generator = NoiseChunkGenerator::new(1_234_567, GeneratorSpec::overworld().unwrap())
             .unwrap()
             .with_terrain_cache(terrain_cache_for_radius(32));
@@ -1330,6 +1334,7 @@ mod locate_tests {
 
     #[test]
     fn spiral_follows_vanillas_order() {
+        plank_mojang::testing::install_templates().expect("official server jar");
         let positions: Vec<(i32, i32)> = Spiral::new((0, 0), 1).collect();
         assert_eq!(
             positions,
@@ -2150,6 +2155,7 @@ mod m11b_tests {
     /// chunk: the settings' algorithm, `minecraft:worldgen_region_random`, the chunk's corner.
     #[test]
     fn m11b_region_random_seed_follows_the_settings_algorithm() {
+        plank_mojang::testing::install_templates().expect("official server jar");
         let chunk = ChunkPos::new(-5, 9);
         let RegionRandomSeed::Xoroshiro { lo, hi } = region_random_seed(42, false, chunk) else {
             panic!("xoroshiro settings");
@@ -2181,6 +2187,7 @@ mod m11b_tests {
     /// M11b CG: only the end's noise settings disable mob generation.
     #[test]
     fn m11b_mob_generation_follows_the_noise_settings() {
+        plank_mojang::testing::install_templates().expect("official server jar");
         for id in [
             "minecraft:overworld",
             "minecraft:large_biomes",

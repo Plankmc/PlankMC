@@ -241,6 +241,7 @@ mod tests {
     /// Starts pinned from the official jar's `starts` mode.
     #[test]
     fn starts_match_the_oracle() {
+        plank_mojang::testing::install_templates().expect("official server jar");
         for (seed, expected) in [
             (
                 0,
@@ -261,6 +262,7 @@ mod tests {
 
     #[test]
     fn the_basement_hangs_below_the_top_and_gets_its_chest() {
+        plank_mojang::testing::install_templates().expect("official server jar");
         let generator = OverworldGenerator::new(0).unwrap();
         let env = generator.structure_env();
         let chunk = ChunkPos::new(98, 192);

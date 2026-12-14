@@ -646,6 +646,7 @@ mod tests {
 
     #[test]
     fn classic_flat_layers() {
+        plank_mojang::testing::install_templates().expect("official server jar");
         let overworld = overworld();
         let generator = FlatGenerator::classic();
         let chunk = generator.generate(ChunkPos::new(0, 0), overworld);
@@ -663,6 +664,7 @@ mod tests {
 
     #[test]
     fn from_classic_settings_equals_classic() {
+        plank_mojang::testing::install_templates().expect("official server jar");
         let (generator, warnings) =
             FlatGenerator::from_settings(&FlatSettings::classic(), overworld(), 0).unwrap();
         assert_eq!(generator, FlatGenerator::classic());
@@ -673,6 +675,7 @@ mod tests {
 
     #[test]
     fn unknown_block_is_an_error() {
+        plank_mojang::testing::install_templates().expect("official server jar");
         let mut settings = FlatSettings::classic();
         settings.layers.push(FlatLayerSpec::new("unknown:block", 2));
         assert_eq!(
@@ -683,6 +686,7 @@ mod tests {
 
     #[test]
     fn unknown_block_above_the_top_is_still_an_error() {
+        plank_mojang::testing::install_templates().expect("official server jar");
         let settings = FlatSettings {
             layers: vec![
                 FlatLayerSpec::new("minecraft:stone", 384),
@@ -698,6 +702,7 @@ mod tests {
 
     #[test]
     fn names_without_namespace_mean_minecraft() {
+        plank_mojang::testing::install_templates().expect("official server jar");
         let settings = FlatSettings {
             layers: vec![
                 FlatLayerSpec::new("stone", 2),
@@ -717,6 +722,7 @@ mod tests {
 
     #[test]
     fn unknown_biome_becomes_plains_with_a_warning() {
+        plank_mojang::testing::install_templates().expect("official server jar");
         let settings = FlatSettings {
             biome: "minecraft:not_a_biome".to_owned(),
             ..FlatSettings::classic()
@@ -735,6 +741,7 @@ mod tests {
 
     #[test]
     fn layers_are_clipped_at_the_top_of_the_world() {
+        plank_mojang::testing::install_templates().expect("official server jar");
         let settings = FlatSettings {
             layers: vec![
                 FlatLayerSpec::new("minecraft:bedrock", 1),
@@ -764,6 +771,7 @@ mod tests {
 
     #[test]
     fn generate_clips_to_a_lower_dimension() {
+        plank_mojang::testing::install_templates().expect("official server jar");
         // Built for the overworld (384 rows) but asked for a 256-row dimension.
         let nether = dimension_type("minecraft:the_nether").unwrap();
         let generator = FlatGenerator::new(
@@ -781,6 +789,7 @@ mod tests {
 
     #[test]
     fn enabled_generation_builds_a_decorated_level() {
+        plank_mojang::testing::install_templates().expect("official server jar");
         let settings = FlatSettings {
             features: true,
             lakes: true,
@@ -806,6 +815,7 @@ mod tests {
 
     #[test]
     fn structures_depend_on_the_flag_the_overrides_and_the_biome() {
+        plank_mojang::testing::install_templates().expect("official server jar");
         let sets = |generate_structures, structure_overrides: Option<Vec<&str>>, biome: &str| {
             let settings = FlatSettings {
                 generate_structures,
@@ -852,6 +862,7 @@ mod tests {
 
     #[test]
     fn air_layers_leave_a_gap() {
+        plank_mojang::testing::install_templates().expect("official server jar");
         let settings = FlatSettings {
             layers: vec![
                 FlatLayerSpec::new("minecraft:bedrock", 1),
@@ -869,6 +880,7 @@ mod tests {
 
     #[test]
     fn empty_generator_serves_air_and_is_not_persistent() {
+        plank_mojang::testing::install_templates().expect("official server jar");
         let overworld = overworld();
         let generator = EmptyGenerator::new(true, -63, plains_biome_id());
         assert!(!generator.persistent());
@@ -900,6 +912,7 @@ mod tests {
 
     #[test]
     fn sky_light_above_the_surface() {
+        plank_mojang::testing::install_templates().expect("official server jar");
         let chunk = FlatGenerator::classic().generate(ChunkPos::new(0, 0), overworld());
         // Light section 1 is the first world section (y -64..-49): surface at local y 4.
         let layer = chunk.light().sky()[1].layer().unwrap();
@@ -918,6 +931,7 @@ mod tests {
 
     #[test]
     fn generated_chunks_carry_primed_final_heightmaps() {
+        plank_mojang::testing::install_templates().expect("official server jar");
         let chunk = FlatGenerator::classic().generate(ChunkPos::new(0, 0), overworld());
         assert!(!chunk.heightmaps_stale());
         let kinds: Vec<HeightmapKind> = chunk.heightmaps().iter().map(|(k, _)| k).collect();
@@ -960,6 +974,7 @@ mod tests {
 
     #[test]
     fn unlit_generators_return_chunks_without_light() {
+        plank_mojang::testing::install_templates().expect("official server jar");
         let flat = FlatGenerator::classic().unlit();
         assert_ne!(flat, FlatGenerator::classic());
         let empty = EmptyGenerator::new(true, -63, plains_biome_id()).unlit();
@@ -988,6 +1003,7 @@ mod tests {
     /// generator used to give (which equals Paper's), centre chunk with every neighbour lit.
     #[test]
     fn flat_world_light_unchanged() {
+        plank_mojang::testing::install_templates().expect("official server jar");
         let dimension = overworld();
         let generator = FlatGenerator::classic().unlit();
         let mut chunks = std::collections::HashMap::new();

@@ -319,6 +319,7 @@ mod tests {
 
     #[test]
     fn java_round_rounds_half_up() {
+        plank_mojang::testing::install_templates().expect("official server jar");
         assert_eq!(java_round(2.5), 3);
         assert_eq!(java_round(-2.5), -2);
         assert_eq!(java_round(-2.6), -3);
@@ -329,6 +330,7 @@ mod tests {
 
     #[test]
     fn ring_spread_grows_per_circle() {
+        plank_mojang::testing::install_templates().expect("official server jar");
         // 128 strongholds with spread 3: circles of 3, 6, 10, 15, 21, 28, 36 and the last 9.
         let candidates = ring_candidates(0, 32, 3, 128);
         assert_eq!(candidates.len(), 128);

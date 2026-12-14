@@ -1528,6 +1528,7 @@ pub(crate) mod tests {
     #[ignore = "needs oracle files"]
     #[allow(clippy::print_stdout, reason = "a report for oracle sweeps")]
     fn compare_with_oracle_starts() {
+        plank_mojang::testing::install_templates().expect("official server jar");
         let seed: i64 = std::env::var("ORACLE_SEED").map_or(0, |s| s.parse().unwrap());
         let ids = [
             "minecraft:desert_pyramid",
@@ -1650,6 +1651,7 @@ pub(crate) mod tests {
 
     #[test]
     fn every_scattered_type_has_a_generator() {
+        plank_mojang::testing::install_templates().expect("official server jar");
         let generator = OverworldGenerator::new(0).unwrap();
         let env = generator.structure_env();
         for id in [
@@ -1668,6 +1670,7 @@ pub(crate) mod tests {
     /// Starts pinned from the official jar's `starts` mode (seed 0).
     #[test]
     fn starts_match_the_oracle() {
+        plank_mojang::testing::install_templates().expect("official server jar");
         let generator = OverworldGenerator::new(0).unwrap();
         let env = generator.structure_env();
         for expected in [
@@ -1688,6 +1691,7 @@ pub(crate) mod tests {
 
     #[test]
     fn desert_pyramid_places_the_trap_the_chests_and_suspicious_sand() {
+        plank_mojang::testing::install_templates().expect("official server jar");
         let generator = OverworldGenerator::new(0).unwrap();
         let env = generator.structure_env();
         let mut start = start(&env, "minecraft:desert_pyramid", (0, -188));
@@ -1772,6 +1776,7 @@ pub(crate) mod tests {
 
     #[test]
     fn jungle_temple_places_traps_levers_and_chests() {
+        plank_mojang::testing::install_templates().expect("official server jar");
         let generator = OverworldGenerator::new(0).unwrap();
         let env = generator.structure_env();
         let mut start = start(&env, "minecraft:jungle_pyramid", (8, 69));
@@ -1821,6 +1826,7 @@ pub(crate) mod tests {
 
     #[test]
     fn swamp_hut_builds_and_advances_the_region_random_for_its_mobs() {
+        plank_mojang::testing::install_templates().expect("official server jar");
         let generator = OverworldGenerator::new(0).unwrap();
         let env = generator.structure_env();
         let mut start = start(&env, "minecraft:swamp_hut", (-114, 19));

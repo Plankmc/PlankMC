@@ -342,6 +342,7 @@ mod tests {
 
     #[test]
     fn the_spiral_visits_every_chunk_of_the_square_once_from_the_centre() {
+        plank_mojang::testing::install_templates().expect("official server jar");
         let offsets: Vec<_> = spiral_offsets().collect();
         assert_eq!(offsets.len(), 121);
         assert_eq!(&offsets[..5], &[(0, 0), (1, 0), (1, 1), (0, 1), (-1, 1)]);
@@ -354,6 +355,7 @@ mod tests {
 
     #[test]
     fn spawn_targets_are_read_from_the_settings() {
+        plank_mojang::testing::install_templates().expect("official server jar");
         let overworld = spawn_targets("minecraft:overworld").unwrap_or_default();
         assert_eq!(overworld.len(), 2);
         assert_eq!(overworld[0].parameters().len(), 5);

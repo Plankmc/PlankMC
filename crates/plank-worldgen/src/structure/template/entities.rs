@@ -172,6 +172,7 @@ mod tests {
 
     #[test]
     fn yaw_follows_rotation_and_mirror() {
+        plank_mojang::testing::install_templates().expect("official server jar");
         assert!((placed_yaw(10.0, Rotation::Clockwise90, Mirror::None) - 100.0).abs() < 1e-6);
         // The rotation works on the wrapped yaw while the mirror term subtracts the raw one.
         assert!((placed_yaw(370.0, Rotation::None, Mirror::None) + 350.0).abs() < 1e-4);
@@ -182,6 +183,7 @@ mod tests {
 
     #[test]
     fn entity_moves_with_the_template() {
+        plank_mojang::testing::install_templates().expect("official server jar");
         let info = EntityInfo {
             pos: (1.5, 0.0, 2.25),
             block_pos: BlockPos::new(1, 0, 2),

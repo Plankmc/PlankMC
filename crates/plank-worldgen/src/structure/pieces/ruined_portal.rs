@@ -754,6 +754,7 @@ mod tests {
     /// Starts pinned from the official jar's `starts` mode (seed 0), one or more per setup.
     #[test]
     fn starts_match_the_oracle() {
+        plank_mojang::testing::install_templates().expect("official server jar");
         let generator = OverworldGenerator::new(0).unwrap();
         let env = generator.structure_env();
         for expected in [
@@ -775,6 +776,7 @@ mod tests {
 
     #[test]
     fn the_portal_is_placed_whole_from_its_centre_chunk() {
+        plank_mojang::testing::install_templates().expect("official server jar");
         let generator = OverworldGenerator::new(0).unwrap();
         let env = generator.structure_env();
         let mut start = start(&env, "minecraft:ruined_portal", (20, 9));
@@ -837,6 +839,7 @@ mod oracle {
     #[allow(clippy::print_stdout, reason = "a report for oracle sweeps")]
     #[allow(clippy::too_many_lines, reason = "one sweep over the oracle file")]
     fn compare_with_oracle_starts() {
+        plank_mojang::testing::install_templates().expect("official server jar");
         let seed: i64 = std::env::var("ORACLE_SEED").map_or(0, |s| s.parse().unwrap());
         let generator = OverworldGenerator::new(seed).unwrap();
         let env = generator.structure_env();
@@ -967,6 +970,7 @@ mod oracle {
     #[allow(clippy::print_stdout, reason = "a report for oracle sweeps")]
     #[allow(clippy::too_many_lines, reason = "one sweep over the oracle file")]
     fn compare_with_oracle_blocks() {
+        plank_mojang::testing::install_templates().expect("official server jar");
         let seed: i64 = std::env::var("ORACLE_SEED").map_or(0, |s| s.parse().unwrap());
         let only: Option<Vec<String>> = std::env::var("ORACLE_CASES")
             .ok()

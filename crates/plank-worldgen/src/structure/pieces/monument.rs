@@ -2274,6 +2274,7 @@ mod tests {
 
     #[test]
     fn every_grid_room_is_covered_once() {
+        plank_mojang::testing::install_templates().expect("official server jar");
         for (seed, direction) in (0..64).zip(HORIZONTAL_FOR_TEST.into_iter().cycle()) {
             let building = plan(seed, direction);
             let mut covered = std::collections::BTreeMap::new();
@@ -2316,6 +2317,7 @@ mod tests {
 
     #[test]
     fn every_room_reaches_the_entry() {
+        plank_mojang::testing::install_templates().expect("official server jar");
         for seed in 0..32 {
             let mut random = Random::legacy(seed);
             let RoomPlan {
@@ -2331,6 +2333,7 @@ mod tests {
 
     #[test]
     fn parts_sit_inside_the_building() {
+        plank_mojang::testing::install_templates().expect("official server jar");
         for (seed, direction) in (0..16).zip(HORIZONTAL_FOR_TEST.into_iter().cycle()) {
             let building = plan(seed, direction);
             let outer = building.bbox();
@@ -2352,6 +2355,7 @@ mod tests {
 
     #[test]
     fn regeneration_after_load_matches_the_start() {
+        plank_mojang::testing::install_templates().expect("official server jar");
         let seed = 1234;
         let chunk = ChunkPos::new(-21, 13);
         let mut random = crate::structure::large_feature_random(seed, chunk);
@@ -2376,6 +2380,7 @@ mod tests {
 
         use crate::feature::level::ProtoChunk;
         use plank_world::Chunk;
+        plank_mojang::testing::install_templates().expect("official server jar");
 
         let generator = OverworldGenerator::new(0).unwrap();
         let env = generator.structure_env();
@@ -2437,6 +2442,7 @@ mod tests {
 
     #[test]
     fn elder_guardian_nbt_is_centred() {
+        plank_mojang::testing::install_templates().expect("official server jar");
         let nbt = elder_guardian_nbt(BlockPos::new(-10, 45, 3), 0.01, false);
         assert_eq!(
             nbt.get("Pos"),
@@ -2584,6 +2590,7 @@ mod tests {
 
     #[test]
     fn starts_match_the_oracle() {
+        plank_mojang::testing::install_templates().expect("official server jar");
         for seed in [0, 1_234_567] {
             let expected: Vec<&str> = ORACLE
                 .iter()

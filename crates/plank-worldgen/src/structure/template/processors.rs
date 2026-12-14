@@ -979,6 +979,7 @@ mod tests {
 
     #[test]
     fn decodes_every_vanilla_processor_list() {
+        plank_mojang::testing::install_templates().expect("official server jar");
         let source =
             plank_data::worldgen::processor_list("minecraft:trail_ruins_houses_archaeology")
                 .expect("processor list");
@@ -999,6 +1000,7 @@ mod tests {
 
     #[test]
     fn linear_position_test_lerps_the_chance() {
+        plank_mojang::testing::install_templates().expect("official server jar");
         let test = PosRuleTest::Linear {
             min_chance: 0.0,
             max_chance: 1.0,
@@ -1021,6 +1023,7 @@ mod tests {
 
     #[test]
     fn append_static_merges_nested_compounds() {
+        plank_mojang::testing::install_templates().expect("official server jar");
         let mut target = Compound::new().with("a", Compound::new().with("x", 1));
         let other = Compound::new()
             .with("a", Compound::new().with("y", 2))

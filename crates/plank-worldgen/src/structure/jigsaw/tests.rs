@@ -70,6 +70,7 @@ fn piece_lines(id: &str, start: &StructureStart) -> Vec<String> {
 
 #[test]
 fn every_jigsaw_pool_decodes() {
+    plank_mojang::testing::install_templates().expect("official server jar");
     let source = plank_data::worldgen::TEMPLATE_POOLS;
     let mut failures = Vec::new();
     for (id, _) in source {
@@ -97,6 +98,7 @@ const ORACLE_SEED_0: [&str; 10] = [
 
 #[test]
 fn starts_match_the_oracle() {
+    plank_mojang::testing::install_templates().expect("official server jar");
     let generator = OverworldGenerator::new(0).unwrap();
     let env = generator.structure_env();
     for line in ORACLE_SEED_0 {
@@ -115,6 +117,7 @@ fn starts_match_the_oracle() {
 #[ignore = "needs oracle files"]
 #[allow(clippy::print_stdout, reason = "a report for oracle sweeps")]
 fn compare_with_oracle_starts() {
+    plank_mojang::testing::install_templates().expect("official server jar");
     let seed: i64 = std::env::var("ORACLE_SEED").map_or(0, |s| s.parse().unwrap());
     let only = std::env::var("ORACLE_ONLY").ok();
     let text = std::fs::read_to_string(std::env::var("ORACLE_STARTS").unwrap()).unwrap();

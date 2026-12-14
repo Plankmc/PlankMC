@@ -1415,6 +1415,7 @@ mod column_height_tests {
 
     #[test]
     fn skipping_air_sections_finds_the_same_height() {
+        plank_mojang::testing::install_templates().expect("official server jar");
         let overworld = dimension_type("minecraft:overworld").unwrap();
         let mut chunk = Chunk::empty(ChunkPos::new(-3, 7), overworld, 0);
         let stone = blocks::default_state("minecraft:stone").unwrap();

@@ -325,6 +325,7 @@ mod tests {
 
     #[test]
     fn queue_takes_the_highest_priority_first_in_order() {
+        plank_mojang::testing::install_templates().expect("official server jar");
         let mut queue = PriorityQueue::default();
         queue.add(state(0), 0);
         queue.add(state(1), 5);
