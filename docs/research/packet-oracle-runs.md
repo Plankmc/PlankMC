@@ -43,6 +43,21 @@ ordering in `set_equipment`, `container_set_slot`, `set_player_inventory`; NBT m
 `player_combat_kill`'s message component. The full per-id table of each group is in the
 oracle report the command prints.
 
+## World lab runs
+
+The world lab binary (`plank-worldlab`, built with `plank-net/packet-tap`) ran three short
+scenarios in one sandbox and the oracle decoded their frames too:
+
+| run | command | result |
+|---|---|---|
+| entities | `entities --scenario scenarios/entities/drop.txt --seconds 20` | ran, frames recorded |
+| mobs | `mobs --scenario scenarios/mobs/pasture.txt --runs 1 --seconds 20` | DIFFERENT (one run only: the distribution checks need more runs; `hens_c.mean_displacement` and two heat maps) |
+| chunk generation | `run --type flat --radius 2` | disk EQUAL and net EQUAL, 25 chunks |
+
+The combined tap has 52 clientbound ids and the oracle reported 0 decode errors (9 re-encode
+warnings). None of the ids is new for the coverage table. The full mobs and spawning scenarios
+are statistical and are meant for the sharded world lab (`shard.sh`), not one sandbox.
+
 ## Docker test failures in these runs
 
 The oracle still ran over the frames of every group (the wrapper kept going after a failing
