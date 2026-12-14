@@ -1,5 +1,7 @@
-//! Slot sources and loot modifiers for `/item`: `slot_source` (vanilla's
-//! `SlotSourceArgument`) and `loot_modifier` (`ResourceOrIdArgument.lootModifier`).
+//! Slot sources, loot modifiers and loot predicates for `/item` and `/execute`:
+//! `slot_source` (vanilla's `SlotSourceArgument`), `loot_modifier`
+//! (`ResourceOrIdArgument.lootModifier`) and `loot_predicate`
+//! (`ResourceOrIdArgument.lootPredicate`).
 //!
 //! A `slot_source` is a slot range name (`container.3`, `weapon.mainhand`, `hotbar.*`, ...)
 //! from vanilla's global [`slot_range`] table, or a `minecraft:slot_source` registry id.
@@ -10,6 +12,10 @@
 //! A `loot_modifier` is a `minecraft:item_modifier` registry id or an inline SNBT compound.
 //! Plank has no item modifier registry data either, so ids never resolve; an inline compound
 //! is kept as NBT and decoded by the loot engine when the command runs.
+//!
+//! A `loot_predicate` is a `minecraft:predicate` registry id or an inline SNBT condition.
+//! Plank has no predicate registry data either, so ids never resolve; an inline condition is
+//! decoded by the loot engine's condition decoder at parse time and evaluated by the command.
 
 use plank_brigadier::{
     ArgumentType, ArgumentValue, ArgumentWire, CommandContext, CommandSyntaxError, MessageArg,
@@ -189,6 +195,52 @@ impl LootModifierValue {
     }
 }
 
+/// Reads one SNBT value as an argument, reporting its errors like the tag parser does.
+fn read_inline_tag(reader: &mut StringReader) -> Result<Tag, CommandSyntaxError> {
+    match plank_nbt::snbt::parse_prefix(reader.units(), reader.cursor()) {
+        Ok((tag, end)) => {
+            reader.set_cursor(end);
+            Ok(tag)
+        }
+        Err(error) => {
+            use plank_nbt::snbt::SnbtErrorKind;
+            let base = match &error.kind {
+                SnbtErrorKind::LiteralIncorrect(expected) => {
+                    plank_brigadier::built_in::literal_incorrect(expected)
+                }
+                kind => command_error(
+                    kind.translation_key(),
+                    kind.args()
+                        .into_iter()
+                        .map(MessageArg::Text)
+                        .collect::<Vec<_>>(),
+                ),
+            };
+            Err(base.with_input(reader.string(), error.cursor))
+        }
+    }
+}
+
+/// Vanilla's codec error text for an inline loot function (`LootItemFunctions.DIRECT_CODEC`):
+/// an unknown `type` id is reported by the dispatch codec's two attempts, the second of which
+/// nests the inline codec's own two attempts.
+fn function_parse_error(value: &LootModifierValue, error: &str) -> String {
+    let LootModifierValue::Inline(tag) = value else {
+        return error.to_owned();
+    };
+    let Tag::Compound(compound) = tag else {
+        return error.to_owned();
+    };
+    let Some(id) = compound.string("type") else {
+        return error.to_owned();
+    };
+    let registry = "minecraft:loot_function_type";
+    let snbt = plank_items::components::predicate::to_snbt(tag);
+    format!(
+        "Failed to parse either. First: Unknown registry key in ResourceKey[minecraft:root / {registry}]: {id}; Second: Failed to parse either. First: Not a string; Second: Failed to parse either. First: Not a list: {snbt}; Second: Unknown registry key in ResourceKey[minecraft:root / {registry}]: {id}"
+    )
+}
+
 /// An NBT value as the JSON the loot engine's decoder reads (the inverse of
 /// `plank_nbt::json::from_json` for the shapes item modifiers use).
 fn tag_to_json(tag: &Tag) -> Value {
@@ -228,39 +280,19 @@ pub struct LootModifierArgument;
 impl ArgumentType<CommandSource> for LootModifierArgument {
     fn parse(&self, reader: &mut StringReader) -> Result<ArgumentValue, CommandSyntaxError> {
         if reader.can_read() && reader.peek() == u16::from(b'{') {
-            return match plank_nbt::snbt::parse_prefix(reader.units(), reader.cursor()) {
-                Ok((tag, end)) => {
-                    reader.set_cursor(end);
-                    let value = LootModifierValue::Inline(tag);
-                    if let Some(json) = value.inline_json()
-                        && let Err(error) = plank_game::loot::table::decode_function(&json)
-                    {
-                        let text = function_parse_error(&value, &error);
-                        return Err(command_error(
-                            "argument.resource_or_id.failed_to_parse",
-                            vec![text_arg(text)],
-                        )
-                        .with_input(reader.string(), reader.cursor()));
-                    }
-                    Ok(ArgumentValue::new(value))
-                }
-                Err(error) => {
-                    use plank_nbt::snbt::SnbtErrorKind;
-                    let base = match &error.kind {
-                        SnbtErrorKind::LiteralIncorrect(expected) => {
-                            plank_brigadier::built_in::literal_incorrect(expected)
-                        }
-                        kind => command_error(
-                            kind.translation_key(),
-                            kind.args()
-                                .into_iter()
-                                .map(MessageArg::Text)
-                                .collect::<Vec<_>>(),
-                        ),
-                    };
-                    Err(base.with_input(reader.string(), error.cursor))
-                }
-            };
+            let tag = read_inline_tag(reader)?;
+            let value = LootModifierValue::Inline(tag);
+            if let Some(json) = value.inline_json()
+                && let Err(error) = plank_game::loot::table::decode_function(&json)
+            {
+                let text = function_parse_error(&value, &error);
+                return Err(command_error(
+                    "argument.resource_or_id.failed_to_parse",
+                    vec![text_arg(text)],
+                )
+                .with_input(reader.string(), reader.cursor()));
+            }
+            return Ok(ArgumentValue::new(value));
         }
         let id = read_identifier(reader)?;
         // No `minecraft:item_modifier` registry data exists, so no id resolves.
@@ -288,28 +320,58 @@ impl ArgumentType<CommandSource> for LootModifierArgument {
     }
 }
 
-/// Vanilla's codec error text for an inline loot function (`LootItemFunctions.DIRECT_CODEC`):
-/// an unknown `type` id is reported by the dispatch codec's two attempts, the second of which
-/// nests the inline codec's own two attempts.
-fn function_parse_error(value: &LootModifierValue, error: &str) -> String {
-    let LootModifierValue::Inline(tag) = value else {
-        return error.to_owned();
-    };
-    let Tag::Compound(compound) = tag else {
-        return error.to_owned();
-    };
-    let Some(id) = compound.string("type") else {
-        return error.to_owned();
-    };
-    let registry = "minecraft:loot_function_type";
-    let snbt = plank_items::components::predicate::to_snbt(tag);
-    format!(
-        "Failed to parse either. First: Unknown registry key in ResourceKey[minecraft:root / {registry}]: {id}; Second: Failed to parse either. First: Not a string; Second: Failed to parse either. First: Not a list: {snbt}; Second: Unknown registry key in ResourceKey[minecraft:root / {registry}]: {id}"
-    )
+/// A parsed `loot_predicate`: an inline loot condition (there is no predicate registry data,
+/// so an id never resolves).
+#[derive(Debug, Clone, PartialEq)]
+pub struct LootPredicateValue {
+    /// The decoded condition.
+    pub condition: plank_game::loot::table::Condition,
+}
+
+/// `loot_predicate` (`ResourceOrIdArgument.lootPredicate`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct LootPredicateArgument;
+
+impl ArgumentType<CommandSource> for LootPredicateArgument {
+    fn parse(&self, reader: &mut StringReader) -> Result<ArgumentValue, CommandSyntaxError> {
+        if reader.can_read() && reader.peek() == u16::from(b'{') {
+            let tag = read_inline_tag(reader)?;
+            let json = tag_to_json(&tag);
+            let condition = plank_game::loot::table::decode_condition(&json).map_err(|error| {
+                command_error(
+                    "argument.resource_or_id.failed_to_parse",
+                    vec![text_arg(error)],
+                )
+                .with_context(reader)
+            })?;
+            return Ok(ArgumentValue::new(LootPredicateValue { condition }));
+        }
+        let id = read_identifier(reader)?;
+        // No `minecraft:predicate` registry data exists, so no id resolves.
+        Err(command_error(
+            "argument.resource_or_id.no_such_element",
+            vec![
+                text_arg(id.to_string()),
+                text_arg("minecraft:predicate".to_owned()),
+            ],
+        )
+        .with_context(reader))
+    }
+
+    fn examples(&self) -> Vec<String> {
+        ["{condition:\"minecraft:random_chance\",chance:0.5}"]
+            .map(String::from)
+            .to_vec()
+    }
+
+    fn wire(&self) -> Option<ArgumentWire> {
+        Some(ArgumentWire::new("minecraft:loot_predicate"))
+    }
 }
 
 #[cfg(test)]
 mod tests {
+    use super::super::test_support::{failure, value};
     use super::*;
 
     #[test]
@@ -343,5 +405,32 @@ mod tests {
         assert_eq!(value["count"], serde_json::json!(5));
         assert_eq!(value["add"], serde_json::json!(1));
         assert_eq!(value["type"], serde_json::json!("minecraft:set_count"));
+    }
+
+    #[test]
+    fn loot_predicates_decode_inline_conditions() {
+        let parsed = value::<LootPredicateValue, _>(
+            &LootPredicateArgument,
+            r#"{type:"minecraft:random_chance",chance:0.5}"#,
+        );
+        assert_eq!(
+            parsed.condition,
+            plank_game::loot::table::Condition::RandomChance(
+                plank_game::loot::table::FloatProvider::Constant(0.5)
+            )
+        );
+        let nested = value::<LootPredicateValue, _>(
+            &LootPredicateArgument,
+            r#"{type:"minecraft:inverted",term:{type:"minecraft:survives_explosion"}}"#,
+        );
+        assert!(matches!(
+            nested.condition,
+            plank_game::loot::table::Condition::Inverted(_)
+        ));
+        let (key, args, _) = failure(&LootPredicateArgument, "minecraft:nope");
+        assert_eq!(key, "argument.resource_or_id.no_such_element");
+        assert_eq!(args, ["minecraft:nope", "minecraft:predicate"]);
+        let (key, _, _) = failure(&LootPredicateArgument, r#"{type:"minecraft:nope"}"#);
+        assert_eq!(key, "argument.resource_or_id.failed_to_parse");
     }
 }

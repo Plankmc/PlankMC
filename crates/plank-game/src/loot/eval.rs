@@ -714,10 +714,21 @@ fn float(provider: &FloatProvider, random: &mut dyn RandomSource) -> f32 {
 
 /// Whether `condition` holds (`LootItemCondition.test`) outside an explosion.
 pub fn test(condition: &Condition, ctx: &LootContext<'_>, random: &mut dyn RandomSource) -> bool {
+    test_with_entity(condition, ctx, None, random)
+}
+
+/// [`test`] with the entity parameters of the context (`THIS_ENTITY` and friends), as
+/// `/execute if predicate` gives them from its command source.
+pub fn test_with_entity(
+    condition: &Condition,
+    ctx: &LootContext<'_>,
+    entity: Option<&EntityRoll<'_>>,
+    random: &mut dyn RandomSource,
+) -> bool {
     let roll = Roll {
         ctx,
         explosion_radius: None,
-        entity: None,
+        entity,
     };
     test_in(condition, &roll, random)
 }

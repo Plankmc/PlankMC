@@ -85,11 +85,20 @@ Items marked v1.x there are the post-v1.0 backlog; the main ones are listed here
   trigger call sites and `/advancement`); predicates that need NBT, structures, light or
   player-specific state never match yet. Scoreboards, teams and boss bars exist with team rules
   in combat, the collision rule and the boss bar save; `execute` has `store`, `on`, `summon`,
+<<<<<<< HEAD
   `positioned over` and the `if`/`unless` conditions Plank can evaluate (`predicate`,
   `function` and `items` wait for their subsystems); `data`, `clone`, `locate`, `item` and
   `place` exist (`/data compute`, item modifier registry ids and inline slot sources do not);
   data packs are not loaded (a world that uses them is refused with a numbered-copy offer);
   signed command arguments are relayed unsigned.
+=======
+  `positioned over` and the `if`/`unless` conditions Plank can evaluate (`items` and inline
+  `predicate`s included; `function` and `stopwatch` are not there yet, and predicate registry
+  ids need data packs); `data`, `clone`, `locate`, `item` and
+  `place` exist (item modifier registry ids and inline slot sources do not); data packs are not
+  loaded (a world that uses them is refused with a numbered-copy offer); signed command
+  arguments are relayed unsigned.
+>>>>>>> feat/foundation
 - Data packs: full loading is planned for v1.1 in `feat/datapacks`; v1.0 refuses a world
   that uses them and can start on a cleaned numbered copy instead, leaving the original
   untouched.

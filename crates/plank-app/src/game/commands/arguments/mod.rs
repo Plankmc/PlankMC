@@ -108,7 +108,8 @@ pub use simple::{
     TemplateMirrorArgument, TemplateRotationArgument, TimeArgument, UuidArgument,
 };
 pub use slot::{
-    LootModifierArgument, LootModifierValue, SlotSourceArgument, SlotSourceValue, slot_range,
+    LootModifierArgument, LootModifierValue, LootPredicateArgument, LootPredicateValue,
+    SlotSourceArgument, SlotSourceValue, slot_range,
 };
 pub use suggest::{matches_sub_str, suggest_resources, suggest_strings};
 pub use world::{CommandWorld, PlayerView};

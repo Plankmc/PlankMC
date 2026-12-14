@@ -444,6 +444,32 @@ pub(crate) fn read_slots(
     }
 }
 
+/// The stacks in `ids` of every target of `name`, for `/execute if|unless items`: the `source`
+/// access of `/item`. A block that is not a container fails with
+/// `commands.item.source.not_a_container`; entity slots that do not resolve are skipped, as
+/// in vanilla's `SlotCollection`.
+pub(super) fn slots_of(
+    context: &Context,
+    exec: &mut Exec<'_>,
+    access: Access,
+    name: &str,
+    ids: &[i32],
+) -> Result<Vec<ItemStack>, CommandSyntaxError> {
+    let targets = resolve_targets(context, exec, access, name)?;
+    let mut stacks = Vec::new();
+    for named in targets {
+        if let Ok(found) = read_slots(exec.state(), named.target, ids) {
+            stacks.extend(found.into_iter().map(|(_, stack)| stack));
+        } else {
+            let Target::Block(pos) = named.target else {
+                continue;
+            };
+            return Err(not_a_container(pos, true));
+        }
+    }
+    Ok(stacks)
+}
+
 /// Writes `writes` into `target`, returning how many slots took their stack; `Err(())` when
 /// a block target is not a container.
 fn write_slots(
