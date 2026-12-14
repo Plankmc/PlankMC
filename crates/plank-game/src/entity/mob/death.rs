@@ -166,6 +166,28 @@ pub fn die(world: &mut dyn BlockWorld, id: i32, source: &DamageSource) {
         }
         _ => true,
     };
+    // Paper's kill score: the player killer's `killed` statistic and `player_killed_entity`
+    // trigger go to the application here, before the drops are queued.
+    if let Some(crate::entity::EntityRef::Player(player)) = source.causing {
+        let direct_entity_type = source
+            .direct
+            .and_then(|entity| entity_type_name(world.as_dyn(), entity));
+        let source_entity_type = source
+            .causing
+            .and_then(|entity| entity_type_name(world.as_dyn(), entity));
+        world
+            .context()
+            .events
+            .entities
+            .push(EntityEvent::PlayerKilledEntity {
+                player,
+                entity_type: entity_type.to_owned(),
+                source: source.clone(),
+                direct_entity_type,
+                source_entity_type,
+                weapon: weapon.clone(),
+            });
+    }
     // (7) The queue: the orbs, then the items (Paper's post-death-event tasks: the creeper's
     // `droppedSkulls` first).
     if drop_loot {
@@ -211,6 +233,15 @@ fn die_event(world: &mut dyn BlockWorld, id: i32, pos: plank_types::Vec3) {
 fn killer_weapon(world: &dyn BlockWorld, source: &DamageSource) -> Option<ItemStack> {
     let (player, stack) = world.context_ref().mob_tick.killer_weapon.as_ref()?;
     (source.causing == Some(crate::entity::EntityRef::Player(*player))).then(|| stack.clone())
+}
+
+/// The `minecraft:entity_type` name of an entity reference (a player or a stored record).
+fn entity_type_name(world: &dyn BlockWorld, entity: crate::entity::EntityRef) -> Option<String> {
+    if entity.is_player() {
+        return Some("minecraft:player".to_owned());
+    }
+    let record = world.context_ref().entities.get(entity.id())?;
+    crate::entity::types::type_name(record.base.type_id).map(str::to_owned)
 }
 
 /// A cancelled death: alive again with full health, nothing queued.

@@ -830,6 +830,10 @@ pub struct TriggerContext<'a> {
     pub blocks: Option<&'a dyn BlockSource>,
     /// The entity type of an entity event.
     pub entity_type: Option<&'a str>,
+    /// The direct entity type of a damage source (the projectile or the attacker).
+    pub direct_entity_type: Option<&'a str>,
+    /// The causing entity type of a damage source (the shooter or the attacker).
+    pub source_entity_type: Option<&'a str>,
     /// The child of a breeding.
     pub child_type: Option<&'a str>,
     /// The parent of a breeding.
@@ -880,6 +884,8 @@ impl<'a> TriggerContext<'a> {
             block_state: None,
             blocks: None,
             entity_type: None,
+            direct_entity_type: None,
+            source_entity_type: None,
             child_type: None,
             parent_type: None,
             partner_type: None,
@@ -939,7 +945,7 @@ impl Criterion {
             }
             "minecraft:player_killed_entity" => {
                 match_entity(self.conditions.get("entity"), context)
-                    && match_damage(self.conditions.get("killing_blow"), context)
+                    && match_killing_blow(self.conditions.get("killing_blow"), context)
             }
             "minecraft:entity_killed_player"
             | "minecraft:tame_animal"
@@ -1610,6 +1616,18 @@ fn match_damage(value: Option<&Value>, context: &TriggerContext<'_>) -> bool {
     true
 }
 
+/// `killing_blow`: a damage source predicate (`DamageSourcePredicate`) directly, not the
+/// `type`/`dealt`/`taken` wrapper of the `damage` condition.
+fn match_killing_blow(value: Option<&Value>, context: &TriggerContext<'_>) -> bool {
+    let Some(value) = value else {
+        return true;
+    };
+    if value.get("type").is_some() {
+        return match_damage(Some(value), context);
+    }
+    match_damage_source(value, context)
+}
+
 fn match_damage_source(value: &Value, context: &TriggerContext<'_>) -> bool {
     let Some(object) = value.as_object() else {
         return false;
@@ -1636,17 +1654,18 @@ fn match_damage_source(value: &Value, context: &TriggerContext<'_>) -> bool {
                     let Some(tag) = id.strip_prefix('#') else {
                         return false;
                     };
-                    let contains = plank_data::registry::static_registry("minecraft:damage_type")
-                        .and_then(|r| r.id_of(damage_type))
-                        .and_then(|id| {
-                            plank_data::tags::registry_tag("minecraft:damage_type", tag)
-                                .map(|tag| tag.contains(id))
-                        })
-                        .unwrap_or(false);
+                    let contains =
+                        plank_items::registry::id_of("minecraft:damage_type", damage_type)
+                            .and_then(|id| {
+                                plank_data::tags::registry_tag("minecraft:damage_type", tag)
+                                    .map(|tag| tag.contains(id))
+                            })
+                            .unwrap_or(false);
                     contains == expected
                 })
             }
-            "direct_entity" | "source_entity" => match_entity(Some(value), context),
+            "direct_entity" => match_entity_of(Some(value), context, context.direct_entity_type),
+            "source_entity" => match_entity_of(Some(value), context, context.source_entity_type),
             _ => false,
         };
         if !ok {
@@ -1689,6 +1708,22 @@ mod tests {
             let child = manager.get(child).unwrap();
             assert_eq!(child.x, 1.0);
         }
+    }
+
+    #[test]
+    fn return_to_sender_needs_the_fireball_killing_blow() {
+        let manager = AdvancementManager::vanilla();
+        let idx = manager.by_id("minecraft:nether/return_to_sender").unwrap();
+        let criterion = &manager.get(idx).unwrap().criteria[0];
+        let mut context = TriggerContext::new("minecraft:overworld");
+        context.entity_type = Some("minecraft:ghast");
+        assert!(!criterion.matches(&context), "no killing blow");
+        context.damage_type = Some("minecraft:fireball");
+        context.direct_entity_type = Some("minecraft:fireball");
+        context.source_entity_type = Some("minecraft:player");
+        assert!(criterion.matches(&context), "a returned fireball");
+        context.direct_entity_type = Some("minecraft:arrow");
+        assert!(!criterion.matches(&context), "another projectile");
     }
 
     #[test]

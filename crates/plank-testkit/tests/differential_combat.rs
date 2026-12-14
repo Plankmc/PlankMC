@@ -229,30 +229,6 @@ const KNOWN_COMBAT: &[KnownCombat] = &[
     KnownCombat {
         test: "combat_ghast_return",
         label: "*",
-        fix: Fix::PaperOnlyContaining("chat chat.type.advancement"),
-        why: ADVANCEMENT,
-    },
-    KnownCombat {
-        test: "combat_ghast_return",
-        label: "*",
-        fix: Fix::PaperOnlyContaining("sound entity.player.levelup"),
-        why: ADVANCEMENT,
-    },
-    KnownCombat {
-        test: "combat_ghast_return",
-        label: "*",
-        fix: Fix::PaperOnlyContaining("minecraft:set_experience"),
-        why: ADVANCEMENT,
-    },
-    KnownCombat {
-        test: "combat_ghast_return",
-        label: "*",
-        fix: Fix::PaperOnlyContaining("data Attacker 18="),
-        why: ADVANCEMENT,
-    },
-    KnownCombat {
-        test: "combat_ghast_return",
-        label: "*",
         fix: Fix::PaperOnlyContaining("attributes #? max_health base 10"),
         why: "reported: Paper re-sends the dying ghast's attributes (its max health) to the viewers when it dies by a returned fireball; Plank sends none (cosmetic: the client already has them)",
     },

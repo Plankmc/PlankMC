@@ -256,11 +256,15 @@ impl ServerState {
             if let Some(killer_connection) = killer_connection
                 && killer_connection != connection
             {
+                let direct_entity_type = source.direct.map(|entity| self.entity_type_name(entity));
+                let source_entity_type = source.causing.map(|entity| self.entity_type_name(entity));
                 self.trigger(
                     killer_connection,
                     crate::game::advancements::TriggerEvent::KilledEntity {
                         entity_type: "minecraft:player".to_owned(),
                         killing_blow: Some(source.kind.clone()),
+                        direct_entity_type,
+                        source_entity_type,
                         weapon: None,
                     },
                 );

@@ -132,6 +132,63 @@ fn the_hook_changes_the_experience_and_the_orb_comes_first() {
     )));
 }
 
+/// Paper's kill credit (`awardKillScore`) is queued before the death drops: the player's kill
+/// statistic and `player_killed_entity` trigger run before the orbs, items and entity event 3.
+#[test]
+fn player_kill_credit_comes_before_the_drops() {
+    let (mut world, hooks) = hooked();
+    let id = cow(&mut world);
+    let _ = world.context().events.entities.take();
+    hooks.answer(
+        HookId::EntityDeath,
+        Answer::EntityDeath(EntityDeathChange {
+            experience: 5,
+            keep: Vec::new(),
+            play_sound: false,
+        }),
+    );
+    let source = DamageSource {
+        kind: "minecraft:fireball".to_owned(),
+        direct: Some(crate::entity::EntityRef::Stored(99)),
+        causing: Some(crate::entity::EntityRef::Player(7)),
+        position: None,
+    };
+    die(&mut world, id, &source);
+    let events = world.context_ref().events.entities.events();
+    let credit = events
+        .iter()
+        .position(|e| {
+            matches!(
+                e,
+                EntityEvent::PlayerKilledEntity {
+                    player: 7,
+                    entity_type,
+                    source,
+                    ..
+                } if entity_type == "minecraft:cow" && source.kind == "minecraft:fireball"
+            )
+        })
+        .unwrap();
+    let orb = events
+        .iter()
+        .position(|e| matches!(e, EntityEvent::Spawned { .. }))
+        .unwrap();
+    let death = events
+        .iter()
+        .position(|e| {
+            matches!(
+                e,
+                EntityEvent::EntityEvent {
+                    event: DEATH_EVENT,
+                    ..
+                }
+            )
+        })
+        .unwrap();
+    assert!(credit < orb, "kill credit before the orbs");
+    assert!(orb < death, "orbs before the dying entity event");
+}
+
 /// A cancelled death revives the mob at full health with nothing queued.
 #[test]
 fn a_cancelled_death_revives() {

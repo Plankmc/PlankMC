@@ -554,6 +554,7 @@ impl Player {
             on_fire: tick::is_on_fire(&self.living),
             invisible: effects.invisible,
             glowing: effects.glowing,
+            score: self.living.experience.score,
         }
     }
 }
