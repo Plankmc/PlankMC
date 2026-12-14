@@ -59,6 +59,17 @@ cargo run --release -p plank-server
 
 Then add `localhost:25565` to the server list of a Minecraft 26.3 client.
 
+## Releasing
+
+The release checklist is in [docs/testing.md](docs/testing.md#release-checklist). The
+protocol gate before tagging is the vanilla codec oracle: record the suites with the packet
+tap on and decode every frame with the real client codecs.
+
+```sh
+cargo nextest run -p plank-testkit --features plank-testkit/packet-tap
+cargo xtask packet-oracle --reencode
+```
+
 ## Online mode and proxies
 
 `online-mode` in `server.properties` works as in vanilla (Mojang session authentication, skins,

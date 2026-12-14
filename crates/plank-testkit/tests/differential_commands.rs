@@ -695,42 +695,17 @@ fn render(
     out
 }
 
-/// The subcommands of vanilla's `/execute` Plank does not have yet; Paper's subtree is compared
-/// without them. `if`/`unless score` is compared (only the other conditions are skipped), as are
-/// `align`, `anchored` and `facing`.
+/// The conditions of vanilla's `/execute` Plank does not have yet; both subtrees are compared
+/// without them. Everything else in `/execute`, `if`/`unless score` and `matches` included, must
+/// match Paper exactly.
 const EXECUTE_NOT_YET: &[&str] = &[
-    "execute if block",
-    "execute if biome",
-    "execute if loaded",
-    "execute if dimension",
-    "execute if blocks",
-    "execute if data",
-    "execute if entity",
     "execute if function",
     "execute if items",
     "execute if predicate",
-    "execute if slots",
-    "execute if stopwatch",
-    "execute unless block",
-    "execute unless biome",
-    "execute unless loaded",
-    "execute unless dimension",
-    "execute unless blocks",
-    "execute unless data",
-    "execute unless entity",
     "execute unless function",
     "execute unless items",
     "execute unless predicate",
-    "execute unless slots",
-    "execute unless stopwatch",
-    "execute store",
-    "execute summon",
-    "execute on",
-    "execute positioned over",
 ];
-
-/// The `/place` subcommands another worker owns; only `place feature` is compared.
-const PLACE_NOT_YET: &[&str] = &["place jigsaw", "place structure", "place template"];
 
 /// Path segments a command's comparison drops from both trees (a documented gap): `/data`'s
 /// `compute` sources wait for the loot number providers (docs/known-differences.md).
@@ -787,7 +762,6 @@ fn tree_rows(
         // Paper's subtree; everything else must match exactly.
         let (skip, skip_segments): (&[&str], &[&str]) = match name.as_str() {
             "execute" => (EXECUTE_NOT_YET, &[]),
-            "place" => (PLACE_NOT_YET, &[]),
             "data" => (&[], DATA_NOT_YET_SEGMENTS),
             _ => (&[], &[]),
         };
@@ -1414,6 +1388,9 @@ async fn feedback_script(server: &Server) -> Report {
         "item replace block 5 -60 5 container.99 with minecraft:stone",
         "item modify entity @s weapon.mainhand {type:\"minecraft:nope\"}",
         "place feature minecraft:end_platform 4 -60 4",
+        "place template minecraft:igloo/bottom 5 -60 5",
+        "place structure minecraft:village_plains 5 -60 5",
+        "place jigsaw minecraft:village/plains/town_centers minecraft:bottom 2 5 -60 5",
     ] {
         s.run("Alpha", command).await;
     }
@@ -2063,4 +2040,60 @@ fn canonical_forms() {
         ),
         "ip,reason"
     );
+}
+
+// ---------------------------------------------------------------------------------------------
+// Test 3: execute store and if/unless against Paper
+// ---------------------------------------------------------------------------------------------
+
+/// A short script of execute commands; their answers and the chat they cause must match.
+async fn execute_script(server: &Server) -> Report {
+    let mut s = Script::new(server, &["Alpha"]);
+    s.join("Alpha").await;
+    // Setup: those commands' own feedback differs between Paper and Plank for reasons
+    // outside /execute (display names in brackets), so only their effects are compared.
+    s.quietly("scoreboard objectives add points dummy");
+    s.quietly("bossbar add test:bar Test");
+    for command in [
+        "execute store result storage test:store value int 3 run setblock 1 -60 1 minecraft:stone",
+        "data get storage test:store value",
+        "execute store result block 0 -60 0 y int 2 run setblock 2 -60 2 minecraft:stone",
+        "data get block 0 -60 0 y",
+        "execute store result score @a points run setblock 3 -60 3 minecraft:stone",
+        "execute store success score Alpha points run data get storage test:missing x",
+        "execute if block 1 -60 1 minecraft:stone run say block-yes",
+        "execute if block 1 -60 1 minecraft:dirt run say block-no",
+        "execute unless block 1 -60 1 minecraft:dirt run say unless-yes",
+        "execute if loaded 0 -60 0 run say loaded",
+        "execute if dimension minecraft:overworld run say dimension",
+        "execute if blocks 1 -60 1 1 -60 1 2 -60 2 all run say blocks-yes",
+        "setblock 2 -60 2 minecraft:dirt",
+        "execute if blocks 1 -60 1 1 -60 1 2 -60 2 all run say blocks-no",
+        "execute if data storage test:store value run say data-yes",
+        "execute if data storage test:store missing run say data-no",
+        "execute store result bossbar test:bar value run setblock 4 -60 4 minecraft:stone",
+        "execute on passengers run say passengers",
+    ] {
+        s.rcon(command).await;
+    }
+    s.finish().await
+}
+
+#[test]
+#[ignore = "differential: needs Docker (throwaway Paper)"]
+fn execute_differential() {
+    log_to_stdout();
+    let setup = Setup::default();
+    let (paper_report, plank_report) = on_both(|kind| {
+        let server = Server::start(kind, &setup);
+        runtime().block_on(execute_script(&server))
+    });
+    let all = rows(&paper_report, &plank_report);
+    for row in &all {
+        println!(
+            "{}\n  Paper: {}\n  Plank: {}",
+            row.label, row.paper, row.plank
+        );
+    }
+    compare("execute_differential", &all, &[]);
 }

@@ -8,7 +8,7 @@
 // Test code: panicking on failure is the point.
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::print_stdout)]
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -16,17 +16,18 @@ use std::time::Duration;
 use plank_anvil::SessionLock;
 use plank_anvil::nbt_file::read_gzip_nbt;
 use plank_app::ServerSettings;
-use plank_nbt::Compound;
+use plank_nbt::{Compound, Tag};
 use plank_server::WorldConfig;
-use plank_testkit::client::{JoinTrace, Session};
+use plank_testkit::client::{JoinTrace, Session, SystemMessage};
 use plank_testkit::compare::{self, OVERWORLD_SECTIONS};
 use plank_testkit::fixtures::copy_tree;
 use plank_testkit::harness::{
     PlankUnderTest, TempWorld, reference_settings, reference_world, start_plank_in,
 };
-use plank_testkit::paper::{PaperProps, ThrowawayPaper};
+use plank_testkit::paper::{PaperProps, ThrowawayExtras, ThrowawayPaper};
 use plank_testkit::world_scan;
 use plank_types::{ChunkPos, GameMode, offline_uuid};
+use serde_json::Value;
 
 const OVERWORLD: &str = "dimensions/minecraft/overworld";
 const NETHER: &str = "dimensions/minecraft/the_nether";
@@ -489,4 +490,444 @@ fn plank_pregenerated_creatures_open_in_paper() {
         plank_mobs.values().sum::<usize>(),
         "Paper has mobs of other kinds there"
     );
+}
+
+// ---------------------------------------------------------------------------------------------
+// A whole world through both servers
+// ---------------------------------------------------------------------------------------------
+
+const ROUND_TRIP: &str = "RoundTrip";
+/// Paper's per-dimension saved-data folder of the overworld.
+const OVERWORLD_DATA: &str = "dimensions/minecraft/overworld/data";
+
+/// `ops.json` that makes `name` an operator, for Paper's `/data` and Plank's server folder.
+fn ops_json(name: &str) -> String {
+    format!(
+        r#"[{{"uuid":"{}","name":"{name}","level":4,"bypassesPlayerLimit":false}}]"#,
+        offline_uuid(name)
+    )
+}
+
+/// The commands run by the Paper session: one of every persisted kind.
+const PAPER_COMMANDS: &[&str] = &[
+    "gamerule keep_inventory true",
+    "advancement grant @s only minecraft:story/root",
+    "scoreboard objectives add audit dummy \"Audit\"",
+    "scoreboard players set RoundTrip audit 7",
+    "team add auditors",
+    "team join auditors RoundTrip",
+    "bossbar add audit:bar \"Audit Bar\"",
+    "bossbar set audit:bar max 20",
+    "bossbar set audit:bar value 7",
+    "bossbar set audit:bar color red",
+    "worldborder set 500",
+    "worldborder center 10 10",
+    "forceload add -16 -16 31 31",
+    "setblock 4 -60 4 chest",
+    "data merge block 4 -60 4 {Items:[{Slot:0b,id:\"minecraft:diamond\",count:3}]}",
+    "summon villager 2 -60 2 {VillagerData:{profession:\"minecraft:farmer\",level:2,type:\"minecraft:plains\"}}",
+    "summon item_frame 6 -60 6 {Facing:1b,Item:{id:\"minecraft:filled_map\",count:1,components:{\"minecraft:map_id\":0}}}",
+    "give @s minecraft:diamond 5",
+    "give @s minecraft:filled_map[minecraft:map_id=0] 1",
+];
+
+/// The commands run by the Plank session: kinds Paper did not touch, so both sets must survive.
+const PLANK_COMMANDS: &[&str] = &[
+    "gamerule keep_inventory true",
+    "advancement grant @s only minecraft:story/mine_stone",
+    "scoreboard objectives add plank_audit dummy \"Plank Audit\"",
+    "scoreboard players set RoundTrip plank_audit 3",
+    "team add plankers",
+    "team join plankers RoundTrip",
+    "bossbar add audit:plank \"Plank Bar\"",
+    "bossbar set audit:plank value 5",
+    "setblock 5 -60 5 barrel",
+    "data merge block 5 -60 5 {Items:[{Slot:0b,id:\"minecraft:gold_ingot\",count:2}]}",
+    "summon villager 3 -60 3 {VillagerData:{profession:\"minecraft:librarian\",level:1,type:\"minecraft:plains\"}}",
+    "summon item_frame 7 -60 7 {Facing:1b,Item:{id:\"minecraft:diamond\",count:1}}",
+    "give @s minecraft:emerald 4",
+];
+
+/// Runs `commands` as an operator on a Java server (Paper, or vanilla when `props` says so) on
+/// `world`, saves and copies the result to `dest`.
+fn play_on_java(world: &Path, dest: &Path, props: &PaperProps, commands: &[&str]) {
+    let extras = ThrowawayExtras::default().file("ops.json", ops_json(ROUND_TRIP));
+    let server = ThrowawayPaper::start_with(world, props, &extras).unwrap();
+    let addr = server.addr();
+    runtime().block_on(async {
+        let mut session = Session::join_op(addr, ROUND_TRIP, 4).await.unwrap();
+        session.wait_chunks(100, WAIT).await.unwrap();
+        for command in commands {
+            let replies: Vec<SystemMessage> = session.run_command(command).await.unwrap();
+            println!(
+                "{command} -> {:?}",
+                replies.iter().map(SystemMessage::plain).collect::<Vec<_>>()
+            );
+            for reply in &replies {
+                let text = reply.plain();
+                for bad in ["Unknown", "Incorrect", "Expected", "error", "Failed"] {
+                    assert!(!text.contains(bad), "{command}: {text}");
+                }
+            }
+        }
+        // A few short moves: enough to count walk distance, without pathfinding through the
+        // village the flat world generates around the spawn.
+        for step in 1..=5 {
+            session
+                .move_tick(0.5, -60.0, 0.5 + f64::from(step))
+                .await
+                .unwrap();
+        }
+        session.pump_for(Duration::from_secs(2)).await.unwrap();
+        session.disconnect().await.unwrap();
+    });
+    server.rcon("save-all flush").unwrap();
+    // Only when opening an existing world (the first start creates one) and only for Paper:
+    // vanilla logs its own startup lines.
+    if world.join("level.dat").exists() && props.vanilla.is_none() {
+        assert_clean_log(&server.log().unwrap());
+    }
+    server.stop_and_copy_world(dest).unwrap();
+}
+
+/// Runs `commands` as an operator on Plank, on `world`, and returns the saved world.
+fn play_on_plank(world: TempWorld, commands: &[&str]) -> TempWorld {
+    std::fs::write(world.server_dir().join("ops.json"), ops_json(ROUND_TRIP)).unwrap();
+    let plank = start_plank_in(world, reference_settings(), config(6), None).unwrap();
+    let addr = plank.local_addr();
+    runtime().block_on(async {
+        let mut session = Session::join_op(addr, ROUND_TRIP, 4).await.unwrap();
+        session.wait_chunks(100, WAIT).await.unwrap();
+        for command in commands {
+            let replies: Vec<SystemMessage> = session.run_command(command).await.unwrap();
+            for reply in &replies {
+                let text = reply.plain();
+                for bad in ["Unknown", "Incorrect", "Expected", "error", "Failed"] {
+                    assert!(!text.contains(bad), "{command}: {text}");
+                }
+            }
+        }
+        for step in 1..=5 {
+            session
+                .move_tick(0.5, -60.0, 0.5 + f64::from(step))
+                .await
+                .unwrap();
+        }
+        session.pump_for(Duration::from_secs(2)).await.unwrap();
+        session.disconnect().await.unwrap();
+    });
+    plank.shutdown()
+}
+
+/// What a world holds that a round trip must preserve, read from disk.
+struct WorldFacts {
+    dir: PathBuf,
+}
+
+impl WorldFacts {
+    fn read(dir: &Path) -> Self {
+        Self {
+            dir: dir.to_path_buf(),
+        }
+    }
+
+    /// A player's file.
+    fn player(&self, name: &str) -> Compound {
+        read_nbt(
+            &self
+                .dir
+                .join("players/data")
+                .join(format!("{}.dat", offline_uuid(name))),
+        )
+    }
+
+    /// `players/<folder>/<uuid>.json`.
+    fn json(&self, folder: &str, name: &str) -> Value {
+        let path = self
+            .dir
+            .join("players")
+            .join(folder)
+            .join(format!("{}.json", offline_uuid(name)));
+        serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap()
+    }
+
+    /// A saved-data document (`scope` empty: the world's root `data/`).
+    fn saved(&self, scope: Option<&str>, id: &str) -> Option<Compound> {
+        let base = match scope {
+            Some(scope) => self.dir.join(scope),
+            None => self.dir.join("data"),
+        };
+        read_gzip_nbt(&base.join(format!("{}.dat", id.replace(':', "/"))))
+            .ok()
+            .flatten()
+    }
+
+    fn saved_text(&self, scope: Option<&str>, id: &str) -> String {
+        format!("{:?}", self.saved(scope, id))
+    }
+
+    /// The custom boss bars: the root `custom_boss_events` saved data, or the legacy
+    /// `level.dat` `CustomBossEvents` copy of an older world.
+    fn boss_events(&self) -> String {
+        if let Some(document) = self.saved(None, "minecraft:custom_boss_events") {
+            return format!("{:?}", document.compound("data"));
+        }
+        let level = read_nbt(&self.dir.join("level.dat"));
+        format!(
+            "{:?}",
+            level
+                .compound("Data")
+                .and_then(|data| data.compound("CustomBossEvents"))
+        )
+    }
+
+    /// The `minecraft:forced` chunk tickets of the overworld.
+    fn forced_chunks(&self) -> BTreeSet<(i32, i32)> {
+        let Some(document) = self.saved(Some(OVERWORLD_DATA), "minecraft:chunk_tickets") else {
+            return BTreeSet::new();
+        };
+        let Some(data) = document.compound("data") else {
+            return BTreeSet::new();
+        };
+        data.list("tickets")
+            .unwrap_or_default()
+            .iter()
+            .filter_map(|tag| match tag {
+                Tag::Compound(entry) if entry.string("type") == Some("minecraft:forced") => {
+                    match entry.get("chunk_pos")? {
+                        Tag::IntArray(pos) => Some((pos[0], pos[1])),
+                        _ => None,
+                    }
+                }
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// The overworld map documents (`maps/<id>.dat`).
+    fn map_files(&self) -> usize {
+        let dir = self.dir.join(OVERWORLD_DATA).join("minecraft/maps");
+        match std::fs::read_dir(dir) {
+            Ok(entries) => entries
+                .filter_map(Result::ok)
+                .filter(|entry| entry.path().extension().is_some_and(|x| x == "dat"))
+                .count(),
+            Err(_) => 0,
+        }
+    }
+
+    /// Stored entity ids and their counts in the overworld.
+    fn entity_ids(&self) -> BTreeMap<String, usize> {
+        let dir = self.dir.join(OVERWORLD).join("entities");
+        let mut out = BTreeMap::new();
+        if !dir.exists() {
+            return out;
+        }
+        for record in world_scan::chunk_records(&dir).unwrap().values() {
+            let Some(list) = record.nbt().and_then(|root| root.list("Entities")) else {
+                continue;
+            };
+            for entity in list {
+                if let Tag::Compound(entity) = entity
+                    && let Some(id) = entity.string("id")
+                {
+                    *out.entry(id.to_owned()).or_insert(0) += 1;
+                }
+            }
+        }
+        out
+    }
+
+    /// The block entities stored for one chunk, as text.
+    fn block_entities(&self, pos: ChunkPos) -> String {
+        let dir = self.dir.join(OVERWORLD).join("region");
+        let records = world_scan::chunk_records(&dir).unwrap();
+        let Some(record) = records.get(&pos) else {
+            return String::new();
+        };
+        format!(
+            "{:?}",
+            record.nbt().and_then(|root| root.list("block_entities"))
+        )
+    }
+}
+
+/// The facts the Paper session must have created, so the round trip compares something real.
+fn assert_paper_session(facts: &WorldFacts) {
+    assert!(
+        !facts.forced_chunks().is_empty(),
+        "forceload saved no ticket"
+    );
+    assert!(
+        facts
+            .saved_text(None, "minecraft:scoreboard")
+            .contains("audit"),
+        "scoreboard"
+    );
+    println!("Paper boss events: {}", facts.boss_events());
+    assert!(
+        facts.boss_events().contains("audit:bar"),
+        "Paper saved no boss bar"
+    );
+}
+
+/// Everything the sessions wrote is still there after another server opened and saved the
+/// world.
+fn assert_preserved(before: &WorldFacts, after: &WorldFacts) {
+    // Player data: the items Paper and Plank gave are still in the inventory.
+    let saved = after.player(ROUND_TRIP);
+    let inventory = format!("{:?}", saved.get("Inventory"));
+    println!("inventory after {}: {inventory}", after.dir.display());
+    println!(
+        "player keys after {}: {:?}",
+        after.dir.display(),
+        saved.iter().map(|(key, _)| key).collect::<Vec<_>>()
+    );
+    for item in [
+        "minecraft:diamond",
+        "minecraft:emerald",
+        "minecraft:filled_map",
+    ] {
+        assert!(inventory.contains(item), "{item} lost: {inventory}");
+    }
+
+    // Statistics: the walk counter survived and grew.
+    let walk = |facts: &WorldFacts| {
+        facts.json("stats", ROUND_TRIP)["stats"]["minecraft:custom"]["minecraft:walk_one_cm"]
+            .as_i64()
+            .unwrap_or(0)
+    };
+    assert!(walk(before) > 0, "the walk did not count");
+    assert!(walk(after) >= walk(before), "walk counter shrank");
+
+    // Advancements: both the Paper-granted and the Plank-granted one are done.
+    let done = |facts: &WorldFacts, id: &str| {
+        facts.json("advancements", ROUND_TRIP)[id]["done"]
+            .as_bool()
+            .unwrap_or(false)
+    };
+    for id in ["minecraft:story/root", "minecraft:story/mine_stone"] {
+        assert!(done(after, id), "{id} lost");
+    }
+
+    // Scoreboard, teams and boss bars.
+    let scoreboard = after.saved_text(None, "minecraft:scoreboard");
+    for needle in ["audit", "auditors", "plank_audit", "plankers", ROUND_TRIP] {
+        assert!(scoreboard.contains(needle), "{needle} lost: {scoreboard}");
+    }
+    let boss = after.boss_events();
+    for needle in ["audit:bar", "audit:plank"] {
+        assert!(boss.contains(needle), "{needle} lost: {boss}");
+    }
+
+    // World border.
+    let border = after
+        .saved(Some(OVERWORLD_DATA), "minecraft:world_border")
+        .expect("the border document");
+    let data = border.compound("data").expect("border data");
+    assert_eq!(data.double("size"), Some(500.0));
+    // `/worldborder center 10 10` snaps to the block centre.
+    assert_eq!(data.double("center_x"), Some(10.5));
+    assert_eq!(data.double("center_z"), Some(10.5));
+
+    // Forceload tickets.
+    assert_eq!(after.forced_chunks(), before.forced_chunks(), "forceload");
+
+    // Map documents.
+    assert!(
+        after.map_files() >= before.map_files(),
+        "maps: {} then {}",
+        before.map_files(),
+        after.map_files()
+    );
+
+    // Entities and block entities in the chunks the sessions visited.
+    let entities = after.entity_ids();
+    assert!(
+        entities.get("minecraft:villager").copied().unwrap_or(0) >= 2,
+        "{entities:?}"
+    );
+    assert!(
+        entities.get("minecraft:item_frame").copied().unwrap_or(0) >= 2,
+        "{entities:?}"
+    );
+    let block_entities = after.block_entities(ChunkPos::new(0, 0));
+    for needle in [
+        "minecraft:chest",
+        "minecraft:diamond",
+        "minecraft:barrel",
+        "minecraft:gold_ingot",
+    ] {
+        assert!(
+            block_entities.contains(needle),
+            "{needle} lost: {block_entities}"
+        );
+    }
+}
+
+/// The folder and file name of the official vanilla jar, when the machine has one.
+fn vanilla_runtime() -> Option<(PathBuf, String)> {
+    let path = PathBuf::from(std::env::var("PLANK_VANILLA_JAR").ok()?);
+    let name = path.file_name()?.to_string_lossy().into_owned();
+    Some((path.parent()?.to_path_buf(), name))
+}
+
+/// A world played on Paper, opened and played on Plank, saved back, then opened again on Paper
+/// (and on vanilla when its jar is available): nothing the sessions wrote is lost.
+#[test]
+#[allow(clippy::too_many_lines)] // one round trip, one assertion helper
+fn a_played_world_round_trips_between_paper_and_plank() {
+    let scratch = tempfile::tempdir().unwrap();
+    // No mobs: a slime killing the session would empty its inventory (the drop is vanilla
+    // behaviour, not a persistence bug).
+    let props = PaperProps::flat(6)
+        .with("difficulty", "peaceful")
+        .with("spawn-monsters", "false");
+    let initial = TempWorld::empty().unwrap();
+    let first = scratch.path().join("paper-first");
+    play_on_java(initial.path(), &first, &props, PAPER_COMMANDS);
+    let before = WorldFacts::read(&first);
+    assert_paper_session(&before);
+    let data_dir = first.join("players/data");
+    for entry in std::fs::read_dir(&data_dir).unwrap() {
+        let path = entry.unwrap().path();
+        let Some(document) = read_gzip_nbt(&path).ok().flatten() else {
+            println!("{}: unreadable", path.display());
+            continue;
+        };
+        println!(
+            "{}: Pos={:?} GameType={:?} Inventory={:?}",
+            path.file_name().unwrap().to_string_lossy(),
+            document.numbers("Pos"),
+            document.int("playerGameType"),
+            document.get("Inventory")
+        );
+    }
+    let paper_inventory = format!("{:?}", before.player(ROUND_TRIP).get("Inventory"));
+    assert!(
+        paper_inventory.contains("minecraft:diamond"),
+        "the Paper session saved nothing: {paper_inventory}"
+    );
+
+    // Plank opens Paper's world, plays and saves it.
+    let plank_world = play_on_plank(copy_of(&first), PLANK_COMMANDS);
+    let after_plank = WorldFacts::read(plank_world.path());
+    assert_preserved(&before, &after_plank);
+
+    // Paper opens Plank's world and saves it again.
+    let second = scratch.path().join("paper-second");
+    play_on_java(plank_world.path(), &second, &props, &[]);
+    let after_paper = WorldFacts::read(&second);
+    assert_preserved(&before, &after_paper);
+    assert_preserved(&after_plank, &after_paper);
+
+    // Vanilla opens it too, when the machine has the jar.
+    if let Some((dir, jar)) = vanilla_runtime() {
+        let third = scratch.path().join("vanilla");
+        let props = props.with_vanilla(&dir, &jar);
+        play_on_java(plank_world.path(), &third, &props, &[]);
+        assert_preserved(&before, &WorldFacts::read(&third));
+    } else {
+        println!("PLANK_VANILLA_JAR is not set: the vanilla leg is skipped");
+    }
 }

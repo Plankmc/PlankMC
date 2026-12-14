@@ -650,6 +650,28 @@ mod tests {
         expected.extend_from_slice(&[0, 8, 0, 3, b'O', b'b', b'j', 1, 0]);
         assert_eq!(bytes, expected);
         assert_eq!(decode_exact::<SetObjective>(&bytes[1..]).unwrap(), packet);
+
+        // Remove carries only the name and the mode.
+        let remove = SetObjective {
+            name: "obj".into(),
+            mode: ObjectiveMode::Remove,
+            display_name: None,
+            render_type: None,
+            number_format: None,
+        };
+        let bytes = encode_packet(&remove).unwrap();
+        assert_eq!(
+            bytes,
+            [
+                u8::try_from(cb::SET_OBJECTIVE).unwrap(),
+                3,
+                b'o',
+                b'b',
+                b'j',
+                1
+            ]
+        );
+        assert_eq!(decode_exact::<SetObjective>(&bytes[1..]).unwrap(), remove);
     }
 
     #[test]

@@ -27,6 +27,8 @@ required-features = ["docker"]
 [features]
 # Differential tests that start the Paper reference server with Docker.
 docker = []
+# Records every clientbound frame into `$PLANK_PACKET_TAP` (the packet oracle's tap).
+packet-tap = ["plank-net/packet-tap"]
 
 [dependencies]
 plank-types.workspace = true

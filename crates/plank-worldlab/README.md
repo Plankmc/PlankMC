@@ -531,6 +531,9 @@ and server (means over runs) and the Plank/Paper ratios.
 
 | Key | Values | |
 |---|---|---|
+| `kind` | `mobs` or `explore` | optional, default `mobs`: many mobs, or bots walking outward through fresh terrain |
+| `walk_ticks` | client ticks | `explore`: how long the bots walk (six 100-tick samples at 600) |
+| `bots` | count | `explore`: bots in all (default: `grid * grid`) |
 | `seed`, `placement_seed` | integer | world seed (required), seed of the planner |
 | `center`, `radius` | `x z`, chunks | grid centre (blocks); pregenerated square around its chunk |
 | `grid` | `n spacing` | `n` x `n` bots, `spacing` blocks apart |
@@ -548,6 +551,21 @@ displacement of wanderers and pathers, the pathers' mean distance to their bot's
 start and the end and the share within the tempt range, and the share of mobs within the
 32-block activation range of a bot. Paper also answers `execute if entity @e[tag=bench]` before
 and after the window (Plank has no `execute if` yet).
+
+### `load`: tick time under a scaled contraption
+
+```sh
+# The server is started by the caller (pinned to its CPUs); load drives it over RCON.
+worldlab load --scenario crates/plank-worldlab/scenarios/bench/load/load-tnt-field.txt \
+  --rcon-password pw --pid "$SERVER_PID" --server plank --machine my-box \
+  --window 100 --warmup 5 --out target/load/plank.json
+```
+
+Applies the scenario's rules and settings frozen, force-loads its area, places its builds
+(`setblock … strict` / `fill … strict`), fires its trigger, then steps the scenario in
+`--window` game-tick windows and reads `/tick query` after each. It writes MSPT mean/p50/p95/p99,
+TPS, CPU milliseconds per tick and RSS as JSON. The scenario is the `ticks` format; the scaled
+copies of the shipped redstone/entity scenarios are in `scenarios/bench/load/`. Linux only.
 
 ### `paper-cleanup`
 

@@ -17,7 +17,9 @@ use plank_protocol::packets::handshake::{Intent, Intention};
 use plank_protocol::packets::{login, play, status};
 use plank_protocol::text::JsonText;
 use plank_protocol::types::{BoundedRawBytes, BoundedString, ByteArray, VarInt};
-use plank_protocol::{DecodeError, Encode, EncodeError, Packet, decode_exact, encode_packet};
+use plank_protocol::{
+    DecodeError, Encode, EncodeError, Packet, State, decode_exact, encode_packet,
+};
 use plank_types::{GameProfile, Identifier, TextComponent};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpStream;
@@ -28,6 +30,7 @@ use tracing::{debug, info, trace, warn};
 use crate::Shared;
 use crate::login as login_flow;
 use crate::sink::{QUEUE_CAPACITY, QueueSink};
+use crate::tap;
 
 /// Vanilla's `ReadTimeoutHandler(30)`.
 const READ_TIMEOUT: Duration = Duration::from_secs(30);
@@ -92,6 +95,8 @@ struct Conn {
     cipher: Option<CipherPair>,
     /// Absolute login deadline; no login read may wait past it.
     deadline: Option<TokioInstant>,
+    /// The connection state, for the packet tap.
+    state: State,
 }
 
 impl Conn {
@@ -105,6 +110,7 @@ impl Conn {
             read_buf: vec![0; 16 * 1024],
             cipher: None,
             deadline: None,
+            state: State::Handshake,
         }
     }
 
@@ -159,6 +165,7 @@ impl Conn {
     }
 
     async fn send_raw(&mut self, packet: &[u8]) -> Result<()> {
+        tap::record(self.state, packet);
         let mut frame = Vec::with_capacity(packet.len() + 5);
         self.encoder.encode(packet, &mut frame)?;
         if let Some(cipher) = &mut self.cipher {
@@ -214,6 +221,7 @@ pub(crate) async fn handle(
     match intention.intent {
         Intent::Status => {
             conn.set_deadline(None);
+            conn.state = State::Status;
             status_phase(&mut conn, &shared).await
         }
         Intent::Login | Intent::Transfer => {
@@ -231,6 +239,7 @@ pub(crate) async fn handle(
                 return login_disconnect(&mut conn, login_flow::transfers_disabled()).await;
             }
             // The address is the forwarded one behind a proxy (design D13).
+            conn.state = State::Login;
             let (profile, address) =
                 login_phase(&mut conn, &shared, peer, &intention.host.0, deadline).await?;
             conn.set_deadline(None);
@@ -239,6 +248,7 @@ pub(crate) async fn handle(
                 profile: &profile,
                 address,
             };
+            conn.state = State::Configuration;
             let client_info = configuration_phase(&mut conn, &shared, spawn).await?;
             play_phase(id, conn, &shared, profile, client_info, address).await
         }
@@ -851,7 +861,10 @@ async fn write_loop(
     while let Ok(message) = rx.recv_async().await {
         let is_flush = message == Outbound::Flush;
         let result = match message {
-            Outbound::Packet(packet) => encode_into(&encoder, &packet, &mut buffer),
+            Outbound::Packet(packet) => {
+                tap::record(State::Play, &packet);
+                encode_into(&encoder, &packet, &mut buffer)
+            }
             Outbound::Flush => Ok(()),
             Outbound::Close => {
                 let _ = flush_writer(&mut writer, &mut buffer, &mut cipher).await;

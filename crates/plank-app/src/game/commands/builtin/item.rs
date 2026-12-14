@@ -64,7 +64,7 @@ const COUNT_RANGE: (i32, i32) = (1, 99);
 
 /// Which argument kind an access reads (`target` or `source`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Access {
+pub(crate) enum Access {
     Block,
     Entity,
 }
@@ -94,7 +94,7 @@ impl Distributor {
 
 /// A resolved target of an operation.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Target {
+pub(crate) enum Target {
     Block(BlockPos),
     Player(ConnectionId),
     Entity(i32),
@@ -102,8 +102,8 @@ enum Target {
 
 /// A target with its display name.
 #[derive(Debug, Clone)]
-struct NamedTarget {
-    target: Target,
+pub(crate) struct NamedTarget {
+    pub(crate) target: Target,
     name: TextComponent,
 }
 
@@ -193,7 +193,7 @@ fn source_branch(
 // =============================================================================================
 
 /// The targets of `name` (block position or entity selector), with their display names.
-fn resolve_targets(
+pub(crate) fn resolve_targets(
     context: &Context,
     exec: &mut Exec<'_>,
     access: Access,
@@ -402,7 +402,7 @@ fn with_block_storage<R>(
 
 /// The slots of `ids` that resolve in `target`, in order with their ids; `Err(())` when a
 /// block target is not a container.
-fn read_slots(
+pub(crate) fn read_slots(
     state: &mut ServerState,
     target: Target,
     ids: &[i32],

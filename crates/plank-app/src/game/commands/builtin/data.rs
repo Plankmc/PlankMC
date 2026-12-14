@@ -44,16 +44,16 @@ const LEVEL: u8 = 2;
     clippy::large_enum_variant,
     reason = "one target per command execution"
 )]
-enum Target {
+pub(crate) enum Target {
     Block(BlockPos),
     Entity(SelectorTarget),
     Storage(Identifier),
 }
 
 /// Reads a target argument named `name`.
-type Access = fn(&Context, &mut Exec<'_>, &str) -> Result<Target, CommandSyntaxError>;
+pub(crate) type Access = fn(&Context, &mut Exec<'_>, &str) -> Result<Target, CommandSyntaxError>;
 
-fn block_access(
+pub(crate) fn block_access(
     context: &Context,
     exec: &mut Exec<'_>,
     name: &str,
@@ -61,7 +61,7 @@ fn block_access(
     loaded_block_pos(context, exec, name).map(Target::Block)
 }
 
-fn entity_access(
+pub(crate) fn entity_access(
     context: &Context,
     exec: &mut Exec<'_>,
     name: &str,
@@ -75,7 +75,7 @@ fn entity_access(
         .map(Target::Entity)
 }
 
-fn storage_access(
+pub(crate) fn storage_access(
     context: &Context,
     exec: &mut Exec<'_>,
     name: &str,
@@ -87,8 +87,8 @@ fn storage_access(
 }
 
 /// `CommandStorage.keys()` as suggestions: the argument is announced as `ask_server`.
-fn storage_suggestions() -> plank_brigadier::SuggestionProvider<crate::game::commands::CommandSource>
-{
+pub(crate) fn storage_suggestions()
+-> plank_brigadier::SuggestionProvider<crate::game::commands::CommandSource> {
     super::admin_common::suggest_from(|data| data.storages.clone())
 }
 
@@ -392,7 +392,7 @@ fn manipulate(
         vec![context.argument::<Tag>("value")?.clone()]
     } else {
         let source = access(context, exec, "source")?;
-        let data = source.get_data(exec)?;
+        let data = source.get_data(exec.state())?;
         let path = || context.argument::<NbtPath>("sourcePath");
         match mode {
             SourceMode::Whole | SourceMode::StringWhole => vec![Tag::Compound(data)],
@@ -418,12 +418,12 @@ fn manipulate(
         _ => None,
     };
     let path = context.argument::<NbtPath>("targetPath")?.clone();
-    let mut data = target.get_data(exec)?;
+    let mut data = target.get_data(exec.state())?;
     let changed = op.apply(&path, &mut data, &source, index)?;
     if changed == 0 {
         return Err(no_change());
     }
-    target.set_data(exec, data)?;
+    target.set_data(exec.state(), data)?;
     exec.success(target.modified_success(), true);
     Ok(changed.into())
 }
@@ -431,7 +431,7 @@ fn manipulate(
 fn merge_data(context: &Context, exec: &mut Exec<'_>, access: Access) -> CommandOutcome {
     let target = access(context, exec, "target")?;
     let nbt = context.argument::<Compound>("nbt")?.clone();
-    let old = target.get_data(exec)?;
+    let old = target.get_data(exec.state())?;
     if is_too_deep(&Tag::Compound(nbt.clone()), 0) {
         return Err(too_deep());
     }
@@ -440,7 +440,7 @@ fn merge_data(context: &Context, exec: &mut Exec<'_>, access: Access) -> Command
     if old == result {
         return Err(no_change());
     }
-    target.set_data(exec, result)?;
+    target.set_data(exec.state(), result)?;
     exec.success(target.modified_success(), true);
     Ok(1.into())
 }
@@ -448,7 +448,7 @@ fn merge_data(context: &Context, exec: &mut Exec<'_>, access: Access) -> Command
 fn remove_data(context: &Context, exec: &mut Exec<'_>, access: Access) -> CommandOutcome {
     let target = access(context, exec, "target")?;
     let path = context.argument::<NbtPath>("path")?;
-    let data = target.get_data(exec)?;
+    let data = target.get_data(exec.state())?;
     let mut root = Tag::Compound(data);
     let count = path.remove(&mut root);
     let Tag::Compound(data) = root else {
@@ -457,7 +457,7 @@ fn remove_data(context: &Context, exec: &mut Exec<'_>, access: Access) -> Comman
     if count == 0 {
         return Err(no_change());
     }
-    target.set_data(exec, data)?;
+    target.set_data(exec.state(), data)?;
     exec.success(target.modified_success(), true);
     Ok(count.into())
 }
@@ -471,12 +471,12 @@ fn get_data(
     let target = access(context, exec, "target")?;
     let path = context.argument::<NbtPath>("path").ok().cloned();
     let Some(path) = path else {
-        let data = target.get_data(exec)?;
+        let data = target.get_data(exec.state())?;
         let message = target.query_success(&Tag::Compound(data));
         exec.success(message, false);
         return Ok(1.into());
     };
-    let data = target.get_data(exec)?;
+    let data = target.get_data(exec.state())?;
     let mut tags = path.get(&Tag::Compound(data))?;
     if tags.len() > 1 {
         return Err(command_error_key("commands.data.get.multiple", vec![]));
@@ -524,25 +524,32 @@ fn get_data(
 
 impl Target {
     /// `DataAccessor.getData`.
-    fn get_data(&self, exec: &mut Exec<'_>) -> Result<Compound, CommandSyntaxError> {
+    pub(crate) fn get_data(
+        &self,
+        state: &mut crate::game::ServerState,
+    ) -> Result<Compound, CommandSyntaxError> {
         match self {
             Self::Block(pos) => {
-                let world = exec.state().level_blocks();
+                let world = state.level_blocks();
                 world
                     .block_entity(*pos)
                     .map(|entity| entity.nbt.clone())
                     .ok_or_else(|| command_error_key("commands.data.block.invalid", vec![]))
             }
-            Self::Storage(id) => Ok(exec.state().command_storage().get(id)),
-            Self::Entity(target) => entity_data(exec, target),
+            Self::Storage(id) => Ok(state.command_storage().get(id)),
+            Self::Entity(target) => entity_data(state, target),
         }
     }
 
     /// `DataAccessor.setData`.
-    fn set_data(&self, exec: &mut Exec<'_>, data: Compound) -> Result<(), CommandSyntaxError> {
+    pub(crate) fn set_data(
+        &self,
+        state: &mut crate::game::ServerState,
+        data: Compound,
+    ) -> Result<(), CommandSyntaxError> {
         match self {
             Self::Block(pos) => {
-                let mut world = exec.state().level_blocks();
+                let mut world = state.level_blocks();
                 let entity = world
                     .block_entity_mut(*pos)
                     .ok_or_else(|| command_error_key("commands.data.block.invalid", vec![]))?;
@@ -551,10 +558,10 @@ impl Target {
                 Ok(())
             }
             Self::Storage(id) => {
-                exec.state().command_storage_mut().set(id, data);
+                state.command_storage_mut().set(id, data);
                 Ok(())
             }
-            Self::Entity(target) => set_entity_data(exec, target, data),
+            Self::Entity(target) => set_entity_data(state, target, data),
         }
     }
 
@@ -657,13 +664,13 @@ fn format_scale(scale: f64) -> String {
 
 /// The saved data of one entity (a player's document or the record's `saveWithoutId`).
 fn entity_data(
-    exec: &mut Exec<'_>,
+    state: &mut crate::game::ServerState,
     target: &SelectorTarget,
 ) -> Result<Compound, CommandSyntaxError> {
     match target {
-        SelectorTarget::Player(player) => Ok(player_data(exec, player.connection)),
+        SelectorTarget::Player(player) => Ok(player_data(state, player.connection)),
         SelectorTarget::Entity(view) => {
-            let world = exec.state().level_blocks();
+            let world = state.level_blocks();
             let entity = world
                 .context_ref()
                 .entities
@@ -678,8 +685,11 @@ fn entity_data(
     }
 }
 
-fn player_data(exec: &mut Exec<'_>, connection: plank_ports::ConnectionId) -> Compound {
-    let Some(player) = exec.state().players.get(&connection) else {
+fn player_data(
+    state: &mut crate::game::ServerState,
+    connection: plank_ports::ConnectionId,
+) -> Compound {
+    let Some(player) = state.players.get(&connection) else {
         return Compound::new();
     };
     let mut data = player
@@ -707,14 +717,14 @@ fn player_data(exec: &mut Exec<'_>, connection: plank_ports::ConnectionId) -> Co
 }
 
 fn set_entity_data(
-    exec: &mut Exec<'_>,
+    state: &mut crate::game::ServerState,
     target: &SelectorTarget,
     data: Compound,
 ) -> Result<(), CommandSyntaxError> {
     let SelectorTarget::Entity(view) = target else {
         return Err(command_error_key("commands.data.entity.invalid", vec![]));
     };
-    let mut world = exec.state().level_blocks();
+    let mut world = state.level_blocks();
     let store = &mut world.context().entities;
     let (id, uuid, type_id) = store
         .get(view.id)

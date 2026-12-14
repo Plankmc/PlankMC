@@ -234,6 +234,9 @@ fn the_tree_has_vanilla_s_redirects() {
             "align",
             "facing",
             "in",
+            "store",
+            "summon",
+            "on",
             "if",
             "unless"
         ]
@@ -243,7 +246,10 @@ fn the_tree_has_vanilla_s_redirects() {
             .children
             .iter()
             .find(|&&c| name(c) == wanted)
-            .unwrap()
+            .unwrap_or_else(|| {
+                let have: Vec<String> = node(parent).children.iter().map(|&c| name(c)).collect();
+                panic!("no child {wanted:?} of {:?}; has {have:?}", name(parent))
+            })
     };
     assert_eq!(
         node(child(execute, "run")).redirect,
@@ -258,7 +264,10 @@ fn the_tree_has_vanilla_s_redirects() {
         assert_eq!(node(leaf).redirect, Some(execute), "{path:?}");
         assert!(!node(leaf).executable);
     }
-    assert_eq!(children(child(execute, "positioned")), ["<pos>", "as"]);
+    assert_eq!(
+        children(child(execute, "positioned")),
+        ["<pos>", "over", "as"]
+    );
     assert_eq!(children(child(execute, "rotated")), ["<rot>", "as"]);
     let dimension = child(child(execute, "in"), "<dimension>");
     assert_eq!(node(dimension).redirect, Some(execute));
@@ -446,5 +455,184 @@ fn world_spawn_commands_work_in_every_level() {
     assert_eq!(
         (spawn.level, spawn.pos),
         (LevelId::OVERWORLD, BlockPos::new(2, 64, 2))
+    );
+}
+
+#[test]
+fn store_writes_command_results() {
+    let mut levels = levels();
+    levels.rcon("scoreboard objectives add points dummy");
+    levels.rcon("execute store result score Alex points run setblock 3 64 3 minecraft:stone");
+    assert_eq!(
+        levels
+            .state
+            .scoreboard
+            .board
+            .score("points", "Alex")
+            .unwrap()
+            .value,
+        1
+    );
+    // A failing command reports (false, 0).
+    levels.rcon("execute store success score Alex points run data get storage test:missing x");
+    assert_eq!(
+        levels
+            .state
+            .scoreboard
+            .board
+            .score("points", "Alex")
+            .unwrap()
+            .value,
+        0
+    );
+}
+
+#[test]
+fn the_store_branches_redirect_to_execute() {
+    let registry = CommandRegistry::vanilla();
+    let dispatcher = registry.dispatcher();
+    for (target, kind) in [
+        ("storage", "int"),
+        ("storage", "double"),
+        ("block", "byte"),
+        ("entity", "float"),
+    ] {
+        let path = [
+            "execute", "store", "result", target, "target", "path", kind, "scale",
+        ];
+        let node = dispatcher
+            .find_node(path)
+            .unwrap_or_else(|| panic!("missing {path:?}"));
+        let node = dispatcher.tree().node(node);
+        assert!(node.redirect().is_some(), "{path:?} does not redirect");
+    }
+}
+
+#[test]
+fn store_writes_data_and_bossbars() {
+    let mut levels = levels();
+    let answer = levels.rcon(
+        "execute store result storage test:one value double 0.5 run setblock 6 64 6 minecraft:stone",
+    );
+    let storage = levels
+        .state
+        .command_storage()
+        .get(&plank_types::Identifier::parse("test:one").unwrap());
+    assert_eq!(
+        storage.get("value"),
+        Some(&plank_nbt::Tag::Double(0.5)),
+        "{answer}"
+    );
+    levels.rcon("setblock 0 -59 0 chest");
+    levels.rcon(
+        "execute store result block 0 -59 0 CustomName int 3 run setblock 5 64 5 minecraft:stone",
+    );
+    let answer = levels.rcon("data get block 0 -59 0 CustomName");
+    assert!(answer.contains('3'), "{answer}");
+    levels.rcon("bossbar add test:bar Test");
+    levels.rcon("execute store result bossbar test:bar value run setblock 7 64 7 minecraft:stone");
+    assert_eq!(
+        levels.state.custom_bossbars.get("test:bar").unwrap().value,
+        1
+    );
+    levels.rcon("execute store success bossbar test:bar max run setblock 8 64 8 minecraft:stone");
+    assert_eq!(levels.state.custom_bossbars.get("test:bar").unwrap().max, 1);
+}
+
+#[test]
+fn positioned_over_uses_the_heightmap() {
+    let mut levels = levels();
+    // Empty chunks: the first free block is the world bottom.
+    levels.rcon(
+        "execute positioned 8 100 8 positioned over motion_blocking run setblock ~ ~ ~ minecraft:stone",
+    );
+    assert_eq!(
+        levels.block_in(LevelId::OVERWORLD, BlockPos::new(8, -64, 8)),
+        stone()
+    );
+    // A block raises the column's height.
+    levels.rcon("setblock 8 -60 8 minecraft:stone");
+    levels.rcon(
+        "execute positioned 8 100 8 positioned over motion_blocking run setblock ~ ~ ~ minecraft:stone",
+    );
+    assert_eq!(
+        levels.block_in(LevelId::OVERWORLD, BlockPos::new(8, -59, 8)),
+        stone()
+    );
+}
+
+#[test]
+fn summon_continues_as_the_new_entity() {
+    let mut levels = levels();
+    let before = levels.state.block_changes.context.entities.iter().count();
+    levels.rcon("execute summon minecraft:pig run setblock 4 64 4 minecraft:stone");
+    let after = levels.state.block_changes.context.entities.iter().count();
+    assert_eq!(after, before + 1);
+    assert_eq!(
+        levels.block_in(LevelId::OVERWORLD, BlockPos::new(4, 64, 4)),
+        stone()
+    );
+}
+
+#[test]
+fn if_and_unless_conditions() {
+    let mut levels = levels();
+    levels.rcon("setblock 2 64 2 minecraft:stone");
+    levels.rcon("execute if block 2 64 2 minecraft:stone run setblock 3 64 3 minecraft:stone");
+    assert_eq!(
+        levels.block_in(LevelId::OVERWORLD, BlockPos::new(3, 64, 3)),
+        stone()
+    );
+    levels.rcon("execute if block 2 64 2 minecraft:dirt run setblock 4 64 4 minecraft:stone");
+    assert_ne!(
+        levels.block_in(LevelId::OVERWORLD, BlockPos::new(4, 64, 4)),
+        stone()
+    );
+    levels.rcon("execute unless block 2 64 2 minecraft:dirt run setblock 5 64 5 minecraft:stone");
+    assert_eq!(
+        levels.block_in(LevelId::OVERWORLD, BlockPos::new(5, 64, 5)),
+        stone()
+    );
+    levels.rcon("execute if loaded 0 64 0 run setblock 7 64 7 minecraft:stone");
+    assert_eq!(
+        levels.block_in(LevelId::OVERWORLD, BlockPos::new(7, 64, 7)),
+        stone()
+    );
+    levels.rcon(
+        "execute in minecraft:the_nether if dimension minecraft:the_nether run setblock 8 64 8 minecraft:stone",
+    );
+    assert_eq!(
+        levels.block_in(LevelId::NETHER, BlockPos::new(8, 64, 8)),
+        stone()
+    );
+    levels.rcon("data merge storage test:cond {x:1}");
+    levels.rcon("execute if data storage test:cond x run setblock 9 64 9 minecraft:stone");
+    assert_eq!(
+        levels.block_in(LevelId::OVERWORLD, BlockPos::new(9, 64, 9)),
+        stone()
+    );
+    // Empty chunks hold biome id 0, minecraft:badlands.
+    levels.rcon("execute if biome 0 64 0 minecraft:badlands run setblock 10 64 10 minecraft:stone");
+    assert_eq!(
+        levels.block_in(LevelId::OVERWORLD, BlockPos::new(10, 64, 10)),
+        stone()
+    );
+}
+
+#[test]
+fn if_blocks_compares_regions() {
+    let mut levels = levels();
+    levels.rcon("fill 0 64 0 1 64 1 minecraft:stone");
+    levels.rcon("fill 10 64 10 11 64 11 minecraft:stone");
+    levels.rcon("execute if blocks 0 64 0 1 64 1 10 64 10 all run setblock 5 64 5 minecraft:stone");
+    assert_eq!(
+        levels.block_in(LevelId::OVERWORLD, BlockPos::new(5, 64, 5)),
+        stone()
+    );
+    levels.rcon("setblock 11 64 11 minecraft:dirt");
+    levels.rcon("execute if blocks 0 64 0 1 64 1 10 64 10 all run setblock 6 64 6 minecraft:stone");
+    assert_ne!(
+        levels.block_in(LevelId::OVERWORLD, BlockPos::new(6, 64, 6)),
+        stone()
     );
 }
