@@ -1201,6 +1201,7 @@ mod tests {
 
     #[test]
     fn template_villager_loses_old_keys_and_gains_the_current_ones() {
+        plank_mojang::testing::install_templates().expect("official server jar");
         let nbt = Compound::new()
             .with("id", "minecraft:villager")
             .with("UUID", vec![1, 2, 3, 4])
@@ -1239,6 +1240,7 @@ mod tests {
 
     #[test]
     fn attributes_follow_the_server_order() {
+        plank_mojang::testing::install_templates().expect("official server jar");
         let attribute = |id: &str| Tag::Compound(Compound::new().with("base", 0.0).with("id", id));
         let nbt = Compound::new().with("id", "minecraft:pig").with(
             "attributes",
@@ -1270,6 +1272,7 @@ mod tests {
 
     #[test]
     fn sheep_colours_follow_the_weights() {
+        plank_mojang::testing::install_templates().expect("official server jar");
         let mut random = Random::legacy(1);
         let mut white = 0;
         for _ in 0..1000 {
@@ -1325,6 +1328,7 @@ mod tests {
 
     #[test]
     fn m11b_new_region_carries_a_new_worlds_generation_facts() {
+        plank_mojang::testing::install_templates().expect("official server jar");
         with_region(
             |_| {},
             |level| {
@@ -1350,6 +1354,7 @@ mod tests {
     #[test]
     fn m11b_structure_mobs_read_the_generators_facts() {
         use plank_game::world::BlockWorld as _;
+        plank_mojang::testing::install_templates().expect("official server jar");
 
         with_region(
             |facts| {
@@ -1384,6 +1389,7 @@ mod tests {
 
     #[test]
     fn m11b_cats_outside_black_cat_structures_follow_the_moon() {
+        plank_mojang::testing::install_templates().expect("official server jar");
         let mut black = [0, 0];
         for (index, moon) in [0.75f32, 1.0].into_iter().enumerate() {
             with_region(
@@ -1406,6 +1412,7 @@ mod tests {
 
     #[test]
     fn m11b_zombie_generation_rolls_use_the_actual_difficulty() {
+        plank_mojang::testing::install_templates().expect("official server jar");
         let multiplier = 0.875f32;
         let mut loot = 0;
         let mut armoured = 0;
@@ -1443,6 +1450,7 @@ mod tests {
     /// when it mounted (baby, before the door and equipment rolls).
     #[test]
     fn m11b_generated_baby_zombie_rides_a_new_jockey_chicken() {
+        plank_mojang::testing::install_templates().expect("official server jar");
         let mut found = 0;
         with_region(late_hard, |level| {
             for seed in seeds(20_000) {
@@ -1475,6 +1483,7 @@ mod tests {
 
     #[test]
     fn m11b_armour_by_difficulty_draws_like_the_runtime() {
+        plank_mojang::testing::install_templates().expect("official server jar");
         // Multiplier 0: one draw, nothing worn.
         let mut random = Random::legacy(5);
         let mut nbt = Compound::new();
@@ -1523,6 +1532,7 @@ mod tests {
 
     #[test]
     fn m11b_enchantment_rolls_draw_per_filled_slot() {
+        plank_mojang::testing::install_templates().expect("official server jar");
         let mut nbt = Compound::new();
         set_equipment(&mut nbt, "mainhand", "minecraft:iron_axe");
         set_equipment(&mut nbt, "legs", "minecraft:iron_leggings");
@@ -1536,6 +1546,7 @@ mod tests {
 
     #[test]
     fn m11b_vindicator_axe_roll_uses_the_actual_difficulty() {
+        plank_mojang::testing::install_templates().expect("official server jar");
         let hard = DifficultyInstance::new(3, 1_600_000, 0, 1.0);
         let easy = DifficultyInstance::new(1, 0, 0, 1.0);
         let (mut hits, mut expected) = (0, 0);
@@ -1570,6 +1581,7 @@ mod tests {
         use plank_game::entity::EntityKind;
         use plank_game::entity::nbt::{Decoded, decode};
         use plank_items::components::equippable::EquipmentSlot;
+        plank_mojang::testing::install_templates().expect("official server jar");
 
         with_region(late_hard, |level| {
             // A dressed, loot-picking zombie: a supported kind becomes an ordinary record
@@ -1612,6 +1624,7 @@ mod tests {
 
     #[test]
     fn m11c1_structure_piglin_skips_the_spawn_rolls_and_draws_its_own() {
+        plank_mojang::testing::install_templates().expect("official server jar");
         with_region(late_hard, |level| {
             let (mut dressed, mut plain) = (false, false);
             for seed in seeds(60) {
@@ -1646,6 +1659,7 @@ mod tests {
 
     #[test]
     fn m11c1_structure_baby_piglin_wears_no_armour_roll() {
+        plank_mojang::testing::install_templates().expect("official server jar");
         with_region(late_hard, |level| {
             *level.region_random() = Random::legacy(5);
             let mut nbt = fresh("minecraft:piglin", (0.5, 64.0, 0.5), true);
@@ -1660,6 +1674,7 @@ mod tests {
 
     #[test]
     fn m11c1_structure_brute_gets_its_home_and_axe_with_only_the_mob_draws() {
+        plank_mojang::testing::install_templates().expect("official server jar");
         with_region(late_hard, |level| {
             let brute = mob(level, "minecraft:piglin_brute", 3, Place::Elsewhere);
             let mut replay = Random::legacy(3);
@@ -1683,6 +1698,7 @@ mod tests {
 
     #[test]
     fn m11c1_structure_hoglin_rolls_a_baby_one_time_in_five() {
+        plank_mojang::testing::install_templates().expect("official server jar");
         with_region(late_hard, |level| {
             let mut babies = 0;
             for seed in seeds(200) {
@@ -1700,6 +1716,7 @@ mod tests {
 
     #[test]
     fn m11c1_structure_pillager_holds_a_crossbow_and_draws_its_enchantment_rolls() {
+        plank_mojang::testing::install_templates().expect("official server jar");
         with_region(late_hard, |level| {
             let pillager = mob(level, "minecraft:pillager", 11, Place::Elsewhere);
             let mut replay = Random::legacy(11);
@@ -1719,6 +1736,7 @@ mod tests {
     #[test]
     fn m11c1_generated_structure_mobs_decode_as_records_and_keep_their_keys() {
         use plank_game::entity::nbt::{Decoded, decode, encode};
+        plank_mojang::testing::install_templates().expect("official server jar");
 
         with_region(late_hard, |level| {
             for id in [

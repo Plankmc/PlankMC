@@ -395,6 +395,7 @@ mod tests {
 
     #[test]
     fn positional_seed_is_java_mth_get_seed() {
+        plank_mojang::testing::install_templates().expect("official server jar");
         // Hand-checked against `Mth.getSeed` for a few columns (computed with a JDK).
         assert_eq!(positional_seed(0, 0, 0), 0);
         assert_eq!(positional_seed(1, 2, 3), positional_seed(1, 2, 3));
@@ -403,6 +404,7 @@ mod tests {
 
     #[test]
     fn string_hash_is_java_string_hash_code() {
+        plank_mojang::testing::install_templates().expect("official server jar");
         // `"".hashCode()` and a couple of well-known values.
         assert_eq!(string_hash(""), 0);
         assert_eq!(string_hash("a"), 97);
@@ -412,6 +414,7 @@ mod tests {
 
     #[test]
     fn xoroshiro_sequences_match_plank_game() {
+        plank_mojang::testing::install_templates().expect("official server jar");
         let mut random = Random::xoroshiro(0);
         let mut reference = Xoroshiro::new(0);
         for _ in 0..5 {
@@ -422,6 +425,7 @@ mod tests {
 
     #[test]
     fn legacy_sequences_match_plank_game() {
+        plank_mojang::testing::install_templates().expect("official server jar");
         let mut random = Random::legacy(0);
         let mut reference = LegacyRandom::new(0);
         for _ in 0..5 {
@@ -431,6 +435,7 @@ mod tests {
 
     #[test]
     fn positional_factories_are_deterministic() {
+        plank_mojang::testing::install_templates().expect("official server jar");
         let mut random = Random::xoroshiro(1_234_567);
         let factory = random.fork_positional();
         let a = factory.at(0, 0, 0);

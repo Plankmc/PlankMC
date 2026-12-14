@@ -39,6 +39,7 @@ fn evict(generator: &OverworldGenerator, near: ChunkPos, count: i32) {
 
 #[test]
 fn a_chunk_asked_for_again_after_leaving_the_cache_is_the_same_chunk() {
+    plank_mojang::testing::install_templates().expect("official server jar");
     let dimension = overworld();
     // A chunk next to the play-test spawn, found by the spawn search first.
     let pos = ChunkPos::new(-16, 4);
@@ -57,6 +58,7 @@ fn a_chunk_asked_for_again_after_leaving_the_cache_is_the_same_chunk() {
 
 #[test]
 fn a_dropped_chunk_read_by_a_later_decoration_still_comes_back_whole() {
+    plank_mojang::testing::install_templates().expect("official server jar");
     let dimension = overworld();
     let pos = ChunkPos::new(0, 0);
     let generator = OverworldGenerator::new(SEED)
@@ -78,6 +80,7 @@ fn a_dropped_chunk_read_by_a_later_decoration_still_comes_back_whole() {
 /// apart on several threads of one generator are the chunks a generator makes for each alone.
 #[test]
 fn far_apart_chunks_generated_on_several_threads_match_one_at_a_time() {
+    plank_mojang::testing::install_templates().expect("official server jar");
     let dimension = overworld();
     let groups = [
         [ChunkPos::new(0, 0), ChunkPos::new(1, 0)],

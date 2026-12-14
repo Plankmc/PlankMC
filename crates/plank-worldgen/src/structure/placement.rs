@@ -210,6 +210,7 @@ mod tests {
 
     #[test]
     fn potential_chunk_stays_inside_its_region() {
+        plank_mojang::testing::install_templates().expect("official server jar");
         for (x, z) in [(0, 0), (-1, -1), (33, -34), (-100, 77)] {
             let chunk = potential_structure_chunk(42, 34, 8, SpreadType::Linear, 10_387_312, x, z);
             assert_eq!(chunk.x.div_euclid(34), x.div_euclid(34));
@@ -221,6 +222,7 @@ mod tests {
     #[test]
     #[allow(clippy::manual_midpoint)]
     fn potential_chunk_matches_the_region_random() {
+        plank_mojang::testing::install_templates().expect("official server jar");
         let seed = 1234;
         let mut random = large_feature_random_with_salt(seed, -1, 2, 10_387_313);
         let x = (random.next_int_bounded(27) + random.next_int_bounded(27)) / 2;
@@ -233,6 +235,7 @@ mod tests {
 
     #[test]
     fn legacy_type_1_keeps_one_in_five() {
+        plank_mojang::testing::install_templates().expect("official server jar");
         let kept = (0..4096)
             .filter(|i| {
                 frequency_reduction_keeps(

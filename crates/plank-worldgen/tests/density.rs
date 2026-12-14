@@ -21,6 +21,7 @@ const SETTINGS: &[&str] = &[
 
 #[test]
 fn every_vanilla_noise_setting_compiles() {
+    plank_mojang::testing::install_templates().expect("official server jar");
     for id in SETTINGS {
         let compiler = DensityCompiler::new(1_234_567);
         compiler
@@ -31,6 +32,7 @@ fn every_vanilla_noise_setting_compiles() {
 
 #[test]
 fn compiler_resolves_the_complete_extracted_graph() {
+    plank_mojang::testing::install_templates().expect("official server jar");
     let compiler = DensityCompiler::new(0);
     assert_eq!(compiler.density_function_count(), 55);
     assert_eq!(compiler.noise_count(), 64);
@@ -38,6 +40,7 @@ fn compiler_resolves_the_complete_extracted_graph() {
 
 #[test]
 fn overworld_router_exposes_base_terrain_inputs() {
+    plank_mojang::testing::install_templates().expect("official server jar");
     let settings = DensityCompiler::new(1_234_567)
         .compile_settings("minecraft:overworld")
         .unwrap();
@@ -60,6 +63,7 @@ fn overworld_router_exposes_base_terrain_inputs() {
 
 #[test]
 fn noise_chunk_interpolation_preserves_cell_corners() {
+    plank_mojang::testing::install_templates().expect("official server jar");
     let settings = DensityCompiler::new(1_234_567)
         .compile_settings("minecraft:overworld")
         .unwrap();
@@ -76,6 +80,7 @@ fn noise_chunk_interpolation_preserves_cell_corners() {
 
 #[test]
 fn noise_generator_fills_persistent_base_terrain() {
+    plank_mojang::testing::install_templates().expect("official server jar");
     let overworld = dimension_type("minecraft:overworld").unwrap();
     let generator = NoiseGenerator::new(1_234_567, "minecraft:overworld").unwrap();
     assert!(generator.persistent());
@@ -110,6 +115,7 @@ fn noise_generator_fills_persistent_base_terrain() {
 
 #[test]
 fn overworld_router_matches_vanilla_26_3() {
+    plank_mojang::testing::install_templates().expect("official server jar");
     let cases = [
         (0, 0, -64, 0, 1025083178, 1109393408),
         (0, 0, 0, 0, 1042347724, 1109393408),
@@ -177,6 +183,7 @@ fn overworld_router_matches_vanilla_26_3() {
 #[test]
 #[allow(clippy::too_many_lines, reason = "one table of oracle cases")]
 fn overworld_aquifer_chunks_match_vanilla_26_3() {
+    plank_mojang::testing::install_templates().expect("official server jar");
     let cases = [
         (
             0,

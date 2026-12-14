@@ -13,6 +13,7 @@ use std::sync::Arc;
 
 #[test]
 fn climate_parameters_quantize_and_measure_like_vanilla() {
+    plank_mojang::testing::install_templates().expect("official server jar");
     assert_eq!(quantize_coord(0.0), 0);
     assert_eq!(quantize_coord(1.0), 10_000);
     assert_eq!(quantize_coord(-0.2225), -2_225);
@@ -25,6 +26,7 @@ fn climate_parameters_quantize_and_measure_like_vanilla() {
 
 #[test]
 fn climate_search_uses_all_dimensions_and_keeps_first_tie() {
+    plank_mojang::testing::install_templates().expect("official server jar");
     let zero = Parameter::point(0.0);
     let first = ParameterPoint::new(Parameter::point(-0.5), zero, zero, zero, zero, zero, 0.0);
     let second = ParameterPoint::new(Parameter::point(0.5), zero, zero, zero, zero, zero, 0.0);
@@ -53,6 +55,7 @@ fn climate_search_uses_all_dimensions_and_keeps_first_tie() {
 
 #[test]
 fn vanilla_multi_noise_presets_match_fixed_targets() {
+    plank_mojang::testing::install_templates().expect("official server jar");
     let overworld = MultiNoiseBiomeSource::from_preset("minecraft:overworld").unwrap();
     let nether = MultiNoiseBiomeSource::from_preset("minecraft:nether").unwrap();
     assert_eq!(overworld.parameter_count(), 7_594);
@@ -96,6 +99,7 @@ fn vanilla_multi_noise_presets_match_fixed_targets() {
 
 #[test]
 fn overworld_chunk_biome_cells_match_vanilla_26_3() {
+    plank_mojang::testing::install_templates().expect("official server jar");
     let cases = [
         (0, 5, 5, (-6_506_029_636_692_152_155i64).cast_unsigned()),
         (0, 15, 5, (-1_120_927_236_940_299_035i64).cast_unsigned()),
@@ -163,6 +167,7 @@ fn overworld_chunk_biome_cells_match_vanilla_26_3() {
 
 #[test]
 fn climate_search_previous_result_is_isolated_per_thread() {
+    plank_mojang::testing::install_templates().expect("official server jar");
     let source = Arc::new(MultiNoiseBiomeSource::from_preset("minecraft:overworld").unwrap());
     let frozen = Arc::clone(&source);
     std::thread::spawn(move || {
@@ -189,6 +194,7 @@ fn climate_search_previous_result_is_isolated_per_thread() {
 /// (including the Y-dependent depth) at negative, far and ordinary columns.
 #[test]
 fn the_column_climate_sampler_matches_the_point_sampler() {
+    plank_mojang::testing::install_templates().expect("official server jar");
     let settings_ids = [
         "minecraft:overworld",
         "minecraft:large_biomes",

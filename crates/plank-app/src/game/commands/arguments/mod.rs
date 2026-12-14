@@ -329,6 +329,7 @@ mod tests {
 
     #[test]
     fn messages_render_in_english() {
+        plank_mojang::testing::install_lang().expect("official server jar");
         let message = translatable_message("argument.entity.options.unknown", &[text_arg("foo")]);
         assert_eq!(message.string(), "Unknown option 'foo'");
         let component = message.downcast_ref::<ComponentMessage>().unwrap();

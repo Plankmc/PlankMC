@@ -89,6 +89,7 @@ fn assert_bounded(random: &mut Random, bound: i32, expected: i32) {
 
 #[test]
 fn xoroshiro_sequences_match_vanilla() {
+    plank_mojang::testing::install_templates().expect("official server jar");
     let cases = [
         (
             0i64,
@@ -171,6 +172,7 @@ fn xoroshiro_sequences_match_vanilla() {
 
 #[test]
 fn legacy_sequences_match_vanilla() {
+    plank_mojang::testing::install_templates().expect("official server jar");
     let cases = [
         (
             0i64,
@@ -259,6 +261,7 @@ fn legacy_sequences_match_vanilla() {
 
 #[test]
 fn xoroshiro_positional_factory_matches_vanilla() {
+    plank_mojang::testing::install_templates().expect("official server jar");
     let mut random = Random::xoroshiro(1_234_567);
     let factory = random.fork_positional();
 
@@ -300,6 +303,7 @@ fn xoroshiro_positional_factory_matches_vanilla() {
 
 #[test]
 fn legacy_positional_factory_matches_vanilla() {
+    plank_mojang::testing::install_templates().expect("official server jar");
     let mut random = Random::legacy(1_234_567);
     let factory = random.fork_positional();
 
@@ -349,6 +353,7 @@ fn sample3(noise: &dyn Noise) -> Vec<i32> {
 
 #[test]
 fn perlin_matches_vanilla() {
+    plank_mojang::testing::install_templates().expect("official server jar");
     let mut random = Random::xoroshiro(1_234_567);
     let noise = PerlinNoise::new(&mut random);
     assert_eq!(
@@ -382,6 +387,7 @@ fn perlin_matches_vanilla() {
 
 #[test]
 fn simplex_matches_vanilla() {
+    plank_mojang::testing::install_templates().expect("official server jar");
     let mut random = Random::xoroshiro(1_234_567);
     let noise = SimplexNoise::new(&mut random, false);
     let get2: Vec<i32> = COORDS2
@@ -469,6 +475,7 @@ fn simplex_matches_vanilla() {
 
 #[test]
 fn normal_noise_matches_vanilla() {
+    plank_mojang::testing::install_templates().expect("official server jar");
     let mut random = Random::xoroshiro(1_234_567);
     let noise = NormalNoise::create_parity(-7, &[1.0, 1.0, 1.0]).create(&mut random);
     assert_eq!(
@@ -532,6 +539,7 @@ fn normal_noise_matches_vanilla() {
 
 #[test]
 fn blended_noise_matches_vanilla() {
+    plank_mojang::testing::install_templates().expect("official server jar");
     let settings = [
         (0.25, 0.125, 80.0, 160.0, 8.0),
         (0.25, 0.375, 80.0, 60.0, 8.0),

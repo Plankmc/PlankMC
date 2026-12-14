@@ -32,6 +32,7 @@ plank-brigadier = { path = "crates/plank-brigadier" }
 plank-userfiles = { path = "crates/plank-userfiles" }
 plank-items = { path = "crates/plank-items" }
 plank-game = { path = "crates/plank-game" }
+plank-mojang = { path = "crates/plank-mojang" }
 
 # --- runtime -----------------------------------------------------------------
 tokio = { version = "1.54", default-features = false }

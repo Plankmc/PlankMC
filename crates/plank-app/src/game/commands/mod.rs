@@ -764,6 +764,7 @@ mod tests {
 
     #[test]
     fn unknown_command_context() {
+        plank_mojang::testing::install_lang().expect("official server jar");
         assert_eq!(
             unknown_command_text("foo bar", 0),
             "Unknown or incomplete command. See below for error\nfoo bar<--[HERE]"

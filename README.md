@@ -59,6 +59,20 @@ cargo run --release -p plank-server
 
 Then add `localhost:25565` to the server list of a Minecraft 26.3 client.
 
+## First start
+
+The first start downloads Minecraft's official server jar (about 60 MB) from Mojang into
+`cache/mojang_<version>.jar` next to the server, verifies its SHA-1 against the checksum pinned
+for the release, and reads the two things Plank may not redistribute from it: the English
+translations and the structure templates. The jar is Mojang's content and is not part of
+Plank; using it is subject to the [Minecraft EULA](https://www.minecraft.net/eula).
+
+To run offline (or air-gapped), copy a verified server jar to
+`cache/mojang_<version>.jar` before starting; Plank checks its SHA-1 and needs no network. If
+the jar is missing and cannot be downloaded, startup stops before the world opens with a message
+naming the expected checksum and the path the jar belongs at. `server.jar` downloads are logged
+once, with their URL.
+
 ## Releasing
 
 The release checklist is in [docs/testing.md](docs/testing.md#release-checklist). The

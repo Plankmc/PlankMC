@@ -57,6 +57,7 @@ tempfile.workspace = true
 plank-anvil.workspace = true
 plank-ports.workspace = true
 plank-worldgen.workspace = true
+plank-mojang.workspace = true
 
 [dev-dependencies]
 # The vanilla leg of `tests/differential_save.rs` downloads the official server jar from

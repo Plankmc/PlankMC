@@ -164,6 +164,7 @@ mod tests {
 
     #[test]
     fn the_grid_is_190_by_189() {
+        plank_mojang::testing::install_templates().expect("official server jar");
         assert_eq!(STATE_COUNT, 35_723);
         assert_eq!(DebugGenerator::grid_width(), 190);
         assert_eq!(DebugGenerator::grid_height(), 189);
@@ -171,6 +172,7 @@ mod tests {
 
     #[test]
     fn states_sit_on_odd_positive_columns_in_state_order() {
+        plank_mojang::testing::install_templates().expect("official server jar");
         // Cell (x / 2, z / 2) holds state x / 2 * width + z / 2.
         assert_eq!(DebugGenerator::state_at(1, 1), 0);
         assert_eq!(DebugGenerator::state_at(1, 3), 1);
@@ -185,6 +187,7 @@ mod tests {
 
     #[test]
     fn the_grid_ends_at_the_last_state_or_the_edge() {
+        plank_mojang::testing::install_templates().expect("official server jar");
         // The last state is 35722 = 188 * 190 + 2: cell (188, 2) is world (377, 5).
         assert_eq!(DebugGenerator::state_at(377, 5), 35_722);
         // Cell (188, 3) would be state 35723, past the end.
@@ -196,6 +199,7 @@ mod tests {
 
     #[test]
     fn grid_cells_with_a_block_entity_get_a_fresh_one() {
+        plank_mojang::testing::install_templates().expect("official server jar");
         let dimension = dimension_type("minecraft:overworld").unwrap();
         let generator = DebugGenerator::new().unlit();
         // Paper's chunk (2, 0) holds block entities at x 11 (world x 43).
@@ -234,6 +238,7 @@ mod tests {
 
     #[test]
     fn generated_chunks_hold_the_barrier_floor_and_the_grid() {
+        plank_mojang::testing::install_templates().expect("official server jar");
         let dimension = dimension_type("minecraft:overworld").unwrap();
         let barrier = blocks::default_state("minecraft:barrier").unwrap();
         let generator = DebugGenerator::new().unlit();
@@ -260,6 +265,7 @@ mod tests {
 
     #[test]
     fn the_first_states_follow_the_block_registry() {
+        plank_mojang::testing::install_templates().expect("official server jar");
         assert_eq!(blocks::BLOCKS[0].name, "minecraft:air");
         assert_eq!(blocks::BLOCKS[1].name, "minecraft:stone");
         let stone = blocks::block_of_state(DebugGenerator::state_at(1, 3)).unwrap();
@@ -268,6 +274,7 @@ mod tests {
 
     #[test]
     fn a_debug_level_reads_barrier_grid_and_air() {
+        plank_mojang::testing::install_templates().expect("official server jar");
         let barrier = blocks::default_state("minecraft:barrier").unwrap();
         assert_eq!(DebugGenerator::block_at(-40, BARRIER_Y, 900), barrier);
         assert_eq!(
@@ -283,6 +290,7 @@ mod tests {
 
     #[test]
     fn spawn_and_flags() {
+        plank_mojang::testing::install_templates().expect("official server jar");
         let dimension = dimension_type("minecraft:overworld").unwrap();
         let generator = DebugGenerator::new();
         assert_eq!(generator.spawn_height(dimension), 80);

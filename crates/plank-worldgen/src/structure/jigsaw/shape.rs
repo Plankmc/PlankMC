@@ -73,6 +73,7 @@ mod tests {
 
     #[test]
     fn fits_inside_and_outside_cuts() {
+        plank_mojang::testing::install_templates().expect("official server jar");
         let mut space = FreeSpace::new((0, 0, 0), (10, 10, 10));
         assert!(space.fits(&BoundingBox::new(0, 0, 0, 9, 9, 9)));
         assert!(!space.fits(&BoundingBox::new(0, 0, 0, 10, 9, 9)));
@@ -85,6 +86,7 @@ mod tests {
 
     #[test]
     fn an_empty_outer_box_holds_nothing() {
+        plank_mojang::testing::install_templates().expect("official server jar");
         let space = FreeSpace::new((0, 5, 0), (10, 5, 10));
         assert!(!space.fits(&BoundingBox::new(1, 5, 1, 1, 5, 1)));
     }

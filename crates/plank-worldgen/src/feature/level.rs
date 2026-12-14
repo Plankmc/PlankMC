@@ -846,6 +846,7 @@ mod tests {
 
     #[test]
     fn fresh_entities_go_to_the_chunk_of_their_floored_position() {
+        plank_mojang::testing::install_templates().expect("official server jar");
         let dimension = plank_data::dimension::dimension_type("minecraft:overworld").unwrap();
         let mut chunks = FxHashMap::default();
         for pos in [ChunkPos::new(0, 0), ChunkPos::new(-1, 0)] {
@@ -877,6 +878,7 @@ mod tests {
     #[test]
     fn m11b_region_reads_the_published_generation_facts() {
         use plank_game::world::BlockWorld;
+        plank_mojang::testing::install_templates().expect("official server jar");
 
         let dimension = plank_data::dimension::dimension_type("minecraft:overworld").unwrap();
         let mut chunks = FxHashMap::default();

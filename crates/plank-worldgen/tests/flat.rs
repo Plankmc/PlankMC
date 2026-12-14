@@ -164,6 +164,7 @@ const STARTS: &[(&str, i64, &str, i32, i32, &str)] = &[
 
 #[test]
 fn starts_match_the_oracle() {
+    plank_mojang::testing::install_templates().expect("official server jar");
     for &(case, seed, id, x, z, expected) in STARTS {
         let generator = generator(case, seed);
         let world = generator.world().unwrap();
@@ -194,6 +195,7 @@ fn starts_match_the_oracle() {
 /// fixed biome source picks a random block of each search square.
 #[test]
 fn stronghold_rings_are_seeded_with_zero() {
+    plank_mojang::testing::install_templates().expect("official server jar");
     let expected = [(-19, -108), (127, 49), (-95, 73), (-81, -342), (218, -206)];
     for seed in [0, 1_234_567] {
         let generator = generator("classic", seed);
@@ -461,6 +463,7 @@ const HEIGHTMAPS: [HeightmapKind; 6] = [
 
 #[test]
 fn decorated_chunks_match_the_oracle() {
+    plank_mojang::testing::install_templates().expect("official server jar");
     let mut failures = Vec::new();
     for case in BLOCKS {
         let generator = generator(case.case, case.seed);
@@ -518,6 +521,7 @@ fn decorated_chunks_match_the_oracle() {
 /// oracle's centre chunk and `structures` compound for a first request.
 #[test]
 fn generated_chunks_carry_the_decoration_and_structures() {
+    plank_mojang::testing::install_templates().expect("official server jar");
     let generator = generator("nether", 0).unlit();
     let dimension = dimension_type("minecraft:the_nether").unwrap();
     assert!(generator.offload());
@@ -536,6 +540,7 @@ fn generated_chunks_carry_the_decoration_and_structures() {
 /// with structures off generate their layers only, as before.
 #[test]
 fn levels_without_decoration_keep_the_plain_layers() {
+    plank_mojang::testing::install_templates().expect("official server jar");
     assert!(generator("end", 0).world().is_none());
     let (settings, _) = flat_case("classic");
     let off = FlatSettings {

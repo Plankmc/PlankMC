@@ -53,8 +53,14 @@ file says so in its header.
 
 `data/<version>/` contains facts (block states, registry entries, tags, packet ids, dimension
 type parameters) produced by the data generator built into the Minecraft server. No Minecraft
-code or assets are included. Minecraft is a trademark of Mojang Studios / Microsoft; Plank is
-not affiliated with them.
+code or assets are included.
+
+Mojang's creative content is **not** redistributed: the English translations
+(`assets/minecraft/lang/en_us.json`) and the structure templates (`data/minecraft/structure/`)
+are read at runtime from the official Minecraft server jar, which the server downloads from
+Mojang at first start (see the README's "First start"). The repository holds neither the jar nor
+any content extracted from those two sources. Minecraft is a trademark of Mojang Studios /
+Microsoft; Plank is not affiliated with them.
 
 ## Dependencies
 

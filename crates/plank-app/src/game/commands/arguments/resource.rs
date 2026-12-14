@@ -642,6 +642,7 @@ mod tests {
 
     #[test]
     fn dimensions_resolve_against_loaded_levels() {
+        plank_mojang::testing::install_lang().expect("official server jar");
         let parsed = value::<DimensionId, _>(&DimensionArgument, "the_nether");
         let world = TestWorld::default();
         let error = parsed.resolve(&world).unwrap_err();

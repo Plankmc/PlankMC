@@ -198,6 +198,7 @@ mod tests {
     /// Starts pinned from the official jar's `starts` mode (seed 0).
     #[test]
     fn starts_match_the_oracle() {
+        plank_mojang::testing::install_templates().expect("official server jar");
         let generator = OverworldGenerator::new(0).unwrap();
         let env = generator.structure_env();
         for expected in [
@@ -213,6 +214,7 @@ mod tests {
 
     #[test]
     fn the_chest_lands_on_the_first_stone_below_the_sea_floor() {
+        plank_mojang::testing::install_templates().expect("official server jar");
         let generator = OverworldGenerator::new(0).unwrap();
         let env = generator.structure_env();
         let mut start = start(&env, "minecraft:buried_treasure", (0, -22));

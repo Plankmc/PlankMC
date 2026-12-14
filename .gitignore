@@ -7,6 +7,8 @@
 
 # Mojang jars and other binaries we must not redistribute
 *.jar
+# Runtime cache of the official server jar, next to the server when run from the repo root
+/cache/
 
 # Local runtime state when running the server from the repo root
 /run/

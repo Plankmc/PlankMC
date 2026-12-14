@@ -36,6 +36,8 @@ proptest.workspace = true
 sha2.workspace = true
 # Captures the console lines of the join, quit and chat tests.
 tracing-subscriber.workspace = true
+# Tests that render translations read them from the official server jar (not redistributed).
+plank-mojang.workspace = true
 
 [lints]
 workspace = true

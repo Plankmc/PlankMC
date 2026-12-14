@@ -7,11 +7,15 @@
 //!    `eclipse-temurin:25-jre` container.
 //! 3. Transform the output into compact, reviewable JSON files under `data/<version>/`, verifying
 //!    every assumption the code generator relies on (contiguous ids, state ordering, ...).
-//! 4. Copy the English translation subset out of the jar (`lang_en_us.json`, see `lang`).
-//! 5. Game data read by the domain crates (item component defaults, recipes, recipe unlocks and
+//! 4. Game data read by the domain crates (item component defaults, recipes, recipe unlocks and
 //!    block loot tables), verified and written as minified JSON (see `extract_game`).
-//! 6. After the data probe (`probe`), the context number providers the item components name,
+//! 5. After the data probe (`probe`), the context number providers the item components name,
 //!    read from the server jar's data pack ([`context_providers`], M9b D36).
+//!
+//! The English translations and the structure templates are Mojang's creative content and are
+//! not written into `data/`: `plank-mojang` reads them from the server jar at runtime, and the
+//! debug commands `extract-lang` and `extract-templates` dump them into the ignored target
+//! cache when needed.
 
 use std::cmp::Ordering;
 use std::collections::{BTreeMap, BTreeSet};
@@ -84,11 +88,6 @@ pub fn transform(version: &str) -> Result<()> {
     let version_value: Value = serde_json::from_slice(&version_json)?;
     write_json(&out.join("version.json"), &version_value)?;
 
-    // The English translation subset used to render command feedback (see `lang`).
-    let inner = extract_inner_jar(&dir, version)?;
-    let en_us: Value = serde_json::from_slice(&read_jar_entry(&inner, crate::lang::JAR_ENTRY)?)?;
-    crate::lang::write_subset(&out, &en_us)?;
-
     let reports = generated.join("reports");
     let packets = read_json(&reports.join("packets.json"))?;
     write_json(&out.join("packets.json"), &packets)?;
@@ -111,11 +110,9 @@ pub fn transform(version: &str) -> Result<()> {
         &serde_json::to_value(dynamic_json)?,
     )?;
 
-    // The data-driven worldgen registries the noise world generation layers consume (M12),
-    // and the structure templates configured features place.
+    // The data-driven worldgen registries the noise world generation layers consume (M12).
     worldgen(&dynamic, &out)?;
     enchantment_providers(&dynamic, &out)?;
-    crate::templates::write(&inner, &out.join("worldgen"))?;
 
     // Entry data of every synchronized registry, for clients that do not confirm the core
     // pack (vanilla then sends every entry with its data).

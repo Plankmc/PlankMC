@@ -538,26 +538,31 @@ fn check_level(level: Level) {
 
 #[test]
 fn nether_chunks_match_the_official_server() {
+    plank_mojang::testing::install_templates().expect("official server jar");
     check_level(Level::Nether);
 }
 
 #[test]
 fn end_chunks_match_the_official_server() {
+    plank_mojang::testing::install_templates().expect("official server jar");
     check_level(Level::End);
 }
 
 #[test]
 fn amplified_chunks_match_the_official_server() {
+    plank_mojang::testing::install_templates().expect("official server jar");
     check_level(Level::Amplified);
 }
 
 #[test]
 fn large_biomes_chunks_match_the_official_server() {
+    plank_mojang::testing::install_templates().expect("official server jar");
     check_level(Level::LargeBiomes);
 }
 
 #[test]
 fn single_biome_chunks_match_the_official_server() {
+    plank_mojang::testing::install_templates().expect("official server jar");
     check_level(Level::SingleBiome);
 }
 
@@ -567,6 +572,7 @@ fn single_biome_chunks_match_the_official_server() {
 /// line of chunk (-14, -21)).
 #[test]
 fn clamped_normal_offsets_round_like_vanilla() {
+    plank_mojang::testing::install_templates().expect("official server jar");
     let generator = NoiseChunkGenerator::new(1_234_567, Level::LargeBiomes.spec())
         .unwrap()
         .with_structures(true);

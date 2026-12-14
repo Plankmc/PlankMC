@@ -571,6 +571,7 @@ mod tests {
 
     #[test]
     fn weighted_selection_follows_the_large_feature_draw() {
+        plank_mojang::testing::install_templates().expect("official server jar");
         let generator = crate::pipeline::OverworldGenerator::new(5).unwrap();
         let env = generator.structure_env();
         let entries = [(0, true, 2), (1, true, 3), (2, true, 1)];
@@ -594,6 +595,7 @@ mod tests {
 
     #[test]
     fn weighted_selection_drops_invalid_options() {
+        plank_mojang::testing::install_templates().expect("official server jar");
         let generator = crate::pipeline::OverworldGenerator::new(5).unwrap();
         let env = generator.structure_env();
         let set = set(&[(0, false, 5), (1, false, 1), (2, true, 1), (3, false, 9)]);
@@ -607,6 +609,7 @@ mod tests {
 
     #[test]
     fn packs_chunks_like_vanilla() {
+        plank_mojang::testing::install_templates().expect("official server jar");
         let chunk = ChunkPos::new(-3, 7);
         assert_eq!(pack_chunk(chunk), (7i64 << 32) | 0xFFFF_FFFD);
         assert_eq!(unpack_chunk(pack_chunk(chunk)), chunk);
@@ -618,6 +621,7 @@ mod tests {
 
     #[test]
     fn hash_set_order_puts_zero_first_and_walks_slots_down() {
+        plank_mojang::testing::install_templates().expect("official server jar");
         let keys = [5i64, 0, pack_chunk(ChunkPos::new(-1, -1)), 77];
         let order = long_open_hash_set_order(&keys);
         assert_eq!(order[0], 0);
@@ -628,6 +632,7 @@ mod tests {
 
     #[test]
     fn hash_set_order_survives_rehash() {
+        plank_mojang::testing::install_templates().expect("official server jar");
         let keys: Vec<i64> = (1..=100).map(|i| i * 7919).collect();
         let order = long_open_hash_set_order(&keys);
         assert_eq!(order.len(), 100);

@@ -194,6 +194,7 @@ const fn pack(chunk: ChunkPos) -> i64 {
 
 #[test]
 fn starts_are_placed_with_the_vanilla_seed_inside_the_writable_area() {
+    plank_mojang::testing::install_templates().expect("official server jar");
     let dimension = dimension_type("minecraft:overworld").unwrap();
     let seen: Seen = Arc::default();
     let generator = stubbed(&seen);
@@ -269,6 +270,7 @@ fn starts_are_placed_with_the_vanilla_seed_inside_the_writable_area() {
 
 #[test]
 fn referenced_starts_shape_the_terrain() {
+    plank_mojang::testing::install_templates().expect("official server jar");
     let dimension = dimension_type("minecraft:overworld").unwrap();
     let seen: Seen = Arc::default();
     let generator = stubbed(&seen);
@@ -295,6 +297,7 @@ fn referenced_starts_shape_the_terrain() {
 
 #[test]
 fn concurrent_prepare_gives_the_single_thread_chunks() {
+    plank_mojang::testing::install_templates().expect("official server jar");
     let dimension = dimension_type("minecraft:overworld").unwrap();
     let seen: Seen = Arc::default();
     let alone = stubbed(&seen);
@@ -330,6 +333,7 @@ fn concurrent_prepare_gives_the_single_thread_chunks() {
 
 #[test]
 fn structures_on_without_generators_only_add_the_compound() {
+    plank_mojang::testing::install_templates().expect("official server jar");
     let dimension = dimension_type("minecraft:overworld").unwrap();
     let pos = ChunkPos::new(2, -3);
     let off = OverworldGenerator::new(SEED).unwrap();

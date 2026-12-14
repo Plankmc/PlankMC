@@ -76,6 +76,7 @@ fn count(world: &MemoryWorld, center: BlockPos, radius: i32, height: i32, block:
 
 #[test]
 fn saplings_grow_trees_by_bone_meal() {
+    plank_mojang::testing::install_templates().expect("official server jar");
     for (sapling, log, leaves) in [
         ("oak_sapling", "minecraft:oak_log", "minecraft:oak_leaves"),
         (
@@ -120,6 +121,7 @@ fn saplings_grow_trees_by_bone_meal() {
 
 #[test]
 fn two_by_two_trees_grow_at_the_north_west_corner() {
+    plank_mojang::testing::install_templates().expect("official server jar");
     let mut world = world_on("grass_block");
     for (dx, dz) in [(0, 0), (1, 0), (0, 1), (1, 1)] {
         world.put(
@@ -144,6 +146,7 @@ fn two_by_two_trees_grow_at_the_north_west_corner() {
 
 #[test]
 fn obstructed_tree_puts_the_sapling_back() {
+    plank_mojang::testing::install_templates().expect("official server jar");
     let mut world = world_on("grass_block");
     let stage1 = block("minecraft:oak_sapling")
         .unwrap()
@@ -161,6 +164,7 @@ fn obstructed_tree_puts_the_sapling_back() {
 
 #[test]
 fn random_ticks_grow_a_stage_one_sapling() {
+    plank_mojang::testing::install_templates().expect("official server jar");
     let mut world = world_on("grass_block");
     let stage1 = block("minecraft:oak_sapling")
         .unwrap()
@@ -183,6 +187,7 @@ fn random_ticks_grow_a_stage_one_sapling() {
 
 #[test]
 fn mushrooms_and_fungi_grow_huge() {
+    plank_mojang::testing::install_templates().expect("official server jar");
     let mut world = world_on("dirt");
     world.put(C, s("brown_mushroom"));
     assert!(meal_until(&mut world, C, 200, |world| {
@@ -207,6 +212,7 @@ fn mushrooms_and_fungi_grow_huge() {
 
 #[test]
 fn azaleas_grow_azalea_trees() {
+    plank_mojang::testing::install_templates().expect("official server jar");
     let mut world = world_on("moss_block");
     world.put(C, s("flowering_azalea"));
     assert!(meal_until(&mut world, C, 200, |world| {
@@ -221,6 +227,7 @@ fn azaleas_grow_azalea_trees() {
 
 #[test]
 fn spreaders_grow_vegetation() {
+    plank_mojang::testing::install_templates().expect("official server jar");
     // A moss block turns the grass around into moss and grows plants on it.
     let mut world = world_on("stone");
     let floor = BlockPos::new(C.x, 63, C.z);
@@ -244,6 +251,7 @@ fn spreaders_grow_vegetation() {
 
 #[test]
 fn bone_meal_flowers_follow_the_biome() {
+    plank_mojang::testing::install_templates().expect("official server jar");
     let plains = plank_data::registry::synced_registry("minecraft:worldgen/biome")
         .and_then(|registry| registry.id_of("minecraft:plains"))
         .unwrap();

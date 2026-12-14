@@ -12,6 +12,8 @@ publish.workspace = true
 
 [dev-dependencies]
 serde_json.workspace = true
+# Tests read the translations and templates from the official server jar (not redistributed).
+plank-mojang = { path = "../plank-mojang" }
 
 [lints]
 workspace = true

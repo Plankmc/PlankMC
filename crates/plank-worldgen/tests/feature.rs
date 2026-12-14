@@ -89,6 +89,7 @@ const PLACEMENT_TYPES: &[&str] = &[
 
 #[test]
 fn all_26_3_feature_graphs_compile_and_resolve() {
+    plank_mojang::testing::install_templates().expect("official server jar");
     let features = FeatureCompiler::overworld().unwrap();
     assert_eq!(features.configured_len(), 240);
     assert_eq!(features.placed_len(), 273);
@@ -124,6 +125,7 @@ fn all_26_3_feature_graphs_compile_and_resolve() {
 
 #[test]
 fn feature_reference_cycles_report_the_complete_id_path() {
+    plank_mojang::testing::install_templates().expect("official server jar");
     let configured = [(
         "minecraft:a",
         r#"{"type":"minecraft:random_boolean_selector","feature_true":"minecraft:b","feature_false":"minecraft:b"}"#,
@@ -143,6 +145,7 @@ fn feature_reference_cycles_report_the_complete_id_path() {
 
 #[test]
 fn unknown_feature_and_placement_types_are_typed_errors() {
+    plank_mojang::testing::install_templates().expect("official server jar");
     let error = FeatureCompiler::from_tables(
         &[("minecraft:bad", r#"{"type":"minecraft:not_a_feature"}"#)],
         &[],
@@ -172,6 +175,7 @@ fn int_samples(json: &str) -> (Vec<i32>, i64) {
 
 #[test]
 fn integer_providers_match_vanilla_26_3() {
+    plank_mojang::testing::install_templates().expect("official server jar");
     let cases = [
         ("-7", vec![-7; 8], 6_674_089_274_190_705_457),
         (
@@ -216,6 +220,7 @@ fn float_samples(json: &str) -> (Vec<u32>, i64) {
 
 #[test]
 fn float_providers_match_vanilla_26_3() {
+    plank_mojang::testing::install_templates().expect("official server jar");
     let cases = [
         ("0.25", vec![1_048_576_000; 8], 6_674_089_274_190_705_457),
         (
@@ -282,6 +287,7 @@ fn height_samples(json: &str) -> (Vec<i32>, i64) {
 
 #[test]
 fn height_providers_match_vanilla_26_3_dimension_limits() {
+    plank_mojang::testing::install_templates().expect("official server jar");
     let cases = [
         (
             r#"{"absolute":-17}"#,
@@ -326,6 +332,7 @@ fn state_samples(json: &str) -> (Vec<u16>, i64) {
 
 #[test]
 fn state_providers_match_vanilla_26_3() {
+    plank_mojang::testing::install_templates().expect("official server jar");
     assert_eq!(
         state_samples(
             r#"{"type":"minecraft:weighted","entries":[{"data":"minecraft:stone","weight":3},{"data":"minecraft:dirt","weight":1}]}"#
@@ -404,6 +411,7 @@ fn block_at(chunks: &FxHashMap<ChunkPos, ProtoChunk>, x: i32, y: i32, z: i32) ->
 
 #[test]
 fn ore_family_matches_the_fixed_origin_26_3_golden_across_chunk_edges() {
+    plank_mojang::testing::install_templates().expect("official server jar");
     let features = FeatureCompiler::overworld().unwrap();
     let feature = features.configured("minecraft:ore_blackstone").unwrap();
     let mut region = filled_region(default_state("minecraft:netherrack").unwrap());
@@ -446,6 +454,7 @@ fn ore_family_matches_the_fixed_origin_26_3_golden_across_chunk_edges() {
 
 #[test]
 fn scattered_ore_matches_the_fixed_origin_26_3_golden() {
+    plank_mojang::testing::install_templates().expect("official server jar");
     let configured = [(
         "minecraft:test_scattered",
         r#"{"type":"minecraft:scattered_ore","discard_chance_on_air_exposure":1.0,"size":3,"targets":[{"state":"minecraft:ancient_debris","target":{"block":"minecraft:netherrack","predicate_type":"minecraft:block_match"}}]}"#,
@@ -481,6 +490,7 @@ fn scattered_ore_matches_the_fixed_origin_26_3_golden() {
 
 #[test]
 fn disk_family_matches_the_fixed_origin_26_3_golden_and_marks_neighbors() {
+    plank_mojang::testing::install_templates().expect("official server jar");
     let features = FeatureCompiler::overworld().unwrap();
     let feature = features.configured("minecraft:disk_clay").unwrap();
     let mut region = filled_region(default_state("minecraft:dirt").unwrap());

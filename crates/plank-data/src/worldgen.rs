@@ -25,13 +25,13 @@
 //!   `structure_set`): structures and their placement sets.
 //! * [`template_pool`] (`minecraft:worldgen/template_pool`): jigsaw template pools.
 //! * [`processor_list`] (`minecraft:worldgen/processor_list`): structure processor lists.
-//! * [`structure_template`]: the structure templates (the 1,276 the overworld structures place
-//!   plus the 28 configured features place), stored one JSON file per family in
-//!   `data/<version>/worldgen/structure_template/`. Each entry is a dense grid: `size`,
-//!   `palettes`, `grid` (one character per cell, two for palettes over 92 states, the first
-//!   alphabet character, a space, meaning "no block"), `block_entities`, `entities`; NBT keeps
-//!   its types through `{"@b": ..}` style wrappers. An id the jar lacks is `{"missing":true}`.
-//!   See `xtask/src/templates.rs` for the exact format.
+//! * [`structure_template`]: the structure templates the structures and configured features
+//!   place, installed at startup from the official server jar (`plank_mojang`) because they are
+//!   Mojang's creative content. Each entry is a dense grid: `size`, `palettes`, `grid` (one
+//!   character per cell, two for palettes over 92 states, the first alphabet character, a
+//!   space, meaning "no block"), `block_entities`, `entities`; NBT keeps its types through
+//!   `{"@b": ..}` style wrappers. An id the jar lacks is `{"missing":true}`. See
+//!   `plank-mojang`'s `templates` module for the exact format.
 //! * [`biome_generation_settings`]: bootstrap-only ordered carver and placed-feature lists.
 
 #[rustfmt::skip]
@@ -44,8 +44,7 @@ use std::sync::OnceLock;
 pub use generated::{
     BIOME_GENERATION_SETTINGS, CARVERS, DENSITY_FUNCTIONS, FEATURES, MATERIAL_CONDITIONS,
     MATERIAL_RULES, MULTI_NOISE_BIOME_SOURCE_PARAMETER_LISTS, NOISE_SETTINGS, NOISES,
-    PLACED_FEATURES, PROCESSOR_LISTS, STRUCTURE_SETS, STRUCTURE_TEMPLATE_FAMILIES, STRUCTURES,
-    TEMPLATE_POOLS,
+    PLACED_FEATURES, PROCESSOR_LISTS, STRUCTURE_SETS, STRUCTURES, TEMPLATE_POOLS,
 };
 
 /// Finds the minified JSON of `id` in a `(id, json)` table sorted by id (byte order).
@@ -133,43 +132,41 @@ pub fn processor_list(id: &str) -> Option<&'static str> {
     find(PROCESSOR_LISTS, id)
 }
 
+/// The installed structure templates, by id.
+static STRUCTURE_TEMPLATES: OnceLock<HashMap<String, String>> = OnceLock::new();
+
 /// The dense-grid JSON of the structure template `id` (e.g. `minecraft:fossil/skull_1`), or
 /// `{"missing":true}` for an id vanilla pools name that the jar does not hold.
 ///
-/// The text is a slice of the family file; the first lookup indexes every family file (one
-/// pass over the lines).
+/// The templates are installed at startup from the official server jar
+/// ([`install_structure_templates`]).
 pub fn structure_template(id: &str) -> Option<&'static str> {
-    structure_template_index().get(id).copied()
+    STRUCTURE_TEMPLATES.get()?.get(id).map(String::as_str)
 }
 
 /// The number of structure templates (missing ones included).
 pub fn structure_template_count() -> usize {
-    structure_template_index().len()
+    STRUCTURE_TEMPLATES.get().map_or(0, HashMap::len)
 }
 
 /// Every structure template id, in no particular order.
 pub fn structure_template_ids() -> impl Iterator<Item = &'static str> {
-    structure_template_index().keys().copied()
+    STRUCTURE_TEMPLATES
+        .get()
+        .into_iter()
+        .flat_map(|index| index.keys().map(String::as_str))
 }
 
-fn structure_template_index() -> &'static HashMap<&'static str, &'static str> {
-    static INDEX: OnceLock<HashMap<&'static str, &'static str>> = OnceLock::new();
-    INDEX.get_or_init(|| {
-        let mut index = HashMap::new();
-        for (_, text) in STRUCTURE_TEMPLATE_FAMILIES {
-            // One `"id":template` entry per line, after the opening brace line.
-            for line in text.lines() {
-                let Some(rest) = line.strip_prefix('"') else {
-                    continue;
-                };
-                let Some((id, entry)) = rest.split_once("\":") else {
-                    continue;
-                };
-                index.insert(id, entry.strip_suffix(',').unwrap_or(entry));
-            }
-        }
-        index
-    })
+/// Installs the structure templates read from the official server jar (idempotent: later calls
+/// are ignored). Returns whether this call installed them.
+pub fn install_structure_templates(entries: impl IntoIterator<Item = (String, String)>) -> bool {
+    let index: HashMap<String, String> = entries.into_iter().collect();
+    STRUCTURE_TEMPLATES.set(index).is_ok()
+}
+
+/// Whether the structure templates have been installed.
+pub fn structure_templates_installed() -> bool {
+    STRUCTURE_TEMPLATES.get().is_some()
 }
 
 #[cfg(test)]
@@ -210,15 +207,19 @@ mod tests {
 
     #[test]
     fn structure_templates_are_complete() {
+        // See `lang::tests::install`: this copy of the crate is not the one plank-mojang
+        // depends on, so install locally.
+        let assets = plank_mojang::testing::assets().expect("official server jar");
+        let templates = assets
+            .templates(&plank_mojang::TemplateSelection {
+                features: FEATURES,
+                template_pools: TEMPLATE_POOLS,
+                structures: STRUCTURES,
+            })
+            .expect("structure templates");
+        install_structure_templates(templates);
         // 1,477 structure templates (one missing from the jar) plus the 28 feature templates.
         assert_eq!(structure_template_count(), 1505);
-        let families: usize = STRUCTURE_TEMPLATE_FAMILIES.len();
-        assert_eq!(families, 17);
-        assert!(
-            STRUCTURE_TEMPLATE_FAMILIES
-                .windows(2)
-                .all(|w| w[0].0 < w[1].0)
-        );
         let missing = structure_template_ids()
             .filter(|id| structure_template(id) == Some(r#"{"missing":true}"#))
             .count();

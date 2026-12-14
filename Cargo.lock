@@ -1008,6 +1008,7 @@ dependencies = [
 name = "plank-data"
 version = "0.0.1"
 dependencies = [
+ "plank-mojang",
  "serde_json",
 ]
 
@@ -1044,6 +1045,22 @@ dependencies = [
  "proc-macro2",
  "quote",
  "syn 2.0.119",
+]
+
+[[package]]
+name = "plank-mojang"
+version = "0.0.1"
+dependencies = [
+ "anyhow",
+ "flate2",
+ "plank-data",
+ "plank-nbt",
+ "serde_json",
+ "sha1",
+ "tempfile",
+ "tracing",
+ "ureq",
+ "zip",
 ]
 
 [[package]]
@@ -1125,6 +1142,7 @@ dependencies = [
  "plank-config",
  "plank-data",
  "plank-game",
+ "plank-mojang",
  "plank-net",
  "plank-ports",
  "plank-types",
@@ -1151,6 +1169,7 @@ dependencies = [
  "plank-data",
  "plank-game",
  "plank-items",
+ "plank-mojang",
  "plank-nbt",
  "plank-net",
  "plank-ports",
@@ -1210,6 +1229,7 @@ dependencies = [
  "plank-data",
  "plank-game",
  "plank-items",
+ "plank-mojang",
  "plank-nbt",
  "plank-ports",
  "plank-types",
@@ -1230,6 +1250,7 @@ dependencies = [
  "plank-app",
  "plank-config",
  "plank-data",
+ "plank-mojang",
  "plank-nbt",
  "plank-net",
  "plank-ports",
@@ -2223,7 +2244,7 @@ dependencies = [
  "clap",
  "flate2",
  "indexmap",
- "plank-nbt",
+ "plank-mojang",
  "serde",
  "serde_json",
  "sha1",

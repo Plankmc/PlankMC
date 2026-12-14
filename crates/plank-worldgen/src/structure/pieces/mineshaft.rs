@@ -1563,6 +1563,7 @@ mod tests {
 
     #[test]
     fn starts_match_the_oracle_seed_0() {
+        plank_mojang::testing::install_templates().expect("official server jar");
         check_starts(
             0,
             "ST minecraft:mineshaft -61 -127 168 -1037 -4 -2120 -897 23 -1961 -117230857980392632
@@ -1575,6 +1576,7 @@ mod tests {
 
     #[test]
     fn starts_match_the_oracle_seed_1234567() {
+        plank_mojang::testing::install_templates().expect("official server jar");
         check_starts(
             1_234_567,
             "ST minecraft:mineshaft -97 -128 208 -1641 -16 -2112 -1483 16 -1953 3183929483596161562
@@ -1590,6 +1592,7 @@ mod tests {
     fn places_the_room_over_terrain() {
         use crate::feature::level::ProtoChunk;
         use rustc_hash::FxHashMap;
+        plank_mojang::testing::install_templates().expect("official server jar");
         let generator = OverworldGenerator::new(0).unwrap();
         let env = generator.structure_env();
         let dimension = plank_data::dimension::dimension_type("minecraft:overworld").unwrap();
@@ -1629,6 +1632,7 @@ mod tests {
     #[test]
     #[ignore = "reads an oracle file named by PLANK_MINESHAFT_ORACLE"]
     fn starts_match_an_oracle_file() {
+        plank_mojang::testing::install_templates().expect("official server jar");
         let path = std::env::var("PLANK_MINESHAFT_ORACLE").unwrap();
         let seed = std::env::var("PLANK_MINESHAFT_SEED")
             .unwrap()
@@ -1661,6 +1665,7 @@ mod tests {
 
     #[test]
     fn decodes_both_types() {
+        plank_mojang::testing::install_templates().expect("official server jar");
         let config = serde_json::json!({"mineshaft_type": "mesa"});
         assert!(
             generator(StructureType::Mineshaft, &config)
