@@ -24,6 +24,7 @@ mod codec;
 pub mod crypto;
 pub mod frame;
 pub mod packets;
+pub mod session_crypto;
 pub mod text;
 pub mod types;
 pub mod version;

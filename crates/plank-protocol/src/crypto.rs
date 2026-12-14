@@ -107,12 +107,27 @@ impl Cfb8 {
         Self::with_iv(secret, secret)
     }
 
-    /// Creates the cipher with an explicit IV; the protocol always uses `IV = key`, and
-    /// the separate IV exists only to test the published NIST vector.
-    fn with_iv(key: &[u8; 16], iv: &[u8; 16]) -> Self {
+    /// Creates the cipher with an explicit IV.
+    ///
+    /// The 26.3 login uses `IV = key`; the 26.4 stream setup derives a separate IV per
+    /// direction, and the published NIST vector also needs an explicit IV.
+    pub fn with_iv(key: &[u8; 16], iv: &[u8; 16]) -> Self {
+        Self::from_parts(key, iv, key, iv)
+    }
+
+    /// Creates the connection cipher from independent outbound and inbound halves.
+    ///
+    /// 26.4 derives one AES key and IV per direction, so the encryptor and decryptor
+    /// no longer share a key.
+    pub fn from_parts(
+        outbound_key: &[u8; 16],
+        outbound_iv: &[u8; 16],
+        inbound_key: &[u8; 16],
+        inbound_iv: &[u8; 16],
+    ) -> Self {
         Self {
-            encryptor: Encryptor::<Aes128>::new(key.into(), iv.into()),
-            decryptor: Decryptor::<Aes128>::new(key.into(), iv.into()),
+            encryptor: Encryptor::<Aes128>::new(outbound_key.into(), outbound_iv.into()),
+            decryptor: Decryptor::<Aes128>::new(inbound_key.into(), inbound_iv.into()),
         }
     }
 
