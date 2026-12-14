@@ -16,6 +16,28 @@
 | Manual | The official 26.3 client joins `localhost:25565` | — | `cargo run --release -p plank-server` |
 | Load / memory | N bots stay online; RSS and CPU recorded | `crates/plank-testkit/examples/bots.rs` | `cargo run --release -p plank-testkit --example bots -- 127.0.0.1:25565 5 60` |
 
+## 26.4
+
+v1.0 ships 26.3 and 26.4 in one build (ADR 0030, amendment A1); the game version is a
+configuration setting. The references for 26.4 are selected by version, with 26.3 remaining
+the default everywhere:
+
+| Reference | How to select | Pin |
+|---|---|---|
+| Paper 26.4 | `PAPER_VERSION=26.4 PAPER_BUILD=67 docker compose -f docker/paper/compose.yml up -d` | build 67 (`paper-26.4-67.jar`, SHA-256 `ad51e20a08f65ba808db3a7d22e39c780a6e26c948232262a23ffcd7715e7215`), experimental |
+| Vanilla 26.4 | the official server jar, never committed: `cargo xtask extract-data --version 26.4` downloads it from Mojang's manifest into the cache, SHA-1 verified, and it is passed to `PaperProps::with_vanilla(dir, jar)` | Mojang's manifest SHA-1 |
+| World lab | `--version 26.4` on the Paper side (`worldlab run --server paper --version 26.4`) | as above |
+
+Paper 26.4 builds are published on Paper's downloads API (`fill.papermc.io/v3`) as ALPHA
+builds. Build 67 is pinned because unpinned containers take the newest build at every start;
+moving to a newer build is a deliberate step with every 26.4 suite re-run. The 26.3 pins
+(Paper build 259, the compose defaults) are unchanged.
+
+The 26.4 test client speaks protocol 778 with 26.4's login exchange (key, setup compression,
+apply options) and 26.4 packet ids. Until the 26.4 login flow lands on the server side
+(MV-A), the Plank-side 26.4 tests are `#[ignore]`d with that reason; the reference-side tests
+against vanilla 26.4 and Paper 26.4 run now.
+
 ## Differential tests
 
 The Paper reference server is defined in `docker/paper/compose.yml` (itzg image, `TYPE=PAPER`,

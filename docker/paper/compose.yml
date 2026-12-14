@@ -18,7 +18,9 @@ services:
     environment:
       EULA: "TRUE"
       TYPE: "PAPER"
-      VERSION: "26.3"
+      # 26.3 is the default. For 26.4 (experimental Paper builds), set PAPER_VERSION=26.4 and
+      # PAPER_BUILD to the pinned build (see docs/testing.md, "26.4").
+      VERSION: "${PAPER_VERSION:-26.3}"
       # Pinned: an unpinned container takes the newest build at every start (build 262 changed
       # the saved light version). Bump deliberately, with the suites re-run.
       PAPER_BUILD: "${PAPER_BUILD:-259}"
@@ -64,7 +66,7 @@ services:
     environment:
       EULA: "TRUE"
       TYPE: "PAPER"
-      VERSION: "26.3"
+      VERSION: "${PAPER_VERSION:-26.3}"
       # Pinned: an unpinned container takes the newest build at every start (build 262 changed
       # the saved light version). Bump deliberately, with the suites re-run.
       PAPER_BUILD: "${PAPER_BUILD:-259}"
