@@ -215,6 +215,11 @@ fn elder_curse() {
                 .await?;
             let from = script.records().len();
             for _ in 0..13 {
+                // The guardian swims away at random; keep it inside the curse's 50-block reach
+                // so the periodic curse (every 1200 ticks) lands instead of missing.
+                script
+                    .command("tp @e[type=minecraft:elder_guardian] 6.5 -60 0.5")
+                    .await?;
                 script.run_ticks("curse", 100).await?;
             }
             ensure!(
