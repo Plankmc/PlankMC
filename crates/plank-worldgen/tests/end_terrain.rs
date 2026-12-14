@@ -590,12 +590,12 @@ const DECORATED: &[Decorated] = &[
 
 #[test]
 fn end_decorated_chunks_match_vanilla_26_3() {
-    plank_mojang::testing::install_templates().expect("official server jar");
     use plank_world::HeightmapKind;
     use plank_worldgen::feature::level::mix;
     use plank_worldgen::pipeline::{
         GeneratorSpec, NoiseChunkGenerator, chunk_block_hash, heightmap_hash,
     };
+    plank_mojang::testing::install_templates().expect("official server jar");
     let end = dimension_type("minecraft:the_end").unwrap();
     let mut generators = std::collections::HashMap::new();
     let mut failures = Vec::new();
