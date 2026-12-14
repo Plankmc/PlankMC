@@ -483,14 +483,11 @@ impl MaterialCompiler {
                         })
                         .collect::<Result<Vec<_>, _>>()?
                 };
-                let biomes = registry::synced_registry("minecraft:worldgen/biome")
-                    .ok_or_else(|| error("missing biome registry"))?;
                 MaterialCondition::Biome(
                     names
                         .into_iter()
                         .map(|name| {
-                            biomes
-                                .id_of(name)
+                            crate::biome_id(name)
                                 .ok_or_else(|| error(format!("unknown biome '{name}'")))
                         })
                         .collect::<Result<_, _>>()?,

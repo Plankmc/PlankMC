@@ -557,6 +557,9 @@ impl Placer for SpeleothemCluster {
 #[derive(Debug)]
 pub(super) struct LargeDripstone {
     replaceable: BlockSet,
+    /// The block the column is embedded in: `dripstone_block` in 26.3, configurable from
+    /// 26.4 (`large_speleothem`).
+    base_block: u32,
     floor_to_ceiling_search_range: i32,
     column_radius: IntProvider,
     height_scale: FloatProvider,
@@ -572,6 +575,11 @@ impl LargeDripstone {
     pub(super) fn decode(object: &Object) -> Result<Self, FeatureError> {
         Ok(Self {
             replaceable: block_set_field(object, "replaceable_blocks")?,
+            base_block: if object.contains_key("base_block") {
+                block_index(state_field(object, "base_block")?)
+            } else {
+                known().dripstone_block
+            },
             floor_to_ceiling_search_range: int_field(
                 object,
                 "floor_to_ceiling_search_range",
@@ -748,7 +756,7 @@ impl Placer for LargeDripstone {
         }
         let known = known();
         let edge = |state: u16| {
-            is_block(state, known.dripstone_block)
+            is_block(state, self.base_block)
                 || self.replaceable.contains(state)
                 || is_block(state, known.lava)
         };

@@ -41,7 +41,9 @@ pub(super) fn decode(
         FeatureKind::SpeleothemCluster => {
             Arc::new(speleothem::SpeleothemCluster::decode(object()?)?)
         }
-        FeatureKind::LargeDripstone => Arc::new(speleothem::LargeDripstone::decode(object()?)?),
+        FeatureKind::LargeDripstone | FeatureKind::LargeSpeleothem => {
+            Arc::new(speleothem::LargeDripstone::decode(object()?)?)
+        }
         FeatureKind::Geode => Arc::new(geode::Geode::decode(object()?)?),
         FeatureKind::MonsterRoom => Arc::new(monster_room::MonsterRoom),
         _ => return Ok(None),

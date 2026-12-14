@@ -110,7 +110,10 @@ mod tests {
                 data.worldgen.template_pools.len(),
                 worldgen::tables(version).template_pools.len()
             );
-            assert_eq!(GameData::get(version) as *const _, data as *const _);
+            assert_eq!(
+                std::ptr::from_ref(GameData::get(version)),
+                std::ptr::from_ref(data)
+            );
         }
     }
 
@@ -119,7 +122,7 @@ mod tests {
         // No install and no override in this test thread.
         assert_eq!(current(), GameVersion::default());
         with_version(GameVersion::V26_4, || {
-            assert_eq!(current(), GameVersion::V26_4)
+            assert_eq!(current(), GameVersion::V26_4);
         });
         assert_eq!(current(), GameVersion::default());
     }

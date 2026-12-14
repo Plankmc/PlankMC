@@ -81,6 +81,22 @@ mod static_registries;
 mod synced;
 
 #[rustfmt::skip]
+#[path = "generated/registries_26_3.rs"]
+mod static_registries_26_3;
+
+#[rustfmt::skip]
+#[path = "generated/registries_26_4.rs"]
+mod static_registries_26_4;
+
+#[rustfmt::skip]
+#[path = "generated/synced_26_3.rs"]
+mod synced_26_3;
+
+#[rustfmt::skip]
+#[path = "generated/synced_26_4.rs"]
+mod synced_26_4;
+
+#[rustfmt::skip]
 #[path = "generated/registry_data_26_3.rs"]
 mod registry_data_26_3;
 
@@ -123,6 +139,36 @@ pub fn static_registry(name: &str) -> Option<&'static Registry> {
 /// Looks up a synchronized data-driven registry by name, e.g. `minecraft:worldgen/biome`.
 pub fn synced_registry(name: &str) -> Option<&'static Registry> {
     SYNCED_REGISTRIES.iter().find(|r| r.name == name)
+}
+
+fn find_static(registries: &'static [Registry], name: &str) -> Option<&'static Registry> {
+    registries
+        .binary_search_by(|r| r.name.cmp(name))
+        .ok()
+        .map(|i| &registries[i])
+}
+
+fn find_synced(registries: &'static [Registry], name: &str) -> Option<&'static Registry> {
+    registries.iter().find(|r| r.name == name)
+}
+
+/// The built-in registry `name` as `version` defines it (ADR 0030 amendment A1, stage D1).
+///
+/// The decoders that read a version's embedded JSON resolve names against that version's
+/// entries, not the canonical ones: an entry the canonical tables lack still has to decode.
+pub fn static_registry_for(version: crate::GameVersion, name: &str) -> Option<&'static Registry> {
+    match version {
+        crate::GameVersion::V26_3 => find_static(static_registries_26_3::STATIC_REGISTRIES, name),
+        crate::GameVersion::V26_4 => find_static(static_registries_26_4::STATIC_REGISTRIES, name),
+    }
+}
+
+/// The synchronized registry `name` as `version` defines it (see [`static_registry_for`]).
+pub fn synced_registry_for(version: crate::GameVersion, name: &str) -> Option<&'static Registry> {
+    match version {
+        crate::GameVersion::V26_3 => find_synced(synced_26_3::SYNCED_REGISTRIES, name),
+        crate::GameVersion::V26_4 => find_synced(synced_26_4::SYNCED_REGISTRIES, name),
+    }
 }
 
 #[cfg(test)]

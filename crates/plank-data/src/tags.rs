@@ -36,7 +36,81 @@ pub struct RegistryTags {
 #[path = "generated/tags.rs"]
 mod generated;
 
+#[rustfmt::skip]
+#[path = "generated/tags_26_3.rs"]
+mod tags_26_3;
+
+#[rustfmt::skip]
+#[path = "generated/tags_26_4.rs"]
+mod tags_26_4;
+
 pub use generated::NETWORK_TAGS;
+
+/// The tags of `version`, with ids in that version's registry space.
+pub fn network_tags(version: crate::GameVersion) -> &'static [RegistryTags] {
+    match version {
+        crate::GameVersion::V26_3 => tags_26_3::NETWORK_TAGS,
+        crate::GameVersion::V26_4 => tags_26_4::NETWORK_TAGS,
+    }
+}
+
+/// The tag `tag` of `registry` as `version` defines it (see [`network_tags`]).
+pub fn registry_tag_for(
+    version: crate::GameVersion,
+    registry: &str,
+    tag: &str,
+) -> Option<&'static Tag> {
+    let registry_tags = network_tags(version)
+        .iter()
+        .find(|r| r.registry == registry)?;
+    let tags = registry_tags.tags;
+    tags.binary_search_by(|t| t.name.cmp(tag))
+        .ok()
+        .map(|index| &tags[index])
+}
+
+/// The members of `version`'s tag, translated to the canonical id space.
+///
+/// Entries the canonical tables do not know are dropped: only an older/newer release's
+/// content can be missing, and 26.3 content gating keeps it out of a running world.
+pub fn canonical_tag_ids(
+    version: crate::GameVersion,
+    registry: &str,
+    tag: &str,
+) -> Option<Vec<u32>> {
+    let tag = registry_tag_for(version, registry, tag)?;
+    let canonical = crate::translation::canonical_version();
+    Some(
+        tag.ids
+            .iter()
+            .filter_map(|&id| {
+                let id = i32::try_from(id).ok()?;
+                let mapped = crate::translation::map_id(registry, id, version, canonical)?;
+                u32::try_from(mapped).ok()
+            })
+            .collect(),
+    )
+}
+
+/// Whether the canonical entry `id` is a member of `version`'s tag `tag`.
+pub fn canonical_tag_contains(
+    version: crate::GameVersion,
+    registry: &str,
+    tag: &str,
+    id: u32,
+) -> bool {
+    let Some(tag) = registry_tag_for(version, registry, tag) else {
+        return false;
+    };
+    let canonical = crate::translation::canonical_version();
+    let Some(id) = i32::try_from(id)
+        .ok()
+        .and_then(|id| crate::translation::map_id(registry, id, canonical, version))
+    else {
+        return false;
+    };
+    u32::try_from(id).is_ok_and(|id| tag.contains(id))
+}
 
 /// Looks up a tag of a registry, e.g. `registry_tag("minecraft:block", "minecraft:leaves")`.
 /// Names are full identifiers without `#`. Only tags sent to clients exist here.

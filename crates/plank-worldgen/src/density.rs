@@ -220,7 +220,14 @@ impl DensityCompiler {
             min_y,
             height,
             sea_level: i32_field(object, "sea_level")?,
-            default_block: string_field(object, "default_block")?.to_owned(),
+            // 26.4 no longer serializes `default_block`: its material rule ends in a block for
+            // every dimension, so the fallback below is never the visible terrain (ADR 0030
+            // amendment A1).
+            default_block: object
+                .get("default_block")
+                .and_then(Value::as_str)
+                .unwrap_or("minecraft:stone")
+                .to_owned(),
             default_fluid: string_field(object, "default_fluid")?.to_owned(),
             legacy_random_source,
             seed: self.seed,
@@ -1541,11 +1548,37 @@ impl Builder {
             "minecraft:blend_density" => {
                 return self.input(object);
             }
+            // 26.4 renamed `interpolated` to `upscale` and moved the cell sizes into per-axis
+            // objects with an interpolation mode (ADR 0030 amendment A1).
             "minecraft:interpolated" => Node::Interpolated {
                 input: self.input(object)?,
                 cell_size_xz: i32_field(object, "cell_size_xz")?,
                 cell_size_y: i32_field(object, "cell_size_y")?,
             },
+            "minecraft:upscale" => {
+                let axis = |name: &str| -> Result<(i32, &str), DensityError> {
+                    let value = object_field(object, name)?;
+                    Ok((i32_field(value, "cell_size")?, string_field(value, "mode")?))
+                };
+                let (cell_size_x, mode_x) = axis("x")?;
+                let (cell_size_y, mode_y) = axis("y")?;
+                let (cell_size_z, mode_z) = axis("z")?;
+                if cell_size_x != cell_size_z || mode_x != mode_z {
+                    return Err(DensityError::new(
+                        "upscale x and z must share a cell size and mode",
+                    ));
+                }
+                if mode_x != "interpolate_linear" || mode_y != "interpolate_linear" {
+                    return Err(DensityError::new(
+                        "unsupported upscale mode (only interpolate_linear)",
+                    ));
+                }
+                Node::Interpolated {
+                    input: self.input(object)?,
+                    cell_size_xz: cell_size_x,
+                    cell_size_y,
+                }
+            }
             "minecraft:clamp" => Node::Clamp {
                 input: self.input(object)?,
                 min: f32_field(object, "min")?,

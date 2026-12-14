@@ -763,7 +763,19 @@ pub(crate) fn block_state(value: &Value) -> Option<u16> {
             object.get("properties").and_then(Value::as_object),
         )
     };
-    let block = plank_data::blocks::block(id)?;
+    let Some(block) = plank_data::blocks::block(id) else {
+        // A newer release's block decodes as air until the canonical tables include it
+        // (ADR 0030 amendment A1); after the flip every shipped version's blocks resolve.
+        let version = plank_data::game_data::current();
+        let canonical = plank_data::translation::canonical_version();
+        if version != canonical
+            && plank_data::registry::static_registry_for(version, "minecraft:block")
+                .is_some_and(|registry| registry.id_of(id).is_some())
+        {
+            return Some(0);
+        }
+        return None;
+    };
     let properties = properties
         .into_iter()
         .flat_map(|properties| properties.iter())

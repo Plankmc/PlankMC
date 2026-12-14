@@ -150,11 +150,12 @@ fn known() -> &'static Known {
             iron_chain: state("minecraft:iron_chain"),
             iron_chain_block: block("minecraft:iron_chain"),
             lava_block: block("minecraft:lava"),
-            blocking_biomes: plank_data::tags::registry_tag(
+            blocking_biomes: plank_data::tags::canonical_tag_ids(
+                plank_data::game_data::current(),
                 "minecraft:worldgen/biome",
                 "minecraft:mineshaft_blocking",
             )
-            .map_or_else(Vec::new, |tag| tag.ids.to_vec()),
+            .unwrap_or_default(),
         }
     })
 }

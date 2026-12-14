@@ -227,8 +227,12 @@ impl RuleTest {
                 plank_data::blocks::block_index(state) == plank_data::blocks::block_index(*target)
             }
             Self::Tag(tag) => plank_data::blocks::block_index(state).is_some_and(|block| {
-                plank_data::tags::registry_tag("minecraft:block", tag)
-                    .is_some_and(|tag| tag.contains(u32::try_from(block).unwrap_or(u32::MAX)))
+                plank_data::tags::canonical_tag_contains(
+                    plank_data::game_data::current(),
+                    "minecraft:block",
+                    tag,
+                    u32::try_from(block).unwrap_or(u32::MAX),
+                )
             }),
             Self::Height { min, max } => (*min..=*max).contains(&y),
             Self::Any(rules) => rules.iter().any(|rule| rule.matches(state, y)),

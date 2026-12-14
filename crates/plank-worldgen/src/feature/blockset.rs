@@ -4,7 +4,6 @@
 use serde_json::Value;
 
 use plank_data::physics::{self, Fluid};
-use plank_data::tags::registry_tag;
 
 use super::provider::{ProviderError, provider_error};
 
@@ -40,8 +39,8 @@ fn normalize(name: &str) -> String {
 /// The members of a block tag (`#` already removed), in registry ids.
 pub fn block_tag(tag: &str) -> Result<Vec<u32>, ProviderError> {
     let tag = normalize(tag);
-    registry_tag("minecraft:block", &tag)
-        .map(|tag| tag.ids.to_vec())
+    let version = plank_data::game_data::current();
+    plank_data::tags::canonical_tag_ids(version, "minecraft:block", &tag)
         .ok_or_else(|| provider_error(format!("unknown block tag '{tag}'")))
 }
 
@@ -126,10 +125,13 @@ impl FluidSet {
     pub fn decode(value: &Value) -> Result<Self, ProviderError> {
         let names: Vec<String> = if let Some(text) = value.as_str() {
             if let Some(tag) = text.strip_prefix('#') {
-                let tag = registry_tag("minecraft:fluid", &normalize(tag))
-                    .ok_or_else(|| provider_error(format!("unknown fluid tag '{tag}'")))?;
-                let registry = plank_data::registry::static_registry("minecraft:fluid")
-                    .ok_or_else(|| provider_error("missing fluid registry"))?;
+                let version = plank_data::game_data::current();
+                let tag =
+                    plank_data::tags::registry_tag_for(version, "minecraft:fluid", &normalize(tag))
+                        .ok_or_else(|| provider_error(format!("unknown fluid tag '{tag}'")))?;
+                let registry =
+                    plank_data::registry::static_registry_for(version, "minecraft:fluid")
+                        .ok_or_else(|| provider_error("missing fluid registry"))?;
                 tag.ids
                     .iter()
                     .filter_map(|id| registry.entry(*id).map(str::to_owned))

@@ -302,8 +302,8 @@ fn decode_placement(
 pub fn biome_set(value: &Value) -> Result<BiomeSet, StructureError> {
     let single = |name: &str| -> Result<Vec<u32>, StructureError> {
         if let Some(tag) = name.strip_prefix('#') {
-            return plank_data::tags::registry_tag("minecraft:worldgen/biome", tag)
-                .map(|tag| tag.ids.to_vec())
+            let version = plank_data::game_data::current();
+            return plank_data::tags::canonical_tag_ids(version, "minecraft:worldgen/biome", tag)
                 .ok_or_else(|| structure_error(format!("unknown biome tag '{name}'")));
         }
         crate::biome_id(name)

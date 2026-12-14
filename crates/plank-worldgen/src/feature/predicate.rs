@@ -65,6 +65,11 @@ pub enum BlockPredicate {
         max: VerticalAnchor,
         offset: Offset,
     },
+    /// Position is below a heightmap column (26.4).
+    BelowHeightmap {
+        heightmap: plank_world::HeightmapKind,
+        offset: Offset,
+    },
     /// Every point in a relative volume must match.
     VolumeMatch {
         min: Offset,
@@ -129,6 +134,11 @@ impl BlockPredicate {
                 max: anchor(field(object, "max_inclusive")?)?,
                 offset: offset()?,
             }),
+            "minecraft:below_heightmap" => Ok(Self::BelowHeightmap {
+                heightmap: plank_world::HeightmapKind::from_nbt_name(string(object, "heightmap")?)
+                    .unwrap_or(plank_world::HeightmapKind::MotionBlocking),
+                offset: offset()?,
+            }),
             "minecraft:volume_match" => Ok(Self::VolumeMatch {
                 min: offset_field(object, "min", Offset { x: 0, y: 0, z: 0 })?,
                 max: offset_field(object, "max", Offset { x: 0, y: 0, z: 0 })?,
@@ -172,6 +182,10 @@ impl BlockPredicate {
                 };
                 let y = offset.apply(pos).y;
                 y >= min.resolve(context) && y <= max.resolve(context)
+            }
+            Self::BelowHeightmap { heightmap, offset } => {
+                let at = offset.apply(pos);
+                at.y < level.height_at(*heightmap, at.x, at.z)
             }
             Self::VolumeMatch {
                 min,

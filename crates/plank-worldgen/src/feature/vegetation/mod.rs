@@ -191,7 +191,12 @@ fn is_lava_fluid(state: u16) -> bool {
 /// `BlockState.is(tag)` for a block tag.
 fn in_tag(state: u16, tag: &str) -> bool {
     let block = super::blockset::block_index(state);
-    plank_data::tags::registry_tag("minecraft:block", tag).is_some_and(|tag| tag.contains(block))
+    plank_data::tags::canonical_tag_contains(
+        plank_data::game_data::current(),
+        "minecraft:block",
+        tag,
+        block,
+    )
 }
 
 /// The face property name of `direction`.

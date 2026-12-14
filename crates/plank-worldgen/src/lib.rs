@@ -79,7 +79,20 @@ pub fn plains_biome_id() -> u32 {
 /// The network id of a biome in the synced biome registry, by identifier (`plains` and
 /// `minecraft:plains` are the same biome).
 pub fn biome_id(name: &str) -> Option<u32> {
-    registry::synced_registry(BIOME_REGISTRY).and_then(|r| r.id_of(&normalize_id(name)))
+    let version = plank_data::game_data::current();
+    let id = registry::synced_registry_for(version, BIOME_REGISTRY)?.id_of(&normalize_id(name))?;
+    let canonical = plank_data::translation::canonical_version();
+    if version == canonical {
+        return Some(id);
+    }
+    // The canonical id space is the engine's; a version's own id is mapped by name.
+    let mapped = i32::try_from(id)
+        .ok()
+        .and_then(|id| plank_data::translation::map_id(BIOME_REGISTRY, id, version, canonical))
+        .and_then(|id| u32::try_from(id).ok());
+    // An entry the canonical tables lack (a newer release's biome) decodes to plains until
+    // the canonical tables include it; 26.4 mode is not served yet.
+    mapped.or_else(|| registry::synced_registry(BIOME_REGISTRY)?.id_of(PLAINS))
 }
 
 /// Applies vanilla's identifier default: a name without a namespace (or with an empty one)

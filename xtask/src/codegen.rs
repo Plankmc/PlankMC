@@ -85,12 +85,15 @@ fn generate(data: &Path) -> Result<Vec<(PathBuf, String)>> {
         ),
         (
             data_out.join("registries.rs"),
-            gen_static_registries(&static_registries)?,
+            gen_static_registries(&static_registries, TARGET_VERSION)?,
         ),
-        (data_out.join("synced.rs"), gen_synced(&dynamic)?),
+        (
+            data_out.join("synced.rs"),
+            gen_synced(&dynamic, TARGET_VERSION)?,
+        ),
         (
             data_out.join("tags.rs"),
-            gen_tags(&tags, &static_registries, &dynamic)?,
+            gen_tags(&tags, &static_registries, &dynamic, TARGET_VERSION)?,
         ),
         (
             data_out.join("dimension_types.rs"),
@@ -133,7 +136,20 @@ fn generate_version_data(root: &Path, version: &str) -> Result<Vec<(PathBuf, Str
     let items_out = root.join("crates/plank-items/src/generated");
     let game_out = root.join("crates/plank-game/src/generated");
     let dynamic = read(&data, "dynamic_registries.json")?;
+    let registries = read(&data, "registries.json")?;
     let mut files = vec![
+        (
+            data_out.join(format!("registries_{tag}.rs")),
+            gen_static_registries(&registries, version)?,
+        ),
+        (
+            data_out.join(format!("synced_{tag}.rs")),
+            gen_synced(&dynamic, version)?,
+        ),
+        (
+            data_out.join(format!("tags_{tag}.rs")),
+            gen_tags(&read(&data, "tags.json")?, &registries, &dynamic, version)?,
+        ),
         (
             data_out.join(format!("worldgen_{tag}.rs")),
             gen_worldgen(&data, version)?,
@@ -515,8 +531,8 @@ fn gen_blocks(blocks: &Value) -> Result<String> {
     Ok(out)
 }
 
-fn gen_static_registries(registries: &Value) -> Result<String> {
-    let mut out = header("registries.json");
+fn gen_static_registries(registries: &Value, version: &str) -> Result<String> {
+    let mut out = header_for(version, "registries.json");
     out.push_str("use crate::registry::Registry;\n\n");
     let _ = writeln!(
         out,
@@ -536,8 +552,8 @@ fn gen_static_registries(registries: &Value) -> Result<String> {
     Ok(out)
 }
 
-fn gen_synced(dynamic: &Value) -> Result<String> {
-    let mut out = header("dynamic_registries.json");
+fn gen_synced(dynamic: &Value, version: &str) -> Result<String> {
+    let mut out = header_for(version, "dynamic_registries.json");
     out.push_str("use crate::registry::Registry;\n\n");
     let _ = writeln!(
         out,
@@ -564,8 +580,13 @@ fn gen_synced(dynamic: &Value) -> Result<String> {
 
 /// Tags sent in Update Tags: every synchronized registry plus every static registry, keeping
 /// only registries that have at least one tag. Entry names are resolved to network ids.
-fn gen_tags(tags: &Value, static_registries: &Value, dynamic: &Value) -> Result<String> {
-    let mut out = header("tags.json");
+fn gen_tags(
+    tags: &Value,
+    static_registries: &Value,
+    dynamic: &Value,
+    version: &str,
+) -> Result<String> {
+    let mut out = header_for(version, "tags.json");
     out.push_str("use crate::tags::{RegistryTags, Tag};\n\n");
 
     let mut ids: IndexMap<&str, IndexMap<&str, usize>> = IndexMap::new();

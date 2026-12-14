@@ -314,6 +314,11 @@ fn compiled_in() -> GameVersion {
         .expect("the compiled-in version name is a supported release")
 }
 
+/// The version whose tables are compiled in as canonical.
+pub fn canonical_version() -> GameVersion {
+    compiled_in()
+}
+
 /// The compiled-in registry `name` (built-in or synchronized).
 fn compiled_registry(name: &str) -> Option<&'static crate::Registry> {
     crate::registry::static_registry(name).or_else(|| crate::registry::synced_registry(name))
@@ -334,7 +339,10 @@ pub fn entry_name(registry: &str, version: GameVersion, id: i32) -> Option<&'sta
     } else {
         GameVersion::V26_3
     };
-    let table = self::registry(registry)?;
+    // No translation table means the registry did not change between the releases.
+    let Some(table) = self::registry(registry) else {
+        return compiled_registry(registry)?.entry(u32::try_from(id).ok()?);
+    };
     let mut only = if version == GameVersion::V26_3 {
         table.only_26_3.iter()
     } else {
@@ -369,7 +377,12 @@ pub fn entry_id(registry: &str, version: GameVersion, name: &str) -> Option<i32>
     } else {
         GameVersion::V26_3
     };
-    let table = self::registry(registry)?;
+    // No translation table means the registry did not change between the releases.
+    let Some(table) = self::registry(registry) else {
+        return compiled_registry(registry)?
+            .id_of(name)
+            .and_then(|id| i32::try_from(id).ok());
+    };
     if let Some(counterpart) = entry_id(registry, other, name) {
         let counterpart = u32::try_from(counterpart).ok()?;
         let mapped = if version == GameVersion::V26_3 {
