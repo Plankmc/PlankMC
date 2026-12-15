@@ -379,12 +379,24 @@ fn apply_consume_effect(state: &mut LivingState, ctx: &mut dyn LivingCtx, effect
         }
         ConsumeEffect::PlaySound(sound) => {
             if let Some(sound) = sound_id(sound) {
-                ctx.events().push(LivingEvent::Sound {
-                    sound,
-                    volume: 1.0,
-                    pitch: 1.0,
-                    exclude_self: false,
-                });
+                // `level.playSound(null, entity.blockPosition(), sound, entity.getSoundSource())`:
+                // at the centre of the entity's block, not at the entity.
+                let block = crate::block_entity::spawner::containing(ctx.position());
+                ctx.world()
+                    .context()
+                    .events
+                    .push(crate::world::events::WorldEvent::Sound {
+                        sound,
+                        source: crate::world::events::SoundSource::Players,
+                        pos: [
+                            f64::from(block.x) + 0.5,
+                            f64::from(block.y) + 0.5,
+                            f64::from(block.z) + 0.5,
+                        ],
+                        volume: 1.0,
+                        pitch: 1.0,
+                        except: None,
+                    });
             }
         }
     }
