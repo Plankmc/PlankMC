@@ -78,7 +78,7 @@ Details and the Paper behaviour for each item are in [`known-differences.md`](kn
 Items marked v1.x there are the post-v1.0 backlog; the main ones are listed here.
 
 - Survival gaps a player notices: a trial spawner's mobs get no equipment from
-  its equipment tables, omens do not turn spawners ominous and an explicitly given
+  its equipment tables, its ominous item spawners are not dispensed and an explicitly given
   default stays in its saved data;
   exploration maps need structure locating; dispensers do not equip mobs or
   players; projectiles do not handle sleeping owners. Sleeping and the night skip

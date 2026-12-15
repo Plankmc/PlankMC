@@ -406,14 +406,18 @@ impl Effects {
             self.data.invisible = false;
         } else {
             self.data.invisible = self.has(effect_id(behaviour::names_of::INVISIBILITY));
-            // Hidden-particle effects are left out of the list; the ambience counts them.
+            // Hidden-particle effects are left out of the list; the ambience ignores them too.
             let particles = self
                 .iter()
                 .filter(|instance| instance.visible)
                 .map(EffectParticle::of)
                 .collect();
             self.set_particles(particles);
-            let ambient = self.iter().all(|instance| instance.ambient);
+            // `areAllEffectsAmbient`: an effect counts only when it is visible and not
+            // ambient, so an invisible non-ambient effect leaves the flag true.
+            let ambient = self
+                .iter()
+                .all(|instance| instance.ambient || !instance.visible);
             if ambient != self.data.ambient {
                 self.data.ambient = ambient;
                 self.ambient_due = true;

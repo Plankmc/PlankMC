@@ -50,6 +50,8 @@ const QUIET_SHARE: f32 = 0.21875;
 const BURP: &str = "minecraft:entity.player.burp";
 /// `item.chorus_fruit.teleport`.
 pub const CHORUS_TELEPORT_SOUND: &str = "minecraft:item.chorus_fruit.teleport";
+/// `OminousBottleAmplifier.EFFECT_DURATION`: the bad omen a drink of an ominous bottle gives.
+pub const OMINOUS_BOTTLE_DURATION: i32 = 120_000;
 /// `teleport_randomly`'s attempts.
 const TELEPORT_TRIES: usize = 16;
 
@@ -195,6 +197,21 @@ pub fn finish_consuming(
     }
     if let Some(food) = food(&before).cloned() {
         eat_food(state, ctx, &consumable, &food);
+    }
+    // `OminousBottleAmplifier.onConsume` (a consumable listener): bad omen of the component's
+    // amplifier, 120000 ticks, no particles but an icon.
+    if let Some(ComponentValue::Int(amplifier)) =
+        before.get(ComponentType::OMINOUS_BOTTLE_AMPLIFIER)
+    {
+        let mut instance = MobEffectInstance::with_flags(
+            behaviour::effect_id(behaviour::names_of::BAD_OMEN),
+            OMINOUS_BOTTLE_DURATION,
+            *amplifier,
+            false,
+            false,
+        );
+        instance.show_icon = true;
+        effects::add_effect(state, ctx, instance);
     }
     for effect in &consumable.on_consume_effects {
         apply_consume_effect(state, ctx, effect);
@@ -362,12 +379,24 @@ fn apply_consume_effect(state: &mut LivingState, ctx: &mut dyn LivingCtx, effect
         }
         ConsumeEffect::PlaySound(sound) => {
             if let Some(sound) = sound_id(sound) {
-                ctx.events().push(LivingEvent::Sound {
-                    sound,
-                    volume: 1.0,
-                    pitch: 1.0,
-                    exclude_self: false,
-                });
+                // `level.playSound(null, entity.blockPosition(), sound, entity.getSoundSource())`:
+                // at the centre of the entity's block, not at the entity.
+                let block = crate::block_entity::spawner::containing(ctx.position());
+                ctx.world()
+                    .context()
+                    .events
+                    .push(crate::world::events::WorldEvent::Sound {
+                        sound,
+                        source: crate::world::events::SoundSource::Players,
+                        pos: [
+                            f64::from(block.x) + 0.5,
+                            f64::from(block.y) + 0.5,
+                            f64::from(block.z) + 0.5,
+                        ],
+                        volume: 1.0,
+                        pitch: 1.0,
+                        except: None,
+                    });
             }
         }
     }

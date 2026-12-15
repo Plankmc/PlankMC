@@ -7,7 +7,7 @@ use std::sync::Arc;
 
 use plank_data::{blocks, registry, worldgen};
 use plank_game::environment::{
-    biome_zoom::{ColumnZoom, hashed_seed},
+    biome_zoom::{ColumnZoom, ZoomCache, hashed_seed},
     climate,
 };
 use plank_types::BlockPos;
@@ -33,6 +33,102 @@ pub enum MaterialRule {
     Bandlands,
     /// Copper or iron ore-vein material selection.
     OreVein(OreVeinRule),
+}
+
+/// One step of a [`MaterialProgram`].
+#[derive(Debug, Clone, Copy)]
+enum Operation {
+    /// Evaluates the condition; on false jumps past its child subtree.
+    Condition { condition: usize, else_pc: usize },
+    /// Returns the block state.
+    Block(u16),
+    /// Returns a badlands band of the current height.
+    Bandlands,
+    /// Evaluates ore vein `vein` (index into the program's veins); falls through when it
+    /// does not apply.
+    OreVein(usize),
+}
+
+/// The rule tree flattened into a linear program: a sequence is its children in a row, and a
+/// condition's false branch jumps past its child, so evaluation is one loop over a slice
+/// instead of a recursive walk of the tree. The steps visit exactly the rules the tree does,
+/// in the same order, so conditions see the same state and draw the same randoms.
+#[derive(Debug)]
+struct MaterialProgram {
+    ops: Vec<Operation>,
+    conditions: Vec<Arc<MaterialCondition>>,
+    /// The distinct ore vein rules, in first-seen order.
+    veins: Vec<OreVeinRule>,
+    /// The tree rule address of each vein and its slot in `veins`, so a repeated rule is
+    /// sampled once.
+    vein_slots: Vec<(usize, usize)>,
+}
+
+impl MaterialProgram {
+    /// Flattens `rule` into a program.
+    fn compile(rule: &MaterialRule) -> Self {
+        let mut program = Self {
+            ops: Vec::new(),
+            conditions: Vec::new(),
+            veins: Vec::new(),
+            vein_slots: Vec::new(),
+        };
+        program.push(rule);
+        program
+    }
+
+    fn push(&mut self, rule: &MaterialRule) {
+        match rule {
+            MaterialRule::Block(state) => self.ops.push(Operation::Block(*state)),
+            MaterialRule::Sequence(rules) => {
+                for rule in rules {
+                    self.push(rule);
+                }
+            }
+            MaterialRule::Condition(condition, rule) => {
+                let index = self.conditions.len();
+                self.conditions.push(Arc::clone(condition));
+                let at = self.ops.len();
+                self.ops.push(Operation::Condition {
+                    condition: index,
+                    else_pc: 0,
+                });
+                self.push(rule);
+                let else_pc = self.ops.len();
+                self.ops[at] = Operation::Condition {
+                    condition: index,
+                    else_pc,
+                };
+            }
+            MaterialRule::Bandlands => self.ops.push(Operation::Bandlands),
+            MaterialRule::OreVein(vein) => {
+                let key = std::ptr::from_ref(vein) as usize;
+                let slot = if let Some((_, slot)) = self
+                    .vein_slots
+                    .iter()
+                    .find(|(existing, _)| *existing == key)
+                {
+                    *slot
+                } else {
+                    let slot = self.veins.len();
+                    self.veins.push(vein.clone());
+                    self.vein_slots.push((key, slot));
+                    slot
+                };
+                self.ops.push(Operation::OreVein(slot));
+            }
+        }
+    }
+
+    /// The slot of `vein` when it is part of the program (the test reference evaluator).
+    #[cfg(test)]
+    fn slot_of(&self, vein: &OreVeinRule) -> Option<usize> {
+        let key = std::ptr::from_ref(vein) as usize;
+        self.vein_slots
+            .iter()
+            .find(|(existing, _)| *existing == key)
+            .map(|(_, slot)| *slot)
+    }
 }
 
 /// A compiled material condition.
@@ -178,44 +274,142 @@ impl std::error::Error for SurfaceError {}
 /// rules are compiled. Other positions are sampled on their own through the noise chunk.
 struct MaterialSamples<'c, 'a> {
     noise: &'c ChunkNoise<'a>,
+    program: &'c MaterialProgram,
     surface_volume: DensityVolume,
     surface: RefCell<Option<Vec<f32>>>,
     ore_volume: DensityVolume,
-    ores: Vec<(usize, Vec<f32>, Vec<f32>)>,
+    ores: Vec<OreVeinSamples>,
+}
+
+/// The prefilled densities of one ore vein rule.
+struct OreVeinSamples {
+    /// The pass's volume cut above the highest row the density can be positive in: a prefix
+    /// of it, so every prefilled value equals the full-volume one.
+    density_volume: DensityVolume,
+    /// Density over [`Self::density_volume`].
+    density: Vec<f32>,
+    /// Richness over [`Self::richness_volume`].
+    richness: Vec<f32>,
+    /// [`Self::density_volume`] cut above the highest row whose density is positive: rows
+    /// above are only read when the density is positive, which cannot happen there.
+    richness_volume: DensityVolume,
+    /// The inclusive y interval outside which every prefilled density is non-positive
+    /// (`None` when the density could not be prefilled); empty when no row has one.
+    positive: Option<(i32, i32)>,
+}
+
+impl OreVeinSamples {
+    /// Whether the vein cannot apply at block `y`: every density value of that row is
+    /// non-positive, so the evaluator would return before drawing any random.
+    fn cannot_apply(&self, volume: &DensityVolume, y: i32) -> bool {
+        let Some((min_y, max_y)) = self.positive else {
+            return false;
+        };
+        y >= volume.min_y() && y <= volume.max_y() && (y < min_y || y > max_y)
+    }
+}
+
+// Test switch: when set, the ore vein extent shortcut is off, so a test can compare the
+// fast pass with the plain evaluator.
+#[cfg(test)]
+thread_local! {
+    static ORE_EXTENT_OFF: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// The inclusive y interval of the rows of `density` (over `volume`, one block per step)
+/// that hold a value above zero or a NaN; empty (`i32::MAX..=i32::MIN`) when none does.
+/// `-0.0` counts as non-positive, like the evaluator's `value <= 0.0` test.
+fn positive_y_extent(volume: &DensityVolume, density: &[f32]) -> (i32, i32) {
+    let mut min_y = i32::MAX;
+    let mut max_y = i32::MIN;
+    let size_y = usize::try_from(volume.size_y()).unwrap_or(0);
+    if size_y == 0 {
+        return (min_y, max_y);
+    }
+    for column in density.chunks_exact(size_y) {
+        if column.iter().all(|value| *value <= 0.0) {
+            continue;
+        }
+        for (offset, value) in column.iter().enumerate() {
+            if *value > 0.0 || value.is_nan() {
+                let y = volume.min_y() + i32::try_from(offset).unwrap_or(0);
+                min_y = min_y.min(y);
+                max_y = max_y.max(y);
+            }
+        }
+    }
+    (min_y, max_y)
 }
 
 /// The density reads of a rule pass, as the rule evaluator sees them.
 trait RuleSamples {
     /// `getMinSurfaceLevel` of column `(x, z)`.
     fn min_surface_level(&self, x: i32, z: i32, surface_depth: i32) -> i32;
-    /// An ore vein density (or its richness) at `pos`.
-    fn ore(&self, rule: &OreVeinRule, richness: bool, pos: DensityPos) -> Option<f32>;
+    /// The density (or richness) of ore vein `vein` at `pos`.
+    fn ore(&self, vein: usize, richness: bool, pos: DensityPos) -> Option<f32>;
+    /// Whether ore vein `vein` cannot apply at block `y`, so its random draws are not
+    /// reached (the density test would return first).
+    fn ore_cannot_apply(&self, vein: usize, y: i32) -> bool;
     /// One named density function at `pos`.
     fn point(&self, name: &str, pos: DensityPos) -> Option<f32>;
 }
 
 impl<'c, 'a> MaterialSamples<'c, 'a> {
-    /// The samples of a pass over `volume`; ore vein rules are prefilled in rule order.
-    fn new(noise: &'c ChunkNoise<'a>, rule: &MaterialRule, volume: DensityVolume) -> Self {
-        let mut veins = Vec::new();
-        collect_ore_veins(rule, &mut veins);
+    /// The samples of a pass over `volume`; the program's ore vein rules are prefilled in
+    /// slot order.
+    fn new(noise: &'c ChunkNoise<'a>, program: &'c MaterialProgram, volume: DensityVolume) -> Self {
         let router = noise.settings().router();
-        let mut ores: Vec<(usize, Vec<f32>, Vec<f32>)> = Vec::new();
-        for vein in veins {
-            let key = std::ptr::from_ref(vein) as usize;
-            let prefill = |name: &str| {
-                router
-                    .density_sampler(name)
-                    .map_or_else(Vec::new, |sampler| noise.sample_volume(sampler, &volume))
-            };
-            let density = prefill(&vein.density);
-            let richness = prefill(&vein.richness);
-            if !ores.iter().any(|(existing, _, _)| *existing == key) {
-                ores.push((key, density, richness));
-            }
+        let mut ores: Vec<OreVeinSamples> = Vec::with_capacity(program.veins.len());
+        for vein in &program.veins {
+            let sampler = |name: &str| router.density_sampler(name);
+            let density_sampler = sampler(&vein.density);
+            // The density only needs the rows where it can be positive; the structural
+            // extent is a superset, so the prefix keeps every value the pass can read.
+            let structural = density_sampler.map_or((volume.min_y(), volume.max_y()), |sampler| {
+                sampler.positive_y_extent((volume.min_y(), volume.max_y()))
+            });
+            let top = structural.1.max(volume.min_y() - 1);
+            let density_volume = DensityVolume::new(
+                [
+                    volume.size_x(),
+                    (top - volume.min_y() + 1).clamp(1, volume.size_y()),
+                    volume.size_z(),
+                ],
+                [volume.min_x(), volume.min_y(), volume.min_z()],
+            );
+            let density = density_sampler.map_or_else(Vec::new, |sampler| {
+                noise.sample_volume(sampler, &density_volume)
+            });
+            let positive = density_sampler.map(|_| {
+                let (min_y, max_y) = positive_y_extent(&density_volume, &density);
+                (min_y.max(structural.0), max_y.min(structural.1))
+            });
+            // The richness is only read where the density is positive, so sampling it over
+            // the volume cut above that row is enough; a prefix of the volume keeps every
+            // interpolated value identical.
+            let top = positive.map_or(volume.max_y(), |(_, max_y)| max_y.max(volume.min_y()));
+            let richness_volume = DensityVolume::new(
+                [
+                    volume.size_x(),
+                    (top - volume.min_y() + 1).min(volume.size_y()),
+                    volume.size_z(),
+                ],
+                [volume.min_x(), volume.min_y(), volume.min_z()],
+            );
+            let richness = sampler(&vein.richness).map_or_else(Vec::new, |sampler| {
+                noise.sample_volume(sampler, &richness_volume)
+            });
+            ores.push(OreVeinSamples {
+                density_volume,
+                density,
+                richness,
+                richness_volume,
+                positive,
+            });
         }
         Self {
             noise,
+            program,
             surface_volume: DensityVolume::new(
                 [volume.size_x(), 1, volume.size_z()],
                 [volume.min_x(), 0, volume.min_z()],
@@ -249,25 +443,43 @@ impl RuleSamples for MaterialSamples<'_, '_> {
         preliminary.floor() as i32 + surface_depth - 8
     }
 
-    /// An ore vein density (or its richness) at `pos`: the prefilled value inside the pass's
-    /// volume, else a single sample.
-    fn ore(&self, rule: &OreVeinRule, richness: bool, pos: DensityPos) -> Option<f32> {
-        let key = std::ptr::from_ref(rule) as usize;
-        if let (Some(index), Some((_, density, rich))) = (
-            self.ore_volume.index_of_block(pos.x, pos.y, pos.z),
-            self.ores.iter().find(|(existing, _, _)| *existing == key),
-        ) {
-            let buffer = if richness { rich } else { density };
-            if let Some(value) = buffer.get(index) {
-                return Some(*value);
+    /// The density (or richness) of ore vein `vein` at `pos`: the prefilled value inside the
+    /// pass's volume, else a single sample.
+    fn ore(&self, vein: usize, richness: bool, pos: DensityPos) -> Option<f32> {
+        if let Some(ore) = self.ores.get(vein) {
+            let volume = if richness {
+                &ore.richness_volume
+            } else {
+                &ore.density_volume
+            };
+            if let Some(index) = volume.index_of_block(pos.x, pos.y, pos.z) {
+                let buffer = if richness {
+                    &ore.richness
+                } else {
+                    &ore.density
+                };
+                if let Some(value) = buffer.get(index) {
+                    return Some(*value);
+                }
             }
         }
+        let rule = &self.program.veins[vein];
         let name = if richness {
             &rule.richness
         } else {
             &rule.density
         };
         self.point(name, pos)
+    }
+
+    fn ore_cannot_apply(&self, vein: usize, y: i32) -> bool {
+        #[cfg(test)]
+        if ORE_EXTENT_OFF.with(std::cell::Cell::get) {
+            return false;
+        }
+        self.ores
+            .get(vein)
+            .is_some_and(|ore| ore.cannot_apply(&self.ore_volume, y))
     }
 
     /// One named density function sampled at `pos` through the noise chunk.
@@ -277,17 +489,59 @@ impl RuleSamples for MaterialSamples<'_, '_> {
     }
 }
 
-/// The ore vein rules of a rule tree in compile order.
-fn collect_ore_veins<'r>(rule: &'r MaterialRule, veins: &mut Vec<&'r OreVeinRule>) {
-    match rule {
-        MaterialRule::Sequence(rules) => {
-            for rule in rules {
-                collect_ore_veins(rule, veins);
-            }
+/// One row of [`ColumnBiomes`]: the biomes of the four (x, z) corners of a cell Y.
+#[derive(Clone, Copy)]
+struct BiomeRow {
+    cell_y: i32,
+    /// One bit per resolved corner.
+    known: u8,
+    values: [u32; 4],
+}
+
+/// The biome reads of one column: the zoom keeps picking the same few quart cells for many
+/// blocks, so each cell's biome (a palette read, or a neighbouring chunk through the
+/// resolver) is resolved once per column instead of once per block.
+struct ColumnBiomes {
+    parent_x: i32,
+    parent_z: i32,
+    rows: [BiomeRow; 32],
+}
+
+impl ColumnBiomes {
+    fn new(x: i32, z: i32) -> Self {
+        Self {
+            parent_x: x.wrapping_sub(2) >> 2,
+            parent_z: z.wrapping_sub(2) >> 2,
+            rows: [BiomeRow {
+                cell_y: i32::MIN,
+                known: 0,
+                values: [0; 4],
+            }; 32],
         }
-        MaterialRule::Condition(_, rule) => collect_ore_veins(rule, veins),
-        MaterialRule::OreVein(vein) => veins.push(vein),
-        MaterialRule::Block(_) | MaterialRule::Bandlands => {}
+    }
+
+    /// The biome of `quart` (already clamped to the chunk), resolving it once per corner.
+    fn get(
+        &mut self,
+        (quart_x, quart_y, quart_z): (i32, i32, i32),
+        resolve: impl FnOnce() -> u32,
+    ) -> u32 {
+        #[allow(clippy::cast_sign_loss, reason = "the slot is the low five bits")]
+        let row = &mut self.rows[(quart_y & 31) as usize];
+        if row.cell_y != quart_y {
+            *row = BiomeRow {
+                cell_y: quart_y,
+                known: 0,
+                values: [0; 4],
+            };
+        }
+        let corner =
+            usize::from(quart_x != self.parent_x) * 2 + usize::from(quart_z != self.parent_z);
+        if row.known & (1 << corner) == 0 {
+            row.values[corner] = resolve();
+            row.known |= 1 << corner;
+        }
+        row.values[corner]
     }
 }
 
@@ -306,6 +560,10 @@ fn highest_filled_y(chunk: &Chunk) -> i32 {
 #[derive(Debug, Clone)]
 pub struct SurfaceGenerator<'a> {
     settings: &'a CompiledNoiseSettings,
+    program: Arc<MaterialProgram>,
+    /// The tree the program was compiled from, for the test that compares the two
+    /// evaluators.
+    #[cfg(test)]
     rule: Arc<MaterialRule>,
     noises: HashMap<String, Arc<NoiseStack>>,
     positional: PositionalRandomFactory,
@@ -532,6 +790,7 @@ impl<'a> SurfaceGenerator<'a> {
         let rule = compiler
             .compile_rule(rule_id)
             .map_err(|cause| SurfaceError(cause.to_string()))?;
+        let program = Arc::new(MaterialProgram::compile(&rule));
         let density_compiler = DensityCompiler::new(seed);
         let mut noise_ids = HashSet::from([
             "minecraft:surface".to_owned(),
@@ -575,6 +834,8 @@ impl<'a> SurfaceGenerator<'a> {
 
         Ok(Self {
             settings,
+            program,
+            #[cfg(test)]
             rule,
             noises,
             positional,
@@ -629,15 +890,19 @@ impl<'a> SurfaceGenerator<'a> {
             ],
             [full.min_x(), full.min_y(), full.min_z()],
         );
-        let samples = MaterialSamples::new(noise, &self.rule, narrowed);
+        let samples = MaterialSamples::new(noise, &self.program, narrowed);
 
+        let mut zoom_cache = ZoomCache::new();
         for x in 0..16 {
             for z in 0..16 {
                 let world_x = chunk.pos().x * 16 + i32::try_from(x).unwrap_or(0);
                 let world_z = chunk.pos().z * 16 + i32::try_from(z).unwrap_or(0);
                 let starting_height = column_height(chunk, x, z, min_y, max_y);
-                let mut zoom = ColumnZoom::new(self.biome_zoom_seed, world_x, world_z);
-                let surface_biome = self.block_biome(chunk, &mut zoom, starting_height);
+                let mut zoom =
+                    ColumnZoom::with_cache(self.biome_zoom_seed, world_x, world_z, &mut zoom_cache);
+                let mut biomes = ColumnBiomes::new(world_x, world_z);
+                let surface_biome =
+                    self.block_biome(chunk, &mut zoom, &mut biomes, starting_height);
                 if surface_biome == self.eroded_badlands {
                     self.eroded_badlands_extension(
                         chunk,
@@ -707,9 +972,15 @@ impl<'a> SurfaceGenerator<'a> {
                         water_height,
                         gradient_x,
                         gradient_z,
-                        biome: self.block_biome(chunk, &mut zoom, y),
+                        biome: self.block_biome(chunk, &mut zoom, &mut biomes, y),
                     };
-                    if let Some(state) = self.evaluate_rule(&self.rule, &context) {
+                    #[cfg(test)]
+                    assert_eq!(
+                        self.evaluate_tree(&self.rule, &context),
+                        self.evaluate_program(&context),
+                        "tree and program disagree at {world_x} {y} {world_z}"
+                    );
+                    if let Some(state) = self.evaluate_program(&context) {
                         chunk.set_block_unmapped(x, y, z, state);
                         // Surface fluids (swamp water) settle once the chunk is complete.
                         if blocks::has_fluid(state) {
@@ -758,7 +1029,7 @@ impl<'a> SurfaceGenerator<'a> {
         let world_z = chunk.pos().z * 16 + i32::try_from(z).unwrap_or(0);
         let samples = MaterialSamples::new(
             noise,
-            &self.rule,
+            &self.program,
             DensityVolume::new([1, 1, 1], [world_x, y, world_z]),
         );
         let surface_depth = self.surface_depth(world_x, world_z);
@@ -785,10 +1056,11 @@ impl<'a> SurfaceGenerator<'a> {
             biome: self.block_biome(
                 chunk,
                 &mut ColumnZoom::new(self.biome_zoom_seed, world_x, world_z),
+                &mut ColumnBiomes::new(world_x, world_z),
                 y,
             ),
         };
-        self.evaluate_rule(&self.rule, &context)
+        self.evaluate_program(&context)
     }
 
     #[allow(
@@ -967,18 +1239,50 @@ impl<'a> SurfaceGenerator<'a> {
         }
     }
 
-    fn evaluate_rule(&self, rule: &MaterialRule, context: &MaterialContext<'_>) -> Option<u16> {
+    /// Runs the flattened rule program: the first returning step wins.
+    fn evaluate_program(&self, context: &MaterialContext<'_>) -> Option<u16> {
+        let program = &*self.program;
+        let mut pc = 0;
+        loop {
+            match *program.ops.get(pc)? {
+                Operation::Condition { condition, else_pc } => {
+                    if self.evaluate_condition(&program.conditions[condition], context) {
+                        pc += 1;
+                    } else {
+                        pc = else_pc;
+                    }
+                }
+                Operation::Block(state) => return Some(state),
+                Operation::Bandlands => return Some(self.band(context.x, context.y, context.z)),
+                Operation::OreVein(vein) => {
+                    if let Some(state) = self.evaluate_ore_vein(vein, &program.veins[vein], context)
+                    {
+                        return Some(state);
+                    }
+                    pc += 1;
+                }
+            }
+        }
+    }
+
+    /// The recursive tree evaluator, kept to check the flattened program against it.
+    #[cfg(test)]
+    fn evaluate_tree(&self, rule: &MaterialRule, context: &MaterialContext<'_>) -> Option<u16> {
         match rule {
             MaterialRule::Block(state) => Some(*state),
             MaterialRule::Sequence(rules) => rules
                 .iter()
-                .find_map(|rule| self.evaluate_rule(rule, context)),
+                .find_map(|rule| self.evaluate_tree(rule, context)),
             MaterialRule::Condition(condition, rule) => self
                 .evaluate_condition(condition, context)
-                .then(|| self.evaluate_rule(rule, context))
+                .then(|| self.evaluate_tree(rule, context))
                 .flatten(),
             MaterialRule::Bandlands => Some(self.band(context.x, context.y, context.z)),
-            MaterialRule::OreVein(rule) => self.evaluate_ore_vein(rule, context),
+            MaterialRule::OreVein(rule) => self.evaluate_ore_vein(
+                self.program.slot_of(rule).expect("vein in program"),
+                rule,
+                context,
+            ),
         }
     }
 
@@ -1081,9 +1385,17 @@ impl<'a> SurfaceGenerator<'a> {
         }
     }
 
-    fn evaluate_ore_vein(&self, rule: &OreVeinRule, context: &MaterialContext<'_>) -> Option<u16> {
+    fn evaluate_ore_vein(
+        &self,
+        vein: usize,
+        rule: &OreVeinRule,
+        context: &MaterialContext<'_>,
+    ) -> Option<u16> {
+        if context.samples.ore_cannot_apply(vein, context.y) {
+            return None;
+        }
         let pos = DensityPos::new(context.x, context.y, context.z);
-        let density = context.samples.ore(rule, false, pos)?;
+        let density = context.samples.ore(vein, false, pos)?;
         if density <= 0.0 {
             return None;
         }
@@ -1093,7 +1405,7 @@ impl<'a> SurfaceGenerator<'a> {
         if random.next_float() > density {
             return None;
         }
-        let richness = context.samples.ore(rule, true, pos)?;
+        let richness = context.samples.ore(vein, true, pos)?;
         if random.next_float() < richness && context.samples.point(&rule.filler_gap, pos)? < 0.0 {
             Some(if random.next_float() < rule.raw_ore_chance {
                 rule.raw_ore_block
@@ -1107,24 +1419,32 @@ impl<'a> SurfaceGenerator<'a> {
 
     /// The biome of the block at `y` of `zoom`'s column (`BiomeManager.getBiome`): the stored
     /// biome of the cell the zoom picks, through the resolver when it lies in another chunk.
-    fn block_biome(&self, chunk: &Chunk, zoom: &mut ColumnZoom, y: i32) -> u32 {
+    fn block_biome(
+        &self,
+        chunk: &Chunk,
+        zoom: &mut ColumnZoom<'_>,
+        biomes: &mut ColumnBiomes,
+        y: i32,
+    ) -> u32 {
         let (quart_x, quart_y, quart_z) = zoom.cell(y);
         let min_quart_y = chunk.min_section_y() * 4;
         let max_quart_y = min_quart_y + i32::try_from(chunk.sections().len() * 4).unwrap_or(0) - 1;
         let quart_y = quart_y.clamp(min_quart_y, max_quart_y);
-        if let Some(resolver) = self.resolver {
-            let pos = chunk.pos();
-            if quart_x >> 2 != pos.x || quart_z >> 2 != pos.z {
-                return (resolver.0)(quart_x, quart_y, quart_z);
+        biomes.get((quart_x, quart_y, quart_z), || {
+            if let Some(resolver) = self.resolver {
+                let pos = chunk.pos();
+                if quart_x >> 2 != pos.x || quart_z >> 2 != pos.z {
+                    return (resolver.0)(quart_x, quart_y, quart_z);
+                }
             }
-        }
-        let section = usize::try_from((quart_y >> 2) - chunk.min_section_y()).unwrap_or(0);
-        let local_x = usize::try_from(quart_x & 3).unwrap_or(0);
-        let local_y = usize::try_from(quart_y & 3).unwrap_or(0);
-        let local_z = usize::try_from(quart_z & 3).unwrap_or(0);
-        chunk.sections()[section]
-            .biomes()
-            .get(ContainerKind::Biomes.index(local_x, local_y, local_z))
+            let section = usize::try_from((quart_y >> 2) - chunk.min_section_y()).unwrap_or(0);
+            let local_x = usize::try_from(quart_x & 3).unwrap_or(0);
+            let local_y = usize::try_from(quart_y & 3).unwrap_or(0);
+            let local_z = usize::try_from(quart_z & 3).unwrap_or(0);
+            chunk.sections()[section]
+                .biomes()
+                .get(ContainerKind::Biomes.index(local_x, local_y, local_z))
+        })
     }
 
     fn noise(&self, id: &str) -> &NoiseStack {
@@ -1446,5 +1766,227 @@ mod column_height_tests {
                 }
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod ore_extent_tests {
+    use plank_data::dimension::dimension_type;
+    use plank_types::ChunkPos;
+
+    use super::*;
+    use crate::biome::BiomeSource;
+    use crate::density::{DensityContext, NoiseGenerator};
+
+    #[test]
+    fn the_positive_extent_covers_every_row_that_is_not_non_positive() {
+        let volume = DensityVolume::new([2, 5, 2], [0, -3, 0]);
+        let mut values = vec![-1.0f32; volume.size()];
+        // No positive value: the extent is empty.
+        assert_eq!(positive_y_extent(&volume, &values), (i32::MAX, i32::MIN));
+        // One positive value at y = 1 (x = 1, z = 1).
+        values[volume.index(1, 4, 1)] = 0.5;
+        assert_eq!(positive_y_extent(&volume, &values), (1, 1));
+        // NaN is not non-positive: it must stay in the extent.
+        values[volume.index(0, 0, 0)] = f32::NAN;
+        assert_eq!(positive_y_extent(&volume, &values), (-3, 1));
+        // -0.0 is non-positive, like the evaluator's `<= 0.0`.
+        values[volume.index(0, 0, 0)] = -0.0;
+        values[volume.index(1, 0, 1)] = 0.0;
+        assert_eq!(positive_y_extent(&volume, &values), (1, 1));
+    }
+
+    #[test]
+    fn the_shortcut_only_skips_rows_the_density_rejects() {
+        plank_mojang::testing::install_templates().expect("official server jar");
+        for (seed, settings_id) in [
+            (0, "minecraft:overworld"),
+            (1_234_567, "minecraft:overworld"),
+            (0, "minecraft:nether"),
+            (1_234_567, "minecraft:end"),
+        ] {
+            for (chunk_x, chunk_z) in [(0, 0), (-5, 7)] {
+                let pos = ChunkPos::new(chunk_x, chunk_z);
+                let generator = NoiseGenerator::new(seed, settings_id).unwrap();
+                let settings = generator.settings();
+                let dimension = dimension_type(dimension_id(settings_id)).unwrap();
+                let volume = settings
+                    .chunk_volume(pos, dimension.min_y, dimension.height)
+                    .unwrap();
+                let noise = ChunkNoise::new(settings, volume, DensityContext::EMPTY);
+                let rule = MaterialCompiler::new(seed)
+                    .compile_rule(settings_id)
+                    .unwrap();
+                let program = Arc::new(MaterialProgram::compile(&rule));
+                let samples = MaterialSamples::new(&noise, &program, volume);
+                for (slot, ore) in samples.ores.iter().enumerate() {
+                    let density_volume = ore.density_volume;
+                    let row_positive = |volume: &DensityVolume, buffer: &[f32], y: i32| {
+                        let mut positive = false;
+                        for z in volume.min_z()..=volume.max_z() {
+                            for x in volume.min_x()..=volume.max_x() {
+                                let index = volume.index(
+                                    x - volume.min_x(),
+                                    y - volume.min_y(),
+                                    z - volume.min_z(),
+                                );
+                                let value = buffer[index];
+                                positive |= value > 0.0 || value.is_nan();
+                            }
+                        }
+                        positive
+                    };
+                    for y in density_volume.min_y()..=density_volume.max_y() {
+                        let positive = row_positive(&density_volume, &ore.density, y);
+                        if ore.cannot_apply(&volume, y) {
+                            assert!(
+                                !positive,
+                                "{settings_id} {seed} {chunk_x},{chunk_z}: skipped positive density at {y}"
+                            );
+                        }
+                        // The richness volume must cover every row the density can accept.
+                        if positive {
+                            assert!(
+                                y <= ore.richness_volume.max_y(),
+                                "{settings_id} {seed} {chunk_x},{chunk_z}: richness volume misses positive row {y}"
+                            );
+                        }
+                    }
+
+                    // The structural cut is a superset of the true positive rows and the
+                    // prefilled prefix holds exactly the full-volume values.
+                    let vein = &program.veins[slot];
+                    let router = settings.router();
+                    let full = noise
+                        .sample_volume(router.density_sampler(&vein.density).unwrap(), &volume);
+                    for y in volume.min_y()..=volume.max_y() {
+                        let in_prefix = y <= density_volume.max_y();
+                        if in_prefix {
+                            for z in 0..volume.size_z() {
+                                for x in 0..volume.size_x() {
+                                    assert_eq!(
+                                        ore.density[density_volume.index(x, y - volume.min_y(), z)],
+                                        full[volume.index(x, y - volume.min_y(), z)],
+                                        "{settings_id} {seed} {chunk_x},{chunk_z}: prefix value at {x} {y} {z}"
+                                    );
+                                }
+                            }
+                        }
+                        if row_positive(&volume, &full, y) {
+                            assert!(
+                                ore.positive
+                                    .is_some_and(|(min_y, max_y)| y >= min_y && y <= max_y),
+                                "{settings_id} {seed} {chunk_x},{chunk_z}: missed positive row {y}"
+                            );
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn the_ore_shortcut_does_not_change_a_surfaced_chunk() {
+        plank_mojang::testing::install_templates().expect("official server jar");
+        for (seed, settings_id, chunk) in [
+            (0, "minecraft:overworld", (0, 0)),
+            (1_234_567, "minecraft:overworld", (-27, -27)),
+            (1_234_567, "minecraft:overworld", (8, -45)),
+            (0, "minecraft:nether", (0, 0)),
+            (1_234_567, "minecraft:nether", (-3, 5)),
+            (0, "minecraft:end", (0, 0)),
+            (1_234_567, "minecraft:end", (-7, 9)),
+        ] {
+            let fast = surfaced(seed, settings_id, chunk, false);
+            let slow = surfaced(seed, settings_id, chunk, true);
+            for y in fast.min_y()..fast.min_y() + i32::try_from(fast.height()).unwrap() {
+                for z in 0..16 {
+                    for x in 0..16 {
+                        assert_eq!(
+                            fast.block(x, y, z),
+                            slow.block(x, y, z),
+                            "{settings_id} {seed} {chunk:?}: {x} {y} {z}"
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    fn dimension_id(settings_id: &str) -> &'static str {
+        match settings_id {
+            "minecraft:nether" => "minecraft:the_nether",
+            "minecraft:end" => "minecraft:the_end",
+            _ => "minecraft:overworld",
+        }
+    }
+
+    fn biome_source(settings_id: &str) -> BiomeSource {
+        match settings_id {
+            "minecraft:nether" => BiomeSource::multi_noise("minecraft:nether").unwrap(),
+            "minecraft:end" => BiomeSource::the_end().unwrap(),
+            _ => BiomeSource::multi_noise("minecraft:overworld").unwrap(),
+        }
+    }
+
+    /// A chunk with the terrain and biomes filled and the surface pass applied, with the ore
+    /// vein shortcut on (`slow` false) or off.
+    fn surfaced(seed: i64, settings_id: &str, chunk: (i32, i32), slow: bool) -> Chunk {
+        let dimension = dimension_type(dimension_id(settings_id)).unwrap();
+        let generator = NoiseGenerator::new(seed, settings_id).unwrap();
+        let settings = generator.settings();
+        let pos = ChunkPos::new(chunk.0, chunk.1);
+        let volume = settings
+            .chunk_volume(pos, dimension.min_y, dimension.height)
+            .unwrap();
+        let noise = ChunkNoise::new(settings, volume, DensityContext::EMPTY);
+        let mut filled = generator.fill(&noise, pos, dimension);
+        biome_source(settings_id).fill_chunk(settings.router(), &mut filled);
+        let surface = SurfaceGenerator::new(seed, settings_id, settings).unwrap();
+        ORE_EXTENT_OFF.with(|flag| flag.set(slow));
+        surface.apply_with(&mut filled, &noise);
+        ORE_EXTENT_OFF.with(|flag| flag.set(false));
+        filled
+    }
+}
+
+#[cfg(test)]
+mod column_biome_tests {
+    use super::*;
+
+    #[test]
+    fn each_column_biome_cell_is_resolved_once() {
+        let mut biomes = ColumnBiomes::new(-7, 9);
+        let parent_x = (-7i32 - 2) >> 2;
+        let parent_z = (9i32 - 2) >> 2;
+        let mut calls = 0;
+        for y in (-40i32..40).rev() {
+            // The same block row is read twice, like a rule tree that asks the biome in
+            // several conditions.
+            for _ in 0..2 {
+                for (dx, dz) in [(0u32, 0u32), (0, 1), (1, 0), (1, 1)] {
+                    let expected = y.cast_unsigned().wrapping_mul(31) ^ dx ^ dz.wrapping_mul(256);
+                    let (cell_x, cell_z) = (
+                        parent_x + i32::try_from(dx).unwrap(),
+                        parent_z + i32::try_from(dz).unwrap(),
+                    );
+                    let value = biomes.get((cell_x, y, cell_z), || {
+                        calls += 1;
+                        expected
+                    });
+                    assert_eq!(value, expected, "{dx} {y} {dz}");
+                }
+            }
+        }
+        // One resolve per (corner, cell Y), not per read.
+        assert_eq!(calls, 80 * 4);
+        // A row revisited after the ring moved past it resolves again, to the same value.
+        let expected = 39u32.wrapping_mul(31);
+        let value = biomes.get((parent_x, 39, parent_z), || {
+            calls += 1;
+            expected
+        });
+        assert_eq!(value, expected);
+        assert_eq!(calls, 80 * 4 + 1);
     }
 }
