@@ -1976,14 +1976,14 @@ per chunk in ms, median [min-max] of the within-block candidate/base ratio:
 
 | Cell | Base | Candidate | Candidate / base | Noise band |
 |---|---:|---:|---:|---:|
-| view r32, 1 worker | 21.31 | 20.38 | 0.956 [0.948-0.966] | 0.8 % |
-| view r32, 4 workers | 33.54 | 30.71 | 0.915 [0.914-0.915] | 0.5 % |
-| bulk r32, 1 worker | 19.35 | 18.77 | 0.970 [0.967-0.972] | 1.4 % |
-| bulk r32, 4 workers | 27.25 | 25.26 | 0.927 [0.926-0.928] | 0.5 % |
+| view r32, 1 worker | 20.93 | 20.14 | 0.962 [0.962-0.978] | 1.3 % |
+| view r32, 4 workers | 33.33 | 30.53 | 0.920 [0.915-0.921] | 0.6 % |
+| bulk r32, 1 worker | 19.37 | 18.66 | 0.963 [0.961-0.963] | 0.4 % |
+| bulk r32, 4 workers | 27.35 | 25.14 | 0.923 [0.918-0.927] | 0.4 % |
 
-Every cell is beyond its noise band with the same direction in every block: 3-8.5 % less
-CPU per chunk. Wall time follows CPU (0.951, 0.916, 0.969, 0.912). Peak RSS is flat
-(0.996, 0.998, 1.001, 1.003 against bands of 0.1-0.4 %). Chunk sets are identical across
+Every cell is beyond its noise band with the same direction in every block: 3.7-8 % less
+CPU per chunk. Wall time follows CPU (0.961, 0.917, 0.962, 0.917). Peak RSS is flat
+(1.000, 1.000, 1.001, 1.002 against bands of 0.2-0.4 %). Chunk sets are identical across
 variants and every coordinate of the 65x65 bulk square is `minecraft:full` with no extras.
 
 Exactness: no golden was regenerated.
