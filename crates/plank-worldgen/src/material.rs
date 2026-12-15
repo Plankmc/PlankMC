@@ -588,19 +588,6 @@ impl ColumnBiomes {
     }
 }
 
-/// The chunk's biome container flattened: section by section, each section's 64 cells in
-/// palette order (the index [`ContainerKind::Biomes`] gives). Reading it once replaces the
-/// palette read repeated for every block that picks the same cell.
-fn chunk_biome_cells(chunk: &Chunk) -> Vec<u32> {
-    let mut cells = Vec::with_capacity(chunk.sections().len() * 64);
-    for section in chunk.sections() {
-        for index in 0..64 {
-            cells.push(section.biomes().get(index));
-        }
-    }
-    cells
-}
-
 /// The section-aligned top of a chunk's highest non-empty section (vanilla's
 /// `getHighestFilledSectionIndex`), one below the chunk when all sections are empty.
 fn highest_filled_y(chunk: &Chunk) -> i32 {
@@ -1023,9 +1010,6 @@ impl<'a> SurfaceGenerator<'a> {
 
         let mut column = ColumnConditions::new(self.program.conditions.len());
         let mut zoom_cache = ZoomCache::new();
-        // The palette read behind a biome lookup repeats for every block that picks the
-        // same cell; one flat copy of the chunk's cells serves the whole pass.
-        let cells = chunk_biome_cells(chunk);
         for x in 0..16 {
             for z in 0..16 {
                 column.reset();
@@ -1036,7 +1020,7 @@ impl<'a> SurfaceGenerator<'a> {
                     ColumnZoom::with_cache(self.biome_zoom_seed, world_x, world_z, &mut zoom_cache);
                 let mut biomes = ColumnBiomes::new(world_x, world_z);
                 let surface_biome =
-                    self.block_biome(chunk, &mut zoom, &mut biomes, Some(&cells), starting_height);
+                    self.block_biome(chunk, &mut zoom, &mut biomes, starting_height);
                 if surface_biome == self.eroded_badlands {
                     self.eroded_badlands_extension(
                         chunk,
@@ -1109,7 +1093,7 @@ impl<'a> SurfaceGenerator<'a> {
                         water_height,
                         gradient_x,
                         gradient_z,
-                        biome: self.block_biome(chunk, &mut zoom, &mut biomes, Some(&cells), y),
+                        biome: self.block_biome(chunk, &mut zoom, &mut biomes, y),
                     };
                     #[cfg(test)]
                     assert_eq!(
@@ -1194,7 +1178,6 @@ impl<'a> SurfaceGenerator<'a> {
                 chunk,
                 &mut ColumnZoom::new(self.biome_zoom_seed, world_x, world_z),
                 &mut ColumnBiomes::new(world_x, world_z),
-                None,
                 y,
             ),
         };
@@ -1724,36 +1707,23 @@ impl<'a> SurfaceGenerator<'a> {
 
     /// The biome of the block at `y` of `zoom`'s column (`BiomeManager.getBiome`): the stored
     /// biome of the cell the zoom picks, through the resolver when it lies in another chunk.
-    /// `cells` is the chunk's flattened biome container ([`chunk_biome_cells`]) when the
-    /// caller has one: a cell of this chunk is then one array read instead of a palette read.
     fn block_biome(
         &self,
         chunk: &Chunk,
         zoom: &mut ColumnZoom<'_>,
         biomes: &mut ColumnBiomes,
-        cells: Option<&[u32]>,
         y: i32,
     ) -> u32 {
         let (quart_x, quart_y, quart_z) = zoom.cell(y);
         let min_quart_y = chunk.min_section_y() * 4;
         let max_quart_y = min_quart_y + i32::try_from(chunk.sections().len() * 4).unwrap_or(0) - 1;
         let quart_y = quart_y.clamp(min_quart_y, max_quart_y);
-        let pos = chunk.pos();
-        let local = quart_x >> 2 == pos.x && quart_z >> 2 == pos.z;
-        if let (Some(cells), true) = (cells, local) {
-            let section = usize::try_from((quart_y >> 2) - chunk.min_section_y()).unwrap_or(0);
-            let index = ContainerKind::Biomes.index(
-                usize::try_from(quart_x & 3).unwrap_or(0),
-                usize::try_from(quart_y & 3).unwrap_or(0),
-                usize::try_from(quart_z & 3).unwrap_or(0),
-            );
-            return cells[section * 64 + index];
-        }
         biomes.get((quart_x, quart_y, quart_z), || {
-            if let Some(resolver) = self.resolver
-                && !local
-            {
-                return (resolver.0)(quart_x, quart_y, quart_z);
+            if let Some(resolver) = self.resolver {
+                let pos = chunk.pos();
+                if quart_x >> 2 != pos.x || quart_z >> 2 != pos.z {
+                    return (resolver.0)(quart_x, quart_y, quart_z);
+                }
             }
             let section = usize::try_from((quart_y >> 2) - chunk.min_section_y()).unwrap_or(0);
             let local_x = usize::try_from(quart_x & 3).unwrap_or(0);
@@ -2086,50 +2056,6 @@ mod column_height_tests {
                 }
             }
         }
-    }
-}
-
-#[cfg(test)]
-mod chunk_biome_cells_tests {
-    use plank_data::dimension::dimension_type;
-    use plank_types::ChunkPos;
-
-    use super::*;
-
-    #[test]
-    fn the_flat_cells_match_the_palette() {
-        let overworld = dimension_type("minecraft:overworld").unwrap();
-        let mut chunk = Chunk::empty(ChunkPos::new(-3, 7), overworld, 0);
-        let sections = chunk.sections().len();
-        // Cells in the first, a middle and the last section, plus defaults elsewhere.
-        for (section, x, y, z, biome) in [
-            (0usize, 0usize, 0usize, 0usize, 1u32),
-            (0, 3, 3, 3, 2),
-            (sections / 2, 1, 2, 3, 7),
-            (sections - 1, 3, 0, 1, 9),
-        ] {
-            chunk
-                .section_mut(section)
-                .unwrap()
-                .set_biome(x, y, z, biome);
-        }
-        let cells = chunk_biome_cells(&chunk);
-        assert_eq!(cells.len(), sections * 64);
-        for (section, slice) in chunk.sections().iter().enumerate() {
-            for index in 0..64 {
-                assert_eq!(
-                    cells[section * 64 + index],
-                    slice.biomes().get(index),
-                    "{section} {index}"
-                );
-            }
-        }
-        assert_eq!(cells[0], 1);
-        assert_eq!(cells[63], 2);
-        assert_eq!(
-            cells[(sections - 1) * 64 + ContainerKind::Biomes.index(3, 0, 1)],
-            9
-        );
     }
 }
 
