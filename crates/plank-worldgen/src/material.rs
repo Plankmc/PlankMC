@@ -173,7 +173,7 @@ pub enum MaterialCondition {
         false_at_and_above: VerticalAnchor,
     },
     /// Current biome membership.
-    Biome(Vec<u32>),
+    Biome(BiomeMembership),
     /// Named noise interval.
     NoiseThreshold {
         /// Noise registry identifier.
@@ -193,6 +193,48 @@ pub enum MaterialCondition {
     Steep,
     /// Above preliminary surface state.
     AbovePreliminarySurface,
+}
+
+/// Membership test of a biome condition: one listed biome compares directly, several use
+/// one bit per registry id.
+#[derive(Debug, Clone)]
+pub enum BiomeMembership {
+    /// The condition lists exactly this biome.
+    One(u32),
+    /// One bit per biome id, set for the listed biomes.
+    Many(Box<[u64]>),
+}
+
+impl BiomeMembership {
+    /// Builds the membership of `ids`.
+    fn new(ids: &[u32]) -> Self {
+        if let [id] = ids {
+            return Self::One(*id);
+        }
+        let words = ids
+            .iter()
+            .copied()
+            .max()
+            .map_or(0, |id| usize::try_from(id).unwrap_or(0) / 64 + 1);
+        let mut bits = vec![0u64; words];
+        for id in ids {
+            let index = usize::try_from(*id).unwrap_or(0);
+            bits[index / 64] |= 1 << (index % 64);
+        }
+        Self::Many(bits.into_boxed_slice())
+    }
+
+    /// Whether biome `id` is listed.
+    fn contains(&self, id: u32) -> bool {
+        match self {
+            Self::One(only) => *only == id,
+            Self::Many(bits) => {
+                let index = usize::try_from(id).unwrap_or(usize::MAX);
+                bits.get(index / 64)
+                    .is_some_and(|word| word >> (index % 64) & 1 != 0)
+            }
+        }
+    }
 }
 
 /// Floor/ceiling side used by stone depth.
@@ -743,16 +785,15 @@ impl MaterialCompiler {
                 };
                 let biomes = registry::synced_registry("minecraft:worldgen/biome")
                     .ok_or_else(|| error("missing biome registry"))?;
-                MaterialCondition::Biome(
-                    names
-                        .into_iter()
-                        .map(|name| {
-                            biomes
-                                .id_of(name)
-                                .ok_or_else(|| error(format!("unknown biome '{name}'")))
-                        })
-                        .collect::<Result<_, _>>()?,
-                )
+                let ids = names
+                    .into_iter()
+                    .map(|name| {
+                        biomes
+                            .id_of(name)
+                            .ok_or_else(|| error(format!("unknown biome '{name}'")))
+                    })
+                    .collect::<Result<Vec<_>, _>>()?;
+                MaterialCondition::Biome(BiomeMembership::new(&ids))
             }
             "minecraft:noise_threshold" => MaterialCondition::NoiseThreshold {
                 noise: string(object, "noise")?.to_owned(),
@@ -1356,7 +1397,7 @@ impl<'a> SurfaceGenerator<'a> {
                         < probability
                 }
             }
-            MaterialCondition::Biome(biomes) => biomes.contains(&context.biome),
+            MaterialCondition::Biome(biomes) => biomes.contains(context.biome),
             MaterialCondition::NoiseThreshold {
                 noise,
                 min_threshold,
