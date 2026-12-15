@@ -1825,3 +1825,109 @@ packed words), the counts and the random-tick list order; a chunk test compares
 `BlockWriteBatch` against `set_block_unmapped` including the chunk flags. The workspace
 suite passes (7,322 tests; the worldgen goldens for seeds 0 and 1234567 in all three
 dimensions included), as does `clippy --workspace --all-targets -D warnings`.
+
+## 2026-12-15 - Build profile
+
+The release profile is now `lto = "fat"` and `codegen-units = 1` (it was `lto = "thin"` with
+cargo's default 16 codegen units). This is a build-level change only: no source line changes,
+so what is generated cannot change - and the worldgen goldens below confirm it on the final
+profile. `[profile.dev]` and its dependency override are untouched; only `[profile.release]`
+changes, so dev and test builds keep their speed.
+
+Method (the server-level A/B contract of `chunk-cpu-design.md`):
+- Plank against Plank: baseline (`integ/perf` `5f88a89a`), a duplicate baseline (the same
+  binary rerun) and the candidate, in the same block, on fresh, isolated 6-vCPU / 16 GiB
+  cloud VMs, one block per VM, rotated order, 3 blocks.
+- The server is pinned to 4 logical CPUs, the bench client (`worldlab`) to the last core; a
+  fresh normal world per run, seed 1234567, structures on, view distance 32, simulation
+  distance 10.
+- Four cells: `view r32` (cold join of the test client) and `bulk r32` (start-up
+  pregeneration of the 65x65 square) each with 1 and 4 generation workers (the
+  benchmark-only `PLANK_BENCH_GEN_WORKERS` override).
+- Primary metric: server process user+system CPU over the measured window per generated
+  chunk. Ratios are paired inside a block; a table entry is the median [min-max] over the
+  three blocks. The noise band is the largest `|duplicate / baseline - 1|` of a metric over
+  the blocks; a candidate is kept only if it beats the band in at least one cell, with the
+  same direction in every block there, and regresses nothing (CPU, wall, RSS) beyond it.
+- The kit is the server-level A/B kit of `dev-notes/perf/kit` (a copy extended for profile
+  builds and for this tree's chunkgen output). Raw results under
+  `dev-notes/perf/data/build-<candidate>/`.
+
+### Candidates, each measured alone
+
+CPU per chunk of the candidate over the baseline (1.000 = no change; lower is better), with
+the noise band of that cell in the last column:
+
+| Candidate | view r32, 1 worker | view r32, 4 workers | bulk r32, 1 worker | bulk r32, 4 workers | Noise band (view w1/w4, bulk w1/w4) |
+|---|---:|---:|---:|---:|---|
+| `lto = "fat"` | 0.978 [0.966-0.983] | 0.981 [0.974-0.990] | 0.983 [0.980-0.984] | 0.979 [0.973-0.984] | 0.8 % / 0.4 % / 0.3 % / 0.1 % |
+| `codegen-units = 1` | 0.996 [0.981-1.000] (within noise) | 0.989 [0.989-0.995] | 0.990 [0.988-0.998] | 0.987 [0.985-0.995] | 1.1 % / 0.3 % / 0.0 % / 0.8 % |
+| mimalloc as the global allocator | 0.979 [0.977-0.996] | 0.981 [0.975-0.987] | 0.983 [0.981-0.986] | 0.975 [0.974-0.979] | 1.7 % / 0.5 % / 0.7 % / 0.2 % |
+| `lto = "fat"` + `codegen-units = 1` (kept) | 0.982 [0.964-0.984] | 0.974 [0.971-0.977] | 0.979 [0.979-0.981] | 0.975 [0.974-0.976] | 0.6 % / 1.0 % / 0.5 % / 0.4 % |
+
+- Fat LTO wins in every cell, 2-3 %, and is the strongest single change.
+- One codegen unit wins in three cells (1-1.3 %) and is within noise on `view r32` with one
+  worker; it does not regress anything.
+- mimalloc lowers CPU by 2-2.5 % in every cell but raises peak RSS by 12-29 % in every cell
+  (1.229 [1.209-1.248] view w1, 1.294 view w4, 1.285 bulk w1, 1.116 bulk w4, all beyond the
+  0.3-0.7 % RSS band), so it is DROPPED under the rule: a chunk-CPU win that costs a quarter
+  more memory is a trade-off, not a win. It is also the only candidate that changes code
+  (a dependency plus a `#[global_allocator]`), for a gain the LTO settings already cover.
+  mimalloc is MIT licensed (GPLv3-compatible) and supports Linux and Windows MSVC (the
+  Linux build was the one measured here).
+- The combination is the best profile: 1.8-2.6 % less CPU per chunk in all four cells, 1-3 %
+  less wall time, and RSS 0.983-0.992 of the baseline.
+
+### Build time and binary size
+
+Same build VM (6 vCPUs), baseline and candidate built one after the other; the candidate is
+the second build, so its time is if anything optimistic. `plank` binary of `plank-server`.
+
+| Build | Seconds | vs baseline | Raw bytes | Stripped bytes |
+|---|---:|---:|---:|---:|
+| baseline (`lto = "thin"`, cu 16) | 226 | - | 178,832,408 | 37,427,008 |
+| `lto = "fat"` | 343 | +48 % | 143,123,840 | 32,962,944 |
+| `codegen-units = 1` | 198 | -7 % | 143,692,928 | 33,053,424 |
+| mimalloc | 211 | -1 % | 179,953,208 | 37,548,848 |
+| kept: fat + cu 1 | 303 | +34 % | 136,709,328 | 31,624,320 |
+
+The kept profile makes the release build about a third slower (226 to 303 s on this VM;
++48 % was the worst single sample) and the stripped server binary 15.5 % smaller (23.6 %
+smaller unstripped). Dev and test builds are not affected. A PGO build would add a profile
+run and a second full build on top; see below.
+
+### Tick check of the kept profile (`mobs-2200`)
+
+The `mobs-2200` scenario (`worldlab bench run`, canonical fixture, 2200 mobs, 2 min warm-up,
+36 windows), baseline / duplicate / candidate rotated over 3 blocks on 4-CPU servers:
+
+| Metric | cand / base (median [min-max]) | duplicate / base (A/A) |
+|---|---:|---:|
+| MSPT mean | 0.970 [0.938-1.001] | 0.997 [0.992-1.122] |
+| MSPT p95 | 0.972 [0.946-1.035] | 1.018 [1.013-1.129] |
+| CPU ms/tick | 0.958 [0.934-0.997] | 0.996 [0.994-1.105] |
+| Peak RSS | 0.991 [0.988-0.994] | 0.999 [0.998-1.002] |
+
+No tick regression: CPU per tick and MSPT are lower in every block, though the noisiest A/A
+block spreads by 10 % so this is "no regression", not a proven tick win.
+
+### Exactness
+
+`cargo nextest run --release -p plank-worldgen` on the final profile (fat LTO, one codegen
+unit): 298 passed, 10 skipped (the ignored oracle goldens). No golden was regenerated.
+
+### Not in the default build
+
+- **PGO.** It does not fit the project's build as a default: it needs a profile corpus from
+  the exact machine and workload, a second full build, and it makes release artifacts
+  non-reproducible per user, while the win is workload-specific. Optional local recipe:
+  `rustup component add llvm-tools-preview`; build with
+  `RUSTFLAGS="-Cprofile-generate=$PWD/pgo-data" cargo build --release -p plank-server -p plank-worldlab`;
+  run the chunkgen cells (`view r32` and `bulk r32`, 1 and 4 workers) against that server;
+  `llvm-profdata merge -o pgo.profdata pgo-data`; rebuild with
+  `RUSTFLAGS="-Cprofile-use=$PWD/pgo.profdata -Cllvm-args=-pgo-warn-missing-function"`.
+  It was not measured here: the measurement image has no `llvm-profdata` (the Rust sysroot
+  ships only the linker tools) and the toolchain mirrors are registries-only.
+- **`target-cpu`.** `RUSTFLAGS="-C target-cpu=x86-64-v3"` (or `native`) typically helps a
+  self-hosted build, but never ships by default: Plank runs on any x86-64/ARM machine and on
+  both Linux and Windows. Measure it locally with the same A/B before relying on it.
