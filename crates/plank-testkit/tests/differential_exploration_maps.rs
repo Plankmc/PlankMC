@@ -23,6 +23,7 @@
 // Linear scripts.
 #![allow(clippy::too_many_lines)]
 
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result, bail};
@@ -38,7 +39,7 @@ use plank_testkit::harness::TempWorld;
 use plank_testkit::inventory_cases::blind;
 use plank_testkit::paper::{PaperProps, ThrowawayPaper};
 use plank_testkit::tick_cases::{Kind, TickScript, TickServer, TickSetup};
-use plank_types::offline_uuid;
+use plank_types::{BlockPos, offline_uuid};
 
 use crate::differential_mobs::{ALPHA, Body, Lab, Style, diff, runtime};
 use crate::differential_villages::push;
@@ -249,8 +250,8 @@ struct SavedMap {
 
 /// Every `maps/<id>.dat` document (not the id counter) under `world`, at the root data folder
 /// (Paper) or the overworld's (Plank), by map id.
-fn saved_maps(world: &Path) -> std::collections::BTreeMap<i32, SavedMap> {
-    let mut out = std::collections::BTreeMap::new();
+fn saved_maps(world: &Path) -> BTreeMap<i32, SavedMap> {
+    let mut out = BTreeMap::new();
     let dirs = [
         world.join("data/minecraft/maps"),
         world.join("dimensions/minecraft/overworld/data/minecraft/maps"),
@@ -311,7 +312,7 @@ fn saved_map_line(map: &SavedMap) -> String {
     )
 }
 
-/// The filled maps of the saved player, by slot: map id and decoration lines
+/// The map items of the saved player: map id and decoration lines
 /// (`key type x z rotation`).
 fn player_maps(world: &Path) -> Vec<(i32, Vec<String>)> {
     let path = world
@@ -361,20 +362,19 @@ fn player_maps(world: &Path) -> Vec<(i32, Vec<String>)> {
     out
 }
 
-/// The one map the player bought, with its target decoration checked.
-fn bought_map(world: &Path, side: &str) -> (i32, Vec<String>) {
+/// The one map the player took, with its target decoration of `expected` type checked.
+fn one_map(world: &Path, side: &str, expected: &str) -> (i32, Vec<String>) {
     let maps = player_maps(world);
     assert_eq!(
         maps.len(),
         1,
-        "{side}: expected one bought map in the player's inventory, got {maps:?}"
+        "{side}: expected one taken map in the player's inventory, got {maps:?}"
     );
     let (id, decorations) = maps.into_iter().next().unwrap();
+    let wanted = format!("type=minecraft:{expected}");
     assert!(
-        decorations
-            .iter()
-            .any(|d| d.contains("type=minecraft:mansion")),
-        "{side}: the bought map has no mansion target decoration: {decorations:?}"
+        decorations.iter().any(|d| d.contains(&wanted)),
+        "{side}: the taken map has no {expected} target decoration: {decorations:?}"
     );
     (id, decorations)
 }
@@ -449,31 +449,29 @@ async fn cartographer_body(lab: &mut Lab<'_>) -> Result<()> {
     Ok(())
 }
 
-#[test]
-#[ignore = "Docker: a throwaway Paper beside an in-process Plank"]
-fn cartographer_mansion_map() {
-    let base = normal_world();
+/// Runs `body` on Paper and Plank from copies of the normal `base` world, then compares the
+/// scenario's lines and, after both saved, the one map with `expected` target decoration:
+/// its saved document and the item's decorations.
+fn differential_on_world(name: &str, base: &TempWorld, body: Body, expected: &str) {
     let setup = TickSetup::default();
     let paper_world = copy_of(base.path());
     let plank_world = copy_of(base.path());
     let (paper_lines, paper_saved) = run_keeping_world(
         &setup.clone().with_world(paper_world.path()),
         Kind::Paper,
-        |lab| Box::pin(cartographer_body(lab)),
+        body,
     );
     let (plank_lines, plank_saved) =
-        run_keeping_world(&setup.with_world(plank_world.path()), Kind::Plank, |lab| {
-            Box::pin(cartographer_body(lab))
-        });
+        run_keeping_world(&setup.with_world(plank_world.path()), Kind::Plank, body);
 
-    // Both servers made a map with the mansion target before anything is compared.
-    let (paper_id, paper_decorations) = bought_map(paper_saved.path(), "Paper");
-    let (plank_id, plank_decorations) = bought_map(plank_saved.path(), "Plank");
+    // Both servers made a map with the target decoration before anything is compared.
+    let (paper_id, paper_decorations) = one_map(paper_saved.path(), "Paper", expected);
+    let (plank_id, plank_decorations) = one_map(plank_saved.path(), "Plank", expected);
 
     let problems = diff(&paper_lines, &plank_lines);
     assert!(
         problems.is_empty(),
-        "cartographer_mansion_map: {} differences\n{}",
+        "{name}: {} differences\n{}",
         problems.len(),
         problems.join("\n")
     );
@@ -495,6 +493,117 @@ fn cartographer_mansion_map() {
     );
     assert_eq!(
         paper_decorations, plank_decorations,
-        "the bought maps' decorations differ"
+        "the taken maps' decorations differ"
+    );
+}
+
+#[test]
+#[ignore = "Docker: a throwaway Paper beside an in-process Plank"]
+fn cartographer_mansion_map() {
+    let base = normal_world();
+    differential_on_world(
+        "cartographer_mansion_map",
+        &base,
+        |lab| Box::pin(cartographer_body(lab)),
+        "mansion",
+    );
+}
+
+// =============================================================================================
+// A shipwreck map chest
+// =============================================================================================
+
+/// The last content of every slot of the open menu in records `from..`: the stack's map id
+/// (when it holds a map) and its rendered stack.
+fn menu_slots(lab: &mut Lab<'_>, from: usize) -> BTreeMap<usize, (Option<i32>, String)> {
+    use plank_testkit::stacks::decode_container_set_content;
+
+    let mut slots: BTreeMap<usize, (Option<i32>, String)> = BTreeMap::new();
+    let end = lab.s.records().len();
+    for index in from..end {
+        let range = lab.s.records()[index]
+            .players
+            .iter()
+            .find(|p| p.name == ALPHA)
+            .map(|step| (step.start, step.end));
+        let Some((start, end)) = range else {
+            continue;
+        };
+        let Ok(session) = lab.s.session(ALPHA) else {
+            continue;
+        };
+        for packet in session
+            .trace()
+            .packets
+            .get(start..end)
+            .unwrap_or_default()
+            .iter()
+            .filter(|packet| packet.id == cb::CONTAINER_SET_CONTENT)
+        {
+            let Ok(content) = decode_container_set_content(packet.body.as_slice()) else {
+                continue;
+            };
+            for (slot, stack) in content.items.iter().enumerate() {
+                if stack.is_empty() {
+                    slots.remove(&slot);
+                } else {
+                    slots.insert(slot, (stack_map_id(stack), stack_with_components(stack)));
+                }
+            }
+        }
+    }
+    slots
+}
+
+async fn chest_body(lab: &mut Lab<'_>) -> Result<()> {
+    lab.s.set_movement_quiet(true);
+    lab.cmds(&[
+        "gamemode survival Alpha",
+        "tp Alpha 0.5 -60 0.5 0 0",
+        "time set 6000",
+        "difficulty peaceful",
+        "gamerule doMobSpawning false",
+        "gamerule doDaylightCycle false",
+        // The first pool of the shipwreck map table is the buried treasure map (discarded
+        // when no treasure is found); the seed fixes the rest of the roll.
+        "setblock 2 -60 2 minecraft:chest[facing=north]{LootTable:\"minecraft:chests/shipwreck_map\",LootTableSeed:42L}",
+    ])
+    .await?;
+    lab.steps("settle", 2).await?;
+    let from = lab.s.records().len();
+    lab.s
+        .use_on_step("open", ALPHA, BlockPos::new(2, -60, 2), 1)
+        .await?;
+    lab.steps("menu", 2).await?;
+    let window = last_open_id(lab, from).context("no chest screen opened")?;
+    let slots = menu_slots(lab, from);
+    let slot = slots
+        .iter()
+        .find(|(slot, (map, _))| **slot < 27 && map.is_some())
+        .map(|(slot, _)| i16::try_from(*slot).unwrap())
+        .context("the chest rolled no map")?;
+    lab.s
+        .click_step("take", ALPHA, &blind(window, slot, 0, ClickType::QuickMove))
+        .await?;
+    lab.steps("taken", 2).await?;
+    lab.s.close_menu("close", ALPHA, window).await?;
+    lab.steps("closed", 2).await?;
+    let contents: Vec<String> = slots
+        .into_iter()
+        .map(|(slot, (_, stack))| format!("slot {slot}: {stack}"))
+        .collect();
+    push(lab, "chest", contents);
+    Ok(())
+}
+
+#[test]
+#[ignore = "Docker: a throwaway Paper beside an in-process Plank"]
+fn shipwreck_map_chest() {
+    let base = normal_world();
+    differential_on_world(
+        "shipwreck_map_chest",
+        &base,
+        |lab| Box::pin(chest_body(lab)),
+        "red_x",
     );
 }
