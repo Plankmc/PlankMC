@@ -2490,3 +2490,61 @@ every block. The analysis reported no coverage, completeness or result problems.
 - The start-to-now delta is the integrated tree's, not one branch's: the candidate
   includes every perf batch merged into `integ/perf` by `fcce4dad` plus the feature merges
   that came with it.
+
+## 2026-12-15 Noise SIMD
+
+Code under test: `perf/simd` from `integ/perf` at `1d9be33b` (candidate `d3492602`,
+merged as `f5d4e418`). Nothing is kept: the server A/B regressed beyond the noise band in
+every cell even though the octave kernel alone is faster, so the numbers are recorded here
+for a future attempt.
+
+### What was built
+
+`GradientNoise::add_to_volume_with` (the hottest noise path: `NoiseGenerator::fill` is
+25.3 / 22.8 / 27.8 % inclusive in the re-profile above) got an AVX2 kernel on x86-64,
+runtime-detected with `is_x86_feature_detected!`, with the scalar loop kept as the
+fallback and the oracle. Eight consecutive Y samples of one column run per vector, one
+lane per sample, each lane performing the scalar operations in the same order: separate
+multiplies and adds (no FMA intrinsics, no reassociation), the same `f32` lerp3 tree, the
+same amplitude accumulate. When the eight lanes share a lattice Y the cell gradients are
+computed once and broadcast, mirroring the scalar floor cache; when they do not, every
+lane hashes its own lattice corners. The per-Y lattice (floor, smoothstep, fudge) is
+computed once per volume and shared by both paths, so the floor and narrowing semantics
+are identical by construction.
+
+Exactness was proven before measuring:
+- a unit property test over 2,000 random volumes: random permutation tables and offsets,
+  Y sizes 1..=49 and X/Z sizes 1..=17, block steps 1..=16, farlands coordinates around
+  +/-2^25, zero, negative and extreme scales and amplitudes, random buffer contents;
+- a full-settings test that generates overworld, nether and end chunks at seeds 0 and
+  1234567 (plus a farlands chunk) through the production dispatch and through the forced
+  scalar path and compares every section (blocks, biomes, light);
+- the `plank-worldgen` suite: 308 tests passed, worldgen goldens included.
+
+### Numbers
+
+Kernel alone, on a real 5x49x5 cell volume at steps 4/8/4 (a temporary ignored timing
+test, release, on a 6-vCPU cloud VM; each variant run twice, A/A 1.000): candidate /
+scalar CPU time of the octave loop, 3-octave parity stack 0.476, 8-octave parity stack
+0.742, the three real blended-noise stacks 0.833 (main), 0.603 (min limit), 0.628 (max
+limit); the base-terrain fill of 12 overworld chunks 0.938.
+
+Server A/B (shared kit, 3 blocks, duplicate baseline, no Paper), CPU per chunk,
+candidate / baseline, median [min-max], same direction in every block:
+
+| Cell | Base ms/chunk | Cand / base | Noise band |
+|---|---:|---:|---:|
+| view r32, 1 worker | 19.07 | 1.008 [1.004-1.012] | 0.8 % |
+| view r32, 4 workers | 28.74 | 1.011 [1.008-1.013] | 0.4 % |
+| bulk r32, 1 worker | 17.36 | 1.008 [1.004-1.014] | 0.3 % |
+| bulk r32, 4 workers | 23.52 | 1.011 [1.010-1.014] | 0.7 % |
+
+Wall time follows CPU (1.008-1.014), peak RSS is flat, the view chunk sets are identical
+across variants and every coordinate of the 65x65 bulk square is `minecraft:full` with no
+extras.
+
+Dropped: the candidate is 0.8-1.1 % slower, beyond the noise band in all four cells. The
+kernel measurement says the vector loop itself is faster, so the next attempt should
+explain the gap between the two (SMT sharing of the four server CPUs, code layout, or the
+per-lane hash cost under the real octave mix) before adding more lanes. The work stays on
+`wip/perf/simd`, not on this branch.
