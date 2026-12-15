@@ -88,16 +88,10 @@ pub struct WorldSettings {
 }
 
 /// The raw `[world]` table: the release name is parsed into a [`GameVersion`].
-#[derive(serde::Deserialize)]
+#[derive(serde::Deserialize, Default)]
 #[serde(deny_unknown_fields, default, rename_all = "kebab-case")]
 struct WorldSettingsRepr {
     game_version: Option<String>,
-}
-
-impl Default for WorldSettingsRepr {
-    fn default() -> Self {
-        Self { game_version: None }
-    }
 }
 
 impl<'de> serde::Deserialize<'de> for WorldSettings {

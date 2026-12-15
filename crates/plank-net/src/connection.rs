@@ -146,15 +146,15 @@ impl Conn {
                 return Err(ConnectionError::Timeout);
             }
             if let Some(packet) = self.decoder.next_packet()? {
-                return self.translate_serverbound(packet);
+                return self.translate_serverbound(&packet);
             }
             self.fill().await?;
         }
     }
 
     /// Maps a packet the client sent into the canonical id space.
-    fn translate_serverbound(&self, packet: Vec<u8>) -> Result<Vec<u8>> {
-        Ok(self.adapter.serverbound(self.state, &packet)?)
+    fn translate_serverbound(&self, packet: &[u8]) -> Result<Vec<u8>> {
+        Ok(self.adapter.serverbound(self.state, packet)?)
     }
 
     /// Reads more bytes from the socket into the decoder. Cancel-safe.
@@ -765,7 +765,7 @@ async fn configuration_loop(
     loop {
         // Drain every complete packet before waiting for more bytes.
         while let Some(packet) = conn.decoder.next_packet()? {
-            let packet = conn.translate_serverbound(packet)?;
+            let packet = conn.translate_serverbound(&packet)?;
             match cfg::Serverbound::decode_packet(&packet)? {
                 cfg::Serverbound::ClientInformation(info) => client_info = Some(info.0),
                 cfg::Serverbound::SelectKnownPacks(response) => {
