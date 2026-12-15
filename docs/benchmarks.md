@@ -1636,6 +1636,62 @@ What it says:
   direction as the earlier 22 % terrain figure), and the four pregen threads are uneven
   (30/29/21/18 %), so the 4-worker tail is a scheduling effect, not a stage.
 
+## 2026-12-15 - Density reuse (A1 column plans, B5 corner sharing)
+
+Structural reuse in the density graph, from the sampling profile above (`perf/profile`
+at `5f88a89a`): the density graph plus noise is 13-17 % of chunk CPU, and
+`NoiseGenerator::fill` is 28.5 % inclusive.
+
+### A1: Y-invariant subgraphs, once per column
+
+At a fixed `(x, z)` these nodes do not depend on Y in the overworld:
+
+- the `continents`, `erosion` and `ridges` noises (`y_scale: 0.0`) and `ridges_folded`;
+- the `shift_x`/`shift_z` noises, and the `jagged` noise (`y_scale: 0.0`);
+- the `offset`, `factor` and `jaggedness` splines built over them, and the `offset` term
+  of `depth`;
+- `temperature` and `vegetation` (the biome fill, not the terrain density).
+
+How often they are evaluated per column today: the compiler already wraps every child
+that lacks an axis of its parent in a slice at coordinate 0 (`SliceUniformAxes`), so a
+Y-invariant subtree compiles to `SliceY(input, 0)`. Volume sampling evaluates the slice
+once per `(x, z)` column and replicates it down Y: in the chunk fill the interpolated
+input is a 5x5x49 corner volume, so each Y-invariant node runs 25 times per chunk (once
+per corner column, one every 4 blocks in x and z) instead of 1,225 times, and the
+interpolation itself then fills 384 block Y values from 49 corners. Point sampling is per call, except the biome fill,
+which since `b3d15bc7` memoizes each slice per column through `SamplerContext::by_column`.
+A1 is therefore already in place; no further Y-invariant subgraph was found (the rest of
+the density cost is genuinely 3D: `base_3d_noise`/blended noise, the cave noises and the
+Y gradients), so nothing was committed for it.
+
+### B5: cross-chunk corner sharing (dropped)
+
+A chunk's 5x5 corner columns on its borders are the same world columns, with the same 49
+Y samples, as its neighbours': each is computed by up to four chunks. A bounded
+per-thread cache (no locks; one cache per interpolated node, rows in a ring by z, columns
+FIFO-capped) was implemented to serve them, with caching skipped for nested
+interpolations and when the chunk's beardifier contributes. Exactness was proven before
+measuring: bit patterns of all 55 extracted density functions of the overworld, nether
+and end settings at seeds 0 and 1234567 over two volumes, the final density volume of
+consecutive chunks, and the whole `plank-worldgen` suite (goldens included) - all identical.
+
+Measured with the A/B kit (`integ/perf` base, duplicate baseline, 3 blocks, no Paper),
+CPU per chunk, candidate / baseline, median [min-max], same direction in every block:
+
+| Cell | Noise band (run 1 / run 2) | Split by row and column run | Rows with equal runs merged |
+|---|---:|---:|---:|
+| view r32, 1 worker | 0.4 / 1.4 % | 1.048 [1.039-1.054] | 1.031 [1.024-1.033] |
+| view r32, 4 workers | 0.7 / 0.5 % | 1.043 [1.039-1.044] | 1.026 [1.025-1.027] |
+| bulk r32, 1 worker | 1.2 / 0.3 % | 1.035 [1.017-1.059] | 1.025 [1.024-1.025] |
+| bulk r32, 4 workers | 0.8 / 0.5 % | 1.040 [1.036-1.049] | 1.021 [1.019-1.026] |
+
+Both variants are slower than the baseline, beyond the noise band in all four cells.
+Merging rows with the same miss pattern (one volume call per chunk, as before) keeps the
+Y lattice setup from being repeated but is still a 2-2.6 % regression: the saved fraction
+of corner sampling (about a third of it) does not cover the added cache lookups, the
+changed volume shapes seen by the inner caches, and the per-thread cache footprint. B5 is
+dropped; the work is not committed.
+
 ## 2026-12-15 - Chunk generation baseline at server level
 
 Server-level baseline for the chunk-generation work: how much server CPU Plank spends per
@@ -2014,6 +2070,264 @@ What is left: climate noise sampling is now a larger share of the biome fill tha
 search, and sharing it between neighbouring chunks was not attempted; the search keeps its
 tree shape and hint.
 
+## 2026-12-15 - Density culling (A3 cell certification, B1 hierarchical culling, B2 short-circuit)
+
+Code under test: `perf/cull` from `integ/perf` at `23c8a468`, `plank-worldgen`'s density
+sampler. No code was kept: the ceiling was measured first, as the task requires, and it is
+small. The numbers come from temporary instrumentation (counters in the chunk fill and a
+debug print of the sampler compiler's intervals, both reverted) run once in a cloud sandbox
+on a 6-vCPU cloud VM; nothing is committed but this section.
+
+### The optimistic ceiling: how much a cell-level decision could save
+
+Per-block final density over 15 chunks (seeds 0, 1234567 and -4172144997902289642, five
+positions each: (0,0), (5,5), (-27,-27), (40,69), (8,-45)), grouping blocks into cells and
+sections and asking whether every block in the group has the same sign. This is the best
+any exact certification could ever do, with perfect bounds:
+
+| Group | All blocks solid | All blocks non-solid | Mixed |
+|---|---:|---:|---:|
+| 4x4x8 cell | 18.9-32.3 % | 54.6-73.2 % | 1.0-14.6 % |
+| 8x8x8 (2x2 cells) | 17.2-30.7 % | 53.6-72.9 % | 2.1-21.4 % |
+| 16x16x16 section | 4.2-25.0 % | 50.0-70.8 % | 4.2-41.7 % |
+
+So 85-99 % of blocks sit in a same-sign 4x4x8 cell, and filling such cells without
+per-block evaluation would be worth real CPU. The bounds available in the graph, however,
+cannot certify the solid ones.
+
+### The provable ceiling: what conservative bounds decide
+
+Ranges the sampler compiler already derives (vanilla's `Interval`; printed by the temporary
+instrumentation): `minecraft:overworld/caves/noodle` is [-0.1228, 64], the squeeze of the
+interpolated terrain density is [-0.4583, 0.4583], and the final density is unbounded
+([-inf, inf]) because the offset and jaggedness splines extend with their derivatives.
+`final_density` is `min(squeeze(interpolated), noodle) + beardifier`.
+
+For any cell, let the interpolated node's corner values bound it to `[cmin, cmax]` (the
+interpolation is a sequence of convex combinations, so this is sound up to the accumulated
+rounding, which a margin covers). Squeeze is monotone, so the final interval is
+`[min(squeeze(cmin), -0.1228), min(squeeze(cmax), 64)] + beardifier`. The lower end is never
+positive, at any granularity: a cell can never be certified solid, because the cave noodle
+can always be negative there. The upper end is below zero only when every corner is
+negative - i.e. only non-solid cells are certifiable. The interpolated node itself has
+range [-inf, inf], so no region can be certified before its corners are evaluated, which is
+where the cost is.
+
+The non-solid certificate is also mostly worthless: below the aquifer's skip line the
+exact density still feeds the aquifer's pressure test, and above it a negative density is
+only sign-tested (the global fluid is returned), so at most the per-block interpolation of
+those blocks could be skipped - the interpolation is 1.7 % of chunk CPU self time, and the
+buffer writes remain. Plumbing the skip line and the target interpolated sampler into the
+volume evaluator was not worth that.
+
+### B2: bound-driven branch skipping
+
+Measured with the public sampler API on the same four chunks and two seeds: `sloped_cheese`
+crosses its 1.5625 range-choice threshold at 325-498 of the 1,225 corner samples of a
+chunk, so the range choice's outside branch (the cave noises) is needed in every chunk;
+`pillars` crosses its 0.03 threshold in seven of eight chunks (0-89 of 1,225 samples); and
+the Y-gradient blend alphas take both 0 and 1 over the corner lattice by construction. No
+whole-volume `range_choice` or `lerp` branch is therefore skippable, and a per-cell skip
+would need the volume evaluator to run a branch on a masked sub-volume - a rewrite whose
+cache semantics (a cache hit returns volume-path rounding, a recomputation value-path
+rounding) is exactly what the exactness rules forbid. The already-short-circuited
+`min`/`max` value samplers stay as they are.
+
+What is left: the measured same-sign ceiling is high, so a future attempt needs tighter
+per-cell noise bounds (a Lipschitz bound per octave, or evaluating a coarse grid and
+validating it), not the compiler's global intervals.
+
+## 2026-12-15 - Surface rules
+
+Code under test: `perf/surface` (from `integ/perf`), the surface rule interpreter and ore
+veins of `plank-worldgen` plus the block state predicates it calls. The 2026-12-15 chunk CPU
+profile put the surface rules at 8-9 % of chunk CPU (`SurfaceGenerator::evaluate_ore_vein`
+3.7 % self, `apply_with` 2.6 %, `block_biome` 2.1 %, `evaluate_condition` 1.4 %), and 38-42 %
+of the samples had the pass on their stack once the block writes it triggers are counted
+with it. The folded stacks showed the ore vein lookups, the biome zoom's linear congruential
+hashes (one row of four cells per column per cell Y), the per-block stored-biome reads and
+the recursive rule walk as the big self-time groups.
+
+### Kept: five changes (one commit each)
+
+- `cad752ef` **Skip ore veins where the density row is non-positive.** The prefilled density
+  volume records the y interval that holds every value above zero (NaN counts as possibly
+  positive); outside it the vein returns before its random draws and before reading the
+  richness. The richness volume is cut above that row: a prefix of the pass volume, so every
+  interpolated value is identical.
+- `8bc5b138` **Dense air and fluid state tables.** `is_air`/`has_fluid` are per-block calls in
+  the terrain and surface loops; they now read one flag byte per state instead of block
+  lookups and property string comparisons. The tables are built once from the same rules.
+- `c047ded6` **Biome read caches.** The zoom hashes a row of four cells once per pass instead
+  of once per column (neighbouring columns read the same parent cells), and a column resolves
+  each quart cell's biome once instead of once per block, so the palette read and the
+  neighbouring-chunk resolver run per cell, not per block.
+- `783f1ab6` **Flat rule program.** The rule tree is flattened once into a linear list of
+  steps (a sequence is its children in a row, a condition's false branch jumps past its
+  child), with conditions and ore veins in side tables: a block's walk is a loop over a
+  slice instead of a recursive walk through `Arc`s, and the vein samples are indexed
+  directly.
+- `d559dab0` **Sample ore densities only where they can be positive.** The density volume is
+  cut at the last row a conservative Y-range analysis of the sampler can be positive in
+  (a `range_choice` on the Y gradient with a non-positive outside branch proves its rows
+  out), and the richness follows the scanned extent. The analysis never narrows a value it
+  cannot prove: anything else keeps its full range.
+
+No measured candidate was dropped: the five were measured as one bundle (below) and every
+cell wins beyond its noise band.
+
+Measured with the shared server-level A/B kit (3 blocks, duplicate baseline, no Paper), CPU
+per chunk in ms, median [min-max] of the within-block candidate/base ratio:
+
+| Cell | Base | Candidate | Candidate / base | Noise band |
+|---|---:|---:|---:|---:|
+| view r32, 1 worker | 20.93 | 20.14 | 0.962 [0.962-0.978] | 1.3 % |
+| view r32, 4 workers | 33.33 | 30.53 | 0.920 [0.915-0.921] | 0.6 % |
+| bulk r32, 1 worker | 19.37 | 18.66 | 0.963 [0.961-0.963] | 0.4 % |
+| bulk r32, 4 workers | 27.35 | 25.14 | 0.923 [0.918-0.927] | 0.4 % |
+
+Every cell is beyond its noise band with the same direction in every block: 3.7-8 % less
+CPU per chunk. Wall time follows CPU (0.961, 0.917, 0.962, 0.917). Peak RSS is flat
+(1.000, 1.000, 1.001, 1.002 against bands of 0.2-0.4 %). Chunk sets are identical across
+variants and every coordinate of the 65x65 bulk square is `minecraft:full` with no extras.
+
+Exactness: no golden was regenerated.
+- The flat program is asserted equal to the recursive tree evaluator at every block of the
+  differential chunks (unit test).
+- The ore extent is checked against the full volume: every prefilled prefix value equals
+  the full-volume value and every truly positive row is inside the cut extent; a
+  test-only switch runs the pass with the shortcut off and compares the whole chunk.
+- The zoom caches are checked against `zoomed_cell` for many columns, including negative
+  coordinates and repeated/upward reads.
+- The workspace suite passes: 7,357 tests (16 skipped), the worldgen goldens for seeds
+  0 and 1234567 in all three dimensions included.
+
+## 2026-12-15 - Chunk CPU profile after the first batch
+
+Re-run of the chunk CPU sampling profile above on the integrated tree after the first batch
+of phase-2 work. Code under test: `integ/perf` at `6b70c5b0`, seed 1234567, structures on,
+fresh normal worlds. Same machine class (a 6-vCPU Linux VM, AMD EPYC 9J14, 3 cores with 2 SMT
+threads each), same cells and the same tooling as the first profile: the benchmark-only
+in-process sampler (pprof-rs, 199 Hz of process CPU time, frame pointers, `SIGUSR1`/`SIGUSR2`
+windows), radius-32 pregeneration with 1 and 4 workers and a cold view join at radius 32.
+Between the two profiles the tree gained the aquifer flat grid, the batched section writes,
+fat LTO with one codegen unit, the bounded biome search and the surface-rule program;
+density reuse (A1) was already in place and density culling was measured and dropped. Raw
+folded stacks, logs and the per-cell analysis are under `dev-notes/perf/data/reprofile/`.
+
+### Cell cost
+
+| Cell | Chunks | Wall s (old -> new) | Server CPU s (old -> new) | CPU per chunk ms (old -> new) | Ratio | Samples (old -> new) |
+|---|---|---|---|---|---|---|
+| pregen r32, 1 worker | 4,225 | 95.1 -> 78.9 | 98.3 -> 81.8 | 23.3 -> 19.4 | 0.832 | 19,272 -> 16,120 |
+| pregen r32, 4 workers | 4,225 | 30.7 -> 24.1 | 109.8 -> 89.2 | 26.0 -> 21.1 | 0.812 | 21,304 -> 17,519 |
+| cold view r32, 1 worker | 3,725 | 87.6 -> 71.7 | 101.1 -> 83.8 | 27.1 -> 22.5 | 0.829 | 19,527 -> 16,230 |
+
+17 % less CPU per chunk at one worker, 19 % at four workers and 17 % in the view. This is a
+profile window, not a matched A/B (different VMs, one run each), so it is the direction and the
+size of the per-change A/Bs above, not a new proof of any single one of them; the run-to-run
+noise bands of those A/Bs were 0.1-1.7 %, far below 17 %.
+
+Thread split: pregen 1 worker 96.9 % in the single pregen thread and 3.1 % chunk IO; pregen 4
+workers 33.7 / 30.2 / 18.0 / 15.3 % over the four pregen threads and 2.8 % chunk IO (still
+uneven, the same scheduling tail); the view 89.4 % generation worker, 5.5 % server thread,
+3.5 % chunk IO and 1.6 % network IO.
+
+### Stage shares
+
+The same partition as the first profile (each sample counts once, for the innermost matching
+stage), old % / new % side by side:
+
+| Stage | w1 old | w1 new | w4 old | w4 new | view old | view new |
+|---|---:|---:|---:|---:|---:|---:|
+| Column fill, block writes (sections, palette, bit storage) | 24.4 | 20.2 | 27.0 | 21.5 | 27.3 | 21.8 |
+| Biome fill (multi-noise search, climate distance, biome zoom) | 11.9 | 12.6 | 14.6 | 15.5 | 11.1 | 13.4 |
+| Aquifer | 10.7 | 0.6 | 12.7 | 4.1 | 11.2 | 6.8 |
+| Features/decoration | 10.8 | 13.0 | 8.6 | 10.1 | 6.5 | 7.6 |
+| Surface rules | 8.8 | 8.1 | 8.8 | 8.9 | 7.9 | 9.0 |
+| Noise volumes | 9.1 | 19.1 | 6.8 | 7.1 | 9.6 | 10.4 |
+| Rest of the density graph (sampler, squeeze, cache) | 7.4 | 7.5 | 5.8 | 8.6 | 7.7 | 7.9 |
+| Allocation/free | 3.6 | 5.5 | 2.2 | 4.6 | 2.9 | 3.5 |
+| Structure starts/references | 2.9 | 3.8 | 3.4 | 4.2 | 3.9 | 4.6 |
+| Other worldgen | 2.3 | 1.3 | 3.7 | 5.5 | 2.2 | 1.3 |
+| Light engine | 2.0 | 2.2 | 2.0 | 3.4 | 0.5 | 0.8 |
+| Serialization/compression/region IO | 1.8 | 2.0 | 1.3 | 1.8 | 2.7 | 4.0 |
+| Interpolation | 1.8 | 1.6 | 1.2 | 1.7 | 1.8 | 2.8 |
+| Carvers | 1.0 | 1.8 | 1.0 | 1.9 | 1.7 | 1.2 |
+| Storage/other | 0.9 | 0.2 | 0.3 | 0.2 | 1.1 | 2.0 |
+| Locks/waits/idle | 0.4 | 0.1 | 0.3 | 0.4 | 0.3 | 0.4 |
+| Heightmaps | 0.4 | 0.3 | 0.5 | 0.5 | 0.2 | 0.4 |
+| Network encode | 0.0 | 0.0 | 0.0 | 0.0 | 0.1 | 0.1 |
+| Chunk pipeline/dispatch | 0.0 | 0.0 | 0.0 | 0.0 | 1.3 | 2.0 |
+
+Read the rows with inlining in mind. The partition is by leaf symbol, and fat LTO with one
+codegen unit inlines many small helpers into their callers, so a name can move between stages
+without the work moving: `i64::wrapping_add` (4.3 % of the first profile) no longer appears as
+a leaf, its samples now attributed to its inlined callers, and `NoiseAquifer::substance` is
+mostly inside `ChunkNoise::compute_substance`, which is why the aquifer row falls to 0.6 % at
+one worker while `compute_substance` is still 7.6 % inclusive. The kept changes also genuinely
+removed work (`u32::is_power_of_two` is gone from the top leaves, and the aquifer group - any
+aquifer frame - dropped from 12.3 % to 2.6 % inclusive at one worker). The
+cell CPU per chunk is the number to trust for "how much"; the rows are for "where next".
+
+### Top 25 functions by self time, pregen r32, 1 worker
+
+| Share | Function |
+|---|---|
+| 7.3 % | `SurfaceGenerator::evaluate_condition` |
+| 5.9 % | `ChunkNoise::compute_substance` |
+| 3.8 % | `biome_zoom::pick_cell_rows` |
+| 3.8 % | `feature::underground::do_place_ore` |
+| 3.3 % | `NoiseGenerator::fill_with` (closure) |
+| 2.7 % | `SurfaceGenerator::block_biome` |
+| 2.6 % | `<[u8] as SliceIndex>::get` |
+| 2.4 % | `GradientNoise::add_to_volume_with` (SmearedPerlin) |
+| 2.3 % | `rotate_left::<u64>` |
+| 2.2 % | `Result<u16, TryFromIntError>::unwrap_or_default` |
+| 2.1 % | `Sampler::value` |
+| 2.1 % | `Beardifier::sample_unchecked` |
+| 2.1 % | `noise::lerp` |
+| 2.0 % | `BitStorage::get` |
+| 1.9 % | `feature::underground::place_ore` |
+| 1.8 % | `f64::sin` |
+| 1.7 % | `Sampler::volume` |
+| 1.7 % | `climate::parameter_distance` |
+| 1.6 % | `GradientNoise::add_to_volume_with` (Perlin) |
+| 1.2 % | `LightLayer::get_index` |
+| 1.2 % | `BitStorage::locate` |
+| 1.1 % | `climate::RTreeNode::visit` |
+| 1.0 % | `cfree` |
+| 1.0 % | `<[u8]>::equal_same_length` |
+| 1.0 % | `PalettedContainer::set` |
+
+The other cells reorder this list. Pregen 4 workers puts the batched write path first
+(`SliceIndex<[Operation]>::get` 3.8 %, `PalettedContainer::set_many` 2.6 %,
+`[u32]::split_at_unchecked` 3.5 %, `BitStorage::get` 2.1 %) with `NoiseAquifer::substance`
+3.8 % and the biome zoom at 2.6 / 2.2 %; the view puts `evaluate_condition` first (8.2 %),
+then `AquiferCell` slice indexing (6.1 %, the flat grid's index), `noise::lerp` (5.3 %),
+`pick_cell_rows` (4.1 %), the `BlockWriteBatch::record` filter (3.8 %) and
+`ColumnBiomes::get` (2.8 %).
+
+### What is left, re-ranked
+
+Ceilings are the share of chunk CPU the idea could remove if it removed its whole measured
+group (innermost-match stage, or the named inclusive frame where inlining breaks the stage).
+They are upper bounds, not expected wins.
+
+| Rank | Candidate | Ceiling w1 / w4 / view | Why it moved |
+|---|---|---|---|
+| 1 | Noise octaves, SIMD across X/Z lanes (B4) | 25.3 / 22.8 / 27.8 % inclusive `NoiseGenerator::fill`; about 10 % self in the octave loop (`GradientNoise`, `lerp`, `fill_with`) | The largest density-graph group in every cell and untouched by the batch; `Sampler::volume` and `interpolate_blocks` are still 13-20 % and 6-10 % inclusive, so the volume path around it is also in scope. |
+| 2 | Remaining section/palette write path | 20.2 / 21.5 / 21.8 % | Still the most stable large stage after a 4-6 % A/B win. The batched write landed, but `set_many`, `BitStorage::get`/`locate`, `BlockWriteBatch::record`/`apply` and `PalettedContainer::set` remain the top write leaves. |
+| 3 | Biome fill: climate sampling and zoom | 12.6 / 15.5 / 13.4 % | The bounded search was kept, but the stage grew as a share: `pick_cell_rows` 3.8-4.1 % self, climate search 6.1-8.1 % inclusive, `ColumnBiomes::get` 2.8-3.0 %, `parameter_distance` 1.7-2.4 %. Sharing climate noise between neighbouring chunks was never attempted. |
+| 4 | Features/decoration | 13.0 / 10.1 / 7.6 % | Ore placement dominates (`do_place_ore` 3.8 % plus `place_ore` 1.9 % self at one worker; 14 % inclusive at one worker, 9 % at four), so per-chunk placement and structure-start caching are the ideas. |
+| 5 | Surface rules | 8.1 / 8.9 / 9.0 % | `evaluate_condition` is now the single largest self function (7.3-8.2 %) and `block_biome` 2.7 %; the flat program is in place, the per-block condition walk is not cheap yet. |
+| 6 | Aquifer | 7.6 / 7.3 / 8.0 % inclusive `compute_substance` (6.1 % `AquiferCell` index self in the view) | The flat grid is kept and the hash map is gone from the cells, but `substance` still walks 12 offsets per block; the surface-level `HashMap` was already dropped as within noise. |
+| 7 | Serialization/compression/region IO | 2.0 / 1.8 / 4.0 % | B9; the view pays most (4 %), pregeneration least. |
+| 8 | Light engine | 2.2 / 3.4 / 0.8 % | B6; small everywhere and smallest in the view. |
+
+Allocation/free (5.5 / 4.6 / 3.5 %) is not ranked: buffer reuse is its only idea and the
+temporary-density-storage experiment was already dropped. Beardifier (2.1 % self at one
+worker), carvers (1.2-1.9 %) and heightmaps (0.5 % or less) stay low.
 ## 2026-12-15 - Features and structures
 
 Decoration and structure work after the chunk CPU sampling profile above (rank 6: features

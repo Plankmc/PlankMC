@@ -254,6 +254,21 @@ pub struct WorldContext {
     /// The warden spawn tracker changes the sculk shriekers asked for (M11c2 SC), applied to
     /// the players by the application and cleared after.
     pub warden_tracker_updates: Vec<(i32, crate::blocks::sculk::warden::WardenTracker)>,
+    /// The omen changes a trial spawner asked for while it saw a player (M11): the
+    /// application applies them to the players and clears them.
+    pub omen_updates: Vec<OmenUpdate>,
+}
+
+/// An omen change queued in [`WorldContext::omen_updates`] by a rule with no player port (the
+/// trial spawner's player detection): the application applies it while it holds the players.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct OmenUpdate {
+    /// The player's entity id.
+    pub player: i32,
+    /// Remove `minecraft:bad_omen` (`transformBadOmenIntoTrialOmen`).
+    pub remove_bad_omen: bool,
+    /// Add `minecraft:trial_omen` with this duration, or 0 for none.
+    pub trial_omen: i32,
 }
 
 /// A darkness pulse queued in [`WorldContext::darkness_pulses`] by a rule with no player port
@@ -360,6 +375,7 @@ impl WorldContext {
             darkness_pulses: Vec::new(),
             end_fight_events: Vec::new(),
             warden_tracker_updates: Vec::new(),
+            omen_updates: Vec::new(),
         }
     }
 
@@ -685,6 +701,11 @@ pub struct PlayerFacts {
     pub time_since_rest: i32,
     /// The player's warden spawn tracker (M11c2 SC: the shrieker's warning levels).
     pub warden_tracker: crate::blocks::sculk::warden::WardenTracker,
+    /// The bad omen amplifier, if the effect is active (the trial spawner converts it into a
+    /// trial omen when it sees the player).
+    pub bad_omen: Option<i32>,
+    /// The trial omen's remaining duration, if the effect is active.
+    pub trial_omen: Option<i32>,
 }
 
 impl PlayerFacts {
@@ -718,6 +739,8 @@ impl PlayerFacts {
             uuid: u128::from(entity_id.cast_unsigned()),
             time_since_rest: 0,
             warden_tracker: crate::blocks::sculk::warden::WardenTracker::default(),
+            bad_omen: None,
+            trial_omen: None,
         }
     }
 }

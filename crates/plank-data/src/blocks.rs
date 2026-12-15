@@ -247,13 +247,24 @@ pub fn default_state(name: &str) -> Option<u16> {
 
 /// Whether a state is one of the air blocks (`air`, `cave_air`, `void_air`).
 pub fn is_air(state: u16) -> bool {
-    static AIR: OnceLock<[Option<usize>; 3]> = OnceLock::new();
-    let air = AIR.get_or_init(|| {
-        ["minecraft:air", "minecraft:cave_air", "minecraft:void_air"]
-            .map(|name| block(name).and_then(|b| block_index(b.first_state)))
-    });
-    let index = block_index(state);
-    index.is_some() && air.contains(&index)
+    air_flags()
+        .get(usize::from(state))
+        .is_some_and(|flag| *flag != 0)
+}
+
+/// One flag per state id: [`is_air`] of it, built once from the air block list.
+fn air_flags() -> &'static [u8] {
+    static FLAGS: OnceLock<Box<[u8]>> = OnceLock::new();
+    FLAGS.get_or_init(|| {
+        let air = ["minecraft:air", "minecraft:cave_air", "minecraft:void_air"]
+            .map(|name| block(name).and_then(|b| block_index(b.first_state)));
+        let mut flags = vec![0u8; state_table().len()];
+        for (state, flag) in flags.iter_mut().enumerate() {
+            let index = block_index(u16::try_from(state).unwrap_or(u16::MAX));
+            *flag = u8::from(index.is_some() && air.contains(&index));
+        }
+        flags.into_boxed_slice()
+    })
 }
 
 /// Whether a state's fluid state is not empty: water, lava, bubble columns, always-submerged
@@ -262,6 +273,25 @@ pub fn is_air(state: u16) -> bool {
 /// This mirrors vanilla's `BlockState.getFluidState().isEmpty()` for vanilla blocks; the data
 /// generator does not export fluid states, so the rule is encoded here and covered by tests.
 pub fn has_fluid(state: u16) -> bool {
+    fluid_flags()
+        .get(usize::from(state))
+        .is_some_and(|flag| *flag != 0)
+}
+
+/// One flag per state id: [`has_fluid_state`] of it, built once.
+fn fluid_flags() -> &'static [u8] {
+    static FLAGS: OnceLock<Box<[u8]>> = OnceLock::new();
+    FLAGS.get_or_init(|| {
+        let mut flags = vec![0u8; state_table().len()];
+        for (state, flag) in flags.iter_mut().enumerate() {
+            *flag = u8::from(has_fluid_state(u16::try_from(state).unwrap_or(u16::MAX)));
+        }
+        flags.into_boxed_slice()
+    })
+}
+
+/// [`has_fluid`] state by state, the definition the dense table is built from.
+fn has_fluid_state(state: u16) -> bool {
     let Some(block) = block_of_state(state) else {
         return false;
     };
