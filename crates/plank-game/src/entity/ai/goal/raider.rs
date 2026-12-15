@@ -659,10 +659,16 @@ fn cannot_pick_up_banner_goal(cx: &mut AiCx<'_, '_>) -> bool {
     )
 }
 
-/// Whether `stack` is the ominous banner. Until the banner components are modelled it is the
-/// white banner the ominous banner is made of.
+/// Whether `stack` is the ominous banner, by its full item details (`ItemStack.matches` with
+/// `Raid.getOminousBannerInstance`): the white banner with its eight pattern layers, its name,
+/// rarity and hidden tooltip.
 fn is_ominous_banner(stack: &ItemStack) -> bool {
-    !stack.is_empty() && stack.item().name() == "minecraft:white_banner"
+    static BANNER: std::sync::OnceLock<ItemStack> = std::sync::OnceLock::new();
+    if stack.is_empty() {
+        return false;
+    }
+    let banner = BANNER.get_or_init(crate::entity::mob::kinds::illager::ominous_banner);
+    stack.is_same_item_same_components(banner)
 }
 
 /// The item entities in `area` a raider may want: alive, not empty, no pickup delay, an

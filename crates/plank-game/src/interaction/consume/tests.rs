@@ -7,7 +7,7 @@
 )]
 
 use plank_items::components::equippable::EquipmentSlot;
-use plank_items::{ItemId, ItemStack};
+use plank_items::{ComponentType, ComponentValue, ItemId, ItemStack};
 use plank_types::BlockPos;
 
 use super::*;
@@ -425,6 +425,29 @@ fn bowl_and_bottle_remainders() {
     creative.run();
     assert_eq!(creative.main, stack("mushroom_stew", 1));
     assert!(creative.state.use_state.after_use.is_empty());
+}
+
+/// The ominous bottle's `ominous_bottle_amplifier` listener: bad omen of the component's
+/// amplifier for 120000 ticks, no particles but an icon, then the consumable's dispose sound.
+#[test]
+fn ominous_bottle_gives_bad_omen() {
+    let mut bottle = Eating::new(hungry(), stack("ominous_bottle", 1));
+    bottle.main.set(
+        ComponentType::OMINOUS_BOTTLE_AMPLIFIER,
+        ComponentValue::Int(3),
+    );
+    assert_eq!(bottle.start(), ConsumeStart::Started(32));
+    let ticks = bottle.run();
+    let (_, last) = ticks.last().unwrap();
+    let bad = effect_id("minecraft:bad_omen");
+    let effect = bottle.state.effects.active.get(&bad).expect("the bad omen");
+    assert_eq!((effect.duration, effect.amplifier), (120_000, 3));
+    assert!(!effect.visible && effect.show_icon, "no particles, an icon");
+    assert!(
+        last.iter()
+            .any(|e| matches!(e, LivingEvent::EffectUpdated { .. }))
+    );
+    assert!(bottle.main.is_empty(), "no remainder");
 }
 
 /// D29: another item in the used hand stops the use at the next update (nothing eaten); the
