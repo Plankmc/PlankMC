@@ -51,6 +51,24 @@ The Paper 26.4 reference uses its own compose project, container, volume and por
 (`ensure_paper_26_4`), so it can run beside the 26.3 reference. The vanilla test needs the
 cached jar: `cargo xtask extract-templates --version 26.4` (or `PLANK_VANILLA_JAR`).
 
+`differential_26_4::full_26_4_session_matches_paper` runs one scripted session on a fresh
+throwaway Paper 26.4 (`paper_26_4_props`: its runtime is copied from the 26.4 reference
+container by `PaperProps::with_runtime_container`) and on Plank 26.4, with the same flat world
+and seed, and compares what each server really sent: status, configuration (registries, tags,
+the vanilla feature flag and the 26.4 core known pack), play login, chunk (0, 0) with 26.4
+palettes, a corrected movement, `/list`, creative block place and break, a window-0 shift
+click, a chest click, and death and respawn. Every compared value comes from a packet the
+server sent (a missing event fails the step), and every difference is reported at once. Paper
+26.4 only lets operators run `/list` (see [known differences](known-differences.md)), so the
+scripted player is an operator on both. Two 26.4 registries Paper sends (`block_sound_set`,
+`dispense_behavior`) are still missing from Plank's synchronized list and are skipped
+explicitly (the same known-differences row); everything else must match exactly.
+
+`plank_e2e::wrong_version_clients_get_the_vanilla_disconnect` checks the two wrong-version
+paths without Docker: a 26.3 client on a 26.4 server and a 26.4 client on a 26.3 server get
+vanilla's `multiplayer.disconnect.incompatible` (naming the server's version) and the
+connection closes, rather than hanging.
+
 ## Differential tests
 
 The Paper reference server is defined in `docker/paper/compose.yml` (itzg image, `TYPE=PAPER`,

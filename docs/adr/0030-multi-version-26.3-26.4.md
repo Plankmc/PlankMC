@@ -195,6 +195,8 @@ adapter returns the packet untouched. Packet ids are always looked up by name in
 |---|---|---|
 | packet ids, all states and directions | done | name-keyed both ways; the login flow is implemented separately per version (26.3 hello/compression, 26.4 key/options) |
 | login and session crypto | done | 26.4 uses X25519/HKDF session keys, directional AES-128/CFB8, an HMAC-SHA256 key integrity value and the session-service digest; the 26.3 RSA/CFB8 exchange is unchanged |
+| play login and respawn spawn info | done | 26.4 dropped the hashed seed and the debug flag from `CommonPlayerSpawnInfo`. The in-process form keeps both (the app fills them and a 26.3 session needs them on the wire); the codec writes what the target version has, and a same-version 26.4 session still runs these two packets through it |
+| wrong-version clients | done | the handshake compares the client's protocol with the configured version and sends vanilla's `multiplayer.disconnect.incompatible` naming the server's version (only clients below protocol 754 are "outdated"); both directions tested end to end |
 | block updates (`block_update`, `section_blocks_update`, `add_transient_block`) and `block_event` | done | unit-tested with the 26.3->26.4 state and block tables |
 | entity types (`add_entity`) | done | |
 | sounds (`sound`, `sound_entity`, `stop_sound`) | done | a `None` registry entry (silence) still needs its `LEGACY` decision |
