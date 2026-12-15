@@ -334,6 +334,18 @@ pub fn ensure_paper_26_4_online() -> Result<SocketAddr> {
     )
 }
 
+/// The properties of a throwaway Paper 26.4: flat with the reference seed and spawn protection
+/// off, with its runtime copied from the 26.4 reference container (so [`ensure_paper_26_4`]
+/// must have started it). A throwaway rather than the shared reference gives every test a
+/// fresh world, so blocks and inventories it changes do not leak into other tests.
+pub fn paper_26_4_props(view_distance: u8) -> crate::paper::PaperProps {
+    crate::paper::PaperProps::flat(view_distance)
+        .with("spawn-protection", "0")
+        // As on the Plank side (`reference_world`): the flat chunk is compared block by block.
+        .with("generate-structures", "false")
+        .with_runtime_container(PAPER_26_4_CONTAINER)
+}
+
 fn ensure_paper_at(env: &[(&str, &str)], address: &str, container: &str) -> Result<SocketAddr> {
     let compose = fixtures::workspace_root()
         .join("docker")

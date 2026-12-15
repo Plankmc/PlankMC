@@ -315,6 +315,14 @@ impl JoinTrace {
             .filter(move |p| p.state == State::Play && p.id == id)
     }
 
+    /// The first packet of `state` with the given vanilla name, in the version this trace was
+    /// captured with.
+    pub fn first_named(&self, state: State, name: &str) -> Option<&Captured> {
+        self.packets
+            .iter()
+            .find(|p| p.state == state && p.name_for(self.version) == name)
+    }
+
     /// Play packets with the given vanilla name at or after index `from`, in the
     /// version this trace was captured with.
     pub fn play_since_name(
@@ -2278,7 +2286,7 @@ impl Session {
 pub fn chunk_positions(trace: &JoinTrace) -> BTreeSet<(i32, i32)> {
     trace
         .in_state(State::Play)
-        .filter(|p| p.id == ids::play::clientbound::LEVEL_CHUNK_WITH_LIGHT)
+        .filter(|p| p.name_for(trace.version) == "minecraft:level_chunk_with_light")
         .filter_map(|p| {
             let x = p.body.get(0..4)?.try_into().ok()?;
             let z = p.body.get(4..8)?.try_into().ok()?;
@@ -2303,6 +2311,12 @@ fn is_read_timeout(error: &anyhow::Error) -> bool {
 /// Decodes a captured body as `T`, requiring every byte to be consumed.
 pub fn decode<T: Decode>(packet: &Captured) -> Result<T> {
     Ok(decode_exact(&packet.body)?)
+}
+
+/// Decodes a captured packet as `version` encodes it, for packets whose wire form differs by
+/// version (the play `login` and `respawn` spawn info, which lost two fields in 26.4).
+pub fn decode_in<T: Decode>(version: plank_data::GameVersion, packet: &Captured) -> Result<T> {
+    plank_protocol::types::with_stack_decode_version(Some(version), || decode(packet))
 }
 
 #[cfg(test)]

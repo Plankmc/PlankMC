@@ -190,6 +190,10 @@ pub struct PaperProps {
     /// the benchmarks' third server. Nothing of Paper's (runtime cache, `paper-global.yml`,
     /// `bukkit.yml`, AOT cache) is used, and the throwaway skips Paper's clean-stop check.
     pub vanilla: Option<(PathBuf, String)>,
+    /// The running container whose Paper runtime the throwaway copies when `vanilla` is not
+    /// set. `None` is the 26.3 reference ([`REFERENCE_CONTAINER`]); a 26.4 throwaway names the
+    /// 26.4 reference ([`PaperProps::with_runtime_container`]).
+    pub runtime_container: Option<String>,
 }
 
 impl PaperProps {
@@ -212,6 +216,7 @@ impl PaperProps {
             proxy_protocol: false,
             dimensions: false,
             vanilla: None,
+            runtime_container: None,
         }
     }
 
@@ -236,6 +241,15 @@ impl PaperProps {
     #[must_use]
     pub fn with_vanilla(mut self, dir: &Path, jar: &str) -> Self {
         self.vanilla = Some((dir.to_owned(), jar.to_owned()));
+        self
+    }
+
+    /// Copies the Paper runtime from `container` instead of the 26.3 reference, for a
+    /// throwaway of another version. The container must be running when the throwaway starts
+    /// (for 26.4, call `ensure_paper_26_4` first).
+    #[must_use]
+    pub fn with_runtime_container(mut self, container: &str) -> Self {
+        self.runtime_container = Some(container.to_owned());
         self
     }
 
@@ -578,7 +592,12 @@ impl ThrowawayPaper {
         let started = Instant::now();
         let cache = match &props.vanilla {
             Some((dir, jar)) => RuntimeCache::vanilla(dir, jar)?,
-            None => RuntimeCache::ensure()?,
+            None => RuntimeCache::ensure_from(
+                props
+                    .runtime_container
+                    .as_deref()
+                    .unwrap_or(REFERENCE_CONTAINER),
+            )?,
         };
         let image = image();
         let aot = if props.vanilla.is_some() {
@@ -1971,6 +1990,24 @@ impl RuntimeCache {
                 )
             });
         };
+        Self::cached(&root, REFERENCE_CONTAINER, &jar)
+    }
+
+    /// Like [`RuntimeCache::ensure`], for the Paper runtime of `container` (for example the
+    /// 26.4 reference). The container must be running, and only a cache of the build found in
+    /// it is reused: no other version's runtime is substituted.
+    pub fn ensure_from(container: &str) -> Result<Self> {
+        let root = target_dir().join("plank-paper-cache");
+        fs::create_dir_all(&root)?;
+        let Some(jar) = reference_jar_from(container)? else {
+            bail!("{container} is not running; start it before using its Paper runtime");
+        };
+        Self::cached(&root, container, &jar)
+    }
+
+    /// The runtime cache of `jar`, copied out of `container` on first use.
+    fn cached(root: &Path, container: &str, jar: &str) -> Result<Self> {
+        let jar = jar.to_owned();
         let build = jar.trim_end_matches(".jar").to_owned();
         let dir = root.join(&build);
         if dir.join(&jar).is_file() {
@@ -1979,25 +2016,15 @@ impl RuntimeCache {
         let tmp = root.join(format!(".tmp-{}-{}", std::process::id(), random_suffix()));
         let result = (|| -> Result<()> {
             fs::create_dir_all(&tmp)?;
-            docker_cp_out(
-                REFERENCE_CONTAINER,
-                &format!("/data/{jar}"),
-                &tmp.join(&jar),
-            )?;
+            docker_cp_out(container, &format!("/data/{jar}"), &tmp.join(&jar))?;
             for name in RUNTIME_DIRS {
-                docker_cp_out(
-                    REFERENCE_CONTAINER,
-                    &format!("/data/{name}"),
-                    &tmp.join(name),
-                )?;
+                docker_cp_out(container, &format!("/data/{name}"), &tmp.join(name))?;
             }
             Ok(())
         })();
         if let Err(e) = result {
             let _ = fs::remove_dir_all(&tmp);
-            return Err(e.context(format!(
-                "copying the Paper runtime from {REFERENCE_CONTAINER}"
-            )));
+            return Err(e.context(format!("copying the Paper runtime from {container}")));
         }
         if fs::rename(&tmp, &dir).is_err() {
             let _ = fs::remove_dir_all(&tmp);
@@ -2059,10 +2086,15 @@ impl RuntimeCache {
 /// The server jar of the running reference container (`paper-<version>-<build>.jar`), or `None`
 /// when that container is not running.
 fn reference_jar() -> Result<Option<String>> {
-    if !container_running(REFERENCE_CONTAINER) {
+    reference_jar_from(REFERENCE_CONTAINER)
+}
+
+/// The server jar of the running `container`, or `None` when it is not running.
+fn reference_jar_from(container: &str) -> Result<Option<String>> {
+    if !container_running(container) {
         return Ok(None);
     }
-    let listing = docker(["exec", REFERENCE_CONTAINER, "ls", "/data"])?;
+    let listing = docker(["exec", container, "ls", "/data"])?;
     let jar = listing
         .lines()
         .map(str::trim)
@@ -2075,7 +2107,7 @@ fn reference_jar() -> Result<Option<String>> {
         .map(str::to_owned);
     match jar {
         Some(jar) => Ok(Some(jar)),
-        None => bail!("{REFERENCE_CONTAINER} has no paper-*.jar in /data"),
+        None => bail!("{container} has no paper-*.jar in /data"),
     }
 }
 

@@ -19,19 +19,19 @@
 use std::collections::BTreeMap;
 
 use anyhow::{Context, Result, anyhow, ensure};
+use plank_data::GameVersion;
 use plank_items::components::ComponentValue;
 use plank_items::registry::IdTranslation;
 use plank_items::wire::{Reader, decode_optional_stack};
 use plank_items::{ComponentType, ItemId, ItemStack};
 use plank_protocol::State;
-use plank_protocol::ids_26_3::play::clientbound as cb;
 use plank_protocol::packets::play::{
     ContainerSetContent, ContainerSetSlot, EquipmentEntry, SetCursorItem, SetEquipment,
     SetPlayerInventory,
 };
 use plank_protocol::types::{
     DelimitedComponent, DelimitedItem, DelimitedStack, EncodedStack, HashedComponent, HashedItem,
-    HashedStack, VarInt, install_component_value_length,
+    HashedStack, VarInt, install_component_value_length, with_stack_decode_version,
 };
 use plank_protocol::{Decode, decode_exact};
 
@@ -246,6 +246,32 @@ pub fn decode_set_equipment(body: &[u8]) -> Result<SetEquipment> {
     finish(input, SetEquipment { entity_id, entries }, "set_equipment")
 }
 
+/// Decodes a `container_set_content` body as `version` encodes its stacks.
+pub fn decode_container_set_content_in(
+    version: GameVersion,
+    body: &[u8],
+) -> Result<ContainerSetContent> {
+    with_stack_decode_version(Some(version), || decode_container_set_content(body))
+}
+
+/// Decodes a `container_set_slot` body as `version` encodes its stack.
+pub fn decode_container_set_slot_in(version: GameVersion, body: &[u8]) -> Result<ContainerSetSlot> {
+    with_stack_decode_version(Some(version), || decode_container_set_slot(body))
+}
+
+/// Decodes a `set_cursor_item` body as `version` encodes its stack.
+pub fn decode_set_cursor_item_in(version: GameVersion, body: &[u8]) -> Result<SetCursorItem> {
+    with_stack_decode_version(Some(version), || decode_set_cursor_item(body))
+}
+
+/// Decodes a `set_player_inventory` body as `version` encodes its stack.
+pub fn decode_set_player_inventory_in(
+    version: GameVersion,
+    body: &[u8],
+) -> Result<SetPlayerInventory> {
+    with_stack_decode_version(Some(version), || decode_set_player_inventory(body))
+}
+
 /// Decodes a captured body with its packet's `Decode` impl (nested stacks need [`install`]).
 pub fn decode_body<T: Decode>(body: &[u8]) -> Result<T> {
     Ok(decode_exact(body)?)
@@ -291,10 +317,10 @@ impl MenuView {
     pub fn from_trace(trace: &JoinTrace) -> Result<Self> {
         let mut view = Self::default();
         for packet in trace.in_state(State::Play) {
-            if let Err(e) = view.apply(packet) {
+            if let Err(e) = view.apply_for(packet, trace.version) {
                 if matches!(
-                    packet.id,
-                    cb::CONTAINER_SET_CONTENT | cb::CONTAINER_SET_SLOT
+                    packet.name_for(trace.version),
+                    "minecraft:container_set_content" | "minecraft:container_set_slot"
                 ) {
                     let mut input = packet.body.as_slice();
                     if let (Ok(id), Ok(state_id)) = (varint(&mut input), varint(&mut input)) {
@@ -307,13 +333,20 @@ impl MenuView {
         Ok(view)
     }
 
-    /// Applies one captured packet (packets that do not touch menus are ignored).
+    /// Applies one captured packet of a 26.3 session (packets that do not touch menus are
+    /// ignored).
     pub fn apply(&mut self, packet: &Captured) -> Result<()> {
+        self.apply_for(packet, GameVersion::V26_3)
+    }
+
+    /// Applies one captured packet of a `version` session: the packet is recognised by its
+    /// name in that version and its stacks are read as it encodes them.
+    pub fn apply_for(&mut self, packet: &Captured, version: GameVersion) -> Result<()> {
         if packet.state != State::Play {
             return Ok(());
         }
-        match packet.id {
-            cb::OPEN_SCREEN => {
+        match packet.name_for(version) {
+            "minecraft:open_screen" => {
                 let mut input = packet.body.as_slice();
                 let id = varint(&mut input)?.0;
                 let menu_type = varint(&mut input)?.0;
@@ -329,15 +362,15 @@ impl MenuView {
                 );
                 self.open = Some(id);
             }
-            cb::CONTAINER_CLOSE => {
+            "minecraft:container_close" => {
                 let id = decode_exact::<VarInt>(&packet.body)?.0;
                 if self.open == Some(id) {
                     self.open = None;
                     self.menus.remove(&id);
                 }
             }
-            cb::CONTAINER_SET_CONTENT => {
-                let content = decode_container_set_content(&packet.body)?;
+            "minecraft:container_set_content" => {
+                let content = decode_container_set_content_in(version, &packet.body)?;
                 let menu = self.menus.entry(content.container_id.0).or_default();
                 menu.state_id = content.state_id.0;
                 menu.slots = content
@@ -347,8 +380,8 @@ impl MenuView {
                     .collect::<Result<_>>()?;
                 self.carried = decode_stack(&content.carried)?;
             }
-            cb::CONTAINER_SET_SLOT => {
-                let set = decode_container_set_slot(&packet.body)?;
+            "minecraft:container_set_slot" => {
+                let set = decode_container_set_slot_in(version, &packet.body)?;
                 let stack = decode_stack(&set.stack)?;
                 match set.container_id.0 {
                     // Id -1 sets the carried stack (legacy form; 26.3 sends set_cursor_item).
@@ -364,11 +397,12 @@ impl MenuView {
                     }
                 }
             }
-            cb::SET_CURSOR_ITEM => {
-                self.carried = decode_stack(&decode_set_cursor_item(&packet.body)?.stack)?;
+            "minecraft:set_cursor_item" => {
+                self.carried =
+                    decode_stack(&decode_set_cursor_item_in(version, &packet.body)?.stack)?;
             }
-            cb::SET_PLAYER_INVENTORY => {
-                let set = decode_set_player_inventory(&packet.body)?;
+            "minecraft:set_player_inventory" => {
+                let set = decode_set_player_inventory_in(version, &packet.body)?;
                 let menu_slot = inventory_to_menu_slot(set.slot.0)
                     .with_context(|| format!("inventory slot {}", set.slot.0))?;
                 let menu = self.menus.entry(0).or_default();
@@ -377,7 +411,7 @@ impl MenuView {
                 }
                 menu.slots[menu_slot] = decode_stack(&set.stack)?;
             }
-            cb::SET_HELD_SLOT => {
+            "minecraft:set_held_slot" => {
                 self.selected = decode_exact::<VarInt>(&packet.body)?.0;
             }
             _ => {}
@@ -419,6 +453,7 @@ mod tests {
 
     use plank_items::components::ComponentValue;
     use plank_protocol::Encode;
+    use plank_protocol::ids_26_3::play::clientbound as cb;
 
     use super::*;
 
