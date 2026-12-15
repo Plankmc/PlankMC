@@ -522,6 +522,9 @@ fn a_stand_equipment_change_resyncs_attributes() {
     use plank_game::world::BlockWorld;
     use plank_game::world::memory::MemoryWorld;
 
+    use plank_protocol::Decode;
+    use plank_protocol::types::VarInt;
+
     use super::equipment_changes;
 
     let mut world = MemoryWorld::new();
@@ -548,8 +551,6 @@ fn a_stand_equipment_change_resyncs_attributes() {
     let changes = equipment_changes(world.context().entities.get_mut(id).unwrap());
     assert!(changes.equipment.is_some());
     // The tracker sends the packet id before the body.
-    use plank_protocol::Decode;
-    use plank_protocol::types::VarInt;
     let bytes = changes.attributes.expect("attributes");
     let mut input: &[u8] = &bytes;
     let _id = VarInt::decode(&mut input).unwrap();
