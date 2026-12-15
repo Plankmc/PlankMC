@@ -17,7 +17,7 @@ use plank_ports::ChunkLoadResult;
 use plank_types::ChunkPos;
 
 use crate::codec::{self, CodecContext};
-use crate::compression::RegionCompression;
+use crate::compression::{RegionCompression, RegionCompressor};
 use crate::error::RegionError;
 use crate::io::{load_from_region, now_secs};
 use crate::region::{
@@ -114,7 +114,7 @@ pub fn write_raw_chunk_nbt(
     root: &Compound,
 ) -> Result<(), RegionError> {
     let raw = plank_nbt::to_file_bytes("", root).map_err(|e| corrupt_input(pos, &e))?;
-    let compressed = compression.compress(&raw)?;
+    let compressed = RegionCompressor::new().compress(compression, &raw)?;
     let path = region_dir.join(region_file_name(pos));
     let mut region = RegionFile::open(&path, OpenMode::ReadWrite)?
         .ok_or_else(|| io::Error::other(format!("{} could not be created", path.display())))?;
@@ -134,6 +134,7 @@ pub fn rewrite_full_chunks(
     compression: Option<RegionCompression>,
 ) -> Result<RewriteReport, RegionError> {
     let mut report = RewriteReport::default();
+    let mut compressor = RegionCompressor::new();
     for path in region_files(region_dir)? {
         let Some(mut region) = RegionFile::open(&path, OpenMode::ReadWrite)? else {
             continue;
@@ -166,7 +167,7 @@ pub fn rewrite_full_chunks(
             let encoded = codec::encode_chunk(&chunk, last_update, &ctx)
                 .map_err(|e| corrupt_input(pos, &e))?;
             let raw = plank_nbt::to_file_bytes("", &encoded).map_err(|e| corrupt_input(pos, &e))?;
-            region.write(pos, target, &target.compress(&raw)?, now_secs())?;
+            region.write(pos, target, &compressor.compress(target, &raw)?, now_secs())?;
             report.rewritten += 1;
         }
         region.close()?;

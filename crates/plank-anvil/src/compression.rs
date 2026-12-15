@@ -16,8 +16,8 @@
 use std::io::{self, Read, Write};
 
 use flate2::read::MultiGzDecoder;
-use flate2::write::ZlibEncoder;
 use flate2::{Compression, Decompress, FlushDecompress, GzBuilder, Status};
+use libdeflater::{CompressionLvl, Compressor};
 use tracing::warn;
 
 use crate::lz4block::{lz4block_compress, lz4block_decompress_prefix};
@@ -106,29 +106,7 @@ impl RegionCompression {
     /// The encoders write into memory, so an error is not expected in practice; it is still
     /// reported rather than hidden, and the caller treats it as an encoding failure.
     pub fn compress(self, raw: &[u8]) -> io::Result<Vec<u8>> {
-        match self {
-            Self::Gzip => {
-                let mut encoder = GzBuilder::new()
-                    .mtime(0)
-                    .operating_system(GZIP_OS_UNKNOWN)
-                    .write(
-                        Vec::with_capacity(raw.len() / 4 + 64),
-                        Compression::new(DEFLATE_LEVEL),
-                    );
-                encoder.write_all(raw)?;
-                encoder.finish()
-            }
-            Self::Zlib => {
-                let mut encoder = ZlibEncoder::new(
-                    Vec::with_capacity(raw.len() / 4 + 64),
-                    Compression::new(DEFLATE_LEVEL),
-                );
-                encoder.write_all(raw)?;
-                encoder.finish()
-            }
-            Self::None => Ok(raw.to_vec()),
-            Self::Lz4 => Ok(lz4block_compress(raw)),
-        }
+        RegionCompressor::new().compress(self, raw)
     }
 
     /// Decompresses a record payload until its end, an error or `limit` bytes, returning the
@@ -152,6 +130,77 @@ impl RegionCompression {
                 }
             }
             Self::Lz4 => lz4block_decompress_prefix(data, limit),
+        }
+    }
+}
+
+/// A reusable region-record compressor: one per chunk worker, so libdeflate's state and
+/// tables are allocated once instead of once per saved chunk.
+pub struct RegionCompressor {
+    compressor: Compressor,
+    /// Output buffer kept between records up to [`SCRATCH_CAP`]: a fresh bound-sized
+    /// allocation per save goes through the allocator (and, above its mmap threshold, the
+    /// kernel) again for every chunk.
+    scratch: Vec<u8>,
+}
+
+/// Largest output buffer kept between records; bigger payloads take a temporary one.
+const SCRATCH_CAP: usize = 256 * 1024;
+
+impl Default for RegionCompressor {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl RegionCompressor {
+    /// A compressor at the level Plank has always written ([`DEFLATE_LEVEL`]).
+    pub fn new() -> Self {
+        let level =
+            CompressionLvl::new(i32::try_from(DEFLATE_LEVEL).unwrap_or(6)).unwrap_or_default();
+        Self {
+            compressor: Compressor::new(level),
+            scratch: Vec::new(),
+        }
+    }
+
+    /// [`RegionCompression::compress`] with the compressor's state kept between records.
+    pub fn compress(&mut self, compression: RegionCompression, raw: &[u8]) -> io::Result<Vec<u8>> {
+        match compression {
+            // gzip keeps flate2: its output carries Java's `GZIPOutputStream` header exactly.
+            RegionCompression::Gzip => {
+                let mut encoder = GzBuilder::new()
+                    .mtime(0)
+                    .operating_system(GZIP_OS_UNKNOWN)
+                    .write(
+                        Vec::with_capacity(raw.len() / 4 + 64),
+                        Compression::new(DEFLATE_LEVEL),
+                    );
+                encoder.write_all(raw)?;
+                encoder.finish()
+            }
+            RegionCompression::Zlib => {
+                let bound = self.compressor.zlib_compress_bound(raw.len());
+                if bound <= SCRATCH_CAP {
+                    self.scratch.resize(bound, 0);
+                    let written = self
+                        .compressor
+                        .zlib_compress(raw, &mut self.scratch)
+                        .map_err(|e| {
+                            io::Error::other(format!("libdeflate could not compress: {e:?}"))
+                        })?;
+                    Ok(self.scratch[..written].to_vec())
+                } else {
+                    let mut out = vec![0u8; bound];
+                    let written = self.compressor.zlib_compress(raw, &mut out).map_err(|e| {
+                        io::Error::other(format!("libdeflate could not compress: {e:?}"))
+                    })?;
+                    out.truncate(written);
+                    Ok(out)
+                }
+            }
+            RegionCompression::None => Ok(raw.to_vec()),
+            RegionCompression::Lz4 => Ok(lz4block_compress(raw)),
         }
     }
 }
