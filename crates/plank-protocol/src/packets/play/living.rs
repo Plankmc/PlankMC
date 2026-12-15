@@ -412,6 +412,58 @@ mod tests {
     }
 
     #[test]
+    fn spawn_info_follows_the_wire_version() {
+        use crate::types::{with_packet_encode_version, with_stack_decode_version};
+        use plank_data::GameVersion;
+
+        let spawn = SpawnInfo {
+            dimension_type: VarInt(1),
+            dimension: Identifier::minecraft("overworld").unwrap(),
+            hashed_seed: 42,
+            game_mode: VarInt(1),
+            previous_game_mode: OptionalGameMode(Some(2)),
+            is_debug: true,
+            is_flat: true,
+            last_death_location: None,
+            portal_cooldown: VarInt(3),
+            sea_level: VarInt(63),
+        };
+        let encode = |spawn: &SpawnInfo| {
+            let mut out = Vec::new();
+            spawn.encode(&mut out).unwrap();
+            out
+        };
+        // The in-process form and the 26.3 wire carry the seed and the debug flag.
+        let full = encode(&spawn);
+        assert_eq!(decode_exact::<SpawnInfo>(&full).unwrap(), spawn);
+        let old = with_packet_encode_version(Some(GameVersion::V26_3), || encode(&spawn));
+        assert_eq!(old, full);
+        assert_eq!(
+            with_stack_decode_version(Some(GameVersion::V26_3), || {
+                decode_exact::<SpawnInfo>(&old)
+            })
+            .unwrap(),
+            spawn
+        );
+        // 26.4 dropped both fields (8 bytes of seed and the debug flag).
+        let new = with_packet_encode_version(Some(GameVersion::V26_4), || encode(&spawn));
+        assert_eq!(new.len(), full.len() - 9);
+        let decoded =
+            with_stack_decode_version(Some(GameVersion::V26_4), || decode_exact::<SpawnInfo>(&new))
+                .unwrap();
+        assert_eq!(decoded.hashed_seed, 0);
+        assert!(!decoded.is_debug);
+        assert_eq!(
+            SpawnInfo {
+                hashed_seed: 42,
+                is_debug: true,
+                ..decoded
+            },
+            spawn
+        );
+    }
+
+    #[test]
     fn client_command_actions() {
         for (action, ordinal) in [
             (ClientCommandAction::PerformRespawn, 0u8),

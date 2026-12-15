@@ -146,8 +146,30 @@ impl Decode for OptionalGameMode {
     }
 }
 
+/// Whether `version`'s `CommonPlayerSpawnInfo` carries the hashed seed and the debug flag:
+/// 26.3 does, 26.4 dropped both.
+fn spawn_info_has_seed_and_debug(version: plank_data::GameVersion) -> bool {
+    !version.at_least(plank_data::GameVersion::V26_4)
+}
+
+/// Whether the packet being encoded carries the seed and debug fields: the target session
+/// during translation, the in-process form (a 26.3-shaped superset) otherwise.
+fn encodes_seed_and_debug() -> bool {
+    crate::types::packet_encode_version().is_none_or(spawn_info_has_seed_and_debug)
+}
+
+/// Whether the packet being decoded carries the seed and debug fields: the source session
+/// during translation, the in-process form (a 26.3-shaped superset) otherwise.
+fn decodes_seed_and_debug() -> bool {
+    crate::types::stack_decode_version().is_none_or(spawn_info_has_seed_and_debug)
+}
+
 /// Spawn information shared by Login and Respawn (`CommonPlayerSpawnInfo`).
-#[derive(Debug, Clone, PartialEq, Eq, Encode, Decode)]
+///
+/// The struct is a superset of both versions: `hashed_seed` and `is_debug` are only on the
+/// 26.3 wire, so the in-process form keeps every field and the codec writes what the target
+/// version has.
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SpawnInfo {
     /// Network id of the dimension type in the synchronized registry.
     pub dimension_type: VarInt,
@@ -169,6 +191,58 @@ pub struct SpawnInfo {
     pub portal_cooldown: VarInt,
     /// Sea level of the dimension.
     pub sea_level: VarInt,
+}
+
+impl Encode for SpawnInfo {
+    fn encode(&self, out: &mut Vec<u8>) -> Result<(), EncodeError> {
+        self.dimension_type.encode(out)?;
+        self.dimension.encode(out)?;
+        let seed_and_debug = encodes_seed_and_debug();
+        if seed_and_debug {
+            self.hashed_seed.encode(out)?;
+        }
+        self.game_mode.encode(out)?;
+        self.previous_game_mode.encode(out)?;
+        if seed_and_debug {
+            self.is_debug.encode(out)?;
+        }
+        self.is_flat.encode(out)?;
+        self.last_death_location.encode(out)?;
+        self.portal_cooldown.encode(out)?;
+        self.sea_level.encode(out)
+    }
+}
+
+impl Decode for SpawnInfo {
+    fn decode(input: &mut &[u8]) -> Result<Self, DecodeError> {
+        let dimension_type = VarInt::decode(input)?;
+        let dimension = Identifier::decode(input)?;
+        let seed_and_debug = decodes_seed_and_debug();
+        let hashed_seed = if seed_and_debug {
+            i64::decode(input)?
+        } else {
+            0
+        };
+        let game_mode = VarInt::decode(input)?;
+        let previous_game_mode = OptionalGameMode::decode(input)?;
+        let is_debug = if seed_and_debug {
+            bool::decode(input)?
+        } else {
+            false
+        };
+        Ok(Self {
+            dimension_type,
+            dimension,
+            hashed_seed,
+            game_mode,
+            previous_game_mode,
+            is_debug,
+            is_flat: bool::decode(input)?,
+            last_death_location: Option::<GlobalPos>::decode(input)?,
+            portal_cooldown: VarInt::decode(input)?,
+            sea_level: VarInt::decode(input)?,
+        })
+    }
 }
 
 // =============================================================================================

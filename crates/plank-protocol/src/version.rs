@@ -32,9 +32,9 @@ use crate::packets::play::recipe::{
 };
 use crate::packets::play::{
     AddEntity, AddTransientBlock, ArgumentParser, BlockEvent, BlockUpdate, CommandNodeKind,
-    Commands, EntityDataValue, Explode, LevelChunkWithLight, LevelEvent, LevelParticles,
-    OpenScreen, ParticleOptions, RemoveEntities, RemoveMobEffect, SectionBlockChange,
-    SectionBlocksUpdate, SetEntityData, Sound, SoundEntity, SoundEventRef, StopSound,
+    Commands, EntityDataValue, Explode, LevelChunkWithLight, LevelEvent, LevelParticles, Login,
+    OpenScreen, ParticleOptions, RemoveEntities, RemoveMobEffect, Respawn, SectionBlockChange,
+    SectionBlocksUpdate, SetEntityData, Sound, SoundEntity, SoundEventRef, SpawnInfo, StopSound,
     UpdateMobEffect,
 };
 use crate::types::{
@@ -408,7 +408,17 @@ impl VersionAdapter {
         to_session: bool,
     ) -> Result<Vec<u8>, TranslateError> {
         if self.is_identity() {
-            return Ok(packet.to_vec());
+            // A same-version session normally forwards bytes untouched, except for packets
+            // whose in-process form is a superset of the wire form (`superset_payload`).
+            if state != State::Play || direction != "clientbound" {
+                return Ok(packet.to_vec());
+            }
+            let (id, _) = crate::frame::split_packet_id(packet)?;
+            let name = version_ids::table(self.canonical.name(), "play", "clientbound")
+                .and_then(|table| table.name_of(id));
+            if !superset_payload(name) {
+                return Ok(packet.to_vec());
+            }
         }
         let (id, body) = crate::frame::split_packet_id(packet)?;
         let state_name = state_name(state);
@@ -431,8 +441,12 @@ impl VersionAdapter {
         } else {
             self.ids_to_canonical()
         };
-        let translated = crate::types::with_stack_decode_version(Some(source), || {
-            crate::types::with_packet_encode_version(Some(target), || {
+        // The in-process form is the canonical default: only the session side of the boundary
+        // asks the codecs for a version's wire form.
+        let decode = if to_session { None } else { Some(source) };
+        let encode = if to_session { Some(target) } else { None };
+        let translated = crate::types::with_stack_decode_version(decode, || {
+            crate::types::with_packet_encode_version(encode, || {
                 translate_payload(state_name, direction, name, body, &translator)
             })
         })?
@@ -442,6 +456,14 @@ impl VersionAdapter {
         out.extend_from_slice(&translated);
         Ok(out)
     }
+}
+
+/// Whether a play clientbound packet's in-process form is a superset of every version's wire
+/// form, so even a same-version session must run it through the codec: `SpawnInfo` keeps the
+/// 26.3-only hashed seed and debug flag in memory and writes only what the target version's
+/// wire carries.
+fn superset_payload(name: Option<&'static str>) -> bool {
+    matches!(name, Some("minecraft:login" | "minecraft:respawn"))
 }
 
 /// The packet name of a [`State`] in the generated tables.
@@ -693,6 +715,25 @@ impl VersionTranslate for StopSound {
 impl VersionTranslate for LevelParticles {
     fn translate(&mut self, ids: &IdTranslator) -> Result<(), TranslateError> {
         self.particle.translate(ids)
+    }
+}
+
+/// The spawn info's dimension type is a synchronized-registry holder id; the codec handles
+/// the fields one version dropped.
+fn translate_spawn_info(spawn: &mut SpawnInfo, ids: &IdTranslator) -> Result<(), TranslateError> {
+    spawn.dimension_type.0 = ids.registry("minecraft:dimension_type", spawn.dimension_type.0)?;
+    Ok(())
+}
+
+impl VersionTranslate for Login {
+    fn translate(&mut self, ids: &IdTranslator) -> Result<(), TranslateError> {
+        translate_spawn_info(&mut self.spawn, ids)
+    }
+}
+
+impl VersionTranslate for Respawn {
+    fn translate(&mut self, ids: &IdTranslator) -> Result<(), TranslateError> {
+        translate_spawn_info(&mut self.spawn, ids)
     }
 }
 
@@ -1356,6 +1397,8 @@ fn translate_payload(
         "play", "clientbound", "minecraft:update_recipes" => UpdateRecipes,
         "play", "serverbound", "minecraft:set_creative_mode_slot" => SetCreativeModeSlot,
         "play", "serverbound", "minecraft:container_click" => ContainerClick,
+        "play", "clientbound", "minecraft:login" => Login,
+        "play", "clientbound", "minecraft:respawn" => Respawn,
     }
 }
 
