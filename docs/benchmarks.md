@@ -2075,7 +2075,7 @@ tree shape and hint.
 Code under test: `perf/cull` from `integ/perf` at `23c8a468`, `plank-worldgen`'s density
 sampler. No code was kept: the ceiling was measured first, as the task requires, and it is
 small. The numbers come from temporary instrumentation (counters in the chunk fill and a
-debug print of the sampler compiler's intervals, both reverted) run once in a cloud sandbox
+debug print of the sampler compiler's intervals, both reverted) run once in a sandbox
 on a 6-vCPU cloud VM; nothing is committed but this section.
 
 ### The optimistic ceiling: how much a cell-level decision could save
