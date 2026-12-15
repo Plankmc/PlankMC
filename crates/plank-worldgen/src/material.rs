@@ -181,7 +181,67 @@ struct MaterialSamples<'c, 'a> {
     surface_volume: DensityVolume,
     surface: RefCell<Option<Vec<f32>>>,
     ore_volume: DensityVolume,
-    ores: Vec<(usize, Vec<f32>, Vec<f32>)>,
+    ores: Vec<OreVeinSamples>,
+}
+
+/// The prefilled densities of one ore vein rule.
+struct OreVeinSamples {
+    /// The rule's address, the key the evaluator finds its samples by.
+    key: usize,
+    /// Density over the pass's volume.
+    density: Vec<f32>,
+    /// Richness over [`Self::richness_volume`].
+    richness: Vec<f32>,
+    /// The pass's volume cut above the highest row whose density can be positive: a prefix of
+    /// it, so every prefilled richness value equals the full-volume one. Rows above are only
+    /// read when the density is positive, which cannot happen there.
+    richness_volume: DensityVolume,
+    /// The inclusive y interval outside which every prefilled density is non-positive
+    /// (`None` when the density could not be prefilled); empty when no row has one.
+    positive: Option<(i32, i32)>,
+}
+
+impl OreVeinSamples {
+    /// Whether the vein cannot apply at block `y`: every density value of that row is
+    /// non-positive, so the evaluator would return before drawing any random.
+    fn cannot_apply(&self, volume: &DensityVolume, y: i32) -> bool {
+        let Some((min_y, max_y)) = self.positive else {
+            return false;
+        };
+        y >= volume.min_y() && y <= volume.max_y() && (y < min_y || y > max_y)
+    }
+}
+
+// Test switch: when set, the ore vein extent shortcut is off, so a test can compare the
+// fast pass with the plain evaluator.
+#[cfg(test)]
+thread_local! {
+    static ORE_EXTENT_OFF: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// The inclusive y interval of the rows of `density` (over `volume`, one block per step)
+/// that hold a value above zero or a NaN; empty (`i32::MAX..=i32::MIN`) when none does.
+/// `-0.0` counts as non-positive, like the evaluator's `value <= 0.0` test.
+fn positive_y_extent(volume: &DensityVolume, density: &[f32]) -> (i32, i32) {
+    let mut min_y = i32::MAX;
+    let mut max_y = i32::MIN;
+    let size_y = usize::try_from(volume.size_y()).unwrap_or(0);
+    if size_y == 0 {
+        return (min_y, max_y);
+    }
+    for column in density.chunks_exact(size_y) {
+        if column.iter().all(|value| *value <= 0.0) {
+            continue;
+        }
+        for (offset, value) in column.iter().enumerate() {
+            if !(*value <= 0.0) {
+                let y = volume.min_y() + i32::try_from(offset).unwrap_or(0);
+                min_y = min_y.min(y);
+                max_y = max_y.max(y);
+            }
+        }
+    }
+    (min_y, max_y)
 }
 
 /// The density reads of a rule pass, as the rule evaluator sees them.
@@ -190,6 +250,9 @@ trait RuleSamples {
     fn min_surface_level(&self, x: i32, z: i32, surface_depth: i32) -> i32;
     /// An ore vein density (or its richness) at `pos`.
     fn ore(&self, rule: &OreVeinRule, richness: bool, pos: DensityPos) -> Option<f32>;
+    /// Whether an ore vein rule cannot apply at block `y`, so its random draws are not
+    /// reached (the density test would return first).
+    fn ore_cannot_apply(&self, rule: &OreVeinRule, y: i32) -> bool;
     /// One named density function at `pos`.
     fn point(&self, name: &str, pos: DensityPos) -> Option<f32>;
 }
@@ -200,19 +263,38 @@ impl<'c, 'a> MaterialSamples<'c, 'a> {
         let mut veins = Vec::new();
         collect_ore_veins(rule, &mut veins);
         let router = noise.settings().router();
-        let mut ores: Vec<(usize, Vec<f32>, Vec<f32>)> = Vec::new();
+        let mut ores: Vec<OreVeinSamples> = Vec::new();
         for vein in veins {
             let key = std::ptr::from_ref(vein) as usize;
-            let prefill = |name: &str| {
-                router
-                    .density_sampler(name)
-                    .map_or_else(Vec::new, |sampler| noise.sample_volume(sampler, &volume))
-            };
-            let density = prefill(&vein.density);
-            let richness = prefill(&vein.richness);
-            if !ores.iter().any(|(existing, _, _)| *existing == key) {
-                ores.push((key, density, richness));
+            if ores.iter().any(|ore| ore.key == key) {
+                continue;
             }
+            let sampler = |name: &str| router.density_sampler(name);
+            let density = sampler(&vein.density)
+                .map_or_else(Vec::new, |sampler| noise.sample_volume(sampler, &volume));
+            let positive = sampler(&vein.density).map(|_| positive_y_extent(&volume, &density));
+            // The richness is only read where the density is positive, so sampling it over
+            // the volume cut above that row is enough; a prefix of the volume keeps every
+            // interpolated value identical.
+            let top = positive.map_or(volume.max_y(), |(_, max_y)| max_y.max(volume.min_y()));
+            let richness_volume = DensityVolume::new(
+                [
+                    volume.size_x(),
+                    (top - volume.min_y() + 1).min(volume.size_y()),
+                    volume.size_z(),
+                ],
+                [volume.min_x(), volume.min_y(), volume.min_z()],
+            );
+            let richness = sampler(&vein.richness).map_or_else(Vec::new, |sampler| {
+                noise.sample_volume(sampler, &richness_volume)
+            });
+            ores.push(OreVeinSamples {
+                key,
+                density,
+                richness,
+                richness_volume,
+                positive,
+            });
         }
         Self {
             noise,
@@ -253,13 +335,21 @@ impl RuleSamples for MaterialSamples<'_, '_> {
     /// volume, else a single sample.
     fn ore(&self, rule: &OreVeinRule, richness: bool, pos: DensityPos) -> Option<f32> {
         let key = std::ptr::from_ref(rule) as usize;
-        if let (Some(index), Some((_, density, rich))) = (
-            self.ore_volume.index_of_block(pos.x, pos.y, pos.z),
-            self.ores.iter().find(|(existing, _, _)| *existing == key),
-        ) {
-            let buffer = if richness { rich } else { density };
-            if let Some(value) = buffer.get(index) {
-                return Some(*value);
+        if let Some(ore) = self.ores.iter().find(|ore| ore.key == key) {
+            let volume = if richness {
+                &ore.richness_volume
+            } else {
+                &self.ore_volume
+            };
+            if let Some(index) = volume.index_of_block(pos.x, pos.y, pos.z) {
+                let buffer = if richness {
+                    &ore.richness
+                } else {
+                    &ore.density
+                };
+                if let Some(value) = buffer.get(index) {
+                    return Some(*value);
+                }
             }
         }
         let name = if richness {
@@ -268,6 +358,18 @@ impl RuleSamples for MaterialSamples<'_, '_> {
             &rule.density
         };
         self.point(name, pos)
+    }
+
+    fn ore_cannot_apply(&self, rule: &OreVeinRule, y: i32) -> bool {
+        #[cfg(test)]
+        if ORE_EXTENT_OFF.with(std::cell::Cell::get) {
+            return false;
+        }
+        let key = std::ptr::from_ref(rule) as usize;
+        self.ores
+            .iter()
+            .find(|ore| ore.key == key)
+            .is_some_and(|ore| ore.cannot_apply(&self.ore_volume, y))
     }
 
     /// One named density function sampled at `pos` through the noise chunk.
@@ -1082,6 +1184,9 @@ impl<'a> SurfaceGenerator<'a> {
     }
 
     fn evaluate_ore_vein(&self, rule: &OreVeinRule, context: &MaterialContext<'_>) -> Option<u16> {
+        if context.samples.ore_cannot_apply(rule, context.y) {
+            return None;
+        }
         let pos = DensityPos::new(context.x, context.y, context.z);
         let density = context.samples.ore(rule, false, pos)?;
         if density <= 0.0 {
@@ -1446,5 +1551,152 @@ mod column_height_tests {
                 }
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod ore_extent_tests {
+    use plank_data::dimension::dimension_type;
+    use plank_types::ChunkPos;
+
+    use super::*;
+    use crate::biome::BiomeSource;
+    use crate::density::{DensityContext, NoiseGenerator};
+
+    #[test]
+    fn the_positive_extent_covers_every_row_that_is_not_non_positive() {
+        let volume = DensityVolume::new([2, 5, 2], [0, -3, 0]);
+        let mut values = vec![-1.0f32; volume.size()];
+        // No positive value: the extent is empty.
+        assert_eq!(positive_y_extent(&volume, &values), (i32::MAX, i32::MIN));
+        // One positive value at y = 1 (x = 1, z = 1).
+        values[volume.index(1, 4, 1)] = 0.5;
+        assert_eq!(positive_y_extent(&volume, &values), (1, 1));
+        // NaN is not non-positive: it must stay in the extent.
+        values[volume.index(0, 0, 0)] = f32::NAN;
+        assert_eq!(positive_y_extent(&volume, &values), (-3, 1));
+        // -0.0 is non-positive, like the evaluator's `<= 0.0`.
+        values[volume.index(0, 0, 0)] = -0.0;
+        values[volume.index(1, 0, 1)] = 0.0;
+        assert_eq!(positive_y_extent(&volume, &values), (1, 1));
+    }
+
+    #[test]
+    fn the_shortcut_only_skips_rows_the_density_rejects() {
+        plank_mojang::testing::install_templates().expect("official server jar");
+        for (seed, settings_id) in [
+            (0, "minecraft:overworld"),
+            (1_234_567, "minecraft:overworld"),
+            (0, "minecraft:nether"),
+            (1_234_567, "minecraft:end"),
+        ] {
+            for (chunk_x, chunk_z) in [(0, 0), (-5, 7)] {
+                let pos = ChunkPos::new(chunk_x, chunk_z);
+                let generator = NoiseGenerator::new(seed, settings_id).unwrap();
+                let settings = generator.settings();
+                let dimension = dimension_type(dimension_id(settings_id)).unwrap();
+                let volume = settings
+                    .chunk_volume(pos, dimension.min_y, dimension.height)
+                    .unwrap();
+                let noise = ChunkNoise::new(settings, volume, DensityContext::EMPTY);
+                let rule = MaterialCompiler::new(seed)
+                    .compile_rule(settings_id)
+                    .unwrap();
+                let samples = MaterialSamples::new(&noise, &rule, volume);
+                for ore in &samples.ores {
+                    for y in volume.min_y()..=volume.max_y() {
+                        let mut row_positive = false;
+                        for z in volume.min_z()..=volume.max_z() {
+                            for x in volume.min_x()..=volume.max_x() {
+                                let index = volume.index(
+                                    x - volume.min_x(),
+                                    y - volume.min_y(),
+                                    z - volume.min_z(),
+                                );
+                                let density = ore.density[index];
+                                row_positive |= !(density <= 0.0);
+                                if ore.cannot_apply(&volume, y) {
+                                    assert!(
+                                        density <= 0.0,
+                                        "{settings_id} {seed} {chunk_x},{chunk_z}: skipped positive density at {x} {y} {z}"
+                                    );
+                                }
+                            }
+                        }
+                        // The richness volume must cover every row the density can accept.
+                        if row_positive {
+                            assert!(
+                                y <= ore.richness_volume.max_y(),
+                                "{settings_id} {seed} {chunk_x},{chunk_z}: richness volume misses positive row {y}"
+                            );
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn the_ore_shortcut_does_not_change_a_surfaced_chunk() {
+        plank_mojang::testing::install_templates().expect("official server jar");
+        for (seed, settings_id, chunk) in [
+            (0, "minecraft:overworld", (0, 0)),
+            (1_234_567, "minecraft:overworld", (-27, -27)),
+            (1_234_567, "minecraft:overworld", (8, -45)),
+            (0, "minecraft:nether", (0, 0)),
+            (1_234_567, "minecraft:nether", (-3, 5)),
+            (0, "minecraft:end", (0, 0)),
+            (1_234_567, "minecraft:end", (-7, 9)),
+        ] {
+            let fast = surfaced(seed, settings_id, chunk, false);
+            let slow = surfaced(seed, settings_id, chunk, true);
+            for y in fast.min_y()..fast.min_y() + i32::try_from(fast.height()).unwrap() {
+                for z in 0..16 {
+                    for x in 0..16 {
+                        assert_eq!(
+                            fast.block(x, y, z),
+                            slow.block(x, y, z),
+                            "{settings_id} {seed} {chunk:?}: {x} {y} {z}"
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    fn dimension_id(settings_id: &str) -> &'static str {
+        match settings_id {
+            "minecraft:nether" => "minecraft:the_nether",
+            "minecraft:end" => "minecraft:the_end",
+            _ => "minecraft:overworld",
+        }
+    }
+
+    fn biome_source(settings_id: &str) -> BiomeSource {
+        match settings_id {
+            "minecraft:nether" => BiomeSource::multi_noise("minecraft:nether").unwrap(),
+            "minecraft:end" => BiomeSource::the_end().unwrap(),
+            _ => BiomeSource::multi_noise("minecraft:overworld").unwrap(),
+        }
+    }
+
+    /// A chunk with the terrain and biomes filled and the surface pass applied, with the ore
+    /// vein shortcut on (`slow` false) or off.
+    fn surfaced(seed: i64, settings_id: &str, chunk: (i32, i32), slow: bool) -> Chunk {
+        let dimension = dimension_type(dimension_id(settings_id)).unwrap();
+        let generator = NoiseGenerator::new(seed, settings_id).unwrap();
+        let settings = generator.settings();
+        let pos = ChunkPos::new(chunk.0, chunk.1);
+        let volume = settings
+            .chunk_volume(pos, dimension.min_y, dimension.height)
+            .unwrap();
+        let noise = ChunkNoise::new(settings, volume, DensityContext::EMPTY);
+        let mut filled = generator.fill(&noise, pos, dimension);
+        biome_source(settings_id).fill_chunk(settings.router(), &mut filled);
+        let surface = SurfaceGenerator::new(seed, settings_id, settings).unwrap();
+        ORE_EXTENT_OFF.with(|flag| flag.set(slow));
+        surface.apply_with(&mut filled, &noise);
+        ORE_EXTENT_OFF.with(|flag| flag.set(false));
+        filled
     }
 }
