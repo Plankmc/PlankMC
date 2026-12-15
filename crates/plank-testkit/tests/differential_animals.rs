@@ -410,7 +410,12 @@ async fn golem_body(lab: &mut Lab<'_>) -> Result<()> {
 #[test]
 #[ignore = "Docker: a throwaway Paper beside an in-process Plank"]
 fn snow_trail() {
-    differential("animals_snow_trail", |lab| Box::pin(snow_body(lab)));
+    // A snowy biome: a golem only leaves snow where the biome is cold enough for it.
+    differential_with(
+        &setup().with_biome("snowy_plains"),
+        "animals_snow_trail",
+        |lab| Box::pin(snow_body(lab)),
+    );
 }
 
 async fn snow_body(lab: &mut Lab<'_>) -> Result<()> {
@@ -451,7 +456,10 @@ async fn snow_body(lab: &mut Lab<'_>) -> Result<()> {
         lab.out
             .push(format!("saved under the golem {pos:?} {state}"));
     }
-    anyhow::ensure!(snow, "the snow golem left no snow layer in 1000 ticks");
+    anyhow::ensure!(
+        snow,
+        "the snow golem left no snow layer in 1000 ticks ({rule})"
+    );
     lab.out.push(format!("snow appeared {snow}"));
     Ok(())
 }

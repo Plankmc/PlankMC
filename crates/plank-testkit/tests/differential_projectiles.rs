@@ -2529,6 +2529,34 @@ fn wall() -> String {
     fill(p(WALL_X, -61, -6), p(WALL_X, -50, 6), "obsidian")
 }
 
+/// Throws the main-hand item and keeps the record open until the projectile's spawn bundle
+/// reached the thrower: under load Paper sends it on the next tick, which would otherwise be
+/// the flight record's early row.
+async fn throw_main(s: &mut TickScript<'_>, label: &str, who: &str) -> Result<()> {
+    let marks = s.begin();
+    s.session(who)?
+        .use_item(InteractionHand::MainHand, -90.0, 0.0)
+        .await?;
+    let mark = marks[0];
+    let seen = s
+        .session(who)?
+        .pump_until(Duration::from_secs(10), &mut |trace| {
+            trace
+                .packets
+                .get(mark..)
+                .unwrap_or_default()
+                .iter()
+                .any(|p| p.state == State::Play && p.id == cb::ADD_ENTITY)
+        })
+        .await?;
+    anyhow::ensure!(
+        seen,
+        "the thrown projectile's spawn never reached the thrower"
+    );
+    s.end(label, &marks).await?;
+    Ok(())
+}
+
 /// One throw: Alpha stands at the start `wall_start` gives, throws east at the wall, the
 /// projectile flies `ticks` ticks (impact on the way), and everything that is not a player goes.
 async fn throw_at_wall(
@@ -2551,7 +2579,7 @@ async fn throw_at_wall(
     )
     .await?;
     s.wait(Duration::from_millis(400)).await?;
-    use_main(s, &format!("throw {name}"), "Alpha", -90.0, 0.0, None).await?;
+    throw_main(s, &format!("throw {name}"), "Alpha").await?;
     s.steps(&format!("{name} flight"), ticks).await?;
     build(s, &["kill @e[type=!minecraft:player]".to_owned()]).await
 }

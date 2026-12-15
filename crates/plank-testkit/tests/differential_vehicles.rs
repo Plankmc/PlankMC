@@ -426,23 +426,23 @@ fn cart_loop() {
     });
 }
 
-/// The lines of a `section` regrouped per cart: under `## E<n>`, its motion packets with the
-/// step they came in and its positions, each position only when it changes.
+/// The lines of a `section` regrouped per cart: under `## E<n>`, its motion packets and its
+/// positions, each position only when it changes.
+///
+/// The step a packet came in is not kept: a packet at a step boundary lands in either
+/// neighbouring record (recording jitter, not the cart's behaviour). The values and their
+/// order are still compared exactly.
 fn per_cart_sequences(lines: &[String]) -> Vec<String> {
-    let mut step = String::new();
     let mut carts: std::collections::BTreeMap<String, Vec<String>> =
         std::collections::BTreeMap::new();
     for line in lines {
         let text = line.trim_start();
         if text.starts_with('[') {
-            text.clone_into(&mut step);
-        } else if let Some(cart) = text.split_whitespace().nth(1) {
+            continue;
+        }
+        if let Some(cart) = text.split_whitespace().nth(1) {
             let out = carts.entry(cart.to_owned()).or_default();
-            let line = if text.starts_with("motion ") {
-                format!("{step} {text}")
-            } else {
-                text.to_owned()
-            };
+            let line = text.to_owned();
             if out.last() != Some(&line) {
                 out.push(line);
             }
@@ -450,9 +450,9 @@ fn per_cart_sequences(lines: &[String]) -> Vec<String> {
     }
     for lines in carts.values_mut() {
         // A position sync sent by the settle ticks before the run can arrive after the section
-        // boundary (a loaded server's tracker lags a tick): the run is compared from its own
-        // first motion, so the leading syncs that carry no step belong to the settle before it.
-        let start = lines.iter().position(|l| l.starts_with('['));
+        // boundary (a loaded server's tracker lags a tick): the run is compared from its first
+        // motion, so the leading syncs belong to the settle before it.
+        let start = lines.iter().position(|l| l.starts_with("motion "));
         let end = start.unwrap_or(lines.len());
         lines.drain(..end);
     }
