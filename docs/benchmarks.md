@@ -2137,6 +2137,168 @@ What is left: the measured same-sign ceiling is high, so a future attempt needs 
 per-cell noise bounds (a Lipschitz bound per octave, or evaluating a coarse grid and
 validating it), not the compiler's global intervals.
 
+## 2026-12-15 - Tick and network profile
+
+Code under test: `perf/tick` from `integ/perf` at `bc3be4bc`, release build, every setting at
+its default. Machine: a 6-vCPU Linux cloud VM (AMD EPYC 9J14, 3 cores with 2 SMT threads
+each), the server pinned to a 4-logical-CPU budget and the bench client to the remaining
+core.
+
+Method and its limits:
+- `perf` is not available in the measurement VM (no perf binary, unprivileged runner,
+  `perf_event_paranoid=4`, no package install), so this profile uses the benchmark-only
+  in-process sampler of the 2026-12-15 chunk CPU profile: pprof-rs at 199 Hz of process CPU
+  time (`SIGPROF`/`ITIMER_PROF`), unwinding through frame pointers, behind a `profiler`
+  feature of `plank-server`. `SIGUSR1` starts it and `SIGUSR2` writes the folded stacks, so
+  each window brackets one workload. The patch is applied inside the VM only and never
+  committed; the shipped binary has neither the feature nor the knob.
+- Two workloads, both on the 4-CPU budget:
+  - `mobs-2200`: the canonical Paper-written fixture with 2,200 mobs kept active by 25 bots
+    (view 8, simulation 6), 120 s warm-up, then 120 s of the measured window sampled.
+  - a 50-bot exploration: an explore plan on that fixture's terrain, 50 bots on a ring
+    walking outward at sprint speed (view and simulation distance 10), sampled for 90 s from
+    the moment the server was up, so the join and chunk-send burst and the first walk are in
+    the window.
+- `windows.tsv` of the raw data:
+
+  | Window | Wall | Server CPU | Samples | Unique stacks |
+  |---|---:|---:|---:|---:|
+  | mobs-2200 | 120.5 s | 135.6 s | 25,752 | 1,971 |
+  | explore, 50 bots | 90.5 s | 77.2 s | 15,025 | 2,216 |
+
+- Thread split of the samples: mobs 83.8 % server thread and 16.2 % network IO; explore
+  42.7 % generation workers, 33.7 % server thread, 21.2 % network IO and 2.1 % chunk IO.
+- About 199 samples per CPU second, so shares down to about 0.5 % are meaningful. Self time
+  has an interrupt sampler's skid, inlined functions are split by monomorphization, and a
+  few percent land in the futex/scheduler paths of worker threads rather than in Plank
+  code.
+- Stage rows are a partition: each sample counts once, for the innermost frame whose crate,
+  module or function name matches the stage, with generic helpers going to their nearest
+  named ancestor. Locks/waits count only near the leaf (every worker stack ends in a
+  scheduler frame, which is not work). The raw folded stacks, leaf files and per-thread
+  counts are kept outside the repo.
+
+Stage shares, explore / mobs:
+
+| Stage | Explore | Mobs |
+|---|---:|---:|
+| World generation | 42.4 % | 0.0 % |
+| Compression (zlib) | 17.1 % | 1.9 % |
+| Block reads and collision (physics) | 1.9 % | 17.6 % |
+| Level inputs (obstacle boxes, player facts) | 5.4 % | 15.6 % |
+| Entity AI and pathing | 0.3 % | 15.5 % |
+| Entity tracking and pairing | 3.8 % | 13.2 % |
+| Chunk ticking and random ticks | 10.4 % | 0.7 % |
+| Player and entity scans | 3.6 % | 6.1 % |
+| Packet queue and broadcast | 1.7 % | 6.9 % |
+| Network write and framing | 2.1 % | 4.3 % |
+| Locks, waits and scheduler | 0.7 % | 4.8 % |
+| Block updates | 0.0 % | 1.8 % |
+| Light | 2.2 % | 0.0 % |
+| Chunk send: encode | 0.5 % | 0.1 % |
+| Allocation | 1.3 % | 1.0 % |
+| I/O and storage | 1.4 % | 0.7 % |
+| Other | 3.8 % | 8.8 % |
+
+Top 25 functions by self time, `mobs-2200` (share of the window; context is the nearest
+ancestor that names Plank code):
+
+| Share | Function | Context |
+|---:|---|---|
+| 6.9 % | `is_some<RemovalReason>` | `is_alive` inside `building_entity_boxes` |
+| 6.8 % | `{closure#0}` | `RefCell<HashMap<(&str, &str), Tag>>::try_with` |
+| 6.6 % | `eq` | `eq<i32, i32>` for `entity::store::Slot` lookups |
+| 5.1 % | `syscall` | futex waits and wakes of the worker threads |
+| 3.5 % | `copied<u32>` | section block-state iteration (`for_each_chunk_state`) |
+| 2.7 % | `locate` | `BitStorage` in `physics::inside` block scans |
+| 2.5 % | `trailing_zeros` | hashbrown find in the entity store |
+| 2.5 % | `non_null<Global>` | `WrappedGoal` allocation in the goal selector |
+| 2.2 % | `malloc` | `TextComponent` construction |
+| 2.2 % | `eq<u8>` | block-state comparisons |
+| 2.2 % | `bounding_box` | `Entity::bounding_box` in the obstacle list |
+| 1.9 % | `__libc_realloc` | menu/equipment growth |
+| 1.9 % | `cfree` | dropping queued packets in the writer |
+| 1.7 % | `copy_nonoverlapping<u8>` | tag map lookups |
+| 1.6 % | `any<[f64]>` | `has_large_collision_shape` |
+| 1.5 % | `tracked` | tracking tick |
+| 1.4 % | `write<Outbound>` | flume send to the writer task |
+| 1.3 % | `spec_eq<usize>` | tag lookups |
+| 1.0 % | `overflowing_add` | `for_each_chunk_state` index arithmetic |
+| 0.9 % | `tick` | `server_ai_step` |
+| 0.8 % | `equal_same_length<i32>` | entity store keys |
+| 0.8 % | `compare<u8>` | registry binary search |
+| 0.8 % | `copy_nonoverlapping<[f64]>` | entity boxes |
+| 0.7 % | `equal_same_length<u8>` | tag map keys |
+| 0.7 % | `tick_selectors` | goal selector |
+
+Top 25 functions by self time, 50-bot exploration:
+
+| Share | Function | Context |
+|---:|---|---|
+| 6.9 % | `as_slice<u16>` | section block-state reads |
+| 5.7 % | `longest_match_help<false>` | zlib in the writer task |
+| 3.2 % | `substance` | aquifer in terrain generation |
+| 2.6 % | `fizzle_matches` | zlib in the writer task |
+| 2.4 % | `__libc_realloc` | writer task buffers |
+| 2.3 % | `evaluate_rule` | surface rules |
+| 2.3 % | `block_biome` | biome zoom in the surface pass |
+| 2.3 % | `as_ref<ArcInner<Section>>` | section access |
+| 2.0 % | `malloc` | chunk worker reads |
+| 1.8 % | `eq<u8>` | block-state comparisons |
+| 1.7 % | `spec_eq<u8>` | zlib input compares |
+| 1.6 % | `copied<u32>` | section block-state iteration |
+| 1.6 % | `eq` | `eq<ChunkPos, ChunkPos>` chunk lookups |
+| 1.5 % | `insert_string` | zlib in the writer task |
+| 1.4 % | `{closure#0}` | `building_entity_boxes` |
+| 1.4 % | `tally_dist` | zlib in the writer task |
+| 1.3 % | `get` | section palette get |
+| 1.3 % | `add_to_volume_with` | noise volume fill |
+| 1.3 % | `cfree` | dropping `LevelBlocks` |
+| 1.3 % | `volume` | density sampler volume |
+| 1.3 % | `evaluate_ore_vein` | ore veins |
+| 1.1 % | `value` | density sampler value |
+| 1.0 % | `visit` | climate parameter search |
+| 1.0 % | `syscall` | futex/socket syscalls |
+| 1.0 % | `lerp` | noise interpolation |
+
+What it says:
+- The many-players window is generation-bound: 42.4 % world generation (the 50 bots walk
+  into fresh terrain), 17.1 % zlib compression in the connection writer tasks, 10.4 %
+  chunk ticking and random ticks, then 5.4 % level inputs, 3.8 % entity tracking and 3.6 %
+  player and entity scans.
+- The mobs window has no generation and almost no chunk sending: 17.6 % block reads and
+  collision, 15.6 % level inputs, 15.5 % AI and pathing, 13.2 % entity tracking, 6.9 %
+  packet queueing, 4.3 % network writes and 1.9 % compression.
+- Ranked candidates and their ceilings (the share of the window's CPU the idea could remove
+  if it removed the whole stage):
+  1. Shared compressed frames (B9), ceiling 17.1 % of the many-players window (1.9 % of
+     mobs): every connection compresses the same chunk packet again, and the window's top
+     self functions are all zlib internals (`longest_match_help` 5.7 %, `fizzle_matches`
+     2.6 %, `insert_string` 1.5 %, `tally_dist` 1.4 %). The compression threshold is a
+     server setting, so the framed bytes are identical for every client; only the
+     per-connection cipher differs.
+  2. Level inputs per accepted move, ceiling 15.6 % of mobs (5.4 % of explore):
+     `building_entity_boxes` is 14.2 % inclusive - the store's 2,200 entities are filtered
+     and boxed again for every `level_blocks()`, three times per move packet (exhaustion,
+     fluid state, fall damage) - and `player_facts` alone is 5.1 %.
+  3. Entity tracking pairing, ceiling 13.2 % of mobs (3.8 % of explore): `update_viewers`
+     walks every tracked entity for every player each tick (O(entities x players)) and
+     `send_changes` is 5.3 %.
+  4. Block reads in mob physics, ceiling 17.6 % of mobs: `for_each_chunk_state` is 11.2 %
+     inclusive; each read hashes a `ChunkPos` (`eq` 6.6 % self in mobs) and walks a section
+     palette (`locate` 2.7 %).
+  5. The entity store index, ceiling about 8 % of mobs: `find<(i32, Slot)>` 3.3 % and
+     `trailing_zeros` 2.5 % - a BTreeSet of slots walked per collision query.
+  6. Random ticks and chunk ticking, ceiling 10.4 % of explore: simulation distance 10 over
+     50 players.
+  7. Packet queueing, ceiling 6.9 % of mobs: flume sends to the writer tasks
+     (`write<Outbound>` 1.4 % self plus the locks and allocations around it).
+  8. Chunk packet encode cache (A6), ceiling 0.5 % of explore and 0.1 % of mobs:
+     `encode_chunk` is not a hot path at these player counts - compression is 30 to 50
+     times more expensive per chunk - so the cache is not worth its memory. DROPPED.
+- The candidate the profile supports is 1: the compressed chunk frame is pure zlib work
+  repeated once per receiving player, it is the largest tick/network stage of the
+  many-players window, and sharing it changes no byte on the wire.
 ## 2026-12-15 - Surface rules
 
 Code under test: `perf/surface` (from `integ/perf`), the surface rule interpreter and ore
@@ -2201,3 +2363,424 @@ Exactness: no golden was regenerated.
   coordinates and repeated/upward reads.
 - The workspace suite passes: 7,357 tests (16 skipped), the worldgen goldens for seeds
   0 and 1234567 in all three dimensions included.
+
+## 2026-12-15 - Chunk CPU profile after the first batch
+
+Re-run of the chunk CPU sampling profile above on the integrated tree after the first batch
+of phase-2 work. Code under test: `integ/perf` at `6b70c5b0`, seed 1234567, structures on,
+fresh normal worlds. Same machine class (a 6-vCPU Linux VM, AMD EPYC 9J14, 3 cores with 2 SMT
+threads each), same cells and the same tooling as the first profile: the benchmark-only
+in-process sampler (pprof-rs, 199 Hz of process CPU time, frame pointers, `SIGUSR1`/`SIGUSR2`
+windows), radius-32 pregeneration with 1 and 4 workers and a cold view join at radius 32.
+Between the two profiles the tree gained the aquifer flat grid, the batched section writes,
+fat LTO with one codegen unit, the bounded biome search and the surface-rule program;
+density reuse (A1) was already in place and density culling was measured and dropped. Raw
+folded stacks, logs and the per-cell analysis are under `dev-notes/perf/data/reprofile/`.
+
+### Cell cost
+
+| Cell | Chunks | Wall s (old -> new) | Server CPU s (old -> new) | CPU per chunk ms (old -> new) | Ratio | Samples (old -> new) |
+|---|---|---|---|---|---|---|
+| pregen r32, 1 worker | 4,225 | 95.1 -> 78.9 | 98.3 -> 81.8 | 23.3 -> 19.4 | 0.832 | 19,272 -> 16,120 |
+| pregen r32, 4 workers | 4,225 | 30.7 -> 24.1 | 109.8 -> 89.2 | 26.0 -> 21.1 | 0.812 | 21,304 -> 17,519 |
+| cold view r32, 1 worker | 3,725 | 87.6 -> 71.7 | 101.1 -> 83.8 | 27.1 -> 22.5 | 0.829 | 19,527 -> 16,230 |
+
+17 % less CPU per chunk at one worker, 19 % at four workers and 17 % in the view. This is a
+profile window, not a matched A/B (different VMs, one run each), so it is the direction and the
+size of the per-change A/Bs above, not a new proof of any single one of them; the run-to-run
+noise bands of those A/Bs were 0.1-1.7 %, far below 17 %.
+
+Thread split: pregen 1 worker 96.9 % in the single pregen thread and 3.1 % chunk IO; pregen 4
+workers 33.7 / 30.2 / 18.0 / 15.3 % over the four pregen threads and 2.8 % chunk IO (still
+uneven, the same scheduling tail); the view 89.4 % generation worker, 5.5 % server thread,
+3.5 % chunk IO and 1.6 % network IO.
+
+### Stage shares
+
+The same partition as the first profile (each sample counts once, for the innermost matching
+stage), old % / new % side by side:
+
+| Stage | w1 old | w1 new | w4 old | w4 new | view old | view new |
+|---|---:|---:|---:|---:|---:|---:|
+| Column fill, block writes (sections, palette, bit storage) | 24.4 | 20.2 | 27.0 | 21.5 | 27.3 | 21.8 |
+| Biome fill (multi-noise search, climate distance, biome zoom) | 11.9 | 12.6 | 14.6 | 15.5 | 11.1 | 13.4 |
+| Aquifer | 10.7 | 0.6 | 12.7 | 4.1 | 11.2 | 6.8 |
+| Features/decoration | 10.8 | 13.0 | 8.6 | 10.1 | 6.5 | 7.6 |
+| Surface rules | 8.8 | 8.1 | 8.8 | 8.9 | 7.9 | 9.0 |
+| Noise volumes | 9.1 | 19.1 | 6.8 | 7.1 | 9.6 | 10.4 |
+| Rest of the density graph (sampler, squeeze, cache) | 7.4 | 7.5 | 5.8 | 8.6 | 7.7 | 7.9 |
+| Allocation/free | 3.6 | 5.5 | 2.2 | 4.6 | 2.9 | 3.5 |
+| Structure starts/references | 2.9 | 3.8 | 3.4 | 4.2 | 3.9 | 4.6 |
+| Other worldgen | 2.3 | 1.3 | 3.7 | 5.5 | 2.2 | 1.3 |
+| Light engine | 2.0 | 2.2 | 2.0 | 3.4 | 0.5 | 0.8 |
+| Serialization/compression/region IO | 1.8 | 2.0 | 1.3 | 1.8 | 2.7 | 4.0 |
+| Interpolation | 1.8 | 1.6 | 1.2 | 1.7 | 1.8 | 2.8 |
+| Carvers | 1.0 | 1.8 | 1.0 | 1.9 | 1.7 | 1.2 |
+| Storage/other | 0.9 | 0.2 | 0.3 | 0.2 | 1.1 | 2.0 |
+| Locks/waits/idle | 0.4 | 0.1 | 0.3 | 0.4 | 0.3 | 0.4 |
+| Heightmaps | 0.4 | 0.3 | 0.5 | 0.5 | 0.2 | 0.4 |
+| Network encode | 0.0 | 0.0 | 0.0 | 0.0 | 0.1 | 0.1 |
+| Chunk pipeline/dispatch | 0.0 | 0.0 | 0.0 | 0.0 | 1.3 | 2.0 |
+
+Read the rows with inlining in mind. The partition is by leaf symbol, and fat LTO with one
+codegen unit inlines many small helpers into their callers, so a name can move between stages
+without the work moving: `i64::wrapping_add` (4.3 % of the first profile) no longer appears as
+a leaf, its samples now attributed to its inlined callers, and `NoiseAquifer::substance` is
+mostly inside `ChunkNoise::compute_substance`, which is why the aquifer row falls to 0.6 % at
+one worker while `compute_substance` is still 7.6 % inclusive. The kept changes also genuinely
+removed work (`u32::is_power_of_two` is gone from the top leaves, and the aquifer group - any
+aquifer frame - dropped from 12.3 % to 2.6 % inclusive at one worker). The
+cell CPU per chunk is the number to trust for "how much"; the rows are for "where next".
+
+### Top 25 functions by self time, pregen r32, 1 worker
+
+| Share | Function |
+|---|---|
+| 7.3 % | `SurfaceGenerator::evaluate_condition` |
+| 5.9 % | `ChunkNoise::compute_substance` |
+| 3.8 % | `biome_zoom::pick_cell_rows` |
+| 3.8 % | `feature::underground::do_place_ore` |
+| 3.3 % | `NoiseGenerator::fill_with` (closure) |
+| 2.7 % | `SurfaceGenerator::block_biome` |
+| 2.6 % | `<[u8] as SliceIndex>::get` |
+| 2.4 % | `GradientNoise::add_to_volume_with` (SmearedPerlin) |
+| 2.3 % | `rotate_left::<u64>` |
+| 2.2 % | `Result<u16, TryFromIntError>::unwrap_or_default` |
+| 2.1 % | `Sampler::value` |
+| 2.1 % | `Beardifier::sample_unchecked` |
+| 2.1 % | `noise::lerp` |
+| 2.0 % | `BitStorage::get` |
+| 1.9 % | `feature::underground::place_ore` |
+| 1.8 % | `f64::sin` |
+| 1.7 % | `Sampler::volume` |
+| 1.7 % | `climate::parameter_distance` |
+| 1.6 % | `GradientNoise::add_to_volume_with` (Perlin) |
+| 1.2 % | `LightLayer::get_index` |
+| 1.2 % | `BitStorage::locate` |
+| 1.1 % | `climate::RTreeNode::visit` |
+| 1.0 % | `cfree` |
+| 1.0 % | `<[u8]>::equal_same_length` |
+| 1.0 % | `PalettedContainer::set` |
+
+The other cells reorder this list. Pregen 4 workers puts the batched write path first
+(`SliceIndex<[Operation]>::get` 3.8 %, `PalettedContainer::set_many` 2.6 %,
+`[u32]::split_at_unchecked` 3.5 %, `BitStorage::get` 2.1 %) with `NoiseAquifer::substance`
+3.8 % and the biome zoom at 2.6 / 2.2 %; the view puts `evaluate_condition` first (8.2 %),
+then `AquiferCell` slice indexing (6.1 %, the flat grid's index), `noise::lerp` (5.3 %),
+`pick_cell_rows` (4.1 %), the `BlockWriteBatch::record` filter (3.8 %) and
+`ColumnBiomes::get` (2.8 %).
+
+### What is left, re-ranked
+
+Ceilings are the share of chunk CPU the idea could remove if it removed its whole measured
+group (innermost-match stage, or the named inclusive frame where inlining breaks the stage).
+They are upper bounds, not expected wins.
+
+| Rank | Candidate | Ceiling w1 / w4 / view | Why it moved |
+|---|---|---|---|
+| 1 | Noise octaves, SIMD across X/Z lanes (B4) | 25.3 / 22.8 / 27.8 % inclusive `NoiseGenerator::fill`; about 10 % self in the octave loop (`GradientNoise`, `lerp`, `fill_with`) | The largest density-graph group in every cell and untouched by the batch; `Sampler::volume` and `interpolate_blocks` are still 13-20 % and 6-10 % inclusive, so the volume path around it is also in scope. |
+| 2 | Remaining section/palette write path | 20.2 / 21.5 / 21.8 % | Still the most stable large stage after a 4-6 % A/B win. The batched write landed, but `set_many`, `BitStorage::get`/`locate`, `BlockWriteBatch::record`/`apply` and `PalettedContainer::set` remain the top write leaves. |
+| 3 | Biome fill: climate sampling and zoom | 12.6 / 15.5 / 13.4 % | The bounded search was kept, but the stage grew as a share: `pick_cell_rows` 3.8-4.1 % self, climate search 6.1-8.1 % inclusive, `ColumnBiomes::get` 2.8-3.0 %, `parameter_distance` 1.7-2.4 %. Sharing climate noise between neighbouring chunks was never attempted. |
+| 4 | Features/decoration | 13.0 / 10.1 / 7.6 % | Ore placement dominates (`do_place_ore` 3.8 % plus `place_ore` 1.9 % self at one worker; 14 % inclusive at one worker, 9 % at four), so per-chunk placement and structure-start caching are the ideas. |
+| 5 | Surface rules | 8.1 / 8.9 / 9.0 % | `evaluate_condition` is now the single largest self function (7.3-8.2 %) and `block_biome` 2.7 %; the flat program is in place, the per-block condition walk is not cheap yet. |
+| 6 | Aquifer | 7.6 / 7.3 / 8.0 % inclusive `compute_substance` (6.1 % `AquiferCell` index self in the view) | The flat grid is kept and the hash map is gone from the cells, but `substance` still walks 12 offsets per block; the surface-level `HashMap` was already dropped as within noise. |
+| 7 | Serialization/compression/region IO | 2.0 / 1.8 / 4.0 % | B9; the view pays most (4 %), pregeneration least. |
+| 8 | Light engine | 2.2 / 3.4 / 0.8 % | B6; small everywhere and smallest in the view. |
+
+Allocation/free (5.5 / 4.6 / 3.5 %) is not ranked: buffer reuse is its only idea and the
+temporary-density-storage experiment was already dropped. Beardifier (2.1 % self at one
+worker), carvers (1.2-1.9 %) and heightmaps (0.5 % or less) stay low.
+## 2026-12-15 - Features and structures
+
+Decoration and structure work after the chunk CPU sampling profile above (rank 6: features
+6.5-10.8 % of chunk CPU, structure starts/references 2.9-3.9 %). Code under test:
+`perf/features` (merged with `integ/perf` at `1fc7eb13`), release build. The profile's
+folded stacks put ore placement at 12.4 % of CPU in pregen-1-worker (10.9 % inside
+`do_place_ore`, 3.2 % in its rule matching, 1.4 % in `Mth.sin`) and the start cache lookups
+at 1.2-2.0 %; the changes below remove repeated work there, never a random draw or a write.
+
+Kept, one commit each:
+
+| Commit | Change |
+|---|---|
+| `e2ee36f6` | Ore rule tags are resolved once into a block-index bitset (`RuleTest::Tag`) instead of a registry lookup, string hash and linear id scan per tested block; `RuleTest::Block` keeps its target's index. |
+| `02c06f63` | Ore placement reuses a visited-position bitset and vein data buffer from the `FeatureLevel` instead of allocating two vectors per ore, runs plain bounded loops instead of inclusive-range iterators, and checks the build height once per row. |
+| `c38c10fe` | `StartCache::starts` clones only the inner start `Arc` on a cache hit (the outer cell `Arc` stays in the map), halving the reference-count traffic of the hundreds of lookups per chunk's `References`. |
+| `049c35ce` | `Block::with_property` / `Block::property_of` compute a state's property answer from its packed indices without the temporary `Vec`s tree decoration allocated per placed leaf and trunk block. |
+| `a5ef3c8a` | `possible_biomes_around` reads a single-valued biome palette once per section instead of 64 times and fills one set for the nine chunks instead of building and merging nine. |
+| `828b70eb` | `Mth.sin`'s 65,536-entry table is built once and indexed, instead of evaluating libm `sin` on every ore vein index. |
+| `a9f2954e` | `PlacedFeature::place_checked` reuses its depth-first stack and output vector from the `FeatureLevel`, and `FeatureLevel::biome` keeps the last (position, biome): the Biome modifier asks for the same origin once per placed feature of a chunk. |
+
+Measurement with the shared A/B kit (`--dup rerun --blocks 3 --no-paper`, 3 matched blocks,
+one fresh 6-vCPU VM per block, 4-logical-CPU server budget, seed 1234567, structures on,
+fresh world): `cand / base` CPU per chunk, median [min-max] over the blocks.
+
+| Cell | Base ms/chunk | Candidate ms/chunk | Candidate / base | Noise band |
+|---|---:|---:|---:|---:|
+| view r32, 1 worker | 19.85 | 19.24 | 0.969 [0.962-0.986] | 1.2 % |
+| view r32, 4 workers | 29.96 | 28.76 | 0.961 [0.960-0.963] | 0.2 % |
+| bulk r32, 1 worker | 18.36 | 17.31 | 0.945 [0.942-0.945] | 0.5 % |
+| bulk r32, 4 workers | 24.68 | 23.59 | 0.955 [0.951-0.958] | 0.3 % |
+
+Every cell wins in the same direction in every block and beyond its noise band (3.1-5.5 %
+less CPU per chunk); wall time follows (0.942-0.963) and peak RSS stays within noise
+(ratios 0.998-1.006 against bands of 0.2-0.7 %). The view chunk sets are identical across
+variants and the bulk square is fully covered (4225/4225 `minecraft:full`, no extras) in
+every block. The duplicate baseline's own ratios are 1.000-1.008 (the 1.2 % view-1-worker
+band is one block's duplicate outlier).
+
+Exactness: the official-jar decoration goldens (blocks, heightmaps, post-processing, ticks,
+block entities), the structure decoration and entity goldens and the whole `plank-worldgen`
+suite pass (305 tests); new unit tests compare the tag bitset with `registry_tag` for every
+block state, the block rule with the old index comparison, the sine table with the direct
+sine, and the property helpers with the allocating forms. The workspace suite passes
+(7,370 tests, 16 skipped) and no golden was regenerated.
+
+Dropped: none this round - every change in the branch is part of the measured set, so there
+is no separately measured rejection to report. The per-change shares above come from the
+sampling profile; the A/B measured the branch as a whole.
+
+## 2026-12-15 - Cumulative result of the first perf batches
+
+One direct A/B of the whole chunk-generation work so far, with Paper measured in the same
+run: start = `integ/perf` `5f88a89a` (the start of the perf work), now = `perf/cumul`
+`fcce4dad` (the integrated perf tree), Paper 26.3 build 259 on Temurin 25.0.5.1 with
+Aikar's flags and a fixed 6 GiB heap, pregenerating with Chunky 1.5.120.
+
+The start baseline carries the benchmark-only worldlab instrumentation: `5f88a89a`
+predates `dae18567` (first-arrival time and 65x65 square coverage in the chunkgen
+results), so the analysis would have no first-arrival or coverage figures for it. It was
+measured from a temporary branch `perf/cumul-base` = `5f88a89a` + `dae18567` only
+(cherry-picked; it changes `crates/plank-worldlab/src/chunkgen.rs`, the server crates are
+unchanged). The duplicate baseline is the same Plank binary run a second time (A/A).
+
+`integ/perf` has since moved to `1d9be33b` and was merged (fast-forward) into the branch
+after this run; it changes only docs and one testkit test, no production or worldlab code,
+so these numbers describe the merged branch too.
+
+Method: the shared server-level A/B kit, 3 matched blocks, one fresh, isolated 6-vCPU /
+16 GiB cloud VM per block (AMD EPYC 9J14, 3 cores with 2 SMT threads each), the server on
+a 4-logical-CPU budget and the bench client on its own core, the cell and variant order
+rotated per block, no two servers of a block running at once. Fresh normal world per run,
+seed 1234567, structures on, view distance 32, simulation distance 10, spawn protection 0,
+Paper's chunk send/load/generate rate limits off. Cells: `view` is one cold join at radius
+32 (3725 chunks received by every variant) and `bulk` is the 65x65 = 4225-chunk square
+around spawn, each with 1 and 4 generation workers (benchmark-only
+`PLANK_BENCH_GEN_WORKERS` for Plank, `chunk-system.worker-threads` for Paper). Metric: the
+server process's user+system CPU over the measured window per required chunk. Ratios are
+paired inside a block; an entry is the median [min-max] over the 3 blocks and the noise
+band is the largest |duplicate/start - 1| over them.
+
+### CPU per generated chunk
+
+| Cell | Start ms/chunk | Now ms/chunk | Paper ms/chunk | Now / start | Now / Paper | Noise band |
+|---|---:|---:|---:|---:|---:|---:|
+| view r32, 1 worker | 24.80 [24.52-25.36] | 19.39 [19.33-20.24] | 33.12 [33.06-35.97] | 0.788 [0.782-0.798] | 0.584 [0.563-0.587] | 1.0 % |
+| view r32, 4 workers | 38.99 [38.90-39.15] | 28.91 [28.82-29.30] | 43.02 [42.56-44.14] | 0.743 [0.739-0.748] | 0.670 [0.664-0.679] | 0.3 % |
+| bulk r32, 1 worker | 22.38 [22.30-22.71] | 17.31 [17.29-17.62] | 23.68 [23.33-24.68] | 0.775 [0.774-0.776] | 0.731 [0.714-0.741] | 0.1 % |
+| bulk r32, 4 workers | 31.83 [31.76-32.34] | 23.70 [23.56-23.79] | 33.51 [32.84-34.19] | 0.742 [0.736-0.745] | 0.707 [0.696-0.717] | 1.5 % |
+
+All four cells are beyond their noise band with the same direction in every block: 21 %
+less CPU per chunk at view/1 and 26 % at view/4 and bulk/4 (0.788, 0.743, 0.775, 0.742).
+The start tree was already cheaper than Paper (0.740, 0.906, 0.945, 0.950 of Paper's CPU
+per chunk); now is 0.584-0.731 of it, 27-42 % less. The duplicate baseline's own CPU
+ratios are 1.002 [0.995-1.010], 0.999 [0.997-1.003], 0.999 [0.999-1.000] and 0.992
+[0.985-0.997], which are the bands above.
+
+### Wall, peak RSS and first arrival
+
+Wall time in seconds (view: to the last chunk; bulk: the whole run):
+
+| Cell | Start wall | Now wall | Paper wall | Now / start | Now / Paper |
+|---|---:|---:|---:|---:|---:|
+| view r32, 1 worker | 74.2 [73.8-75.5] | 56.7 [56.3-58.7] | 68.0 [67.4-71.7] | 0.768 [0.758-0.777] | 0.827 [0.818-0.841] |
+| view r32, 4 workers | 33.0 [33.0-33.2] | 24.6 [24.5-25.0] | 37.8 [37.4-38.8] | 0.745 [0.744-0.751] | 0.649 [0.642-0.657] |
+| bulk r32, 1 worker | 91.6 [91.3-93.0] | 70.4 [70.3-71.7] | 68.4 [68.3-71.0] | 0.770 [0.769-0.771] | 1.030 [1.010-1.030] |
+| bulk r32, 4 workers | 37.3 [37.0-37.6] | 27.8 [27.5-28.1] | 35.5 [34.9-36.3] | 0.746 [0.743-0.749] | 0.782 [0.774-0.788] |
+
+Wall follows CPU against the start (0.745-0.770). Paper is faster than now in the bulk/1
+wall (68.4 against 70.4 s) while spending more CPU per chunk (23.68 against 17.31 ms), as
+in the baseline section; in the view Paper is slower than now at both worker counts (68.0
+against 56.7 s, 37.8 against 24.6 s).
+
+Peak RSS in MiB:
+
+| Cell | Start RSS | Now RSS | Paper RSS | Now / start | Now / Paper | Noise band |
+|---|---:|---:|---:|---:|---:|---:|
+| view r32, 1 worker | 579 [574-600] | 578 [577-602] | 6,846 [6,800-6,880] | 1.004 [0.999-1.006] | 0.085 [0.084-0.088] | 0.4 % |
+| view r32, 4 workers | 610 [610-633] | 607 [606-629] | 6,786 [6,779-6,787] | 0.994 [0.993-0.996] | 0.089 [0.089-0.093] | 0.2 % |
+| bulk r32, 1 worker | 350 [349-373] | 344 [344-367] | 6,861 [6,831-6,908] | 0.984 [0.984-0.986] | 0.050 [0.050-0.053] | 0.2 % |
+| bulk r32, 4 workers | 508 [499-508] | 503 [502-503] | 6,778 [6,776-6,788] | 0.991 [0.990-1.006] | 0.074 [0.074-0.074] | 1.8 % |
+
+Peak RSS is flat between start and now (0.984-1.004; the view/1 median sits at its 0.4 %
+band edge) and 5-9 % of Paper's, whose figure is mostly its fixed, pre-touched heap.
+
+First chunk arrival, view cells only:
+
+| Cell | Start first s | Now first s | Paper first s | Now / start | Now / Paper | Noise band |
+|---|---:|---:|---:|---:|---:|---:|
+| view r32, 1 worker | 2.11 [2.11-2.18] | 1.67 [1.64-1.68] | 3.19 [3.04-3.46] | 0.773 [0.764-0.797] | 0.526 [0.481-0.538] | 2.0 % |
+| view r32, 4 workers | 1.06 [1.06-1.08] | 0.82 [0.80-0.87] | 2.54 [2.46-2.56] | 0.771 [0.755-0.806] | 0.322 [0.313-0.352] | 5.2 % |
+
+Now delivers the first view chunk 23 % earlier than the start at both worker counts, and
+in 0.526 / 0.322 of Paper's time. Half-arrival follows (0.767 [0.764-0.768] at 1 worker,
+0.746 [0.744-0.750] at 4).
+
+### Bulk coverage and chunk sets
+
+After flush and stop every coordinate of the inclusive 65x65 square was
+`minecraft:full` in all 24 bulk runs (start, duplicate, now and Paper, both worker counts,
+3 blocks): 4225/4225 each, 0 missing, 0 FULL chunks outside the square. Paper's region
+files also hold chunks in `biomes`, `initialize_light`, `structure_starts` and `terrain`,
+all outside the counted square. The view chunk sets are identical across variants in
+every block. The analysis reported no coverage, completeness or result problems.
+
+### What this does not measure
+
+- It is not a profile: it says what a chunk costs, not where the time goes.
+- Only chunk generation: tick time, mobs, redstone, exploration, memory with players and
+  network bandwidth are the `bench/v1-vanilla` scenarios.
+- One client, one connection: one cold join at radius 32, no re-joins and no many-player
+  load.
+- Not a content differential: coverage only checks the stored `full` status; blocks,
+  biomes, heightmaps, light and entities are covered by the worldgen goldens and the
+  Paper differential suites, not here.
+- Not JIT-free: Paper's short windows include interpreter and C2 warm-up; the A/A row is
+  what makes the comparison honest.
+- Not repeatable across VM generations: absolute times move between VMs; only the
+  within-block ratios and the A/A band carry over.
+- The start-to-now delta is the integrated tree's, not one branch's: the candidate
+  includes every perf batch merged into `integ/perf` by `fcce4dad` plus the feature merges
+  that came with it.
+
+## 2026-12-15 - Noise SIMD
+
+Code under test: `perf/simd` from `integ/perf` at `1d9be33b` (candidate `d3492602`,
+merged as `f5d4e418`). Nothing is kept: the server A/B regressed beyond the noise band in
+every cell even though the octave kernel alone is faster, so the numbers are recorded here
+for a future attempt.
+
+### What was built
+
+`GradientNoise::add_to_volume_with` (the hottest noise path: `NoiseGenerator::fill` is
+25.3 / 22.8 / 27.8 % inclusive in the re-profile above) got an AVX2 kernel on x86-64,
+runtime-detected with `is_x86_feature_detected!`, with the scalar loop kept as the
+fallback and the oracle. Eight consecutive Y samples of one column run per vector, one
+lane per sample, each lane performing the scalar operations in the same order: separate
+multiplies and adds (no FMA intrinsics, no reassociation), the same `f32` lerp3 tree, the
+same amplitude accumulate. When the eight lanes share a lattice Y the cell gradients are
+computed once and broadcast, mirroring the scalar floor cache; when they do not, every
+lane hashes its own lattice corners. The per-Y lattice (floor, smoothstep, fudge) is
+computed once per volume and shared by both paths, so the floor and narrowing semantics
+are identical by construction.
+
+Exactness was proven before measuring:
+- a unit property test over 2,000 random volumes: random permutation tables and offsets,
+  Y sizes 1..=49 and X/Z sizes 1..=17, block steps 1..=16, farlands coordinates around
+  +/-2^25, zero, negative and extreme scales and amplitudes, random buffer contents;
+- a full-settings test that generates overworld, nether and end chunks at seeds 0 and
+  1234567 (plus a farlands chunk) through the production dispatch and through the forced
+  scalar path and compares every section (blocks, biomes, light);
+- the `plank-worldgen` suite: 308 tests passed, worldgen goldens included.
+
+### Numbers
+
+Kernel alone, on a real 5x49x5 cell volume at steps 4/8/4 (a temporary ignored timing
+test, release, on a 6-vCPU cloud VM; each variant run twice, A/A 1.000): candidate /
+scalar CPU time of the octave loop, 3-octave parity stack 0.476, 8-octave parity stack
+0.742, the three real blended-noise stacks 0.833 (main), 0.603 (min limit), 0.628 (max
+limit); the base-terrain fill of 12 overworld chunks 0.938.
+
+Server A/B (shared kit, 3 blocks, duplicate baseline, no Paper), CPU per chunk,
+candidate / baseline, median [min-max], same direction in every block:
+
+| Cell | Base ms/chunk | Cand / base | Noise band |
+|---|---:|---:|---:|
+| view r32, 1 worker | 19.07 | 1.008 [1.004-1.012] | 0.8 % |
+| view r32, 4 workers | 28.74 | 1.011 [1.008-1.013] | 0.4 % |
+| bulk r32, 1 worker | 17.36 | 1.008 [1.004-1.014] | 0.3 % |
+| bulk r32, 4 workers | 23.52 | 1.011 [1.010-1.014] | 0.7 % |
+
+Wall time follows CPU (1.008-1.014), peak RSS is flat, the view chunk sets are identical
+across variants and every coordinate of the 65x65 bulk square is `minecraft:full` with no
+extras.
+
+Dropped: the candidate is 0.8-1.1 % slower, beyond the noise band in all four cells. The
+kernel measurement says the vector loop itself is faster, so the next attempt should
+explain the gap between the two (SMT sharing of the four server CPUs, code layout, or the
+per-lane hash cost under the real octave mix) before adding more lanes. The work stays on
+`wip/perf/simd`, not on this branch.
+
+## 2026-12-15 - Tick A/B: shared compressed frames (dropped), player facts (kept)
+
+Two candidates from the tick and network profile above, each measured against the same
+baseline with the same protocol: three matched blocks on separate fresh 6-vCPU VMs, the
+server on a 4-logical-CPU budget and the bench client on its own core, baseline, duplicate
+baseline (the same binary rerun) and candidate in a per-block rotated order. Ratios are
+paired inside a block and reported as median [min-max] over the three blocks; the noise band
+of a metric is the largest `|duplicate / baseline - 1|`. Two workloads per candidate:
+`mobs-2200` (canonical fixture, 120 s warm-up, 36 windows) and the 50-bot exploration (an
+explore plan on that fixture's terrain, warm-up 0, 12 windows).
+
+### Shared compressed frames (B9): dropped on memory
+
+Candidate `891ca166` (reverted in `71eecd32`). The zlib body of a packet is a pure function
+of its bytes and of the compression threshold, and the threshold is a server setting, so the
+connection writer tasks kept the frames they had just compressed in a 32 MiB shared cache
+(content hash, then a full byte comparison) and copied a frame instead of compressing the
+same chunk packet again for every receiving player. Exactness: a cached frame is the
+encoder's own output for identical packet bytes and the same threshold (unit test
+`a_kept_frame_is_the_encoder_output` compares them for sizes from 0 to 64 KiB; a forced hash
+collision only misses), so every connection writes the same bytes - only the per-connection
+cipher runs per connection.
+
+| Workload | Metric | Candidate / baseline | Duplicate / baseline (A/A) | Noise band |
+|---|---|---:|---:|---:|
+| explore | CPU ms/tick | 0.965 [0.953-0.976] | 1.000 [0.990-1.008] | 1.0 % |
+| explore | MSPT mean | 1.007 [0.999-1.056] | 1.002 [0.994-1.018] | 1.8 % |
+| explore | MSPT p95 | 1.013 [1.007-1.037] | 1.029 [1.004-1.034] | 3.4 % |
+| explore | MSPT p99 | 1.033 [1.006-1.042] | 1.019 [1.009-1.035] | 3.5 % |
+| explore | KiB/s per bot | 1.006 [1.000-1.007] | 0.999 [0.997-1.001] | 0.3 % |
+| explore | Peak RSS | 1.069 [1.067-1.070] | 1.001 [0.999-1.005] | 0.5 % |
+| mobs | CPU ms/tick | 0.981 [0.918-0.990] | 1.006 [1.005-1.015] | 1.5 % |
+| mobs | MSPT mean | 0.990 [0.921-1.004] | 1.009 [1.009-1.017] | 1.7 % |
+| mobs | MSPT p95 | 0.991 [0.912-1.013] | 1.019 [1.018-1.029] | 2.9 % |
+| mobs | MSPT p99 | 0.979 [0.895-0.991] | 1.018 [0.983-1.033] | 3.3 % |
+| mobs | Peak RSS | 1.082 [1.079-1.082] | 0.996 [0.995-1.003] | 0.5 % |
+
+Dropped: CPU per tick falls 3.5 % in the exploration (beyond its 1.0 % band, same direction
+in every block) and 1.9 % in mobs, but MSPT does not move beyond noise and peak RSS rises
+6.9-8.2 % in every block, far beyond the 0.5 % band. Under the rule (nothing regresses
+beyond noise in CPU, wall or RSS) a memory-for-CPU trade is not a win, as with mimalloc in
+the build profile. The bots' aggregate KiB/s moves with chunk-send timing (the chunk counts
+are equal); the bytes of each packet are unchanged by construction.
+
+### Player facts without a world snapshot: kept (`c225708f`)
+
+`player_facts` used to build a whole `LevelBlocks` snapshot - the obstacle box of every
+loaded entity, the container viewers and the world - only to read the players' facts, and it
+runs several times per accepted move packet (food exhaustion, fall damage, omen updates).
+It now refreshes the rules and the difficulty exactly as `level_blocks` did and builds only
+the player snapshot. Exactness: the facts come from the same `player_snapshot` over the same
+players, tracking, level and teams, and the only side effects of the old path (the rule and
+difficulty refresh) are kept; the dropped obstacle and viewer lists were stored in the
+`LevelBlocks` that was thrown away. The `plank-app` suite passes, no golden changed.
+
+| Workload | Metric | Candidate / baseline | Duplicate / baseline (A/A) | Noise band |
+|---|---|---:|---:|---:|
+| mobs | CPU ms/tick | 0.964 [0.962-0.967] | 1.007 [0.998-1.009] | 0.9 % |
+| mobs | MSPT mean | 1.005 [1.001-1.007] | 1.004 [1.002-1.011] | 1.1 % |
+| mobs | MSPT p95 | 1.005 [1.004-1.027] | 1.019 [0.990-1.030] | 3.0 % |
+| mobs | MSPT p99 | 0.991 [0.989-1.029] | 0.995 [0.990-1.055] | 5.5 % |
+| mobs | Peak RSS | 1.001 [1.000-1.004] | 1.000 [1.000-1.000] | 0.0 % |
+| explore | CPU ms/tick | 0.991 [0.973-1.001] | 1.010 [0.989-1.022] | 2.2 % |
+| explore | MSPT mean | 0.995 [0.951-1.006] | 1.022 [0.974-1.039] | 3.9 % |
+| explore | MSPT p95 | 0.987 [0.981-0.994] | 0.998 [0.987-1.004] | 1.3 % |
+| explore | MSPT p99 | 0.995 [0.994-1.059] | 1.001 [0.999-1.015] | 1.5 % |
+| explore | Peak RSS | 1.004 [0.996-1.007] | 1.004 [1.001-1.008] | 0.8 % |
+
+Kept: CPU per tick falls 3.6 % in `mobs-2200`, beyond the 0.9 % band and in the same
+direction in every block, with MSPT and peak RSS unchanged beyond noise; in the exploration
+every metric stays inside its band. The tick time does not follow the CPU drop in mobs: the
+run holds 20 TPS and the tick is paced, so the saved work does not shorten the critical
+path.

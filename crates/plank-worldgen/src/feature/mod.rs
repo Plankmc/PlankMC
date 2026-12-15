@@ -195,9 +195,11 @@ impl PlacedFeature {
             return self.feature.place(context, random, origin);
         }
         let mut placed = false;
-        // Vanilla's `FeaturePlacer`: a depth-first stack of (position, next modifier).
-        let mut stack: Vec<(BlockPos, usize)> = vec![(origin, 0)];
-        let mut produced = Vec::new();
+        // Vanilla's `FeaturePlacer`: a depth-first stack of (position, next modifier),
+        // reused across placed features.
+        let (mut stack, mut produced) = context.level.take_placement_scratch();
+        stack.clear();
+        stack.push((origin, 0));
         while let Some((pos, index)) = stack.pop() {
             produced.clear();
             {
@@ -220,6 +222,7 @@ impl PlacedFeature {
                 produced = positions;
             }
         }
+        context.level.restore_placement_scratch(stack, produced);
         placed
     }
 }

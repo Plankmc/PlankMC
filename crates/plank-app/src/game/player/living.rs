@@ -968,11 +968,6 @@ impl ServerState {
         }
     }
 
-    /// The level's player snapshot (the facts the living rules see).
-    pub(in crate::game) fn player_facts(&mut self) -> Vec<PlayerFacts> {
-        self.level_blocks().players().to_vec()
-    }
-
     /// Runs the damage pipeline for the player with entity id `target` (an entity outbox
     /// `PlayerHurt`, `/damage`, `/kill`), sending its packets where vanilla does.
     pub(in crate::game) fn hurt_player(&mut self, target: i32, source: &DamageSource, amount: f32) {
