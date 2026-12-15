@@ -127,27 +127,41 @@ async fn hatching_body(lab: &mut Lab<'_>) -> Result<()> {
         "gamerule random_tick_speed 4096",
     ])
     .await?;
-    lab.steps("schedule", 2).await?;
-    lab.cmd("gamerule random_tick_speed 0").await?;
     let positions = [
         BlockPos::new(6, -60, 2),
         BlockPos::new(8, -60, 2),
         BlockPos::new(10, -60, 2),
     ];
-    let records = lab.s.saved(&chunks_of(&positions)).await?;
-    let mut rows: Vec<String> = saved_tick_entries(&records, "block_ticks")
-        .iter()
-        .filter(|t| positions.contains(&t.pos))
-        .map(|t| {
-            format!(
-                "{} {:?} priority {} delay positive {}",
-                t.id,
-                t.pos,
-                t.priority,
-                t.delay > 0
-            )
-        })
-        .collect();
+    // The sniffer egg and frogspawn schedule on placement; the waterlogged dried ghast needs a
+    // random tick. Step until all three scheduled ticks are saved instead of a fixed count.
+    let mut rows = Vec::new();
+    for step in 1..=60 {
+        lab.steps(&format!("schedule {step}"), 1).await?;
+        let records = lab.s.saved(&chunks_of(&positions)).await?;
+        rows = saved_tick_entries(&records, "block_ticks")
+            .iter()
+            .filter(|t| positions.contains(&t.pos))
+            .map(|t| {
+                format!(
+                    "{} {:?} priority {} delay positive {}",
+                    t.id,
+                    t.pos,
+                    t.priority,
+                    t.delay > 0
+                )
+            })
+            .collect();
+        if rows.len() == positions.len() {
+            break;
+        }
+    }
+    anyhow::ensure!(
+        rows.len() == positions.len(),
+        "saved {} of {} hatch ticks within 60 ticks",
+        rows.len(),
+        positions.len()
+    );
+    lab.cmd("gamerule random_tick_speed 0").await?;
     rows.sort();
     lab.out
         .push("## scheduled hatch ticks (delay masked)".to_owned());
