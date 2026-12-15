@@ -427,6 +427,55 @@ fn m11b_trial_spawner_full_wave_rewards_and_cooldown() {
 }
 
 #[test]
+fn m11b_trial_spawner_equipment_table_equips_the_mob() {
+    // A spawn data carrying an equipment table equips the spawned mob and sets the table's
+    // drop chances (0 for every slot here).
+    let mut spawn = zombie_at(2.5);
+    spawn.insert(
+        "equipment",
+        Compound::new()
+            .with("loot_table", "minecraft:equipment/trial_chamber_melee")
+            .with("slot_drop_chances", Tag::Float(0.0)),
+    );
+    let config = Compound::new()
+        .with("total_mobs", Tag::Float(1.0))
+        .with("total_mobs_added_per_player", Tag::Float(0.0))
+        .with("simultaneous_mobs", Tag::Float(1.0))
+        .with("simultaneous_mobs_added_per_player", Tag::Float(0.0))
+        .with("ticks_between_spawn", 5)
+        .with("spawn_potentials", potentials(spawn));
+    let mut world = world_with(
+        TrialState::WaitingForPlayers,
+        false,
+        Compound::new().with("normal_config", config),
+    );
+    let sequence = "minecraft:equipment/trial_chamber_melee";
+    let before = world.context().loot_sequences.get(sequence).clone();
+    assert_eq!(tick_at(&mut world, SCAN), TrialState::Active);
+    assert_eq!(tick_at(&mut world, SCAN + 40), TrialState::Active);
+    let ids = mob_ids(&world);
+    assert_eq!(ids.len(), 1);
+    let mob = world.context_ref().entities.get(ids[0]).unwrap();
+    let EntityKind::Mob(state) = &mob.kind else {
+        panic!("not a mob");
+    };
+    // The melee table always rolls a weapon for the main hand.
+    let mainhand = state.mob.equipment.get(EquipmentSlot::Mainhand);
+    assert!(
+        ["minecraft:iron_sword", "minecraft:diamond_sword"].contains(&mainhand.item().name()),
+        "main hand {}",
+        mainhand.item().name()
+    );
+    for slot in EquipmentSlot::ALL {
+        if !state.mob.equipment.get(*slot).is_empty() {
+            assert_eq!(state.mob.drop_chances.get(*slot), 0.0, "{slot:?}");
+        }
+    }
+    // The loot sequence advanced.
+    assert_ne!(world.context().loot_sequences.get(sequence).clone(), before);
+}
+
+#[test]
 fn m11b_trial_spawner_spawn_sight_uses_visual_shapes() {
     // The spawn is at x 2.5; a glass block at x 1 stands between it and the spawner's
     // centre. Glass has a full collision shape but an empty visual shape, so the spawn
@@ -760,4 +809,106 @@ fn m11_becoming_ominous_resets_the_wave() {
         saved.data.next_mob_spawns_at,
         SCAN + DETECT_PLAYER_SPAWN_BUFFER
     );
+}
+
+#[test]
+fn m11b_ominous_item_spawner_holds_and_shoots_its_item() {
+    use crate::entity::ominous_item_spawner::{self, OminousItemSpawner};
+    use plank_items::{ItemId, ItemStack};
+
+    let mut world = MemoryWorld::new();
+    let stone = plank_data::blocks::default_state("minecraft:stone").unwrap();
+    world.put(BlockPos::new(0, 63, 0), stone);
+    let arrow = ItemStack::of(ItemId::from_name("minecraft:arrow").unwrap(), 1);
+    let id = ominous_item_spawner::spawn(&mut world, Vec3::new(0.5, 64.0, 0.5), arrow).unwrap();
+    let (uuid, after) = match &world.context_ref().entities.get(id).unwrap().kind {
+        EntityKind::OminousItemSpawner(OminousItemSpawner {
+            spawn_item_after_ticks,
+            ..
+        }) => (
+            world.context_ref().entities.get(id).unwrap().base.uuid,
+            *spawn_item_after_ticks,
+        ),
+        other => panic!("not an ominous item spawner: {other:?}"),
+    };
+    assert!((60..=120).contains(&after), "{after}");
+    // The item is the synched DATA_ITEM value.
+    let index = crate::entity::data::index(
+        world.context_ref().entities.get(id).unwrap().base.type_id,
+        "DATA_ITEM",
+    )
+    .unwrap();
+    assert!(
+        world
+            .context_ref()
+            .entities
+            .get(id)
+            .unwrap()
+            .base
+            .data
+            .get(index)
+            .is_some()
+    );
+    for _ in 0..after {
+        world
+            .context()
+            .entities
+            .get_mut(id)
+            .unwrap()
+            .base
+            .tick_count += 1;
+        ominous_item_spawner::tick(&mut world, id);
+    }
+    assert!(world.context_ref().entities.get(id).is_none());
+    let projectile = world
+        .context_ref()
+        .entities
+        .iter()
+        .find_map(|entity| match &entity.kind {
+            EntityKind::Projectile(projectile) => Some(projectile),
+            _ => None,
+        })
+        .expect("the arrow was shot");
+    assert!(projectile.kind.is_arrow());
+    assert_eq!(projectile.common.owner, Some(uuid));
+}
+
+#[test]
+fn m11b_ominous_item_spawner_drops_a_plain_item() {
+    use crate::entity::ominous_item_spawner;
+    use plank_items::{ItemId, ItemStack};
+
+    let mut world = MemoryWorld::new();
+    let stone = plank_data::blocks::default_state("minecraft:stone").unwrap();
+    world.put(BlockPos::new(0, 63, 0), stone);
+    let diamond = ItemStack::of(ItemId::from_name("minecraft:diamond").unwrap(), 2);
+    let id = ominous_item_spawner::spawn(&mut world, Vec3::new(0.5, 64.0, 0.5), diamond).unwrap();
+    let after = match &world.context_ref().entities.get(id).unwrap().kind {
+        EntityKind::OminousItemSpawner(spawner) => spawner.spawn_item_after_ticks,
+        other => panic!("not an ominous item spawner: {other:?}"),
+    };
+    for _ in 0..after {
+        world
+            .context()
+            .entities
+            .get_mut(id)
+            .unwrap()
+            .base
+            .tick_count += 1;
+        ominous_item_spawner::tick(&mut world, id);
+    }
+    let item = world
+        .context_ref()
+        .entities
+        .iter()
+        .find_map(|entity| match &entity.kind {
+            EntityKind::Item(item) => Some(item),
+            _ => None,
+        })
+        .expect("the diamond was dropped");
+    assert_eq!(
+        item.stack().item(),
+        ItemId::from_name("minecraft:diamond").unwrap()
+    );
+    assert_eq!(item.stack().count(), 2);
 }

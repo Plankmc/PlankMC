@@ -81,6 +81,8 @@ pub enum EntryKind {
     Sequence(Vec<Entry>),
     /// `loot_table`: the stacks another table (by id) produces, rolled with the same random.
     Table(String),
+    /// `loot_table` with an inline table value: its stacks, rolled with the same random.
+    InlineTable(Box<LootTable>),
 }
 
 /// A set of blocks or items: a tag or explicit registry ids.
@@ -340,6 +342,8 @@ pub enum FunctionKind {
         /// Add to the current level instead of replacing it.
         add: bool,
     },
+    /// `set_components`: the component patch merged into the stack's.
+    SetComponents(plank_items::ComponentPatch),
     /// A function the trade data's item modifiers model too (`enchant_with_levels`,
     /// `set_stew_effect`, `exploration_map`, `filtered`, `discard`), applied by
     /// [`crate::village::trade_tables::functions::apply`].
@@ -431,12 +435,25 @@ fn decode_table_of(
     expected: &str,
 ) -> Result<LootTable> {
     let lenient = expected != "minecraft:block";
+    decode_table_with(value, predicates, lenient, Some(expected))
+}
+
+/// [`decode_table_of`] with an optional `type` to check (`None` for an inline table value,
+/// which has no param set).
+fn decode_table_with(
+    value: &Value,
+    predicates: &Map<String, Value>,
+    lenient: bool,
+    expected: Option<&str>,
+) -> Result<LootTable> {
     let d = Decoder {
         predicates,
         lenient,
     };
     let object = obj(value, "table")?;
-    expect_type(object, expected, "table")?;
+    if let Some(expected) = expected {
+        expect_type(object, expected, "table")?;
+    }
     let pools = match object.get("pools") {
         Some(pools) => arr(pools, "pools")?
             .iter()
@@ -517,7 +534,13 @@ impl Decoder<'_> {
             "minecraft:sequence" => EntryKind::Sequence(children("children")?),
             "minecraft:loot_table" if self.lenient => match object.get("value") {
                 Some(Value::String(id)) => EntryKind::Table(id.clone()),
-                _ => return Err("loot_table entry without a table id".to_owned()),
+                Some(value) => EntryKind::InlineTable(Box::new(decode_table_with(
+                    value,
+                    self.predicates,
+                    true,
+                    None,
+                )?)),
+                None => return Err("loot_table entry without a table id".to_owned()),
             },
             "minecraft:tag" if self.lenient => {
                 let IdSet::Tag(tag) = id_set(
@@ -951,6 +974,16 @@ impl Decoder<'_> {
                     },
                     &["enchantments", "add"],
                 )
+            }
+            "minecraft:set_components" => {
+                let patch = plank_items::ComponentPatch::decode(
+                    &plank_items::ops::JsonOps,
+                    object
+                        .get("components")
+                        .ok_or("set_components without components")?,
+                )
+                .map_err(|error| format!("components: {error}"))?;
+                (FunctionKind::SetComponents(patch), &["components"])
             }
             other => return Err(format!("unsupported function {other}")),
         };
