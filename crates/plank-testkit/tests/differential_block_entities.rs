@@ -1191,20 +1191,29 @@ async fn trial_omen_script(server: &TickServer) -> Result<Report> {
                 ),
             ),
             "tp Alpha 2.5 -60 3.5 0 0".to_owned(),
+            // The spawner only detects players when it may spawn: the lab turns the mob
+            // spawn rules off, and a peaceful level skips the check too (the omen case).
+            "gamemode survival Alpha".to_owned(),
+            "gamerule spawn_mobs true".to_owned(),
+            "difficulty normal".to_owned(),
         ],
     )
     .await?;
     s.command("effect give Alpha minecraft:bad_omen 600 1")
         .await?;
-    // The detection runs every 20 ticks: 25 steps hold one.
-    for i in 1..=25 {
-        s.step(&format!("t={i}")).await?;
-    }
+    // The detection runs every 20 ticks: 25 ticks hold one. One record for the whole
+    // window: the detection tick depends on the server's game time, so per-tick rows would
+    // only compare where the two servers happen to be in phase.
+    let marks = s.begin();
+    s.run_ticks("omen", 25).await?;
+    s.end("omen observed", &marks).await?;
     let records = s.saved(&[chunk_of(OMEN_SPAWNER)]).await?;
-    s.put(
-        "saved trial spawner state",
-        saved_block_state(&records, OMEN_SPAWNER),
+    let state = saved_block_state(&records, OMEN_SPAWNER);
+    anyhow::ensure!(
+        state.contains("ominous=true"),
+        "the trial spawner did not turn ominous: {state}"
     );
+    s.put("saved trial spawner state", state);
     for (row, value) in block_entity_rows(
         &records,
         "saved trial spawner",
@@ -1212,23 +1221,32 @@ async fn trial_omen_script(server: &TickServer) -> Result<Report> {
     ) {
         s.put(row, mask_trial_times(&value));
     }
-    finish(s).await
+    s.finish_with(|lines| lines.iter().map(|line| mask_trial_times(line)).collect())
+        .await
 }
 
-/// The saved times are absolute game times, which the two servers do not share.
+/// The absolute game times (`next_mob_spawns_at`, `cooldown_ends_at`), which the two servers
+/// do not share: masked in the synced block entity lines and in the saved NBT alike.
 fn mask_trial_times(text: &str) -> String {
-    let mut text = text.to_owned();
-    for key in ["next_mob_spawns_at: ", "cooldown_ends_at: "] {
-        let Some(start) = text.find(key) else {
-            continue;
+    let mut out = String::new();
+    let mut rest = text;
+    loop {
+        let next = ["next_mob_spawns_at: ", "cooldown_ends_at: "]
+            .iter()
+            .filter_map(|key| rest.find(key).map(|at| (at, *key)))
+            .min();
+        let Some((at, key)) = next else {
+            out.push_str(rest);
+            return out;
         };
-        let rest = &text[start + key.len()..];
-        let end = rest
+        out.push_str(&rest[..at + key.len()]);
+        let tail = &rest[at + key.len()..];
+        let end = tail
             .find(|c: char| !c.is_ascii_digit() && c != '-')
-            .unwrap_or(rest.len());
-        text.replace_range(start + key.len()..start + key.len() + end, "<time>");
+            .unwrap_or(tail.len());
+        out.push_str("<time>");
+        rest = &tail[end..];
     }
-    text
 }
 
 // ---------------------------------------------------------------------------------------------
