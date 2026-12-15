@@ -11,6 +11,7 @@ use plank_game::environment::{
     climate,
 };
 use plank_types::BlockPos;
+use plank_world::block_flags::{FLUID, NOT_AIR, block_flags};
 use plank_world::{Chunk, ContainerKind, HeightmapKind};
 use serde_json::{Map, Value};
 
@@ -173,7 +174,7 @@ pub enum MaterialCondition {
         false_at_and_above: VerticalAnchor,
     },
     /// Current biome membership.
-    Biome(Vec<u32>),
+    Biome(BiomeMembership),
     /// Named noise interval.
     NoiseThreshold {
         /// Noise registry identifier.
@@ -193,6 +194,48 @@ pub enum MaterialCondition {
     Steep,
     /// Above preliminary surface state.
     AbovePreliminarySurface,
+}
+
+/// Membership test of a biome condition: one listed biome compares directly, several use
+/// one bit per registry id.
+#[derive(Debug, Clone)]
+pub enum BiomeMembership {
+    /// The condition lists exactly this biome.
+    One(u32),
+    /// One bit per biome id, set for the listed biomes.
+    Many(Box<[u64]>),
+}
+
+impl BiomeMembership {
+    /// Builds the membership of `ids`.
+    fn new(ids: &[u32]) -> Self {
+        if let [id] = ids {
+            return Self::One(*id);
+        }
+        let words = ids
+            .iter()
+            .copied()
+            .max()
+            .map_or(0, |id| usize::try_from(id).unwrap_or(0) / 64 + 1);
+        let mut bits = vec![0u64; words];
+        for id in ids {
+            let index = usize::try_from(*id).unwrap_or(0);
+            bits[index / 64] |= 1 << (index % 64);
+        }
+        Self::Many(bits.into_boxed_slice())
+    }
+
+    /// Whether biome `id` is listed.
+    fn contains(&self, id: u32) -> bool {
+        match self {
+            Self::One(only) => *only == id,
+            Self::Many(bits) => {
+                let index = usize::try_from(id).unwrap_or(usize::MAX);
+                bits.get(index / 64)
+                    .is_some_and(|word| word >> (index % 64) & 1 != 0)
+            }
+        }
+    }
 }
 
 /// Floor/ceiling side used by stone depth.
@@ -604,6 +647,80 @@ struct MaterialContext<'c> {
     biome: u32,
 }
 
+/// A condition's column-invariant value, memoized for one column of the surface pass.
+#[derive(Clone, Copy, Debug)]
+enum ColumnValue {
+    /// No value was computed for this entry yet.
+    Empty,
+    /// The stone-depth limit of a stone depth condition.
+    StoneDepth(i32),
+    /// `offset + surface depth * multiplier` of a water condition.
+    Water(i32),
+    /// The right-hand side of a `y_above` condition.
+    YAbove(i32),
+    /// The resolved anchors of a vertical gradient.
+    Gradient { lower: i32, upper: i32 },
+    /// A 2D noise threshold sample.
+    Noise(f64),
+}
+
+/// One memoized condition value, tagged with the column it belongs to.
+#[derive(Clone, Copy)]
+struct ColumnEntry {
+    stamp: u32,
+    value: ColumnValue,
+}
+
+/// The per-column memo of the condition values that do not depend on the block y. It is
+/// reused from column to column: a stamp, not a clear, marks the entries of the current
+/// column, so a condition pays for its value only the first time the column reads it.
+struct ColumnConditions {
+    stamp: u32,
+    entries: Vec<ColumnEntry>,
+    /// `getMinSurfaceLevel` of the column, sampled once.
+    min_surface_level: Option<i32>,
+}
+
+impl ColumnConditions {
+    /// An empty memo for a program with `conditions` entries.
+    fn new(conditions: usize) -> Self {
+        Self {
+            stamp: 0,
+            entries: vec![
+                ColumnEntry {
+                    stamp: 0,
+                    value: ColumnValue::Empty,
+                };
+                conditions
+            ],
+            min_surface_level: None,
+        }
+    }
+
+    /// Starts a new column.
+    fn reset(&mut self) {
+        self.stamp = self.stamp.wrapping_add(1);
+        if self.stamp == 0 {
+            self.entries.fill(ColumnEntry {
+                stamp: 0,
+                value: ColumnValue::Empty,
+            });
+            self.stamp = 1;
+        }
+        self.min_surface_level = None;
+    }
+
+    /// The value of condition `index` in this column, computed by `compute` on first use.
+    fn value(&mut self, index: usize, compute: impl FnOnce() -> ColumnValue) -> ColumnValue {
+        let entry = &mut self.entries[index];
+        if entry.stamp != self.stamp {
+            entry.stamp = self.stamp;
+            entry.value = compute();
+        }
+        entry.value
+    }
+}
+
 impl MaterialCompiler {
     /// Creates a compiler for one world seed.
     pub fn new(seed: i64) -> Self {
@@ -743,16 +860,15 @@ impl MaterialCompiler {
                 };
                 let biomes = registry::synced_registry("minecraft:worldgen/biome")
                     .ok_or_else(|| error("missing biome registry"))?;
-                MaterialCondition::Biome(
-                    names
-                        .into_iter()
-                        .map(|name| {
-                            biomes
-                                .id_of(name)
-                                .ok_or_else(|| error(format!("unknown biome '{name}'")))
-                        })
-                        .collect::<Result<_, _>>()?,
-                )
+                let ids = names
+                    .into_iter()
+                    .map(|name| {
+                        biomes
+                            .id_of(name)
+                            .ok_or_else(|| error(format!("unknown biome '{name}'")))
+                    })
+                    .collect::<Result<Vec<_>, _>>()?;
+                MaterialCondition::Biome(BiomeMembership::new(&ids))
             }
             "minecraft:noise_threshold" => MaterialCondition::NoiseThreshold {
                 noise: string(object, "noise")?.to_owned(),
@@ -892,9 +1008,11 @@ impl<'a> SurfaceGenerator<'a> {
         );
         let samples = MaterialSamples::new(noise, &self.program, narrowed);
 
+        let mut column = ColumnConditions::new(self.program.conditions.len());
         let mut zoom_cache = ZoomCache::new();
         for x in 0..16 {
             for z in 0..16 {
+                column.reset();
                 let world_x = chunk.pos().x * 16 + i32::try_from(x).unwrap_or(0);
                 let world_z = chunk.pos().z * 16 + i32::try_from(z).unwrap_or(0);
                 let starting_height = column_height(chunk, x, z, min_y, max_y);
@@ -931,12 +1049,14 @@ impl<'a> SurfaceGenerator<'a> {
                 let mut next_ceiling_stone_y = i32::MAX;
                 for y in (min_y..=height).rev() {
                     let old = chunk.block(x, y, z);
-                    if blocks::is_air(old) {
+                    // One table read answers both questions of the two below.
+                    let old_flags = block_flags(old);
+                    if old_flags & NOT_AIR == 0 {
                         stone_depth_above = 0;
                         water_height = i32::MIN;
                         continue;
                     }
-                    if blocks::has_fluid(old) {
+                    if old_flags & FLUID != 0 {
                         if water_height == i32::MIN {
                             water_height = y + 1;
                         }
@@ -951,7 +1071,8 @@ impl<'a> SurfaceGenerator<'a> {
                             } else {
                                 chunk.block(x, lookahead_y, z)
                             };
-                            if blocks::is_air(next) || blocks::has_fluid(next) {
+                            let next_flags = block_flags(next);
+                            if next_flags & NOT_AIR == 0 || next_flags & FLUID != 0 {
                                 next_ceiling_stone_y = lookahead_y + 1;
                                 break;
                             }
@@ -980,7 +1101,7 @@ impl<'a> SurfaceGenerator<'a> {
                         self.evaluate_program(&context),
                         "tree and program disagree at {world_x} {y} {world_z}"
                     );
-                    if let Some(state) = self.evaluate_program(&context) {
+                    if let Some(state) = self.evaluate_program_prepared(&context, &mut column) {
                         chunk.set_block_unmapped(x, y, z, state);
                         // Surface fluids (swamp water) settle once the chunk is complete.
                         if blocks::has_fluid(state) {
@@ -1239,14 +1360,40 @@ impl<'a> SurfaceGenerator<'a> {
         }
     }
 
-    /// Runs the flattened rule program: the first returning step wins.
+    /// Runs the flattened rule program with a plain condition evaluator.
     fn evaluate_program(&self, context: &MaterialContext<'_>) -> Option<u16> {
+        self.run_program(context, |index| {
+            self.evaluate_condition(&self.program.conditions[index], context)
+        })
+    }
+
+    /// Runs the flattened rule program, memoizing the column-invariant condition values.
+    fn evaluate_program_prepared(
+        &self,
+        context: &MaterialContext<'_>,
+        column: &mut ColumnConditions,
+    ) -> Option<u16> {
+        self.run_program(context, |index| {
+            self.evaluate_condition_prepared(index, context, column)
+        })
+    }
+
+    /// The program loop: the first returning step wins, with `condition` answering one
+    /// condition step.
+    fn run_program(
+        &self,
+        context: &MaterialContext<'_>,
+        mut condition: impl FnMut(usize) -> bool,
+    ) -> Option<u16> {
         let program = &*self.program;
         let mut pc = 0;
         loop {
             match *program.ops.get(pc)? {
-                Operation::Condition { condition, else_pc } => {
-                    if self.evaluate_condition(&program.conditions[condition], context) {
+                Operation::Condition {
+                    condition: index,
+                    else_pc,
+                } => {
+                    if condition(index) {
                         pc += 1;
                     } else {
                         pc = else_pc;
@@ -1356,7 +1503,7 @@ impl<'a> SurfaceGenerator<'a> {
                         < probability
                 }
             }
-            MaterialCondition::Biome(biomes) => biomes.contains(&context.biome),
+            MaterialCondition::Biome(biomes) => biomes.contains(context.biome),
             MaterialCondition::NoiseThreshold {
                 noise,
                 min_threshold,
@@ -1381,6 +1528,147 @@ impl<'a> SurfaceGenerator<'a> {
                         context.z,
                         context.surface_depth,
                     )
+            }
+        }
+    }
+
+    /// [`Self::evaluate_condition`] for the program path: the column-invariant parts of a
+    /// condition are computed once per column, the per-block parts stay per block. Every
+    /// branch computes the same arithmetic as the plain evaluator.
+    #[allow(
+        clippy::cast_possible_truncation,
+        clippy::manual_midpoint,
+        reason = "surface conditions retain Java numeric narrowing and operation order"
+    )]
+    fn evaluate_condition_prepared(
+        &self,
+        index: usize,
+        context: &MaterialContext<'_>,
+        column: &mut ColumnConditions,
+    ) -> bool {
+        match &*self.program.conditions[index] {
+            MaterialCondition::StoneDepth {
+                offset,
+                add_surface_depth,
+                secondary_depth_range,
+                surface_type,
+            } => {
+                let ColumnValue::StoneDepth(limit) = column.value(index, || {
+                    let surface_depth = i32::from(*add_surface_depth) * context.surface_depth;
+                    let secondary = if *secondary_depth_range == 0 {
+                        0
+                    } else {
+                        (((context.surface_secondary + 1.0) / 2.0)
+                            * f64::from(*secondary_depth_range)) as i32
+                    };
+                    ColumnValue::StoneDepth(1 + *offset + surface_depth + secondary)
+                }) else {
+                    unreachable!("stone depth condition value")
+                };
+                let stone_depth = match surface_type {
+                    SurfaceType::Floor => context.stone_depth_above,
+                    SurfaceType::Ceiling => context.stone_depth_below,
+                };
+                stone_depth <= limit
+            }
+            MaterialCondition::Water {
+                offset,
+                surface_depth_multiplier,
+                add_stone_depth,
+            } => {
+                let ColumnValue::Water(depth_multiplier) = column.value(index, || {
+                    ColumnValue::Water(context.surface_depth * *surface_depth_multiplier)
+                }) else {
+                    unreachable!("water condition value")
+                };
+                context.water_height == i32::MIN
+                    || context.y + i32::from(*add_stone_depth) * context.stone_depth_above
+                        >= context.water_height + *offset + depth_multiplier
+            }
+            MaterialCondition::YAbove {
+                anchor,
+                surface_depth_multiplier,
+                add_stone_depth,
+            } => {
+                let ColumnValue::YAbove(threshold) = column.value(index, || {
+                    ColumnValue::YAbove(
+                        resolve_anchor(*anchor, context)
+                            + context.surface_depth * *surface_depth_multiplier,
+                    )
+                }) else {
+                    unreachable!("y_above condition value")
+                };
+                context.y + i32::from(*add_stone_depth) * context.stone_depth_above >= threshold
+            }
+            MaterialCondition::VerticalGradient {
+                random_name,
+                true_at_and_below,
+                false_at_and_above,
+            } => {
+                let ColumnValue::Gradient { lower, upper } =
+                    column.value(index, || ColumnValue::Gradient {
+                        lower: resolve_anchor(*true_at_and_below, context),
+                        upper: resolve_anchor(*false_at_and_above, context),
+                    })
+                else {
+                    unreachable!("vertical gradient condition value")
+                };
+                if context.y <= lower {
+                    true
+                } else if context.y >= upper {
+                    false
+                } else {
+                    let probability =
+                        (f64::from(upper - context.y) / f64::from(upper - lower)) as f32;
+                    self.random_factory(random_name)
+                        .at(context.x, context.y, context.z)
+                        .next_float()
+                        < probability
+                }
+            }
+            MaterialCondition::Biome(biomes) => biomes.contains(context.biome),
+            MaterialCondition::NoiseThreshold {
+                noise,
+                min_threshold,
+                max_threshold,
+                is_3d,
+            } => {
+                let value = if *is_3d {
+                    f64::from(self.noise(noise).get(
+                        f64::from(context.x),
+                        f64::from(context.y),
+                        f64::from(context.z),
+                    ))
+                } else {
+                    match column.value(index, || {
+                        ColumnValue::Noise(f64::from(self.noise(noise).get(
+                            f64::from(context.x),
+                            0.0,
+                            f64::from(context.z),
+                        )))
+                    }) {
+                        ColumnValue::Noise(value) => value,
+                        _ => unreachable!("2D noise condition value"),
+                    }
+                };
+                value >= *min_threshold && value <= *max_threshold
+            }
+            MaterialCondition::Not(condition) => !self.evaluate_condition(condition, context),
+            MaterialCondition::Hole => context.surface_depth <= 0,
+            MaterialCondition::Steep => context.gradient_x <= -4 || context.gradient_z >= 4,
+            MaterialCondition::AbovePreliminarySurface => {
+                let level = if let Some(level) = column.min_surface_level {
+                    level
+                } else {
+                    let level = context.samples.min_surface_level(
+                        context.x,
+                        context.z,
+                        context.surface_depth,
+                    );
+                    column.min_surface_level = Some(level);
+                    level
+                };
+                context.y >= level
             }
         }
     }
@@ -1535,10 +1823,12 @@ fn collect_condition_random_names(condition: &MaterialCondition, names: &mut Has
 fn column_height(chunk: &Chunk, x: usize, z: usize, min_y: i32, max_y: i32) -> i32 {
     // Downwards from the top, stepping over sections with only air (no block of theirs can
     // be the first non-air one).
+    let min_section_y = chunk.min_section_y();
     let mut y = max_y - 1;
     while y >= min_y {
-        let section_bottom = y.div_euclid(16) * 16;
-        let empty = usize::try_from(y.div_euclid(16) - chunk.min_section_y())
+        let section_y = y.div_euclid(16);
+        let section_bottom = section_y * 16;
+        let empty = usize::try_from(section_y - min_section_y)
             .ok()
             .and_then(|index| chunk.sections().get(index))
             .is_some_and(|section| section.is_empty());
@@ -1546,7 +1836,7 @@ fn column_height(chunk: &Chunk, x: usize, z: usize, min_y: i32, max_y: i32) -> i
             y = section_bottom - 1;
             continue;
         }
-        if !blocks::is_air(chunk.block(x, y, z)) {
+        if block_flags(chunk.block(x, y, z)) & NOT_AIR != 0 {
             return y + 1;
         }
         y -= 1;

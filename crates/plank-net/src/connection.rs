@@ -1,5 +1,6 @@
 //! One client connection, from handshake to play.
 
+use std::cell::RefCell;
 use std::net::SocketAddr;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -11,7 +12,9 @@ use plank_ports::{
     LoginAttempt, LoginDecision, Outbound, SessionQuery, SpawnGate, SpawnRequest,
 };
 use plank_protocol::crypto::{self, Cfb8};
-use plank_protocol::frame::{FrameDecoder, FrameEncoder, FrameError, split_packet_id};
+use plank_protocol::frame::{
+    FrameCompressor, FrameDecoder, FrameEncoder, FrameError, split_packet_id,
+};
 use plank_protocol::packets::configuration::{self as cfg, ClientInformation};
 use plank_protocol::packets::handshake::{Intent, Intention};
 use plank_protocol::packets::{login, play, status};
@@ -927,12 +930,23 @@ async fn flush_writer(
     Ok(())
 }
 
+thread_local! {
+    /// The compressor of this thread. libdeflate's state is about a megabyte and a writer task
+    /// is CPU-bound while it compresses, so one per runtime worker thread (no lock, no
+    /// contention) is the natural granularity; a std mutex held across the whole deflate call
+    /// would also block tokio workers.
+    static FRAME_COMPRESSOR: RefCell<FrameCompressor> = RefCell::new(FrameCompressor::new());
+}
+
 fn encode_into(
     encoder: &FrameEncoder,
     packet: &Bytes,
     buffer: &mut Vec<u8>,
 ) -> std::result::Result<(), FrameError> {
-    encoder.encode(packet, buffer)
+    FRAME_COMPRESSOR.with(|compressor| {
+        let mut compressor = compressor.borrow_mut();
+        encoder.encode_with(&mut compressor, packet, buffer)
+    })
 }
 
 #[cfg(test)]

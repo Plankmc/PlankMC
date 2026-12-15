@@ -11,6 +11,7 @@ use sha2::{Digest, Sha256};
 
 use super::data::{TagRegistry, TagSet, decode as decode_data, trade_data};
 use super::generate::{MerchantInfo, add_offers_from, create_offer};
+use crate::exploration::{ExplorationMapRequest, ExplorationMaps, NoExplorationMaps};
 use crate::hooks::recording::Call;
 use crate::hooks::recording::{Answer, RecordingHooks};
 use crate::hooks::{HookId, NoHooks, Scope, VillagerReplenishTrade};
@@ -28,6 +29,7 @@ fn info() -> MerchantInfo<'static> {
         profession: 0,
         level: 1,
         villager_type: "minecraft:plains",
+        origin: plank_types::BlockPos::new(0, 0, 0),
     }
 }
 
@@ -194,7 +196,15 @@ fn trade_line(profession: &str, level: i32, seed: i64) -> String {
             let mut random = Xoroshiro::new(seed);
             let mut merchant = info();
             merchant.level = level;
-            let offers = add_offers_from(data, set_id, &merchant, &mut random, &NoHooks, SCOPE);
+            let offers = add_offers_from(
+                data,
+                set_id,
+                &merchant,
+                &mut random,
+                &NoHooks,
+                SCOPE,
+                &NoExplorationMaps,
+            );
             let after = random.next_long();
             (set_id.to_owned(), stream, offers, after)
         }
@@ -296,6 +306,7 @@ fn m11e_tr_offer_codec_round_trips() {
         &mut random,
         &NoHooks,
         SCOPE,
+        &NoExplorationMaps,
     );
     assert!(!offers.is_empty());
     for offer in &offers {
@@ -372,13 +383,29 @@ fn m11e_tr_acquire_hook_cancels_without_extra_draws() {
     let data = trade_data();
     let set = "minecraft:armorer/level_1";
     let mut plain = Xoroshiro::new(3);
-    let allowed = add_offers_from(data, set, &info(), &mut plain, &NoHooks, SCOPE);
+    let allowed = add_offers_from(
+        data,
+        set,
+        &info(),
+        &mut plain,
+        &NoHooks,
+        SCOPE,
+        &NoExplorationMaps,
+    );
     let plain_after = plain.next_long();
 
     let hooks = RecordingHooks::new();
     hooks.answer(HookId::VillagerAcquireTrade, Answer::Cancel);
     let mut cancelled = Xoroshiro::new(3);
-    let dropped = add_offers_from(data, set, &info(), &mut cancelled, &hooks, SCOPE);
+    let dropped = add_offers_from(
+        data,
+        set,
+        &info(),
+        &mut cancelled,
+        &hooks,
+        SCOPE,
+        &NoExplorationMaps,
+    );
     let cancelled_after = cancelled.next_long();
 
     assert!(dropped.is_empty(), "every acquired offer was cancelled");
@@ -444,7 +471,15 @@ fn m11e_tr_wandering_trader_sets_generate() {
             let mut probe = Xoroshiro::new(seed);
             let amount = set.amount.get(&mut probe);
             let mut random = Xoroshiro::new(seed);
-            let offers = add_offers_from(data, set_id, &info(), &mut random, &NoHooks, SCOPE);
+            let offers = add_offers_from(
+                data,
+                set_id,
+                &info(),
+                &mut random,
+                &NoHooks,
+                SCOPE,
+                &NoExplorationMaps,
+            );
             assert_eq!(
                 i32::try_from(offers.len()).unwrap(),
                 amount,
@@ -485,7 +520,8 @@ fn m11e_tr_empty_pool_and_failed_offers() {
             &info(),
             &mut empty,
             &NoHooks,
-            SCOPE
+            SCOPE,
+            &NoExplorationMaps
         )
         .is_empty()
     );
@@ -499,7 +535,8 @@ fn m11e_tr_empty_pool_and_failed_offers() {
             &info(),
             &mut discard,
             &NoHooks,
-            SCOPE
+            SCOPE,
+            &NoExplorationMaps
         )
         .is_empty()
     );
@@ -539,6 +576,7 @@ fn m11e_tr_allow_duplicates_draws_one_index_per_round() {
         &mut random,
         &NoHooks,
         SCOPE,
+        &NoExplorationMaps,
     );
     assert_eq!(offers.len(), 3, "the same trade is offered three times");
     let mut expected = Xoroshiro::new(5);
@@ -555,7 +593,8 @@ fn m11e_tr_wants_components_round_trip() {
         .trade("minecraft:wandering_trader/water_bottle_emerald")
         .expect("the water bottle trade");
     let mut random = Xoroshiro::new(0);
-    let offer = create_offer(trade, &info(), &mut random).expect("the trade gives an offer");
+    let offer = create_offer(trade, &info(), &mut random, &NoExplorationMaps)
+        .expect("the trade gives an offer");
     assert!(
         !offer.base_cost_a.components.is_empty(),
         "the want keeps its potion component"
@@ -582,15 +621,43 @@ fn m11e_tr_merchant_predicate_selects_variant() {
     let mut plains = info();
     plains.villager_type = "minecraft:plains";
     let mut random = Xoroshiro::new(0);
-    assert!(create_offer(trade, &plains, &mut random).is_none());
+    assert!(create_offer(trade, &plains, &mut random, &NoExplorationMaps).is_none());
     let mut swamp = info();
     swamp.villager_type = "minecraft:swamp";
     let mut random = Xoroshiro::new(0);
-    assert!(create_offer(trade, &swamp, &mut random).is_some());
+    assert!(create_offer(trade, &swamp, &mut random, &NoExplorationMaps).is_some());
 }
 
 #[test]
-fn m11e_tr_exploration_map_is_a_hook() {
+fn m11e_tr_exploration_map_asks_the_seam() {
+    /// Records each request and, when `found`, marks the stack as the map creation would.
+    #[derive(Debug)]
+    struct TestMaps {
+        found: bool,
+        requests: std::cell::RefCell<Vec<Request>>,
+    }
+
+    /// One `exploration_map` request: the structures, the decoration, the zoom, the radius,
+    /// whether starts are claimed and the origin.
+    type Request = (Vec<String>, String, i8, i32, bool, plank_types::BlockPos);
+
+    impl ExplorationMaps for TestMaps {
+        fn make_map(&self, stack: &mut ItemStack, request: &ExplorationMapRequest<'_>) -> bool {
+            self.requests.borrow_mut().push((
+                request.structures.iter().map(|s| (*s).to_owned()).collect(),
+                request.decoration.to_owned(),
+                request.zoom,
+                request.search_radius,
+                request.skip_existing_chunks,
+                request.origin,
+            ));
+            if self.found {
+                stack.set(ComponentType::MAP_ID, ComponentValue::Int(7));
+            }
+            self.found
+        }
+    }
+
     let json = r##"{
         "tags": {"minecraft:synthetic/maps": ["minecraft:synthetic/trade_map"]},
         "trade_sets": {"minecraft:synthetic/maps": {"amount": 1, "trades": "#minecraft:synthetic/maps"}},
@@ -604,13 +671,35 @@ fn m11e_tr_exploration_map_is_a_hook() {
     let trade = data
         .trade("minecraft:synthetic/trade_map")
         .expect("the trade");
+    let maps = TestMaps {
+        found: true,
+        requests: std::cell::RefCell::new(Vec::new()),
+    };
     let mut random = Xoroshiro::new(0);
-    let offer = create_offer(trade, &info(), &mut random).expect("the trade gives an offer");
+    let offer = create_offer(trade, &info(), &mut random, &maps).expect("the trade gives an offer");
     assert_eq!(offer.result.item(), item("minecraft:compass"));
-    assert!(
-        offer.result.patch().is_empty(),
-        "no structure located, no map component"
+    assert_eq!(
+        offer.result.get(ComponentType::MAP_ID),
+        Some(&ComponentValue::Int(7))
     );
+    let requests = maps.requests.borrow();
+    let (structures, decoration, zoom, radius, skip, origin) = &requests[0];
+    assert_eq!(structures, &["minecraft:jungle_pyramid"]);
+    assert_eq!(decoration, "minecraft:woodland_mansion");
+    assert_eq!(
+        (*zoom, *radius, *skip, *origin),
+        (2, 100, true, info().origin)
+    );
+    // With no map made the stack stays as the trade gave it.
+    drop(requests);
+    let maps = TestMaps {
+        found: false,
+        requests: std::cell::RefCell::new(Vec::new()),
+    };
+    let mut random = Xoroshiro::new(0);
+    let offer = create_offer(trade, &info(), &mut random, &maps).expect("the trade gives an offer");
+    assert_eq!(offer.result.item(), item("minecraft:compass"));
+    assert!(offer.result.patch().is_empty());
 }
 
 #[test]

@@ -1135,6 +1135,7 @@ fn dispensing_items(
         tool: None,
         entity_present: false,
         luck: 0.0,
+        maps: world.exploration_maps(),
     };
     crate::loot::eval::generate(table, &ctx, &mut random)
         .into_iter()
@@ -1653,6 +1654,7 @@ fn eject_reward(world: &mut dyn BlockWorld, pos: BlockPos, id: &str) {
             tool: None,
             entity_present: false,
             luck: 0.0,
+            maps: None,
         };
         crate::loot::eval::generate(table, &ctx, &mut random)
     };
@@ -1750,6 +1752,7 @@ fn equip_mob(world: &mut dyn BlockWorld, mob: &mut Entity, equipment: &Equipment
             tool: None,
             entity_present: false,
             luck: 0.0,
+            maps: None,
         };
         crate::loot::eval::generate(table, &ctx, &mut random)
     };

@@ -1172,6 +1172,7 @@ fn predicate_condition(context: &Context, exec: &mut Exec<'_>) -> Result<bool, C
         tool: None,
         entity_present: entity.is_some(),
         luck: 0.0,
+        maps: world.exploration_maps(),
     };
     let matched = test_with_entity(&condition, &loot, entity.as_ref(), &mut random);
     world.context().random = random;
