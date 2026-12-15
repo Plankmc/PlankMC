@@ -469,6 +469,53 @@ async fn pump_all_until(
     }
 }
 
+/// The chunks vanilla's tracking view covers around `center` at [`VIEW_DISTANCE`].
+fn view_chunks(center: (i32, i32)) -> Vec<(i32, i32)> {
+    let radius = i64::from(VIEW_DISTANCE);
+    let axis = |d: i32| (i64::from(d).abs() - 2).max(0);
+    let reach = VIEW_DISTANCE as i32 + 1;
+    (-reach..=reach)
+        .flat_map(|dx| (-reach..=reach).map(move |dz| (dx, dz)))
+        .filter(|(dx, dz)| {
+            let x = axis(*dx);
+            let z = axis(*dz);
+            x * x + z * z < radius * radius
+        })
+        .map(|(dx, dz)| (center.0 + dx, center.1 + dz))
+        .collect()
+}
+
+/// Joins are complete once the client holds every chunk of its view around the first
+/// position: chunk sending is paced and a fixed quiet window can end while the server is slow.
+async fn wait_join_view(session: &mut Session) {
+    let deadline = std::time::Instant::now() + ARRIVAL;
+    loop {
+        let received = session.chunk_positions();
+        if let Ok(position) = compare::first_position(session.trace()) {
+            #[allow(
+                clippy::cast_possible_truncation,
+                reason = "positions inside the world"
+            )]
+            let center = (
+                (position.x.floor() as i32).div_euclid(16),
+                (position.z.floor() as i32).div_euclid(16),
+            );
+            if view_chunks(center)
+                .iter()
+                .all(|chunk| received.contains(chunk))
+            {
+                return;
+            }
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "only {} chunks arrived within {ARRIVAL:?}",
+            received.len()
+        );
+        session.pump_for(Duration::from_millis(50)).await.unwrap();
+    }
+}
+
 /// Reads until nothing but periodic packets arrived for [`QUIET`].
 async fn settle(session: &mut Session) {
     session
@@ -536,7 +583,20 @@ fn saved_nether_and_end_players_join() {
             let mut session = Session::join(paper.addr(), name).await.unwrap();
             session.wait_ready().await.unwrap();
             paper.rcon(&format!("gamemode creative {name}")).unwrap();
+            let mark = session.mark();
             paper.rcon(command).unwrap();
+            let mut one = [(name, session)];
+            let arrived = pump_all_until(&mut one, ARRIVAL, &|players| {
+                respawn_since(&players[0].1, mark).is_some()
+            })
+            .await;
+            assert!(arrived, "{name} never travelled with `{command}`");
+            let ready = pump_all_until(&mut one, ARRIVAL, &|players| {
+                arrival_ready(&players[0].1, mark)
+            })
+            .await;
+            assert!(ready, "{name}: the chunks around its arrival never came");
+            let [(_, mut session)] = one;
             settle(&mut session).await;
             session.disconnect().await.unwrap();
         });
@@ -565,6 +625,7 @@ fn saved_nether_and_end_players_join() {
             let trace = runtime().block_on(async {
                 let mut session = Session::join(server.addr(), name).await.unwrap();
                 session.wait_ready().await.unwrap();
+                wait_join_view(&mut session).await;
                 settle(&mut session).await;
                 session.disconnect().await.unwrap()
             });
