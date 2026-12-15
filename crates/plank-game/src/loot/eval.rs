@@ -266,7 +266,11 @@ fn expand<'e>(
         return false;
     }
     match &entry.kind {
-        EntryKind::Item(_) | EntryKind::Dynamic(_) | EntryKind::Empty | EntryKind::Table(_) => {
+        EntryKind::Item(_)
+        | EntryKind::Dynamic(_)
+        | EntryKind::Empty
+        | EntryKind::Table(_)
+        | EntryKind::InlineTable(_) => {
             output(entry);
             true
         }
@@ -303,6 +307,7 @@ fn create(entry: &Entry, ctx: &Roll<'_, '_>, random: &mut dyn RandomSource, out:
         EntryKind::Table(id) => super::entity::entity_table(id)
             .or_else(|| super::trial_chamber::table(id))
             .map_or_else(Vec::new, |table| roll_raw(table, ctx, random)),
+        EntryKind::InlineTable(table) => roll_raw(table, ctx, random),
         _ => Vec::new(),
     };
     for drop in base {
@@ -598,6 +603,14 @@ fn apply(
                 ty,
                 ComponentValue::Enchantments(std::sync::Arc::new(Enchantments { levels })),
             );
+        }
+        FunctionKind::SetComponents(patch) => {
+            for (ty, value) in patch.entries() {
+                match value {
+                    Some(value) => drop.patch.set(ty, value.clone()),
+                    None => drop.patch.remove(ty),
+                }
+            }
         }
         FunctionKind::Item(modifier) => {
             use crate::village::trade_tables::functions::{Outcome, apply};

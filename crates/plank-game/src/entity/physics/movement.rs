@@ -460,7 +460,8 @@ impl MoveFacts {
             | EntityKind::Projectile(_)
             | EntityKind::AreaEffectCloud(_)
             | EntityKind::Lightning(_)
-            | EntityKind::Fangs(_) => {
+            | EntityKind::Fangs(_)
+            | EntityKind::OminousItemSpawner(_) => {
                 return Self {
                     gravity: 0.0,
                     below_offset: support::BELOW_OFFSET,
