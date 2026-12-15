@@ -862,8 +862,8 @@ async fn blocks_script(server: &Server) -> Report {
     .await;
     s.setup(&["kill @e[type=minecraft:experience_orb]".to_owned()])
         .await;
-    // Haste V doubles the speed on Paper (75 ticks, STOP accepted from 2.63 s); Plank has no
-    // effects, so its STOP at 3.0 s (progress 0.4) waits for the delayed destroy at 7.5 s.
+    // Haste V doubles the speed on both servers (75 ticks, STOP accepted from 2.63 s), so the
+    // STOP at 3.0 s is accepted and breaks the stone right away on Paper and Plank alike.
     s.setup(&["effect give Alpha minecraft:haste 60 4 true".to_owned()])
         .await;
     s.a().set_carried_item(0).await.unwrap();
@@ -1686,21 +1686,6 @@ const KNOWN_BLOCKS: &[Known] = &[
              entity_event e1 20 | destruction Alpha (7, -60, 5) cleared | level_event 2001",
         ),
         why: "the silverfish spawn reaches the observer before the break's world-event packets",
-    },
-    // ---- Status effects (design §5) -----------------------------------------------------------
-    Known {
-        label: "survival stone by hand with Haste V, STOP at 3.0 s @Alpha",
-        paper: Expect::Has("(8, -60, 5) air | ack"),
-        plank: Expect::Lacks("(8, -60, 5) air | ack"),
-        why: "Plank has no status effects: without Haste the STOP at 3.0 s (progress 0.4) is \
-              only acknowledged and the stone breaks as the delayed destroy at 7.5 s",
-    },
-    Known {
-        label: "survival stone by hand with Haste V, STOP at 3.0 s @Bravo",
-        paper: Expect::Has("(8, -60, 5) cleared"),
-        plank: Expect::Lacks("cleared"),
-        why: "as above: an accepted STOP clears the crack overlay for the others, a delayed \
-              destroy does not (as in Paper's own delayed destroy)",
     },
     // ---- Seeded loot chest drops ---------------------------------------------------------------
     Known {
