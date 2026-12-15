@@ -1721,3 +1721,50 @@ chunk sets are identical across the three variants in every block.
   makes the comparison honest.
 - Not repeatable across VM generations: absolute times move between VMs; only the within-block
   ratios and the A/A band carry over.
+
+## 2026-12-15 - Aquifer
+
+Code under test: `perf/aquifer` (from `integ/perf`), the `NoiseAquifer` of
+`plank-worldgen`. The 2026-12-15 chunk CPU profile put the aquifer at 11-13 % of chunk CPU
+(12.3 % inclusive in pregeneration with 1 worker, 10.7 % as a stage partition), with
+`NoiseAquifer::substance` at 11.5 % inclusive (5.7 % self), `location` 4.4 % and the aquifer
+cell `HashMap::get` 5.0 %. Each block sample ran the 2x3x2 neighbour search with 12 hash
+lookups.
+
+### Kept: flat aquifer cell grid (commit f7598ef3)
+
+`substance` only ever asks for cells on a bounded grid: the anchor of a sample plus the
+2x3x2 search around it, which for a chunk volume is at most a 3x3x35 grid of 16x12x16 cells.
+`AquiferGrid` therefore draws every cell's positional location once at construction (the
+factory is positional, so the draws do not depend on order) and stores the cells in one flat
+array indexed by `(y, x, z)`; the 12 search offsets are precomputed per grid, so a block
+computes its anchor index once and then walks 12 offsets. The surface-level `HashMap` stays:
+it is 0.6 % inclusive in the profile (0.61 % `surface_level` plus 0.2 % entry overhead), at
+the A/B noise band, so it cannot be proven and was dropped.
+
+Exactness: the same f64 operations in the same order and the same positional draws per
+anchor. A unit test hashes the substance sequence of the hash-map implementation (captured
+before the change, never regenerated) against the flat grid for the three 26.3 settings with
+an aquifer (`overworld`, `amplified`, `large_biomes`), 3 seeds and two chunks including
+negative coordinates, at X/Z cell borders and 12-block Y borders: 26,496 sampled calls per
+case, all equal. The four settings without an aquifer (`caves`, `floating_islands`, `nether`,
+`end`) are covered too. The `plank-worldgen` suite (worldgen goldens for seeds 0 and 1234567
+in all three dimensions) passes.
+
+Measured with the shared server-level A/B kit (3 blocks, duplicate baseline, no Paper), CPU
+per chunk in ms, median [min-max] of the within-block candidate/base ratio:
+
+| Cell | Base | Candidate | Candidate / base | Noise band |
+|---|---:|---:|---:|---:|
+| view r32, 1 worker | 24.50 | 22.67 | 0.932 [0.925-0.956] | 1.2 % |
+| view r32, 4 workers | 38.88 | 36.66 | 0.941 [0.940-0.946] | 0.2 % |
+| bulk r32, 1 worker | 22.43 | 21.04 | 0.939 [0.938-0.946] | 0.6 % |
+| bulk r32, 4 workers | 31.65 | 29.99 | 0.948 [0.945-0.951] | 0.6 % |
+
+Every cell is beyond its noise band with the same direction in every block: 5-7 % less CPU
+per chunk (the aquifer work it removes was 11-13 % of the profile). Wall time follows CPU
+(view/1 0.921, view/4 0.942, bulk/1 0.937, bulk/4 0.946). Peak RSS is flat: the one cell
+above its band (bulk/4, 1.004 [0.999-1.004] against 0.2 %) did not reproduce on a repeat of
+that cell (1.001 [0.999-1.002]), and the flat grid is smaller than the hash table it
+replaces. Chunk sets are identical across variants and every coordinate of the 65x65 bulk
+square is `minecraft:full` with no extras.
