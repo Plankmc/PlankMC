@@ -445,7 +445,11 @@ async fn snow_body(lab: &mut Lab<'_>) -> Result<()> {
         lab.s.run_ticks(&format!("walk {step}"), 100).await?;
         snow = (from..lab.s.records().len())
             .flat_map(|index| lab.record_lines(index, Style::QUIET))
-            .any(|l| l.starts_with("block_update") && l.contains("snow"));
+            // A tick's four layers land in one section packet, not four block updates.
+            .any(|l| {
+                (l.starts_with("block_update") || l.starts_with("section_update"))
+                    && l.contains("snow")
+            });
         if snow {
             break;
         }
