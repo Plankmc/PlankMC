@@ -16,9 +16,7 @@
 
 use plank_game::block_entity::furnace::{RECIPES_USED, pop_recipe_experience};
 use plank_game::block_entity::{LiveState, with_live};
-use plank_game::entity::events::EntityEvent;
 use plank_game::world::BlockWorld;
-use plank_game::world::events::SoundSource;
 use plank_nbt::{Compound, Tag};
 use plank_ports::ConnectionId;
 use plank_protocol::packets::play::SetExperience;
@@ -55,7 +53,7 @@ impl ServerState {
     }
 
     /// `giveExperienceLevels`' sound, when one is queued: `entity.player.levelup` at the player
-    /// for everyone within 16 blocks (`playSound(null, …)`).
+    /// for everyone within 16 blocks (`playSound(null, …)`), at once.
     pub(in crate::game) fn play_level_up(&mut self, connection: ConnectionId) {
         let Some(player) = self.players.get_mut(&connection) else {
             return;
@@ -68,19 +66,7 @@ impl ServerState {
         else {
             return;
         };
-        self.block_changes
-            .context
-            .events
-            .entities
-            .push(EntityEvent::Sound {
-                sound,
-                source: SoundSource::Players,
-                pos,
-                volume,
-                pitch: 1.0,
-                except: None,
-            });
-        self.drain_entity_events();
+        self.send_sound_near(None, sound, pos, volume, 1.0);
     }
 
     /// `ExperienceOrb.award` from an application rule (a death's experience, a furnace's

@@ -1070,7 +1070,10 @@ pub(crate) fn read_level(
     let (_, game_rules) = lookup(paths, GAME_RULES, fallback)?;
     let (_, weather) = lookup(paths, WEATHER, fallback)?;
     let (border_path, border) = lookup(paths, WORLD_BORDER, fallback)?;
-    let (border, stored_border) = BorderDocument::read(border_path, border);
+    let (mut border, stored_border) = BorderDocument::read(border_path, border);
+    // A vanilla-layout root copy is read for its values, but the border is saved per
+    // dimension (R54), like the clocks: the import leaves the root files untouched.
+    border.path = saved_data::overworld_file(paths, WORLD_BORDER)?;
     let overrides_path = saved_data::overworld_file(paths, LEVEL_OVERRIDES)?;
     let mut overrides = SavedDoc::read(&overrides_path, LEVEL_OVERRIDES);
     overrides.warn_if_ignored(&overrides_path);

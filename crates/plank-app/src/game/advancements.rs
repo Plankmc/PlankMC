@@ -800,6 +800,58 @@ impl ServerState {
             trigger(player, Some(&world), announce, event);
         }
     }
+
+    /// Runs `event` at the rule's call site (`awardKillScore`): rewards, the level-up sound
+    /// and the chat announcements go out at once, before the event's other packets (unlike
+    /// the deferred drains in [`Self::tick_advancements`]).
+    pub(in crate::game) fn trigger_now(&mut self, connection: ConnectionId, event: TriggerEvent) {
+        self.trigger(connection, event);
+        self.play_level_up(connection);
+        self.send_pending_advancement_messages(connection);
+    }
+
+    /// Sends the queued advancement chat announcements of `connection` now.
+    pub(in crate::game) fn send_pending_advancement_messages(&mut self, connection: ConnectionId) {
+        let Some(player) = self.players.get_mut(&connection) else {
+            return;
+        };
+        let messages = player.take_advancement_messages();
+        for message in messages {
+            super::chat::broadcast_advancement(&mut self.players, message);
+        }
+    }
+
+    /// A player killed a mob: its `killed` statistic and its `player_killed_entity`
+    /// advancement trigger (`ServerPlayer.awardKillScore`).
+    pub(in crate::game) fn player_killed_mob(
+        &mut self,
+        player: i32,
+        entity_type: &str,
+        source: &plank_game::living::damage::DamageSource,
+        direct_entity_type: Option<&str>,
+        source_entity_type: Option<&str>,
+        weapon: Option<&ItemStack>,
+    ) {
+        let Some(connection) = self.connection_of(player) else {
+            return;
+        };
+        if let Some(p) = self.players.get_mut(&connection) {
+            p.stats_mut().award(
+                StatKey::new(plank_game::stat::StatKind::Killed, entity_type),
+                1,
+            );
+        }
+        self.trigger_now(
+            connection,
+            TriggerEvent::KilledEntity {
+                entity_type: entity_type.to_owned(),
+                killing_blow: Some(source.kind.clone()),
+                direct_entity_type: direct_entity_type.map(str::to_owned),
+                source_entity_type: source_entity_type.map(str::to_owned),
+                weapon: weapon.cloned(),
+            },
+        );
+    }
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -847,6 +899,10 @@ pub enum TriggerEvent {
         entity_type: String,
         /// The killing blow's damage type.
         killing_blow: Option<String>,
+        /// The direct entity's type (the projectile or the attacker).
+        direct_entity_type: Option<String>,
+        /// The causing entity's type (the shooter or the attacker).
+        source_entity_type: Option<String>,
         /// The weapon.
         weapon: Option<ItemStack>,
     },
@@ -1011,6 +1067,13 @@ fn trigger_ids(event: &TriggerEvent) -> Vec<&'static str> {
     }
 }
 
+/// Java's `String.hashCode`: the `HashMap` order of vanilla's advancement listener sets.
+fn java_string_hash(text: &str) -> u32 {
+    text.encode_utf16().fold(0_u32, |hash, unit| {
+        hash.wrapping_mul(31).wrapping_add(u32::from(unit))
+    })
+}
+
 /// Runs `event` for `player`: matches its criteria, grants them, applies the rewards and
 /// queues the announcements. `world` supplies block and biome reads when the predicate needs
 /// them; `announce` is the `announceAdvancements` game rule.
@@ -1077,6 +1140,11 @@ pub(crate) fn trigger(
                 completed.push(a);
             }
         }
+        completed.sort_unstable_by_key(|&a| {
+            manager
+                .get(a)
+                .map_or(0, |advancement| java_string_hash(&advancement.id))
+        });
         for a in completed {
             apply_rewards(player, announce, a);
         }
@@ -1130,10 +1198,14 @@ fn context_for<'a>(
         TriggerEvent::KilledEntity {
             entity_type,
             killing_blow,
+            direct_entity_type,
+            source_entity_type,
             weapon,
         } => {
             context.entity_type = Some(entity_type);
             context.damage_type = killing_blow.as_deref();
+            context.direct_entity_type = direct_entity_type.as_deref();
+            context.source_entity_type = source_entity_type.as_deref();
             context.tool = weapon.as_ref();
         }
         TriggerEvent::KilledByEntity(entity_type)

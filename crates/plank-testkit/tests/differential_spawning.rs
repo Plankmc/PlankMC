@@ -703,6 +703,20 @@ async fn trial_body<const STRICT: bool>(lab: &mut Lab<'_>) -> Result<()> {
             states.push(saved_block_state(&records, SPAWNER));
         }
     }
+    // The spawn position among the candidates is drawn from the level random: step on in tens
+    // until the spawner has spawned, so a first miss is not a difference.
+    for _ in 0..20 {
+        let spawned = (from..lab.s.records().len()).any(|index| {
+            lab.record_lines(index, Style::QUIET)
+                .iter()
+                .filter_map(|l| spawn_shape(l))
+                .any(|l| l.starts_with("add_entity "))
+        });
+        if spawned {
+            break;
+        }
+        lab.steps("trial extra", 10).await?;
+    }
     lab.out
         .push(format!("## states every 10 ticks\n  {states:?}"));
     lab.window(

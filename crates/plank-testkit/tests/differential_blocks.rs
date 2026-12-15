@@ -55,8 +55,9 @@ use plank_config::PlankConfig;
 use plank_items::ItemStack;
 use plank_net::RconSettings;
 use plank_protocol::State;
+use plank_protocol::decode_exact;
 use plank_protocol::ids::play::clientbound as cb;
-use plank_protocol::packets::play::InteractionHand;
+use plank_protocol::packets::play::{BlockChangedAck, InteractionHand};
 use plank_protocol::types::direction;
 use plank_testkit::blocks_cases::{
     border_chunks, canon, current_chunks, is_noise, light_before_blocks, pos_text, state_name,
@@ -313,8 +314,6 @@ enum Expect {
     Is(&'static str),
     /// A value containing this text.
     Has(&'static str),
-    /// A value not containing this text.
-    Lacks(&'static str),
 }
 
 impl Expect {
@@ -322,7 +321,6 @@ impl Expect {
         match self {
             Self::Is(expected) => value == expected,
             Self::Has(part) => value.contains(part),
-            Self::Lacks(part) => !value.contains(part),
         }
     }
 }
@@ -579,7 +577,12 @@ impl<'a> Script<'a> {
             let blocks = if view.blocks.is_empty() {
                 NOTHING.to_owned()
             } else {
-                view.blocks.join(" | ")
+                // The chest lid's animation event repeats every tick it stays open, so how
+                // many fit before the menu closes is a tick race: a run of one block event
+                // counts once (its kind and position still count).
+                let mut blocks = view.blocks;
+                blocks.dedup_by(|a, b| a == b && a.starts_with("block_event "));
+                blocks.join(" | ")
             };
             self.report.put(format!("{label} @{name}"), blocks);
             if !view.menus.is_empty() {
@@ -603,18 +606,39 @@ impl<'a> Script<'a> {
     /// `who` uses its main-hand item on the centre of `face` of `pos`, recorded as `label`.
     async fn place(&mut self, label: &str, who: Who, pos: BlockPos, face: u8) {
         let marks = self.marks();
-        self.player(who).place_against(pos, face).await.unwrap();
+        let sequence = self.player(who).place_against(pos, face).await.unwrap();
+        self.wait_ack(who, sequence).await;
         self.end(label, marks).await;
     }
 
     /// Alpha uses its main-hand item on `face` of `pos` at `cursor`, recorded as `label`.
     async fn use_on(&mut self, label: &str, pos: BlockPos, face: u8, cursor: [f32; 3]) {
         let marks = self.marks();
-        self.a()
+        let sequence = self
+            .a()
             .use_item_on(InteractionHand::MainHand, pos, face, cursor)
             .await
             .unwrap();
+        self.wait_ack(Who::Alpha, sequence).await;
         self.end(label, marks).await;
+    }
+
+    /// Waits for the server's `block_changed_ack` of `sequence`: `who`'s use is handled on the
+    /// next tick, and a loaded server can take longer than the quiet window to get there (the
+    /// action would then be recorded empty on one side).
+    async fn wait_ack(&mut self, who: Who, sequence: i32) {
+        self.player(who)
+            .pump_until(Duration::from_secs(30), &mut |t| {
+                t.packets.iter().any(|p| {
+                    p.id == cb::BLOCK_CHANGED_ACK
+                        && matches!(
+                            decode_exact::<BlockChangedAck>(&p.body),
+                            Ok(ack) if ack.sequence.0 == sequence
+                        )
+                })
+            })
+            .await
+            .unwrap();
     }
 
     /// `who` starts digging `pos` (creative and insta-mine break on this alone).
@@ -862,8 +886,8 @@ async fn blocks_script(server: &Server) -> Report {
     .await;
     s.setup(&["kill @e[type=minecraft:experience_orb]".to_owned()])
         .await;
-    // Haste V doubles the speed on Paper (75 ticks, STOP accepted from 2.63 s); Plank has no
-    // effects, so its STOP at 3.0 s (progress 0.4) waits for the delayed destroy at 7.5 s.
+    // Haste V doubles the speed on both servers (75 ticks, STOP accepted from 2.63 s), so the
+    // STOP at 3.0 s is accepted and breaks the stone right away on Paper and Plank alike.
     s.setup(&["effect give Alpha minecraft:haste 60 4 true".to_owned()])
         .await;
     s.a().set_carried_item(0).await.unwrap();
@@ -1686,21 +1710,6 @@ const KNOWN_BLOCKS: &[Known] = &[
              entity_event e1 20 | destruction Alpha (7, -60, 5) cleared | level_event 2001",
         ),
         why: "the silverfish spawn reaches the observer before the break's world-event packets",
-    },
-    // ---- Status effects (design §5) -----------------------------------------------------------
-    Known {
-        label: "survival stone by hand with Haste V, STOP at 3.0 s @Alpha",
-        paper: Expect::Has("(8, -60, 5) air | ack"),
-        plank: Expect::Lacks("(8, -60, 5) air | ack"),
-        why: "Plank has no status effects: without Haste the STOP at 3.0 s (progress 0.4) is \
-              only acknowledged and the stone breaks as the delayed destroy at 7.5 s",
-    },
-    Known {
-        label: "survival stone by hand with Haste V, STOP at 3.0 s @Bravo",
-        paper: Expect::Has("(8, -60, 5) cleared"),
-        plank: Expect::Lacks("cleared"),
-        why: "as above: an accepted STOP clears the crack overlay for the others, a delayed \
-              destroy does not (as in Paper's own delayed destroy)",
     },
     // ---- Seeded loot chest drops ---------------------------------------------------------------
     Known {

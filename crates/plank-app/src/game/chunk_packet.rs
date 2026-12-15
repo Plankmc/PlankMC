@@ -68,7 +68,10 @@ pub fn encode_chunk(chunk: &Chunk) -> Result<LevelChunkWithLight, EncodeError> {
 /// Pending entities (`keepPacked` or an unknown type, R17) are never sent.
 ///
 /// Each entry is the packed column, the absolute Y, the type id and the update tag; an empty
-/// tag is an empty optional, a single `0x00`. Like Paper (`Paper.excessiveTELimit`), past the
+/// tag is an empty optional, a single `0x00` (the 26.3 jar's `BlockEntityInfo` tag is an
+/// `Optional<CompoundTag>` read and written by `ByteBufCodecs.OPTIONAL_COMPOUND_TAG`, and
+/// Paper 26.3-259 sends the same `00` byte for a chest or furnace without an update tag; see
+/// `docs/research/packet-oracle-runs.md`). Like Paper (`Paper.excessiveTELimit`), past the
 /// [`BLOCK_ENTITY_LIMIT`]th block entity of a chunk those whose type has an update packet are
 /// left out and sent after the chunk packet ([`excess_block_entities`]); the others stay.
 fn block_entities(chunk: &Chunk) -> Vec<ChunkBlockEntity> {
@@ -98,11 +101,7 @@ fn block_entities(chunk: &Chunk) -> Vec<ChunkBlockEntity> {
                 packed_xz: pos.packed_xz(),
                 y,
                 kind: VarInt(kind),
-                // A block entity's tag is always a compound: an empty one is `0A 00 00`,
-                // never the single TAG_End byte of `Nbt(None)` (the client rejects that).
-                data: Nbt(Some(Tag::Compound(
-                    update_tag(entity.kind, state, &entity.nbt).unwrap_or_default(),
-                ))),
+                data: Nbt(update_tag(entity.kind, state, &entity.nbt).map(Tag::Compound)),
             })
         })
         .collect()
@@ -447,10 +446,7 @@ mod tests {
         assert_eq!(chest.packed_xz, 0xF0); // x 15, z 0
         assert_eq!(chest.y, -64);
         assert_eq!(chest.kind.0, 1);
-        assert_eq!(
-            chest.data,
-            Nbt(Some(Tag::Compound(plank_nbt::Compound::new())))
-        );
+        assert_eq!(chest.data, Nbt(None));
         let sign = &entities[1];
         assert_eq!(sign.packed_xz, 0x39); // x 3, z 9
         assert_eq!(sign.y, 70);
@@ -469,12 +465,18 @@ mod tests {
         let mut bytes = Vec::new();
         packet.chunk.block_entities.encode(&mut bytes).unwrap();
         // VarInt count, then the chest: packed xz, i16 Y (big-endian), VarInt type, and an
-        // empty compound tag (network form: `0A 00`), never a bare TAG_End.
-        assert_eq!(&bytes[..7], &[2, 0xF0, 0xFF, 0xC0, 1, 0x0A, 0x00]);
+        // empty tag as a single TAG_End byte (`Nbt(None)`). Evidence: the 26.3 jar's
+        // `ClientboundLevelChunkPacketData$BlockEntityInfo` carries `Optional<CompoundTag>`
+        // through `ByteBufCodecs.OPTIONAL_COMPOUND_TAG` and `create` maps an empty update tag
+        // to `Optional.empty()`; a live Paper 26.3-259 chunk with a chest and a furnace sends
+        // entries `33 ff c4 01 00` and `53 ff c4 00 00` (tag `00`); the oracle decodes and
+        // re-encodes this frame with no errors or warnings. See
+        // `docs/research/packet-oracle-runs.md`, "Empty block-entity update tag".
+        assert_eq!(&bytes[..6], &[2, 0xF0, 0xFF, 0xC0, 1, 0x00]);
         // The sign: packed xz, Y 70, type 7, then a nameless compound root.
-        assert_eq!(&bytes[7..12], &[0x39, 0x00, 70, 7, 0x0A]);
-        let (tag, used) = plank_nbt::from_network_bytes(&bytes[11..]).unwrap();
-        assert_eq!(11 + used, bytes.len());
+        assert_eq!(&bytes[6..11], &[0x39, 0x00, 70, 7, 0x0A]);
+        let (tag, used) = plank_nbt::from_network_bytes(&bytes[10..]).unwrap();
+        assert_eq!(10 + used, bytes.len());
         assert_eq!(Nbt(tag), packet.chunk.block_entities[1].data);
 
         let mut empty = Vec::new();
@@ -502,12 +504,7 @@ mod tests {
                 .unwrap();
             chunk.set_block(2, 10, 2, state);
             let entities = encode_chunk(&chunk).unwrap().chunk.block_entities;
-            // The tag is always a compound; it is empty when the block entity has no update.
-            let tag = match &entities[0].data.0 {
-                Some(Tag::Compound(tag)) => tag,
-                other => panic!("{value}: expected a compound, got {other:?}"),
-            };
-            assert_eq!(!tag.is_empty(), expected, "{value}");
+            assert_eq!(entities[0].data.0.is_some(), expected, "{value}");
         }
     }
 

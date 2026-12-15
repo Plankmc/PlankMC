@@ -164,8 +164,9 @@ fn creaking_line(l: &str) -> Option<String> {
         return Some(mask(l, " at (", ")"));
     }
     if l.starts_with("entity_data ") {
-        // Plank resends the creaking's full health (the TK default pin), sends no death
-        // health and does not sync the mob flags (left-handed); Paper sends those.
+        // Plank resends the creaking's full health (the TK default pin) and sends no death
+        // health; the mob flags (left-handed) are synced but their 5 % roll uses each
+        // server's own random, so flag-15 lines stay pinned.
         let l = l.replace("9=1f, ", "").replace(", 9=1f", "");
         if l.contains("15=") || l.ends_with("[9=1f]") || l.ends_with("[9=0f]") {
             return None;
