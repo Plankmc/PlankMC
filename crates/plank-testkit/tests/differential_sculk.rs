@@ -56,9 +56,9 @@ fn sculk_line(l: &str) -> Option<String> {
         return Some(mask(l, " at (", ")"));
     }
     if l.starts_with("entity_data ") {
-        // Plank does not sync the mob flags (left-handed; Paper draws a mob left-handed 5% of
-        // the time, Mob.finalizeSpawn): the flags entry is dropped, the rest of the metadata
-        // still counts.
+        // The mob flags (left-handed) are synced, but their 5 % roll draws from each server's
+        // own level random (`Mob.finalizeSpawn`), so the warden's flag can differ between the
+        // two runs: the flags entry is dropped, the rest of the metadata still counts.
         let masked = mask(l, " at (", ")");
         let Some((head, tail)) = masked.split_once('[') else {
             return Some(masked);
