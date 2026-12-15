@@ -337,11 +337,17 @@ async fn creaking_body(lab: &mut Lab<'_>) -> Result<()> {
         Style::QUIET,
         &creaking_line,
     );
+    lab.require_lines(from, "the heart spawning a creaking", |l| {
+        l.starts_with("add_entity") && l.contains("creaking")
+    })?;
 
     let from = lab.s.records().len();
     lab.cmd("setblock 4 -59 2 minecraft:air").await?;
     lab.s.run_ticks("torn down", 60).await?;
     lab.window("heart removed", from, Style::QUIET, &creaking_line);
+    lab.require_lines(from, "the creaking torn down with its heart", |l| {
+        l.starts_with("remove ")
+    })?;
     Ok(())
 }
 

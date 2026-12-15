@@ -235,6 +235,9 @@ async fn shrieker_body(lab: &mut Lab<'_>) -> Result<()> {
     // The warden digs out at warning 4 (its emerge takes 134 ticks).
     lab.s.run_ticks("warden", 160).await?;
     lab.window("shrieks and the warden", from, Style::QUIET, &shrieker_line);
+    lab.require_lines(from, "the warden emerging", |l| {
+        l.starts_with("add_entity") && l.contains("warden")
+    })?;
     Ok(())
 }
 

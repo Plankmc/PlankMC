@@ -209,6 +209,9 @@ async fn hive_body(lab: &mut Lab<'_>) -> Result<()> {
         }
         sound_shape(l).or_else(|| Some(pin_animal_line(l)))
     });
+    lab.require_lines(from, "the shears emptying the hive", |l| {
+        l.starts_with("block_update")
+    })?;
 
     // A glass bottle on another full hive: a honey bottle.
     lab.cmds(&[
@@ -231,6 +234,9 @@ async fn hive_body(lab: &mut Lab<'_>) -> Result<()> {
         }
         sound_shape(l).or_else(|| Some(pin_animal_line(l)))
     });
+    lab.require_lines(from, "the bottle emptying the hive", |l| {
+        l.starts_with("block_update")
+    })?;
     Ok(())
 }
 
@@ -328,6 +334,9 @@ async fn golem_body(lab: &mut Lab<'_>) -> Result<()> {
         }
         sound_shape(l).or_else(|| Some(pin_animal_line(l)))
     });
+    lab.require_lines(from, "the iron golem spawning", |l| {
+        l.starts_with("add_entity") && l.contains("iron_golem")
+    })?;
     lab.cmd("kill @e[type=minecraft:iron_golem]").await?;
     lab.steps("clear", 22).await?;
 
@@ -346,6 +355,9 @@ async fn golem_body(lab: &mut Lab<'_>) -> Result<()> {
         }
         sound_shape(l).or_else(|| Some(pin_animal_line(l)))
     });
+    lab.require_lines(from, "the snow golem spawning", |l| {
+        l.starts_with("add_entity") && l.contains("snow_golem")
+    })?;
     lab.cmd("kill @e[type=minecraft:snow_golem]").await?;
     lab.steps("clear", 22).await?;
 
@@ -363,6 +375,9 @@ async fn golem_body(lab: &mut Lab<'_>) -> Result<()> {
         }
         sound_shape(l).or_else(|| Some(pin_animal_line(l)))
     });
+    lab.require_lines(from, "the copper golem spawning", |l| {
+        l.starts_with("add_entity") && l.contains("copper_golem")
+    })?;
     Ok(())
 }
 
@@ -398,6 +413,7 @@ async fn snow_body(lab: &mut Lab<'_>) -> Result<()> {
     let snow = (from..lab.s.records().len())
         .flat_map(|index| lab.record_lines(index, Style::QUIET))
         .any(|l| l.starts_with("block_update") && l.contains("snow"));
+    anyhow::ensure!(snow, "the snow golem left no snow layer in 200 ticks");
     lab.out.push(format!("snow appeared {snow}"));
     Ok(())
 }
