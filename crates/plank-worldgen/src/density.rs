@@ -2356,4 +2356,141 @@ mod aquifer_reference {
             }
         }
     }
+
+    /// Hashes the substance sequence of one chunk in fill order (`z`, `x`, `y` from the top
+    /// down), optionally clearing the candidate descriptors before every block so each block
+    /// rebuilds them: the cached and the uncached search must agree.
+    fn substance_hash_fill_order(
+        settings_id: &str,
+        dimension_id: &str,
+        seed: i64,
+        chunk: (i32, i32),
+        clear_search: bool,
+    ) -> (u64, usize) {
+        let settings = DensityCompiler::new(seed)
+            .compile_settings(settings_id)
+            .unwrap();
+        let dimension = dimension_type(dimension_id).unwrap();
+        let pos = ChunkPos::new(chunk.0, chunk.1);
+        let volume = settings
+            .chunk_volume(pos, dimension.min_y, dimension.height)
+            .unwrap();
+        let noise = ChunkNoise::new(&settings, volume, DensityContext::EMPTY);
+        let densities = noise.sample_volume(&settings.router.final_density, &volume);
+        let mut hash = 0xcbf2_9ce4_8422_2325u64;
+        let mut count = 0usize;
+        for z in 0..volume.size_z() {
+            for x in 0..volume.size_x() {
+                for index in (0..volume.size_y()).rev() {
+                    if clear_search && let Some(aquifer) = noise.aquifer.borrow_mut().as_mut() {
+                        aquifer.search = AnchorCandidates::NONE;
+                    }
+                    let (fluid, schedule) = noise.compute_substance(
+                        DensityPos::new(
+                            volume.block_x(x),
+                            volume.block_y(index),
+                            volume.block_z(z),
+                        ),
+                        densities[volume.index(x, index, z)],
+                    );
+                    mix(&mut hash, encode_fluid(fluid));
+                    mix(&mut hash, u64::from(schedule));
+                    count += 1;
+                }
+            }
+        }
+        (hash, count)
+    }
+
+    #[test]
+    fn fill_order_search_reuse_matches_the_uncached_search() {
+        plank_mojang::testing::install_templates().expect("official server jar");
+        for (settings, dimension, seed, chunk) in [
+            ("minecraft:overworld", "minecraft:overworld", 0, (0, 0)),
+            (
+                "minecraft:overworld",
+                "minecraft:overworld",
+                1_234_567,
+                (-3, -2),
+            ),
+            ("minecraft:amplified", "minecraft:overworld", -42, (2, 1)),
+        ] {
+            let cached = substance_hash_fill_order(settings, dimension, seed, chunk, false);
+            let uncached = substance_hash_fill_order(settings, dimension, seed, chunk, true);
+            assert_eq!(cached, uncached, "{settings} seed {seed} chunk {chunk:?}");
+        }
+    }
+
+    #[test]
+    fn integer_similarity_bounds_match_the_f64_tests() {
+        for gap in 0..200 {
+            let first = 7;
+            let second = first + gap;
+            assert_eq!(
+                similarity(first, second) <= 0.0,
+                gap >= 25,
+                "sign at gap {gap}"
+            );
+            assert_eq!(
+                similarity(first, second) >= FLOWING_UPDATE_SIMILARITY,
+                gap <= 44,
+                "flowing at gap {gap}"
+            );
+        }
+    }
+
+    #[test]
+    fn two_pass_nearest_matches_the_four_slot_walk() {
+        let mut state = 0x9e37_79b9_7f4a_7c15u64;
+        let mut next = move || {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            state
+        };
+        for round in 0..4000 {
+            let mut cells = [AnchorCell {
+                cell: 0,
+                location_y: 0,
+                distance_xz: 0,
+            }; 12];
+            for (index, cell) in cells.iter_mut().enumerate() {
+                cell.cell = index;
+                // Small ranges, so equal distances and equal cells are common.
+                cell.location_y = i32::try_from(next() % 40).unwrap() - 20;
+                cell.distance_xz = i32::try_from(next() % 30).unwrap();
+            }
+            let y = i32::try_from(next() % 60).unwrap() - 30;
+            let candidates = AnchorCandidates {
+                anchor: (0, 0, 0),
+                x: 0,
+                z: 0,
+                cells,
+            };
+            let (first, second) = candidates.nearest_two(y);
+            let (third, fourth) = candidates.next_two(y, first.1, second.1);
+
+            let mut nearest = [(i32::MAX, 0usize); 4];
+            for candidate in &candidates.cells {
+                let dy = candidate.location_y - y;
+                let distance = candidate.distance_xz + dy * dy;
+                if distance <= nearest[0].0 {
+                    nearest[3] = nearest[2];
+                    nearest[2] = nearest[1];
+                    nearest[1] = nearest[0];
+                    nearest[0] = (distance, candidate.cell);
+                } else if distance <= nearest[1].0 {
+                    nearest[3] = nearest[2];
+                    nearest[2] = nearest[1];
+                    nearest[1] = (distance, candidate.cell);
+                } else if distance <= nearest[2].0 {
+                    nearest[3] = nearest[2];
+                    nearest[2] = (distance, candidate.cell);
+                } else if distance <= nearest[3].0 {
+                    nearest[3] = (distance, candidate.cell);
+                }
+            }
+            assert_eq!([first, second, third, fourth], nearest, "round {round}");
+        }
+    }
 }
