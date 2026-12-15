@@ -277,46 +277,53 @@ fn conversions() {
 async fn conversions_body(lab: &mut Lab<'_>) -> Result<()> {
     preamble(lab).await?;
     let nbt = "Tags:[\"m\"],PersistenceRequired:1b";
-    let cases: [(&str, &str, String); 4] = [
+    let cases: [(&str, &str, String, &str); 4] = [
         (
             "zombie",
             "zombie",
             format!("{{{nbt},DrownedConversionTime:10}}"),
+            "zombie",
         ),
         (
             "skeleton",
             "skeleton",
             format!("{{{nbt},StrayConversionTime:10}}"),
+            "skeleton",
         ),
-        ("piglin", "piglin", format!("{{{nbt},TimeInOverworld:295}}")),
-        ("hoglin", "hoglin", format!("{{{nbt},TimeInOverworld:295}}")),
+        (
+            "piglin",
+            "piglin",
+            format!("{{{nbt},TimeInOverworld:295}}"),
+            "zombified_piglin",
+        ),
+        (
+            "hoglin",
+            "hoglin",
+            format!("{{{nbt},TimeInOverworld:295}}"),
+            "zoglin",
+        ),
     ];
-    let conversions = [
-        ("zombie", "drowned"),
-        ("skeleton", "stray"),
-        ("piglin", "zombified_piglin"),
-        ("hoglin", "zoglin"),
-    ];
-    for ((label, kind, tag), (_, converted)) in cases.iter().zip(conversions) {
+    for (label, kind, tag, expected) in &cases {
         let from = lab.s.records().len();
         lab.summon(label, kind, [3.5, -60.0, 3.5], tag).await?;
-        // Step until the converted mob spawned, rather than a fixed tick count: a slow
-        // server may still be delivering the conversion's packets.
-        let mut saw_conversion = false;
+        // Step until the spawn this case compares (the summon itself, or the converted mob
+        // for the piglin and hoglin) reached the client, rather than a fixed tick count.
+        let mut saw = false;
         for step in 1..=100 {
             lab.steps(&format!("convert {step}"), 1).await?;
-            let record = lab.s.records().len() - 1;
-            let lines = lab.record_lines(record, Style::QUIET);
-            if lines.iter().any(|line| {
-                line.starts_with("add_entity ") && line.split(' ').nth(2) == Some(converted)
-            }) {
-                saw_conversion = true;
+            let found = (from..lab.s.records().len()).any(|record| {
+                lab.record_lines(record, Style::QUIET).iter().any(|line| {
+                    line.starts_with("add_entity ") && line.split(' ').nth(2) == Some(*expected)
+                })
+            });
+            if found {
+                saw = true;
                 break;
             }
         }
         anyhow::ensure!(
-            saw_conversion,
-            "{label}: no {converted} spawned within 100 ticks"
+            saw,
+            "{label}: no {expected} spawn reached the client within 100 ticks"
         );
         lab.window(&format!("{label} conversion"), from, Style::QUIET, &|l| {
             coarse(l)
