@@ -79,7 +79,7 @@ Items marked v1.x there are the post-v1.0 backlog; the main ones are listed here
 
 - Survival gaps a player notices: a trial spawner's mobs get no equipment from
   its equipment tables, its ominous item spawners are not dispensed and an explicitly given
-  default stays in its saved data; a sleeping player's sleep timer is not saved;
+  default stays in its saved data;
   exploration maps need structure locating; dispensers do not equip mobs or
   players; projectiles do not handle sleeping owners. Sleeping and the night skip
   (with the full stand-up search and the villager kicked out of a taken bed), name

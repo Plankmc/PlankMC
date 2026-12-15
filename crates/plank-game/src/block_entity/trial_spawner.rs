@@ -77,8 +77,7 @@
 //! # Known gaps
 //!
 //! Ominous item spawners are not dispensed yet; equipment tables are kept but not applied;
-//! the display entity's constructor draws are not made; the line of sight uses collision
-//! shapes where vanilla uses visual shapes (glass blocks it).
+//! the display entity's constructor draws are not made.
 
 use std::sync::OnceLock;
 
@@ -976,10 +975,9 @@ fn center(pos: BlockPos) -> Vec3 {
 }
 
 /// `inLineOfSight`: the segment from `from` to the centre of `pos` hits nothing, or hits the
-/// block at `pos` first.
+/// block at `pos` first (the visual shapes, as `ClipContext.Block.VISUAL`).
 fn in_line_of_sight(world: &dyn BlockWorld, pos: BlockPos, from: Vec3) -> bool {
-    crate::interaction::clip::clip_collider(world, from, center(pos), false)
-        .is_none_or(|hit| hit.pos == pos)
+    crate::interaction::clip::clip_visual(world, from, center(pos)).is_none_or(|hit| hit.pos == pos)
 }
 
 /// `PlayerDetector.NO_CREATIVE_PLAYERS`: the UUIDs of the survival and adventure players
