@@ -61,7 +61,8 @@ fn spawn_shape(l: &str) -> Option<String> {
 #[test]
 #[ignore = "Docker: a throwaway Paper beside an in-process Plank"]
 fn hatching() {
-    // Random ticks on for the turtle egg (night makes its hatch chance 1).
+    // Random ticks on for the turtle egg, in the night window where the timeline raises its
+    // hatch chance to 1 (around 21500 ticks).
     differential_with(
         &setup().with_random_tick_speed(4096),
         "animals_hatching",
@@ -74,7 +75,7 @@ async fn hatching_body(lab: &mut Lab<'_>) -> Result<()> {
     lab.cmds(&[
         "gamemode creative Alpha",
         "tp Alpha 0.5 -60 0.5 0 0",
-        "time set 18000",
+        "time set 21500",
         "difficulty normal",
         "gamerule advance_time false",
         // Sand under the egg, the egg at its last stage with two eggs.
@@ -83,7 +84,21 @@ async fn hatching_body(lab: &mut Lab<'_>) -> Result<()> {
     ])
     .await?;
     let from = lab.s.records().len();
-    lab.steps("turtle", 3).await?;
+    // Random ticks select the egg by chance: step until a turtle spawned, not a fixed count.
+    let mut hatched = false;
+    for step in 1..=100 {
+        lab.steps(&format!("turtle {step}"), 1).await?;
+        let record = lab.s.records().len() - 1;
+        let lines = lab.record_lines(record, Style::QUIET);
+        if lines
+            .iter()
+            .any(|line| line.starts_with("add_entity ") && line.split(' ').nth(2) == Some("turtle"))
+        {
+            hatched = true;
+            break;
+        }
+    }
+    anyhow::ensure!(hatched, "the turtle eggs did not hatch in 100 ticks");
     lab.cmd("gamerule random_tick_speed 0").await?;
     lab.cmd("kill @e[type=minecraft:turtle]").await?;
     lab.window("turtle eggs hatch at night", from, Style::QUIET, &|l| {
@@ -112,27 +127,41 @@ async fn hatching_body(lab: &mut Lab<'_>) -> Result<()> {
         "gamerule random_tick_speed 4096",
     ])
     .await?;
-    lab.steps("schedule", 2).await?;
-    lab.cmd("gamerule random_tick_speed 0").await?;
     let positions = [
         BlockPos::new(6, -60, 2),
         BlockPos::new(8, -60, 2),
         BlockPos::new(10, -60, 2),
     ];
-    let records = lab.s.saved(&chunks_of(&positions)).await?;
-    let mut rows: Vec<String> = saved_tick_entries(&records, "block_ticks")
-        .iter()
-        .filter(|t| positions.contains(&t.pos))
-        .map(|t| {
-            format!(
-                "{} {:?} priority {} delay positive {}",
-                t.id,
-                t.pos,
-                t.priority,
-                t.delay > 0
-            )
-        })
-        .collect();
+    // The sniffer egg and frogspawn schedule on placement; the waterlogged dried ghast needs a
+    // random tick. Step until all three scheduled ticks are saved instead of a fixed count.
+    let mut rows = Vec::new();
+    for step in 1..=60 {
+        lab.steps(&format!("schedule {step}"), 1).await?;
+        let records = lab.s.saved(&chunks_of(&positions)).await?;
+        rows = saved_tick_entries(&records, "block_ticks")
+            .iter()
+            .filter(|t| positions.contains(&t.pos))
+            .map(|t| {
+                format!(
+                    "{} {:?} priority {} delay positive {}",
+                    t.id,
+                    t.pos,
+                    t.priority,
+                    t.delay > 0
+                )
+            })
+            .collect();
+        if rows.len() == positions.len() {
+            break;
+        }
+    }
+    anyhow::ensure!(
+        rows.len() == positions.len(),
+        "saved {} of {} hatch ticks within 60 ticks",
+        rows.len(),
+        positions.len()
+    );
+    lab.cmd("gamerule random_tick_speed 0").await?;
     rows.sort();
     lab.out
         .push("## scheduled hatch ticks (delay masked)".to_owned());
@@ -155,7 +184,7 @@ async fn hive_body(lab: &mut Lab<'_>) -> Result<()> {
     lab.cmds(&[
         "gamemode creative Alpha",
         "tp Alpha 0.5 -60 0.5 0 0",
-        "time set 18000",
+        "time set 21500",
         "difficulty normal",
     ])
     .await?;
@@ -276,7 +305,7 @@ async fn golem_body(lab: &mut Lab<'_>) -> Result<()> {
     lab.cmds(&[
         "gamemode creative Alpha",
         "tp Alpha 0.5 -60 0.5 0 0",
-        "time set 18000",
+        "time set 21500",
         "difficulty normal",
     ])
     .await?;
@@ -352,7 +381,7 @@ async fn snow_body(lab: &mut Lab<'_>) -> Result<()> {
     lab.cmds(&[
         "gamemode creative Alpha",
         "tp Alpha 0.5 -60 0.5 0 0",
-        "time set 18000",
+        "time set 21500",
         "difficulty normal",
     ])
     .await?;

@@ -56,7 +56,39 @@ scenarios in one sandbox and the oracle decoded their frames too:
 
 The combined tap has 52 clientbound ids and the oracle reported 0 decode errors (9 re-encode
 warnings). None of the ids is new for the coverage table. The full mobs and spawning scenarios
-are statistical and are meant for the sharded world lab (`shard.sh`), not one sandbox.
+are statistical and are meant for the sharded world lab, not one sandbox.
+
+## Empty block-entity update tag
+
+How a `level_chunk_with_light` block entity with no update tag is encoded: the bare `TAG_End`
+byte (`Nbt(None)`, `00`) or an empty compound (network form `0A 00`). All three checks agree on
+`00`:
+
+- **26.3 jar codec.** `javap` shows `ClientboundLevelChunkPacketData$BlockEntityInfo` stores
+  its tag as `java.util.Optional<CompoundTag>`. Its `STREAM_CODEC` uses
+  `ByteBufCodecs.OPTIONAL_COMPOUND_TAG` (not the non-null `TRUSTED_COMPOUND_TAG` used by
+  `ClientboundBlockEntityDataPacket`), and its factory maps an empty update tag from the block
+  entity to `Optional.empty()`. On the wire the absent optional is the single `00` byte; the
+  codec also accepts an empty compound as the present-empty optional (`0A 00`).
+- **Oracle.** Frames from `encode_chunk` for a chunk (10, 10) with a chest at local (15, -64, 0)
+  were decoded with `cargo xtask packet-oracle --reencode`. The `TAG_End` frame
+  (`block_entities = 01 f0 ff c0 01 00`) decoded with 0 errors, 0 trailing bytes and 0 re-encode
+  warnings; the empty-compound frame (`01 f0 ff c0 01 0a 00`) also decoded with 0 errors and 0
+  warnings. Both decoded chunks re-encode byte-identically to their originals. The earlier
+  oracle rejection in `c6ef605a` was the `block_entity_data` packet: its non-null compound codec
+  rejects `00` with `Expected non-null compound tag`, while `0A 00` decodes cleanly.
+- **Paper 26.3-259 bytes.** A throwaway Paper capture (chunk (0, 0) after `setblock 3 -60 3
+  minecraft:chest` and `setblock 5 -60 3 minecraft:furnace`) sends the block-entity list
+  `02 33 ff c4 01 00 53 ff c4 00 00`. The chest entry is `33 ff c4 01 00` (packed xz `0x33`,
+  y `-60`, type `1`, tag `00`) and the furnace entry is `53 ff c4 00 00` (packed xz `0x53`,
+  y `-60`, type `0`, tag `00`). The committed Paper fixture
+  `tests/fixtures/26.3/block_entities/probe_be.update_tags.json` shows the same `00` for its
+  chest and decorated-pot entries.
+
+Decision: chunk block entities without an update tag carry the single `TAG_End` byte `00`
+(26bfa9fd); `block_entity_data` packets keep a compound (`0A 00` when empty). The corpus covers
+both chunk forms (all types with `TAG_End`, one entry with an empty compound, one with
+content), and `block_entity_data` only with compounds.
 
 ## Docker test failures in these runs
 

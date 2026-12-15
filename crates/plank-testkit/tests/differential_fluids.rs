@@ -70,8 +70,8 @@ use anyhow::{Result, bail};
 use plank_nbt::Tag;
 use plank_protocol::ids_26_3::play::clientbound as cb;
 use plank_protocol::packets::play::{
-    AddEntity, EntityDataValue, InteractionHand, PlayerInput, SetEntityData, debug_subscription,
-    input_flags,
+    AddEntity, BlockChangedAck, EntityDataValue, InteractionHand, PlayerInput, SetEntityData,
+    debug_subscription, input_flags,
 };
 use plank_protocol::{State, decode_exact};
 use plank_testkit::blocks_cases::{canon, step_view};
@@ -1442,8 +1442,20 @@ async fn use_bucket(
     };
     let (yaw, pitch) = aim([x, y + eyes, z], station.target);
     let marks = s.begin();
-    s.session(ALPHA)?
+    let sequence = s
+        .session(ALPHA)?
         .use_item(InteractionHand::MainHand, yaw, pitch)
+        .await?;
+    // The server handles the use on its next tick and acknowledges its sequence: wait for the
+    // acknowledgement (the observed condition) so a loaded server, whose tick can take longer
+    // than the quiet window, is not cut off before it answers.
+    s.session(ALPHA)?
+        .pump_until(Duration::from_secs(30), &mut |t| {
+            t.packets.iter().any(|p| {
+                p.id == cb::BLOCK_CHANGED_ACK
+                    && matches!(decode_exact::<BlockChangedAck>(&p.body), Ok(ack) if ack.sequence.0 == sequence)
+            })
+        })
         .await?;
     s.end(label, &marks).await?;
     Ok(())

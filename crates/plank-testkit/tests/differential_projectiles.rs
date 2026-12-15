@@ -101,12 +101,14 @@ use std::pin::Pin;
 use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, bail};
+use plank_protocol::ids::play::clientbound as cb;
 use plank_protocol::packets::play::{
-    ClickType, ClientTickEnd, InteractionHand, MovePlayerPos, MovePlayerRot, PlayerActionKind,
-    PlayerCommand, move_flags, player_command_action,
+    AddEntity, ClickType, ClientTickEnd, InteractionHand, MovePlayerPos, MovePlayerRot,
+    PlayerActionKind, PlayerCommand, move_flags, player_command_action,
 };
 use plank_protocol::types::VarInt;
-use plank_testkit::client::Session;
+use plank_protocol::{State, decode_exact};
+use plank_testkit::client::{Captured, Session};
 use plank_testkit::combat_cases::{KnownCombat, compare_combat};
 use plank_testkit::interaction::Click;
 use plank_testkit::inventory_cases::{
@@ -2777,6 +2779,49 @@ async fn pearl_lines(s: &mut TickScript<'_>) -> Result<Vec<String>> {
         .collect())
 }
 
+/// The entity type id of `minecraft:ender_pearl`.
+fn pearl_type() -> i32 {
+    plank_data::entities::entity_type_id("minecraft:ender_pearl")
+        .map(i32::from)
+        .expect("the ender pearl entity type")
+}
+
+/// Whether `packet` spawns a pearl.
+fn is_pearl_spawn(packet: &Captured) -> bool {
+    packet.state == State::Play
+        && packet.id == cb::ADD_ENTITY
+        && decode_exact::<AddEntity>(&packet.body)
+            .is_ok_and(|add| add.entity_type.0 == pearl_type())
+}
+
+/// Pumps `session` until `done` holds or 30 s pass.
+async fn pump_session_until(
+    session: &mut Session,
+    what: &str,
+    mut done: impl FnMut(&Session) -> bool,
+) -> Result<()> {
+    let deadline = Instant::now() + Duration::from_secs(30);
+    loop {
+        if done(session) {
+            return Ok(());
+        }
+        if Instant::now() >= deadline {
+            bail!("{what}: still not observed after 30 s");
+        }
+        session.pump_for(Duration::from_millis(20)).await?;
+    }
+}
+
+/// The number of `ticking_step` packets `session` received.
+fn ticking_steps(session: &Session) -> usize {
+    session
+        .trace()
+        .packets
+        .iter()
+        .filter(|packet| packet.state == State::Play && packet.id == cb::TICKING_STEP)
+        .count()
+}
+
 async fn pearl_relog_script(server: &TickServer) -> Result<Report> {
     let mut s = start(
         server,
@@ -2785,6 +2830,7 @@ async fn pearl_relog_script(server: &TickServer) -> Result<Report> {
     )
     .await?;
     let x = wall_start(1.5, 0.99, 8);
+    let target = [x, -60.0, 0.5];
     let addr = server.addr();
     let mut delta = Session::join_op(addr, "Delta", OPERATOR_LEVEL).await?;
     build(
@@ -2797,34 +2843,89 @@ async fn pearl_relog_script(server: &TickServer) -> Result<Report> {
         ],
     )
     .await?;
-    delta.pump_for(Duration::from_millis(800)).await?;
-    s.wait(Duration::from_millis(300)).await?;
+    // The teleport arrived and was confirmed (the client answers 100 ms after receiving it).
+    pump_session_until(&mut delta, "Delta's teleport", |session| {
+        session.position().is_some_and(|pos| {
+            (pos[0] - target[0]).abs() < 1e-6
+                && (pos[1] - target[1]).abs() < 1e-6
+                && (pos[2] - target[2]).abs() < 1e-6
+        })
+    })
+    .await?;
 
     // Delta throws at the wall 11 blocks away: the pearl needs 8 ticks to get there.
     let marks = s.begin();
     delta
         .use_item(InteractionHand::MainHand, -90.0, 0.0)
         .await?;
-    delta.pump_for(Duration::from_millis(300)).await?;
+    // Alpha sees the spawned pearl: the throw reached the server.
+    let mark = marks[0];
+    pump_session_until(s.session("Alpha")?, "the thrown pearl", |session| {
+        session
+            .trace()
+            .packets
+            .get(mark..)
+            .unwrap_or_default()
+            .iter()
+            .any(is_pearl_spawn)
+    })
+    .await?;
     s.end("Delta throws", &marks).await?;
     for i in 1..=3 {
+        let before_step = ticking_steps(&delta);
         s.step(&format!("flight {i}")).await?;
-        delta.pump_for(Duration::from_millis(50)).await?;
+        pump_session_until(&mut delta, "Delta's next ticking_step", |session| {
+            ticking_steps(session) > before_step
+        })
+        .await?;
     }
     let before = pearl_lines(&mut s).await?;
 
-    // The pearl leaves with its owner and is saved in the player's file.
+    // The pearl leaves with its owner and is saved in the player's file: wait until it is
+    // gone from the level instead of a fixed sleep.
     let marks = s.begin();
     drop(delta.disconnect().await?);
-    s.wait(Duration::from_millis(1500)).await?;
+    let deadline = Instant::now() + Duration::from_secs(30);
+    loop {
+        let away = pearl_lines(&mut s).await?;
+        if away.is_empty() {
+            break;
+        }
+        if Instant::now() >= deadline {
+            bail!("the pearl did not leave the level within 30 s");
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
     s.end("Delta quits", &marks).await?;
     let away = pearl_lines(&mut s).await?;
     s.put("pearls while Delta is away", away.len().to_string());
 
-    // It comes back where it was and flies on.
+    // It comes back where it was and flies on: wait until the saved pearl is restored and
+    // Alpha has seen it spawn again.
     let marks = s.begin();
     let mut delta = Session::join_op(addr, "Delta", OPERATOR_LEVEL).await?;
-    s.wait(Duration::from_millis(1000)).await?;
+    let deadline = Instant::now() + Duration::from_secs(30);
+    loop {
+        let restored = pearl_lines(&mut s).await?;
+        if !before.is_empty() && restored == before {
+            break;
+        }
+        if Instant::now() >= deadline {
+            bail!("the pearl was not restored on rejoin within 30 s: {restored:?}");
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    let mark = marks[0];
+    pump_session_until(s.session("Alpha")?, "the restored pearl", |session| {
+        session
+            .trace()
+            .packets
+            .get(mark..)
+            .unwrap_or_default()
+            .iter()
+            .any(is_pearl_spawn)
+    })
+    .await?;
     s.end("Delta rejoins", &marks).await?;
     let after = pearl_lines(&mut s).await?;
     s.put(
@@ -2832,12 +2933,22 @@ async fn pearl_relog_script(server: &TickServer) -> Result<Report> {
         (!before.is_empty() && before == after).to_string(),
     );
     for i in 4..=11 {
+        let before_step = ticking_steps(&delta);
         s.step(&format!("flight {i}")).await?;
-        delta.pump_for(Duration::from_millis(50)).await?;
+        pump_session_until(&mut delta, "Delta's next ticking_step", |session| {
+            ticking_steps(session) > before_step
+        })
+        .await?;
     }
     let gone = pearl_lines(&mut s).await?;
     s.put("pearls after the impact", gone.len().to_string());
-    delta.pump_for(Duration::from_millis(500)).await?;
+    // The pearl's impact teleports its owner: wait for Delta's position update.
+    pump_session_until(&mut delta, "the impact teleport", |session| {
+        session
+            .position()
+            .is_some_and(|pos| (pos[0] - target[0]).abs() > 0.25)
+    })
+    .await?;
     drop(delta.disconnect().await?);
     finish(s, &throw_lines).await
 }

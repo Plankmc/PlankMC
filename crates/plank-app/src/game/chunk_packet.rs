@@ -68,7 +68,10 @@ pub fn encode_chunk(chunk: &Chunk) -> Result<LevelChunkWithLight, EncodeError> {
 /// Pending entities (`keepPacked` or an unknown type, R17) are never sent.
 ///
 /// Each entry is the packed column, the absolute Y, the type id and the update tag; an empty
-/// tag is an empty optional, a single `0x00`. Like Paper (`Paper.excessiveTELimit`), past the
+/// tag is an empty optional, a single `0x00` (the 26.3 jar's `BlockEntityInfo` tag is an
+/// `Optional<CompoundTag>` read and written by `ByteBufCodecs.OPTIONAL_COMPOUND_TAG`, and
+/// Paper 26.3-259 sends the same `00` byte for a chest or furnace without an update tag; see
+/// `docs/research/packet-oracle-runs.md`). Like Paper (`Paper.excessiveTELimit`), past the
 /// [`BLOCK_ENTITY_LIMIT`]th block entity of a chunk those whose type has an update packet are
 /// left out and sent after the chunk packet ([`excess_block_entities`]); the others stay.
 fn block_entities(chunk: &Chunk) -> Vec<ChunkBlockEntity> {
@@ -462,7 +465,13 @@ mod tests {
         let mut bytes = Vec::new();
         packet.chunk.block_entities.encode(&mut bytes).unwrap();
         // VarInt count, then the chest: packed xz, i16 Y (big-endian), VarInt type, and an
-        // empty tag as a single TAG_End byte (`Nbt(None)`).
+        // empty tag as a single TAG_End byte (`Nbt(None)`). Evidence: the 26.3 jar's
+        // `ClientboundLevelChunkPacketData$BlockEntityInfo` carries `Optional<CompoundTag>`
+        // through `ByteBufCodecs.OPTIONAL_COMPOUND_TAG` and `create` maps an empty update tag
+        // to `Optional.empty()`; a live Paper 26.3-259 chunk with a chest and a furnace sends
+        // entries `33 ff c4 01 00` and `53 ff c4 00 00` (tag `00`); the oracle decodes and
+        // re-encodes this frame with no errors or warnings. See
+        // `docs/research/packet-oracle-runs.md`, "Empty block-entity update tag".
         assert_eq!(&bytes[..6], &[2, 0xF0, 0xFF, 0xC0, 1, 0x00]);
         // The sign: packed xz, Y 70, type 7, then a nameless compound root.
         assert_eq!(&bytes[6..11], &[0x39, 0x00, 70, 7, 0x0A]);

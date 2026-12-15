@@ -582,6 +582,21 @@ impl ServerState {
         .with_raids(&mut self.world.raids)
     }
 
+    /// The players' facts alone: like [`ServerState::level_blocks`] it refreshes the rules and
+    /// the difficulty, but it builds no world snapshot (for the paths that only read the
+    /// facts).
+    pub(crate) fn player_facts(&mut self) -> Vec<PlayerFacts> {
+        self.refresh_rules();
+        self.refresh_difficulty();
+        let level = self.world.level;
+        player_snapshot(
+            &self.players,
+            &self.tracking,
+            level,
+            &self.block_changes.context.teams,
+        )
+    }
+
     /// What [`ServerState::level_blocks`] builds its world from, with the rules and the
     /// difficulty refreshed (M10b: the entity phase builds the world beside the player port,
     /// `entities::player_port`).
@@ -687,6 +702,8 @@ fn player_snapshot(
             };
             let game_mode = player.game_mode();
             let equipment = super::inventory::equipment::current_equipment(player);
+            let effects = &player.living().effects.active;
+            let omen = |name: &str| effects.get(&plank_game::living::effects::effect_id(name));
             PlayerFacts {
                 team: teams.member_id(player.name()),
                 entity_id: player.entity_id(),
@@ -726,6 +743,8 @@ fn player_snapshot(
                 uuid: player.uuid().as_u128(),
                 time_since_rest: player.time_since_rest(),
                 warden_tracker: player.warden_tracker(),
+                bad_omen: omen("minecraft:bad_omen").map(|instance| instance.amplifier),
+                trial_omen: omen("minecraft:trial_omen").map(|instance| instance.duration),
             }
         })
         .collect()

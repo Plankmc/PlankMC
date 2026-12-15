@@ -65,25 +65,37 @@
 //! spawn data counts one and sends the block again (`markUpdated`). Other changes are written
 //! quietly.
 //!
+//! # Omens
+//!
+//! Player detection also converts omens (`TrialSpawnerData.tryDetectPlayers`): a detected
+//! player's trial omen (or the last detected player's bad omen, converted into a trial omen of
+//! 18000 ticks per level) makes the spawner ominous ([`apply_ominous`]: the block state, level
+//! event 3020, the current wave discarded, the ominous config and its item spawner cooldown),
+//! exactly as `applyOminous`/`resetAfterBecomingOminous` do. The omen change itself is queued
+//! for the application, which owns the players ([`crate::world::OmenUpdate`]).
+//!
 //! # Known gaps
 //!
-//! Plank players have no omen effects yet, so no spawner becomes ominous by itself (a saved
-//! ominous block runs the ominous config); ominous item spawners are not dispensed; equipment
-//! tables are kept but not applied; the display entity's constructor draws are not made; the
-//! line of sight uses collision shapes where vanilla uses visual shapes (glass blocks it).
+//! Ominous item spawners are not dispensed yet; equipment tables are kept but not applied;
+//! the display entity's constructor draws are not made.
 
 use std::sync::OnceLock;
 
 use plank_nbt::{Compound, Tag};
 use plank_types::{BlockPos, Vec3};
 
+use plank_items::components::equippable::EquipmentSlot;
+use plank_items::{ComponentType, ComponentValue, ItemStack};
+
 use super::spawner::{
     construct, containing, custom_rules_pass, decode_potentials, explicit_pos, is_spawn_data,
     level_event, pick_weighted, random_pos, set_spawn_yaw, spawn_box_free,
 };
 use crate::blocks::families::state;
+use crate::entity::Entity;
 use crate::entity::EntityKind;
 use crate::entity::EntityRef;
+use crate::entity::RemovalReason;
 use crate::entity::mob::{placement, spawn};
 use crate::entity::types::type_id;
 use crate::hooks::SpawnReason;
@@ -91,6 +103,7 @@ use crate::loot::random::RandomSource;
 use crate::world::BlockWorld;
 use crate::world::flags::UpdateFlags;
 use crate::world::game_event::{GameEvent, GameEventContext, block_center};
+use crate::world::{OmenUpdate, PlayerFacts};
 
 /// `DEFAULT_TARGET_COOLDOWN_LENGTH`.
 pub const DEFAULT_TARGET_COOLDOWN_LENGTH: i32 = 36_000;
@@ -114,6 +127,15 @@ pub const EVENT_SPAWNED_AT_SPAWNER: i32 = 3011;
 pub const EVENT_SPAWNED_AT_MOB: i32 = 3012;
 /// Level event: a reward was ejected.
 pub const EVENT_EJECTED: i32 = 3014;
+/// Level event 3020: omen particles (data 1 at a spawner that became ominous, data 0 at a
+/// detected player's eyes).
+pub const EVENT_OMEN: i32 = 3020;
+/// `TrialSpawnerData.TRIAL_OMEN_PER_BAD_OMEN_LEVEL`: 15 minutes of trial omen per bad omen
+/// level.
+pub const TRIAL_OMEN_PER_BAD_OMEN_LEVEL: i32 = 18_000;
+/// `TrialSpawnerConfig.ticksBetweenItemSpawners`: the delay between two ominous item
+/// spawners.
+pub const TICKS_BETWEEN_ITEM_SPAWNERS: i64 = 160;
 
 /// `TrialSpawnerState`, the block's `trial_spawner_state`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -156,6 +178,42 @@ impl TrialState {
             _ => Self::Inactive,
         }
     }
+}
+
+/// The omen effect a detected player carries (`TrialSpawnerData.findPlayerWithOminousEffect`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum OminousEffect {
+    /// `minecraft:trial_omen`: the player already started an ominous trial.
+    TrialOmen,
+    /// `minecraft:bad_omen`: converted into a trial omen when the spawner sees the player.
+    BadOmen,
+}
+
+/// `TrialSpawnerData.findPlayerWithOminousEffect`: the first detected player with trial omen,
+/// else the last detected player with bad omen (the UUIDs are in detection order).
+pub fn find_ominous_player(
+    detected: &[u128],
+    players: &[PlayerFacts],
+) -> Option<(u128, OminousEffect)> {
+    let mut bad_omen = None;
+    for uuid in detected {
+        let Some(player) = players.iter().find(|player| player.uuid == *uuid) else {
+            continue;
+        };
+        if player.trial_omen.is_some() {
+            return Some((*uuid, OminousEffect::TrialOmen));
+        }
+        if player.bad_omen.is_some() {
+            bad_omen = Some(*uuid);
+        }
+    }
+    bad_omen.map(|uuid| (uuid, OminousEffect::BadOmen))
+}
+
+/// `TrialSpawnerData.transformBadOmenIntoTrialOmen`: the trial omen duration a bad omen of
+/// `amplifier` becomes, `18000 × (amplifier + 1)` ticks.
+pub fn trial_omen_duration(amplifier: i32) -> i32 {
+    TRIAL_OMEN_PER_BAD_OMEN_LEVEL * (amplifier + 1)
 }
 
 /// The reward tables (`loot_tables_to_eject` defaults).
@@ -921,10 +979,9 @@ fn center(pos: BlockPos) -> Vec3 {
 }
 
 /// `inLineOfSight`: the segment from `from` to the centre of `pos` hits nothing, or hits the
-/// block at `pos` first.
+/// block at `pos` first (the visual shapes, as `ClipContext.Block.VISUAL`).
 fn in_line_of_sight(world: &dyn BlockWorld, pos: BlockPos, from: Vec3) -> bool {
-    crate::interaction::clip::clip_collider(world, from, center(pos), false)
-        .is_none_or(|hit| hit.pos == pos)
+    crate::interaction::clip::clip_visual(world, from, center(pos)).is_none_or(|hit| hit.pos == pos)
 }
 
 /// `PlayerDetector.NO_CREATIVE_PLAYERS`: the UUIDs of the survival and adventure players
@@ -961,8 +1018,29 @@ fn try_detect_players(world: &mut dyn BlockWorld, tick: &mut Tick<'_>) {
     }
     let range = tick.spawner.config.required_player_range;
     let in_sight = detect_players(world.as_dyn(), tick.pos, range, true);
-    // No player carries an omen in Plank yet: the spawner never becomes ominous here.
-    let became_ominous = false;
+    let mut became_ominous = false;
+    if !tick.ominous && !in_sight.is_empty() {
+        let players = world.players().to_vec();
+        if let Some((uuid, kind)) = find_ominous_player(&in_sight, &players) {
+            let player = players.iter().find(|player| player.uuid == uuid);
+            if kind == OminousEffect::BadOmen {
+                let amplifier = player.and_then(|player| player.bad_omen).unwrap_or(0);
+                if let Some(player) = player {
+                    world.context().omen_updates.push(OmenUpdate {
+                        player: player.entity_id,
+                        remove_bad_omen: true,
+                        trial_omen: trial_omen_duration(amplifier),
+                    });
+                }
+            }
+            // `levelEvent(3020, BlockPos.containing(player.getEyePosition()), 0)`.
+            if let Some(player) = player {
+                level_event(world, EVENT_OMEN, containing(player.eyes), 0);
+            }
+            apply_ominous(world, tick);
+            became_ominous = true;
+        }
+    }
     if tick.state != TrialState::Cooldown || became_ominous {
         let found = if tick.spawner.data.detected_players.is_empty() {
             in_sight
@@ -981,14 +1059,271 @@ fn try_detect_players(world: &mut dyn BlockWorld, tick: &mut Tick<'_>) {
             data.next_mob_spawns_at = data
                 .next_mob_spawns_at
                 .max(tick.now + DETECT_PLAYER_SPAWN_BUFFER);
-            let event = if tick.ominous {
-                EVENT_DETECTED_OMINOUS
-            } else {
-                EVENT_DETECTED
-            };
-            let count = i32::try_from(data.detected_players.len()).unwrap_or(i32::MAX);
-            level_event(world, event, tick.pos, count);
+            // The conversion sends no detected-players event this tick (vanilla's `!hasOminous`).
+            if !became_ominous {
+                let event = if tick.ominous {
+                    EVENT_DETECTED_OMINOUS
+                } else {
+                    EVENT_DETECTED
+                };
+                let count = i32::try_from(data.detected_players.len()).unwrap_or(i32::MAX);
+                level_event(world, event, tick.pos, count);
+            }
         }
+    }
+}
+
+/// `TrialSpawner.applyOminous` and `TrialSpawnerData.resetAfterBecomingOminous`: the block
+/// becomes ominous (level event 3020 data 1), the tracked mobs are discarded with their
+/// preserved equipment, the ominous config takes over and the item spawner cooldown starts.
+fn apply_ominous(world: &mut dyn BlockWorld, tick: &mut Tick<'_>) {
+    let block = world.state(tick.pos);
+    world.set_block_default(
+        tick.pos,
+        state::with_bool(block, "ominous", true),
+        UpdateFlags::ALL,
+    );
+    level_event(world, EVENT_OMEN, tick.pos, 1);
+    tick.ominous = true;
+    let current = std::mem::take(&mut tick.spawner.data.current_mobs);
+    for uuid in current {
+        let Some(id) = world.context_ref().entities.id_of_uuid(uuid) else {
+            continue;
+        };
+        let position = world
+            .context_ref()
+            .entities
+            .get(id)
+            .map_or(tick.pos, |entity| entity.base.block_pos());
+        level_event(world, EVENT_SPAWNED_AT_MOB, position, 0);
+        drop_preserved_equipment(world, id);
+        crate::entity::remove_entity(world, id, RemovalReason::Discarded);
+    }
+    let ominous = tick.spawner.config.ominous.clone();
+    if !ominous.spawn_potentials.is_empty() {
+        tick.spawner.data.next_spawn_data = None;
+    }
+    tick.spawner.data.total_mobs_spawned = 0;
+    tick.spawner.data.current_mobs.clear();
+    tick.spawner.data.next_mob_spawns_at = tick.now + i64::from(ominous.ticks_between_spawn);
+    tick.mark_updated();
+    tick.spawner.data.cooldown_ends_at = tick.now + TICKS_BETWEEN_ITEM_SPAWNERS;
+}
+
+/// `TrialSpawnerStateData.getDispensingItems`: the ominous item table rolled with the
+/// position-seeded random (`getRandomItems(params, seed)`, so no shared sequence moves), each
+/// stack of weight its count.
+fn dispensing_items(
+    world: &mut dyn BlockWorld,
+    config: &TrialConfig,
+    pos: BlockPos,
+) -> Vec<(i32, ItemStack)> {
+    let Some(table) = reward_table(&config.items_to_drop_when_ominous) else {
+        return Vec::new();
+    };
+    let seed = world
+        .context_ref()
+        .loot_sequences
+        .world_seed()
+        .wrapping_add(low_resolution_pos(pos));
+    let mut random = crate::util::java_random::JavaRandom::new(seed);
+    let ctx = crate::loot::eval::LootContext {
+        world: world.as_dyn(),
+        pos,
+        state: 0,
+        block_entity: None,
+        tool: None,
+        entity_present: false,
+        luck: 0.0,
+    };
+    crate::loot::eval::generate(table, &ctx, &mut random)
+        .into_iter()
+        .filter(|stack| !stack.is_empty())
+        .map(|stack| (stack.count(), stack.copy_with_count(1)))
+        .collect()
+}
+
+/// `TrialSpawnerStateData.lowResolutionPosition`: the position divided by 30 (20 in y), as a
+/// packed long.
+fn low_resolution_pos(pos: BlockPos) -> i64 {
+    #[allow(
+        clippy::cast_precision_loss,
+        clippy::cast_possible_truncation,
+        reason = "Java's float division and floor"
+    )]
+    let (x, y, z) = (
+        (pos.x as f32 / 30.0).floor() as i32,
+        (pos.y as f32 / 20.0).floor() as i32,
+        (pos.z as f32 / 30.0).floor() as i32,
+    );
+    as_long(BlockPos::new(x, y, z))
+}
+
+/// `TrialSpawnerState.spawnOminousOminousItemSpawner`: while the ominous spawner is active,
+/// one weighted ominous item is drawn with the level random every tick; when the item spawner
+/// cooldown is over, it is placed above a nearby mob or player and the cooldown restarts.
+fn spawn_ominous_item_spawner(world: &mut dyn BlockWorld, tick: &mut Tick<'_>) {
+    let config = tick.config().clone();
+    let items = dispensing_items(world, &config, tick.pos);
+    let chosen = pick_weighted(&items, &mut world.context().random).unwrap_or(ItemStack::EMPTY);
+    if chosen.is_empty() {
+        return;
+    }
+    if tick.now < tick.spawner.data.cooldown_ends_at {
+        return;
+    }
+    let Some(at) = calculate_item_spawner_pos(world, tick) else {
+        return;
+    };
+    if crate::entity::ominous_item_spawner::spawn(world, at, chosen).is_none() {
+        return;
+    }
+    let pitch = {
+        let random = &mut world.context().random;
+        (random.next_float() - random.next_float()) * 0.2 + 1.0
+    };
+    play_sound_with(
+        world,
+        containing(at),
+        "minecraft:block.trial_spawner.spawn_item_begin",
+        crate::world::events::SoundSource::Blocks,
+        1.0,
+        pitch,
+    );
+    tick.spawner.data.cooldown_ends_at = tick.now + TICKS_BETWEEN_ITEM_SPAWNERS;
+}
+
+/// `TrialSpawnerState.calculatePositionToSpawnSpawner`: above a random nearby mob or player.
+fn calculate_item_spawner_pos(world: &mut dyn BlockWorld, tick: &Tick<'_>) -> Option<Vec3> {
+    let range = f64::from(tick.spawner.config.required_player_range);
+    let center = center(tick.pos);
+    let players = world.players().to_vec();
+    let nearby_players: Vec<(Vec3, f64)> = tick
+        .spawner
+        .data
+        .detected_players
+        .iter()
+        .filter_map(|uuid| players.iter().find(|player| player.uuid == *uuid))
+        .filter(|player| {
+            !player.spectator
+                && player.game_mode != plank_types::GameMode::Creative
+                && player.alive
+                && player.feet.distance_squared(center) <= range * range
+        })
+        .map(|player| (player.feet, player.bounding_box[4] - player.bounding_box[1]))
+        .collect();
+    if nearby_players.is_empty() {
+        return None;
+    }
+    let nearby_mobs: Vec<(Vec3, f64)> = tick
+        .spawner
+        .data
+        .current_mobs
+        .iter()
+        .filter_map(|uuid| {
+            world
+                .context_ref()
+                .entities
+                .iter()
+                .find(|entity| entity.base.uuid == *uuid)
+        })
+        .filter(|entity| {
+            entity.base.is_alive() && entity.base.pos.distance_squared(center) <= range * range
+        })
+        .map(|entity| (entity.base.pos, f64::from(entity.base.height)))
+        .collect();
+    let random = &mut world.context().random;
+    let eligible: &[(Vec3, f64)] = if random.next_boolean() {
+        &nearby_mobs
+    } else {
+        &nearby_players
+    };
+    let (from, height) = match eligible {
+        [] => return None,
+        [one] => *one,
+        many => {
+            let index = usize::try_from(
+                random.next_int_bounded(i32::try_from(many.len()).unwrap_or(i32::MAX)),
+            )
+            .unwrap_or(0);
+            many[index]
+        }
+    };
+    position_above(world, from, height)
+}
+
+/// `TrialSpawnerState.calculatePositionAbove`: `bbHeight + 2 + nextInt(4)` above, clipped
+/// down to the centre of the first hit block minus one, when the block below is not solid.
+fn position_above(world: &mut dyn BlockWorld, from: Vec3, bb_height: f64) -> Option<Vec3> {
+    let up = bb_height + 2.0 + f64::from(world.context().random.next_int_bounded(4));
+    let target = Vec3::new(from.x, from.y + up, from.z);
+    let hit = crate::interaction::clip::clip_visual(world.as_dyn(), from, target)?;
+    let down = Vec3::new(
+        f64::from(hit.pos.x) + 0.5,
+        f64::from(hit.pos.y) - 0.5,
+        f64::from(hit.pos.z) + 0.5,
+    );
+    let below = containing(down);
+    let state = world.state(below);
+    let shape = crate::entity::physics::shapes::collision_shape_for(
+        world.as_dyn(),
+        state,
+        below,
+        &crate::entity::physics::shapes::CollisionContext::empty(),
+    );
+    shape.is_empty().then_some(down)
+}
+
+/// `level.playSound(null, pos, sound, source, volume, pitch)`.
+fn play_sound_with(
+    world: &mut dyn BlockWorld,
+    pos: BlockPos,
+    sound: &str,
+    source: crate::world::events::SoundSource,
+    volume: f32,
+    pitch: f32,
+) {
+    crate::redstone::interact::play_sound(world, pos, sound, source, volume, pitch, None);
+}
+
+/// `Mob.dropPreservedEquipment(level)`: every equipment slot whose drop chance is above one is
+/// dropped at the mob's position and cleared.
+fn drop_preserved_equipment(world: &mut dyn BlockWorld, id: i32) {
+    let position = world
+        .context_ref()
+        .entities
+        .get(id)
+        .map_or(BlockPos::new(0, 0, 0), |entity| entity.base.block_pos());
+    let Some(EntityKind::Mob(mob)) = world.context().entities.get_mut(id).map(|e| &mut e.kind)
+    else {
+        return;
+    };
+    let mut dropped = Vec::new();
+    for slot in crate::enchant::EQUIPMENT_ORDER {
+        let stack = mob.mob.equipment.get(slot).clone();
+        if stack.is_empty() || mob.mob.drop_chances.get(slot) <= 1.0 {
+            continue;
+        }
+        mob.mob.equipment.set(slot, plank_items::ItemStack::EMPTY);
+        dropped.push(stack);
+    }
+    for stack in dropped {
+        let motion = crate::entity::item::default_motion(&mut world.context().entity_random);
+        world
+            .context()
+            .events
+            .push(crate::world::events::WorldEvent::SpawnItem {
+                pos: [
+                    f64::from(position.x) + 0.5,
+                    f64::from(position.y) + 0.5,
+                    f64::from(position.z) + 0.5,
+                ],
+                stack,
+                motion: Some(motion),
+                pickup_delay: crate::entity::item::DEFAULT_PICKUP_DELAY,
+                thrower: None,
+                owner: None,
+            });
     }
 }
 
@@ -1175,6 +1510,9 @@ fn tick_active(world: &mut dyn BlockWorld, tick: &mut Tick<'_>) -> TrialState {
     let additional =
         i32::try_from(tick.spawner.data.detected_players.len().saturating_sub(1)).unwrap_or(0);
     try_detect_players(world, tick);
+    if tick.ominous {
+        spawn_ominous_item_spawner(world, tick);
+    }
     let config = tick.config().clone();
     let data = &tick.spawner.data;
     if data.total_mobs_spawned >= config.target_total_mobs(additional) {
@@ -1246,7 +1584,7 @@ fn play_sound(world: &mut dyn BlockWorld, pos: BlockPos, sound: &str) {
 }
 
 /// The reward tables Plank ships (vanilla's `spawners/` tables), as loot JSON.
-const REWARD_TABLES: [(&str, &str); 4] = [
+const REWARD_TABLES: [(&str, &str); 5] = [
     (
         CONSUMABLES,
         r#""#,
@@ -1261,6 +1599,10 @@ const REWARD_TABLES: [(&str, &str); 4] = [
     ),
     (
         OMINOUS_KEY,
+        r#""#,
+    ),
+    (
+        ITEMS_WHEN_OMINOUS,
         r#""#,
     ),
 ];
@@ -1330,10 +1672,131 @@ fn eject_reward(world: &mut dyn BlockWorld, pos: BlockPos, id: &str) {
     level_event(world, EVENT_EJECTED, pos, 0);
 }
 
+/// `SpawnData.getEquipment`: a loot table and the drop chance of each equipped slot.
+#[derive(Debug, Clone, Default, PartialEq)]
+struct EquipmentTable {
+    /// `loot_table`.
+    loot_table: String,
+    /// `slot_drop_chances` given as one float for every slot.
+    all_drop_chances: Option<f32>,
+    /// `slot_drop_chances` given per slot.
+    drop_chances: Vec<(EquipmentSlot, f32)>,
+}
+
+impl EquipmentTable {
+    /// Decodes the `equipment` compound of a spawn data; `None` when absent or without a
+    /// table id (the codec requires `loot_table`).
+    fn decode(compound: Option<&Compound>) -> Option<Self> {
+        let compound = compound?;
+        let loot_table = compound.string("loot_table")?.to_owned();
+        let mut table = Self {
+            loot_table,
+            ..Self::default()
+        };
+        if let Some(tag) = compound.get("slot_drop_chances") {
+            match tag.to_float() {
+                Some(chance) => table.all_drop_chances = Some(chance),
+                None => {
+                    if let Tag::Compound(map) = tag {
+                        for (name, value) in map.iter() {
+                            let Some(slot) =
+                                EquipmentSlot::ALL.iter().find(|slot| slot.name() == name)
+                            else {
+                                continue;
+                            };
+                            if let Some(chance) = value.to_float() {
+                                table.drop_chances.push((*slot, chance));
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        Some(table)
+    }
+
+    /// The drop chance for `slot`, `None` to keep the mob's default.
+    fn drop_chance(&self, slot: EquipmentSlot) -> Option<f32> {
+        self.drop_chances
+            .iter()
+            .find(|(s, _)| *s == slot)
+            .map(|(_, chance)| *chance)
+            .or(self.all_drop_chances)
+    }
+}
+
+/// `EquipmentUser.equip`: rolls the equipment table with its random sequence and puts each
+/// stack in its slot (the equippable component's, else the main hand), setting the table's
+/// drop chance.
+fn equip_mob(world: &mut dyn BlockWorld, mob: &mut Entity, equipment: &EquipmentTable) {
+    let Some(table) = crate::loot::trial_chamber::table(&equipment.loot_table) else {
+        return;
+    };
+    let sequence = table
+        .random_sequence
+        .clone()
+        .unwrap_or_else(|| equipment.loot_table.clone());
+    let mut sequences = std::mem::replace(
+        &mut world.context().loot_sequences,
+        crate::loot::random::RandomSequences::new(0),
+    );
+    let mut random = sequences.get(&sequence).clone();
+    let items = {
+        let ctx = crate::loot::eval::LootContext {
+            world: world.as_dyn(),
+            pos: mob.base.block_pos(),
+            state: 0,
+            block_entity: None,
+            tool: None,
+            entity_present: false,
+            luck: 0.0,
+        };
+        crate::loot::eval::generate(table, &ctx, &mut random)
+    };
+    *sequences.get(&sequence) = random;
+    world.context().loot_sequences = sequences;
+    let EntityKind::Mob(state) = &mut mob.kind else {
+        return;
+    };
+    let mut inserted: Vec<EquipmentSlot> = Vec::new();
+    for stack in items {
+        let Some(slot) = resolve_equipment_slot(&stack, &inserted) else {
+            continue;
+        };
+        let stack = match slot {
+            EquipmentSlot::Mainhand | EquipmentSlot::Offhand => stack,
+            _ => stack.copy_with_count(1),
+        };
+        state.mob.equipment.set(slot, stack);
+        if let Some(chance) = equipment.drop_chance(slot) {
+            state.mob.drop_chances.set(slot, chance);
+        }
+        inserted.push(slot);
+    }
+}
+
+/// `EquipmentUser.resolveSlot`: the equippable component's slot when it was not filled yet,
+/// else the main hand.
+fn resolve_equipment_slot(stack: &ItemStack, inserted: &[EquipmentSlot]) -> Option<EquipmentSlot> {
+    if stack.is_empty() {
+        return None;
+    }
+    if let Some(ComponentValue::Equippable(equippable)) = stack.get(ComponentType::EQUIPPABLE) {
+        let slot = equippable.slot;
+        if !inserted.contains(&slot) {
+            return Some(slot);
+        }
+    } else if !inserted.contains(&EquipmentSlot::Mainhand) {
+        return Some(EquipmentSlot::Mainhand);
+    }
+    None
+}
+
 /// `spawnMob` (see the module documentation): the tracked mob's UUID.
 fn spawn_mob(world: &mut dyn BlockWorld, tick: &mut Tick<'_>) -> Option<u128> {
     let reason = SpawnReason::TrialSpawner;
     let data = tick.next_spawn_data(world);
+    let equipment = EquipmentTable::decode(data.compound("equipment"));
     let entity_tag = data.compound("entity")?.clone();
     let kind = entity_tag.string("id").and_then(type_id)?;
     let range = tick.config().spawn_range;
@@ -1376,6 +1839,9 @@ fn spawn_mob(world: &mut dyn BlockWorld, tick: &mut Tick<'_>) -> Option<u128> {
     }
     if let EntityKind::Mob(state) = &mut mob.kind {
         state.mob.persistence_required = true;
+    }
+    if let Some(equipment) = &equipment {
+        equip_mob(world, &mut mob, equipment);
     }
     let uuid = mob.base.uuid;
     let id = spawn::add_mob(world, mob, reason)?;

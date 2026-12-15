@@ -18,7 +18,7 @@ use plank_data::dimension::DimensionType;
 use plank_data::worldgen;
 use plank_ports::ChunkGenerator;
 use plank_types::ChunkPos;
-use plank_world::{Chunk, HeightmapKind};
+use plank_world::{BlockWriteBatch, Chunk, HeightmapKind};
 use rustc_hash::FxHashMap;
 use serde_json::{Map, Value};
 
@@ -636,6 +636,9 @@ impl NoiseGenerator {
         density_at: impl Fn(i32, i32, i32) -> f32,
     ) -> Chunk {
         let mut chunk = Chunk::empty(pos, dimension, plains_biome_id());
+        // Writes are recorded and applied per section at the end: same order, same result,
+        // one palette and bit-storage pass per section instead of one per block.
+        let mut batch = BlockWriteBatch::new(&chunk);
         let volume = *noise.volume();
         for z in 0..volume.size_z() {
             for x in 0..volume.size_x() {
@@ -652,14 +655,15 @@ impl NoiseGenerator {
                     };
                     #[allow(clippy::cast_sign_loss, reason = "local columns are 0..16")]
                     let (local_x, local_z) = (x as usize, z as usize);
-                    // `finish` primes the heightmaps once the whole volume is written.
-                    chunk.set_block_unmapped(local_x, y, local_z, state);
+                    batch.record(local_x, y, local_z, state);
                     if schedule && blocks::has_fluid(state) {
                         chunk.mark_post_processing(local_x, y, local_z);
                     }
                 }
             }
         }
+        batch.apply(&mut chunk);
+        // `finish` primes the heightmaps once the whole volume is written.
         self.finish(chunk, dimension)
     }
 
@@ -844,23 +848,125 @@ impl FluidStatus {
     }
 }
 
-#[derive(Debug)]
+#[derive(Debug, Clone, Copy)]
 struct AquiferCell {
     location: DensityPos,
     status: Option<FluidStatus>,
 }
 
-/// Chunk-local 26.3 noise aquifer. Hash maps replace vanilla's flat cache arrays without changing
-/// the keyed values or their deterministic sampling order. Its density samples go through the
-/// noise chunk's sampler context, passed to each call.
+/// The aquifer cells a volume can reach, on the bounded 16×12×16 cell grid, as one flat array
+/// (`vanilla`'s cache arrays, indexed by the cell coordinate). Every location is drawn once at
+/// construction from the positional factory, so a lookup is an index, not a hash.
+#[derive(Debug)]
+struct AquiferGrid {
+    min: (i32, i32, i32),
+    size_x: i32,
+    size_z: i32,
+    stride_x: i32,
+    stride_y: i32,
+    cells: Vec<AquiferCell>,
+    /// The flat indices of the 2×3×2 cells around an anchor, relative to the index of
+    /// `(anchor.x, anchor.y - 1, anchor.z)`, in the search order (`x` outer, `y`, `z`).
+    candidates: [usize; 12],
+}
+
+impl AquiferGrid {
+    #[allow(
+        clippy::cast_sign_loss,
+        reason = "grid sizes and cell offsets are positive"
+    )]
+    fn new(factory: &PositionalRandomFactory, volume: &DensityVolume) -> Self {
+        // The cell coordinates `substance` can ask for: the anchor of every sample in the
+        // volume, plus the 2×3×2 search around it.
+        let min = (
+            (volume.min_x() - 5).div_euclid(16),
+            (volume.min_y() + 1).div_euclid(12) - 1,
+            (volume.min_z() - 5).div_euclid(16),
+        );
+        let max = (
+            (volume.max_x() - 5).div_euclid(16) + 1,
+            (volume.max_y() + 1).div_euclid(12) + 1,
+            (volume.max_z() - 5).div_euclid(16) + 1,
+        );
+        let size_x = max.0 - min.0 + 1;
+        let size_y = max.1 - min.1 + 1;
+        let size_z = max.2 - min.2 + 1;
+        let stride_x = size_z;
+        let stride_y = size_x * size_z;
+        let mut candidates = [0; 12];
+        let mut next = 0;
+        for x_offset in 0..2 {
+            for y_offset in 0..3 {
+                for z_offset in 0..2 {
+                    candidates[next] =
+                        (y_offset * stride_y + x_offset * stride_x + z_offset) as usize;
+                    next += 1;
+                }
+            }
+        }
+        let mut cells = Vec::with_capacity((size_x * size_y * size_z) as usize);
+        for y in min.1..=max.1 {
+            for x in min.0..=max.0 {
+                for z in min.2..=max.2 {
+                    // `location(anchor)`: a positional draw per cell, independent of order.
+                    let mut random = factory.at(x, y, z);
+                    cells.push(AquiferCell {
+                        location: DensityPos::new(
+                            x * 16 + random.next_int_bounded(10),
+                            y * 12 + random.next_int_bounded(9),
+                            z * 16 + random.next_int_bounded(10),
+                        ),
+                        status: None,
+                    });
+                }
+            }
+        }
+        Self {
+            min,
+            size_x,
+            size_z,
+            stride_x,
+            stride_y,
+            cells,
+            candidates,
+        }
+    }
+
+    #[allow(
+        clippy::cast_sign_loss,
+        reason = "callers pass cell coordinates inside the bounded grid"
+    )]
+    fn index(&self, grid: (i32, i32, i32)) -> usize {
+        let x = grid.0 - self.min.0;
+        let y = grid.1 - self.min.1;
+        let z = grid.2 - self.min.2;
+        debug_assert!(x >= 0 && x < self.size_x && z >= 0 && z < self.size_z && y >= 0);
+        (y * self.stride_y + x * self.stride_x + z) as usize
+    }
+}
+
+/// Chunk-local 26.3 noise aquifer. A flat array over the chunk's bounded cell grid replaces
+/// vanilla's caches without changing the keyed values or their deterministic sampling order. Its
+/// density samples go through the noise chunk's sampler context, passed to each call.
 #[derive(Debug)]
 pub(crate) struct NoiseAquifer<'a> {
     config: &'a AquiferConfig,
-    factory: PositionalRandomFactory,
     sea_level: i32,
     skip_sampling_above_y: i32,
-    cells: FxHashMap<(i32, i32, i32), AquiferCell>,
+    grid: AquiferGrid,
     surfaces: FxHashMap<(i32, i32), i32>,
+}
+
+/// The aquifer's positional random factory, forked from the world seed like vanilla.
+fn aquifer_factory(seed: i64, legacy: bool) -> PositionalRandomFactory {
+    let mut root = if legacy {
+        Random::legacy(seed)
+    } else {
+        Random::xoroshiro(seed)
+    };
+    let root_factory = root.fork_positional();
+    let mut aquifer_random = root_factory.from_hash_of("minecraft:aquifer");
+    aquifer_random.fork_positional()
 }
 
 impl<'a> NoiseAquifer<'a> {
@@ -891,24 +997,16 @@ impl<'a> NoiseAquifer<'a> {
         volume: &DensityVolume,
         cx: &SamplerContext<'_>,
     ) -> Self {
-        let mut root = if legacy {
-            Random::legacy(seed)
-        } else {
-            Random::xoroshiro(seed)
-        };
-        let root_factory = root.fork_positional();
-        let mut aquifer_random = root_factory.from_hash_of("minecraft:aquifer");
-        let factory = aquifer_random.fork_positional();
+        let factory = aquifer_factory(seed, legacy);
         let min_grid_x = (volume.min_x() - 5).div_euclid(16);
         let max_grid_x = (volume.max_x() - 5).div_euclid(16) + 1;
         let min_grid_z = (volume.min_z() - 5).div_euclid(16);
         let max_grid_z = (volume.max_z() - 5).div_euclid(16) + 1;
         let mut aquifer = Self {
             config,
-            factory,
             sea_level,
             skip_sampling_above_y: volume.max_y(),
-            cells: FxHashMap::default(),
+            grid: AquiferGrid::new(&factory, volume),
             surfaces: FxHashMap::default(),
         };
         let surface_max = aquifer.max_surface_level(
@@ -994,43 +1092,13 @@ impl<'a> NoiseAquifer<'a> {
         result
     }
 
-    fn location(&mut self, grid: (i32, i32, i32)) -> DensityPos {
-        if let Some(cell) = self.cells.get(&grid) {
-            return cell.location;
-        }
-        let mut random = self.factory.at(grid.0, grid.1, grid.2);
-        let location = DensityPos::new(
-            grid.0 * 16 + random.next_int_bounded(10),
-            grid.1 * 12 + random.next_int_bounded(9),
-            grid.2 * 16 + random.next_int_bounded(10),
-        );
-        self.cells.insert(
-            grid,
-            AquiferCell {
-                location,
-                status: None,
-            },
-        );
-        location
-    }
-
-    fn status(&mut self, cx: &SamplerContext<'_>, grid: (i32, i32, i32)) -> FluidStatus {
-        if let Some(status) = self.cells.get(&grid).and_then(|cell| cell.status) {
+    fn status(&mut self, cx: &SamplerContext<'_>, index: usize) -> FluidStatus {
+        if let Some(status) = self.grid.cells[index].status {
             return status;
         }
-        let location = self.location(grid);
+        let location = self.grid.cells[index].location;
         let status = self.compute_fluid(cx, location);
-        if let Some(cell) = self.cells.get_mut(&grid) {
-            cell.status = Some(status);
-        } else {
-            self.cells.insert(
-                grid,
-                AquiferCell {
-                    location,
-                    status: Some(status),
-                },
-            );
-        }
+        self.grid.cells[index].status = Some(status);
         status
     }
 
@@ -1060,36 +1128,31 @@ impl<'a> NoiseAquifer<'a> {
             (pos.y + 1).div_euclid(12),
             (pos.z - 5).div_euclid(16),
         );
-        let mut nearest = [(i32::MAX, (0, 0, 0)); 4];
-        for x_offset in 0..=1 {
-            for y_offset in -1..=1 {
-                for z_offset in 0..=1 {
-                    let grid = (
-                        anchor.0 + x_offset,
-                        anchor.1 + y_offset,
-                        anchor.2 + z_offset,
-                    );
-                    let location = self.location(grid);
-                    let dx = location.x - pos.x;
-                    let dy = location.y - pos.y;
-                    let dz = location.z - pos.z;
-                    let distance = dx * dx + dy * dy + dz * dz;
-                    if distance <= nearest[0].0 {
-                        nearest[3] = nearest[2];
-                        nearest[2] = nearest[1];
-                        nearest[1] = nearest[0];
-                        nearest[0] = (distance, grid);
-                    } else if distance <= nearest[1].0 {
-                        nearest[3] = nearest[2];
-                        nearest[2] = nearest[1];
-                        nearest[1] = (distance, grid);
-                    } else if distance <= nearest[2].0 {
-                        nearest[3] = nearest[2];
-                        nearest[2] = (distance, grid);
-                    } else if distance <= nearest[3].0 {
-                        nearest[3] = (distance, grid);
-                    }
-                }
+        // The 2×3×2 cells around an anchor are fixed; only the distances to `pos` change per
+        // block, so the search walks precomputed offsets instead of rebuilding coordinates.
+        let base = self.grid.index((anchor.0, anchor.1 - 1, anchor.2));
+        let mut nearest = [(i32::MAX, 0); 4];
+        for &offset in &self.grid.candidates {
+            let cell = base + offset;
+            let location = self.grid.cells[cell].location;
+            let dx = location.x - pos.x;
+            let dy = location.y - pos.y;
+            let dz = location.z - pos.z;
+            let distance = dx * dx + dy * dy + dz * dz;
+            if distance <= nearest[0].0 {
+                nearest[3] = nearest[2];
+                nearest[2] = nearest[1];
+                nearest[1] = nearest[0];
+                nearest[0] = (distance, cell);
+            } else if distance <= nearest[1].0 {
+                nearest[3] = nearest[2];
+                nearest[2] = nearest[1];
+                nearest[1] = (distance, cell);
+            } else if distance <= nearest[2].0 {
+                nearest[3] = nearest[2];
+                nearest[2] = (distance, cell);
+            } else if distance <= nearest[3].0 {
+                nearest[3] = (distance, cell);
             }
         }
 
@@ -1963,4 +2026,277 @@ fn value_f64(value: &Value) -> Result<f64, DensityError> {
     value
         .as_f64()
         .ok_or_else(|| DensityError::new("expected a number"))
+}
+
+#[cfg(test)]
+mod aquifer_reference {
+    use super::*;
+    use plank_data::dimension::dimension_type;
+
+    fn mix(hash: &mut u64, value: u64) {
+        *hash ^= value;
+        *hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
+    }
+
+    fn encode_fluid(fluid: Option<Fluid>) -> u64 {
+        match fluid {
+            None => 0,
+            Some(Fluid::Air) => 1,
+            Some(Fluid::Default) => 2,
+            Some(Fluid::Lava) => 3,
+        }
+    }
+
+    /// Hashes the substance sequence of one chunk: every sampled column crosses the
+    /// aquifer-cell borders in X and Z, and Y keeps the borders of the 12-block grid.
+    fn substance_hash(
+        settings_id: &str,
+        dimension_id: &str,
+        seed: i64,
+        chunk: (i32, i32),
+    ) -> (u64, usize) {
+        let settings = DensityCompiler::new(seed)
+            .compile_settings(settings_id)
+            .unwrap();
+        let dimension = dimension_type(dimension_id).unwrap();
+        let pos = ChunkPos::new(chunk.0, chunk.1);
+        let volume = settings
+            .chunk_volume(pos, dimension.min_y, dimension.height)
+            .unwrap();
+        let noise = ChunkNoise::new(&settings, volume, DensityContext::EMPTY);
+        let offsets = [0, 1, 4, 5, 6, 10, 11, 15];
+        let densities = [-1.5f32, 0.0, 0.75];
+        let mut hash = 0xcbf2_9ce4_8422_2325u64;
+        let mut count = 0usize;
+        for y in volume.min_y()..=volume.max_y() {
+            if y.rem_euclid(12) != 0
+                && y.rem_euclid(12) != 10
+                && y.rem_euclid(12) != 11
+                && y.rem_euclid(7) != 0
+            {
+                continue;
+            }
+            for x_offset in offsets {
+                for z_offset in offsets {
+                    let x = volume.min_x() + x_offset;
+                    let z = volume.min_z() + z_offset;
+                    for density in densities {
+                        let (fluid, schedule) =
+                            noise.compute_substance(DensityPos::new(x, y, z), density);
+                        mix(&mut hash, encode_fluid(fluid));
+                        mix(&mut hash, u64::from(schedule));
+                        mix(&mut hash, u64::from(density.to_bits()));
+                        count += 1;
+                    }
+                }
+            }
+        }
+        (hash, count)
+    }
+
+    /// The substance sequence of the hash-map implementation, captured before the flat cell
+    /// grid replaced it. Do not regenerate: a difference is a behaviour change. Only the
+    /// three overworld-type settings have an aquifer config in 26.3; the others take the
+    /// global-fluid path.
+    /// `(settings, dimension, seed, chunk, substance hash, sample count)`.
+    type Case = (&'static str, &'static str, i64, (i32, i32), u64, usize);
+
+    #[test]
+    #[allow(
+        clippy::too_many_lines,
+        reason = "one table of captured reference hashes"
+    )]
+    fn substance_matches_the_hash_map_reference() {
+        plank_mojang::testing::install_templates().expect("official server jar");
+        let cases: [Case; 18] = [
+            (
+                "minecraft:overworld",
+                "minecraft:overworld",
+                0,
+                (0, 0),
+                0x17a4_c2a5_cf7e_75e5,
+                26_496,
+            ),
+            (
+                "minecraft:overworld",
+                "minecraft:overworld",
+                0,
+                (-3, -2),
+                0x9e39_0469_120b_c933,
+                26_496,
+            ),
+            (
+                "minecraft:overworld",
+                "minecraft:overworld",
+                1_234_567,
+                (0, 0),
+                0x3213_095d_dc3d_f3f7,
+                26_496,
+            ),
+            (
+                "minecraft:overworld",
+                "minecraft:overworld",
+                1_234_567,
+                (-3, -2),
+                0x1e68_fcef_5142_7626,
+                26_496,
+            ),
+            (
+                "minecraft:overworld",
+                "minecraft:overworld",
+                -42,
+                (0, 0),
+                0xa45b_7e06_154f_1a06,
+                26_496,
+            ),
+            (
+                "minecraft:overworld",
+                "minecraft:overworld",
+                -42,
+                (-3, -2),
+                0xba8a_3871_d7e7_f383,
+                26_496,
+            ),
+            (
+                "minecraft:amplified",
+                "minecraft:overworld",
+                0,
+                (0, 0),
+                0xc170_b24f_81ef_f46a,
+                26_496,
+            ),
+            (
+                "minecraft:amplified",
+                "minecraft:overworld",
+                0,
+                (-3, -2),
+                0x8010_2e0b_c828_fc6e,
+                26_496,
+            ),
+            (
+                "minecraft:amplified",
+                "minecraft:overworld",
+                1_234_567,
+                (0, 0),
+                0x3949_b0d8_7637_98f1,
+                26_496,
+            ),
+            (
+                "minecraft:amplified",
+                "minecraft:overworld",
+                1_234_567,
+                (-3, -2),
+                0x27a6_e7c7_5db9_d302,
+                26_496,
+            ),
+            (
+                "minecraft:amplified",
+                "minecraft:overworld",
+                -42,
+                (0, 0),
+                0xa45b_7e06_154f_1a06,
+                26_496,
+            ),
+            (
+                "minecraft:amplified",
+                "minecraft:overworld",
+                -42,
+                (-3, -2),
+                0xba8a_3871_d7e7_f383,
+                26_496,
+            ),
+            (
+                "minecraft:large_biomes",
+                "minecraft:overworld",
+                0,
+                (0, 0),
+                0x0ab2_db17_de6f_d844,
+                26_496,
+            ),
+            (
+                "minecraft:large_biomes",
+                "minecraft:overworld",
+                0,
+                (-3, -2),
+                0x9d9c_5f43_9b74_8fb2,
+                26_496,
+            ),
+            (
+                "minecraft:large_biomes",
+                "minecraft:overworld",
+                1_234_567,
+                (0, 0),
+                0x7468_e966_6932_e704,
+                26_496,
+            ),
+            (
+                "minecraft:large_biomes",
+                "minecraft:overworld",
+                1_234_567,
+                (-3, -2),
+                0xc878_53c2_d20a_86cf,
+                26_496,
+            ),
+            (
+                "minecraft:large_biomes",
+                "minecraft:overworld",
+                -42,
+                (0, 0),
+                0x5367_a4f1_bd8f_6a6c,
+                26_496,
+            ),
+            (
+                "minecraft:large_biomes",
+                "minecraft:overworld",
+                -42,
+                (-3, -2),
+                0x3a54_5677_00be_987a,
+                26_496,
+            ),
+        ];
+        for (settings, dimension, seed, chunk, hash, count) in cases {
+            assert_eq!(
+                substance_hash(settings, dimension, seed, chunk),
+                (hash, count),
+                "{settings} seed {seed} chunk {chunk:?}"
+            );
+        }
+        // No aquifer config: the global fluid at the position, so seed and chunk do not matter.
+        for (settings, dimension, hash, count) in [
+            (
+                "minecraft:caves",
+                "minecraft:overworld",
+                0x144d_118c_5b78_0f25,
+                13_248,
+            ),
+            (
+                "minecraft:floating_islands",
+                "minecraft:overworld",
+                0xd6c7_79bb_36e5_4325,
+                17_472,
+            ),
+            (
+                "minecraft:nether",
+                "minecraft:the_nether",
+                0x883d_94ae_8af9_7c25,
+                8_640,
+            ),
+            (
+                "minecraft:end",
+                "minecraft:the_end",
+                0x8eed_8c64_678a_0325,
+                8_640,
+            ),
+        ] {
+            for seed in [0i64, 1_234_567, -42] {
+                for chunk in [(0, 0), (-3, -2)] {
+                    assert_eq!(
+                        substance_hash(settings, dimension, seed, chunk),
+                        (hash, count),
+                        "{settings} seed {seed} chunk {chunk:?}"
+                    );
+                }
+            }
+        }
+    }
 }

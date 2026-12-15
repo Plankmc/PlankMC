@@ -153,7 +153,16 @@ impl StartCache {
     /// The valid starts of start chunk `chunk`, computing them on first use.
     pub fn starts(&self, env: &StructureEnv<'_>, chunk: ChunkPos) -> Arc<ChunkStarts> {
         let cell = match self.starts.lock() {
-            Ok(mut map) => Arc::clone(map.chunks.entry(chunk).or_default()),
+            Ok(mut map) => {
+                // Fast path: the starts are already computed, clone only the inner Arc (the
+                // outer cell Arc is the map's and needs no reference count change).
+                if let Some(cell) = map.chunks.get(&chunk)
+                    && let Some(starts) = cell.get()
+                {
+                    return Arc::clone(starts);
+                }
+                Arc::clone(map.chunks.entry(chunk).or_default())
+            }
             Err(_) => Arc::new(OnceLock::new()),
         };
         let mut computed = false;

@@ -396,9 +396,6 @@ fn rows(trace: &JoinTrace, from: usize) -> Vec<String> {
 
 /// The longest wait for a player's arrival in another level and for its chunks.
 const ARRIVAL: Duration = Duration::from_secs(60);
-/// The chunks around an arrival that must be in the client's hands before the next step: the
-/// square of this radius around the arrival chunk, inside every view of [`VIEW_DISTANCE`].
-const READY_RADIUS: i32 = VIEW_DISTANCE as i32 - 1;
 
 /// The index of the first `respawn` (a level change) at or after `mark`.
 fn respawn_since(session: &Session, mark: usize) -> Option<usize> {
@@ -441,8 +438,9 @@ fn arrival_ready(session: &Session, mark: usize) -> bool {
         ..JoinTrace::default()
     };
     let received = plank_testkit::client::chunk_positions(&trace);
-    (-READY_RADIUS..=READY_RADIUS)
-        .all(|dz| (-READY_RADIUS..=READY_RADIUS).all(|dx| received.contains(&(cx + dx, cz + dz))))
+    view_chunks((cx, cz))
+        .iter()
+        .all(|chunk| received.contains(chunk))
 }
 
 /// The players of a scenario: each name with its client.
@@ -466,6 +464,53 @@ async fn pump_all_until(
         for (_, session) in players.iter_mut() {
             session.pump_for(Duration::from_millis(50)).await.unwrap();
         }
+    }
+}
+
+/// The chunks vanilla's tracking view covers around `center` at [`VIEW_DISTANCE`].
+fn view_chunks(center: (i32, i32)) -> Vec<(i32, i32)> {
+    let radius = i64::from(VIEW_DISTANCE);
+    let axis = |d: i32| (i64::from(d).abs() - 2).max(0);
+    let reach = i32::from(VIEW_DISTANCE) + 1;
+    (-reach..=reach)
+        .flat_map(|dx| (-reach..=reach).map(move |dz| (dx, dz)))
+        .filter(|(dx, dz)| {
+            let x = axis(*dx);
+            let z = axis(*dz);
+            x * x + z * z < radius * radius
+        })
+        .map(|(dx, dz)| (center.0 + dx, center.1 + dz))
+        .collect()
+}
+
+/// Joins are complete once the client holds every chunk of its view around the first
+/// position: chunk sending is paced and a fixed quiet window can end while the server is slow.
+async fn wait_join_view(session: &mut Session) {
+    let deadline = std::time::Instant::now() + ARRIVAL;
+    loop {
+        let received = session.chunk_positions();
+        if let Ok(position) = compare::first_position(session.trace()) {
+            #[allow(
+                clippy::cast_possible_truncation,
+                reason = "positions inside the world"
+            )]
+            let center = (
+                (position.x.floor() as i32).div_euclid(16),
+                (position.z.floor() as i32).div_euclid(16),
+            );
+            if view_chunks(center)
+                .iter()
+                .all(|chunk| received.contains(chunk))
+            {
+                return;
+            }
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "only {} chunks arrived within {ARRIVAL:?}",
+            received.len()
+        );
+        session.pump_for(Duration::from_millis(50)).await.unwrap();
     }
 }
 
@@ -536,7 +581,20 @@ fn saved_nether_and_end_players_join() {
             let mut session = Session::join(paper.addr(), name).await.unwrap();
             session.wait_ready().await.unwrap();
             paper.rcon(&format!("gamemode creative {name}")).unwrap();
+            let mark = session.mark();
             paper.rcon(command).unwrap();
+            let mut one = [(name, session)];
+            let arrived = pump_all_until(&mut one, ARRIVAL, &|players| {
+                respawn_since(&players[0].1, mark).is_some()
+            })
+            .await;
+            assert!(arrived, "{name} never travelled with `{command}`");
+            let ready = pump_all_until(&mut one, ARRIVAL, &|players| {
+                arrival_ready(&players[0].1, mark)
+            })
+            .await;
+            assert!(ready, "{name}: the chunks around its arrival never came");
+            let [(_, mut session)] = one;
             settle(&mut session).await;
             session.disconnect().await.unwrap();
         });
@@ -565,6 +623,7 @@ fn saved_nether_and_end_players_join() {
             let trace = runtime().block_on(async {
                 let mut session = Session::join(server.addr(), name).await.unwrap();
                 session.wait_ready().await.unwrap();
+                wait_join_view(&mut session).await;
                 settle(&mut session).await;
                 session.disconnect().await.unwrap()
             });

@@ -554,6 +554,7 @@ impl Player {
             on_fire: tick::is_on_fire(&self.living),
             invisible: effects.invisible,
             glowing: effects.glowing,
+            score: self.living.experience.score,
         }
     }
 }
@@ -932,9 +933,40 @@ impl ServerState {
         Some((result, events))
     }
 
-    /// The level's player snapshot (the facts the living rules see).
-    pub(in crate::game) fn player_facts(&mut self) -> Vec<PlayerFacts> {
-        self.level_blocks().players().to_vec()
+    /// The omen changes the trial spawners queued while they saw a player (M11): the bad omen
+    /// is removed and the trial omen added, with its packets, in the tick the spawner saw them
+    /// (`transformBadOmenIntoTrialOmen`).
+    pub(in crate::game) fn drain_omen_updates(&mut self) {
+        let updates = std::mem::take(&mut self.block_changes.context.omen_updates);
+        if updates.is_empty() {
+            return;
+        }
+        let facts = self.player_facts();
+        for update in updates {
+            let Some(connection) = self.connection_of(update.player) else {
+                continue;
+            };
+            let outcome = self.with_player_living(connection, &facts, |state, _, ctx| {
+                use plank_game::living::effects;
+                if update.remove_bad_omen {
+                    effects::remove_effect(state, ctx, effects::effect_id("minecraft:bad_omen"));
+                }
+                if update.trial_omen > 0 {
+                    effects::add_effect(
+                        state,
+                        ctx,
+                        effects::MobEffectInstance::new(
+                            effects::effect_id("minecraft:trial_omen"),
+                            update.trial_omen,
+                            0,
+                        ),
+                    );
+                }
+            });
+            if let Some(((), events)) = outcome {
+                self.apply_living_events(connection, events);
+            }
+        }
     }
 
     /// Runs the damage pipeline for the player with entity id `target` (an entity outbox

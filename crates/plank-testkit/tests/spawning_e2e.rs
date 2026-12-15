@@ -433,10 +433,31 @@ fn spider_jockey_survives_a_restart() {
     drop(world);
 }
 
+/// Whether a first-seen slime position is where a natural spawn puts it: the centre of a
+/// block, on the block's top. A slime first seen anywhere else has moved since it spawned
+/// (the tracker runs after the entity tick, and a slime that spawned beyond the tracking range
+/// is immune for its first 200 ticks and can bounce into view), so that position's chunk is
+/// not the chunk it spawned in.
+fn at_spawn([x, y, z]: [f64; 3]) -> bool {
+    #[allow(
+        clippy::float_cmp,
+        reason = "a spawn position is an exact block centre, not a measured value"
+    )]
+    {
+        x.fract().abs() == 0.5 && z.fract().abs() == 0.5 && y.fract() == 0.0
+    }
+}
+
 /// Natural slimes appear only in slime chunks (the seed formula), and some appear. The mobs
 /// are cleared every 40 ticks so the monster cap never stops the attempts (a slime needs a
 /// slime chunk, a one in ten roll and a dark enough spot: rare). A slime is judged where Alpha
-/// first sees it (its spawn position, in the window of the tick that spawned it).
+/// first sees it (its spawn position, in the window of the tick that spawned it), which is
+/// only a spawn position when [`at_spawn`] holds.
+///
+/// Before the clear every slime is shrunk to the smallest size, which never splits: a dying
+/// larger slime spawns its halves at its death spot (possibly outside a slime chunk, and their
+/// spawn packets can arrive after the kill's settle under load), and those are not natural
+/// spawns.
 #[test]
 fn slimes_spawn_only_in_slime_chunks() {
     let server = TickServer::start(Kind::Plank, &setup().with_distances(8, 8)).unwrap();
@@ -470,6 +491,11 @@ fn slimes_spawn_only_in_slime_chunks() {
                         all.push([n[0], n[1], n[2]]);
                     }
                 }
+                script
+                    .command(
+                        "execute as @e[type=minecraft:slime] run data merge entity @s {Size:0}",
+                    )
+                    .await?;
                 script.command("kill @e[type=!minecraft:player]").await?;
             }
             script.finish().await?;
@@ -478,7 +504,8 @@ fn slimes_spawn_only_in_slime_chunks() {
         .unwrap();
     println!("{} slimes seen in 2000 ticks", slimes.len());
     assert!(!slimes.is_empty(), "no slime spawned in 2000 ticks");
-    let outside: Vec<String> = slimes
+    let spawns: Vec<[f64; 3]> = slimes.iter().copied().filter(|p| at_spawn(*p)).collect();
+    let outside: Vec<String> = spawns
         .iter()
         .filter(|[x, _, z]| {
             let chunk = ChunkPos::new((x.floor() as i32) >> 4, (z.floor() as i32) >> 4);
@@ -488,8 +515,9 @@ fn slimes_spawn_only_in_slime_chunks() {
         .collect();
     assert!(
         outside.is_empty(),
-        "{} of {} slimes stand outside slime chunks of seed {seed}: {outside:?}",
+        "{} of {} slimes stand outside slime chunks of seed {seed}: {outside:?} ({} seen)",
         outside.len(),
+        spawns.len(),
         slimes.len()
     );
     drop(server.stop());

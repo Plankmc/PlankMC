@@ -16,6 +16,7 @@
 //! M11c2 (BB) adds [`EntityEvent::BossBar`]: one boss bar operation for one player, queued by
 //! the bar's owner ([`super::boss_bar`]).
 
+use plank_items::ItemStack;
 use plank_types::{BlockPos, ChunkPos, Vec3};
 
 use super::RemovalReason;
@@ -229,6 +230,24 @@ pub enum EntityEvent {
     /// application sends the `boss_event` packet. Boxed: the add operation carries the whole
     /// bar state (name component included) and would dwarf every other variant.
     BossBar(Box<super::boss_bar::BossBarUpdate>),
+    /// A player killed a stored mob (`ServerPlayer.awardKillScore` and
+    /// `CriteriaTriggers.PLAYER_KILLED_ENTITY`): the application awards the kill statistic and
+    /// runs the advancement trigger at this place in the outbox, before the death drops and
+    /// the dying entity event (Paper's kill-credit order).
+    PlayerKilledEntity {
+        /// The killer player's entity id.
+        player: i32,
+        /// The victim's entity type name.
+        entity_type: String,
+        /// The killing damage source.
+        source: DamageSource,
+        /// The direct entity's type (the projectile, or the attacker).
+        direct_entity_type: Option<String>,
+        /// The causing entity's type (the shooter, or the attacker).
+        source_entity_type: Option<String>,
+        /// The killer's main-hand weapon, when the hurt came from a melee attack.
+        weapon: Option<ItemStack>,
+    },
     /// A player the player port's hurt killed (M10b B9): `ServerPlayer.die` needs the whole
     /// game state (drops, the death message, the orbs), which the entity phase has lent out,
     /// so the port queues the death at the hurt's place and the drain runs it there, before

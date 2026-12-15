@@ -229,30 +229,6 @@ const KNOWN_COMBAT: &[KnownCombat] = &[
     KnownCombat {
         test: "combat_ghast_return",
         label: "*",
-        fix: Fix::PaperOnlyContaining("chat chat.type.advancement"),
-        why: ADVANCEMENT,
-    },
-    KnownCombat {
-        test: "combat_ghast_return",
-        label: "*",
-        fix: Fix::PaperOnlyContaining("sound entity.player.levelup"),
-        why: ADVANCEMENT,
-    },
-    KnownCombat {
-        test: "combat_ghast_return",
-        label: "*",
-        fix: Fix::PaperOnlyContaining("minecraft:set_experience"),
-        why: ADVANCEMENT,
-    },
-    KnownCombat {
-        test: "combat_ghast_return",
-        label: "*",
-        fix: Fix::PaperOnlyContaining("data Attacker 18="),
-        why: ADVANCEMENT,
-    },
-    KnownCombat {
-        test: "combat_ghast_return",
-        label: "*",
         fix: Fix::PaperOnlyContaining("attributes #? max_health base 10"),
         why: "reported: Paper re-sends the dying ghast's attributes (its max health) to the viewers when it dies by a returned fireball; Plank sends none (cosmetic: the client already has them)",
     },
@@ -466,6 +442,33 @@ async fn setup(s: &mut CombatScript<'_>, commands: &[&str], ms: u64) -> Result<(
         s.command(command)?;
     }
     s.wait(Duration::from_millis(ms)).await
+}
+
+/// Heals `names` and waits `ticks` server ticks: the damage cooldown and the mace's attack
+/// recovery are tick counts, not wall time.
+async fn heal_ticks(s: &mut CombatScript<'_>, names: &[&str], ticks: u32) -> Result<()> {
+    for name in names {
+        s.command(&format!(
+            "effect give {name} minecraft:instant_health 1 10 true"
+        ))?;
+    }
+    s.wait_ticks(ticks).await
+}
+
+/// Gives `name` [`TANK`] maximum health, heals it and waits `ticks` server ticks.
+async fn tank_ticks(s: &mut CombatScript<'_>, name: &str, ticks: u32) -> Result<()> {
+    s.command(&format!(
+        "attribute {name} minecraft:max_health base set {TANK}"
+    ))?;
+    heal_ticks(s, &[name], ticks).await
+}
+
+/// Runs `commands` outside any record, then waits `ticks` server ticks.
+async fn setup_ticks(s: &mut CombatScript<'_>, commands: &[&str], ticks: u32) -> Result<()> {
+    for command in commands {
+        s.command(command)?;
+    }
+    s.wait_ticks(ticks).await
 }
 
 /// Raises the item in `hand` facing `yaw` and waits `ms` (a shield blocks after 5 ticks).
@@ -1221,7 +1224,10 @@ async fn smash(
     s.place(A, [0.5, GROUND + height, 0.5], -90.0, 0.0).await?;
     let mut steps = fall_steps(A, 0.5, 0.5, GROUND + height, GROUND);
     steps.extend(hit(target));
-    steps.extend([Act::wait_ms(150), Act::move_to(A, [0.5, GROUND, 0.5], true)]);
+    steps.extend([
+        Act::wait_ticks(3),
+        Act::move_to(A, [0.5, GROUND, 0.5], true),
+    ]);
     act(s, r, label, &steps).await
 }
 
@@ -1231,8 +1237,8 @@ async fn mace(s: &mut CombatScript<'_>, r: &mut Report) -> Result<()> {
     // The Observer 2 blocks from the victim (pushed), the Witness 4 blocks away (not).
     s.place(O, [2.5, GROUND, 2.5], 180.0, 0.0).await?;
     s.place(T, [2.5, GROUND, 4.5], 180.0, 0.0).await?;
-    tank(s, V).await?;
-    setup(
+    tank_ticks(s, V, 40).await?;
+    setup_ticks(
         s,
         &[
             "clear Attacker",
@@ -1243,27 +1249,27 @@ async fn mace(s: &mut CombatScript<'_>, r: &mut Report) -> Result<()> {
             "give Attacker minecraft:mace[minecraft:enchantments={\"minecraft:wind_burst\":1}]",
             "give Victim minecraft:diamond_chestplate",
         ],
-        2000,
+        40,
     )
     .await?;
     let v = s.id(V)?;
 
     // On the ground: no smash.
     act(s, r, "mace on the ground", &hit(v)).await?;
-    heal_for(s, &[V], 2000).await?;
+    heal_ticks(s, &[V], 40).await?;
 
     // A 5-block fall without a hit: the attacker's own fall damage.
     s.place(A, [0.5, GROUND + 5.0, 0.5], -90.0, 0.0).await?;
     let mut steps = fall_steps(A, 0.5, 0.5, GROUND + 5.0, GROUND);
     steps.push(Act::move_to(A, [0.5, GROUND, 0.5], true));
     act(s, r, "fall 5 no hit", &steps).await?;
-    heal_for(s, &[A], 2000).await?;
+    heal_ticks(s, &[A], 40).await?;
 
     // Scenario 13: smashes by fall height (1.5 is a crit only, 5.5 is heavy with the push
     // doubled); the landing deals no fall damage.
     for height in [1.5, 1.6, 3.0, 5.5] {
         smash(s, r, &format!("smash {height}"), v, height).await?;
-        heal_for(s, &[A, V, O], 2000).await?;
+        heal_ticks(s, &[A, V, O], 40).await?;
     }
 
     // Density V at 3 blocks.
@@ -1271,11 +1277,11 @@ async fn mace(s: &mut CombatScript<'_>, r: &mut Report) -> Result<()> {
         s,
         r,
         "select density",
-        &[Act::hotbar(A, 1), Act::wait_ms(2000)],
+        &[Act::hotbar(A, 1), Act::wait_ticks(40)],
     )
     .await?;
     smash(s, r, "density 5 smash 3", v, 3.0).await?;
-    heal_for(s, &[A, V, O], 2000).await?;
+    heal_ticks(s, &[A, V, O], 40).await?;
 
     // Breach IV against a diamond chestplate (the armor ignored), then the plain mace.
     act(s, r, "victim wears a chestplate", &[Act::quick_move(V, 36)]).await?;
@@ -1283,39 +1289,39 @@ async fn mace(s: &mut CombatScript<'_>, r: &mut Report) -> Result<()> {
         s,
         r,
         "select breach",
-        &[Act::hotbar(A, 2), Act::wait_ms(2000)],
+        &[Act::hotbar(A, 2), Act::wait_ticks(40)],
     )
     .await?;
     smash(s, r, "breach 4 smash 3 armor", v, 3.0).await?;
-    heal_for(s, &[A, V, O], 300).await?;
+    heal_ticks(s, &[A, V, O], 6).await?;
     act(
         s,
         r,
         "select plain",
-        &[Act::hotbar(A, 0), Act::wait_ms(2000)],
+        &[Act::hotbar(A, 0), Act::wait_ticks(40)],
     )
     .await?;
     smash(s, r, "plain smash 3 armor", v, 3.0).await?;
-    setup(s, &["clear Victim"], 300).await?;
-    heal_for(s, &[A, V, O], 300).await?;
+    setup_ticks(s, &["clear Victim"], 6).await?;
+    heal_ticks(s, &[A, V, O], 6).await?;
 
     // Wind Burst I: the attacker's `explode` (radius 3.5, launched 1.2 up) one tick later.
     act(
         s,
         r,
         "select wind burst",
-        &[Act::hotbar(A, 3), Act::wait_ms(2000)],
+        &[Act::hotbar(A, 3), Act::wait_ticks(40)],
     )
     .await?;
     smash(s, r, "wind burst 1 smash 3", v, 3.0).await?;
-    heal_for(s, &[A, V, O], 2000).await?;
+    heal_ticks(s, &[A, V, O], 40).await?;
 
     // A smash on a victim off the ground (`smash_air`).
     act(
         s,
         r,
         "select plain again",
-        &[Act::hotbar(A, 0), Act::wait_ms(2000)],
+        &[Act::hotbar(A, 0), Act::wait_ticks(40)],
     )
     .await?;
     s.place(V, [2.5, GROUND + 1.0, 0.5], 90.0, 0.0).await?;
@@ -1564,6 +1570,8 @@ async fn ghast_return(s: &mut CombatScript<'_>, r: &mut Report) -> Result<()> {
         .id_of_type("fireball")
         .context("the fireball was not announced")?;
     act(s, r, "hit the fireball", &hit(ball)).await?;
-    s.wait(Duration::from_millis(2500)).await?;
+    // 50 ticks (2.5 s at 20 TPS): the kill, the ghast's experience orbs and their merges are
+    // tick counts, so wait ticks and not wall time (a loaded Paper ticks slower than Plank).
+    s.wait_ticks(50).await?;
     Ok(())
 }

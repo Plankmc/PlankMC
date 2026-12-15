@@ -51,6 +51,7 @@ pub mod mount;
 pub mod multipart;
 pub mod name_tag;
 pub mod nbt;
+pub mod ominous_item_spawner;
 pub mod orb;
 pub mod physics;
 pub mod players;
@@ -394,6 +395,9 @@ pub enum EntityKind {
     Lightning(lightning::LightningBolt),
     /// `minecraft:evoker_fangs` (M11c1 SK; IS simulates it).
     Fangs(fangs::EvokerFangs),
+    /// `minecraft:ominous_item_spawner` (v1.0 gaps): the item an ominous trial spawner
+    /// shoots out.
+    OminousItemSpawner(ominous_item_spawner::OminousItemSpawner),
 }
 
 /// One entity record of the store (D5).
@@ -493,6 +497,7 @@ enum Kind {
     Mob,
     Lightning,
     Fangs,
+    OminousItemSpawner,
 }
 
 /// One entity of the tick list (`tickNonPassenger`).
@@ -538,14 +543,19 @@ fn tick_entity(world: &mut dyn BlockWorld, players: &mut dyn PlayerPort, id: i32
         EntityKind::Mob(_) => Kind::Mob,
         EntityKind::Lightning(_) => Kind::Lightning,
         EntityKind::Fangs(_) => Kind::Fangs,
+        EntityKind::OminousItemSpawner(_) => Kind::OminousItemSpawner,
     };
     // Paper's activation check, made once (falling blocks, TNT and projectiles are never
     // throttled; static entities never tick).
     let active = match kind {
         Kind::Falling | Kind::Tnt | Kind::Projectile | Kind::Static | Kind::Lightning => true,
-        Kind::Cloud | Kind::Item | Kind::Orb | Kind::Mob | Kind::Fangs | Kind::Vehicle => {
-            activation::is_active(world, id)
-        }
+        Kind::Cloud
+        | Kind::Item
+        | Kind::Orb
+        | Kind::Mob
+        | Kind::Fangs
+        | Kind::OminousItemSpawner
+        | Kind::Vehicle => activation::is_active(world, id),
     };
     match kind {
         // Never throttled (D7, S4).
@@ -563,6 +573,7 @@ fn tick_entity(world: &mut dyn BlockWorld, players: &mut dyn PlayerPort, id: i32
         // M11c1: the bolt (LT) and the fangs (IS).
         Kind::Lightning => lightning::tick(world, players, id),
         Kind::Fangs if active => fangs::tick(world, players, id),
+        Kind::OminousItemSpawner if active => ominous_item_spawner::tick(world, id),
         // M11d SK-V: the boat or minecart (never throttled by Paper's activation range, so
         // `active` is always true; the arm stays the rule).
         Kind::Vehicle if active => vehicle::tick::tick(world, players, id),
@@ -570,7 +581,7 @@ fn tick_entity(world: &mut dyn BlockWorld, players: &mut dyn PlayerPort, id: i32
         // falls and burns; the other static entities never tick.
         Kind::Static => static_entity::tick(world, id),
         // An inactive orb, cloud, vehicle or fangs does nothing (`Entity.inactiveTick`, S4).
-        Kind::Orb | Kind::Cloud | Kind::Fangs | Kind::Vehicle => {}
+        Kind::Orb | Kind::Cloud | Kind::Fangs | Kind::OminousItemSpawner | Kind::Vehicle => {}
     }
     // Paper's `postTick` (M12 Q2): the portal of a live entity. Static entities are not
     // simulated and keep their stored portal state.

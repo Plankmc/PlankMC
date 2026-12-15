@@ -248,10 +248,39 @@ impl Server {
     }
 
     /// Waits until the admin lists changed by the commands so far are on disk: Paper writes
-    /// each change before it answers, Plank's writer is asynchronous.
+    /// each change before it answers, Plank's writer is asynchronous. Polls the files until
+    /// they stop changing and `settled` holds for every one (30 s at most), instead of
+    /// sleeping a fixed time.
     fn wait_for_list_writes(&self) {
-        if self.kind() == Kind::Plank {
-            std::thread::sleep(Duration::from_secs(2));
+        self.wait_for_lists(|_, _| true);
+    }
+
+    /// Waits until every admin list is stable and `settled` holds for its contents.
+    fn wait_for_lists(&self, settled: impl Fn(&str, &str) -> bool) {
+        if self.kind() != Kind::Plank {
+            return;
+        }
+        let read = || -> Vec<(&'static str, String)> {
+            ADMIN_FILES
+                .iter()
+                .map(|name| (*name, self.read_file(name)))
+                .collect()
+        };
+        let deadline = std::time::Instant::now() + Duration::from_secs(30);
+        let mut previous = read();
+        let mut stable = 0;
+        loop {
+            std::thread::sleep(Duration::from_millis(100));
+            let current = read();
+            stable = if current == previous { stable + 1 } else { 0 };
+            if stable >= 5 && current.iter().all(|(name, text)| settled(name, text)) {
+                return;
+            }
+            assert!(
+                std::time::Instant::now() < deadline,
+                "the admin lists did not settle in 30 s: {current:?}"
+            );
+            previous = current;
         }
     }
 
@@ -1864,7 +1893,13 @@ async fn load_and_login_script(server: &Server, files: &[(String, String)]) -> R
     for command in TOUCH_COMMANDS {
         s.quietly(command);
     }
-    server.wait_for_list_writes();
+    // Each touch command is undone right after: wait until the undo is on disk, not for a
+    // fixed time (a slow writer once left `Tmp` in ops.json).
+    server.wait_for_lists(|name, text| match name {
+        "ops.json" | "whitelist.json" | "banned-players.json" => !text.contains("Tmp"),
+        "banned-ips.json" => !text.contains("192.0.2.99"),
+        _ => true,
+    });
     for (name, input) in files {
         let saved = server.read_file(name);
         let (before, after) = (entry_set(input, false), entry_set(&saved, false));

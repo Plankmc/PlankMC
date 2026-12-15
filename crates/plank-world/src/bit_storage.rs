@@ -21,8 +21,22 @@ pub struct WrongWordCount {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct BitStorage {
     bits: u32,
+    /// `log2(64 / bits)` when `64 / bits` is a power of two, [`u8::MAX`] otherwise: the hot
+    /// `locate` branches on this instead of calling `is_power_of_two` per access. (One byte:
+    /// the struct stays as small as before, and a running server holds hundreds of thousands
+    /// of these.)
+    slot_shift: u8,
     size: usize,
     words: Vec<u64>,
+}
+
+/// A located slot of a [`BitStorage`]: the word and bit shift of one value.
+/// [`BitStorage::get_at`]/[`BitStorage::set_at`] read and write through it, so a
+/// read-modify-write locates once.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct Slot {
+    word: usize,
+    shift: u32,
 }
 
 impl BitStorage {
@@ -31,8 +45,19 @@ impl BitStorage {
         assert!(bits <= 32, "bit width {bits} too large");
         Self {
             bits,
+            slot_shift: Self::slot_shift(bits),
             size,
             words: vec![0; Self::word_count(bits, size)],
+        }
+    }
+
+    /// `log2` of the values per word when that is a power of two, [`u8::MAX`] otherwise.
+    fn slot_shift(bits: u32) -> u8 {
+        let per_word = 64u32.checked_div(bits).map_or(1, |n| n.max(1));
+        if per_word.is_power_of_two() {
+            u8::try_from(per_word.trailing_zeros()).unwrap_or(u8::MAX)
+        } else {
+            u8::MAX
         }
     }
 
@@ -54,7 +79,12 @@ impl BitStorage {
                 actual: words.len(),
             });
         }
-        Ok(Self { bits, size, words })
+        Ok(Self {
+            bits,
+            slot_shift: Self::slot_shift(bits),
+            size,
+            words,
+        })
     }
 
     /// Number of `u64` words needed for `size` values of `bits` bits (`bits <= 64`; wider
@@ -89,28 +119,17 @@ impl BitStorage {
 
     #[inline]
     fn locate(&self, index: usize) -> (usize, u32) {
-        // Values per word by width (`64 / bits`), a load instead of a division: block reads
-        // are the hottest path of the entity physics.
-        const PER_WORD: [u32; 33] = {
-            let mut table = [1; 33];
-            let mut bits = 1u32;
-            while bits <= 32 {
-                table[bits as usize] = 64 / bits;
-                bits += 1;
-            }
-            table
-        };
-        let per_word = PER_WORD[self.bits as usize];
-        if per_word.is_power_of_two() {
-            // 1, 2, 4 and 8 bits, and 13 bits or more: shifts only.
-            let log = per_word.trailing_zeros();
-            let word = index >> log;
+        // `slot_shift` is fixed at construction, so an access is one branch and shifts, not a
+        // table load and an `is_power_of_two` call.
+        if self.slot_shift != u8::MAX {
+            let per_word = 1usize << self.slot_shift;
+            let word = index >> self.slot_shift;
             // The remainder is below `per_word`, so the shift is below 64.
             #[allow(clippy::cast_possible_truncation)]
-            let shift = ((index & (per_word as usize - 1)) as u32) * self.bits;
+            let shift = ((index & (per_word - 1)) as u32) * self.bits;
             return (word, shift);
         }
-        let per_word = per_word as usize;
+        let per_word = (64 / self.bits).max(1) as usize;
         let word = index / per_word;
         // `index % per_word < 64 / bits`, so the shift is below 64.
         #[allow(clippy::cast_possible_truncation)]
@@ -121,6 +140,43 @@ impl BitStorage {
     #[inline]
     fn mask(&self) -> u64 {
         (1u64 << self.bits) - 1
+    }
+
+    /// The slot of value `index`.
+    #[inline]
+    pub(crate) fn slot(&self, index: usize) -> Slot {
+        assert!(index < self.size, "index {index} out of bounds");
+        let (word, shift) = self.locate(index);
+        Slot { word, shift }
+    }
+
+    /// The value in `slot`.
+    #[inline]
+    pub(crate) fn get_at(&self, slot: Slot) -> u32 {
+        if self.bits == 0 {
+            return 0;
+        }
+        // Masked to at most 32 bits.
+        #[allow(clippy::cast_possible_truncation)]
+        let value = ((self.words[slot.word] >> slot.shift) & self.mask()) as u32;
+        value
+    }
+
+    /// Writes `value` into `slot` (which must fit in `bits` bits).
+    #[inline]
+    pub(crate) fn set_at(&mut self, slot: Slot, value: u32) {
+        if self.bits == 0 {
+            debug_assert_eq!(value, 0);
+            return;
+        }
+        debug_assert!(
+            u64::from(value) <= self.mask(),
+            "value {value} does not fit in {} bits",
+            self.bits
+        );
+        let mask = self.mask();
+        self.words[slot.word] = (self.words[slot.word] & !(mask << slot.shift))
+            | ((u64::from(value) & mask) << slot.shift);
     }
 
     /// Reads value `index`.
@@ -153,6 +209,46 @@ impl BitStorage {
         let mask = self.mask();
         self.words[word] =
             (self.words[word] & !(mask << shift)) | ((u64::from(value) & mask) << shift);
+    }
+
+    /// Storage of `bits` bits per value holding `values` (one per entry), packed word by
+    /// word.
+    ///
+    /// With `keep_padding`, the padding bits of this storage's words are kept: a write only
+    /// ever replaces the bits of one value, so repacking the same values must preserve what
+    /// a storage loaded from disk carried. Without it (a resize happened), padding is zero.
+    pub(crate) fn repack(&self, bits: u32, values: &[u32], keep_padding: bool) -> Self {
+        assert_eq!(values.len(), self.size);
+        assert!(bits <= 32, "bit width {bits} too large");
+        let mask = (1u64 << bits) - 1;
+        let slots =
+            usize::try_from(64u32.checked_div(bits).map_or(1, |n| n.max(1))).unwrap_or_default();
+        let mut words = vec![0u64; Self::word_count(bits, values.len())];
+        for (chunk, word) in values.chunks(slots).zip(words.iter_mut()) {
+            let mut packed = 0u64;
+            for (slot, &value) in chunk.iter().enumerate() {
+                let shift = u32::try_from(slot).unwrap_or_default() * bits;
+                packed |= (u64::from(value) & mask) << shift;
+            }
+            *word = packed;
+        }
+        if keep_padding && bits == self.bits {
+            let slot_bits = u32::try_from(slots).unwrap_or_default() * bits;
+            let slots_mask = if slot_bits >= 64 {
+                u64::MAX
+            } else {
+                (1u64 << slot_bits) - 1
+            };
+            for (word, &old) in words.iter_mut().zip(&self.words) {
+                *word |= old & !slots_mask;
+            }
+        }
+        Self {
+            bits,
+            slot_shift: Self::slot_shift(bits),
+            size: self.size,
+            words,
+        }
     }
 
     /// Every value in index order, decoded word by word.

@@ -295,6 +295,8 @@ pub enum Act {
     Command(String),
     /// Reads every client for this long before the next step.
     Wait(Duration),
+    /// Reads every client until the server's game time advanced by this many ticks.
+    WaitTicks(u32),
 }
 
 impl Act {
@@ -406,6 +408,11 @@ impl Act {
         Self::Wait(Duration::from_millis(ms))
     }
 
+    /// [`Act::WaitTicks`] of `ticks` server ticks.
+    pub fn wait_ticks(ticks: u32) -> Self {
+        Self::WaitTicks(ticks)
+    }
+
     /// A short description for reports.
     pub fn text(&self, names: &Names) -> String {
         match self {
@@ -451,6 +458,7 @@ impl Act {
             Self::QuickMove { who, slot } => format!("{who} quick move slot {slot}"),
             Self::Command(command) => format!("rcon {command}"),
             Self::Wait(duration) => format!("wait {} ms", duration.as_millis()),
+            Self::WaitTicks(ticks) => format!("wait {ticks} ticks"),
         }
     }
 }
@@ -706,6 +714,9 @@ impl<'a> CombatScript<'a> {
                 Act::Wait(duration) => {
                     kicks.extend(self.read_all(Some(*duration)).await);
                 }
+                Act::WaitTicks(ticks) => {
+                    kicks.extend(self.wait_server_ticks(*ticks).await?);
+                }
                 Act::Command(command) => {
                     let answer = self.rcon.command(command)?;
                     let _ = write!(text, " -> {}", answer.trim());
@@ -756,6 +767,45 @@ impl<'a> CombatScript<'a> {
             bail!("{name} lost its connection while waiting: {reason}");
         }
         self.settle().await
+    }
+
+    /// Waits until the server's game time advanced by `ticks` ticks while reading every
+    /// client, then settles: wall-clock sleeps run short when the server ticks slowly.
+    pub async fn wait_ticks(&mut self, ticks: u32) -> Result<()> {
+        let kicks = self.wait_server_ticks(ticks).await?;
+        if let Some((name, reason)) = kicks.into_iter().next() {
+            bail!("{name} lost its connection while waiting: {reason}");
+        }
+        self.settle().await
+    }
+
+    /// The server's game time (`time query gametime`), the last number of the answer.
+    fn game_time(&mut self) -> Result<i64> {
+        let answer = self.rcon.command("time query gametime")?;
+        answer
+            .split(|c: char| !c.is_ascii_digit() && c != '-')
+            .rfind(|t| !t.is_empty())
+            .and_then(|t| t.parse().ok())
+            .with_context(|| format!("time query gametime answered {answer:?}"))
+    }
+
+    /// Reads every client until the server advanced `ticks` ticks, returning any kicks.
+    async fn wait_server_ticks(&mut self, ticks: u32) -> Result<BTreeMap<String, String>> {
+        let start = self.game_time()?;
+        let deadline = Instant::now()
+            + Duration::from_secs(u64::from(ticks).saturating_mul(2).saturating_add(30));
+        loop {
+            let kicks = self.read_all(Some(Duration::from_millis(50))).await;
+            if !kicks.is_empty() {
+                return Ok(kicks);
+            }
+            if self.game_time()? >= start + i64::from(ticks) {
+                return Ok(BTreeMap::new());
+            }
+            if Instant::now() >= deadline {
+                bail!("the server did not advance {ticks} ticks within {deadline:?}");
+            }
+        }
     }
 
     /// Disconnects everyone and returns the records.
@@ -876,7 +926,7 @@ impl<'a> CombatScript<'a> {
                     .await?;
                 session.send(&ClientTickEnd).await
             }
-            Act::Command(_) | Act::Wait(_) => Ok(()),
+            Act::Command(_) | Act::Wait(_) | Act::WaitTicks(_) => Ok(()),
         }
     }
 

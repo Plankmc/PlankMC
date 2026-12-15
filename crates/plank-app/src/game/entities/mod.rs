@@ -599,7 +599,7 @@ fn tracked(entity: &Entity) -> Option<(EntityView, EntityExtras)> {
         // M11a: TK's mob view; the generic view until it lands.
         EntityKind::Mob(mob) => mob_view::view(entity, mob, range),
         // M11c1: the bolt and the fangs take the generic view until LT and IS.
-        EntityKind::Lightning(_) | EntityKind::Fangs(_) => None,
+        EntityKind::Lightning(_) | EntityKind::Fangs(_) | EntityKind::OminousItemSpawner(_) => None,
     };
     let view = kind_view.unwrap_or_else(|| generic_view(entity, range));
     let base = &entity.base;
@@ -1213,6 +1213,21 @@ impl ServerState {
                         });
                     }
                 }
+                EntityEvent::PlayerKilledEntity {
+                    player,
+                    entity_type,
+                    source,
+                    direct_entity_type,
+                    source_entity_type,
+                    weapon,
+                } => self.player_killed_mob(
+                    player,
+                    &entity_type,
+                    &source,
+                    direct_entity_type.as_deref(),
+                    source_entity_type.as_deref(),
+                    weapon.as_ref(),
+                ),
                 other => self.apply_entity_event(&other),
             }
         }
@@ -1436,6 +1451,7 @@ impl ServerState {
             | EntityEvent::PlayerPush { .. }
             | EntityEvent::PlayerIgnite { .. }
             | EntityEvent::PlayerDied { .. }
+            | EntityEvent::PlayerKilledEntity { .. }
             | EntityEvent::CommandBlock { .. }
             | EntityEvent::PlayerEffect { .. }
             | EntityEvent::Explode(_) => {}

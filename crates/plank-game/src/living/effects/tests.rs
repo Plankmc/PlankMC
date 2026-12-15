@@ -555,6 +555,15 @@ fn particles_and_ambience_data() {
     let changes = state.effects.take_data_changes();
     assert_eq!(changes.particles, Some(Vec::new()));
     assert_eq!(changes.ambient, None);
+    // `areAllEffectsAmbient` counts only visible effects: an invisible non-ambient one
+    // (bad omen) leaves the ambience true.
+    add_effect(
+        &mut state,
+        &mut ctx,
+        MobEffectInstance::with_flags(id("bad_omen"), 120_000, 0, false, false),
+    );
+    let changes = state.effects.take_data_changes();
+    assert_eq!(changes.ambient, Some(true));
 }
 
 /// An instant effect added between two tracker passes shows its colour at the first pass and

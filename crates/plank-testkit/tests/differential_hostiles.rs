@@ -277,24 +277,54 @@ fn conversions() {
 async fn conversions_body(lab: &mut Lab<'_>) -> Result<()> {
     preamble(lab).await?;
     let nbt = "Tags:[\"m\"],PersistenceRequired:1b";
-    let cases: [(&str, &str, String); 4] = [
+    let cases: [(&str, &str, String, &str); 4] = [
         (
             "zombie",
             "zombie",
             format!("{{{nbt},DrownedConversionTime:10}}"),
+            "zombie",
         ),
         (
             "skeleton",
             "skeleton",
             format!("{{{nbt},StrayConversionTime:10}}"),
+            "skeleton",
         ),
-        ("piglin", "piglin", format!("{{{nbt},TimeInOverworld:295}}")),
-        ("hoglin", "hoglin", format!("{{{nbt},TimeInOverworld:295}}")),
+        (
+            "piglin",
+            "piglin",
+            format!("{{{nbt},TimeInOverworld:295}}"),
+            "zombified_piglin",
+        ),
+        (
+            "hoglin",
+            "hoglin",
+            format!("{{{nbt},TimeInOverworld:295}}"),
+            "zoglin",
+        ),
     ];
-    for (label, kind, tag) in &cases {
+    for (label, kind, tag, expected) in &cases {
         let from = lab.s.records().len();
         lab.summon(label, kind, [3.5, -60.0, 3.5], tag).await?;
-        lab.steps("convert", 30).await?;
+        // Step until the spawn this case compares (the summon itself, or the converted mob
+        // for the piglin and hoglin) reached the client, rather than a fixed tick count.
+        let mut saw = false;
+        for step in 1..=100 {
+            lab.steps(&format!("convert {step}"), 1).await?;
+            let found = (from..lab.s.records().len()).any(|record| {
+                lab.record_lines(record, Style::QUIET).iter().any(|line| {
+                    line.starts_with("add_entity ") && line.split(' ').nth(2) == Some(*expected)
+                })
+            });
+            if found {
+                saw = true;
+                break;
+            }
+        }
+        anyhow::ensure!(
+            saw,
+            "{label}: no {expected} spawn reached the client within 100 ticks"
+        );
         lab.window(&format!("{label} conversion"), from, Style::QUIET, &|l| {
             coarse(l)
         });
@@ -409,11 +439,26 @@ async fn curse_body(lab: &mut Lab<'_>) -> Result<()> {
     lab.cmd("summon minecraft:elder_guardian 6.5 -60 0.5 {Tags:[\"m\"],PersistenceRequired:1b}")
         .await?;
     let from = lab.s.records().len();
-    // The curse falls when `tickCount + id` is a multiple of 1200: the window covers a whole
-    // period, whichever tick it falls in.
-    for _ in 0..13 {
-        lab.s.run_ticks("curse", 100).await?;
+    // The curse falls when `tickCount + id` is a multiple of 1200. Run in 100-tick blocks
+    // until the curse reaches the client, so a delayed packet is still recorded.
+    let mut cursed = false;
+    for attempt in 1..=25 {
+        lab.s.run_ticks(&format!("curse {attempt}"), 100).await?;
+        let record = lab.s.records().len() - 1;
+        let lines = lab.record_lines(record, Style::QUIET);
+        if lines.iter().any(|line| {
+            line.starts_with("game_event 10")
+                || line.contains("elder_guardian.curse")
+                || line.contains("mob_effect")
+        }) {
+            cursed = true;
+            break;
+        }
     }
+    anyhow::ensure!(
+        cursed,
+        "the elder guardian's curse did not reach the client in 2500 ticks"
+    );
     lab.window("elder curse", from, Style::QUIET, &|l| {
         (l.starts_with("game_event")
             || l.contains("mob_effect")

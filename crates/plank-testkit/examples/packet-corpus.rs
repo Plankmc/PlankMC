@@ -830,6 +830,8 @@ mod corpus {
                 progress,
             })?;
         }
+        // `block_entity_data` uses `ByteBufCodecs.TRUSTED_COMPOUND_TAG`, which rejects a
+        // bare TAG_End ("Expected non-null compound tag"); an empty update tag is `0A 00`.
         for data in [
             Nbt(Some(plank_nbt::Tag::Compound(plank_nbt::Compound::new()))),
             Nbt(Some(plank_nbt::Tag::Compound(
@@ -1280,7 +1282,12 @@ mod corpus {
             container(&biomes, &mut sections);
         }
 
-        // One block entity of every type, with an empty compound tag, plus one with content.
+        // One block entity of every type with no update tag: the single TAG_End byte of
+        // `Nbt(None)`, which the 26.3 jar's `BlockEntityInfo` codec
+        // (`ByteBufCodecs.OPTIONAL_COMPOUND_TAG`) decodes to an empty optional and vanilla
+        // itself writes when the update tag is empty. One entry with an empty compound keeps
+        // the optional-present empty variant covered too (the codec accepts both), plus one
+        // with content.
         let mut block_entities = Vec::new();
         if let Some(registry) = plank_data::registry::static_registry("minecraft:block_entity_type")
         {
@@ -1297,6 +1304,12 @@ mod corpus {
                 });
             }
         }
+        block_entities.push(ChunkBlockEntity {
+            packed_xz: 1,
+            y: 1,
+            kind: VarInt(0),
+            data: Nbt(Some(plank_nbt::Tag::Compound(plank_nbt::Compound::new()))),
+        });
         block_entities.push(ChunkBlockEntity {
             packed_xz: 0,
             y: 0,

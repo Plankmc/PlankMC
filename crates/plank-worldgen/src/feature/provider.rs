@@ -942,23 +942,7 @@ pub fn with_property(state: u16, name: &str, value: &str) -> u16 {
     let Some(block) = plank_data::blocks::block_of_state(state) else {
         return state;
     };
-    let Some(values) = block.property_values(state) else {
-        return state;
-    };
-    if !values.iter().any(|(property, _)| *property == name) {
-        return state;
-    }
-    let overrides: Vec<(&str, &str)> = values
-        .iter()
-        .map(|(property, current)| {
-            if *property == name {
-                (*property, value)
-            } else {
-                (*property, *current)
-            }
-        })
-        .collect();
-    block.state_with(&overrides).unwrap_or(state)
+    block.with_property(state, name, value)
 }
 
 /// `Util.getRandom(list, random)`.
