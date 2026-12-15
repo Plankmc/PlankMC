@@ -172,8 +172,7 @@ impl FrameDecoder {
 ///
 /// `FrameEncoder` is stateless, so every compressed packet would otherwise allocate a new
 /// compressor (zlib's `deflateInit` allocates its state and tables again per packet). One
-/// `FrameCompressor` kept for the process (behind a lock) reuses that state; the compressed
-/// bytes are written straight into the output buffer, so it holds no buffer of its own.
+/// `FrameCompressor` per thread reuses that state and its scratch buffer across packets.
 pub struct FrameCompressor {
     compressor: Compressor,
     scratch: Vec<u8>,

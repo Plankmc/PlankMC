@@ -1,7 +1,8 @@
 //! One client connection, from handshake to play.
 
+use std::cell::RefCell;
 use std::net::SocketAddr;
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use bytes::Bytes;
@@ -842,13 +843,7 @@ async fn play_phase(
         address: Some(peer),
         sink: Box::new(QueueSink(tx)),
     });
-    let writer_task = tokio::spawn(write_loop(
-        writer,
-        encoder,
-        rx,
-        write_cipher,
-        Arc::clone(&shared.compressor),
-    ));
+    let writer_task = tokio::spawn(write_loop(writer, encoder, rx, write_cipher));
 
     let mut read_cipher = read_cipher;
     let result = async {
@@ -885,7 +880,6 @@ async fn write_loop(
     encoder: FrameEncoder,
     rx: flume::Receiver<Outbound>,
     mut cipher: Option<Cfb8>,
-    compressor: Arc<Mutex<FrameCompressor>>,
 ) {
     let mut buffer = Vec::with_capacity(64 * 1024);
     while let Ok(message) = rx.recv_async().await {
@@ -893,7 +887,7 @@ async fn write_loop(
         let result = match message {
             Outbound::Packet(packet) => {
                 tap::record(State::Play, &packet);
-                encode_into(&encoder, &packet, &mut buffer, &compressor)
+                encode_into(&encoder, &packet, &mut buffer)
             }
             Outbound::Flush => Ok(()),
             Outbound::Close => {
@@ -936,18 +930,23 @@ async fn flush_writer(
     Ok(())
 }
 
+thread_local! {
+    /// The compressor of this thread. libdeflate's state is about a megabyte and a writer task
+    /// is CPU-bound while it compresses, so one per runtime worker thread (no lock, no
+    /// contention) is the natural granularity; a std mutex held across the whole deflate call
+    /// would also block tokio workers.
+    static FRAME_COMPRESSOR: RefCell<FrameCompressor> = RefCell::new(FrameCompressor::new());
+}
+
 fn encode_into(
     encoder: &FrameEncoder,
     packet: &Bytes,
     buffer: &mut Vec<u8>,
-    compressor: &Mutex<FrameCompressor>,
 ) -> std::result::Result<(), FrameError> {
-    // The compressor is plain state: a poisoned lock still holds a usable one.
-    let mut compressor = match compressor.lock() {
-        Ok(guard) => guard,
-        Err(poisoned) => poisoned.into_inner(),
-    };
-    encoder.encode_with(&mut compressor, packet, buffer)
+    FRAME_COMPRESSOR.with(|compressor| {
+        let mut compressor = compressor.borrow_mut();
+        encoder.encode_with(&mut compressor, packet, buffer)
+    })
 }
 
 #[cfg(test)]
