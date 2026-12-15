@@ -223,6 +223,47 @@ impl BitStorage {
             (self.words[word] & !(mask << shift)) | ((u64::from(value) & mask) << shift);
     }
 
+    /// Storage of `bits` bits per value holding `values` (one per entry), packed word by
+    /// word.
+    ///
+    /// With `keep_padding`, the padding bits of this storage's words are kept: a write only
+    /// ever replaces the bits of one value, so repacking the same values must preserve what
+    /// a storage loaded from disk carried. Without it (a resize happened), padding is zero.
+    pub(crate) fn repack(&self, bits: u32, values: &[u32], keep_padding: bool) -> Self {
+        assert_eq!(values.len(), self.size);
+        assert!(bits <= 32, "bit width {bits} too large");
+        let (per_word, slot_shift, mask) = Self::layout(bits);
+        let slots = usize::try_from(per_word).unwrap_or_default();
+        let mut words = vec![0u64; Self::word_count(bits, values.len())];
+        for (chunk, word) in values.chunks(slots).zip(words.iter_mut()) {
+            let mut packed = 0u64;
+            for (slot, &value) in chunk.iter().enumerate() {
+                let shift = u32::try_from(slot).unwrap_or_default() * bits;
+                packed |= (u64::from(value) & mask) << shift;
+            }
+            *word = packed;
+        }
+        if keep_padding && bits == self.bits {
+            let slot_bits = per_word * bits;
+            let slots_mask = if slot_bits >= 64 {
+                u64::MAX
+            } else {
+                (1u64 << slot_bits) - 1
+            };
+            for (word, &old) in words.iter_mut().zip(&self.words) {
+                *word |= old & !slots_mask;
+            }
+        }
+        Self {
+            bits,
+            size: self.size,
+            per_word,
+            slot_shift,
+            mask,
+            words,
+        }
+    }
+
     /// Every value in index order, decoded word by word.
     pub fn iter(&self) -> impl Iterator<Item = u32> + '_ {
         let bits = self.bits;

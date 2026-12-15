@@ -18,7 +18,7 @@ use plank_data::dimension::DimensionType;
 use plank_data::worldgen;
 use plank_ports::ChunkGenerator;
 use plank_types::ChunkPos;
-use plank_world::{Chunk, HeightmapKind};
+use plank_world::{BlockWriteBatch, Chunk, HeightmapKind};
 use rustc_hash::FxHashMap;
 use serde_json::{Map, Value};
 
@@ -629,6 +629,9 @@ impl NoiseGenerator {
         density_at: impl Fn(i32, i32, i32) -> f32,
     ) -> Chunk {
         let mut chunk = Chunk::empty(pos, dimension, plains_biome_id());
+        // Writes are recorded and applied per section at the end: same order, same result,
+        // one palette and bit-storage pass per section instead of one per block.
+        let mut batch = BlockWriteBatch::new(&chunk);
         let volume = *noise.volume();
         for z in 0..volume.size_z() {
             for x in 0..volume.size_x() {
@@ -645,14 +648,15 @@ impl NoiseGenerator {
                     };
                     #[allow(clippy::cast_sign_loss, reason = "local columns are 0..16")]
                     let (local_x, local_z) = (x as usize, z as usize);
-                    // `finish` primes the heightmaps once the whole volume is written.
-                    chunk.set_block_unmapped(local_x, y, local_z, state);
+                    batch.record(local_x, y, local_z, state);
                     if schedule && blocks::has_fluid(state) {
                         chunk.mark_post_processing(local_x, y, local_z);
                     }
                 }
             }
         }
+        batch.apply(&mut chunk);
+        // `finish` primes the heightmaps once the whole volume is written.
         self.finish(chunk, dimension)
     }
 

@@ -231,16 +231,61 @@ impl Section {
         self.biomes.set(ContainerKind::Biomes.index(x, y, z), biome);
     }
 
+    /// Applies `(container index, block state)` writes in order, exactly like
+    /// [`Section::set_block`] on each, faster: the block container is replayed on a flat
+    /// buffer and packed once. Returns whether any block changed.
+    pub fn set_blocks(&mut self, writes: impl Iterator<Item = (u16, u16)>) -> bool {
+        let Section {
+            blocks,
+            non_air,
+            fluids,
+            random_ticks,
+            ..
+        } = self;
+        let mut changed = false;
+        blocks.set_many(
+            writes.map(|(index, state)| (usize::from(index), u32::from(state))),
+            |index, old, new| {
+                changed = true;
+                let old = u16::try_from(old).unwrap_or_default();
+                let new = u16::try_from(new).unwrap_or_default();
+                let old_flags = block_flags(old);
+                let new_flags = block_flags(new);
+                apply_count_delta(non_air, fluids, old_flags, -1);
+                apply_count_delta(non_air, fluids, new_flags, 1);
+                let was_ticking = old_flags & RANDOM_TICKS != 0;
+                let ticks = new_flags & RANDOM_TICKS != 0;
+                if was_ticking != ticks {
+                    // Container indices are below 4096.
+                    let packed = u16::try_from(index).unwrap_or(u16::MAX);
+                    if ticks {
+                        random_ticks.push(packed);
+                    } else if let Some(at) = random_ticks.iter().position(|&p| p == packed) {
+                        random_ticks.swap_remove(at);
+                    }
+                }
+            },
+        );
+        changed
+    }
+
     fn adjust_counts(&mut self, flags: u8, delta: i32) {
-        let apply = |count: &mut u16| {
-            *count = u16::try_from(i32::from(*count) + delta).unwrap_or_default();
-        };
-        if flags & NOT_AIR != 0 {
-            apply(&mut self.non_air);
-            if flags & FLUID != 0 {
-                apply(&mut self.fluids);
-            }
-        }
+        apply_count_delta(&mut self.non_air, &mut self.fluids, flags, delta);
+    }
+}
+
+/// Applies `delta` to the section counts for a state with `flags`: non-air states count in
+/// `non_air`, fluids also in `fluids`.
+fn apply_count_delta(non_air: &mut u16, fluids: &mut u16, flags: u8, delta: i32) {
+    if flags & NOT_AIR == 0 {
+        return;
+    }
+    let apply = |count: &mut u16| {
+        *count = u16::try_from(i32::from(*count) + delta).unwrap_or_default();
+    };
+    apply(non_air);
+    if flags & FLUID != 0 {
+        apply(fluids);
     }
 }
 
@@ -536,16 +581,15 @@ impl Chunk {
         let Some((index, local_y)) = self.section_at(y) else {
             return;
         };
-        let old = match Arc::get_mut(&mut self.sections[index]) {
+        let old = if let Some(section) = Arc::get_mut(&mut self.sections[index]) {
             // Unshared: the write itself reports the old state, no separate read.
-            Some(section) => section.set_block(x, local_y, z, state),
+            section.set_block(x, local_y, z, state)
+        } else {
             // Shared: check before copying the section.
-            None => {
-                if self.sections[index].block(x, local_y, z) == state {
-                    return;
-                }
-                Arc::make_mut(&mut self.sections[index]).set_block(x, local_y, z, state)
+            if self.sections[index].block(x, local_y, z) == state {
+                return;
             }
+            Arc::make_mut(&mut self.sections[index]).set_block(x, local_y, z, state)
         };
         if old == state {
             return;
@@ -563,15 +607,14 @@ impl Chunk {
         let Some((index, local_y)) = self.section_at(y) else {
             return false;
         };
-        let changed = match Arc::get_mut(&mut self.sections[index]) {
-            Some(section) => section.set_block(x, local_y, z, state) != state,
-            None => {
-                if self.sections[index].block(x, local_y, z) == state {
-                    return false;
-                }
-                Arc::make_mut(&mut self.sections[index]).set_block(x, local_y, z, state);
-                true
+        let changed = if let Some(section) = Arc::get_mut(&mut self.sections[index]) {
+            section.set_block(x, local_y, z, state) != state
+        } else {
+            if self.sections[index].block(x, local_y, z) == state {
+                return false;
             }
+            Arc::make_mut(&mut self.sections[index]).set_block(x, local_y, z, state);
+            true
         };
         if !changed {
             return false;
@@ -953,6 +996,79 @@ impl Chunk {
     }
 }
 
+/// Deferred block writes for one chunk, applied section by section.
+///
+/// [`Chunk::set_block_unmapped`] does the whole palette and bit-storage write per block.
+/// A bulk pass into a fresh chunk (the terrain fill makes tens of thousands of writes) can
+/// record them in order and then write each section in one pass instead: same blocks, same
+/// counts, same random-tick lists, same chunk flags (see [`Section::set_blocks`]).
+#[derive(Debug, Clone)]
+pub struct BlockWriteBatch {
+    min_y: i32,
+    height: usize,
+    /// Per section, `container index | state << 12` in write order.
+    sections: Vec<Vec<u32>>,
+}
+
+impl BlockWriteBatch {
+    /// An empty batch for `chunk`.
+    pub fn new(chunk: &Chunk) -> Self {
+        Self {
+            min_y: chunk.min_y(),
+            height: chunk.height(),
+            sections: vec![Vec::new(); chunk.sections().len()],
+        }
+    }
+
+    /// Records the write [`Chunk::set_block_unmapped`] would make at local `x`/`z` and
+    /// absolute `y`; ignored outside the chunk like that write. Returns whether it was
+    /// recorded.
+    pub fn record(&mut self, x: usize, y: i32, z: usize, state: u16) -> bool {
+        if x >= 16 || z >= 16 {
+            return false;
+        }
+        let Some(offset) = y
+            .checked_sub(self.min_y)
+            .and_then(|o| usize::try_from(o).ok())
+            .filter(|&o| o < self.height)
+        else {
+            return false;
+        };
+        let index = ContainerKind::BlockStates.index(x, offset % 16, z);
+        let packed = u32::try_from(index).unwrap_or_default() | (u32::from(state) << 12);
+        self.sections[offset / 16].push(packed);
+        true
+    }
+
+    /// Whether no write was recorded.
+    pub fn is_empty(&self) -> bool {
+        self.sections.iter().all(Vec::is_empty)
+    }
+
+    /// Applies the recorded writes to `chunk`: blocks, counts, random-tick lists and the
+    /// chunk's stale, unsaved and light-origin flags end up exactly as with
+    /// [`Chunk::set_block_unmapped`] for every recorded write, in the same order.
+    pub fn apply(self, chunk: &mut Chunk) {
+        for (index, writes) in self.sections.into_iter().enumerate() {
+            if writes.is_empty() {
+                continue;
+            }
+            let changed = Arc::make_mut(&mut chunk.sections[index]).set_blocks(
+                writes.into_iter().map(|write| {
+                    (
+                        u16::try_from(write & 0xFFF).unwrap_or_default(),
+                        u16::try_from(write >> 12).unwrap_or_default(),
+                    )
+                }),
+            );
+            if changed {
+                chunk.heightmaps_stale = true;
+                chunk.touched();
+            }
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1041,6 +1157,173 @@ mod tests {
         assert_eq!(section.block(1, 2, 3), stone);
         section.set_block(1, 2, 3, 0);
         assert_eq!(section.non_air_count(), 0);
+    }
+
+    /// The `(x, y, z)` of a block container index.
+    fn coords(index: u16) -> (usize, usize, usize) {
+        let index = usize::from(index);
+        (index & 15, index >> 8, (index >> 4) & 15)
+    }
+
+    /// Applies `writes` per block and batched, and asserts every observable result matches:
+    /// the block container (palette order, bits and packed words), the counts and the
+    /// random-tick list order.
+    fn check_batched_writes(start: &Section, writes: &[(u16, u16)]) {
+        let mut per_block = start.clone();
+        let mut any_changed = false;
+        for &(index, state) in writes {
+            let (x, y, z) = coords(index);
+            any_changed |= per_block.set_block(x, y, z, state) != state;
+        }
+        let mut batched = start.clone();
+        let changed = batched.set_blocks(writes.iter().copied());
+        assert_eq!(batched.blocks(), per_block.blocks(), "block container");
+        assert_eq!(batched.biomes(), per_block.biomes());
+        assert_eq!(batched.non_air_count(), per_block.non_air_count());
+        assert_eq!(batched.fluid_count(), per_block.fluid_count());
+        assert_eq!(
+            batched.random_ticks(),
+            per_block.random_ticks(),
+            "random-tick order"
+        );
+        assert_eq!(changed, any_changed);
+    }
+
+    proptest! {
+        /// Random write sequences against the per-block path, over containers that grow
+        /// through linear, hash-map and global palettes.
+        #[test]
+        fn batched_set_blocks_equals_per_block(
+            start in 0usize..TICK_STATES.len(),
+            writes in proptest::collection::vec((0u16..4096, 0u16..80), 1..800),
+        ) {
+            let mut states: Vec<u16> =
+                TICK_STATES.iter().map(|(n, p, _)| state_with(n, p)).collect();
+            states.extend(blocks::BLOCKS.iter().step_by(23).take(60).map(|b| b.first_state));
+            let start = Section::filled(states[start], 0);
+            let writes: Vec<(u16, u16)> = writes
+                .into_iter()
+                .map(|(index, s)| (index, states[usize::from(s) % states.len()]))
+                .collect();
+            check_batched_writes(&start, &writes);
+        }
+    }
+
+    #[test]
+    fn batched_writes_match_structured_fills() {
+        let stone = state("minecraft:stone");
+        let water = state("minecraft:water");
+        let lava = state("minecraft:lava");
+        let dirt = state("minecraft:dirt");
+        // A whole section of one state written from an empty (all-air) section, then a mixed
+        // column pattern over it: the first write of each section grows the palette.
+        let full_stone: Vec<(u16, u16)> = (0u16..4096).map(|i| (i, stone)).collect();
+        check_batched_writes(&Section::filled(0, 0), &full_stone);
+        check_batched_writes(&Section::filled(dirt, 7), &full_stone);
+        let mut mixed = full_stone.clone();
+        mixed.extend((0u16..4096).step_by(3).map(|i| (i, water)));
+        mixed.extend((0u16..200).map(|i| (i, lava)));
+        mixed.extend((0u16..4096).rev().take(500).map(|i| (i, dirt)));
+        check_batched_writes(&Section::filled(0, 0), &mixed);
+        // Terrain-like columns: top-down runs of stone, a water band and air gaps.
+        let mut columns = Vec::new();
+        for z in 0..16u16 {
+            for x in 0..16u16 {
+                for y in (0..16u16).rev() {
+                    let index = (y << 8) | (z << 4) | x;
+                    let state = if y > 9 {
+                        0
+                    } else if y > 6 {
+                        water
+                    } else {
+                        stone
+                    };
+                    columns.push((index, state));
+                }
+            }
+        }
+        check_batched_writes(&Section::filled(0, 0), &columns);
+    }
+
+    #[test]
+    fn batched_writes_keep_loaded_palette_order_duplicates_and_padding() {
+        // A loaded 5-bit palette (17 entries, 12 per word, 4 padding bits per word) with a
+        // duplicate entry and an unused one.
+        let mut palette: Vec<u32> = (0..17).map(|i| 100 + i).collect();
+        palette[3] = palette[2];
+        let mut storage = BitStorage::new(5, 4096);
+        for i in 0..4096 {
+            let index = match i % 17 {
+                3 => 2,
+                5 => 4, // entry 5 is never used
+                other => u32::try_from(other).unwrap(),
+            };
+            storage.set(i, index);
+        }
+        let padding = !((1u64 << 60) - 1);
+        let words: Vec<u64> = storage
+            .into_words()
+            .into_iter()
+            .map(|w| w | padding)
+            .collect();
+        let blocks =
+            PalettedContainer::from_disk(ContainerKind::BlockStates, palette, Some(words.clone()))
+                .unwrap();
+        let start =
+            Section::from_containers(blocks, PalettedContainer::filled(ContainerKind::Biomes, 1));
+        // Writing the duplicate entry's value keeps its raw id; a new value is appended (the
+        // palette has room) and overwritten slots take the first entry of their value.
+        let writes: Vec<(u16, u16)> = vec![(3, 102), (5, 100), (6, 500), (7, 102), (8, 500)];
+        check_batched_writes(&start, &writes);
+        let mut batched = start.clone();
+        batched.set_blocks(writes.iter().copied());
+        for (word, &old) in batched.blocks().storage().words().iter().zip(&words) {
+            assert_eq!(*word & padding, old & padding, "padding kept");
+        }
+        // A full palette grows: the fresh storage has no padding, like the per-block path.
+        let grow: Vec<(u16, u16)> = (0u16..40).map(|i| (i, 1000 + i)).collect();
+        check_batched_writes(&start, &grow);
+    }
+
+    #[test]
+    fn write_batch_matches_set_block_unmapped() {
+        let dimension = overworld();
+        let stone = state("minecraft:stone");
+        let water = state("minecraft:water");
+        let lava = state("minecraft:lava");
+        let mut direct = Chunk::empty(ChunkPos::new(3, -2), dimension, 0);
+        let mut batched = direct.clone();
+        let mut batch = BlockWriteBatch::new(&batched);
+        // Every section, plus positions outside the chunk that both paths ignore.
+        let mut expected = 0usize;
+        for y in (dimension.min_y - 20..dimension.min_y + dimension.height + 20).step_by(3) {
+            for x in 0..18 {
+                for z in 0..18 {
+                    let state = match (x + z + usize::try_from(y.rem_euclid(5)).unwrap()) % 5 {
+                        0 => 0,
+                        1 | 4 => stone,
+                        2 => water,
+                        _ => lava,
+                    };
+                    direct.set_block_unmapped(x, y, z, state);
+                    if batch.record(x, y, z, state) {
+                        expected += 1;
+                    }
+                }
+            }
+        }
+        assert!(expected > 0);
+        assert!(!batch.is_empty());
+        batch.apply(&mut batched);
+        assert_eq!(batched.sections(), direct.sections());
+        assert_eq!(batched.heightmaps_stale(), direct.heightmaps_stale());
+        assert_eq!(batched.light().origin(), direct.light().origin());
+        assert_eq!(batched.is_unsaved(), direct.is_unsaved());
+        for (a, b) in batched.sections().iter().zip(direct.sections()) {
+            assert_eq!(a.random_ticks(), b.random_ticks());
+            assert_eq!(a.non_air_count(), b.non_air_count());
+            assert_eq!(a.fluid_count(), b.fluid_count());
+        }
     }
 
     #[test]
