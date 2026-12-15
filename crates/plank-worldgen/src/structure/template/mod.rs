@@ -889,6 +889,7 @@ mod tests {
 
     #[test]
     fn missing_templates_are_empty_and_place_nothing() {
+        plank_mojang::testing::install_templates().expect("official server jar");
         let template = decode(r#"{"missing":true}"#);
         assert_eq!(template.raw_size(), (0, 0, 0));
         assert_eq!(template.palette_count(), 0);
@@ -918,6 +919,8 @@ mod tests {
 
     #[test]
     fn the_missing_ancient_city_wall_is_empty() {
+        plank_mojang::testing::install_templates().expect("official server jar");
+        plank_mojang::testing::install_templates().expect("official server jar");
         let wall =
             template("minecraft:ancient_city/walls/intact_horizontal_wall_stairs_5").unwrap();
         assert_eq!(wall.palette_count(), 0);
@@ -927,6 +930,7 @@ mod tests {
 
     #[test]
     fn palettes_are_drawn_from_the_settings_random() {
+        plank_mojang::testing::install_templates().expect("official server jar");
         let template = decode(
             r#"{"size":[1,1,1],"palettes":[["minecraft:stone"],["minecraft:dirt"]],"grid":"!"}"#,
         );
@@ -972,6 +976,7 @@ mod tests {
 
     #[test]
     fn containers_get_a_loot_seed_and_entities_move() {
+        plank_mojang::testing::install_templates().expect("official server jar");
         let template = decode(
             r#"{"size":[2,1,1],"palettes":[[{"id":"minecraft:chest","properties":{"facing":"north"}}]],
                 "grid":"! ","block_entities":[[0,0,0,{"id":"minecraft:chest","LootTable":"minecraft:chests/igloo_chest","Items":[]}]],
@@ -1021,6 +1026,7 @@ mod tests {
 
     #[test]
     fn liquid_settings_decide_waterlogging() {
+        plank_mojang::testing::install_templates().expect("official server jar");
         let template = decode(
             r#"{"size":[1,1,1],"palettes":[[{"id":"minecraft:oak_stairs","properties":{"waterlogged":"false"}}]],"grid":"!"}"#,
         );
@@ -1058,6 +1064,7 @@ mod tests {
 
     #[test]
     fn mirror_and_pivot_move_blocks_and_boxes() {
+        plank_mojang::testing::install_templates().expect("official server jar");
         let settings = PlaceSettings {
             mirror: Mirror::LeftRight,
             rotation: Rotation::Clockwise90,
@@ -1090,6 +1097,8 @@ mod tests {
 
     #[test]
     fn data_markers_and_jigsaws_are_found() {
+        plank_mojang::testing::install_templates().expect("official server jar");
+        plank_mojang::testing::install_templates().expect("official server jar");
         let igloo = template("minecraft:igloo/bottom").unwrap();
         let mut random = Random::legacy(0);
         let markers = igloo.filter_blocks(

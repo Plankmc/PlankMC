@@ -199,6 +199,57 @@ fn use_places_a_frame_and_consumes_one() {
     assert_eq!(painting.count(), 1);
 }
 
+/// `EntityType.updateCustomEntityTag`: the item's `entity_data` (its id stripped) loads into
+/// the placed hanging entity, as it does for armor stands.
+#[test]
+fn a_hanging_item_applies_its_entity_data() {
+    use std::sync::Arc;
+
+    use plank_items::components::ComponentValue;
+    use plank_items::components::nbt::TypedData;
+    use plank_items::registry::{EntityTypes, Ref};
+
+    let mut w = world();
+    stone(&mut w, 0, 64, 0);
+    let mut stack = item("minecraft:item_frame", 1);
+    let data = TypedData::<EntityTypes>::new(
+        Ref::from_name("minecraft:item_frame").unwrap(),
+        plank_nbt::Compound::new()
+            .with("Invisible", true)
+            .with("Fixed", true),
+    );
+    stack.set(
+        plank_items::ComponentType::ENTITY_DATA,
+        ComponentValue::EntityData(Arc::new(data)),
+    );
+    let hit = Hit {
+        pos: BlockPos::new(0, 64, 0),
+        face: Direction::South,
+        location: Vec3::new(0.5, 64.5, 1.0),
+        inside: false,
+    };
+    let out = place::use_on(
+        &mut w,
+        &placer(GameMode::Creative),
+        Hand::Main,
+        &mut stack,
+        hit,
+    )
+    .unwrap();
+    assert!(out.result.consumes_action());
+    let stored = w
+        .context_ref()
+        .entities
+        .iter()
+        .find_map(|e| match &e.kind {
+            EntityKind::Static(s) if s.kind() == Some(StaticKind::ItemFrame) => Some(s),
+            _ => None,
+        })
+        .unwrap();
+    assert!(stored.is_fixed());
+    assert!(stored.is_invisible());
+}
+
 #[test]
 fn painting_takes_the_largest_variant_that_fits() {
     let mut w = world();

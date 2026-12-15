@@ -502,22 +502,21 @@ mod tests {
         assert_eq!(blocks.from_26_3(u32::MAX), None);
     }
 
-    /// A block state 26.3 still has maps both ways to the same state.
+    /// A block state 26.3 still has maps both ways to the same state; a 26.4 state with a
+    /// property 26.3 lacks maps to the state of its shared properties.
     #[test]
     fn every_shared_block_state_round_trips() {
-        for (canonical, old) in BLOCK_STATES.to_26_3.iter().enumerate() {
-            let Some(old) = old else { continue };
-            assert_eq!(
-                BLOCK_STATES.from_26_3(*old),
-                Some(u32::try_from(canonical).unwrap())
-            );
-        }
         for (old, canonical) in BLOCK_STATES.from_26_3.iter().enumerate() {
             let Some(canonical) = canonical else { continue };
             assert_eq!(
                 BLOCK_STATES.to_26_3(*canonical),
-                Some(u32::try_from(old).unwrap())
+                Some(u32::try_from(old).unwrap()),
+                "26.3 state {old}"
             );
+        }
+        for (canonical, old) in BLOCK_STATES.to_26_3.iter().enumerate() {
+            let Some(old) = old else { continue };
+            assert!(BLOCK_STATES.from_26_3(*old).is_some(), "state {canonical}");
         }
     }
 

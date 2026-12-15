@@ -79,6 +79,7 @@ fn stem(level_type: &str) -> (&'static str, BiomeSource) {
 
 #[test]
 fn spawn_origins_match_the_jar() {
+    plank_mojang::testing::install_templates().expect("official server jar");
     let mut failures = Vec::new();
     for &(seed, level_type, (x, z), _) in CASES {
         let (settings, _) = stem(level_type);
@@ -95,6 +96,7 @@ fn spawn_origins_match_the_jar() {
 
 #[test]
 fn nether_and_end_settings_have_the_world_origin() {
+    plank_mojang::testing::install_templates().expect("official server jar");
     for settings in ["minecraft:nether", "minecraft:end"] {
         assert_eq!(
             noise_spawn_origin(1_234_567, settings).unwrap(),
@@ -143,27 +145,32 @@ fn check_case(seed: i64, level_type: &str) {
 
 #[test]
 fn normal_spawn_matches_the_jar() {
+    plank_mojang::testing::install_templates().expect("official server jar");
     check_case(1_234_567, "normal");
 }
 
 #[test]
 fn amplified_spawn_matches_the_jar() {
+    plank_mojang::testing::install_templates().expect("official server jar");
     check_case(1_234_567_890, "amplified");
 }
 
 #[test]
 fn large_biomes_spawn_matches_the_jar() {
+    plank_mojang::testing::install_templates().expect("official server jar");
     check_case(0, "large_biomes");
 }
 
 #[test]
 fn single_biome_spawn_matches_the_jar() {
+    plank_mojang::testing::install_templates().expect("official server jar");
     check_case(-4_172_144_997_902_289_642, "single_biome_surface");
 }
 
 #[test]
 #[ignore = "sixteen full chunks with structures: run with --release --run-ignored all"]
 fn every_spawn_matches_the_jar() {
+    plank_mojang::testing::install_templates().expect("official server jar");
     let failures: Vec<String> = CASES
         .iter()
         .filter_map(|case| check_spawn(case).err())

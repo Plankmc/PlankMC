@@ -354,6 +354,7 @@ fn print_case(index: usize, outcome: &Outcome, feature: &str) {
 #[test]
 #[ignore = "prints the outcome of every case of FEATURE_CASES"]
 fn print_feature_cases() {
+    plank_mojang::testing::install_templates().expect("official server jar");
     let path = std::env::var("FEATURE_CASES").unwrap_or_else(|_| "../../f1-cases.txt".to_owned());
     if !std::path::Path::new(&path).exists() {
         return;
@@ -437,11 +438,13 @@ fn check(seed: i64, expected: &str, wanted: impl Fn(&str) -> bool) {
 
 #[test]
 fn nether_features_match_the_jar() {
+    plank_mojang::testing::install_templates().expect("official server jar");
     check(0, EXPECTED_SEED_0, |line| line.starts_with("the_nether "));
 }
 
 #[test]
 fn end_features_match_the_jar() {
+    plank_mojang::testing::install_templates().expect("official server jar");
     check(0, EXPECTED_SEED_0, |line| {
         line.starts_with("the_end ") && !line.contains("minecraft:end_spike ")
     });
@@ -449,6 +452,7 @@ fn end_features_match_the_jar() {
 
 #[test]
 fn end_spikes_match_the_jar_for_two_seeds() {
+    plank_mojang::testing::install_templates().expect("official server jar");
     let spikes = |line: &str| line.contains("minecraft:end_spike ");
     check(0, EXPECTED_SEED_0, spikes);
     check(1_234_567, EXPECTED_SEED_1234567, spikes);

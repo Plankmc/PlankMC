@@ -1322,6 +1322,7 @@ mod tests {
 
     #[test]
     fn piece_ids_match_the_registry_names() {
+        plank_mojang::testing::install_templates().expect("official server jar");
         assert_eq!(Room::BridgeCrossing.id(), "minecraft:nebcr");
         assert_eq!(Room::SmallCorridorCrossing.id(), "minecraft:nescsc");
         assert_eq!(
@@ -1332,6 +1333,7 @@ mod tests {
 
     #[test]
     fn states_resolve() {
+        plank_mojang::testing::install_templates().expect("official server jar");
         let s = states();
         for state in [
             s.bricks,
@@ -1349,6 +1351,7 @@ mod tests {
 
     #[test]
     fn save_writes_the_type_fields() {
+        plank_mojang::testing::install_templates().expect("official server jar");
         let piece = FortressPiece::new(
             Room::SmallCorridorLeftTurn { needs_chest: true },
             3,

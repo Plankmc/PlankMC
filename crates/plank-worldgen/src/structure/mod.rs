@@ -165,6 +165,7 @@ mod tests {
     #[test]
     fn large_feature_seed_matches_the_formula() {
         use plank_game::loot::random::RandomSource;
+        plank_mojang::testing::install_templates().expect("official server jar");
         let seed: i64 = 1234;
         let mut expected = Random::legacy(seed);
         let x_scale = expected.next_long();

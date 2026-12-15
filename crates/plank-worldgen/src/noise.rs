@@ -1068,6 +1068,7 @@ mod tests {
 
     #[test]
     fn floor_is_java_floor() {
+        plank_mojang::testing::install_templates().expect("official server jar");
         assert_eq!(floor(-0.5), -1);
         assert_eq!(floor(-1.0), -1);
         assert_eq!(floor(2.999), 2);
@@ -1076,6 +1077,7 @@ mod tests {
 
     #[test]
     fn wrap_is_identity_below_the_half_period() {
+        plank_mojang::testing::install_templates().expect("official server jar");
         assert_eq!(wrap(0.0), 0.0);
         assert_eq!(wrap(1_000_000.0), 1_000_000.0);
         assert_eq!(wrap(-1_000_000.0), -1_000_000.0);
@@ -1083,12 +1085,14 @@ mod tests {
 
     #[test]
     fn wrap_folds_above_the_half_period() {
+        plank_mojang::testing::install_templates().expect("official server jar");
         // 2^25 above the half period folds back by one period.
         assert_eq!(wrap(30_000_000.0), 30_000_000.0 - ROUND_OFF);
     }
 
     #[test]
     fn perlin_is_deterministic() {
+        plank_mojang::testing::install_templates().expect("official server jar");
         let mut random = Random::xoroshiro(1_234_567);
         let noise = PerlinNoise::new(&mut random);
         let a = noise.get(0.0, 0.0, 0.0);
@@ -1099,6 +1103,7 @@ mod tests {
 
     #[test]
     fn normal_and_blended_build_without_panicking() {
+        plank_mojang::testing::install_templates().expect("official server jar");
         let parity = NormalNoise::create_parity(-7, &[1.0, 1.0, 1.0]);
         let mut random = Random::xoroshiro(1_234_567);
         let noise = parity.create(&mut random);

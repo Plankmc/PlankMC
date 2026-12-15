@@ -210,6 +210,180 @@ impl ArgumentType<CommandSource> for EntityAnchorArgument {
     }
 }
 
+/// `swizzle` (`SwizzleArgument.swizzle()`): one to three of `x`, `y`, `z`, each at most once.
+/// The value is the axes string.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct SwizzleArgument;
+
+impl ArgumentType<CommandSource> for SwizzleArgument {
+    fn parse(&self, reader: &mut StringReader) -> Result<ArgumentValue, CommandSyntaxError> {
+        let start = reader.cursor();
+        let text = reader.read_unquoted_string();
+        let mut seen = [false; 3];
+        let valid = !text.is_empty()
+            && text.chars().all(|c| match c {
+                'x' => !std::mem::replace(&mut seen[0], true),
+                'y' => !std::mem::replace(&mut seen[1], true),
+                'z' => !std::mem::replace(&mut seen[2], true),
+                _ => false,
+            });
+        if !valid {
+            reader.set_cursor(start);
+            return Err(
+                command_error("argument.swizzle.invalid", vec![text_arg(text)])
+                    .with_context(reader),
+            );
+        }
+        Ok(ArgumentValue::new(text))
+    }
+
+    fn examples(&self) -> Vec<String> {
+        ["xyz", "x"].map(String::from).to_vec()
+    }
+
+    fn wire(&self) -> Option<ArgumentWire> {
+        Some(ArgumentWire::new("minecraft:swizzle"))
+    }
+}
+
+/// `template_rotation` (`TemplateRotationArgument`): `none`, `clockwise_90`, `180`,
+/// `counterclockwise_90`, as the port's code (0-3).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct TemplateRotationArgument;
+
+impl ArgumentType<CommandSource> for TemplateRotationArgument {
+    fn parse(&self, reader: &mut StringReader) -> Result<ArgumentValue, CommandSyntaxError> {
+        let start = reader.cursor();
+        let name = reader.read_unquoted_string();
+        let code: u8 = match name.as_str() {
+            "none" => 0,
+            "clockwise_90" => 1,
+            "180" => 2,
+            "counterclockwise_90" => 3,
+            _ => {
+                reader.set_cursor(start);
+                return Err(command_error("argument.enum.invalid", vec![text_arg(name)])
+                    .with_context(reader));
+            }
+        };
+        Ok(ArgumentValue::new(code))
+    }
+
+    fn list_suggestions(
+        &self,
+        _context: &CommandContext<CommandSource>,
+        mut builder: SuggestionsBuilder,
+    ) -> Result<Suggestions, CommandSyntaxError> {
+        suggest_strings(
+            ["none", "clockwise_90", "180", "counterclockwise_90"],
+            &mut builder,
+        );
+        Ok(builder.build())
+    }
+
+    fn examples(&self) -> Vec<String> {
+        ["none", "clockwise_90"].map(String::from).to_vec()
+    }
+
+    fn wire(&self) -> Option<ArgumentWire> {
+        Some(ArgumentWire::new("minecraft:template_rotation"))
+    }
+}
+
+/// `template_mirror` (`TemplateMirrorArgument`): `none`, `left_right`, `front_back`, as the
+/// port's code (0-2).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct TemplateMirrorArgument;
+
+impl ArgumentType<CommandSource> for TemplateMirrorArgument {
+    fn parse(&self, reader: &mut StringReader) -> Result<ArgumentValue, CommandSyntaxError> {
+        let start = reader.cursor();
+        let name = reader.read_unquoted_string();
+        let code: u8 = match name.as_str() {
+            "none" => 0,
+            "left_right" => 1,
+            "front_back" => 2,
+            _ => {
+                reader.set_cursor(start);
+                return Err(command_error("argument.enum.invalid", vec![text_arg(name)])
+                    .with_context(reader));
+            }
+        };
+        Ok(ArgumentValue::new(code))
+    }
+
+    fn list_suggestions(
+        &self,
+        _context: &CommandContext<CommandSource>,
+        mut builder: SuggestionsBuilder,
+    ) -> Result<Suggestions, CommandSyntaxError> {
+        suggest_strings(["none", "left_right", "front_back"], &mut builder);
+        Ok(builder.build())
+    }
+
+    fn examples(&self) -> Vec<String> {
+        ["none", "left_right"].map(String::from).to_vec()
+    }
+
+    fn wire(&self) -> Option<ArgumentWire> {
+        Some(ArgumentWire::new("minecraft:template_mirror"))
+    }
+}
+
+/// `heightmap` (`HeightmapTypeArgument.heightmap()`): `world_surface`, `motion_blocking`,
+/// `motion_blocking_no_leaves` or `ocean_floor`. The value is a
+/// [`HeightmapKind`](plank_world::HeightmapKind).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct HeightmapTypeArgument;
+
+impl HeightmapTypeArgument {
+    /// The accepted names and their kinds, in vanilla's order.
+    pub const KINDS: [(&'static str, plank_world::HeightmapKind); 4] = [
+        ("world_surface", plank_world::HeightmapKind::WorldSurface),
+        (
+            "motion_blocking",
+            plank_world::HeightmapKind::MotionBlocking,
+        ),
+        (
+            "motion_blocking_no_leaves",
+            plank_world::HeightmapKind::MotionBlockingNoLeaves,
+        ),
+        ("ocean_floor", plank_world::HeightmapKind::OceanFloor),
+    ];
+}
+
+impl ArgumentType<CommandSource> for HeightmapTypeArgument {
+    fn parse(&self, reader: &mut StringReader) -> Result<ArgumentValue, CommandSyntaxError> {
+        let start = reader.cursor();
+        let name = reader.read_unquoted_string();
+        if let Some((_, kind)) = Self::KINDS.iter().find(|(accepted, _)| *accepted == name) {
+            Ok(ArgumentValue::new(*kind))
+        } else {
+            reader.set_cursor(start);
+            Err(command_error("argument.enum.invalid", vec![text_arg(name)]).with_context(reader))
+        }
+    }
+
+    fn list_suggestions(
+        &self,
+        _context: &CommandContext<CommandSource>,
+        mut builder: SuggestionsBuilder,
+    ) -> Result<Suggestions, CommandSyntaxError> {
+        suggest_strings(Self::KINDS.iter().map(|(name, _)| *name), &mut builder);
+        Ok(builder.build())
+    }
+
+    fn examples(&self) -> Vec<String> {
+        ["world_surface", "motion_blocking"]
+            .map(String::from)
+            .to_vec()
+    }
+
+    fn wire(&self) -> Option<ArgumentWire> {
+        Some(ArgumentWire::new("minecraft:heightmap"))
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::super::parser_id;

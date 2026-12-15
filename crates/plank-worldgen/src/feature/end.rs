@@ -677,6 +677,7 @@ mod tests {
 
     #[test]
     fn spikes_sit_on_a_circle_with_every_size_once() {
+        plank_mojang::testing::install_templates().expect("official server jar");
         let spikes = end_spikes(0);
         assert_eq!(spikes.len(), 10);
         let mut heights: Vec<_> = spikes.iter().map(|spike| spike.height).collect();

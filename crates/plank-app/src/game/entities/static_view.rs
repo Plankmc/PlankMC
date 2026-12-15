@@ -28,13 +28,13 @@ use plank_items::components::equippable::EquipmentSlot;
 use plank_protocol::packets::play::entity::{
     EquipmentEntry, SetEquipment, entity_data_serializer, equipment_slot,
 };
-use plank_protocol::packets::play::{EntityDataItem, EntityDataValue};
+use plank_protocol::packets::play::{EntityDataItem, EntityDataValue, UpdateAttributes};
 use plank_protocol::types::{EncodedStack, VarInt};
 use plank_types::Vec3;
 use tracing::warn;
 use uuid::Uuid;
 
-use super::super::tracking::{EntityView, Pairing};
+use super::super::tracking::{EntityView, Pairing, changed_snapshots};
 use super::{encode, tracking_range, type_info};
 
 /// The tracker view of a static entity, `None` for a record that is not one of D41's kinds.
@@ -198,20 +198,51 @@ pub(in crate::game) fn equipment_packet(
     })
 }
 
-/// `detectEquipmentUpdates` of the armor stand `entity`: the `set_equipment` of every slot that
-/// differs from the last stacks seen (emptied ones included), which become the current ones;
-/// `None` when nothing changed. The first call only takes the current equipment (the pairing
-/// sent it).
-pub(super) fn equipment_changes(entity: &mut Entity) -> Option<Bytes> {
+/// What a stand's equipment detection found.
+#[derive(Default)]
+pub(super) struct StandChanges {
+    /// The `set_equipment` of every slot that differs from the last stacks seen.
+    pub equipment: Option<Bytes>,
+    /// The `update_attributes` of the syncable instances whose modifiers it changed.
+    pub attributes: Option<Bytes>,
+}
+
+/// `detectEquipmentUpdates` of the armor stand `entity`: the `set_equipment` of every slot
+/// that differs from the last stacks seen (emptied ones included), which become the current
+/// ones, and the `update_attributes` of the attribute instances the equipment's modifiers
+/// changed. The first call only takes the current equipment and attributes (the pairing sent
+/// them).
+pub(super) fn equipment_changes(entity: &mut Entity) -> StandChanges {
     let id = entity.base.id;
-    let EntityKind::Static(stored) = &entity.kind else {
-        return None;
+    let type_id = entity.base.type_id;
+    let (current, mut current_attributes) = {
+        let EntityKind::Static(stored) = &entity.kind else {
+            return StandChanges::default();
+        };
+        if stored.kind() != Some(plank_game::entity::static_entity::StaticKind::ArmorStand) {
+            return StandChanges::default();
+        }
+        (stored.equipment(), stored.attributes(type_id))
     };
-    if stored.kind() != Some(plank_game::entity::static_entity::StaticKind::ArmorStand) {
-        return None;
+    let Some(current_attributes) = current_attributes.as_mut() else {
+        return StandChanges::default();
+    };
+    // An instance the last map had stays, even with every modifier gone (vanilla's map
+    // keeps it): the recomputed map must show it to report the empty modifier list.
+    if let Some(last) = &entity.base.last_attributes {
+        let names: Vec<&'static str> = last.instances().map(|(name, _)| name).collect();
+        for name in names {
+            current_attributes.ensure_instance(name);
+        }
     }
-    let current = stored.equipment();
-    let last = entity.base.last_equipment.replace(current.clone())?;
+    let current_attributes = current_attributes.clone();
+    let last_attributes = entity
+        .base
+        .last_attributes
+        .replace(current_attributes.clone());
+    let Some(last) = entity.base.last_equipment.replace(current.clone()) else {
+        return StandChanges::default();
+    };
     let stack_in = |list: &[(EquipmentSlot, ItemStack)], slot: EquipmentSlot| {
         list.iter()
             .find(|(s, _)| *s == slot)
@@ -232,7 +263,19 @@ pub(super) fn equipment_changes(entity: &mut Entity) -> Option<Bytes> {
         .filter(|&slot| stack_in(&current, slot) != stack_in(&last, slot))
         .map(|slot| (slot, stack_in(&current, slot)))
         .collect();
-    equipment_packet(id, &changed)
+    let attributes = last_attributes
+        .map(|last| changed_snapshots(&last, &current_attributes))
+        .filter(|changed| !changed.is_empty())
+        .and_then(|attributes| {
+            encode(&UpdateAttributes {
+                entity_id: VarInt(id),
+                attributes,
+            })
+        });
+    StandChanges {
+        equipment: equipment_packet(id, &changed),
+        attributes,
+    }
 }
 
 #[cfg(test)]

@@ -1,0 +1,26 @@
+[package]
+name = "plank-mojang"
+description = "Reads Mojang's official server jar at runtime: the game assets Plank may not redistribute (English translations, structure templates)."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+publish.workspace = true
+
+[dependencies]
+anyhow.workspace = true
+serde_json = { workspace = true, features = ["preserve_order"] }
+sha1.workspace = true
+ureq.workspace = true
+tracing.workspace = true
+flate2.workspace = true
+plank-nbt.workspace = true
+plank-data.workspace = true
+zip = { version = "9.5", default-features = false, features = ["deflate-flate2-zlib-rs"] }
+
+[dev-dependencies]
+tempfile.workspace = true
+
+[lints]
+workspace = true

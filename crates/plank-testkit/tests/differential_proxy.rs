@@ -21,11 +21,14 @@ use plank_config::PlankConfig;
 use plank_protocol::State;
 use plank_protocol::ids_26_3::login::clientbound as login_cb;
 use plank_protocol::packets::login;
-use plank_testkit::client::{JoinTrace, LoginOptions, TestClient, VelocityAnswer, decode};
+use plank_testkit::client::{
+    JoinTrace, LoginOptions, TestClient, VelocityAnswer, decode, proxy_v1_header, proxy_v2_header,
+    proxy_v2_local_header,
+};
 use plank_testkit::harness::{
     PlankUnderTest, TempWorld, reference_settings, reference_world, start_plank_with,
 };
-use plank_testkit::paper::{PaperProps, ThrowawayPaper};
+use plank_testkit::paper::{PaperProps, ThrowawayExtras, ThrowawayPaper};
 use plank_types::{GameProfile, ProfileProperty, offline_uuid};
 use tracing_subscriber::fmt::MakeWriter;
 use uuid::Uuid;
@@ -394,6 +397,291 @@ fn bungee_forwarding_matches_paper() {
             "{server} did not log the forwarded BungeeCord address:\n{log}"
         );
     }
+}
+
+// ---------------------------------------------------------------------------------------------
+// PROXY protocol
+// ---------------------------------------------------------------------------------------------
+
+const PROXY_BANNED_IP: &str = "203.0.113.99";
+
+const BANNED_IPS_JSON: &str = r#"[{"ip":"203.0.113.99","created":"2026-01-01 00:00:00 +0000",
+"source":"Server","expires":"forever","reason":"Banned by an operator."}]"#;
+
+/// What a PROXY protocol case should do on both servers.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ProxyExpect {
+    /// The login succeeds.
+    Login,
+    /// The forwarded address is banned and the login is refused.
+    Banned,
+    /// The connection is closed (malformed header or no forwarded address).
+    Closed,
+}
+
+struct ProxyCase {
+    label: &'static str,
+    name: &'static str,
+    header: Option<Vec<u8>>,
+    expect: ProxyExpect,
+    /// The address the server's `logged in` line must show, when it is an IPv4 one.
+    logged_ip: Option<&'static str>,
+}
+
+fn forwarded(ip: &str, port: u16) -> SocketAddr {
+    SocketAddr::new(ip.parse().unwrap(), port)
+}
+
+fn proxy_destination() -> SocketAddr {
+    "127.0.0.1:25565".parse().unwrap()
+}
+
+fn v1_header(ip: &str, port: u16) -> Vec<u8> {
+    proxy_v1_header(forwarded(ip, port), proxy_destination()).unwrap()
+}
+
+fn v2_header(ip: &str, port: u16, tlvs: &[u8]) -> Vec<u8> {
+    proxy_v2_header(forwarded(ip, port), proxy_destination(), tlvs).unwrap()
+}
+
+fn proxy_cases() -> Vec<ProxyCase> {
+    let mut cases = accepted_cases();
+    cases.extend(closed_cases());
+    cases
+}
+
+/// Headers both servers accept; the login then shows the forwarded address.
+fn accepted_cases() -> Vec<ProxyCase> {
+    let v6 = proxy_v2_header(
+        forwarded("2001:db8::61", 51002),
+        forwarded("2001:db8::1", 25565),
+        &[],
+    )
+    .unwrap();
+    let v1_v6 = proxy_v1_header(
+        forwarded("2001:db8::60", 51005),
+        forwarded("2001:db8::1", 25565),
+    )
+    .unwrap();
+    vec![
+        ProxyCase {
+            label: "v1 TCP4",
+            name: "ProxyV1",
+            header: Some(v1_header("203.0.113.60", 51000)),
+            expect: ProxyExpect::Login,
+            logged_ip: Some("203.0.113.60"),
+        },
+        ProxyCase {
+            label: "v1 TCP6",
+            name: "ProxyV1V6",
+            header: Some(v1_v6),
+            expect: ProxyExpect::Login,
+            logged_ip: None,
+        },
+        ProxyCase {
+            label: "v2 IPv4",
+            name: "ProxyV2",
+            header: Some(v2_header("203.0.113.61", 51001, &[])),
+            expect: ProxyExpect::Login,
+            logged_ip: Some("203.0.113.61"),
+        },
+        ProxyCase {
+            label: "v2 IPv6",
+            name: "ProxyV6",
+            header: Some(v6),
+            expect: ProxyExpect::Login,
+            logged_ip: None,
+        },
+        ProxyCase {
+            label: "v2 LOCAL",
+            name: "ProxyLocal",
+            header: Some(proxy_v2_local_header()),
+            expect: ProxyExpect::Login,
+            // The socket peer: the Docker bridge address on Paper, loopback on in-process
+            // Plank, so it is checked per server below instead of in the shared log loop.
+            logged_ip: None,
+        },
+        ProxyCase {
+            label: "v2 TLV",
+            name: "ProxyTlv",
+            header: Some(v2_header(
+                "203.0.113.62",
+                51003,
+                &[0x04, 0x00, 0x03, b'a', b'b', b'c'],
+            )),
+            expect: ProxyExpect::Login,
+            logged_ip: Some("203.0.113.62"),
+        },
+        ProxyCase {
+            label: "banned forwarded IPv4",
+            name: "ProxyBanned",
+            header: Some(v1_header(PROXY_BANNED_IP, 51004)),
+            expect: ProxyExpect::Banned,
+            logged_ip: None,
+        },
+    ]
+}
+
+/// Headers both servers close the connection on.
+fn closed_cases() -> Vec<ProxyCase> {
+    // A PROXY command with no address family: Netty builds no source address from it.
+    let v2_unspec = b"\r\n\r\n\0\r\nQUIT\n\x21\x00\x00\x00".to_vec();
+    vec![
+        ProxyCase {
+            label: "v2 PROXY without a family",
+            name: "ProxyUnspec",
+            header: Some(v2_unspec),
+            expect: ProxyExpect::Closed,
+            logged_ip: None,
+        },
+        ProxyCase {
+            label: "no header",
+            name: "ProxyMissing",
+            header: None,
+            expect: ProxyExpect::Closed,
+            logged_ip: None,
+        },
+        ProxyCase {
+            label: "garbage header",
+            name: "ProxyGarbage",
+            header: Some(b"GARBAGE\r\n".to_vec()),
+            expect: ProxyExpect::Closed,
+            logged_ip: None,
+        },
+        ProxyCase {
+            label: "overlong v1 header",
+            name: "ProxyLong",
+            header: Some(vec![b'x'; 120]),
+            expect: ProxyExpect::Closed,
+            logged_ip: None,
+        },
+        ProxyCase {
+            label: "v1 UNKNOWN",
+            name: "ProxyUnknown",
+            header: Some(b"PROXY UNKNOWN\r\n".to_vec()),
+            expect: ProxyExpect::Closed,
+            logged_ip: None,
+        },
+    ]
+}
+
+fn run_proxy_cases(addr: SocketAddr, cases: &[ProxyCase]) -> Vec<Result<GameProfile, String>> {
+    cases
+        .iter()
+        .map(|case| {
+            let login = LoginOptions {
+                host: "play.example.org".to_owned(),
+                proxy_header: case.header.clone(),
+                ..LoginOptions::default()
+            };
+            outcome(runtime().block_on(TestClient::join_login(addr, case.name, 1, &login)))
+        })
+        .collect()
+}
+
+fn on_paper_proxy(
+    props: &PaperProps,
+    cases: &[ProxyCase],
+) -> (Vec<Result<GameProfile, String>>, String) {
+    let empty = tempfile::tempdir().unwrap();
+    let extras = ThrowawayExtras::default().file("banned-ips.json", BANNED_IPS_JSON);
+    let paper = ThrowawayPaper::start_with(&empty.path().join("new"), props, &extras).unwrap();
+    println!("Paper build: {}", paper.build());
+    let outcomes = run_proxy_cases(paper.addr(), cases);
+    std::thread::sleep(Duration::from_secs(1));
+    (outcomes, paper.log().unwrap())
+}
+
+fn on_plank_proxy(
+    plank: PlankConfig,
+    cases: &[ProxyCase],
+) -> (Vec<Result<GameProfile, String>>, String) {
+    capture(|| {
+        let world = TempWorld::empty().unwrap();
+        std::fs::write(world.server_dir().join("banned-ips.json"), BANNED_IPS_JSON).unwrap();
+        let mut settings = reference_settings();
+        settings.view_distance = VIEW_DISTANCE;
+        settings.simulation_distance = VIEW_DISTANCE;
+        settings.proxy_online_mode = plank.proxy_online_mode(settings.online_mode);
+        let server = start_plank_with(
+            world,
+            settings,
+            reference_world(Path::new("unused")),
+            None,
+            plank,
+        )
+        .unwrap();
+        let outcomes = run_proxy_cases(server.local_addr(), cases);
+        server.shutdown();
+        outcomes
+    })
+}
+
+#[test]
+#[ignore = "starts a throwaway Paper in Docker; run with --run-ignored all"]
+fn proxy_protocol_matches_paper() {
+    let cases = proxy_cases();
+    let paper_props = PaperProps::flat(VIEW_DISTANCE).with_proxy_protocol();
+    let (paper, paper_log) = on_paper_proxy(&paper_props, &cases);
+    let mut config = PlankConfig::default();
+    config.proxies.proxy_protocol = true;
+    let (plank, plank_log) = on_plank_proxy(config, &cases);
+
+    for ((case, paper), plank) in cases.iter().zip(&paper).zip(&plank) {
+        match case.expect {
+            ProxyExpect::Login => {
+                assert!(
+                    paper.is_ok(),
+                    "{}: Paper refused the login: {paper:?}",
+                    case.label
+                );
+                assert_eq!(paper, plank, "{}: Paper vs Plank", case.label);
+            }
+            ProxyExpect::Banned => {
+                for (server, result) in [("Paper", paper), ("Plank", plank)] {
+                    let error = result
+                        .as_ref()
+                        .expect_err("a banned forwarded address must refuse the login");
+                    assert!(
+                        error.contains("banned_ip"),
+                        "{} on {server}: {error}",
+                        case.label
+                    );
+                }
+            }
+            ProxyExpect::Closed => {
+                assert!(
+                    paper.is_err(),
+                    "{}: Paper accepted a connection it should close: {paper:?}",
+                    case.label
+                );
+                assert!(
+                    plank.is_err(),
+                    "{}: Plank accepted a connection it should close: {plank:?}",
+                    case.label
+                );
+            }
+        }
+        if let Some(ip) = case.logged_ip {
+            for (server, log) in [("Paper", &paper_log), ("Plank", &plank_log)] {
+                assert!(
+                    logged_in_from(log, case.name, ip),
+                    "{} on {server}: no `logged in` line for {ip}:\n{log}",
+                    case.label
+                );
+            }
+        }
+    }
+    // A v2 LOCAL header keeps the socket address; the test client reaches Paper through the
+    // Docker bridge and Plank over loopback.
+    assert!(
+        paper_log.contains("ProxyLocal[/"),
+        "Paper logged no address for the LOCAL connection:\n{paper_log}"
+    );
+    assert!(
+        plank_log.contains("ProxyLocal[/127.0.0.1:"),
+        "Plank did not keep the socket address for the LOCAL connection:\n{plank_log}"
+    );
 }
 
 // ---------------------------------------------------------------------------------------------

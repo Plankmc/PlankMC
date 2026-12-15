@@ -50,8 +50,9 @@ use crate::layout::{DataScope, WorldPaths};
 use crate::nbt_file;
 
 use saved_data::{
-    CHUNK_TICKETS, DifficultySettings, ENDER_DRAGON_FIGHT, GAME_RULES, LEVEL_OVERRIDES, MAPS_INDEX,
-    METADATA, RAIDS, SCOREBOARD, SavedDoc, WEATHER, WORLD_BORDER, WORLD_CLOCKS, WORLD_GEN_SETTINGS,
+    CHUNK_TICKETS, CUSTOM_BOSS_EVENTS, DifficultySettings, ENDER_DRAGON_FIGHT, GAME_RULES,
+    LEVEL_OVERRIDES, MAPS_INDEX, METADATA, RAIDS, SCOREBOARD, SavedDoc, WEATHER, WORLD_BORDER,
+    WORLD_CLOCKS, WORLD_GEN_SETTINGS,
 };
 
 pub(crate) use new_world::create_world;
@@ -95,6 +96,8 @@ pub(crate) struct LevelDocuments {
     raids: RaidsDocument,
     /// The root `scoreboard` document.
     scoreboard: GlobalDocument,
+    /// The root `custom_boss_events` document (the custom boss bars).
+    custom_boss_events: GlobalDocument,
     /// The command storage documents at the world root, by namespace.
     command_storage: CommandStorageDocuments,
     /// The overworld's map documents and the map id counter.
@@ -700,10 +703,23 @@ impl LevelDocuments {
         if let Some(changes) = &save.command_storage {
             self.command_storage.apply_save(&self.paths, changes);
         }
-        if let Some(events) = &save.custom_boss_events {
-            self.level_dat
-                .compound_entry("Data")
-                .insert("CustomBossEvents", (**events).clone());
+        if let Some(events) = save.custom_boss_events.as_deref() {
+            let legacy = self
+                .level_dat
+                .compound("Data")
+                .is_some_and(|data| data.contains_key("CustomBossEvents"));
+            // Vanilla's saved data is created lazily: a world that never had a boss bar must
+            // not get an empty file (and a `data` folder). Once the file exists, an empty save
+            // still clears the last bar.
+            if !events.is_empty() || legacy || self.custom_boss_events.path.exists() {
+                self.custom_boss_events.apply_save(Some(events));
+                // Older worlds kept the bars in `level.dat`; vanilla's datafixer moves them,
+                // so the stale copy goes once the saved data is written.
+                let _ = self
+                    .level_dat
+                    .compound_entry("Data")
+                    .remove("CustomBossEvents");
+            }
         }
         if let Some(clocks) = &mut self.world_clocks {
             clocks.insert("DataVersion", DATA_VERSION);
@@ -830,6 +846,7 @@ impl LevelDocuments {
         record(self.border.write());
         record(self.raids.write());
         record(self.scoreboard.write());
+        record(self.custom_boss_events.write());
         record(self.command_storage.write());
         record(self.maps.write());
         record(write_level_dat(&self.paths, &self.level_dat));
@@ -1100,6 +1117,10 @@ pub(crate) fn read_level(
         TicketsDocument::read(paths, LevelId::OVERWORLD)?;
     let (raids, stored_raids) = RaidsDocument::read(paths, LevelId::OVERWORLD)?;
     let (scoreboard, stored_scoreboard) = GlobalDocument::read(paths, SCOREBOARD)?;
+    let (custom_boss_events, stored_boss_events) = GlobalDocument::read(paths, CUSTOM_BOSS_EVENTS)?;
+    // 26.x keeps the boss bars as saved data; an older world still has them in level.dat.
+    let stored_boss_events =
+        stored_boss_events.or_else(|| level_data.compound("CustomBossEvents").cloned());
     let command_storage = CommandStorageDocuments::read(paths)?;
     let (maps, stored_maps, last_map_id) = MapsDocument::read(paths, LevelId::OVERWORLD, true)?;
     let override_data = overrides.data();
@@ -1130,7 +1151,7 @@ pub(crate) fn read_level(
         command_storage: command_storage.contents(),
         maps: stored_maps,
         last_map_id,
-        custom_boss_events: level_data.compound("CustomBossEvents").cloned(),
+        custom_boss_events: stored_boss_events,
     };
     let documents = LevelDocuments {
         paths: paths.clone(),
@@ -1150,6 +1171,7 @@ pub(crate) fn read_level(
         border,
         raids,
         scoreboard,
+        custom_boss_events,
         command_storage,
         maps,
         others,

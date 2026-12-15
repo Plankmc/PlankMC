@@ -347,6 +347,7 @@ mod tests {
 
     #[test]
     fn decodes_every_structure_and_set() {
+        plank_mojang::testing::install_templates().expect("official server jar");
         let registry = StructureRegistry::builtin().unwrap();
         assert_eq!(registry.structures().len(), 52);
         assert_eq!(registry.sets().len(), 21);
@@ -373,6 +374,7 @@ mod tests {
 
     #[test]
     fn every_structure_has_a_generator() {
+        plank_mojang::testing::install_templates().expect("official server jar");
         let registry = StructureRegistry::builtin().unwrap();
         for id in [
             "minecraft:bastion_remnant",

@@ -35,7 +35,7 @@ use super::{FLOWING_LAVA, FLOWING_WATER, LAVA, WATER, hold, lava, wall};
 use crate::blocks;
 use crate::world::events::WorldEvent;
 use crate::world::flags::UpdateFlags;
-use crate::world::ticks::{self, TickKind, TickPriority};
+use crate::world::ticks::{self, TickPriority};
 use crate::world::{BlockWorld, Direction, relative};
 
 /// `Direction.Plane.HORIZONTAL`, the order sides are read and evaluated in: N, E, S, W.
@@ -736,6 +736,7 @@ mod tests {
     use crate::blocks::families::state::get_bool;
     use crate::loot::random::{LegacyRandom, RandomSource};
     use crate::world::memory::MemoryWorld;
+    use crate::world::ticks::TickKind;
 
     const Y: i32 = 64;
 

@@ -684,10 +684,8 @@ impl VersionTranslate for SoundEntity {
 }
 
 impl VersionTranslate for StopSound {
-    fn translate(&mut self, ids: &IdTranslator) -> Result<(), TranslateError> {
-        if let Some(sound) = &mut self.sound {
-            sound.translate(ids)?;
-        }
+    fn translate(&mut self, _ids: &IdTranslator) -> Result<(), TranslateError> {
+        // `sound` is an identifier rather than a registry id in both releases.
         Ok(())
     }
 }
@@ -1617,13 +1615,13 @@ mod tests {
     }
 
     #[test]
-    fn stop_sound_translates_the_optional_sound() {
-        let (old, new) = first_shifted_registry("minecraft:sound_event");
+    fn stop_sound_keeps_the_sound_identifier() {
+        let sound = Identifier::minecraft("block.anvil.place").unwrap();
         let translated = round_trip(StopSound {
             source: Some(VarInt(0)),
-            sound: Some(SoundEventRef::Registry(old)),
+            sound: Some(sound.clone()),
         });
-        assert_eq!(translated.sound, Some(SoundEventRef::Registry(new)));
+        assert_eq!(translated.sound, Some(sound));
         assert_eq!(translated.source, Some(VarInt(0)));
     }
 

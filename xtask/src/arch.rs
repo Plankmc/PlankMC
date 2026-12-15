@@ -30,7 +30,7 @@ fn layer_of(name: &str) -> Option<Layer> {
         "plank-ports" => Layer::Ports,
         "plank-app" => Layer::App,
         "plank-net" | "plank-config" | "plank-worldgen" | "plank-anvil" | "plank-auth"
-        | "plank-userfiles" => Layer::Adapter,
+        | "plank-userfiles" | "plank-mojang" => Layer::Adapter,
         "plank-server" => Layer::Root,
         "plank-testkit" | "plank-worldlab" | "xtask" => Layer::Tooling,
         _ => return None,

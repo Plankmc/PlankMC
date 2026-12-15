@@ -176,6 +176,7 @@ mod tests {
 
     #[test]
     fn random_groups_bind_every_member() {
+        plank_mojang::testing::install_templates().expect("official server jar");
         let value: Value = serde_json::from_str(
             r#"{"type":"minecraft:random_group","groups":[
                 {"data":[{"type":"minecraft:direct","alias":"a","target":"b"},

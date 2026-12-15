@@ -12,6 +12,7 @@ use plank_worldgen::pipeline::oracle_state;
 
 #[test]
 fn every_vanilla_material_rule_and_condition_compiles() {
+    plank_mojang::testing::install_templates().expect("official server jar");
     let mut compiler = MaterialCompiler::new(1_234_567);
     let tables = current_tables();
     assert_eq!(tables.material_rules.len(), 42);
@@ -32,6 +33,7 @@ fn every_vanilla_material_rule_and_condition_compiles() {
 #[test]
 #[allow(clippy::too_many_lines)] // one table of fourteen vanilla goldens
 fn overworld_post_surface_chunks_match_vanilla_26_3() {
+    plank_mojang::testing::install_templates().expect("official server jar");
     let cases = [
         (
             0,
@@ -197,6 +199,7 @@ fn overworld_post_surface_chunks_match_vanilla_26_3() {
 
 #[test]
 fn overworld_post_carver_chunks_match_vanilla_26_3() {
+    plank_mojang::testing::install_templates().expect("official server jar");
     let cases = [
         (0, 5, 5, 2_227_807_652_893_688_564u64),
         (0, 15, 5, (-7_913_480_064_958_167_189i64).cast_unsigned()),

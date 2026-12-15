@@ -118,6 +118,7 @@ pub fn plank_server_gen(
             compression_threshold: None,
             prevent_proxy_connections: false,
             accepts_transfers: false,
+            proxy_protocol: false,
             login_timeout: plank_net::DEFAULT_LOGIN_TIMEOUT,
         },
         plank: plank_config::PlankConfig {
@@ -138,6 +139,7 @@ pub fn plank_server_gen(
         },
         admin_dir: None,
         rcon: None,
+        mojang_cache: Some(plank_mojang::testing::cache_dir()),
     };
     plank_server::launch(config)
         .context("starting Plank")?

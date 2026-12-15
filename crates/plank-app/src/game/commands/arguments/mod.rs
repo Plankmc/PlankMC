@@ -59,10 +59,13 @@ mod entity;
 mod item;
 mod message;
 mod nbt_path;
+mod nbt_pretty;
 mod profile;
 mod resource;
+mod scoreboard;
 mod selector;
 mod simple;
+mod slot;
 mod suggest;
 pub mod world;
 
@@ -83,16 +86,31 @@ pub use item::{
 };
 pub use message::{MessageArgument, MessagePart, ParsedMessage};
 pub use nbt_path::{CompoundTagArgument, NbtPath, NbtPathArgument, NbtTagArgument, is_too_deep};
+pub use nbt_pretty::to_pretty_component;
 pub use profile::{GameProfileArgument, GameProfileTarget, unknown_player};
 pub use resource::{
-    DimensionArgument, DimensionId, IdentifierArgument, ResourceArgument, ResourceKeyArgument,
-    ResourceRef,
+    ContextFloatProviderArgument, ContextIntProviderArgument, DimensionArgument, DimensionId,
+    FeatureArgument, IdentifierArgument, ProviderRef, ResourceArgument, ResourceKeyArgument,
+    ResourceOrTagArgument, ResourceOrTagKeyArgument, ResourceOrTagRef, ResourceRef,
+    StorageArgument,
+};
+pub use scoreboard::{
+    ObjectiveArgument, ObjectiveCriteriaArgument, OperationArgument, ScoreHolderArgument,
+    ScoreHolderName, ScoreHolderTarget, ScoreboardSlotArgument, TeamArgument, TeamColorArgument,
+    score_holder_names, score_holder_suggestions,
 };
 pub use selector::{
     Aabb, AdvancementCheck, EntitySelector, EntitySelectorParser, Order, SelectorPredicate,
     join_names, wrap_degrees,
 };
-pub use simple::{EntityAnchorArgument, GameModeArgument, TimeArgument, UuidArgument};
+pub use simple::{
+    EntityAnchorArgument, GameModeArgument, HeightmapTypeArgument, SwizzleArgument,
+    TemplateMirrorArgument, TemplateRotationArgument, TimeArgument, UuidArgument,
+};
+pub use slot::{
+    LootModifierArgument, LootModifierValue, LootPredicateArgument, LootPredicateValue,
+    SlotSourceArgument, SlotSourceValue, slot_range,
+};
 pub use suggest::{matches_sub_str, suggest_resources, suggest_strings};
 pub use world::{CommandWorld, PlayerView};
 
@@ -326,6 +344,7 @@ mod tests {
 
     #[test]
     fn messages_render_in_english() {
+        plank_mojang::testing::install_lang().expect("official server jar");
         let message = translatable_message("argument.entity.options.unknown", &[text_arg("foo")]);
         assert_eq!(message.string(), "Unknown option 'foo'");
         let component = message.downcast_ref::<ComponentMessage>().unwrap();

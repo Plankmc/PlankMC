@@ -1,0 +1,67 @@
+# Mojang's creative content
+
+Plank is published under GPLv3, but it does not redistribute Minecraft's creative content.
+Two things the server needs are Mojang's:
+
+- the English translations (`assets/minecraft/lang/en_us.json`), which render command
+  feedback, errors and item names for the console and RCON;
+- the structure templates (`data/minecraft/structure/**/*.nbt`), which structures and a few
+  configured features place.
+
+Everything else Plank reads from the game is a fact (registries, block states, packets, tags,
+loot tables, recipes, world generation JSON) and stays committed under `data/<version>/`.
+
+## Runtime
+
+`plank-mojang` (adapter) reads both from the official server jar at runtime, the same
+precedent as Paper:
+
+1. At startup, before the world opens, `plank-server` calls `plank_mojang::Assets::ensure`
+   for the targeted release (`plank_mojang::version::GAME_VERSIONS`, one entry per release,
+   each with its pinned SHA-1).
+2. The jar is cached next to the server as `cache/mojang_<version>.jar`. A cached jar whose
+   SHA-1 matches is used **without any network access**, so an air-gapped host runs when the
+   operator copies a verified jar there.
+3. Otherwise the version manifest is read from Mojang's launcher metadata
+   (`piston-meta.mojang.com`), the server download is resolved, and the jar is written to a
+   temporary file, SHA-1 verified against both the manifest and the pinned checksum, and
+   renamed into place. One log line names the URL and the destination.
+4. If the jar is missing and cannot be downloaded, startup fails before the world opens with
+   a message naming the expected SHA-1 and the path the jar belongs at.
+
+The downloaded file is Mojang's bundler jar; the real server jar is nested at
+`META-INF/versions/<version>/server-<version>.jar` and is extracted once to
+`cache/mojang_<version>.server.jar`. Entries are read with a zip reader, no Java is needed.
+Using the jar is subject to the [Minecraft EULA](https://www.minecraft.net/eula). Like
+vanilla and Paper, Plank does not add an `eula.txt` gate of its own (it never asked for one
+before this change); the note is documentation only.
+
+`plank_data::lang::install` and `plank_data::worldgen::install_structure_templates` receive the
+data; both are idempotent. The dense template JSON is the same format as before, so world
+generation behaviour is unchanged.
+
+## Tests and tools
+
+Tests and developer tools read the same cache through `plank_mojang::testing`
+(`target/mojang-cache` at the workspace root, or `$PLANK_MOJANG_CACHE`), downloading once per
+test host and verifying the SHA-1. Unit tests that only need a small template use a hand-written
+fixture. `cargo xtask extract-lang` and `cargo xtask extract-templates` dump the content into
+the ignored `target/xtask-cache/` for debugging.
+
+## Paths to purge from git history before publishing
+
+The lead runs `git filter-repo` at publish time. These paths held Mojang content in earlier
+commits:
+
+```text
+data/26.3/lang_en_us.json
+data/26.3/worldgen/structure_template/
+data/26.4/lang_en_us.json
+data/26.4/worldgen/structure_template/
+crates/plank-data/src/generated/lang.rs
+```
+
+`crates/plank-data/src/generated/worldgen.rs` and its per-version successors
+(`worldgen_26_3.rs`, `worldgen_26_4.rs`) also changed, but their old revisions only held
+`include_str!` references to the template files above, never their content, so they do not need
+to be purged (purging them would also remove the current world generation tables).

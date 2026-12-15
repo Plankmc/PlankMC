@@ -1182,6 +1182,7 @@ mod tests {
 
     #[test]
     fn orientation_sets_rotation_and_mirror() {
+        plank_mojang::testing::install_templates().expect("official server jar");
         let mut header = PieceHeader::new("minecraft:tedp", 0, BoundingBox::new(0, 0, 0, 1, 1, 1));
         header.set_orientation(Some(Direction::West));
         assert_eq!(header.rotation(), Rotation::Clockwise90);
@@ -1193,6 +1194,7 @@ mod tests {
 
     #[test]
     fn transform_matches_rotation_without_pivot() {
+        plank_mojang::testing::install_templates().expect("official server jar");
         let pos = (3, 1, 2);
         assert_eq!(
             transform_pos(pos, Mirror::None, Rotation::Clockwise90, (0, 0, 0)),
@@ -1210,6 +1212,7 @@ mod tests {
 
     #[test]
     fn mirror_index_matches_vanilla() {
+        plank_mojang::testing::install_templates().expect("official server jar");
         assert_eq!(Mirror::LeftRight.mirror_index(0, 16), 8);
         assert_eq!(Mirror::LeftRight.mirror_index(4, 16), 4);
         assert_eq!(Mirror::FrontBack.mirror_index(4, 16), 12);
@@ -1219,6 +1222,7 @@ mod tests {
 
     #[test]
     fn steps_follow_vanilla_order() {
+        plank_mojang::testing::install_templates().expect("official server jar");
         assert_eq!(
             GenerationStep::decode("surface_structures").map(GenerationStep::index),
             Some(4)

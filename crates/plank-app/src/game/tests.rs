@@ -154,6 +154,7 @@ pub(super) fn state_full(
     configure: impl FnOnce(&mut ServerSettings),
     ports: AppPorts,
 ) -> (ServerState, Arc<MemoryStorage>, Channel) {
+    plank_mojang::testing::install_lang().expect("official server jar");
     let inbox = GameInbox::new();
     let storage = Arc::new(MemoryStorage::new(inbox.io_sink()));
     let mut tuning = StorageTuning {
@@ -333,6 +334,46 @@ fn shutdown_saves_every_dirty_chunk_then_shuts_storage_down() {
         Some(&plank_protocol::ids::play::clientbound::DISCONNECT)
     );
     assert_eq!(client.0.lock().unwrap().last(), Some(&Outbound::Close));
+    assert!(state.players.is_empty());
+}
+
+#[test]
+fn a_panic_while_handling_a_message_disconnects_the_player_and_saves() {
+    let (mut state, storage, rx) = state(2);
+    let client = join(&mut state, &storage, &rx, 1, "Alex");
+    state.tick(Instant::now());
+    pump(&mut state, &storage, &rx);
+    state.tick(Instant::now());
+    storage.clear_requests();
+
+    let payload: Box<dyn std::any::Any + Send> = Box::new("boom");
+    state.recover_from_panic(payload.as_ref(), Some(1));
+
+    assert!(!state.players.contains_key(&1));
+    assert!(
+        client
+            .packet_ids()
+            .contains(&plank_protocol::ids::play::clientbound::DISCONNECT)
+    );
+    let requests = storage.requests();
+    assert!(requests.contains(&Request::SavePlayer(GameProfile::offline("Alex").id)));
+    assert!(requests.iter().any(|r| matches!(r, Request::SaveChunk(..))));
+    assert!(requests.iter().any(|r| matches!(r, Request::SaveLevel(_))));
+}
+
+#[test]
+fn a_panic_during_a_tick_saves_and_stops_storage() {
+    let (mut state, storage, rx) = state(2);
+    join(&mut state, &storage, &rx, 1, "Alex");
+    state.tick(Instant::now());
+    pump(&mut state, &storage, &rx);
+    state.tick(Instant::now());
+    storage.clear_requests();
+
+    let payload: Box<dyn std::any::Any + Send> = Box::new("boom");
+    state.stop_after_panic(payload.as_ref());
+
+    assert!(storage.requests().contains(&Request::Shutdown));
     assert!(state.players.is_empty());
 }
 
@@ -1197,6 +1238,8 @@ fn sleeping_in_a_bed_skips_the_night_and_wakes_everyone() {
             .set_block_default(head_pos, head, UpdateFlags::ALL)
     );
 
+    // Rain at sleep start: skipping the night resets the weather cycle.
+    state.set_weather_rain(Some(1_000));
     let hit = plank_protocol::types::BlockHitResult {
         pos: foot_pos,
         face: 1,
@@ -1217,8 +1260,11 @@ fn sleeping_in_a_bed_skips_the_night_and_wakes_everyone() {
     );
     let sleep = state.players.get(&1).unwrap().sleeping().unwrap();
     assert_eq!(sleep.pos, head_pos);
-    // Starting to sleep restarts the time since rest (the phantom spawner's insomnia).
+    // Starting to sleep restarts the time since rest (the phantom spawner's insomnia) and
+    // counts the sleep statistic.
     assert_eq!(state.players.get(&1).unwrap().time_since_rest(), 0);
+    let sleep_stat = plank_game::stat::StatKey::custom(plank_game::stat::custom::SLEEP_IN_BED);
+    assert_eq!(state.players.get(&1).unwrap().stats().get(&sleep_stat), 1);
     assert!(block_state::get_bool(
         state.level_blocks().state(head_pos),
         "occupied"
@@ -1263,6 +1309,12 @@ fn sleeping_in_a_bed_skips_the_night_and_wakes_everyone() {
         state.level_blocks().state(head_pos),
         "occupied"
     ));
+    // The weather cycle restarted: the rain flags and timers are cleared.
+    let weather = state.world.level_state.weather().snapshot();
+    assert!(!weather.raining, "{weather:?}");
+    assert!(!weather.thundering, "{weather:?}");
+    assert_eq!(weather.rain_time, 0);
+    assert_eq!(weather.thunder_time, 0);
 
     // Waking by leaving the bed, by damage and by the bed breaking.
     let click = |state: &mut ServerState| {
@@ -1333,4 +1385,6 @@ fn sleeping_in_a_bed_skips_the_night_and_wakes_everyone() {
     );
     state.tick(Instant::now());
     assert!(state.players.get(&1).unwrap().sleeping().is_none());
+    // Four sleeps started: the statistic counted each one.
+    assert_eq!(state.players.get(&1).unwrap().stats().get(&sleep_stat), 4);
 }

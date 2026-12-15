@@ -249,6 +249,7 @@ mod tests {
 
     #[test]
     fn fnv1a_matches_the_reference_vectors() {
+        plank_mojang::testing::install_templates().expect("official server jar");
         assert_eq!(fnv1a_64(b""), 0xcbf2_9ce4_8422_2325);
         assert_eq!(fnv1a_64(b"a"), 0xaf63_dc4c_8601_ec8c);
         assert_eq!(fnv1a_64(b"foobar"), 0x8594_4171_f739_67e8);
@@ -256,6 +257,7 @@ mod tests {
 
     #[test]
     fn canonical_snbt_sorts_keys_and_types_numbers() {
+        plank_mojang::testing::install_templates().expect("official server jar");
         let a = Compound::new()
             .with("b", 1i32)
             .with("a", Tag::LongArray(vec![1, -2]))
@@ -283,6 +285,7 @@ mod tests {
 
     #[test]
     fn chunk_positions_pack_like_vanilla() {
+        plank_mojang::testing::install_templates().expect("official server jar");
         let pos = ChunkPos::new(-3, 7);
         assert_eq!(pack_chunk(pos), 0x0000_0007_ffff_fffd);
         assert_eq!(unpack_chunk(pack_chunk(pos)), pos);
@@ -290,6 +293,7 @@ mod tests {
 
     #[test]
     fn invalid_start_and_references_round_trip() {
+        plank_mojang::testing::install_templates().expect("official server jar");
         let invalid = StructureStart::invalid(ChunkPos::new(1, 2));
         let chunks = [ChunkPos::new(-1, 5), ChunkPos::new(4, -4)];
         let tag = structures_tag(
@@ -325,6 +329,7 @@ mod tests {
 
     #[test]
     fn piece_tag_writes_the_header_then_the_type_fields() {
+        plank_mojang::testing::install_templates().expect("official server jar");
         let bbox = crate::structure::BoundingBox::new(0, 1, 2, 3, 4, 5);
         let piece = Dummy(crate::structure::PieceHeader::new(
             "minecraft:test",

@@ -300,6 +300,7 @@ mod tests {
 
     #[test]
     fn typed_nbt_keeps_the_wrapped_types() {
+        plank_mojang::testing::install_templates().expect("official server jar");
         let value: Value = serde_json::from_str(
             r#"{"a":{"@b":1},"b":{"@s":-2},"c":3,"d":{"@l":-4},"e":{"@f":0.1},"f":1.5,
                 "g":{"@B":[1,2]},"h":{"@I":[3]},"i":{"@L":[5]},"j":["x"],"k":{"l":{}},"m":2.0}"#,

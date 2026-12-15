@@ -371,6 +371,8 @@ pub struct Objective {
     pub display_name: TextComponent,
     /// How scores are drawn.
     pub render_type: RenderType,
+    /// Whether the display name follows the score (vanilla's `displayAutoUpdate`).
+    pub display_auto_update: bool,
     /// The default number format.
     pub number_format: Option<NumberFormat>,
 }
@@ -481,8 +483,8 @@ pub struct Team {
     pub name: String,
     /// The name shown in the tab list.
     pub display_name: TextComponent,
-    /// The team color.
-    pub color: TeamColor,
+    /// The team color (`None` is vanilla's reset).
+    pub color: Option<TeamColor>,
     /// The prefix before member names.
     pub prefix: TextComponent,
     /// The suffix after member names.
@@ -508,7 +510,7 @@ impl Team {
         Self {
             name: name.to_owned(),
             display_name: TextComponent::text(name),
-            color: TeamColor::White,
+            color: None,
             prefix: TextComponent::default(),
             suffix: TextComponent::default(),
             friendly_fire: true,
@@ -955,6 +957,7 @@ mod tests {
             criteria: "dummy".to_owned(),
             display_name: TextComponent::text(name),
             render_type: RenderType::Integer,
+            display_auto_update: false,
             number_format: None,
         }
     }

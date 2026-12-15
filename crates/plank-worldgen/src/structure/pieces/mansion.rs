@@ -1607,6 +1607,7 @@ mod tests {
 
     #[test]
     fn starts_match_the_oracle() {
+        plank_mojang::testing::install_templates().expect("official server jar");
         for seed in [0, 1_234_567] {
             let generator = OverworldGenerator::new(seed).unwrap();
             let cache = StartCache::new();
@@ -1687,6 +1688,7 @@ mod tests {
     #[test]
     #[ignore = "slow: terrain, starts and decoration around two mansions; run in release"]
     fn blocks_match_the_oracle() {
+        plank_mojang::testing::install_templates().expect("official server jar");
         for (seed, center) in [(0, (-221, -52)), (1_234_567, (-194, -35))] {
             let expected: Vec<&str> = BLOCKS
                 .iter()
@@ -1699,6 +1701,7 @@ mod tests {
 
     #[test]
     fn grid_walls_close_and_rooms_have_ids() {
+        plank_mojang::testing::install_templates().expect("official server jar");
         let mut random = Random::legacy(42);
         let grid = MansionGrid::new(&mut random);
         for y in 0..11 {
@@ -1719,6 +1722,7 @@ mod tests {
 
     #[test]
     fn save_writes_rotation_and_mirror() {
+        plank_mojang::testing::install_templates().expect("official server jar");
         let piece = MansionPiece::new(
             "1x2_a1",
             BlockPos::new(1, 2, 3),

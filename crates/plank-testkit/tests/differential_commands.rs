@@ -65,8 +65,9 @@ const VIEW_DISTANCE: u8 = 2;
 /// (see [`is_signal`]) for this long. Measured: both servers send everything a step causes
 /// within one tick of the action or of the previous such packet (Paper within 45 ms, Plank
 /// about 50 ms); the longest gap seen, 150 ms, is the test client's own teleport confirmation
-/// delay.
-const QUIET: Duration = Duration::from_millis(500);
+/// delay. On a loaded host Paper can deliver a command's messages more than half a second
+/// late (they land in the next action's row), so the window is generous.
+const QUIET: Duration = Duration::from_millis(1500);
 /// Upper bound of one drain (a weather change keeps it busy for 5 s).
 const MAX: Duration = Duration::from_secs(5);
 /// How long a suggestion request may stay unanswered before it counts as "no answer"
@@ -557,7 +558,24 @@ fn roots(tree: &Commands) -> Vec<(String, usize)> {
 fn vanilla_roots(kind: Kind, tree: &Commands) -> BTreeMap<String, usize> {
     let all = roots(tree);
     match kind {
-        Kind::Plank => all.into_iter().collect(),
+        Kind::Plank => {
+            let map: BTreeMap<String, usize> = all.into_iter().collect();
+            // A namespaced copy of a command (`plank:plank`) is the same command: keep the
+            // plain name, as the Paper side keeps the `minecraft:` copy under its plain name.
+            let aliases: Vec<String> = map
+                .keys()
+                .filter(|name| {
+                    name.split_once(':')
+                        .is_some_and(|(_, path)| map.contains_key(path))
+                })
+                .cloned()
+                .collect();
+            let mut map = map;
+            for alias in aliases {
+                map.remove(&alias);
+            }
+            map
+        }
         Kind::Paper => all
             .iter()
             .filter_map(|(name, index)| {
@@ -600,15 +618,24 @@ fn paths(tree: &Commands) -> Vec<Option<String>> {
     out
 }
 
+/// Whether `path` is one of `skip` or under one (`"execute store"` covers
+/// `"execute store result ..."`).
+fn skipped(path: &str, skip: &[&str]) -> bool {
+    skip.iter()
+        .any(|s| path == *s || path.strip_prefix(s).is_some_and(|r| r.starts_with(' ')))
+}
+
 /// A subtree in canonical form: `name[*][!] [-> path] {children sorted}`, where `*` marks an
 /// executable node, `!` a restricted one, and arguments show parser id, properties and
-/// suggestion provider. Children whose first path is, or is under, one of `skip` are left out.
+/// suggestion provider. Children whose first path is, or is under, one of `skip`, or has one of
+/// `skip_segments` as a path segment, are left out.
 fn render(
     tree: &Commands,
     index: usize,
     name: Option<&str>,
     paths: &[Option<String>],
     skip: &[&str],
+    skip_segments: &[&str],
 ) -> String {
     let node = &tree.nodes[index];
     let mut out = match (&node.kind, name) {
@@ -654,11 +681,12 @@ fn render(
         .map(|&c| usize::try_from(c).unwrap())
         .filter(|&c| {
             let path = paths[c].as_deref().unwrap_or_default();
-            !skip
-                .iter()
-                .any(|s| path == *s || path.strip_prefix(s).is_some_and(|r| r.starts_with(' ')))
+            !skipped(path, skip)
+                && !path
+                    .split(' ')
+                    .any(|segment| skip_segments.contains(&segment))
         })
-        .map(|c| render(tree, c, None, paths, skip))
+        .map(|c| render(tree, c, None, paths, skip, skip_segments))
         .collect();
     children.sort();
     if !children.is_empty() {
@@ -667,19 +695,14 @@ fn render(
     out
 }
 
-/// The subcommands of vanilla's `/execute` Plank does not have yet; Paper's subtree is compared
-/// without them.
-const EXECUTE_NOT_YET: &[&str] = &[
-    "execute if",
-    "execute unless",
-    "execute store",
-    "execute facing",
-    "execute align",
-    "execute anchored",
-    "execute summon",
-    "execute on",
-    "execute positioned over",
-];
+/// The conditions of vanilla's `/execute` Plank does not have yet; both subtrees are compared
+/// without them. Everything else in `/execute`, `if`/`unless score` and `matches` included, must
+/// match Paper exactly.
+const EXECUTE_NOT_YET: &[&str] = &["execute if function", "execute unless function"];
+
+/// Path segments a command's comparison drops from both trees (a documented gap): `/data`'s
+/// `compute` sources wait for the loot number providers (docs/known-differences.md).
+const DATA_NOT_YET_SEGMENTS: &[&str] = &["compute"];
 
 /// The comparison rows of one op level: Plank-only roots, commands Plank implements but does
 /// not give at this level, and the canonical subtree of every command both have.
@@ -728,17 +751,31 @@ fn tree_rows(
         let Some(&paper_index) = paper_roots.get(name) else {
             continue;
         };
-        // Plank's `/execute` has the subcommands `run`, `as`, `at`, `positioned` (`<pos>` and
-        // `as`), `rotated` and `in`; compare those against Paper's.
-        let skip: &[&str] = if name == "execute" {
-            EXECUTE_NOT_YET
-        } else {
-            &[]
+        // The parts of a command another worker owns (or a documented gap) are left out of
+        // Paper's subtree; everything else must match exactly.
+        let (skip, skip_segments): (&[&str], &[&str]) = match name.as_str() {
+            "execute" => (EXECUTE_NOT_YET, &[]),
+            "data" => (&[], DATA_NOT_YET_SEGMENTS),
+            _ => (&[], &[]),
         };
         rows.push(Row::new(
             format!("tree op{level}: /{name}"),
-            render(paper, paper_index, Some(name), &paper_paths, skip),
-            render(plank, plank_index, Some(name), &plank_paths, &[]),
+            render(
+                paper,
+                paper_index,
+                Some(name),
+                &paper_paths,
+                skip,
+                skip_segments,
+            ),
+            render(
+                plank,
+                plank_index,
+                Some(name),
+                &plank_paths,
+                skip,
+                skip_segments,
+            ),
         ));
     }
     rows
@@ -1301,6 +1338,56 @@ async fn feedback_script(server: &Server) -> Report {
         s.run_masked("Alpha", command, true).await;
     }
 
+    // `/item`: player slots, a container block and inline item modifiers.
+    for command in [
+        "item replace entity @s weapon.mainhand with minecraft:diamond",
+        "item replace entity @s weapon.mainhand with minecraft:diamond 5",
+        "item replace entity @s hotbar.0 with minecraft:stick 3",
+        "item modify entity @s weapon.mainhand {type:\"minecraft:set_count\",count:7}",
+        "item replace entity @s hotbar.1 from entity @s hotbar.0",
+        "setblock 5 -60 5 chest",
+        "item replace block 5 -60 5 container.0 with minecraft:stone 7",
+        "item modify block 5 -60 5 container.0 {type:\"minecraft:set_count\",count:2}",
+        "data get block 5 -60 5",
+        "item replace entity @s container.99 with minecraft:stone",
+        "item replace block 5 -60 5 container.99 with minecraft:stone",
+        "item modify entity @s weapon.mainhand {type:\"minecraft:nope\"}",
+    ] {
+        s.run("Alpha", command).await;
+    }
+
+    // `/place feature`: the end platform writes a fixed set of blocks, so the block updates
+    // of both servers compare.
+    s.run("Alpha", "place feature minecraft:end_platform 0 -60 0")
+        .await;
+
+    // `/data`, `/clone`, `/item` and `/place feature`: the feedback, the inventory packets and
+    // the placed blocks (the end platform is deterministic).
+    for command in [
+        "setblock 6 -60 6 stone",
+        "setblock 7 -60 6 stone",
+        "clone 6 -60 6 7 -60 6 6 -59 6",
+        "data get entity @s Pos",
+        "item replace entity @s weapon.mainhand with minecraft:diamond",
+        "item replace entity @s weapon.mainhand with minecraft:diamond 5",
+        "item replace entity @s hotbar.0 with minecraft:stick 3",
+        "item modify entity @s weapon.mainhand {type:\"minecraft:set_count\",count:7}",
+        "item replace entity @s hotbar.1 from entity @s hotbar.0",
+        "setblock 5 -60 5 chest",
+        "item replace block 5 -60 5 container.0 with minecraft:stone 7",
+        "item modify block 5 -60 5 container.0 {type:\"minecraft:set_count\",count:2}",
+        "data get block 5 -60 5",
+        "item replace entity @s container.99 with minecraft:stone",
+        "item replace block 5 -60 5 container.99 with minecraft:stone",
+        "item modify entity @s weapon.mainhand {type:\"minecraft:nope\"}",
+        "place feature minecraft:end_platform 4 -60 4",
+        "place template minecraft:igloo/bottom 5 -60 5",
+        "place structure minecraft:village_plains 5 -60 5",
+        "place jigsaw minecraft:village/plains/town_centers minecraft:bottom 2 5 -60 5",
+    ] {
+        s.run("Alpha", command).await;
+    }
+
     // Players and chat.
     for command in [
         "say hello @a",
@@ -1422,6 +1509,18 @@ const KNOWN: &[Known] = &[
         paper: Expect::Is(""),
         plank: Expect::Is("list"),
         why: "Bukkit gives `list` to operators only",
+    },
+    Known {
+        label: "tree op2: roots only Plank gives",
+        paper: Expect::Is(""),
+        plank: Expect::Is("plank"),
+        why: "Plank's own /plank command (the only intentional extra root)",
+    },
+    Known {
+        label: "tree op4: roots only Plank gives",
+        paper: Expect::Is(""),
+        plank: Expect::Is("plank"),
+        why: "Plank's own /plank command (the only intentional extra root)",
     },
     Known {
         label: "tree op2: implemented roots Plank holds back",
@@ -1934,4 +2033,77 @@ fn canonical_forms() {
         ),
         "ip,reason"
     );
+}
+
+// ---------------------------------------------------------------------------------------------
+// Test 3: execute store and if/unless against Paper
+// ---------------------------------------------------------------------------------------------
+
+/// A short script of execute commands; their answers and the chat they cause must match.
+async fn execute_script(server: &Server) -> Report {
+    let mut s = Script::new(server, &["Alpha"]);
+    s.join("Alpha").await;
+    // Setup: those commands' own feedback differs between Paper and Plank for reasons
+    // outside /execute (display names in brackets), so only their effects are compared.
+    s.quietly("scoreboard objectives add points dummy");
+    s.quietly("bossbar add test:bar Test");
+    for command in [
+        "execute store result storage test:store value int 3 run setblock 1 -60 1 minecraft:stone",
+        "data get storage test:store value",
+        "execute store result block 0 -60 0 y int 2 run setblock 2 -60 2 minecraft:stone",
+        "data get block 0 -60 0 y",
+        "execute store result score @a points run setblock 3 -60 3 minecraft:stone",
+        "execute store success score Alpha points run data get storage test:missing x",
+        "execute if block 1 -60 1 minecraft:stone run say block-yes",
+        "execute if block 1 -60 1 minecraft:dirt run say block-no",
+        "execute unless block 1 -60 1 minecraft:dirt run say unless-yes",
+        "execute if loaded 0 -60 0 run say loaded",
+        "execute if dimension minecraft:overworld run say dimension",
+        "execute if blocks 1 -60 1 1 -60 1 2 -60 2 all run say blocks-yes",
+        "setblock 2 -60 2 minecraft:dirt",
+        "execute if blocks 1 -60 1 1 -60 1 2 -60 2 all run say blocks-no",
+        "execute if data storage test:store value run say data-yes",
+        "execute if data storage test:store missing run say data-no",
+        "execute store result bossbar test:bar value run setblock 4 -60 4 minecraft:stone",
+        "execute on passengers run say passengers",
+        "item replace entity Alpha weapon.mainhand with minecraft:stick 5",
+        "execute if items entity Alpha weapon.mainhand minecraft:stick run say items-yes",
+        "execute if items entity Alpha weapon.mainhand minecraft:dirt run say items-no",
+        "execute unless items entity Alpha weapon.mainhand minecraft:dirt run say items-unless",
+        "execute if items entity Alpha weapon.mainhand minecraft:stick",
+        "setblock 0 -60 0 minecraft:chest",
+        "item replace block 0 -60 0 container.0 with minecraft:apple 3",
+        "execute if items block 0 -60 0 container.0 minecraft:apple run say block-items-yes",
+        "execute if items block 0 -60 0 container.0 minecraft:apple",
+        "execute if items block 0 -59 0 container.0 minecraft:apple run say not-a-container",
+        "execute if predicate {type:\"minecraft:random_chance\",chance:1.0} run say predicate-yes",
+        "execute if predicate {type:\"minecraft:random_chance\",chance:0.0} run say predicate-no",
+        "execute unless predicate {type:\"minecraft:random_chance\",chance:0.0} run say predicate-unless",
+        "execute positioned 1 -60 1 if predicate {type:\"minecraft:location_check\",predicate:{block:{blocks:\"minecraft:stone\"}}} run say predicate-location",
+        "execute if predicate minecraft:nope run say predicate-id",
+        "execute as Alpha if predicate {type:\"minecraft:entity_properties\",entity:\"this\",predicate:{}} run say predicate-entity",
+        "execute if predicate {type:\"minecraft:entity_properties\",entity:\"this\",predicate:{}} run say predicate-console",
+    ] {
+        s.rcon(command).await;
+    }
+    s.finish().await
+}
+
+#[test]
+#[ignore = "differential: needs Docker (throwaway Paper)"]
+fn execute_differential() {
+    log_to_stdout();
+    let setup = Setup::default();
+    let (paper_report, plank_report) = on_both(|kind| {
+        let server = Server::start(kind, &setup);
+        runtime().block_on(execute_script(&server))
+    });
+    let all = rows(&paper_report, &plank_report);
+    for row in &all {
+        println!(
+            "{}\n  Paper: {}\n  Plank: {}",
+            row.label, row.paper, row.plank
+        );
+    }
+    compare("execute_differential", &all, &[]);
 }

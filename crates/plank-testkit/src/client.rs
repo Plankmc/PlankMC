@@ -146,6 +146,10 @@ pub struct LoginOptions {
     /// `"{host}\0{bungee}"`; the suffix carries the forwarded address, UUID and properties
     /// (including malformed variants) exactly as the caller wrote them.
     pub bungee: Option<String>,
+    /// Raw bytes written before the Minecraft handshake, for a server with
+    /// `proxies.proxy-protocol` on. Build one with [`proxy_v1_header`] or [`proxy_v2_header`];
+    /// malformed headers can be passed as is.
+    pub proxy_header: Option<Vec<u8>>,
 }
 
 impl LoginOptions {
@@ -177,6 +181,65 @@ impl LoginOptions {
             |suffix| format!("{}\0{suffix}", self.host),
         )
     }
+}
+
+/// A PROXY protocol v1 header for a forwarded TCP connection from `source` to `destination`
+/// (both must be the same address family), for [`LoginOptions::proxy_header`].
+pub fn proxy_v1_header(source: SocketAddr, destination: SocketAddr) -> Result<Vec<u8>> {
+    let command = match (source.ip(), destination.ip()) {
+        (std::net::IpAddr::V4(_), std::net::IpAddr::V4(_)) => "TCP4",
+        (std::net::IpAddr::V6(_), std::net::IpAddr::V6(_)) => "TCP6",
+        _ => bail!("a PROXY v1 header needs two addresses of the same family"),
+    };
+    Ok(format!(
+        "PROXY {command} {} {} {} {}\r\n",
+        source.ip(),
+        destination.ip(),
+        source.port(),
+        destination.port()
+    )
+    .into_bytes())
+}
+
+/// A PROXY protocol v2 header with the `PROXY` command and a TCP IPv4/IPv6 address block,
+/// followed by `tlvs` (already encoded), for [`LoginOptions::proxy_header`].
+pub fn proxy_v2_header(
+    source: SocketAddr,
+    destination: SocketAddr,
+    tlvs: &[u8],
+) -> Result<Vec<u8>> {
+    let (family, addresses) = match (source.ip(), destination.ip()) {
+        (std::net::IpAddr::V4(source), std::net::IpAddr::V4(destination)) => {
+            let mut bytes = source.octets().to_vec();
+            bytes.extend_from_slice(&destination.octets());
+            (0x11, bytes)
+        }
+        (std::net::IpAddr::V6(source), std::net::IpAddr::V6(destination)) => {
+            let mut bytes = source.octets().to_vec();
+            bytes.extend_from_slice(&destination.octets());
+            (0x21, bytes)
+        }
+        _ => bail!("a PROXY v2 header needs two addresses of the same family"),
+    };
+    let length = u16::try_from(addresses.len() + 4 + tlvs.len())
+        .context("the PROXY v2 address block is too long")?;
+    let mut header = Vec::with_capacity(16 + usize::from(length));
+    header.extend_from_slice(b"\r\n\r\n\0\r\nQUIT\n");
+    header.push(0x21);
+    header.push(family);
+    header.extend_from_slice(&length.to_be_bytes());
+    header.extend_from_slice(&addresses);
+    header.extend_from_slice(&source.port().to_be_bytes());
+    header.extend_from_slice(&destination.port().to_be_bytes());
+    header.extend_from_slice(tlvs);
+    Ok(header)
+}
+
+/// A PROXY protocol v2 `LOCAL` header (a health check from the proxy itself).
+pub fn proxy_v2_local_header() -> Vec<u8> {
+    let mut header = b"\r\n\r\n\0\r\nQUIT\n".to_vec();
+    header.extend_from_slice(&[0x20, 0x00, 0x00, 0x00]);
+    header
 }
 
 /// Result of a server list ping.
@@ -612,6 +675,13 @@ impl TestClient {
         })
     }
 
+    /// Writes raw bytes before the Minecraft handshake, for a server whose
+    /// `proxies.proxy-protocol` is on (see [`LoginOptions::proxy_header`]).
+    pub async fn send_proxy_header(&mut self, header: &[u8]) -> Result<()> {
+        self.stream.write_all(header).await?;
+        Ok(())
+    }
+
     /// Writes one encoded frame, encrypting it first when the connection cipher is installed.
     async fn write_frame(&mut self, mut frame: Vec<u8>) -> Result<()> {
         if let Some(cipher) = &mut self.cipher {
@@ -689,16 +759,12 @@ impl TestClient {
                             let (_, canonical_body) = split_packet_id(&translated)?;
                             return Ok((id, canonical_body.to_vec()));
                         }
-                        Err(error) => {
+                        Err(_) => {
                             // A packet family outside the modelled set (for example a particle
                             // option Plank does not model) stays in its session bytes for the
-                            // trace; tests that inspect it decode it themselves.
-                            tracing::debug!(
-                                %error,
-                                name,
-                                id,
-                                "clientbound play packet kept in session bytes"
-                            );
+                            // trace; tests that inspect it decode it themselves. `name` keeps
+                            // the packet name available to debuggers.
+                            let _ = name;
                         }
                     }
                 }
@@ -745,6 +811,9 @@ impl TestClient {
     /// ignored.
     pub async fn status_with(addr: SocketAddr, login: &LoginOptions) -> Result<StatusResult> {
         let mut client = Self::connect(addr).await?;
+        if let Some(header) = &login.proxy_header {
+            client.send_proxy_header(header).await?;
+        }
         client.handshake_with(Intent::Status, login).await?;
         client.send(&StatusRequest).await?;
         let (id, body) = client.read().await?;
@@ -881,6 +950,9 @@ impl TestClient {
         observer: &mut (dyn FnMut(&LoginObservation) + Send),
     ) -> Result<Self> {
         let mut client = Self::connect(addr).await?;
+        if let Some(header) = &login.proxy_header {
+            client.send_proxy_header(header).await?;
+        }
         client.handshake_with(Intent::Login, login).await?;
         client
             .send(&Hello {
@@ -3106,6 +3178,7 @@ mod tests {
             encryption: false,
             velocity: Some(answer),
             bungee: None,
+            proxy_header: None,
         };
         let mut client = TestClient::connect(addr).await?;
         client.handshake_with(Intent::Login, &options).await?;
@@ -3246,6 +3319,7 @@ mod tests {
                     encryption: false,
                     velocity: None,
                     bungee: None,
+                    proxy_header: None,
                 })
                 .await?;
                 anyhow::ensure!(plain == "example.test");
@@ -3256,6 +3330,7 @@ mod tests {
                     encryption: false,
                     velocity: None,
                     bungee: Some(suffix.into()),
+                    proxy_header: None,
                 })
                 .await?;
                 anyhow::ensure!(forwarded == format!("example.test\0{suffix}"));

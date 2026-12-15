@@ -486,6 +486,7 @@ fn fnv(text: &str) -> i64 {
 
 #[test]
 fn portal_starts_match_the_oracle() {
+    plank_mojang::testing::install_templates().expect("official server jar");
     for seed in [0, 1_234_567] {
         let generator = nether_generator(seed);
         for (_, expected) in PORTAL_STARTS.iter().filter(|(s, _)| *s == seed) {
@@ -504,6 +505,7 @@ fn portal_starts_match_the_oracle() {
 /// same for the portals.
 #[test]
 fn only_the_oracle_starts_exist_near_the_origin() {
+    plank_mojang::testing::install_templates().expect("official server jar");
     for seed in [0, 1_234_567] {
         let generator = nether_generator(seed);
         let fossils = scan(
@@ -540,6 +542,7 @@ fn only_the_oracle_starts_exist_near_the_origin() {
 
 #[test]
 fn pieces_match_the_oracle() {
+    plank_mojang::testing::install_templates().expect("official server jar");
     for &(seed, id, (x, z), expected) in PIECES {
         let generator = nether_generator(seed);
         let env = generator.structure_env();
@@ -561,6 +564,7 @@ fn pieces_match_the_oracle() {
 
 #[test]
 fn fossil_beards_match_the_oracle() {
+    plank_mojang::testing::install_templates().expect("official server jar");
     for seed in [0, 1_234_567] {
         let generator = nether_generator(seed);
         for &(_, (x, z), expected) in BEARDS.iter().filter(|(s, _, _)| *s == seed) {
@@ -627,6 +631,7 @@ fn check(case: &Case) {
 
 #[test]
 fn decorated_starts_match_the_official_server() {
+    plank_mojang::testing::install_templates().expect("official server jar");
     for case in CASES {
         check(case);
     }

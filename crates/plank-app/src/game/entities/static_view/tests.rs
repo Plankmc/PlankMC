@@ -268,6 +268,44 @@ fn armor_stand_pairs_with_attributes_and_equipment() {
     assert_eq!(data_of(&sent[2].1), [(9, EntityDataValue::Float(20.0))]);
 }
 
+/// A stand's pose changed after the pairing (an operator's `/data merge entity`) goes out in
+/// the next tracker pass: every value is compared each pass, the defaults too.
+#[test]
+fn a_changed_armor_stand_pose_is_sent() {
+    let (mut state, _storage, _channel, recorder) = ready(|_| {});
+    let id = summon(
+        &mut state,
+        "minecraft:armor_stand",
+        Vec3::new(0.5, -60.0, 0.5),
+        &Compound::new(),
+    );
+    for _ in 0..2 {
+        state.tick(Instant::now());
+    }
+    clear(&recorder);
+    let entity = state.block_changes.context.entities.get_mut(id).unwrap();
+    let plank_game::entity::EntityKind::Static(stored) = &mut entity.kind else {
+        unreachable!("a static entity");
+    };
+    stored.raw.insert(
+        "Pose",
+        Compound::new().with(
+            "Head",
+            Tag::List(vec![Tag::Float(10.0), Tag::Float(20.0), Tag::Float(30.0)]),
+        ),
+    );
+    state.tick(Instant::now());
+    let data: Vec<(u8, EntityDataValue)> = about(&recorder, id)
+        .iter()
+        .filter(|(kind, _)| *kind == cb::SET_ENTITY_DATA)
+        .flat_map(|(_, body)| data_of(body))
+        .collect();
+    assert!(
+        data.contains(&(16, EntityDataValue::Rotations([10.0, 20.0, 30.0]))),
+        "{data:?}"
+    );
+}
+
 /// D41 (M10 W4 capture): a minecart shows its display block and offset; boats pair with no
 /// values; vehicles send `entity_position_sync` at each update (every 3 ticks) while resting.
 #[test]
@@ -473,4 +511,60 @@ fn world_static_entities_visible_and_saved() {
     saved_bytes.sort();
     stored_bytes.sort();
     assert_eq!(saved_bytes, stored_bytes);
+}
+
+/// A stand's equipment change re-syncs the attribute instances its modifiers changed: the
+/// first detection takes the pairing's snapshot, a later one sends the difference.
+#[test]
+fn a_stand_equipment_change_resyncs_attributes() {
+    use plank_game::entity::EntityKind;
+    use plank_game::entity::static_entity::{armor_stand, place};
+    use plank_game::world::BlockWorld;
+    use plank_game::world::memory::MemoryWorld;
+
+    use plank_protocol::Decode;
+    use plank_protocol::types::VarInt;
+
+    use super::equipment_changes;
+
+    let mut world = MemoryWorld::new();
+    let raw = armor_stand::new_raw(Vec3::new(0.5, -60.0, 0.5), 0.0, None);
+    let id = place::spawn(&mut world, raw).expect("spawned");
+    let first = equipment_changes(world.context().entities.get_mut(id).unwrap());
+    assert!(first.equipment.is_none() && first.attributes.is_none());
+    // Equip a helmet in the stored record, as a click does.
+    {
+        let entity = world.context().entities.get_mut(id).unwrap();
+        let EntityKind::Static(stored) = &mut entity.kind else {
+            panic!("not a static entity")
+        };
+        stored.raw.insert(
+            "equipment",
+            Compound::new().with(
+                "head",
+                Compound::new()
+                    .with("id", "minecraft:iron_helmet")
+                    .with("count", 1_i32),
+            ),
+        );
+    }
+    let changes = equipment_changes(world.context().entities.get_mut(id).unwrap());
+    assert!(changes.equipment.is_some());
+    // The tracker sends the packet id before the body.
+    let bytes = changes.attributes.expect("attributes");
+    let mut input: &[u8] = &bytes;
+    let _id = VarInt::decode(&mut input).unwrap();
+    let attributes = UpdateAttributes::decode(&mut input).unwrap();
+    assert_eq!(attributes.entity_id.0, id);
+    assert!(!attributes.attributes.is_empty());
+    assert!(
+        attributes.attributes.iter().all(|a| a
+            .modifiers
+            .iter()
+            .any(|m| m.id.to_string() == "minecraft:armor.helmet")),
+        "{attributes:?}"
+    );
+    // Nothing changed since: no further packets.
+    let again = equipment_changes(world.context().entities.get_mut(id).unwrap());
+    assert!(again.equipment.is_none() && again.attributes.is_none());
 }

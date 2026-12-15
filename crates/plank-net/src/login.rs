@@ -495,6 +495,7 @@ mod tests {
             compression_threshold: None,
             prevent_proxy_connections: false,
             accepts_transfers: false,
+            proxy_protocol: false,
             login_timeout: timeout,
             game_version: plank_data::game_version::GameVersion::default(),
         }

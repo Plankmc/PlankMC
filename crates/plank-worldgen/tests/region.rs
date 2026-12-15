@@ -28,6 +28,7 @@ fn square(target: ChunkPos, radius: i32, reverse: bool) -> Vec<Chunk> {
 
 #[test]
 fn world_coordinates_route_across_negative_chunk_boundaries() {
+    plank_mojang::testing::install_templates().expect("official server jar");
     let target = ChunkPos::new(-1, 0);
     let chunks = (-2..=1)
         .map(|x| chunk(ChunkPos::new(x, 0), biome_id("minecraft:plains").unwrap()))
@@ -51,6 +52,7 @@ fn world_coordinates_route_across_negative_chunk_boundaries() {
 
 #[test]
 fn writes_outside_the_region_or_build_height_fail_explicitly() {
+    plank_mojang::testing::install_templates().expect("official server jar");
     let target = ChunkPos::new(0, 0);
     let mut region =
         GenerationRegion::new(GenerationStage::Features, target, square(target, 1, false)).unwrap();
@@ -71,6 +73,7 @@ fn writes_outside_the_region_or_build_height_fail_explicitly() {
 
 #[test]
 fn biome_height_block_entities_and_post_processing_route_to_the_owner() {
+    plank_mojang::testing::install_templates().expect("official server jar");
     let target = ChunkPos::new(-1, 1);
     let plains = biome_id("minecraft:plains").unwrap();
     let desert = biome_id("minecraft:desert").unwrap();
@@ -116,6 +119,7 @@ fn biome_height_block_entities_and_post_processing_route_to_the_owner() {
 
 #[test]
 fn region_iteration_and_results_do_not_depend_on_input_order() {
+    plank_mojang::testing::install_templates().expect("official server jar");
     let target = ChunkPos::new(-4, 7);
     let mut forward =
         GenerationRegion::new(GenerationStage::Features, target, square(target, 1, false)).unwrap();
@@ -141,6 +145,7 @@ fn region_iteration_and_results_do_not_depend_on_input_order() {
 
 #[test]
 fn target_extraction_returns_the_named_chunk() {
+    plank_mojang::testing::install_templates().expect("official server jar");
     let target = ChunkPos::new(-4, 7);
     let region =
         GenerationRegion::new(GenerationStage::Features, target, square(target, 1, true)).unwrap();
@@ -149,6 +154,7 @@ fn target_extraction_returns_the_named_chunk() {
 
 #[test]
 fn generation_stage_radii_match_the_26_3_status_pipeline() {
+    plank_mojang::testing::install_templates().expect("official server jar");
     assert_eq!(GenerationStage::BaseTerrain.radius(), 0);
     assert_eq!(GenerationStage::Carvers.radius(), 8);
     assert_eq!(GenerationStage::Features.radius(), 1);

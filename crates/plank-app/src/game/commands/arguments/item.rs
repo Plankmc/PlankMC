@@ -1287,6 +1287,12 @@ mod tests {
     }
 
     #[test]
+    fn predicate_accepts_namespaced_ids() {
+        assert!(predicate("minecraft:stick").test(&stack("stick", 1)));
+        assert!(predicate("#minecraft:logs").test(&stack("oak_log", 1)));
+    }
+
+    #[test]
     fn predicates_match_items_tags_and_components() {
         let stick = stack("stick", 5);
         let apple = stack("apple", 1);

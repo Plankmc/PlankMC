@@ -336,6 +336,7 @@ mod tests {
 
     #[test]
     fn broadcasts_reach_other_ops_and_the_log() {
+        plank_mojang::testing::install_lang().expect("official server jar");
         let rules = FeedbackRules::default();
         let plan = plan_feedback(&player(1), success("done", true), rules, &[1, 2, 3]);
         assert_eq!(
@@ -459,6 +460,7 @@ mod tests {
 
     #[test]
     fn english_rendering() {
+        plank_mojang::testing::install_lang().expect("official server jar");
         let list = TextComponent::translatable(
             "commands.list.players",
             vec![

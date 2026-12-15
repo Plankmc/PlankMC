@@ -414,12 +414,20 @@ impl ServerState {
         let mut source = plank_game::living::damage::DamageSource::of("minecraft:player_attack");
         source.direct = Some(EntityRef::Player(player));
         source.causing = Some(EntityRef::Player(player));
+        // A framed map whose item the hit knocks out (or whose frame it breaks) drops its
+        // marker from the map's saved data.
+        let framed = self.frame_map_id(id);
         let facts = self.player_facts();
         let hurt = {
             let mut world = self.level_blocks().with_players(facts);
             static_entity::hurt(&mut world, id, &source)
         };
         self.drain_entity_events();
+        if let Some((map_id, pos)) = framed
+            && self.frame_map_id(id).is_none_or(|(now, _)| now != map_id)
+        {
+            self.map_removed_from_frame(map_id, pos, id);
+        }
         hurt
     }
 
@@ -681,6 +689,15 @@ impl ServerState {
             static_entity::armor_stand::interact(&mut world, id, creative, names, stack, location)
         };
         self.drain_entity_events();
+        // `NameTagItem.interactLivingEntity`: a name tag the stand's own use left alone
+        // (the stand passes on name tags) names it.
+        if outcome.result == static_entity::armor_stand::StandUse::Pass
+            && names
+            && self.name_tag_on(connection, id, place_hand, stack)
+        {
+            // `sidedSuccess`: the client already swung its arm.
+            return;
+        }
         if outcome.result != static_entity::armor_stand::StandUse::Success {
             return;
         }
@@ -689,6 +706,56 @@ impl ServerState {
         }
         // `SUCCESS_SERVER`: the swing reaches the actor too.
         self.swing_for_server_and_self(connection, hand);
+    }
+
+    /// `NameTagItem.interactLivingEntity`: a name tag whose `custom_name` component is a
+    /// non-empty text names a living entity that is not a player (a mob becomes persistent,
+    /// an armor stand's stored name changes); the hand loses the tag unless creative.
+    /// Returns whether the entity was named.
+    fn name_tag_on(
+        &mut self,
+        connection: ConnectionId,
+        id: i32,
+        hand: Hand,
+        stack: &ItemStack,
+    ) -> bool {
+        let Some(tag) = plank_game::entity::name_tag::name_of(stack) else {
+            return false;
+        };
+        let applied = {
+            let facts = self.player_facts();
+            let mut world = self.level_blocks().with_players(facts);
+            plank_game::entity::name_tag::apply(&mut world, id, &tag)
+        };
+        if !applied {
+            return false;
+        }
+        // The synched name slot of the entity (a mob's DATA_CUSTOM_NAME): the serializer's
+        // payload is an optional component, `true` then the network NBT of the text.
+        let type_id = self
+            .block_changes
+            .context
+            .entities
+            .get(id)
+            .map(|entity| entity.base.type_id);
+        if let Some(type_id) = type_id
+            && let Some(slot) = plank_game::entity::data::index(type_id, "DATA_CUSTOM_NAME")
+            && let Some(ComponentValue::Text(text)) = stack.get(ComponentType::CUSTOM_NAME)
+            && let Some(component) = text.component()
+        {
+            use plank_protocol::Encode;
+            let mut payload = Vec::new();
+            if Some(component).encode(&mut payload).is_ok()
+                && let Some(entity) = self.block_changes.context.entities.get_mut(id)
+            {
+                entity
+                    .base
+                    .data
+                    .set(slot, plank_game::entity::data::DataValue::Encoded(payload));
+            }
+        }
+        self.consume_hand_item(connection, hand);
+        true
     }
 
     /// M11d MC/BT: `interactOn` of a boat or minecart. Paper's interact event first, then the
@@ -914,6 +981,15 @@ impl ServerState {
                     id,
                 };
                 kinds::interact(&mut cx, player_id, place_hand)
+            };
+            // `NameTagItem.interactLivingEntity` after the mob's own interaction passes.
+            let result = if result == InteractionResult::Pass
+                && self.name_tag_on(connection, id, place_hand, stack)
+            {
+                // `sidedSuccess`: the client already swung, nothing is sent to it.
+                InteractionResult::Success(SwingSource::Client)
+            } else {
+                result
             };
             // The game side only answers; the hand's stack changes here (TK).
             if result.consumes_action()

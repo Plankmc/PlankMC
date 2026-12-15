@@ -59,6 +59,31 @@ cargo run --release -p plank-server
 
 Then add `localhost:25565` to the server list of a Minecraft 26.3 client.
 
+## First start
+
+The first start downloads Minecraft's official server jar (about 60 MB) from Mojang into
+`cache/mojang_<version>.jar` next to the server, verifies its SHA-1 against the checksum pinned
+for the release, and reads the two things Plank may not redistribute from it: the English
+translations and the structure templates. The jar is Mojang's content and is not part of
+Plank; using it is subject to the [Minecraft EULA](https://www.minecraft.net/eula).
+
+To run offline (or air-gapped), copy a verified server jar to
+`cache/mojang_<version>.jar` before starting; Plank checks its SHA-1 and needs no network. If
+the jar is missing and cannot be downloaded, startup stops before the world opens with a message
+naming the expected checksum and the path the jar belongs at. `server.jar` downloads are logged
+once, with their URL.
+
+## Releasing
+
+The release checklist is in [docs/testing.md](docs/testing.md#release-checklist). The
+protocol gate before tagging is the vanilla codec oracle: record the suites with the packet
+tap on and decode every frame with the real client codecs.
+
+```sh
+cargo nextest run -p plank-testkit --features plank-testkit/packet-tap
+cargo xtask packet-oracle --reencode
+```
+
 ## Online mode and proxies
 
 `online-mode` in `server.properties` works as in vanilla (Mojang session authentication, skins,
@@ -66,6 +91,12 @@ signed chat with `enforce-secure-profile`). Proxy forwarding and the services ho
 `plank.toml` next to `server.properties`, with Paper's key names:
 
 ```toml
+[proxies]
+# Read a HAProxy PROXY protocol v1/v2 header before every connection and use the forwarded
+# client address (Paper's proxies.proxy-protocol). Off by default; when on, a connection
+# without a valid header is closed.
+proxy-protocol = false
+
 [proxies.velocity]
 enabled = true
 online-mode = true
@@ -80,6 +111,11 @@ online-mode = true
 ```
 
 Unknown keys and malformed values stop the server at startup; the Velocity secret is never logged.
+With `proxy-protocol = true` every connection, status pings included, must begin with a PROXY
+protocol v1 or v2 header from the proxy in front of the server; the forwarded address is used for
+login (including IP bans and the session check), logs and the proxy forwarding checks. A missing
+or malformed header closes the connection instead of falling back to the socket address, so direct
+clients can no longer connect, exactly as in Paper.
 
 ## Worlds with data packs
 

@@ -30,7 +30,7 @@ use super::{WATER, bubble, flow, lava};
 use crate::blocks::families::state::{default_of, get_bool, has, name, with_bool};
 use crate::blocks::shape_update::ShapeUpdate;
 use crate::world::flags::{UPDATE_LIMIT, UpdateFlags};
-use crate::world::ticks::{self, TickKind, TickPriority};
+use crate::world::ticks::{self, TickPriority};
 use crate::world::{BlockWorld, Direction, destroy_block, relative};
 
 /// The delay of the bubble-column check a water source schedules over soul sand or magma.
@@ -222,6 +222,7 @@ mod tests {
     use crate::fluids::{FLOWING_LAVA, FLOWING_WATER, LAVA};
     use crate::world::events::WorldEvent;
     use crate::world::memory::MemoryWorld;
+    use crate::world::ticks::TickKind;
     use crate::world::ticks::has_scheduled_tick;
 
     const P: BlockPos = BlockPos::new(0, 64, 0);

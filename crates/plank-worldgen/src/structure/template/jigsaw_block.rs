@@ -157,6 +157,7 @@ mod tests {
 
     #[test]
     fn parses_final_states() {
+        plank_mojang::testing::install_templates().expect("official server jar");
         let stairs = parse_state(
             "minecraft:cobblestone_stairs[facing=east,half=bottom,shape=straight,waterlogged=false]",
         )
@@ -175,6 +176,7 @@ mod tests {
 
     #[test]
     fn joint_defaults_follow_the_front_axis() {
+        plank_mojang::testing::install_templates().expect("official server jar");
         let up = parse_state("minecraft:jigsaw[orientation=up_north]").unwrap();
         let info = BlockInfo {
             pos: BlockPos::new(0, 0, 0),

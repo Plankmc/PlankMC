@@ -5,7 +5,8 @@
 //! Read-only tables describing the targeted vanilla version: protocol and data versions, block
 //! states, built-in registries, synchronized data-driven registries, network tags, dimension
 //! types, game rules ([`game_rules`]) and the English translations the server renders itself
-//! ([`lang`]). From Plank's data probe (ADR 0013): block physics ([`physics`]), shapes
+//! ([`lang`], installed at startup from the official server jar because they are Mojang's
+//! content). From Plank's data probe (ADR 0013): block physics ([`physics`]), shapes
 //! ([`shapes`]), light properties ([`light`]), per-item facts ([`items`]), block sound types
 //! ([`sound`]), attributes ([`attributes`]), entity types and synched data layouts
 //! ([`entities`]), mob effects and potions ([`effects`]), mob categories, spawn placements and

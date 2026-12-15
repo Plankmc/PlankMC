@@ -140,6 +140,7 @@ mod tests {
 
     #[test]
     fn base_heights_match_the_noise_chunk() {
+        plank_mojang::testing::install_templates().expect("official server jar");
         let generator = OverworldGenerator::new(1234).unwrap();
         let env = generator.structure_env();
         let dimension = plank_data::dimension::dimension_type("minecraft:overworld").unwrap();

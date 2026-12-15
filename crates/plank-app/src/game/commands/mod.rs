@@ -72,6 +72,7 @@ pub mod throttle;
 pub mod tree;
 pub(crate) mod world_impl;
 
+use std::fmt;
 use std::sync::Arc;
 
 use plank_brigadier::{
@@ -189,6 +190,51 @@ impl PermissionSet {
     }
 }
 
+/// Receives the outcome of a nested command (`CommandResultCallback.onResult`): whether it
+/// succeeded and its result value. Used by `execute store` to write a command's result.
+pub type ResultCallbackFn = Arc<dyn Fn(&mut super::ServerState, bool, i32) + Send + Sync>;
+
+/// A source's result callback (vanilla's `CommandResultCallback`), empty by default.
+///
+/// A callback is opaque for equality (two sources compare equal when they hold the same
+/// callback allocation) and for debug output.
+#[derive(Clone, Default)]
+pub struct ResultCallback(pub Option<ResultCallbackFn>);
+
+impl ResultCallback {
+    /// Whether no callback is installed.
+    pub fn is_empty(&self) -> bool {
+        self.0.is_none()
+    }
+
+    /// Calls the callback, if any.
+    pub fn report(&self, state: &mut super::ServerState, success: bool, result: i32) {
+        if let Some(callback) = &self.0 {
+            callback(state, success, result);
+        }
+    }
+}
+
+impl fmt::Debug for ResultCallback {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(if self.is_empty() {
+            "<empty>"
+        } else {
+            "<callback>"
+        })
+    }
+}
+
+impl PartialEq for ResultCallback {
+    fn eq(&self, other: &Self) -> bool {
+        match (&self.0, &other.0) {
+            (None, None) => true,
+            (Some(a), Some(b)) => Arc::ptr_eq(a, b),
+            _ => false,
+        }
+    }
+}
+
 /// Who runs a command, where, and with which rights (vanilla's `CommandSourceStack`).
 #[derive(Debug, Clone, PartialEq)]
 pub struct CommandSource {
@@ -220,6 +266,9 @@ pub struct CommandSource {
     /// player chat from the sender instead of disguised chat. Argument signatures are not
     /// verified yet, so the relayed messages carry no signature.
     pub signed_command: bool,
+    /// Receives the result of the command that runs last in this source's chain
+    /// (vanilla's `CommandSourceStack.resultCallback`, set by `execute store`).
+    pub callback: ResultCallback,
 }
 
 impl CommandSource {
@@ -258,6 +307,7 @@ impl CommandSource {
             silent: false,
             anchor: Anchor::Feet,
             signed_command: false,
+            callback: ResultCallback::default(),
         }
     }
 
@@ -275,7 +325,26 @@ impl CommandSource {
             silent: false,
             anchor: Anchor::Feet,
             signed_command: false,
+            callback: ResultCallback::default(),
         }
+    }
+
+    /// The source with `callback` chained after the one it already has (vanilla's
+    /// `CommandSourceStack.withCallback(..., CommandResultCallback::chain)`): the existing
+    /// callback hears the result first, then the new one.
+    pub fn with_callback(
+        mut self,
+        callback: impl Fn(&mut super::ServerState, bool, i32) + Send + Sync + 'static,
+    ) -> Self {
+        let added: ResultCallbackFn = Arc::new(callback);
+        self.callback = ResultCallback(match self.callback.0.take() {
+            None => Some(added),
+            Some(first) => Some(Arc::new(move |state, success, result| {
+                first(state, success, result);
+                added(state, success, result);
+            })),
+        });
+        self
     }
 }
 
@@ -695,6 +764,7 @@ mod tests {
 
     #[test]
     fn unknown_command_context() {
+        plank_mojang::testing::install_lang().expect("official server jar");
         assert_eq!(
             unknown_command_text("foo bar", 0),
             "Unknown or incomplete command. See below for error\nfoo bar<--[HERE]"

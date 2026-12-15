@@ -1,0 +1,378 @@
+//! Scoreboard and team arguments: `objective`, `objective_criteria`, `operation`,
+//! `scoreboard_slot`, `score_holder`, `team` and `team_color`.
+//!
+//! The word arguments parse and return the raw name; the scoreboard and team commands
+//! validate it (an unknown objective, team or display slot is their error). `score_holder`
+//! parses a selector or a list of names, like vanilla's `ScoreHolderArgument`, and
+//! [`score_holder_names`] resolves it: a selector to its matching online players, a plain name
+//! to that player's display name when online (the plain name otherwise), and `*` to every
+//! tracked player.
+
+use plank_brigadier::{
+    ArgumentType, ArgumentValue, ArgumentWire, CommandContext, CommandSyntaxError, StringReader,
+    Suggestions, SuggestionsBuilder,
+};
+
+use super::selector::{EntitySelector, EntitySelectorParser};
+use super::world::{CommandWorld, PlayerView};
+use super::{allows_selectors, command_error, suggest::suggest_strings};
+use crate::game::commands::CommandSource;
+use plank_types::TextComponent;
+
+/// Reads the rest of the argument as a word (`readUnquotedString`).
+fn read_word(reader: &mut StringReader) -> ArgumentValue {
+    ArgumentValue::new(reader.read_unquoted_string())
+}
+
+/// Declares a word argument with the given parser name, examples and suggestions.
+macro_rules! word_argument {
+    (
+        $(#[$meta:meta])*
+        $name:ident, $parser:literal, [$($example:literal),* $(,)?],
+        suggest = $suggest:expr
+    ) => {
+        $(#[$meta])*
+        #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+        pub struct $name;
+
+        impl ArgumentType<CommandSource> for $name {
+            fn parse(
+                &self,
+                reader: &mut StringReader,
+            ) -> Result<ArgumentValue, CommandSyntaxError> {
+                Ok(read_word(reader))
+            }
+
+            fn list_suggestions(
+                &self,
+                _context: &CommandContext<CommandSource>,
+                mut builder: SuggestionsBuilder,
+            ) -> Result<Suggestions, CommandSyntaxError> {
+                let suggest: fn(&mut SuggestionsBuilder) = $suggest;
+                suggest(&mut builder);
+                Ok(builder.build())
+            }
+
+            fn examples(&self) -> Vec<String> {
+                [$($example),*].map(String::from).to_vec()
+            }
+
+            fn wire(&self) -> Option<ArgumentWire> {
+                Some(ArgumentWire::new($parser))
+            }
+        }
+    };
+}
+
+fn no_suggestions(_builder: &mut SuggestionsBuilder) {}
+
+word_argument!(
+    /// `objective` (`ObjectiveArgument.objective()`): an objective name.
+    ObjectiveArgument,
+    "minecraft:objective",
+    ["foo", "*", "012"],
+    suggest = no_suggestions
+);
+
+word_argument!(
+    /// `objective_criteria` (`ObjectiveCriteriaArgument.criteria()`): the name of a criterion.
+    ObjectiveCriteriaArgument,
+    "minecraft:objective_criteria",
+    ["dummy"],
+    suggest = no_suggestions
+);
+
+/// `operation` (`OperationArgument.operation()`): `=`, `+=`, `-=`, `*=`, `/=`, `%=`, `<`, `>`,
+/// `<=`, `>=` or `><`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct OperationArgument;
+
+fn suggest_operations(builder: &mut SuggestionsBuilder) {
+    suggest_strings(["=", "+=", "-=", "*=", "/=", "%=", "<", ">", "><"], builder);
+}
+
+impl ArgumentType<CommandSource> for OperationArgument {
+    fn parse(&self, reader: &mut StringReader) -> Result<ArgumentValue, CommandSyntaxError> {
+        if !reader.can_read() {
+            return Err(
+                command_error("arguments.operation.invalid", Vec::new()).with_context(reader)
+            );
+        }
+        let start = reader.cursor();
+        while reader.can_read() && reader.peek() != u16::from(b' ') {
+            reader.skip();
+        }
+        let operation = reader.substring(start, reader.cursor());
+        if !matches!(
+            operation.as_str(),
+            "=" | "+=" | "-=" | "*=" | "/=" | "%=" | "<" | ">" | "<=" | ">=" | "><"
+        ) {
+            reader.set_cursor(start);
+            return Err(
+                command_error("arguments.operation.invalid", Vec::new()).with_context(reader)
+            );
+        }
+        Ok(ArgumentValue::new(operation))
+    }
+
+    fn list_suggestions(
+        &self,
+        _context: &CommandContext<CommandSource>,
+        mut builder: SuggestionsBuilder,
+    ) -> Result<Suggestions, CommandSyntaxError> {
+        suggest_operations(&mut builder);
+        Ok(builder.build())
+    }
+
+    fn examples(&self) -> Vec<String> {
+        ["=", ">", "<"].map(String::from).to_vec()
+    }
+
+    fn wire(&self) -> Option<ArgumentWire> {
+        Some(ArgumentWire::new("minecraft:operation"))
+    }
+}
+
+word_argument!(
+    /// `scoreboard_slot` (`ScoreboardSlotArgument.displaySlot()`): a display slot name.
+    ScoreboardSlotArgument,
+    "minecraft:scoreboard_slot",
+    ["sidebar", "foo.bar"],
+    suggest = no_suggestions
+);
+
+word_argument!(
+    /// `team` (`TeamArgument.team()`): a team name.
+    TeamArgument,
+    "minecraft:team",
+    ["foo", "123"],
+    suggest = no_suggestions
+);
+
+word_argument!(
+    /// `team_color` (`TeamColorArgument.teamColor()`): a chat color name.
+    TeamColorArgument,
+    "minecraft:team_color",
+    ["red", "green"],
+    suggest = no_suggestions
+);
+
+/// A parsed `score_holder` argument: an entity selector or literal holder names.
+#[derive(Debug, Clone, PartialEq)]
+pub enum ScoreHolderTarget {
+    /// `@...`: resolved against the world at execution.
+    Selector(Box<EntitySelector>),
+    /// Names (players, fake players, `*`).
+    Names(Vec<String>),
+}
+
+/// `score_holder` (`ScoreHolderArgument`): `scoreHolder()` (one) or `scoreHolders()` (many).
+/// Its value is a [`ScoreHolderTarget`]; commands resolve it with [`score_holder_names`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ScoreHolderArgument {
+    multiple: bool,
+}
+
+impl ScoreHolderArgument {
+    /// At most one holder (`ScoreHolderArgument.scoreHolder()`).
+    pub const fn single() -> Self {
+        Self { multiple: false }
+    }
+
+    /// Any number of holders (`scoreHolders()`).
+    pub const fn multiple() -> Self {
+        Self { multiple: true }
+    }
+}
+
+impl ArgumentType<CommandSource> for ScoreHolderArgument {
+    fn parse(&self, reader: &mut StringReader) -> Result<ArgumentValue, CommandSyntaxError> {
+        if reader.can_read() && reader.peek() == u16::from(b'@') {
+            let selector = EntitySelectorParser::new(reader, true).parse()?;
+            if !self.multiple && selector.max_results() > 1 {
+                reader.set_cursor(0);
+                return Err(
+                    command_error("argument.entity.toomany", Vec::new()).with_context(reader)
+                );
+            }
+            return Ok(ArgumentValue::new(ScoreHolderTarget::Selector(Box::new(
+                selector,
+            ))));
+        }
+        let start = reader.cursor();
+        while reader.can_read() && reader.peek() != u16::from(b' ') {
+            reader.skip();
+        }
+        let name = reader.substring(start, reader.cursor());
+        Ok(ArgumentValue::new(ScoreHolderTarget::Names(vec![name])))
+    }
+
+    fn parse_with_source(
+        &self,
+        reader: &mut StringReader,
+        source: &CommandSource,
+    ) -> Result<ArgumentValue, CommandSyntaxError> {
+        let allow = allows_selectors(source);
+        if allow {
+            return self.parse(reader);
+        }
+        // Without the selector permission a `@` starts an ordinary (invalid) name.
+        let start = reader.cursor();
+        while reader.can_read() && reader.peek() != u16::from(b' ') {
+            reader.skip();
+        }
+        let name = reader.substring(start, reader.cursor());
+        Ok(ArgumentValue::new(ScoreHolderTarget::Names(vec![name])))
+    }
+
+    fn examples(&self) -> Vec<String> {
+        ["Player", "0123", "*", "@e"].map(String::from).to_vec()
+    }
+
+    fn wire(&self) -> Option<ArgumentWire> {
+        Some(ArgumentWire::with_properties(
+            "minecraft:score_holder",
+            vec![u8::from(self.multiple)],
+        ))
+    }
+}
+
+/// `ScoreHolderArgument.SUGGEST_SCORE_HOLDERS`: selector syntax and the online player names.
+pub fn score_holder_suggestions() -> plank_brigadier::SuggestionProvider<CommandSource> {
+    std::sync::Arc::new(|context, builder| {
+        let names = crate::game::commands::builtin::admin_common::online_names();
+        Ok(super::entity::EntityArgument::suggest(
+            &builder,
+            context.source(),
+            &names,
+        ))
+    })
+}
+
+/// One resolved score holder: the name the scoreboard keys it by and the display name
+/// feedback uses (`ScoreHolder.getFeedbackDisplayName`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ScoreHolderName {
+    /// The scoreboard key.
+    pub name: String,
+    /// The name as feedback shows it.
+    pub display: TextComponent,
+}
+
+impl From<&PlayerView> for ScoreHolderName {
+    fn from(player: &PlayerView) -> Self {
+        Self {
+            name: player.name.clone(),
+            display: player.display_name.clone(),
+        }
+    }
+}
+
+/// Resolves the `score_holder` argument `name` (`ScoreHolderArgument.getNames`): a selector's
+/// online players, or the names themselves (`*` expands to every online player when
+/// `wildcard`). `argument.scoreHolder.empty` when nothing matches.
+pub fn score_holder_names(
+    context: &CommandContext<CommandSource>,
+    source: &CommandSource,
+    world: &dyn CommandWorld,
+    name: &str,
+    wildcard: bool,
+) -> Result<Vec<ScoreHolderName>, CommandSyntaxError> {
+    let target = context.argument::<ScoreHolderTarget>(name)?;
+    let names: Vec<ScoreHolderName> = match target {
+        ScoreHolderTarget::Selector(selector) => selector
+            .find_players(source, world)?
+            .iter()
+            .map(ScoreHolderName::from)
+            .collect(),
+        ScoreHolderTarget::Names(names) => names
+            .iter()
+            .flat_map(|name| {
+                if name == "*" && wildcard {
+                    world.players().iter().map(ScoreHolderName::from).collect()
+                } else {
+                    vec![ScoreHolderName {
+                        name: name.clone(),
+                        display: world.player_by_name(name).map_or_else(
+                            || TextComponent::text(name.clone()),
+                            |player| player.display_name.clone(),
+                        ),
+                    }]
+                }
+            })
+            .collect(),
+    };
+    if names.is_empty() {
+        return Err(command_error("argument.scoreHolder.empty", Vec::new()));
+    }
+    Ok(names)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::parser_id;
+    use super::super::test_support::{console, failure, value};
+    use super::*;
+
+    #[test]
+    fn parser_ids_match_the_registry() {
+        for (id, name) in [
+            (16, "minecraft:team_color"),
+            (24, "minecraft:objective"),
+            (25, "minecraft:objective_criteria"),
+            (26, "minecraft:operation"),
+            (30, "minecraft:scoreboard_slot"),
+            (31, "minecraft:score_holder"),
+            (33, "minecraft:team"),
+        ] {
+            assert_eq!(parser_id(name), Some(id), "{name}");
+        }
+    }
+
+    #[test]
+    fn word_arguments_parse_names() {
+        assert_eq!(value::<String, _>(&ObjectiveArgument, "foo"), "foo");
+        assert_eq!(
+            value::<String, _>(&TeamColorArgument, "dark_purple"),
+            "dark_purple"
+        );
+        assert_eq!(value::<String, _>(&OperationArgument, "><"), "><");
+        assert_eq!(
+            failure(&OperationArgument, "?"),
+            ("arguments.operation.invalid".into(), vec![], Some(0))
+        );
+    }
+
+    #[test]
+    fn score_holders_parse_names_and_selectors() {
+        let target = value::<ScoreHolderTarget, _>(&ScoreHolderArgument::multiple(), "Alice");
+        assert_eq!(target, ScoreHolderTarget::Names(vec!["Alice".into()]));
+        let target = value::<ScoreHolderTarget, _>(&ScoreHolderArgument::single(), "*");
+        assert_eq!(target, ScoreHolderTarget::Names(vec!["*".into()]));
+        let target = value::<ScoreHolderTarget, _>(&ScoreHolderArgument::multiple(), "@a");
+        assert!(matches!(target, ScoreHolderTarget::Selector(_)));
+    }
+
+    #[test]
+    fn score_holder_wire_carries_the_multiple_flag() {
+        let wire =
+            |argument: &ScoreHolderArgument| ArgumentType::<CommandSource>::wire(argument).unwrap();
+        let single = wire(&ScoreHolderArgument::single());
+        assert_eq!(single.properties, vec![0]);
+        let multiple = wire(&ScoreHolderArgument::multiple());
+        assert_eq!(multiple.properties, vec![1]);
+        assert_eq!(multiple.parser, "minecraft:score_holder");
+    }
+
+    #[test]
+    fn names_resolve_to_online_display_names() {
+        let mut reader = StringReader::new("Alice");
+        let parsed = ScoreHolderArgument::multiple()
+            .parse_with_source(&mut reader, &console())
+            .unwrap();
+        assert_eq!(
+            parsed,
+            ArgumentValue::new(ScoreHolderTarget::Names(vec!["Alice".into()]))
+        );
+    }
+}

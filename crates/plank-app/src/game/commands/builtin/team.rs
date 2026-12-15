@@ -11,11 +11,13 @@ use plank_protocol::packets::play::TeamMode;
 use plank_types::TextComponent;
 use plank_types::text::TranslationArg;
 
-use super::admin_common::players;
-use crate::game::commands::arguments::{ComponentArgument, EntityArgument, ParsedComponent};
+use crate::game::commands::arguments::{
+    ComponentArgument, ParsedComponent, ScoreHolderArgument, ScoreHolderName, TeamArgument,
+    TeamColorArgument, score_holder_names, score_holder_suggestions,
+};
 use crate::game::commands::world_impl::StateWorld;
 use crate::game::commands::{
-    BuilderExt, CommandOutcome, CommandRegistry, Context, Exec, command_error_key_with,
+    Builder, BuilderExt, CommandOutcome, CommandRegistry, Context, Exec, command_error_key_with,
 };
 use crate::game::scoreboard::{team_join, team_leave, team_packet, team_remove};
 
@@ -23,40 +25,91 @@ use crate::game::scoreboard::{team_join, team_leave, team_packet, team_remove};
 const LEVEL: u8 = 2;
 
 pub(super) fn register(registry: &mut CommandRegistry) {
-    let add = literal("add").then(argument("team", word()).runs(registry, |context, exec| {
-        let name = context.argument::<String>("team")?.clone();
-        team_add(exec, &name)
-    }));
-    let remove =
-        literal("remove").then(argument("team", word()).runs(registry, |context, exec| {
-            let name = context.argument::<String>("team")?.clone();
-            team_remove_command(exec, &name)
-        }));
-    let empty = literal("empty").then(argument("team", word()).runs(registry, |context, exec| {
-        let name = context.argument::<String>("team")?.clone();
-        team_empty(exec, &name)
-    }));
-    let join = literal("join").then(argument("team", word()).then(
-        argument("members", EntityArgument::players()).runs(registry, |context, exec| {
-            let name = context.argument::<String>("team")?.clone();
-            let members = players(context, exec, "members")?;
-            team_join_command(exec, &name, &members)
-        }),
-    ));
-    let leave = literal("leave").then(argument("members", EntityArgument::players()).runs(
+    let add = literal("add").then(
+        argument("team", word())
+            .runs(registry, |context, exec| {
+                let name = context.argument::<String>("team")?.clone();
+                team_add_with(exec, &name, None)
+            })
+            .then(
+                argument("displayName", ComponentArgument).runs(registry, |context, exec| {
+                    let name = context.argument::<String>("team")?.clone();
+                    let display = resolve(context, exec, "displayName")?;
+                    team_add_with(exec, &name, Some(display))
+                }),
+            ),
+    );
+    let remove = literal("remove").then(argument("team", TeamArgument).runs(
         registry,
         |context, exec| {
-            let members = players(context, exec, "members")?;
-            team_leave_command(exec, &members)
+            let name = context.argument::<String>("team")?.clone();
+            team_remove_command(exec, &name)
         },
     ));
-    let modify = literal("modify").then(argument("team", word()).then(modify_options(registry)));
+    let empty = literal("empty").then(argument("team", TeamArgument).runs(
+        registry,
+        |context, exec| {
+            let name = context.argument::<String>("team")?.clone();
+            team_empty(exec, &name)
+        },
+    ));
+    let join = literal("join").then(
+        argument("team", TeamArgument)
+            .runs(registry, |context, exec| {
+                let name = context.argument::<String>("team")?.clone();
+                let members = [ScoreHolderName {
+                    name: exec.source().text_name.clone(),
+                    display: exec.source().display_name.clone(),
+                }];
+                team_join_command(exec, &name, &members)
+            })
+            .then(
+                argument("members", ScoreHolderArgument::multiple())
+                    .suggests_shared(score_holder_suggestions())
+                    .runs(registry, |context, exec| {
+                        let name = context.argument::<String>("team")?.clone();
+                        let source = exec.source().clone();
+                        let members = {
+                            let state = exec.state();
+                            score_holder_names(
+                                context,
+                                &source,
+                                &StateWorld::new(state),
+                                "members",
+                                true,
+                            )?
+                        };
+                        team_join_command(exec, &name, &members)
+                    }),
+            ),
+    );
+    let leave = literal("leave").then(
+        argument("members", ScoreHolderArgument::multiple())
+            .suggests_shared(score_holder_suggestions())
+            .runs(registry, |context, exec| {
+                let source = exec.source().clone();
+                let members = {
+                    let state = exec.state();
+                    score_holder_names(context, &source, &StateWorld::new(state), "members", true)?
+                };
+                team_leave_command(exec, &members)
+            }),
+    );
+    let modify = {
+        let mut team_node = argument("team", TeamArgument);
+        for option in modify_options(registry) {
+            team_node = team_node.then(option);
+        }
+        literal("modify").then(team_node)
+    };
     let list = literal("list")
         .runs(registry, |_, exec| team_list(exec, None))
-        .then(argument("team", word()).runs(registry, |context, exec| {
-            let name = context.argument::<String>("team")?.clone();
-            team_list(exec, Some(&name))
-        }));
+        .then(
+            argument("team", TeamArgument).runs(registry, |context, exec| {
+                let name = context.argument::<String>("team")?.clone();
+                team_list(exec, Some(&name))
+            }),
+        );
 
     registry.register(
         literal("team")
@@ -71,20 +124,25 @@ pub(super) fn register(registry: &mut CommandRegistry) {
     );
 }
 
-fn modify_options(
-    registry: &mut CommandRegistry,
-) -> plank_brigadier::ArgumentBuilder<crate::game::commands::CommandSource> {
-    let color = literal("color").then(argument("color", word()).runs(registry, |context, exec| {
-        let name = context.argument::<String>("team")?.clone();
-        let color = context.argument::<String>("color")?.clone();
-        let Some(color) = TeamColor::parse(&color) else {
-            return Err(command_error_key_with(
-                "argument.color.invalid",
-                vec![TranslationArg::Component(TextComponent::text(color))],
-            ));
-        };
-        team_set_color(exec, &name, color)
-    }));
+fn modify_options(registry: &mut CommandRegistry) -> Vec<Builder> {
+    let color = literal("color")
+        .then(
+            argument("value", TeamColorArgument).runs(registry, |context, exec| {
+                let name = context.argument::<String>("team")?.clone();
+                let color = context.argument::<String>("value")?.clone();
+                let Some(color) = TeamColor::parse(&color) else {
+                    return Err(command_error_key_with(
+                        "argument.color.invalid",
+                        vec![TranslationArg::Component(TextComponent::text(color))],
+                    ));
+                };
+                team_set_color(exec, &name, color)
+            }),
+        )
+        .then(literal("reset").runs(registry, |context, exec| {
+            let name = context.argument::<String>("team")?.clone();
+            team_set_color_reset(exec, &name)
+        }));
     let friendly_fire = literal("friendlyFire").then(argument("allowed", bool_arg()).runs(
         registry,
         |context, exec| {
@@ -100,44 +158,18 @@ fn modify_options(
             team_set_see_friendly_invisibles(exec, &name, allowed)
         }),
     );
-    let nametag_visibility = literal("nametagVisibility").then(
-        argument("visibility", word()).runs(registry, |context, exec| {
-            let name = context.argument::<String>("team")?.clone();
-            let visibility = context.argument::<String>("visibility")?.clone();
-            let Some(visibility) = Visibility::parse(&visibility) else {
-                return Err(command_error_key_with(
-                    "argument.visibility.invalid",
-                    vec![TranslationArg::Component(TextComponent::text(visibility))],
-                ));
-            };
-            team_set_nametag_visibility(exec, &name, visibility)
-        }),
-    );
-    let death_message_visibility = literal("deathMessageVisibility").then(
-        argument("visibility", word()).runs(registry, |context, exec| {
-            let name = context.argument::<String>("team")?.clone();
-            let visibility = context.argument::<String>("visibility")?.clone();
-            let Some(visibility) = Visibility::parse(&visibility) else {
-                return Err(command_error_key_with(
-                    "argument.visibility.invalid",
-                    vec![TranslationArg::Component(TextComponent::text(visibility))],
-                ));
-            };
-            team_set_death_message_visibility(exec, &name, visibility)
-        }),
-    );
-    let collision_rule =
-        literal("collisionRule").then(argument("rule", word()).runs(registry, |context, exec| {
-            let name = context.argument::<String>("team")?.clone();
-            let rule = context.argument::<String>("rule")?.clone();
-            let Some(rule) = CollisionRule::parse(&rule) else {
-                return Err(command_error_key_with(
-                    "argument.collisionRule.invalid",
-                    vec![TranslationArg::Component(TextComponent::text(rule))],
-                ));
-            };
-            team_set_collision_rule(exec, &name, rule)
-        }));
+    let mut nametag_visibility = literal("nametagVisibility");
+    for branch in visibility_branches(registry, team_set_nametag_visibility) {
+        nametag_visibility = nametag_visibility.then(branch);
+    }
+    let mut death_message_visibility = literal("deathMessageVisibility");
+    for branch in visibility_branches(registry, team_set_death_message_visibility) {
+        death_message_visibility = death_message_visibility.then(branch);
+    }
+    let mut collision_rule = literal("collisionRule");
+    for branch in collision_branches(registry) {
+        collision_rule = collision_rule.then(branch);
+    }
     let prefix = literal("prefix").then(argument("prefix", ComponentArgument).runs(
         registry,
         |context, exec| {
@@ -161,15 +193,17 @@ fn modify_options(
             team_set_display_name(exec, &name, display)
         }),
     );
-    color
-        .then(friendly_fire)
-        .then(see_friendly_invisibles)
-        .then(nametag_visibility)
-        .then(death_message_visibility)
-        .then(collision_rule)
-        .then(prefix)
-        .then(suffix)
-        .then(display_name)
+    vec![
+        color,
+        friendly_fire,
+        see_friendly_invisibles,
+        nametag_visibility,
+        death_message_visibility,
+        collision_rule,
+        prefix,
+        suffix,
+        display_name,
+    ]
 }
 
 fn resolve(
@@ -191,14 +225,21 @@ fn team_not_found(name: &str) -> plank_brigadier::CommandSyntaxError {
     )
 }
 
-fn team_add(exec: &mut Exec<'_>, name: &str) -> CommandOutcome {
+fn team_add_with(
+    exec: &mut Exec<'_>,
+    name: &str,
+    display_name: Option<TextComponent>,
+) -> CommandOutcome {
     if exec.state().scoreboard.board.team(name).is_some() {
         return Err(command_error_key_with(
             "commands.team.add.duplicate",
             Vec::new(),
         ));
     }
-    let team = Team::new(name);
+    let mut team = Team::new(name);
+    if let Some(display_name) = display_name {
+        team.display_name = display_name;
+    }
     exec.state().scoreboard_change().add_team(team.clone());
     exec.state()
         .broadcast_scoreboard(&team_packet(&team, TeamMode::Add));
@@ -252,7 +293,7 @@ fn team_empty(exec: &mut Exec<'_>, name: &str) -> CommandOutcome {
 fn team_join_command(
     exec: &mut Exec<'_>,
     name: &str,
-    members: &[crate::game::commands::arguments::world::PlayerView],
+    members: &[ScoreHolderName],
 ) -> CommandOutcome {
     if exec.state().scoreboard.board.team(name).is_none() {
         return Err(team_not_found(name));
@@ -266,10 +307,7 @@ fn team_join_command(
     let message = match members {
         [only] => TextComponent::translatable(
             "commands.team.join.success.single",
-            vec![
-                only.display_name.clone(),
-                TextComponent::text(name.to_owned()),
-            ],
+            vec![only.display.clone(), TextComponent::text(name.to_owned())],
         ),
         _ => TextComponent::translatable_with(
             "commands.team.join.success.multiple",
@@ -284,10 +322,7 @@ fn team_join_command(
     clippy::unnecessary_wraps,
     reason = "every command executor returns the same outcome type"
 )]
-fn team_leave_command(
-    exec: &mut Exec<'_>,
-    members: &[crate::game::commands::arguments::world::PlayerView],
-) -> CommandOutcome {
+fn team_leave_command(exec: &mut Exec<'_>, members: &[ScoreHolderName]) -> CommandOutcome {
     let mut by_team: std::collections::BTreeMap<String, Vec<String>> =
         std::collections::BTreeMap::new();
     for member in members {
@@ -308,7 +343,7 @@ fn team_leave_command(
     let message = match members {
         [only] => TextComponent::translatable(
             "commands.team.leave.success.single",
-            vec![only.display_name.clone()],
+            vec![only.display.clone()],
         ),
         _ => TextComponent::translatable_with(
             "commands.team.leave.success.multiple",
@@ -398,13 +433,13 @@ fn team_set_color(exec: &mut Exec<'_>, name: &str, color: TeamColor) -> CommandO
         let Some(team) = exec.state().scoreboard_change().team_mut(name) else {
             return Err(team_not_found(name));
         };
-        if team.color == color {
+        if team.color == Some(color) {
             return Err(command_error_key_with(
                 "commands.team.option.color.unchanged",
                 Vec::new(),
             ));
         }
-        team.color = color;
+        team.color = Some(color);
         team_packet(team, TeamMode::Change)
     };
     exec.state().broadcast_scoreboard(&packet);
@@ -419,6 +454,75 @@ fn team_set_color(exec: &mut Exec<'_>, name: &str, color: TeamColor) -> CommandO
         true,
     );
     Ok(1.into())
+}
+
+fn team_set_color_reset(exec: &mut Exec<'_>, name: &str) -> CommandOutcome {
+    let packet = {
+        let Some(team) = exec.state().scoreboard_change().team_mut(name) else {
+            return Err(team_not_found(name));
+        };
+        if team.color.is_none() {
+            return Err(command_error_key_with(
+                "commands.team.option.color.unchanged",
+                Vec::new(),
+            ));
+        }
+        team.color = None;
+        team_packet(team, TeamMode::Change)
+    };
+    exec.state().broadcast_scoreboard(&packet);
+    exec.success(
+        TextComponent::translatable(
+            "commands.team.option.color.success",
+            vec![
+                TextComponent::text(name.to_owned()),
+                TextComponent::text("reset"),
+            ],
+        ),
+        true,
+    );
+    Ok(1.into())
+}
+
+/// The four `Visibility` literals of `nametagVisibility` / `deathMessageVisibility`.
+fn visibility_branches(
+    registry: &mut CommandRegistry,
+    set: fn(&mut Exec<'_>, &str, Visibility) -> CommandOutcome,
+) -> Vec<Builder> {
+    let mut branches = vec![literal("never").runs(registry, move |context, exec| {
+        let name = context.argument::<String>("team")?.clone();
+        set(exec, &name, Visibility::Never)
+    })];
+    for (literal_name, visibility) in [
+        ("hideForOtherTeams", Visibility::HideForOtherTeams),
+        ("hideForOwnTeam", Visibility::HideForOwnTeam),
+        ("always", Visibility::Always),
+    ] {
+        branches.push(literal(literal_name).runs(registry, move |context, exec| {
+            let name = context.argument::<String>("team")?.clone();
+            set(exec, &name, visibility)
+        }));
+    }
+    branches
+}
+
+/// The four `CollisionRule` literals of `collisionRule`.
+fn collision_branches(registry: &mut CommandRegistry) -> Vec<Builder> {
+    let mut branches = vec![literal("always").runs(registry, |context, exec| {
+        let name = context.argument::<String>("team")?.clone();
+        team_set_collision_rule(exec, &name, CollisionRule::Always)
+    })];
+    for (literal_name, rule) in [
+        ("never", CollisionRule::Never),
+        ("pushOtherTeams", CollisionRule::PushOtherTeams),
+        ("pushOwnTeam", CollisionRule::PushOwnTeam),
+    ] {
+        branches.push(literal(literal_name).runs(registry, move |context, exec| {
+            let name = context.argument::<String>("team")?.clone();
+            team_set_collision_rule(exec, &name, rule)
+        }));
+    }
+    branches
 }
 
 fn team_set_friendly_fire(exec: &mut Exec<'_>, name: &str, allowed: bool) -> CommandOutcome {

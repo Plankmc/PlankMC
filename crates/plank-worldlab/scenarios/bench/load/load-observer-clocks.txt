@@ -1,0 +1,58 @@
+# Load benchmark: 16 observer clocks, each the shipped observer-clock scenario,
+# every 4 blocks of z. One fill places the clocking observer of every pair.
+name    load observer clocks x16
+world   flat
+player  8 -60 24
+area    0 16 8
+steps   400
+
+set     0 -60 16 minecraft:observer[facing=east,powered=false]
+set     -1 -60 16 minecraft:redstone_lamp[lit=false]
+set     2 -60 16 minecraft:redstone_lamp[lit=false]
+set     0 -60 20 minecraft:observer[facing=east,powered=false]
+set     -1 -60 20 minecraft:redstone_lamp[lit=false]
+set     2 -60 20 minecraft:redstone_lamp[lit=false]
+set     0 -60 24 minecraft:observer[facing=east,powered=false]
+set     -1 -60 24 minecraft:redstone_lamp[lit=false]
+set     2 -60 24 minecraft:redstone_lamp[lit=false]
+set     0 -60 28 minecraft:observer[facing=east,powered=false]
+set     -1 -60 28 minecraft:redstone_lamp[lit=false]
+set     2 -60 28 minecraft:redstone_lamp[lit=false]
+set     0 -60 32 minecraft:observer[facing=east,powered=false]
+set     -1 -60 32 minecraft:redstone_lamp[lit=false]
+set     2 -60 32 minecraft:redstone_lamp[lit=false]
+set     0 -60 36 minecraft:observer[facing=east,powered=false]
+set     -1 -60 36 minecraft:redstone_lamp[lit=false]
+set     2 -60 36 minecraft:redstone_lamp[lit=false]
+set     0 -60 40 minecraft:observer[facing=east,powered=false]
+set     -1 -60 40 minecraft:redstone_lamp[lit=false]
+set     2 -60 40 minecraft:redstone_lamp[lit=false]
+set     0 -60 44 minecraft:observer[facing=east,powered=false]
+set     -1 -60 44 minecraft:redstone_lamp[lit=false]
+set     2 -60 44 minecraft:redstone_lamp[lit=false]
+set     0 -60 48 minecraft:observer[facing=east,powered=false]
+set     -1 -60 48 minecraft:redstone_lamp[lit=false]
+set     2 -60 48 minecraft:redstone_lamp[lit=false]
+set     0 -60 52 minecraft:observer[facing=east,powered=false]
+set     -1 -60 52 minecraft:redstone_lamp[lit=false]
+set     2 -60 52 minecraft:redstone_lamp[lit=false]
+set     0 -60 56 minecraft:observer[facing=east,powered=false]
+set     -1 -60 56 minecraft:redstone_lamp[lit=false]
+set     2 -60 56 minecraft:redstone_lamp[lit=false]
+set     0 -60 60 minecraft:observer[facing=east,powered=false]
+set     -1 -60 60 minecraft:redstone_lamp[lit=false]
+set     2 -60 60 minecraft:redstone_lamp[lit=false]
+set     0 -60 64 minecraft:observer[facing=east,powered=false]
+set     -1 -60 64 minecraft:redstone_lamp[lit=false]
+set     2 -60 64 minecraft:redstone_lamp[lit=false]
+set     0 -60 68 minecraft:observer[facing=east,powered=false]
+set     -1 -60 68 minecraft:redstone_lamp[lit=false]
+set     2 -60 68 minecraft:redstone_lamp[lit=false]
+set     0 -60 72 minecraft:observer[facing=east,powered=false]
+set     -1 -60 72 minecraft:redstone_lamp[lit=false]
+set     2 -60 72 minecraft:redstone_lamp[lit=false]
+set     0 -60 76 minecraft:observer[facing=east,powered=false]
+set     -1 -60 76 minecraft:redstone_lamp[lit=false]
+set     2 -60 76 minecraft:redstone_lamp[lit=false]
+
+trigger fill 1 -60 16 1 -60 76 minecraft:observer[facing=west,powered=false] replace minecraft:air

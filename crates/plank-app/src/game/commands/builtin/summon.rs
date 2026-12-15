@@ -48,7 +48,7 @@ fn summonable_types() -> impl Iterator<Item = &'static str> {
     clippy::unnecessary_wraps,
     reason = "Brigadier's suggestion provider signature"
 )]
-fn suggest_summonable(
+pub(crate) fn suggest_summonable(
     _context: &CommandContext<CommandSource>,
     mut builder: SuggestionsBuilder,
 ) -> Result<Suggestions, CommandSyntaxError> {

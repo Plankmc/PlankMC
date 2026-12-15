@@ -152,6 +152,7 @@ fn plains() -> BiomeSource {
 
 #[test]
 fn amplified_biomes_match_vanilla_26_3() {
+    plank_mojang::testing::install_templates().expect("official server jar");
     for (seed, x, z, expected) in BIOME_AMPLIFIED {
         let hash = biome_hash("minecraft:amplified", &overworld_preset(), seed, x, z);
         assert_eq!(hash, expected, "seed {seed}, chunk {x},{z}");
@@ -160,6 +161,7 @@ fn amplified_biomes_match_vanilla_26_3() {
 
 #[test]
 fn large_biomes_biomes_match_vanilla_26_3() {
+    plank_mojang::testing::install_templates().expect("official server jar");
     for (seed, x, z, expected) in BIOME_LARGE_BIOMES {
         let hash = biome_hash("minecraft:large_biomes", &overworld_preset(), seed, x, z);
         assert_eq!(hash, expected, "seed {seed}, chunk {x},{z}");
@@ -168,6 +170,7 @@ fn large_biomes_biomes_match_vanilla_26_3() {
 
 #[test]
 fn single_biome_biomes_match_vanilla_26_3() {
+    plank_mojang::testing::install_templates().expect("official server jar");
     for (seed, x, z, expected) in BIOME_SINGLE_BIOME {
         let hash = biome_hash("minecraft:overworld", &plains(), seed, x, z);
         assert_eq!(hash, expected, "seed {seed}, chunk {x},{z}");
@@ -176,6 +179,7 @@ fn single_biome_biomes_match_vanilla_26_3() {
 
 #[test]
 fn amplified_surface_chunks_match_vanilla_26_3() {
+    plank_mojang::testing::install_templates().expect("official server jar");
     for (seed, x, z, expected) in SURFACE_AMPLIFIED {
         let hash = surface_hash("minecraft:amplified", &overworld_preset(), seed, x, z);
         assert_eq!(hash, expected, "seed {seed}, chunk {x},{z}");
@@ -184,6 +188,7 @@ fn amplified_surface_chunks_match_vanilla_26_3() {
 
 #[test]
 fn large_biomes_surface_chunks_match_vanilla_26_3() {
+    plank_mojang::testing::install_templates().expect("official server jar");
     for (seed, x, z, expected) in SURFACE_LARGE_BIOMES {
         let hash = surface_hash("minecraft:large_biomes", &overworld_preset(), seed, x, z);
         assert_eq!(hash, expected, "seed {seed}, chunk {x},{z}");
@@ -192,6 +197,7 @@ fn large_biomes_surface_chunks_match_vanilla_26_3() {
 
 #[test]
 fn single_biome_surface_chunks_match_vanilla_26_3() {
+    plank_mojang::testing::install_templates().expect("official server jar");
     for (seed, x, z, expected) in SURFACE_SINGLE_BIOME {
         let hash = surface_hash("minecraft:overworld", &plains(), seed, x, z);
         assert_eq!(hash, expected, "seed {seed}, chunk {x},{z}");
@@ -202,6 +208,7 @@ fn single_biome_surface_chunks_match_vanilla_26_3() {
 /// biome source and keep the overworld's sea level.
 #[test]
 fn level_type_generators_build_and_use_their_biome_source() {
+    plank_mojang::testing::install_templates().expect("official server jar");
     let overworld = dimension_type("minecraft:overworld").unwrap();
     let plains_id = plank_worldgen::biome_id("minecraft:plains").unwrap();
     for settings in ["minecraft:amplified", "minecraft:large_biomes"] {

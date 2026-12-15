@@ -222,7 +222,7 @@ fn parse_overlay(name: &str) -> Option<GameOverlay> {
     .find(|overlay| overlay_name(*overlay) == name)
 }
 
-/// The `CustomBossEvents` compound vanilla saves in level.dat, from the custom bars.
+/// The `custom_boss_events` saved-data compound vanilla writes, from the custom bars.
 pub(crate) fn write_custom_boss_bars(bars: &BTreeMap<String, CustomBossBar>) -> Compound {
     let mut root = Compound::new();
     for (id, bar) in bars {

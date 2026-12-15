@@ -33,6 +33,7 @@ fn nether() -> &'static plank_data::dimension::DimensionType {
 
 #[test]
 fn nether_router_matches_vanilla_26_3() {
+    plank_mojang::testing::install_templates().expect("official server jar");
     let cases: [(i64, i32, i32, i32, i32, i32); 18] = [
         (0, 0, 0, 0, 1055566507, 0),
         (0, 0, 32, 0, 1031410623, 0),
@@ -101,6 +102,7 @@ fn nether_router_matches_vanilla_26_3() {
 
 #[test]
 fn nether_chunk_biome_cells_match_vanilla_26_3() {
+    plank_mojang::testing::install_templates().expect("official server jar");
     let cases = [
         (0, 0, 0, -4661713362594477275i64, "minecraft:nether_wastes"),
         (0, -4, 4, 8210496190369774373, "minecraft:soul_sand_valley"),
@@ -189,6 +191,7 @@ type Surfaced = (i64, &'static str, i32, i32, i64, [usize; 10]);
 
 #[test]
 fn nether_surface_chunks_match_vanilla_26_3() {
+    plank_mojang::testing::install_templates().expect("official server jar");
     let cases: [Surfaced; 14] = [
         (
             0,
@@ -360,6 +363,7 @@ fn nether_surface_chunks_match_vanilla_26_3() {
 
 #[test]
 fn nether_terrain_chunks_match_vanilla_26_3() {
+    plank_mojang::testing::install_templates().expect("official server jar");
     // The terrain status (noise, lava sea, surface and `nether_cave` carvers) of the centre of
     // every decoration case and of two whole 5×5 windows (basalt deltas for seed 0, soul sand
     // valley for seed 1234567): (seed, chunk x, chunk z, block hash).
@@ -872,6 +876,7 @@ const DECORATED: &[Decorated] = &[
 
 #[test]
 fn nether_decorated_chunks_match_vanilla_26_3() {
+    plank_mojang::testing::install_templates().expect("official server jar");
     let mut generators = HashMap::new();
     let mut failures = Vec::new();
     for &(seed, chunk, blocks, heights, post, ticks) in DECORATED {

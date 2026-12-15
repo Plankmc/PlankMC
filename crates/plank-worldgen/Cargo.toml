@@ -21,6 +21,8 @@ serde_json = { workspace = true, features = ["float_roundtrip"] }
 
 [dev-dependencies]
 plank-items.workspace = true
+# Tests read the templates from the official server jar (not redistributed).
+plank-mojang.workspace = true
 
 [lints]
 workspace = true

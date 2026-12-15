@@ -1,7 +1,7 @@
 //! `plank.toml`: Plank's own configuration next to `server.properties`.
 //!
-//! Tables: `[proxies.velocity]`, `[proxies.bungee-cord]`, `[auth]`, `[light]`, `[ticks]`,
-//! `[levels]` and `[world]`; `world-copy-on-incompatible` is a top-level key.
+//! Tables: `[proxies]`, `[proxies.velocity]`, `[proxies.bungee-cord]`, `[auth]`, `[light]`,
+//! `[ticks]`, `[levels]` and `[world]`; `world-copy-on-incompatible` is a top-level key.
 //!
 //! Missing tables and missing fields use the defaults below. Unknown keys, wrong types and
 //! malformed TOML are startup errors, so a typo never silently disables a setting.
@@ -222,6 +222,10 @@ impl Default for LightConfig {
 #[derive(Debug, Clone, PartialEq, Eq, Default, serde::Deserialize)]
 #[serde(deny_unknown_fields, default, rename_all = "kebab-case")]
 pub struct ProxiesConfig {
+    /// `proxy-protocol`: read a `HAProxy` PROXY protocol v1/v2 header before every connection
+    /// (Paper's `proxies.proxy-protocol`). Off by default; when on, a connection without a
+    /// valid header is closed.
+    pub proxy_protocol: bool,
     /// Velocity modern forwarding.
     pub velocity: VelocityConfig,
     /// `BungeeCord` legacy forwarding.
@@ -364,6 +368,7 @@ mod tests {
                 secret: String::new(),
             }
         );
+        assert!(!config.proxies.proxy_protocol);
         assert_eq!(
             config.proxies.bungee_cord,
             BungeeConfig {
@@ -385,6 +390,7 @@ mod tests {
         let secret = "super-secret-forwarding-key";
         let config = PlankConfig {
             proxies: ProxiesConfig {
+                proxy_protocol: false,
                 velocity: VelocityConfig {
                     enabled: true,
                     online_mode: true,

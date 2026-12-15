@@ -193,6 +193,7 @@ pub fn launch_config_with(
             compression_threshold,
             prevent_proxy_connections: false,
             accepts_transfers: false,
+            proxy_protocol: plank.proxies.proxy_protocol,
             login_timeout: DEFAULT_LOGIN_TIMEOUT,
             game_version: plank_data::GameVersion::default(),
         },
@@ -203,6 +204,7 @@ pub fn launch_config_with(
         },
         admin_dir: Some(world.server_dir().to_path_buf()),
         rcon: None,
+        mojang_cache: Some(plank_mojang::testing::cache_dir()),
     })
 }
 

@@ -115,6 +115,7 @@ fn check(expected: &Expected) {
 
 #[test]
 fn plains_matches_the_official_server() {
+    plank_mojang::testing::install_templates().expect("official server jar");
     check(&Expected {
         seed: 0,
         chunk: (5, 7),
@@ -135,6 +136,7 @@ fn plains_matches_the_official_server() {
 
 #[test]
 fn mangrove_swamp_matches_the_official_server() {
+    plank_mojang::testing::install_templates().expect("official server jar");
     check(&Expected {
         seed: 0,
         chunk: (-90, -143),
@@ -155,6 +157,7 @@ fn mangrove_swamp_matches_the_official_server() {
 
 #[test]
 fn frozen_ocean_matches_the_official_server() {
+    plank_mojang::testing::install_templates().expect("official server jar");
     check(&Expected {
         seed: 0,
         chunk: (-146, 140),
@@ -175,6 +178,7 @@ fn frozen_ocean_matches_the_official_server() {
 
 #[test]
 fn deep_dark_matches_the_official_server() {
+    plank_mojang::testing::install_templates().expect("official server jar");
     check(&Expected {
         seed: 0,
         chunk: (42, 72),
@@ -203,6 +207,7 @@ fn deep_dark_matches_the_official_server() {
 
 #[test]
 fn swamp_matches_the_official_server() {
+    plank_mojang::testing::install_templates().expect("official server jar");
     check(&Expected {
         seed: 1_234_567,
         chunk: (-43, 0),
@@ -223,6 +228,7 @@ fn swamp_matches_the_official_server() {
 
 #[test]
 fn lush_caves_match_the_official_server() {
+    plank_mojang::testing::install_templates().expect("official server jar");
     check(&Expected {
         seed: 1_234_567,
         chunk: (9, 9),
@@ -245,6 +251,7 @@ fn lush_caves_match_the_official_server() {
 /// swamp water that rule puts there is marked for post-processing.
 #[test]
 fn swamp_over_a_cave_marks_its_new_surface_water() {
+    plank_mojang::testing::install_templates().expect("official server jar");
     check(&Expected {
         seed: 0,
         chunk: (-90, 6),
@@ -266,6 +273,7 @@ fn swamp_over_a_cave_marks_its_new_surface_water() {
 /// Coral trees and claws (each coral block a placed feature of its own).
 #[test]
 fn warm_ocean_coral_matches_the_official_server() {
+    plank_mojang::testing::install_templates().expect("official server jar");
     check(&Expected {
         seed: 0,
         chunk: (29, -197),
@@ -289,6 +297,7 @@ fn warm_ocean_coral_matches_the_official_server() {
 /// small positive density (stone).
 #[test]
 fn noise_volume_interpolation_matches_the_official_server() {
+    plank_mojang::testing::install_templates().expect("official server jar");
     check(&Expected {
         seed: 0,
         chunk: (-184, 182),

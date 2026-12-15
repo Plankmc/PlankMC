@@ -702,6 +702,7 @@ mod tests {
 
     #[test]
     fn manhattan_box_visits_rings_in_vanilla_order() {
+        plank_mojang::testing::install_templates().expect("official server jar");
         let origin = BlockPos::new(0, 0, 0);
         let positions: Vec<_> = ManhattanBox::new(origin, 1, 0, 1)
             .map(|pos| (pos.x, pos.z))
@@ -724,6 +725,7 @@ mod tests {
 
     #[test]
     fn manhattan_box_covers_the_box_once() {
+        plank_mojang::testing::install_templates().expect("official server jar");
         let origin = BlockPos::new(5, 6, 7);
         let mut seen: Vec<_> = ManhattanBox::new(origin, 2, 1, 3).collect();
         assert_eq!(seen.len(), 5 * 3 * 7);

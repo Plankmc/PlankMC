@@ -235,6 +235,7 @@ mod tests {
 
     #[test]
     fn rotates_facing_axis_and_sides() {
+        plank_mojang::testing::install_templates().expect("official server jar");
         let stairs = state(r#"{"id":"minecraft:oak_stairs","properties":{"facing":"north"}}"#);
         assert_eq!(
             property(rotate_state(stairs, Rotation::Clockwise90), "facing"),
@@ -253,6 +254,7 @@ mod tests {
 
     #[test]
     fn mirrors_stairs_doors_and_rails() {
+        plank_mojang::testing::install_templates().expect("official server jar");
         let stairs = state(
             r#"{"id":"minecraft:oak_stairs","properties":{"facing":"north","shape":"inner_left"}}"#,
         );
@@ -277,6 +279,7 @@ mod tests {
 
     #[test]
     fn follows_the_vanilla_exceptions() {
+        plank_mojang::testing::install_templates().expect("official server jar");
         let stairs = state(
             r#"{"id":"minecraft:oak_stairs","properties":{"facing":"east","shape":"inner_left"}}"#,
         );

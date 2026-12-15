@@ -40,9 +40,12 @@ use std::sync::Arc;
 
 use plank_data::dimension::{DimensionType, dimension_type};
 use plank_data::{blocks, registry};
-use plank_ports::{ChunkGenerator, FlatSettings};
+use plank_ports::{ChunkGenerator, FlatSettings, PlaceLevel, PlaceOutcome};
 use plank_types::{BlockPos, ChunkPos, Identifier};
 use plank_world::{Chunk, HeightmapKind};
+
+use crate::feature::FeatureSet;
+use crate::structure::{BaseTerrain, StructureEnv, StructureRegistry};
 
 pub mod biome;
 pub mod carver;
@@ -173,6 +176,8 @@ impl fmt::Display for FlatWarning {
 pub struct FlatGenerator {
     layers: Vec<FlatLayer>,
     biome: u32,
+    /// The world seed (the structure random of `/place` when there is no decoration).
+    seed: i64,
     /// Fill simple light into generated chunks (see the crate documentation).
     simple_light: bool,
     /// The decoration, when the settings enable structures, features or lakes.
@@ -185,6 +190,7 @@ impl PartialEq for FlatGenerator {
     fn eq(&self, other: &Self) -> bool {
         self.layers == other.layers
             && self.biome == other.biome
+            && self.seed == other.seed
             && self.simple_light == other.simple_light
             && self.world.as_ref().map(|world| world.options())
                 == other.world.as_ref().map(|world| world.options())
@@ -200,6 +206,7 @@ impl FlatGenerator {
         Self {
             layers,
             biome,
+            seed: 0,
             simple_light: true,
             world: None,
         }
@@ -253,6 +260,7 @@ impl FlatGenerator {
             plains_biome_id()
         });
         let mut generator = Self::new(layers, biome);
+        generator.seed = seed;
         match Self::decoration(settings, &generator, void, dimension, seed) {
             Ok(world) => generator.world = world.map(Arc::new),
             Err(cause) => warnings.push(FlatWarning::GenerationUnavailable(cause)),
@@ -350,6 +358,62 @@ impl FlatGenerator {
         };
         chunk.with_scheduled_ticks(ticks)
     }
+
+    /// Runs a `/place` action on a flat level without decoration: the built-in structure and
+    /// feature registries, this world's biome and layers, and the flat heights (the same
+    /// environment a decorated flat level has, built on demand).
+    fn with_command_environment(
+        &self,
+        level: &mut dyn PlaceLevel,
+        run: impl FnOnce(&StructureRegistry, StructureEnv<'_>, &mut dyn PlaceLevel) -> PlaceOutcome,
+    ) -> PlaceOutcome {
+        static FEATURES: std::sync::OnceLock<Option<FeatureSet>> = std::sync::OnceLock::new();
+        static STRUCTURES: std::sync::OnceLock<Option<StructureRegistry>> =
+            std::sync::OnceLock::new();
+        let Some(features) = FEATURES
+            .get_or_init(|| crate::feature::FeatureCompiler::builtin().ok())
+            .as_ref()
+        else {
+            return PlaceOutcome::Failed;
+        };
+        let Some(registry) = STRUCTURES
+            .get_or_init(|| StructureRegistry::builtin().ok())
+            .as_ref()
+        else {
+            return PlaceOutcome::Failed;
+        };
+        let biomes = crate::biome::BiomeSource::Fixed(self.biome);
+        let rows: Vec<u16> = self
+            .layers
+            .iter()
+            .flat_map(|layer| {
+                std::iter::repeat_n(layer.state, usize::try_from(layer.height).unwrap_or(0))
+            })
+            .map(|state| {
+                if HeightmapKind::MotionBlocking.matches(state) {
+                    state
+                } else {
+                    0
+                }
+            })
+            .collect();
+        let heights = crate::feature::provider::HeightContext {
+            min_y: 0,
+            height: 384,
+            sea_level: FLAT_SEA_LEVEL,
+        };
+        let env = StructureEnv {
+            seed: self.seed,
+            terrain: BaseTerrain::Flat(&rows),
+            biomes: &biomes,
+            router: None,
+            features,
+            registry,
+            heights,
+            level: heights,
+        };
+        run(registry, env, level)
+    }
 }
 
 impl ChunkGenerator for FlatGenerator {
@@ -441,6 +505,78 @@ impl ChunkGenerator for FlatGenerator {
             world.set_facts(facts);
         }
     }
+
+    fn place_structure(
+        &self,
+        structure: &str,
+        pos: BlockPos,
+        level: &mut dyn PlaceLevel,
+    ) -> PlaceOutcome {
+        if let Some(world) = &self.world {
+            return crate::pipeline::place_structure_in(
+                world.structure_registry(),
+                world.structure_env(),
+                structure,
+                pos,
+                level,
+            );
+        }
+        self.with_command_environment(level, |registry, env, level| {
+            crate::pipeline::place_structure_in(registry, env, structure, pos, level)
+        })
+    }
+
+    fn place_jigsaw(
+        &self,
+        pool: &str,
+        target: &str,
+        max_depth: i32,
+        pos: BlockPos,
+        level: &mut dyn PlaceLevel,
+    ) -> PlaceOutcome {
+        if let Some(world) = &self.world {
+            return crate::structure::jigsaw::place_jigsaw(
+                &world.structure_env(),
+                level,
+                pool,
+                target,
+                max_depth,
+                pos,
+            );
+        }
+        self.with_command_environment(level, |_, env, level| {
+            crate::structure::jigsaw::place_jigsaw(&env, level, pool, target, max_depth, pos)
+        })
+    }
+
+    fn place_template(
+        &self,
+        template: &str,
+        pos: BlockPos,
+        rotation: u8,
+        mirror: u8,
+        integrity: f32,
+        seed: i64,
+        strict: bool,
+        level: &mut dyn PlaceLevel,
+    ) -> PlaceOutcome {
+        use crate::structure::types::{Mirror, Rotation};
+
+        let rotation = match rotation {
+            1 => Rotation::Clockwise90,
+            2 => Rotation::Clockwise180,
+            3 => Rotation::Counterclockwise90,
+            _ => Rotation::None,
+        };
+        let mirror = match mirror {
+            1 => Mirror::LeftRight,
+            2 => Mirror::FrontBack,
+            _ => Mirror::None,
+        };
+        crate::pipeline::place_template_in(
+            level, template, pos, rotation, mirror, integrity, seed, strict,
+        )
+    }
 }
 
 /// A stand-in generator that produces air-only chunks that must never be saved.
@@ -523,6 +659,7 @@ mod tests {
 
     #[test]
     fn classic_flat_layers() {
+        plank_mojang::testing::install_templates().expect("official server jar");
         let overworld = overworld();
         let generator = FlatGenerator::classic();
         let chunk = generator.generate(ChunkPos::new(0, 0), overworld);
@@ -540,6 +677,7 @@ mod tests {
 
     #[test]
     fn from_classic_settings_equals_classic() {
+        plank_mojang::testing::install_templates().expect("official server jar");
         let (generator, warnings) =
             FlatGenerator::from_settings(&FlatSettings::classic(), overworld(), 0).unwrap();
         assert_eq!(generator, FlatGenerator::classic());
@@ -550,6 +688,7 @@ mod tests {
 
     #[test]
     fn unknown_block_is_an_error() {
+        plank_mojang::testing::install_templates().expect("official server jar");
         let mut settings = FlatSettings::classic();
         settings.layers.push(FlatLayerSpec::new("unknown:block", 2));
         assert_eq!(
@@ -560,6 +699,7 @@ mod tests {
 
     #[test]
     fn unknown_block_above_the_top_is_still_an_error() {
+        plank_mojang::testing::install_templates().expect("official server jar");
         let settings = FlatSettings {
             layers: vec![
                 FlatLayerSpec::new("minecraft:stone", 384),
@@ -575,6 +715,7 @@ mod tests {
 
     #[test]
     fn names_without_namespace_mean_minecraft() {
+        plank_mojang::testing::install_templates().expect("official server jar");
         let settings = FlatSettings {
             layers: vec![
                 FlatLayerSpec::new("stone", 2),
@@ -594,6 +735,7 @@ mod tests {
 
     #[test]
     fn unknown_biome_becomes_plains_with_a_warning() {
+        plank_mojang::testing::install_templates().expect("official server jar");
         let settings = FlatSettings {
             biome: "minecraft:not_a_biome".to_owned(),
             ..FlatSettings::classic()
@@ -612,6 +754,7 @@ mod tests {
 
     #[test]
     fn layers_are_clipped_at_the_top_of_the_world() {
+        plank_mojang::testing::install_templates().expect("official server jar");
         let settings = FlatSettings {
             layers: vec![
                 FlatLayerSpec::new("minecraft:bedrock", 1),
@@ -641,6 +784,7 @@ mod tests {
 
     #[test]
     fn generate_clips_to_a_lower_dimension() {
+        plank_mojang::testing::install_templates().expect("official server jar");
         // Built for the overworld (384 rows) but asked for a 256-row dimension.
         let nether = dimension_type("minecraft:the_nether").unwrap();
         let generator = FlatGenerator::new(
@@ -658,6 +802,7 @@ mod tests {
 
     #[test]
     fn enabled_generation_builds_a_decorated_level() {
+        plank_mojang::testing::install_templates().expect("official server jar");
         let settings = FlatSettings {
             features: true,
             lakes: true,
@@ -683,6 +828,7 @@ mod tests {
 
     #[test]
     fn structures_depend_on_the_flag_the_overrides_and_the_biome() {
+        plank_mojang::testing::install_templates().expect("official server jar");
         let sets = |generate_structures, structure_overrides: Option<Vec<&str>>, biome: &str| {
             let settings = FlatSettings {
                 generate_structures,
@@ -729,6 +875,7 @@ mod tests {
 
     #[test]
     fn air_layers_leave_a_gap() {
+        plank_mojang::testing::install_templates().expect("official server jar");
         let settings = FlatSettings {
             layers: vec![
                 FlatLayerSpec::new("minecraft:bedrock", 1),
@@ -746,6 +893,7 @@ mod tests {
 
     #[test]
     fn empty_generator_serves_air_and_is_not_persistent() {
+        plank_mojang::testing::install_templates().expect("official server jar");
         let overworld = overworld();
         let generator = EmptyGenerator::new(true, -63, plains_biome_id());
         assert!(!generator.persistent());
@@ -777,6 +925,7 @@ mod tests {
 
     #[test]
     fn sky_light_above_the_surface() {
+        plank_mojang::testing::install_templates().expect("official server jar");
         let chunk = FlatGenerator::classic().generate(ChunkPos::new(0, 0), overworld());
         // Light section 1 is the first world section (y -64..-49): surface at local y 4.
         let layer = chunk.light().sky()[1].layer().unwrap();
@@ -795,6 +944,7 @@ mod tests {
 
     #[test]
     fn generated_chunks_carry_primed_final_heightmaps() {
+        plank_mojang::testing::install_templates().expect("official server jar");
         let chunk = FlatGenerator::classic().generate(ChunkPos::new(0, 0), overworld());
         assert!(!chunk.heightmaps_stale());
         let kinds: Vec<HeightmapKind> = chunk.heightmaps().iter().map(|(k, _)| k).collect();
@@ -837,6 +987,7 @@ mod tests {
 
     #[test]
     fn unlit_generators_return_chunks_without_light() {
+        plank_mojang::testing::install_templates().expect("official server jar");
         let flat = FlatGenerator::classic().unlit();
         assert_ne!(flat, FlatGenerator::classic());
         let empty = EmptyGenerator::new(true, -63, plains_biome_id()).unlit();
@@ -865,6 +1016,7 @@ mod tests {
     /// generator used to give (which equals Paper's), centre chunk with every neighbour lit.
     #[test]
     fn flat_world_light_unchanged() {
+        plank_mojang::testing::install_templates().expect("official server jar");
         let dimension = overworld();
         let generator = FlatGenerator::classic().unlit();
         let mut chunks = std::collections::HashMap::new();

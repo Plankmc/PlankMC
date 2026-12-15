@@ -45,6 +45,7 @@ authentication, plugins) can change without touching game rules.
 | | `plank-config` | `server.properties` (vanilla-compatible) and `plank.toml` (Plank-only settings) |
 | | `plank-auth` | Mojang session service, services keys, proxy forwarding, user cache ([ADR 0011](adr/0011-auth-crypto-and-proxies.md)) |
 | | `plank-userfiles` | Operator, whitelist and ban lists |
+| | `plank-mojang` | The official server jar at runtime: download, SHA-1 verification and cache, and the English translations and structure templates read from it (not redistributed) |
 | | `plank-worldgen` | Chunk generators: superflat (with structures, features and lakes), the noise generator for the overworld, the nether and the end and every level type, and an empty stand-in for settings it does not know |
 | | `plank-anvil` | Anvil worlds: region files, chunk NBT codec, entity chunks, POI invalidation, `level.dat` and SavedData, player files, `session.lock`, the IO worker threads ([ADR 0008](adr/0008-storage-and-io-threads.md), [ADR 0009](adr/0009-persistence-safety.md), [ADR 0010](adr/0010-entities-and-poi.md)) |
 | Root | `plank-server` | Wiring, logging, runtime, game thread; the `plank` binary |

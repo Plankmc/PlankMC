@@ -103,10 +103,6 @@ fn generate(data: &Path) -> Result<Vec<(PathBuf, String)>> {
             protocol_out.join("packet_ids.rs"),
             gen_packet_ids(&read(data, "packets.json")?, TARGET_VERSION)?,
         ),
-        (
-            data_out.join("lang.rs"),
-            gen_lang(&read(data, crate::lang::DATA_FILE)?)?,
-        ),
     ];
     files.extend(gen_probe_tables(data, &data_out, &static_registries)?);
     files.extend(gen_entity_tables(data, &data_out, &static_registries)?);
@@ -311,28 +307,6 @@ fn gen_worldgen(data: &Path, version: &str) -> Result<String> {
         out.push_str("];\n");
         out.push('\n');
     }
-    let worldgen_dir = data.join("worldgen");
-    crate::templates::check_count(&worldgen_dir)?;
-    out.push_str(
-        "/// Structure template family files: `(family, file contents)`, sorted by family. Each \
-         file is a JSON object with one `\"id\":template` entry per line (see \
-         `xtask/src/templates.rs`); the data is stored once, in `data/`.\n",
-    );
-    let _ = writeln!(
-        out,
-        "pub static {}: &[(&str, &str)] = &[",
-        crate::templates::STRUCTURE_TEMPLATE_TABLE
-    );
-    for (family, _) in crate::templates::family_files(&worldgen_dir)? {
-        let _ = writeln!(
-            out,
-            "    ({}, include_str!(\"../../../../data/{version}/worldgen/{}/{family}.json\")),",
-            lit(&family),
-            crate::templates::STRUCTURE_TEMPLATE_DIR
-        );
-    }
-    out.push_str("];\n");
-    out.push('\n');
     let (file, name) = crate::extract::BIOME_GENERATION_SETTINGS;
     let entries = read(&data.join("worldgen"), &format!("{file}.json"))?;
     let entries = entries
@@ -350,41 +324,6 @@ fn gen_worldgen(data: &Path, version: &str) -> Result<String> {
         let _ = writeln!(out, "    ({}, {}),", lit(id), lit(&json));
     }
     out.push_str("];\n");
-    Ok(out)
-}
-
-/// The English translation subset as a key-sorted table (binary search by key).
-fn gen_lang(lang: &Value) -> Result<String> {
-    let entries = lang
-        .as_object()
-        .with_context(|| format!("{} must be an object", crate::lang::DATA_FILE))?;
-    let mut pairs = Vec::with_capacity(entries.len());
-    for (key, value) in entries {
-        if !crate::lang::wanted(key) {
-            bail!("{key}: not covered by LANG_PREFIXES (run `cargo xtask extract-lang`)");
-        }
-        let text = value
-            .as_str()
-            .with_context(|| format!("translation {key} is not a string"))?;
-        pairs.push((key.as_str(), text));
-    }
-    pairs.sort_unstable_by(|a, b| a.0.cmp(b.0));
-    let mut out = header(crate::lang::DATA_FILE);
-    out.push_str(
-        "/// `(key, English text)` for every kept translation key, sorted by key (byte order).
-",
-    );
-    out.push_str(
-        "pub static EN_US: &[(&str, &str)] = &[
-",
-    );
-    for (key, text) in pairs {
-        let _ = writeln!(out, "    ({}, {}),", lit(key), lit(text));
-    }
-    out.push_str(
-        "];
-",
-    );
     Ok(out)
 }
 

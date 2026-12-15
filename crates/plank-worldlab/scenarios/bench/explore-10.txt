@@ -1,0 +1,39 @@
+# Exploration benchmark: ten bots walk outward in different directions at sprint speed
+# through fresh terrain, so both servers generate, light, send and tick new chunks while the
+# players move (`worldlab bench`, kind explore).
+#
+# The world is generated once by Paper on this seed: only the small spawn square (radius 6
+# chunks) is pregenerated and copied for every run, so everything the bots walk into is
+# generated during the measured window. Bots start on a ring of `spacing` blocks around the
+# centre and walk straight outward, 100 ticks per sample, `walk_ticks` in all.
+#
+# View distance 10 (the task's fixed value), simulation distance 10 so every new chunk ticks.
+# Night with the clock stopped, clear weather, no natural spawning, no random ticks: the
+# benchmark measures terrain generation, lighting, sending and ticking, not mobs or crops.
+
+name        explore-10
+kind        explore
+seed        1234567890
+center      0 0
+radius      6
+spacing     24
+bots        10
+
+walk        1 0.28
+walk_ticks  600
+
+view_distance       10
+simulation_distance 10
+memory      2G
+warmup      0
+max_window  600
+
+rule        spawn_mobs false
+rule        spawn_monsters false
+rule        advance_time false
+rule        advance_weather false
+rule        random_tick_speed 3
+rule        mob_griefing false
+time        18000
+weather     clear 1000000
+difficulty  normal

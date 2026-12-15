@@ -477,6 +477,7 @@ mod tests {
 
     #[test]
     fn kernel_matches_the_jar() {
+        plank_mojang::testing::install_templates().expect("official server jar");
         let hash = KERNEL
             .iter()
             .fold(FNV_OFFSET, |hash, value| fnv(hash, *value));
@@ -489,6 +490,7 @@ mod tests {
 
     #[test]
     fn contributions_match_the_jar() {
+        plank_mojang::testing::install_templates().expect("official server jar");
         let cases = cases();
         assert_eq!(cases.len(), ORACLE_CASES.len());
         for ((name, beardifier), (expected_name, points, non_zero, hash)) in
@@ -501,6 +503,7 @@ mod tests {
 
     #[test]
     fn samples_match_the_jar() {
+        plank_mojang::testing::install_templates().expect("official server jar");
         let cases = cases();
         for (name, x, y, z, bits) in ORACLE_SAMPLES {
             let (_, beardifier) = cases.iter().find(|(case, _)| case == name).unwrap();
@@ -514,6 +517,7 @@ mod tests {
 
     #[test]
     fn empty_is_zero_everywhere() {
+        plank_mojang::testing::install_templates().expect("official server jar");
         let empty = Beardifier::EMPTY;
         assert!(empty.is_empty());
         assert_eq!(empty.sample(0, 64, 0).to_bits(), 0);
@@ -524,6 +528,7 @@ mod tests {
     #[test]
     fn the_beardifier_node_adds_the_context_contribution() {
         use crate::density::{DensityCompiler, DensityContext, DensityPos};
+        plank_mojang::testing::install_templates().expect("official server jar");
         let settings = DensityCompiler::new(0)
             .compile_settings("minecraft:overworld")
             .unwrap();
@@ -585,6 +590,7 @@ mod tests {
 
     #[test]
     fn collects_close_pieces_and_junctions() {
+        plank_mojang::testing::install_templates().expect("official server jar");
         let registry = StructureRegistry::builtin().unwrap();
         let village = Arc::clone(registry.structure("minecraft:village_plains").unwrap());
         let stronghold = Arc::clone(registry.structure("minecraft:stronghold").unwrap());

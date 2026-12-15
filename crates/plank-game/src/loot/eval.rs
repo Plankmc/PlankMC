@@ -335,6 +335,49 @@ fn sherds(ctx: &Roll<'_, '_>) -> Vec<Drop> {
         .collect()
 }
 
+/// Applies one decoded loot function to `stack` for `/item` (vanilla's `applyModifier`): the
+/// `COMMAND` parameter set (the origin position and the optional source entity), with no
+/// block state, tool or explosion. The result is capped to the item's max stack size; `None`
+/// when the function discards or empties the stack.
+pub fn apply_function(
+    function: &Function,
+    stack: &ItemStack,
+    world: &dyn BlockWorld,
+    origin: BlockPos,
+    entity: Option<&EntityRoll<'_>>,
+    random: &mut dyn RandomSource,
+) -> Option<ItemStack> {
+    let ctx = LootContext {
+        world,
+        pos: origin,
+        state: 0,
+        block_entity: None,
+        tool: None,
+        entity_present: entity.is_some(),
+        luck: 0.0,
+    };
+    let roll = Roll {
+        ctx: &ctx,
+        explosion_radius: None,
+        entity,
+    };
+    let drop = Drop {
+        item: stack.item(),
+        count: stack.count(),
+        patch: stack.patch().clone(),
+    };
+    let drop = apply(function, drop, &roll, random);
+    if drop.count <= 0 {
+        return None;
+    }
+    let mut result = drop.finish();
+    let max = result.max_stack_size();
+    if result.count() > max {
+        result.set_count(max);
+    }
+    Some(result)
+}
+
 fn apply_all(
     functions: &[Function],
     mut drop: Drop,
@@ -671,10 +714,21 @@ fn float(provider: &FloatProvider, random: &mut dyn RandomSource) -> f32 {
 
 /// Whether `condition` holds (`LootItemCondition.test`) outside an explosion.
 pub fn test(condition: &Condition, ctx: &LootContext<'_>, random: &mut dyn RandomSource) -> bool {
+    test_with_entity(condition, ctx, None, random)
+}
+
+/// [`test`] with the entity parameters of the context (`THIS_ENTITY` and friends), as
+/// `/execute if predicate` gives them from its command source.
+pub fn test_with_entity(
+    condition: &Condition,
+    ctx: &LootContext<'_>,
+    entity: Option<&EntityRoll<'_>>,
+    random: &mut dyn RandomSource,
+) -> bool {
     let roll = Roll {
         ctx,
         explosion_radius: None,
-        entity: None,
+        entity,
     };
     test_in(condition, &roll, random)
 }
