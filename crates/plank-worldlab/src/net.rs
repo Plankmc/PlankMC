@@ -57,7 +57,7 @@ use plank_protocol::packets::play::{
     BlockUpdate, LevelChunkWithLight, LightData, SectionBlocksUpdate,
 };
 use plank_protocol::types::VarInt;
-use plank_protocol::{Decode, State, decode_exact, ids};
+use plank_protocol::{Decode, State, decode_exact, ids_26_3 as ids};
 use plank_testkit::client::{JoinTrace, KnownPacks, decode};
 use plank_testkit::harness::{PlankUnderTest, TempWorld, reference_world, start_plank_in};
 use plank_testkit::session::{PlaySession, chunk_pos};
@@ -361,7 +361,8 @@ pub fn normalize_chunk_packet(
     let context = || format!("{source:?} chunk {pos}");
     let decoded = plank_testkit::trace::decode_sections(&packet.chunk.sections.0, section_count)
         .with_context(context)?;
-    let block_global = plank_world::ceil_log2(plank_data::blocks::STATE_COUNT);
+    let block_global =
+        plank_world::ceil_log2(plank_data::translation::BLOCK_STATES.from_26_3.len() as u32);
     let biome_global = plank_world::ceil_log2(u32::try_from(biomes.len()).unwrap_or(u32::MAX));
     for (section, y) in decoded.iter().zip(min_section_y..) {
         let checks = [
@@ -428,7 +429,10 @@ pub fn normalize_chunk_packet(
 
     let light = normalize_light(&packet.light, section_count + 2).with_context(context)?;
 
-    let types = plank_data::registry::static_registry("minecraft:block_entity_type");
+    let types = plank_data::registry::static_registry_for(
+        plank_data::GameVersion::V26_3,
+        "minecraft:block_entity_type",
+    );
     let mut block_entities: Vec<NormalizedBlockEntity> = packet
         .chunk
         .block_entities
@@ -1068,6 +1072,8 @@ impl BlockNames {
             .or_insert_with(|| {
                 u16::try_from(id)
                     .ok()
+                    .and_then(|old| plank_data::translation::BLOCK_STATES.from_26_3(u32::from(old)))
+                    .and_then(|canonical| u16::try_from(canonical).ok())
                     .and_then(canonical_state_name)
                     .unwrap_or_else(|| format!("?{id}"))
             })
@@ -1142,23 +1148,51 @@ mod tests {
         }
     }
 
+    /// The 26.3 biome registry in network id order (the entries the 26.3 session sends).
     fn synced_biomes() -> Vec<String> {
+        plank_data::registry::synced_registry_for(
+            plank_data::GameVersion::V26_3,
+            "minecraft:worldgen/biome",
+        )
+        .unwrap()
+        .entries
+        .iter()
+        .map(|&e| e.to_owned())
+        .collect()
+    }
+
+    /// The canonical 26.4 biome id of `name` (for packets encoded before the 26.3 wire
+    /// translation in [`wire`]).
+    fn canonical_biome(name: &str) -> u32 {
         plank_data::registry::synced_registry("minecraft:worldgen/biome")
             .unwrap()
-            .entries
-            .iter()
-            .map(|&e| e.to_owned())
-            .collect()
+            .id_of(name)
+            .unwrap()
     }
 
     fn flat_chunk(x: i32, z: i32) -> Chunk {
         FlatGenerator::classic().generate(ChunkPos::new(x, z), overworld().unwrap())
     }
 
-    /// Encodes like the server and decodes like the client, so the test sees real bytes.
+    /// Encodes like the server, translates the canonical packet to the 26.3 session wire,
+    /// and decodes it like the client, so the test sees real bytes.
     fn wire(packet: &LevelChunkWithLight) -> (Vec<u8>, LevelChunkWithLight) {
-        let mut bytes = Vec::new();
-        packet.encode(&mut bytes).unwrap();
+        let mut body = Vec::new();
+        packet.encode(&mut body).unwrap();
+        let mut full = Vec::new();
+        VarInt(plank_protocol::ids::play::clientbound::LEVEL_CHUNK_WITH_LIGHT)
+            .encode(&mut full)
+            .unwrap();
+        full.extend_from_slice(&body);
+        let adapter = plank_protocol::version::VersionAdapter::explicit(
+            plank_data::GameVersion::V26_4,
+            plank_data::GameVersion::V26_3,
+        );
+        let translated = adapter
+            .clientbound(plank_protocol::State::Play, &full)
+            .unwrap();
+        let (_, body) = plank_protocol::frame::split_packet_id(&translated).unwrap();
+        let bytes = body.to_vec();
         let decoded = decode_exact(&bytes).unwrap();
         (bytes, decoded)
     }
@@ -1521,11 +1555,19 @@ mod tests {
         body
     }
 
+    /// The 26.3 wire id of a canonical block state.
+    fn wire_state(state: u16) -> i32 {
+        plank_data::translation::BLOCK_STATES
+            .to_26_3(u32::from(state))
+            .and_then(|id| i32::try_from(id).ok())
+            .unwrap_or_else(|| panic!("state {state} has no 26.3 counterpart"))
+    }
+
     fn block_update_body(x: i32, y: i32, z: i32, state: u16) -> Vec<u8> {
         let mut body = Vec::new();
         BlockUpdate {
             pos: plank_types::BlockPos::new(x, y, z),
-            state: VarInt(i32::from(state)),
+            state: VarInt(wire_state(state)),
         }
         .encode(&mut body)
         .unwrap();
@@ -1545,6 +1587,7 @@ mod tests {
         let stone = state_of("minecraft:stone");
         let (packet, _) = wire(&encode_chunk(&flat_chunk(1, 0)).unwrap());
         let (other, _) = wire(&encode_chunk(&flat_chunk(0, 0)).unwrap());
+        let stone = wire_state(stone);
         let mut sections = Vec::new();
         SectionBlocksUpdate {
             section: plank_types::SectionPos::new(1, -4, 0),
@@ -1553,13 +1596,13 @@ mod tests {
                     x: 2,
                     y: 4,
                     z: 3,
-                    state: i32::from(stone),
+                    state: stone,
                 },
                 SectionBlockChange {
                     x: 5,
                     y: 4,
                     z: 3,
-                    state: i32::from(stone),
+                    state: stone,
                 },
             ],
         }
@@ -1856,6 +1899,15 @@ mod tests {
         // A section with 300 distinct states is sent with the direct (global) palette; one
         // block of it changed is still found.
         let note_block = plank_data::blocks::block("minecraft:note_block").unwrap();
+        let states: Vec<u16> = (0..note_block.state_count())
+            .filter_map(|offset| {
+                let state = u16::try_from(usize::from(note_block.first_state) + offset).ok()?;
+                plank_data::translation::BLOCK_STATES
+                    .to_26_3(u32::from(state))
+                    .map(|_| state)
+            })
+            .collect();
+        assert!(states.len() >= 300, "need 300 states the 26.3 client knows");
         let mut many = original.clone();
         for index in 0..4096u16 {
             let (x, y, z) = (
@@ -1863,7 +1915,7 @@ mod tests {
                 i32::from(index >> 8),
                 usize::from((index >> 4) & 15),
             );
-            many.set_block(x, 96 + y, z, note_block.first_state + index % 300);
+            many.set_block(x, 96 + y, z, states[usize::from(index) % 300]);
         }
         let mut changed = many.clone();
         changed.set_block(5, 96 + 7, 11, state_of("minecraft:stone"));
@@ -2020,7 +2072,7 @@ mod tests {
         blocks: (u8, &[u32], usize),
         biomes: (u8, &[u32], usize),
     ) -> LevelChunkWithLight {
-        let plains = 41;
+        let plains = canonical_biome("minecraft:plains");
         assert_eq!(synced_biomes()[41], "minecraft:plains");
         let mut data = Vec::new();
         raw_section(&mut data, blocks, biomes);
@@ -2033,7 +2085,11 @@ mod tests {
     }
 
     fn normalize_raw(packet: &LevelChunkWithLight) -> Result<NormalizedChunk> {
-        let (_, packet) = wire(packet);
+        // The malformed-width cases are built in canonical space; encode/decode them
+        // structurally without the 26.3 session translation.
+        let mut bytes = Vec::new();
+        packet.encode(&mut bytes).unwrap();
+        let packet = decode_exact::<LevelChunkWithLight>(&bytes).unwrap();
         normalize_chunk_packet(&packet, &synced_biomes(), -4, 24, SourceKind::PlankNet)
     }
 
@@ -2047,8 +2103,9 @@ mod tests {
         let biome_global_bits = u8::try_from(biome_global).unwrap();
         assert!(biome_global_bits > 3, "the biome registry is large");
         let biome_longs = 64usize.div_ceil(64 / usize::from(biome_global_bits));
-        // Plains is biome 41 (see `block_entities_and_unknown_ids`).
-        let plains = &[41u32][..];
+        // Plains is canonical biome id; the fixture wire translation sends 41.
+        let plains = [canonical_biome("minecraft:plains")];
+        let plains = &plains[..];
         // Valid: 4-bit linear, 8-bit hash map, 16-bit global; biomes 2-bit linear and global.
         for blocks in [
             (4u8, &[0, stone][..], 256usize),
@@ -2057,7 +2114,11 @@ mod tests {
         ] {
             normalize_raw(&packet_with_section(blocks, (0, plains, 0))).unwrap();
         }
-        normalize_raw(&packet_with_section((0, &[0], 0), (2, &[41, 1][..], 2))).unwrap();
+        normalize_raw(&packet_with_section(
+            (0, &[0], 0),
+            (2, &[plains[0], 1][..], 2),
+        ))
+        .unwrap();
         normalize_raw(&packet_with_section(
             (0, &[0], 0),
             (biome_global_bits, &[][..], biome_longs),
@@ -2090,7 +2151,7 @@ mod tests {
         assert!(format!("{error:#}").contains("biome container sent with 4 bits"));
         let error = normalize_raw(&packet_with_section(
             (0, &[0], 0),
-            (2, &[41, 1, 2, 3, 4][..], 2),
+            (2, &[plains[0], 1, 2, 3, 4][..], 2),
         ))
         .unwrap_err();
         assert!(format!("{error:#}").contains("biome palette of 5 entries"));

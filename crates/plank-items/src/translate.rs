@@ -261,6 +261,19 @@ mod tests {
         assert_eq!(back, bytes);
     }
 
+    /// Writes a canonical stack keeping one component patch as 26.3 wire bytes.
+    fn stack_26_3(item: ItemId, patch: &ComponentPatch) -> Vec<u8> {
+        let mut bytes = Vec::new();
+        let mut w = Writer::with_translation(
+            &mut bytes,
+            IdTranslation::new(GameVersion::V26_4, GameVersion::V26_3),
+        );
+        w.var_int(1);
+        item.write(&mut w).unwrap();
+        patch.write_wire(&mut w).unwrap();
+        bytes
+    }
+
     /// A stack with one holder component translates the holder's registry id.
     #[test]
     fn holder_component_is_translated() {
@@ -270,22 +283,24 @@ mod tests {
         patch.set(
             ComponentType::BREAK_SOUND,
             ComponentValue::Sound(Arc::new(Holder::Reference(
-                Ref::<SoundEvents>::from_id(old).unwrap(),
+                Ref::<SoundEvents>::from_id(new).unwrap(),
             ))),
         );
-        let mut bytes = varint(1);
-        bytes.extend(varint(i32::from(item.raw())));
-        patch.write_wire(&mut Writer::new(&mut bytes)).unwrap();
+        let bytes = stack_26_3(item, &patch);
+        // The 26.3 wire really carries the 26.3 holder id.
+        let mut old_reader = Reader::with_translation(
+            &bytes[..],
+            IdTranslation::new(GameVersion::V26_4, GameVersion::V26_3),
+        );
+        assert_eq!(old_reader.var_int().unwrap(), 1);
+        let _ = ItemId::read_wire(&mut old_reader).unwrap();
+        // (component type and holder ids are written in 26.3 space by `stack_26_3`)
 
         let translated = optional_stack(&bytes, GameVersion::V26_3, GameVersion::V26_4).unwrap();
         assert_ne!(translated, bytes);
 
-        // Reading the 26.4 bytes back through the 26.4 -> 26.3 translation yields the
-        // original holder id.
-        let mut r = Reader::with_translation(
-            &translated,
-            IdTranslation::new(GameVersion::V26_4, GameVersion::V26_3),
-        );
+        // The 26.4 bytes carry the canonical holder id and decode back to it.
+        let mut r = Reader::new(&translated);
         assert_eq!(r.var_int().unwrap(), 1);
         let _ = ItemId::read_wire(&mut r).unwrap();
         let decoded = ComponentPatch::read_wire(&mut r).unwrap();
@@ -295,7 +310,7 @@ mod tests {
         };
         assert_eq!(
             **holder,
-            Holder::Reference(Ref::<SoundEvents>::from_id(old).unwrap())
+            Holder::Reference(Ref::<SoundEvents>::from_id(new).unwrap())
         );
         // The translated wire really used the 26.4 id.
         assert_eq!(
@@ -309,21 +324,16 @@ mod tests {
     /// A component with the generic registry-reference codec (`Spec::Ref`) translates too.
     #[test]
     fn ref_component_is_translated() {
-        let (old, _) = shifted("minecraft:jukebox_song");
+        let (old, new) = shifted("minecraft:jukebox_song");
         let item = ItemId::from_name("minecraft:stone").unwrap();
         let mut patch = ComponentPatch::new();
-        patch.set(ComponentType::JUKEBOX_PLAYABLE, ComponentValue::Ref(old));
-        let mut bytes = varint(1);
-        bytes.extend(varint(i32::from(item.raw())));
-        patch.write_wire(&mut Writer::new(&mut bytes)).unwrap();
+        patch.set(ComponentType::JUKEBOX_PLAYABLE, ComponentValue::Ref(new));
+        let bytes = stack_26_3(item, &patch);
 
         let translated = optional_stack(&bytes, GameVersion::V26_3, GameVersion::V26_4).unwrap();
         assert_ne!(translated, bytes);
 
-        let mut r = Reader::with_translation(
-            &translated,
-            IdTranslation::new(GameVersion::V26_4, GameVersion::V26_3),
-        );
+        let mut r = Reader::new(&translated);
         assert_eq!(r.var_int().unwrap(), 1);
         let _ = ItemId::read_wire(&mut r).unwrap();
         let decoded = ComponentPatch::read_wire(&mut r).unwrap();
@@ -331,7 +341,13 @@ mod tests {
         else {
             panic!("the jukebox song did not survive the translation");
         };
-        assert_eq!(*id, old);
+        assert_eq!(*id, new);
+        assert_eq!(
+            IdTranslation::new(GameVersion::V26_3, GameVersion::V26_4)
+                .map("minecraft:jukebox_song", old)
+                .unwrap(),
+            new
+        );
     }
 
     /// The component type id itself goes through the translation.

@@ -531,6 +531,8 @@ pub fn launch_cancellable(
     cancel: Arc<AtomicBool>,
 ) -> Result<Option<RunningServer>> {
     let config = apply_plank_settings(config);
+    // The protocol boundary needs the item-stack translation hook for non-canonical sessions.
+    plank_app::install_protocol_hooks();
     // One version per server process: every versioned data lookup reads this version.
     plank_data::game_data::install(config.settings.game_version);
     let started = Instant::now();

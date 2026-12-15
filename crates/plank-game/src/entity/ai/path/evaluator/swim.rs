@@ -411,7 +411,16 @@ pub(crate) mod testkit {
         let lines = pathtype_state_lines(&mut other_probes(), "Bo:");
         let oracle = oracle_other();
         let matched = compare("pathtype B (PE)", &expected, "Bo:", &lines, oracle.as_ref());
-        assert_eq!(matched, plank_data::blocks::BLOCKS.len());
+        let expected = match plank_data::game_data::current() {
+            plank_data::GameVersion::V26_3 => plank_data::registry::static_registry_for(
+                plank_data::GameVersion::V26_3,
+                "minecraft:block",
+            )
+            .unwrap()
+            .len(),
+            plank_data::GameVersion::V26_4 => plank_data::blocks::BLOCKS.len(),
+        };
+        assert_eq!(matched, expected);
     }
 
     /// Every hazard's `C` lines projected on PE's probes.

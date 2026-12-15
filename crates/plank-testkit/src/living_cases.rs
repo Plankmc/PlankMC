@@ -1839,10 +1839,20 @@ mod tests {
     use super::*;
 
     fn captured<P: Packet + Encode>(packet: &P) -> Captured {
-        // `encode_packet` writes the id first; the captured body is what follows it.
+        // `encode_packet` writes the canonical id first; the body is canonical, the trace id is
+        // the 26.3 session's.
         let framed = encode_packet(packet).unwrap();
         let mut input = framed.as_slice();
-        let id = VarInt::decode(&mut input).unwrap().0;
+        let canonical_id = VarInt::decode(&mut input).unwrap().0;
+        let name =
+            plank_protocol::version_ids::table(plank_data::version::NAME, "play", "clientbound")
+                .unwrap()
+                .name_of(canonical_id)
+                .unwrap();
+        let id = plank_protocol::version_ids::table("26.3", "play", "clientbound")
+            .unwrap()
+            .id_of(name)
+            .unwrap();
         Captured {
             state: State::Play,
             id,

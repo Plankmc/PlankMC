@@ -818,12 +818,14 @@ mod tests {
                                 pos: BlockPos::new(49, -61, 1),
                                 delay: 100,
                                 priority: 0,
+                                flowing: false,
                             }]),
                             fluids: TickList::from_saved(vec![SavedTick {
                                 kind: 2,
                                 pos: BlockPos::new(50, -60, 1),
                                 delay: 50,
                                 priority: 0,
+                                flowing: false,
                             }]),
                         };
                     }),

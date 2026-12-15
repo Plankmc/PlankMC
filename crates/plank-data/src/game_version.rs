@@ -60,6 +60,59 @@ impl GameVersion {
     }
 }
 
+/// The facts `version.json` records for one release.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct VersionFacts {
+    /// The release identifier (`id`).
+    pub id: &'static str,
+    /// The release name (`name`).
+    pub name: &'static str,
+    /// World data version (`world_version`).
+    pub data_version: i32,
+    /// Network protocol version (`protocol_version`).
+    pub protocol: i32,
+    /// Data pack format `(major, minor)`.
+    pub data_pack_version: (i32, i32),
+    /// Resource pack format `(major, minor)`.
+    pub resource_pack_version: (i32, i32),
+    /// Build time as the ISO-8601 instant in `version.json`.
+    pub build_time: &'static str,
+    /// Version series identifier (`series_id`).
+    pub series: &'static str,
+    /// Whether the release is stable.
+    pub stable: bool,
+}
+
+impl GameVersion {
+    /// The facts `data/<version>/version.json` records.
+    pub const fn facts(self) -> VersionFacts {
+        match self {
+            Self::V26_3 => VersionFacts {
+                id: "26.3",
+                name: "26.3",
+                data_version: 5023,
+                protocol: 777,
+                data_pack_version: (121, 0),
+                resource_pack_version: (97, 1),
+                build_time: "2026-09-15T11:20:48+00:00",
+                series: "main",
+                stable: true,
+            },
+            Self::V26_4 => VersionFacts {
+                id: "26.4",
+                name: "26.4",
+                data_version: 5136,
+                protocol: 778,
+                data_pack_version: (129, 0),
+                resource_pack_version: (104, 0),
+                build_time: "2026-12-08T09:53:28+00:00",
+                series: "main",
+                stable: true,
+            },
+        }
+    }
+}
+
 impl fmt::Display for GameVersion {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(self.name())
@@ -107,6 +160,17 @@ mod tests {
         assert!(GameVersion::V26_4.at_least(GameVersion::V26_3));
         assert!(GameVersion::V26_3.at_least(GameVersion::V26_3));
         assert!(!GameVersion::V26_3.at_least(GameVersion::V26_4));
+    }
+
+    #[test]
+    fn version_facts_agree_with_the_version_constants() {
+        for version in ALL {
+            let facts = version.facts();
+            assert_eq!(facts.id, version.name());
+            assert_eq!(facts.name, version.name());
+            assert_eq!(facts.data_version, version.data_version());
+            assert_eq!(facts.protocol, version.protocol());
+        }
     }
 
     #[test]

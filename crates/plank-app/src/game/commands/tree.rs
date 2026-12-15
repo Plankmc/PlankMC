@@ -381,8 +381,11 @@ mod tests {
                 suggestions,
                 ..
             } => {
-                assert_eq!(parser.id, parser_id("brigadier:string").unwrap());
-                assert_eq!(parser.properties, vec![2], "greedy string");
+                assert_eq!(parser.id, parser_id("minecraft:greedy_string").unwrap());
+                assert!(
+                    parser.properties.is_empty(),
+                    "greedy string has no properties"
+                );
                 assert_eq!(*suggestions, None);
             }
             other => panic!("unexpected {other:?}"),

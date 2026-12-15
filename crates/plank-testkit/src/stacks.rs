@@ -20,6 +20,7 @@ use std::collections::BTreeMap;
 
 use anyhow::{Context, Result, anyhow, ensure};
 use plank_items::components::ComponentValue;
+use plank_items::registry::IdTranslation;
 use plank_items::wire::{Reader, decode_optional_stack};
 use plank_items::{ComponentType, ItemId, ItemStack};
 use plank_protocol::State;
@@ -42,7 +43,13 @@ use crate::client::{Captured, JoinTrace};
 /// (a type not modelled yet, or malformed bytes).
 pub fn component_value_length(component_type: i32, value: &[u8]) -> Option<usize> {
     let ty = ComponentType::from_raw(u32::try_from(component_type).ok()?)?;
-    let mut reader = Reader::new(value);
+    let canonical = plank_data::translation::canonical_version();
+    let from = plank_protocol::types::stack_decode_version().unwrap_or(canonical);
+    let mut reader = if from == canonical {
+        Reader::new(value)
+    } else {
+        Reader::with_translation(value, IdTranslation::new(from, canonical))
+    };
     reader.nested(|r| ComponentValue::read_wire(ty, r)).ok()?;
     Some(value.len() - reader.remaining().len())
 }
@@ -405,6 +412,7 @@ mod tests {
     #![allow(clippy::unwrap_used, clippy::expect_used)]
 
     use plank_items::components::ComponentValue;
+    use plank_items::registry::IdTranslation;
     use plank_protocol::Encode;
 
     use super::*;

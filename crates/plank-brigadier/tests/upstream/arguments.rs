@@ -341,32 +341,39 @@ fn trait_parse_wraps_typed_values() {
 #[test]
 fn wire_properties_match_vanilla() {
     let wire = |ty: &dyn ArgumentType<Src>| ty.wire().unwrap();
-    assert_eq!(wire(&bool_arg()), ArgumentWire::new("brigadier:bool"));
+    assert_eq!(wire(&bool_arg()), ArgumentWire::new("minecraft:bool"));
     assert_eq!(
         wire(&integer()),
-        ArgumentWire::with_properties("brigadier:integer", vec![0])
+        ArgumentWire::with_properties("minecraft:integer", vec![0])
     );
     assert_eq!(
         wire(&integer_range(0, 10)),
-        ArgumentWire::with_properties("brigadier:integer", vec![3, 0, 0, 0, 0, 0, 0, 0, 10])
+        ArgumentWire::with_properties("minecraft:integer", vec![3, 0, 0, 0, 0, 0, 0, 0, 10])
     );
     assert_eq!(
         wire(&integer_min(1)),
-        ArgumentWire::with_properties("brigadier:integer", vec![1, 0, 0, 0, 1])
+        ArgumentWire::with_properties("minecraft:integer", vec![1, 0, 0, 0, 1])
     );
     assert_eq!(
         wire(&float_min(0.0)),
-        ArgumentWire::with_properties("brigadier:float", vec![1, 0, 0, 0, 0])
+        ArgumentWire::with_properties("minecraft:float", vec![1, 0, 0, 0, 0])
     );
     assert_eq!(
         wire(&double_arg()),
-        ArgumentWire::with_properties("brigadier:double", vec![0])
+        ArgumentWire::with_properties("minecraft:double", vec![0])
     );
     assert_eq!(
         wire(&long_range(i64::MIN, 5)).properties,
         [2, 0, 0, 0, 0, 0, 0, 0, 5]
     );
-    assert_eq!(wire(&word()).properties, [0]);
-    assert_eq!(wire(&string()).properties, [1]);
-    assert_eq!(wire(&greedy_string()).properties, [2]);
+    // 26.4 split the one string parser into one per flavour, without properties.
+    assert_eq!(wire(&word()), ArgumentWire::new("minecraft:word"));
+    assert_eq!(
+        wire(&string()),
+        ArgumentWire::new("minecraft:quoted_string")
+    );
+    assert_eq!(
+        wire(&greedy_string()),
+        ArgumentWire::new("minecraft:greedy_string")
+    );
 }

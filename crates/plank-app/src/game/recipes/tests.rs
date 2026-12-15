@@ -10,13 +10,13 @@ use bytes::Bytes;
 use plank_game::recipe::manager;
 use plank_items::{ItemId, ItemStack};
 use plank_ports::{JoinRequest, Outbound, SpawnPoint, WorldInfo};
-use plank_protocol::Decode;
 use plank_protocol::ids::play::clientbound as cb;
 use plank_protocol::packets::play::recipe::recipe_book_flags;
 use plank_protocol::packets::play::{
     self, PlaceGhostRecipe, PlaceRecipe, RecipeBookAdd, RecipeBookRemove, UpdateRecipes,
 };
 use plank_protocol::types::VarInt;
+use plank_protocol::{Decode, Encode};
 use plank_types::{BlockPos, Difficulty, GameProfile};
 
 use super::{body, wire_entry};
@@ -33,6 +33,35 @@ fn fixture(name: &str) -> Vec<u8> {
 
 fn recipe(name: &str) -> u16 {
     manager().by_id(&format!("minecraft:{name}")).expect(name)
+}
+
+/// The canonical packet body translated to the 26.3 session wire (the fixture captures).
+fn to_26_3(canonical_id: i32, body: &[u8]) -> Vec<u8> {
+    crate::install_protocol_hooks();
+    let mut full = Vec::new();
+    VarInt(canonical_id).encode(&mut full).unwrap();
+    full.extend_from_slice(body);
+    let adapter = plank_protocol::version::VersionAdapter::explicit(
+        plank_data::GameVersion::V26_4,
+        plank_data::GameVersion::V26_3,
+    );
+    let translated = adapter
+        .clientbound(plank_protocol::State::Play, &full)
+        .unwrap();
+    let (_, body) = plank_protocol::frame::split_packet_id(&translated).unwrap();
+    body.to_vec()
+}
+
+/// A 26.3 body decoded into its canonical packet and translated to canonical ids.
+fn from_26_3<P: Decode + plank_protocol::version::VersionTranslate>(body: &[u8]) -> P {
+    crate::install_protocol_hooks();
+    let mut packet = P::decode(&mut &body[..]).unwrap();
+    let adapter = plank_protocol::version::VersionAdapter::explicit(
+        plank_data::GameVersion::V26_4,
+        plank_data::GameVersion::V26_3,
+    );
+    packet.translate(&adapter.ids_to_canonical()).unwrap();
+    packet
 }
 
 struct Game {
@@ -132,7 +161,10 @@ fn join_packets_follow_spike_s7() {
     let settings_body = &packets[position(cb::RECIPE_BOOK_SETTINGS)].1;
     assert_eq!(&settings_body[..], &fixture("recipe_book_settings.bin")[..]);
     let add_body = &packets[position(cb::RECIPE_BOOK_ADD)].1;
-    assert_eq!(&add_body[..], &fixture("recipe_book_add.join.bin")[..]);
+    assert_eq!(
+        to_26_3(cb::RECIPE_BOOK_ADD, add_body),
+        fixture("recipe_book_add.join.bin")
+    );
     // The first tick unlocks the crafting table, highlighted without a toast.
     game.tick();
     let packets = game.take();
@@ -143,8 +175,8 @@ fn join_packets_follow_spike_s7() {
         .collect();
     assert_eq!(adds.len(), 1);
     assert_eq!(
-        &adds[0][..],
-        &fixture("recipe_book_add.crafting_table.bin")[..]
+        to_26_3(cb::RECIPE_BOOK_ADD, &adds[0][..]),
+        fixture("recipe_book_add.crafting_table.bin")
     );
     game.tick();
     assert!(game.take().iter().all(|(i, _)| *i != cb::RECIPE_BOOK_ADD));
@@ -155,7 +187,7 @@ fn update_recipes_matches_paper() {
     let mut encoded: &[u8] = super::update_recipes_packet();
     assert_eq!(VarInt::decode(&mut encoded).unwrap().0, cb::UPDATE_RECIPES);
     let ours = UpdateRecipes::decode(&mut encoded).unwrap();
-    let paper = UpdateRecipes::decode(&mut &fixture("update_recipes.bin")[..]).unwrap();
+    let paper: UpdateRecipes = from_26_3(&fixture("update_recipes.bin"));
     let sets = |p: &UpdateRecipes| {
         p.property_sets
             .iter()
@@ -182,17 +214,26 @@ fn award_take_and_ghost_bodies_match_paper() {
         .iter()
         .find(|(i, _)| *i == cb::RECIPE_BOOK_ADD)
         .unwrap();
-    assert_eq!(&add.1[..], &fixture("recipe_book_add.stick.bin")[..]);
+    assert_eq!(
+        to_26_3(cb::RECIPE_BOOK_ADD, &add.1[..]),
+        fixture("recipe_book_add.stick.bin")
+    );
     let entry = wire_entry(1421).unwrap();
     let ghost = body(&PlaceGhostRecipe {
         container_id: VarInt(4),
         display: entry.display.clone(),
     });
-    assert_eq!(ghost, fixture("place_ghost_recipe.stick.bin"));
+    assert_eq!(
+        to_26_3(cb::PLACE_GHOST_RECIPE, &ghost),
+        fixture("place_ghost_recipe.stick.bin")
+    );
     let player = game.state.players.get_mut(&ALEX).unwrap();
     assert_eq!(super::take(player, &[recipe("stick")]), 1);
     let removes: Vec<RecipeBookRemove> = of(&game.take(), cb::RECIPE_BOOK_REMOVE);
-    assert_eq!(body(&removes[0]), fixture("recipe_book_remove.bin"));
+    assert_eq!(
+        to_26_3(cb::RECIPE_BOOK_REMOVE, &body(&removes[0])),
+        fixture("recipe_book_remove.bin")
+    );
 }
 
 #[test]

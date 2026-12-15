@@ -534,7 +534,8 @@ fn suggestions() {
 fn wire_flags() {
     let flags = |argument: EntityArgument| {
         let wire = ArgumentType::<CommandSource>::wire(&argument).unwrap();
-        assert_eq!(parser_id(&wire.parser), Some(6));
+        assert_eq!(wire.parser, "minecraft:entity");
+        assert_eq!(parser_id(&wire.parser), parser_id("minecraft:entity"));
         wire.properties
     };
     assert_eq!(flags(EntityArgument::entity()), [0x01]);
@@ -542,12 +543,14 @@ fn wire_flags() {
     assert_eq!(flags(EntityArgument::player()), [0x03]);
     assert_eq!(flags(EntityArgument::players()), [0x02]);
     let wire = ArgumentType::<CommandSource>::wire(&GameProfileArgument).unwrap();
+    assert_eq!(wire.parser, "minecraft:game_profile");
     assert_eq!(
         (parser_id(&wire.parser), wire.properties.len()),
-        (Some(7), 0)
+        (parser_id("minecraft:game_profile"), 0)
     );
     let wire = ArgumentType::<CommandSource>::wire(&MessageArgument).unwrap();
-    assert_eq!(parser_id(&wire.parser), Some(20));
+    assert_eq!(wire.parser, "minecraft:message");
+    assert_eq!(parser_id(&wire.parser), parser_id("minecraft:message"));
 }
 
 #[test]

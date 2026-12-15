@@ -245,6 +245,15 @@ fn varint(value: i32) -> Vec<u8> {
     out
 }
 
+/// The canonical network id of entity type `name`.
+fn entity_type(name: &str) -> i32 {
+    let id = plank_data::registry::static_registry("minecraft:entity_type")
+        .unwrap()
+        .id_of(name)
+        .unwrap();
+    i32::try_from(id).unwrap()
+}
+
 fn position(pos: Vec3) -> Vec<u8> {
     [pos.x, pos.y, pos.z]
         .iter()
@@ -278,7 +287,7 @@ fn fresh_pairing(entity_id: i32, uuid: Uuid, pos: Vec3) -> (Vec<(i32, Vec<u8>)>,
             [
                 id.clone(),
                 uuid.as_bytes().to_vec(),
-                hex("9f01"),
+                varint(entity_type("minecraft:player")),
                 position(pos),
                 hex("0000000000"),
             ]
@@ -378,7 +387,7 @@ fn the_expected_layouts_reproduce_the_capture() {
     let bodies: Vec<Vec<u8>> = tick.into_iter().map(|(_, body)| body).collect();
     let capture = [
         "",
-        "102c529f9876bc3d80aef89634b44aee4b9f014021000000000000c04e000000000000c0210000000000000000000000",
+        "102c529f9876bc3d80aef89634b44aee4ba1014021000000000000c04e000000000000c0210000000000000000000000",
         "10090341a0000010007fff",
         "",
         "10004021000000000000c04e000000000000c021000000000000000000000000000000",
@@ -467,7 +476,7 @@ fn an_established_player_is_paired_with_its_attributes_and_a_stepped_sync() {
                 [
                     id.clone(),
                     uuid.as_bytes().to_vec(),
-                    hex("9f01"),
+                    varint(entity_type("minecraft:player")),
                     position(pos),
                     hex("0000000000")
                 ]
@@ -1531,8 +1540,20 @@ fn root_child(tree: &plank_protocol::packets::play::command::Commands, name: &st
 fn attribute_command_tree_matches_paper() {
     let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("../../tests/fixtures/26.3/m6/commands.op2.bin");
-    let paper: plank_protocol::packets::play::command::Commands =
-        plank_protocol::decode_exact(&std::fs::read(path).unwrap()).unwrap();
+    let bytes = std::fs::read(path).unwrap();
+    let mut input = bytes.as_slice();
+    let mut paper = plank_protocol::packets::play::command::Commands::decode_for(
+        plank_data::GameVersion::V26_3,
+        &mut input,
+    )
+    .unwrap();
+    assert!(input.is_empty());
+    let adapter = plank_protocol::version::VersionAdapter::explicit(
+        plank_data::GameVersion::V26_4,
+        plank_data::GameVersion::V26_3,
+    );
+    plank_protocol::version::VersionTranslate::translate(&mut paper, &adapter.ids_to_canonical())
+        .unwrap();
     let registry = crate::game::commands::CommandRegistry::vanilla();
     let plank = crate::game::commands::tree::commands_packet(registry.dispatcher(), 2);
     assert_eq!(

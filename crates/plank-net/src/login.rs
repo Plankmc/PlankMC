@@ -120,7 +120,7 @@ mod tests {
     use std::time::Duration;
 
     use bytes::Bytes;
-    use plank_data::version;
+    use plank_data::GameVersion;
     use plank_ports::{
         AuthOutcome, AuthenticatedProfile, Authenticator, ConfigurationPlan, ConfigurationSource,
         ForwardedPlayer, ForwardingError, GameGateway, JoinRequest, LoginAttempt, LoginDecision,
@@ -156,7 +156,7 @@ mod tests {
         fn status(&self) -> ServerStatus {
             ServerStatus {
                 version_name: "test".to_owned(),
-                protocol: version::PROTOCOL,
+                protocol: GameVersion::default().protocol(),
                 max_players: 20,
                 online_players: 0,
                 sample: Vec::new(),
@@ -522,7 +522,7 @@ mod tests {
             let mut client = Self::connect(address).await;
             client
                 .send(&Intention {
-                    protocol_version: VarInt(version::PROTOCOL),
+                    protocol_version: VarInt(GameVersion::default().protocol()),
                     host: BoundedString::from(host),
                     port: 25565,
                     intent,
@@ -1536,7 +1536,11 @@ mod tests {
         // The game's clientbound keep-alive travels through the play writer's cipher.
         let packet = client.read_packet().await;
         let (id, body) = plank_protocol::frame::split_packet_id(&packet).expect("packet id");
-        assert_eq!(id, play::KeepAlive::ID);
+        assert_eq!(
+            id,
+            plank_protocol::ids_26_3::play::clientbound::KEEP_ALIVE,
+            "the session speaks 26.3"
+        );
         let keep_alive: play::KeepAlive = plank_protocol::decode_exact(body).expect("keep-alive");
         assert_eq!(keep_alive.id, 77);
 
@@ -1579,7 +1583,11 @@ mod tests {
         // `Close` must encrypt the buffered packet before shutting the socket down.
         let packet = client.read_packet().await;
         let (id, _body) = plank_protocol::frame::split_packet_id(&packet).expect("packet id");
-        assert_eq!(id, play::KeepAlive::ID);
+        assert_eq!(
+            id,
+            plank_protocol::ids_26_3::play::clientbound::KEEP_ALIVE,
+            "the session speaks 26.3"
+        );
         client.expect_eof().await;
         server.stop();
     }

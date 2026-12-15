@@ -23,8 +23,8 @@ use std::sync::{Arc, Mutex};
 use crate::packets::play::advancement::{AdvancementUpdate, DisplayInfo, UpdateAdvancements};
 use crate::packets::play::entity::{EquipmentEntry, SetEquipment, entity_data_serializer};
 use crate::packets::play::inventory::{
-    ContainerSetContent, ContainerSetSlot, MerchantOffer, MerchantOffers, SetCreativeModeSlot,
-    SetCursorItem, SetPlayerInventory,
+    ContainerClick, ContainerSetContent, ContainerSetSlot, MerchantOffer, MerchantOffers,
+    SetCreativeModeSlot, SetCursorItem, SetPlayerInventory,
 };
 use crate::packets::play::recipe::{
     PlaceGhostRecipe, RecipeBookAdd, RecipeBookAddEntry, RecipeDisplay, RecipeDisplayEntry,
@@ -37,8 +37,8 @@ use crate::packets::play::{
     SetEntityData, Sound, SoundEntity, SoundEventRef, StopSound, UpdateMobEffect,
 };
 use crate::types::{
-    DelimitedStack, EncodedItemCost, EncodedStack, EncodedStackTemplate, HolderSet, StackForm,
-    VarInt,
+    DelimitedStack, EncodedItemCost, EncodedStack, EncodedStackTemplate, HashedStack, HolderSet,
+    StackForm, VarInt,
 };
 use crate::{Decode, DecodeError, Encode, EncodeError, State, decode_exact, version_ids};
 
@@ -379,6 +379,26 @@ impl VersionAdapter {
         self.rewrite(state, "serverbound", packet, false)
     }
 
+    /// The bytes a session sends for a canonical serverbound packet (the client side of the
+    /// boundary, used by the version-speaking test client).
+    pub fn serverbound_to_session(
+        &self,
+        state: State,
+        packet: &[u8],
+    ) -> Result<Vec<u8>, TranslateError> {
+        self.rewrite(state, "serverbound", packet, true)
+    }
+
+    /// The canonical form of a clientbound packet the session received (the client side of the
+    /// boundary, used by the version-speaking test client).
+    pub fn clientbound_from_session(
+        &self,
+        state: State,
+        packet: &[u8],
+    ) -> Result<Vec<u8>, TranslateError> {
+        self.rewrite(state, "clientbound", packet, false)
+    }
+
     fn rewrite(
         &self,
         state: State,
@@ -410,8 +430,10 @@ impl VersionAdapter {
         } else {
             self.ids_to_canonical()
         };
-        let translated = translate_payload(state_name, direction, name, body, &translator)?
-            .unwrap_or_else(|| body.to_vec());
+        let translated = crate::types::with_stack_decode_version(Some(source), || {
+            translate_payload(state_name, direction, name, body, &translator)
+        })?
+        .unwrap_or_else(|| body.to_vec());
         let mut out = Vec::with_capacity(translated.len() + 5);
         VarInt(target_id).encode(&mut out)?;
         out.extend_from_slice(&translated);
@@ -620,12 +642,16 @@ impl VersionTranslate for AddTransientBlock {
 impl VersionTranslate for AddEntity {
     fn translate(&mut self, ids: &IdTranslator) -> Result<(), TranslateError> {
         let entity_type = self.entity_type.0;
-        self.entity_type.0 = ids.registry("minecraft:entity_type", entity_type)?;
-        // The body is canonical here (clientbound), so remember the canonical type for the
-        // entity's later set_entity_data slots.
-        if ids.source() == ids.canonical {
-            ids.remember_entity(self.entity_id.0, entity_type);
-        }
+        let translated = ids.registry("minecraft:entity_type", entity_type)?;
+        self.entity_type.0 = translated;
+        // Remember the canonical type for the entity's later set_entity_data slots, whichever
+        // side of the boundary the packet came from.
+        let canonical = if ids.source() == ids.canonical {
+            entity_type
+        } else {
+            translated
+        };
+        ids.remember_entity(self.entity_id.0, canonical);
         Ok(())
     }
 }
@@ -801,14 +827,25 @@ fn translate_container(
         return Ok(());
     }
 
-    let palette_len = VarInt::decode(input)?.0;
-    let palette_len = usize::try_from(palette_len)
-        .map_err(|_| DecodeError::InvalidLength(i64::from(palette_len)))?;
-    VarInt(i32::try_from(palette_len).unwrap_or(i32::MAX)).encode(out)?;
-    for _ in 0..palette_len {
-        let value = VarInt::decode(input)?.0;
-        VarInt(translate(value)?).encode(out)?;
-    }
+    // A wide palette (blocks above 8 bits, biomes above 3) is the direct global palette: the
+    // wire form has no palette length or entries.
+    let direct = match kind {
+        ContainerKind::Blocks => bits > 8,
+        ContainerKind::Biomes => bits > 3,
+    };
+    let palette_len = if direct {
+        0
+    } else {
+        let palette_len = VarInt::decode(input)?.0;
+        let palette_len = usize::try_from(palette_len)
+            .map_err(|_| DecodeError::InvalidLength(i64::from(palette_len)))?;
+        VarInt(i32::try_from(palette_len).unwrap_or(i32::MAX)).encode(out)?;
+        for _ in 0..palette_len {
+            let value = VarInt::decode(input)?.0;
+            VarInt(translate(value)?).encode(out)?;
+        }
+        palette_len
+    };
 
     let bits = usize::from(bits);
     let per_long = 64 / bits;
@@ -908,15 +945,17 @@ fn translate_command_parser(
     };
     // A parser renamed or merged between the releases resolves through the LEGACY decisions
     // when the direct name is absent from the target version.
-    let target_name = if registry_id(ARGUMENT_TYPE_REGISTRY, target, target_name).is_some() {
-        target_name
-    } else if target == GameVersion::V26_3 {
+    let target_name = if target == GameVersion::V26_3 {
+        // The 26.3 LEGACY decisions win over a direct name when a canonical parser merged two
+        // 26.3 ones (`resource`/`resource_key`, `resource_or_tag`/`resource_or_tag_key`).
         translation::LEGACY
             .iter()
             .find(|entry| {
                 entry.registry == ARGUMENT_TYPE_REGISTRY && entry.canonical.contains(&target_name)
             })
             .map_or(target_name, |entry| entry.entry)
+    } else if registry_id(ARGUMENT_TYPE_REGISTRY, target, target_name).is_some() {
+        target_name
     } else {
         translation::LEGACY
             .iter()
@@ -950,6 +989,32 @@ impl VersionTranslate for Commands {
 // ---------------------------------------------------------------------------------------------
 // Item stacks in inventory, equipment and specialty packets
 // ---------------------------------------------------------------------------------------------
+
+impl VersionTranslate for HashedStack {
+    fn translate(&mut self, ids: &IdTranslator) -> Result<(), TranslateError> {
+        let Some(item) = &mut self.0 else {
+            return Ok(());
+        };
+        item.item = ids.registry("minecraft:item", item.item)?;
+        for component in &mut item.added {
+            component.component_type =
+                ids.registry("minecraft:data_component_type", component.component_type)?;
+        }
+        for removed in &mut item.removed {
+            *removed = ids.registry("minecraft:data_component_type", *removed)?;
+        }
+        Ok(())
+    }
+}
+
+impl VersionTranslate for ContainerClick {
+    fn translate(&mut self, ids: &IdTranslator) -> Result<(), TranslateError> {
+        for changed in &mut self.changed_slots {
+            changed.stack.translate(ids)?;
+        }
+        self.carried.translate(ids)
+    }
+}
 
 impl VersionTranslate for ContainerSetContent {
     fn translate(&mut self, ids: &IdTranslator) -> Result<(), TranslateError> {
@@ -1218,6 +1283,19 @@ fn translate_payload(
     body: &[u8],
     ids: &IdTranslator,
 ) -> Result<Option<Vec<u8>>, TranslateError> {
+    // The command tree's argument properties are laid out by the parser names of the version
+    // the bytes came from, so the decode is version-aware.
+    if state == "play" && direction == "clientbound" && name == "minecraft:commands" {
+        let mut input = body;
+        let mut packet = Commands::decode_for(ids.source(), &mut input)?;
+        if !input.is_empty() {
+            return Err(DecodeError::TrailingBytes(input.len()).into());
+        }
+        packet.translate(ids)?;
+        let mut out = Vec::with_capacity(body.len());
+        packet.encode(&mut out)?;
+        return Ok(Some(out));
+    }
     macro_rules! families {
         ($($state:literal, $direction:literal, $name:literal => $ty:ty),* $(,)?) => {
             match (state, direction, name) {
@@ -1249,7 +1327,6 @@ fn translate_payload(
         "play", "clientbound", "minecraft:block_event" => BlockEvent,
         "play", "clientbound", "minecraft:explode" => Explode,
         "play", "clientbound", "minecraft:level_chunk_with_light" => LevelChunkWithLight,
-        "play", "clientbound", "minecraft:commands" => Commands,
         "play", "clientbound", "minecraft:container_set_content" => ContainerSetContent,
         "play", "clientbound", "minecraft:container_set_slot" => ContainerSetSlot,
         "play", "clientbound", "minecraft:merchant_offers" => MerchantOffers,
@@ -1261,6 +1338,7 @@ fn translate_payload(
         "play", "clientbound", "minecraft:recipe_book_add" => RecipeBookAdd,
         "play", "clientbound", "minecraft:update_recipes" => UpdateRecipes,
         "play", "serverbound", "minecraft:set_creative_mode_slot" => SetCreativeModeSlot,
+        "play", "serverbound", "minecraft:container_click" => ContainerClick,
     }
 }
 
@@ -1284,6 +1362,23 @@ mod tests {
         panic!("{registry} has no shifted id");
     }
 
+    /// A shifted particle type whose both ids are modelled simple particles (so the
+    /// canonical codec accepts the source value).
+    fn shifted_simple_particle() -> (i32, i32) {
+        let simple = &crate::packets::play::particles::particle_type::SIMPLE;
+        let table = translation::registry("minecraft:particle_type").unwrap();
+        for (old, new) in table.from_26_3.iter().enumerate() {
+            let old = i32::try_from(old).unwrap();
+            let Some(new) = new.and_then(|new| i32::try_from(new).ok()) else {
+                continue;
+            };
+            if old != new && simple.contains(&old) && simple.contains(&new) {
+                return (old, new);
+            }
+        }
+        panic!("no shifted simple particle");
+    }
+
     fn first_shifted_state() -> (i32, i32) {
         for (old, new) in translation::BLOCK_STATES.from_26_3.iter().enumerate() {
             if let Some(new) = new
@@ -1296,7 +1391,8 @@ mod tests {
     }
 
     fn adapter() -> VersionAdapter {
-        // A non-identity adapter, independent of the compiled-in canonical version.
+        // A non-identity adapter: the 26.3 tables as the source and the 26.4 tables as the
+        // target, independent of which version is compiled in as canonical.
         VersionAdapter::explicit(GameVersion::V26_3, GameVersion::V26_4)
     }
 
@@ -1514,7 +1610,7 @@ mod tests {
 
     #[test]
     fn level_particles_translates_the_particle() {
-        let (old, new) = first_shifted_registry("minecraft:particle_type");
+        let (old, new) = shifted_simple_particle();
         // Find a shifted particle whose 26.4 id is still a simple particle.
         let packet = LevelParticles::single(ParticleOptions::Simple(old), 0.0, 0.0, 0.0);
         let bytes = encode_in(adapter().canonical(), &packet);
@@ -1565,7 +1661,7 @@ mod tests {
     #[test]
     fn entity_data_block_state_and_particle_are_translated() {
         let (old_state, new_state) = first_shifted_state();
-        let (old_particle, new_particle) = first_shifted_registry("minecraft:particle_type");
+        let (old_particle, new_particle) = shifted_simple_particle();
         let packet = SetEntityData {
             entity_id: VarInt(9),
             items: vec![
@@ -1973,17 +2069,18 @@ mod tests {
     #[test]
     fn commands_packet_is_dispatched_to_the_translator() {
         let packet = commands_with(ArgumentParser {
-            id: argument_id(GameVersion::V26_3, "minecraft:entity"),
+            id: argument_id(GameVersion::V26_4, "minecraft:entity"),
             properties: vec![0x02],
         });
         let mut body = Vec::new();
         packet.encode(&mut body).unwrap();
+        let adapter = VersionAdapter::explicit(GameVersion::V26_4, GameVersion::V26_3);
         let translated = translate_payload(
             "play",
             "clientbound",
             "minecraft:commands",
             &body,
-            &adapter().ids_to_session(),
+            &adapter.ids_to_session(),
         )
         .unwrap();
         assert!(translated.is_some());
@@ -2003,7 +2100,7 @@ mod tests {
 
     #[test]
     fn explode_particles_and_sound_are_translated() {
-        let (old_particle, new_particle) = first_shifted_registry("minecraft:particle_type");
+        let (old_particle, new_particle) = shifted_simple_particle();
         let (old_sound, new_sound) = first_shifted_registry("minecraft:sound_event");
         let translated = round_trip(Explode {
             center: plank_types::Vec3::new(0.0, 1.0, 2.0),
@@ -2053,10 +2150,9 @@ mod tests {
         out
     }
 
-    /// A direct (global) paletted container.
+    /// A direct (global) paletted container: no palette length on the wire.
     fn direct(bits: u8, words: &[u64]) -> Vec<u8> {
         let mut out = vec![bits];
-        out.extend(varint(0));
         for word in words {
             word.encode(&mut out).unwrap();
         }
@@ -2208,14 +2304,9 @@ mod tests {
         let _ = crate::types::install_stack_translate(translate);
     }
 
-    /// The same shifted entry as `(canonical id, session id)` for the 26.3 session adapter.
+    /// The shifted entry as `(source id, target id)` for [`adapter`] (26.3 -> 26.4).
     fn canonical_and_session(registry: &str) -> (i32, i32) {
-        let (old, new) = first_shifted_registry(registry);
-        if GameVersion::parse(plank_data::version::NAME) == Some(GameVersion::V26_3) {
-            (old, new)
-        } else {
-            (new, old)
-        }
+        first_shifted_registry(registry)
     }
 
     #[test]

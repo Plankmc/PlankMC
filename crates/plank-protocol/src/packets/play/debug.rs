@@ -294,7 +294,7 @@ mod tests {
         let pos = BlockPos::new(-1, -60, 2);
         let event = DebugEvent::neighbor_update(pos);
         let bytes = encode_packet(&event).unwrap();
-        let mut expected = vec![29, 14];
+        let mut expected = vec![30, 14];
         expected.extend_from_slice(&pos.pack().to_be_bytes());
         assert_eq!(bytes, expected);
         let decoded = decode_exact::<DebugEvent>(&bytes[1..]).unwrap();

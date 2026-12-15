@@ -28,11 +28,9 @@ fn status_ping_answers_like_vanilla() {
         .block_on(TestClient::status(server.local_addr()))
         .unwrap();
     assert!(status.pong_matches);
-    assert_eq!(
-        status.json["version"]["protocol"],
-        plank_data::version::PROTOCOL
-    );
-    assert_eq!(status.json["version"]["name"], plank_data::version::NAME);
+    let version = plank_data::GameVersion::default();
+    assert_eq!(status.json["version"]["protocol"], version.protocol());
+    assert_eq!(status.json["version"]["name"], version.name());
     assert_eq!(status.json["players"]["max"], 20);
     assert_eq!(status.json["players"]["online"], 0);
     assert_eq!(status.json["description"], "A Minecraft Server");

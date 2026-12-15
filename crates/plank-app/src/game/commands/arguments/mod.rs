@@ -294,10 +294,25 @@ mod tests {
 
     #[test]
     fn parser_ids_come_from_the_registry() {
-        assert_eq!(parser_id("brigadier:bool"), Some(0));
-        assert_eq!(parser_id("minecraft:entity"), Some(6));
-        assert_eq!(parser_id("minecraft:time"), Some(43));
-        assert_eq!(parser_id("minecraft:uuid"), Some(61));
+        let registry = plank_data::registry::static_registry(ARGUMENT_TYPE_REGISTRY).unwrap();
+        for name in [
+            "minecraft:bool",
+            "minecraft:entity",
+            "minecraft:time",
+            "minecraft:uuid",
+            "minecraft:word",
+            "minecraft:quoted_string",
+            "minecraft:greedy_string",
+            "minecraft:resource",
+        ] {
+            assert_eq!(parser_id(name), registry.id_of(name), "{name}");
+            assert!(parser_id(name).is_some(), "{name}");
+        }
+        assert_eq!(
+            parser_id("brigadier:bool"),
+            None,
+            "26.3 name is not canonical"
+        );
         assert_eq!(parser_id("minecraft:nope"), None);
     }
 

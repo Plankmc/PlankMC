@@ -684,6 +684,7 @@ fn push_tick(ticks: &mut Vec<SavedTick>, pos: BlockPos, kind: u32, delay: i32) {
         pos,
         delay,
         priority: 0,
+        flowing: false,
     });
 }
 

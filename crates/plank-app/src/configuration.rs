@@ -3,7 +3,7 @@
 use bytes::Bytes;
 use plank_data::GameVersion;
 use plank_data::registry::{SYNCED_REGISTRIES, registry_data};
-use plank_data::tags::NETWORK_TAGS;
+use plank_data::tags::canonical_network_tags;
 use plank_ports::ConfigurationPlan;
 use plank_protocol::packets::configuration::{
     CustomPayload, FinishConfiguration, KnownPack, RegistryData, RegistryEntry, RegistryTags,
@@ -110,8 +110,9 @@ fn registry_with_data(name: &str) -> RegistryData {
 
 /// Every network tag, as sent by vanilla's `TagNetworkSerialization`.
 pub fn update_tags() -> UpdateTags {
+    let tags = canonical_network_tags(plank_data::game_data::current());
     UpdateTags {
-        registries: NETWORK_TAGS
+        registries: tags
             .iter()
             .map(|registry| RegistryTags {
                 registry: id(registry.registry),

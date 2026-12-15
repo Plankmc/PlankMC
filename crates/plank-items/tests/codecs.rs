@@ -37,43 +37,56 @@ fn every_default() -> Vec<(ItemId, ComponentType, ComponentValue)> {
 
 #[test]
 fn defaults_decode_and_round_trip_json() {
-    let loaded = defaults::load();
-    assert!(
-        loaded.is_ok(),
-        "defaults failed to decode: {:?}",
-        loaded.err()
-    );
-    let raw = defaults::raw_json();
-    assert!(raw.is_ok());
-    let raw = raw.unwrap_or_default();
-    assert_eq!(raw.len(), 1658);
-    let mut checked = 0;
-    for (index, (name, components)) in raw.iter().enumerate() {
-        let id = item(name);
-        assert_eq!(usize::from(id.raw()), index);
-        let item_defaults = defaults::of(id);
-        assert_eq!(item_defaults.len(), components.len(), "{name}");
-        for (key, json) in components {
-            let ty = ComponentType::from_name(key).unwrap_or_else(|| panic!("{key}"));
-            let value = item_defaults
-                .get(ty)
-                .unwrap_or_else(|| panic!("{name} {key}"));
-            let encoded = value.encode(ty, &JsonOps);
-            assert_eq!(
-                encoded.as_ref().ok(),
-                Some(json),
-                "{name} {key}: {encoded:?}"
+    for version in plank_data::game_version::ALL {
+        plank_data::game_data::with_version(version, || {
+            let loaded = defaults::load_for(version);
+            assert!(
+                loaded.is_ok(),
+                "{version}: defaults failed to decode: {:?}",
+                loaded.err()
             );
-            // Only the types of wave W2-E may be kept raw.
-            assert_eq!(
-                matches!(value, ComponentValue::Raw(_)),
-                !ty.is_modelled(),
-                "{name} {key}"
-            );
-            checked += 1;
-        }
+            let raw = defaults::raw_json_for(version);
+            assert!(raw.is_ok(), "{version}: {:?}", raw.err());
+            let raw = raw.unwrap_or_default();
+            let registry =
+                plank_data::registry::static_registry_for(version, "minecraft:item").unwrap();
+            assert_eq!(raw.len(), registry.len(), "{version}");
+            let mut checked = 0;
+            for (name, components) in &raw {
+                let id = item(name);
+                let item_defaults = defaults::of(id);
+                assert_eq!(item_defaults.len(), components.len(), "{version} {name}");
+                for (key, json) in components {
+                    let ty = ComponentType::from_name(key).unwrap_or_else(|| panic!("{key}"));
+                    let value = item_defaults
+                        .get(ty)
+                        .unwrap_or_else(|| panic!("{version} {name} {key}"));
+                    let encoded = value.encode(ty, &JsonOps);
+                    let encoded = encoded.unwrap_or_else(|e| {
+                        panic!("{version} {name} {key}: encoding: {e}");
+                    });
+                    // Default-valued fields may be omitted on encode, so compare the decoded
+                    // value of the encoded JSON: it must be the same component value.
+                    let round_tripped = ComponentValue::decode(ty, &JsonOps, &encoded)
+                        .unwrap_or_else(|e| {
+                            panic!("{version} {name} {key}: decoding {encoded}: {e}");
+                        });
+                    assert_eq!(
+                        &round_tripped, value,
+                        "{version} {name} {key}: {encoded} (from {json})"
+                    );
+                    // Only the types of wave W2-E may be kept raw.
+                    assert_eq!(
+                        matches!(value, ComponentValue::Raw(_)),
+                        !ty.is_modelled(),
+                        "{version} {name} {key}"
+                    );
+                    checked += 1;
+                }
+            }
+            assert!(checked > 20_000, "{version}: only {checked} values checked");
+        });
     }
-    assert!(checked > 20_000, "only {checked} values checked");
 }
 
 #[test]

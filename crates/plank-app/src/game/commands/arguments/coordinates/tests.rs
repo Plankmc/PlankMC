@@ -210,7 +210,8 @@ fn angles() {
         ("argument.angle.incomplete".into(), Some(0))
     );
     let wire = ArgumentType::<CommandSource>::wire(&AngleArgument).unwrap();
-    assert_eq!(parser_id(&wire.parser), Some(28));
+    assert_eq!(wire.parser, "minecraft:angle");
+    assert_eq!(parser_id(&wire.parser), parser_id("minecraft:angle"));
 }
 
 #[test]
@@ -237,25 +238,29 @@ fn coordinate_suggestions() {
 
 #[test]
 fn wire_names() {
-    let id = |wire: Option<plank_brigadier::ArgumentWire>| parser_id(&wire.unwrap().parser);
-    assert_eq!(
-        id(ArgumentType::<CommandSource>::wire(&BlockPosArgument)),
-        Some(8)
+    let check = |wire: Option<plank_brigadier::ArgumentWire>, name: &str| {
+        let wire = wire.unwrap();
+        assert_eq!(wire.parser, name);
+        assert_eq!(parser_id(&wire.parser), parser_id(name));
+    };
+    check(
+        ArgumentType::<CommandSource>::wire(&BlockPosArgument),
+        "minecraft:block_pos",
     );
-    assert_eq!(
-        id(ArgumentType::<CommandSource>::wire(&ColumnPosArgument)),
-        Some(9)
+    check(
+        ArgumentType::<CommandSource>::wire(&ColumnPosArgument),
+        "minecraft:column_pos",
     );
-    assert_eq!(
-        id(ArgumentType::<CommandSource>::wire(&Vec3Argument::vec3())),
-        Some(10)
+    check(
+        ArgumentType::<CommandSource>::wire(&Vec3Argument::vec3()),
+        "minecraft:vec3",
     );
-    assert_eq!(
-        id(ArgumentType::<CommandSource>::wire(&Vec2Argument::vec2())),
-        Some(11)
+    check(
+        ArgumentType::<CommandSource>::wire(&Vec2Argument::vec2()),
+        "minecraft:vec2",
     );
-    assert_eq!(
-        id(ArgumentType::<CommandSource>::wire(&RotationArgument)),
-        Some(29)
+    check(
+        ArgumentType::<CommandSource>::wire(&RotationArgument),
+        "minecraft:rotation",
     );
 }

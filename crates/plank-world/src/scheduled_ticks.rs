@@ -57,6 +57,9 @@ pub struct SavedTick {
     pub delay: i32,
     /// Priority value, −3 (extremely high) to 3 (extremely low) (`p`).
     pub priority: i32,
+    /// Whether this fluid tick was scheduled by a flowing state (26.3's `flowing_water` /
+    /// `flowing_lava` entries); always `false` for block ticks.
+    pub flowing: bool,
 }
 
 /// A runnable tick (`ScheduledTick`).
@@ -73,6 +76,8 @@ pub struct ScheduledTick {
     /// The level-wide scheduling order, which breaks ties between equal triggers and
     /// priorities and orders the saved list. Unpacked ticks have −n … −1.
     pub sub_tick_order: i64,
+    /// Whether this fluid tick was scheduled by a flowing state (see [`SavedTick::flowing`]).
+    pub flowing: bool,
 }
 
 /// Vanilla's drain order inside one chunk (`ScheduledTick.DRAIN_ORDER`): trigger tick, then
@@ -250,6 +255,7 @@ impl TickList {
                 trigger_tick: now.saturating_add(i64::from(tick.delay)),
                 priority: tick.priority,
                 sub_tick_order: index - count,
+                flowing: tick.flowing,
             });
         }
     }
@@ -268,6 +274,7 @@ impl TickList {
                 pos: t.pos,
                 delay: delay_at(t.trigger_tick, now),
                 priority: t.priority,
+                flowing: t.flowing,
             }))
             .collect()
     }
@@ -399,6 +406,7 @@ mod tests {
             pos: at(x),
             delay,
             priority,
+            flowing: false,
         }
     }
 
@@ -409,6 +417,7 @@ mod tests {
             trigger_tick: trigger,
             priority,
             sub_tick_order: order,
+            flowing: false,
         }
     }
 

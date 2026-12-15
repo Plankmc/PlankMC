@@ -2102,6 +2102,7 @@ mod tests {
                 pos: BlockPos::new(1, 70, 1),
                 delay: 2,
                 priority: 0,
+                flowing: false,
             }]),
             fluids: TickList::new(),
         };
@@ -2129,6 +2130,7 @@ mod tests {
             trigger_tick: trigger,
             priority: 0,
             sub_tick_order: order,
+            flowing: false,
         };
         let loaded = ScheduledTicks {
             blocks: TickList::from_saved(vec![SavedTick {
@@ -2136,6 +2138,7 @@ mod tests {
                 pos: BlockPos::new(1, 70, 1),
                 delay: 2,
                 priority: 0,
+                flowing: false,
             }]),
             fluids: TickList::new(),
         };
@@ -2191,6 +2194,7 @@ mod tests {
                 pos: BlockPos::new(1, 70, 1),
                 delay: 2,
                 priority: 0,
+                flowing: false,
             }]),
             fluids: TickList::new(),
         });

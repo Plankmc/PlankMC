@@ -43,7 +43,7 @@ use plank_app::ServerSettings;
 use plank_config::{LightConfig, PlankConfig};
 use plank_net::RconSettings;
 use plank_protocol::types::VarInt;
-use plank_protocol::{Decode, State, ids};
+use plank_protocol::{Decode, State, ids_26_3 as ids};
 use plank_testkit::client::JoinTrace;
 use plank_testkit::harness::{
     PlankUnderTest, TempWorld, launch_config_with, reference_world, start_plank_launch,

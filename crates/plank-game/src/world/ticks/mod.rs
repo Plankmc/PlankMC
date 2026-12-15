@@ -61,6 +61,12 @@ pub fn schedule_tick(
     let context = world.context();
     let sub_tick_order = context.sub_tick;
     context.sub_tick += 1;
+    let flowing = kind == TickKind::Fluid
+        && plank_data::game_data::current() == plank_data::GameVersion::V26_3
+        && {
+            let fluid = crate::fluids::state::fluid_state(world.state(pos));
+            !fluid.is_empty() && !fluid.is_source()
+        };
     let Some(ticks) = world.ticks_mut(pos) else {
         return false;
     };
@@ -71,6 +77,7 @@ pub fn schedule_tick(
         trigger_tick,
         priority: priority as i32,
         sub_tick_order,
+        flowing,
     });
     if !added {
         return false;

@@ -251,7 +251,8 @@ mod tests {
     #[test]
     fn time_wire_always_writes_the_minimum() {
         let wire = ArgumentType::<CommandSource>::wire(&TimeArgument::with_minimum(1)).unwrap();
-        assert_eq!(parser_id(&wire.parser), Some(43));
+        assert_eq!(wire.parser, "minecraft:time");
+        assert_eq!(parser_id(&wire.parser), parser_id("minecraft:time"));
         assert_eq!(wire.properties, vec![0, 0, 0, 1]);
         let wire =
             ArgumentType::<CommandSource>::wire(&TimeArgument::with_minimum(i32::MIN)).unwrap();
@@ -281,7 +282,8 @@ mod tests {
             )
         );
         let wire = ArgumentType::<CommandSource>::wire(&GameModeArgument).unwrap();
-        assert_eq!(parser_id(&wire.parser), Some(42));
+        assert_eq!(wire.parser, "minecraft:gamemode");
+        assert_eq!(parser_id(&wire.parser), parser_id("minecraft:gamemode"));
     }
 
     #[test]
@@ -301,7 +303,8 @@ mod tests {
             ("argument.uuid.invalid".into(), Some(0))
         );
         let wire = ArgumentType::<CommandSource>::wire(&UuidArgument).unwrap();
-        assert_eq!(parser_id(&wire.parser), Some(61));
+        assert_eq!(wire.parser, "minecraft:uuid");
+        assert_eq!(parser_id(&wire.parser), parser_id("minecraft:uuid"));
     }
 
     #[test]
@@ -323,6 +326,10 @@ mod tests {
             )
         );
         let wire = ArgumentType::<CommandSource>::wire(&EntityAnchorArgument).unwrap();
-        assert_eq!(parser_id(&wire.parser), Some(38));
+        assert_eq!(wire.parser, "minecraft:entity_anchor");
+        assert_eq!(
+            parser_id(&wire.parser),
+            parser_id("minecraft:entity_anchor")
+        );
     }
 }

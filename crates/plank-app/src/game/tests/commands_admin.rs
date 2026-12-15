@@ -348,9 +348,10 @@ fn levels_order_parsers_and_suggestion_providers() {
     assert_eq!(suggestions(&["whitelist", "remove", "targets"]).0, ask);
     assert_eq!(suggestions(&["ban", "targets"]).0, None);
     assert_eq!(suggestions(&["kick", "targets"]).0, None);
-    // `ban-ip` takes a word, `transfer` a quotable phrase and a port in 1..=65535.
-    assert_eq!(suggestions(&["ban-ip", "target"]), (None, vec![0]));
-    assert_eq!(suggestions(&["transfer", "hostname"]).1, vec![1]);
+    // `ban-ip` takes `minecraft:word`, `transfer` `minecraft:quoted_string` (no properties
+    // in the canonical 26.4 parser table) and a port in 1..=65535.
+    assert_eq!(suggestions(&["ban-ip", "target"]), (None, Vec::<u8>::new()));
+    assert_eq!(suggestions(&["transfer", "hostname"]).1, Vec::<u8>::new());
     let mut port = vec![3];
     port.extend_from_slice(&1i32.to_be_bytes());
     port.extend_from_slice(&65535i32.to_be_bytes());

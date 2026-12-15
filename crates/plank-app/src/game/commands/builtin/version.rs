@@ -10,22 +10,13 @@
 use jiff::Timestamp;
 use jiff::tz::TimeZone;
 use plank_brigadier::{Requirement, literal};
-use plank_data::version;
+use plank_data::GameVersion;
 use plank_types::TextComponent;
 
 use crate::game::commands::{BuilderExt, CommandRegistry, Exec, Sender};
 
 /// `Commands.LEVEL_GAMEMASTERS` (dedicated servers check permissions).
 const LEVEL: u8 = 2;
-
-/// `WorldVersion.id()` (`id` in the server jar's `version.json`).
-pub(crate) const ID: &str = "26.3";
-/// `DataVersion.series()` (`series_id`).
-pub(crate) const SERIES: &str = "main";
-/// `WorldVersion.buildTime()` (`build_time`).
-pub(crate) const BUILD_TIME: &str = "2026-09-15T11:20:48+00:00";
-/// `WorldVersion.stable()` (`stable`).
-pub(crate) const STABLE: bool = true;
 
 pub(super) fn register(registry: &mut CommandRegistry) {
     let node = literal("version")
@@ -59,36 +50,37 @@ pub(crate) fn version_lines(zone: &TimeZone) -> Vec<TextComponent> {
     let line = |key: &str, args: Vec<String>| {
         TextComponent::translatable(key, args.into_iter().map(TextComponent::text).collect())
     };
+    let facts = plank_data::game_data::current().facts();
     let pack = |(major, minor): (i32, i32)| format!("{major}.{minor}");
     vec![
-        line("commands.version.id", vec![ID.to_owned()]),
-        line("commands.version.name", vec![version::NAME.to_owned()]),
+        line("commands.version.id", vec![facts.id.to_owned()]),
+        line("commands.version.name", vec![facts.name.to_owned()]),
         line(
             "commands.version.data",
-            vec![version::DATA_VERSION.to_string()],
+            vec![facts.data_version.to_string()],
         ),
-        line("commands.version.series", vec![SERIES.to_owned()]),
+        line("commands.version.series", vec![facts.series.to_owned()]),
         line(
             "commands.version.protocol",
             vec![
-                version::PROTOCOL.to_string(),
-                format!("0x{:x}", version::PROTOCOL),
+                facts.protocol.to_string(),
+                format!("0x{:x}", facts.protocol),
             ],
         ),
         line(
             "commands.version.build_time",
-            vec![java_date(BUILD_TIME, zone)],
+            vec![java_date(facts.build_time, zone)],
         ),
         line(
             "commands.version.pack.resource",
-            vec![pack(version::RESOURCE_PACK_VERSION)],
+            vec![pack(facts.resource_pack_version)],
         ),
         line(
             "commands.version.pack.data",
-            vec![pack(version::DATA_PACK_VERSION)],
+            vec![pack(facts.data_pack_version)],
         ),
         TextComponent::translatable(
-            if STABLE {
+            if facts.stable {
                 "commands.version.stable.yes"
             } else {
                 "commands.version.stable.no"
@@ -115,26 +107,54 @@ pub(crate) fn java_date(iso: &str, zone: &TimeZone) -> String {
 mod tests {
     use super::*;
 
-    /// The constants match the server jar's `version.json`.
+    /// Every version's facts match its `version.json`.
     #[test]
     fn facts_match_the_version_file() {
-        let path = concat!(env!("CARGO_MANIFEST_DIR"), "/../../data/26.3/version.json");
-        let json: serde_json::Value =
-            serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap();
-        assert_eq!(json["id"], ID);
-        assert_eq!(json["name"], version::NAME);
-        assert_eq!(json["series_id"], SERIES);
-        assert_eq!(json["build_time"], BUILD_TIME);
-        assert_eq!(json["stable"], STABLE);
+        for version in plank_data::game_version::ALL {
+            let facts = version.facts();
+            let path = format!(
+                "{}/../../data/{}/version.json",
+                env!("CARGO_MANIFEST_DIR"),
+                version.name()
+            );
+            let json: serde_json::Value =
+                serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap();
+            assert_eq!(json["id"], facts.id);
+            assert_eq!(json["name"], facts.name);
+            assert_eq!(json["world_version"], facts.data_version);
+            assert_eq!(json["protocol_version"], facts.protocol);
+            assert_eq!(json["series_id"], facts.series);
+            assert_eq!(json["build_time"], facts.build_time);
+            assert_eq!(json["stable"], facts.stable);
+            assert_eq!(
+                json["pack_version"]["data_major"],
+                facts.data_pack_version.0
+            );
+            assert_eq!(
+                json["pack_version"]["data_minor"],
+                facts.data_pack_version.1
+            );
+            assert_eq!(
+                json["pack_version"]["resource_major"],
+                facts.resource_pack_version.0
+            );
+            assert_eq!(
+                json["pack_version"]["resource_minor"],
+                facts.resource_pack_version.1
+            );
+        }
     }
 
     #[test]
     fn build_time_is_java_date_to_string() {
         assert_eq!(
-            java_date(BUILD_TIME, &TimeZone::UTC),
+            java_date(GameVersion::V26_3.facts().build_time, &TimeZone::UTC),
             "Tue Sep 15 11:20:48 UTC 2026"
         );
         let fixed = TimeZone::fixed(jiff::tz::offset(2));
-        assert!(java_date(BUILD_TIME, &fixed).starts_with("Tue Sep 15 13:20:48 "));
+        assert!(
+            java_date(GameVersion::V26_3.facts().build_time, &fixed)
+                .starts_with("Tue Sep 15 13:20:48 ")
+        );
     }
 }

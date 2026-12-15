@@ -36,25 +36,25 @@ pub mod particle_type {
     /// `minecraft:explosion` (no option): the small explosion.
     pub const EXPLOSION: i32 = 30;
     /// `minecraft:gust` (no option).
-    pub const GUST: i32 = 31;
+    pub const GUST: i32 = 32;
     /// `minecraft:small_gust` (no option): wind charged.
-    pub const SMALL_GUST: i32 = 32;
+    pub const SMALL_GUST: i32 = 33;
     /// `minecraft:gust_emitter_large` (no option).
-    pub const GUST_EMITTER_LARGE: i32 = 33;
+    pub const GUST_EMITTER_LARGE: i32 = 34;
     /// `minecraft:gust_emitter_small` (no option).
-    pub const GUST_EMITTER_SMALL: i32 = 34;
+    pub const GUST_EMITTER_SMALL: i32 = 35;
     /// `minecraft:fishing` (no option): a fish's wake at a fishing hook.
-    pub const FISHING: i32 = 38;
+    pub const FISHING: i32 = 39;
     /// `minecraft:infested` (no option): infested.
-    pub const INFESTED: i32 = 40;
+    pub const INFESTED: i32 = 41;
     /// `minecraft:trail` ([`TrailParticle`](super::TrailParticle)).
-    pub const TRAIL: i32 = 59;
+    pub const TRAIL: i32 = 60;
     /// `minecraft:vibration` (`VibrationParticle`): the signal flying to a listener.
-    pub const VIBRATION: i32 = 58;
+    pub const VIBRATION: i32 = 59;
     /// `minecraft:item_slime` (no option): oozing.
-    pub const ITEM_SLIME: i32 = 62;
+    pub const ITEM_SLIME: i32 = 63;
     /// `minecraft:item_cobweb` (no option): weaving.
-    pub const ITEM_COBWEB: i32 = 63;
+    pub const ITEM_COBWEB: i32 = 64;
     /// `minecraft:poof` (no option).
     pub const POOF: i32 = 69;
     /// `minecraft:smoke` (no option).
@@ -359,8 +359,8 @@ mod tests {
         let packet = trail();
         let bytes = encode_packet(&packet).unwrap();
         // Packet id, then the particle type and the trail's target, color and duration.
-        assert_eq!(bytes[0], 48);
-        assert_eq!(bytes[1], 59);
+        assert_eq!(bytes[0], 49);
+        assert_eq!(bytes[1], 60);
         assert_eq!(bytes[2..10], 4.75f64.to_be_bytes());
         assert_eq!(bytes[10..18], (-58.5f64).to_be_bytes());
         assert_eq!(bytes[18..26], 4.25f64.to_be_bytes());
@@ -377,14 +377,14 @@ mod tests {
 
     #[test]
     fn m11c2_particles_vibration_layout() {
-        // The particle id 58, the position source type 0, the packed block long, the ticks.
+        // The particle id 59, the position source type 0, the packed block long, the ticks.
         let block = ParticleOptions::Vibration(VibrationParticle {
             destination: PositionSource::Block(plank_types::BlockPos::new(1, 2, 3).pack()),
             arrival_ticks: VarInt(40),
         });
         let mut out = Vec::new();
         block.encode(&mut out).unwrap();
-        let mut expected = vec![58, 0];
+        let mut expected = vec![59, 0];
         expected.extend_from_slice(&plank_types::BlockPos::new(1, 2, 3).pack().to_be_bytes());
         expected.push(40);
         assert_eq!(out, expected);
@@ -400,7 +400,7 @@ mod tests {
         });
         let mut out = Vec::new();
         entity.encode(&mut out).unwrap();
-        assert_eq!(out, [58, 1, 7, 0x3F, 0x00, 0x00, 0x00, 3]);
+        assert_eq!(out, [59, 1, 7, 0x3F, 0x00, 0x00, 0x00, 3]);
         assert_eq!(decode_exact::<ParticleOptions>(&out).unwrap(), entity);
         assert_eq!(entity.type_id(), particle_type::VIBRATION);
     }
@@ -413,7 +413,7 @@ mod tests {
         packet.x_max_speed = 0.2;
         let bytes = encode_packet(&packet).unwrap();
         // The id alone, then the two flags straight away.
-        assert_eq!(bytes[..4], [48, 14, 0, 0]);
+        assert_eq!(bytes[..4], [49, 14, 0, 0]);
         assert_eq!(bytes.len(), 1 + 1 + 2 + 24 + 24 + 2);
         assert_eq!(decode_exact::<LevelParticles>(&bytes[1..]).unwrap(), packet);
         for id in particle_type::SIMPLE {

@@ -539,12 +539,23 @@ mod tests {
     #[test]
     fn biome_entries_use_registry_names() {
         let plains_id = plains();
-        assert_eq!(plains_id, 41);
-        assert_eq!(biome_entry(&Tag::String("minecraft:plains".into())), Ok(41));
-        assert_eq!(biome_entry(&Tag::String("plains".into())), Ok(41));
+        let registry = biomes().unwrap();
+        assert_eq!(
+            plains_id,
+            registry.id_of("minecraft:plains").unwrap(),
+            "plains in the canonical biome registry"
+        );
+        assert_eq!(
+            biome_entry(&Tag::String("minecraft:plains".into())),
+            Ok(plains_id)
+        );
+        assert_eq!(biome_entry(&Tag::String("plains".into())), Ok(plains_id));
         assert!(biome_entry(&Tag::String("minecraft:moon".into())).is_err());
-        assert!(biome_entry(&Tag::Int(41)).is_err());
-        assert_eq!(biome_tag(41), Some(Tag::String("minecraft:plains".into())));
+        assert!(biome_entry(&Tag::Int(i32::try_from(plains_id).unwrap())).is_err());
+        assert_eq!(
+            biome_tag(plains_id),
+            Some(Tag::String("minecraft:plains".into()))
+        );
         assert_eq!(biome_tag(100_000), None);
     }
 

@@ -11,7 +11,7 @@ use std::time::Duration;
 
 use anyhow::{Result, bail};
 use plank_protocol::packets::play::{self, AcceptTeleportation, ChunkBatchReceived, PlayerLoaded};
-use plank_protocol::{State, decode_exact, ids};
+use plank_protocol::{State, decode_exact, ids_26_3 as ids};
 use tokio::time::Instant;
 
 use crate::client::{

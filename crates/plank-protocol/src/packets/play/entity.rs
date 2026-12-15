@@ -1297,7 +1297,7 @@ mod m10_tests {
     fn entity_event_general() {
         // A death: plain big-endian entity id, then the event byte.
         let death = EntityEvent::new(0x0102_0304, entity_event::DEATH);
-        assert_eq!(encode_packet(&death).unwrap(), [34, 1, 2, 3, 4, 3]);
+        assert_eq!(encode_packet(&death).unwrap(), [35, 1, 2, 3, 4, 3]);
         // Negative and high events survive as bytes.
         for event in [i8::MIN, -1, 0, entity_event::PROTECTED_FROM_DEATH, i8::MAX] {
             let packet = EntityEvent::new(-5, event);
@@ -1351,8 +1351,8 @@ mod m10_tests {
             relatives: relative::DELTA_X | relative::DELTA_Y | relative::DELTA_Z,
             on_ground: true,
         };
-        // Packet id 128 takes two bytes.
-        assert_eq!(encode_packet(&packet).unwrap()[..2], [0x80, 0x01]);
+        // Packet id 129 takes two bytes.
+        assert_eq!(encode_packet(&packet).unwrap()[..2], [0x81, 0x01]);
         let bytes = body(&packet);
         assert_eq!(bytes[0], 9);
         assert_eq!(bytes[1..9], 1.5f64.to_be_bytes());
@@ -1370,15 +1370,15 @@ mod m10_tests {
                 camera_id: VarInt(5)
             })
             .unwrap(),
-            [95, 5]
+            [96, 5]
         );
         let power = ProjectilePower {
             entity_id: VarInt(5),
             acceleration_power: 0.1,
         };
         let bytes = encode_packet(&power).unwrap();
-        // Packet id 138 is the two-byte VarInt 0x8A 0x01.
-        assert_eq!(bytes[..2], [0x8A, 0x01]);
+        // Packet id 139 is the two-byte VarInt 0x8B 0x01.
+        assert_eq!(bytes[..2], [0x8B, 0x01]);
         assert_eq!(bytes[2], 5);
         assert_eq!(bytes[3..], 0.1f64.to_be_bytes());
         let transient = AddTransientBlock {
@@ -1386,7 +1386,7 @@ mod m10_tests {
             block_state: VarInt(118),
         };
         let bytes = encode_packet(&transient).unwrap();
-        assert_eq!(bytes[0], 37);
+        assert_eq!(bytes[0], 38);
         assert_eq!(bytes[1..9], BlockPos::new(1, -60, 2).pack().to_be_bytes());
         assert_eq!(bytes[9], 118);
         let sound = SoundEntity {
@@ -1403,7 +1403,7 @@ mod m10_tests {
         assert_eq!(bytes.len(), 4 + 8 + 8);
         assert_eq!(bytes[12..], (-2i64).to_be_bytes());
         assert_eq!(decode_exact::<SoundEntity>(&bytes).unwrap(), sound);
-        assert_eq!(encode_packet(&sound).unwrap()[0], 118);
+        assert_eq!(encode_packet(&sound).unwrap()[0], 119);
     }
 
     proptest! {
@@ -1679,7 +1679,7 @@ mod tests {
             super::super::particles::particle_type::ITEM_COBWEB,
         ));
         let bytes = enc(&one);
-        assert_eq!(bytes, [16, 63]);
+        assert_eq!(bytes, [16, 64]);
         assert_eq!(decode_exact::<EntityDataValue>(&bytes).unwrap(), one);
     }
 

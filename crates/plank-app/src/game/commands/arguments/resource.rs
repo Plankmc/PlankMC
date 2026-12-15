@@ -266,8 +266,9 @@ impl ArgumentType<CommandSource> for ResourceKeyArgument {
     }
 
     fn wire(&self) -> Option<ArgumentWire> {
+        // 26.4 folded `minecraft:resource_key` into `minecraft:resource`.
         Some(ArgumentWire::with_properties(
-            "minecraft:resource_key",
+            "minecraft:resource",
             encode_identifier(self.registry.as_str()),
         ))
     }
@@ -359,16 +360,32 @@ mod tests {
         let wire =
             ArgumentType::<CommandSource>::wire(&ResourceArgument::new(id("minecraft:timeline")))
                 .unwrap();
-        assert_eq!(super::super::parser_id(&wire.parser), Some(46));
+        assert_eq!(wire.parser, "minecraft:resource");
+        assert_eq!(
+            super::super::parser_id(&wire.parser),
+            super::super::parser_id("minecraft:resource")
+        );
         assert_eq!(wire.properties, encode_identifier("minecraft:timeline"));
         let wire =
             ArgumentType::<CommandSource>::wire(&ResourceKeyArgument::new(id("minecraft:recipe")))
                 .unwrap();
-        assert_eq!(super::super::parser_id(&wire.parser), Some(47));
+        assert_eq!(wire.parser, "minecraft:resource");
+        assert_eq!(
+            super::super::parser_id(&wire.parser),
+            super::super::parser_id("minecraft:resource")
+        );
         let wire = ArgumentType::<CommandSource>::wire(&DimensionArgument).unwrap();
-        assert_eq!(super::super::parser_id(&wire.parser), Some(41));
+        assert_eq!(wire.parser, "minecraft:dimension");
+        assert_eq!(
+            super::super::parser_id(&wire.parser),
+            super::super::parser_id("minecraft:dimension")
+        );
         assert!(wire.properties.is_empty());
         let wire = ArgumentType::<CommandSource>::wire(&IdentifierArgument).unwrap();
-        assert_eq!(super::super::parser_id(&wire.parser), Some(36));
+        assert_eq!(wire.parser, "minecraft:resource_location");
+        assert_eq!(
+            super::super::parser_id(&wire.parser),
+            super::super::parser_id("minecraft:resource_location")
+        );
     }
 }

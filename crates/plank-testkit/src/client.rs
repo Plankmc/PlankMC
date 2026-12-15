@@ -59,7 +59,8 @@ use plank_protocol::packets::play::{
 };
 use plank_protocol::packets::status::{PingRequest, StatusRequest};
 use plank_protocol::types::{BoundedByteArray, BoundedRawBytes, BoundedString, ByteArray, VarInt};
-use plank_protocol::{Decode, Encode, Packet, State, decode_exact, version_ids};
+use plank_protocol::version::VersionAdapter;
+use plank_protocol::{Decode, Encode, Packet, State, decode_exact, encode_packet, version_ids};
 use rsa::pkcs8::DecodePublicKey;
 use rsa::rand_core::OsRng;
 use rsa::{Pkcs1v15Encrypt, RsaPublicKey};
@@ -573,6 +574,8 @@ pub struct TestClient {
     buf: Vec<u8>,
     /// The connection state, which selects the session packet id tables when sending.
     state: State,
+    /// Canonical <-> 26.3 translation at the session boundary (ids and payload).
+    adapter: VersionAdapter,
 }
 
 const TIMEOUT: Duration = Duration::from_secs(20);
@@ -602,6 +605,7 @@ impl TestClient {
             addr,
             buf: vec![0; 16 * 1024],
             state: State::Handshake,
+            adapter: VersionAdapter::new(SESSION),
         })
     }
 
@@ -621,25 +625,13 @@ impl TestClient {
         self.write_frame(frame).await
     }
 
-    /// The packet as the session's version writes it: the canonical packet's name, looked up
-    /// in the session's id table (the client speaks 26.3 while the tables are 26.4).
+    /// The packet as the session's version writes it: the canonical packet is encoded and
+    /// passed through the version adapter (id table and payload ids) to the 26.3 session.
     fn session_packet<P: Packet + Encode>(&self, packet: &P) -> Result<Vec<u8>> {
-        let state = plank_protocol::version::state_name(self.state);
-        let name = version_ids::table(plank_data::version::NAME, state, "serverbound")
-            .and_then(|table| table.name_of(P::ID))
-            .with_context(|| format!("no canonical serverbound {state} packet {}", P::ID))?;
-        let id = version_ids::table(SESSION.name(), state, "serverbound")
-            .and_then(|table| table.id_of(name))
-            .with_context(|| {
-                format!(
-                    "{} has no serverbound {state} packet {name}",
-                    SESSION.name()
-                )
-            })?;
-        let mut out = Vec::new();
-        VarInt(id).encode(&mut out)?;
-        packet.encode(&mut out)?;
-        Ok(out)
+        let canonical = encode_packet(packet)?;
+        Ok(self
+            .adapter
+            .serverbound_to_session(self.state, &canonical)?)
     }
 
     /// Sends `packets` in one socket write, so the server reads them together (and handles
@@ -682,6 +674,22 @@ impl TestClient {
         loop {
             if let Some(packet) = self.decoder.next_packet()? {
                 let (id, body) = split_packet_id(&packet)?;
+                // Play packets the 26.3 session receives are normalized to the canonical tables
+                // (the tests and trace readers work in canonical ids); the wire id stays the
+                // session's so `Captured::name` and the trace filters see what 26.3 saw.
+                if self.state == State::Play && !self.adapter.is_identity() {
+                    let name = version_ids::table("26.3", "play", "clientbound")
+                        .and_then(|table| table.name_of(id))
+                        .unwrap_or("unknown");
+                    let translated = self
+                        .adapter
+                        .clientbound_from_session(State::Play, &packet)
+                        .with_context(|| {
+                            format!("translating clientbound play {name} (id {id})")
+                        })?;
+                    let (_, canonical_body) = split_packet_id(&translated)?;
+                    return Ok((id, canonical_body.to_vec()));
+                }
                 return Ok((id, body.to_vec()));
             }
             let n = tokio::time::timeout(TIMEOUT, self.stream.read(&mut self.buf))
@@ -2365,7 +2373,7 @@ mod tests {
             };
             let encoded = encode_packet(&packet).expect("encode player_chat");
             let (id, encoded_body) = split_packet_id(&encoded).expect("split player_chat");
-            assert_eq!(id, ids::play::clientbound::PLAYER_CHAT);
+            assert_eq!(id, plank_protocol::ids::play::clientbound::PLAYER_CHAT);
             let decoded: PlayerChat = decode_exact(encoded_body).expect("decode player_chat");
             assert_eq!(decoded.body.last_seen, [expected]);
         }

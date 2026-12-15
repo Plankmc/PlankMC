@@ -515,6 +515,7 @@ fn a_pending_save_serves_its_ticks_pending_like_the_disk() {
         trigger_tick: 20,
         priority: 0,
         sub_tick_order: 0,
+        flowing: false,
     }));
     let game_time = 7;
     engine.park();
@@ -536,6 +537,7 @@ fn a_pending_save_serves_its_ticks_pending_like_the_disk() {
         pos: plank_types::BlockPos::new(48, -63, 80),
         delay: 13,
         priority: 0,
+        flowing: false,
     }];
     assert_eq!(
         served.scheduled_ticks().blocks.loaded(),

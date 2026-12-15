@@ -645,6 +645,7 @@ mod tests {
             pos,
             delay: 1,
             priority: 0,
+            flowing: false,
         };
         for pair in [&x[..2], &y[..], &z[..]] {
             for &pos in pair {

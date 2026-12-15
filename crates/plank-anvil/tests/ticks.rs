@@ -85,6 +85,7 @@ fn saved(kind: u32, pos: [i32; 3], delay: i32, priority: i32) -> SavedTick {
         pos: BlockPos::new(pos[0], pos[1], pos[2]),
         delay,
         priority,
+        flowing: false,
     }
 }
 
@@ -95,6 +96,7 @@ fn queued(kind: u32, pos: [i32; 3], trigger: i64, priority: i32, order: i64) -> 
         trigger_tick: trigger,
         priority,
         sub_tick_order: order,
+        flowing: false,
     }
 }
 
@@ -158,8 +160,8 @@ fn ticks_round_trip_numeric_ids() {
         ],
     );
     let lists = chunk.scheduled_ticks();
-    // In memory the types are registry ids: `minecraft:block` for block ticks,
-    // `minecraft:fluid` for fluid ticks (`flowing_water` 1 and `water` 2 differ).
+    // In memory the types are canonical registry ids: `minecraft:block` for block ticks and
+    // `minecraft:fluid` for fluid ticks (26.3's flowing names fold into water/lava).
     let block_ids: Vec<u32> = lists.blocks.loaded().iter().map(|t| t.kind).collect();
     assert_eq!(
         block_ids,
@@ -172,10 +174,14 @@ fn ticks_round_trip_numeric_ids() {
     let sand_state = plank_data::blocks::default_state("minecraft:sand").unwrap();
     let sand_index = plank_data::blocks::block_index(sand_state).unwrap();
     assert_eq!(block_ids[0], u32::try_from(sand_index).unwrap());
+    let water = fluid("minecraft:water");
+    let lava = fluid("minecraft:lava");
+    assert_eq!(fluid("minecraft:flowing_water"), water);
+    assert_eq!(fluid("minecraft:flowing_lava"), lava);
     let fluid_ids: Vec<u32> = lists.fluids.loaded().iter().map(|t| t.kind).collect();
-    assert_eq!(fluid_ids, [2, 1, fluid("minecraft:flowing_lava")]);
-    assert!(lists.fluids.has(BlockPos::new(0, -60, 0), 2));
-    assert!(!lists.fluids.has(BlockPos::new(0, -60, 0), 1));
+    assert_eq!(fluid_ids, [water, water, lava]);
+    assert!(lists.fluids.has(BlockPos::new(0, -60, 0), water));
+    assert!(lists.fluids.has(BlockPos::new(0, -60, 1), water));
 
     // Back to names, in order, unchanged.
     let encoded = encode_chunk(&chunk, 1234, &overworld()).unwrap();

@@ -151,10 +151,13 @@ pub fn of(item: ItemId) -> &'static ItemDefaults {
     load().map_or(&EMPTY, |defaults| defaults.of(item))
 }
 
-/// The raw JSON defaults of every item (common overlaid with the item's own entry), in item
-/// network id order. Used by tests that compare re-encoded values with the file.
-pub fn raw_json() -> Result<Vec<(String, serde_json::Map<String, Value>)>> {
-    let document = document(plank_data::game_data::current())?;
+/// The raw JSON defaults of every item of `version` (common overlaid with the item's own
+/// entry), in that version's item registry order. Used by tests that compare re-encoded values
+/// with the file.
+pub fn raw_json_for(
+    version: plank_data::GameVersion,
+) -> Result<Vec<(String, serde_json::Map<String, Value>)>> {
+    let document = document(version)?;
     let common = document
         .get("common")
         .and_then(Value::as_object)
@@ -165,7 +168,7 @@ pub fn raw_json() -> Result<Vec<(String, serde_json::Map<String, Value>)>> {
         .and_then(Value::as_object)
         .cloned()
         .unwrap_or_default();
-    let registry = crate::registry::registry("minecraft:item")
+    let registry = plank_data::registry::static_registry_for(version, "minecraft:item")
         .ok_or_else(|| Error::invalid("no item registry"))?;
     Ok(registry
         .entries
@@ -180,4 +183,9 @@ pub fn raw_json() -> Result<Vec<(String, serde_json::Map<String, Value>)>> {
             ((*name).to_owned(), merged)
         })
         .collect())
+}
+
+/// The raw JSON defaults of every item of the running version (see [`raw_json_for`]).
+pub fn raw_json() -> Result<Vec<(String, serde_json::Map<String, Value>)>> {
+    raw_json_for(plank_data::game_data::current())
 }

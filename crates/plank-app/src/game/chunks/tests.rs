@@ -954,6 +954,7 @@ fn queued_tick(x: i32, trigger: i64) -> plank_world::ScheduledTick {
         trigger_tick: trigger,
         priority: 0,
         sub_tick_order: 0,
+        flowing: false,
     }
 }
 
@@ -966,6 +967,7 @@ fn stored_with_ticks(pos: ChunkPos) -> Box<Chunk> {
             pos: plank_types::BlockPos::new(pos.min_block_x(), -60, pos.min_block_z()),
             delay: 5,
             priority: 0,
+            flowing: false,
         }]);
     chunk
 }

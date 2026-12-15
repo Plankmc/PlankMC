@@ -142,7 +142,7 @@ use std::time::{Duration, Instant};
 use anyhow::{Context, Result, bail, ensure};
 use plank_nbt::{Compound, Tag};
 use plank_protocol::decode_exact;
-use plank_protocol::ids::play::clientbound as cb;
+use plank_protocol::ids_26_3::play::clientbound as cb;
 use plank_protocol::packets::play::{BlockUpdate, SectionBlocksUpdate, SetHealth};
 use plank_testkit::client::JoinTrace;
 use plank_testkit::living_cases::LivingCrew;

@@ -27,8 +27,38 @@ pub use game::{GameLoop, Inbound};
 pub use inbox::GameInbox;
 pub use settings::{ServerSettings, StorageTuning};
 
+/// Installs the item-stack translator that the protocol version adapter calls to rewrite
+/// stacks between versions (26.4 canonical wire and a 26.3 session).
+pub fn install_protocol_hooks() {
+    static INSTALLED: OnceLock<()> = OnceLock::new();
+    INSTALLED.get_or_init(|| {
+        fn translate(
+            form: plank_protocol::types::StackForm,
+            stack: &[u8],
+            from: plank_data::GameVersion,
+            to: plank_data::GameVersion,
+        ) -> Result<Vec<u8>, String> {
+            use plank_items::translate as items;
+            let result = match form {
+                plank_protocol::types::StackForm::Optional => {
+                    items::optional_stack(stack, from, to)
+                }
+                plank_protocol::types::StackForm::Template => {
+                    items::stack_template(stack, from, to)
+                }
+                plank_protocol::types::StackForm::ItemCost => items::item_cost(stack, from, to),
+                plank_protocol::types::StackForm::Delimited => {
+                    items::delimited_stack(stack, from, to)
+                }
+            };
+            result.map_err(|e| e.to_string())
+        }
+        let _ = plank_protocol::types::install_stack_translate(translate);
+    });
+}
+
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex, RwLock};
+use std::sync::{Arc, Mutex, OnceLock, RwLock};
 
 use plank_game::hooks::GameHooks;
 use plank_ports::{

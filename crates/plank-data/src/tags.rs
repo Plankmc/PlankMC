@@ -54,6 +54,56 @@ pub fn network_tags(version: crate::GameVersion) -> &'static [RegistryTags] {
     }
 }
 
+/// The tags of `version`, with ids translated to the canonical id space (the engine's ids).
+pub fn canonical_network_tags(version: crate::GameVersion) -> &'static [RegistryTags] {
+    static BUILT: [std::sync::OnceLock<&'static [RegistryTags]>; 2] =
+        [std::sync::OnceLock::new(), std::sync::OnceLock::new()];
+    let canonical = crate::translation::canonical_version();
+    if version == canonical {
+        return NETWORK_TAGS;
+    }
+    let slot = match version {
+        crate::GameVersion::V26_3 => &BUILT[0],
+        crate::GameVersion::V26_4 => &BUILT[1],
+    };
+    slot.get_or_init(|| {
+        let built: Vec<RegistryTags> = network_tags(version)
+            .iter()
+            .map(|registry| {
+                let tags: Vec<Tag> = registry
+                    .tags
+                    .iter()
+                    .map(|tag| {
+                        let ids: Vec<u32> = tag
+                            .ids
+                            .iter()
+                            .filter_map(|&id| {
+                                let id = i32::try_from(id).ok()?;
+                                let mapped = crate::translation::map_id(
+                                    registry.registry,
+                                    id,
+                                    version,
+                                    canonical,
+                                )?;
+                                u32::try_from(mapped).ok()
+                            })
+                            .collect();
+                        Tag {
+                            name: tag.name,
+                            ids: Box::leak(ids.into_boxed_slice()),
+                        }
+                    })
+                    .collect();
+                RegistryTags {
+                    registry: registry.registry,
+                    tags: Box::leak(tags.into_boxed_slice()),
+                }
+            })
+            .collect();
+        Box::leak(built.into_boxed_slice())
+    })
+}
+
 /// The tag `tag` of `registry` as `version` defines it (see [`network_tags`]).
 pub fn registry_tag_for(
     version: crate::GameVersion,
@@ -116,21 +166,28 @@ pub fn canonical_tag_contains(
 /// Names are full identifiers without `#`. Only tags sent to clients exist here.
 pub fn registry_tag(registry: &str, tag: &str) -> Option<&'static Tag> {
     thread_local! {
-        /// The tags found so far, by registry and name: the rules ask for the same few tags
-        /// every tick, and the search costs a few dozen string comparisons.
-        static FOUND: RefCell<HashMap<(&'static str, &'static str), &'static Tag, BuildFx>> =
+        /// The tags found so far, by version, registry and name: the rules ask for the same
+        /// few tags every tick, and the search costs a few dozen string comparisons.
+        static FOUND: RefCell<HashMap<(u8, &'static str, &'static str), &'static Tag, BuildFx>> =
             RefCell::default();
     }
+    let version = crate::game_data::current();
+    let version_key = match version {
+        crate::GameVersion::V26_3 => 0,
+        crate::GameVersion::V26_4 => 1,
+    };
     FOUND.with(|found| {
         {
             let map = found.borrow();
             // The map is covariant in its keys: borrowed names look it up.
-            let map: &HashMap<(&str, &str), &'static Tag, BuildFx> = &map;
-            if let Some(hit) = map.get(&(registry, tag)) {
+            let map: &HashMap<(u8, &str, &str), &'static Tag, BuildFx> = &map;
+            if let Some(hit) = map.get(&(version_key, registry, tag)) {
                 return Some(*hit);
             }
         }
-        let registry_tags = NETWORK_TAGS.iter().find(|r| r.registry == registry)?;
+        let registry_tags = canonical_network_tags(version)
+            .iter()
+            .find(|r| r.registry == registry)?;
         let tags = registry_tags.tags;
         let hit = tags
             .binary_search_by(|t| t.name.cmp(tag))
@@ -138,7 +195,7 @@ pub fn registry_tag(registry: &str, tag: &str) -> Option<&'static Tag> {
             .map(|index| &tags[index])?;
         found
             .borrow_mut()
-            .insert((registry_tags.registry, hit.name), hit);
+            .insert((version_key, registry_tags.registry, hit.name), hit);
         Some(hit)
     })
 }
@@ -148,18 +205,23 @@ pub fn registry_tag(registry: &str, tag: &str) -> Option<&'static Tag> {
 /// string is hashed or compared once a call site has asked. For the hottest tag checks of the
 /// entity rules.
 pub fn static_tag(registry: &'static str, tag: &'static str) -> Option<&'static Tag> {
-    type Slot = std::cell::Cell<Option<([usize; 4], Option<&'static Tag>)>>;
+    type Slot = std::cell::Cell<Option<([usize; 5], Option<&'static Tag>)>>;
     thread_local! {
         /// Direct-mapped by the tag name's address; a collision only costs a search.
         static SLOTS: [Slot; 64] = const { [const { std::cell::Cell::new(None) }; 64] };
     }
+    let version_key = match crate::game_data::current() {
+        crate::GameVersion::V26_3 => 0usize,
+        crate::GameVersion::V26_4 => 1usize,
+    };
     let key = [
+        version_key,
         registry.as_ptr() as usize,
         registry.len(),
         tag.as_ptr() as usize,
         tag.len(),
     ];
-    let slot = ((key[2] >> 3) ^ (key[2] >> 9)) & 63;
+    let slot = ((key[3] >> 3) ^ (key[3] >> 9) ^ version_key) & 63;
     SLOTS.with(|slots| {
         if let Some((at, found)) = slots[slot].get()
             && at == key

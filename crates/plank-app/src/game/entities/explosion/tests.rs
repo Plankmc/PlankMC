@@ -113,10 +113,14 @@ fn explode_packet_visuals_from_outcome() {
     // M10's packet, small and large.
     let small = send(&mut state, 1.5, ExplosionVisuals::DEFAULT);
     assert_eq!(small.explosion_particle, ParticleOptions::EXPLOSION);
-    assert_eq!(small.explosion_sound, SoundEventRef::Registry(703));
+    let generic_explode = i32::try_from(
+        plank_items::registry::id_of("minecraft:sound_event", "minecraft:entity.generic.explode")
+            .unwrap(),
+    )
+    .unwrap();
     assert_eq!(
-        plank_items::registry::id_of("minecraft:sound_event", "minecraft:entity.generic.explode"),
-        Some(703)
+        small.explosion_sound,
+        SoundEventRef::Registry(generic_explode)
     );
     assert_eq!(
         small.block_particles,

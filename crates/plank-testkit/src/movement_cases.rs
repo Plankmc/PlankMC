@@ -11,7 +11,7 @@ use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, bail, ensure};
 use plank_protocol::packets::play::{ClientTickEnd, MovePlayerPos, PlayerPosition, move_flags};
-use plank_protocol::{State, ids};
+use plank_protocol::{State, ids_26_3 as ids};
 
 use crate::client::{Kicked, Session, decode};
 

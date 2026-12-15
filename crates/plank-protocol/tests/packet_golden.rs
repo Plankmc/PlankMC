@@ -25,6 +25,7 @@
 use std::fmt::Debug;
 use std::path::PathBuf;
 
+use plank_data::GameVersion;
 use plank_items::components::ComponentValue;
 use plank_items::hash::component_hash;
 use plank_items::wire::{Reader, decode_optional_stack, encode_optional_stack};
@@ -58,6 +59,7 @@ use plank_protocol::packets::play::{
 };
 use plank_protocol::packets::play::{LevelParticles, ParticleOptions};
 use plank_protocol::types::{EncodedStack, LpVec3, VarInt, install_component_value_length};
+use plank_protocol::version::{VersionAdapter, VersionTranslate};
 use plank_protocol::{Decode, Encode, decode_exact};
 use plank_types::text::{ClickEvent, HoverEvent, NamedColor, TextColor};
 use plank_types::{BlockPos, GameProfile, Identifier, SectionPos, TextComponent, Vec3};
@@ -363,6 +365,58 @@ fn golden_m6<T: Decode + Encode + Debug>(name: &str) -> T {
     round_trip(&fixture_m6(name), name)
 }
 
+/// Decodes a 26.3 `commands` fixture into canonical parser ids and checks that re-encoding it
+/// and translating back to 26.3 reproduces the captured bytes.
+fn golden_commands_m6(name: &str) -> Commands {
+    let bytes = fixture_m6(name);
+    let mut input = bytes.as_slice();
+    let mut tree = Commands::decode_for(GameVersion::V26_3, &mut input)
+        .unwrap_or_else(|e| panic!("{name}: {e}"));
+    assert!(input.is_empty(), "{name}: trailing bytes");
+    let adapter = VersionAdapter::explicit(GameVersion::V26_4, GameVersion::V26_3);
+    tree.translate(&adapter.ids_to_canonical())
+        .unwrap_or_else(|e| panic!("{name}: translating: {e}"));
+    let mut body = Vec::new();
+    tree.encode(&mut body).unwrap();
+    let mut full = Vec::new();
+    VarInt(plank_protocol::ids::play::clientbound::COMMANDS)
+        .encode(&mut full)
+        .unwrap();
+    full.extend_from_slice(&body);
+    let back = adapter
+        .clientbound(plank_protocol::State::Play, &full)
+        .unwrap_or_else(|e| panic!("{name}: back to 26.3: {e}"));
+    let (_, back_body) = plank_protocol::frame::split_packet_id(&back).unwrap();
+    // 26.4 merged `minecraft:resource` and `minecraft:resource_key` into one parser (and the
+    // `resource_or_tag` pair likewise); both 26.3 parser ids normalize to the canonical parser
+    // and back to the 26.3 `*_key` form. Everything else must be byte-identical.
+    if back_body != bytes {
+        assert_eq!(back_body.len(), bytes.len(), "{name}: length differs");
+        let merged = [(46u8, 47u8), (44, 45)];
+        for (at, (&got, &want)) in back_body.iter().zip(&bytes).enumerate() {
+            assert!(
+                got == want || merged.contains(&(got, want)) || merged.contains(&(want, got)),
+                "{name}: re-encoding differs at {at}: got {got}, expected {want}"
+            );
+        }
+    }
+    // The translated back tree is the same canonical tree (all fields preserved).
+    let mut again_input = back_body;
+    let mut again = Commands::decode_for(GameVersion::V26_3, &mut again_input).unwrap();
+    assert!(
+        again_input.is_empty(),
+        "{name}: trailing bytes after re-encoding"
+    );
+    again.translate(&adapter.ids_to_canonical()).unwrap();
+    assert_eq!(again, tree, "{name}: canonical tree changed");
+    tree
+}
+
+/// The 26.3 name of registry entry `id` (captures are 26.3 wire bytes).
+fn name_26_3(registry: &str, id: i32) -> Option<&'static str> {
+    plank_data::translation::entry_name(registry, GameVersion::V26_3, id)
+}
+
 /// The root command names of a tree, in order.
 fn root_names(tree: &Commands) -> Vec<&str> {
     let root = &tree.nodes[usize::try_from(tree.root_index.0).unwrap()];
@@ -431,7 +485,7 @@ fn check_tree_shape(tree: &Commands) {
 
 #[test]
 fn commands_level_0() {
-    let tree: Commands = golden_m6("commands.op0.bin");
+    let tree: Commands = golden_commands_m6("commands.op0.bin");
     check_tree_shape(&tree);
     assert_eq!(tree.nodes.len(), 47);
     let roots = root_names(&tree);
@@ -476,8 +530,8 @@ fn commands_level_0() {
 
 #[test]
 fn commands_levels_2_and_4() {
-    let op2: Commands = golden_m6("commands.op2.bin");
-    let op4: Commands = golden_m6("commands.op4.bin");
+    let op2: Commands = golden_commands_m6("commands.op2.bin");
+    let op4: Commands = golden_commands_m6("commands.op4.bin");
     check_tree_shape(&op2);
     check_tree_shape(&op4);
     assert_eq!((op2.nodes.len(), op4.nodes.len()), (2535, 2540));
@@ -956,7 +1010,14 @@ fn every_complete_capture_body_round_trips() {
 /// the testkit's `stacks::component_value_length`, repeated because the testkit depends on
 /// this crate).
 fn measure(component_type: i32, value: &[u8]) -> Option<usize> {
-    let ty = ComponentType::from_raw(u32::try_from(component_type).ok()?)?;
+    // The captures are 26.3 wire: map the component type id to its canonical entry.
+    let id = plank_data::translation::map_id(
+        "minecraft:data_component_type",
+        component_type,
+        GameVersion::V26_3,
+        GameVersion::V26_4,
+    )?;
+    let ty = ComponentType::from_raw(u32::try_from(id).ok()?)?;
     let mut reader = Reader::new(value);
     reader.nested(|r| ComponentValue::read_wire(ty, r)).ok()?;
     Some(value.len() - reader.remaining().len())
@@ -983,7 +1044,14 @@ fn golden_m7<T: Decode + Encode + Debug>(name: &str) -> T {
 /// NBT compounds in hash order: a styled `custom_name` comes back with its keys in another
 /// order (`bold, color, text` from Paper).
 fn item_stack(stack: &EncodedStack) -> ItemStack {
-    let decoded = decode_optional_stack(stack.as_bytes())
+    // The captures are 26.3 wire: read them in that id space, then work in canonical ids.
+    let translated = plank_items::translate::optional_stack(
+        stack.as_bytes(),
+        GameVersion::V26_3,
+        GameVersion::V26_4,
+    )
+    .unwrap_or_else(|e| panic!("translating {:02x?}: {e}", stack.as_bytes()));
+    let decoded = decode_optional_stack(&translated)
         .unwrap_or_else(|e| panic!("decoding {:02x?}: {e}", stack.as_bytes()));
     let encoded = encode_optional_stack(&decoded).unwrap();
     assert_eq!(
@@ -991,6 +1059,14 @@ fn item_stack(stack: &EncodedStack) -> ItemStack {
         decoded,
         "re-encoding {decoded:?}"
     );
+    // Translating the re-encoded stack back to 26.3 and reading it again is stable too.
+    let back =
+        plank_items::translate::optional_stack(&encoded, GameVersion::V26_4, GameVersion::V26_3)
+            .unwrap();
+    let again =
+        plank_items::translate::optional_stack(&back, GameVersion::V26_3, GameVersion::V26_4)
+            .unwrap();
+    assert_eq!(decode_optional_stack(&again).unwrap(), decoded);
     decoded
 }
 
@@ -1202,13 +1278,18 @@ fn m7_equipment() {
 #[test]
 fn m7_item_entities() {
     let p: AddEntity = golden_m7("add_entity.item.bin");
-    assert_eq!(p.entity_type, VarInt(72));
+    assert_eq!(
+        name_26_3("minecraft:entity_type", p.entity_type.0),
+        Some("minecraft:item")
+    );
     let p: SetEntityData = golden_m7("set_entity_data.item.bin");
     assert_eq!(p.items[0].index, 8);
     let EntityDataValue::ItemStack(stack) = &p.items[0].value else {
         panic!("{p:?}");
     };
-    assert_eq!(stack.item_and_count(), Some((item("dirt"), 1)));
+    let raw = item_stack(stack);
+    assert_eq!(raw.item(), ItemId::from_name("dirt").unwrap());
+    assert_eq!(raw.count(), 1);
     let _: SetEntityMotion = golden_m7("set_entity_motion.bin");
     let p: TakeItemEntity = golden_m7("take_item_entity.bin");
     assert_eq!(p.amount, VarInt(1));
@@ -1305,7 +1386,7 @@ fn m9_note_block_event_and_sound() {
     assert_eq!(p.pos, BlockPos::new(-2, -60, 2));
     assert_eq!((p.b0, p.b1), (0, 0));
     assert_eq!(
-        plank_items::registry::entry_of("minecraft:block", u32::try_from(p.block.0).unwrap()),
+        name_26_3("minecraft:block", p.block.0),
         Some("minecraft:note_block")
     );
     let p: Sound = golden_m9("sound.note_block.bin");
@@ -1313,7 +1394,7 @@ fn m9_note_block_event_and_sound() {
         panic!("{p:?}");
     };
     assert_eq!(
-        plank_items::registry::entry_of("minecraft:sound_event", u32::try_from(id).unwrap()),
+        name_26_3("minecraft:sound_event", id),
         Some("minecraft:block.note_block.basedrum")
     );
     assert_eq!(p.source, VarInt(sound_source::RECORDS));
@@ -1330,11 +1411,34 @@ fn m9_note_block_event_and_sound() {
 // M9b: the eyeblossom's trail particle (`tests/fixtures/26.3/m9b/`, Paper 26.3-257)
 // ---------------------------------------------------------------------------------------------
 
-fn golden_m9b<T: Decode + Encode + Debug>(name: &str) -> T {
+/// Decodes a 26.3 `level_particles` fixture: its particle id is mapped from 26.3 to canonical
+/// before decoding, and re-encoding translated back to 26.3 must reproduce the bytes.
+fn golden_m9b(name: &str) -> LevelParticles {
     let mut path = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
     path.extend(["..", "..", "tests", "fixtures", "26.3", "m9b", name]);
     let bytes = std::fs::read(&path).unwrap_or_else(|e| panic!("{}: {e}", path.display()));
-    round_trip(&bytes, name)
+    let mut input = bytes.as_slice();
+    let old_id = VarInt::decode(&mut input).unwrap().0;
+    let new_id = plank_data::translation::map_id(
+        "minecraft:particle_type",
+        old_id,
+        GameVersion::V26_3,
+        GameVersion::V26_4,
+    )
+    .unwrap_or_else(|| panic!("{name}: particle {old_id} has no canonical id"));
+    let mut canonical = Vec::new();
+    VarInt(new_id).encode(&mut canonical).unwrap();
+    canonical.extend_from_slice(input);
+    let packet =
+        decode_exact::<LevelParticles>(&canonical).unwrap_or_else(|e| panic!("{name}: {e}"));
+    let mut encoded = Vec::new();
+    packet.encode(&mut encoded).unwrap();
+    assert_eq!(encoded, canonical, "{name}: re-encoding differs");
+    let mut out = Vec::new();
+    VarInt(old_id).encode(&mut out).unwrap();
+    out.extend_from_slice(&encoded[1..]);
+    assert_eq!(out, bytes, "{name}: 26.3 round trip");
+    packet
 }
 
 /// Checks an eyeblossom's trail at the centre of `block`: one particle, no spread or speed, the
@@ -1587,11 +1691,12 @@ fn m10_explode_captures_use_the_default_block_particles() {
             p.block_particles,
             Explode::default_block_particles().to_vec()
         );
+        let plank_protocol::packets::play::SoundEventRef::Registry(id) = p.explosion_sound else {
+            panic!("sound is not a registry holder: {:?}", p.explosion_sound);
+        };
         assert_eq!(
-            p.explosion_sound,
-            plank_protocol::packets::play::SoundEventRef::Registry(
-                explosion_sound::GENERIC_EXPLODE
-            )
+            name_26_3("minecraft:sound_event", id),
+            Some("minecraft:entity.generic.explode")
         );
         assert!(
             p.explosion_particle == ParticleOptions::EXPLOSION_EMITTER
@@ -1676,8 +1781,8 @@ fn m11c2_boss_event_layouts() {
         },
         vec![5, 6],
     );
-    // The whole packet carries the boss_event id (9) first.
+    // The whole packet carries the boss_event id first.
     let bytes = plank_protocol::encode_packet(&BossEvent::remove(uuid)).unwrap();
-    assert_eq!(bytes[0], 9);
+    assert_eq!(bytes[0], 10);
     assert_eq!(bytes[1..].to_vec(), [id.as_slice(), &[1]].concat());
 }

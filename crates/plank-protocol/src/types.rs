@@ -1,5 +1,6 @@
 //! Protocol data types and their wire codecs.
 
+use std::cell::Cell;
 use std::sync::OnceLock;
 
 use bytes::Bytes;
@@ -865,6 +866,32 @@ pub fn stack_translate() -> Option<StackTranslate> {
     STACK_TRANSLATE.get().copied()
 }
 
+thread_local! {
+    /// The version whose wire bytes are being decoded when reading a stack inside a packet
+    /// (set by the version adapter around a session-to-canonical decode).
+    static STACK_DECODE_VERSION: Cell<Option<GameVersion>> = const { Cell::new(None) };
+}
+
+/// The version whose stack bytes are currently being decoded, if it is not the canonical one.
+pub fn stack_decode_version() -> Option<GameVersion> {
+    STACK_DECODE_VERSION.with(Cell::get)
+}
+
+/// Runs `f` with [`stack_decode_version`] set to `version`.
+pub(crate) fn with_stack_decode_version<T>(
+    version: Option<GameVersion>,
+    f: impl FnOnce() -> T,
+) -> T {
+    struct Restore(Option<GameVersion>);
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            STACK_DECODE_VERSION.with(|slot| slot.set(self.0));
+        }
+    }
+    let _restore = Restore(STACK_DECODE_VERSION.with(|slot| slot.replace(version)));
+    f()
+}
+
 /// Skips a regular component patch (`DataComponentPatch.STREAM_CODEC`): `VarInt` added count,
 /// `VarInt` removed count, the added `(type, value)` pairs, then the removed types.
 fn skip_patch(input: &mut &[u8], measure: Option<ComponentValueLength>) -> Result<(), DecodeError> {
@@ -878,7 +905,20 @@ fn skip_patch(input: &mut &[u8], measure: Option<ComponentValueLength>) -> Resul
                 value: component_type.into(),
             });
         };
-        let len = measure(component_type, input).ok_or(DecodeError::InvalidValue {
+        let measure_type = match stack_decode_version() {
+            Some(from) => plank_data::translation::map_id(
+                "minecraft:data_component_type",
+                component_type,
+                from,
+                plank_data::translation::canonical_version(),
+            )
+            .ok_or(DecodeError::InvalidValue {
+                what: "stack component type",
+                value: component_type.into(),
+            })?,
+            None => component_type,
+        };
+        let len = measure(measure_type, input).ok_or(DecodeError::InvalidValue {
             what: "stack component value",
             value: component_type.into(),
         })?;

@@ -1957,7 +1957,8 @@ mod tests {
         let path = workspace_root().join(CLIMATE_FIXTURE);
         let text = fs::read_to_string(&path).unwrap();
         let summary = climate::parse(&text).unwrap();
-        assert_eq!(summary.version, crate::TARGET_VERSION);
+        // The committed climate fixture was captured from the 26.3 probe.
+        assert_eq!(summary.version, "26.3");
         assert_eq!(
             summary.biomes,
             [

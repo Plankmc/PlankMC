@@ -542,8 +542,8 @@ fn every_available_rule_has_both_literals_with_its_type() {
             .len(),
         rules.len() * 2
     );
-    let bool_id = i32::try_from(parser_id("brigadier:bool").unwrap()).unwrap();
-    let int_id = i32::try_from(parser_id("brigadier:integer").unwrap()).unwrap();
+    let bool_id = i32::try_from(parser_id("minecraft:bool").unwrap()).unwrap();
+    let int_id = i32::try_from(parser_id("minecraft:integer").unwrap()).unwrap();
     for rule in rules {
         for name in [rule.name.to_owned(), format!("minecraft:{}", rule.name)] {
             let (id, node) = child(&packet, gamerule, &name);

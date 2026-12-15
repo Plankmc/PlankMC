@@ -75,24 +75,24 @@ mod tests {
         };
         assert_eq!(
             encode_packet(&animation).unwrap(),
-            [117, 0, 0, 0, 10, 0, 0, 0, 70, 0, 0, 0, 20]
+            [118, 0, 0, 0, 10, 0, 0, 0, 70, 0, 0, 0, 20]
         );
         assert_eq!(
             encode_packet(&ClearTitles { reset_times: true }).unwrap(),
-            [14, 1]
+            [15, 1]
         );
         for (packet, id) in [
             (
                 encode_packet(&SetTitleText { text: "a".into() }).unwrap(),
-                116,
+                117,
             ),
             (
                 encode_packet(&SetSubtitleText { text: "a".into() }).unwrap(),
-                114,
+                115,
             ),
             (
                 encode_packet(&SetActionBarText { text: "a".into() }).unwrap(),
-                89,
+                90,
             ),
         ] {
             // Network NBT string tag "a".
@@ -114,7 +114,7 @@ mod tests {
             port: VarInt(25565),
         };
         let bytes = encode_packet(&packet).unwrap();
-        let mut expected = vec![0x84, 0x01, 11];
+        let mut expected = vec![0x85, 0x01, 11];
         expected.extend_from_slice(b"example.org");
         expected.extend_from_slice(&[0xDD, 0xC7, 0x01]);
         assert_eq!(bytes, expected);

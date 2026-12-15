@@ -752,7 +752,7 @@ fn suggest_blocks(builder: &mut SuggestionsBuilder) {
 
 /// The names of the tags of `registry`.
 pub(super) fn tag_names(registry: &str) -> impl Iterator<Item = &'static str> + use<> {
-    plank_data::tags::NETWORK_TAGS
+    plank_data::tags::canonical_network_tags(plank_data::game_data::current())
         .iter()
         .find(|r| r.registry == registry)
         .map_or(&[][..], |r| r.tags)

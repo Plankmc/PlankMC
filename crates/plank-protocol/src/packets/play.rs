@@ -1142,7 +1142,7 @@ mod tests {
             }],
         };
         let bytes = encode_packet(&packet).unwrap();
-        let mut expected = vec![71, 0b1001, 1];
+        let mut expected = vec![72, 0b1001, 1];
         expected.extend_from_slice(GameProfile::offline("Steve").id.as_bytes());
         expected.extend_from_slice(&[5, b'S', b't', b'e', b'v', b'e', 0, 1]);
         assert_eq!(bytes, expected);
@@ -1226,7 +1226,7 @@ mod tests {
         let id = GameProfile::offline("Steve").id;
         let packet = PlayerInfoUpdate::latency([(id, 150)]);
         let bytes = encode_packet(&packet).unwrap();
-        let mut expected = vec![71, 0x10, 1];
+        let mut expected = vec![72, 0x10, 1];
         expected.extend_from_slice(id.as_bytes());
         expected.extend_from_slice(&[0x96, 0x01]);
         assert_eq!(bytes, expected);
@@ -1311,7 +1311,7 @@ mod tests {
             profile_ids: vec![id],
         })
         .unwrap();
-        let mut expected = vec![70, 1];
+        let mut expected = vec![71, 1];
         expected.extend_from_slice(id.as_bytes());
         assert_eq!(bytes, expected);
     }

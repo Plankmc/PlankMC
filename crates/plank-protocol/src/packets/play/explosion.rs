@@ -17,7 +17,7 @@ use crate::{Decode, Encode, Packet};
 /// `minecraft:sound_event` ids Plank uses for explosions.
 pub mod explosion_sound {
     /// `minecraft:entity.generic.explode`.
-    pub const GENERIC_EXPLODE: i32 = 703;
+    pub const GENERIC_EXPLODE: i32 = 501;
 }
 
 /// A particle of the block-particle list (`ExplosionParticleInfo`): its option, a size factor
@@ -128,7 +128,7 @@ mod tests {
             ParticleOptions::EXPLOSION_EMITTER,
         );
         let bytes = encode_packet(&packet).unwrap();
-        assert_eq!(bytes[0], 36);
+        assert_eq!(bytes[0], 37);
         assert_eq!(bytes[1..9], 0.5f64.to_be_bytes());
         assert_eq!(bytes[9..17], (-60.0f64).to_be_bytes());
         assert_eq!(bytes[25..29], 4.0f32.to_be_bytes());
@@ -137,9 +137,9 @@ mod tests {
         assert_eq!(bytes[33], 1);
         assert_eq!(bytes[42..50], 0.25f64.to_be_bytes());
         let mut at = 58;
-        // The centre particle (no option), then the sound holder: id + 1 = 704.
+        // The centre particle (no option), then the sound holder: id + 1 = 502.
         assert_eq!(bytes[at], 29);
-        assert_eq!(bytes[at + 1..at + 3], [0xC0, 0x05]);
+        assert_eq!(bytes[at + 1..at + 3], [0xF6, 0x03]);
         at += 3;
         // Two weighted entries: particle id, scaling, speed, weight.
         assert_eq!(bytes[at], 2);
