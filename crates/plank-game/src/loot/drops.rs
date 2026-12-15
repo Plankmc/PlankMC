@@ -107,6 +107,7 @@ fn roll(
         tool: Some(breaker.tool),
         entity_present: breaker.entity.is_some(),
         luck: 0.0,
+        maps: world.exploration_maps(),
     };
     match &table.random_sequence {
         Some(id) => generate(table, &ctx, random.sequences.get(id)),

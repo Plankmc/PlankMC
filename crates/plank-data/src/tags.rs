@@ -36,7 +36,13 @@ pub struct RegistryTags {
 #[path = "generated/tags.rs"]
 mod generated;
 
-pub use generated::NETWORK_TAGS;
+pub use generated::{NETWORK_TAGS, STRUCTURE_TAGS};
+
+/// Looks up a structure tag (`STRUCTURE_TAGS`), e.g. `minecraft:on_treasure_maps`: the
+/// exploration-map destinations. Structure tags are not sent to clients.
+pub fn structure_tag(tag: &str) -> Option<&'static Tag> {
+    STRUCTURE_TAGS.iter().find(|known| known.name == tag)
+}
 
 /// Looks up a tag of a registry, e.g. `registry_tag("minecraft:block", "minecraft:leaves")`.
 /// Names are full identifiers without `#`. Only tags sent to clients exist here.

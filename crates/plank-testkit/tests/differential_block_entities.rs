@@ -1293,6 +1293,11 @@ async fn trial_omen_script(server: &TickServer) -> Result<Report> {
                 ),
             ),
             "tp Alpha 2.5 -60 3.5 0 0".to_owned(),
+            // The spawner only detects players when it may spawn: the lab turns the mob
+            // spawn rules off, and a peaceful level skips the check too (the omen case).
+            "gamemode survival Alpha".to_owned(),
+            "gamerule spawn_mobs true".to_owned(),
+            "difficulty normal".to_owned(),
         ],
     )
     .await?;
@@ -1313,13 +1318,15 @@ async fn trial_omen_script(server: &TickServer) -> Result<Report> {
     s.put("wave: detected players", detected.to_string());
     s.put("wave: tracked mobs", tracked.to_string());
     // The scene must reach the active wave on both servers, or the saved NBT comparison
-    // below would pass while nothing happened.
+    // below would pass while nothing happened (the audit's per-server assertions too).
     anyhow::ensure!(detected > 0, "the trial spawner never detected the player");
     anyhow::ensure!(tracked > 0, "the trial spawner never spawned a mob");
-    s.put(
-        "saved trial spawner state",
-        saved_block_state(&records, OMEN_SPAWNER),
+    let state = saved_block_state(&records, OMEN_SPAWNER);
+    anyhow::ensure!(
+        state.contains("ominous=true"),
+        "the trial spawner did not turn ominous: {state}"
     );
+    s.put("saved trial spawner state", state);
     for (row, value) in block_entity_rows(
         &records,
         "saved trial spawner",
@@ -1341,7 +1348,6 @@ fn mask_trial_uuids(text: &str) -> String {
             text.replace_range(after..after + end + 3, "<uuids>");
         }
     }
-    text
 }
 
 // ---------------------------------------------------------------------------------------------
