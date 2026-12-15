@@ -1201,10 +1201,12 @@ async fn trial_omen_script(server: &TickServer) -> Result<Report> {
         s.step(&format!("t={i}")).await?;
     }
     let records = s.saved(&[chunk_of(OMEN_SPAWNER)]).await?;
-    s.put(
-        "saved trial spawner state",
-        saved_block_state(&records, OMEN_SPAWNER),
+    let state = saved_block_state(&records, OMEN_SPAWNER);
+    anyhow::ensure!(
+        state.contains("ominous=true"),
+        "the trial spawner did not turn ominous: {state}"
     );
+    s.put("saved trial spawner state", state);
     for (row, value) in block_entity_rows(
         &records,
         "saved trial spawner",
