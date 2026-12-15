@@ -427,6 +427,27 @@ fn m11b_trial_spawner_full_wave_rewards_and_cooldown() {
 }
 
 #[test]
+fn m11b_trial_spawner_spawn_sight_uses_visual_shapes() {
+    // The spawn is at x 2.5; a glass block at x 1 stands between it and the spawner's
+    // centre. Glass has a full collision shape but an empty visual shape, so the spawn
+    // succeeds; stone fails the sight and no mob appears.
+    let config = Compound::new().with("normal_config", small_config());
+    let mut world = world_with(TrialState::WaitingForPlayers, false, config.clone());
+    assert_eq!(tick_at(&mut world, SCAN), TrialState::Active);
+    let glass = plank_data::blocks::default_state("minecraft:glass").unwrap();
+    world.put(BlockPos::new(1, 64, 0), glass);
+    assert_eq!(tick_at(&mut world, SCAN + 40), TrialState::Active);
+    assert_eq!(mob_ids(&world).len(), 1);
+
+    let mut world = world_with(TrialState::WaitingForPlayers, false, config);
+    assert_eq!(tick_at(&mut world, SCAN), TrialState::Active);
+    let stone = plank_data::blocks::default_state("minecraft:stone").unwrap();
+    world.put(BlockPos::new(1, 64, 0), stone);
+    assert_eq!(tick_at(&mut world, SCAN + 40), TrialState::Active);
+    assert!(mob_ids(&world).is_empty());
+}
+
+#[test]
 fn m11b_trial_spawner_untracks_mobs_beyond_47_blocks() {
     let mut world = world_with(
         TrialState::Active,

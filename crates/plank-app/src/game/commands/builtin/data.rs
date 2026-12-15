@@ -696,6 +696,7 @@ fn player_data(
         .living_save_raw()
         .map_or_default(std::sync::Arc::unwrap_or_clone);
     data.remove("id");
+    player.write_sleeping(&mut data);
     let pos = player.pos();
     data.insert(
         "Pos",

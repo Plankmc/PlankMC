@@ -1269,6 +1269,23 @@ fn sleeping_in_a_bed_skips_the_night_and_wakes_everyone() {
         state.level_blocks().state(head_pos),
         "occupied"
     ));
+    // A save while sleeping writes the bed (SleepingX/Y/Z); the counter is not saved.
+    let raw = state
+        .players
+        .get(&1)
+        .unwrap()
+        .save_request(None)
+        .unwrap()
+        .raw
+        .unwrap();
+    assert_eq!(
+        (
+            raw.int("SleepingX"),
+            raw.int("SleepingY"),
+            raw.int("SleepingZ")
+        ),
+        (Some(head_pos.x), Some(head_pos.y), Some(head_pos.z))
+    );
 
     // 100 sleeping ticks make the player deep asleep; the next tick's level check skips the
     // night and wakes it.
@@ -1309,6 +1326,23 @@ fn sleeping_in_a_bed_skips_the_night_and_wakes_everyone() {
         state.level_blocks().state(head_pos),
         "occupied"
     ));
+    // Awake: the next save drops the sleeping keys.
+    let raw = state
+        .players
+        .get(&1)
+        .unwrap()
+        .save_request(None)
+        .unwrap()
+        .raw
+        .unwrap();
+    assert_eq!(
+        (
+            raw.int("SleepingX"),
+            raw.int("SleepingY"),
+            raw.int("SleepingZ")
+        ),
+        (None, None, None)
+    );
     // The weather cycle restarted: the rain flags and timers are cleared.
     let weather = state.world.level_state.weather().snapshot();
     assert!(!weather.raining, "{weather:?}");
@@ -1387,4 +1421,30 @@ fn sleeping_in_a_bed_skips_the_night_and_wakes_everyone() {
     assert!(state.players.get(&1).unwrap().sleeping().is_none());
     // Four sleeps started: the statistic counted each one.
     assert_eq!(state.players.get(&1).unwrap().stats().get(&sleep_stat), 4);
+}
+
+/// A sleeping player's stored document puts them back in the bed on join: the sleeping
+/// position is restored with a zero timer and counter, and the pose is the sleeping one
+/// (`Player.readAdditionalSaveData`; the sleep counter is not saved).
+#[test]
+fn a_sleeping_player_reloads_in_their_bed() {
+    let (mut state, storage, rx) = state(2);
+    let mut raw = plank_nbt::Compound::new();
+    raw.insert("SleepingX", 10);
+    raw.insert("SleepingY", 64);
+    raw.insert("SleepingZ", -5);
+    storage.script_player(
+        uuid_of("Alex"),
+        PlayerLoadResult::Loaded(Box::new(plank_ports::PlayerData {
+            stored: stored_player(),
+            raw: Arc::new(raw),
+        })),
+    );
+    join(&mut state, &storage, &rx, 1, "Alex");
+    let player = state.players.get(&1).unwrap();
+    let sleep = player.sleeping().unwrap();
+    assert_eq!(sleep.pos, BlockPos::new(10, 64, -5));
+    assert_eq!(sleep.timer, 0);
+    assert_eq!(player.sleep_counter(), 0);
+    assert_eq!(format!("{:?}", player.pose()), "Sleeping");
 }
