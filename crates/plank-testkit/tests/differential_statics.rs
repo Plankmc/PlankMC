@@ -197,11 +197,15 @@ fn painting_variant() {
                 // The drawn variant among equals is masked; the shape of the trace is not.
                 lab.section(label, from, Style::QUIET, &|l| {
                     let l = line(l)?;
-                    Some(if l.starts_with("entity_data ") {
-                        mask(&l, "[", "]")
+                    // The variant's metadata is the only entity_data here and its value is
+                    // random per server: whether it equals the default (and so is sent or
+                    // skipped, vanilla's getNonDefaultValues) is random too. The spawn, the
+                    // block updates and the ack still prove the placement.
+                    if l.starts_with("entity_data ") {
+                        None
                     } else {
-                        l
-                    })
+                        Some(l)
+                    }
                 });
                 lab.require_lines(from, label, |l| {
                     l.starts_with("add_entity") && l.contains("painting")
