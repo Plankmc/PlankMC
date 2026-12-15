@@ -414,12 +414,20 @@ impl ServerState {
         let mut source = plank_game::living::damage::DamageSource::of("minecraft:player_attack");
         source.direct = Some(EntityRef::Player(player));
         source.causing = Some(EntityRef::Player(player));
+        // A framed map whose item the hit knocks out (or whose frame it breaks) drops its
+        // marker from the map's saved data.
+        let framed = self.frame_map_id(id);
         let facts = self.player_facts();
         let hurt = {
             let mut world = self.level_blocks().with_players(facts);
             static_entity::hurt(&mut world, id, &source)
         };
         self.drain_entity_events();
+        if let Some((map_id, pos)) = framed
+            && self.frame_map_id(id).is_none_or(|(now, _)| now != map_id)
+        {
+            self.map_removed_from_frame(map_id, pos, id);
+        }
         hurt
     }
 

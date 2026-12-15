@@ -4,9 +4,10 @@
 //! unbreakable blocks (hardness −1). The player's speed (`Player.getDestroySpeed`) starts
 //! from the held item's `tool` component (the first rule with a speed whose blocks contain the
 //! state, else the default mining speed; 1 without the component); above 1 it gains the
-//! `mining_efficiency` attribute; then `block_break_speed` multiplies it,
-//! `submerged_mining_speed` too when the eyes are in water, and it is divided by 5 off the
-//! ground. Status effects (Haste, Mining Fatigue, Conduit Power) do not exist yet.
+//! `mining_efficiency` attribute; the effect factor multiplies it (Haste, Conduit Power and
+//! Mining Fatigue: [`crate::living::effects::behaviour::dig_speed_multiplier`]); then
+//! `block_break_speed` multiplies it, `submerged_mining_speed` too when the eyes are in
+//! water, and it is divided by 5 off the ground.
 
 use plank_data::tags::registry_tag;
 use plank_items::components::tool::Tool;
@@ -61,6 +62,9 @@ pub struct DigConditions {
     pub eyes_in_water: bool,
     /// `onGround()`.
     pub on_ground: bool,
+    /// The effect factor of the player's active effects
+    /// ([`crate::living::effects::behaviour::dig_speed_multiplier`]; 1 without any).
+    pub effect_factor: f32,
 }
 
 impl Default for DigConditions {
@@ -69,6 +73,7 @@ impl Default for DigConditions {
             attributes: MiningAttributes::default(),
             eyes_in_water: false,
             on_ground: true,
+            effect_factor: 1.0,
         }
     }
 }
@@ -134,6 +139,7 @@ pub fn player_destroy_speed(stack: &ItemStack, state: u16, conditions: &DigCondi
     if speed > 1.0 {
         speed += conditions.attributes.mining_efficiency;
     }
+    speed *= conditions.effect_factor;
     speed *= conditions.attributes.block_break_speed;
     if conditions.eyes_in_water {
         speed *= conditions.attributes.submerged_mining_speed;
@@ -193,6 +199,30 @@ mod tests {
 
     fn assert_close(a: f32, b: f32) {
         assert!((a - b).abs() < 1e-6, "{a} != {b}");
+    }
+
+    /// The effect factor (Haste, Conduit Power, Mining Fatigue) multiplies the speed like
+    /// vanilla's `Player.getDestroySpeed`.
+    #[test]
+    fn status_effects_scale_the_destroy_speed() {
+        let stone = state("minecraft:stone");
+        let hand = ItemStack::EMPTY;
+        let base = DigConditions::default();
+        let base_progress = destroy_progress(&hand, stone, &base);
+        for (factor, label) in [(1.4, "haste"), (0.3, "mining fatigue")] {
+            let conditions = DigConditions {
+                effect_factor: factor,
+                ..base
+            };
+            let progress = destroy_progress(&hand, stone, &conditions);
+            assert_close(progress, base_progress * factor);
+            assert_eq!(
+                ticks(progress) < ticks(base_progress),
+                factor > 1.0,
+                "{label} should break {}",
+                if factor > 1.0 { "sooner" } else { "later" }
+            );
+        }
     }
 
     #[test]

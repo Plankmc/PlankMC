@@ -236,6 +236,12 @@ fn armor_stand() {
             let from = lab.s.records().len();
             interact_at(lab, "put a helmet", &stand, [0.0, 1.7, 0.0]).await?;
             interact_at(lab, "take it back", &stand, [0.0, 1.7, 0.0]).await?;
+            // An operator's data merge changes the pose; viewers get the new value.
+            lab.cmd(
+                "data merge entity @e[type=armor_stand,tag=s,limit=1] {Pose:{Head:[10f,20f,30f]}}",
+            )
+            .await?;
+            lab.steps("pose", 2).await?;
             hit(lab, "first hit wobbles", &stand).await?;
             lab.steps("window", 2).await?;
             hit(lab, "second hit breaks", &stand).await?;
