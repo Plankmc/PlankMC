@@ -96,7 +96,7 @@ The audit read the code and the tests, and ran the focused unit tests it added.
 | Rewards and per-player ejection | Implemented | `trial_spawner.rs::tick_ejecting` (one reward per detected player, the weighted table drawn once, the loot sequence) and the detected-player list | Which player gets which reward, the ejected items | S |
 | Spawn placement and line of sight | Partial | `trial_spawner.rs::spawn_mob` uses collision shapes for the sight where vanilla uses visual shapes (glass blocks it) | A spawn behind glass | M |
 | Equipment tables | Missing | `TrialConfig` keeps the equipment table but does not apply it to spawned mobs | A spawned mob's equipment | M |
-| Saved defaults | Partial | An explicitly given default (for example `required_player_range:14`) stays in the block entity's raw NBT from `/setblock` until the spawner re-encodes; the differential masks it (`differential_spawning::trial_body` non-strict) | The saved compound after `/setblock` with explicit defaults | S |
+| Saved defaults | Implemented | The codec round trip omits default-valued fields; the strict Docker test `differential_spawning::trial_spawner_saved_defaults` compares the saved compound with Paper's (it passes) | The saved compound after `/setblock` with explicit defaults | S |
 | Ominous spawners and omens | Missing | No omen effect exists; a saved ominous block runs the ominous config but nothing turns it ominous in play; ominous item spawners are not dispensed | A trial spawner turned ominous by a bad omen and its ominous wave | L |
 | Display entity constructor draws | Missing | The next-spawn display entity does not draw its constructor random values from the level random (a parity detail of random consumption) | The level random's draw sequence | S |
 
