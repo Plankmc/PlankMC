@@ -1483,3 +1483,155 @@ Paper / Plank ratios inside a block, median [minâ€“max]:
   exploration and load runs is the image default.
 - Plank's pregeneration CPU is reconstructed from the job's CPU sampler between its
   `Pregenerating` and `Time elapsed` log lines; Paper's is read from the server process.
+
+## 2026-12-15 - Chunk CPU sampling profile
+
+Code under test: `perf/profile` at `5f88a89a` (the `integ/perf` tree), seed 1234567,
+structures on, fresh normal worlds. Machine: a 6-vCPU Linux VM (AMD EPYC 9J14, 3 cores
+with 2 SMT threads each), one job at a time, the server pinned to all 6 CPUs.
+
+Method and its limits:
+- `perf` is not available in the measurement VM (no perf binary, unprivileged runner,
+  `perf_event_paranoid=4`, no root and no package install), so this profile uses a
+  benchmark-only in-process sampling profiler instead: pprof-rs at 199 Hz of process CPU
+  time (`SIGPROF`/`ITIMER_PROF`), unwinding through frame pointers, behind a `profiler`
+  feature of `plank-server`. `SIGUSR1` starts it and `SIGUSR2` writes the report, so each
+  window brackets exactly one workload. The feature, the workers knob and the patch are
+  never committed; the shipped binary has neither.
+- Cells: startup pregeneration of radius 32 (4,225 chunks via `plank-pregen-radius`) with
+  1 and 4 generation workers (`PLANK_BENCH_GEN_WORKERS`, benchmark-only), and a cold
+  client join at view distance 32 (the client received 3,725 chunks). Every cell is a
+  fresh world; the view client ran on the same VM.
+- The sampler gives 19.3k-21.3k samples per window (about 195 per CPU second, 97 % of the
+  nominal rate), so shares down to about 0.5 % are meaningful. Small functions are split
+  by monomorphization and inlining, and self time has the usual skid of an interrupt
+  sampler; the shares are still the first measurement here without guard overhead.
+- Stage rows are a partition: each sample counts once, for the innermost frame whose
+  crate, module or function name matches the stage. Generic helpers go to the nearest
+  named ancestor, so section and palette work sits under block writes even when a light
+  pass caused it. The raw folded stacks, line-level leaf files and per-thread counts are
+  kept outside the repo.
+
+| Cell | Chunks | Wall | Server CPU | CPU per chunk | Samples |
+|---|---|---|---|---|---|
+| pregen r32, 1 worker | 4,225 | 95.1 s | 98.3 s | 23.3 ms | 19,272 |
+| pregen r32, 4 workers | 4,225 | 30.7 s | 109.8 s | 26.0 ms | 21,304 |
+| cold view r32, 1 worker | 3,725 | 87.6 s | 101.1 s | 27.1 ms | 19,527 |
+
+Thread split of the samples: pregen 1 worker 97.3 % in the single pregen thread and 2.7 %
+chunk IO; pregen 4 workers 30.4 / 29.0 / 21.1 / 17.6 % over the four pregen threads and
+1.9 % chunk IO; the view 92.1 % generation worker, 4.3 % server thread, 2.7 % chunk IO and
+1.0 % network IO.
+
+Stage shares, pregen 1 worker / pregen 4 workers / cold view:
+
+| Stage | w1 | w4 | view |
+|---|---|---|---|
+| Column fill, block writes (sections, palette, bit storage) | 24.4 % | 27.0 % | 27.3 % |
+| Biome fill (multi-noise search, climate distance, biome zoom) | 11.9 % | 14.6 % | 11.1 % |
+| Aquifer | 10.7 % | 12.7 % | 11.2 % |
+| Features/decoration | 10.8 % | 8.6 % | 6.5 % |
+| Surface rules | 8.8 % | 8.8 % | 7.9 % |
+| Noise volumes | 9.1 % | 6.8 % | 9.6 % |
+| Rest of the density graph (sampler, interpolation, squeeze, cache) | 7.4 % | 5.8 % | 7.7 % |
+| Allocation/free | 3.6 % | 2.2 % | 2.9 % |
+| Structure starts/references | 2.9 % | 3.4 % | 3.9 % |
+| Other worldgen | 2.3 % | 3.7 % | 2.2 % |
+| Light engine | 2.0 % | 2.0 % | 0.5 % |
+| Serialization/compression/region IO | 1.8 % | 1.3 % | 2.7 % |
+| Interpolation | 1.8 % | 1.2 % | 1.8 % |
+| Carvers | 1.0 % | 1.0 % | 1.7 % |
+| Storage/other | 0.9 % | 0.3 % | 1.1 % |
+| Locks/waits/idle | 0.4 % | 0.3 % | 0.3 % |
+| Heightmaps | 0.4 % | 0.5 % | 0.2 % |
+| Network encode | 0.0 % | 0.0 % | 0.1 % |
+| Chunk pipeline/dispatch | 0.0 % | 0.0 % | 1.3 % |
+
+Top 25 functions by self time, pregen r32, 1 worker:
+
+| Share | Function |
+|---|---|
+| 5.7 % | `NoiseAquifer::substance` |
+| 4.3 % | `i64::wrapping_add` |
+| 4.1 % | `core::ptr::copy_nonoverlapping::<u8>` |
+| 3.7 % | `SurfaceGenerator::evaluate_ore_vein` |
+| 2.6 % | `SurfaceGenerator::apply_with` |
+| 2.5 % | `Sampler::volume` |
+| 2.4 % | `Result<u16, TryFromIntError>::unwrap_or_default` |
+| 2.2 % | `BitStorage::locate` |
+| 2.2 % | `RangeInclusive<i32>::is_empty` |
+| 2.2 % | `f64::from(i32)` |
+| 2.1 % | `SurfaceGenerator::block_biome` |
+| 1.9 % | `core::intrinsics::rotate_left::<u64>` |
+| 1.9 % | `Sampler::value` |
+| 1.8 % | `GradientNoise::add_to_volume_with` |
+| 1.7 % | `noise::lerp` |
+| 1.7 % | `sampler::interpolate_blocks` |
+| 1.7 % | `u32::is_power_of_two` |
+| 1.6 % | `Beardifier::sample_unchecked` |
+| 1.6 % | `Section::set_block` |
+| 1.6 % | `climate::parameter_distance` (closure) |
+| 1.5 % | `<[u8]>::eq` |
+| 1.5 % | `PalettedContainer::get` |
+| 1.5 % | `Parameter::distance` |
+| 1.4 % | `SurfaceGenerator::evaluate_condition` |
+| 1.4 % | `f64::sin` |
+
+The 4-worker and view cells reorder these but not the story: `NoiseAquifer::substance` is
+first in all three (5.6-6.2 %), `SurfaceGenerator` and `PalettedContainer`/`BitStorage`
+next, and the view adds `ColumnZoom::cell`, `rotate_left::<usize>`, `noise::lerp` and
+`block_index`/`has_fluid` from the server-side send path.
+
+Density graph nodes by inclusive share, pregen 1 worker (the rows overlap: these are
+inclusive shares, not a partition):
+
+| Node | Share |
+|---|---|
+| `NoiseGenerator::fill` (noise octaves) | 28.5 % |
+| `NoiseGenerator::fill_with` | 16.4 % |
+| `Sampler::volume` | 15.9 % |
+| `ChunkNoise::sample_volume` | 15.2 % |
+| `Sampler::volume` zip branch (closure 4) | 12.4 % |
+| `ChunkNoise::compute_substance` | 11.5 % |
+| `NoiseAquifer::substance` | 11.5 % |
+| `Sampler::volume` zip branch (closure 12) | 8.1 % |
+| `sampler::interpolate_blocks` / `interpolate_volume` | 7.3 % |
+| `Sampler::volume` map branch (closure 9) | 7.0 % |
+| `SamplerContext::volume_cached` | 5.7 % |
+| `sampler::map::<squeeze>` | 5.6 % |
+| Aquifer `HashMap::get` | 5.0 % |
+| `NoiseAquifer::location` | 4.4 % |
+| `sampler::naive_volume` | 4.0 % |
+| `Sampler::value` | 3.5 % |
+
+What it says:
+- Terrain is 71 % of pregeneration CPU (`build_terrain_chunk` inclusive; 79 % with 4
+  workers, 77 % in the view) and the rest of the chunk pipeline - decoration, surface,
+  light, save - about 23 %. The density graph is not the whole cost: block writes,
+  aquifer, biome search, surface rules and features are as large together.
+- The largest stage in every cell is writing blocks into sections (24-27 %: palette and
+  bit-storage get/set, `Section::set_block`), ahead of the density graph and noise
+  (13-17 % together), the aquifer (11-13 %) and the biome/climate search (11-15 %).
+- The phase-2 ideas this profile supports, in priority order (the ceiling is the share of
+  CPU the idea could remove if it removed the whole stage):
+  1. Section write path (ceiling 24-27 %): bulk fills and a direct palette/bit-storage
+     fast path for terrain and decoration writes.
+  2. Density graph and noise (ceiling about 16-17 %): column plans that replicate
+     Y-invariant subgraphs (A1), cross-chunk corner sharing (B5), SIMD over X/Z lanes
+     (B4); the per-Y Perlin reuse is already merged.
+  3. Aquifer (ceiling 11-13 %): the anchor cache keyed by coordinate parity (A4) and
+     bound-driven short-circuit (B2); `substance` is 11.5 % of CPU on its own and most
+     of it is `location` plus the aquifer HashMap.
+  4. Biome/climate search (ceiling 11-15 %): last-hit cache plus a coarse climate grid
+     (B7).
+  5. Surface rules (ceiling 8-9 %): the ore-vein and condition evaluation is the biggest
+     single function group after the aquifer.
+  6. Features/decoration (ceiling 6.5-10.8 %) and structure starts (3-4 %): per-chunk
+     structure-start caching (B7).
+- Low ceilings, not worth phase-2 work now: allocation and buffer reuse at 2-4 %
+  (consistent with the earlier dropped temporary-density-storage experiment), light
+  0.5-2 % (B6), compression and region IO 1-2 % (B9), network encode 0.1 %, carvers
+  1-2 %, heightmaps under 0.5 %, and locks/waits under 0.5 % - workers are not stalling.
+- Four workers cut wall time 3.1x for 12 % more CPU per chunk (SMT contention, the same
+  direction as the earlier 22 % terrain figure), and the four pregen threads are uneven
+  (30/29/21/18 %), so the 4-worker tail is a scheduling effect, not a stage.
