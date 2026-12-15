@@ -160,6 +160,29 @@ pub fn zoomed_cell(seed: i64, x: i32, y: i32, z: i32) -> (i32, i32, i32) {
     pick_cell(parent, fract, |cell| cell_fiddles(seed, cell))
 }
 
+/// One cached cell-Y row of a [`ColumnZoom`]: for the four cells (x then z, parent or
+/// parent + 1) the parts of the fiddled distance that do not depend on the block Y.
+#[derive(Debug, Clone, Copy)]
+struct ZoomRow {
+    /// The cell Y this row holds (`i32::MIN`: empty).
+    cell_y: i32,
+    /// `square(dx + fiddle_x)`, the last term of the fiddled distance.
+    x2: [f64; 4],
+    /// `square(dz + fiddle_z)`, the first term of the fiddled distance.
+    z2: [f64; 4],
+    /// `fiddle_y`, the middle term's input.
+    fiddle_y: [f64; 4],
+}
+
+impl ZoomRow {
+    const EMPTY: Self = Self {
+        cell_y: i32::MIN,
+        x2: [0.0; 4],
+        z2: [0.0; 4],
+        fiddle_y: [0.0; 4],
+    };
+}
+
 /// [`zoomed_cell`] for many blocks of one block column: each cell's fiddles are hashed once
 /// and reused by every block of the column that reads that cell. Gives exactly the cells
 /// [`zoomed_cell`] gives.
@@ -168,10 +191,12 @@ pub struct ColumnZoom {
     seed: i64,
     x: i32,
     z: i32,
-    /// The fiddles of the four cells (x then z, parent or parent + 1) of a cell Y, in the slot
-    /// `cell_y & 31`, tagged with that cell Y (`i32::MIN`: empty). Reading a column up or down
-    /// needs two neighbouring rows at a time.
-    rows: [(i32, [[f64; 3]; 4]); 32],
+    /// The offset of the block inside its parent cell on X and Z, fixed for the column.
+    fract_x: f64,
+    fract_z: f64,
+    /// The rows of the four cells of a cell Y, in the slot `cell_y & 31`, tagged with that
+    /// cell Y. Reading a column up or down needs two neighbouring rows at a time.
+    rows: [ZoomRow; 32],
 }
 
 impl ColumnZoom {
@@ -181,35 +206,89 @@ impl ColumnZoom {
             seed,
             x,
             z,
-            rows: [(i32::MIN, [[0.0; 3]; 4]); 32],
+            fract_x: column_fract(x),
+            fract_z: column_fract(z),
+            rows: [ZoomRow::EMPTY; 32],
         }
+    }
+
+    /// The row of cell Y `cell_y`, hashed and cached if it is not already there.
+    fn row(&mut self, cell_y: i32) -> ZoomRow {
+        // The slot is the low five bits of the cell Y.
+        #[allow(clippy::cast_sign_loss)]
+        let slot = &mut self.rows[(cell_y & 31) as usize];
+        if slot.cell_y != cell_y {
+            let parent_x = self.x.wrapping_sub(2) >> 2;
+            let parent_z = self.z.wrapping_sub(2) >> 2;
+            slot.cell_y = cell_y;
+            for (index, (x, z)) in [(0, 0), (0, 1), (1, 0), (1, 1)].into_iter().enumerate() {
+                let [fiddle_x, fiddle_y, fiddle_z] =
+                    cell_fiddles(self.seed, (parent_x + x, cell_y, parent_z + z));
+                // The same expressions, in the same order, as `fiddled_distance`:
+                // square(dz + fiddle_z) + square(dy + fiddle_y) + square(dx + fiddle_x).
+                let dx = if x == 0 {
+                    self.fract_x
+                } else {
+                    self.fract_x - 1.0
+                };
+                let dz = if z == 0 {
+                    self.fract_z
+                } else {
+                    self.fract_z - 1.0
+                };
+                slot.x2[index] = (dx + fiddle_x) * (dx + fiddle_x);
+                slot.z2[index] = (dz + fiddle_z) * (dz + fiddle_z);
+                slot.fiddle_y[index] = fiddle_y;
+            }
+        }
+        *slot
     }
 
     /// The quart cell the block at `y` of the column reads ([`zoomed_cell`]).
     pub fn cell(&mut self, y: i32) -> (i32, i32, i32) {
-        let (parent, fract) = parent_and_fract(self.x, y, self.z);
-        let (parent_x, _, parent_z) = parent;
-        let seed = self.seed;
-        let rows = &mut self.rows;
-        pick_cell(parent, fract, |(cell_x, cell_y, cell_z)| {
-            // The slot is the low five bits of the cell Y.
-            #[allow(clippy::cast_sign_loss)]
-            let slot = &mut rows[(cell_y & 31) as usize];
-            if slot.0 != cell_y {
-                *slot = (
-                    cell_y,
-                    [
-                        cell_fiddles(seed, (parent_x, cell_y, parent_z)),
-                        cell_fiddles(seed, (parent_x, cell_y, parent_z + 1)),
-                        cell_fiddles(seed, (parent_x + 1, cell_y, parent_z)),
-                        cell_fiddles(seed, (parent_x + 1, cell_y, parent_z + 1)),
-                    ],
-                );
+        let parent_y = y.wrapping_sub(2) >> 2;
+        let fract_y = column_fract(y);
+        let low = self.row(parent_y);
+        let high = self.row(parent_y + 1);
+        let mut best = 0;
+        let mut best_distance = f64::INFINITY;
+        for corner in 0..8 {
+            let (x_even, y_even, z_even) = (corner & 4 == 0, corner & 2 == 0, corner & 1 == 0);
+            let row = if y_even { low } else { high };
+            let index = usize::from(!x_even) * 2 + usize::from(!z_even);
+            let dy = if y_even { fract_y } else { fract_y - 1.0 };
+            let y2 = (dy + row.fiddle_y[index]) * (dy + row.fiddle_y[index]);
+            let distance = row.z2[index] + y2 + row.x2[index];
+            if best_distance > distance {
+                best = corner;
+                best_distance = distance;
             }
-            let index = usize::from(cell_x != parent_x) * 2 + usize::from(cell_z != parent_z);
-            slot.1[index]
-        })
+        }
+        let parent_x = self.x.wrapping_sub(2) >> 2;
+        let parent_z = self.z.wrapping_sub(2) >> 2;
+        (
+            if best & 4 == 0 {
+                parent_x
+            } else {
+                parent_x + 1
+            },
+            if best & 2 == 0 {
+                parent_y
+            } else {
+                parent_y + 1
+            },
+            if best & 1 == 0 {
+                parent_z
+            } else {
+                parent_z + 1
+            },
+        )
     }
+}
+
+/// `fract` of [`parent_and_fract`] for one fixed axis.
+fn column_fract(value: i32) -> f64 {
+    f64::from(value.wrapping_sub(2) & 3) / 4.0
 }
 
 /// `BiomeManager.getBiome(pos)`: the biome at a block position, the noise biome of the cell
