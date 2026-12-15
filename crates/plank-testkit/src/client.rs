@@ -593,6 +593,9 @@ const TELEPORT_CONFIRM_DELAY: Duration = Duration::from_millis(100);
 impl TestClient {
     /// Connects to `addr`.
     pub async fn connect(addr: SocketAddr) -> Result<Self> {
+        // Stack components in session packets need the component length measure to decode
+        // before they can be translated to the canonical wire.
+        crate::stacks::install();
         let stream = tokio::time::timeout(TIMEOUT, TcpStream::connect(addr))
             .await
             .context("connect timed out")??;
@@ -681,14 +684,23 @@ impl TestClient {
                     let name = version_ids::table("26.3", "play", "clientbound")
                         .and_then(|table| table.name_of(id))
                         .unwrap_or("unknown");
-                    let translated = self
-                        .adapter
-                        .clientbound_from_session(State::Play, &packet)
-                        .with_context(|| {
-                            format!("translating clientbound play {name} (id {id})")
-                        })?;
-                    let (_, canonical_body) = split_packet_id(&translated)?;
-                    return Ok((id, canonical_body.to_vec()));
+                    match self.adapter.clientbound_from_session(State::Play, &packet) {
+                        Ok(translated) => {
+                            let (_, canonical_body) = split_packet_id(&translated)?;
+                            return Ok((id, canonical_body.to_vec()));
+                        }
+                        Err(error) => {
+                            // A packet family outside the modelled set (for example a particle
+                            // option Plank does not model) stays in its session bytes for the
+                            // trace; tests that inspect it decode it themselves.
+                            tracing::debug!(
+                                %error,
+                                name,
+                                id,
+                                "clientbound play packet kept in session bytes"
+                            );
+                        }
+                    }
                 }
                 return Ok((id, body.to_vec()));
             }

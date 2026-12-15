@@ -55,6 +55,8 @@ pub mod particle_type {
     pub const ITEM_SLIME: i32 = 63;
     /// `minecraft:item_cobweb` (no option): weaving.
     pub const ITEM_COBWEB: i32 = 64;
+    /// `minecraft:note` (no option): a jukebox's note.
+    pub const NOTE: i32 = 68;
     /// `minecraft:poof` (no option).
     pub const POOF: i32 = 69;
     /// `minecraft:smoke` (no option).
@@ -69,7 +71,7 @@ pub mod particle_type {
     pub const TRIAL_OMEN: i32 = 124;
 
     /// The option-less (`SimpleParticleType`) ids above.
-    pub const SIMPLE: [i32; 20] = [
+    pub const SIMPLE: [i32; 21] = [
         BUBBLE,
         FISHING,
         SPLASH,
@@ -85,6 +87,7 @@ pub mod particle_type {
         INFESTED,
         ITEM_SLIME,
         ITEM_COBWEB,
+        NOTE,
         POOF,
         SMOKE,
         SWEEP_ATTACK,
@@ -228,26 +231,46 @@ fn is_simple(id: i32) -> bool {
     particle_type::SIMPLE.contains(&id)
 }
 
+/// Writes a particle type id, translated to the wire version when a payload is being encoded
+/// for a session of another version.
+fn encode_particle_type(id: i32, out: &mut Vec<u8>) -> Result<(), EncodeError> {
+    let id = match crate::types::packet_encode_version() {
+        Some(to) if to != plank_data::translation::canonical_version() => {
+            plank_data::translation::map_id(
+                "minecraft:particle_type",
+                id,
+                plank_data::translation::canonical_version(),
+                to,
+            )
+            .ok_or(EncodeError::InvalidValue(
+                "particle type has no wire id in this version",
+            ))?
+        }
+        _ => id,
+    };
+    VarInt(id).encode(out)
+}
+
 impl Encode for ParticleOptions {
     fn encode(&self, out: &mut Vec<u8>) -> Result<(), EncodeError> {
         match self {
             Self::Trail(trail) => {
-                VarInt(particle_type::TRAIL).encode(out)?;
+                encode_particle_type(particle_type::TRAIL, out)?;
                 trail.encode(out)
             }
             Self::Vibration(vibration) => {
-                VarInt(particle_type::VIBRATION).encode(out)?;
+                encode_particle_type(particle_type::VIBRATION, out)?;
                 vibration.encode(out)
             }
             Self::EntityEffect(argb) => {
-                VarInt(particle_type::ENTITY_EFFECT).encode(out)?;
+                encode_particle_type(particle_type::ENTITY_EFFECT, out)?;
                 argb.cast_signed().encode(out)
             }
             Self::Block(state) => {
-                VarInt(particle_type::BLOCK).encode(out)?;
+                encode_particle_type(particle_type::BLOCK, out)?;
                 state.encode(out)
             }
-            Self::Simple(id) if is_simple(*id) => VarInt(*id).encode(out),
+            Self::Simple(id) if is_simple(*id) => encode_particle_type(*id, out),
             Self::Simple(_) => Err(EncodeError::InvalidValue(
                 "particle type without an option that Plank does not model",
             )),
@@ -257,7 +280,23 @@ impl Encode for ParticleOptions {
 
 impl Decode for ParticleOptions {
     fn decode(input: &mut &[u8]) -> Result<Self, DecodeError> {
-        match VarInt::decode(input)?.0 {
+        let raw = VarInt::decode(input)?.0;
+        // The particle type registry ids shift between versions; the option shape belongs to
+        // the canonical type.
+        let id = match crate::types::stack_decode_version() {
+            Some(from) => plank_data::translation::map_id(
+                "minecraft:particle_type",
+                raw,
+                from,
+                plank_data::translation::canonical_version(),
+            )
+            .ok_or(DecodeError::InvalidValue {
+                what: "particle type (not modelled)",
+                value: raw.into(),
+            })?,
+            None => raw,
+        };
+        match id {
             particle_type::TRAIL => Ok(Self::Trail(TrailParticle::decode(input)?)),
             particle_type::VIBRATION => Ok(Self::Vibration(VibrationParticle::decode(input)?)),
             particle_type::ENTITY_EFFECT => {

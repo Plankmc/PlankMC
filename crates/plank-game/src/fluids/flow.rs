@@ -168,14 +168,7 @@ pub fn tick(world: &mut dyn BlockWorld, pos: BlockPos, state: u16, fluid: u32) {
             // The write's `onPlace` schedules first; for lava it wins over the ×4 delay below,
             // which the per-position dedupe then drops (SP1).
             world.set_block_default(pos, state, UpdateFlags::ALL);
-            ticks::schedule_tick(
-                world,
-                TickKind::Fluid,
-                pos,
-                new.fluid,
-                delay,
-                TickPriority::Normal,
-            );
+            ticks::schedule_fluid_tick(world, pos, state, delay, TickPriority::Normal);
         }
     }
     spread(world, kind, pos, state, fluid);

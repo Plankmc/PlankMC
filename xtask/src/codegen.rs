@@ -822,6 +822,75 @@ fn block_state_entries(blocks: &Value) -> Result<Vec<BlockStateEntry>> {
     Ok(out)
 }
 
+/// The default state's property values of every block, by block name.
+fn block_default_properties(
+    blocks: &Value,
+    states: &[BlockStateEntry],
+) -> Result<HashMap<String, HashMap<String, String>>> {
+    let by_id: HashMap<u32, &Vec<(String, String)>> =
+        states.iter().map(|(_, props, id)| (*id, props)).collect();
+    let mut out = HashMap::new();
+    for block in blocks.as_array().context("blocks.json must be an array")? {
+        let name = block["name"].as_str().context("block name")?;
+        let default =
+            u32::try_from(block["default"].as_u64().context("default")?).context("default")?;
+        let props = by_id
+            .get(&default)
+            .with_context(|| format!("{name}: default state {default} not in states"))?;
+        out.insert(
+            name.to_owned(),
+            props.iter().cloned().collect::<HashMap<_, _>>(),
+        );
+    }
+    Ok(out)
+}
+
+/// Translates every state in one direction, matched by block name and shared property values.
+/// A property the target has and the source lacks takes the target block's default value; a
+/// property the source has and the target lacks (a removed property) is ignored.
+fn translate_block_states(
+    source: &[BlockStateEntry],
+    target: &[BlockStateEntry],
+    target_defaults: &HashMap<String, HashMap<String, String>>,
+    count: u32,
+) -> Vec<Option<u32>> {
+    let mut by_name: HashMap<&str, Vec<&BlockStateEntry>> = HashMap::new();
+    for state in target {
+        by_name.entry(state.0.as_str()).or_default().push(state);
+    }
+    let mut out = vec![None; usize::try_from(count).unwrap_or(0)];
+    for (name, props, id) in source {
+        let source_props: HashMap<&str, &str> = props
+            .iter()
+            .map(|(key, value)| (key.as_str(), value.as_str()))
+            .collect();
+        let defaults = target_defaults.get(name);
+        let mapped = by_name.get(name.as_str()).and_then(|candidates| {
+            candidates
+                .iter()
+                .find(|(_, target_props, _)| {
+                    target_props.iter().all(|(key, value)| {
+                        source_props.get(key.as_str()).map_or_else(
+                            || {
+                                defaults.is_some_and(|defaults| {
+                                    defaults.get(key).is_some_and(|default| default == value)
+                                })
+                            },
+                            |source| *source == value.as_str(),
+                        )
+                    })
+                })
+                .map(|(_, _, target_id)| *target_id)
+        });
+        if let Ok(slot) = usize::try_from(*id) {
+            if let Some(slot) = out.get_mut(slot) {
+                *slot = mapped;
+            }
+        }
+    }
+    out
+}
+
 /// An `Option<u32>` slice literal, wrapped for the generated file.
 fn option_table(values: &[Option<u32>]) -> String {
     let mut out = String::from("&[\n        ");
@@ -909,16 +978,12 @@ fn gen_translations(root: &Path) -> Result<String> {
     }
     out.push_str("];\n\n");
 
-    let newer_states = block_state_entries(&read(&root.join("data/26.4"), "blocks.json")?)?;
-    let older_states = block_state_entries(&read(&root.join("data/26.3"), "blocks.json")?)?;
-    let index = |states: &[BlockStateEntry]| {
-        states
-            .iter()
-            .map(|(name, properties, id)| ((name.clone(), properties.clone()), *id))
-            .collect::<HashMap<_, _>>()
-    };
-    let newer_index = index(&newer_states);
-    let older_index = index(&older_states);
+    let newer_blocks = read(&root.join("data/26.4"), "blocks.json")?;
+    let older_blocks = read(&root.join("data/26.3"), "blocks.json")?;
+    let newer_states = block_state_entries(&newer_blocks)?;
+    let older_states = block_state_entries(&older_blocks)?;
+    let newer_defaults = block_default_properties(&newer_blocks, &newer_states)?;
+    let older_defaults = block_default_properties(&older_blocks, &older_states)?;
     let newer_count = newer_states
         .iter()
         .map(|(_, _, id)| id + 1)
@@ -929,18 +994,10 @@ fn gen_translations(root: &Path) -> Result<String> {
         .map(|(_, _, id)| id + 1)
         .max()
         .unwrap_or(0);
-    let mut to_26_3 = vec![None; usize::try_from(newer_count)?];
-    for (name, properties, id) in &newer_states {
-        to_26_3[usize::try_from(*id)?] = older_index
-            .get(&(name.clone(), properties.clone()))
-            .copied();
-    }
-    let mut from_26_3 = vec![None; usize::try_from(older_count)?];
-    for (name, properties, id) in &older_states {
-        from_26_3[usize::try_from(*id)?] = newer_index
-            .get(&(name.clone(), properties.clone()))
-            .copied();
-    }
+    let to_26_3 =
+        translate_block_states(&newer_states, &older_states, &older_defaults, newer_count);
+    let from_26_3 =
+        translate_block_states(&older_states, &newer_states, &newer_defaults, older_count);
     out.push_str(
         "/// Block states translated between 26.4 and 26.3, matched by block name and property\n\
          /// values (a state 26.3 does not have is `None`).\n\

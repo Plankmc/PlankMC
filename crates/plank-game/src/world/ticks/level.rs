@@ -327,9 +327,13 @@ fn dispatch(world: &mut dyn BlockWorld, kind: TickKind, tick: &ScheduledTick) {
             }
         }
         TickKind::Fluid => {
+            let fluid_state = fluids::state::fluid_state(state);
             let fluid = fluids::state::fluid_type(state);
+            let subtype_matches = plank_data::game_data::current()
+                != plank_data::GameVersion::V26_3
+                || tick.flowing == (!fluid_state.is_empty() && !fluid_state.is_source());
             // `minecraft:empty`'s tick does nothing in vanilla.
-            if fluid == tick.kind && fluid != fluids::EMPTY {
+            if fluid == tick.kind && fluid != fluids::EMPTY && subtype_matches {
                 behaviour.fluid_tick(world, tick.pos, state, fluid);
             }
         }

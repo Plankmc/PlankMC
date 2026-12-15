@@ -32,9 +32,10 @@ use crate::packets::play::recipe::{
 };
 use crate::packets::play::{
     AddEntity, AddTransientBlock, ArgumentParser, BlockEvent, BlockUpdate, CommandNodeKind,
-    Commands, EntityDataValue, Explode, LevelChunkWithLight, LevelParticles, OpenScreen,
-    ParticleOptions, RemoveEntities, RemoveMobEffect, SectionBlockChange, SectionBlocksUpdate,
-    SetEntityData, Sound, SoundEntity, SoundEventRef, StopSound, UpdateMobEffect,
+    Commands, EntityDataValue, Explode, LevelChunkWithLight, LevelEvent, LevelParticles,
+    OpenScreen, ParticleOptions, RemoveEntities, RemoveMobEffect, SectionBlockChange,
+    SectionBlocksUpdate, SetEntityData, Sound, SoundEntity, SoundEventRef, StopSound,
+    UpdateMobEffect,
 };
 use crate::types::{
     DelimitedStack, EncodedItemCost, EncodedStack, EncodedStackTemplate, HashedStack, HolderSet,
@@ -431,7 +432,9 @@ impl VersionAdapter {
             self.ids_to_canonical()
         };
         let translated = crate::types::with_stack_decode_version(Some(source), || {
-            translate_payload(state_name, direction, name, body, &translator)
+            crate::types::with_packet_encode_version(Some(target), || {
+                translate_payload(state_name, direction, name, body, &translator)
+            })
         })?
         .unwrap_or_else(|| body.to_vec());
         let mut out = Vec::with_capacity(translated.len() + 5);
@@ -539,9 +542,9 @@ impl VersionTranslate for ParticleOptions {
     fn translate(&mut self, ids: &IdTranslator) -> Result<(), TranslateError> {
         match self {
             Self::Block(state) => state.0 = ids.block_state(state.0)?,
-            Self::Simple(id) => *id = ids.registry("minecraft:particle_type", *id)?,
-            // The option's shape (colour, trail, vibration) has no registry id.
-            Self::Trail(_) | Self::Vibration(_) | Self::EntityEffect(_) => {}
+            // The particle type id is decoded/encoded by the version the payload is read from
+            // or written to; the option's shape (colour, trail, vibration) carries no id.
+            Self::Simple(_) | Self::Trail(_) | Self::Vibration(_) | Self::EntityEffect(_) => {}
         }
         Ok(())
     }
@@ -644,6 +647,11 @@ impl VersionTranslate for AddEntity {
         let entity_type = self.entity_type.0;
         let translated = ids.registry("minecraft:entity_type", entity_type)?;
         self.entity_type.0 = translated;
+        // A falling block's `data` is its block state id.
+        let name = translation::entry_name("minecraft:entity_type", ids.source(), entity_type);
+        if name == Some("minecraft:falling_block") {
+            self.data.0 = ids.block_state(self.data.0)?;
+        }
         // Remember the canonical type for the entity's later set_entity_data slots, whichever
         // side of the boundary the packet came from.
         let canonical = if ids.source() == ids.canonical {
@@ -736,6 +744,16 @@ impl VersionTranslate for SetEntityData {
 impl VersionTranslate for BlockEvent {
     fn translate(&mut self, ids: &IdTranslator) -> Result<(), TranslateError> {
         self.block.0 = ids.registry("minecraft:block", self.block.0)?;
+        Ok(())
+    }
+}
+
+impl VersionTranslate for LevelEvent {
+    fn translate(&mut self, ids: &IdTranslator) -> Result<(), TranslateError> {
+        // 2001 is the destroy-block particles/sound event: its data is the broken state's id.
+        if self.event == 2001 {
+            self.data = ids.block_state(self.data)?;
+        }
         Ok(())
     }
 }
@@ -1325,6 +1343,7 @@ fn translate_payload(
         "play", "clientbound", "minecraft:open_screen" => OpenScreen,
         "play", "clientbound", "minecraft:set_entity_data" => SetEntityData,
         "play", "clientbound", "minecraft:block_event" => BlockEvent,
+        "play", "clientbound", "minecraft:level_event" => LevelEvent,
         "play", "clientbound", "minecraft:explode" => Explode,
         "play", "clientbound", "minecraft:level_chunk_with_light" => LevelChunkWithLight,
         "play", "clientbound", "minecraft:container_set_content" => ContainerSetContent,

@@ -196,14 +196,7 @@ fn should_spread_liquid(world: &mut dyn BlockWorld, pos: BlockPos, state: u16) -
 fn schedule_own_tick(world: &mut dyn BlockWorld, state: u16, pos: BlockPos) {
     let fluid = fluid_state(state).fluid;
     let delay = flow::tick_delay(world.as_dyn(), fluid);
-    ticks::schedule_tick(
-        world,
-        TickKind::Fluid,
-        pos,
-        fluid,
-        delay,
-        TickPriority::Normal,
-    );
+    ticks::schedule_fluid_tick(world, pos, state, delay, TickPriority::Normal);
 }
 
 /// `shouldBubbleColumnOccupy`: the state holds a full water source (`#bubble_column_can_occupy`

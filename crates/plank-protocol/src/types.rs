@@ -870,6 +870,9 @@ thread_local! {
     /// The version whose wire bytes are being decoded when reading a stack inside a packet
     /// (set by the version adapter around a session-to-canonical decode).
     static STACK_DECODE_VERSION: Cell<Option<GameVersion>> = const { Cell::new(None) };
+    /// The version whose wire bytes are being encoded inside a translated packet (set by the
+    /// version adapter around the re-encode of a translated payload).
+    static PACKET_ENCODE_VERSION: Cell<Option<GameVersion>> = const { Cell::new(None) };
 }
 
 /// The version whose stack bytes are currently being decoded, if it is not the canonical one.
@@ -889,6 +892,26 @@ pub(crate) fn with_stack_decode_version<T>(
         }
     }
     let _restore = Restore(STACK_DECODE_VERSION.with(|slot| slot.replace(version)));
+    f()
+}
+
+/// The version whose wire bytes are being encoded, if a translated payload is being written.
+pub fn packet_encode_version() -> Option<GameVersion> {
+    PACKET_ENCODE_VERSION.with(Cell::get)
+}
+
+/// Runs `f` with [`packet_encode_version`] set to `version`.
+pub(crate) fn with_packet_encode_version<T>(
+    version: Option<GameVersion>,
+    f: impl FnOnce() -> T,
+) -> T {
+    struct Restore(Option<GameVersion>);
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            PACKET_ENCODE_VERSION.with(|slot| slot.set(self.0));
+        }
+    }
+    let _restore = Restore(PACKET_ENCODE_VERSION.with(|slot| slot.replace(version)));
     f()
 }
 
