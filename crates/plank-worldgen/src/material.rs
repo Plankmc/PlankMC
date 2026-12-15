@@ -283,13 +283,15 @@ struct MaterialSamples<'c, 'a> {
 
 /// The prefilled densities of one ore vein rule.
 struct OreVeinSamples {
-    /// Density over the pass's volume.
+    /// The pass's volume cut above the highest row the density can be positive in: a prefix
+    /// of it, so every prefilled value equals the full-volume one.
+    density_volume: DensityVolume,
+    /// Density over [`Self::density_volume`].
     density: Vec<f32>,
     /// Richness over [`Self::richness_volume`].
     richness: Vec<f32>,
-    /// The pass's volume cut above the highest row whose density can be positive: a prefix of
-    /// it, so every prefilled richness value equals the full-volume one. Rows above are only
-    /// read when the density is positive, which cannot happen there.
+    /// [`Self::density_volume`] cut above the highest row whose density is positive: rows
+    /// above are only read when the density is positive, which cannot happen there.
     richness_volume: DensityVolume,
     /// The inclusive y interval outside which every prefilled density is non-positive
     /// (`None` when the density could not be prefilled); empty when no row has one.
@@ -360,9 +362,28 @@ impl<'c, 'a> MaterialSamples<'c, 'a> {
         let mut ores: Vec<OreVeinSamples> = Vec::with_capacity(program.veins.len());
         for vein in &program.veins {
             let sampler = |name: &str| router.density_sampler(name);
-            let density = sampler(&vein.density)
-                .map_or_else(Vec::new, |sampler| noise.sample_volume(sampler, &volume));
-            let positive = sampler(&vein.density).map(|_| positive_y_extent(&volume, &density));
+            let density_sampler = sampler(&vein.density);
+            // The density only needs the rows where it can be positive; the structural
+            // extent is a superset, so the prefix keeps every value the pass can read.
+            let structural = density_sampler.map_or((volume.min_y(), volume.max_y()), |sampler| {
+                sampler.positive_y_extent((volume.min_y(), volume.max_y()))
+            });
+            let top = structural.1.max(volume.min_y() - 1);
+            let density_volume = DensityVolume::new(
+                [
+                    volume.size_x(),
+                    (top - volume.min_y() + 1).clamp(1, volume.size_y()),
+                    volume.size_z(),
+                ],
+                [volume.min_x(), volume.min_y(), volume.min_z()],
+            );
+            let density = density_sampler.map_or_else(Vec::new, |sampler| {
+                noise.sample_volume(sampler, &density_volume)
+            });
+            let positive = density_sampler.map(|_| {
+                let (min_y, max_y) = positive_y_extent(&density_volume, &density);
+                (min_y.max(structural.0), max_y.min(structural.1))
+            });
             // The richness is only read where the density is positive, so sampling it over
             // the volume cut above that row is enough; a prefix of the volume keeps every
             // interpolated value identical.
@@ -379,6 +400,7 @@ impl<'c, 'a> MaterialSamples<'c, 'a> {
                 noise.sample_volume(sampler, &richness_volume)
             });
             ores.push(OreVeinSamples {
+                density_volume,
                 density,
                 richness,
                 richness_volume,
@@ -428,7 +450,7 @@ impl RuleSamples for MaterialSamples<'_, '_> {
             let volume = if richness {
                 &ore.richness_volume
             } else {
-                &self.ore_volume
+                &ore.density_volume
             };
             if let Some(index) = volume.index_of_block(pos.x, pos.y, pos.z) {
                 let buffer = if richness {
@@ -1797,9 +1819,10 @@ mod ore_extent_tests {
                     .unwrap();
                 let program = Arc::new(MaterialProgram::compile(&rule));
                 let samples = MaterialSamples::new(&noise, &program, volume);
-                for ore in &samples.ores {
-                    for y in volume.min_y()..=volume.max_y() {
-                        let mut row_positive = false;
+                for (slot, ore) in samples.ores.iter().enumerate() {
+                    let density_volume = ore.density_volume;
+                    let row_positive = |volume: &DensityVolume, buffer: &[f32], y: i32| {
+                        let mut positive = false;
                         for z in volume.min_z()..=volume.max_z() {
                             for x in volume.min_x()..=volume.max_x() {
                                 let index = volume.index(
@@ -1807,21 +1830,52 @@ mod ore_extent_tests {
                                     y - volume.min_y(),
                                     z - volume.min_z(),
                                 );
-                                let density = ore.density[index];
-                                row_positive |= !(density <= 0.0);
-                                if ore.cannot_apply(&volume, y) {
-                                    assert!(
-                                        density <= 0.0,
-                                        "{settings_id} {seed} {chunk_x},{chunk_z}: skipped positive density at {x} {y} {z}"
+                                positive |= !(buffer[index] <= 0.0);
+                            }
+                        }
+                        positive
+                    };
+                    for y in density_volume.min_y()..=density_volume.max_y() {
+                        let positive = row_positive(&density_volume, &ore.density, y);
+                        if ore.cannot_apply(&volume, y) {
+                            assert!(
+                                !positive,
+                                "{settings_id} {seed} {chunk_x},{chunk_z}: skipped positive density at {y}"
+                            );
+                        }
+                        // The richness volume must cover every row the density can accept.
+                        if positive {
+                            assert!(
+                                y <= ore.richness_volume.max_y(),
+                                "{settings_id} {seed} {chunk_x},{chunk_z}: richness volume misses positive row {y}"
+                            );
+                        }
+                    }
+
+                    // The structural cut is a superset of the true positive rows and the
+                    // prefilled prefix holds exactly the full-volume values.
+                    let vein = &program.veins[slot];
+                    let router = settings.router();
+                    let full = noise
+                        .sample_volume(router.density_sampler(&vein.density).unwrap(), &volume);
+                    for y in volume.min_y()..=volume.max_y() {
+                        let in_prefix = y <= density_volume.max_y();
+                        if in_prefix {
+                            for z in 0..volume.size_z() {
+                                for x in 0..volume.size_x() {
+                                    assert_eq!(
+                                        ore.density[density_volume.index(x, y - volume.min_y(), z)],
+                                        full[volume.index(x, y - volume.min_y(), z)],
+                                        "{settings_id} {seed} {chunk_x},{chunk_z}: prefix value at {x} {y} {z}"
                                     );
                                 }
                             }
                         }
-                        // The richness volume must cover every row the density can accept.
-                        if row_positive {
+                        if row_positive(&volume, &full, y) {
                             assert!(
-                                y <= ore.richness_volume.max_y(),
-                                "{settings_id} {seed} {chunk_x},{chunk_z}: richness volume misses positive row {y}"
+                                ore.positive
+                                    .is_some_and(|(min_y, max_y)| y >= min_y && y <= max_y),
+                                "{settings_id} {seed} {chunk_x},{chunk_z}: missed positive row {y}"
                             );
                         }
                     }
