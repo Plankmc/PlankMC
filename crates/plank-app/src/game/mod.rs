@@ -1644,6 +1644,8 @@ impl ServerState {
         if runs {
             let mark = self.outbox_len();
             self.tick_block_entities();
+            // The trial spawners' omen conversions of players, in the tick they saw them.
+            self.drain_omen_updates();
             self.drain_phase_outbox(mark);
             self.drain_entity_events();
         }
