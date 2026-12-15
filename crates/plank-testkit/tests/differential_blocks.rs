@@ -313,8 +313,6 @@ enum Expect {
     Is(&'static str),
     /// A value containing this text.
     Has(&'static str),
-    /// A value not containing this text.
-    Lacks(&'static str),
 }
 
 impl Expect {
@@ -322,7 +320,6 @@ impl Expect {
         match self {
             Self::Is(expected) => value == expected,
             Self::Has(part) => value.contains(part),
-            Self::Lacks(part) => !value.contains(part),
         }
     }
 }
