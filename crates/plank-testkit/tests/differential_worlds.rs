@@ -283,10 +283,9 @@ fn changed_keys(before: &Compound, after: &Compound) -> BTreeSet<String> {
         .collect()
 }
 
-/// Whether a stored player key holds nothing: absent, or an empty compound (Paper writes its
-/// empty maps, Plank leaves them out).
-fn empty_or_absent(tag: Option<&Tag>) -> bool {
-    tag.is_none_or(|tag| tag.as_compound().is_some_and(Compound::is_empty))
+/// Whether a stored player value is an empty compound (Paper writes its empty maps).
+fn is_empty_compound(tag: &Tag) -> bool {
+    tag.as_compound().is_some_and(Compound::is_empty)
 }
 
 /// The keys of [`changed_keys`] less those of `added` that `before` lacked.
@@ -383,12 +382,14 @@ fn flat_world_parity() {
         &player_before,
         PLAYER_KEYS_ADDED,
     );
-    // Paper writes an empty `equipment` compound where Plank leaves the key out: both mean
-    // that no equipment is stored, so an empty container against an absent key is no change.
+    // The Paper-written file (read before Plank runs) held `equipment: {}` in 2 of 6 runs,
+    // while Plank's save never has the key: vanilla stores it only for non-empty equipment
+    // (`LivingEntity.saveWithoutId`, and the equipment codec drops empty stacks), so the empty
+    // compound is Paper's own save artifact. Tolerated in that one direction only.
     changed.retain(|key| {
         !(key == "equipment"
-            && empty_or_absent(player_before.get(key))
-            && empty_or_absent(player_after.get(key)))
+            && player_before.get(key).is_some_and(is_empty_compound)
+            && player_after.get(key).is_none())
     });
     // Name the values of every unexpected key, so a new one says what changed.
     for key in changed
