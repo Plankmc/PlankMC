@@ -2491,7 +2491,7 @@ every block. The analysis reported no coverage, completeness or result problems.
   includes every perf batch merged into `integ/perf` by `fcce4dad` plus the feature merges
   that came with it.
 
-## 2026-12-15 Noise SIMD
+## 2026-12-15 - Noise SIMD
 
 Code under test: `perf/simd` from `integ/perf` at `1d9be33b` (candidate `d3492602`,
 merged as `f5d4e418`). Nothing is kept: the server A/B regressed beyond the noise band in
