@@ -1110,6 +1110,182 @@ fn apply_ominous(world: &mut dyn BlockWorld, tick: &mut Tick<'_>) {
     tick.spawner.data.cooldown_ends_at = tick.now + TICKS_BETWEEN_ITEM_SPAWNERS;
 }
 
+/// `TrialSpawnerStateData.getDispensingItems`: the ominous item table rolled with the
+/// position-seeded random (`getRandomItems(params, seed)`, so no shared sequence moves), each
+/// stack of weight its count.
+fn dispensing_items(
+    world: &mut dyn BlockWorld,
+    config: &TrialConfig,
+    pos: BlockPos,
+) -> Vec<(i32, ItemStack)> {
+    let Some(table) = reward_table(&config.items_to_drop_when_ominous) else {
+        return Vec::new();
+    };
+    let seed = world
+        .context_ref()
+        .loot_sequences
+        .world_seed()
+        .wrapping_add(low_resolution_pos(pos));
+    let mut random = crate::util::java_random::JavaRandom::new(seed);
+    let ctx = crate::loot::eval::LootContext {
+        world: world.as_dyn(),
+        pos,
+        state: 0,
+        block_entity: None,
+        tool: None,
+        entity_present: false,
+        luck: 0.0,
+    };
+    crate::loot::eval::generate(table, &ctx, &mut random)
+        .into_iter()
+        .filter(|stack| !stack.is_empty())
+        .map(|stack| (stack.count(), stack.copy_with_count(1)))
+        .collect()
+}
+
+/// `TrialSpawnerStateData.lowResolutionPosition`: the position divided by 30 (20 in y), as a
+/// packed long.
+fn low_resolution_pos(pos: BlockPos) -> i64 {
+    #[allow(
+        clippy::cast_precision_loss,
+        clippy::cast_possible_truncation,
+        reason = "Java's float division and floor"
+    )]
+    let (x, y, z) = (
+        (pos.x as f32 / 30.0).floor() as i32,
+        (pos.y as f32 / 20.0).floor() as i32,
+        (pos.z as f32 / 30.0).floor() as i32,
+    );
+    as_long(BlockPos::new(x, y, z))
+}
+
+/// `TrialSpawnerState.spawnOminousOminousItemSpawner`: while the ominous spawner is active,
+/// one weighted ominous item is drawn with the level random every tick; when the item spawner
+/// cooldown is over, it is placed above a nearby mob or player and the cooldown restarts.
+fn spawn_ominous_item_spawner(world: &mut dyn BlockWorld, tick: &mut Tick<'_>) {
+    let config = tick.config().clone();
+    let items = dispensing_items(world, &config, tick.pos);
+    let chosen = pick_weighted(&items, &mut world.context().random).unwrap_or(ItemStack::EMPTY);
+    if chosen.is_empty() {
+        return;
+    }
+    if tick.now < tick.spawner.data.cooldown_ends_at {
+        return;
+    }
+    let Some(at) = calculate_item_spawner_pos(world, tick) else {
+        return;
+    };
+    if crate::entity::ominous_item_spawner::spawn(world, at, chosen).is_none() {
+        return;
+    }
+    let pitch = {
+        let random = &mut world.context().random;
+        (random.next_float() - random.next_float()) * 0.2 + 1.0
+    };
+    play_sound_with(
+        world,
+        containing(at),
+        "minecraft:block.trial_spawner.spawn_item_begin",
+        crate::world::events::SoundSource::Blocks,
+        1.0,
+        pitch,
+    );
+    tick.spawner.data.cooldown_ends_at = tick.now + TICKS_BETWEEN_ITEM_SPAWNERS;
+}
+
+/// `TrialSpawnerState.calculatePositionToSpawnSpawner`: above a random nearby mob or player.
+fn calculate_item_spawner_pos(world: &mut dyn BlockWorld, tick: &Tick<'_>) -> Option<Vec3> {
+    let range = f64::from(tick.spawner.config.required_player_range);
+    let center = center(tick.pos);
+    let players = world.players().to_vec();
+    let nearby_players: Vec<(Vec3, f64)> = tick
+        .spawner
+        .data
+        .detected_players
+        .iter()
+        .filter_map(|uuid| players.iter().find(|player| player.uuid == *uuid))
+        .filter(|player| {
+            !player.spectator
+                && player.game_mode != plank_types::GameMode::Creative
+                && player.alive
+                && player.feet.distance_squared(center) <= range * range
+        })
+        .map(|player| (player.feet, player.bounding_box[4] - player.bounding_box[1]))
+        .collect();
+    if nearby_players.is_empty() {
+        return None;
+    }
+    let nearby_mobs: Vec<(Vec3, f64)> = tick
+        .spawner
+        .data
+        .current_mobs
+        .iter()
+        .filter_map(|uuid| {
+            world
+                .context_ref()
+                .entities
+                .iter()
+                .find(|entity| entity.base.uuid == *uuid)
+        })
+        .filter(|entity| {
+            entity.base.is_alive() && entity.base.pos.distance_squared(center) <= range * range
+        })
+        .map(|entity| (entity.base.pos, f64::from(entity.base.height)))
+        .collect();
+    let random = &mut world.context().random;
+    let eligible: &[(Vec3, f64)] = if random.next_boolean() {
+        &nearby_mobs
+    } else {
+        &nearby_players
+    };
+    let (from, height) = match eligible {
+        [] => return None,
+        [one] => *one,
+        many => {
+            let index = usize::try_from(
+                random.next_int_bounded(i32::try_from(many.len()).unwrap_or(i32::MAX)),
+            )
+            .unwrap_or(0);
+            many[index]
+        }
+    };
+    position_above(world, from, height)
+}
+
+/// `TrialSpawnerState.calculatePositionAbove`: `bbHeight + 2 + nextInt(4)` above, clipped
+/// down to the centre of the first hit block minus one, when the block below is not solid.
+fn position_above(world: &mut dyn BlockWorld, from: Vec3, bb_height: f64) -> Option<Vec3> {
+    let up = bb_height + 2.0 + f64::from(world.context().random.next_int_bounded(4));
+    let target = Vec3::new(from.x, from.y + up, from.z);
+    let hit = crate::interaction::clip::clip_visual(world.as_dyn(), from, target)?;
+    let down = Vec3::new(
+        f64::from(hit.pos.x) + 0.5,
+        f64::from(hit.pos.y) - 0.5,
+        f64::from(hit.pos.z) + 0.5,
+    );
+    let below = containing(down);
+    let state = world.state(below);
+    let shape = crate::entity::physics::shapes::collision_shape_for(
+        world.as_dyn(),
+        state,
+        below,
+        &crate::entity::physics::shapes::CollisionContext::empty(),
+    );
+    shape.is_empty().then_some(down)
+}
+
+/// `level.playSound(null, pos, sound, source, volume, pitch)`.
+fn play_sound_with(
+    world: &mut dyn BlockWorld,
+    pos: BlockPos,
+    sound: &str,
+    source: crate::world::events::SoundSource,
+    volume: f32,
+    pitch: f32,
+) {
+    crate::redstone::interact::play_sound(world, pos, sound, source, volume, pitch, None);
+}
+
 /// `Mob.dropPreservedEquipment(level)`: every equipment slot whose drop chance is above one is
 /// dropped at the mob's position and cleared.
 fn drop_preserved_equipment(world: &mut dyn BlockWorld, id: i32) {
@@ -1334,6 +1510,9 @@ fn tick_active(world: &mut dyn BlockWorld, tick: &mut Tick<'_>) -> TrialState {
     let additional =
         i32::try_from(tick.spawner.data.detected_players.len().saturating_sub(1)).unwrap_or(0);
     try_detect_players(world, tick);
+    if tick.ominous {
+        spawn_ominous_item_spawner(world, tick);
+    }
     let config = tick.config().clone();
     let data = &tick.spawner.data;
     if data.total_mobs_spawned >= config.target_total_mobs(additional) {
@@ -1405,7 +1584,7 @@ fn play_sound(world: &mut dyn BlockWorld, pos: BlockPos, sound: &str) {
 }
 
 /// The reward tables Plank ships (vanilla's `spawners/` tables), as loot JSON.
-const REWARD_TABLES: [(&str, &str); 4] = [
+const REWARD_TABLES: [(&str, &str); 5] = [
     (
         CONSUMABLES,
         r#""#,
@@ -1420,6 +1599,10 @@ const REWARD_TABLES: [(&str, &str); 4] = [
     ),
     (
         OMINOUS_KEY,
+        r#""#,
+    ),
+    (
+        ITEMS_WHEN_OMINOUS,
         r#""#,
     ),
 ];
@@ -1510,8 +1693,8 @@ impl EquipmentTable {
             loot_table,
             ..Self::default()
         };
-        match compound.get("slot_drop_chances") {
-            Some(tag) => match tag.to_float() {
+        if let Some(tag) = compound.get("slot_drop_chances") {
+            match tag.to_float() {
                 Some(chance) => table.all_drop_chances = Some(chance),
                 None => {
                     if let Tag::Compound(map) = tag {
@@ -1527,8 +1710,7 @@ impl EquipmentTable {
                         }
                     }
                 }
-            },
-            None => {}
+            }
         }
         Some(table)
     }

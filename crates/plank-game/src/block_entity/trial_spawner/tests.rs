@@ -810,3 +810,105 @@ fn m11_becoming_ominous_resets_the_wave() {
         SCAN + DETECT_PLAYER_SPAWN_BUFFER
     );
 }
+
+#[test]
+fn m11b_ominous_item_spawner_holds_and_shoots_its_item() {
+    use crate::entity::ominous_item_spawner::{self, OminousItemSpawner};
+    use plank_items::{ItemId, ItemStack};
+
+    let mut world = MemoryWorld::new();
+    let stone = plank_data::blocks::default_state("minecraft:stone").unwrap();
+    world.put(BlockPos::new(0, 63, 0), stone);
+    let arrow = ItemStack::of(ItemId::from_name("minecraft:arrow").unwrap(), 1);
+    let id = ominous_item_spawner::spawn(&mut world, Vec3::new(0.5, 64.0, 0.5), arrow).unwrap();
+    let (uuid, after) = match &world.context_ref().entities.get(id).unwrap().kind {
+        EntityKind::OminousItemSpawner(OminousItemSpawner {
+            spawn_item_after_ticks,
+            ..
+        }) => (
+            world.context_ref().entities.get(id).unwrap().base.uuid,
+            *spawn_item_after_ticks,
+        ),
+        other => panic!("not an ominous item spawner: {other:?}"),
+    };
+    assert!((60..=120).contains(&after), "{after}");
+    // The item is the synched DATA_ITEM value.
+    let index = crate::entity::data::index(
+        world.context_ref().entities.get(id).unwrap().base.type_id,
+        "DATA_ITEM",
+    )
+    .unwrap();
+    assert!(
+        world
+            .context_ref()
+            .entities
+            .get(id)
+            .unwrap()
+            .base
+            .data
+            .get(index)
+            .is_some()
+    );
+    for _ in 0..after {
+        world
+            .context()
+            .entities
+            .get_mut(id)
+            .unwrap()
+            .base
+            .tick_count += 1;
+        ominous_item_spawner::tick(&mut world, id);
+    }
+    assert!(world.context_ref().entities.get(id).is_none());
+    let projectile = world
+        .context_ref()
+        .entities
+        .iter()
+        .find_map(|entity| match &entity.kind {
+            EntityKind::Projectile(projectile) => Some(projectile),
+            _ => None,
+        })
+        .expect("the arrow was shot");
+    assert!(projectile.kind.is_arrow());
+    assert_eq!(projectile.common.owner, Some(uuid));
+}
+
+#[test]
+fn m11b_ominous_item_spawner_drops_a_plain_item() {
+    use crate::entity::ominous_item_spawner;
+    use plank_items::{ItemId, ItemStack};
+
+    let mut world = MemoryWorld::new();
+    let stone = plank_data::blocks::default_state("minecraft:stone").unwrap();
+    world.put(BlockPos::new(0, 63, 0), stone);
+    let diamond = ItemStack::of(ItemId::from_name("minecraft:diamond").unwrap(), 2);
+    let id = ominous_item_spawner::spawn(&mut world, Vec3::new(0.5, 64.0, 0.5), diamond).unwrap();
+    let after = match &world.context_ref().entities.get(id).unwrap().kind {
+        EntityKind::OminousItemSpawner(spawner) => spawner.spawn_item_after_ticks,
+        other => panic!("not an ominous item spawner: {other:?}"),
+    };
+    for _ in 0..after {
+        world
+            .context()
+            .entities
+            .get_mut(id)
+            .unwrap()
+            .base
+            .tick_count += 1;
+        ominous_item_spawner::tick(&mut world, id);
+    }
+    let item = world
+        .context_ref()
+        .entities
+        .iter()
+        .find_map(|entity| match &entity.kind {
+            EntityKind::Item(item) => Some(item),
+            _ => None,
+        })
+        .expect("the diamond was dropped");
+    assert_eq!(
+        item.stack().item(),
+        ItemId::from_name("minecraft:diamond").unwrap()
+    );
+    assert_eq!(item.stack().count(), 2);
+}

@@ -81,6 +81,8 @@ pub struct DispenseConfig {
     pub uncertainty: f32,
     /// The level event of the dispense sound.
     pub event: i32,
+    /// `overrideDispenseEvent`: fired by an ominous item spawner instead of the default.
+    pub override_event: Option<i32>,
 }
 
 /// The projectile items' entity kinds.
@@ -148,30 +150,35 @@ impl Shot {
                 power: DEFAULT_POWER,
                 uncertainty: DEFAULT_UNCERTAINTY,
                 event: LAUNCH,
+                override_event: None,
             },
             Self::ExperienceBottle | Self::SplashPotion | Self::LingeringPotion => DispenseConfig {
                 position: default,
                 power: DEFAULT_POWER * 1.25,
                 uncertainty: DEFAULT_UNCERTAINTY * 0.5,
                 event: LAUNCH,
+                override_event: None,
             },
             Self::Firework => DispenseConfig {
                 position: DispensePosition::JustOutside,
                 power: 0.5,
                 uncertainty: 1.0,
                 event: FIREWORK_LAUNCH,
+                override_event: Some(FIREWORK_LAUNCH),
             },
             Self::FireCharge => DispenseConfig {
                 position: next_centre,
                 power: 1.0,
                 uncertainty: 6.666_666_5,
                 event: FIRE_CHARGE_LAUNCH,
+                override_event: Some(FIRE_CHARGE_LAUNCH),
             },
             Self::WindCharge => DispenseConfig {
                 position: next_centre,
                 power: 1.0,
                 uncertainty: 6.666_666_5,
                 event: WIND_CHARGE_LAUNCH,
+                override_event: Some(WIND_CHARGE_LAUNCH),
             },
         }
     }
@@ -330,6 +337,49 @@ fn new_firework(random: &mut JavaRandom, single: &ItemStack) -> FireworkState {
         attached_to: None,
         spawning_entity: None,
     }
+}
+
+/// `OminousItemSpawner.spawnProjectile`: shoots `stack` as a projectile straight down from
+/// `position`, owned by `owner`, with its dispense configuration's power and uncertainty. The
+/// item's override dispense event (fire charge, wind charge, firework), if any, goes out first
+/// at the position's block. Returns the projectile's entity id.
+pub fn shoot_ominous(
+    world: &mut dyn BlockWorld,
+    position: Vec3,
+    stack: &ItemStack,
+    owner: u128,
+) -> Option<i32> {
+    let shot = Shot::of(stack.item().name())?;
+    let config = shot.config();
+    #[allow(clippy::cast_possible_truncation)] // saturating, like Java's `Mth.floor`
+    let block = BlockPos::new(
+        position.x.floor() as i32,
+        position.y.floor() as i32,
+        position.z.floor() as i32,
+    );
+    if let Some(event) = config.override_event {
+        world
+            .context()
+            .events
+            .entities
+            .push(EntityEvent::LevelEvent {
+                event,
+                pos: block,
+                data: 0,
+            });
+    }
+    let mut entity = as_projectile(world, shot, position, stack, Direction::Down)?;
+    if let EntityKind::Projectile(projectile) = &mut entity.kind {
+        projectile.common.owner = Some(owner);
+    }
+    shoot::shoot(
+        &mut entity.base,
+        &mut world.context().entity_random,
+        Vec3::new(0.0, -1.0, 0.0),
+        config.power,
+        config.uncertainty,
+    );
+    Some(spawn_projectile(world, entity, None, Some(stack)))
 }
 
 #[cfg(test)]

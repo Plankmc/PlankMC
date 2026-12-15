@@ -371,6 +371,7 @@ fn save_load_each_kind() {
             EntityKind::Mob(_) => "mob",
             EntityKind::Lightning(_) => "lightning",
             EntityKind::Fangs(_) => "fangs",
+            EntityKind::OminousItemSpawner(_) => "ominous_item_spawner",
         })
         .collect();
     assert_eq!(kinds, ["orb", "falling", "tnt", "static"]);
