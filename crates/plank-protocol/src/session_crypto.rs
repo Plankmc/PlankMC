@@ -426,7 +426,9 @@ mod tests {
     fn java_random_next_bytes_matches_the_jdk() {
         // jshell, JDK 17: Arrays.hashCode of (i*7+3) for i in 0..32 is 1686422129;
         // two nextBytes(16) calls give these values.
-        let bytes: Vec<u8> = (0..32).map(|i| (i * 7 + 3) as u8).collect();
+        let bytes: Vec<u8> = (0..32u32)
+            .map(|i| u8::try_from(i * 7 + 3).expect("byte"))
+            .collect();
         let seed = arrays_hash_code(&bytes);
         assert_eq!(seed, 1_686_422_129);
         let mut random = JavaRandom::new(seed);

@@ -591,6 +591,7 @@ async fn send_login_named<P: Encode>(
 /// The 26.4 login sequence: X25519 key exchange and session check in online mode, then
 /// `apply_options`/`options_applied`, optional compression setup, `login_finished` and the
 /// acknowledgement before configuration.
+#[allow(clippy::too_many_lines, reason = "the 26.4 login sequence in order")]
 async fn login_phase_26_4(
     conn: &mut Conn,
     shared: &Shared,
