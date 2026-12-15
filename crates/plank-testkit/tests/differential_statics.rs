@@ -198,6 +198,9 @@ fn painting_variant() {
                         l
                     })
                 });
+                lab.require_lines(from, label, |l| {
+                    l.starts_with("add_entity") && l.contains("painting")
+                })?;
             }
             Ok(())
         })
@@ -239,6 +242,14 @@ fn name_tag() {
             interact_at(lab, "name the stand", &stand, [0.0, 1.0, 0.0]).await?;
             lab.steps("window", 2).await?;
             lab.window("name tags in survival", from, Style::QUIET, &line);
+            let named = lab
+                .cmd("data get entity @e[type=cow,tag=c,limit=1] CustomName")
+                .await?;
+            anyhow::ensure!(named.contains("Bob"), "the cow was not named: {named}");
+            let named = lab
+                .cmd("data get entity @e[type=armor_stand,tag=s2,limit=1] CustomName")
+                .await?;
+            anyhow::ensure!(named.contains("Bob"), "the stand was not named: {named}");
 
             // An empty name is still a name (Paper applies it); the data changes.
             lab.cmd("item replace entity Alpha weapon.mainhand with minecraft:name_tag[custom_name=''] 2")
@@ -247,6 +258,13 @@ fn name_tag() {
             interact_at(lab, "empty name on the cow", &cow, [0.0, 0.5, 0.0]).await?;
             lab.steps("window", 2).await?;
             lab.window("empty name tag", from, Style::QUIET, &line);
+            let emptied = lab
+                .cmd("data get entity @e[type=cow,tag=c,limit=1] CustomName")
+                .await?;
+            anyhow::ensure!(
+                !emptied.contains("Bob"),
+                "the empty name tag did not replace the cow's name: {emptied}"
+            );
 
             // Creative keeps the tag.
             lab.cmd("gamemode creative Alpha").await?;
@@ -256,6 +274,13 @@ fn name_tag() {
             interact_at(lab, "rename the cow", &cow, [0.0, 0.5, 0.0]).await?;
             lab.steps("window", 2).await?;
             lab.window("name tag in creative", from, Style::QUIET, &line);
+            let renamed = lab
+                .cmd("data get entity @e[type=cow,tag=c,limit=1] CustomName")
+                .await?;
+            anyhow::ensure!(
+                renamed.contains("Kim"),
+                "the creative name tag did not rename the cow: {renamed}"
+            );
             Ok(())
         })
     });
@@ -295,19 +320,47 @@ fn armor_stand() {
                 .await?;
             interact_at(lab, "put a helmet", &stand, [0.0, 1.7, 0.0]).await?;
             lab.steps("flush", 5).await?;
+            let equipped = lab
+                .cmd("data get entity @e[type=armor_stand,tag=s,limit=1]")
+                .await?;
+            anyhow::ensure!(
+                equipped.contains("iron_helmet"),
+                "the helmet was not equipped: {equipped}"
+            );
             lab.cmd("item replace entity Alpha weapon.mainhand with minecraft:air")
                 .await?;
             interact_at(lab, "take it back", &stand, [0.0, 1.7, 0.0]).await?;
             lab.steps("flush", 5).await?;
+            let taken = lab
+                .cmd("data get entity @e[type=armor_stand,tag=s,limit=1]")
+                .await?;
+            anyhow::ensure!(
+                !taken.contains("iron_helmet"),
+                "the helmet was not taken back: {taken}"
+            );
             // A sword in the hand: its attribute modifier changes the stand's attributes.
             lab.cmd("item replace entity Alpha weapon.mainhand with minecraft:diamond_sword")
                 .await?;
             interact_at(lab, "put a sword", &stand, [0.0, 1.1, 0.0]).await?;
             lab.steps("flush", 5).await?;
+            let armed = lab
+                .cmd("data get entity @e[type=armor_stand,tag=s,limit=1]")
+                .await?;
+            anyhow::ensure!(
+                armed.contains("diamond_sword"),
+                "the sword was not equipped: {armed}"
+            );
             lab.cmd("item replace entity Alpha weapon.mainhand with minecraft:air")
                 .await?;
             interact_at(lab, "take the sword back", &stand, [0.0, 1.1, 0.0]).await?;
             lab.steps("flush", 5).await?;
+            let disarmed = lab
+                .cmd("data get entity @e[type=armor_stand,tag=s,limit=1]")
+                .await?;
+            anyhow::ensure!(
+                !disarmed.contains("diamond_sword"),
+                "the sword was not taken back: {disarmed}"
+            );
             // An empty hand for the hits below (a sword's would sweep).
             lab.cmd("item replace entity Alpha weapon.mainhand with minecraft:air")
                 .await?;

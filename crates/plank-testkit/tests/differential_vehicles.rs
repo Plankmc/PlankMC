@@ -404,7 +404,23 @@ fn cart_loop() {
                 (l.starts_with("sync ") || l.starts_with("motion ")).then(|| l.to_owned())
             });
             let lines = lab.out.split_off(start + 1);
-            lab.out.extend(per_cart_sequences(&lines));
+            let sequences = per_cart_sequences(&lines);
+            // Every cart must have moved: a loop where none did has no compared lines either.
+            let mut moving = 0;
+            let mut current = false;
+            for line in &sequences {
+                if line.starts_with("## ") {
+                    current = false;
+                } else if line.contains("motion ") && !current {
+                    current = true;
+                    moving += 1;
+                }
+            }
+            anyhow::ensure!(
+                moving == 3,
+                "only {moving} of the 3 carts moved on the loop"
+            );
+            lab.out.extend(sequences);
             Ok(())
         })
     });
