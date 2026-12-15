@@ -3218,3 +3218,70 @@ commit is reverted; no flat-cell read is kept.
   a distinct (parent cell, fraction) key, so there is nothing to share across columns; the
   row hashing is already memoized. A corner prune (skip the Y term when the X/Z terms alone
   exceed the best) is estimated below the noise band and was not tried.
+
+## 2026-12-15 - Features and structures, second pass
+
+Second pass over decoration and structure starts/references after the re-profile above
+(rank 4: features 7.6-13.0 % of chunk CPU, structure starts/references 3.8-4.6 %). Code
+under test: `perf/features2` on `integ/perf` `31ecf130`, which already holds the first
+features pass (the section above), release build, seed 1234567, structures on. The folded
+stacks still put ore placement first in decoration (`do_place_ore` 3.8 % and `place_ore`
+1.9 % self at one worker, 14 % inclusive) with the per-block section lookups, the rule
+matching, the sphere bounds and the heightmap probe behind it, then the tree shape pass and
+the start/reference walk. The changes tried below remove per-block lookups and repeated
+queries; none touches a random draw or a write.
+
+Nothing is kept. Measured alone, then dropped:
+
+| Commit | Change |
+|---|---|
+| `4f98d6cf` | `BitStorage::locate` finds a value's word with a magic multiply (Granlund-Montgomery: `n / d == (n * magic) >> 38` for every `n` below `2^32`) instead of two hardware divisions. Block palettes of 5-7 bits, biome containers and heightmaps all have a non-power-of-two values-per-word count and took the dividing path; widths where `64 / bits` is a power of two keep their shift path. A unit test checks the multiply against the divider for every width 1-32 and indices up to `2^20`. |
+
+Measurement with the shared A/B kit (`--dup rerun --blocks 3 --no-paper`, 3 matched blocks,
+one fresh 6-vCPU cloud VM per block, 4-logical-CPU server budget, fresh world): `cand / base`
+CPU per chunk, median [min-max] over the blocks.
+
+| Cell | Base ms/chunk | Candidate ms/chunk | Candidate / base | Noise band |
+|---|---:|---:|---:|---:|
+| view r32, 1 worker | 16.62 | 16.60 | 0.999 [0.996-1.004] | 0.5 % |
+| view r32, 4 workers | 25.53 | 25.41 | 0.997 [0.994-0.997] | 0.3 % |
+| bulk r32, 1 worker | 15.02 | 15.06 | 1.002 [1.000-1.004] | 0.4 % |
+| bulk r32, 4 workers | 20.82 | 20.90 | 1.004 [1.001-1.011] | 1.0 % |
+
+No cell is beyond its band: the view at four workers reads 0.3 % less CPU against a 0.3 %
+band, and the bulk cells read 1.002 and 1.004, so there is no win to keep and the commit is
+reverted. The division was not as large a part of a block access as its sample share
+suggested. Peak RSS
+ratios are 0.996-1.002 against bands of 0.3-0.7 %. Exactness: the whole workspace suite
+passes (7,382 tests, 16 skipped) and no golden was regenerated.
+
+Also dropped: one branch of seven changes, measured as a whole against `integ/perf`:
+
+| Commit | Change |
+|---|---|
+| `fadf6304` | Ore rule tests get the block index resolved once per block instead of once per target. |
+| `e5508c3d` | `StartCache::references` scans the 17x17 start cells under one map lock instead of one lock and two reference-count changes per chunk. |
+| `4484a6d4` | `possible_biomes_around` collects into one vector and sorts it instead of inserting into a `BTreeSet`. |
+| `69d20e74` | The ore scan's axis slots are counted with plain loops instead of range iterators. |
+| `16851e47` | `PlacedFeature::place_checked` places the last modifier's positions directly instead of pushing and popping them. |
+| `b03a431f` | `Decorator` sorts the step's feature indices instead of inserting them into a `BTreeSet`. |
+| `cc11e7a5` | The ore scan caches resolved sections (vanilla's `BulkSectionAccess`), re-reading a section after a write. |
+
+| Cell | Candidate / base | Noise band |
+|---|---:|---:|
+| view r32, 1 worker | 1.003 [0.996-1.010] | 1.6 % |
+| view r32, 4 workers | 1.003 [1.002-1.008] | 0.2 % |
+| bulk r32, 1 worker | 1.002 [0.992-1.007] | 1.6 % |
+| bulk r32, 4 workers | 1.007 [1.005-1.010] | 0.6 % |
+
+No cell wins; the two four-worker cells are beyond their band in the wrong direction, so
+the branch is dropped.
+
+Two earlier forms of cached block access were dropped on their own evidence before that
+branch. A general section cache in `FeatureLevel` hit only 58 % of reads with eight entries
+and 60 % with 64: most reads are one-use streaming scans (a column scan walks a whole
+height at a time) that evict the hot sections and pay the insert on top. Scoping the cache
+to ore placement and re-reading a section after each write raised the hit rate to 99.3 %
+(the ore scan writes a block at most tested positions, so each write had dropped the
+section), but its branch measured no faster either: the plain chunk lookup is cheaper than
+a cached read plus the per-write invalidate/refresh.
