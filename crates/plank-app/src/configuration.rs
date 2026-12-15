@@ -94,8 +94,10 @@ fn registry_with_data(name: &str, game_version: GameVersion) -> RegistryData {
     let entries = registry_data_tables(game_version)
         .iter()
         .find(|(registry, _)| *registry == name)
-        .map(|(_, entries)| *entries)
-        .unwrap_or_else(|| panic!("generated data lacks entry data for {name}"))
+        .map_or_else(
+            || panic!("generated data lacks entry data for {name}"),
+            |(_, entries)| *entries,
+        )
         .iter()
         .map(|(entry, json)| {
             let value: serde_json::Value = serde_json::from_str(json)
