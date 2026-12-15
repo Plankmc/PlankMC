@@ -157,9 +157,7 @@ pub fn apply(
                     stack,
                     &ExplorationMapRequest {
                         structures: &structures,
-                        decoration: decoration
-                            .as_deref()
-                            .unwrap_or("minecraft:woodland_mansion"),
+                        decoration: decoration.as_deref().unwrap_or("minecraft:mansion"),
                         zoom: *zoom,
                         search_radius: *search_radius,
                         skip_existing_chunks: *skip_existing_chunks,

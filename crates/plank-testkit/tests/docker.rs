@@ -25,6 +25,7 @@ mod differential_combat;
 mod differential_commands;
 mod differential_dimensions;
 mod differential_entities;
+mod differential_exploration_maps;
 mod differential_fire;
 mod differential_fluids;
 mod differential_growth;

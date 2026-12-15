@@ -549,42 +549,49 @@ impl MapData {
         reason = "the colour bytes are reinterpreted as NBT bytes"
     )]
     pub fn to_nbt(&self) -> Compound {
+        // The codec's optional fields are left out at their defaults, as vanilla writes them.
         let mut out = Compound::new();
         out.insert("dimension", Tag::String(self.dimension.to_string()));
         out.insert("xCenter", Tag::Int(self.center_x));
         out.insert("zCenter", Tag::Int(self.center_z));
-        out.insert("scale", Tag::Byte(self.scale));
+        if self.scale != 0 {
+            out.insert("scale", Tag::Byte(self.scale));
+        }
         out.insert(
             "colors",
             Tag::ByteArray(self.colors.iter().map(|c| *c as i8).collect()),
         );
-        out.insert(
-            "trackingPosition",
-            Tag::Byte(i8::from(self.tracking_position)),
-        );
-        out.insert(
-            "unlimitedTracking",
-            Tag::Byte(i8::from(self.unlimited_tracking)),
-        );
-        out.insert("locked", Tag::Byte(i8::from(self.locked)));
-        out.insert(
-            "banners",
-            Tag::List(
-                self.banners
-                    .values()
-                    .map(|b| Tag::Compound(b.to_nbt()))
-                    .collect(),
-            ),
-        );
-        out.insert(
-            "frames",
-            Tag::List(
-                self.frames
-                    .values()
-                    .map(|f| Tag::Compound(f.to_nbt()))
-                    .collect(),
-            ),
-        );
+        if !self.tracking_position {
+            out.insert("trackingPosition", Tag::Byte(0));
+        }
+        if self.unlimited_tracking {
+            out.insert("unlimitedTracking", Tag::Byte(1));
+        }
+        if self.locked {
+            out.insert("locked", Tag::Byte(1));
+        }
+        if !self.banners.is_empty() {
+            out.insert(
+                "banners",
+                Tag::List(
+                    self.banners
+                        .values()
+                        .map(|b| Tag::Compound(b.to_nbt()))
+                        .collect(),
+                ),
+            );
+        }
+        if !self.frames.is_empty() {
+            out.insert(
+                "frames",
+                Tag::List(
+                    self.frames
+                        .values()
+                        .map(|f| Tag::Compound(f.to_nbt()))
+                        .collect(),
+                ),
+            );
+        }
         out
     }
 
