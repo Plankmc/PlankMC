@@ -1931,3 +1931,85 @@ unit): 298 passed, 10 skipped (the ignored oracle goldens). No golden was regene
 - **`target-cpu`.** `RUSTFLAGS="-C target-cpu=x86-64-v3"` (or `native`) typically helps a
   self-hosted build, but never ships by default: Plank runs on any x86-64/ARM machine and on
   both Linux and Windows. Measure it locally with the same A/B before relying on it.
+
+## 2026-12-15 - Biome search
+
+Code under test: `perf/biome` (from `integ/perf` at `5f88a89a`, merged with `integ/perf`
+at `900e8459` before the second measurement), the multi-noise biome selection of
+`plank-worldgen` (`climate` search) and the biome zoom of `plank-game`. Seed 1234567,
+structures on, fresh normal worlds; the shared A/B kit (3 matched blocks on separate fresh
+VMs, duplicate baseline, no Paper cell), a 6-vCPU cloud VM with the server on a
+4-logical-CPU budget and the bench client on its own core.
+
+Where the profile's 11-15 % goes (the 2026-12-15 chunk CPU sampling profile, pregen
+1 worker, raw folded stacks): the biome-fill stage is 11.9 % of samples. Inside it the
+nearest-parameter search is the largest part at about 4.2 % of all samples
+(`Parameter::distance` 1.5 %, the `parameter_distance` closures 1.6 %, the iterator `Sum`
+1.2 %), climate noise sampling about 1.5 %, and the thread-local previous-result map
+0.2 %. The rest is biome zoom and biome reads: `SurfaceGenerator::block_biome` is 10 %
+inclusive in the surface pass (zoom plus the biome palette get), the `ColumnZoom` closure
+4.5 % self in the view profile, and carver and feature biome lookups 4.7 % and 1.3 %.
+
+How the vanilla search behaves (clean-room description): it builds a stable 19-way R-tree
+over the ordered parameter points and walks it depth first in stored child order, keeping
+the closest leaf; the walk starts from the previous lookup's result as a candidate and
+replaces it only when a leaf is strictly closer, so ties keep the previous biome. The tree
+shape, child order and hint are unchanged here.
+
+### Kept: bounded distance and a single leaf visit (commit `58e72ae1`)
+
+`parameter_distance` now takes the current minimum as a limit and stops once the partial
+sum of squared axis distances cannot beat it (every term is non-negative). A value below
+the limit is exact, so callers never mistake a short sum for a full distance. The search
+threads that minimum through one `visit`: a subtree is entered only when its bound is
+below the minimum, and a leaf's bound is its own distance, so each leaf distance is
+computed once instead of twice (it was computed for the bound and again when the leaf was
+searched). The previous-result hint is read and updated in one thread-local borrow.
+
+Exactness: unit tests in `climate.rs` compare the search with a brute-force reference
+that scans every leaf in tree order with the same previous-result rule
+(`ParameterPoint::fitness`, independent of the distance code). They cover tied synthetic
+lists (identical points, midpoints), both multi-noise presets with 1,300 random and
+boundary targets each, and real router climate for `overworld`, `large_biomes`,
+`amplified` and `nether` (large biomes and amplified reuse the overworld biome source).
+Every target is checked from a previous-result hint and from an arbitrary leaf hint, so
+tie handling is exercised. The `plank-worldgen` suite (worldgen goldens for seeds 0 and
+1234567 in all three dimensions) and the workspace suite (7,355 tests) pass.
+
+Measured CPU per chunk, median [min-max] of the within-block candidate/base ratio:
+
+| Cell | Base ms/chunk | Candidate ms/chunk | Candidate / base | Noise band |
+|---|---:|---:|---:|---:|
+| view r32, 1 worker | 22.00 | 21.76 | 0.989 [0.984-1.005] | 0.7 % |
+| view r32, 4 workers | 34.51 | 34.17 | 0.990 [0.985-0.991] | 0.3 % |
+| bulk r32, 1 worker | 20.10 | 19.88 | 0.989 [0.987-0.990] | 0.8 % |
+| bulk r32, 4 workers | 28.21 | 27.81 | 0.987 [0.986-0.987] | 0.7 % |
+
+Three of the four cells beat their noise band with the same direction in every block:
+1.0-1.3 % less CPU per chunk. The view 1-worker median is also below 1 (0.989) but its
+block directions differ, so it counts as within noise, not as a win. Nothing regresses
+beyond the band in CPU, wall or peak RSS (RSS ratios 0.996-1.004), the chunk sets are
+identical across variants and the bulk squares are complete (4,225/4,225 full chunks).
+
+### Dropped: precomputed zoom row terms (commit `b60c6b19`, reverted in `1e2f4715`)
+
+Idea: each `ColumnZoom` cell-Y row caches, per x/z cell, `square(dx + fiddle_x)`,
+`square(dz + fiddle_z)` and `fiddle_y`, so a block only squares and adds the Y term. The
+expression order stays the fiddled distance's (`z + y + x`), so the f64 results are bit
+for bit the old ones (the zoom unit test and the worldgen goldens pass). Its incremental
+A/B against the kept search, same kit and cells:
+
+| Cell | Base ms/chunk | Candidate ms/chunk | Candidate / base | Noise band |
+|---|---:|---:|---:|---:|
+| view r32, 1 worker | 21.57 | 21.95 | 1.001 [0.996-1.021] | 1.5 % |
+| view r32, 4 workers | 34.08 | 33.78 | 0.990 [0.984-0.992] | 0.4 % |
+| bulk r32, 1 worker | 19.81 | 20.05 | 1.012 [1.008-1.012] | 0.3 % |
+| bulk r32, 4 workers | 27.78 | 27.55 | 0.995 [0.991-0.996] | 0.5 % |
+
+Dropped: two cells win (0.5-1.0 %) but bulk 1-worker regresses 1.2 % beyond its band, and
+the decision rule keeps nothing that regresses beyond noise in any cell. The commit is
+reverted on the branch; no zoom change is kept.
+
+What is left: climate noise sampling is now a larger share of the biome fill than the
+search, and sharing it between neighbouring chunks was not attempted; the search keeps its
+tree shape and hint.
