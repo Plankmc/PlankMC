@@ -324,9 +324,7 @@ impl Decorator {
         let mut biomes = BTreeSet::new();
         for dz in -1..=1 {
             for dx in -1..=1 {
-                if let Some(found) = level.chunk_biomes(ChunkPos::new(chunk.x + dx, chunk.z + dz)) {
-                    biomes.extend(found);
-                }
+                level.extend_chunk_biomes(ChunkPos::new(chunk.x + dx, chunk.z + dz), &mut biomes);
             }
         }
         biomes.retain(|biome| self.possible.contains(biome));

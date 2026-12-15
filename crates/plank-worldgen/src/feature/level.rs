@@ -375,14 +375,35 @@ impl<'a> FeatureLevel<'a> {
 
     /// Every biome stored in the chunk at `pos`, if it is in the level.
     pub fn chunk_biomes(&self, pos: ChunkPos) -> Option<std::collections::BTreeSet<u32>> {
-        let proto = self.proto(pos)?;
         let mut biomes = std::collections::BTreeSet::new();
+        self.extend_chunk_biomes(pos, &mut biomes).then_some(biomes)
+    }
+
+    /// Adds every biome stored in the chunk at `pos` to `biomes`; whether the chunk is in
+    /// the level. A section whose palette is a single value holds it in every cell, so it is
+    /// added once instead of read 64 times.
+    pub fn extend_chunk_biomes(
+        &self,
+        pos: ChunkPos,
+        biomes: &mut std::collections::BTreeSet<u32>,
+    ) -> bool {
+        let Some(proto) = self.proto(pos) else {
+            return false;
+        };
         for section in proto.chunk.sections() {
-            for index in 0..64 {
-                biomes.insert(section.biomes().get(index));
+            let container = section.biomes();
+            match container.palette() {
+                plank_world::Palette::Single(value) => {
+                    biomes.insert(*value);
+                }
+                plank_world::Palette::Indirect(_) | plank_world::Palette::Global => {
+                    for index in 0..plank_world::ContainerKind::Biomes.size() {
+                        biomes.insert(container.get(index));
+                    }
+                }
             }
         }
-        Some(biomes)
+        true
     }
 
     /// Records a configured feature type that placed nothing because it is not implemented.
