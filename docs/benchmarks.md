@@ -2939,3 +2939,120 @@ array, both dropped with the pass, the biome set is a one-time start-up allocati
 ore axis a scratch buffer reused per feature; the same generation code in the 4-worker view
 and both bulk cells is flat, and the largest observed absolute difference is about 6 MiB
 (1 %) with no growth over time or chunks.
+
+## 2026-12-15 - Compression
+
+Code under test: `perf/compress` from `integ/perf` (`f6613dda`), release build, every setting
+at its default. The 2026-12-15 tick and network profile put zlib at 17.1 % of the 50-bot
+exploration window, all of it in the connection writer tasks compressing chunk packets, and
+2-4 % of chunk generation is serialisation on the save side.
+
+### What changed
+
+Compression now goes through libdeflate (through `libdeflater`, Apache-2.0 bindings to
+MIT-licensed libdeflate; both GPLv3-compatible; the C builds on Linux and Windows MSVC, x86-64
+and ARM) at level 6, the level Plank and Java's `Deflater` used:
+
+- `plank-protocol`: frame bodies are compressed with a reusable `FrameCompressor`
+  (`FrameEncoder::encode_with`) instead of a fresh `ZlibEncoder` per packet. One compressor is
+  shared by the connection writers of a server (`plank-net`), because libdeflate's state is
+  about a megabyte and one per connection would cost tens of megabytes: the 50-bot RSS test
+  below shows the single shared one.
+- `plank-anvil`: region zlib records use a `RegionCompressor` kept per chunk worker. gzip
+  records keep flate2 so their header stays byte-identical to Java's `GZIPOutputStream`.
+
+### Micro-benchmarks
+
+Release build, one sandbox VM, same input for every codec:
+
+| Input | zlib-rs, fresh per packet | zlib-rs, reused state | libdeflate 6 | libdeflate 9 |
+|---|---:|---:|---:|---:|
+| 8 synthetic chunk-packet-like bodies (4.57 MB), 120 rounds, time | 4.844 s | 4.576 s | 2.987 s | 3.314 s |
+| compressed bytes | 259,140,480 | 259,140,480 | 257,933,760 | 256,810,680 |
+| 18 real Paper region payloads (378,233 B raw), 200 rounds, time | 0.566 s | 0.548 s | 0.408 s | 1.014 s |
+| compressed bytes | 10,356,600 | 10,356,600 | 10,182,800 | 10,082,600 |
+
+libdeflate 6 is 1.62x faster than zlib-rs on chunk-packet-like data and 1.39x on real region
+payloads, and its output is 0.5-1.7 % smaller, so the bytes sent do not grow. Level 9 buys
+another 0.4 % of size for less speed than level 6 and is not used.
+
+### Tick A/B
+
+The tick kit's protocol: three matched blocks on separate fresh 6-vCPU VMs, the server on a
+4-logical-CPU budget and the bench client on its own core, baseline, duplicate baseline and
+candidate in a per-block rotated order. `mobs-2200` (canonical fixture, 120 s warm-up, 36
+windows) and the 50-bot exploration (explore plan on that fixture's terrain, warm-up 0, 12
+windows). Ratios are paired inside a block, median [min-max] over the blocks; the band is the
+largest `|duplicate / baseline - 1|`.
+
+| Workload | Metric | Candidate / baseline | Duplicate / baseline (A/A) | Noise band |
+|---|---|---:|---:|---:|
+| explore | CPU ms/tick | 0.982 [0.978-0.993] | 0.998 [0.997-1.025] | 2.5 % |
+| explore | MSPT mean | 1.003 [0.997-1.016] | 1.003 [0.991-1.037] | 3.7 % |
+| explore | MSPT p95 | 1.009 [0.972-1.030] | 0.992 [0.990-1.031] | 3.1 % |
+| explore | MSPT p99 | 0.981 [0.962-1.010] | 1.039 [0.962-1.087] | 8.7 % |
+| explore | KiB/s per bot | 0.988 [0.987-0.993] | 1.000 [0.997-1.002] | 0.3 % |
+| explore | Peak RSS | 0.996 [0.993-1.001] | 1.000 [0.998-1.001] | 0.2 % |
+| mobs | CPU ms/tick | 0.966 [0.946-0.978] | 1.013 [0.994-1.017] | 1.7 % |
+| mobs | MSPT mean | 0.990 [0.966-0.998] | 1.012 [0.998-1.016] | 1.6 % |
+| mobs | MSPT p95 | 0.976 [0.963-1.004] | 1.010 [1.002-1.018] | 1.8 % |
+| mobs | MSPT p99 | 1.010 [0.936-1.023] | 1.008 [1.008-1.010] | 1.0 % |
+| mobs | KiB/s per bot | 0.999 [0.990-1.008] | 0.987 [0.982-0.996] | 1.8 % |
+| mobs | Peak RSS | 1.003 [0.999-1.004] | 1.000 [0.999-1.000] | 0.1 % |
+
+CPU per tick falls 3.4 % in `mobs-2200` (beyond the 1.7 % band, same direction in every
+block) and 1.8 % in the exploration (inside this run's 2.5 % band: its duplicate was a 2.5 %
+outlier). An earlier run of the same A/B before the branch was rebased (baseline `fbd29d11`)
+measured 0.977 [0.971-0.981] explore CPU against a 1.0 % band and 0.960 [0.951-1.004] mobs
+CPU against 2.6 %, so about 2-4 % less CPU in both workloads. MSPT does not follow beyond
+noise: the server holds 20 TPS and the tick is paced. Peak RSS is +1.7 MiB in mobs (0.3 %,
+just over the unusually tight 0.1 % band; the shared compressor and its buffer) and -2.3 MiB
+in the exploration, where the smaller frames and the absence of per-packet zlib state win
+memory back.
+
+### Chunk kit: region writes
+
+`kit/ab.sh --repo <perf/compress worktree> --base integ/perf --cand perf/compress --dup
+rerun --blocks 3 --no-paper`, the four cells of the chunk-generation contract, baseline,
+duplicate baseline and candidate per block:
+
+| Cell | Base CPU ms/chunk | Candidate / base | Duplicate / base (A/A) | Noise band | Peak RSS |
+|---|---:|---:|---:|---:|---:|
+| view r32, 1 worker | 17.59 | 0.996 [0.995-0.996] | 1.001 [0.994-1.009] | 0.9 % | 1.001 |
+| view r32, 4 workers | 26.67 | 0.999 [0.999-1.004] | 1.003 [1.003-1.005] | 0.5 % | 1.000 |
+| bulk r32, 1 worker | 15.87 | 0.994 [0.962-0.995] | 0.998 [0.974-1.003] | 2.6 % | 1.003 |
+| bulk r32, 4 workers | 21.75 | 0.991 [0.989-1.003] | 0.995 [0.990-1.000] | 1.0 % | 1.000 |
+
+Every cell is within noise (0.4-1 % lower CPU, never beyond its band), peak RSS is flat
+within its band except a 0.3 % bulk-w1 blip (about 1 MiB, one chunk worker's compressor), and
+the 65x65 bulk square is complete in every variant (4225/4225 FULL, no extras). Two earlier
+runs of the same command are not reported: `integ/perf` gained the merged `perf/sections2`
+and `perf/surface2` work between this branch's base and those snapshots, so their baseline
+was not this branch's baseline and they showed a spurious 1.5-10 % "regression".
+
+### Exactness
+
+- Frames: the encoder's output is a standard zlib stream and every roundtrip test decodes it
+  back (sizes 0 to 300,000 bytes, including partial reads); a reused compressor writes
+  byte-identical frames to a fresh one (`a_reused_compressor_writes_the_same_frames`), the
+  threshold rule is unchanged (below-threshold packets are sent raw with data length 0), and
+  the compressed size is smaller, not larger. Packet order is unchanged: one frame per queued
+  packet, in queue order.
+- Region records: the 13 committed Paper chunk fixtures (gzip, zlib, none) decode to equal
+  NBT, and the region suite reads back every written record byte for byte.
+- Paper readability: in the Docker differential, `differential_save::plank_world_opens_in_paper`
+  (a world Plank created, pregenerated and saved opens in Paper unchanged) and
+  `a_played_world_round_trips_between_paper_and_plank` pass. `vanilla_layout_import_opens_in_paper`
+  fails on the root saved-data snapshot (Plank writes a `world_border.dat` after the import),
+  which is a level saved-data behaviour, not compression: the gzip bytes of every file both
+  sides compare are identical.
+
+### Decision
+
+Kept (`cad1a472`): CPU per tick is 2-4 % lower in both workloads across two runs, and the
+chunk-generation A/B is neutral with flat RSS. The one blemish is 1.7 MiB (0.3 %) more peak
+RSS in `mobs-2200`, at the edge of that run's 0.1 % RSS band while the exploration run is
+below baseline; it is the price of one shared libdeflate state and is bounded, unlike the
+dropped 32 MiB frame cache (+6.9 %). A bounded shared frame cache was not measured again on
+top of this change: the 2026-12-15 tick A/B already dropped the 32 MiB version on RSS, and
+with compression 1.6x cheaper its remaining CPU win shrinks further.
