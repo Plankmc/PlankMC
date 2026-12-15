@@ -253,7 +253,8 @@ fn relative_differential(test: &str, setup: &TickSetup, script: Script) {
     );
 }
 
-/// Rewrites `next_mob_spawns_at: N` and `cooldown_ends_at: N` in every row as `N - anchor`.
+/// Rewrites `next_mob_spawns_at: N` and `cooldown_ends_at: N` in every row as `N - anchor`
+/// and drops the anchor row itself (an absolute game time the servers do not share).
 fn relativize(report: &mut Report) {
     let Some(anchor) = report
         .get("anchor: game time")
@@ -261,6 +262,7 @@ fn relativize(report: &mut Report) {
     else {
         return;
     };
+    report.rows.retain(|(label, _)| label != "anchor: game time");
     for (_, value) in &mut report.rows {
         for key in ["next_mob_spawns_at: ", "cooldown_ends_at: "] {
             let mut from = 0;
@@ -1261,18 +1263,16 @@ async fn trial_omen_script(server: &TickServer) -> Result<Report> {
     // `(pos + gameTime) % 20`): align before the spawner exists, so the approach rows carry
     // no packets of it. Natural mob spawning is off and the ambient mobs are killed.
     step_to_multiple(&mut s, 20, "align").await?;
-<<<<<<< Updated upstream
-    // Two mobs, one at a time, twenty ticks apart: the wave spawns while the omen converts.
-    let config = "total_mobs:2.0f,simultaneous_mobs:1.0f,ticks_between_spawn:20,\
-=======
     let anchor = s.game_time()?;
     s.put("anchor: game time", anchor.to_string());
     // Two mobs, one at a time, twenty ticks apart: the wave spawns while the omen converts.
+    // The spawn position is explicit: a throwaway Paper and Plank do not share the level
+    // random's state (natural spawning is on), so a drawn position would differ; the
+    // position selection is covered by the unit tests instead.
     let config = "spawn_range:1,total_mobs:2.0f,simultaneous_mobs:1.0f,\
                   ticks_between_spawn:20,\
->>>>>>> Stashed changes
                   spawn_potentials:[{weight:1,data:{entity:{id:\"minecraft:pig\",\
-                  \"NoAI\":1b,\"Silent\":1b}}}],\
+                  \"NoAI\":1b,\"Silent\":1b,Pos:[2.5d,-59.5d,2.5d]}}}],\
                   loot_tables_to_eject:[{weight:1,data:\"minecraft:empty\"}]";
     build(
         &mut s,
@@ -1320,14 +1320,9 @@ async fn trial_omen_script(server: &TickServer) -> Result<Report> {
     finish(s).await
 }
 
-<<<<<<< Updated upstream
-/// The saved times and entity UUIDs are per-server values.
-fn mask_trial_times(text: &str) -> String {
-=======
 /// The saved entity UUIDs are per-server values (times are compared as offsets, see
 /// [`relative_differential`]).
 fn mask_trial_uuids(text: &str) -> String {
->>>>>>> Stashed changes
     let mut text = text.to_owned();
     // `current_mobs: [IntArray([...])]` holds the tracked mobs' UUIDs.
     if let Some(start) = text.find("current_mobs: ") {
@@ -1335,19 +1330,6 @@ fn mask_trial_uuids(text: &str) -> String {
         if let Some(end) = text[after..].find(")]") {
             text.replace_range(after..after + end + 3, "<uuids>");
         }
-<<<<<<< Updated upstream
-    }
-    for key in ["next_mob_spawns_at: ", "cooldown_ends_at: "] {
-        let Some(start) = text.find(key) else {
-            continue;
-        };
-        let rest = &text[start + key.len()..];
-        let end = rest
-            .find(|c: char| !c.is_ascii_digit() && c != '-')
-            .unwrap_or(rest.len());
-        text.replace_range(start + key.len()..start + key.len() + end, "<time>");
-=======
->>>>>>> Stashed changes
     }
     text
 }
@@ -1391,18 +1373,12 @@ async fn ominous_item_spawner_script(server: &TickServer) -> Result<Report> {
     prepare_trial_spawner(&mut s).await?;
     // The detection phase must match before the spawner exists (see the omen script).
     step_to_multiple(&mut s, 20, "align").await?;
-<<<<<<< Updated upstream
-    // A wave of no mobs: the spawner reaches Active on its first detected tick and dispenses
-    // the ominous item spawner (its cooldown starts at 0) without spawning a mob of its own.
-    let config = "total_mobs:0.0f,simultaneous_mobs:0.0f,ticks_between_spawn:20,\
-=======
     let anchor = s.game_time()?;
     s.put("anchor: game time", anchor.to_string());
     // A wave of no mobs: the spawner reaches Active on its first detected tick and dispenses
     // the ominous item spawner (its cooldown starts at 0) without spawning a mob of its own.
     let config = "spawn_range:1,total_mobs:0.0f,simultaneous_mobs:0.0f,\
                   ticks_between_spawn:20,\
->>>>>>> Stashed changes
                   spawn_potentials:[{weight:1,data:{entity:{id:\"minecraft:pig\",\
                   \"NoAI\":1b,\"Silent\":1b}}}],\
                   loot_tables_to_eject:[{weight:1,data:\"minecraft:empty\"}]";
