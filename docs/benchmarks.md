@@ -2136,3 +2136,166 @@ rounding) is exactly what the exactness rules forbid. The already-short-circuite
 What is left: the measured same-sign ceiling is high, so a future attempt needs tighter
 per-cell noise bounds (a Lipschitz bound per octave, or evaluating a coarse grid and
 validating it), not the compiler's global intervals.
+
+## 2026-12-15 - Tick and network profile
+
+Code under test: `perf/tick` from `integ/perf` at `bc3be4bc`, release build, every setting at
+its default. Machine: a 6-vCPU Linux cloud VM (AMD EPYC 9J14, 3 cores with 2 SMT threads
+each), the server pinned to a 4-logical-CPU budget and the bench client to the remaining
+core.
+
+Method and its limits:
+- `perf` is not available in the measurement VM (no perf binary, unprivileged runner,
+  `perf_event_paranoid=4`, no package install), so this profile uses the benchmark-only
+  in-process sampler of the 2026-12-15 chunk CPU profile: pprof-rs at 199 Hz of process CPU
+  time (`SIGPROF`/`ITIMER_PROF`), unwinding through frame pointers, behind a `profiler`
+  feature of `plank-server`. `SIGUSR1` starts it and `SIGUSR2` writes the folded stacks, so
+  each window brackets one workload. The patch is applied inside the VM only and never
+  committed; the shipped binary has neither the feature nor the knob.
+- Two workloads, both on the 4-CPU budget:
+  - `mobs-2200`: the canonical Paper-written fixture with 2,200 mobs kept active by 25 bots
+    (view 8, simulation 6), 120 s warm-up, then 120 s of the measured window sampled.
+  - a 50-bot exploration: an explore plan on that fixture's terrain, 50 bots on a ring
+    walking outward at sprint speed (view and simulation distance 10), sampled for 90 s from
+    the moment the server was up, so the join and chunk-send burst and the first walk are in
+    the window.
+- `windows.tsv` of the raw data:
+
+  | Window | Wall | Server CPU | Samples | Unique stacks |
+  |---|---:|---:|---:|---:|
+  | mobs-2200 | 120.5 s | 135.6 s | 25,752 | 1,971 |
+  | explore, 50 bots | 90.5 s | 77.2 s | 15,025 | 2,216 |
+
+- Thread split of the samples: mobs 83.8 % server thread and 16.2 % network IO; explore
+  42.7 % generation workers, 33.7 % server thread, 21.2 % network IO and 2.1 % chunk IO.
+- About 199 samples per CPU second, so shares down to about 0.5 % are meaningful. Self time
+  has an interrupt sampler's skid, inlined functions are split by monomorphization, and a
+  few percent land in the futex/scheduler paths of worker threads rather than in Plank
+  code.
+- Stage rows are a partition: each sample counts once, for the innermost frame whose crate,
+  module or function name matches the stage, with generic helpers going to their nearest
+  named ancestor. Locks/waits count only near the leaf (every worker stack ends in a
+  scheduler frame, which is not work). The raw folded stacks, leaf files and per-thread
+  counts are kept outside the repo.
+
+Stage shares, explore / mobs:
+
+| Stage | Explore | Mobs |
+|---|---:|---:|
+| World generation | 42.4 % | 0.0 % |
+| Compression (zlib) | 17.1 % | 1.9 % |
+| Block reads and collision (physics) | 1.9 % | 17.6 % |
+| Level inputs (obstacle boxes, player facts) | 5.4 % | 15.6 % |
+| Entity AI and pathing | 0.3 % | 15.5 % |
+| Entity tracking and pairing | 3.8 % | 13.2 % |
+| Chunk ticking and random ticks | 10.4 % | 0.7 % |
+| Player and entity scans | 3.6 % | 6.1 % |
+| Packet queue and broadcast | 1.7 % | 6.9 % |
+| Network write and framing | 2.1 % | 4.3 % |
+| Locks, waits and scheduler | 0.7 % | 4.8 % |
+| Block updates | 0.0 % | 1.8 % |
+| Light | 2.2 % | 0.0 % |
+| Chunk send: encode | 0.5 % | 0.1 % |
+| Allocation | 1.3 % | 1.0 % |
+| I/O and storage | 1.4 % | 0.7 % |
+| Other | 3.8 % | 8.8 % |
+
+Top 25 functions by self time, `mobs-2200` (share of the window; context is the nearest
+ancestor that names Plank code):
+
+| Share | Function | Context |
+|---:|---|---|
+| 6.9 % | `is_some<RemovalReason>` | `is_alive` inside `building_entity_boxes` |
+| 6.8 % | `{closure#0}` | `RefCell<HashMap<(&str, &str), Tag>>::try_with` |
+| 6.6 % | `eq` | `eq<i32, i32>` for `entity::store::Slot` lookups |
+| 5.1 % | `syscall` | futex waits and wakes of the worker threads |
+| 3.5 % | `copied<u32>` | section block-state iteration (`for_each_chunk_state`) |
+| 2.7 % | `locate` | `BitStorage` in `physics::inside` block scans |
+| 2.5 % | `trailing_zeros` | hashbrown find in the entity store |
+| 2.5 % | `non_null<Global>` | `WrappedGoal` allocation in the goal selector |
+| 2.2 % | `malloc` | `TextComponent` construction |
+| 2.2 % | `eq<u8>` | block-state comparisons |
+| 2.2 % | `bounding_box` | `Entity::bounding_box` in the obstacle list |
+| 1.9 % | `__libc_realloc` | menu/equipment growth |
+| 1.9 % | `cfree` | dropping queued packets in the writer |
+| 1.7 % | `copy_nonoverlapping<u8>` | tag map lookups |
+| 1.6 % | `any<[f64]>` | `has_large_collision_shape` |
+| 1.5 % | `tracked` | tracking tick |
+| 1.4 % | `write<Outbound>` | flume send to the writer task |
+| 1.3 % | `spec_eq<usize>` | tag lookups |
+| 1.0 % | `overflowing_add` | `for_each_chunk_state` index arithmetic |
+| 0.9 % | `tick` | `server_ai_step` |
+| 0.8 % | `equal_same_length<i32>` | entity store keys |
+| 0.8 % | `compare<u8>` | registry binary search |
+| 0.8 % | `copy_nonoverlapping<[f64]>` | entity boxes |
+| 0.7 % | `equal_same_length<u8>` | tag map keys |
+| 0.7 % | `tick_selectors` | goal selector |
+
+Top 25 functions by self time, 50-bot exploration:
+
+| Share | Function | Context |
+|---:|---|---|
+| 6.9 % | `as_slice<u16>` | section block-state reads |
+| 5.7 % | `longest_match_help<false>` | zlib in the writer task |
+| 3.2 % | `substance` | aquifer in terrain generation |
+| 2.6 % | `fizzle_matches` | zlib in the writer task |
+| 2.4 % | `__libc_realloc` | writer task buffers |
+| 2.3 % | `evaluate_rule` | surface rules |
+| 2.3 % | `block_biome` | biome zoom in the surface pass |
+| 2.3 % | `as_ref<ArcInner<Section>>` | section access |
+| 2.0 % | `malloc` | chunk worker reads |
+| 1.8 % | `eq<u8>` | block-state comparisons |
+| 1.7 % | `spec_eq<u8>` | zlib input compares |
+| 1.6 % | `copied<u32>` | section block-state iteration |
+| 1.6 % | `eq` | `eq<ChunkPos, ChunkPos>` chunk lookups |
+| 1.5 % | `insert_string` | zlib in the writer task |
+| 1.4 % | `{closure#0}` | `building_entity_boxes` |
+| 1.4 % | `tally_dist` | zlib in the writer task |
+| 1.3 % | `get` | section palette get |
+| 1.3 % | `add_to_volume_with` | noise volume fill |
+| 1.3 % | `cfree` | dropping `LevelBlocks` |
+| 1.3 % | `volume` | density sampler volume |
+| 1.3 % | `evaluate_ore_vein` | ore veins |
+| 1.1 % | `value` | density sampler value |
+| 1.0 % | `visit` | climate parameter search |
+| 1.0 % | `syscall` | futex/socket syscalls |
+| 1.0 % | `lerp` | noise interpolation |
+
+What it says:
+- The many-players window is generation-bound: 42.4 % world generation (the 50 bots walk
+  into fresh terrain), 17.1 % zlib compression in the connection writer tasks, 10.4 %
+  chunk ticking and random ticks, then 5.4 % level inputs, 3.8 % entity tracking and 3.6 %
+  player and entity scans.
+- The mobs window has no generation and almost no chunk sending: 17.6 % block reads and
+  collision, 15.6 % level inputs, 15.5 % AI and pathing, 13.2 % entity tracking, 6.9 %
+  packet queueing, 4.3 % network writes and 1.9 % compression.
+- Ranked candidates and their ceilings (the share of the window's CPU the idea could remove
+  if it removed the whole stage):
+  1. Shared compressed frames (B9), ceiling 17.1 % of the many-players window (1.9 % of
+     mobs): every connection compresses the same chunk packet again, and the window's top
+     self functions are all zlib internals (`longest_match_help` 5.7 %, `fizzle_matches`
+     2.6 %, `insert_string` 1.5 %, `tally_dist` 1.4 %). The compression threshold is a
+     server setting, so the framed bytes are identical for every client; only the
+     per-connection cipher differs.
+  2. Level inputs per accepted move, ceiling 15.6 % of mobs (5.4 % of explore):
+     `building_entity_boxes` is 14.2 % inclusive - the store's 2,200 entities are filtered
+     and boxed again for every `level_blocks()`, three times per move packet (exhaustion,
+     fluid state, fall damage) - and `player_facts` alone is 5.1 %.
+  3. Entity tracking pairing, ceiling 13.2 % of mobs (3.8 % of explore): `update_viewers`
+     walks every tracked entity for every player each tick (O(entities x players)) and
+     `send_changes` is 5.3 %.
+  4. Block reads in mob physics, ceiling 17.6 % of mobs: `for_each_chunk_state` is 11.2 %
+     inclusive; each read hashes a `ChunkPos` (`eq` 6.6 % self in mobs) and walks a section
+     palette (`locate` 2.7 %).
+  5. The entity store index, ceiling about 8 % of mobs: `find<(i32, Slot)>` 3.3 % and
+     `trailing_zeros` 2.5 % - a BTreeSet of slots walked per collision query.
+  6. Random ticks and chunk ticking, ceiling 10.4 % of explore: simulation distance 10 over
+     50 players.
+  7. Packet queueing, ceiling 6.9 % of mobs: flume sends to the writer tasks
+     (`write<Outbound>` 1.4 % self plus the locks and allocations around it).
+  8. Chunk packet encode cache (A6), ceiling 0.5 % of explore and 0.1 % of mobs:
+     `encode_chunk` is not a hot path at these player counts - compression is 30 to 50
+     times more expensive per chunk - so the cache is not worth its memory. DROPPED.
+- The candidate the profile supports is 1: the compressed chunk frame is pure zlib work
+  repeated once per receiving player, it is the largest tick/network stage of the
+  many-players window, and sharing it changes no byte on the wire.
