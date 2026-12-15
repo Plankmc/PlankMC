@@ -22,6 +22,7 @@
 
 mod connection;
 mod login;
+mod proxy;
 pub mod rcon;
 mod sink;
 pub mod tap;
@@ -69,6 +70,10 @@ pub struct NetSettings {
     pub prevent_proxy_connections: bool,
     /// `accepts-transfers`: accept login intents with `Transfer`.
     pub accepts_transfers: bool,
+    /// Read a HAProxy PROXY protocol v1/v2 header before every connection and use the
+    /// forwarded client address (Paper's `proxies.proxy-protocol`). When on, a missing or
+    /// malformed header closes the connection.
+    pub proxy_protocol: bool,
     /// The slow-login deadline covering the login exchange.
     pub login_timeout: Duration,
 }

@@ -174,6 +174,9 @@ pub struct PaperProps {
     /// `BungeeCord` forwarding with this `proxies.bungee-cord.online-mode`; also writes a
     /// `spigot.yml` with `settings.bungeecord: true` before the first boot.
     pub bungee: Option<bool>,
+    /// `proxies.proxy-protocol`: require a HAProxy PROXY protocol header before every
+    /// connection and use the forwarded address.
+    pub proxy_protocol: bool,
     /// Keep the nether and the end enabled (`ALLOW_NETHER`, `misc.enable-nether`,
     /// `allow-end`), so `login.levels` lists all three. Off by default, so the other suites
     /// keep their startup time and a single level (D1).
@@ -200,6 +203,7 @@ impl PaperProps {
             add_hosts: Vec::new(),
             velocity: None,
             bungee: None,
+            proxy_protocol: false,
             dimensions: false,
             vanilla: None,
         }
@@ -274,6 +278,13 @@ impl PaperProps {
     #[must_use]
     pub fn with_bungee(mut self, online_mode: bool) -> Self {
         self.bungee = Some(online_mode);
+        self
+    }
+
+    /// Turns on `proxies.proxy-protocol` in `paper-global.yml`.
+    #[must_use]
+    pub fn with_proxy_protocol(mut self) -> Self {
+        self.proxy_protocol = true;
         self
     }
 
@@ -408,6 +419,14 @@ impl PaperProps {
             )
             .context("patching proxies.bungee-cord in paper-global.yml")?;
         }
+        if self.proxy_protocol {
+            global = replace_once(
+                &global,
+                PROXY_PROTOCOL_DEFAULT_YML,
+                "  proxy-protocol: true\n",
+            )
+            .context("patching proxies.proxy-protocol in paper-global.yml")?;
+        }
         Ok(global)
     }
 
@@ -424,6 +443,9 @@ const VELOCITY_DEFAULT_YML: &str =
 
 /// The default `proxies.bungee-cord` block of Paper 26.3's `paper-global.yml`.
 const BUNGEE_DEFAULT_YML: &str = "  bungee-cord:\n    online-mode: true\n";
+
+/// The default `proxies.proxy-protocol` line of Paper 26.3's `paper-global.yml`.
+const PROXY_PROTOCOL_DEFAULT_YML: &str = "  proxy-protocol: false\n";
 
 /// `spigot.yml` with `BungeeCord` forwarding on.
 const SPIGOT_BUNGEE_YML: &str = "settings:\n  bungeecord: true\n";
@@ -2392,6 +2414,16 @@ mod tests {
         assert!(global.contains("  bungee-cord:\n    online-mode: false\n"));
         assert!(global.contains(VELOCITY_DEFAULT_YML));
         assert_eq!(bungee.spigot_yml(), Some("settings:\n  bungeecord: true\n"));
+
+        let proxied = PaperProps::flat(4).with_proxy_protocol();
+        let global = proxied.paper_global(&cached).unwrap();
+        assert!(global.contains("  proxy-protocol: true\n"));
+        assert!(!global.contains("  proxy-protocol: false\n"));
+        assert!(
+            proxied
+                .paper_global(&cached.replace(PROXY_PROTOCOL_DEFAULT_YML, ""))
+                .is_err()
+        );
         assert_eq!(
             PaperProps::flat(4)
                 .with_bungee(true)
