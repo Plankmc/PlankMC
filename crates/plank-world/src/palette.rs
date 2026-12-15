@@ -377,7 +377,11 @@ impl PalettedContainer {
     ) {
         let mut bits = self.storage.bits();
         let mut grew = false;
-        let mut flat: Vec<u32> = self.storage.iter().collect();
+        let mut flat: Vec<u32> = Vec::new();
+        self.storage.decode_into(&mut flat);
+        // Writes come in runs of one state: remember the last palette answer so a run costs
+        // one search, not one per block.
+        let mut last: (u32, u32) = (u32::MAX, u32::MAX);
         for (index, value) in writes {
             let old = self.value_of_raw(flat[index]);
             if old == value {
@@ -387,13 +391,19 @@ impl PalettedContainer {
             let write = match &mut self.palette {
                 Palette::Global => Some(value),
                 Palette::Indirect(ids) => {
-                    if let Some(i) = ids.iter().position(|&id| id == value) {
-                        Some(u32::try_from(i).unwrap_or_default())
+                    if value == last.0 {
+                        Some(last.1)
+                    } else if let Some(i) = ids.iter().position(|&id| id == value) {
+                        let id = u32::try_from(i).unwrap_or_default();
+                        last = (value, id);
+                        Some(id)
                     } else {
                         let capacity = 1usize << bits;
                         if ids.len() < capacity {
                             ids.push(value);
-                            Some(u32::try_from(ids.len() - 1).unwrap_or_default())
+                            let id = u32::try_from(ids.len() - 1).unwrap_or_default();
+                            last = (value, id);
+                            Some(id)
                         } else {
                             None
                         }
@@ -405,12 +415,13 @@ impl PalettedContainer {
                 id
             } else {
                 grew = true;
+                last = (u32::MAX, u32::MAX);
                 self.grow_flat(&mut flat, &mut bits, value)
             };
             flat[index] = id;
             changed(index, old, value);
         }
-        self.storage = self.storage.repack(bits, &flat, !grew);
+        self.storage.repack_reusing(bits, &flat, !grew);
     }
 
     /// [`PalettedContainer::grow`] on the flat storage: reconfigures the palette for one more
