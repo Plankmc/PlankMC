@@ -851,7 +851,7 @@ impl ExplorationMaps for MapSeam<'_> {
             self.sea_level,
         );
         let decoration = DecorationType::from_name(request.decoration)
-            .or_else(|| DecorationType::from_name("minecraft:woodland_mansion"))
+            .or_else(|| DecorationType::from_name("minecraft:mansion"))
             .unwrap_or_else(DecorationType::player);
         MapData::add_target_decoration(stack, pos, "+", decoration);
         true
