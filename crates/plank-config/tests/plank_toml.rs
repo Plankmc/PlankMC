@@ -4,7 +4,7 @@ use std::cell::Cell;
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use plank_config::{ConfigError, PlankConfig};
+use plank_config::{ConfigError, PlankConfig, TomlErrorKind};
 
 /// A fresh directory under the system temp dir, removed on drop.
 struct TempDir(PathBuf);
@@ -39,6 +39,9 @@ impl Drop for TempDir {
 }
 
 const FULL: &str = r#"
+[proxies]
+proxy-protocol = true
+
 [proxies.velocity]
 enabled = true
 online-mode = false
@@ -88,12 +91,30 @@ fn a_full_valid_file_maps_every_key() {
     assert!(config.proxies.velocity.enabled);
     assert!(!config.proxies.velocity.online_mode);
     assert_eq!(config.proxies.velocity.secret, "file-secret");
+    assert!(config.proxies.proxy_protocol);
     assert!(config.proxies.bungee_cord.enabled);
     assert!(!config.proxies.bungee_cord.online_mode);
     assert_eq!(
         config.auth.discovery_url.as_deref(),
         Some("https://example.invalid/discovery")
     );
+}
+
+#[test]
+fn proxy_protocol_defaults_to_false_and_is_read_from_the_proxies_table() {
+    let dir = TempDir::new("proxy-protocol");
+    fs::write(dir.toml_path(), "").unwrap();
+    assert!(!load(&dir, |_| None).unwrap().proxies.proxy_protocol);
+    fs::write(dir.toml_path(), "[proxies]\nproxy-protocol = true\n").unwrap();
+    assert!(load(&dir, |_| None).unwrap().proxies.proxy_protocol);
+    fs::write(dir.toml_path(), "[proxies]\nproxy-protocol = \"yes\"\n").unwrap();
+    assert!(matches!(
+        load(&dir, |_| None),
+        Err(ConfigError::Toml {
+            kind: TomlErrorKind::InvalidValue,
+            ..
+        })
+    ));
 }
 
 #[test]
