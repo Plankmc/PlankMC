@@ -3020,6 +3020,17 @@ cross-run comparison.
   `clippy --workspace --all-targets -D warnings` and the same clippy with
   `plank-testkit/docker` are clean.
 
+### Dropped: one flat copy of the chunk's biome cells (commit `4c433455`, reverted in `033bee9e`)
+
+The palette read behind a biome lookup repeats for every block that picks the same cell
+(about 64 times per cell), so the surface pass copied the chunk's biome container once into
+a flat array and served this chunk's cells from it. It measured slower, not faster: CPU per
+chunk candidate/base was 1.002 [0.997-1.005] (view w1), 1.010 [1.008-1.016] (view w4,
+beyond its 0.7 % band), 1.005 [1.000-1.006] (bulk w1) and 1.004 [0.999-1.015] (bulk w4).
+The column cache in front of the lookups already absorbs most repeats, so the 1,536-read
+copy and the per-call cell arithmetic cost more than the palette reads they replaced. The
+commit is reverted; no flat-cell read is kept.
+
 ### Considered, not kept
 
 - Sharing climate samples between neighbouring chunks: a chunk's quart columns are
