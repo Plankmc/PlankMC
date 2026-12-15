@@ -121,6 +121,14 @@ pub fn clip(world: &dyn BlockWorld, from: Vec3, to: Vec3, fluid: ClipFluid) -> O
     walk(from, to, |pos| clip_cell(world, pos, from, to, fluid))
 }
 
+/// `Level.clip` with `ClipContext.Block.VISUAL` and `Fluid.NONE`: the first block whose
+/// visual shape the segment hits, `None` for a miss. The visual shape is the outline shape
+/// except for the glass family, whose visual shape is empty (vanilla's
+/// `AbstractGlassBlock.getVisualShape`); line-of-sight checks use this mode.
+pub fn clip_visual(world: &dyn BlockWorld, from: Vec3, to: Vec3) -> Option<Hit> {
+    walk(from, to, |pos| clip_visual_cell(world, pos, from, to))
+}
+
 /// What [`clip_collider_hit`] found: the hit and whether it is the world border's
 /// (`BlockHitResult.isWorldBorderHit`).
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -360,6 +368,30 @@ fn clip_block(state: u16, pos: BlockPos, from: Vec3, to: Vec3) -> Option<Hit> {
     let outline = physics::state(state).map_or(&[][..], physics::StatePhysics::outline_shape);
     let hit = clip_shape(outline, shape_offset(state, pos), from, to, pos)?;
     Some(with_interaction_override(state, pos, from, to, hit))
+}
+
+/// One cell of the visual walk: the block's visual shape with the outline's random offset
+/// and the interaction override; fluids are ignored.
+fn clip_visual_cell(world: &dyn BlockWorld, pos: BlockPos, from: Vec3, to: Vec3) -> Option<Hit> {
+    let state = world.state(pos);
+    if plank_data::blocks::is_air(state) {
+        return None;
+    }
+    let hit = clip_shape(visual_shape(state), shape_offset(state, pos), from, to, pos)?;
+    Some(with_interaction_override(state, pos, from, to, hit))
+}
+
+/// `BlockState.getVisualShape`: the outline shape, empty for the blocks whose visual shape
+/// is empty (the glass family: glass, stained glass, stained glass panes and tinted glass).
+fn visual_shape(state: u16) -> &'static [Aabb] {
+    let class = physics::block_of_state(state).map_or("", |b| b.class);
+    if matches!(
+        class,
+        "TransparentBlock" | "StainedGlassBlock" | "StainedGlassPaneBlock" | "TintedGlassBlock"
+    ) {
+        return &[];
+    }
+    physics::state(state).map_or(&[], physics::StatePhysics::outline_shape)
 }
 
 /// One cell of the collider walk (M10b B12): the block's collision shape with the empty
@@ -833,6 +865,44 @@ mod tests {
             clip_collider(&world, v(0.5, 5.5, 0.5), v(5.5, 5.5, 0.5), true),
             None
         );
+    }
+
+    /// `ClipContext.Block.VISUAL`: the glass family's visual shape is empty, so sight passes
+    /// through it, while the collider mode still stops (glass has a full collision shape);
+    /// every other block uses its outline.
+    #[test]
+    fn visual_clip_sees_through_glass() {
+        let mut world = MemoryWorld::new();
+        for (z, block) in [
+            (0, "glass"),
+            (2, "red_stained_glass"),
+            (4, "tinted_glass"),
+            (6, "stone"),
+        ] {
+            for y in 0..3 {
+                for x in 0..3 {
+                    world.put(p(x, y, z), s(block));
+                }
+            }
+        }
+        let from = v(1.5, 1.5, -1.5);
+        // Through each glass block: a miss in the visual mode, a hit in the collider mode.
+        for z in [0, 2, 4] {
+            let to = v(1.5, 1.5, f64::from(z) + 0.5);
+            assert_eq!(clip_visual(&world, from, to), None);
+            assert_eq!(
+                clip_collider(&world, from, to, false).unwrap().pos,
+                p(1, 1, 0)
+            );
+        }
+        // Stone stops the visual ray.
+        let hit = clip_visual(&world, from, v(1.5, 1.5, 7.5)).unwrap();
+        assert_eq!((hit.pos, hit.face), (p(1, 1, 6), Direction::North));
+        // A cauldron keeps its interaction face in this mode too.
+        world.put(p(0, 0, 3), s("cauldron"));
+        let (from, to) = (v(0.3, 1.5, 3.5), v(1.3, 0.3, 3.5));
+        let hit = clip_visual(&world, from, to).unwrap();
+        assert_eq!((hit.pos, hit.face), (p(0, 0, 3), Direction::Up));
     }
 
     /// M10b B12, B13: `clipIncludingBorder`: a segment from inside the world border to outside

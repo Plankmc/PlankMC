@@ -80,7 +80,11 @@ pub fn use_without_item(
         return Some(outcome);
     }
     if get_bool(head, "occupied") {
-        return Some(refused(success, "block.minecraft.bed.occupied"));
+        // A sleeping mob in the bed is kicked out for the player; a bed another player
+        // occupies is refused.
+        if !wake_sleeping_at(world.as_dyn_mut(), pos) {
+            return Some(refused(success, "block.minecraft.bed.occupied"));
+        }
     }
     let feet = context.placer.feet;
     let foot = pos.offset(-fx, 0, -fz);
@@ -122,6 +126,34 @@ pub fn use_without_item(
         result: success,
         replies,
     })
+}
+
+/// `BedBlock.useWithoutItem`'s occupied branch for a mob: wakes every sleeping entity lying
+/// in the bed (`LivingEntity.stopSleeping`, which frees the bed). Returns whether one was
+/// woken.
+fn wake_sleeping_at(world: &mut dyn BlockWorld, bed: BlockPos) -> bool {
+    let ids: Vec<i32> = world
+        .context_ref()
+        .entities
+        .iter()
+        .filter(|entity| match &entity.kind {
+            EntityKind::Mob(mob) => mob.mob.sleeping_pos == Some(bed),
+            _ => false,
+        })
+        .map(|entity| entity.base.id)
+        .collect();
+    let mut woke = false;
+    for id in ids {
+        let mut players = crate::entity::players::NoPlayers;
+        let mut cx = crate::entity::mob::MobCtx {
+            world: &mut *world,
+            players: &mut players,
+            id,
+        };
+        cx.stop_sleeping();
+        woke = true;
+    }
+    woke
 }
 
 /// `ServerPlayer.startSleepInBed`'s monster scan: a monster within 8 blocks horizontally and
@@ -432,6 +464,68 @@ mod tests {
             Some(&UseReply::StartSleep {
                 pos: BlockPos::new(0, 0, 1)
             })
+        );
+    }
+
+    #[test]
+    fn a_sleeping_villager_is_kicked_out_of_the_bed() {
+        let mut world = MemoryWorld::new();
+        let foot = BlockPos::new(0, 0, 0);
+        let head = BlockPos::new(0, 0, 1);
+        world.put(
+            foot,
+            sw("red_bed", &[("facing", "south"), ("part", "foot")]),
+        );
+        world.put(
+            head,
+            sw(
+                "red_bed",
+                &[("facing", "south"), ("part", "head"), ("occupied", "true")],
+            ),
+        );
+        world.set_environment(Environment {
+            sky_darken: 11,
+            ..Environment::default()
+        });
+        let ty = crate::entity::types::type_id("minecraft:villager").unwrap();
+        let mut villager =
+            crate::entity::mob::spawn::create(&mut world, ty, Vec3::new(0.5, 0.0, 1.5));
+        crate::entity::mob::spawn::sync_data(&mut villager);
+        let id = crate::entity::add_fresh_entity(&mut world, villager);
+        let mut players = crate::entity::players::NoPlayers;
+        let mut cx = crate::entity::mob::MobCtx {
+            world: &mut world,
+            players: &mut players,
+            id,
+        };
+        assert!(cx.start_sleeping(head));
+        let near = Vec3::new(1.5, 0.0, 0.5);
+        // The player takes the bed: the villager is woken and the sleep starts.
+        let outcome = use_bed(&mut world, head, near);
+        assert_eq!(
+            outcome.replies.last(),
+            Some(&UseReply::StartSleep { pos: head })
+        );
+        match &world.context_ref().entities.get(id).unwrap().kind {
+            EntityKind::Mob(mob) => assert_eq!(mob.mob.sleeping_pos, None),
+            _ => panic!("not a mob"),
+        }
+        assert!(!get_bool(world.state(head), "occupied"));
+        // An occupied bed with no sleeper in it is still refused (another player).
+        world.put(
+            head,
+            sw(
+                "red_bed",
+                &[("facing", "south"), ("part", "head"), ("occupied", "true")],
+            ),
+        );
+        let outcome = use_bed(&mut world, head, near);
+        assert_eq!(
+            outcome.replies,
+            [UseReply::Message {
+                key: "block.minecraft.bed.occupied",
+                overlay: true
+            }]
         );
     }
 }

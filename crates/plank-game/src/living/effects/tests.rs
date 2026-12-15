@@ -548,6 +548,15 @@ fn particles_and_ambience_data() {
     let changes = state.effects.take_data_changes();
     assert_eq!(changes.particles, Some(Vec::new()));
     assert_eq!(changes.ambient, None);
+    // `areAllEffectsAmbient` counts only visible effects: an invisible non-ambient one
+    // (bad omen) leaves the ambience true.
+    add_effect(
+        &mut state,
+        &mut ctx,
+        MobEffectInstance::with_flags(id("bad_omen"), 120_000, 0, false, false),
+    );
+    let changes = state.effects.take_data_changes();
+    assert_eq!(changes.ambient, Some(true));
 }
 
 /// An instant effect added between two tracker passes shows its colour at the first pass and
@@ -714,13 +723,31 @@ fn m11_effects_inert() {
 
 #[test]
 fn dig_speed_from_haste_and_fatigue() {
-    use super::behaviour::dig_speed_multiplier;
+    use super::behaviour::{DigSpeedFactors, dig_speed_factors};
     let mut effects = Effects::default();
-    assert_eq!(dig_speed_multiplier(&effects), 1.0);
-    effects.add(instance("haste", 600, 1));
-    assert!((dig_speed_multiplier(&effects) - 1.4).abs() < 1e-6);
+    assert_eq!(dig_speed_factors(&effects), DigSpeedFactors::default());
+    effects.add(instance("haste", 600, 0));
+    assert_eq!(
+        dig_speed_factors(&effects),
+        DigSpeedFactors {
+            haste: 1.2,
+            fatigue: 1.0
+        }
+    );
     effects.add(instance("conduit_power", 600, 4));
-    assert!((dig_speed_multiplier(&effects) - 2.0).abs() < 1e-6);
+    assert_eq!(
+        dig_speed_factors(&effects),
+        DigSpeedFactors {
+            haste: 2.0,
+            fatigue: 1.0
+        }
+    );
     effects.add(instance("mining_fatigue", 600, 2));
-    assert!((dig_speed_multiplier(&effects) - 2.0 * 0.0027).abs() < 1e-6);
+    assert_eq!(
+        dig_speed_factors(&effects),
+        DigSpeedFactors {
+            haste: 2.0,
+            fatigue: 0.0027
+        }
+    );
 }

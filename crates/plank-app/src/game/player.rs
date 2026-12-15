@@ -241,7 +241,10 @@ impl Player {
             plank_game::blocks::sculk::warden::WardenTracker::default,
             plank_game::blocks::sculk::warden::WardenTracker::load,
         );
-        Self {
+        // `Player.readAdditionalSaveData`: SleepingX/Y/Z put the player back in its bed (the
+        // pose follows); the sleep counter itself is not saved and starts at 0.
+        let sleeping = sleep_info(spawn.raw.as_deref());
+        let mut player = Self {
             connection: request.connection,
             entity_id,
             profile: request.profile,
@@ -273,7 +276,7 @@ impl Player {
             shoulder_time: 0,
             pending_shoulders: Vec::new(),
             jump_power: 0.0,
-            sleeping: None,
+            sleeping,
             woke_up: None,
             sleep_counter: 0,
             seen_credits: spawn
@@ -325,7 +328,12 @@ impl Player {
             ),
             advancement_messages: Vec::new(),
             recent_packets: super::join_guard::PacketRing::default(),
+        };
+        if player.sleeping.is_some() {
+            // The pose the restored sleep has (`setSleepingPos` also sets the pose data).
+            player.set_sleeping_pose();
         }
+        player
     }
 
     /// The last packets sent to this player, oldest first (`game::join_guard`).
@@ -487,6 +495,21 @@ impl Player {
         self.sleep_counter = counter;
     }
 
+    /// Writes `SleepingX/Y/Z` into a saved document (`Player.addAdditionalSaveData`): the
+    /// bed while sleeping, nothing otherwise (a stale key from an earlier save goes; the
+    /// sleep counter itself is never saved).
+    pub(crate) fn write_sleeping(&self, doc: &mut Compound) {
+        if let Some(sleep) = self.sleeping {
+            doc.insert("SleepingX", sleep.pos.x);
+            doc.insert("SleepingY", sleep.pos.y);
+            doc.insert("SleepingZ", sleep.pos.z);
+        } else {
+            doc.remove("SleepingX");
+            doc.remove("SleepingY");
+            doc.remove("SleepingZ");
+        }
+    }
+
     /// Wakes the player up: its sleep becomes the wake-up notification the cat reads
     /// (M11d CT).
     pub(crate) fn wake_up(&mut self) {
@@ -624,6 +647,7 @@ impl Player {
             let mut doc = Arc::unwrap_or_clone(raw);
             doc.insert("PortalCooldown", self.portal_cooldown);
             doc.insert("seenCredits", self.seen_credits);
+            self.write_sleeping(&mut doc);
             // M11d SK-R3: the vehicle stack travels with the player data; without one the
             // stale key goes (vanilla rebuilds the document, so it never keeps an old stack).
             match &self.root_vehicle {
@@ -1335,6 +1359,18 @@ fn id(text: &str) -> Identifier {
 }
 
 /// The shoulder entities of a stored player document (M11d PR).
+/// The sleep a stored document restores: `SleepingX/Y/Z` (all three, as `Player`'s save codec
+/// reads them), with a zero timer. `None` when any is absent.
+fn sleep_info(raw: Option<&Compound>) -> Option<plank_game::entity::players::SleepInfo> {
+    let raw = raw?;
+    let pos = BlockPos::new(
+        raw.int("SleepingX")?,
+        raw.int("SleepingY")?,
+        raw.int("SleepingZ")?,
+    );
+    Some(plank_game::entity::players::SleepInfo { pos, timer: 0 })
+}
+
 fn shoulder_data(raw: Option<&Compound>) -> plank_game::entity::mob::shoulder::ShoulderData {
     let mut shoulders = plank_game::entity::mob::shoulder::ShoulderData::default();
     if let Some(raw) = raw {

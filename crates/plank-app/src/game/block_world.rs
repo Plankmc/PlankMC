@@ -687,6 +687,8 @@ fn player_snapshot(
             };
             let game_mode = player.game_mode();
             let equipment = super::inventory::equipment::current_equipment(player);
+            let effects = &player.living().effects.active;
+            let omen = |name: &str| effects.get(&plank_game::living::effects::effect_id(name));
             PlayerFacts {
                 team: teams.member_id(player.name()),
                 entity_id: player.entity_id(),
@@ -726,6 +728,8 @@ fn player_snapshot(
                 uuid: player.uuid().as_u128(),
                 time_since_rest: player.time_since_rest(),
                 warden_tracker: player.warden_tracker(),
+                bad_omen: omen("minecraft:bad_omen").map(|instance| instance.amplifier),
+                trial_omen: omen("minecraft:trial_omen").map(|instance| instance.duration),
             }
         })
         .collect()

@@ -471,27 +471,47 @@ fn spawn_cobwebs(ctx: &mut dyn LivingCtx, feet: Vec3) {
     }
 }
 
-/// `Player.getDestroySpeed`'s effect factor: haste or conduit power multiply by
-/// `1 + (amplifier + 1) × 0.2` (the larger amplifier of the two), mining fatigue by 0.3, 0.09,
-/// 0.0027 or 0.00081 (amplifier 0, 1, 2, more). Digging (not an effect rule) applies it.
-pub fn dig_speed_multiplier(effects: &super::Effects) -> f32 {
+/// `Player.getDestroySpeed`'s effect factors, applied one after the other in this order:
+/// haste or conduit power multiply by `1 + (amplifier + 1) × 0.2` (the larger amplifier of
+/// the two), then mining fatigue by 0.3, 0.09, 0.0027 or 0.00081 (amplifier 0, 1, 2, more).
+/// Digging (not an effect rule) applies them; the two multiplications stay separate so the
+/// f32 rounding matches vanilla's.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct DigSpeedFactors {
+    /// The haste or conduit power factor (1 without either).
+    pub haste: f32,
+    /// The mining fatigue factor (1 without it).
+    pub fatigue: f32,
+}
+
+impl Default for DigSpeedFactors {
+    fn default() -> Self {
+        Self {
+            haste: 1.0,
+            fatigue: 1.0,
+        }
+    }
+}
+
+/// The two effect factors of `effects` (see [`DigSpeedFactors`]).
+pub fn dig_speed_factors(effects: &super::Effects) -> DigSpeedFactors {
     let haste = effects.amplifier(effect_id("minecraft:haste"));
     let conduit = effects.amplifier(effect_id("minecraft:conduit_power"));
-    let mut factor = 1.0;
+    let mut factors = DigSpeedFactors::default();
     if let Some(amplifier) = haste.max(conduit) {
         #[allow(clippy::cast_precision_loss, reason = "small amplifiers")]
         let level = (amplifier + 1) as f32;
-        factor *= 1.0 + level * 0.2;
+        factors.haste = 1.0 + level * 0.2;
     }
     if let Some(amplifier) = effects.amplifier(effect_id("minecraft:mining_fatigue")) {
-        factor *= match amplifier {
+        factors.fatigue = match amplifier {
             0 => 0.3,
             1 => 0.09,
             2 => 0.0027,
             _ => 8.1e-4,
         };
     }
-    factor
+    factors
 }
 
 /// The sound `effect` plays when added (`MobEffect.onEffectAdded`: bad, raid and trial

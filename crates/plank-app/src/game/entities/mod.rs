@@ -879,17 +879,24 @@ impl ServerState {
             .filter(|id| store.visibility(*id) == Some(Visibility::Ticking))
             .collect();
         for id in ids {
-            let Some(packet) = self
+            let Some(changes) = self
                 .block_changes
                 .context
                 .entities
                 .get_mut(id)
-                .and_then(static_view::equipment_changes)
+                .map(static_view::equipment_changes)
             else {
                 continue;
             };
-            self.tracking
-                .send_to_entity_viewers(id, &packet, &mut self.players);
+            // Vanilla's order: the dirty attributes, then the equipment.
+            if let Some(packet) = changes.attributes {
+                self.tracking
+                    .send_to_entity_viewers(id, &packet, &mut self.players);
+            }
+            if let Some(packet) = changes.equipment {
+                self.tracking
+                    .send_to_entity_viewers(id, &packet, &mut self.players);
+            }
         }
     }
 
@@ -966,6 +973,8 @@ impl ServerState {
                 let id = entity.id();
                 self.entities.store_tracked.swap_remove(&id);
                 self.tracking.remove_entity(id, &mut self.players);
+                // The frame's map markers go with it, as on every removal.
+                self.forget_frame_markers(id);
             }
         }
         for record in std::mem::take(&mut self.world.chunks.items.record_arrivals) {
@@ -1310,6 +1319,10 @@ impl ServerState {
             EntityEvent::Removed { id, .. } => {
                 self.entities.store_tracked.swap_remove(id);
                 self.tracking.remove_entity(*id, &mut self.players);
+                // A frame that leaves the level takes its map markers with it
+                // (`ItemFrame.remove` calls `removedFromFrame` on every removal, a chunk
+                // unload included: Paper's answer to the unload question).
+                self.forget_frame_markers(*id);
             }
             EntityEvent::MotionSync { id } => {
                 if let Some(entity) = self.block_changes.context.entities.get_mut(*id) {

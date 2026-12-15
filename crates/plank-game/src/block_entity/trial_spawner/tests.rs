@@ -427,6 +427,27 @@ fn m11b_trial_spawner_full_wave_rewards_and_cooldown() {
 }
 
 #[test]
+fn m11b_trial_spawner_spawn_sight_uses_visual_shapes() {
+    // The spawn is at x 2.5; a glass block at x 1 stands between it and the spawner's
+    // centre. Glass has a full collision shape but an empty visual shape, so the spawn
+    // succeeds; stone fails the sight and no mob appears.
+    let config = Compound::new().with("normal_config", small_config());
+    let mut world = world_with(TrialState::WaitingForPlayers, false, config.clone());
+    assert_eq!(tick_at(&mut world, SCAN), TrialState::Active);
+    let glass = plank_data::blocks::default_state("minecraft:glass").unwrap();
+    world.put(BlockPos::new(1, 64, 0), glass);
+    assert_eq!(tick_at(&mut world, SCAN + 40), TrialState::Active);
+    assert_eq!(mob_ids(&world).len(), 1);
+
+    let mut world = world_with(TrialState::WaitingForPlayers, false, config);
+    assert_eq!(tick_at(&mut world, SCAN), TrialState::Active);
+    let stone = plank_data::blocks::default_state("minecraft:stone").unwrap();
+    world.put(BlockPos::new(1, 64, 0), stone);
+    assert_eq!(tick_at(&mut world, SCAN + 40), TrialState::Active);
+    assert!(mob_ids(&world).is_empty());
+}
+
+#[test]
 fn m11b_trial_spawner_untracks_mobs_beyond_47_blocks() {
     let mut world = world_with(
         TrialState::Active,
@@ -588,5 +609,155 @@ fn m11b_trial_spawner_saves_without_default_valued_fields() {
                 .with("spawn_range", 3)
                 .with("ticks_between_spawn", 20)
         )
+    );
+}
+
+// --- M11 omens ------------------------------------------------------------------------------
+
+/// The trial omen a bad omen becomes: 15 minutes per level.
+#[test]
+fn m11_trial_omen_duration_is_15_minutes_per_bad_omen_level() {
+    assert_eq!(trial_omen_duration(0), 18_000);
+    assert_eq!(trial_omen_duration(1), 36_000);
+    assert_eq!(trial_omen_duration(4), 90_000);
+}
+
+/// `findPlayerWithOminousEffect`: the first detected player with trial omen, else the last
+/// with bad omen.
+#[test]
+fn m11_find_ominous_player_prefers_trial_then_the_last_bad_omen() {
+    let facts = |id: i32, bad: Option<i32>, trial: Option<i32>| {
+        let mut facts = PlayerFacts::standing(id, Vec3::new(0.5, 64.0, 0.5));
+        facts.bad_omen = bad;
+        facts.trial_omen = trial;
+        facts
+    };
+    let players = [
+        facts(1, None, None),
+        facts(2, Some(0), None),
+        facts(3, Some(2), None),
+    ];
+    let detected = [1_u128, 2, 3];
+    assert_eq!(
+        find_ominous_player(&detected, &players),
+        Some((3, OminousEffect::BadOmen)),
+        "the last bad omen"
+    );
+    let players = [
+        facts(1, Some(0), None),
+        facts(2, Some(0), Some(18_000)),
+        facts(3, Some(2), None),
+    ];
+    assert_eq!(
+        find_ominous_player(&detected, &players),
+        Some((2, OminousEffect::TrialOmen)),
+        "trial omen wins over any bad omen"
+    );
+    assert_eq!(
+        find_ominous_player(&detected, &players[..1]),
+        Some((1, OminousEffect::BadOmen))
+    );
+    assert_eq!(find_ominous_player(&detected, &players[..0]), None);
+}
+
+/// A player the spawner sees with bad omen turns it into trial omen and makes the spawner
+/// ominous: the block state, both 3020 level events, the ominous config's timings, and the
+/// conversion queued for the application.
+#[test]
+fn m11_bad_omen_turns_the_trial_spawner_ominous() {
+    let mut config = Compound::new().with("normal_config", small_config());
+    config.insert(
+        "ominous_config",
+        Compound::new()
+            .with("ticks_between_spawn", 7)
+            .with("total_mobs", Tag::Float(2.0))
+            .with("spawn_potentials", potentials(zombie_at(2.5))),
+    );
+    let mut world = world_with(TrialState::WaitingForPlayers, false, config);
+    let mut player = PlayerFacts::standing(1000, Vec3::new(-3.5, 64.0, 0.5));
+    player.bad_omen = Some(2);
+    world.set_players(vec![player]);
+    assert_eq!(tick_at(&mut world, SCAN), TrialState::Active);
+    assert!(state::get_bool(world.state(POS), "ominous"));
+    assert_eq!(
+        world.context_ref().omen_updates,
+        [crate::world::OmenUpdate {
+            player: 1000,
+            remove_bad_omen: true,
+            trial_omen: 54_000,
+        }]
+    );
+    let events = level_events(&world);
+    assert!(
+        events.contains(&(EVENT_OMEN, POS, 1)),
+        "at the spawner: {events:?}"
+    );
+    assert!(
+        events.contains(&(EVENT_OMEN, BlockPos::new(-4, 65, 0), 0)),
+        "at the player's eyes: {events:?}"
+    );
+    let saved = saved(&world);
+    assert_eq!(
+        saved.data.next_mob_spawns_at,
+        SCAN + DETECT_PLAYER_SPAWN_BUFFER,
+        "the detection buffer after the ominous config's tick"
+    );
+    assert_eq!(
+        saved.data.cooldown_ends_at,
+        SCAN + TICKS_BETWEEN_ITEM_SPAWNERS
+    );
+    assert_eq!(saved.data.total_mobs_spawned, 0);
+}
+
+/// A player with trial omen makes the spawner ominous without a conversion.
+#[test]
+fn m11_trial_omen_turns_the_trial_spawner_ominous() {
+    let mut world = world_with(
+        TrialState::WaitingForPlayers,
+        false,
+        Compound::new().with("normal_config", small_config()),
+    );
+    let mut player = PlayerFacts::standing(1000, Vec3::new(-3.5, 64.0, 0.5));
+    player.trial_omen = Some(18_000);
+    world.set_players(vec![player]);
+    tick_at(&mut world, SCAN);
+    assert!(state::get_bool(world.state(POS), "ominous"));
+    assert!(world.context_ref().omen_updates.is_empty());
+}
+
+/// The conversion discards the wave: the tracked mobs, the total and the next spawn data are
+/// reset, and the ominous potentials replace the normal one.
+#[test]
+fn m11_becoming_ominous_resets_the_wave() {
+    let mut config = Compound::new().with("normal_config", small_config());
+    config.insert(
+        "ominous_config",
+        Compound::new()
+            .with("ticks_between_spawn", 7)
+            .with("spawn_potentials", potentials(zombie_at(3.5))),
+    );
+    let next = Compound::new().with("entity", Compound::new().with("id", "minecraft:zombie"));
+    let mut world = world_with(
+        TrialState::Active,
+        false,
+        config
+            .with("current_mobs", Tag::List(vec![uuid_tag(77)]))
+            .with("total_mobs_spawned", 2)
+            .with("spawn_data", next),
+    );
+    let mut player = PlayerFacts::standing(1000, Vec3::new(-3.5, 64.0, 0.5));
+    player.bad_omen = Some(0);
+    world.set_players(vec![player]);
+    tick_at(&mut world, SCAN);
+    let saved = saved(&world);
+    assert!(saved.data.current_mobs.is_empty());
+    assert_eq!(saved.data.total_mobs_spawned, 0);
+    assert_eq!(
+        saved.data.next_spawn_data, None,
+        "the ominous potentials win"
+    );
+    assert_eq!(
+        saved.data.next_mob_spawns_at,
+        SCAN + DETECT_PLAYER_SPAWN_BUFFER
     );
 }

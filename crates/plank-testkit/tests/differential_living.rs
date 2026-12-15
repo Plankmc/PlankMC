@@ -1539,6 +1539,18 @@ async fn food_script(server: &TickServer) -> Result<Report> {
     let m = l.marks();
     eat(&mut l, 3, 2.3).await?;
     l.case("eat:milk", &m, &both)?;
+
+    // The ominous bottle: bad omen of the component's amplifier, 120000 ticks, no particles
+    // but an icon, then the consumable's dispose sound.
+    l.fresh(a).await?;
+    l.rcon(
+        "item replace entity Alpha hotbar.0 with minecraft:ominous_bottle[minecraft:ominous_bottle_amplifier=3]",
+    )
+    .await?;
+    l.pump(0.5).await?;
+    let m = l.marks();
+    eat(&mut l, 0, 2.3).await?;
+    l.case("eat:ominous_bottle", &m, &both)?;
     Ok(l.finish())
 }
 

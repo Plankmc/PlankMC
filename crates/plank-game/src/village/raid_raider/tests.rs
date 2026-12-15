@@ -835,10 +835,9 @@ fn m11e_rv_banner_goal_finds_takes_and_leads() {
     use crate::entity::ai::path::path::{Path, PathNode};
     use crate::entity::item::{SpawnSpec, new_entity};
     use plank_items::components::equippable::EquipmentSlot;
-    use plank_items::{ItemId, ItemStack};
 
     let mut harness = raid_harness(crate::village::raid::RaidStatus::Ongoing);
-    let banner = ItemStack::of(ItemId::from_name("minecraft:white_banner").unwrap(), 1);
+    let banner = crate::entity::mob::kinds::illager::ominous_banner();
     let banner_id = {
         let id = harness.world.context().entity_ids.next();
         let spawn = SpawnSpec {
@@ -924,10 +923,9 @@ fn m11e_rv_banner_goal_caches_unreachable_banners_for_600_ticks() {
     use crate::entity::ai::NavRequest;
     use crate::entity::ai::goal::raider::{ObtainBanner, RaiderGoal};
     use crate::entity::item::{SpawnSpec, new_entity};
-    use plank_items::{ItemId, ItemStack};
 
     let mut harness = raid_harness(crate::village::raid::RaidStatus::Ongoing);
-    let banner = ItemStack::of(ItemId::from_name("minecraft:white_banner").unwrap(), 1);
+    let banner = crate::entity::mob::kinds::illager::ominous_banner();
     {
         let id = harness.world.context().entity_ids.next();
         let spawn = SpawnSpec {
