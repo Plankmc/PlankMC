@@ -685,7 +685,7 @@ fn m11e_tr_exploration_map_asks_the_seam() {
     let requests = maps.requests.borrow();
     let (structures, decoration, zoom, radius, skip, origin) = &requests[0];
     assert_eq!(structures, &["minecraft:jungle_pyramid"]);
-    assert_eq!(decoration, "minecraft:woodland_mansion");
+    assert_eq!(decoration, "minecraft:mansion");
     assert_eq!(
         (*zoom, *radius, *skip, *origin),
         (2, 100, true, info().origin)

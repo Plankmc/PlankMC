@@ -1482,8 +1482,6 @@ impl NoiseChunkGenerator {
         if !self.structures {
             return None;
         }
-        let env = self.structure_env();
-        let placement = self.starts.placement(env);
         let wanted: Vec<usize> = self
             .structure_registry
             .structures()
@@ -1495,7 +1493,24 @@ impl NoiseChunkGenerator {
             return None;
         }
         let contains = |index: usize| wanted.contains(&index);
+        let env = self.structure_env();
         // Stronghold rings first, like vanilla.
+        if let Some(found) = self.find_structure_in_rings(&env, &contains, origin, create_reference)
+        {
+            return Some(found);
+        }
+        self.find_structure_in_spread(&env, &contains, origin, radius, create_reference)
+    }
+
+    /// The nearest valid start of a concentric-rings placement (the strongholds), if any.
+    fn find_structure_in_rings(
+        &self,
+        env: &StructureEnv<'_>,
+        contains: &dyn Fn(usize) -> bool,
+        origin: BlockPos,
+        create_reference: bool,
+    ) -> Option<(BlockPos, Identifier)> {
+        let placement = self.starts.placement(*env);
         let mut nearest: Option<(BlockPos, Identifier)> = None;
         let mut nearest_distance = f64::MAX;
         for set in self.structure_registry.sets() {
@@ -1507,11 +1522,17 @@ impl NoiseChunkGenerator {
             {
                 continue;
             }
-            let Some(rings) = placement.rings().positions(&env, set) else {
+            let Some(rings) = placement.rings().positions(env, set) else {
                 continue;
             };
             for chunk in rings.positions() {
-                if let Some(found) = self.structure_at(&env, *chunk, &contains, create_reference) {
+                if let Some(found) = self.structure_at(
+                    env,
+                    *chunk,
+                    set.placement.common().locate_offset,
+                    contains,
+                    create_reference,
+                ) {
                     let distance = horizontal_distance_sqr(origin, found.0);
                     if distance < nearest_distance {
                         nearest_distance = distance;
@@ -1520,9 +1541,19 @@ impl NoiseChunkGenerator {
                 }
             }
         }
-        if nearest.is_some() {
-            return nearest;
-        }
+        nearest
+    }
+
+    /// The first ring of the chunk-grid spiral holding a valid start, the nearest one in it.
+    fn find_structure_in_spread(
+        &self,
+        env: &StructureEnv<'_>,
+        contains: &dyn Fn(usize) -> bool,
+        origin: BlockPos,
+        radius: i32,
+        create_reference: bool,
+    ) -> Option<(BlockPos, Identifier)> {
+        let placement = self.starts.placement(*env);
         let origin_chunk = ChunkPos::new(origin.x >> 4, origin.z >> 4);
         for radius in 0..=radius {
             let mut found_here: Option<(BlockPos, Identifier)> = None;
@@ -1561,9 +1592,13 @@ impl NoiseChunkGenerator {
                         if !placement.is_structure_chunk(set, chunk.x, chunk.z) {
                             continue;
                         }
-                        if let Some(found) =
-                            self.structure_at(&env, chunk, &contains, create_reference)
-                        {
+                        if let Some(found) = self.structure_at(
+                            env,
+                            chunk,
+                            common.locate_offset,
+                            contains,
+                            create_reference,
+                        ) {
                             let distance = horizontal_distance_sqr(origin, found.0);
                             if distance < here_distance {
                                 here_distance = distance;
@@ -1580,12 +1615,14 @@ impl NoiseChunkGenerator {
         None
     }
 
-    /// The first wanted valid start of `chunk`, at the chunk's corner; with `claim` only a
-    /// start that can still be referenced is taken, and is referenced.
+    /// The first wanted valid start of `chunk`, at the chunk's corner plus `offset` (the
+    /// placement's `locate_offset`, what `StructurePlacement.getLocatePos` reports); with
+    /// `claim` only a start that can still be referenced is taken, and is referenced.
     fn structure_at(
         &self,
         env: &StructureEnv<'_>,
         chunk: ChunkPos,
+        offset: (i32, i32, i32),
         wanted: &dyn Fn(usize) -> bool,
         claim: bool,
     ) -> Option<(BlockPos, Identifier)> {
@@ -1605,7 +1642,14 @@ impl NoiseChunkGenerator {
                 start.add_reference();
             }
             let id = Identifier::parse(&structure.id).ok()?;
-            return Some((BlockPos::new(chunk.x * 16, 0, chunk.z * 16), id));
+            return Some((
+                BlockPos::new(
+                    chunk.x.wrapping_mul(16).wrapping_add(offset.0),
+                    offset.1,
+                    chunk.z.wrapping_mul(16).wrapping_add(offset.2),
+                ),
+                id,
+            ));
         }
         None
     }
@@ -2280,6 +2324,28 @@ mod m11b_tests {
         NoiseChunkGenerator::new(1_234_567_890, GeneratorSpec::overworld().expect("spec"))
             .expect("generator")
             .with_structures(true)
+    }
+
+    /// A located position is the start chunk's corner plus the placement's `locate_offset`
+    /// (`StructurePlacement.getLocatePos`): buried treasure's placement is offset by 9 in x
+    /// and z.
+    #[test]
+    fn locate_structure_applies_the_locate_offset() {
+        plank_mojang::testing::install_templates().expect("official server jar");
+        let generator = overworld_generator();
+        let targets = [Identifier::parse("minecraft:buried_treasure").unwrap()];
+        let found = generator
+            .locate_structure(&targets, BlockPos::new(0, 64, 0), 100)
+            .expect("a buried treasure within 100 chunks");
+        assert_eq!(
+            (
+                found.0.x.rem_euclid(16),
+                found.0.y,
+                found.0.z.rem_euclid(16)
+            ),
+            (9, 0, 9),
+            "{found:?} is not its start chunk's corner plus [9, 0, 9]"
+        );
     }
 
     /// A map's search claims the start it finds (vanilla's `createReference`): the next
