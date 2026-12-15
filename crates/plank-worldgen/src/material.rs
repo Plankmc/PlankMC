@@ -11,6 +11,7 @@ use plank_game::environment::{
     climate,
 };
 use plank_types::BlockPos;
+use plank_world::block_flags::{FLUID, NOT_AIR, block_flags};
 use plank_world::{Chunk, ContainerKind, HeightmapKind};
 use serde_json::{Map, Value};
 
@@ -931,12 +932,14 @@ impl<'a> SurfaceGenerator<'a> {
                 let mut next_ceiling_stone_y = i32::MAX;
                 for y in (min_y..=height).rev() {
                     let old = chunk.block(x, y, z);
-                    if blocks::is_air(old) {
+                    // One table read answers both questions of the two below.
+                    let old_flags = block_flags(old);
+                    if old_flags & NOT_AIR == 0 {
                         stone_depth_above = 0;
                         water_height = i32::MIN;
                         continue;
                     }
-                    if blocks::has_fluid(old) {
+                    if old_flags & FLUID != 0 {
                         if water_height == i32::MIN {
                             water_height = y + 1;
                         }
@@ -951,7 +954,8 @@ impl<'a> SurfaceGenerator<'a> {
                             } else {
                                 chunk.block(x, lookahead_y, z)
                             };
-                            if blocks::is_air(next) || blocks::has_fluid(next) {
+                            let next_flags = block_flags(next);
+                            if next_flags & NOT_AIR == 0 || next_flags & FLUID != 0 {
                                 next_ceiling_stone_y = lookahead_y + 1;
                                 break;
                             }
@@ -1535,10 +1539,12 @@ fn collect_condition_random_names(condition: &MaterialCondition, names: &mut Has
 fn column_height(chunk: &Chunk, x: usize, z: usize, min_y: i32, max_y: i32) -> i32 {
     // Downwards from the top, stepping over sections with only air (no block of theirs can
     // be the first non-air one).
+    let min_section_y = chunk.min_section_y();
     let mut y = max_y - 1;
     while y >= min_y {
-        let section_bottom = y.div_euclid(16) * 16;
-        let empty = usize::try_from(y.div_euclid(16) - chunk.min_section_y())
+        let section_y = y.div_euclid(16);
+        let section_bottom = section_y * 16;
+        let empty = usize::try_from(section_y - min_section_y)
             .ok()
             .and_then(|index| chunk.sections().get(index))
             .is_some_and(|section| section.is_empty());
@@ -1546,7 +1552,7 @@ fn column_height(chunk: &Chunk, x: usize, z: usize, min_y: i32, max_y: i32) -> i
             y = section_bottom - 1;
             continue;
         }
-        if !blocks::is_air(chunk.block(x, y, z)) {
+        if block_flags(chunk.block(x, y, z)) & NOT_AIR != 0 {
             return y + 1;
         }
         y -= 1;
