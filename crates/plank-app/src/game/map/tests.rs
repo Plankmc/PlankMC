@@ -33,6 +33,32 @@ fn dirty_maps_are_handed_over_once() {
 }
 
 #[test]
+fn a_destroyed_frame_forgets_its_map_markers() {
+    use plank_game::map::{Frame, frame_key};
+    use plank_types::BlockPos;
+
+    let mut maps = Maps::new();
+    let mut index = MapIndex::new();
+    let id = maps.create(&mut index, 0.0, 0.0, 0, true, false, overworld());
+    let (gone, kept) = (BlockPos::new(4, -60, 4), BlockPos::new(8, -60, 4));
+    let entry = maps.get_mut(id).unwrap();
+    for (pos, entity_id, rotation) in [(gone, 12, 0), (kept, 13, 90)] {
+        entry.data.frames.insert(
+            frame_key(pos),
+            Frame {
+                pos,
+                rotation,
+                entity_id,
+            },
+        );
+    }
+    maps.forget_frame_markers(12);
+    let frames = &maps.get(id).unwrap().data.frames;
+    assert!(!frames.contains_key(&frame_key(gone)));
+    assert!(frames.contains_key(&frame_key(kept)));
+}
+
+#[test]
 fn update_packets_carry_patches_and_decorations() {
     let update = MapUpdate {
         id: 3,

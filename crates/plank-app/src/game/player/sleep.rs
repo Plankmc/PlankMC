@@ -364,6 +364,7 @@ pub(in crate::game) fn wake_up_player(
     }
     let bed = sleep.pos;
     let bed_state = world.state(bed);
+    let player_yaw = players.get(&connection).map_or(0.0, Player::yaw);
     let mut stand: Option<(Vec3, f32)> = None;
     if state::in_tag(bed_state, "minecraft:beds") && bed_sleep_height(bed_state).is_some() {
         let awake = state::with_bool(bed_state, "occupied", false);
@@ -378,7 +379,7 @@ pub(in crate::game) fn wake_up_player(
             );
             world.set_block_default(bed, 0, UpdateFlags::ALL);
         } else {
-            stand = Some(stand_up_position(world, bed, bed_state));
+            stand = stand_up_position(world, bed, bed_state, player_yaw);
         }
     }
     let Some(player) = players.get_mut(&connection) else {
@@ -403,57 +404,20 @@ pub(in crate::game) fn wake_up_player(
     }
 }
 
-/// `AbstractBedBlock.findStandUpPosition` for a player: the first of vanilla's offsets
-/// around the bed (the side first, then the rest of the ring, then above it) where a player
-/// fits, and the yaw looking at the bed from there.
-fn stand_up_position(world: &dyn BlockWorld, bed: BlockPos, bed_state: u16) -> (Vec3, f32) {
-    use plank_game::blocks::families::state::{clockwise, get_dir, step};
+/// `AbstractBedBlock.findStandUpPosition` for a player waking at the bed: the full vanilla
+/// search ([`plank_game::living::respawn::bed_stand_up`]: the bed's surround and above
+/// offsets, collision shapes and entities' boxes, dangerous blocks and the bunk-bed branch),
+/// with the yaw looking at the bed from the chosen spot.
+fn stand_up_position(
+    world: &dyn BlockWorld,
+    bed: BlockPos,
+    bed_state: u16,
+    yaw: f32,
+) -> Option<(Vec3, f32)> {
+    use plank_game::blocks::families::state::get_dir;
     use plank_game::world::Direction;
     let facing = get_dir(bed_state, "facing").unwrap_or(Direction::North);
-    let [fx, _, fz] = step(facing);
-    let [sx, _, sz] = step(clockwise(facing));
-    // `bedStandUpOffsets`: `bedSurroundStandUpOffsets` then `bedAboveStandUpOffsets`.
-    let offsets = [
-        (sx, sz),
-        (sx - fx, sz - fz),
-        (sx - 2 * fx, sz - 2 * fz),
-        (-2 * fx, -2 * fz),
-        (-sx - 2 * fx, -sz - 2 * fz),
-        (-sx - fx, -sz - fz),
-        (-sx, -sz),
-        (-sx + fx, -sz + fz),
-        (fx, fz),
-        (sx + fx, sz + fz),
-        (0, 0),
-        (-fx, -fz),
-    ];
-    let free = |pos: BlockPos| {
-        let state = world.state(pos);
-        !plank_data::physics::state(state).is_some_and(|physics| physics.suffocating)
-            && !dangerous(state)
-    };
-    let mut chosen = None;
-    for (dx, dz) in offsets {
-        let base = BlockPos::new(bed.x + dx, bed.y, bed.z + dz);
-        // `DismountHelper.findSafeDismountLocation`: the floor of the column, then room for
-        // the standing player above it.
-        for dy in 0..3 {
-            let feet = BlockPos::new(base.x, base.y + dy, base.z);
-            if free(feet) && free(BlockPos::new(feet.x, feet.y + 1, feet.z)) {
-                chosen = Some(feet);
-                break;
-            }
-        }
-        if chosen.is_some() {
-            break;
-        }
-    }
-    let chosen = chosen.unwrap_or(BlockPos::new(bed.x, bed.y + 1, bed.z));
-    let pos = Vec3::new(
-        f64::from(chosen.x) + 0.5,
-        f64::from(chosen.y),
-        f64::from(chosen.z) + 0.5,
-    );
+    let pos = plank_game::living::respawn::bed_stand_up(world, bed, facing, yaw)?;
     let look = Vec3::new(
         f64::from(bed.x) + 0.5 - pos.x,
         0.0,
@@ -464,18 +428,7 @@ fn stand_up_position(world: &dyn BlockWorld, bed: BlockPos, bed_state: u16) -> (
         reason = "vanilla casts the double angle to float"
     )]
     let yaw = wrap_degrees((look.z.atan2(look.x) * 180.0 / std::f64::consts::PI) as f32 - 90.0);
-    (pos, yaw)
-}
-
-/// `DismountHelper.isBlockDangerous`: fire, lava, magma and powder snow hurt the player that
-/// stands there.
-fn dangerous(state: u16) -> bool {
-    let name = state::name(state);
-    name == "minecraft:magma_block"
-        || name == "minecraft:powder_snow"
-        || name == "minecraft:fire"
-        || name == "minecraft:soul_fire"
-        || plank_game::fluids::state::fluid_state(state).is_lava()
+    Some((pos, yaw))
 }
 
 #[cfg(test)]
@@ -500,6 +453,33 @@ mod tests {
         assert_eq!(wrap_degrees(-180.0), -180.0);
         assert_eq!(wrap_degrees(270.0), -90.0);
         assert_eq!(wrap_degrees(-270.0), 90.0);
+    }
+
+    #[test]
+    fn the_wake_search_uses_the_full_vanilla_offsets() {
+        use plank_game::world::flags::UpdateFlags;
+        use plank_game::world::memory::MemoryWorld;
+        let mut world = MemoryWorld::new();
+        let floor = plank_data::blocks::default_state("minecraft:stone").unwrap();
+        for x in -3..=3 {
+            for z in -3..=3 {
+                world.set_block_default(BlockPos::new(x, -61, z), floor, UpdateFlags::ALL);
+            }
+        }
+        let bed = BlockPos::new(0, -60, 0);
+        let bed_state = plank_data::blocks::block("minecraft:red_bed")
+            .unwrap()
+            .state_with(&[("facing", "north"), ("part", "head")])
+            .unwrap();
+        // Facing north, yaw 0: the side tried first is east.
+        let (first, _) = stand_up_position(&world, bed, bed_state, 0.0).expect("a spot");
+        assert_eq!(first, Vec3::new(1.5, -60.0, 0.5));
+        // A fence blocks the player's box there: the search moves to the next offset.
+        let fence = plank_data::blocks::default_state("minecraft:oak_fence").unwrap();
+        world.set_block_default(BlockPos::new(1, -60, 0), fence, UpdateFlags::ALL);
+        world.set_block_default(BlockPos::new(1, -59, 0), fence, UpdateFlags::ALL);
+        let (second, _) = stand_up_position(&world, bed, bed_state, 0.0).expect("another spot");
+        assert_ne!(second, first);
     }
 
     #[test]

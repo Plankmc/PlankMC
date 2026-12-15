@@ -77,17 +77,17 @@ reusing warm Paper containers between tests.
 Details and the Paper behaviour for each item are in [`known-differences.md`](known-differences.md).
 Items marked v1.x there are the post-v1.0 backlog; the main ones are listed here.
 
-- Survival gaps a player notices: name tags are not usable on entities; a trial
-  spawner's mobs get no equipment from its equipment tables, omens do not turn
-  spawners ominous and an explicitly given default stays in its saved data; a
-  framed map's marker can stay after an explosion or a chunk unload; a sleeping
-  player's stand-up search is simplified, a villager in the bed is not kicked out
-  and the sleep timer is not saved; exploration maps need structure locating;
-  dispensers do not equip mobs or players; projectiles do not handle sleeping
-  owners. Sleeping and the night skip, armor stand poses through `/data merge`,
-  item frame maps, `entity_data` on frames and paintings, the `sleep_in_bed`
-  statistic, the effect factor on dig speed and the saved world border work; each
-  item's state is in [the v1.0 gap audit](research/v1-gap-audit.md).
+- Survival gaps a player notices: a trial spawner's mobs get no equipment from
+  its equipment tables, omens do not turn spawners ominous and an explicitly given
+  default stays in its saved data; a sleeping player's sleep timer is not saved;
+  exploration maps need structure locating; dispensers do not equip mobs or
+  players; projectiles do not handle sleeping owners. Sleeping and the night skip
+  (with the full stand-up search and the villager kicked out of a taken bed), name
+  tags on living entities, armor stand poses and equipment attributes through
+  `/data merge` and equipment changes, item frame maps (the marker goes with the
+  frame on every removal and chunk unload), `entity_data` on frames and paintings,
+  the `sleep_in_bed` statistic, the effect factor on dig speed and the saved world
+  border work; each item's state is in [the v1.0 gap audit](research/v1-gap-audit.md).
 - Server administration: statistics and advancements exist (per-player persistence, the packets,
   recipe unlocks through the hidden recipe advancements, toasts and chat announcements, the
   trigger call sites and `/advancement`); predicates that need NBT, structures, light or

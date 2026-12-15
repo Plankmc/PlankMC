@@ -23,8 +23,8 @@ The audit read the code and the tests, and ran the focused unit tests it added.
 | Phantom insomnia counter | Implemented | `crates/plank-app/src/game/player/rest.rs` and `spawning/phantom.rs` (the spawner reads the player's time since rest); `sleep.rs` resets it (and the statistic) when sleeping starts, as Paper does; the spawner's own next-attempt tick is not reset, matching Paper | The `time_since_rest` statistic after sleeping (the app test asserts the in-memory counter) | S |
 | `sleep_in_bed` statistic | Implemented (this audit) | `crates/plank-game/src/stat.rs` (`custom::SLEEP_IN_BED`), awarded in `sleep.rs`; the app sleep test counts four sleeps | The statistic file and the `award_stats` packet after sleeping | S |
 | `slept_in_bed` advancement trigger | Implemented | `sleep.rs` triggers it; `crates/plank-app/src/game/advancements.rs` maps it | The advancement toast/chat after a first sleep | S |
-| Stand-up search | Partial | `sleep.rs::stand_up_position` uses the bed offsets but a simplified safe check (suffocation and dangerous blocks, not entities or the full collision shape) | Where the player is put after waking when the first offset is blocked by a mob or a fence | M |
-| Villager in an occupied bed | Missing | No code kicks a villager out when a player takes its bed (`sleep.rs` only refuses a bed whose `occupied` is set) | The villager leaving when a player sleeps in its bed | M |
+| Stand-up search | Implemented (this task) | `sleep.rs::stand_up_position` now calls `living::respawn::bed_stand_up`, the full `AbstractBedBlock.findStandUpPosition`: the surround and above offsets, the bunk-bed branch, collision shapes and entity boxes, dangerous blocks and `invalid_spawn_inside`; unit test `the_wake_search_uses_the_full_vanilla_offsets`; Docker `differential_sleep` | Where the player is put after waking when the first offset is blocked by a mob or a fence | M |
+| Villager in an occupied bed | Implemented (this task) | `blocks/bed_spawn.rs::wake_sleeping_at`: a bed occupied by a sleeping mob wakes it (`stop_sleeping`) before the player sleeps in it; a bed another player occupies is still refused. Unit test `a_sleeping_villager_is_kicked_out_of_the_bed` (no Docker differential: a summoned sleeping villager is woken by its brain on Paper before the bed use, so the lab cannot hold it asleep) | The villager leaving when a player sleeps in its bed | M |
 | Sleep timer saved across a restart | Missing | `SleepInfo` lives in the app player only; nothing saves it | A player who restarts still lying in the bed | M |
 
 ## Armor stands
@@ -36,8 +36,8 @@ The audit read the code and the tests, and ran the focused unit tests it added.
 | Breaking, wobble and drops | Implemented | `armor_stand.rs::hurt` (first hit wobbles, a second within five ticks breaks, creative at once, explosions, fire); `rules_tests.rs::stand_wobbles_then_breaks_and_drops_its_gear`, `creative_players_break_stands_at_once`, `explosions_break_stands_and_invisible_ones_resist_attacks` | The entity event 32, the removed entity, the dropped stand and gear | S |
 | Gravity and block friction | Implemented | `armor_stand.rs::tick`; `rules_tests.rs::stand_falls_to_the_ground` | The fall's position sync until it rests | S |
 | Poses changed in play | Implemented (this audit) | `static_entity.rs` sends `Pose.*`; `/data merge entity` re-decodes the stand and the tracker compares every value each pass; tests `data.rs::armor_stand_pose_merges_and_reads_back` and `static_view/tests.rs::a_changed_armor_stand_pose_is_sent`. Vanilla Java survival has no non-command way to pose a stand either | The `set_entity_data` of the pose after `/data merge entity` | S |
-| Name tags on stands | Missing | `armor_stand::interact` passes a name tag; no code applies it (name tags are not usable on any entity yet) | The stand's custom name and the consumed tag | M |
-| Equipment attribute modifiers re-synced | Partial | `static_view.rs` sends attributes at pairing only; a modifier from a changed item is not re-sent (`known-differences.md` static entities) | The `update_attributes` after equipping a modifier item | M |
+| Name tags on stands | Implemented (this task) | `entity/name_tag.rs` (`name_of`: the `custom_name` component as stored NBT, only on a name tag; `apply`: names a mob, which becomes persistent, or an armor stand, writing its stored `CustomName`), called by `combat/handlers.rs` for mobs and stands (`name_tag_on`: the data slot and the hand; creative keeps the tag); Docker `differential_statics::name_tag` | The stand's custom name and the consumed tag | M |
+| Equipment attribute modifiers re-synced | Implemented (this task) | `static_view::equipment_changes` compares the stand's recomputed attribute map with the last one sent (`EntityBase::last_attributes`) and encodes the changed syncable instances; unit test `a_stand_equipment_change_resyncs_attributes`; Docker `differential_statics::armor_stand` (helmet and sword equipped and removed) | The `update_attributes` after equipping a modifier item | M |
 | Paper's armor stand events | Missing | No `ArmorStandManipulateEvent`; the generic interact event is raised (`combat/handlers.rs::interact_static`) | A plugin cancelling the event | M |
 
 ## Paintings
@@ -56,7 +56,7 @@ The audit read the code and the tests, and ran the focused unit tests it added.
 | Placement on any face, support and coexistence | Implemented | `place.rs::use_hanging`, `hanging.rs::survives`; `rules_tests.rs::frame_survives_only_with_support`, `two_frames_cannot_share_a_face`, `use_places_a_frame_and_consumes_one`; Docker `differential_statics::frame_use` | The `add_entity` (position, facing) and the consumed item | S |
 | Filling, rotation and the comparator | Implemented | `hanging.rs::interact_frame`, `analog_output`, `frame_signal`; `rules_tests.rs::frame_takes_an_item_and_rotates` | The item data, the eight rotations and the comparator output | S |
 | Breaking and drops | Implemented | `hanging.rs::hurt`/`drop_item` (item knocked out first, then the frame; fixed frames; creative takes nothing; `entity_drops`); `rules_tests.rs::hit_knocks_the_item_out_then_breaks_the_frame`, `creative_break_drops_nothing`, `fixed_frames_resist_survival_hits` | The dropped item and frame, the sounds | S |
-| Map in a frame | Partial | `crates/plank-app/src/game/map.rs::map_ticked_in_frame` and the 10-tick frame period in `entities/mod.rs`; the marker is dropped when the map leaves by interaction and now by a hit (this audit, `combat/handlers.rs::hurt_static`, commit `f34b672b`); Docker `differential_maps::framed_map_shows_its_marker`. Still missing: removal when the frame is destroyed by an explosion or projectile, or its chunk unloads | The map data sent after the frame is broken by each cause | M |
+| Map in a frame | Implemented (this task) | `crates/plank-app/src/game/map.rs::map_ticked_in_frame` and the 10-tick frame period in `entities/mod.rs`; the marker is dropped when the map leaves by interaction or a hit (`combat/handlers.rs::hurt_static`, commit `f34b672b`) and now when the frame leaves the level for any reason, a chunk unload included (`Maps::forget_frame_markers`, from the removal event and the chunk unload path; Paper removes it on unload too, checked with a temporary differential); Docker `differential_maps::frame_marker_removed_when_the_frame_is_destroyed` | The map data sent after the frame is broken by each cause | M |
 | `entity_data` from the item | Implemented (this audit) | Same merge as paintings (`place.rs`) | The saved frame after placing with `entity_data` | S |
 | Paper's hanging events | Missing | No `HangingBreakEvent`/`HangingPlaceEvent`; only the generic interact event | A plugin cancelling a break or a place | M |
 
@@ -109,7 +109,7 @@ The audit read the code and the tests, and ran the focused unit tests it added.
 | Exploration maps locate structures | Missing | `crates/plank-game/src/village/merchant.rs` has no nearest-structure search for `exploration_map`; map offers needing one are unavailable | The cartographer's map trade target | M |
 | Dispenser equipment on mobs and players | Missing | `known-differences.md` dispensers: only stands take equipment | A dispenser equipping a zombie and a player | M |
 | Projectile details around sleeping owners | Missing | `known-differences.md` projectile details: sleeping owners are not handled | A projectile hitting a sleeping player | M |
-| Name tags on entities | Missing | No name tag use is implemented for any entity (stands included); only the stand interaction passes it through | Naming a mob or a stand | M |
+| Name tags on entities | Implemented (this task) | The same `entity/name_tag.rs` path names any stored living entity (mobs and stands) from the `custom_name` component, sets a mob's persistence and consumes the tag outside creative; Docker `differential_statics::name_tag` | Naming a mob or a stand | M |
 
 ## What this audit closed
 
@@ -120,6 +120,12 @@ Commits on `audit/v1-gaps`:
 - `test(statics): cover armor stand poses changed by data merge`
 - `feat(dig): apply the Haste, Conduit Power and Mining Fatigue speed factor`
 - `feat(statics): apply an item's entity_data to placed frames and paintings`
+
+The M rows closed on `feat/v1-gaps-m` (the same audit): `fix(dig): apply haste and mining
+fatigue as two sequential f32 factors`, `feat(entities): name living entities with a name tag`,
+`fix(maps): forget a destroyed frame's map markers`, `feat(sleep): use the full vanilla
+stand-up search when waking`, `feat(sleep): wake a sleeping villager when a player takes its
+bed` and `feat(statics): re-sync an armor stand's attributes when its equipment changes`.
 
 Every closed item has a focused unit test. The Docker differentials that already cover these
 subsystems (`differential_sleep`, `differential_statics`, `differential_maps`,
