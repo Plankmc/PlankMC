@@ -174,7 +174,7 @@ pub struct PaperProps {
     /// `BungeeCord` forwarding with this `proxies.bungee-cord.online-mode`; also writes a
     /// `spigot.yml` with `settings.bungeecord: true` before the first boot.
     pub bungee: Option<bool>,
-    /// `proxies.proxy-protocol`: require a HAProxy PROXY protocol header before every
+    /// `proxies.proxy-protocol`: require a `HAProxy` PROXY protocol header before every
     /// connection and use the forwarded address.
     pub proxy_protocol: bool,
     /// Keep the nether and the end enabled (`ALLOW_NETHER`, `misc.enable-nether`,

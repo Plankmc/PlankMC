@@ -179,7 +179,7 @@ impl Default for LightConfig {
 #[derive(Debug, Clone, PartialEq, Eq, Default, serde::Deserialize)]
 #[serde(deny_unknown_fields, default, rename_all = "kebab-case")]
 pub struct ProxiesConfig {
-    /// `proxy-protocol`: read a HAProxy PROXY protocol v1/v2 header before every connection
+    /// `proxy-protocol`: read a `HAProxy` PROXY protocol v1/v2 header before every connection
     /// (Paper's `proxies.proxy-protocol`). Off by default; when on, a connection without a
     /// valid header is closed.
     pub proxy_protocol: bool,
