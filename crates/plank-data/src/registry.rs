@@ -107,6 +107,14 @@ mod registry_data_26_4;
 pub use static_registries::STATIC_REGISTRIES;
 pub use synced::SYNCED_REGISTRIES;
 
+/// The synchronized registries of `version`, entries in that version's network id order.
+pub fn synced_registries(version: crate::GameVersion) -> &'static [Registry] {
+    match version {
+        crate::GameVersion::V26_3 => synced_26_3::SYNCED_REGISTRIES,
+        crate::GameVersion::V26_4 => synced_26_4::SYNCED_REGISTRIES,
+    }
+}
+
 /// The version's synchronized registry data: `(registry, [(entry, JSON)])`, entries in
 /// network id order.
 pub fn registry_data_tables(
