@@ -269,19 +269,21 @@ impl Section {
         changed
     }
 
-    fn adjust_counts(&mut self, flags: u8, delta: i32) {
+    fn adjust_counts(&mut self, flags: u8, delta: i16) {
         apply_count_delta(&mut self.non_air, &mut self.fluids, flags, delta);
     }
 }
 
 /// Applies `delta` to the section counts for a state with `flags`: non-air states count in
 /// `non_air`, fluids also in `fluids`.
-fn apply_count_delta(non_air: &mut u16, fluids: &mut u16, flags: u8, delta: i32) {
+fn apply_count_delta(non_air: &mut u16, fluids: &mut u16, flags: u8, delta: i16) {
     if flags & NOT_AIR == 0 {
         return;
     }
+    // Same answer as the old `u16::try_from(i32::from(count) + delta).unwrap_or_default()`
+    // (a count out of range becomes 0) without the i32 round trip.
     let apply = |count: &mut u16| {
-        *count = u16::try_from(i32::from(*count) + delta).unwrap_or_default();
+        *count = count.checked_add_signed(delta).unwrap_or_default();
     };
     apply(non_air);
     if flags & FLUID != 0 {
