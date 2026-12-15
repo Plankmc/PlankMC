@@ -350,6 +350,10 @@ pub fn biome_names(trace: &JoinTrace) -> Result<Vec<String>> {
 }
 
 /// Normalizes one chunk packet.
+#[allow(
+    clippy::too_many_lines,
+    reason = "one check per palette kind and light array"
+)]
 pub fn normalize_chunk_packet(
     packet: &LevelChunkWithLight,
     biomes: &[String],
@@ -361,8 +365,9 @@ pub fn normalize_chunk_packet(
     let context = || format!("{source:?} chunk {pos}");
     let decoded = plank_testkit::trace::decode_sections(&packet.chunk.sections.0, section_count)
         .with_context(context)?;
-    let block_global =
-        plank_world::ceil_log2(plank_data::translation::BLOCK_STATES.from_26_3.len() as u32);
+    let block_global = plank_world::ceil_log2(
+        u32::try_from(plank_data::translation::BLOCK_STATES.from_26_3.len()).unwrap_or(u32::MAX),
+    );
     let biome_global = plank_world::ceil_log2(u32::try_from(biomes.len()).unwrap_or(u32::MAX));
     for (section, y) in decoded.iter().zip(min_section_y..) {
         let checks = [
