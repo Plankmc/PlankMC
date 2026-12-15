@@ -1570,6 +1570,8 @@ async fn ghast_return(s: &mut CombatScript<'_>, r: &mut Report) -> Result<()> {
         .id_of_type("fireball")
         .context("the fireball was not announced")?;
     act(s, r, "hit the fireball", &hit(ball)).await?;
-    s.wait(Duration::from_millis(2500)).await?;
+    // 50 ticks (2.5 s at 20 TPS): the kill, the ghast's experience orbs and their merges are
+    // tick counts, so wait ticks and not wall time (a loaded Paper ticks slower than Plank).
+    s.wait_ticks(50).await?;
     Ok(())
 }
