@@ -621,6 +621,70 @@ fn static_target_accepted_no_effect() {
     assert!(decoded::<EntityEvent>(&scene.bravo).is_empty());
 }
 
+/// A map in a frame is a marker on the map's saved data; a hit that knocks the map out of the
+/// frame (or breaks the frame) must drop it, or the marker stays where no frame is.
+#[test]
+fn a_hit_on_a_framed_map_drops_its_marker() {
+    use plank_game::map::{MapData, frame_key};
+
+    let mut scene = Scene::new(2.5);
+    let frame = scene.add_static(
+        "minecraft:item_frame",
+        Vec3::new(2.5, -60.0, 1.5),
+        0.75,
+        0.75,
+    );
+    let block = BlockPos::new(2, -60, 1);
+    let mut map = stack("minecraft:filled_map");
+    map.set(ComponentType::MAP_ID, ComponentValue::Int(7));
+    {
+        let entity = scene
+            .state
+            .block_changes
+            .context
+            .entities
+            .get_mut(frame)
+            .unwrap();
+        let EntityKind::Static(stored) = &mut entity.kind else {
+            unreachable!("a static entity");
+        };
+        stored.raw.insert("Facing", plank_nbt::Tag::Byte(3));
+        stored.raw.insert(
+            "block_pos",
+            plank_nbt::Tag::IntArray(vec![block.x, block.y, block.z]),
+        );
+        stored.set_frame_item(&map);
+    }
+    let dimension = plank_types::Identifier::parse("minecraft:overworld").unwrap();
+    scene
+        .state
+        .world
+        .maps
+        .insert(7, MapData::fresh(0.5, 0.5, 0, true, false, dimension));
+    scene.state.map_ticked_in_frame(1, &map, block, 0, frame);
+    assert!(
+        scene
+            .state
+            .world
+            .maps
+            .get(7)
+            .unwrap()
+            .data
+            .frames
+            .contains_key(&frame_key(block))
+    );
+    scene.clear();
+    scene.attack(frame);
+    let entry = scene.state.world.maps.get(7).unwrap();
+    assert!(entry.data.frames.is_empty());
+    assert!(
+        entry
+            .runtime
+            .decorations()
+            .all(|(key, _)| key != plank_game::map::frame_entity_key(frame))
+    );
+}
+
 #[test]
 fn different_item_resets_same_item_not() {
     let mut scene = Scene::new(2.5);

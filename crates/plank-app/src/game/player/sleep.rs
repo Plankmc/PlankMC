@@ -169,6 +169,11 @@ impl ServerState {
         player.stats_mut().reset(plank_game::stat::StatKey::custom(
             plank_game::stat::custom::TIME_SINCE_REST,
         ));
+        // `awardStat(Stats.SLEEP_IN_BED)`.
+        player.stats_mut().award(
+            plank_game::stat::StatKey::custom(plank_game::stat::custom::SLEEP_IN_BED),
+            1,
+        );
         let bed = Vec3::new(
             f64::from(pos.x) + 0.5,
             f64::from(pos.y) + sleep_height + 0.125,

@@ -990,6 +990,21 @@ mod tests {
         assert_eq!(server.only_key(), "commands.data.entity.invalid");
     }
 
+    /// An armor stand's pose is ordinary entity data: `/data merge` changes it and `/data get`
+    /// reads it back.
+    #[test]
+    fn armor_stand_pose_merges_and_reads_back() {
+        let mut server = server();
+        server.run("summon minecraft:armor_stand 0 -60 0");
+        assert_eq!(server.only_key(), "commands.summon.success");
+        server.run("data merge entity @e[type=armor_stand,limit=1] {Pose:{Head:[10f,20f,30f]}}");
+        assert_eq!(server.only_key(), "commands.data.entity.modified");
+        server.run("data get entity @e[type=armor_stand,limit=1] Pose.Head");
+        let chats = server.chats();
+        assert_eq!(key(&chats[0]), "commands.data.entity.query");
+        assert_eq!(args(&chats[0]).last().unwrap(), "[10.0f, 20.0f, 30.0f]");
+    }
+
     #[test]
     fn storage_ids_are_identifiers() {
         let mut server = server();

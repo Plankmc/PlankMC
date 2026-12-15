@@ -1238,6 +1238,8 @@ fn sleeping_in_a_bed_skips_the_night_and_wakes_everyone() {
             .set_block_default(head_pos, head, UpdateFlags::ALL)
     );
 
+    // Rain at sleep start: skipping the night resets the weather cycle.
+    state.set_weather_rain(Some(1_000));
     let hit = plank_protocol::types::BlockHitResult {
         pos: foot_pos,
         face: 1,
@@ -1258,8 +1260,11 @@ fn sleeping_in_a_bed_skips_the_night_and_wakes_everyone() {
     );
     let sleep = state.players.get(&1).unwrap().sleeping().unwrap();
     assert_eq!(sleep.pos, head_pos);
-    // Starting to sleep restarts the time since rest (the phantom spawner's insomnia).
+    // Starting to sleep restarts the time since rest (the phantom spawner's insomnia) and
+    // counts the sleep statistic.
     assert_eq!(state.players.get(&1).unwrap().time_since_rest(), 0);
+    let sleep_stat = plank_game::stat::StatKey::custom(plank_game::stat::custom::SLEEP_IN_BED);
+    assert_eq!(state.players.get(&1).unwrap().stats().get(&sleep_stat), 1);
     assert!(block_state::get_bool(
         state.level_blocks().state(head_pos),
         "occupied"
@@ -1304,6 +1309,12 @@ fn sleeping_in_a_bed_skips_the_night_and_wakes_everyone() {
         state.level_blocks().state(head_pos),
         "occupied"
     ));
+    // The weather cycle restarted: the rain flags and timers are cleared.
+    let weather = state.world.level_state.weather().snapshot();
+    assert!(!weather.raining, "{weather:?}");
+    assert!(!weather.thundering, "{weather:?}");
+    assert_eq!(weather.rain_time, 0);
+    assert_eq!(weather.thunder_time, 0);
 
     // Waking by leaving the bed, by damage and by the bed breaking.
     let click = |state: &mut ServerState| {
@@ -1374,4 +1385,6 @@ fn sleeping_in_a_bed_skips_the_night_and_wakes_everyone() {
     );
     state.tick(Instant::now());
     assert!(state.players.get(&1).unwrap().sleeping().is_none());
+    // Four sleeps started: the statistic counted each one.
+    assert_eq!(state.players.get(&1).unwrap().stats().get(&sleep_stat), 4);
 }

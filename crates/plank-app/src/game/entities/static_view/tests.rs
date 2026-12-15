@@ -268,6 +268,44 @@ fn armor_stand_pairs_with_attributes_and_equipment() {
     assert_eq!(data_of(&sent[2].1), [(9, EntityDataValue::Float(20.0))]);
 }
 
+/// A stand's pose changed after the pairing (an operator's `/data merge entity`) goes out in
+/// the next tracker pass: every value is compared each pass, the defaults too.
+#[test]
+fn a_changed_armor_stand_pose_is_sent() {
+    let (mut state, _storage, _channel, recorder) = ready(|_| {});
+    let id = summon(
+        &mut state,
+        "minecraft:armor_stand",
+        Vec3::new(0.5, -60.0, 0.5),
+        &Compound::new(),
+    );
+    for _ in 0..2 {
+        state.tick(Instant::now());
+    }
+    clear(&recorder);
+    let entity = state.block_changes.context.entities.get_mut(id).unwrap();
+    let plank_game::entity::EntityKind::Static(stored) = &mut entity.kind else {
+        unreachable!("a static entity");
+    };
+    stored.raw.insert(
+        "Pose",
+        Compound::new().with(
+            "Head",
+            Tag::List(vec![Tag::Float(10.0), Tag::Float(20.0), Tag::Float(30.0)]),
+        ),
+    );
+    state.tick(Instant::now());
+    let data: Vec<(u8, EntityDataValue)> = about(&recorder, id)
+        .iter()
+        .filter(|(kind, _)| *kind == cb::SET_ENTITY_DATA)
+        .flat_map(|(_, body)| data_of(body))
+        .collect();
+    assert!(
+        data.contains(&(16, EntityDataValue::Rotations([10.0, 20.0, 30.0]))),
+        "{data:?}"
+    );
+}
+
 /// D41 (M10 W4 capture): a minecart shows its display block and offset; boats pair with no
 /// values; vehicles send `entity_position_sync` at each update (every 3 ticks) while resting.
 #[test]
