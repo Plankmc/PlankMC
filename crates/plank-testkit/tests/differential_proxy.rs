@@ -429,37 +429,59 @@ struct ProxyCase {
 }
 
 fn forwarded(ip: &str, port: u16) -> SocketAddr {
-    format!("{ip}:{port}").parse().unwrap()
+    SocketAddr::new(ip.parse().unwrap(), port)
 }
 
 fn proxy_destination() -> SocketAddr {
     "127.0.0.1:25565".parse().unwrap()
 }
 
+fn v1_header(ip: &str, port: u16) -> Vec<u8> {
+    proxy_v1_header(forwarded(ip, port), proxy_destination()).unwrap()
+}
+
+fn v2_header(ip: &str, port: u16, tlvs: &[u8]) -> Vec<u8> {
+    proxy_v2_header(forwarded(ip, port), proxy_destination(), tlvs).unwrap()
+}
+
 fn proxy_cases() -> Vec<ProxyCase> {
-    let v1 =
-        |ip: &str, port: u16| proxy_v1_header(forwarded(ip, port), proxy_destination()).unwrap();
-    let v2 = |ip: &str, port: u16, tlvs: &[u8]| {
-        proxy_v2_header(forwarded(ip, port), proxy_destination(), tlvs).unwrap()
-    };
+    let mut cases = accepted_cases();
+    cases.extend(closed_cases());
+    cases
+}
+
+/// Headers both servers accept; the login then shows the forwarded address.
+fn accepted_cases() -> Vec<ProxyCase> {
     let v6 = proxy_v2_header(
         forwarded("2001:db8::61", 51002),
         forwarded("2001:db8::1", 25565),
         &[],
     )
     .unwrap();
+    let v1_v6 = proxy_v1_header(
+        forwarded("2001:db8::60", 51005),
+        forwarded("2001:db8::1", 25565),
+    )
+    .unwrap();
     vec![
         ProxyCase {
             label: "v1 TCP4",
             name: "ProxyV1",
-            header: Some(v1("203.0.113.60", 51000)),
+            header: Some(v1_header("203.0.113.60", 51000)),
             expect: ProxyExpect::Login,
             logged_ip: Some("203.0.113.60"),
         },
         ProxyCase {
+            label: "v1 TCP6",
+            name: "ProxyV1V6",
+            header: Some(v1_v6),
+            expect: ProxyExpect::Login,
+            logged_ip: None,
+        },
+        ProxyCase {
             label: "v2 IPv4",
             name: "ProxyV2",
-            header: Some(v2("203.0.113.61", 51001, &[])),
+            header: Some(v2_header("203.0.113.61", 51001, &[])),
             expect: ProxyExpect::Login,
             logged_ip: Some("203.0.113.61"),
         },
@@ -475,12 +497,14 @@ fn proxy_cases() -> Vec<ProxyCase> {
             name: "ProxyLocal",
             header: Some(proxy_v2_local_header()),
             expect: ProxyExpect::Login,
-            logged_ip: Some("127.0.0.1"),
+            // The socket peer: the Docker bridge address on Paper, loopback on in-process
+            // Plank, so it is checked per server below instead of in the shared log loop.
+            logged_ip: None,
         },
         ProxyCase {
             label: "v2 TLV",
             name: "ProxyTlv",
-            header: Some(v2(
+            header: Some(v2_header(
                 "203.0.113.62",
                 51003,
                 &[0x04, 0x00, 0x03, b'a', b'b', b'c'],
@@ -491,8 +515,30 @@ fn proxy_cases() -> Vec<ProxyCase> {
         ProxyCase {
             label: "banned forwarded IPv4",
             name: "ProxyBanned",
-            header: Some(v1(PROXY_BANNED_IP, 51004)),
+            header: Some(v1_header(PROXY_BANNED_IP, 51004)),
             expect: ProxyExpect::Banned,
+            logged_ip: None,
+        },
+    ]
+}
+
+/// Headers both servers close the connection on.
+fn closed_cases() -> Vec<ProxyCase> {
+    // A PROXY command with no address family: Netty builds no source address from it.
+    let v2_unspec = b"\r\n\r\n\0\r\nQUIT\n\x21\x00\x00\x00".to_vec();
+    vec![
+        ProxyCase {
+            label: "v2 PROXY without a family",
+            name: "ProxyUnspec",
+            header: Some(v2_unspec),
+            expect: ProxyExpect::Closed,
+            logged_ip: None,
+        },
+        ProxyCase {
+            label: "no header",
+            name: "ProxyMissing",
+            header: None,
+            expect: ProxyExpect::Closed,
             logged_ip: None,
         },
         ProxyCase {
@@ -626,6 +672,16 @@ fn proxy_protocol_matches_paper() {
             }
         }
     }
+    // A v2 LOCAL header keeps the socket address; the test client reaches Paper through the
+    // Docker bridge and Plank over loopback.
+    assert!(
+        paper_log.contains("ProxyLocal[/"),
+        "Paper logged no address for the LOCAL connection:\n{paper_log}"
+    );
+    assert!(
+        plank_log.contains("ProxyLocal[/127.0.0.1:"),
+        "Plank did not keep the socket address for the LOCAL connection:\n{plank_log}"
+    );
 }
 
 // ---------------------------------------------------------------------------------------------
