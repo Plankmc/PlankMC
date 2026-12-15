@@ -56,7 +56,7 @@ scenarios in one sandbox and the oracle decoded their frames too:
 
 The combined tap has 52 clientbound ids and the oracle reported 0 decode errors (9 re-encode
 warnings). None of the ids is new for the coverage table. The full mobs and spawning scenarios
-are statistical and are meant for the sharded world lab (`shard.sh`), not one sandbox.
+are statistical and are meant for the sharded world lab, not one sandbox.
 
 ## Docker test failures in these runs
 
