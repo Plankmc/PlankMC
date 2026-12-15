@@ -2490,3 +2490,71 @@ every block. The analysis reported no coverage, completeness or result problems.
 - The start-to-now delta is the integrated tree's, not one branch's: the candidate
   includes every perf batch merged into `integ/perf` by `fcce4dad` plus the feature merges
   that came with it.
+
+## 2026-12-15 - Section write path, second pass
+
+Code under test: `perf/sections2` (from `integ/perf` at `1d9be33b`), the section/palette write
+path again after the first pass. Where it went, from the folded stacks of the 2026-12-15
+re-profile (`dev-notes/perf/data/reprofile/`): of the 20-22 % block-write share, the surface
+pass is the largest writer (6-8 % of all samples), then decoration (4-7 %), the terrain fill
+(4 % in the four-worker and view cells) and ore (2-3 %). Inside the surface pass the hot
+leaves were the per-state air/fluid lookups (`is_air` is the whole
+`<[u8] as SliceIndex>::get` self time, 2.6 % of all), the section read behind it
+(`Chunk::block` resolving its section per read, `u16::try_from` per state), the per-write
+count update (i32 conversions), and in the terrain fill `BlockWriteBatch::record`'s
+per-block range checks (3.8 % of all in the view) and `set_many`'s unpack/repack with a
+palette search per block. Seed 1234567, structures on, fresh normal worlds.
+
+Method: the shared A/B kit, Plank against Plank (no Paper cell), baseline and a duplicate
+baseline (the same binary rerun) against the candidate, 3 matched blocks on separate fresh
+VMs, the variant and cell order rotated per block. The four cells are start-up
+pregeneration of radius 32 and a cold client join at view distance 32, each at 1 and 4
+generation workers. The noise band of a metric and cell is the largest
+`|duplicate/baseline - 1|` over the blocks; CPU is the server process's user plus system
+time over the measured interval per chunk.
+
+What changed (one commit per change, all kept):
+
+| Commit | Change |
+|---|---|
+| `69def3c7` | The per-state tables of `plank-data` (block index, air, fluid) cover the whole u16 id space, so a lookup is one array read with no bounds check; unknown ids keep their old answers. |
+| `2ae12c30` | The same for `plank-world`'s block flag table (`block_flags`). |
+| `e60e7057` | The surface pass read `is_air` and `has_fluid` separately for every block it walked; it reads the block's flags once. `column_height` keeps the lowest section Y instead of asking per step. |
+| `0f12daec` | Section count updates use `checked_add_signed` instead of widening to i32 and converting back through a `Result` (same answer, one branch). |
+| `716af7b2` | `Chunk::block` resolves its section once: the block offset is computed in i64 (no overflow for any i32 pair, same answers as the old checked subtraction), then section and local Y are a shift and a mask. |
+| `2fbdf44f` | A block write updates the four FINAL heightmaps from one flag lookup instead of one per kind. |
+| `794ce0e5` | The terrain fill passes the in-chunk block offset to `BlockWriteBatch::record_at`, so the per-block range checks (`checked_sub`, `usize` conversion, `Option` filter) are gone; `record` keeps them for other callers. |
+| `84e52a1c` | `set_many` decodes the storage in a tight loop, remembers the last palette answer (writes come in runs of one state) and repacks into the storage's own words instead of allocating a new buffer. |
+
+Results, paired ratios within a block, median [min-max] over 3 blocks:
+
+| Cell | Baseline CPU ms/chunk | Candidate CPU ms/chunk | cand/base CPU | Noise band CPU |
+|---|---:|---:|---:|---:|
+| view r32, 1 worker | 19.45 | 19.33 | 0.978 [0.968-0.994] | 1.3 % |
+| view r32, 4 workers | 29.02 | 28.80 | 0.986 [0.975-0.993] | 1.1 % |
+| bulk r32, 1 worker | 17.43 | 17.20 | 0.981 [0.969-0.987] | 0.7 % |
+| bulk r32, 4 workers | 23.69 | 23.23 | 0.981 [0.971-0.982] | 0.8 % |
+
+Every cell improves, in the same direction in every block, beyond its noise band:
+1.4-2.2 % less CPU per chunk. Wall time follows (0.977, 0.985, 0.982, 0.983), peak RSS is
+flat (0.997, 1.000, 0.999, 0.999 against bands of 0.2-0.6 %), the view chunk sets are
+identical across variants and every bulk square is complete (4225/4225 `minecraft:full`
+with no extras).
+
+Kept and dropped:
+- Kept: the eight changes above; one A/B measured the whole set and all four cells agree.
+- Dropped: nothing was measured on its own this round, so there is no separately measured
+  rejection to report. One idea was dropped before measuring: a manual range check in
+  `Section::block` in place of `u16::try_from` (clippy's `checked_conversions` rightly
+  calls the two the same code, so it was reverted rather than kept as churn).
+
+Exactness: no golden was regenerated.
+- `batched_set_blocks_equals_per_block` (property test) replays random write sequences
+  against the per-block path over containers that grow through linear, hash-map and global
+  palettes and compares the block container (palette order, bits per entry and packed
+  words), the counts and the random-tick list order; `record_at_matches_record_inside_the_chunk`
+  compares the two record paths across every section; `decode_into_matches_iter` compares
+  the batched decode with the iterator for widths 0-32.
+- The `plank-worldgen` suite (560 tests) passes, the worldgen goldens for seeds 0 and
+  1234567 in all three dimensions included, as does the whole workspace suite
+  (7,372 tests, 16 skipped) and `clippy --workspace --all-targets -D warnings`.
