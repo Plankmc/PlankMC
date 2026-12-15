@@ -3231,7 +3231,7 @@ matching, the sphere bounds and the heightmap probe behind it, then the tree sha
 the start/reference walk. The changes tried below remove per-block lookups and repeated
 queries; none touches a random draw or a write.
 
-Kept, one commit:
+Nothing is kept. Measured alone, then dropped:
 
 | Commit | Change |
 |---|---|
@@ -3248,13 +3248,14 @@ CPU per chunk, median [min-max] over the blocks.
 | bulk r32, 1 worker | 15.02 | 15.06 | 1.002 [1.000-1.004] | 0.4 % |
 | bulk r32, 4 workers | 20.82 | 20.90 | 1.004 [1.001-1.011] | 1.0 % |
 
-The view at four workers beats its band (0.3 % less CPU per chunk, same direction in every
-block, wall 0.991); the other three cells are within noise, so the win is small - the
-division was not as large a part of a block access as its sample share suggested. Peak RSS
+No cell is beyond its band: the view at four workers reads 0.3 % less CPU against a 0.3 %
+band, and the bulk cells read 1.002 and 1.004, so there is no win to keep and the commit is
+reverted. The division was not as large a part of a block access as its sample share
+suggested. Peak RSS
 ratios are 0.996-1.002 against bands of 0.3-0.7 %. Exactness: the whole workspace suite
 passes (7,382 tests, 16 skipped) and no golden was regenerated.
 
-Dropped: one branch of seven changes, measured as a whole against `integ/perf`:
+Also dropped: one branch of seven changes, measured as a whole against `integ/perf`:
 
 | Commit | Change |
 |---|---|
@@ -3274,7 +3275,7 @@ Dropped: one branch of seven changes, measured as a whole against `integ/perf`:
 | bulk r32, 4 workers | 1.007 [1.005-1.010] | 0.6 % |
 
 No cell wins; the two four-worker cells are beyond their band in the wrong direction, so
-the branch is dropped and `perf/features2` carries only the kept commit.
+the branch is dropped.
 
 Two earlier forms of cached block access were dropped on their own evidence before that
 branch. A general section cache in `FeatureLevel` hit only 58 % of reads with eight entries
