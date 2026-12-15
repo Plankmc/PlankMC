@@ -702,50 +702,12 @@ mod normalize_tests {
         )
         .expect("the chest normalizes");
         assert_eq!(&out[..3], &body[..3]);
-        let mut probe = &out[3..];
-        let mut lengths = Vec::new();
-        while !probe.is_empty() {
-            let before = probe.len();
-            if let Ok(stack) = read_stack(&mut probe) {
-                lengths.push((before - probe.len(), stack.as_bytes().len()));
-            } else {
-                eprintln!(
-                    "normal read failed at offset {} remaining {}",
-                    out.len() - 3 - before,
-                    before
-                );
-                // find raw split fallback
-                let mut found = false;
-                for len in 1..=before {
-                    let mut p = &probe[len..];
-                    let mut ok = true;
-                    while !p.is_empty() {
-                        if read_stack(&mut p).is_err() {
-                            ok = false;
-                            break;
-                        }
-                    }
-                    if ok {
-                        eprintln!("found raw len {len} rest ok");
-                        let after = &probe[len..];
-                        // count rest
-                        let mut q = after;
-                        let mut n = 0;
-                        while !q.is_empty() {
-                            if read_stack(&mut q).is_err() {
-                                break;
-                            }
-                            n += 1;
-                        }
-                        eprintln!("rest stacks {n}");
-                        probe = after;
-                        found = true;
-                        break;
-                    }
-                }
-                assert!(found, "no raw split");
-            }
+        assert_ne!(out, body, "the decodable stacks are translated");
+        assert_eq!(&out[3..27], &body[3..27], "the locked stack stays raw");
+        let mut probe = &out[27..];
+        for index in 0..63 {
+            read_stack(&mut probe).unwrap_or_else(|e| panic!("canonical stack {index}: {e:#}"));
         }
-        eprintln!("normalized lengths: {lengths:?} total {}", out.len());
+        assert!(probe.is_empty());
     }
 }
