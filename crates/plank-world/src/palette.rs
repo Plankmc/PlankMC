@@ -300,49 +300,161 @@ impl PalettedContainer {
         &self.storage
     }
 
+    /// The global id that storage value `raw` names.
+    #[inline]
+    fn value_of_raw(&self, raw: u32) -> u32 {
+        match &self.palette {
+            Palette::Single(value) => *value,
+            Palette::Indirect(ids) => ids.get(raw as usize).copied().unwrap_or_default(),
+            Palette::Global => raw,
+        }
+    }
+
     /// The global id at `index` (see [`ContainerKind::index`]).
     #[inline]
     pub fn get(&self, index: usize) -> u32 {
         match &self.palette {
             Palette::Single(value) => *value,
-            Palette::Indirect(ids) => ids
-                .get(self.storage.get(index) as usize)
-                .copied()
-                .unwrap_or_default(),
-            Palette::Global => self.storage.get(index),
+            Palette::Indirect(_) | Palette::Global => self.value_of_raw(self.storage.get(index)),
         }
     }
 
     /// Sets the global id at `index`, growing the palette as needed. Returns the old value.
     pub fn set(&mut self, index: usize, value: u32) -> u32 {
-        let old = self.get(index);
+        // One locate for the read and the (usual) write: the palette only changes the
+        // storage's layout when it grows, which is handled separately.
+        let slot = self.storage.slot(index);
+        let old = match &self.palette {
+            Palette::Single(single) => *single,
+            Palette::Indirect(ids) => ids
+                .get(self.storage.get_at(slot) as usize)
+                .copied()
+                .unwrap_or_default(),
+            Palette::Global => self.storage.get_at(slot),
+        };
         if old == value {
             return old;
         }
-        let palette_index = self.palette_index_or_grow(value);
-        self.storage.set(index, palette_index);
+        // What the write does to the palette: the storage value to write, or nothing when the
+        // palette is full (or single-valued) and must grow first.
+        let write = match &mut self.palette {
+            Palette::Global => Some(value),
+            Palette::Indirect(ids) => {
+                if let Some(i) = ids.iter().position(|&id| id == value) {
+                    Some(u32::try_from(i).unwrap_or_default())
+                } else {
+                    let capacity = 1usize << self.storage.bits();
+                    if ids.len() < capacity {
+                        ids.push(value);
+                        Some(u32::try_from(ids.len() - 1).unwrap_or_default())
+                    } else {
+                        None
+                    }
+                }
+            }
+            Palette::Single(_) => None,
+        };
+        if let Some(palette_index) = write {
+            self.storage.set_at(slot, palette_index);
+        } else {
+            // Grow one bit, like vanilla's `onResize(bits + 1)`. A full palette has
+            // exactly `2^bits` entries.
+            let id = self.grow((1usize << self.storage.bits()) + 1, value);
+            self.storage.set(index, id);
+        }
         old
     }
 
-    /// Returns the storage value for `value`, adding it to the palette and resizing if needed.
-    fn palette_index_or_grow(&mut self, value: u32) -> u32 {
-        match &mut self.palette {
-            Palette::Global => return value,
-            Palette::Indirect(ids) => {
-                if let Some(i) = ids.iter().position(|&id| id == value) {
-                    return u32::try_from(i).unwrap_or_default();
-                }
-                let capacity = 1usize << self.storage.bits();
-                if ids.len() < capacity {
-                    ids.push(value);
-                    return u32::try_from(ids.len() - 1).unwrap_or_default();
-                }
+    /// Applies `writes` (`(index, global id)` pairs) in order, exactly like calling
+    /// [`PalettedContainer::set`] on each, faster: the storage is unpacked once, the writes
+    /// run on a flat buffer, and it is packed once at the end.
+    ///
+    /// `changed` hears every write that changed a value, with its index, old and new id.
+    pub(crate) fn set_many(
+        &mut self,
+        writes: impl Iterator<Item = (usize, u32)>,
+        mut changed: impl FnMut(usize, u32, u32),
+    ) {
+        let mut bits = self.storage.bits();
+        let mut grew = false;
+        let mut flat: Vec<u32> = self.storage.iter().collect();
+        for (index, value) in writes {
+            let old = self.value_of_raw(flat[index]);
+            if old == value {
+                continue;
             }
-            Palette::Single(_) => {}
+            // The same palette step as `set`, on the flat storage.
+            let write = match &mut self.palette {
+                Palette::Global => Some(value),
+                Palette::Indirect(ids) => {
+                    if let Some(i) = ids.iter().position(|&id| id == value) {
+                        Some(u32::try_from(i).unwrap_or_default())
+                    } else {
+                        let capacity = 1usize << bits;
+                        if ids.len() < capacity {
+                            ids.push(value);
+                            Some(u32::try_from(ids.len() - 1).unwrap_or_default())
+                        } else {
+                            None
+                        }
+                    }
+                }
+                Palette::Single(_) => None,
+            };
+            let id = if let Some(id) = write {
+                id
+            } else {
+                grew = true;
+                self.grow_flat(&mut flat, &mut bits, value)
+            };
+            flat[index] = id;
+            changed(index, old, value);
         }
-        // The palette is full (or single-valued): grow one bit, like vanilla's
-        // `onResize(bits + 1)`. A full palette has exactly `2^bits` entries.
-        self.grow((1usize << self.storage.bits()) + 1, value)
+        self.storage = self.storage.repack(bits, &flat, !grew);
+    }
+
+    /// [`PalettedContainer::grow`] on the flat storage: reconfigures the palette for one more
+    /// entry, re-encodes `flat` in place and updates `bits`.
+    fn grow_flat(&mut self, flat: &mut [u32], bits: &mut u32, added: u32) -> u32 {
+        let old_bits = *bits;
+        let (palette_type, new_bits) = self.kind.configuration((1usize << old_bits) + 1);
+        *bits = new_bits;
+        match palette_type {
+            // Growth always needs at least two entries; kept total for safety. A single
+            // palette has a zero-width storage, so `flat` is all zeros.
+            PaletteType::Single => {
+                self.palette = Palette::Single(added);
+                0
+            }
+            PaletteType::Linear | PaletteType::HashMap => {
+                let mut values: Vec<u32> = Vec::new();
+                // Old storage value -> position in `values` (duplicates share one).
+                let mut mapping = vec![u32::MAX; 1usize << old_bits];
+                for raw in flat.iter_mut() {
+                    let slot = &mut mapping[*raw as usize];
+                    if *slot == u32::MAX {
+                        let value = self.value_of_raw(*raw);
+                        let id = values.iter().position(|&v| v == value).unwrap_or_else(|| {
+                            values.push(value);
+                            values.len() - 1
+                        });
+                        *slot = u32::try_from(id).unwrap_or_default();
+                    }
+                    *raw = *slot;
+                }
+                values.push(added);
+                let id = u32::try_from(values.len() - 1).unwrap_or_default();
+                self.palette = Palette::Indirect(values);
+                id
+            }
+            PaletteType::Global => {
+                for raw in flat.iter_mut() {
+                    *raw = self.value_of_raw(*raw);
+                }
+                self.palette = Palette::Global;
+                added
+            }
+        }
     }
 
     /// Rebuilds the container in the configuration for `palette_size` entries and adds

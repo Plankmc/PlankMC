@@ -123,6 +123,26 @@ impl Maps {
     pub fn len(&self) -> usize {
         self.maps.len()
     }
+
+    /// `ItemFrame.remove`'s `removedFromFrame` for a frame that leaves the level: every map
+    /// holding a marker of frame entity `entity_id` loses its decoration and saved marker.
+    /// Paper does this for every removal reason, a chunk unload included.
+    pub fn forget_frame_markers(&mut self, entity_id: i32) {
+        for entry in self.maps.values_mut() {
+            let frames: Vec<BlockPos> = entry
+                .data
+                .frames
+                .values()
+                .filter(|frame| frame.entity_id == entity_id)
+                .map(|frame| frame.pos)
+                .collect();
+            for pos in frames {
+                entry
+                    .data
+                    .removed_from_frame(&mut entry.runtime, pos, entity_id);
+            }
+        }
+    }
 }
 
 /// The map's view of a level: its loaded chunks, dimension type and game time.
@@ -724,6 +744,13 @@ impl ServerState {
                 .data
                 .removed_from_frame(&mut entry.runtime, pos, entity_id);
         }
+    }
+
+    /// The hook for a frame that leaves the level (`ItemFrame.remove`'s `removedFromFrame`
+    /// on every removal, a chunk unload included): every map holding a marker of frame entity
+    /// `entity_id` loses its decoration and saved marker.
+    pub(crate) fn forget_frame_markers(&mut self, entity_id: i32) {
+        self.world.maps.forget_frame_markers(entity_id);
     }
 }
 

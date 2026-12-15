@@ -177,6 +177,10 @@ impl SynchedData {
             health: living.health,
             arrow_count: living.arrow_count,
             absorption: living.absorption,
+            // A player restored while sleeping starts with its pose and bed position set,
+            // so the pairing data carries them (vanilla's synched data does too).
+            pose: player.pose().id(),
+            sleeping_pos: player.sleeping().map(|sleep| sleep.pos),
             main_hand: player.main_hand(),
             skin_parts: player.skin_parts(),
             shoulder_left: plank_game::entity::mob::shoulder::ShoulderData::parrot_variant(
@@ -185,7 +189,6 @@ impl SynchedData {
             shoulder_right: plank_game::entity::mob::shoulder::ShoulderData::parrot_variant(
                 &player.shoulders().right,
             ),
-            ..AvatarData::DEFAULT
         };
         let dirty = values
             .non_default()

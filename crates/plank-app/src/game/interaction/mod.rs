@@ -544,7 +544,7 @@ impl ServerState {
                 attributes: MiningAttributes::with_tool_enchantments(main_hand),
                 eyes_in_water: in_water,
                 on_ground: player.on_ground(),
-                effect_factor: plank_game::living::effects::behaviour::dig_speed_multiplier(
+                effect_factors: plank_game::living::effects::behaviour::dig_speed_factors(
                     &player.living().effects,
                 ),
             },

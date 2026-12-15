@@ -131,6 +131,13 @@ impl AttributeMap {
         self.instances.get(&registry_id(name)?)
     }
 
+    /// The instance of `name`, created from the supplier if needed (`getInstance`): used to
+    /// compare a recomputed map with the last one sent, so an attribute whose modifiers were
+    /// all removed still reports its base. `None` when the supplier lacks the attribute.
+    pub fn ensure_instance(&mut self, name: &str) -> Option<&AttributeInstance> {
+        self.instance_mut(name).map(|(_, instance)| &*instance)
+    }
+
     /// `getInstance`: the instance of `name`, created from the supplier (and marked dirty) if
     /// needed; `None` when the supplier lacks the attribute.
     fn instance_mut(&mut self, name: &str) -> Option<(u16, &mut AttributeInstance)> {

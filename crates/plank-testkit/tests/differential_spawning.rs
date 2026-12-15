@@ -609,6 +609,42 @@ fn trial_spawner_saved_defaults() {
     });
 }
 
+/// The spawn placement's line of sight uses visual shapes: a spawn behind glass happens, one
+/// behind stone does not (the same fixed spawn position, one wall each).
+#[test]
+#[ignore = "Docker: a throwaway Paper beside an in-process Plank"]
+fn trial_spawner_sight_uses_visual_shapes() {
+    differential("trial_spawner_sight_uses_visual_shapes", &setup(), |lab| {
+        Box::pin(async {
+            preamble(lab).await?;
+            lab.cmd("time set 6000").await?;
+            lab.cmd("gamerule spawn_mobs true").await?;
+            lab.cmd("gamemode survival Alpha").await?;
+            lab.steps("settle", 2).await?;
+            let from = lab.s.records().len();
+            for (z, wall) in [(0, "glass"), (6, "stone")] {
+                lab.cmd(&format!(
+                        "setblock 4 -60 {z} minecraft:trial_spawner[trial_spawner_state=waiting_for_players]{{required_player_range:14,\
+                         normal_config:{{spawn_range:3,total_mobs:1.0f,simultaneous_mobs:1.0f,\
+                         total_mobs_added_per_player:0.0f,simultaneous_mobs_added_per_player:0.0f,\
+                         ticks_between_spawn:5,spawn_potentials:[{{weight:1,data:{{entity:{{id:\"minecraft:zombie\",Pos:[7.5d,-60d,{}d]}}}}}}]}}}}",
+                        f64::from(z) + 0.5
+                    ))
+                    .await?;
+                lab.cmd(&format!("setblock 6 -60 {z} minecraft:{wall}"))
+                    .await?;
+            }
+            for i in 1..=40 {
+                lab.steps(&format!("sight {i}"), 1).await?;
+            }
+            lab.window("the spawns through the walls", from, Style::QUIET, &|l| {
+                spawn_shape(l)
+            });
+            Ok(())
+        })
+    });
+}
+
 async fn trial_body<const STRICT: bool>(lab: &mut Lab<'_>) -> Result<()> {
     preamble(lab).await?;
     lab.cmd("time set 6000").await?;

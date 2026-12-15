@@ -99,6 +99,65 @@ fn framed_map_shows_its_marker() {
     });
 }
 
+/// A framed map's marker goes when the frame is destroyed (a kill here, the same destroying
+/// removal as an explosion's): the map held by the player shows the frame decoration before,
+/// not after.
+#[test]
+#[ignore = "Docker: a throwaway Paper beside an in-process Plank"]
+fn frame_marker_removed_when_the_frame_is_destroyed() {
+    differential("maps_frame_removal", |lab| {
+        Box::pin(async move {
+            lab.s.set_movement_quiet(true);
+            preamble(lab).await?;
+            lab.cmds(&[
+                "tp Alpha 3.5 -60 2.5 0 0",
+                "setblock 4 -60 4 minecraft:stone",
+                "give Alpha minecraft:map 1",
+            ])
+            .await?;
+            lab.steps("settle", 5).await?;
+            let marks = lab.s.begin();
+            lab.s
+                .session(ALPHA)?
+                .send(&UseItem {
+                    hand: InteractionHand::MainHand,
+                    sequence: VarInt(0),
+                    yaw: 0.0,
+                    pitch: 0.0,
+                })
+                .await?;
+            lab.s.end("use the empty map", &marks).await?;
+            // A second copy of the same map stays in the hand while one goes to the frame.
+            lab.cmd("give Alpha minecraft:filled_map[minecraft:map_id=0] 1")
+                .await?;
+            let frame = lab
+                .summon(
+                    "frame",
+                    "item_frame",
+                    [3.5, -59.5, 4.03125],
+                    "{Facing:2b,Tags:[\"f\"]}",
+                )
+                .await?;
+            lab.steps("settle", 2).await?;
+            let from = lab.s.records().len();
+            interact(lab, "put the map in the frame", &frame).await?;
+            lab.steps("hold", 25).await?;
+            // Destroy the frame (a kill is a destroying removal like an explosion's).
+            lab.cmd("kill @e[type=item_frame,tag=f]").await?;
+            lab.steps("gone", 40).await?;
+            let before = lab.out.len();
+            lab.window("map data", from, Style::QUIET, &|line| {
+                line.starts_with("map ").then(|| line.to_owned())
+            });
+            assert!(
+                lab.out.len() > before + 1,
+                "no map_item_data line was compared"
+            );
+            Ok(())
+        })
+    });
+}
+
 #[test]
 #[ignore = "Docker: a throwaway Paper beside an in-process Plank"]
 fn held_map_paints_the_flat_world() {
