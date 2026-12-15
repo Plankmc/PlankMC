@@ -427,6 +427,55 @@ fn m11b_trial_spawner_full_wave_rewards_and_cooldown() {
 }
 
 #[test]
+fn m11b_trial_spawner_equipment_table_equips_the_mob() {
+    // A spawn data carrying an equipment table equips the spawned mob and sets the table's
+    // drop chances (0 for every slot here).
+    let mut spawn = zombie_at(2.5);
+    spawn.insert(
+        "equipment",
+        Compound::new()
+            .with("loot_table", "minecraft:equipment/trial_chamber_melee")
+            .with("slot_drop_chances", Tag::Float(0.0)),
+    );
+    let config = Compound::new()
+        .with("total_mobs", Tag::Float(1.0))
+        .with("total_mobs_added_per_player", Tag::Float(0.0))
+        .with("simultaneous_mobs", Tag::Float(1.0))
+        .with("simultaneous_mobs_added_per_player", Tag::Float(0.0))
+        .with("ticks_between_spawn", 5)
+        .with("spawn_potentials", potentials(spawn));
+    let mut world = world_with(
+        TrialState::WaitingForPlayers,
+        false,
+        Compound::new().with("normal_config", config),
+    );
+    let sequence = "minecraft:equipment/trial_chamber_melee";
+    let before = world.context().loot_sequences.get(sequence).clone();
+    assert_eq!(tick_at(&mut world, SCAN), TrialState::Active);
+    assert_eq!(tick_at(&mut world, SCAN + 40), TrialState::Active);
+    let ids = mob_ids(&world);
+    assert_eq!(ids.len(), 1);
+    let mob = world.context_ref().entities.get(ids[0]).unwrap();
+    let EntityKind::Mob(state) = &mob.kind else {
+        panic!("not a mob");
+    };
+    // The melee table always rolls a weapon for the main hand.
+    let mainhand = state.mob.equipment.get(EquipmentSlot::Mainhand);
+    assert!(
+        ["minecraft:iron_sword", "minecraft:diamond_sword"].contains(&mainhand.item().name()),
+        "main hand {}",
+        mainhand.item().name()
+    );
+    for slot in EquipmentSlot::ALL {
+        if !state.mob.equipment.get(*slot).is_empty() {
+            assert_eq!(state.mob.drop_chances.get(*slot), 0.0, "{slot:?}");
+        }
+    }
+    // The loot sequence advanced.
+    assert_ne!(world.context().loot_sequences.get(sequence).clone(), before);
+}
+
+#[test]
 fn m11b_trial_spawner_spawn_sight_uses_visual_shapes() {
     // The spawn is at x 2.5; a glass block at x 1 stands between it and the spawner's
     // centre. Glass has a full collision shape but an empty visual shape, so the spawn

@@ -84,11 +84,15 @@ use std::sync::OnceLock;
 use plank_nbt::{Compound, Tag};
 use plank_types::{BlockPos, Vec3};
 
+use plank_items::components::equippable::EquipmentSlot;
+use plank_items::{ComponentType, ComponentValue, ItemStack};
+
 use super::spawner::{
     construct, containing, custom_rules_pass, decode_potentials, explicit_pos, is_spawn_data,
     level_event, pick_weighted, random_pos, set_spawn_yaw, spawn_box_free,
 };
 use crate::blocks::families::state;
+use crate::entity::Entity;
 use crate::entity::EntityKind;
 use crate::entity::EntityRef;
 use crate::entity::RemovalReason;
@@ -1485,10 +1489,132 @@ fn eject_reward(world: &mut dyn BlockWorld, pos: BlockPos, id: &str) {
     level_event(world, EVENT_EJECTED, pos, 0);
 }
 
+/// `SpawnData.getEquipment`: a loot table and the drop chance of each equipped slot.
+#[derive(Debug, Clone, Default, PartialEq)]
+struct EquipmentTable {
+    /// `loot_table`.
+    loot_table: String,
+    /// `slot_drop_chances` given as one float for every slot.
+    all_drop_chances: Option<f32>,
+    /// `slot_drop_chances` given per slot.
+    drop_chances: Vec<(EquipmentSlot, f32)>,
+}
+
+impl EquipmentTable {
+    /// Decodes the `equipment` compound of a spawn data; `None` when absent or without a
+    /// table id (the codec requires `loot_table`).
+    fn decode(compound: Option<&Compound>) -> Option<Self> {
+        let compound = compound?;
+        let loot_table = compound.string("loot_table")?.to_owned();
+        let mut table = Self {
+            loot_table,
+            ..Self::default()
+        };
+        match compound.get("slot_drop_chances") {
+            Some(tag) => match tag.to_float() {
+                Some(chance) => table.all_drop_chances = Some(chance),
+                None => {
+                    if let Tag::Compound(map) = tag {
+                        for (name, value) in map.iter() {
+                            let Some(slot) =
+                                EquipmentSlot::ALL.iter().find(|slot| slot.name() == name)
+                            else {
+                                continue;
+                            };
+                            if let Some(chance) = value.to_float() {
+                                table.drop_chances.push((*slot, chance));
+                            }
+                        }
+                    }
+                }
+            },
+            None => {}
+        }
+        Some(table)
+    }
+
+    /// The drop chance for `slot`, `None` to keep the mob's default.
+    fn drop_chance(&self, slot: EquipmentSlot) -> Option<f32> {
+        self.drop_chances
+            .iter()
+            .find(|(s, _)| *s == slot)
+            .map(|(_, chance)| *chance)
+            .or(self.all_drop_chances)
+    }
+}
+
+/// `EquipmentUser.equip`: rolls the equipment table with its random sequence and puts each
+/// stack in its slot (the equippable component's, else the main hand), setting the table's
+/// drop chance.
+fn equip_mob(world: &mut dyn BlockWorld, mob: &mut Entity, equipment: &EquipmentTable) {
+    let Some(table) = crate::loot::trial_chamber::table(&equipment.loot_table) else {
+        return;
+    };
+    let sequence = table
+        .random_sequence
+        .clone()
+        .unwrap_or_else(|| equipment.loot_table.clone());
+    let mut sequences = std::mem::replace(
+        &mut world.context().loot_sequences,
+        crate::loot::random::RandomSequences::new(0),
+    );
+    let mut random = sequences.get(&sequence).clone();
+    let items = {
+        let ctx = crate::loot::eval::LootContext {
+            world: world.as_dyn(),
+            pos: mob.base.block_pos(),
+            state: 0,
+            block_entity: None,
+            tool: None,
+            entity_present: false,
+            luck: 0.0,
+        };
+        crate::loot::eval::generate(table, &ctx, &mut random)
+    };
+    *sequences.get(&sequence) = random;
+    world.context().loot_sequences = sequences;
+    let EntityKind::Mob(state) = &mut mob.kind else {
+        return;
+    };
+    let mut inserted: Vec<EquipmentSlot> = Vec::new();
+    for stack in items {
+        let Some(slot) = resolve_equipment_slot(&stack, &inserted) else {
+            continue;
+        };
+        let stack = match slot {
+            EquipmentSlot::Mainhand | EquipmentSlot::Offhand => stack,
+            _ => stack.copy_with_count(1),
+        };
+        state.mob.equipment.set(slot, stack);
+        if let Some(chance) = equipment.drop_chance(slot) {
+            state.mob.drop_chances.set(slot, chance);
+        }
+        inserted.push(slot);
+    }
+}
+
+/// `EquipmentUser.resolveSlot`: the equippable component's slot when it was not filled yet,
+/// else the main hand.
+fn resolve_equipment_slot(stack: &ItemStack, inserted: &[EquipmentSlot]) -> Option<EquipmentSlot> {
+    if stack.is_empty() {
+        return None;
+    }
+    if let Some(ComponentValue::Equippable(equippable)) = stack.get(ComponentType::EQUIPPABLE) {
+        let slot = equippable.slot;
+        if !inserted.contains(&slot) {
+            return Some(slot);
+        }
+    } else if !inserted.contains(&EquipmentSlot::Mainhand) {
+        return Some(EquipmentSlot::Mainhand);
+    }
+    None
+}
+
 /// `spawnMob` (see the module documentation): the tracked mob's UUID.
 fn spawn_mob(world: &mut dyn BlockWorld, tick: &mut Tick<'_>) -> Option<u128> {
     let reason = SpawnReason::TrialSpawner;
     let data = tick.next_spawn_data(world);
+    let equipment = EquipmentTable::decode(data.compound("equipment"));
     let entity_tag = data.compound("entity")?.clone();
     let kind = entity_tag.string("id").and_then(type_id)?;
     let range = tick.config().spawn_range;
@@ -1531,6 +1657,9 @@ fn spawn_mob(world: &mut dyn BlockWorld, tick: &mut Tick<'_>) -> Option<u128> {
     }
     if let EntityKind::Mob(state) = &mut mob.kind {
         state.mob.persistence_required = true;
+    }
+    if let Some(equipment) = &equipment {
+        equip_mob(world, &mut mob, equipment);
     }
     let uuid = mob.base.uuid;
     let id = spawn::add_mob(world, mob, reason)?;
