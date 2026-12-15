@@ -1636,6 +1636,62 @@ What it says:
   direction as the earlier 22 % terrain figure), and the four pregen threads are uneven
   (30/29/21/18 %), so the 4-worker tail is a scheduling effect, not a stage.
 
+## 2026-12-15 - Density reuse (A1 column plans, B5 corner sharing)
+
+Structural reuse in the density graph, from the sampling profile above (`perf/profile`
+at `5f88a89a`): the density graph plus noise is 13-17 % of chunk CPU, and
+`NoiseGenerator::fill` is 28.5 % inclusive.
+
+### A1: Y-invariant subgraphs, once per column
+
+At a fixed `(x, z)` these nodes do not depend on Y in the overworld:
+
+- the `continents`, `erosion` and `ridges` noises (`y_scale: 0.0`) and `ridges_folded`;
+- the `shift_x`/`shift_z` noises, and the `jagged` noise (`y_scale: 0.0`);
+- the `offset`, `factor` and `jaggedness` splines built over them, and the `offset` term
+  of `depth`;
+- `temperature` and `vegetation` (the biome fill, not the terrain density).
+
+How often they are evaluated per column today: the compiler already wraps every child
+that lacks an axis of its parent in a slice at coordinate 0 (`SliceUniformAxes`), so a
+Y-invariant subtree compiles to `SliceY(input, 0)`. Volume sampling evaluates the slice
+once per `(x, z)` column and replicates it down Y: in the chunk fill the interpolated
+input is a 5x5x49 corner volume, so each Y-invariant node runs 25 times per chunk (once
+per corner column, one every 4 blocks in x and z) instead of 1,225 times, and the
+interpolation itself then fills 384 block Y values from 49 corners. Point sampling is per call, except the biome fill,
+which since `b3d15bc7` memoizes each slice per column through `SamplerContext::by_column`.
+A1 is therefore already in place; no further Y-invariant subgraph was found (the rest of
+the density cost is genuinely 3D: `base_3d_noise`/blended noise, the cave noises and the
+Y gradients), so nothing was committed for it.
+
+### B5: cross-chunk corner sharing (dropped)
+
+A chunk's 5x5 corner columns on its borders are the same world columns, with the same 49
+Y samples, as its neighbours': each is computed by up to four chunks. A bounded
+per-thread cache (no locks; one cache per interpolated node, rows in a ring by z, columns
+FIFO-capped) was implemented to serve them, with caching skipped for nested
+interpolations and when the chunk's beardifier contributes. Exactness was proven before
+measuring: bit patterns of all 55 extracted density functions of the overworld, nether
+and end settings at seeds 0 and 1234567 over two volumes, the final density volume of
+consecutive chunks, and the whole `plank-worldgen` suite (goldens included) - all identical.
+
+Measured with the A/B kit (`integ/perf` base, duplicate baseline, 3 blocks, no Paper),
+CPU per chunk, candidate / baseline, median [min-max], same direction in every block:
+
+| Cell | Noise band (run 1 / run 2) | Split by row and column run | Rows with equal runs merged |
+|---|---:|---:|---:|
+| view r32, 1 worker | 0.4 / 1.4 % | 1.048 [1.039-1.054] | 1.031 [1.024-1.033] |
+| view r32, 4 workers | 0.7 / 0.5 % | 1.043 [1.039-1.044] | 1.026 [1.025-1.027] |
+| bulk r32, 1 worker | 1.2 / 0.3 % | 1.035 [1.017-1.059] | 1.025 [1.024-1.025] |
+| bulk r32, 4 workers | 0.8 / 0.5 % | 1.040 [1.036-1.049] | 1.021 [1.019-1.026] |
+
+Both variants are slower than the baseline, beyond the noise band in all four cells.
+Merging rows with the same miss pattern (one volume call per chunk, as before) keeps the
+Y lattice setup from being repeated but is still a 2-2.6 % regression: the saved fraction
+of corner sampling (about a third of it) does not cover the added cache lookups, the
+changed volume shapes seen by the inner caches, and the per-thread cache footprint. B5 is
+dropped; the work is not committed.
+
 ## 2026-12-15 - Chunk generation baseline at server level
 
 Server-level baseline for the chunk-generation work: how much server CPU Plank spends per
