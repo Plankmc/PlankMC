@@ -318,7 +318,8 @@ impl SessionKeys {
 fn arrays_hash_code(bytes: &[u8]) -> i32 {
     bytes.iter().fold(1i32, |hash, byte| {
         // Java's `byte` is signed, so each element is sign-extended to `int`.
-        hash.wrapping_mul(31).wrapping_add(i32::from(*byte as i8))
+        hash.wrapping_mul(31)
+            .wrapping_add(i32::from(byte.cast_signed()))
     })
 }
 
@@ -335,7 +336,7 @@ impl JavaRandom {
     fn new(seed: i32) -> Self {
         // `Random(long)` mixes the seed; the int is sign-extended first.
         Self {
-            seed: (((seed as i64) as u64) ^ Self::MULTIPLIER) & Self::MASK,
+            seed: (i64::from(seed).cast_unsigned() ^ Self::MULTIPLIER) & Self::MASK,
         }
     }
 
@@ -345,19 +346,18 @@ impl JavaRandom {
             .wrapping_mul(Self::MULTIPLIER)
             .wrapping_add(Self::ADDEND)
             & Self::MASK;
-        (self.seed >> (48 - bits)) as i32
+        let value = u32::try_from(self.seed >> (48 - bits)).unwrap_or(0);
+        value.cast_signed()
     }
 
     fn next_bytes(&mut self, out: &mut [u8]) {
         let mut index = 0;
         while index < out.len() {
-            let mut value = self.next(32);
-            for _ in 0..4 {
+            for byte in self.next(32).to_le_bytes() {
                 if index < out.len() {
-                    out[index] = value as u8;
+                    out[index] = byte;
                     index += 1;
                 }
-                value >>= 8;
             }
         }
     }

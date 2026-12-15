@@ -18,6 +18,9 @@ nextest-version = "0.9.115"
 # reconnection throttle and run `docker compose up`. The one-off runs (fixture staging and
 # research captures) flush and copy the long-lived worlds and were always run one at a time.
 paper-long-lived = { max-threads = 1 }
+# The 26.4 reference is one shared container used by several 26.4 checks, and Paper throttles
+# immediate reconnects from the same address.
+paper-26-4 = { max-threads = 1 }
 # Tests that start throwaway Paper servers, one at a time per test (about 1.1 GiB each at
 # `MEMORY=768M`): two slots fit next to the long-lived containers on an 8 GB machine.
 # `terrain_world_parity` belongs here although it also flushes and copies `plank-paper-terrain`:
@@ -49,6 +52,11 @@ priority = 50
 [[profile.default.overrides]]
 filter = 'binary_id(plank-testkit::docker) & test(/^(differential|fixture_pull|paper_commands|paper_m7|paper_m9\w*)::/)'
 test-group = 'paper-long-lived'
+slow-timeout = { period = "120s", terminate-after = 15 }
+
+[[profile.default.overrides]]
+filter = 'binary_id(plank-testkit::docker) & test(/^differential_26_4::/)'
+test-group = 'paper-26-4'
 slow-timeout = { period = "120s", terminate-after = 15 }
 
 [[profile.default.overrides]]
