@@ -51,6 +51,19 @@ spawner/omen worker on `feat/v1-gaps-m3`).
 | differential_worlds | `flat_world_parity` | existing: every unexpected saved key is named; the empty `equipment` compound is tolerated only when Paper wrote it and Plank did not | was fine |
 | spawning_e2e | `slimes_spawn_only_in_slime_chunks` | new: `assert!` the spawn-position sample is non-empty after the `at_spawn` filter | fixed |
 
+## Docker runs
+
+Groups run on cloud with `PROFILE=standard-x86-docker`: the 9 groups of the files where assertions
+were added (53 tests), then the remaining 11 changed groups (58 tests, 57 passed), with failing
+tests re-run alone. Open flakes, not vacuity (each is one record's timing, the compared values
+are equal): `cart_loop` moved one motion line to the next step (`[run 23/1800]` vs
+`[run 22/1800]`), and `projectiles_throws` put a thrown splash potion's spawn bundle one record
+late (in the flight record's "before ticking_step" row on Paper instead of the throw row).
+
+The full gate passed on cloud (`CARGO_EXIT=0`): fmt check, clippy `--workspace --all-targets`
+with and without `plank-testkit/docker`, and `nextest run --workspace --no-fail-fast`
+(7375 passed, 16 skipped).
+
 ## Commits
 
 - `test(testkit): require_lines proves a differential window is not empty`
