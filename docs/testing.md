@@ -1583,8 +1583,7 @@ archive, starting the shards and merging their reports is not automated yet.
 
 ## Release checklist
 
-Before tagging a release, on a machine with Docker (a cloud machine in this repository's
-workflow):
+Before tagging a release, on a machine with Docker:
 
 1. `cargo fmt --all -- --check`
 2. `cargo clippy --workspace --all-targets -- -D warnings`
