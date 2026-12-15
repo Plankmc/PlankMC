@@ -107,6 +107,9 @@ pub struct ChunkgenResult {
     pub center: Option<[i32; 2]>,
     /// Seconds of the measured work (to the last new chunk, or the pregeneration).
     pub seconds: f64,
+    /// Seconds until the first chunk arrived (`view` only; written by current builds).
+    #[serde(default)]
+    pub first_seconds: Option<f64>,
     /// Seconds until half of the chunks had arrived (`view` only).
     pub half_seconds: Option<f64>,
     /// Chunks counted: distinct chunks received, or chunks in the pregenerated square.
@@ -138,6 +141,12 @@ pub struct DiskScan {
     pub received_full: Option<u64>,
     /// Full chunks inside the square checked (`square_radius` around `center`).
     pub square_full: Option<u64>,
+    /// Coordinates inside that square that are stored but not `minecraft:full`.
+    #[serde(default)]
+    pub square_missing: Option<u64>,
+    /// Full chunks stored outside that square (the extras).
+    #[serde(default)]
+    pub full_outside: Option<u64>,
     /// Radius of that square.
     pub square_radius: Option<u32>,
     /// Bounding box of the full chunks, `[min_x, min_z, max_x, max_z]`.
@@ -223,11 +232,13 @@ pub fn view(options: &ViewOptions, labels: &Labels) -> Result<ChunkgenResult> {
     let cpu_after = options.target.cpu();
     ensure!(!stream.arrivals.is_empty(), "no chunk arrived");
     let last = stream.arrivals.last().copied().unwrap_or_default();
+    let first = stream.arrivals.first().copied();
     let half = stream.arrivals[(stream.arrivals.len() - 1) / 2];
     let chunks = stream.arrivals.len() as u64;
     println!(
-        "[chunkgen] {chunks} chunks in {last:.2} s ({:.1}/s), half by {half:.2} s, centre {:?}",
+        "[chunkgen] {chunks} chunks in {last:.2} s ({:.1}/s), first by {:.2} s, half by {half:.2} s, centre {:?}",
         chunks as f64 / last,
+        first.unwrap_or_default(),
         stream.center
     );
 
@@ -243,6 +254,7 @@ pub fn view(options: &ViewOptions, labels: &Labels) -> Result<ChunkgenResult> {
         radius: u32::from(options.view_distance),
         center: stream.center,
         seconds: last,
+        first_seconds: first,
         half_seconds: Some(half),
         chunks,
         chunks_per_second: chunks as f64 / last,
@@ -396,6 +408,7 @@ pub fn chunky(target: &Target, radius: u32, log: &Path, labels: &Labels) -> Resu
         radius,
         center: Some(center),
         seconds,
+        first_seconds: None,
         half_seconds: None,
         chunks,
         chunks_per_second: chunks as f64 / seconds,
@@ -484,6 +497,7 @@ pub fn plank_pregen(log: &Path, labels: &Labels) -> Result<ChunkgenResult> {
         radius,
         center: None,
         seconds,
+        first_seconds: None,
         half_seconds: None,
         chunks,
         chunks_per_second: chunks as f64 / seconds,
@@ -536,6 +550,7 @@ pub fn scan(world: &Path, result: &mut ChunkgenResult, square_radius: Option<u32
         if let Some([cx, cz]) = center {
             let r = i32::try_from(r).unwrap_or(i32::MAX);
             let mut full = 0;
+            let side = u64::try_from(2 * r + 1).unwrap_or(0);
             for x in cx - r..=cx + r {
                 for z in cz - r..=cz + r {
                     if is_full(ChunkCoord::new(x, z)) {
@@ -544,16 +559,21 @@ pub fn scan(world: &Path, result: &mut ChunkgenResult, square_radius: Option<u32
                 }
             }
             scan.square_full = Some(full);
+            scan.square_missing = Some(side * side - full);
+            scan.full_outside = Some(scan.full - full);
             scan.square_radius = Some(r.cast_unsigned());
             result.center.get_or_insert([cx, cz]);
         }
     }
     println!(
-        "[chunkgen] disk: {} full of {} stored, received full {:?}, square full {:?}, bounds {:?}",
+        "[chunkgen] disk: {} full of {} stored, received full {:?}, square full {:?} (missing {:?}), \
+         full outside {:?}, bounds {:?}",
         scan.full,
         statuses.len(),
         scan.received_full,
         scan.square_full,
+        scan.square_missing,
+        scan.full_outside,
         scan.full_bounds
     );
     result.disk = Some(scan);

@@ -1635,3 +1635,88 @@ What it says:
 - Four workers cut wall time 3.1x for 12 % more CPU per chunk (SMT contention, the same
   direction as the earlier 22 % terrain figure), and the four pregen threads are uneven
   (30/29/21/18 %), so the 4-worker tail is a scheduling effect, not a stage.
+## 2026-12-15 -- Chunk generation baseline at server level
+
+Server-level baseline for the chunk-generation work: how much server CPU Plank spends per
+generated chunk against Paper 26.3 build 259, with a duplicate baseline to measure the noise.
+Code under test: Plank `perf/baseline` -- `integ/perf` `5f88a89a` plus one benchmark-only
+worldlab commit (`dae18567`: first-arrival time and 65x65 square coverage in the results; the
+server crates are unchanged) -- release build. Paper 26.3 build 259 on Temurin 25.0.5.1 with
+Aikar's flags and a fixed 6 GiB heap; Paper pregenerates with Chunky 1.5.120. The duplicate
+baseline is the same Plank binary run a second time (A/A).
+
+Method:
+- 3 matched blocks, one fresh, isolated 6-vCPU / 16 GiB cloud VM per block (AMD EPYC 9J14,
+  3 cores with 2 SMT threads each, Docker 29.1.3); the cell order and the variant order are
+  rotated per block, and no two servers of a block run at once.
+- A 4-logical-CPU server budget in every cell (two cores): the server is pinned to 4 logical
+  CPUs and the bench client to the last core. Generation workers: Plank through the
+  benchmark-only `PLANK_BENCH_GEN_WORKERS` override, Paper through
+  `chunk-system.worker-threads`, at 1 and at 4 per cell.
+- Fresh normal world per run, seed 1234567, structures on, view distance 32, simulation
+  distance 10, spawn protection 0, Paper's chunk send/load/generate rate limits off.
+- Cells: `view` is one cold join at radius 32, measured to 3725 received chunks (the same set
+  on all three variants); `bulk` is the 65x65 = 4225-chunk square around spawn, Plank with
+  `plank-pregen-radius=32` and Paper with Chunky over the same square. Metric: the server
+  process's user+system CPU over the measured window divided by the required chunks. Plank's
+  pregeneration CPU comes from a 0.5 s process sampler between its `Pregenerating` and
+  `Time elapsed` log lines, Paper's from the server process between `chunky start` and
+  Chunky's finished line. Flush and stop stay outside the window.
+- Ratios are taken inside a block; a cell is the median [min-max] over the 3 blocks. The
+  noise band is the largest |duplicate/baseline - 1| over the blocks for that metric.
+
+### CPU per generated chunk
+
+| Cell | Plank ms/chunk | Paper ms/chunk | Plank / Paper | Noise band |
+|---|---:|---:|---:|---:|
+| view r32, 1 worker | 24.30 [24.18-25.00] | 33.51 [32.74-33.96] | 0.736 [0.725-0.739] | 0.4 % |
+| view r32, 4 workers | 38.71 [38.44-39.12] | 42.16 [41.75-43.37] | 0.918 [0.902-0.921] | 0.8 % |
+| bulk r32, 1 worker | 22.43 [22.35-22.67] | 23.63 [22.87-24.54] | 0.949 [0.924-0.977] | 0.6 % |
+| bulk r32, 4 workers | 31.68 [31.46-31.77] | 33.29 [32.62-33.66] | 0.952 [0.944-0.964] | 0.7 % |
+
+The duplicate baseline's CPU ratio is 0.996-1.004 across the four cells, so the bands above
+are run-to-run noise. Plank is below Paper in every cell and beyond the noise in every cell:
+26 % less CPU per chunk at view/1, 8 % at view/4, 5 % at bulk/1 and 5 % at bulk/4
+(Paper / Plank 1.36, 1.09, 1.05, 1.05). More workers cost more CPU on both servers: Plank
+goes from 24.30 to 38.71 ms/chunk in view and from 22.43 to 31.68 in bulk.
+
+### Wall time, memory and arrival
+
+| Cell | Wall s Plank / Paper | Peak RSS MiB Plank / Paper | First chunk s Plank / Paper |
+|---|---|---|---|
+| view r32, 1 worker | 73.3 [73.2-74.6] / 68.0 [67.3-68.8] | 576 [573-597] / 6,844 [6,807-6,849] | 2.11 [2.10-2.14] / 3.34 [3.29-3.34] |
+| view r32, 4 workers | 32.9 [32.8-33.1] / 36.9 [36.7-38.0] | 613 [610-632] / 6,789 [6,773-6,796] | 1.05 [1.03-1.08] / 2.53 [2.41-2.61] |
+| bulk r32, 1 worker | 91.8 [91.5-92.8] / 68.4 [67.2-69.9] | 349 [348-372] / 6,841 [6,832-6,862] | - |
+| bulk r32, 4 workers | 36.9 [36.8-37.5] / 35.3 [34.6-35.7] | 505 [499-507] / 6,766 [6,744-6,781] | - |
+
+- Paper's RSS is its fixed, pre-touched heap, so the memory row compares flags as much as
+  need; Plank's peak is 5-9 % of it.
+- view at 1 worker: Plank uses less CPU but is slower in wall (73.3 s against 68.0 s); the
+  half-arrival is about the same (41.3 against 40.4 s). At 4 workers Plank is faster in wall
+  (32.9 against 36.9 s) and in half-arrival (18.5 against 24.5 s).
+- bulk at 1 worker: Paper's wall is 0.75 of Plank's (68.4 against 91.8 s) with more CPU per
+  chunk; at 4 workers the wall is about equal (35.3 against 36.9 s).
+- Plank delivers the first view chunk earlier at both worker counts (2.11 against 3.34 s,
+  1.05 against 2.53 s).
+
+### Bulk correctness
+
+Every coordinate of the inclusive 65x65 square was `minecraft:full` on disk after flush and
+stop in all 9 bulk runs (Plank, duplicate and Paper, 3 blocks): 4225/4225, 0 missing, and
+0 FULL chunks outside the square. Paper's region files also hold chunks in `terrain`,
+`structure_starts`, `initialize_light` and `biomes`, all outside the counted square. The view
+chunk sets are identical across the three variants in every block.
+
+### What this does not measure
+
+- It is not a profile: it says what a chunk costs, not where the time goes.
+- Only chunk generation. Tick time, mobs, redstone, exploration, memory with players and
+  network bandwidth are the `bench/v1-vanilla` scenarios.
+- One client, one connection: one cold join at radius 32, no re-joins and no many-player load.
+- Not a content differential: the coverage check only tests the stored `full` status; blocks,
+  biomes, heightmaps, light and entities are covered by the worldgen goldens and the Paper
+  differential suites, not here.
+- Not JIT-free: Paper's short windows include interpreter and C2 warm-up; the A/A row is what
+  makes the comparison honest.
+- Not repeatable across VM generations: absolute times move between VMs; only the within-block
+  ratios and the A/A band carry over.
