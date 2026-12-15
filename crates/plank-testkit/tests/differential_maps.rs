@@ -7,7 +7,7 @@
 //! and the decoration list as a set: Paper's ordered map order is not a fact of the map.
 //!
 //! ```text
-//! PROFILE=standard-x86-docker run-remote.sh <worktree> nextest run -p plank-testkit \
+//! cargo nextest run -p plank-testkit \
 //!     --features docker --test docker --profile docker --run-ignored all \
 //!     -E 'test(/^differential_maps::/)'
 //! ```
