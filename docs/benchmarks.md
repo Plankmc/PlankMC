@@ -2553,3 +2553,27 @@ Exactness: no golden was regenerated.
   passes: 7,370 tests (16 skipped), the worldgen goldens for seeds 0 and 1234567 in all three
   dimensions included; `clippy --workspace --all-targets -D warnings` and
   `fmt --all -- --check` are clean.
+
+### Rerun on fresh blocks
+
+The same command was repeated on three fresh blocks (a new run name). CPU per chunk,
+candidate/base median [min-max] with the band:
+
+| Cell | Base | Candidate | Candidate / base | Noise band |
+|---|---:|---:|---:|---:|
+| view r32, 1 worker | 19.01 | 17.67 | 0.932 [0.921-0.934] | 1.0 % |
+| view r32, 4 workers | 28.80 | 26.82 | 0.931 [0.927-0.937] | 0.7 % |
+| bulk r32, 1 worker | 17.33 | 15.91 | 0.919 [0.918-0.920] | 0.4 % |
+| bulk r32, 4 workers | 23.50 | 21.98 | 0.936 [0.934-0.941] | 0.6 % |
+
+The win is reproduced (6.4-8.1 % less CPU, every cell beyond its band). The view-w1 CPU
+band narrowed from 3.8 % to 1.0 % (the first run's duplicate was the outlier), and peak RSS
+was flat in three cells (1.000, 0.999, 0.999) but again 1.008 [1.007-1.011] in view-w1 against
+a 0.4 % band. A third fresh-block run compared the base, the first three commits (memo
+included) and the tip: RSS was 601, 601 and 602 MiB (tip/base 1.003
+[1.001-1.003]), so the +1 % did not reproduce and cannot be assigned to one change. It is
+bounded: the memo is a stamped vector local to one surface pass and the zoom picks a stack
+array, both dropped with the pass, the biome set is a one-time start-up allocation and the
+ore axis a scratch buffer reused per feature; the same generation code in the 4-worker view
+and both bulk cells is flat, and the largest observed absolute difference is about 6 MiB
+(1 %) with no growth over time or chunks.
