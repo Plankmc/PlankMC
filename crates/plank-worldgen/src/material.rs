@@ -7,7 +7,7 @@ use std::sync::Arc;
 
 use plank_data::{blocks, registry, worldgen};
 use plank_game::environment::{
-    biome_zoom::{ColumnZoom, hashed_seed},
+    biome_zoom::{ColumnZoom, ZoomCache, hashed_seed},
     climate,
 };
 use plank_types::BlockPos;
@@ -379,6 +379,62 @@ impl RuleSamples for MaterialSamples<'_, '_> {
     }
 }
 
+/// One row of [`ColumnBiomes`]: the biomes of the four (x, z) corners of a cell Y.
+#[derive(Clone, Copy)]
+struct BiomeRow {
+    cell_y: i32,
+    /// One bit per resolved corner.
+    known: u8,
+    values: [u32; 4],
+}
+
+/// The biome reads of one column: the zoom keeps picking the same few quart cells for many
+/// blocks, so each cell's biome (a palette read, or a neighbouring chunk through the
+/// resolver) is resolved once per column instead of once per block.
+struct ColumnBiomes {
+    parent_x: i32,
+    parent_z: i32,
+    rows: [BiomeRow; 32],
+}
+
+impl ColumnBiomes {
+    fn new(x: i32, z: i32) -> Self {
+        Self {
+            parent_x: x.wrapping_sub(2) >> 2,
+            parent_z: z.wrapping_sub(2) >> 2,
+            rows: [BiomeRow {
+                cell_y: i32::MIN,
+                known: 0,
+                values: [0; 4],
+            }; 32],
+        }
+    }
+
+    /// The biome of `quart` (already clamped to the chunk), resolving it once per corner.
+    fn get(
+        &mut self,
+        (quart_x, quart_y, quart_z): (i32, i32, i32),
+        resolve: impl FnOnce() -> u32,
+    ) -> u32 {
+        #[allow(clippy::cast_sign_loss, reason = "the slot is the low five bits")]
+        let row = &mut self.rows[(quart_y & 31) as usize];
+        if row.cell_y != quart_y {
+            *row = BiomeRow {
+                cell_y: quart_y,
+                known: 0,
+                values: [0; 4],
+            };
+        }
+        let corner =
+            usize::from(quart_x != self.parent_x) * 2 + usize::from(quart_z != self.parent_z);
+        if row.known & (1 << corner) == 0 {
+            row.values[corner] = resolve();
+            row.known |= 1 << corner;
+        }
+        row.values[corner]
+    }
+}
+
 /// The ore vein rules of a rule tree in compile order.
 fn collect_ore_veins<'r>(rule: &'r MaterialRule, veins: &mut Vec<&'r OreVeinRule>) {
     match rule {
@@ -733,13 +789,17 @@ impl<'a> SurfaceGenerator<'a> {
         );
         let samples = MaterialSamples::new(noise, &self.rule, narrowed);
 
+        let mut zoom_cache = ZoomCache::new();
         for x in 0..16 {
             for z in 0..16 {
                 let world_x = chunk.pos().x * 16 + i32::try_from(x).unwrap_or(0);
                 let world_z = chunk.pos().z * 16 + i32::try_from(z).unwrap_or(0);
                 let starting_height = column_height(chunk, x, z, min_y, max_y);
-                let mut zoom = ColumnZoom::new(self.biome_zoom_seed, world_x, world_z);
-                let surface_biome = self.block_biome(chunk, &mut zoom, starting_height);
+                let mut zoom =
+                    ColumnZoom::with_cache(self.biome_zoom_seed, world_x, world_z, &mut zoom_cache);
+                let mut biomes = ColumnBiomes::new(world_x, world_z);
+                let surface_biome =
+                    self.block_biome(chunk, &mut zoom, &mut biomes, starting_height);
                 if surface_biome == self.eroded_badlands {
                     self.eroded_badlands_extension(
                         chunk,
@@ -809,7 +869,7 @@ impl<'a> SurfaceGenerator<'a> {
                         water_height,
                         gradient_x,
                         gradient_z,
-                        biome: self.block_biome(chunk, &mut zoom, y),
+                        biome: self.block_biome(chunk, &mut zoom, &mut biomes, y),
                     };
                     if let Some(state) = self.evaluate_rule(&self.rule, &context) {
                         chunk.set_block_unmapped(x, y, z, state);
@@ -887,6 +947,7 @@ impl<'a> SurfaceGenerator<'a> {
             biome: self.block_biome(
                 chunk,
                 &mut ColumnZoom::new(self.biome_zoom_seed, world_x, world_z),
+                &mut ColumnBiomes::new(world_x, world_z),
                 y,
             ),
         };
@@ -1212,24 +1273,32 @@ impl<'a> SurfaceGenerator<'a> {
 
     /// The biome of the block at `y` of `zoom`'s column (`BiomeManager.getBiome`): the stored
     /// biome of the cell the zoom picks, through the resolver when it lies in another chunk.
-    fn block_biome(&self, chunk: &Chunk, zoom: &mut ColumnZoom, y: i32) -> u32 {
+    fn block_biome(
+        &self,
+        chunk: &Chunk,
+        zoom: &mut ColumnZoom<'_>,
+        biomes: &mut ColumnBiomes,
+        y: i32,
+    ) -> u32 {
         let (quart_x, quart_y, quart_z) = zoom.cell(y);
         let min_quart_y = chunk.min_section_y() * 4;
         let max_quart_y = min_quart_y + i32::try_from(chunk.sections().len() * 4).unwrap_or(0) - 1;
         let quart_y = quart_y.clamp(min_quart_y, max_quart_y);
-        if let Some(resolver) = self.resolver {
-            let pos = chunk.pos();
-            if quart_x >> 2 != pos.x || quart_z >> 2 != pos.z {
-                return (resolver.0)(quart_x, quart_y, quart_z);
+        biomes.get((quart_x, quart_y, quart_z), || {
+            if let Some(resolver) = self.resolver {
+                let pos = chunk.pos();
+                if quart_x >> 2 != pos.x || quart_z >> 2 != pos.z {
+                    return (resolver.0)(quart_x, quart_y, quart_z);
+                }
             }
-        }
-        let section = usize::try_from((quart_y >> 2) - chunk.min_section_y()).unwrap_or(0);
-        let local_x = usize::try_from(quart_x & 3).unwrap_or(0);
-        let local_y = usize::try_from(quart_y & 3).unwrap_or(0);
-        let local_z = usize::try_from(quart_z & 3).unwrap_or(0);
-        chunk.sections()[section]
-            .biomes()
-            .get(ContainerKind::Biomes.index(local_x, local_y, local_z))
+            let section = usize::try_from((quart_y >> 2) - chunk.min_section_y()).unwrap_or(0);
+            let local_x = usize::try_from(quart_x & 3).unwrap_or(0);
+            let local_y = usize::try_from(quart_y & 3).unwrap_or(0);
+            let local_z = usize::try_from(quart_z & 3).unwrap_or(0);
+            chunk.sections()[section]
+                .biomes()
+                .get(ContainerKind::Biomes.index(local_x, local_y, local_z))
+        })
     }
 
     fn noise(&self, id: &str) -> &NoiseStack {
@@ -1698,5 +1767,42 @@ mod ore_extent_tests {
         surface.apply_with(&mut filled, &noise);
         ORE_EXTENT_OFF.with(|flag| flag.set(false));
         filled
+    }
+}
+
+#[cfg(test)]
+mod column_biome_tests {
+    use super::*;
+
+    #[test]
+    fn each_column_biome_cell_is_resolved_once() {
+        let mut biomes = ColumnBiomes::new(-7, 9);
+        let parent_x = (-7i32 - 2) >> 2;
+        let parent_z = (9i32 - 2) >> 2;
+        let mut calls = 0;
+        for y in (-40..40).rev() {
+            // The same block row is read twice, like a rule tree that asks the biome in
+            // several conditions.
+            for _ in 0..2 {
+                for (dx, dz) in [(0, 0), (0, 1), (1, 0), (1, 1)] {
+                    let expected = u32::from_ne_bytes([y as u8, dx as u8, dz as u8, 0x5a]);
+                    let value = biomes.get((parent_x + dx, y, parent_z + dz), || {
+                        calls += 1;
+                        expected
+                    });
+                    assert_eq!(value, expected, "{dx} {y} {dz}");
+                }
+            }
+        }
+        // One resolve per (corner, cell Y), not per read.
+        assert_eq!(calls, 80 * 4);
+        // A row revisited after the ring moved past it resolves again, to the same value.
+        let expected = u32::from_ne_bytes([39u8, 0, 0, 0x5a]);
+        let value = biomes.get((parent_x, 39, parent_z), || {
+            calls += 1;
+            expected
+        });
+        assert_eq!(value, expected);
+        assert_eq!(calls, 80 * 4 + 1);
     }
 }

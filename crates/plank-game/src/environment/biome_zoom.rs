@@ -108,28 +108,50 @@ fn parent_and_fract(x: i32, y: i32, z: i32) -> ((i32, i32, i32), (f64, f64, f64)
     )
 }
 
-/// The zoom's corner search: of the eight cells around the parent, the first (x-major, then
-/// y, then z) whose fiddled distance (`fiddles` gives each cell's) is the smallest.
-fn pick_cell(
+/// The quart cell `BiomeManager.getBiome(x, y, z)` reads for the hashed seed `seed`.
+pub fn zoomed_cell(seed: i64, x: i32, y: i32, z: i32) -> (i32, i32, i32) {
+    let (parent, fract) = parent_and_fract(x, y, z);
+    let (parent_x, parent_y, parent_z) = parent;
+    let lower = row_fiddles(seed, parent_x, parent_y, parent_z);
+    let upper = row_fiddles(seed, parent_x, parent_y + 1, parent_z);
+    pick_cell_rows(parent, fract, &lower, &upper)
+}
+
+/// The four cells of one zoom row: (`x`, `y`, `z`), (`x`, `y`, `z + 1`), (`x + 1`, `y`, `z`),
+/// (`x + 1`, `y`, `z + 1`), in that order.
+type RowFiddles = [[f64; 3]; 4];
+
+/// The fiddles of the four cells of row (`x`, `y`, `z`), computed together.
+fn row_fiddles(seed: i64, x: i32, y: i32, z: i32) -> RowFiddles {
+    [
+        cell_fiddles(seed, (x, y, z)),
+        cell_fiddles(seed, (x, y, z + 1)),
+        cell_fiddles(seed, (x + 1, y, z)),
+        cell_fiddles(seed, (x + 1, y, z + 1)),
+    ]
+}
+
+/// The zoom's corner search with the two rows of cells already hashed: of the eight cells
+/// around the parent, the first (x-major, then y, then z) whose fiddled distance is the
+/// smallest.
+fn pick_cell_rows(
     (parent_x, parent_y, parent_z): (i32, i32, i32),
     (fract_x, fract_y, fract_z): (f64, f64, f64),
-    mut fiddles: impl FnMut((i32, i32, i32)) -> [f64; 3],
+    lower: &RowFiddles,
+    upper: &RowFiddles,
 ) -> (i32, i32, i32) {
     let mut best = 0;
     let mut best_distance = f64::INFINITY;
     for corner in 0..8 {
         let (x_even, y_even, z_even) = (corner & 4 == 0, corner & 2 == 0, corner & 1 == 0);
-        let cell = (
-            if x_even { parent_x } else { parent_x + 1 },
-            if y_even { parent_y } else { parent_y + 1 },
-            if z_even { parent_z } else { parent_z + 1 },
-        );
         let offset = (
             if x_even { fract_x } else { fract_x - 1.0 },
             if y_even { fract_y } else { fract_y - 1.0 },
             if z_even { fract_z } else { fract_z - 1.0 },
         );
-        let distance = fiddled_distance(fiddles(cell), offset);
+        let row = if y_even { lower } else { upper };
+        let distance =
+            fiddled_distance(row[usize::from(!x_even) * 2 + usize::from(!z_even)], offset);
         if best_distance > distance {
             best = corner;
             best_distance = distance;
@@ -154,61 +176,149 @@ fn pick_cell(
     )
 }
 
-/// The quart cell `BiomeManager.getBiome(x, y, z)` reads for the hashed seed `seed`.
-pub fn zoomed_cell(seed: i64, x: i32, y: i32, z: i32) -> (i32, i32, i32) {
-    let (parent, fract) = parent_and_fract(x, y, z);
-    pick_cell(parent, fract, |cell| cell_fiddles(seed, cell))
+/// Row memo shared by the columns of one surface pass: neighbouring columns read the same
+/// parent cells, and hashing a row is the expensive part of a zoom, so each row is hashed
+/// once per pass instead of once per column.
+#[derive(Debug)]
+pub struct ZoomCache {
+    rows: Vec<ZoomRow>,
+    mask: usize,
+}
+
+#[derive(Debug, Clone, Copy)]
+struct ZoomRow {
+    x: i32,
+    y: i32,
+    z: i32,
+    valid: bool,
+    fiddles: RowFiddles,
+}
+
+impl ZoomCache {
+    /// Slots in the direct-mapped table; a pass touches about 25 rows per collumn height,
+    /// and collisions only recompute.
+    const SLOTS: usize = 1024;
+
+    /// An empty cache.
+    pub fn new() -> Self {
+        Self {
+            rows: vec![
+                ZoomRow {
+                    x: 0,
+                    y: 0,
+                    z: 0,
+                    valid: false,
+                    fiddles: [[0.0; 3]; 4],
+                };
+                Self::SLOTS
+            ],
+            mask: Self::SLOTS - 1,
+        }
+    }
+
+    /// The fiddles of the four cells of row (`x`, `y`, `z`), hashed once.
+    fn row(&mut self, seed: i64, x: i32, y: i32, z: i32) -> RowFiddles {
+        let slot = self.slot(x, y, z);
+        let row = &mut self.rows[slot];
+        if !row.valid || row.x != x || row.y != y || row.z != z {
+            *row = ZoomRow {
+                x,
+                y,
+                z,
+                valid: true,
+                fiddles: row_fiddles(seed, x, y, z),
+            };
+        }
+        row.fiddles
+    }
+
+    fn slot(&self, x: i32, y: i32, z: i32) -> usize {
+        let hash = (x as u32).wrapping_mul(0x9E37_79B1)
+            ^ (y as u32).wrapping_mul(0x85EB_CA77)
+            ^ (z as u32).wrapping_mul(0xC2B2_AE3D);
+        hash as usize & self.mask
+    }
+}
+
+impl Default for ZoomCache {
+    fn default() -> Self {
+        Self::new()
+    }
 }
 
 /// [`zoomed_cell`] for many blocks of one block column: each cell's fiddles are hashed once
 /// and reused by every block of the column that reads that cell. Gives exactly the cells
 /// [`zoomed_cell`] gives.
 #[derive(Debug)]
-pub struct ColumnZoom {
+pub struct ColumnZoom<'a> {
     seed: i64,
     x: i32,
     z: i32,
-    /// The fiddles of the four cells (x then z, parent or parent + 1) of a cell Y, in the slot
-    /// `cell_y & 31`, tagged with that cell Y (`i32::MIN`: empty). Reading a column up or down
-    /// needs two neighbouring rows at a time.
-    rows: [(i32, [[f64; 3]; 4]); 32],
+    /// The cell Y of `lower`/`upper`, the two rows the corner search of the current block
+    /// reads (`i32::MIN`: none yet).
+    pair_y: i32,
+    lower: RowFiddles,
+    upper: RowFiddles,
+    /// The rows of a cell Y without a shared cache, in the slot `cell_y & 31`, tagged with
+    /// that cell Y (`i32::MIN`: empty). Reading a column up or down needs two neighbouring
+    /// rows at a time.
+    rows: [(i32, RowFiddles); 32],
+    cache: Option<&'a mut ZoomCache>,
 }
 
-impl ColumnZoom {
+impl<'a> ColumnZoom<'a> {
     /// A zoom for the column at block (`x`, `z`) with the hashed seed `seed`.
     pub fn new(seed: i64, x: i32, z: i32) -> Self {
         Self {
             seed,
             x,
             z,
+            pair_y: i32::MIN,
+            lower: [[0.0; 3]; 4],
+            upper: [[0.0; 3]; 4],
             rows: [(i32::MIN, [[0.0; 3]; 4]); 32],
+            cache: None,
+        }
+    }
+
+    /// A zoom for the column at block (`x`, `z`) that hashes rows through `cache`, shared
+    /// with the other columns of the pass.
+    pub fn with_cache(seed: i64, x: i32, z: i32, cache: &'a mut ZoomCache) -> Self {
+        Self {
+            cache: Some(cache),
+            ..Self::new(seed, x, z)
         }
     }
 
     /// The quart cell the block at `y` of the column reads ([`zoomed_cell`]).
     pub fn cell(&mut self, y: i32) -> (i32, i32, i32) {
         let (parent, fract) = parent_and_fract(self.x, y, self.z);
-        let (parent_x, _, parent_z) = parent;
-        let seed = self.seed;
-        let rows = &mut self.rows;
-        pick_cell(parent, fract, |(cell_x, cell_y, cell_z)| {
-            // The slot is the low five bits of the cell Y.
-            #[allow(clippy::cast_sign_loss)]
-            let slot = &mut rows[(cell_y & 31) as usize];
-            if slot.0 != cell_y {
-                *slot = (
-                    cell_y,
-                    [
-                        cell_fiddles(seed, (parent_x, cell_y, parent_z)),
-                        cell_fiddles(seed, (parent_x, cell_y, parent_z + 1)),
-                        cell_fiddles(seed, (parent_x + 1, cell_y, parent_z)),
-                        cell_fiddles(seed, (parent_x + 1, cell_y, parent_z + 1)),
-                    ],
-                );
+        let (parent_x, parent_y, parent_z) = parent;
+        if parent_y != self.pair_y {
+            // The pass walks down: the next row pair shares one row with the previous pair.
+            if parent_y == self.pair_y.wrapping_sub(1) {
+                self.upper = self.lower;
+            } else {
+                self.upper = self.row(parent_x, parent_y + 1, parent_z);
             }
-            let index = usize::from(cell_x != parent_x) * 2 + usize::from(cell_z != parent_z);
-            slot.1[index]
-        })
+            self.lower = self.row(parent_x, parent_y, parent_z);
+            self.pair_y = parent_y;
+        }
+        pick_cell_rows(parent, fract, &self.lower, &self.upper)
+    }
+
+    /// The four cells of row (`parent_x`, `cell_y`, `parent_z`), from the shared cache or
+    /// this column's rows.
+    fn row(&mut self, parent_x: i32, cell_y: i32, parent_z: i32) -> RowFiddles {
+        if let Some(cache) = self.cache.as_deref_mut() {
+            return cache.row(self.seed, parent_x, cell_y, parent_z);
+        }
+        #[allow(clippy::cast_sign_loss)]
+        let slot = &mut self.rows[(cell_y & 31) as usize];
+        if slot.0 != cell_y {
+            *slot = (cell_y, row_fiddles(self.seed, parent_x, cell_y, parent_z));
+        }
+        slot.1
     }
 }
 
@@ -242,6 +352,23 @@ mod tests {
                 // Downwards, like the surface pass, then a few repeated and upward reads.
                 for y in (-70..330).rev().chain([5, 5, 64, -64, 319]) {
                     assert_eq!(column.cell(y), zoomed_cell(seed, x, y, z), "{x} {y} {z}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn the_shared_zoom_cache_reads_the_cells_of_the_block_zoom() {
+        for seed in [hashed_seed(1_234_567), hashed_seed(-42), 0] {
+            let mut cache = ZoomCache::new();
+            // Columns of neighbouring parent cells, walking down like the surface pass and
+            // then reading a few cells again upwards and at the same Y.
+            for x in -40..8 {
+                for z in -40..8 {
+                    let mut column = ColumnZoom::with_cache(seed, x, z, &mut cache);
+                    for y in (-70..330).rev().chain([5, 5, 64, -64, 319]) {
+                        assert_eq!(column.cell(y), zoomed_cell(seed, x, y, z), "{x} {y} {z}");
+                    }
                 }
             }
         }
