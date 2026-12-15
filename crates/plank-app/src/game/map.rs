@@ -876,7 +876,7 @@ fn paint_biome_preview(
         "minecraft:water_on_map_outlines",
     );
     let biomes = plank_data::registry::synced_registry("minecraft:worldgen/biome");
-    let mut watery = [false; (SIZE * SIZE) as usize];
+    let mut watery = [false; 16384];
     for row in 0..SIZE {
         for column in 0..SIZE {
             let pos = BlockPos::new(
@@ -888,9 +888,13 @@ fn paint_biome_preview(
                 .biome_at(pos)
                 .and_then(|name| biomes.and_then(|registry| registry.id_of(name.as_str())))
                 .is_some_and(|id| water.is_some_and(|tag| tag.contains(id)));
-            watery[(row * SIZE + column) as usize] = is_watery;
+            #[allow(clippy::cast_sign_loss, reason = "0..16384, the pixel index")]
+            {
+                watery[(row * SIZE + column) as usize] = is_watery;
+            }
         }
     }
+    #[allow(clippy::cast_sign_loss, reason = "0..16384, the pixel index")]
     let watery_at = |x: i32, z: i32| watery[(z * SIZE + x) as usize];
     for map_x in 1..SIZE - 1 {
         for map_z in 1..SIZE - 1 {
@@ -908,6 +912,7 @@ fn paint_biome_preview(
             if watery_at(map_x, map_z) {
                 color = 15;
                 if count > 7 && map_z % 2 == 0 {
+                    #[allow(clippy::cast_precision_loss, reason = "vanilla's float arithmetic")]
                     let wave = (map_z as f32).sin() * 7.0;
                     #[allow(clippy::cast_possible_truncation, reason = "vanilla's int cast")]
                     let offset = wave as i32;

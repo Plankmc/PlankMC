@@ -634,9 +634,12 @@ fn m11e_tr_exploration_map_asks_the_seam() {
     #[derive(Debug)]
     struct TestMaps {
         found: bool,
-        requests:
-            std::cell::RefCell<Vec<(Vec<String>, String, i8, i32, bool, plank_types::BlockPos)>>,
+        requests: std::cell::RefCell<Vec<Request>>,
     }
+
+    /// One `exploration_map` request: the structures, the decoration, the zoom, the radius,
+    /// whether starts are claimed and the origin.
+    type Request = (Vec<String>, String, i8, i32, bool, plank_types::BlockPos);
 
     impl ExplorationMaps for TestMaps {
         fn make_map(&self, stack: &mut ItemStack, request: &ExplorationMapRequest<'_>) -> bool {
