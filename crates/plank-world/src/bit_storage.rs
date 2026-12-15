@@ -39,40 +39,6 @@ pub(crate) struct Slot {
     shift: u32,
 }
 
-/// The shift of the magic division: `n / d == (n * magic) >> MAGIC_SHIFT` for every `n`
-/// below `2^32` and every `d` in `1..=64`. The rounded reciprocal's error is below `1/64`
-/// and the remainder is at most `63/64`, so the floor never moves.
-const MAGIC_SHIFT: u32 = 38;
-
-/// How values pack into words at one bit width, with the magic multiply that divides an
-/// index by the values per word.
-#[derive(Debug, Clone, Copy)]
-struct Layout {
-    per_word: u32,
-    magic: u64,
-}
-
-/// The layout of `bits`-wide values (at most 32).
-fn layout(bits: u32) -> Layout {
-    static LAYOUTS: std::sync::OnceLock<Box<[Layout; 33]>> = std::sync::OnceLock::new();
-    let layouts = LAYOUTS.get_or_init(|| {
-        let mut layouts = [Layout {
-            per_word: 1,
-            magic: 1,
-        }; 33];
-        for (bits, layout) in layouts.iter_mut().enumerate().skip(1) {
-            let per_word = (64 / bits as u32).max(1);
-            *layout = Layout {
-                per_word,
-                magic: (1u64 << MAGIC_SHIFT).div_ceil(u64::from(per_word)),
-            };
-        }
-        Box::new(layouts)
-    });
-    // Every storage is built with at most 32 bits (see `BitStorage::new`).
-    layouts[bits as usize]
-}
-
 impl BitStorage {
     /// Storage for `size` zeroed values of `bits` bits (`bits <= 32`).
     pub fn new(bits: u32, size: usize) -> Self {
@@ -163,14 +129,11 @@ impl BitStorage {
             let shift = ((index & (per_word - 1)) as u32) * self.bits;
             return (word, shift);
         }
-        // The width is not a power of two, so values per word are not either: divide by the
-        // magic multiply instead of the hardware divider (the layout table is one load).
-        let layout = layout(self.bits);
-        let word = ((index as u64 * layout.magic) >> MAGIC_SHIFT) as usize;
-        let remainder = index - word * layout.per_word as usize;
-        // The remainder is below `per_word`, so the shift is below 64.
+        let per_word = (64 / self.bits).max(1) as usize;
+        let word = index / per_word;
+        // `index % per_word < 64 / bits`, so the shift is below 64.
         #[allow(clippy::cast_possible_truncation)]
-        let shift = (remainder as u32) * self.bits;
+        let shift = ((index % per_word) as u32) * self.bits;
         (word, shift)
     }
 
@@ -332,21 +295,6 @@ impl BitStorage {
 mod tests {
     use super::*;
     use proptest::prelude::*;
-
-    /// The magic multiply divides exactly like the hardware divider, for every width a
-    /// storage can have.
-    #[test]
-    fn magic_division_matches_the_divider() {
-        for bits in 1..=32u32 {
-            let layout = layout(bits);
-            let per_word = (64 / bits).max(1) as usize;
-            assert_eq!(layout.per_word as usize, per_word, "bits {bits}");
-            for index in (0..4096).chain([1 << 16, (1 << 20) - 1, (1 << 20) + 1]) {
-                let word = ((index as u64 * layout.magic) >> MAGIC_SHIFT) as usize;
-                assert_eq!(word, index / per_word, "bits {bits} index {index}");
-            }
-        }
-    }
 
     #[test]
     fn word_counts_match_vanilla() {
