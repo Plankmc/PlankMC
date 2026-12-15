@@ -1482,8 +1482,6 @@ impl NoiseChunkGenerator {
         if !self.structures {
             return None;
         }
-        let env = self.structure_env();
-        let placement = self.starts.placement(env);
         let wanted: Vec<usize> = self
             .structure_registry
             .structures()
@@ -1495,7 +1493,24 @@ impl NoiseChunkGenerator {
             return None;
         }
         let contains = |index: usize| wanted.contains(&index);
+        let env = self.structure_env();
         // Stronghold rings first, like vanilla.
+        if let Some(found) = self.find_structure_in_rings(&env, &contains, origin, create_reference)
+        {
+            return Some(found);
+        }
+        self.find_structure_in_spread(&env, &contains, origin, radius, create_reference)
+    }
+
+    /// The nearest valid start of a concentric-rings placement (the strongholds), if any.
+    fn find_structure_in_rings(
+        &self,
+        env: &StructureEnv<'_>,
+        contains: &dyn Fn(usize) -> bool,
+        origin: BlockPos,
+        create_reference: bool,
+    ) -> Option<(BlockPos, Identifier)> {
+        let placement = self.starts.placement(*env);
         let mut nearest: Option<(BlockPos, Identifier)> = None;
         let mut nearest_distance = f64::MAX;
         for set in self.structure_registry.sets() {
@@ -1507,15 +1522,15 @@ impl NoiseChunkGenerator {
             {
                 continue;
             }
-            let Some(rings) = placement.rings().positions(&env, set) else {
+            let Some(rings) = placement.rings().positions(env, set) else {
                 continue;
             };
             for chunk in rings.positions() {
                 if let Some(found) = self.structure_at(
-                    &env,
+                    env,
                     *chunk,
                     set.placement.common().locate_offset,
-                    &contains,
+                    contains,
                     create_reference,
                 ) {
                     let distance = horizontal_distance_sqr(origin, found.0);
@@ -1526,9 +1541,19 @@ impl NoiseChunkGenerator {
                 }
             }
         }
-        if nearest.is_some() {
-            return nearest;
-        }
+        nearest
+    }
+
+    /// The first ring of the chunk-grid spiral holding a valid start, the nearest one in it.
+    fn find_structure_in_spread(
+        &self,
+        env: &StructureEnv<'_>,
+        contains: &dyn Fn(usize) -> bool,
+        origin: BlockPos,
+        radius: i32,
+        create_reference: bool,
+    ) -> Option<(BlockPos, Identifier)> {
+        let placement = self.starts.placement(*env);
         let origin_chunk = ChunkPos::new(origin.x >> 4, origin.z >> 4);
         for radius in 0..=radius {
             let mut found_here: Option<(BlockPos, Identifier)> = None;
@@ -1568,10 +1593,10 @@ impl NoiseChunkGenerator {
                             continue;
                         }
                         if let Some(found) = self.structure_at(
-                            &env,
+                            env,
                             chunk,
                             common.locate_offset,
-                            &contains,
+                            contains,
                             create_reference,
                         ) {
                             let distance = horizontal_distance_sqr(origin, found.0);
