@@ -397,8 +397,7 @@ fn rows(trace: &JoinTrace, from: usize) -> Vec<String> {
 /// The longest wait for a player's arrival in another level and for its chunks.
 const ARRIVAL: Duration = Duration::from_secs(60);
 /// The chunks around an arrival that must be in the client's hands before the next step: the
-/// square of this radius around the arrival chunk, inside every view of [`VIEW_DISTANCE`].
-const READY_RADIUS: i32 = VIEW_DISTANCE as i32 - 1;
+/// whole tracking view around the arrival chunk.
 
 /// The index of the first `respawn` (a level change) at or after `mark`.
 fn respawn_since(session: &Session, mark: usize) -> Option<usize> {
@@ -441,8 +440,9 @@ fn arrival_ready(session: &Session, mark: usize) -> bool {
         ..JoinTrace::default()
     };
     let received = plank_testkit::client::chunk_positions(&trace);
-    (-READY_RADIUS..=READY_RADIUS)
-        .all(|dz| (-READY_RADIUS..=READY_RADIUS).all(|dx| received.contains(&(cx + dx, cz + dz))))
+    view_chunks((cx, cz))
+        .iter()
+        .all(|chunk| received.contains(chunk))
 }
 
 /// The players of a scenario: each name with its client.
