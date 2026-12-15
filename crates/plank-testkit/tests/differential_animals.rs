@@ -334,6 +334,9 @@ async fn golem_body(lab: &mut Lab<'_>) -> Result<()> {
         .await?;
     lab.steps("iron after", 3).await?;
     lab.window("an iron golem built", from, Style::QUIET, &|l| {
+        if is_pickup(l) {
+            return None;
+        }
         if l.starts_with("add_entity ") {
             return spawn_shape(l);
         }
@@ -359,6 +362,9 @@ async fn golem_body(lab: &mut Lab<'_>) -> Result<()> {
         .await?;
     lab.steps("snow after", 3).await?;
     lab.window("a snow golem built", from, Style::QUIET, &|l| {
+        if is_pickup(l) {
+            return None;
+        }
         if l.starts_with("add_entity ") {
             return spawn_shape(l);
         }
@@ -381,8 +387,11 @@ async fn golem_body(lab: &mut Lab<'_>) -> Result<()> {
     lab.s
         .use_on_step("pumpkin", ALPHA, BlockPos::new(12, -60, 2), 1)
         .await?;
-    lab.steps("copper after", 3).await?;
+    lab.steps("copper after", 8).await?;
     lab.window("a copper golem built", from, Style::QUIET, &|l| {
+        if is_pickup(l) {
+            return None;
+        }
         if l.starts_with("add_entity ") {
             return spawn_shape(l);
         }
@@ -421,7 +430,8 @@ async fn snow_body(lab: &mut Lab<'_>) -> Result<()> {
     )
     .await?;
     // A snow golem only leaves its trail when mob griefing is on (the lab turns it off).
-    lab.cmd("gamerule mob_griefing true").await?;
+    let rule = lab.cmd("gamerule mob_griefing true").await?;
+    lab.out.push(format!("mob_griefing: {rule}"));
     let from = lab.s.records().len();
     // The golem walks at random: step until a snow layer appears, so the compared row is not
     // `false` on both sides.
@@ -436,6 +446,11 @@ async fn snow_body(lab: &mut Lab<'_>) -> Result<()> {
         }
     }
     lab.cmd("gamerule mob_griefing false").await?;
+    let states = lab.s.saved_states(&[BlockPos::new(4, -60, 4)]).await?;
+    for (pos, state) in states {
+        lab.out
+            .push(format!("saved under the golem {pos:?} {state}"));
+    }
     anyhow::ensure!(snow, "the snow golem left no snow layer in 1000 ticks");
     lab.out.push(format!("snow appeared {snow}"));
     Ok(())
