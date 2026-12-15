@@ -2954,10 +2954,10 @@ MIT-licensed libdeflate; both GPLv3-compatible; the C builds on Linux and Window
 and ARM) at level 6, the level Plank and Java's `Deflater` used:
 
 - `plank-protocol`: frame bodies are compressed with a reusable `FrameCompressor`
-  (`FrameEncoder::encode_with`) instead of a fresh `ZlibEncoder` per packet. One compressor is
-  shared by the connection writers of a server (`plank-net`), because libdeflate's state is
-  about a megabyte and one per connection would cost tens of megabytes: the 50-bot RSS test
-  below shows the single shared one.
+  (`FrameEncoder::encode_with`) instead of a fresh `ZlibEncoder` per packet. `plank-net`
+  keeps one per runtime thread (`thread_local!`), because libdeflate's state is about a
+  megabyte and one per connection would cost tens of megabytes, while one shared behind a
+  lock would serialise every writer and block tokio workers during deflate calls.
 - `plank-anvil`: region zlib records use a `RegionCompressor` kept per chunk worker. gzip
   records keep flate2 so their header stays byte-identical to Java's `GZIPOutputStream`.
 
@@ -2987,28 +2987,27 @@ largest `|duplicate / baseline - 1|`.
 
 | Workload | Metric | Candidate / baseline | Duplicate / baseline (A/A) | Noise band |
 |---|---|---:|---:|---:|
-| explore | CPU ms/tick | 0.982 [0.978-0.993] | 0.998 [0.997-1.025] | 2.5 % |
-| explore | MSPT mean | 1.003 [0.997-1.016] | 1.003 [0.991-1.037] | 3.7 % |
-| explore | MSPT p95 | 1.009 [0.972-1.030] | 0.992 [0.990-1.031] | 3.1 % |
-| explore | MSPT p99 | 0.981 [0.962-1.010] | 1.039 [0.962-1.087] | 8.7 % |
-| explore | KiB/s per bot | 0.988 [0.987-0.993] | 1.000 [0.997-1.002] | 0.3 % |
-| explore | Peak RSS | 0.996 [0.993-1.001] | 1.000 [0.998-1.001] | 0.2 % |
-| mobs | CPU ms/tick | 0.966 [0.946-0.978] | 1.013 [0.994-1.017] | 1.7 % |
-| mobs | MSPT mean | 0.990 [0.966-0.998] | 1.012 [0.998-1.016] | 1.6 % |
-| mobs | MSPT p95 | 0.976 [0.963-1.004] | 1.010 [1.002-1.018] | 1.8 % |
-| mobs | MSPT p99 | 1.010 [0.936-1.023] | 1.008 [1.008-1.010] | 1.0 % |
-| mobs | KiB/s per bot | 0.999 [0.990-1.008] | 0.987 [0.982-0.996] | 1.8 % |
-| mobs | Peak RSS | 1.003 [0.999-1.004] | 1.000 [0.999-1.000] | 0.1 % |
+| explore | CPU ms/tick | 0.970 [0.957-0.979] | 0.996 [0.979-0.999] | 2.1 % |
+| explore | MSPT mean | 0.988 [0.972-0.991] | 0.998 [0.969-1.000] | 3.1 % |
+| explore | MSPT p95 | 0.997 [0.975-1.017] | 1.009 [0.977-1.018] | 2.3 % |
+| explore | MSPT p99 | 0.980 [0.905-0.999] | 0.969 [0.969-0.981] | 3.1 % |
+| explore | KiB/s per bot | 0.997 [0.997-1.003] | 0.998 [0.994-1.000] | 0.6 % |
+| explore | Peak RSS | 1.003 [0.996-1.003] | 0.998 [0.998-1.001] | 0.2 % |
+| mobs | CPU ms/tick | 0.974 [0.974-0.979] | 0.999 [0.996-1.004] | 0.4 % |
+| mobs | MSPT mean | 0.998 [0.992-0.999] | 1.004 [0.994-1.005] | 0.6 % |
+| mobs | MSPT p95 | 0.996 [0.984-1.027] | 0.995 [0.990-1.019] | 1.9 % |
+| mobs | MSPT p99 | 0.996 [0.953-1.052] | 0.987 [0.985-1.044] | 4.4 % |
+| mobs | KiB/s per bot | 1.005 [0.999-1.007] | 0.990 [0.989-1.008] | 1.1 % |
+| mobs | Peak RSS | 1.003 [1.002-1.003] | 1.000 [0.998-1.005] | 0.5 % |
 
-CPU per tick falls 3.4 % in `mobs-2200` (beyond the 1.7 % band, same direction in every
-block) and 1.8 % in the exploration (inside this run's 2.5 % band: its duplicate was a 2.5 %
-outlier). An earlier run of the same A/B before the branch was rebased (baseline `fbd29d11`)
-measured 0.977 [0.971-0.981] explore CPU against a 1.0 % band and 0.960 [0.951-1.004] mobs
-CPU against 2.6 %, so about 2-4 % less CPU in both workloads. MSPT does not follow beyond
-noise: the server holds 20 TPS and the tick is paced. Peak RSS is +1.7 MiB in mobs (0.3 %,
-just over the unusually tight 0.1 % band; the shared compressor and its buffer) and -2.3 MiB
-in the exploration, where the smaller frames and the absence of per-packet zlib state win
-memory back.
+CPU per tick falls 2.6 % in `mobs-2200` (band 0.4 %) and 3.0 % in the exploration (band
+2.1 %), the same direction in every block of both workloads. The earlier runs of the same
+A/B agree: with one shared compressor behind a lock, 0.966 [0.946-0.978] mobs against a
+1.7 % band and 0.982 [0.978-0.993] explore against 2.5 %, and before the branch was rebased
+0.960 mobs and 0.977 explore. MSPT stays within noise (the server holds 20 TPS and the tick
+is paced), and the bots' KiB/s moves by at most 0.5 %, so the workload is unchanged. Peak
+RSS is +1.7 MiB (0.3 %) in both workloads - the four runtime threads' compressor states -
+within the mobs 0.5 % band and just over the exploration's very tight 0.2 % band.
 
 ### Chunk kit: region writes
 
@@ -3049,10 +3048,11 @@ was not this branch's baseline and they showed a spurious 1.5-10 % "regression".
 
 ### Decision
 
-Kept (`cad1a472`): CPU per tick is 2-4 % lower in both workloads across two runs, and the
-chunk-generation A/B is neutral with flat RSS. The one blemish is 1.7 MiB (0.3 %) more peak
-RSS in `mobs-2200`, at the edge of that run's 0.1 % RSS band while the exploration run is
-below baseline; it is the price of one shared libdeflate state and is bounded, unlike the
-dropped 32 MiB frame cache (+6.9 %). A bounded shared frame cache was not measured again on
-top of this change: the 2026-12-15 tick A/B already dropped the 32 MiB version on RSS, and
-with compression 1.6x cheaper its remaining CPU win shrinks further.
+Kept (`cad1a472`, `b7a9707b`): CPU per tick is 2.6 % lower in `mobs-2200` and 3.0 % lower in
+the 50-bot exploration, both beyond their noise bands in every block, and the
+chunk-generation A/B is neutral in all four cells with flat RSS. Peak RSS costs 1.7 MiB
+(0.3 %) for the runtime threads' compressor states: inside the mobs band, just over the
+exploration's 0.2 % band, and bounded, unlike the dropped 32 MiB frame cache (+6.9 %). A
+bounded shared frame cache was not measured again on top of this change: the 2026-12-15 tick
+A/B already dropped the 32 MiB version on RSS, and with compression 1.6x cheaper its
+remaining CPU win shrinks further.
