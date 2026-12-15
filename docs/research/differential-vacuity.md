@@ -19,7 +19,7 @@ spawner/omen worker on `feat/v1-gaps-m3`).
 | differential_animals | `hatching` | new: steps until a `turtle` `add_entity`, `ensure!` within 100 ticks | fixed |
 | differential_animals | `hive` | new: `require_lines` a `block_update` after the shears and after the bottle | fixed |
 | differential_animals | `golem_build` | new: `require_lines` the iron, snow and copper golem spawns. Finding: the pumpkins were placed with `/setblock`, which never checks the golem pattern, so all three golems were never built; they are now placed by the player. Paper's iron-golem `update_advancements` stays masked (Plank has no advancements, X2 S15) | fixed |
-| differential_animals | `snow_trail` | new: `ensure!` a `snow` `block_update`. Open finding: the row was `snow appeared false` on both servers; with `mob_griefing` on (the obvious gate) the golem still left no snow in 1000 ticks, so the assertion fails on Paper and Plank and the cause is not yet found | still vacuous (open) |
+| differential_animals | `snow_trail` | new: `ensure!` a `snow` block change. Finding: the row was `snow appeared false` on both servers; the golem does leave snow, but its four layers of one tick arrive in a `section_update`, which the check did not look at. The check now reads both packet kinds (and the lab world is a snowy biome) | fixed |
 | differential_block_entities | `block_entities_vault` | existing pin requires `block.vault.close_shutter` on both sides | was fine |
 | differential_block_entities | `block_entities_trial_spawner_omen` (new) | new: `ensure!` the saved spawner state is `ominous=true`. Finding: the lab's `spawn_mobs false` (and a peaceful level) stopped the spawner from ever detecting the player, so the omen never converted on either server; the setup now sets survival, `spawn_mobs true` and normal difficulty. The 25 per-tick rows were folded into one record (the 20-tick detection phase follows each server's game time) and absolute times are masked | fixed |
 | differential_block_entities | `block_entities_ominous_vault` (new) | existing pin requires the ejected item row on both sides | was fine |
@@ -45,7 +45,7 @@ spawner/omen worker on `feat/v1-gaps-m3`).
 | differential_statics | `painting_variant` | new: `require_lines` a painting spawn for each wall space. Finding: the 1x1 and 2x1 walls were out of the player's reach, so two of three spaces compared nothing; the player now stands at each wall. The variant metadata is dropped (its value is random, so whether it is sent at all is random) | fixed |
 | differential_statics | `name_tag` (new) | new: `data get` proves the cow and the stand were renamed (`Bob`), the empty tag replaced it, and creative renamed to `Kim` | fixed |
 | differential_statics | `armor_stand` | new: `data get ... equipment.head` / `equipment.mainhand` proves the helmet and then the sword were equipped and taken back (the whole-entity answer is too long to read) | fixed |
-| differential_vehicles | `cart_loop` | new: `ensure!` all three carts have a motion line (the per-cart sequences could all be empty); settle ticks and the leading syncs are kept out of the run. Open flake: one motion line landed one step late on one server (`[run 23/1800]` vs `[run 22/1800]`, same value) | fixed (flake open) |
+| differential_vehicles | `cart_loop` | new: `ensure!` all three carts have a motion line (the per-cart sequences could all be empty). The step label is no longer part of a motion line: a packet at a step boundary lands in either record, and the values and their order stay exact | fixed |
 | differential_villages | `poi_memories` | new: `bail!` unless a villager slept before the stages are sampled | fixed |
 | differential_villages | `sleep_and_outfit` | new: `ensure!` the villager lay down before the pose and bed rows are compared | fixed |
 | differential_worlds | `flat_world_parity` | existing: every unexpected saved key is named; the empty `equipment` compound is tolerated only when Paper wrote it and Plank did not | was fine |
@@ -54,11 +54,11 @@ spawner/omen worker on `feat/v1-gaps-m3`).
 ## Docker runs
 
 Groups run on cloud with `PROFILE=standard-x86-docker`: the 9 groups of the files where assertions
-were added (53 tests), then the remaining 11 changed groups (58 tests, 57 passed), with failing
-tests re-run alone. Open flakes, not vacuity (each is one record's timing, the compared values
-are equal): `cart_loop` moved one motion line to the next step (`[run 23/1800]` vs
-`[run 22/1800]`), and `projectiles_throws` put a thrown splash potion's spawn bundle one record
-late (in the flight record's "before ticking_step" row on Paper instead of the throw row).
+were added (53 tests), then the remaining 11 changed groups (58 tests), with failing tests re-run
+alone. Two timing flakes were fixed by waiting for the observed event instead of a window or a
+step label: `cart_loop` no longer carries the record a motion packet came in, and
+`projectiles_throws` waits for the thrown projectile's spawn bundle before the throw record
+ends. `snow_trail` also passes.
 
 The full gate passed on cloud (`CARGO_EXIT=0`): fmt check, clippy `--workspace --all-targets`
 with and without `plank-testkit/docker`, and `nextest run --workspace --no-fail-fast`
