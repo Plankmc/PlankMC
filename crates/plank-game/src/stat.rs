@@ -120,6 +120,8 @@ pub mod custom {
     pub const TIME_SINCE_DEATH: &str = "minecraft:time_since_death";
     /// `Stats.TIME_SINCE_REST` (ticks, reset on death and when sleeping).
     pub const TIME_SINCE_REST: &str = "minecraft:time_since_rest";
+    /// `Stats.SLEEP_IN_BED`.
+    pub const SLEEP_IN_BED: &str = "minecraft:sleep_in_bed";
     /// `Stats.LEAVE_GAME`.
     pub const LEAVE_GAME: &str = "minecraft:leave_game";
     /// `Stats.DEATHS`.
