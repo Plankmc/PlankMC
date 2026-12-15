@@ -55,8 +55,9 @@ use plank_config::PlankConfig;
 use plank_items::ItemStack;
 use plank_net::RconSettings;
 use plank_protocol::State;
+use plank_protocol::decode_exact;
 use plank_protocol::ids::play::clientbound as cb;
-use plank_protocol::packets::play::InteractionHand;
+use plank_protocol::packets::play::{BlockChangedAck, InteractionHand};
 use plank_protocol::types::direction;
 use plank_testkit::blocks_cases::{
     border_chunks, canon, current_chunks, is_noise, light_before_blocks, pos_text, state_name,
@@ -576,7 +577,12 @@ impl<'a> Script<'a> {
             let blocks = if view.blocks.is_empty() {
                 NOTHING.to_owned()
             } else {
-                view.blocks.join(" | ")
+                // The chest lid's animation event repeats every tick it stays open, so how
+                // many fit before the menu closes is a tick race: a run of one block event
+                // counts once (its kind and position still count).
+                let mut blocks = view.blocks;
+                blocks.dedup_by(|a, b| a == b && a.starts_with("block_event "));
+                blocks.join(" | ")
             };
             self.report.put(format!("{label} @{name}"), blocks);
             if !view.menus.is_empty() {
@@ -600,18 +606,39 @@ impl<'a> Script<'a> {
     /// `who` uses its main-hand item on the centre of `face` of `pos`, recorded as `label`.
     async fn place(&mut self, label: &str, who: Who, pos: BlockPos, face: u8) {
         let marks = self.marks();
-        self.player(who).place_against(pos, face).await.unwrap();
+        let sequence = self.player(who).place_against(pos, face).await.unwrap();
+        self.wait_ack(who, sequence).await;
         self.end(label, marks).await;
     }
 
     /// Alpha uses its main-hand item on `face` of `pos` at `cursor`, recorded as `label`.
     async fn use_on(&mut self, label: &str, pos: BlockPos, face: u8, cursor: [f32; 3]) {
         let marks = self.marks();
-        self.a()
+        let sequence = self
+            .a()
             .use_item_on(InteractionHand::MainHand, pos, face, cursor)
             .await
             .unwrap();
+        self.wait_ack(Who::Alpha, sequence).await;
         self.end(label, marks).await;
+    }
+
+    /// Waits for the server's `block_changed_ack` of `sequence`: `who`'s use is handled on the
+    /// next tick, and a loaded server can take longer than the quiet window to get there (the
+    /// action would then be recorded empty on one side).
+    async fn wait_ack(&mut self, who: Who, sequence: i32) {
+        self.player(who)
+            .pump_until(Duration::from_secs(30), &mut |t| {
+                t.packets.iter().any(|p| {
+                    p.id == cb::BLOCK_CHANGED_ACK
+                        && matches!(
+                            decode_exact::<BlockChangedAck>(&p.body),
+                            Ok(ack) if ack.sequence.0 == sequence
+                        )
+                })
+            })
+            .await
+            .unwrap();
     }
 
     /// `who` starts digging `pos` (creative and insta-mine break on this alone).
