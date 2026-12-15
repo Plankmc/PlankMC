@@ -2136,3 +2136,68 @@ rounding) is exactly what the exactness rules forbid. The already-short-circuite
 What is left: the measured same-sign ceiling is high, so a future attempt needs tighter
 per-cell noise bounds (a Lipschitz bound per octave, or evaluating a coarse grid and
 validating it), not the compiler's global intervals.
+
+## 2026-12-15 - Surface rules
+
+Code under test: `perf/surface` (from `integ/perf`), the surface rule interpreter and ore
+veins of `plank-worldgen` plus the block state predicates it calls. The 2026-12-15 chunk CPU
+profile put the surface rules at 8-9 % of chunk CPU (`SurfaceGenerator::evaluate_ore_vein`
+3.7 % self, `apply_with` 2.6 %, `block_biome` 2.1 %, `evaluate_condition` 1.4 %), and 38-42 %
+of the samples had the pass on their stack once the block writes it triggers are counted
+with it. The folded stacks showed the ore vein lookups, the biome zoom's linear congruential
+hashes (one row of four cells per column per cell Y), the per-block stored-biome reads and
+the recursive rule walk as the big self-time groups.
+
+### Kept: five changes (one commit each)
+
+- `cad752ef` **Skip ore veins where the density row is non-positive.** The prefilled density
+  volume records the y interval that holds every value above zero (NaN counts as possibly
+  positive); outside it the vein returns before its random draws and before reading the
+  richness. The richness volume is cut above that row: a prefix of the pass volume, so every
+  interpolated value is identical.
+- `8bc5b138` **Dense air and fluid state tables.** `is_air`/`has_fluid` are per-block calls in
+  the terrain and surface loops; they now read one flag byte per state instead of block
+  lookups and property string comparisons. The tables are built once from the same rules.
+- `c047ded6` **Biome read caches.** The zoom hashes a row of four cells once per pass instead
+  of once per column (neighbouring columns read the same parent cells), and a column resolves
+  each quart cell's biome once instead of once per block, so the palette read and the
+  neighbouring-chunk resolver run per cell, not per block.
+- `783f1ab6` **Flat rule program.** The rule tree is flattened once into a linear list of
+  steps (a sequence is its children in a row, a condition's false branch jumps past its
+  child), with conditions and ore veins in side tables: a block's walk is a loop over a
+  slice instead of a recursive walk through `Arc`s, and the vein samples are indexed
+  directly.
+- `d559dab0` **Sample ore densities only where they can be positive.** The density volume is
+  cut at the last row a conservative Y-range analysis of the sampler can be positive in
+  (a `range_choice` on the Y gradient with a non-positive outside branch proves its rows
+  out), and the richness follows the scanned extent. The analysis never narrows a value it
+  cannot prove: anything else keeps its full range.
+
+No measured candidate was dropped: the five were measured as one bundle (below) and every
+cell wins beyond its noise band.
+
+Measured with the shared server-level A/B kit (3 blocks, duplicate baseline, no Paper), CPU
+per chunk in ms, median [min-max] of the within-block candidate/base ratio:
+
+| Cell | Base | Candidate | Candidate / base | Noise band |
+|---|---:|---:|---:|---:|
+| view r32, 1 worker | 20.93 | 20.14 | 0.962 [0.962-0.978] | 1.3 % |
+| view r32, 4 workers | 33.33 | 30.53 | 0.920 [0.915-0.921] | 0.6 % |
+| bulk r32, 1 worker | 19.37 | 18.66 | 0.963 [0.961-0.963] | 0.4 % |
+| bulk r32, 4 workers | 27.35 | 25.14 | 0.923 [0.918-0.927] | 0.4 % |
+
+Every cell is beyond its noise band with the same direction in every block: 3.7-8 % less
+CPU per chunk. Wall time follows CPU (0.961, 0.917, 0.962, 0.917). Peak RSS is flat
+(1.000, 1.000, 1.001, 1.002 against bands of 0.2-0.4 %). Chunk sets are identical across
+variants and every coordinate of the 65x65 bulk square is `minecraft:full` with no extras.
+
+Exactness: no golden was regenerated.
+- The flat program is asserted equal to the recursive tree evaluator at every block of the
+  differential chunks (unit test).
+- The ore extent is checked against the full volume: every prefilled prefix value equals
+  the full-volume value and every truly positive row is inside the cut extent; a
+  test-only switch runs the pass with the shortcut off and compares the whole chunk.
+- The zoom caches are checked against `zoomed_cell` for many columns, including negative
+  coordinates and repeated/upward reads.
+- The workspace suite passes: 7,357 tests (16 skipped), the worldgen goldens for seeds
+  0 and 1234567 in all three dimensions included.
