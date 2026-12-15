@@ -812,6 +812,7 @@ fn farmer_offers(seed: i64) -> MerchantOffers {
             .unwrap(),
         level: 2,
         villager_type: "minecraft:plains",
+        origin: plank_types::BlockPos::new(0, 0, 0),
     };
     let scope = crate::hooks::Scope::level("minecraft:overworld");
     let generated = trade_tables::add_offers_from_trade_set(
@@ -820,6 +821,7 @@ fn farmer_offers(seed: i64) -> MerchantOffers {
         &mut random,
         &crate::hooks::NoHooks,
         scope,
+        &crate::exploration::NoExplorationMaps,
     );
     let mut offers = MerchantOffers::new();
     for offer in generated {

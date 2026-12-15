@@ -815,6 +815,14 @@ pub trait BlockWorld {
     fn context(&mut self) -> &mut WorldContext;
     /// The rules' long-lived state, read-only.
     fn context_ref(&self) -> &WorldContext;
+
+    /// The exploration-map seam of this world (the structure search and the map store),
+    /// when the level has maps. The loot engine holds the world shared while it applies
+    /// functions, so the seam changes its state behind interior mutability. The default
+    /// makes no maps.
+    fn exploration_maps(&self) -> Option<&dyn crate::exploration::ExplorationMaps> {
+        None
+    }
     /// The per-block behaviour (normally [`blocks::vanilla`]).
     fn behaviour(&self) -> &'static dyn BlockBehaviour;
     /// The loaded chunk at `pos` (the random-tick lists of its sections).

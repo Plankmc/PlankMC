@@ -114,8 +114,19 @@ impl TagSet {
             TagSetValue::Entries(entries) => entries.iter().map(String::as_str).collect(),
             TagSetValue::Tag(tag) => match self.registry {
                 TagRegistry::VillagerTrade => data.tag_contents(tag),
-                // Structure tags are not shipped: the exploration map is a hook.
-                TagRegistry::Structure => Vec::new(),
+                TagRegistry::Structure => {
+                    plank_data::tags::structure_tag(tag).map_or_default(|found| {
+                        found
+                            .ids
+                            .iter()
+                            .filter_map(|id| {
+                                plank_data::worldgen::STRUCTURES
+                                    .get(usize::try_from(*id).ok()?)
+                                    .map(|(name, _)| *name)
+                            })
+                            .collect()
+                    })
+                }
                 registry => {
                     plank_data::tags::registry_tag(registry.name(), tag).map_or_default(|found| {
                         found
@@ -208,14 +219,19 @@ pub enum ItemModifier {
         /// `include_additional_cost_component`, default false.
         include_additional_cost_component: bool,
     },
-    /// `minecraft:exploration_map`: a hook until structure locating is wired.
+    /// `minecraft:exploration_map`: the structure search and the map, made by the app's
+    /// [`crate::exploration::ExplorationMaps`] seam.
     ExplorationMap {
         /// `destination`: the structure pool.
         destination: TagSet,
         /// `decoration`, default the woodland mansion.
         decoration: Option<String>,
+        /// `zoom`, default 2.
+        zoom: i8,
         /// `search_radius`, default 50.
         search_radius: i32,
+        /// `skip_existing_chunks`, default true.
+        skip_existing_chunks: bool,
     },
     /// `minecraft:filtered`.
     Filtered {
@@ -671,12 +687,25 @@ fn decode_modifier(value: &Value) -> Result<ItemModifier, String> {
                             .ok_or("decoration is not a string")
                     })
                     .transpose()?,
+                zoom: match object.get("zoom") {
+                    None => 2,
+                    Some(value) => value
+                        .as_i64()
+                        .and_then(|n| i8::try_from(n).ok())
+                        .ok_or("zoom is not a byte")?,
+                },
                 search_radius: match object.get("search_radius") {
                     None => 50,
                     Some(value) => value
                         .as_i64()
                         .and_then(|n| i32::try_from(n).ok())
                         .ok_or("search_radius is not an int")?,
+                },
+                skip_existing_chunks: match object.get("skip_existing_chunks") {
+                    None => true,
+                    Some(value) => value
+                        .as_bool()
+                        .ok_or("skip_existing_chunks is not a bool")?,
                 },
             }
         }
