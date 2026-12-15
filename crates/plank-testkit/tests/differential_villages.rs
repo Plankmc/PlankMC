@@ -344,6 +344,9 @@ async fn poi_memories_body(lab: &mut Lab<'_>) -> Result<()> {
         .await?;
     lab.s.run_ticks("resonance", 80).await?;
     lab.cmd("time set 18000").await?;
+    // The villagers' decision to sleep comes from their random AI: let it happen before the
+    // stages are sampled, or a sleep lands in a different stage on each server.
+    until_slept(lab).await?;
 
     let mut lines = Vec::new();
     for (stage, ticks) in [("t50", 50), ("t150", 100), ("t400", 250)] {
@@ -352,6 +355,25 @@ async fn poi_memories_body(lab: &mut Lab<'_>) -> Result<()> {
     }
     lines.sort();
     push(lab, "villager memories", lines);
+    Ok(())
+}
+
+/// Runs ticks until a tagged villager has slept (`last_slept` in its brain memories): the
+/// decision comes from the random AI, so a fixed length samples a different state per server.
+async fn until_slept(lab: &mut Lab<'_>) -> Result<()> {
+    for _ in 0..40 {
+        let saved = saved_with_tag(lab, "m").await?;
+        let slept = saved.iter().any(|entity| {
+            entity
+                .compound("Brain")
+                .and_then(|brain| brain.compound("memories"))
+                .is_some_and(|memories| memories.get("minecraft:last_slept").is_some())
+        });
+        if slept {
+            return Ok(());
+        }
+        lab.s.run_ticks("waiting to sleep", 20).await?;
+    }
     Ok(())
 }
 
@@ -436,6 +458,8 @@ async fn sleep_and_outfit_body(lab: &mut Lab<'_>) -> Result<()> {
             break;
         }
     }
+    // Let the lying height settle: it is still easing when the villager just lay down.
+    lab.s.run_ticks("settle in bed", 100).await?;
     lab.window("metadata of the run", from, Style::QUIET, &|l| {
         l.starts_with("entity_data").then(|| pinned(l)).flatten()
     });
