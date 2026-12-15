@@ -74,6 +74,13 @@ impl Source {
                 return Self::Download;
             }
         };
+        if cache_version(&cache) != Some(options.version.as_str()) {
+            println!(
+                "[paper] the runtime cache holds {}, not Minecraft {}; the container downloads Paper",
+                cache.jar, options.version
+            );
+            return Self::Download;
+        }
         if let Some(build) = &options.paper_build
             && cache_build(&cache) != Some(build.as_str())
         {
@@ -138,6 +145,16 @@ impl Source {
 /// The build number of a cache's jar (`paper-26.3-256.jar` -> `256`).
 fn cache_build(cache: &RuntimeCache) -> Option<&str> {
     cache.jar.strip_suffix(".jar")?.rsplit('-').next()
+}
+
+/// The Minecraft version of a cache's jar (`paper-26.3-256.jar` -> `26.3`).
+fn cache_version(cache: &RuntimeCache) -> Option<&str> {
+    let stem = cache.jar.strip_suffix(".jar")?;
+    let (name, rest) = stem.split_once('-')?;
+    if name != "paper" {
+        return None;
+    }
+    rest.rsplit_once('-').map(|(version, _)| version)
 }
 
 /// The cached Chunky jar, downloaded (with `curl`) and checked first if needed.

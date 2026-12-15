@@ -259,13 +259,72 @@ pub fn start_plank(compression_threshold: Option<usize>) -> Result<PlankUnderTes
     start_plank_in(world, reference_settings(), config, compression_threshold)
 }
 
+/// Address of the 26.4 Paper reference server.
+pub const PAPER_26_4_ADDR: &str = "127.0.0.1:25568";
+
+/// Address of the online-mode 26.4 Paper reference server (key exchange).
+pub const PAPER_26_4_ONLINE_ADDR: &str = "127.0.0.1:25569";
+
+/// Container name of the 26.4 Paper reference server.
+pub const PAPER_26_4_CONTAINER: &str = "plank-paper-26-4";
+
+/// Container name of the online-mode 26.4 Paper reference server.
+pub const PAPER_26_4_ONLINE_CONTAINER: &str = "plank-paper-26-4-online";
+
 /// Starts (or reuses) the Paper reference container and waits until it is healthy.
 pub fn ensure_paper() -> Result<SocketAddr> {
+    ensure_paper_at(&[], PAPER_ADDR, crate::paper::REFERENCE_CONTAINER)
+}
+
+/// Starts (or reuses) a separate Paper 26.4 reference container, pinned to build 67.
+///
+/// It uses its own compose project, container, volume and port, so a 26.3 reference can keep
+/// running beside it.
+pub fn ensure_paper_26_4() -> Result<SocketAddr> {
+    ensure_paper_at(
+        &[
+            ("PAPER_VERSION", "26.4"),
+            ("PAPER_BUILD", "67"),
+            ("PAPER_HOST_PORT", "25568"),
+            ("PAPER_CONTAINER_NAME", PAPER_26_4_CONTAINER),
+            ("PAPER_COMPOSE_PROJECT", "plank-reference-26-4"),
+            ("PAPER_DATA_VOLUME", "plank-reference-26-4_paper-data"),
+        ],
+        PAPER_26_4_ADDR,
+        PAPER_26_4_CONTAINER,
+    )
+}
+
+/// Starts (or reuses) a separate online-mode Paper 26.4 reference, for the key exchange.
+///
+/// Without Mojang's session service the login cannot finish, but the server's key request and
+/// its verification of the client's integrity digest run before authentication.
+pub fn ensure_paper_26_4_online() -> Result<SocketAddr> {
+    ensure_paper_at(
+        &[
+            ("PAPER_VERSION", "26.4"),
+            ("PAPER_BUILD", "67"),
+            ("PAPER_HOST_PORT", "25569"),
+            ("PAPER_CONTAINER_NAME", PAPER_26_4_ONLINE_CONTAINER),
+            ("PAPER_COMPOSE_PROJECT", "plank-reference-26-4-online"),
+            (
+                "PAPER_DATA_VOLUME",
+                "plank-reference-26-4-online_paper-data",
+            ),
+            ("PAPER_ONLINE_MODE", "TRUE"),
+        ],
+        PAPER_26_4_ONLINE_ADDR,
+        PAPER_26_4_ONLINE_CONTAINER,
+    )
+}
+
+fn ensure_paper_at(env: &[(&str, &str)], address: &str, container: &str) -> Result<SocketAddr> {
     let compose = fixtures::workspace_root()
         .join("docker")
         .join("paper")
         .join("compose.yml");
     let status = Command::new("docker")
+        .envs(env.iter().copied())
         .args(["compose", "-f"])
         .arg(&compose)
         .args(["up", "-d", "--wait", "--wait-timeout", "600"])
@@ -274,7 +333,7 @@ pub fn ensure_paper() -> Result<SocketAddr> {
     if !status.success() {
         bail!("docker compose up failed with {status}");
     }
-    let addr: SocketAddr = PAPER_ADDR.parse()?;
+    let addr: SocketAddr = address.parse()?;
     let deadline = Instant::now() + Duration::from_secs(120);
     while std::net::TcpStream::connect_timeout(&addr, Duration::from_secs(2)).is_err() {
         if Instant::now() > deadline {
@@ -291,7 +350,7 @@ pub fn ensure_paper() -> Result<SocketAddr> {
         "gamerule spawn_mobs false",
         "gamerule mob_griefing false",
     ] {
-        crate::paper::reference_rcon(crate::paper::REFERENCE_CONTAINER, rule)
+        crate::paper::reference_rcon(container, rule)
             .with_context(|| format!("`{rule}` on the Paper reference"))?;
     }
     Ok(addr)

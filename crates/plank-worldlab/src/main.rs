@@ -51,8 +51,8 @@ use plank_worldlab::relight::{self, RelightOptions, RelightOrder};
 use plank_worldlab::report::{self, RunReport};
 use plank_worldlab::settings::{
     ColumnPos, CompareDiskOptions, CompareNetOptions, DEFAULT_IMAGE, DEFAULT_SEED, DiffOptions,
-    LevelType, OVERWORLD, PaperGenOptions, PaperOptions, PlankSource, PregenStrategy, RunOptions,
-    WorldSpec,
+    LevelType, MINECRAFT_VERSION, OVERWORLD, PaperGenOptions, PaperOptions, PlankSource,
+    PregenStrategy, RunOptions, WorldSpec,
 };
 use plank_worldlab::shard::{self, Pace, Selection, ServerSel};
 use plank_worldlab::spawning::{self, SpawnScenario, SpawningOptions};
@@ -389,6 +389,9 @@ struct PaperArgs {
     /// Docker image of the Paper container.
     #[arg(long, default_value = DEFAULT_IMAGE)]
     image: String,
+    /// Minecraft version of the Paper container (`VERSION`), e.g. `26.4`.
+    #[arg(long, default_value = MINECRAFT_VERSION)]
+    version: String,
     /// Paper build (`PAPER_BUILD`); latest when omitted.
     #[arg(long)]
     paper_build: Option<String>,
@@ -410,7 +413,11 @@ impl PaperArgs {
     fn options(&self) -> PaperOptions {
         PaperOptions {
             image: self.image.clone(),
-            paper_build: self.paper_build.clone(),
+            paper_build: self
+                .paper_build
+                .clone()
+                .or_else(|| PaperOptions::for_version(&self.version).paper_build),
+            version: self.version.clone(),
             memory: self.memory.clone(),
             view_distance: self.view_distance,
             keep_container: self.keep_container,
