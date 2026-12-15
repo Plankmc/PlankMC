@@ -105,6 +105,15 @@ fn use_hanging(
     if let Some(custom) = armor_stand::custom_name_of(stack) {
         raw.insert("CustomName", custom);
     }
+    // `EntityType.updateCustomEntityTag`: the item's `entity_data` (without its id, UUID and
+    // position) loads into the new entity.
+    if let Some(data) = entity_data_of(stack, entity_name) {
+        for (key, value) in data.iter() {
+            if !matches!(key, "id" | "UUID" | "Pos") {
+                raw.insert(key, Tag::clone(value));
+            }
+        }
+    }
     // `playPlacementSound` and `ENTITY_PLACE` come before the entity is added.
     let pos = spec.centre();
     let sound = match kind {
@@ -272,7 +281,7 @@ fn use_armor_stand(
 /// The stored compound of a stand made from the item `stack` (its name and `entity_data`).
 pub fn stand_raw(pos: Vec3, yaw: f32, stack: &ItemStack) -> plank_nbt::Compound {
     let mut raw = armor_stand::new_raw(pos, yaw, armor_stand::custom_name_of(stack));
-    if let Some(data) = entity_data_of(stack) {
+    if let Some(data) = entity_data_of(stack, "minecraft:armor_stand") {
         for (key, value) in data.iter() {
             if !matches!(key, "id" | "UUID" | "Pos") {
                 raw.insert(key, plank_nbt::Tag::clone(value));
@@ -282,15 +291,15 @@ pub fn stand_raw(pos: Vec3, yaw: f32, stack: &ItemStack) -> plank_nbt::Compound 
     raw
 }
 
-/// The `entity_data` component of the item, when it names an armor stand.
-fn entity_data_of(stack: &ItemStack) -> Option<plank_nbt::Compound> {
+/// The `entity_data` component of the item, when it names the entity `entity_name`.
+fn entity_data_of(stack: &ItemStack, entity_name: &str) -> Option<plank_nbt::Compound> {
     use plank_items::components::ComponentType;
     let value = stack.get(ComponentType::ENTITY_DATA)?;
     match value
         .encode(ComponentType::ENTITY_DATA, &plank_items::ops::NbtOps)
         .ok()?
     {
-        Tag::Compound(data) if data.string("id") == Some("minecraft:armor_stand") => Some(data),
+        Tag::Compound(data) if data.string("id") == Some(entity_name) => Some(data),
         _ => None,
     }
 }
