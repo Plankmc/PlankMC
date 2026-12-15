@@ -628,9 +628,11 @@ impl Chunk {
         }
         let sections = &self.sections;
         let column = (x, index * 16 + local_y, z);
+        // One flag lookup for all four FINAL kinds (each used to repeat it).
+        let flags = block_flags(state);
         for kind in HeightmapKind::FINAL {
             if let Some(storage) = self.heightmaps.get_mut(kind) {
-                heightmap::update(storage, kind, sections, column, state);
+                heightmap::update(storage, kind, sections, column, flags);
             }
         }
         true
