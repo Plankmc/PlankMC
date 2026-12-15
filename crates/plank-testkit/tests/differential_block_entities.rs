@@ -67,8 +67,8 @@ use plank_testkit::inventory_cases::{
     Expect, Known, Report, blind, clip, compare, rows, side_by_side,
 };
 use plank_testkit::tick_cases::{
-    EntityRender, Kind, RenderExtras, RenderOptions, TickScript, TickServer, TickSetup,
-    block_entity_rows, chunks_of, saved_block_entity, saved_block_state, saved_entities,
+    Kind, RenderExtras, RenderOptions, TickScript, TickServer, TickSetup, block_entity_rows,
+    chunks_of, entity_text, saved_block_entity, saved_block_state, saved_entities,
     saved_last_update, saved_states,
 };
 use plank_types::{BlockPos, ChunkPos};
@@ -245,11 +245,17 @@ fn relative_differential(test: &str, setup: &TickSetup, script: Script) {
         rows.len(),
         failures.len()
     );
+    let shown: Vec<&String> = failures.iter().take(12).collect();
     assert!(
         failures.is_empty(),
-        "{test}: {} problems\n\n{}",
+        "{test}: {} problems (first {} shown)\n\n{}",
         failures.len(),
-        failures.join("\n\n")
+        shown.len(),
+        shown
+            .iter()
+            .map(|failure| failure.as_str())
+            .collect::<Vec<_>>()
+            .join("\n\n")
     );
 }
 
@@ -1347,8 +1353,15 @@ fn ominous_item_spawner(server: &TickServer) -> Pin<Box<dyn Future<Output = Resu
 }
 
 /// An ominous trial spawner with a detected player draws its dispensing item, places the
-/// ominous item spawner above the player and that spawner shoots the item after its delay:
-/// the entity spawns with their data, the timing and the projectile are compared.
+/// ominous item spawner above a mob or the player and that spawner drops the item after its
+/// delay: the dispensed item data and the trial spawner's game times (as offsets) are
+/// compared exactly.
+///
+/// The scene does not rely on the level random's state (a throwaway Paper and Plank do not
+/// share it): the cooldown is set explicitly, after the wave's pig exists, so the dispense
+/// tick is fixed and the position search always has an entity to pick; the key table always
+/// rolls one trial key. The item spawner's position and its own spawn delay (60 to 120,
+/// drawn from the level random) are the masked values.
 #[test]
 #[ignore = "differential: needs Docker (throwaway Paper)"]
 fn block_entities_ominous_item_spawner() {
@@ -1361,29 +1374,20 @@ fn block_entities_ominous_item_spawner() {
 
 async fn ominous_item_spawner_script(server: &TickServer) -> Result<Report> {
     let mut s = start(server, &["Alpha"]).await?;
-    s.set_extras(RenderExtras {
-        items: true,
-        item_motion: false,
-        ..RenderExtras::default()
-    });
-    s.set_entities(EntityRender {
-        entities: true,
-        motion: false,
-        data: true,
-        projectiles: true,
-    });
     prepare_trial_spawner(&mut s).await?;
     // The detection phase must match before the spawner exists (see the omen script).
     step_to_multiple(&mut s, 20, "align").await?;
     let anchor = s.game_time()?;
     s.put("anchor: game time", anchor.to_string());
-    // A wave of no mobs: the spawner reaches Active on its first detected tick and dispenses
-    // the ominous item spawner (its cooldown starts at 0) without spawning a mob of its own.
-    let config = "spawn_range:1,total_mobs:0.0f,simultaneous_mobs:0.0f,\
+    // One pig (at a fixed position), then the item spawner is dispensed at the explicit
+    // cooldown: the wave's pig exists by then, so the mob-or-player draw always has an
+    // entity, and the key table is one item.
+    let config = "spawn_range:1,total_mobs:1.0f,simultaneous_mobs:1.0f,\
                   ticks_between_spawn:20,\
                   spawn_potentials:[{weight:1,data:{entity:{id:\"minecraft:pig\",\
-                  \"NoAI\":1b,\"Silent\":1b}}}],\
-                  loot_tables_to_eject:[{weight:1,data:\"minecraft:empty\"}]";
+                  \"NoAI\":1b,\"Silent\":1b,Pos:[2.5d,-59.5d,2.5d]}}}],\
+                  loot_tables_to_eject:[{weight:1,data:\"minecraft:empty\"}],\
+                  items_to_drop_when_ominous:\"minecraft:spawners/trial_chamber/key\"";
     build(
         &mut s,
         &[
@@ -1391,42 +1395,49 @@ async fn ominous_item_spawner_script(server: &TickServer) -> Result<Report> {
                 ITEM_SPAWNER,
                 &format!(
                     "trial_spawner[ominous=true]{{required_player_range:14,\
-                     normal_config:{{{config}}},ominous_config:{{{config}}}}}"
+                     normal_config:{{{config}}},ominous_config:{{{config}}},\
+                     cooldown_ends_at:{}L}}",
+                    anchor + 120
                 ),
             ),
             "tp Alpha 2.5 -60 3.5 0 0".to_owned(),
         ],
     )
     .await?;
-    // The 3x3 chunks around the spawner hold the item spawner and whatever it shoots.
+    // The 3x3 chunks around the spawner hold the item spawner and what it drops.
     let chunks: Vec<ChunkPos> = (-1..=1)
         .flat_map(|x| (-1..=1).map(move |z| ChunkPos::new(x, z)))
         .collect();
-    // Detection runs every 20 ticks, the dispense follows it.
-    for i in 1..=40 {
-        s.step(&format!("t={i}")).await?;
+    // The dispense at the cooldown; at 150 the item (60 to 120 ticks) has not spawned yet.
+    // The ticks are not recorded: the dispense sound's position and the item's delay are
+    // drawn from each server's own level random, so only the saved state is compared.
+    for _ in 1..=150 {
+        s.command("tick step 1").await?;
     }
-    let dispensed = saved_entity_ids(&mut s, &chunks).await?;
-    s.put("dispensed: saved entity ids", dispensed.join(" "));
-    anyhow::ensure!(
-        dispensed
-            .iter()
-            .any(|id| id == "minecraft:ominous_item_spawner"),
-        "the ominous item spawner was not dispensed"
-    );
-    // The spawned item waits 60 to 120 ticks before it shoots and the spawner goes away.
-    for i in 41..=400 {
-        s.step(&format!("t={i}")).await?;
+    let dispensed = saved_entity_named(&mut s, &chunks, "minecraft:ominous_item_spawner")
+        .await?
+        .expect("the ominous item spawner was not dispensed");
+    s.put("dispensed: item", entity_text(&dispensed, &["item"]));
+    // 110 more ticks: the item has spawned (and the survival player picked it up) and the
+    // item spawner is gone; the next dispense (160 after the first) has not happened.
+    for _ in 151..=260 {
+        s.command("tick step 1").await?;
     }
-    let after = saved_entity_ids(&mut s, &chunks).await?;
-    s.put("after the shot: saved entity ids", after.join(" "));
+    let after = saved_entity_named(&mut s, &chunks, "minecraft:ominous_item_spawner").await?;
+    s.put("after the drop: item spawner", after.is_some().to_string());
     anyhow::ensure!(
-        !after
-            .iter()
-            .any(|id| id == "minecraft:ominous_item_spawner"),
+        after.is_none(),
         "the ominous item spawner never shot its item"
     );
     let records = s.saved(&[chunk_of(ITEM_SPAWNER)]).await?;
+    let saved = saved_block_entity(&records, ITEM_SPAWNER).expect("the trial spawner is saved");
+    let tracked = saved.list("current_mobs").map_or(0, |list| list.len());
+    s.put("wave: tracked mobs", tracked.to_string());
+    anyhow::ensure!(tracked > 0, "the trial spawner never spawned a mob");
+    s.put(
+        "saved trial spawner state",
+        saved_block_state(&records, ITEM_SPAWNER),
+    );
     for (row, value) in block_entity_rows(
         &records,
         "saved trial spawner",
@@ -1437,18 +1448,19 @@ async fn ominous_item_spawner_script(server: &TickServer) -> Result<Report> {
     finish(s).await
 }
 
-/// The sorted distinct entity type ids saved in `chunks`.
-async fn saved_entity_ids(s: &mut TickScript<'_>, chunks: &[ChunkPos]) -> Result<Vec<String>> {
+/// The saved entity of type `name` in `chunks`, if one was saved.
+async fn saved_entity_named(
+    s: &mut TickScript<'_>,
+    chunks: &[ChunkPos],
+    name: &str,
+) -> Result<Option<plank_nbt::Compound>> {
     s.saved(chunks).await?;
     let records = s.server().entity_records(chunks)?;
-    let mut ids: Vec<String> = records
+    Ok(records
         .values()
         .flat_map(|record| saved_entities(record))
-        .filter_map(|entity| entity.string("id").map(str::to_owned))
-        .collect();
-    ids.sort_unstable();
-    ids.dedup();
-    Ok(ids)
+        .find(|entity| entity.string("id") == Some(name))
+        .cloned())
 }
 
 // ---------------------------------------------------------------------------------------------
