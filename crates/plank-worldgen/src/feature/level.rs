@@ -136,6 +136,10 @@ pub struct FeatureLevel<'a> {
     captured_ticks: Option<plank_world::ScheduledTicks>,
     /// The live level's facts (difficulty, clocks, moon) the region delegates to.
     facts: plank_ports::GenerationFacts,
+    /// Reused scratch of ore placement: the visited-position bitset (words) and the vein
+    /// data, so each ore feature allocates nothing.
+    ore_tested: Vec<u64>,
+    ore_data: Vec<f64>,
 }
 
 /// The context of a generation region: a new world's generation facts (easy, game time 0,
@@ -220,7 +224,24 @@ impl<'a> FeatureLevel<'a> {
             live: false,
             captured_ticks: None,
             facts: plank_ports::GenerationFacts::default(),
+            ore_tested: Vec::new(),
+            ore_data: Vec::new(),
         }
+    }
+
+    /// Takes the ore-placement scratch buffers ([`FeatureLevel::restore_ore_scratch`] puts
+    /// them back): the visited-position bitset and the vein data.
+    pub(crate) fn take_ore_scratch(&mut self) -> (Vec<u64>, Vec<f64>) {
+        (
+            std::mem::take(&mut self.ore_tested),
+            std::mem::take(&mut self.ore_data),
+        )
+    }
+
+    /// Puts the ore-placement scratch buffers back.
+    pub(crate) fn restore_ore_scratch(&mut self, tested: Vec<u64>, data: Vec<f64>) {
+        self.ore_tested = tested;
+        self.ore_data = data;
     }
 
     /// Reads `facts` as the live level's difficulty, clocks and moon (a new world's by

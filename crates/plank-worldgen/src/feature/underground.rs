@@ -391,9 +391,13 @@ fn do_place_ore(
     } = *shape;
     let mut placed = 0;
     let tested_len = usize::try_from(size_xz * size_y * size_xz).unwrap_or_default();
-    let mut tested = vec![false; tested_len];
-    let mut data = vec![0.0; usize::try_from(config.size * 4).unwrap_or_default()];
-    for index in 0..config.size {
+    // Reused across ore features: the visited-position bitset and the vein data.
+    let (mut tested, mut data) = region.take_ore_scratch();
+    tested.clear();
+    tested.resize(tested_len.div_ceil(64), 0);
+    data.resize(usize::try_from(config.size * 4).unwrap_or_default(), 0.0);
+    let mut index = 0;
+    while index < config.size {
         let step = index as f32 / config.size as f32;
         let offset = usize::try_from(index * 4).unwrap_or_default();
         data[offset] = lerp(f64::from(step), x0, x1);
@@ -402,91 +406,115 @@ fn do_place_ore(
         let scale = random.next_double() * f64::from(config.size) / 16.0;
         data[offset + 3] =
             (f64::from(mth_sin(f64::from(std::f32::consts::PI * step)) + 1.0) * scale + 1.0) / 2.0;
+        index += 1;
     }
-    for first in 0..config.size - 1 {
+    let outer_end = config.size - 1;
+    let mut first = 0;
+    while first < outer_end {
         let first_offset = usize::try_from(first * 4).unwrap_or_default();
-        if data[first_offset + 3] <= 0.0 {
-            continue;
-        }
-        for second in first + 1..config.size {
-            let second_offset = usize::try_from(second * 4).unwrap_or_default();
-            if data[second_offset + 3] <= 0.0 {
-                continue;
-            }
-            let dx = data[first_offset] - data[second_offset];
-            let dy = data[first_offset + 1] - data[second_offset + 1];
-            let dz = data[first_offset + 2] - data[second_offset + 2];
-            let dr = data[first_offset + 3] - data[second_offset + 3];
-            if dr * dr > dx * dx + dy * dy + dz * dz {
-                if dr > 0.0 {
-                    data[second_offset + 3] = -1.0;
-                } else {
-                    data[first_offset + 3] = -1.0;
+        if data[first_offset + 3] > 0.0 {
+            let mut second = first + 1;
+            while second < config.size {
+                let second_offset = usize::try_from(second * 4).unwrap_or_default();
+                if data[second_offset + 3] > 0.0 {
+                    let dx = data[first_offset] - data[second_offset];
+                    let dy = data[first_offset + 1] - data[second_offset + 1];
+                    let dz = data[first_offset + 2] - data[second_offset + 2];
+                    let dr = data[first_offset + 3] - data[second_offset + 3];
+                    if dr * dr > dx * dx + dy * dy + dz * dz {
+                        if dr > 0.0 {
+                            data[second_offset + 3] = -1.0;
+                        } else {
+                            data[first_offset + 3] = -1.0;
+                        }
+                    }
                 }
+                second += 1;
             }
         }
+        first += 1;
     }
-    for index in 0..config.size {
+    let mut index = 0;
+    while index < config.size {
         let offset = usize::try_from(index * 4).unwrap_or_default();
         let radius = data[offset + 3];
-        if radius < 0.0 {
-            continue;
-        }
-        let center_x = data[offset];
-        let center_y = data[offset + 1];
-        let center_z = data[offset + 2];
-        let x_min = ((center_x - radius).floor() as i32).max(x_start);
-        let y_min = ((center_y - radius).floor() as i32).max(y_start);
-        let z_min = ((center_z - radius).floor() as i32).max(z_start);
-        let x_max = ((center_x + radius).floor() as i32).max(x_min);
-        let y_max = ((center_y + radius).floor() as i32).max(y_min);
-        let z_max = ((center_z + radius).floor() as i32).max(z_min);
-        for x in x_min..=x_max {
-            let normalized_x = (f64::from(x) + 0.5 - center_x) / radius;
-            if normalized_x * normalized_x >= 1.0 {
-                continue;
-            }
-            for y in y_min..=y_max {
-                let normalized_y = (f64::from(y) + 0.5 - center_y) / radius;
-                if normalized_x * normalized_x + normalized_y * normalized_y >= 1.0 {
-                    continue;
+        if radius >= 0.0 {
+            let center_x = data[offset];
+            let center_y = data[offset + 1];
+            let center_z = data[offset + 2];
+            let x_min = ((center_x - radius).floor() as i32).max(x_start);
+            let y_min = ((center_y - radius).floor() as i32).max(y_start);
+            let z_min = ((center_z - radius).floor() as i32).max(z_start);
+            let x_max = ((center_x + radius).floor() as i32).max(x_min);
+            let y_max = ((center_y + radius).floor() as i32).max(y_min);
+            let z_max = ((center_z + radius).floor() as i32).max(z_min);
+            let mut x = x_min;
+            loop {
+                let normalized_x = (f64::from(x) + 0.5 - center_x) / radius;
+                if normalized_x * normalized_x < 1.0 {
+                    let mut y = y_min;
+                    loop {
+                        // Depends on y only: checked once per row instead of per block.
+                        if !region.is_outside_build_height(y) {
+                            let normalized_y = (f64::from(y) + 0.5 - center_y) / radius;
+                            if normalized_x * normalized_x + normalized_y * normalized_y < 1.0 {
+                                let mut z = z_min;
+                                loop {
+                                    let normalized_z = (f64::from(z) + 0.5 - center_z) / radius;
+                                    if normalized_x * normalized_x
+                                        + normalized_y * normalized_y
+                                        + normalized_z * normalized_z
+                                        < 1.0
+                                    {
+                                        let bit = x - x_start
+                                            + (y - y_start) * size_xz
+                                            + (z - z_start) * size_xz * size_y;
+                                        // The index aliases neighbouring rows and can pass the
+                                        // initial size (the probed box is one wider than the
+                                        // index assumes); like vanilla's `BitSet`, the set
+                                        // grows instead of refusing those positions.
+                                        let bit = usize::try_from(bit).unwrap_or_default();
+                                        let word = bit / 64;
+                                        if word >= tested.len() {
+                                            tested.resize(word + 1, 0);
+                                        }
+                                        let mask = 1u64 << (bit % 64);
+                                        if tested[word] & mask == 0 {
+                                            tested[word] |= mask;
+                                            let pos = BlockPos::new(x, y, z);
+                                            if region.can_write(pos) {
+                                                let state = region.block(pos);
+                                                if let Some(replacement) =
+                                                    replacement(config, region, random, state, pos)
+                                                {
+                                                    region.set_block_in_section(pos, replacement);
+                                                    placed += 1;
+                                                }
+                                            }
+                                        }
+                                    }
+                                    if z >= z_max {
+                                        break;
+                                    }
+                                    z += 1;
+                                }
+                            }
+                        }
+                        if y >= y_max {
+                            break;
+                        }
+                        y += 1;
+                    }
                 }
-                for z in z_min..=z_max {
-                    let normalized_z = (f64::from(z) + 0.5 - center_z) / radius;
-                    if normalized_x * normalized_x
-                        + normalized_y * normalized_y
-                        + normalized_z * normalized_z
-                        >= 1.0
-                        || region.is_outside_build_height(y)
-                    {
-                        continue;
-                    }
-                    let bit =
-                        x - x_start + (y - y_start) * size_xz + (z - z_start) * size_xz * size_y;
-                    // The index aliases neighbouring rows and can pass the initial size (the
-                    // probed box is one wider than the index assumes); like vanilla's `BitSet`,
-                    // the set grows instead of refusing those positions.
-                    let bit = usize::try_from(bit).unwrap_or_default();
-                    if tested.get(bit).copied().unwrap_or(false) {
-                        continue;
-                    }
-                    if bit >= tested.len() {
-                        tested.resize(bit + 1, false);
-                    }
-                    tested[bit] = true;
-                    let pos = BlockPos::new(x, y, z);
-                    if !region.can_write(pos) {
-                        continue;
-                    }
-                    let state = region.block(pos);
-                    if let Some(replacement) = replacement(config, region, random, state, pos) {
-                        region.set_block_in_section(pos, replacement);
-                        placed += 1;
-                    }
+                if x >= x_max {
+                    break;
                 }
+                x += 1;
             }
         }
+        index += 1;
     }
+    region.restore_ore_scratch(tested, data);
     placed > 0
 }
 
