@@ -577,6 +577,75 @@ mod tests {
     }
 }
 
+/// The source stack at `offset`: its translated canonical bytes and its encoded length.
+fn normal_stack(
+    bytes: &[u8],
+    offset: usize,
+    from: plank_data::GameVersion,
+    to: plank_data::GameVersion,
+) -> Option<(Vec<u8>, usize)> {
+    let mut probe = &bytes[offset..];
+    let before = probe.len();
+    let stack = read_stack_in(from, &mut probe).ok()?;
+    let len = before - probe.len();
+    let canonical = plank_items::translate::optional_stack(stack.as_bytes(), from, to).ok()?;
+    Some((canonical, len))
+}
+
+/// The translated bytes of every remaining stack when they all translate (no locked stack).
+fn all_normal_stacks(
+    bytes: &[u8],
+    offset: usize,
+    remaining: usize,
+    from: plank_data::GameVersion,
+    to: plank_data::GameVersion,
+) -> Option<Vec<Vec<u8>>> {
+    let mut at = offset;
+    let mut out = Vec::with_capacity(remaining);
+    for index in 0..remaining {
+        let (canonical, len) = normal_stack(bytes, at, from, to)?;
+        at += len;
+        out.push(canonical);
+        if index + 1 == remaining && at != bytes.len() {
+            return None;
+        }
+    }
+    (at == bytes.len()).then_some(out)
+}
+
+fn solve_stacks(
+    bytes: &[u8],
+    offset: usize,
+    remaining: usize,
+    from: plank_data::GameVersion,
+    to: plank_data::GameVersion,
+    failed: &mut std::collections::HashSet<(usize, usize)>,
+) -> Option<Vec<Vec<u8>>> {
+    if remaining == 0 {
+        return (offset == bytes.len()).then(Vec::new);
+    }
+    if failed.contains(&(offset, remaining)) || offset >= bytes.len() {
+        return None;
+    }
+    if let Some((canonical, len)) = normal_stack(bytes, offset, from, to)
+        && let Some(mut rest) = solve_stacks(bytes, offset + len, remaining - 1, from, to, failed)
+    {
+        rest.insert(0, canonical);
+        return Some(rest);
+    }
+    // A stack with an unmodelled component cannot be translated: keep its bytes raw and
+    // find the split whose suffix translates. Trying the all-normal suffix first keeps a
+    // wrong split from claiming interior bytes as further raw stacks.
+    for len in 1..=bytes.len() - offset {
+        if let Some(mut rest) = all_normal_stacks(bytes, offset + len, remaining - 1, from, to) {
+            rest.insert(0, bytes[offset..offset + len].to_vec());
+            return Some(rest);
+        }
+    }
+    failed.insert((offset, remaining));
+    None
+}
+
 /// Normalizes a `container_set_content` body from `from` ids to `to` ids when a stack cannot be
 /// decoded (a locked stack component, or any component `plank-items` does not model). Every
 /// stack that translates is rewritten; an untranslatable stack keeps its raw bytes and the
@@ -587,86 +656,20 @@ pub fn normalize_container_set_content(
     from: plank_data::GameVersion,
     to: plank_data::GameVersion,
 ) -> Option<Vec<u8>> {
-    use std::collections::HashSet;
-
     let mut input = body;
     let _container = VarInt::decode(&mut input).ok()?;
     let _state = VarInt::decode(&mut input).ok()?;
     let count = usize::try_from(VarInt::decode(&mut input).ok()?.0).ok()?;
     let prefix_len = body.len() - input.len();
-    let stacks = input;
     let total = count.checked_add(1)?;
-
-    // The source stack at `offset`: its translated canonical bytes and its encoded length.
-    fn normal_stack(
-        bytes: &[u8],
-        offset: usize,
-        from: plank_data::GameVersion,
-        to: plank_data::GameVersion,
-    ) -> Option<(Vec<u8>, usize)> {
-        let mut probe = &bytes[offset..];
-        let before = probe.len();
-        let stack = read_stack_in(from, &mut probe).ok()?;
-        let len = before - probe.len();
-        let canonical = plank_items::translate::optional_stack(stack.as_bytes(), from, to).ok()?;
-        Some((canonical, len))
-    }
-
-    // The translated bytes of every remaining stack when they all translate (no locked stack).
-    fn all_normal(
-        bytes: &[u8],
-        offset: usize,
-        remaining: usize,
-        from: plank_data::GameVersion,
-        to: plank_data::GameVersion,
-    ) -> Option<Vec<Vec<u8>>> {
-        let mut at = offset;
-        let mut out = Vec::with_capacity(remaining);
-        for index in 0..remaining {
-            let (canonical, len) = normal_stack(bytes, at, from, to)?;
-            at += len;
-            out.push(canonical);
-            if index + 1 == remaining && at != bytes.len() {
-                return None;
-            }
-        }
-        (at == bytes.len()).then_some(out)
-    }
-
-    fn solve(
-        bytes: &[u8],
-        offset: usize,
-        remaining: usize,
-        from: plank_data::GameVersion,
-        to: plank_data::GameVersion,
-        failed: &mut HashSet<(usize, usize)>,
-    ) -> Option<Vec<Vec<u8>>> {
-        if remaining == 0 {
-            return (offset == bytes.len()).then(Vec::new);
-        }
-        if failed.contains(&(offset, remaining)) || offset >= bytes.len() {
-            return None;
-        }
-        if let Some((canonical, len)) = normal_stack(bytes, offset, from, to)
-            && let Some(mut rest) = solve(bytes, offset + len, remaining - 1, from, to, failed)
-        {
-            rest.insert(0, canonical);
-            return Some(rest);
-        }
-        // A stack with an unmodelled component cannot be translated: keep its bytes raw and
-        // find the split whose suffix translates. Trying the all-normal suffix first keeps a
-        // wrong split from claiming interior bytes as further raw stacks.
-        for len in 1..=bytes.len() - offset {
-            if let Some(mut rest) = all_normal(bytes, offset + len, remaining - 1, from, to) {
-                rest.insert(0, bytes[offset..offset + len].to_vec());
-                return Some(rest);
-            }
-        }
-        failed.insert((offset, remaining));
-        None
-    }
-
-    let out_stacks = solve(stacks, 0, total, from, to, &mut HashSet::new())?;
+    let out_stacks = solve_stacks(
+        input,
+        0,
+        total,
+        from,
+        to,
+        &mut std::collections::HashSet::new(),
+    )?;
     let mut out = Vec::with_capacity(body.len());
     out.extend_from_slice(&body[..prefix_len]);
     for stack in out_stacks {
@@ -674,7 +677,6 @@ pub fn normalize_container_set_content(
     }
     Some(out)
 }
-
 #[cfg(test)]
 mod normalize_tests {
     use super::*;
