@@ -1,4 +1,4 @@
-//! HAProxy PROXY protocol v1 (text) and v2 (binary), Paper's `proxies.proxy-protocol`.
+//! `HAProxy` PROXY protocol v1 (text) and v2 (binary), Paper's `proxies.proxy-protocol`.
 //!
 //! When enabled, every connection must begin with a header: the server reads it before the
 //! Minecraft handshake and uses the forwarded client address everywhere the socket peer would
@@ -70,6 +70,13 @@ pub(crate) enum Error {
 
 type Result<T> = std::result::Result<T, Error>;
 
+/// Which header form the first bytes announced.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Form {
+    V1,
+    V2,
+}
+
 /// Reads one PROXY header from `reader`.
 ///
 /// Returns the header and any bytes read past it (the beginning of the Minecraft handshake),
@@ -79,29 +86,43 @@ where
     R: AsyncRead + Unpin,
 {
     let mut buf: Vec<u8> = Vec::with_capacity(V2_FIXED_LEN);
+    let mut form = None;
     loop {
-        // A v2 header starts with a 12-byte signature and needs a 13th byte (the
-        // version/command) before the version can be decided, exactly like Netty.
-        if buf.len() >= V2_SIGNATURE.len() + 1 {
-            if buf.starts_with(&V2_SIGNATURE) {
-                if buf.len() >= V2_FIXED_LEN {
-                    let length = usize::from(u16::from_be_bytes([buf[14], buf[15]]));
-                    let total = V2_FIXED_LEN + length;
-                    if buf.len() >= total {
-                        let header = parse(&buf[..total])?;
-                        return Ok((header, buf.split_off(total)));
-                    }
+        // Netty decides the form from the first 12 bytes and rejects anything else right
+        // away, so a direct client (or garbage) is closed instead of waiting for the
+        // login deadline.
+        if form.is_none() && buf.len() >= V2_SIGNATURE.len() {
+            form = Some(if buf.starts_with(&V2_SIGNATURE) {
+                Form::V2
+            } else if buf.starts_with(b"PROXY ") {
+                Form::V1
+            } else {
+                return Err(Error::Malformed("not a PROXY protocol header"));
+            });
+        }
+        match form {
+            Some(Form::V2) if buf.len() >= V2_FIXED_LEN => {
+                let length = usize::from(u16::from_be_bytes([buf[14], buf[15]]));
+                let total = V2_FIXED_LEN + length;
+                if buf.len() >= total {
+                    let header = parse(&buf[..total])?;
+                    return Ok((header, buf.split_off(total)));
                 }
-            } else if let Some(end) = find_crlf(&buf) {
-                let total = end + 2;
-                if total > V1_MAX_LEN {
+            }
+            Some(Form::V1) => {
+                if let Some(end) = find_crlf(&buf) {
+                    let total = end + 2;
+                    if total > V1_MAX_LEN {
+                        return Err(Error::Malformed("v1 header longer than 107 bytes"));
+                    }
+                    let header = parse(&buf[..total])?;
+                    return Ok((header, buf.split_off(total)));
+                }
+                if buf.len() >= V1_MAX_LEN {
                     return Err(Error::Malformed("v1 header longer than 107 bytes"));
                 }
-                let header = parse(&buf[..total])?;
-                return Ok((header, buf.split_off(total)));
-            } else if buf.len() >= V1_MAX_LEN {
-                return Err(Error::Malformed("v1 header longer than 107 bytes"));
             }
+            _ => {}
         }
 
         let mut chunk = [0u8; 256];
@@ -112,8 +133,8 @@ where
             return Err(Error::Closed);
         }
         buf.extend_from_slice(&chunk[..read]);
-        // The length field bounds v2 and V1_MAX_LEN bounds v1, so the buffer cannot grow past
-        // one chunk beyond the largest header.
+        // The v2 length field bounds v2 and V1_MAX_LEN bounds v1, so the buffer cannot grow
+        // past one chunk beyond the largest header.
         if buf.len() > V2_MAX_LEN + chunk.len() {
             return Err(Error::Malformed("header too long"));
         }
@@ -480,6 +501,18 @@ mod tests {
             Header::Forwarded("192.0.2.10:51000".parse().unwrap())
         );
         assert_eq!(rest, b"handshake");
+    }
+
+    #[tokio::test]
+    async fn reader_rejects_a_non_proxy_prefix_without_waiting() {
+        let (mut client, mut server) = tokio::io::duplex(256);
+        client.write_all(b"GET / HTTP/1.1\r\n").await.unwrap();
+        // A deadline far away: the 12-byte prefix alone must be enough to fail closed.
+        let deadline = Instant::now() + std::time::Duration::from_secs(30);
+        assert!(matches!(
+            read(&mut server, deadline).await,
+            Err(Error::Malformed(_))
+        ));
     }
 
     #[tokio::test]
