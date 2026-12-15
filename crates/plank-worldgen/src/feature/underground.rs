@@ -615,8 +615,15 @@ pub(crate) fn mth_cos(value: f64) -> f32 {
     reason = "the index fits in 16 bits; the entry is narrowed to float as in Java"
 )]
 fn table_sin(scaled: i64) -> f32 {
+    /// `Mth.SIN`'s 65,536 entries, built once: entry `i` is `(float) sin(i / 10430.378...)`.
+    static TABLE: std::sync::OnceLock<Box<[f32]>> = std::sync::OnceLock::new();
+    let table = TABLE.get_or_init(|| {
+        (0..65_536i64)
+            .map(|index| (index as f64 / 10_430.378_350_470_453).sin() as f32)
+            .collect()
+    });
     let index = scaled & 65_535;
-    (index as f64 / 10_430.378_350_470_453).sin() as f32
+    table[usize::try_from(index).unwrap_or(0)]
 }
 
 fn place_disk(
@@ -702,6 +709,21 @@ mod tests {
                 assert_eq!(got, expected, "{name} at state {state}");
             }
         }
+    }
+
+    /// The sine table answers like the direct computation, wraps at 65,536 and handles
+    /// negative indices like the mask did.
+    #[test]
+    fn sine_table_matches_the_direct_sine() {
+        for index in [0i64, 1, 16_383, 16_384, 32_767, 65_535] {
+            assert_eq!(
+                table_sin(index),
+                (index as f64 / 10_430.378_350_470_453).sin() as f32
+            );
+            assert_eq!(table_sin(index + 65_536), table_sin(index));
+            assert_eq!(table_sin(index - 65_536), table_sin(index));
+        }
+        assert_eq!(table_sin(-1), table_sin(65_535));
     }
 
     /// A block match ignores the state's properties, as the old index comparison did.
