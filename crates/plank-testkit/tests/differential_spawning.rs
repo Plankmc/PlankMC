@@ -645,6 +645,38 @@ fn trial_spawner_sight_uses_visual_shapes() {
     });
 }
 
+/// The spawn data's equipment table equips the spawned mob: the same loot sequence on both
+/// sides gives the same equipment in the spawn packets.
+#[test]
+#[ignore = "Docker: a throwaway Paper beside an in-process Plank"]
+fn trial_spawner_equipment() {
+    differential("trial_spawner_equipment", &setup(), |lab| {
+        Box::pin(async {
+            preamble(lab).await?;
+            lab.cmd("time set 6000").await?;
+            lab.cmd("gamerule spawn_mobs true").await?;
+            lab.cmd("gamemode survival Alpha").await?;
+            lab.steps("settle", 2).await?;
+            let from = lab.s.records().len();
+            lab.cmd(
+                "setblock 6 -60 0 minecraft:trial_spawner{required_player_range:14,\
+                 normal_config:{spawn_range:3,total_mobs:1.0f,simultaneous_mobs:1.0f,\
+                 total_mobs_added_per_player:0.0f,simultaneous_mobs_added_per_player:0.0f,\
+                 ticks_between_spawn:5,spawn_potentials:[{weight:1,data:{entity:{id:\"minecraft:zombie\"},\
+                 equipment:{loot_table:\"minecraft:equipment/trial_chamber_melee\",slot_drop_chances:0.0f}}}]}}",
+            )
+            .await?;
+            for i in 1..=20 {
+                lab.steps(&format!("equip {i}"), 1).await?;
+            }
+            lab.window("the equipped spawn packets", from, Style::QUIET, &|l| {
+                spawn_shape(l)
+            });
+            Ok(())
+        })
+    });
+}
+
 async fn trial_body<const STRICT: bool>(lab: &mut Lab<'_>) -> Result<()> {
     preamble(lab).await?;
     lab.cmd("time set 6000").await?;

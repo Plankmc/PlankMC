@@ -1315,7 +1315,8 @@ impl ServerState {
             | EntityKind::Projectile(_)
             | EntityKind::AreaEffectCloud(_)
             | EntityKind::Lightning(_)
-            | EntityKind::Fangs(_) => TargetKind::Inert,
+            | EntityKind::Fangs(_)
+            | EntityKind::OminousItemSpawner(_) => TargetKind::Inert,
             // M11a: a mob is a living target.
             EntityKind::Mob(_) => TargetKind::Mob,
             // M11d SK-V: a boat or minecart takes the vehicle damage rules.

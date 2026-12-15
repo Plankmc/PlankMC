@@ -148,6 +148,9 @@ fn decode_record(stored: &Compound, e: &mut JavaRandom) -> Option<Box<Entity>> {
         "minecraft:evoker_fangs" if super::fangs::SIMULATED => {
             return super::fangs::decode(stored, type_id);
         }
+        "minecraft:ominous_item_spawner" => {
+            return super::ominous_item_spawner::decode(stored, type_id);
+        }
         _ => {
             let entity = static_entity::decode(stored)?;
             let mut base = decode_base(stored, type_id, &[])?;
@@ -234,6 +237,7 @@ pub fn encode(entity: &Entity) -> Option<Compound> {
         EntityKind::AreaEffectCloud(cloud) => super::cloud::encode(&mut out, base, cloud),
         EntityKind::Mob(mob) => super::mob::nbt::encode(&mut out, base, mob),
         EntityKind::Fangs(fangs) => fangs.save(&mut out),
+        EntityKind::OminousItemSpawner(spawner) => spawner.save(&mut out),
         EntityKind::Static(_) | EntityKind::Vehicle(_) | EntityKind::Lightning(_) => {}
     }
     if !base.passengers.is_empty() {
