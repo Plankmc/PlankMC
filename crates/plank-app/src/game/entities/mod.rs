@@ -1213,6 +1213,21 @@ impl ServerState {
                         });
                     }
                 }
+                EntityEvent::PlayerKilledEntity {
+                    player,
+                    entity_type,
+                    source,
+                    direct_entity_type,
+                    source_entity_type,
+                    weapon,
+                } => self.player_killed_mob(
+                    player,
+                    &entity_type,
+                    &source,
+                    direct_entity_type.as_deref(),
+                    source_entity_type.as_deref(),
+                    weapon.as_ref(),
+                ),
                 other => self.apply_entity_event(&other),
             }
         }
@@ -1436,6 +1451,7 @@ impl ServerState {
             | EntityEvent::PlayerPush { .. }
             | EntityEvent::PlayerIgnite { .. }
             | EntityEvent::PlayerDied { .. }
+            | EntityEvent::PlayerKilledEntity { .. }
             | EntityEvent::CommandBlock { .. }
             | EntityEvent::PlayerEffect { .. }
             | EntityEvent::Explode(_) => {}
