@@ -1006,8 +1006,17 @@ impl Chunk {
 pub struct BlockWriteBatch {
     min_y: i32,
     height: usize,
-    /// Per section, `container index | state << 12` in write order.
-    sections: Vec<Vec<u32>>,
+    /// Per section, the recorded runs in write order.
+    sections: Vec<Vec<BlockRun>>,
+}
+
+/// One recorded run of writes: `len` blocks at container indices `index`, `index - 256`, ...
+/// (one column, top down), all of `state`.
+#[derive(Debug, Clone, Copy)]
+struct BlockRun {
+    index: u16,
+    len: u8,
+    state: u16,
 }
 
 impl BlockWriteBatch {
@@ -1035,8 +1044,25 @@ impl BlockWriteBatch {
             return false;
         };
         let index = ContainerKind::BlockStates.index(x, offset % 16, z);
-        let packed = u32::try_from(index).unwrap_or_default() | (u32::from(state) << 12);
-        self.sections[offset / 16].push(packed);
+        let index = u16::try_from(index).unwrap_or_default();
+        let runs = &mut self.sections[offset / 16];
+        if let Some(last) = runs.last_mut() {
+            // The previous write of this run is the block above in the same column: a run
+            // continues while it stays inside the section (its index is at least a word).
+            if last.state == state
+                && last.len < 16
+                && last.index >= 256
+                && last.index - 256 == index
+            {
+                last.len += 1;
+                return true;
+            }
+        }
+        runs.push(BlockRun {
+            index,
+            len: 1,
+            state,
+        });
         true
     }
 
@@ -1049,18 +1075,14 @@ impl BlockWriteBatch {
     /// chunk's stale, unsaved and light-origin flags end up exactly as with
     /// [`Chunk::set_block_unmapped`] for every recorded write, in the same order.
     pub fn apply(self, chunk: &mut Chunk) {
-        for (index, writes) in self.sections.into_iter().enumerate() {
-            if writes.is_empty() {
+        for (index, runs) in self.sections.into_iter().enumerate() {
+            if runs.is_empty() {
                 continue;
             }
-            let changed = Arc::make_mut(&mut chunk.sections[index]).set_blocks(
-                writes.into_iter().map(|write| {
-                    (
-                        u16::try_from(write & 0xFFF).unwrap_or_default(),
-                        u16::try_from(write >> 12).unwrap_or_default(),
-                    )
-                }),
-            );
+            let writes = runs.into_iter().flat_map(|run| {
+                (0..u16::from(run.len)).map(move |step| (run.index - 256 * step, run.state))
+            });
+            let changed = Arc::make_mut(&mut chunk.sections[index]).set_blocks(writes);
             if changed {
                 chunk.heightmaps_stale = true;
                 chunk.touched();
