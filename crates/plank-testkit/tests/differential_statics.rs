@@ -291,8 +291,26 @@ fn armor_stand() {
                 .await?;
             lab.steps("settle", 2).await?;
             let from = lab.s.records().len();
+            lab.cmd("item replace entity Alpha weapon.mainhand with minecraft:iron_helmet")
+                .await?;
             interact_at(lab, "put a helmet", &stand, [0.0, 1.7, 0.0]).await?;
+            lab.steps("flush", 5).await?;
+            lab.cmd("item replace entity Alpha weapon.mainhand with minecraft:air")
+                .await?;
             interact_at(lab, "take it back", &stand, [0.0, 1.7, 0.0]).await?;
+            lab.steps("flush", 5).await?;
+            // A sword in the hand: its attribute modifier changes the stand's attributes.
+            lab.cmd("item replace entity Alpha weapon.mainhand with minecraft:diamond_sword")
+                .await?;
+            interact_at(lab, "put a sword", &stand, [0.0, 1.1, 0.0]).await?;
+            lab.steps("flush", 5).await?;
+            lab.cmd("item replace entity Alpha weapon.mainhand with minecraft:air")
+                .await?;
+            interact_at(lab, "take the sword back", &stand, [0.0, 1.1, 0.0]).await?;
+            lab.steps("flush", 5).await?;
+            // An empty hand for the hits below (a sword's would sweep).
+            lab.cmd("item replace entity Alpha weapon.mainhand with minecraft:air")
+                .await?;
             // An operator's data merge changes the pose; viewers get the new value.
             lab.cmd(
                 "data merge entity @e[type=armor_stand,tag=s,limit=1] {Pose:{Head:[10f,20f,30f]}}",

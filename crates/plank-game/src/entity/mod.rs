@@ -273,6 +273,9 @@ pub struct EntityBase {
             plank_items::ItemStack,
         )>,
     >,
+    /// An armor stand's attribute map as the trackers last sent it (not saved): `None` until
+    /// the first detection, which takes the current one.
+    pub last_attributes: Option<crate::attribute::map::AttributeMap>,
 }
 
 impl EntityBase {
@@ -328,6 +331,7 @@ impl EntityBase {
             physics: physics::movement::MoveState::default(),
             last_hit: i64::MIN / 2,
             last_equipment: None,
+            last_attributes: None,
         }
     }
 

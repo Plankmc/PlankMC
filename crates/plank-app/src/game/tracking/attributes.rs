@@ -77,6 +77,20 @@ pub(in crate::game) fn attribute_snapshots(map: &AttributeMap) -> Vec<AttributeS
     pairing(map)
 }
 
+/// The `update_attributes` snapshots of the syncable instances that differ between `last`
+/// and `current`, in registry order: a static entity's equipment modifiers.
+pub(in crate::game) fn changed_snapshots(
+    last: &AttributeMap,
+    current: &AttributeMap,
+) -> Vec<AttributeSnapshot> {
+    current
+        .syncable_instances()
+        .into_iter()
+        .filter(|(name, instance)| last.instance(name) != Some(*instance))
+        .map(|(name, instance)| snapshot(name, instance))
+        .collect()
+}
+
 /// M11a: a mob's attributes to sync, drained: their names (to mark them again when no update
 /// runs) and their snapshots, in registry order.
 pub(in crate::game) fn dirty_attribute_names(

@@ -879,17 +879,24 @@ impl ServerState {
             .filter(|id| store.visibility(*id) == Some(Visibility::Ticking))
             .collect();
         for id in ids {
-            let Some(packet) = self
+            let Some(changes) = self
                 .block_changes
                 .context
                 .entities
                 .get_mut(id)
-                .and_then(static_view::equipment_changes)
+                .map(static_view::equipment_changes)
             else {
                 continue;
             };
-            self.tracking
-                .send_to_entity_viewers(id, &packet, &mut self.players);
+            // Vanilla's order: the dirty attributes, then the equipment.
+            if let Some(packet) = changes.attributes {
+                self.tracking
+                    .send_to_entity_viewers(id, &packet, &mut self.players);
+            }
+            if let Some(packet) = changes.equipment {
+                self.tracking
+                    .send_to_entity_viewers(id, &packet, &mut self.players);
+            }
         }
     }
 

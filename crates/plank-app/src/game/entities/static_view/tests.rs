@@ -512,3 +512,58 @@ fn world_static_entities_visible_and_saved() {
     stored_bytes.sort();
     assert_eq!(saved_bytes, stored_bytes);
 }
+
+/// A stand's equipment change re-syncs the attribute instances its modifiers changed: the
+/// first detection takes the pairing's snapshot, a later one sends the difference.
+#[test]
+fn a_stand_equipment_change_resyncs_attributes() {
+    use plank_game::entity::EntityKind;
+    use plank_game::entity::static_entity::{armor_stand, place};
+    use plank_game::world::BlockWorld;
+    use plank_game::world::memory::MemoryWorld;
+
+    use super::equipment_changes;
+
+    let mut world = MemoryWorld::new();
+    let raw = armor_stand::new_raw(Vec3::new(0.5, -60.0, 0.5), 0.0, None);
+    let id = place::spawn(&mut world, raw).expect("spawned");
+    let first = equipment_changes(world.context().entities.get_mut(id).unwrap());
+    assert!(first.equipment.is_none() && first.attributes.is_none());
+    // Equip a helmet in the stored record, as a click does.
+    {
+        let entity = world.context().entities.get_mut(id).unwrap();
+        let EntityKind::Static(stored) = &mut entity.kind else {
+            panic!("not a static entity")
+        };
+        stored.raw.insert(
+            "equipment",
+            Compound::new().with(
+                "head",
+                Compound::new()
+                    .with("id", "minecraft:iron_helmet")
+                    .with("count", 1_i32),
+            ),
+        );
+    }
+    let changes = equipment_changes(world.context().entities.get_mut(id).unwrap());
+    assert!(changes.equipment.is_some());
+    // The tracker sends the packet id before the body.
+    use plank_protocol::Decode;
+    use plank_protocol::types::VarInt;
+    let bytes = changes.attributes.expect("attributes");
+    let mut input: &[u8] = &bytes;
+    let _id = VarInt::decode(&mut input).unwrap();
+    let attributes = UpdateAttributes::decode(&mut input).unwrap();
+    assert_eq!(attributes.entity_id.0, id);
+    assert!(!attributes.attributes.is_empty());
+    assert!(
+        attributes.attributes.iter().all(|a| a
+            .modifiers
+            .iter()
+            .any(|m| m.id.to_string() == "minecraft:armor.helmet")),
+        "{attributes:?}"
+    );
+    // Nothing changed since: no further packets.
+    let again = equipment_changes(world.context().entities.get_mut(id).unwrap());
+    assert!(again.equipment.is_none() && again.attributes.is_none());
+}
