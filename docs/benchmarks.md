@@ -2377,3 +2377,116 @@ sine, and the property helpers with the allocating forms. The workspace suite pa
 Dropped: none this round - every change in the branch is part of the measured set, so there
 is no separately measured rejection to report. The per-change shares above come from the
 sampling profile; the A/B measured the branch as a whole.
+
+## 2026-12-15 - Cumulative result of the first perf batches
+
+One direct A/B of the whole chunk-generation work so far, with Paper measured in the same
+run: start = `integ/perf` `5f88a89a` (the start of the perf work), now = `perf/cumul`
+`fcce4dad` (the integrated perf tree), Paper 26.3 build 259 on Temurin 25.0.5.1 with
+Aikar's flags and a fixed 6 GiB heap, pregenerating with Chunky 1.5.120.
+
+The start baseline carries the benchmark-only worldlab instrumentation: `5f88a89a`
+predates `dae18567` (first-arrival time and 65x65 square coverage in the chunkgen
+results), so the analysis would have no first-arrival or coverage figures for it. It was
+measured from a temporary branch `perf/cumul-base` = `5f88a89a` + `dae18567` only
+(cherry-picked; it changes `crates/plank-worldlab/src/chunkgen.rs`, the server crates are
+unchanged). The duplicate baseline is the same Plank binary run a second time (A/A).
+
+`integ/perf` has since moved to `1d9be33b` and was merged (fast-forward) into the branch
+after this run; it changes only docs and one testkit test, no production or worldlab code,
+so these numbers describe the merged branch too.
+
+Method: the shared server-level A/B kit, 3 matched blocks, one fresh, isolated 6-vCPU /
+16 GiB cloud VM per block (AMD EPYC 9J14, 3 cores with 2 SMT threads each), the server on
+a 4-logical-CPU budget and the bench client on its own core, the cell and variant order
+rotated per block, no two servers of a block running at once. Fresh normal world per run,
+seed 1234567, structures on, view distance 32, simulation distance 10, spawn protection 0,
+Paper's chunk send/load/generate rate limits off. Cells: `view` is one cold join at radius
+32 (3725 chunks received by every variant) and `bulk` is the 65x65 = 4225-chunk square
+around spawn, each with 1 and 4 generation workers (benchmark-only
+`PLANK_BENCH_GEN_WORKERS` for Plank, `chunk-system.worker-threads` for Paper). Metric: the
+server process's user+system CPU over the measured window per required chunk. Ratios are
+paired inside a block; an entry is the median [min-max] over the 3 blocks and the noise
+band is the largest |duplicate/start - 1| over them.
+
+### CPU per generated chunk
+
+| Cell | Start ms/chunk | Now ms/chunk | Paper ms/chunk | Now / start | Now / Paper | Noise band |
+|---|---:|---:|---:|---:|---:|---:|
+| view r32, 1 worker | 24.80 [24.52-25.36] | 19.39 [19.33-20.24] | 33.12 [33.06-35.97] | 0.788 [0.782-0.798] | 0.584 [0.563-0.587] | 1.0 % |
+| view r32, 4 workers | 38.99 [38.90-39.15] | 28.91 [28.82-29.30] | 43.02 [42.56-44.14] | 0.743 [0.739-0.748] | 0.670 [0.664-0.679] | 0.3 % |
+| bulk r32, 1 worker | 22.38 [22.30-22.71] | 17.31 [17.29-17.62] | 23.68 [23.33-24.68] | 0.775 [0.774-0.776] | 0.731 [0.714-0.741] | 0.1 % |
+| bulk r32, 4 workers | 31.83 [31.76-32.34] | 23.70 [23.56-23.79] | 33.51 [32.84-34.19] | 0.742 [0.736-0.745] | 0.707 [0.696-0.717] | 1.5 % |
+
+All four cells are beyond their noise band with the same direction in every block: 21 %
+less CPU per chunk at view/1 and 26 % at view/4 and bulk/4 (0.788, 0.743, 0.775, 0.742).
+The start tree was already cheaper than Paper (0.740, 0.906, 0.945, 0.950 of Paper's CPU
+per chunk); now is 0.584-0.731 of it, 27-42 % less. The duplicate baseline's own CPU
+ratios are 1.002 [0.995-1.010], 0.999 [0.997-1.003], 0.999 [0.999-1.000] and 0.992
+[0.985-0.997], which are the bands above.
+
+### Wall, peak RSS and first arrival
+
+Wall time in seconds (view: to the last chunk; bulk: the whole run):
+
+| Cell | Start wall | Now wall | Paper wall | Now / start | Now / Paper |
+|---|---:|---:|---:|---:|---:|
+| view r32, 1 worker | 74.2 [73.8-75.5] | 56.7 [56.3-58.7] | 68.0 [67.4-71.7] | 0.768 [0.758-0.777] | 0.827 [0.818-0.841] |
+| view r32, 4 workers | 33.0 [33.0-33.2] | 24.6 [24.5-25.0] | 37.8 [37.4-38.8] | 0.745 [0.744-0.751] | 0.649 [0.642-0.657] |
+| bulk r32, 1 worker | 91.6 [91.3-93.0] | 70.4 [70.3-71.7] | 68.4 [68.3-71.0] | 0.770 [0.769-0.771] | 1.030 [1.010-1.030] |
+| bulk r32, 4 workers | 37.3 [37.0-37.6] | 27.8 [27.5-28.1] | 35.5 [34.9-36.3] | 0.746 [0.743-0.749] | 0.782 [0.774-0.788] |
+
+Wall follows CPU against the start (0.745-0.770). Paper is faster than now in the bulk/1
+wall (68.4 against 70.4 s) while spending more CPU per chunk (23.68 against 17.31 ms), as
+in the baseline section; in the view Paper is slower than now at both worker counts (68.0
+against 56.7 s, 37.8 against 24.6 s).
+
+Peak RSS in MiB:
+
+| Cell | Start RSS | Now RSS | Paper RSS | Now / start | Now / Paper | Noise band |
+|---|---:|---:|---:|---:|---:|---:|
+| view r32, 1 worker | 579 [574-600] | 578 [577-602] | 6,846 [6,800-6,880] | 1.004 [0.999-1.006] | 0.085 [0.084-0.088] | 0.4 % |
+| view r32, 4 workers | 610 [610-633] | 607 [606-629] | 6,786 [6,779-6,787] | 0.994 [0.993-0.996] | 0.089 [0.089-0.093] | 0.2 % |
+| bulk r32, 1 worker | 350 [349-373] | 344 [344-367] | 6,861 [6,831-6,908] | 0.984 [0.984-0.986] | 0.050 [0.050-0.053] | 0.2 % |
+| bulk r32, 4 workers | 508 [499-508] | 503 [502-503] | 6,778 [6,776-6,788] | 0.991 [0.990-1.006] | 0.074 [0.074-0.074] | 1.8 % |
+
+Peak RSS is flat between start and now (0.984-1.004; the view/1 median sits at its 0.4 %
+band edge) and 5-9 % of Paper's, whose figure is mostly its fixed, pre-touched heap.
+
+First chunk arrival, view cells only:
+
+| Cell | Start first s | Now first s | Paper first s | Now / start | Now / Paper | Noise band |
+|---|---:|---:|---:|---:|---:|---:|
+| view r32, 1 worker | 2.11 [2.11-2.18] | 1.67 [1.64-1.68] | 3.19 [3.04-3.46] | 0.773 [0.764-0.797] | 0.526 [0.481-0.538] | 2.0 % |
+| view r32, 4 workers | 1.06 [1.06-1.08] | 0.82 [0.80-0.87] | 2.54 [2.46-2.56] | 0.771 [0.755-0.806] | 0.322 [0.313-0.352] | 5.2 % |
+
+Now delivers the first view chunk 23 % earlier than the start at both worker counts, and
+in 0.526 / 0.322 of Paper's time. Half-arrival follows (0.767 [0.764-0.768] at 1 worker,
+0.746 [0.744-0.750] at 4).
+
+### Bulk coverage and chunk sets
+
+After flush and stop every coordinate of the inclusive 65x65 square was
+`minecraft:full` in all 24 bulk runs (start, duplicate, now and Paper, both worker counts,
+3 blocks): 4225/4225 each, 0 missing, 0 FULL chunks outside the square. Paper's region
+files also hold chunks in `biomes`, `initialize_light`, `structure_starts` and `terrain`,
+all outside the counted square. The view chunk sets are identical across variants in
+every block. The analysis reported no coverage, completeness or result problems.
+
+### What this does not measure
+
+- It is not a profile: it says what a chunk costs, not where the time goes.
+- Only chunk generation: tick time, mobs, redstone, exploration, memory with players and
+  network bandwidth are the `bench/v1-vanilla` scenarios.
+- One client, one connection: one cold join at radius 32, no re-joins and no many-player
+  load.
+- Not a content differential: coverage only checks the stored `full` status; blocks,
+  biomes, heightmaps, light and entities are covered by the worldgen goldens and the
+  Paper differential suites, not here.
+- Not JIT-free: Paper's short windows include interpreter and C2 warm-up; the A/A row is
+  what makes the comparison honest.
+- Not repeatable across VM generations: absolute times move between VMs; only the
+  within-block ratios and the A/A band carry over.
+- The start-to-now delta is the integrated tree's, not one branch's: the candidate
+  includes every perf batch merged into `integ/perf` by `fcce4dad` plus the feature merges
+  that came with it.
