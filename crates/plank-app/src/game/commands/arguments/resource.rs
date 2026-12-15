@@ -446,8 +446,9 @@ impl ArgumentType<CommandSource> for ResourceOrTagKeyArgument {
     }
 
     fn wire(&self) -> Option<ArgumentWire> {
+        // 26.4 folded `minecraft:resource_or_tag_key` into `minecraft:resource_or_tag`.
         Some(ArgumentWire::with_properties(
-            "minecraft:resource_or_tag_key",
+            "minecraft:resource_or_tag",
             encode_identifier(self.registry.as_str()),
         ))
     }
@@ -674,6 +675,19 @@ mod tests {
         assert_eq!(
             super::super::parser_id(&wire.parser),
             super::super::parser_id("minecraft:resource")
+        );
+        let wire = ArgumentType::<CommandSource>::wire(&ResourceOrTagKeyArgument::new(id(
+            "minecraft:worldgen/structure",
+        )))
+        .unwrap();
+        assert_eq!(wire.parser, "minecraft:resource_or_tag");
+        assert_eq!(
+            super::super::parser_id(&wire.parser),
+            super::super::parser_id("minecraft:resource_or_tag")
+        );
+        assert_eq!(
+            wire.properties,
+            encode_identifier("minecraft:worldgen/structure")
         );
         let wire = ArgumentType::<CommandSource>::wire(&DimensionArgument).unwrap();
         assert_eq!(wire.parser, "minecraft:dimension");

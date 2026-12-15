@@ -207,20 +207,6 @@ const KNOWN_LIVING: &[(&str, Known)] = &[
     // ---- food_and_eating
     pin(
         "food_and_eating",
-        "eat update_advancements @Alpha *",
-        Is("minecraft:update_advancements"),
-        Is("<absent>"),
-        ADVANCEMENTS,
-    ),
-    pin(
-        "food_and_eating",
-        "(ticks) eat update_advancements @Alpha *",
-        Is("0"),
-        Is("<absent>"),
-        ADVANCEMENTS,
-    ),
-    pin(
-        "food_and_eating",
         "eat player_position @Alpha (chorus_fruit)",
         OneOf(&["player_position", "player_position | player_position"]),
         OneOf(&["player_position", "player_position | player_position"]),

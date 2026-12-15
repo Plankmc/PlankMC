@@ -91,7 +91,7 @@ fn cell(i: usize, z: f64) -> [f64; 3] {
 fn without_villager_data(l: &str) -> String {
     let mut out = l.to_owned();
     // The zombie villager's data: a profession drawn from its own random.
-    if let Some(i) = out.find(", 20=VillagerData {")
+    if let Some(i) = out.find(", 21=VillagerData {")
         && let Some(j) = out[i..].find(" }")
     {
         out.replace_range(i..i + j + 2, "");

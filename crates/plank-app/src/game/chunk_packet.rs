@@ -98,11 +98,7 @@ fn block_entities(chunk: &Chunk) -> Vec<ChunkBlockEntity> {
                 packed_xz: pos.packed_xz(),
                 y,
                 kind: VarInt(kind),
-                // A block entity's tag is always a compound: an empty one is `0A 00 00`,
-                // never the single TAG_End byte of `Nbt(None)` (the client rejects that).
-                data: Nbt(Some(Tag::Compound(
-                    update_tag(entity.kind, state, &entity.nbt).unwrap_or_default(),
-                ))),
+                data: Nbt(update_tag(entity.kind, state, &entity.nbt).map(Tag::Compound)),
             })
         })
         .collect()
@@ -447,10 +443,7 @@ mod tests {
         assert_eq!(chest.packed_xz, 0xF0); // x 15, z 0
         assert_eq!(chest.y, -64);
         assert_eq!(chest.kind.0, 1);
-        assert_eq!(
-            chest.data,
-            Nbt(Some(Tag::Compound(plank_nbt::Compound::new())))
-        );
+        assert_eq!(chest.data, Nbt(None));
         let sign = &entities[1];
         assert_eq!(sign.packed_xz, 0x39); // x 3, z 9
         assert_eq!(sign.y, 70);
@@ -469,12 +462,12 @@ mod tests {
         let mut bytes = Vec::new();
         packet.chunk.block_entities.encode(&mut bytes).unwrap();
         // VarInt count, then the chest: packed xz, i16 Y (big-endian), VarInt type, and an
-        // empty compound tag (network form: `0A 00`), never a bare TAG_End.
-        assert_eq!(&bytes[..7], &[2, 0xF0, 0xFF, 0xC0, 1, 0x0A, 0x00]);
+        // empty tag as a single TAG_End byte (`Nbt(None)`).
+        assert_eq!(&bytes[..6], &[2, 0xF0, 0xFF, 0xC0, 1, 0x00]);
         // The sign: packed xz, Y 70, type 7, then a nameless compound root.
-        assert_eq!(&bytes[7..12], &[0x39, 0x00, 70, 7, 0x0A]);
-        let (tag, used) = plank_nbt::from_network_bytes(&bytes[11..]).unwrap();
-        assert_eq!(11 + used, bytes.len());
+        assert_eq!(&bytes[6..11], &[0x39, 0x00, 70, 7, 0x0A]);
+        let (tag, used) = plank_nbt::from_network_bytes(&bytes[10..]).unwrap();
+        assert_eq!(10 + used, bytes.len());
         assert_eq!(Nbt(tag), packet.chunk.block_entities[1].data);
 
         let mut empty = Vec::new();
@@ -502,12 +495,7 @@ mod tests {
                 .unwrap();
             chunk.set_block(2, 10, 2, state);
             let entities = encode_chunk(&chunk).unwrap().chunk.block_entities;
-            // The tag is always a compound; it is empty when the block entity has no update.
-            let tag = match &entities[0].data.0 {
-                Some(Tag::Compound(tag)) => tag,
-                other => panic!("{value}: expected a compound, got {other:?}"),
-            };
-            assert_eq!(!tag.is_empty(), expected, "{value}");
+            assert_eq!(entities[0].data.0.is_some(), expected, "{value}");
         }
     }
 

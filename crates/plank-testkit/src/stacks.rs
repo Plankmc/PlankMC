@@ -570,3 +570,81 @@ mod tests {
         assert!(!view.menus.contains_key(&3));
     }
 }
+
+/// Normalizes a `container_set_content` body from `from` ids to `to` ids when a stack cannot be
+/// decoded (a locked stack component, or any component `plank-items` does not model). Every
+/// stack that translates is rewritten; an untranslatable stack keeps its raw bytes and the
+/// search finds the split that lets all the other stacks decode. Returns `None` if no split
+/// works.
+pub fn normalize_container_set_content(
+    body: &[u8],
+    from: plank_data::GameVersion,
+    to: plank_data::GameVersion,
+) -> Option<Vec<u8>> {
+    use std::collections::HashSet;
+
+    let mut input = body;
+    let _container = VarInt::decode(&mut input).ok()?;
+    let _state = VarInt::decode(&mut input).ok()?;
+    let count = usize::try_from(VarInt::decode(&mut input).ok()?.0).ok()?;
+    let prefix_len = body.len() - input.len();
+    let stacks = input;
+    let total = count.checked_add(1)?;
+
+    fn solve(
+        bytes: &[u8],
+        offset: usize,
+        remaining: usize,
+        from: plank_data::GameVersion,
+        to: plank_data::GameVersion,
+        failed: &mut HashSet<(usize, usize)>,
+        out: &mut Vec<Vec<u8>>,
+    ) -> bool {
+        if remaining == 0 {
+            return offset == bytes.len();
+        }
+        if failed.contains(&(offset, remaining)) {
+            return false;
+        }
+        let rest = &bytes[offset..];
+        for len in 1..=rest.len() {
+            if let Ok(canonical) = plank_items::translate::optional_stack(&rest[..len], from, to) {
+                out.push(canonical);
+                if solve(bytes, offset + len, remaining - 1, from, to, failed, out) {
+                    return true;
+                }
+                out.pop();
+            }
+        }
+        // A stack with an unmodelled component cannot be translated: keep its bytes raw and
+        // find the split whose suffix parses.
+        for len in 1..=rest.len() {
+            out.push(rest[..len].to_vec());
+            if solve(bytes, offset + len, remaining - 1, from, to, failed, out) {
+                return true;
+            }
+            out.pop();
+        }
+        failed.insert((offset, remaining));
+        false
+    }
+
+    let mut out_stacks = Vec::with_capacity(total);
+    if !solve(
+        stacks,
+        0,
+        total,
+        from,
+        to,
+        &mut HashSet::new(),
+        &mut out_stacks,
+    ) {
+        return None;
+    }
+    let mut out = Vec::with_capacity(body.len());
+    out.extend_from_slice(&body[..prefix_len]);
+    for stack in out_stacks {
+        out.extend_from_slice(&stack);
+    }
+    Some(out)
+}

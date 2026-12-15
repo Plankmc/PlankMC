@@ -1687,21 +1687,6 @@ const KNOWN_BLOCKS: &[Known] = &[
         ),
         why: "the silverfish spawn reaches the observer before the break's world-event packets",
     },
-    // ---- Status effects (design §5) -----------------------------------------------------------
-    Known {
-        label: "survival stone by hand with Haste V, STOP at 3.0 s @Alpha",
-        paper: Expect::Has("(8, -60, 5) air | ack"),
-        plank: Expect::Lacks("(8, -60, 5) air | ack"),
-        why: "Plank has no status effects: without Haste the STOP at 3.0 s (progress 0.4) is \
-              only acknowledged and the stone breaks as the delayed destroy at 7.5 s",
-    },
-    Known {
-        label: "survival stone by hand with Haste V, STOP at 3.0 s @Bravo",
-        paper: Expect::Has("(8, -60, 5) cleared"),
-        plank: Expect::Lacks("cleared"),
-        why: "as above: an accepted STOP clears the crack overlay for the others, a delayed \
-              destroy does not (as in Paper's own delayed destroy)",
-    },
     // ---- Seeded loot chest drops ---------------------------------------------------------------
     Known {
         label: "creative break a chest with a loot table @Alpha",

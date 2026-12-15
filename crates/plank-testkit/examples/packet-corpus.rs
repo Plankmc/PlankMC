@@ -1293,7 +1293,7 @@ mod corpus {
                         .expect("packed xz"),
                     y: i16::try_from(index / 256).unwrap_or(0) - 64,
                     kind: VarInt(kind),
-                    data: Nbt(Some(plank_nbt::Tag::Compound(plank_nbt::Compound::new()))),
+                    data: Nbt(None),
                 });
             }
         }

@@ -760,6 +760,19 @@ impl TestClient {
                             return Ok((id, canonical_body.to_vec()));
                         }
                         Err(_) => {
+                            // A container holding a locked stack cannot be decoded component by
+                            // component; normalize the stacks that do translate and keep the
+                            // locked bytes raw.
+                            if name == "minecraft:container_set_content"
+                                && let Some(canonical) =
+                                    crate::stacks::normalize_container_set_content(
+                                        &body,
+                                        self.adapter.session(),
+                                        self.adapter.canonical(),
+                                    )
+                            {
+                                return Ok((id, canonical));
+                            }
                             // A packet family outside the modelled set (for example a particle
                             // option Plank does not model) stays in its session bytes for the
                             // trace; tests that inspect it decode it themselves. `name` keeps
