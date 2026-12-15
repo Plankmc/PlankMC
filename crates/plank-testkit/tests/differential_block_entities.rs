@@ -262,7 +262,9 @@ fn relativize(report: &mut Report) {
     else {
         return;
     };
-    report.rows.retain(|(label, _)| label != "anchor: game time");
+    report
+        .rows
+        .retain(|(label, _)| label != "anchor: game time");
     for (_, value) in &mut report.rows {
         for key in ["next_mob_spawns_at: ", "cooldown_ends_at: "] {
             let mut from = 0;

@@ -497,6 +497,96 @@ fn m11b_trial_spawner_spawn_sight_uses_visual_shapes() {
 }
 
 #[test]
+fn m11b_trial_spawner_small_range_stays_next_to_the_spawner() {
+    // spawn_range 1: every drawn position is within one block of the spawner (x and z in
+    // [−1, 1] around its centre, y within one). The pig draws y −1..1 around the spawner;
+    // only the spawner's own level (y 64) has grass below and a free box outside its block,
+    // so the loop retries until a draw succeeds, as on a server.
+    let pig = Compound::new().with("entity", Compound::new().with("id", "minecraft:pig"));
+    let config = small_config()
+        .with("spawn_range", 1)
+        .with("spawn_potentials", potentials(pig));
+    let mut world = world_with(
+        TrialState::WaitingForPlayers,
+        false,
+        Compound::new().with("normal_config", config),
+    );
+    let grass = plank_data::blocks::default_state("minecraft:grass_block").unwrap();
+    for x in -8..=8 {
+        for z in -8..=8 {
+            world.put(BlockPos::new(x, 63, z), grass);
+        }
+    }
+    assert_eq!(tick_at(&mut world, SCAN), TrialState::Active);
+    let mut spawned = None;
+    for time in SCAN + 1..SCAN + 10_000 {
+        tick_at(&mut world, time);
+        if let Some(&id) = mob_ids(&world).first() {
+            spawned = Some(id);
+            break;
+        }
+    }
+    let id = spawned.expect("no spawn in 10000 ticks at spawn_range 1");
+    let pos = world.context_ref().entities.get(id).unwrap().base.pos;
+    assert!((pos.x - 0.5).abs() <= 1.0, "{pos:?}");
+    assert!((pos.z - 0.5).abs() <= 1.0, "{pos:?}");
+    assert!((pos.y - 64.0).abs() <= 1.0, "{pos:?}");
+}
+
+#[test]
+fn m11b_trial_spawner_blocked_position_spawns_nothing() {
+    // The spawn position is inside the stone floor: the box is not free, so the attempt
+    // fails every tick, nothing is tracked and the next spawn time is not moved.
+    let blocked = Compound::new().with(
+        "entity",
+        Compound::new().with("id", "minecraft:zombie").with(
+            "Pos",
+            Tag::List(vec![Tag::Double(2.5), Tag::Double(63.0), Tag::Double(0.5)]),
+        ),
+    );
+    let config = small_config().with("spawn_potentials", potentials(blocked));
+    let mut world = world_with(
+        TrialState::WaitingForPlayers,
+        false,
+        Compound::new().with("normal_config", config),
+    );
+    assert_eq!(tick_at(&mut world, SCAN), TrialState::Active);
+    let first = SCAN + 40;
+    assert_eq!(tick_at(&mut world, first), TrialState::Active);
+    assert!(mob_ids(&world).is_empty());
+    let spawner = saved(&world);
+    assert!(spawner.data.current_mobs.is_empty());
+    assert_eq!(spawner.data.total_mobs_spawned, 0);
+    assert_eq!(spawner.data.next_mob_spawns_at, first);
+    // A later tick retries and fails again.
+    assert_eq!(tick_at(&mut world, first + 1), TrialState::Active);
+    assert!(mob_ids(&world).is_empty());
+    assert_eq!(saved(&world).data.next_mob_spawns_at, first);
+}
+
+#[test]
+fn m11b_trial_spawner_keeps_a_tracked_mob() {
+    // A tracked mob in range is kept: the list keeps its UUID and the next spawn time is
+    // not pushed.
+    let mut world = world_with(
+        TrialState::WaitingForPlayers,
+        false,
+        Compound::new().with("normal_config", small_config()),
+    );
+    assert_eq!(tick_at(&mut world, SCAN), TrialState::Active);
+    let spawn = SCAN + 40;
+    assert_eq!(tick_at(&mut world, spawn), TrialState::Active);
+    let ids = mob_ids(&world);
+    assert_eq!(ids.len(), 1);
+    let uuid = world.context_ref().entities.get(ids[0]).unwrap().base.uuid;
+    assert_eq!(saved(&world).data.current_mobs, vec![uuid]);
+    assert_eq!(tick_at(&mut world, spawn + 1), TrialState::Active);
+    let spawner = saved(&world);
+    assert_eq!(spawner.data.current_mobs, vec![uuid]);
+    assert_eq!(spawner.data.next_mob_spawns_at, spawn + 5);
+}
+
+#[test]
 fn m11b_trial_spawner_untracks_mobs_beyond_47_blocks() {
     let mut world = world_with(
         TrialState::Active,
