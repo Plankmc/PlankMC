@@ -2490,3 +2490,66 @@ every block. The analysis reported no coverage, completeness or result problems.
 - The start-to-now delta is the integrated tree's, not one branch's: the candidate
   includes every perf batch merged into `integ/perf` by `fcce4dad` plus the feature merges
   that came with it.
+
+## 2026-12-15 - Surface rules, second pass
+
+Code under test: `perf/surface2` (from `integ/perf`), the surface rule evaluator of
+`plank-worldgen` and the biome zoom and ore placement it drives. The re-profile in "Chunk
+CPU profile after the first batch" measured `integ/perf` at `6b70c5b0`; the first surface
+pass (`cad752ef`) is an ancestor of that commit, so the re-profile already includes it (it
+does not predate the surface-pass merge) and is the post-first-pass baseline: Surface rules
+8.1-9.0 % of chunk CPU, `evaluate_condition` 7.3-8.2 % self, `block_biome` 2.7 %,
+`do_place_ore` 3.8 %.
+
+### Where the walk spends its time
+
+A test-mode census over four overworld chunks counted condition evaluations per kind (the
+test-mode tree/program cross-check evaluates each rule twice, so the counts are doubled; the
+ranking is what matters): `vertical_gradient` (bedrock floor plus the deepslate band) first,
+then `biome`, `above_preliminary_surface`, `stone_depth`, `block_biome` (one per solid
+block), `water`; `noise_threshold` was rare in these chunks. The folded stacks put
+`block_biome` at 10.6 % inclusive in pregen 1 worker, of which 3.7 points are the zoom's
+per-block corner search and 3.5 the stored-biome reads it resolves; `evaluate_condition` is
+9.0 % inclusive.
+
+### Kept: four changes
+
+| Commit | Change |
+|---|---|
+| `3f349540` | Ore placement precomputes each axis' normalized offset per vein (the x term is already per x), turns the y build-height check into clamped loop bounds and steps the visited-bitset index by the z stride. The visited set, the block order and every random draw are unchanged. |
+| `b5c7f89c` | A material biome condition tests a precomputed set: a direct id compare for one biome, a bitset for several, instead of scanning the id list per block. |
+| `dd374154` | The surface walk memoizes column-invariant condition values per column (stamped entries reused across columns): the stone-depth limit, the `y_above` threshold, the vertical-gradient anchors, the water offset, 2D noise samples and the preliminary surface level. 3D noise, water height, stone-depth counters and gradient draws stay per block; every branch keeps the same arithmetic in the same order. |
+| `8835c2c4` | The biome zoom computes the four picks of a parent cell together, sharing each corner's x and z squared terms (only the y fraction changes within the cell). Every distance keeps `fiddled_distance`'s addition order, and the column tests compare every y against the block zoom. |
+
+No measured candidate was dropped.
+
+### Measurement
+
+The shared server-level A/B kit, 3 blocks, duplicate baseline, no Paper, seed 1234567,
+radius 32, 4-logical-CPU server budget. CPU per chunk in ms, median [min-max] of the
+within-block candidate/base ratio:
+
+| Cell | Base | Candidate | Candidate / base | Noise band |
+|---|---:|---:|---:|---:|
+| view r32, 1 worker | 19.11 | 17.61 | 0.922 [0.914-0.936] | 3.8 % |
+| view r32, 4 workers | 28.75 | 26.86 | 0.933 [0.931-0.935] | 0.2 % |
+| bulk r32, 1 worker | 17.28 | 15.90 | 0.920 [0.919-0.924] | 0.3 % |
+| bulk r32, 4 workers | 23.48 | 21.97 | 0.937 [0.930-0.942] | 0.6 % |
+
+Every cell is beyond its band with the same direction in every block: 6.3-8.0 % less CPU per
+chunk. Wall follows CPU (0.907, 0.932, 0.918, 0.927). Peak RSS is flat in three cells (0.997,
+1.000, 1.001); the view at 1 worker reads 1.010 [1.001-1.012] against a 0.7 % band, the one
+metric outside its band, while the block-to-block spread of one binary there is about 25 MiB
+(4 %), larger than the 4 MiB median difference, and the bulk cells that do the same surface
+and ore work are flat. Chunk sets are identical across variants and every coordinate of the
+65x65 bulk square is `minecraft:full` with no extras.
+
+Exactness: no golden was regenerated.
+- The tree evaluator remains the oracle at every block of the differential chunks (the
+  test-mode assertion in `apply_with`), run by the whole workspace suite.
+- The column zoom is compared to `zoomed_cell` at every y of many columns, with and without
+  the shared row cache.
+- The ore family goldens and the surface/post-carver goldens pass, and the workspace suite
+  passes: 7,370 tests (16 skipped), the worldgen goldens for seeds 0 and 1234567 in all three
+  dimensions included; `clippy --workspace --all-targets -D warnings` and
+  `fmt --all -- --check` are clean.
