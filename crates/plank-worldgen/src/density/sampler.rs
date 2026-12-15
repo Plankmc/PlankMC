@@ -1583,6 +1583,103 @@ impl Sampler {
             Self::Cache { id, input } => cx.volume_cached(*id, input, out, volume),
         }
     }
+
+    /// A conservative y interval (`min..=max`, empty is `i32::MAX..=i32::MIN`) outside which
+    /// this sampler cannot be positive, when read at block y in `range`: exact where the
+    /// value provably is a constant or a branch of a range choice on the Y gradient, and
+    /// `range` otherwise. Used to cut volume samples the material pass can never read.
+    pub(crate) fn positive_y_extent(&self, range: (i32, i32)) -> (i32, i32) {
+        match self {
+            Self::Constant(value) => {
+                if *value > 0.0 {
+                    range
+                } else {
+                    EMPTY_Y
+                }
+            }
+            Self::Cache { input, .. } => input.positive_y_extent(range),
+            Self::Gradient { axis: Axis::Y, .. } => {
+                let positive = gradient_at_y(self, range.0).is_some_and(|value| value > 0.0)
+                    || gradient_at_y(self, range.1).is_some_and(|value| value > 0.0);
+                if positive { range } else { EMPTY_Y }
+            }
+            Self::RangeChoice {
+                input,
+                min,
+                max,
+                inside,
+                outside,
+            } => match split_y_range(input, range, *min, *max) {
+                Some((inside_range, outside_range)) => y_union(
+                    y_intersect(inside.positive_y_extent(inside_range), inside_range),
+                    y_intersect(outside.positive_y_extent(outside_range), outside_range),
+                ),
+                None => y_union(
+                    inside.positive_y_extent(range),
+                    outside.positive_y_extent(range),
+                ),
+            },
+            _ => range,
+        }
+    }
+}
+
+/// An empty y interval.
+const EMPTY_Y: (i32, i32) = (i32::MAX, i32::MIN);
+
+/// The bounding interval of two y intervals.
+fn y_union(left: (i32, i32), right: (i32, i32)) -> (i32, i32) {
+    (left.0.min(right.0), left.1.max(right.1))
+}
+
+/// The intersection of two y intervals.
+fn y_intersect(left: (i32, i32), right: (i32, i32)) -> (i32, i32) {
+    let min = left.0.max(right.0);
+    let max = left.1.min(right.1);
+    if min > max { EMPTY_Y } else { (min, max) }
+}
+
+/// The value of a pure Y gradient (through caches) at block `y`, or `None` when `sampler`
+/// is not one.
+#[allow(
+    clippy::cast_precision_loss,
+    reason = "the Y coordinate is bounded and converted like the sampler's own gradient"
+)]
+fn gradient_at_y(sampler: &Sampler, y: i32) -> Option<f32> {
+    match sampler {
+        Sampler::Gradient {
+            axis: Axis::Y,
+            from,
+            min,
+            max,
+            from_value,
+            factor,
+        } => Some(*from_value + (y.clamp(*min, *max) - from) as f32 * factor),
+        Sampler::Cache { input, .. } => gradient_at_y(input, y),
+        _ => None,
+    }
+}
+
+/// Splits `range` into the y where the Y gradient `input` is inside `[min, max)` and the
+/// rest; the bounding intervals of both sets (they may overlap only if the predicate were
+/// not an interval, which it is). `None` when `input` is not a Y gradient.
+fn split_y_range(
+    input: &Sampler,
+    (range_min, range_max): (i32, i32),
+    min: f32,
+    max: f32,
+) -> Option<((i32, i32), (i32, i32))> {
+    let mut inside = EMPTY_Y;
+    let mut outside = EMPTY_Y;
+    for y in range_min..=range_max {
+        let value = gradient_at_y(input, y)?;
+        if value >= min && value < max {
+            inside = y_union(inside, (y, y));
+        } else {
+            outside = y_union(outside, (y, y));
+        }
+    }
+    Some((inside, outside))
 }
 
 /// `DensitySampler.sampleVolumeNaive`: each position sampled on its own.

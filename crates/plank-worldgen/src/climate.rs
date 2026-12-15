@@ -235,10 +235,12 @@ impl<T> ParameterList<T> {
 
     /// Finds the value with minimum fitness using vanilla's tree order and previous-result cache.
     pub fn find(&self, target: &TargetPoint) -> &T {
-        let previous = LAST_RESULTS.with(|results| results.borrow().get(&self.cache_id).copied());
-        let index = self.index.search(target.parameter_array(), previous);
-        LAST_RESULTS.with(|results| {
-            results.borrow_mut().insert(self.cache_id, index);
+        let index = LAST_RESULTS.with(|results| {
+            let mut results = results.borrow_mut();
+            let previous = results.get(&self.cache_id).copied();
+            let index = self.index.search(target.parameter_array(), previous);
+            results.insert(self.cache_id, index);
+            index
         });
         &self.values[index].1
     }
@@ -383,11 +385,15 @@ impl RTree {
     }
 
     fn search(&self, target: [i64; 7], candidate: Option<usize>) -> usize {
-        let candidate =
-            candidate.map(|index| (index, parameter_distance(&self.leaf_spaces[index], &target)));
-        self.root
-            .search(&target, candidate)
-            .map_or(0, |(index, _)| index)
+        let mut closest = candidate.map(|index| {
+            (
+                index,
+                parameter_distance(&self.leaf_spaces[index], &target, i64::MAX),
+            )
+        });
+        let mut minimum = closest.map_or(i64::MAX, |(_, distance)| distance);
+        self.root.visit(&target, &mut closest, &mut minimum);
+        closest.map_or(0, |(index, _)| index)
     }
 }
 
@@ -432,39 +438,277 @@ impl RTreeNode {
         }
     }
 
-    fn distance(&self, target: &[i64; 7]) -> i64 {
-        parameter_distance(self.parameter_space(), target)
+    fn distance(&self, target: &[i64; 7], limit: i64) -> i64 {
+        parameter_distance(self.parameter_space(), target, limit)
     }
 
-    fn search(&self, target: &[i64; 7], candidate: Option<(usize, i64)>) -> Option<(usize, i64)> {
+    /// Visits this node and its descendants in tree order, keeping the first minimum: a
+    /// candidate stays unless a leaf is strictly closer, so ties keep the previous result.
+    fn visit(&self, target: &[i64; 7], closest: &mut Option<(usize, i64)>, minimum: &mut i64) {
         match self {
-            Self::Leaf { index, .. } => Some((*index, self.distance(target))),
+            Self::Leaf {
+                index,
+                parameter_space,
+            } => {
+                let distance = parameter_distance(parameter_space, target, *minimum);
+                if *minimum > distance {
+                    *minimum = distance;
+                    *closest = Some((*index, distance));
+                }
+            }
             Self::SubTree { children, .. } => {
-                let mut closest = candidate;
-                let mut minimum = candidate.map_or(i64::MAX, |(_, distance)| distance);
                 for child in children {
-                    let child_distance = child.distance(target);
-                    if minimum > child_distance {
-                        let leaf = child.search(target, closest);
-                        if let Some((index, leaf_distance)) = leaf
-                            && minimum > leaf_distance
-                        {
-                            minimum = leaf_distance;
-                            closest = Some((index, leaf_distance));
+                    match child.as_ref() {
+                        // A leaf's bound is its own distance: compute it once, not twice.
+                        Self::Leaf { .. } => child.visit(target, closest, minimum),
+                        subtree @ Self::SubTree { .. } => {
+                            let bound = subtree.distance(target, *minimum);
+                            if *minimum > bound {
+                                subtree.visit(target, closest, minimum);
+                            }
                         }
                     }
                 }
-                closest
             }
         }
     }
 }
 
-fn parameter_distance(parameters: &[Parameter; 7], target: &[i64; 7]) -> i64 {
-    parameters
-        .iter()
-        .zip(target)
-        .map(|(parameter, target)| parameter.distance(*target))
-        .map(|distance| distance * distance)
-        .sum()
+/// Squared interval distance over the seven axes, stopping once the partial sum cannot beat
+/// `limit` (a lower bound of the remaining axes is never negative). Callers only use a value
+/// below `limit` as an exact distance, so the early sum is never mistaken for one.
+fn parameter_distance(parameters: &[Parameter; 7], target: &[i64; 7], limit: i64) -> i64 {
+    let mut sum = 0;
+    for axis in 0..7 {
+        let distance = parameters[axis].distance(target[axis]);
+        sum += distance * distance;
+        if sum >= limit {
+            break;
+        }
+    }
+    sum
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::biome::MultiNoiseBiomeSource;
+    use crate::density::DensityCompiler;
+
+    /// Deterministic xorshift, so a failure reproduces with the same targets.
+    struct Rng(u64);
+
+    impl Rng {
+        fn next(&mut self) -> u64 {
+            self.0 ^= self.0 << 13;
+            self.0 ^= self.0 >> 7;
+            self.0 ^= self.0 << 17;
+            self.0
+        }
+
+        fn below(&mut self, bound: usize) -> usize {
+            let bound = u64::try_from(bound).unwrap_or(u64::MAX);
+            usize::try_from(self.next() % bound).unwrap_or(0)
+        }
+
+        /// A climate coordinate roughly in the sampled range, quantized to 1/10000.
+        fn climate(&mut self) -> f32 {
+            let quantized = i32::try_from(self.next() % 40_001).unwrap_or(0) - 20_000;
+            f32::from(i16::try_from(quantized).unwrap_or(0)) / 10_000.0
+        }
+    }
+
+    /// Leaf indices in the order the search visits them (children in stored order).
+    fn tree_order(node: &RTreeNode, order: &mut Vec<usize>) {
+        match node {
+            RTreeNode::Leaf { index, .. } => order.push(*index),
+            RTreeNode::SubTree { children, .. } => {
+                for child in children {
+                    tree_order(child, order);
+                }
+            }
+        }
+    }
+
+    /// Brute force over every leaf in tree order with vanilla's previous-result rule: the
+    /// candidate stays unless a leaf is strictly closer, so a tie keeps it. Independent of
+    /// the R-tree's bounds and of [`parameter_distance`]: it uses [`ParameterPoint::fitness`].
+    fn exhaustive<T>(
+        values: &[(ParameterPoint, T)],
+        order: &[usize],
+        target: &TargetPoint,
+        candidate: Option<usize>,
+    ) -> usize {
+        let mut best = candidate;
+        let mut minimum = candidate.map_or(i64::MAX, |index| values[index].0.fitness(target));
+        for &index in order {
+            let fitness = values[index].0.fitness(target);
+            if minimum > fitness {
+                minimum = fitness;
+                best = Some(index);
+            }
+        }
+        best.unwrap_or(0)
+    }
+
+    fn check_sequence<T>(
+        values: &[(ParameterPoint, T)],
+        tree: &RTree,
+        targets: &[TargetPoint],
+        label: &str,
+    ) {
+        let mut order = Vec::with_capacity(values.len());
+        tree_order(&tree.root, &mut order);
+        assert_eq!(order.len(), values.len());
+        let mut candidate = None;
+        for (step, target) in targets.iter().enumerate() {
+            let expected = exhaustive(values, &order, target, candidate);
+            let actual = tree.search(target.parameter_array(), candidate);
+            assert_eq!(actual, expected, "{label} step {step} hint {candidate:?}");
+            // Every leaf must also be a valid hint, not only the previous result.
+            for hint in [None, Some(order[step % order.len()])] {
+                let expected = exhaustive(values, &order, target, hint);
+                assert_eq!(
+                    tree.search(target.parameter_array(), hint),
+                    expected,
+                    "{label} step {step} hint {hint:?}"
+                );
+            }
+            candidate = Some(actual);
+        }
+    }
+
+    fn random_targets(rng: &mut Rng, count: usize) -> Vec<TargetPoint> {
+        (0..count)
+            .map(|_| {
+                TargetPoint::from_floats(
+                    rng.climate(),
+                    rng.climate(),
+                    rng.climate(),
+                    rng.climate(),
+                    rng.climate(),
+                    rng.climate(),
+                )
+            })
+            .collect()
+    }
+
+    /// Boundary targets around real parameter points: every axis at an interval endpoint,
+    /// just inside it, or at the interval midpoint, so bounds prune exactly at equality.
+    fn adversarial_targets(
+        rng: &mut Rng,
+        values: &[(ParameterPoint, u32)],
+        count: usize,
+    ) -> Vec<TargetPoint> {
+        let mut targets = Vec::with_capacity(count);
+        while targets.len() < count {
+            let point = values[rng.below(values.len())].0.parameter_space();
+            let mut axes = [0i64; 6];
+            for (axis, value) in axes.iter_mut().enumerate() {
+                let (min, max) = (point[axis].min(), point[axis].max());
+                *value = match rng.next() % 5 {
+                    0 => min,
+                    1 => max,
+                    2 => min - 1,
+                    3 => max + 1,
+                    _ => min + (max - min) / 2,
+                };
+            }
+            targets.push(TargetPoint { values: axes });
+        }
+        targets
+    }
+
+    #[test]
+    fn the_search_matches_the_exhaustive_scan_on_tied_synthetic_lists() {
+        let zero = Parameter::point(0.0);
+        let point = |temperature: f32, offset: f32| {
+            ParameterPoint::new(
+                Parameter::point(temperature),
+                zero,
+                zero,
+                zero,
+                zero,
+                zero,
+                offset,
+            )
+        };
+        // Two identical points tie everywhere; the others tie with them on some targets.
+        let values = vec![
+            (point(0.0, 0.0), 0u32),
+            (point(0.0, 0.0), 1),
+            (point(0.5, 0.0), 2),
+            (point(-0.5, 0.0), 3),
+            (point(0.25, 0.25), 4),
+        ];
+        let list = ParameterList::new(values.clone()).unwrap();
+        let mut rng = Rng(0x9e37_79b9_7f4a_7c15);
+        let mut targets = random_targets(&mut rng, 500);
+        for temperature in [-0.5, -0.25, 0.0, 0.25, 0.5] {
+            targets.push(TargetPoint::from_floats(
+                temperature,
+                0.0,
+                0.0,
+                0.0,
+                0.0,
+                0.0,
+            ));
+        }
+        check_sequence(&values, &list.index, &targets, "synthetic");
+    }
+
+    #[test]
+    fn the_search_matches_the_exhaustive_scan_on_every_biome_source() {
+        plank_mojang::testing::install_templates().expect("official server jar");
+        let mut rng = Rng(0x1234_5678_9abc_def0);
+        for preset in ["minecraft:overworld", "minecraft:nether"] {
+            let source = MultiNoiseBiomeSource::from_preset(preset).unwrap();
+            let values = source.parameters().values();
+            let mut targets = random_targets(&mut rng, 1_000);
+            targets.extend(adversarial_targets(&mut rng, values, 300));
+            check_sequence(values, &source.parameters().index, &targets, preset);
+        }
+    }
+
+    /// The climate the real routers produce, including the world presets that reuse the
+    /// overworld biome source (large biomes and amplified), through the public sampler.
+    #[test]
+    fn the_search_matches_the_exhaustive_scan_on_router_climate() {
+        plank_mojang::testing::install_templates().expect("official server jar");
+        let mut rng = Rng(0xdead_beef_cafe_f00d);
+        for (settings, preset) in [
+            ("minecraft:overworld", "minecraft:overworld"),
+            ("minecraft:large_biomes", "minecraft:overworld"),
+            ("minecraft:amplified", "minecraft:overworld"),
+            ("minecraft:nether", "minecraft:nether"),
+        ] {
+            let source = MultiNoiseBiomeSource::from_preset(preset).unwrap();
+            let compiled = DensityCompiler::new(1_234_567)
+                .compile_settings(settings)
+                .unwrap();
+            let router = compiled.router();
+            let mut targets = Vec::new();
+            for (chunk_x, chunk_z) in [(0, 0), (-1, -1), (17, -42)] {
+                for x in 0..4 {
+                    for quart_y in (-16..80).step_by(7) {
+                        for z in 0..4 {
+                            if let Some(target) =
+                                router.climate_target(chunk_x * 4 + x, quart_y, chunk_z * 4 + z)
+                            {
+                                targets.push(target);
+                            }
+                        }
+                    }
+                }
+            }
+            // Sample a bounded share of the grid so the exhaustive scan stays cheap.
+            targets.retain(|_| rng.next().is_multiple_of(8));
+            check_sequence(
+                source.parameters().values(),
+                &source.parameters().index,
+                &targets,
+                settings,
+            );
+        }
+    }
 }

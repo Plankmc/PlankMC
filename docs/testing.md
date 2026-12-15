@@ -1593,8 +1593,7 @@ groups of the Docker test binary (`g0`–`g6`, the 44 modules of the profile; se
 
 ## Release checklist
 
-Before tagging a release, on a machine with Docker (a cloud machine in this repository's
-workflow):
+Before tagging a release, on a machine with Docker:
 
 1. `cargo fmt --all -- --check`
 2. `cargo clippy --workspace --all-targets -- -D warnings`
