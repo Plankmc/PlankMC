@@ -269,19 +269,21 @@ impl Section {
         changed
     }
 
-    fn adjust_counts(&mut self, flags: u8, delta: i32) {
+    fn adjust_counts(&mut self, flags: u8, delta: i16) {
         apply_count_delta(&mut self.non_air, &mut self.fluids, flags, delta);
     }
 }
 
 /// Applies `delta` to the section counts for a state with `flags`: non-air states count in
 /// `non_air`, fluids also in `fluids`.
-fn apply_count_delta(non_air: &mut u16, fluids: &mut u16, flags: u8, delta: i32) {
+fn apply_count_delta(non_air: &mut u16, fluids: &mut u16, flags: u8, delta: i16) {
     if flags & NOT_AIR == 0 {
         return;
     }
+    // Same answer as the old `u16::try_from(i32::from(count) + delta).unwrap_or_default()`
+    // (a count out of range becomes 0) without the i32 round trip.
     let apply = |count: &mut u16| {
-        *count = u16::try_from(i32::from(*count) + delta).unwrap_or_default();
+        *count = count.checked_add_signed(delta).unwrap_or_default();
     };
     apply(non_air);
     if flags & FLUID != 0 {
@@ -525,16 +527,19 @@ impl Chunk {
     }
 
     /// Section Y of the lowest section.
+    #[inline]
     pub fn min_section_y(&self) -> i32 {
         self.min_section_y
     }
 
     /// Lowest block Y.
+    #[inline]
     pub fn min_y(&self) -> i32 {
         self.min_section_y * 16
     }
 
     /// Total height in blocks.
+    #[inline]
     pub fn height(&self) -> usize {
         self.sections.len() * 16
     }
@@ -543,6 +548,7 @@ impl Chunk {
     ///
     /// In a debug level ([`Chunk::set_debug_blocks`]) the state is the debug world's own,
     /// whatever the sections hold, as vanilla's `LevelChunk.getBlockState` does there.
+    #[inline]
     pub fn block(&self, x: usize, y: i32, z: usize) -> u16 {
         if x >= 16 || z >= 16 {
             return 0;
@@ -552,9 +558,10 @@ impl Chunk {
             let local_z = i32::try_from(z).unwrap_or(0);
             return debug_blocks(self.pos.x * 16 + local_x, y, self.pos.z * 16 + local_z);
         }
-        self.section_at(y).map_or(0, |(section, local_y)| {
-            self.sections[section].block(x, local_y, z)
-        })
+        let Some(offset) = self.block_offset(y) else {
+            return 0;
+        };
+        self.sections[offset >> 4].block(x, offset & 15, z)
     }
 
     /// Sets a block at local x/z (0–15) and absolute y. Ignored outside the chunk.
@@ -621,9 +628,11 @@ impl Chunk {
         }
         let sections = &self.sections;
         let column = (x, index * 16 + local_y, z);
+        // One flag lookup for all four FINAL kinds (each used to repeat it).
+        let flags = block_flags(state);
         for kind in HeightmapKind::FINAL {
             if let Some(storage) = self.heightmaps.get_mut(kind) {
-                heightmap::update(storage, kind, sections, column, state);
+                heightmap::update(storage, kind, sections, column, flags);
             }
         }
         true
@@ -675,11 +684,23 @@ impl Chunk {
         Some(write)
     }
 
+    /// The block offset of absolute `y` within the chunk (section 0 starts at `min_y`), if it
+    /// is inside the build height.
+    #[inline]
+    fn block_offset(&self, y: i32) -> Option<usize> {
+        // i64: `y` can come from disk (block-entity positions are read leniently, R17), and
+        // the difference must not overflow for any i32 pair.
+        let offset = i64::from(y) - i64::from(self.min_y());
+        if offset < 0 || offset >= i64::try_from(self.height()).unwrap_or(i64::MAX) {
+            return None;
+        }
+        usize::try_from(offset).ok()
+    }
+
+    #[inline]
     fn section_at(&self, y: i32) -> Option<(usize, usize)> {
-        // `y` can come from disk (block-entity positions are read leniently, R17), so the
-        // subtraction must not overflow for any i32.
-        let offset = usize::try_from(y.checked_sub(self.min_y())?).ok()?;
-        (offset < self.height()).then_some((offset / 16, offset % 16))
+        self.block_offset(y)
+            .map(|offset| (offset >> 4, offset & 15))
     }
 
     /// Records a content change: unsaved, and the light no longer is what was loaded.
@@ -1043,9 +1064,17 @@ impl BlockWriteBatch {
         else {
             return false;
         };
-        let index = ContainerKind::BlockStates.index(x, offset % 16, z);
+        self.record_at(x, offset, z, state)
+    }
+
+    /// [`BlockWriteBatch::record`] for a position already known to be inside the chunk:
+    /// `offset` is the block offset above `min_y` (0..height). The terrain fill walks the
+    /// chunk volume, so it knows every position is in range and skips the checks.
+    pub fn record_at(&mut self, x: usize, offset: usize, z: usize, state: u16) -> bool {
+        debug_assert!(x < 16 && z < 16 && offset < self.height);
+        let index = ContainerKind::BlockStates.index(x, offset & 15, z);
         let index = u16::try_from(index).unwrap_or_default();
-        let runs = &mut self.sections[offset / 16];
+        let runs = &mut self.sections[offset >> 4];
         if let Some(last) = runs.last_mut() {
             // The previous write of this run is the block above in the same column: a run
             // continues while it stays inside the section (its index is at least a word).
@@ -1346,6 +1375,31 @@ mod tests {
             assert_eq!(a.non_air_count(), b.non_air_count());
             assert_eq!(a.fluid_count(), b.fluid_count());
         }
+    }
+
+    #[test]
+    fn record_at_matches_record_inside_the_chunk() {
+        let dimension = overworld();
+        let mut by_record_chunk = Chunk::empty(ChunkPos::new(-1, 2), dimension, 0);
+        let mut by_offset_chunk = by_record_chunk.clone();
+        let mut by_record = BlockWriteBatch::new(&by_record_chunk);
+        let mut by_offset = BlockWriteBatch::new(&by_offset_chunk);
+        for offset in 0..by_record_chunk.height() {
+            let y = by_record_chunk.min_y() + i32::try_from(offset).unwrap();
+            for x in [0usize, 3, 15] {
+                for z in [0usize, 7, 15] {
+                    let state = u16::try_from((offset * 7 + x + z) % 30).unwrap();
+                    assert_eq!(
+                        by_record.record(x, y, z, state),
+                        by_offset.record_at(x, offset, z, state),
+                        "offset {offset} x {x} z {z}"
+                    );
+                }
+            }
+        }
+        by_record.apply(&mut by_record_chunk);
+        by_offset.apply(&mut by_offset_chunk);
+        assert_eq!(by_record_chunk.sections(), by_offset_chunk.sections());
     }
 
     #[test]
