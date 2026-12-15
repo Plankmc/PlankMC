@@ -842,6 +842,8 @@ impl ExplorationMaps for MapSeam<'_> {
         let Some(entry) = maps.get_mut(id) else {
             return false;
         };
+        // `MapItem.applyNewSavedData` sets the id on the stack.
+        stack.set(ComponentType::MAP_ID, ComponentValue::Int(id));
         paint_biome_preview(
             &mut entry.data,
             &mut entry.runtime,
