@@ -1479,7 +1479,9 @@ async fn food_script(server: &TickServer) -> Result<Report> {
     l.pump(1.0).await?;
     l.case("eat:cake_slice", &m, &both)?;
     let m = l.marks();
-    eat(&mut l, 2, 2.8).await?;
+    // The golden apple's regeneration expires 100 ticks after it was eaten, inside this
+    // stretch: wait past it on both servers instead of at its boundary.
+    eat(&mut l, 2, 4.0).await?;
     l.case("eat:honey_bottle", &m, &both)?;
 
     // A release after 10 ticks: nothing consumed.

@@ -436,8 +436,13 @@ async fn curse_body(lab: &mut Lab<'_>) -> Result<()> {
         "effect give Alpha minecraft:resistance infinite 4 true",
     ])
     .await?;
-    lab.cmd("summon minecraft:elder_guardian 6.5 -60 0.5 {Tags:[\"m\"],PersistenceRequired:1b}")
-        .await?;
+    lab.summon(
+        "elder guardian",
+        "elder_guardian",
+        [6.5, -60.0, 0.5],
+        "{Tags:[\"m\"],PersistenceRequired:1b}",
+    )
+    .await?;
     let from = lab.s.records().len();
     // The curse falls when `tickCount + id` is a multiple of 1200. Run in 100-tick blocks
     // until the curse reaches the client, so a delayed packet is still recorded.
