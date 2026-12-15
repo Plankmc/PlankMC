@@ -470,6 +470,44 @@ mod tests {
     }
 
     #[test]
+    fn v26_4_login_packets_match_the_captured_bytes() {
+        use v26_4::{KeyRequest, KeyResponse};
+
+        let hex = |text: &str| -> Vec<u8> {
+            (0..text.len())
+                .step_by(2)
+                .map(|i| u8::from_str_radix(&text[i..i + 2], 16).unwrap())
+                .collect()
+        };
+
+        // Paper 26.4 build 67, online mode: salt, server id, X25519 SPKI, auth flag.
+        let request = hex(
+            "53661b07393cdbcb067365727665722c302a300506032b656e032100c09c905901296835\
+             9f120ae852a42123859e005f159a233193482a82bb1c732501",
+        );
+        let decoded: KeyRequest = decode_exact(&request).unwrap();
+        assert_eq!(decoded.salt, 6_009_520_470_611_516_363);
+        assert_eq!(decoded.server_id.0, "server");
+        assert!(decoded.should_authenticate);
+        let mut reencoded = Vec::new();
+        decoded.encode(&mut reencoded).unwrap();
+        assert_eq!(reencoded, request);
+
+        // The client's answer: its SPKI, then the 32-byte integrity digest.
+        let response = hex(
+            "2c302a300506032b656e032100132c442be010fbd57e72603328aa76e71fccc1503aae219\
+             327d14d9c9993f4727fc3278e4d4abd0edab6db44a35566003089848a4fae26995870391c\
+             bca431de",
+        );
+        let decoded: KeyResponse = decode_exact(&response).unwrap();
+        assert_eq!(decoded.signature[0], 0x7f);
+        assert_eq!(decoded.signature[31], 0xde);
+        let mut reencoded = Vec::new();
+        decoded.encode(&mut reencoded).unwrap();
+        assert_eq!(reencoded, response);
+    }
+
+    #[test]
     fn v26_4_login_finished_carries_the_options_byte() {
         use v26_4::{LoginFinished, Options};
 

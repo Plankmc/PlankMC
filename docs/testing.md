@@ -35,9 +35,17 @@ moving to a newer build is a deliberate step with every 26.4 suite re-run. The 2
 (Paper build 259, the compose defaults) are unchanged.
 
 The 26.4 test client speaks protocol 778 with 26.4's login exchange (key, setup compression,
-apply options) and 26.4 packet ids. Until the 26.4 login flow lands on the server side
-(MV-A), the Plank-side 26.4 tests are `#[ignore]`d with that reason; the reference-side tests
-against vanilla 26.4 and Paper 26.4 run now.
+apply options) and 26.4 packet ids. Its reference-side tests are
+`differential_26_4::{paper_26_4_reference_join, paper_26_4_online_key_exchange_is_accepted,
+vanilla_26_4_reference_join}` in the Docker binary: Paper 26.4 build 67 joins offline and
+accepts the key exchange in online mode (the session check then fails because the sandbox
+cannot reach Mojang), and vanilla 26.4 joins offline from the cached official jar. Until the
+26.4 login flow lands on the server side (MV-A4 part 2), the Plank-side test
+`plank_e2e::client_26_4_joins_plank` is `#[ignore]`d with that reason.
+
+The Paper 26.4 reference uses its own compose project, container, volume and port
+(`ensure_paper_26_4`), so it can run beside the 26.3 reference. The vanilla test needs the
+cached jar: `cargo xtask extract-templates --version 26.4` (or `PLANK_VANILLA_JAR`).
 
 ## Differential tests
 

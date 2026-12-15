@@ -48,6 +48,19 @@ fn vanilla_view_10() -> BTreeSet<(i32, i32)> {
 }
 
 #[test]
+#[ignore = "needs the server-side 26.4 login (MV-A4 part 2)"]
+fn client_26_4_joins_plank() {
+    let server = start_plank(Some(256)).unwrap();
+    let trace = runtime()
+        .block_on(TestClient::join_26_4(server.local_addr(), "Plank264", 1))
+        .unwrap();
+    assert_eq!(trace.version, plank_data::GameVersion::V26_4);
+    assert!(trace.uuid.is_some());
+    assert!(trace.chunks >= 1);
+    server.shutdown();
+}
+
+#[test]
 fn player_joins_flat_world_and_receives_chunks() {
     let expected_view = vanilla_view_10();
     assert_eq!(expected_view.len(), 473);

@@ -1876,7 +1876,9 @@ impl Session {
             sequence: 0,
             arrivals,
         };
-        let play_login = ids::play::clientbound::LOGIN;
+        let play_login = version_ids::table(session.client.version.name(), "play", "clientbound")
+            .and_then(|table| table.id_of("minecraft:login"))
+            .context("the session version has no play login packet")?;
         let logged_in = session
             .pump_until(LOGIN_TIMEOUT, &mut |t| {
                 t.first(State::Play, play_login).is_some()
