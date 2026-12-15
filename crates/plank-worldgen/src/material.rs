@@ -35,6 +35,102 @@ pub enum MaterialRule {
     OreVein(OreVeinRule),
 }
 
+/// One step of a [`MaterialProgram`].
+#[derive(Debug, Clone, Copy)]
+enum Operation {
+    /// Evaluates the condition; on false jumps past its child subtree.
+    Condition { condition: usize, else_pc: usize },
+    /// Returns the block state.
+    Block(u16),
+    /// Returns a badlands band of the current height.
+    Bandlands,
+    /// Evaluates ore vein `vein` (index into the program's veins); falls through when it
+    /// does not apply.
+    OreVein(usize),
+}
+
+/// The rule tree flattened into a linear program: a sequence is its children in a row, and a
+/// condition's false branch jumps past its child, so evaluation is one loop over a slice
+/// instead of a recursive walk of the tree. The steps visit exactly the rules the tree does,
+/// in the same order, so conditions see the same state and draw the same randoms.
+#[derive(Debug)]
+struct MaterialProgram {
+    ops: Vec<Operation>,
+    conditions: Vec<Arc<MaterialCondition>>,
+    /// The distinct ore vein rules, in first-seen order.
+    veins: Vec<OreVeinRule>,
+    /// The tree rule address of each vein and its slot in `veins`, so a repeated rule is
+    /// sampled once.
+    vein_slots: Vec<(usize, usize)>,
+}
+
+impl MaterialProgram {
+    /// Flattens `rule` into a program.
+    fn compile(rule: &MaterialRule) -> Self {
+        let mut program = Self {
+            ops: Vec::new(),
+            conditions: Vec::new(),
+            veins: Vec::new(),
+            vein_slots: Vec::new(),
+        };
+        program.push(rule);
+        program
+    }
+
+    fn push(&mut self, rule: &MaterialRule) {
+        match rule {
+            MaterialRule::Block(state) => self.ops.push(Operation::Block(*state)),
+            MaterialRule::Sequence(rules) => {
+                for rule in rules {
+                    self.push(rule);
+                }
+            }
+            MaterialRule::Condition(condition, rule) => {
+                let index = self.conditions.len();
+                self.conditions.push(Arc::clone(condition));
+                let at = self.ops.len();
+                self.ops.push(Operation::Condition {
+                    condition: index,
+                    else_pc: 0,
+                });
+                self.push(rule);
+                let else_pc = self.ops.len();
+                self.ops[at] = Operation::Condition {
+                    condition: index,
+                    else_pc,
+                };
+            }
+            MaterialRule::Bandlands => self.ops.push(Operation::Bandlands),
+            MaterialRule::OreVein(vein) => {
+                let key = std::ptr::from_ref(vein) as usize;
+                let slot = if let Some((_, slot)) = self
+                    .vein_slots
+                    .iter()
+                    .find(|(existing, _)| *existing == key)
+                {
+                    *slot
+                } else {
+                    let slot = self.veins.len();
+                    self.veins.push(vein.clone());
+                    self.vein_slots.push((key, slot));
+                    slot
+                };
+                self.ops.push(Operation::OreVein(slot));
+            }
+        }
+    }
+
+    /// The slot of `vein` when it is part of the program (the test reference evaluator).
+    #[cfg(test)]
+    fn slot_of(&self, vein: &OreVeinRule) -> Option<usize> {
+        let key = std::ptr::from_ref(vein) as usize;
+        self.vein_slots
+            .iter()
+            .find(|(existing, _)| *existing == key)
+            .map(|(_, slot)| *slot)
+    }
+}
+
 /// A compiled material condition.
 #[derive(Debug)]
 pub enum MaterialCondition {
@@ -178,6 +274,7 @@ impl std::error::Error for SurfaceError {}
 /// rules are compiled. Other positions are sampled on their own through the noise chunk.
 struct MaterialSamples<'c, 'a> {
     noise: &'c ChunkNoise<'a>,
+    program: &'c MaterialProgram,
     surface_volume: DensityVolume,
     surface: RefCell<Option<Vec<f32>>>,
     ore_volume: DensityVolume,
@@ -186,8 +283,6 @@ struct MaterialSamples<'c, 'a> {
 
 /// The prefilled densities of one ore vein rule.
 struct OreVeinSamples {
-    /// The rule's address, the key the evaluator finds its samples by.
-    key: usize,
     /// Density over the pass's volume.
     density: Vec<f32>,
     /// Richness over [`Self::richness_volume`].
@@ -248,27 +343,22 @@ fn positive_y_extent(volume: &DensityVolume, density: &[f32]) -> (i32, i32) {
 trait RuleSamples {
     /// `getMinSurfaceLevel` of column `(x, z)`.
     fn min_surface_level(&self, x: i32, z: i32, surface_depth: i32) -> i32;
-    /// An ore vein density (or its richness) at `pos`.
-    fn ore(&self, rule: &OreVeinRule, richness: bool, pos: DensityPos) -> Option<f32>;
-    /// Whether an ore vein rule cannot apply at block `y`, so its random draws are not
+    /// The density (or richness) of ore vein `vein` at `pos`.
+    fn ore(&self, vein: usize, richness: bool, pos: DensityPos) -> Option<f32>;
+    /// Whether ore vein `vein` cannot apply at block `y`, so its random draws are not
     /// reached (the density test would return first).
-    fn ore_cannot_apply(&self, rule: &OreVeinRule, y: i32) -> bool;
+    fn ore_cannot_apply(&self, vein: usize, y: i32) -> bool;
     /// One named density function at `pos`.
     fn point(&self, name: &str, pos: DensityPos) -> Option<f32>;
 }
 
 impl<'c, 'a> MaterialSamples<'c, 'a> {
-    /// The samples of a pass over `volume`; ore vein rules are prefilled in rule order.
-    fn new(noise: &'c ChunkNoise<'a>, rule: &MaterialRule, volume: DensityVolume) -> Self {
-        let mut veins = Vec::new();
-        collect_ore_veins(rule, &mut veins);
+    /// The samples of a pass over `volume`; the program's ore vein rules are prefilled in
+    /// slot order.
+    fn new(noise: &'c ChunkNoise<'a>, program: &'c MaterialProgram, volume: DensityVolume) -> Self {
         let router = noise.settings().router();
-        let mut ores: Vec<OreVeinSamples> = Vec::new();
-        for vein in veins {
-            let key = std::ptr::from_ref(vein) as usize;
-            if ores.iter().any(|ore| ore.key == key) {
-                continue;
-            }
+        let mut ores: Vec<OreVeinSamples> = Vec::with_capacity(program.veins.len());
+        for vein in &program.veins {
             let sampler = |name: &str| router.density_sampler(name);
             let density = sampler(&vein.density)
                 .map_or_else(Vec::new, |sampler| noise.sample_volume(sampler, &volume));
@@ -289,7 +379,6 @@ impl<'c, 'a> MaterialSamples<'c, 'a> {
                 noise.sample_volume(sampler, &richness_volume)
             });
             ores.push(OreVeinSamples {
-                key,
                 density,
                 richness,
                 richness_volume,
@@ -298,6 +387,7 @@ impl<'c, 'a> MaterialSamples<'c, 'a> {
         }
         Self {
             noise,
+            program,
             surface_volume: DensityVolume::new(
                 [volume.size_x(), 1, volume.size_z()],
                 [volume.min_x(), 0, volume.min_z()],
@@ -331,11 +421,10 @@ impl RuleSamples for MaterialSamples<'_, '_> {
         preliminary.floor() as i32 + surface_depth - 8
     }
 
-    /// An ore vein density (or its richness) at `pos`: the prefilled value inside the pass's
-    /// volume, else a single sample.
-    fn ore(&self, rule: &OreVeinRule, richness: bool, pos: DensityPos) -> Option<f32> {
-        let key = std::ptr::from_ref(rule) as usize;
-        if let Some(ore) = self.ores.iter().find(|ore| ore.key == key) {
+    /// The density (or richness) of ore vein `vein` at `pos`: the prefilled value inside the
+    /// pass's volume, else a single sample.
+    fn ore(&self, vein: usize, richness: bool, pos: DensityPos) -> Option<f32> {
+        if let Some(ore) = self.ores.get(vein) {
             let volume = if richness {
                 &ore.richness_volume
             } else {
@@ -352,6 +441,7 @@ impl RuleSamples for MaterialSamples<'_, '_> {
                 }
             }
         }
+        let rule = &self.program.veins[vein];
         let name = if richness {
             &rule.richness
         } else {
@@ -360,15 +450,13 @@ impl RuleSamples for MaterialSamples<'_, '_> {
         self.point(name, pos)
     }
 
-    fn ore_cannot_apply(&self, rule: &OreVeinRule, y: i32) -> bool {
+    fn ore_cannot_apply(&self, vein: usize, y: i32) -> bool {
         #[cfg(test)]
         if ORE_EXTENT_OFF.with(std::cell::Cell::get) {
             return false;
         }
-        let key = std::ptr::from_ref(rule) as usize;
         self.ores
-            .iter()
-            .find(|ore| ore.key == key)
+            .get(vein)
             .is_some_and(|ore| ore.cannot_apply(&self.ore_volume, y))
     }
 
@@ -435,20 +523,6 @@ impl ColumnBiomes {
     }
 }
 
-/// The ore vein rules of a rule tree in compile order.
-fn collect_ore_veins<'r>(rule: &'r MaterialRule, veins: &mut Vec<&'r OreVeinRule>) {
-    match rule {
-        MaterialRule::Sequence(rules) => {
-            for rule in rules {
-                collect_ore_veins(rule, veins);
-            }
-        }
-        MaterialRule::Condition(_, rule) => collect_ore_veins(rule, veins),
-        MaterialRule::OreVein(vein) => veins.push(vein),
-        MaterialRule::Block(_) | MaterialRule::Bandlands => {}
-    }
-}
-
 /// The section-aligned top of a chunk's highest non-empty section (vanilla's
 /// `getHighestFilledSectionIndex`), one below the chunk when all sections are empty.
 fn highest_filled_y(chunk: &Chunk) -> i32 {
@@ -464,6 +538,10 @@ fn highest_filled_y(chunk: &Chunk) -> i32 {
 #[derive(Debug, Clone)]
 pub struct SurfaceGenerator<'a> {
     settings: &'a CompiledNoiseSettings,
+    program: Arc<MaterialProgram>,
+    /// The tree the program was compiled from, for the test that compares the two
+    /// evaluators.
+    #[cfg(test)]
     rule: Arc<MaterialRule>,
     noises: HashMap<String, Arc<NoiseStack>>,
     positional: PositionalRandomFactory,
@@ -690,6 +768,7 @@ impl<'a> SurfaceGenerator<'a> {
         let rule = compiler
             .compile_rule(rule_id)
             .map_err(|cause| SurfaceError(cause.to_string()))?;
+        let program = Arc::new(MaterialProgram::compile(&rule));
         let density_compiler = DensityCompiler::new(seed);
         let mut noise_ids = HashSet::from([
             "minecraft:surface".to_owned(),
@@ -733,6 +812,8 @@ impl<'a> SurfaceGenerator<'a> {
 
         Ok(Self {
             settings,
+            program,
+            #[cfg(test)]
             rule,
             noises,
             positional,
@@ -787,7 +868,7 @@ impl<'a> SurfaceGenerator<'a> {
             ],
             [full.min_x(), full.min_y(), full.min_z()],
         );
-        let samples = MaterialSamples::new(noise, &self.rule, narrowed);
+        let samples = MaterialSamples::new(noise, &self.program, narrowed);
 
         let mut zoom_cache = ZoomCache::new();
         for x in 0..16 {
@@ -871,7 +952,13 @@ impl<'a> SurfaceGenerator<'a> {
                         gradient_z,
                         biome: self.block_biome(chunk, &mut zoom, &mut biomes, y),
                     };
-                    if let Some(state) = self.evaluate_rule(&self.rule, &context) {
+                    #[cfg(test)]
+                    assert_eq!(
+                        self.evaluate_tree(&self.rule, &context),
+                        self.evaluate_program(&context),
+                        "tree and program disagree at {world_x} {y} {world_z}"
+                    );
+                    if let Some(state) = self.evaluate_program(&context) {
                         chunk.set_block_unmapped(x, y, z, state);
                         // Surface fluids (swamp water) settle once the chunk is complete.
                         if blocks::has_fluid(state) {
@@ -920,7 +1007,7 @@ impl<'a> SurfaceGenerator<'a> {
         let world_z = chunk.pos().z * 16 + i32::try_from(z).unwrap_or(0);
         let samples = MaterialSamples::new(
             noise,
-            &self.rule,
+            &self.program,
             DensityVolume::new([1, 1, 1], [world_x, y, world_z]),
         );
         let surface_depth = self.surface_depth(world_x, world_z);
@@ -951,7 +1038,7 @@ impl<'a> SurfaceGenerator<'a> {
                 y,
             ),
         };
-        self.evaluate_rule(&self.rule, &context)
+        self.evaluate_program(&context)
     }
 
     #[allow(
@@ -1130,18 +1217,50 @@ impl<'a> SurfaceGenerator<'a> {
         }
     }
 
-    fn evaluate_rule(&self, rule: &MaterialRule, context: &MaterialContext<'_>) -> Option<u16> {
+    /// Runs the flattened rule program: the first returning step wins.
+    fn evaluate_program(&self, context: &MaterialContext<'_>) -> Option<u16> {
+        let program = &*self.program;
+        let mut pc = 0;
+        loop {
+            match *program.ops.get(pc)? {
+                Operation::Condition { condition, else_pc } => {
+                    if self.evaluate_condition(&program.conditions[condition], context) {
+                        pc += 1;
+                    } else {
+                        pc = else_pc;
+                    }
+                }
+                Operation::Block(state) => return Some(state),
+                Operation::Bandlands => return Some(self.band(context.x, context.y, context.z)),
+                Operation::OreVein(vein) => {
+                    if let Some(state) = self.evaluate_ore_vein(vein, &program.veins[vein], context)
+                    {
+                        return Some(state);
+                    }
+                    pc += 1;
+                }
+            }
+        }
+    }
+
+    /// The recursive tree evaluator, kept to check the flattened program against it.
+    #[cfg(test)]
+    fn evaluate_tree(&self, rule: &MaterialRule, context: &MaterialContext<'_>) -> Option<u16> {
         match rule {
             MaterialRule::Block(state) => Some(*state),
             MaterialRule::Sequence(rules) => rules
                 .iter()
-                .find_map(|rule| self.evaluate_rule(rule, context)),
+                .find_map(|rule| self.evaluate_tree(rule, context)),
             MaterialRule::Condition(condition, rule) => self
                 .evaluate_condition(condition, context)
-                .then(|| self.evaluate_rule(rule, context))
+                .then(|| self.evaluate_tree(rule, context))
                 .flatten(),
             MaterialRule::Bandlands => Some(self.band(context.x, context.y, context.z)),
-            MaterialRule::OreVein(rule) => self.evaluate_ore_vein(rule, context),
+            MaterialRule::OreVein(rule) => self.evaluate_ore_vein(
+                self.program.slot_of(rule).expect("vein in program"),
+                rule,
+                context,
+            ),
         }
     }
 
@@ -1244,12 +1363,17 @@ impl<'a> SurfaceGenerator<'a> {
         }
     }
 
-    fn evaluate_ore_vein(&self, rule: &OreVeinRule, context: &MaterialContext<'_>) -> Option<u16> {
-        if context.samples.ore_cannot_apply(rule, context.y) {
+    fn evaluate_ore_vein(
+        &self,
+        vein: usize,
+        rule: &OreVeinRule,
+        context: &MaterialContext<'_>,
+    ) -> Option<u16> {
+        if context.samples.ore_cannot_apply(vein, context.y) {
             return None;
         }
         let pos = DensityPos::new(context.x, context.y, context.z);
-        let density = context.samples.ore(rule, false, pos)?;
+        let density = context.samples.ore(vein, false, pos)?;
         if density <= 0.0 {
             return None;
         }
@@ -1259,7 +1383,7 @@ impl<'a> SurfaceGenerator<'a> {
         if random.next_float() > density {
             return None;
         }
-        let richness = context.samples.ore(rule, true, pos)?;
+        let richness = context.samples.ore(vein, true, pos)?;
         if random.next_float() < richness && context.samples.point(&rule.filler_gap, pos)? < 0.0 {
             Some(if random.next_float() < rule.raw_ore_chance {
                 rule.raw_ore_block
@@ -1671,7 +1795,8 @@ mod ore_extent_tests {
                 let rule = MaterialCompiler::new(seed)
                     .compile_rule(settings_id)
                     .unwrap();
-                let samples = MaterialSamples::new(&noise, &rule, volume);
+                let program = Arc::new(MaterialProgram::compile(&rule));
+                let samples = MaterialSamples::new(&noise, &program, volume);
                 for ore in &samples.ores {
                     for y in volume.min_y()..=volume.max_y() {
                         let mut row_positive = false;
