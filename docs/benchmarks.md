@@ -1721,3 +1721,60 @@ chunk sets are identical across the three variants in every block.
   makes the comparison honest.
 - Not repeatable across VM generations: absolute times move between VMs; only the within-block
   ratios and the A/A band carry over.
+
+## 2026-12-15 Section write path
+
+Code under test: `perf/sections` at `4d8874bc` (base `integ/perf` at `6f1ef1e1`), seed
+1234567, structures on, fresh normal worlds. Machine: a 6-vCPU cloud VM, one job at a
+time, the server on a 4-logical-CPU budget with the bench client on its own core.
+
+Method: the shared A/B kit, Plank against Plank (no Paper cell), baseline and a duplicate
+baseline (the same binary rerun) against the candidate, 3 matched blocks on separate fresh
+VMs, the variant and cell order rotated per block. The four cells are start-up
+pregeneration of radius 32 and a cold client join at view distance 32, each at 1 and 4
+generation workers. The noise band of a metric and cell is the largest
+`|duplicate/baseline - 1|` over the blocks; CPU is the server process's user plus system
+time over the measured interval per chunk. The profile of the 2026-12-15 section above is
+what motivated the changes: block writes into sections were the largest stage (24-27 %),
+with `BitStorage::locate`, `u32::is_power_of_two`, `Section::set_block`, `PalettedContainer`
+get/set and the palette scans as the hot leaves, and the terrain fill (`build_terrain_chunk`
+calling `Section::set_block` once per block) the largest writer.
+
+What changed (one commit per change, all kept):
+
+| Commit | Change |
+|---|---|
+| `15fb5e84` | `BitStorage` stores one layout hint (`slot_shift`, one byte) at construction; `locate` no longer loads a per-word table or calls `is_power_of_two` per access, and the value mask is a shift of the width. |
+| `c46a8fe2` | `PalettedContainer::set` locates once for the read and the write (`BitStorage::Slot`/`get_at`/`set_at`); `Section::set_block` looks up each state's flags once for counts and random ticks; `Chunk::set_block_unmapped`/`store_block` skip their duplicate read when the section is not shared. |
+| `b71f6868` | The terrain fill records its writes in a `BlockWriteBatch` and applies them per section: each section's palette and packed storage are built in one pass on a flat buffer and packed once, replaying the per-block palette state machine exactly (same palette order, bits, words, counts and random-tick list). |
+| `ca22acb7` | The batch records runs (one column's consecutive writes of a state) instead of single writes, 25x less staging memory. |
+| `4d8874bc` | The bit-storage layout hint stays one byte so `BitStorage` keeps its old size (see the dropped result below). |
+
+Results, paired ratios within a block, median [min-max] over 3 blocks:
+
+| Cell | Baseline CPU ms/chunk | Candidate CPU ms/chunk | cand/base CPU | Noise band CPU |
+|---|---:|---:|---:|---:|
+| view r32, 1 worker | 25.00 | 23.81 | 0.945 [0.945-0.954] | 0.7 % |
+| view r32, 4 workers | 39.29 | 37.15 | 0.950 [0.943-0.952] | 0.4 % |
+| pregen r32, 1 worker | 22.82 | 21.68 | 0.951 [0.948-0.956] | 0.4 % |
+| pregen r32, 4 workers | 31.72 | 29.95 | 0.944 [0.936-0.949] | 0.4 % |
+
+Every cell improves by 4.4-5.6 % less CPU per chunk, in the same direction in every block,
+beyond its noise band; wall time follows (0.941-0.951), chunk sets are identical across
+variants, and the bulk squares are complete (4,225/4,225 full chunks). Peak RSS is within
+noise in every cell (1.001, 1.002, 1.001 and 0.999 against bands of 0.5, 0.4, 0.2 and 0.5 %).
+
+Kept and dropped:
+- Kept: the candidate above; one A/B measured the whole set, and the four cells agree.
+- Dropped: the first bit-storage layout (two extra fields, `per_word` and `mask`, 16 bytes
+  per storage). Its A/B had the same CPU win (0.947-0.954 cand/base) but peak RSS rose
+  1.0-1.4 % against bands of 0.2-0.5 % in every cell; hundreds of thousands of storages are
+  live in a running server, so the fields were reduced to the one-byte hint and the next
+  A/B showed RSS within noise.
+
+Exactness: a unit test replays random and structured write sequences through the per-block
+and the batched path and compares the block container (palette order, bits per entry and
+packed words), the counts and the random-tick list order; a chunk test compares
+`BlockWriteBatch` against `set_block_unmapped` including the chunk flags. The workspace
+suite passes (7,322 tests; the worldgen goldens for seeds 0 and 1234567 in all three
+dimensions included), as does `clippy --workspace --all-targets -D warnings`.
