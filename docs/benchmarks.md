@@ -2013,3 +2013,52 @@ reverted on the branch; no zoom change is kept.
 What is left: climate noise sampling is now a larger share of the biome fill than the
 search, and sharing it between neighbouring chunks was not attempted; the search keeps its
 tree shape and hint.
+
+## 2026-12-15 - Features and structures
+
+Decoration and structure work after the chunk CPU sampling profile above (rank 6: features
+6.5-10.8 % of chunk CPU, structure starts/references 2.9-3.9 %). Code under test:
+`perf/features`, branching from `integ/perf` at `8ff19cc8`, release build. The profile's
+folded stacks put ore placement at 12.4 % of CPU in pregen-1-worker (10.9 % inside
+`do_place_ore`, 3.2 % in its rule matching, 1.4 % in `Mth.sin`) and the start cache lookups
+at 1.2-2.0 %; the changes below remove repeated work there, never a random draw or a write.
+
+Kept, one commit each:
+
+| Commit | Change |
+|---|---|
+| `e2ee36f6` | Ore rule tags are resolved once into a block-index bitset (`RuleTest::Tag`) instead of a registry lookup, string hash and linear id scan per tested block; `RuleTest::Block` keeps its target's index. |
+| `02c06f63` | Ore placement reuses a visited-position bitset and vein data buffer from the `FeatureLevel` instead of allocating two vectors per ore, runs plain bounded loops instead of inclusive-range iterators, and checks the build height once per row. |
+| `c38c10fe` | `StartCache::starts` clones only the inner start `Arc` on a cache hit (the outer cell `Arc` stays in the map), halving the reference-count traffic of the hundreds of lookups per chunk's `References`. |
+| `049c35ce` | `Block::with_property` / `Block::property_of` compute a state's property answer from its packed indices without the temporary `Vec`s tree decoration allocated per placed leaf and trunk block. |
+| `a5ef3c8a` | `possible_biomes_around` reads a single-valued biome palette once per section instead of 64 times and fills one set for the nine chunks instead of building and merging nine. |
+| `828b70eb` | `Mth.sin`'s 65,536-entry table is built once and indexed, instead of evaluating libm `sin` on every ore vein index. |
+| `a9f2954e` | `PlacedFeature::place_checked` reuses its depth-first stack and output vector from the `FeatureLevel`, and `FeatureLevel::biome` keeps the last (position, biome): the Biome modifier asks for the same origin once per placed feature of a chunk. |
+
+Measurement with the shared A/B kit (`--dup rerun --blocks 3 --no-paper`, 3 matched blocks,
+one fresh 6-vCPU VM per block, 4-logical-CPU server budget, seed 1234567, structures on,
+fresh world): `cand / base` CPU per chunk, median [min-max] over the blocks.
+
+| Cell | Base ms/chunk | Candidate ms/chunk | Candidate / base | Noise band |
+|---|---:|---:|---:|---:|
+| view r32, 1 worker | 20.94 | 20.22 | 0.965 [0.946-0.974] | 2.1 % |
+| view r32, 4 workers | 33.28 | 32.28 | 0.970 [0.968-0.976] | 0.1 % |
+| bulk r32, 1 worker | 19.33 | 18.42 | 0.951 [0.951-0.956] | 0.5 % |
+| bulk r32, 4 workers | 27.15 | 26.11 | 0.961 [0.960-0.969] | 0.2 % |
+
+Every cell wins in the same direction in every block and beyond its noise band (3.0-4.9 %
+less CPU per chunk); wall time follows (0.951-0.968) and peak RSS stays within noise
+(ratios 0.997-1.003 against bands of 0.3-0.5 %). The view chunk sets are identical across
+variants and the bulk square is fully covered (4225/4225 `minecraft:full`, no extras) in
+every block. The duplicate baseline's own ratios are 0.997-1.001.
+
+Exactness: the official-jar decoration goldens (blocks, heightmaps, post-processing, ticks,
+block entities), the structure decoration and entity goldens and the whole `plank-worldgen`
+suite pass (305 tests); new unit tests compare the tag bitset with `registry_tag` for every
+block state, the block rule with the old index comparison, the sine table with the direct
+sine, and the property helpers with the allocating forms. The workspace suite passes
+(7,359 tests, 16 skipped) and no golden was regenerated.
+
+Dropped: none this round - every change in the branch is part of the measured set, so there
+is no separately measured rejection to report. The per-change shares above come from the
+sampling profile; the A/B measured the branch as a whole.
