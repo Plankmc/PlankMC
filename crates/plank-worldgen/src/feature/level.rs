@@ -140,6 +140,12 @@ pub struct FeatureLevel<'a> {
     /// data, so each ore feature allocates nothing.
     ore_tested: Vec<u64>,
     ore_data: Vec<f64>,
+    /// Reused scratch of placed-feature placement: the depth-first stack and its output.
+    placement_stack: Vec<(BlockPos, usize)>,
+    placement_produced: Vec<BlockPos>,
+    /// Last biome query: the position and its zoomed biome. Placement asks for the same
+    /// origin once per placed feature of a chunk.
+    last_biome: std::cell::Cell<Option<(BlockPos, u32)>>,
 }
 
 /// The context of a generation region: a new world's generation facts (easy, game time 0,
@@ -226,6 +232,9 @@ impl<'a> FeatureLevel<'a> {
             facts: plank_ports::GenerationFacts::default(),
             ore_tested: Vec::new(),
             ore_data: Vec::new(),
+            placement_stack: Vec::new(),
+            placement_produced: Vec::new(),
+            last_biome: std::cell::Cell::new(None),
         }
     }
 
@@ -242,6 +251,25 @@ impl<'a> FeatureLevel<'a> {
     pub(crate) fn restore_ore_scratch(&mut self, tested: Vec<u64>, data: Vec<f64>) {
         self.ore_tested = tested;
         self.ore_data = data;
+    }
+
+    /// Takes the placed-feature scratch buffers ([`FeatureLevel::restore_placement_scratch`]
+    /// puts them back): the depth-first stack and its output.
+    pub(crate) fn take_placement_scratch(&mut self) -> (Vec<(BlockPos, usize)>, Vec<BlockPos>) {
+        (
+            std::mem::take(&mut self.placement_stack),
+            std::mem::take(&mut self.placement_produced),
+        )
+    }
+
+    /// Puts the placed-feature scratch buffers back.
+    pub(crate) fn restore_placement_scratch(
+        &mut self,
+        stack: Vec<(BlockPos, usize)>,
+        produced: Vec<BlockPos>,
+    ) {
+        self.placement_stack = stack;
+        self.placement_produced = produced;
     }
 
     /// Reads `facts` as the live level's difficulty, clocks and moon (a new world's by
@@ -630,10 +658,19 @@ impl<'a> FeatureLevel<'a> {
         }
     }
 
-    /// `getBiome(pos)`: the zoomed biome at a block position.
+    /// `getBiome(pos)`: the zoomed biome at a block position. The last answer is kept: the
+    /// same origin is asked once per placed feature of a chunk, and decoration never changes
+    /// a biome.
     pub fn biome(&self, pos: BlockPos) -> u32 {
+        if let Some((cached, biome)) = self.last_biome.get()
+            && cached == pos
+        {
+            return biome;
+        }
         let (x, y, z) = zoomed_cell(self.zoom_seed, pos.x, pos.y, pos.z);
-        self.noise_biome(x, y, z)
+        let biome = self.noise_biome(x, y, z);
+        self.last_biome.set(Some((pos, biome)));
+        biome
     }
 
     /// The block entity at `pos`, mutable.
