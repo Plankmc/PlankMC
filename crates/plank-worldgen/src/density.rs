@@ -869,6 +869,100 @@ struct AquiferGrid {
     candidates: [usize; 12],
 }
 
+/// One of the twelve cells around an anchor, with the parts of its squared distance to the
+/// current block that do not depend on Y.
+#[derive(Debug, Clone, Copy)]
+struct AnchorCell {
+    cell: usize,
+    location_y: i32,
+    distance_xz: i32,
+}
+
+/// The 2×3×2 cells around one anchor for one block column. The anchor only changes every 12
+/// blocks in Y (and 16 in X/Z), and the fill walks a column top-down, so a block usually
+/// reuses its predecessor's descriptors: the search then evaluates one Y term per cell
+/// instead of reloading locations and rebuilding the X/Z terms.
+#[derive(Debug)]
+struct AnchorCandidates {
+    anchor: (i32, i32, i32),
+    x: i32,
+    z: i32,
+    cells: [AnchorCell; 12],
+}
+
+impl AnchorCandidates {
+    const NONE: Self = Self {
+        anchor: (i32::MIN, i32::MIN, i32::MIN),
+        x: i32::MIN,
+        z: i32::MIN,
+        cells: [AnchorCell {
+            cell: 0,
+            location_y: 0,
+            distance_xz: 0,
+        }; 12],
+    };
+
+    /// Rebuilds the descriptors when `anchor` or the block column changed.
+    fn update(&mut self, grid: &AquiferGrid, anchor: (i32, i32, i32), x: i32, z: i32) {
+        if self.anchor == anchor && self.x == x && self.z == z {
+            return;
+        }
+        self.anchor = anchor;
+        self.x = x;
+        self.z = z;
+        let base = grid.index((anchor.0, anchor.1 - 1, anchor.2));
+        for (slot, &offset) in self.cells.iter_mut().zip(&grid.candidates) {
+            let cell = base + offset;
+            let location = grid.cells[cell].location;
+            let dx = location.x - x;
+            let dz = location.z - z;
+            *slot = AnchorCell {
+                cell,
+                location_y: location.y,
+                distance_xz: dx * dx + dz * dz,
+            };
+        }
+    }
+
+    /// The two nearest cells of block Y `y`, as `(distance², cell)`. Ties keep the later
+    /// candidate first, like the four-slot walk they replace.
+    fn nearest_two(&self, y: i32) -> ((i32, usize), (i32, usize)) {
+        let mut first = (i32::MAX, 0);
+        let mut second = (i32::MAX, 0);
+        for candidate in &self.cells {
+            let dy = candidate.location_y - y;
+            let distance = candidate.distance_xz + dy * dy;
+            if distance <= first.0 {
+                second = first;
+                first = (distance, candidate.cell);
+            } else if distance <= second.0 {
+                second = (distance, candidate.cell);
+            }
+        }
+        (first, second)
+    }
+
+    /// The third and fourth nearest cells of block Y `y`, given the two nearest.
+    fn next_two(&self, y: i32, first: usize, second: usize) -> ((i32, usize), (i32, usize)) {
+        let mut third = (i32::MAX, 0);
+        let mut fourth = (i32::MAX, 0);
+        for candidate in &self.cells {
+            if candidate.cell == first || candidate.cell == second {
+                continue;
+            }
+            let dy = candidate.location_y - y;
+            let distance = candidate.distance_xz + dy * dy;
+            if distance <= third.0 {
+                fourth = third;
+                third = (distance, candidate.cell);
+            } else if distance <= fourth.0 {
+                fourth = (distance, candidate.cell);
+            }
+        }
+        (third, fourth)
+    }
+}
+
 impl AquiferGrid {
     #[allow(
         clippy::cast_sign_loss,
@@ -953,6 +1047,8 @@ pub(crate) struct NoiseAquifer<'a> {
     sea_level: i32,
     skip_sampling_above_y: i32,
     grid: AquiferGrid,
+    /// The candidate descriptors of the last searched anchor and column.
+    search: AnchorCandidates,
     surfaces: FxHashMap<(i32, i32), i32>,
 }
 
@@ -1006,6 +1102,7 @@ impl<'a> NoiseAquifer<'a> {
             sea_level,
             skip_sampling_above_y: volume.max_y(),
             grid: AquiferGrid::new(&factory, volume),
+            search: AnchorCandidates::NONE,
             surfaces: FxHashMap::default(),
         };
         let surface_max = aquifer.max_surface_level(
@@ -1127,77 +1224,66 @@ impl<'a> NoiseAquifer<'a> {
             (pos.y + 1).div_euclid(12),
             (pos.z - 5).div_euclid(16),
         );
-        // The 2×3×2 cells around an anchor are fixed; only the distances to `pos` change per
-        // block, so the search walks precomputed offsets instead of rebuilding coordinates.
-        let base = self.grid.index((anchor.0, anchor.1 - 1, anchor.2));
-        let mut nearest = [(i32::MAX, 0); 4];
-        for &offset in &self.grid.candidates {
-            let cell = base + offset;
-            let location = self.grid.cells[cell].location;
-            let dx = location.x - pos.x;
-            let dy = location.y - pos.y;
-            let dz = location.z - pos.z;
-            let distance = dx * dx + dy * dy + dz * dz;
-            if distance <= nearest[0].0 {
-                nearest[3] = nearest[2];
-                nearest[2] = nearest[1];
-                nearest[1] = nearest[0];
-                nearest[0] = (distance, cell);
-            } else if distance <= nearest[1].0 {
-                nearest[3] = nearest[2];
-                nearest[2] = nearest[1];
-                nearest[1] = (distance, cell);
-            } else if distance <= nearest[2].0 {
-                nearest[3] = nearest[2];
-                nearest[2] = (distance, cell);
-            } else if distance <= nearest[3].0 {
-                nearest[3] = (distance, cell);
-            }
-        }
+        // The 2×3×2 cells around an anchor are fixed; only the distance to `pos` changes per
+        // block, and the Y part of it is all that is left once the anchor is known.
+        self.search.update(&self.grid, anchor, pos.x, pos.z);
+        // The two nearest usually decide the block: unless they are within 25 squared blocks
+        // the similarity is non-positive and no pressure test runs, so ranking two slots is
+        // enough. The third and fourth are ranked in a second pass only when they can matter.
+        let (first, second) = self.search.nearest_two(pos.y);
 
-        let flowing = flowing_update_similarity();
-        let first = self.status(cx, nearest[0].1);
-        let similarity_12 = similarity(nearest[0].0, nearest[1].0);
-        let fluid = first.at(pos.y);
-        if similarity_12 <= 0.0 {
-            let schedule = similarity_12 >= flowing && first != self.status(cx, nearest[1].1);
+        let flowing = FLOWING_UPDATE_SIMILARITY;
+        let first_status = self.status(cx, first.1);
+        let fluid = first_status.at(pos.y);
+        // `similarity(a, b) <= 0` is exactly `b - a >= 25`, and `>= flowing` exactly
+        // `b - a <= 44`: at both bounds the f64 value is exactly what the comparison needs
+        // (0 at 25, the same expression as flowing at 44) and every other integer gap is at
+        // least 0.04 away, far beyond rounding. The common path stays in integers.
+        let gap_12 = second.0 - first.0;
+        if gap_12 >= 25 {
+            let schedule = gap_12 <= 44 && first_status != self.status(cx, second.1);
             return (Some(fluid), schedule);
         }
         if fluid == Fluid::Default && self.global_fluid(pos.y - 1).at(pos.y - 1) == Fluid::Lava {
             return (Some(fluid), true);
         }
 
-        let second = self.status(cx, nearest[1].1);
+        let similarity_12 = similarity(first.0, second.0);
+        let (third, fourth) = self.search.next_two(pos.y, first.1, second.1);
+
+        let second_status = self.status(cx, second.1);
         let mut barrier_noise = None;
-        let pressure_12 = self.pressure(cx, pos, first, second, &mut barrier_noise);
+        let pressure_12 = self.pressure(cx, pos, first_status, second_status, &mut barrier_noise);
         if f64::from(density) + similarity_12 * pressure_12 > 0.0 {
             return (None, false);
         }
 
-        let third = self.status(cx, nearest[2].1);
-        let similarity_13 = similarity(nearest[0].0, nearest[2].0);
+        let third_status = self.status(cx, third.1);
+        let similarity_13 = similarity(first.0, third.0);
         if similarity_13 > 0.0 {
-            let pressure_13 = self.pressure(cx, pos, first, third, &mut barrier_noise);
+            let pressure_13 =
+                self.pressure(cx, pos, first_status, third_status, &mut barrier_noise);
             if f64::from(density) + similarity_12 * similarity_13 * pressure_13 > 0.0 {
                 return (None, false);
             }
         }
-        let similarity_23 = similarity(nearest[1].0, nearest[2].0);
+        let similarity_23 = similarity(second.0, third.0);
         if similarity_23 > 0.0 {
-            let pressure_23 = self.pressure(cx, pos, second, third, &mut barrier_noise);
+            let pressure_23 =
+                self.pressure(cx, pos, second_status, third_status, &mut barrier_noise);
             if f64::from(density) + similarity_12 * similarity_23 * pressure_23 > 0.0 {
                 return (None, false);
             }
         }
-        let may_flow_12 = first != second;
-        let may_flow_23 = similarity_23 >= flowing && second != third;
-        let may_flow_13 = similarity_13 >= flowing && first != third;
+        let may_flow_12 = first_status != second_status;
+        let may_flow_23 = similarity_23 >= flowing && second_status != third_status;
+        let may_flow_13 = similarity_13 >= flowing && first_status != third_status;
         let schedule = if may_flow_12 || may_flow_23 || may_flow_13 {
             true
         } else {
             similarity_13 >= flowing
-                && similarity(nearest[0].0, nearest[3].0) >= flowing
-                && first != self.status(cx, nearest[3].1)
+                && similarity(first.0, fourth.0) >= flowing
+                && first_status != self.status(cx, fourth.1)
         };
         (Some(fluid), schedule)
     }
@@ -1363,9 +1449,7 @@ impl<'a> NoiseAquifer<'a> {
 }
 
 /// The similarity of two cells 10 and 12 blocks away: closer pairs may let fluid flow.
-fn flowing_update_similarity() -> f64 {
-    similarity(10 * 10, 12 * 12)
-}
+const FLOWING_UPDATE_SIMILARITY: f64 = 1.0 - (12 * 12 - 10 * 10) as f64 / 25.0;
 
 fn similarity(first_distance: i32, second_distance: i32) -> f64 {
     1.0 - f64::from(second_distance - first_distance) / 25.0
