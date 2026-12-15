@@ -527,16 +527,19 @@ impl Chunk {
     }
 
     /// Section Y of the lowest section.
+    #[inline]
     pub fn min_section_y(&self) -> i32 {
         self.min_section_y
     }
 
     /// Lowest block Y.
+    #[inline]
     pub fn min_y(&self) -> i32 {
         self.min_section_y * 16
     }
 
     /// Total height in blocks.
+    #[inline]
     pub fn height(&self) -> usize {
         self.sections.len() * 16
     }
@@ -545,6 +548,7 @@ impl Chunk {
     ///
     /// In a debug level ([`Chunk::set_debug_blocks`]) the state is the debug world's own,
     /// whatever the sections hold, as vanilla's `LevelChunk.getBlockState` does there.
+    #[inline]
     pub fn block(&self, x: usize, y: i32, z: usize) -> u16 {
         if x >= 16 || z >= 16 {
             return 0;
@@ -554,9 +558,10 @@ impl Chunk {
             let local_z = i32::try_from(z).unwrap_or(0);
             return debug_blocks(self.pos.x * 16 + local_x, y, self.pos.z * 16 + local_z);
         }
-        self.section_at(y).map_or(0, |(section, local_y)| {
-            self.sections[section].block(x, local_y, z)
-        })
+        let Some(offset) = self.block_offset(y) else {
+            return 0;
+        };
+        self.sections[offset >> 4].block(x, offset & 15, z)
     }
 
     /// Sets a block at local x/z (0–15) and absolute y. Ignored outside the chunk.
@@ -677,11 +682,23 @@ impl Chunk {
         Some(write)
     }
 
+    /// The block offset of absolute `y` within the chunk (section 0 starts at `min_y`), if it
+    /// is inside the build height.
+    #[inline]
+    fn block_offset(&self, y: i32) -> Option<usize> {
+        // i64: `y` can come from disk (block-entity positions are read leniently, R17), and
+        // the difference must not overflow for any i32 pair.
+        let offset = i64::from(y) - i64::from(self.min_y());
+        if offset < 0 || offset >= i64::try_from(self.height()).unwrap_or(i64::MAX) {
+            return None;
+        }
+        usize::try_from(offset).ok()
+    }
+
+    #[inline]
     fn section_at(&self, y: i32) -> Option<(usize, usize)> {
-        // `y` can come from disk (block-entity positions are read leniently, R17), so the
-        // subtraction must not overflow for any i32.
-        let offset = usize::try_from(y.checked_sub(self.min_y())?).ok()?;
-        (offset < self.height()).then_some((offset / 16, offset % 16))
+        self.block_offset(y)
+            .map(|offset| (offset >> 4, offset & 15))
     }
 
     /// Records a content change: unsaved, and the light no longer is what was loaded.
