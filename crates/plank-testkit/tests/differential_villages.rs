@@ -422,7 +422,20 @@ async fn sleep_and_outfit_body(lab: &mut Lab<'_>) -> Result<()> {
     lab.steps("settle", 5).await?;
     lab.s.run_ticks("morning", 400).await?;
     lab.cmd("time set 13000").await?;
-    lab.s.run_ticks("evening", 600).await?;
+    // Whether the villager reaches its bed within a fixed number of ticks depends on its
+    // random AI choices: run in short chunks until it lies down (the sleeping pose in its
+    // metadata), so both servers are compared with the sleep having happened.
+    for _ in 0..60 {
+        lab.s.run_ticks("evening", 20).await?;
+        let slept = (from..lab.s.records().len()).any(|index| {
+            lab.record_lines(index, Style::QUIET)
+                .iter()
+                .any(|l| l.starts_with("entity_data") && l.contains("pose 2"))
+        });
+        if slept {
+            break;
+        }
+    }
     lab.window("metadata of the run", from, Style::QUIET, &|l| {
         l.starts_with("entity_data").then(|| pinned(l)).flatten()
     });
