@@ -2939,3 +2939,59 @@ array, both dropped with the pass, the biome set is a one-time start-up allocati
 ore axis a scratch buffer reused per feature; the same generation code in the 4-worker view
 and both bulk cells is flat, and the largest observed absolute difference is about 6 MiB
 (1 %) with no growth over time or chunks.
+
+## 2026-12-15 - Aquifer, second pass
+
+Code under test: `perf/aquifer2` (from `integ/perf`, merged with it at `f6613dda` before the
+measurement), the `NoiseAquifer` and `ChunkNoise::compute_substance` of `plank-worldgen`. The
+re-profile after the first batch put `ChunkNoise::compute_substance` at 5.9 % self CPU (7.6-8.0 %
+inclusive) and the aquifer at 7-8 % of chunk CPU inclusive: the folded stacks put the per-block
+2x3x2 search (the `AquiferCell` slice index, the squared distance, the ranking) and the distance
+similarity inside it, while the per-cell fluid statuses are already cached by the first pass's
+flat bounded grid.
+
+Kept, one commit each:
+
+| Commit | Change |
+|---|---|
+| `3b54519b` | `compute_substance` decides the solid block (`density > 0`) before it borrows the aquifer, like vanilla: most blocks of a chunk never touch the aquifer or its grid. |
+| `5d51162c` | `AnchorCandidates` keeps the twelve cells of the 2x3x2 search around an anchor with their Y and their precomputed X/Z distance term, and rebuilds them only when the anchor (every 12 blocks in Y, 16 in X/Z) or the block column changes: the search then evaluates one Y term per cell. The two nearest are ranked first and the third and fourth lazily in a second pass (only when the similarity is positive), and the similarity's sign and flowing tests are integer comparisons, so the common path never divides. |
+| `b3603117` | The exactness tests (below). |
+
+Method: the shared server-level A/B kit (`--dup rerun --blocks 3 --no-paper`), Plank against
+Plank, baseline `integ/perf` and a duplicate baseline (the same binary rerun) against the
+candidate, 3 matched blocks on separate fresh 6-vCPU VMs, the server on a 4-logical-CPU budget,
+seed 1234567, structures on, fresh normal worlds, the variant and cell order rotated per block.
+CPU per chunk in ms, median [min-max] of the within-block candidate/base ratio:
+
+| Cell | Base | Candidate | Candidate / base | Noise band |
+|---|---:|---:|---:|---:|
+| view r32, 1 worker | 17.80 | 17.36 | 0.979 [0.976-0.984] | 1.8 % |
+| view r32, 4 workers | 26.66 | 25.93 | 0.973 [0.971-0.976] | 0.3 % |
+| bulk r32, 1 worker | 15.71 | 15.38 | 0.976 [0.972-0.980] | 0.7 % |
+| bulk r32, 4 workers | 21.60 | 21.21 | 0.977 [0.971-0.984] | 1.2 % |
+
+Every cell wins in the same direction in every block and beyond its noise band: 2.1-2.7 % less
+CPU per chunk. Wall time follows (0.969, 0.978, 0.974, 0.974) and peak RSS is flat (1.000,
+0.997, 1.000, 0.997 against bands of 0.8, 0.3, 0.1 and 1.9 %). The duplicate baseline's own CPU
+ratios are 1.012 [1.002-1.018], 1.000, 1.003 and 0.996, which are the bands above. Chunk sets
+are identical across variants and every coordinate of the 65x65 bulk square is
+`minecraft:full` with no extras in every block.
+
+An earlier A/B of the same branch against the then-current `integ/perf` tip showed the
+candidate 4-6 % slower in every cell; that tip had moved past the branch point and carried the
+surface, biome and ore second passes, which the branch lacked. The branch was merged with
+`integ/perf` and the table above is the re-measurement.
+
+Exactness (no golden regenerated):
+- The first pass's substance-sequence differential hashes are unchanged (18 aquifer cases of
+  `overworld`, `amplified` and `large_biomes` over 3 seeds and 2 chunks, 26,496 sampled calls
+  each, plus the four no-aquifer settings), and a new test walks three whole chunks in fill
+  order (z, x, y from the top down, the real final density) and compares the hashed substance
+  sequence with the descriptor cache cleared before every block, so the reuse provably does not
+  change a result or the lazy status order.
+- A new test compares the two-slot ranking with the lazy third and fourth against the
+  four-slot walk over 4,000 random candidate sets with many ties, and another pins the integer
+  sign and flowing comparisons against the f64 similarity for every gap.
+- The worldgen goldens for seeds 0 and 1234567 in all three dimensions pass, and so does the
+  whole workspace suite.
