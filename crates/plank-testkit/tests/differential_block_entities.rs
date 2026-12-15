@@ -68,7 +68,8 @@ use plank_testkit::inventory_cases::{
 };
 use plank_testkit::tick_cases::{
     EntityRender, Kind, RenderExtras, RenderOptions, TickScript, TickServer, TickSetup,
-    block_entity_rows, chunks_of, saved_block_state, saved_last_update, saved_states,
+    block_entity_rows, chunks_of, saved_block_entity, saved_block_state, saved_entities,
+    saved_last_update, saved_states,
 };
 use plank_types::{BlockPos, ChunkPos};
 
@@ -1170,6 +1171,24 @@ fn block_entities_trial_spawner_omen() {
     );
 }
 
+/// Makes a placed trial spawner work in the tick lab: the lab world stores `spawn_mobs
+/// false` and a spawner placed by `setblock` has no peaceful override, so the rule must be
+/// on (natural monster spawning stays off, so only the spawner's mobs exist). Detection needs
+/// a survival player in range with line of sight.
+async fn prepare_trial_spawner(s: &mut TickScript<'_>) -> Result<()> {
+    build(
+        s,
+        &[
+            "difficulty normal".to_owned(),
+            "gamemode survival Alpha".to_owned(),
+            "gamerule spawn_mobs true".to_owned(),
+            "gamerule spawn_monsters false".to_owned(),
+            "kill @e[type=!minecraft:player]".to_owned(),
+        ],
+    )
+    .await
+}
+
 async fn trial_omen_script(server: &TickServer) -> Result<Report> {
     let mut s = start(server, &["Alpha"]).await?;
     s.set_extras(RenderExtras {
@@ -1177,9 +1196,16 @@ async fn trial_omen_script(server: &TickServer) -> Result<Report> {
         item_motion: false,
         ..RenderExtras::default()
     });
-    // One hundred mobs, a thousand ticks apart: nothing spawns while the omen is observed.
-    let config = "total_mobs:100.0f,ticks_between_spawn:1000,\
-                  spawn_potentials:[{weight:1,data:{entity:{id:\"minecraft:pig\"}}}]";
+    prepare_trial_spawner(&mut s).await?;
+    // Both servers must check on the same game-time boundary (the check is
+    // `(pos + gameTime) % 20`): align before the spawner exists, so the approach rows carry
+    // no packets of it. Natural mob spawning is off and the ambient mobs are killed.
+    step_to_multiple(&mut s, 20, "align").await?;
+    // Two mobs, one at a time, twenty ticks apart: the wave spawns while the omen converts.
+    let config = "total_mobs:2.0f,simultaneous_mobs:1.0f,ticks_between_spawn:20,\
+                  spawn_potentials:[{weight:1,data:{entity:{id:\"minecraft:pig\",\
+                  \"NoAI\":1b,\"Silent\":1b}}}],\
+                  loot_tables_to_eject:[{weight:1,data:\"minecraft:empty\"}]";
     build(
         &mut s,
         &[
@@ -1196,11 +1222,22 @@ async fn trial_omen_script(server: &TickServer) -> Result<Report> {
     .await?;
     s.command("effect give Alpha minecraft:bad_omen 600 1")
         .await?;
-    // The detection runs every 20 ticks: 25 steps hold one.
-    for i in 1..=25 {
+    // The detection runs every 20 ticks, and the wave spawns its first mob 20 ticks later.
+    for i in 1..=100 {
         s.step(&format!("t={i}")).await?;
     }
     let records = s.saved(&[chunk_of(OMEN_SPAWNER)]).await?;
+    let saved = saved_block_entity(&records, OMEN_SPAWNER).expect("the trial spawner is saved");
+    let detected = saved
+        .list("registered_players")
+        .map_or(0, |list| list.len());
+    let tracked = saved.list("current_mobs").map_or(0, |list| list.len());
+    s.put("wave: detected players", detected.to_string());
+    s.put("wave: tracked mobs", tracked.to_string());
+    // The scene must reach the active wave on both servers, or the saved NBT comparison
+    // below would pass while nothing happened.
+    anyhow::ensure!(detected > 0, "the trial spawner never detected the player");
+    anyhow::ensure!(tracked > 0, "the trial spawner never spawned a mob");
     s.put(
         "saved trial spawner state",
         saved_block_state(&records, OMEN_SPAWNER),
@@ -1215,9 +1252,16 @@ async fn trial_omen_script(server: &TickServer) -> Result<Report> {
     finish(s).await
 }
 
-/// The saved times are absolute game times, which the two servers do not share.
+/// The saved times and entity UUIDs are per-server values.
 fn mask_trial_times(text: &str) -> String {
     let mut text = text.to_owned();
+    // `current_mobs: [IntArray([...])]` holds the tracked mobs' UUIDs.
+    if let Some(start) = text.find("current_mobs: ") {
+        let after = start + "current_mobs: ".len();
+        if let Some(end) = text[after..].find(")]") {
+            text.replace_range(after..after + end + 3, "<uuids>");
+        }
+    }
     for key in ["next_mob_spawns_at: ", "cooldown_ends_at: "] {
         let Some(start) = text.find(key) else {
             continue;
@@ -1267,10 +1311,14 @@ async fn ominous_item_spawner_script(server: &TickServer) -> Result<Report> {
         data: true,
         projectiles: true,
     });
-    // A one-mob wave: the spawner reaches Active, detects the player, and the ominous item
-    // spawner is due (its cooldown is the ominous config's ticks between item spawners).
-    let config = "total_mobs:1.0f,simultaneous_mobs:1.0f,ticks_between_spawn:20,\
-                  spawn_potentials:[{weight:1,data:{entity:{id:\"minecraft:pig\"}}}],\
+    prepare_trial_spawner(&mut s).await?;
+    // The detection phase must match before the spawner exists (see the omen script).
+    step_to_multiple(&mut s, 20, "align").await?;
+    // A wave of no mobs: the spawner reaches Active on its first detected tick and dispenses
+    // the ominous item spawner (its cooldown starts at 0) without spawning a mob of its own.
+    let config = "total_mobs:0.0f,simultaneous_mobs:0.0f,ticks_between_spawn:20,\
+                  spawn_potentials:[{weight:1,data:{entity:{id:\"minecraft:pig\",\
+                  \"NoAI\":1b,\"Silent\":1b}}}],\
                   loot_tables_to_eject:[{weight:1,data:\"minecraft:empty\"}]";
     build(
         &mut s,
@@ -1286,11 +1334,34 @@ async fn ominous_item_spawner_script(server: &TickServer) -> Result<Report> {
         ],
     )
     .await?;
-    // Detection runs every 20 ticks; the item spawner's cooldown is 200 ticks and the
-    // spawned item waits 60 to 120 more ticks before it shoots.
-    for i in 1..=400 {
+    // The 3x3 chunks around the spawner hold the item spawner and whatever it shoots.
+    let chunks: Vec<ChunkPos> = (-1..=1)
+        .flat_map(|x| (-1..=1).map(move |z| ChunkPos::new(x, z)))
+        .collect();
+    // Detection runs every 20 ticks, the dispense follows it.
+    for i in 1..=40 {
         s.step(&format!("t={i}")).await?;
     }
+    let dispensed = saved_entity_ids(&mut s, &chunks).await?;
+    s.put("dispensed: saved entity ids", dispensed.join(" "));
+    anyhow::ensure!(
+        dispensed
+            .iter()
+            .any(|id| id == "minecraft:ominous_item_spawner"),
+        "the ominous item spawner was not dispensed"
+    );
+    // The spawned item waits 60 to 120 ticks before it shoots and the spawner goes away.
+    for i in 41..=400 {
+        s.step(&format!("t={i}")).await?;
+    }
+    let after = saved_entity_ids(&mut s, &chunks).await?;
+    s.put("after the shot: saved entity ids", after.join(" "));
+    anyhow::ensure!(
+        !after
+            .iter()
+            .any(|id| id == "minecraft:ominous_item_spawner"),
+        "the ominous item spawner never shot its item"
+    );
     let records = s.saved(&[chunk_of(ITEM_SPAWNER)]).await?;
     for (row, value) in block_entity_rows(
         &records,
@@ -1300,6 +1371,20 @@ async fn ominous_item_spawner_script(server: &TickServer) -> Result<Report> {
         s.put(row, mask_trial_times(&value));
     }
     finish(s).await
+}
+
+/// The sorted distinct entity type ids saved in `chunks`.
+async fn saved_entity_ids(s: &mut TickScript<'_>, chunks: &[ChunkPos]) -> Result<Vec<String>> {
+    s.saved(chunks).await?;
+    let records = s.server().entity_records(chunks)?;
+    let mut ids: Vec<String> = records
+        .values()
+        .flat_map(|record| saved_entities(record))
+        .filter_map(|entity| entity.string("id").map(str::to_owned))
+        .collect();
+    ids.sort_unstable();
+    ids.dedup();
+    Ok(ids)
 }
 
 // ---------------------------------------------------------------------------------------------
