@@ -2939,3 +2939,98 @@ array, both dropped with the pass, the biome set is a one-time start-up allocati
 ore axis a scratch buffer reused per feature; the same generation code in the 4-worker view
 and both bulk cells is flat, and the largest observed absolute difference is about 6 MiB
 (1 %) with no growth over time or chunks.
+
+## 2026-12-15 - Biome fill, second pass
+
+Code under test: `perf/biome2` (from `integ/perf` at `f6613dda`, which already carries the
+bounded climate search of the first pass and the shared zoom picks of the surface second
+pass), the climate sampling of `plank-worldgen`'s biome source and the parameter search.
+The "Chunk CPU profile after the first batch" section's folded stacks put the biome stage at
+12.6 / 15.5 / 13.4 % of chunk CPU (pregen 1 worker, pregen 4 workers, cold view), and the
+stage is now the second largest after noise. Measured with the shared A/B kit (`--dup rerun
+--blocks 3 --no-paper`, 3 matched blocks on fresh 6-vCPU cloud VMs, 4-logical-CPU server
+budget, seed 1234567, structures on, fresh world).
+
+### Where the 12-15 % goes
+
+The folded stacks split by what a sample is inside (a sample counts once per group; a
+sample inside a climate sample counts there even when its innermost symbol is a noise or
+lerp frame, which is why these shares are a superset of the stage partition):
+
+| Group | pregen w1 | pregen w4 | view w1 |
+|---|---:|---:|---:|
+| Climate sampling in the biome fills | 2.57 % | 3.34 % | 2.93 % |
+| Tree search in the biome fills | 3.62 % | 4.91 % | 4.05 % |
+| Zoom and biome lookups in the surface pass | 7.15 % | 9.12 % | 7.65 % |
+| Total | 13.3 % | 17.4 % | 14.6 % |
+
+Inside the fills, 3.2-4.6 points are the surface pass resolving cells of other chunks
+(`stored_noise_biome`): it reproduces a neighbouring chunk's fill on demand, and each
+neighbour is filled once for itself and again by the first surface pass that reads it. The
+zoom group is the largest: `pick_cell_rows` alone is 3.7-4.8 % self.
+
+### Kept: three changes
+
+| Commit | Change |
+|---|---|
+| `e8f2d692` | Y-independent climate samples are cached per column. Five of the six climate outputs (everything but the Y gradient of depth) ignore Y - a noise scaled to zero in Y and the shifts it reads - yet were recomputed at every quart Y (96 times per column). With a column context, `Noise`/`ShiftedXz` now cache by (sampler, x, z), and a `Cache` cell whose input is Y-independent keys at `y = 0`, so the shared shift/offset caches stay warm down a column too. |
+| `b1ef4ae1` | The search returns the previous result without walking the tree when its distance is zero: a squared distance is never negative and a leaf must be strictly closer to replace the candidate, so an exact candidate cannot be beaten. The per-list previous result also moves from a `HashMap` to a dense `Vec` indexed by the list id, dropping a SipHash per lookup. |
+| `542ca0cf` | The distance sums its seven axes in stored order and stops once the partial sum cannot beat the limit, so the axes are stored narrowest-interval first: after the R-tree is built (shape and child order untouched), every stored parameter space and the leaf table are permuted, and a search permutes its target the same way. The sum is exact integer arithmetic, so reordering changes no distance. |
+
+### Measurement
+
+CPU per chunk, candidate/base median [min-max] of the within-block ratios, for the final
+branch (all three commits):
+
+| Cell | Base ms/chunk | Candidate ms/chunk | Candidate / base | Noise band |
+|---|---:|---:|---:|---:|
+| view r32, 1 worker | 17.44 | 17.18 | 0.982 [0.981-1.005] | 2.2 % |
+| view r32, 4 workers | 26.55 | 26.21 | 0.987 [0.981-0.992] | 0.4 % |
+| bulk r32, 1 worker | 15.72 | 15.46 | 0.984 [0.981-0.998] | 0.7 % |
+| bulk r32, 4 workers | 21.69 | 21.46 | 0.994 [0.984-0.999] | 0.6 % |
+
+View 4 workers and bulk 1 worker beat their band with the same direction in every block
+(1.3 and 1.6 % less CPU per chunk); the other two cells read 0.982 and 0.994 but stay within
+their band (the view-1-worker band is one duplicate-baseline outlier at 2.2 %). Wall time
+follows CPU (0.981-0.985). Peak RSS is flat to within 1 MiB (ratios 0.998-1.005); the one
+ratio outside a band is view 4 workers at 1.002 against a 0.1 % band - 1 MiB on 607 MiB,
+well inside the 606-628 MiB block-to-block spread of the same binary. Chunk sets are
+identical across variants in every block and all 4,225 bulk coordinates are
+`minecraft:full` with no extras.
+
+The first two commits were measured alone before the axis order was added (same kit, fresh
+blocks): view w1 0.989 [0.985-0.991] (band 1.4 %), view w4 0.994 [0.989-0.995] (0.2 %),
+bulk w1 0.995 [0.993-0.999] (0.5 %), bulk w4 0.991 [0.990-0.994] (0.5 %). The third commit is
+part of the final run above; its own incremental effect is not separated from the noise of a
+cross-run comparison.
+
+### Exactness (no golden regenerated)
+
+- The column climate sampler is compared with the per-point sampler, value for value, at
+  every quart position of five chunk columns (including negative and far ones) for all
+  built-in settings (overworld, large biomes, amplified, nether, end, caves, floating
+  islands) and two seeds - the test that the caching and the flat-Y cache keys never change
+  a climate value.
+- The whole `plank-worldgen` suite passes, including the biome cell hash of eight chunks
+  against vanilla 26.3, the brute-force search comparison on tied synthetic lists, both
+  multi-noise presets and real router climate for overworld, large biomes, amplified and
+  nether (every target from a previous-result hint and an arbitrary hint, so tie handling is
+  exercised), and the worldgen goldens for seeds 0 and 1234567 in all three dimensions.
+- The workspace suite passes: 7,375 tests run, 7,375 passed, 16 skipped; `fmt --all --check`,
+  `clippy --workspace --all-targets -D warnings` and the same clippy with
+  `plank-testkit/docker` are clean.
+
+### Considered, not kept
+
+- Sharing climate samples between neighbouring chunks: a chunk's quart columns are
+  `4·chunk .. 4·chunk+3`, disjoint from its neighbours, so a cache keyed by quart position
+  can never hit across chunks. What neighbours do share is the perlin lattice, the variant
+  the density pass already measured slower, so it was not repeated.
+- Caching a chunk's own fill for the surface resolver: it would remove the 3.2-4.6 points of
+  duplicated fills, but the resolver's recomputation deliberately follows the fill order
+  because the search keeps the previous result on ties; a cached value from a different fill
+  could disagree at a parameter-boundary tie, so it is rejected on exactness.
+- The zoom picks are recomputed per column and parent cell, but every column of a chunk has
+  a distinct (parent cell, fraction) key, so there is nothing to share across columns; the
+  row hashing is already memoized. A corner prune (skip the Y term when the X/Z terms alone
+  exceed the best) is estimated below the noise band and was not tried.
