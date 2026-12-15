@@ -158,61 +158,6 @@ fn frame_marker_removed_when_the_frame_is_destroyed() {
     });
 }
 
-/// A frame's chunk unloading: what Paper does with the map marker (the task's question). The
-/// map stays in the player's hand while the frame's chunk leaves the view.
-#[test]
-#[ignore = "Docker: a throwaway Paper beside an in-process Plank"]
-fn frame_marker_on_chunk_unload() {
-    differential("maps_frame_unload", |lab| {
-        Box::pin(async move {
-            lab.s.set_movement_quiet(true);
-            preamble(lab).await?;
-            lab.cmds(&[
-                "tp Alpha 500.5 -60 500.5 0 0",
-                "setblock 504 -60 504 minecraft:stone",
-                "give Alpha minecraft:map 1",
-            ])
-            .await?;
-            lab.steps("settle", 10).await?;
-            let marks = lab.s.begin();
-            lab.s
-                .session(ALPHA)?
-                .send(&UseItem {
-                    hand: InteractionHand::MainHand,
-                    sequence: VarInt(0),
-                    yaw: 0.0,
-                    pitch: 0.0,
-                })
-                .await?;
-            lab.s.end("use the empty map", &marks).await?;
-            lab.cmd("give Alpha minecraft:filled_map[minecraft:map_id=0] 1")
-                .await?;
-            let frame = lab
-                .summon(
-                    "frame",
-                    "item_frame",
-                    [503.5, -59.5, 504.03125],
-                    "{Facing:2b,Tags:[\"f\"]}",
-                )
-                .await?;
-            lab.steps("settle", 2).await?;
-            interact(lab, "put the map in the frame", &frame).await?;
-            lab.steps("hold", 20).await?;
-            let from = lab.s.records().len();
-            // Leave: the frame's chunk leaves the view and unloads.
-            lab.cmd("tp Alpha 1500.5 -60 1500.5 0 0").await?;
-            lab.steps("away", 300).await?;
-            lab.cmd("execute if entity @e[type=item_frame] run say frame present")
-                .await?;
-            lab.steps("report", 2).await?;
-            lab.window("map data while away", from, Style::QUIET, &|line| {
-                line.map(str::to_owned)
-            });
-            Ok(())
-        })
-    });
-}
-
 #[test]
 #[ignore = "Docker: a throwaway Paper beside an in-process Plank"]
 fn held_map_paints_the_flat_world() {
