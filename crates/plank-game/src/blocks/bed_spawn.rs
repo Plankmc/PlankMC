@@ -499,7 +499,6 @@ mod tests {
             id,
         };
         assert!(cx.start_sleeping(head));
-        drop(cx);
         let near = Vec3::new(1.5, 0.0, 0.5);
         // The player takes the bed: the villager is woken and the sleep starts.
         let outcome = use_bed(&mut world, head, near);
