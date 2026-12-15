@@ -1348,6 +1348,7 @@ fn mask_trial_uuids(text: &str) -> String {
             text.replace_range(after..after + end + 3, "<uuids>");
         }
     }
+    text
 }
 
 // ---------------------------------------------------------------------------------------------
