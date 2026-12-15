@@ -587,6 +587,26 @@ fn m11b_trial_spawner_keeps_a_tracked_mob() {
 }
 
 #[test]
+fn m11b_trial_spawner_keeps_a_tracked_player() {
+    // Players live outside the entity index; a tracked player UUID is still found kept
+    // (vanilla's `level.getEntity` returns players).
+    let mut world = world_with(
+        TrialState::Active,
+        false,
+        Compound::new()
+            .with("normal_config", small_config())
+            .with("registered_players", Tag::List(vec![uuid_tag(1000)])),
+    );
+    let mut nbt = world.block_entity(POS).unwrap().nbt.clone();
+    nbt.insert("current_mobs", Tag::List(vec![uuid_tag(1000)]));
+    world.block_entity_mut(POS).unwrap().nbt = nbt;
+    assert_eq!(tick_at(&mut world, 3), TrialState::Active);
+    let spawner = saved(&world);
+    assert_eq!(spawner.data.current_mobs, vec![1000]);
+    assert_eq!(spawner.data.next_mob_spawns_at, 0);
+}
+
+#[test]
 fn m11b_trial_spawner_untracks_mobs_beyond_47_blocks() {
     let mut world = world_with(
         TrialState::Active,
@@ -899,6 +919,47 @@ fn m11_becoming_ominous_resets_the_wave() {
         saved.data.next_mob_spawns_at,
         SCAN + DETECT_PLAYER_SPAWN_BUFFER
     );
+}
+
+#[test]
+fn m11b_ominous_item_spawner_is_placed_above_a_mob_in_open_air() {
+    // A clip that misses (open air above) still places the item spawner: vanilla uses the
+    // block at the end of the segment, as `BlockHitResult.miss` carries it.
+    let config = Compound::new()
+        .with("total_mobs", Tag::Float(0.0))
+        .with("simultaneous_mobs", Tag::Float(0.0))
+        .with(
+            "items_to_drop_when_ominous",
+            "minecraft:spawners/trial_chamber/key",
+        )
+        .with("spawn_potentials", potentials(zombie_at(2.5)));
+    let mut world = world_with(
+        TrialState::Active,
+        true,
+        Compound::new().with("ominous_config", config),
+    );
+    let id = world.add_mob("minecraft:zombie", Vec3::new(-3.5, 64.0, 0.5));
+    let uuid = world.context_ref().entities.get(id).unwrap().base.uuid;
+    let mut nbt = world.block_entity(POS).unwrap().nbt.clone();
+    nbt.insert("current_mobs", Tag::List(vec![uuid_tag(uuid)]));
+    nbt.insert("registered_players", Tag::List(vec![uuid_tag(1000)]));
+    world.block_entity_mut(POS).unwrap().nbt = nbt;
+    assert_eq!(tick_at(&mut world, 3), TrialState::Active);
+    let spawner = world
+        .context_ref()
+        .entities
+        .iter()
+        .find_map(|entity| match &entity.kind {
+            EntityKind::OminousItemSpawner(spawner) => {
+                Some((entity.base.pos, spawner.item.clone()))
+            }
+            _ => None,
+        })
+        .expect("no ominous item spawner was placed in open air");
+    let (pos, item) = spawner;
+    assert_eq!((pos.x, pos.z), (-3.5, 0.5), "{pos:?}");
+    assert!([66.5, 67.5, 68.5, 69.5].contains(&pos.y), "{pos:?}");
+    assert_eq!(item.item().name(), "minecraft:trial_key");
 }
 
 #[test]

@@ -1254,14 +1254,16 @@ fn calculate_item_spawner_pos(world: &mut dyn BlockWorld, tick: &Tick<'_>) -> Op
 
 /// `TrialSpawnerState.calculatePositionAbove`: `bbHeight + 2 + nextInt(4)` above, clipped
 /// down to the centre of the first hit block minus one, when the block below is not solid.
+/// A miss uses the block at the end of the segment, as vanilla's `BlockHitResult.miss` does.
 fn position_above(world: &mut dyn BlockWorld, from: Vec3, bb_height: f64) -> Option<Vec3> {
     let up = bb_height + 2.0 + f64::from(world.context().random.next_int_bounded(4));
     let target = Vec3::new(from.x, from.y + up, from.z);
-    let hit = crate::interaction::clip::clip_visual(world.as_dyn(), from, target)?;
+    let hit = crate::interaction::clip::clip_visual(world.as_dyn(), from, target);
+    let hit = hit.map_or_else(|| containing(target), |hit| hit.pos);
     let down = Vec3::new(
-        f64::from(hit.pos.x) + 0.5,
-        f64::from(hit.pos.y) - 0.5,
-        f64::from(hit.pos.z) + 0.5,
+        f64::from(hit.x) + 0.5,
+        f64::from(hit.y) - 0.5,
+        f64::from(hit.z) + 0.5,
     );
     let below = containing(down);
     let state = world.state(below);
@@ -1328,7 +1330,8 @@ fn drop_preserved_equipment(world: &mut dyn BlockWorld, id: i32) {
 }
 
 /// Whether a tracked mob is lost (`shouldMobBeUntracked`), for every tracked UUID; one query
-/// of the spawner's surroundings through the spatial index.
+/// of the spawner's surroundings through the spatial index, then the players (they live
+/// outside that index, while vanilla's `level.getEntity` finds them too).
 fn untracked(world: &dyn BlockWorld, pos: BlockPos, tracked: &[u128]) -> Vec<bool> {
     let reach = f64::from(MAX_MOB_TRACKING_DISTANCE + 1);
     let area = [
@@ -1358,6 +1361,27 @@ fn untracked(world: &dyn BlockWorld, pos: BlockPos, tracked: &[u128]) -> Vec<boo
             kept[index] = true;
         }
     });
+    for index in 0..kept.len() {
+        if kept[index] {
+            continue;
+        }
+        let Some(player) = world
+            .players()
+            .iter()
+            .find(|player| player.uuid == tracked[index])
+        else {
+            continue;
+        };
+        let block = containing(player.feet);
+        let (dx, dy, dz) = (
+            i64::from(block.x - pos.x),
+            i64::from(block.y - pos.y),
+            i64::from(block.z - pos.z),
+        );
+        if player.alive && dx * dx + dy * dy + dz * dz <= limit {
+            kept[index] = true;
+        }
+    }
     kept.into_iter().map(|kept| !kept).collect()
 }
 
