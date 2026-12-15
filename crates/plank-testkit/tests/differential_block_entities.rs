@@ -1306,8 +1306,10 @@ async fn trial_omen_script(server: &TickServer) -> Result<Report> {
     let saved = saved_block_entity(&records, OMEN_SPAWNER).expect("the trial spawner is saved");
     let detected = saved
         .list("registered_players")
-        .map_or(0, |list| list.len());
-    let tracked = saved.list("current_mobs").map_or(0, |list| list.len());
+        .map_or(0, <[plank_nbt::Tag]>::len);
+    let tracked = saved
+        .list("current_mobs")
+        .map_or(0, <[plank_nbt::Tag]>::len);
     s.put("wave: detected players", detected.to_string());
     s.put("wave: tracked mobs", tracked.to_string());
     // The scene must reach the active wave on both servers, or the saved NBT comparison
@@ -1431,7 +1433,9 @@ async fn ominous_item_spawner_script(server: &TickServer) -> Result<Report> {
     );
     let records = s.saved(&[chunk_of(ITEM_SPAWNER)]).await?;
     let saved = saved_block_entity(&records, ITEM_SPAWNER).expect("the trial spawner is saved");
-    let tracked = saved.list("current_mobs").map_or(0, |list| list.len());
+    let tracked = saved
+        .list("current_mobs")
+        .map_or(0, <[plank_nbt::Tag]>::len);
     s.put("wave: tracked mobs", tracked.to_string());
     anyhow::ensure!(tracked > 0, "the trial spawner never spawned a mob");
     s.put(
