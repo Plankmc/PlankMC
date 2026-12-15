@@ -136,10 +136,11 @@ pub struct FeatureLevel<'a> {
     captured_ticks: Option<plank_world::ScheduledTicks>,
     /// The live level's facts (difficulty, clocks, moon) the region delegates to.
     facts: plank_ports::GenerationFacts,
-    /// Reused scratch of ore placement: the visited-position bitset (words) and the vein
-    /// data, so each ore feature allocates nothing.
+    /// Reused scratch of ore placement: the visited-position bitset (words), the vein
+    /// data and the per-axis normalized offsets, so each ore feature allocates nothing.
     ore_tested: Vec<u64>,
     ore_data: Vec<f64>,
+    ore_axis: Vec<f64>,
     /// Reused scratch of placed-feature placement: the depth-first stack and its output.
     placement_stack: Vec<(BlockPos, usize)>,
     placement_produced: Vec<BlockPos>,
@@ -232,6 +233,7 @@ impl<'a> FeatureLevel<'a> {
             facts: plank_ports::GenerationFacts::default(),
             ore_tested: Vec::new(),
             ore_data: Vec::new(),
+            ore_axis: Vec::new(),
             placement_stack: Vec::new(),
             placement_produced: Vec::new(),
             last_biome: std::cell::Cell::new(None),
@@ -239,18 +241,20 @@ impl<'a> FeatureLevel<'a> {
     }
 
     /// Takes the ore-placement scratch buffers ([`FeatureLevel::restore_ore_scratch`] puts
-    /// them back): the visited-position bitset and the vein data.
-    pub(crate) fn take_ore_scratch(&mut self) -> (Vec<u64>, Vec<f64>) {
+    /// them back): the visited-position bitset, the vein data and the per-axis offsets.
+    pub(crate) fn take_ore_scratch(&mut self) -> (Vec<u64>, Vec<f64>, Vec<f64>) {
         (
             std::mem::take(&mut self.ore_tested),
             std::mem::take(&mut self.ore_data),
+            std::mem::take(&mut self.ore_axis),
         )
     }
 
     /// Puts the ore-placement scratch buffers back.
-    pub(crate) fn restore_ore_scratch(&mut self, tested: Vec<u64>, data: Vec<f64>) {
+    pub(crate) fn restore_ore_scratch(&mut self, tested: Vec<u64>, data: Vec<f64>, axis: Vec<f64>) {
         self.ore_tested = tested;
         self.ore_data = data;
+        self.ore_axis = axis;
     }
 
     /// Takes the placed-feature scratch buffers ([`FeatureLevel::restore_placement_scratch`]

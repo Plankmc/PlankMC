@@ -191,6 +191,18 @@ mod generated;
 
 pub use generated::{BLOCKS, STATE_COUNT};
 
+/// One slot per possible state id (`u16`, so 65,536): the per-state tables are indexed by the
+/// whole id space, so their hot lookups have no bounds check.
+pub const STATE_SLOTS: usize = 65_536;
+
+/// A heap array of `N` copies of `value`, without building it on the stack first.
+fn boxed_array<T: Copy + Default, const N: usize>(value: T) -> Box<[T; N]> {
+    match vec![value; N].into_boxed_slice().try_into() {
+        Ok(array) => array,
+        Err(_) => unreachable!("the vector has N entries"),
+    }
+}
+
 /// Looks up a block by identifier, e.g. `minecraft:stone`.
 pub fn block(name: &str) -> Option<&'static Block> {
     generated::BLOCKS_BY_NAME
@@ -211,21 +223,16 @@ const NO_BLOCK: u16 = u16::MAX;
 
 /// The block index of every state id (a dense table built once, so [`block_index`] is one
 /// load instead of a binary search; the hottest lookup of the block and entity rules).
-fn state_table() -> &'static [u16] {
-    static TABLE: OnceLock<Box<[u16]>> = OnceLock::new();
+fn state_table() -> &'static [u16; STATE_SLOTS] {
+    static TABLE: OnceLock<Box<[u16; STATE_SLOTS]>> = OnceLock::new();
     TABLE.get_or_init(|| {
-        let end = BLOCKS
-            .iter()
-            .map(|b| usize::from(b.first_state) + b.state_count())
-            .max()
-            .unwrap_or(0);
-        let mut table = vec![NO_BLOCK; end];
+        let mut table = boxed_array(NO_BLOCK);
         for (index, block) in BLOCKS.iter().enumerate() {
             let first = usize::from(block.first_state);
             let index = u16::try_from(index).unwrap_or(NO_BLOCK);
             table[first..first + block.state_count()].fill(index);
         }
-        table.into_boxed_slice()
+        table
     })
 }
 
@@ -247,23 +254,21 @@ pub fn default_state(name: &str) -> Option<u16> {
 
 /// Whether a state is one of the air blocks (`air`, `cave_air`, `void_air`).
 pub fn is_air(state: u16) -> bool {
-    air_flags()
-        .get(usize::from(state))
-        .is_some_and(|flag| *flag != 0)
+    air_flags()[usize::from(state)] != 0
 }
 
 /// One flag per state id: [`is_air`] of it, built once from the air block list.
-fn air_flags() -> &'static [u8] {
-    static FLAGS: OnceLock<Box<[u8]>> = OnceLock::new();
+fn air_flags() -> &'static [u8; STATE_SLOTS] {
+    static FLAGS: OnceLock<Box<[u8; STATE_SLOTS]>> = OnceLock::new();
     FLAGS.get_or_init(|| {
         let air = ["minecraft:air", "minecraft:cave_air", "minecraft:void_air"]
             .map(|name| block(name).and_then(|b| block_index(b.first_state)));
-        let mut flags = vec![0u8; state_table().len()];
+        let mut flags = boxed_array(0u8);
         for (state, flag) in flags.iter_mut().enumerate() {
             let index = block_index(u16::try_from(state).unwrap_or(u16::MAX));
             *flag = u8::from(index.is_some() && air.contains(&index));
         }
-        flags.into_boxed_slice()
+        flags
     })
 }
 
@@ -273,20 +278,18 @@ fn air_flags() -> &'static [u8] {
 /// This mirrors vanilla's `BlockState.getFluidState().isEmpty()` for vanilla blocks; the data
 /// generator does not export fluid states, so the rule is encoded here and covered by tests.
 pub fn has_fluid(state: u16) -> bool {
-    fluid_flags()
-        .get(usize::from(state))
-        .is_some_and(|flag| *flag != 0)
+    fluid_flags()[usize::from(state)] != 0
 }
 
 /// One flag per state id: [`has_fluid_state`] of it, built once.
-fn fluid_flags() -> &'static [u8] {
-    static FLAGS: OnceLock<Box<[u8]>> = OnceLock::new();
+fn fluid_flags() -> &'static [u8; STATE_SLOTS] {
+    static FLAGS: OnceLock<Box<[u8; STATE_SLOTS]>> = OnceLock::new();
     FLAGS.get_or_init(|| {
-        let mut flags = vec![0u8; state_table().len()];
+        let mut flags = boxed_array(0u8);
         for (state, flag) in flags.iter_mut().enumerate() {
             *flag = u8::from(has_fluid_state(u16::try_from(state).unwrap_or(u16::MAX)));
         }
-        flags.into_boxed_slice()
+        flags
     })
 }
 

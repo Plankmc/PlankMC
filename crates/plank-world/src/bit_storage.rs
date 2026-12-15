@@ -211,44 +211,38 @@ impl BitStorage {
             (self.words[word] & !(mask << shift)) | ((u64::from(value) & mask) << shift);
     }
 
-    /// Storage of `bits` bits per value holding `values` (one per entry), packed word by
-    /// word.
+    /// Repacks `values` (one per entry) into this storage's own word buffer at `bits` bits
+    /// per value.
     ///
     /// With `keep_padding`, the padding bits of this storage's words are kept: a write only
     /// ever replaces the bits of one value, so repacking the same values must preserve what
     /// a storage loaded from disk carried. Without it (a resize happened), padding is zero.
-    pub(crate) fn repack(&self, bits: u32, values: &[u32], keep_padding: bool) -> Self {
+    pub(crate) fn repack_reusing(&mut self, bits: u32, values: &[u32], keep_padding: bool) {
         assert_eq!(values.len(), self.size);
         assert!(bits <= 32, "bit width {bits} too large");
-        let mask = (1u64 << bits) - 1;
+        let mask = if bits == 0 { 0 } else { (1u64 << bits) - 1 };
         let slots =
             usize::try_from(64u32.checked_div(bits).map_or(1, |n| n.max(1))).unwrap_or_default();
-        let mut words = vec![0u64; Self::word_count(bits, values.len())];
-        for (chunk, word) in values.chunks(slots).zip(words.iter_mut()) {
+        let keep = keep_padding && bits == self.bits;
+        let slot_bits = u32::try_from(slots).unwrap_or_default() * bits;
+        let slots_mask = if slot_bits >= 64 {
+            u64::MAX
+        } else {
+            (1u64 << slot_bits) - 1
+        };
+        self.words.resize(Self::word_count(bits, values.len()), 0);
+        for (word, chunk) in self.words.iter_mut().zip(values.chunks(slots)) {
             let mut packed = 0u64;
             for (slot, &value) in chunk.iter().enumerate() {
                 let shift = u32::try_from(slot).unwrap_or_default() * bits;
                 packed |= (u64::from(value) & mask) << shift;
             }
-            *word = packed;
+            // A word's padding bits are above every value slot, which no write touches.
+            let padding = if keep { *word & !slots_mask } else { 0 };
+            *word = packed | padding;
         }
-        if keep_padding && bits == self.bits {
-            let slot_bits = u32::try_from(slots).unwrap_or_default() * bits;
-            let slots_mask = if slot_bits >= 64 {
-                u64::MAX
-            } else {
-                (1u64 << slot_bits) - 1
-            };
-            for (word, &old) in words.iter_mut().zip(&self.words) {
-                *word |= old & !slots_mask;
-            }
-        }
-        Self {
-            bits,
-            slot_shift: Self::slot_shift(bits),
-            size: self.size,
-            words,
-        }
+        self.bits = bits;
+        self.slot_shift = Self::slot_shift(bits);
     }
 
     /// Every value in index order, decoded word by word.
@@ -270,6 +264,30 @@ impl BitStorage {
             })
             .chain(std::iter::repeat_n(0, zeros))
             .take(self.size)
+    }
+
+    /// Fills `out` with every value in index order ([`BitStorage::iter`] collected): one
+    /// tight pass over the words instead of an iterator chain, for the batched palette
+    /// writes.
+    pub(crate) fn decode_into(&self, out: &mut Vec<u32>) {
+        out.clear();
+        out.reserve(self.size);
+        if self.bits == 0 {
+            out.resize(self.size, 0);
+            return;
+        }
+        let bits = self.bits;
+        let mask = self.mask();
+        let per_word = (64 / bits) as usize;
+        for &word in &self.words {
+            for slot in 0..per_word {
+                // `slot < 64 / bits`, so the shift is below 64; the mask keeps <= 32 bits.
+                #[allow(clippy::cast_possible_truncation)]
+                let value = ((word >> (slot as u32 * bits)) & mask) as u32;
+                out.push(value);
+            }
+        }
+        out.truncate(self.size);
     }
 }
 
@@ -358,6 +376,30 @@ mod tests {
         assert_eq!(values, (0..13).map(|i| i * 2).collect::<Vec<u32>>());
         assert_eq!(BitStorage::new(0, 7).iter().collect::<Vec<_>>(), vec![0; 7]);
         assert_eq!(BitStorage::new(4, 0).iter().count(), 0);
+    }
+
+    #[test]
+    fn decode_into_matches_iter() {
+        for bits in [0u32, 1, 4, 5, 9, 12, 32] {
+            for size in [0usize, 1, 7, 64, 4096] {
+                let words: Vec<u64> = (0..BitStorage::word_count(bits, size))
+                    .map(|i| {
+                        u64::try_from(i)
+                            .unwrap()
+                            .wrapping_mul(0x9E37_79B9_7F4A_7C15)
+                            .rotate_left(u32::try_from(i % 64).unwrap())
+                    })
+                    .collect();
+                let storage = BitStorage::from_words(bits, size, words).unwrap();
+                let mut out = vec![7; 3];
+                storage.decode_into(&mut out);
+                assert_eq!(
+                    out,
+                    storage.iter().collect::<Vec<_>>(),
+                    "bits {bits} size {size}"
+                );
+            }
+        }
     }
 
     proptest! {
