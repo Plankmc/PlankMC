@@ -184,12 +184,14 @@ impl LoginOptions {
     }
 
     /// The same options, speaking `version`.
+    #[must_use]
     pub fn with_version(mut self, version: plank_data::GameVersion) -> Self {
         self.version = version;
         self
     }
 
     /// The same options, with a fixed X25519 secret for a deterministic capture.
+    #[must_use]
     pub fn with_client_key(mut self, secret: [u8; 32]) -> Self {
         self.client_key = Some(secret);
         self
@@ -329,13 +331,13 @@ impl JoinTrace {
 
     /// The player's own entity id, from the play `login` packet (its first field).
     pub fn own_entity_id(&self) -> Option<i32> {
-        let login = self.first(State::Play, ids::play::clientbound::LOGIN)?;
+        let login = self.play_since_name(0, "minecraft:login").next()?;
         Some(i32::from_be_bytes(login.body.get(0..4)?.try_into().ok()?))
     }
 
     /// Every `system_chat` received at or after index `from`, in order.
     pub fn system_chats_since(&self, from: usize) -> Result<Vec<SystemMessage>> {
-        self.play_since(from, ids::play::clientbound::SYSTEM_CHAT)
+        self.play_since_name(from, "minecraft:system_chat")
             .map(|p| SystemMessage::from_body(&p.body))
             .collect()
     }
@@ -347,7 +349,7 @@ impl JoinTrace {
 
     /// Every `commands` tree received, in order (one per join, op change, respawn...).
     pub fn commands_trees(&self) -> Result<Vec<Commands>> {
-        self.decode_all(ids::play::clientbound::COMMANDS)
+        self.decode_all_name("minecraft:commands")
     }
 
     /// The last `commands` tree received, if any.
@@ -357,7 +359,7 @@ impl JoinTrace {
 
     /// Every `entity_event` received (any entity), in order.
     pub fn entity_events(&self) -> Result<Vec<EntityEvent>> {
-        self.decode_all(ids::play::clientbound::ENTITY_EVENT)
+        self.decode_all_name("minecraft:entity_event")
     }
 
     /// The permission level (0-4) of the last permission entity event (24-28) about the
@@ -381,18 +383,18 @@ impl JoinTrace {
 
     /// Every `ticking_state` received, in order.
     pub fn ticking_states(&self) -> Result<Vec<TickingState>> {
-        self.decode_all(ids::play::clientbound::TICKING_STATE)
+        self.decode_all_name("minecraft:ticking_state")
     }
 
     /// Every `ticking_step` received, in order.
     pub fn ticking_steps(&self) -> Result<Vec<TickingStep>> {
-        self.decode_all(ids::play::clientbound::TICKING_STEP)
+        self.decode_all_name("minecraft:ticking_step")
     }
 
     /// The positions of the `minecraft:neighbor_updates` `debug/event`s received at or after
     /// index `from`, in order (events of other subscriptions are skipped).
     pub fn neighbor_updates_since(&self, from: usize) -> Result<Vec<plank_types::BlockPos>> {
-        self.play_since(from, ids::play::clientbound::DEBUG_EVENT)
+        self.play_since_name(from, "minecraft:debug/event")
             .map(|p| decode_exact::<DebugEvent>(&p.body).context("decoding debug/event"))
             .filter_map(|event| event.map(|e| e.neighbor_update_pos()).transpose())
             .collect()
@@ -400,7 +402,7 @@ impl JoinTrace {
 
     /// Every `command_suggestions` answer received, in order.
     pub fn suggestions(&self) -> Result<Vec<CommandSuggestions>> {
-        self.decode_all(ids::play::clientbound::COMMAND_SUGGESTIONS)
+        self.decode_all_name("minecraft:command_suggestions")
     }
 
     /// The answer to suggestion request `id`, if it arrived.
@@ -410,13 +412,14 @@ impl JoinTrace {
 
     /// The play `disconnect` received, if any (a kick).
     pub fn disconnect(&self) -> Option<Kicked> {
-        self.first(State::Play, ids::play::clientbound::DISCONNECT)
+        self.play_since_name(0, "minecraft:disconnect")
+            .next()
             .map(|p| Kicked::from_body(State::Play, &p.body))
     }
 
-    fn decode_all<T: Decode>(&self, id: i32) -> Result<Vec<T>> {
-        self.play_since(0, id)
-            .map(|p| decode_exact(&p.body).with_context(|| format!("decoding {}", p.name())))
+    fn decode_all_name<T: Decode>(&self, name: &'static str) -> Result<Vec<T>> {
+        self.play_since_name(0, name)
+            .map(|p| decode_exact(&p.body).with_context(|| format!("decoding {name}")))
             .collect()
     }
 }
