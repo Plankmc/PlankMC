@@ -206,10 +206,13 @@ impl Section {
         let index = ContainerKind::BlockStates.index(x, y, z);
         let old = u16::try_from(self.blocks.set(index, u32::from(state))).unwrap_or_default();
         if old != state {
-            self.adjust_counts(old, -1);
-            self.adjust_counts(state, 1);
-            let was_ticking = block_flags(old) & RANDOM_TICKS != 0;
-            let ticks = block_flags(state) & RANDOM_TICKS != 0;
+            // One flag lookup per state, shared by the counts and the random-tick check.
+            let old_flags = block_flags(old);
+            let state_flags = block_flags(state);
+            self.adjust_counts(old_flags, -1);
+            self.adjust_counts(state_flags, 1);
+            let was_ticking = old_flags & RANDOM_TICKS != 0;
+            let ticks = state_flags & RANDOM_TICKS != 0;
             if was_ticking != ticks {
                 // Container indices are below 4096.
                 let packed = u16::try_from(index).unwrap_or(u16::MAX);
@@ -228,11 +231,10 @@ impl Section {
         self.biomes.set(ContainerKind::Biomes.index(x, y, z), biome);
     }
 
-    fn adjust_counts(&mut self, state: u16, delta: i32) {
+    fn adjust_counts(&mut self, flags: u8, delta: i32) {
         let apply = |count: &mut u16| {
             *count = u16::try_from(i32::from(*count) + delta).unwrap_or_default();
         };
-        let flags = block_flags(state);
         if flags & NOT_AIR != 0 {
             apply(&mut self.non_air);
             if flags & FLUID != 0 {
@@ -534,10 +536,20 @@ impl Chunk {
         let Some((index, local_y)) = self.section_at(y) else {
             return;
         };
-        if self.sections[index].block(x, local_y, z) == state {
+        let old = match Arc::get_mut(&mut self.sections[index]) {
+            // Unshared: the write itself reports the old state, no separate read.
+            Some(section) => section.set_block(x, local_y, z, state),
+            // Shared: check before copying the section.
+            None => {
+                if self.sections[index].block(x, local_y, z) == state {
+                    return;
+                }
+                Arc::make_mut(&mut self.sections[index]).set_block(x, local_y, z, state)
+            }
+        };
+        if old == state {
             return;
         }
-        Arc::make_mut(&mut self.sections[index]).set_block(x, local_y, z, state);
         self.heightmaps_stale = true;
         self.touched();
     }
@@ -551,10 +563,19 @@ impl Chunk {
         let Some((index, local_y)) = self.section_at(y) else {
             return false;
         };
-        if self.sections[index].block(x, local_y, z) == state {
+        let changed = match Arc::get_mut(&mut self.sections[index]) {
+            Some(section) => section.set_block(x, local_y, z, state) != state,
+            None => {
+                if self.sections[index].block(x, local_y, z) == state {
+                    return false;
+                }
+                Arc::make_mut(&mut self.sections[index]).set_block(x, local_y, z, state);
+                true
+            }
+        };
+        if !changed {
             return false;
         }
-        Arc::make_mut(&mut self.sections[index]).set_block(x, local_y, z, state);
         let sections = &self.sections;
         let column = (x, index * 16 + local_y, z);
         for kind in HeightmapKind::FINAL {

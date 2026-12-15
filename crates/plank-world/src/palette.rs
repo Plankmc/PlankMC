@@ -315,34 +315,49 @@ impl PalettedContainer {
 
     /// Sets the global id at `index`, growing the palette as needed. Returns the old value.
     pub fn set(&mut self, index: usize, value: u32) -> u32 {
-        let old = self.get(index);
+        // One locate for the read and the (usual) write: the palette only changes the
+        // storage's layout when it grows, which is handled separately.
+        let slot = self.storage.slot(index);
+        let old = match &self.palette {
+            Palette::Single(single) => *single,
+            Palette::Indirect(ids) => ids
+                .get(self.storage.get_at(slot) as usize)
+                .copied()
+                .unwrap_or_default(),
+            Palette::Global => self.storage.get_at(slot),
+        };
         if old == value {
             return old;
         }
-        let palette_index = self.palette_index_or_grow(value);
-        self.storage.set(index, palette_index);
-        old
-    }
-
-    /// Returns the storage value for `value`, adding it to the palette and resizing if needed.
-    fn palette_index_or_grow(&mut self, value: u32) -> u32 {
-        match &mut self.palette {
-            Palette::Global => return value,
+        // What the write does to the palette: the storage value to write, or nothing when the
+        // palette is full (or single-valued) and must grow first.
+        let write = match &mut self.palette {
+            Palette::Global => Some(value),
             Palette::Indirect(ids) => {
                 if let Some(i) = ids.iter().position(|&id| id == value) {
-                    return u32::try_from(i).unwrap_or_default();
-                }
-                let capacity = 1usize << self.storage.bits();
-                if ids.len() < capacity {
-                    ids.push(value);
-                    return u32::try_from(ids.len() - 1).unwrap_or_default();
+                    Some(u32::try_from(i).unwrap_or_default())
+                } else {
+                    let capacity = 1usize << self.storage.bits();
+                    if ids.len() < capacity {
+                        ids.push(value);
+                        Some(u32::try_from(ids.len() - 1).unwrap_or_default())
+                    } else {
+                        None
+                    }
                 }
             }
-            Palette::Single(_) => {}
+            Palette::Single(_) => None,
+        };
+        match write {
+            Some(palette_index) => self.storage.set_at(slot, palette_index),
+            None => {
+                // Grow one bit, like vanilla's `onResize(bits + 1)`. A full palette has
+                // exactly `2^bits` entries.
+                let id = self.grow((1usize << self.storage.bits()) + 1, value);
+                self.storage.set(index, id);
+            }
         }
-        // The palette is full (or single-valued): grow one bit, like vanilla's
-        // `onResize(bits + 1)`. A full palette has exactly `2^bits` entries.
-        self.grow((1usize << self.storage.bits()) + 1, value)
+        old
     }
 
     /// Rebuilds the container in the configuration for `palette_size` entries and adds
