@@ -283,6 +283,12 @@ fn changed_keys(before: &Compound, after: &Compound) -> BTreeSet<String> {
         .collect()
 }
 
+/// Whether a stored player key holds nothing: absent, or an empty compound (Paper writes its
+/// empty maps, Plank leaves them out).
+fn empty_or_absent(tag: Option<&Tag>) -> bool {
+    tag.is_none_or(|tag| tag.as_compound().is_some_and(Compound::is_empty))
+}
+
 /// The keys of [`changed_keys`] less those of `added` that `before` lacked.
 fn without_added(
     mut changed: BTreeSet<String>,
@@ -372,13 +378,19 @@ fn flat_world_parity() {
             .join("players/data")
             .join(format!("{}.dat", offline_uuid("DiffWorld"))),
     );
-    let changed = without_added(
+    let mut changed = without_added(
         changed_keys(&player_before, &player_after),
         &player_before,
         PLAYER_KEYS_ADDED,
     );
-    // A one-off `equipment` change was seen on a slow host and never again: name the values
-    // of every unexpected key, so the next one says what changed.
+    // Paper writes an empty `equipment` compound where Plank leaves the key out: both mean
+    // that no equipment is stored, so an empty container against an absent key is no change.
+    changed.retain(|key| {
+        !(key == "equipment"
+            && empty_or_absent(player_before.get(key))
+            && empty_or_absent(player_after.get(key)))
+    });
+    // Name the values of every unexpected key, so a new one says what changed.
     for key in changed
         .iter()
         .filter(|k| !PLAYER_KEYS.contains(&k.as_str()))
