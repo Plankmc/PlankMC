@@ -1456,6 +1456,7 @@ mod tests {
         }));
         JoinTrace {
             packets,
+            version: plank_data::GameVersion::V26_3,
             uuid: None,
             chunks: 0,
         }
