@@ -2539,3 +2539,77 @@ sine, and the property helpers with the allocating forms. The workspace suite pa
 Dropped: none this round - every change in the branch is part of the measured set, so there
 is no separately measured rejection to report. The per-change shares above come from the
 sampling profile; the A/B measured the branch as a whole.
+
+## 2026-12-15 - Tick A/B: shared compressed frames (dropped), player facts (kept)
+
+Two candidates from the tick and network profile above, each measured against the same
+baseline with the same protocol: three matched blocks on separate fresh 6-vCPU VMs, the
+server on a 4-logical-CPU budget and the bench client on its own core, baseline, duplicate
+baseline (the same binary rerun) and candidate in a per-block rotated order. Ratios are
+paired inside a block and reported as median [min-max] over the three blocks; the noise band
+of a metric is the largest `|duplicate / baseline - 1|`. Two workloads per candidate:
+`mobs-2200` (canonical fixture, 120 s warm-up, 36 windows) and the 50-bot exploration (an
+explore plan on that fixture's terrain, warm-up 0, 12 windows).
+
+### Shared compressed frames (B9): dropped on memory
+
+Candidate `891ca166` (reverted in `71eecd32`). The zlib body of a packet is a pure function
+of its bytes and of the compression threshold, and the threshold is a server setting, so the
+connection writer tasks kept the frames they had just compressed in a 32 MiB shared cache
+(content hash, then a full byte comparison) and copied a frame instead of compressing the
+same chunk packet again for every receiving player. Exactness: a cached frame is the
+encoder's own output for identical packet bytes and the same threshold (unit test
+`a_kept_frame_is_the_encoder_output` compares them for sizes from 0 to 64 KiB; a forced hash
+collision only misses), so every connection writes the same bytes - only the per-connection
+cipher runs per connection.
+
+| Workload | Metric | Candidate / baseline | Duplicate / baseline (A/A) | Noise band |
+|---|---|---:|---:|---:|
+| explore | CPU ms/tick | 0.965 [0.953-0.976] | 1.000 [0.990-1.008] | 1.0 % |
+| explore | MSPT mean | 1.007 [0.999-1.056] | 1.002 [0.994-1.018] | 1.8 % |
+| explore | MSPT p95 | 1.013 [1.007-1.037] | 1.029 [1.004-1.034] | 3.4 % |
+| explore | MSPT p99 | 1.033 [1.006-1.042] | 1.019 [1.009-1.035] | 3.5 % |
+| explore | KiB/s per bot | 1.006 [1.000-1.007] | 0.999 [0.997-1.001] | 0.3 % |
+| explore | Peak RSS | 1.069 [1.067-1.070] | 1.001 [0.999-1.005] | 0.5 % |
+| mobs | CPU ms/tick | 0.981 [0.918-0.990] | 1.006 [1.005-1.015] | 1.5 % |
+| mobs | MSPT mean | 0.990 [0.921-1.004] | 1.009 [1.009-1.017] | 1.7 % |
+| mobs | MSPT p95 | 0.991 [0.912-1.013] | 1.019 [1.018-1.029] | 2.9 % |
+| mobs | MSPT p99 | 0.979 [0.895-0.991] | 1.018 [0.983-1.033] | 3.3 % |
+| mobs | Peak RSS | 1.082 [1.079-1.082] | 0.996 [0.995-1.003] | 0.5 % |
+
+Dropped: CPU per tick falls 3.5 % in the exploration (beyond its 1.0 % band, same direction
+in every block) and 1.9 % in mobs, but MSPT does not move beyond noise and peak RSS rises
+6.9-8.2 % in every block, far beyond the 0.5 % band. Under the rule (nothing regresses
+beyond noise in CPU, wall or RSS) a memory-for-CPU trade is not a win, as with mimalloc in
+the build profile. The bots' aggregate KiB/s moves with chunk-send timing (the chunk counts
+are equal); the bytes of each packet are unchanged by construction.
+
+### Player facts without a world snapshot: kept (`c225708f`)
+
+`player_facts` used to build a whole `LevelBlocks` snapshot - the obstacle box of every
+loaded entity, the container viewers and the world - only to read the players' facts, and it
+runs several times per accepted move packet (food exhaustion, fall damage, omen updates).
+It now refreshes the rules and the difficulty exactly as `level_blocks` did and builds only
+the player snapshot. Exactness: the facts come from the same `player_snapshot` over the same
+players, tracking, level and teams, and the only side effects of the old path (the rule and
+difficulty refresh) are kept; the dropped obstacle and viewer lists were stored in the
+`LevelBlocks` that was thrown away. The `plank-app` suite passes, no golden changed.
+
+| Workload | Metric | Candidate / baseline | Duplicate / baseline (A/A) | Noise band |
+|---|---|---:|---:|---:|
+| mobs | CPU ms/tick | 0.964 [0.962-0.967] | 1.007 [0.998-1.009] | 0.9 % |
+| mobs | MSPT mean | 1.005 [1.001-1.007] | 1.004 [1.002-1.011] | 1.1 % |
+| mobs | MSPT p95 | 1.005 [1.004-1.027] | 1.019 [0.990-1.030] | 3.0 % |
+| mobs | MSPT p99 | 0.991 [0.989-1.029] | 0.995 [0.990-1.055] | 5.5 % |
+| mobs | Peak RSS | 1.001 [1.000-1.004] | 1.000 [1.000-1.000] | 0.0 % |
+| explore | CPU ms/tick | 0.991 [0.973-1.001] | 1.010 [0.989-1.022] | 2.2 % |
+| explore | MSPT mean | 0.995 [0.951-1.006] | 1.022 [0.974-1.039] | 3.9 % |
+| explore | MSPT p95 | 0.987 [0.981-0.994] | 0.998 [0.987-1.004] | 1.3 % |
+| explore | MSPT p99 | 0.995 [0.994-1.059] | 1.001 [0.999-1.015] | 1.5 % |
+| explore | Peak RSS | 1.004 [0.996-1.007] | 1.004 [1.001-1.008] | 0.8 % |
+
+Kept: CPU per tick falls 3.6 % in `mobs-2200`, beyond the 0.9 % band and in the same
+direction in every block, with MSPT and peak RSS unchanged beyond noise; in the exploration
+every metric stays inside its band. The tick time does not follow the CPU drop in mobs: the
+run holds 20 TPS and the tick is paced, so the saved work does not shorten the critical
+path.
