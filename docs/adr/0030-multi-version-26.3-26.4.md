@@ -193,7 +193,8 @@ adapter returns the packet untouched. Packet ids are always looked up by name in
 
 | family | status | notes |
 |---|---|---|
-| packet ids, all states and directions | done | name-keyed both ways; a renamed packet (login flow) is a `NoSuchPacket` until that flow is rewritten |
+| packet ids, all states and directions | done | name-keyed both ways; the login flow is implemented separately per version (26.3 hello/compression, 26.4 key/options) |
+| login and session crypto | done | 26.4 uses X25519/HKDF session keys, directional AES-128/CFB8, an HMAC-SHA256 key integrity value and the session-service digest; the 26.3 RSA/CFB8 exchange is unchanged |
 | block updates (`block_update`, `section_blocks_update`, `add_transient_block`) and `block_event` | done | unit-tested with the 26.3->26.4 state and block tables |
 | entity types (`add_entity`) | done | |
 | sounds (`sound`, `sound_entity`, `stop_sound`) | done | a `None` registry entry (silence) still needs its `LEGACY` decision |
@@ -202,8 +203,8 @@ adapter returns the packet untouched. Packet ids are always looked up by name in
 | menus (`open_screen`) | done | |
 | entity data values | done | block states, particles, villager type/profession and every registry-backed variant (the painting variant is a holder, id plus one) are translated; item stacks through the stack hook; and the per-entity slot index mapping (matched by field name, with the entity type tracked from `add_entity`/`remove_entities`) remaps or drops slots |
 | chunk palettes | done | the section list is walked to its end (each container is self-describing, so the dimension's section count is not needed): single-value and indirect palettes are translated entry by entry, a direct palette by unpacking, translating and repacking every packed value; the packed words of an indirect palette and the light arrays are untouched |
-| item stacks and their components | pending | `EncodedStack`/`EncodedStackTemplate`/`EncodedItemCost` are produced by `plank-items`; the item id is a prefix, the component types and values need its codec |
-| recipe displays | pending | `SlotDisplay` carries item stacks |
+| item stacks and their components | done | `EncodedStack`/`EncodedStackTemplate`/`EncodedItemCost` and the component patches are translated by `plank-items` through the protocol stack hook |
+| recipe displays | done | `SlotDisplay` item stacks and items go through the same translation |
 | command argument types | done | the parser is identified by name from the compiled-in registry (the hard-coded 26.3 `parser_id` is gone from decoding), its property layout is selected by name, and the adapter translates the id and re-encodes the properties; `brigadier:string`'s kind becomes `word`/`quoted_string`/`greedy_string` and back, and renamed or merged parsers resolve through the `LEGACY` decisions |
 | registry data | not needed | entries cross the wire by name; the client assigns ids by index |
 

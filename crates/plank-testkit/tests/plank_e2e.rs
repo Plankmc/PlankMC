@@ -10,7 +10,7 @@ use plank_protocol::State;
 use plank_protocol::ids_26_3::{configuration::clientbound as cfg, play::clientbound as play};
 use plank_protocol::packets::play::{Login, PlayerPosition};
 use plank_testkit::client::{KnownPacks, TestClient, decode};
-use plank_testkit::harness::start_plank;
+use plank_testkit::harness::{start_plank, start_plank_for_version};
 use plank_testkit::session::{PlaySession, chunk_pos};
 use plank_testkit::trace::packet_names;
 
@@ -48,15 +48,35 @@ fn vanilla_view_10() -> BTreeSet<(i32, i32)> {
 }
 
 #[test]
-#[ignore = "needs the server-side 26.4 login (MV-A4 part 2)"]
 fn client_26_4_joins_plank() {
-    let server = start_plank(Some(256)).unwrap();
+    let server = start_plank_for_version(Some(256), plank_data::GameVersion::V26_4).unwrap();
     let trace = runtime()
         .block_on(TestClient::join_26_4(server.local_addr(), "Plank264", 1))
         .unwrap();
     assert_eq!(trace.version, plank_data::GameVersion::V26_4);
-    assert!(trace.uuid.is_some());
+    assert_eq!(trace.uuid, Some(plank_types::offline_uuid("Plank264")));
     assert!(trace.chunks >= 1);
+    let configuration: Vec<_> = trace
+        .in_state(State::Configuration)
+        .map(|packet| packet.name_for(trace.version))
+        .collect();
+    for expected in [
+        "minecraft:select_known_packs",
+        "minecraft:registry_data",
+        "minecraft:update_tags",
+        "minecraft:finish_configuration",
+    ] {
+        assert!(
+            configuration.contains(&expected),
+            "configuration sent {expected}"
+        );
+    }
+    let login_packet = trace
+        .in_state(State::Play)
+        .find(|packet| packet.name_for(trace.version) == "minecraft:login")
+        .expect("play login");
+    let login = decode::<Login>(login_packet).unwrap();
+    assert_eq!(login.spawn.dimension.as_str(), "minecraft:overworld");
     server.shutdown();
 }
 

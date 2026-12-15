@@ -1081,7 +1081,7 @@ impl TestClient {
         observer: &mut (dyn FnMut(&LoginObservation) + Send),
     ) -> Result<()> {
         if self.version == plank_data::GameVersion::V26_4 {
-            return self.login_26_4(trace, login).await;
+            return self.login_26_4(trace, login, observer).await;
         }
         let client = self;
         loop {
@@ -1131,7 +1131,12 @@ impl TestClient {
     }
 
     /// The 26.4 login: key exchange, options, compression and the final profile.
-    async fn login_26_4(&mut self, trace: &mut JoinTrace, login: &LoginOptions) -> Result<()> {
+    async fn login_26_4(
+        &mut self,
+        trace: &mut JoinTrace,
+        login: &LoginOptions,
+        observer: &mut (dyn FnMut(&LoginObservation) + Send),
+    ) -> Result<()> {
         loop {
             let (id, body) = self.read().await?;
             trace.packets.push(Captured {
@@ -1167,6 +1172,12 @@ impl TestClient {
                         server,
                         client,
                     )?;
+                    observer(&LoginObservation {
+                        server_hash: keys.authentication_digest(),
+                        server_id: request.server_id.0.clone(),
+                        public_key_len: request.public_key.0.len(),
+                        handshake_host: login.handshake_host(),
+                    });
                     let response = v26_4::Serverbound::Key(v26_4::KeyResponse {
                         client_key: BoundedByteArray(pair.public_key_der()),
                         signature: keys.integrity_digest(),

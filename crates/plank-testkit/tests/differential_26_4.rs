@@ -1,6 +1,5 @@
-//! 26.4 reference-side checks: the headless client speaks protocol 778 to the real
-//! vanilla/Paper 26.4 servers. No Plank comparison here until the server-side 26.4 login
-//! lands (MV-A4 part 2).
+//! 26.4 checks: the headless client speaks protocol 778 to the real vanilla/Paper 26.4
+//! servers and to an in-process Plank running in 26.4 mode.
 
 #![cfg(feature = "docker")]
 // Test code: panicking on failure and printing traces are the point.
@@ -9,9 +8,12 @@
 use std::path::PathBuf;
 
 use plank_protocol::State;
+use plank_protocol::packets::login::v26_4;
 use plank_testkit::client::{Kicked, KnownPacks, LoginOptions, Session, TestClient};
 use plank_testkit::fixtures::workspace_root;
-use plank_testkit::harness::{TempWorld, ensure_paper_26_4, ensure_paper_26_4_online};
+use plank_testkit::harness::{
+    TempWorld, ensure_paper_26_4, ensure_paper_26_4_online, start_plank_for_version,
+};
 use plank_testkit::paper::{PaperProps, ThrowawayPaper};
 
 fn runtime() -> tokio::runtime::Runtime {
@@ -123,6 +125,69 @@ fn paper_26_4_reference_chat_and_disconnect() {
             Ok::<(), anyhow::Error>(())
         })
         .unwrap();
+}
+
+/// The same 26.4 client joins Plank and the Paper 26.4 reference: both finish the login with the
+/// offline profile, negotiate compression, send the required configuration packets and enter
+/// play with the login packet and a chunk.
+#[test]
+fn plank_26_4_joins_like_the_paper_reference() {
+    let paper_addr = ensure_paper_26_4().expect("Paper 26.4 reference server");
+    let paper = runtime()
+        .block_on(TestClient::join_26_4(paper_addr, "Ref264", 1))
+        .expect("join Paper 26.4");
+
+    let plank_server = start_plank_for_version(Some(256), plank_data::GameVersion::V26_4)
+        .expect("start Plank 26.4");
+    let plank = runtime()
+        .block_on(TestClient::join_26_4(
+            plank_server.local_addr(),
+            "Ref264",
+            1,
+        ))
+        .expect("join Plank 26.4");
+    plank_server.shutdown();
+
+    for (name, trace) in [("Paper", &paper), ("Plank", &plank)] {
+        assert_eq!(trace.version, plank_data::GameVersion::V26_4, "{name}");
+        assert_eq!(
+            trace.uuid,
+            Some(plank_types::offline_uuid("Ref264")),
+            "{name}: offline profile"
+        );
+        assert!(trace.chunks >= 1, "{name}: a chunk");
+        let configuration: Vec<_> = trace
+            .in_state(State::Configuration)
+            .map(|packet| packet.name_for(trace.version))
+            .collect();
+        for expected in [
+            "minecraft:select_known_packs",
+            "minecraft:registry_data",
+            "minecraft:update_tags",
+            "minecraft:finish_configuration",
+        ] {
+            assert!(
+                configuration.contains(&expected),
+                "{name}: configuration sent {expected}: {configuration:#?}"
+            );
+        }
+        let play: Vec<_> = trace
+            .in_state(State::Play)
+            .map(|packet| packet.name_for(trace.version))
+            .take(20)
+            .collect();
+        assert!(
+            play.contains(&"minecraft:login"),
+            "{name}: play login in {play:#?}"
+        );
+        let finished = trace
+            .in_state(State::Login)
+            .find(|packet| packet.name_for(trace.version) == "minecraft:login_finished")
+            .expect("login_finished");
+        let v26_4::LoginFinished { options, .. } =
+            plank_protocol::decode_exact(&finished.body).expect("decode login_finished");
+        assert!(options.is_compression(), "{name}: compression announced");
+    }
 }
 
 #[test]

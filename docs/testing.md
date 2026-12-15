@@ -37,11 +37,15 @@ moving to a newer build is a deliberate step with every 26.4 suite re-run. The 2
 The 26.4 test client speaks protocol 778 with 26.4's login exchange (key, setup compression,
 apply options) and 26.4 packet ids. Its reference-side tests are
 `differential_26_4::{paper_26_4_reference_join, paper_26_4_online_key_exchange_is_accepted,
-vanilla_26_4_reference_join}` in the Docker binary: Paper 26.4 build 67 joins offline and
-accepts the key exchange in online mode (the session check then fails because the sandbox
-cannot reach Mojang), and vanilla 26.4 joins offline from the cached official jar. Until the
-26.4 login flow lands on the server side (MV-A4 part 2), the Plank-side test
-`plank_e2e::client_26_4_joins_plank` is `#[ignore]`d with that reason.
+paper_26_4_reference_chat_and_disconnect, vanilla_26_4_reference_join}` in the Docker binary:
+Paper 26.4 build 67 joins offline, chats and disconnects, and accepts the key exchange in
+online mode (the session check then fails because the sandbox cannot reach Mojang), and
+vanilla 26.4 joins offline from the cached official jar. The Plank side is covered by
+`plank_e2e::client_26_4_joins_plank` (offline 26.4 join with compression, configuration and
+play), `online_e2e::online_26_4_login_exchanges_x25519_and_uses_the_session_profile`
+(online-mode X25519 handshake against the fake session service) and
+`differential_26_4::plank_26_4_joins_like_the_paper_reference` (the same client joins Plank and
+Paper 26.4).
 
 The Paper 26.4 reference uses its own compose project, container, volume and port
 (`ensure_paper_26_4`), so it can run beside the 26.3 reference. The vanilla test needs the

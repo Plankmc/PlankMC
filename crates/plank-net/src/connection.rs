@@ -13,9 +13,13 @@ use plank_protocol::crypto::{self, Cfb8};
 use plank_protocol::frame::{FrameDecoder, FrameEncoder, FrameError, split_packet_id};
 use plank_protocol::packets::configuration::{self as cfg, ClientInformation};
 use plank_protocol::packets::handshake::{Intent, Intention};
+use plank_protocol::packets::login::v26_4;
 use plank_protocol::packets::{login, play, status};
+use plank_protocol::session_crypto::{
+    PublicPeerInfo, SessionCommonInfo, SessionKeyPair, SessionKeys, Side,
+};
 use plank_protocol::text::JsonText;
-use plank_protocol::types::{BoundedRawBytes, BoundedString, ByteArray, VarInt};
+use plank_protocol::types::{BoundedByteArray, BoundedRawBytes, BoundedString, ByteArray, VarInt};
 use plank_protocol::version::VersionAdapter;
 use plank_protocol::{
     DecodeError, Encode, EncodeError, Packet, State, decode_exact, encode_packet, version_ids,
@@ -87,6 +91,14 @@ impl CipherPair {
         Self {
             read: Cfb8::new(secret),
             write: Cfb8::new(secret),
+        }
+    }
+
+    /// The 26.4 directional halves from the derived session keys.
+    fn from_keys(keys: &SessionKeys) -> Self {
+        Self {
+            read: keys.inbound_cipher(Side::Server),
+            write: keys.outbound_cipher(Side::Server),
         }
     }
 }
@@ -219,7 +231,15 @@ impl Conn {
     /// Bytes the decoder buffered before the switch are decrypted exactly once; everything
     /// read afterwards is decrypted by [`Conn::fill`] before it enters the decoder.
     fn enable_cipher(&mut self, secret: &[u8; 16]) {
-        let mut pair = CipherPair::new(secret);
+        self.install_cipher(CipherPair::new(secret));
+    }
+
+    /// Installs the 26.4 session cipher after `options_applied`.
+    fn enable_session_cipher(&mut self, keys: &SessionKeys) {
+        self.install_cipher(CipherPair::from_keys(keys));
+    }
+
+    fn install_cipher(&mut self, mut pair: CipherPair) {
         self.decoder.decrypt_buffered(&mut pair.read);
         self.cipher = Some(pair);
     }
@@ -439,6 +459,10 @@ async fn login_phase(
         return login_disconnect(conn, login_flow::internal_exception("Invalid player name")).await;
     }
 
+    if conn.adapter.session() == plank_data::GameVersion::V26_4 {
+        return login_phase_26_4(conn, shared, peer, host, &hello_name, deadline).await;
+    }
+
     let online_mode = shared.ports.login.online_mode();
     let (profile, attempt_profile, address) = if online_mode {
         let authenticated = authenticate(conn, shared, peer, &hello_name, deadline).await?;
@@ -506,6 +530,260 @@ async fn login_phase(
                 return login_disconnect(conn, login_flow::internal_exception("malformed packet"))
                     .await;
             }
+        }
+    }
+}
+
+/// A serverbound 26.4 login packet the server models.
+enum Login26_4 {
+    Key(v26_4::KeyResponse),
+    LoginAcknowledged,
+    OptionsApplied,
+    Other,
+}
+
+/// Decodes a serverbound 26.4 login packet by its 26.4 table name.
+fn decode_login_26_4(packet: &[u8]) -> Result<Login26_4> {
+    let (id, body) = split_packet_id(packet)?;
+    let name = version_ids::table("26.4", "login", "serverbound")
+        .and_then(|table| table.name_of(id))
+        .unwrap_or("unknown");
+    Ok(match name {
+        "minecraft:hello" => {
+            decode_exact::<login::Hello>(body)?;
+            Login26_4::Other
+        }
+        "minecraft:key" => Login26_4::Key(decode_exact::<v26_4::KeyResponse>(body)?),
+        "minecraft:custom_query_answer" => {
+            decode_exact::<login::CustomQueryAnswer>(body)?;
+            Login26_4::Other
+        }
+        "minecraft:login_acknowledged" => {
+            decode_exact::<login::LoginAcknowledged>(body)?;
+            Login26_4::LoginAcknowledged
+        }
+        "minecraft:options_applied" => {
+            decode_exact::<v26_4::OptionsApplied>(body)?;
+            Login26_4::OptionsApplied
+        }
+        _ => Login26_4::Other,
+    })
+}
+
+/// Sends a clientbound login packet under its 26.4 name through the session's id table.
+async fn send_login_named<P: Encode>(
+    conn: &mut Conn,
+    session_name: &str,
+    packet: &P,
+) -> Result<()> {
+    let session = conn.adapter.session();
+    let id = version_ids::table(session.name(), "login", "clientbound")
+        .and_then(|table| table.id_of(session_name))
+        .ok_or_else(|| {
+            ConnectionError::Disconnected(format!(
+                "{} has no login packet {session_name}",
+                session.name()
+            ))
+        })?;
+    conn.send_untranslated(id, packet).await
+}
+
+/// The 26.4 login sequence: X25519 key exchange and session check in online mode, then
+/// `apply_options`/`options_applied`, optional compression setup, `login_finished` and the
+/// acknowledgement before configuration.
+async fn login_phase_26_4(
+    conn: &mut Conn,
+    shared: &Shared,
+    peer: SocketAddr,
+    host: &str,
+    hello_name: &str,
+    deadline: TokioInstant,
+) -> Result<(GameProfile, SocketAddr)> {
+    let online_mode = shared.ports.login.online_mode();
+    let (profile, attempt_profile, address, keys) = if online_mode {
+        let (keys, authenticated) =
+            authenticate_26_4(conn, shared, peer, hello_name, deadline).await?;
+        let profile = profile_from_auth(authenticated, hello_name);
+        let attempt = Some(profile.clone());
+        (profile, attempt, peer, Some(keys))
+    } else {
+        let forwarded = forwarded_identity(conn, shared, host).await?;
+        match forwarded {
+            Some(forwarded) => {
+                let address = SocketAddr::new(forwarded.address, peer.port());
+                let profile = profile_from_forward(forwarded, hello_name);
+                let attempt = Some(profile.clone());
+                (profile, attempt, address, None)
+            }
+            None => (GameProfile::offline(hello_name), None, peer, None),
+        }
+    };
+
+    let attempt = LoginAttempt {
+        name: &profile.name,
+        address,
+        profile: attempt_profile,
+    };
+    let profile = match shared.ports.login.login(attempt) {
+        LoginDecision::Accept(profile) => profile,
+        LoginDecision::Reject(reason) => {
+            info!(
+                "Disconnecting {} ({address}): {}",
+                profile.name,
+                reason.to_plain_string()
+            );
+            return login_disconnect(conn, reason).await;
+        }
+    };
+    info!("UUID of player {} is {}", profile.name, profile.id);
+
+    if let Some(keys) = &keys {
+        send_login_named(
+            conn,
+            "minecraft:apply_options",
+            &v26_4::ApplyOptions {
+                options: v26_4::Options(v26_4::Options::ENCRYPTION.0),
+            },
+        )
+        .await?;
+        loop {
+            let packet = read_login_packet(conn).await?;
+            match decode_login_26_4(&packet) {
+                Ok(Login26_4::OptionsApplied) => break,
+                Ok(_) => log_ignored_login(&packet, "waiting for options_applied"),
+                Err(_) => {
+                    return login_disconnect(
+                        conn,
+                        login_flow::internal_exception("malformed packet"),
+                    )
+                    .await;
+                }
+            }
+        }
+        conn.enable_session_cipher(keys);
+    }
+
+    let threshold = shared.settings.compression_threshold;
+    let options = if threshold.is_some() {
+        v26_4::Options(v26_4::Options::COMPRESSION.0)
+    } else {
+        v26_4::Options(0)
+    };
+    if let Some(threshold) = threshold {
+        send_login_named(
+            conn,
+            "minecraft:setup_compression",
+            &v26_4::SetupCompression {
+                threshold: VarInt(i32::try_from(threshold).unwrap_or(i32::MAX)),
+            },
+        )
+        .await?;
+    }
+    send_login_named(
+        conn,
+        "minecraft:login_finished",
+        &v26_4::LoginFinished {
+            profile: profile.clone(),
+            session_id: shared.session_id,
+            options,
+        },
+    )
+    .await?;
+
+    loop {
+        let packet = read_login_packet(conn).await?;
+        match decode_login_26_4(&packet) {
+            Ok(Login26_4::LoginAcknowledged) => {
+                if let Some(threshold) = threshold {
+                    conn.set_compression(Some(threshold));
+                }
+                return Ok((profile, address));
+            }
+            Ok(_) => log_ignored_login(&packet, "waiting for login_acknowledged"),
+            Err(_) => {
+                return login_disconnect(conn, login_flow::internal_exception("malformed packet"))
+                    .await;
+            }
+        }
+    }
+}
+
+/// The 26.4 online-mode key exchange and session-service check, mapping failures to kicks.
+async fn authenticate_26_4(
+    conn: &mut Conn,
+    shared: &Shared,
+    peer: SocketAddr,
+    name: &str,
+    deadline: TokioInstant,
+) -> Result<(SessionKeys, AuthenticatedProfile)> {
+    let Ok(pair) = SessionKeyPair::generate() else {
+        return login_disconnect(conn, login_flow::internal_exception("random source")).await;
+    };
+    let Ok(salt_bytes) = crypto::random_bytes::<8>() else {
+        return login_disconnect(conn, login_flow::internal_exception("random source")).await;
+    };
+    let salt = i64::from_be_bytes(salt_bytes);
+    send_login_named(
+        conn,
+        "minecraft:key",
+        &v26_4::KeyRequest {
+            salt,
+            server_id: BoundedString::from("server"),
+            public_key: BoundedByteArray(pair.public_key_der()),
+            should_authenticate: true,
+        },
+    )
+    .await?;
+
+    let response = loop {
+        let packet = read_login_packet(conn).await?;
+        match decode_login_26_4(&packet) {
+            Ok(Login26_4::Key(response)) => break response,
+            Ok(_) => log_ignored_login(&packet, "waiting for key"),
+            Err(_) => {
+                return login_disconnect(conn, login_flow::internal_exception("malformed packet"))
+                    .await;
+            }
+        }
+    };
+    let Ok(client) = PublicPeerInfo::from_der(name, &response.client_key.0) else {
+        return login_disconnect(conn, login_flow::protocol_error()).await;
+    };
+    let server = PublicPeerInfo {
+        name: "server".to_owned(),
+        public_key: pair.public_key(),
+    };
+    let shared_secret = pair.shared_secret(&client.public_key);
+    let Ok(keys) = SessionKeys::derive(
+        &shared_secret,
+        SessionCommonInfo {
+            protocol_version: conn.adapter.session().protocol(),
+            salt,
+            authentication_requested: true,
+        },
+        server,
+        client,
+    ) else {
+        return login_disconnect(conn, login_flow::protocol_error()).await;
+    };
+    if !login_flow::key_signature_matches(&keys.integrity_digest(), &response.signature) {
+        return login_disconnect(conn, login_flow::protocol_error()).await;
+    }
+
+    let query = SessionQuery {
+        username: name.to_owned(),
+        server_hash: keys.authentication_digest(),
+        ip: shared.settings.prevent_proxy_connections.then(|| peer.ip()),
+    };
+    match auth_call(conn, shared, query, deadline).await? {
+        AuthOutcome::Profile(profile) => Ok((keys, profile)),
+        AuthOutcome::Unverified => {
+            info!("Username '{name}' tried to join with an invalid session");
+            login_disconnect(conn, login_flow::unverified_username()).await
+        }
+        AuthOutcome::Unavailable => {
+            warn!("Couldn't verify username because servers are unavailable");
+            login_disconnect(conn, login_flow::authservers_down()).await
         }
     }
 }

@@ -195,7 +195,7 @@ pub fn launch_config_with(
             accepts_transfers: false,
             proxy_protocol: plank.proxies.proxy_protocol,
             login_timeout: DEFAULT_LOGIN_TIMEOUT,
-            game_version: plank_data::GameVersion::default(),
+            game_version: plank.world.game_version,
         },
         plank,
         world: WorldConfig {
@@ -254,9 +254,25 @@ pub fn start_plank_launch(world: TempWorld, config: LaunchConfig) -> Result<Plan
 /// Starts Plank in-process on a fresh, empty world with the reference settings
 /// ([`reference_settings`], [`reference_world`]) on an ephemeral port.
 pub fn start_plank(compression_threshold: Option<usize>) -> Result<PlankUnderTest> {
+    start_plank_for_version(compression_threshold, plank_data::GameVersion::default())
+}
+
+/// Starts Plank in-process on a fresh, empty world speaking `version`.
+pub fn start_plank_for_version(
+    compression_threshold: Option<usize>,
+    version: plank_data::GameVersion,
+) -> Result<PlankUnderTest> {
     let world = TempWorld::empty()?;
     let config = reference_world(world.path());
-    start_plank_in(world, reference_settings(), config, compression_threshold)
+    let mut plank = PlankConfig::default();
+    plank.world.game_version = version;
+    start_plank_with(
+        world,
+        reference_settings(),
+        config,
+        compression_threshold,
+        plank,
+    )
 }
 
 /// Address of the 26.4 Paper reference server.

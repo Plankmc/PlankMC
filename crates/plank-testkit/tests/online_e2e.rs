@@ -116,6 +116,26 @@ impl OnlinePlank {
         }
     }
 
+    fn start_26_4(fake: &FakeServices, options: Options) -> Self {
+        let world = TempWorld::empty().unwrap();
+        let mut settings = reference_settings();
+        settings.online_mode = true;
+        settings.proxy_online_mode = true;
+        settings.enforce_secure_profile = options.enforce_secure_profile;
+        let mut plank = PlankConfig::default();
+        plank.auth.discovery_url = Some(fake.discovery_url());
+        plank.world.game_version = plank_data::GameVersion::V26_4;
+        let config = reference_world(world.path());
+        let mut launch_config = launch_config_with(&world, settings, config, None, plank).unwrap();
+        launch_config.net.prevent_proxy_connections = options.prevent_proxy_connections;
+        launch_config.net.login_timeout = options.login_timeout;
+        let server = launch(launch_config).unwrap();
+        Self {
+            server,
+            _world: world,
+        }
+    }
+
     fn addr(&self) -> SocketAddr {
         self.server.local_addr()
     }
@@ -285,6 +305,49 @@ fn online_login_uses_the_session_profile_over_an_encrypted_connection() {
         request.parameter("ip"),
         None,
         "prevent-proxy-connections is off"
+    );
+}
+
+#[test]
+fn online_26_4_login_exchanges_x25519_and_uses_the_session_profile() {
+    let fake = fake(FakeMode::Online);
+    let server = OnlinePlank::start_26_4(&fake, Options::default());
+    let addr = server.addr();
+    let name = "Online264";
+    let mut observations = Vec::new();
+    let login = LoginOptions::encrypted("localhost")
+        .with_version(plank_data::GameVersion::V26_4)
+        .with_client_key([0x42; 32]);
+    let trace = runtime()
+        .block_on(TestClient::join_with_login_observed(
+            addr,
+            name,
+            0,
+            KnownPacks::Echo,
+            &login,
+            |observation: &LoginObservation| {
+                fake.expect_server_hash(observation.server_hash.clone());
+                observations.push(observation.clone());
+            },
+        ))
+        .expect("the 26.4 online login should succeed");
+    assert_eq!(trace.version, plank_data::GameVersion::V26_4);
+    assert_eq!(observations.len(), 1);
+    assert_eq!(observations[0].server_id, "server");
+    assert_eq!(observations[0].public_key_len, 44);
+    assert_eq!(observations[0].server_hash.len(), 40);
+    let expected_id = FakeServices::profile_uuid(name);
+    assert_eq!(trace.uuid, Some(expected_id));
+    assert_ne!(expected_id, offline_uuid(name), "not the offline fallback");
+    server.shutdown();
+
+    let requests = has_joined_requests(&fake);
+    assert_eq!(requests.len(), 1, "{requests:?}");
+    assert_eq!(requests[0].status, 200);
+    assert_eq!(requests[0].parameter("username").as_deref(), Some(name));
+    assert_eq!(
+        requests[0].parameter("serverId"),
+        Some(observations[0].server_hash.clone())
     );
 }
 
