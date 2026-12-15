@@ -39,6 +39,7 @@ tokio = { version = "1.54", default-features = false }
 bytes = "1.12"
 flume = "0.12"
 flate2 = { version = "1.1", default-features = false, features = ["zlib-rs"] }
+libdeflater = { version = "1.27", default-features = false }
 md-5 = "0.11"
 sha2 = "0.10"
 serde = { version = "1.0", features = ["derive"] }

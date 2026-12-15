@@ -16,6 +16,7 @@ plank-data.workspace = true
 plank-world.workspace = true
 plank-ports.workspace = true
 flate2.workspace = true
+libdeflater.workspace = true
 lz4_flex.workspace = true
 thiserror.workspace = true
 tracing.workspace = true
