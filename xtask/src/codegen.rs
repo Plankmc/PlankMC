@@ -821,10 +821,10 @@ fn translate_block_states(
                 })
                 .map(|(_, _, target_id)| *target_id)
         });
-        if let Ok(slot) = usize::try_from(*id) {
-            if let Some(slot) = out.get_mut(slot) {
-                *slot = mapped;
-            }
+        if let Ok(slot) = usize::try_from(*id)
+            && let Some(slot) = out.get_mut(slot)
+        {
+            *slot = mapped;
         }
     }
     out
