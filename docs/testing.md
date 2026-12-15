@@ -1579,7 +1579,7 @@ groups of the Docker test binary (`g0`–`g6`, the 44 modules of the profile; se
 
 | date | commit | groups | result |
 |---|---|---|---|
-| 2026-12-15 | `ada20956` | g0–g6 | all pass; g1, g3 and g6 re-run green after the flake fixes (the carts' spawn sync, the villager's sleep, the bucket use's acknowledgement, the ghast's orb wait, the empty player key) |
+| 2026-12-15 | `b66e7a4a` | g0–g6 | all pass after the second foundation merge; g1, g5 and g6 re-run green after the fixes (the blocks acknowledgement and lid events, Paper's empty equipment compound, the unsynced mob flags), g6 twice |
 
 ## Continuous integration
 
