@@ -396,8 +396,6 @@ fn rows(trace: &JoinTrace, from: usize) -> Vec<String> {
 
 /// The longest wait for a player's arrival in another level and for its chunks.
 const ARRIVAL: Duration = Duration::from_secs(60);
-/// The chunks around an arrival that must be in the client's hands before the next step: the
-/// whole tracking view around the arrival chunk.
 
 /// The index of the first `respawn` (a level change) at or after `mark`.
 fn respawn_since(session: &Session, mark: usize) -> Option<usize> {
@@ -473,7 +471,7 @@ async fn pump_all_until(
 fn view_chunks(center: (i32, i32)) -> Vec<(i32, i32)> {
     let radius = i64::from(VIEW_DISTANCE);
     let axis = |d: i32| (i64::from(d).abs() - 2).max(0);
-    let reach = VIEW_DISTANCE as i32 + 1;
+    let reach = i32::from(VIEW_DISTANCE) + 1;
     (-reach..=reach)
         .flat_map(|dx| (-reach..=reach).map(move |dz| (dx, dz)))
         .filter(|(dx, dz)| {
