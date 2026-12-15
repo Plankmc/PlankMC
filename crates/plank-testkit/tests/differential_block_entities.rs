@@ -1191,6 +1191,11 @@ async fn trial_omen_script(server: &TickServer) -> Result<Report> {
                 ),
             ),
             "tp Alpha 2.5 -60 3.5 0 0".to_owned(),
+            // The spawner only detects players when it may spawn: the lab turns the mob
+            // spawn rules off, and a peaceful level skips the check too (the omen case).
+            "gamemode survival Alpha".to_owned(),
+            "gamerule spawn_mobs true".to_owned(),
+            "difficulty normal".to_owned(),
         ],
     )
     .await?;

@@ -408,12 +408,19 @@ async fn snow_body(lab: &mut Lab<'_>) -> Result<()> {
     )
     .await?;
     let from = lab.s.records().len();
-    lab.s.run_ticks("walk", 200).await?;
-    // The golem walks at random: only whether a snow layer appeared is compared.
-    let snow = (from..lab.s.records().len())
-        .flat_map(|index| lab.record_lines(index, Style::QUIET))
-        .any(|l| l.starts_with("block_update") && l.contains("snow"));
-    anyhow::ensure!(snow, "the snow golem left no snow layer in 200 ticks");
+    // The golem walks at random: step until a snow layer appears, so the compared row is not
+    // `false` on both sides.
+    let mut snow = false;
+    for step in 1..=10 {
+        lab.s.run_ticks(&format!("walk {step}"), 100).await?;
+        snow = (from..lab.s.records().len())
+            .flat_map(|index| lab.record_lines(index, Style::QUIET))
+            .any(|l| l.starts_with("block_update") && l.contains("snow"));
+        if snow {
+            break;
+        }
+    }
+    anyhow::ensure!(snow, "the snow golem left no snow layer in 1000 ticks");
     lab.out.push(format!("snow appeared {snow}"));
     Ok(())
 }

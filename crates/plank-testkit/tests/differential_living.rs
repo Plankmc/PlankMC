@@ -1550,10 +1550,10 @@ async fn food_script(server: &TickServer) -> Result<Report> {
     l.pump(0.5).await?;
     let m = l.marks();
     eat(&mut l, 0, 2.3).await?;
-    let nbt = l.rcon("data get entity Alpha").await?;
+    let effects = l.rcon("data get entity Alpha active_effects").await?;
     anyhow::ensure!(
-        nbt.contains("bad_omen"),
-        "the ominous bottle gave no bad omen: {nbt}"
+        effects.contains("bad_omen"),
+        "the ominous bottle gave no bad omen: {effects}"
     );
     l.case("eat:ominous_bottle", &m, &both)?;
     Ok(l.finish())

@@ -186,6 +186,11 @@ fn painting_variant() {
                 ("2x1 space", BlockPos::new(7, -60, 4)),
                 ("3x3 wall", BlockPos::new(13, -59, 4)),
             ] {
+                // Stand within the block reach of the wall: the first spaces are far from the
+                // preamble position, and a use that is out of reach changes nothing on either
+                // server (an empty comparison).
+                lab.cmd(&format!("tp Alpha {}.5 -60 {}.5 0 0", at.x + 2, at.z + 2))
+                    .await?;
                 let from = lab.s.records().len();
                 use_on(lab, label, at, SOUTH).await?;
                 lab.steps("tick", 3).await?;
@@ -321,7 +326,7 @@ fn armor_stand() {
             interact_at(lab, "put a helmet", &stand, [0.0, 1.7, 0.0]).await?;
             lab.steps("flush", 5).await?;
             let equipped = lab
-                .cmd("data get entity @e[type=armor_stand,tag=s,limit=1]")
+                .cmd("data get entity @e[type=armor_stand,tag=s,limit=1] equipment.head")
                 .await?;
             anyhow::ensure!(
                 equipped.contains("iron_helmet"),
@@ -332,7 +337,7 @@ fn armor_stand() {
             interact_at(lab, "take it back", &stand, [0.0, 1.7, 0.0]).await?;
             lab.steps("flush", 5).await?;
             let taken = lab
-                .cmd("data get entity @e[type=armor_stand,tag=s,limit=1]")
+                .cmd("data get entity @e[type=armor_stand,tag=s,limit=1] equipment.head")
                 .await?;
             anyhow::ensure!(
                 !taken.contains("iron_helmet"),
@@ -344,7 +349,7 @@ fn armor_stand() {
             interact_at(lab, "put a sword", &stand, [0.0, 1.1, 0.0]).await?;
             lab.steps("flush", 5).await?;
             let armed = lab
-                .cmd("data get entity @e[type=armor_stand,tag=s,limit=1]")
+                .cmd("data get entity @e[type=armor_stand,tag=s,limit=1] equipment.mainhand")
                 .await?;
             anyhow::ensure!(
                 armed.contains("diamond_sword"),
@@ -355,7 +360,7 @@ fn armor_stand() {
             interact_at(lab, "take the sword back", &stand, [0.0, 1.1, 0.0]).await?;
             lab.steps("flush", 5).await?;
             let disarmed = lab
-                .cmd("data get entity @e[type=armor_stand,tag=s,limit=1]")
+                .cmd("data get entity @e[type=armor_stand,tag=s,limit=1] equipment.mainhand")
                 .await?;
             anyhow::ensure!(
                 !disarmed.contains("diamond_sword"),
