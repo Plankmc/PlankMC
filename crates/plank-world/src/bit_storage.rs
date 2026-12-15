@@ -21,15 +21,12 @@ pub struct WrongWordCount {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct BitStorage {
     bits: u32,
+    /// `log2(64 / bits)` when `64 / bits` is a power of two, [`u8::MAX`] otherwise: the hot
+    /// `locate` branches on this instead of calling `is_power_of_two` per access. (One byte:
+    /// the struct stays as small as before, and a running server holds hundreds of thousands
+    /// of these.)
+    slot_shift: u8,
     size: usize,
-    /// Values per word (`64 / bits`, at least 1): a field instead of a division in the hot
-    /// `locate`.
-    per_word: u32,
-    /// `log2(per_word)` when `per_word` is a power of two, `u32::MAX` otherwise: the hot
-    /// `locate` branches on this instead of calling `is_power_of_two` per access.
-    slot_shift: u32,
-    /// `(1 << bits) - 1`, the value mask (0 when `bits` is 0).
-    mask: u64,
     words: Vec<u64>,
 }
 
@@ -46,28 +43,22 @@ impl BitStorage {
     /// Storage for `size` zeroed values of `bits` bits (`bits <= 32`).
     pub fn new(bits: u32, size: usize) -> Self {
         assert!(bits <= 32, "bit width {bits} too large");
-        let (per_word, slot_shift, mask) = Self::layout(bits);
         Self {
             bits,
+            slot_shift: Self::slot_shift(bits),
             size,
-            per_word,
-            slot_shift,
-            mask,
             words: vec![0; Self::word_count(bits, size)],
         }
     }
 
-    /// The derived layout of `bits`-wide values: values per word, their log2 when it is a
-    /// power of two (`u32::MAX` otherwise) and the value mask.
-    fn layout(bits: u32) -> (u32, u32, u64) {
+    /// `log2` of the values per word when that is a power of two, [`u8::MAX`] otherwise.
+    fn slot_shift(bits: u32) -> u8 {
         let per_word = 64u32.checked_div(bits).map_or(1, |n| n.max(1));
-        let slot_shift = if per_word.is_power_of_two() {
-            per_word.trailing_zeros()
+        if per_word.is_power_of_two() {
+            u8::try_from(per_word.trailing_zeros()).unwrap_or(u8::MAX)
         } else {
-            u32::MAX
-        };
-        let mask = if bits == 0 { 0 } else { (1u64 << bits) - 1 };
-        (per_word, slot_shift, mask)
+            u8::MAX
+        }
     }
 
     /// Storage over existing words, kept verbatim (padding bits included), as read from disk.
@@ -88,13 +79,10 @@ impl BitStorage {
                 actual: words.len(),
             });
         }
-        let (per_word, slot_shift, mask) = Self::layout(bits);
         Ok(Self {
             bits,
+            slot_shift: Self::slot_shift(bits),
             size,
-            per_word,
-            slot_shift,
-            mask,
             words,
         })
     }
@@ -131,17 +119,17 @@ impl BitStorage {
 
     #[inline]
     fn locate(&self, index: usize) -> (usize, u32) {
-        // The layout is fixed at construction (values per word, their log2 when it is a power
-        // of two, the value mask), so an access is one branch and shifts, not a table load and
-        // an `is_power_of_two` call.
-        let per_word = self.per_word as usize;
-        if self.slot_shift != u32::MAX {
+        // `slot_shift` is fixed at construction, so an access is one branch and shifts, not a
+        // table load and an `is_power_of_two` call.
+        if self.slot_shift != u8::MAX {
+            let per_word = 1usize << self.slot_shift;
             let word = index >> self.slot_shift;
             // The remainder is below `per_word`, so the shift is below 64.
             #[allow(clippy::cast_possible_truncation)]
             let shift = ((index & (per_word - 1)) as u32) * self.bits;
             return (word, shift);
         }
+        let per_word = (64 / self.bits).max(1) as usize;
         let word = index / per_word;
         // `index % per_word < 64 / bits`, so the shift is below 64.
         #[allow(clippy::cast_possible_truncation)]
@@ -151,7 +139,7 @@ impl BitStorage {
 
     #[inline]
     fn mask(&self) -> u64 {
-        self.mask
+        (1u64 << self.bits) - 1
     }
 
     /// The slot of value `index`.
@@ -170,7 +158,7 @@ impl BitStorage {
         }
         // Masked to at most 32 bits.
         #[allow(clippy::cast_possible_truncation)]
-        let value = ((self.words[slot.word] >> slot.shift) & self.mask) as u32;
+        let value = ((self.words[slot.word] >> slot.shift) & self.mask()) as u32;
         value
     }
 
@@ -182,11 +170,11 @@ impl BitStorage {
             return;
         }
         debug_assert!(
-            u64::from(value) <= self.mask,
+            u64::from(value) <= self.mask(),
             "value {value} does not fit in {} bits",
             self.bits
         );
-        let mask = self.mask;
+        let mask = self.mask();
         self.words[slot.word] = (self.words[slot.word] & !(mask << slot.shift))
             | ((u64::from(value) & mask) << slot.shift);
     }
@@ -232,8 +220,9 @@ impl BitStorage {
     pub(crate) fn repack(&self, bits: u32, values: &[u32], keep_padding: bool) -> Self {
         assert_eq!(values.len(), self.size);
         assert!(bits <= 32, "bit width {bits} too large");
-        let (per_word, slot_shift, mask) = Self::layout(bits);
-        let slots = usize::try_from(per_word).unwrap_or_default();
+        let mask = (1u64 << bits) - 1;
+        let slots =
+            usize::try_from(64u32.checked_div(bits).map_or(1, |n| n.max(1))).unwrap_or_default();
         let mut words = vec![0u64; Self::word_count(bits, values.len())];
         for (chunk, word) in values.chunks(slots).zip(words.iter_mut()) {
             let mut packed = 0u64;
@@ -244,7 +233,7 @@ impl BitStorage {
             *word = packed;
         }
         if keep_padding && bits == self.bits {
-            let slot_bits = per_word * bits;
+            let slot_bits = u32::try_from(slots).unwrap_or_default() * bits;
             let slots_mask = if slot_bits >= 64 {
                 u64::MAX
             } else {
@@ -256,10 +245,8 @@ impl BitStorage {
         }
         Self {
             bits,
+            slot_shift: Self::slot_shift(bits),
             size: self.size,
-            per_word,
-            slot_shift,
-            mask,
             words,
         }
     }
