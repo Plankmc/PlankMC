@@ -9,7 +9,7 @@ use std::time::Duration;
 use plank_protocol::State;
 use plank_protocol::ids_26_3::{configuration::clientbound as cfg, play::clientbound as play};
 use plank_protocol::packets::play::{Login, PlayerPosition};
-use plank_testkit::client::{KnownPacks, TestClient, decode};
+use plank_testkit::client::{Kicked, KnownPacks, LoginOptions, TestClient, decode};
 use plank_testkit::harness::{start_plank, start_plank_for_version};
 use plank_testkit::session::{PlaySession, chunk_pos};
 use plank_testkit::trace::packet_names;
@@ -78,6 +78,64 @@ fn client_26_4_joins_plank() {
     let login = decode::<Login>(login_packet).unwrap();
     assert_eq!(login.spawn.dimension.as_str(), "minecraft:overworld");
     server.shutdown();
+}
+
+/// A client of the other version is refused right after the handshake with vanilla's login
+/// disconnect, not left hanging: 26.3 against a 26.4 server and 26.4 against a 26.3 server.
+#[test]
+fn wrong_version_clients_get_the_vanilla_disconnect() {
+    for (server_version, client_version) in [
+        (
+            plank_data::GameVersion::V26_4,
+            plank_data::GameVersion::V26_3,
+        ),
+        (
+            plank_data::GameVersion::V26_3,
+            plank_data::GameVersion::V26_4,
+        ),
+    ] {
+        let server = start_plank_for_version(None, server_version).unwrap();
+        let addr = server.local_addr();
+        let error = runtime()
+            .block_on(TestClient::join_with_login(
+                addr,
+                "WrongVersion",
+                1,
+                KnownPacks::Echo,
+                &LoginOptions::for_version(addr, client_version),
+            ))
+            .expect_err("a client of another version cannot join");
+        let kicked = error
+            .downcast_ref::<Kicked>()
+            .unwrap_or_else(|| panic!("expected a login disconnect, got {error:#}"));
+        assert_eq!(
+            kicked.state,
+            State::Login,
+            "{client_version} on {server_version}"
+        );
+        assert_eq!(
+            kicked.reason,
+            format!(
+                "multiplayer.disconnect.incompatible[{}]",
+                server_version.name()
+            ),
+            "{client_version} on {server_version}"
+        );
+        let json: serde_json::Value = serde_json::from_str(
+            kicked
+                .json
+                .as_deref()
+                .expect("a login disconnect carries JSON text"),
+        )
+        .unwrap();
+        assert_eq!(json["translate"], "multiplayer.disconnect.incompatible");
+        assert_eq!(
+            json["with"],
+            serde_json::json!([server_version.name()]),
+            "{client_version} on {server_version}: the message names the server's version"
+        );
+        server.shutdown();
+    }
 }
 
 #[test]
