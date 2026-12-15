@@ -67,8 +67,8 @@ use plank_testkit::inventory_cases::{
     Expect, Known, Report, blind, clip, compare, rows, side_by_side,
 };
 use plank_testkit::tick_cases::{
-    Kind, RenderExtras, RenderOptions, TickScript, TickServer, TickSetup, block_entity_rows,
-    chunks_of, saved_block_state, saved_last_update, saved_states,
+    EntityRender, Kind, RenderExtras, RenderOptions, TickScript, TickServer, TickSetup,
+    block_entity_rows, chunks_of, saved_block_state, saved_last_update, saved_states,
 };
 use plank_types::{BlockPos, ChunkPos};
 
@@ -1229,6 +1229,77 @@ fn mask_trial_times(text: &str) -> String {
         text.replace_range(start + key.len()..start + key.len() + end, "<time>");
     }
     text
+}
+
+// ---------------------------------------------------------------------------------------------
+// Ominous item spawner: an ominous trial spawner dispenses its item, which is shot
+// ---------------------------------------------------------------------------------------------
+
+const ITEM_SPAWNER: BlockPos = p(2, -60, 0);
+
+fn ominous_item_spawner(server: &TickServer) -> Pin<Box<dyn Future<Output = Result<Report>> + '_>> {
+    Box::pin(ominous_item_spawner_script(server))
+}
+
+/// An ominous trial spawner with a detected player draws its dispensing item, places the
+/// ominous item spawner above the player and that spawner shoots the item after its delay:
+/// the entity spawns with their data, the timing and the projectile are compared.
+#[test]
+#[ignore = "differential: needs Docker (throwaway Paper)"]
+fn block_entities_ominous_item_spawner() {
+    differential(
+        "block_entities_ominous_item_spawner",
+        &TickSetup::default(),
+        ominous_item_spawner,
+    );
+}
+
+async fn ominous_item_spawner_script(server: &TickServer) -> Result<Report> {
+    let mut s = start(server, &["Alpha"]).await?;
+    s.set_extras(RenderExtras {
+        items: true,
+        item_motion: false,
+        ..RenderExtras::default()
+    });
+    s.set_entities(EntityRender {
+        entities: true,
+        motion: false,
+        data: true,
+        projectiles: true,
+    });
+    // A one-mob wave: the spawner reaches Active, detects the player, and the ominous item
+    // spawner is due (its cooldown is the ominous config's ticks between item spawners).
+    let config = "total_mobs:1.0f,simultaneous_mobs:1.0f,ticks_between_spawn:20,\
+                  spawn_potentials:[{weight:1,data:{entity:{id:\"minecraft:pig\"}}}],\
+                  loot_tables_to_eject:[{weight:1,data:\"minecraft:empty\"}]";
+    build(
+        &mut s,
+        &[
+            set(
+                ITEM_SPAWNER,
+                &format!(
+                    "trial_spawner[ominous=true]{{required_player_range:14,\
+                     normal_config:{{{config}}},ominous_config:{{{config}}}}}"
+                ),
+            ),
+            "tp Alpha 2.5 -60 3.5 0 0".to_owned(),
+        ],
+    )
+    .await?;
+    // Detection runs every 20 ticks; the item spawner's cooldown is 200 ticks and the
+    // spawned item waits 60 to 120 more ticks before it shoots.
+    for i in 1..=400 {
+        s.step(&format!("t={i}")).await?;
+    }
+    let records = s.saved(&[chunk_of(ITEM_SPAWNER)]).await?;
+    for (row, value) in block_entity_rows(
+        &records,
+        "saved trial spawner",
+        &[("trial_spawner", ITEM_SPAWNER)],
+    ) {
+        s.put(row, mask_trial_times(&value));
+    }
+    finish(s).await
 }
 
 // ---------------------------------------------------------------------------------------------
