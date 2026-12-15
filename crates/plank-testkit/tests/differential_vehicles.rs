@@ -389,6 +389,9 @@ fn cart_loop() {
             for (label, kind, at, nbt) in carts {
                 lab.summon(label, kind, at, nbt).await?;
             }
+            // The carts' spawn syncs go out on the tick after the summon: let them pass before
+            // the compared run, or a loaded server's delayed sync is the section's first line.
+            lab.steps("settle carts", 3).await?;
             let from = lab.s.records().len();
             lab.steps("run", 1800).await?;
             // The tracker resends each cart's position several times a tick, and a resend near a
