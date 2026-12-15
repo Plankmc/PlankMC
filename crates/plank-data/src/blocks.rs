@@ -62,6 +62,55 @@ impl Block {
         self.state_from_indices(&indices)
     }
 
+    /// `state` with property `name` set to `value` (`trySetValue`), without allocating:
+    /// `state` itself when the block has no such property or value.
+    pub fn with_property(&self, state: u16, name: &str, value: &str) -> u16 {
+        let Some(offset) = state
+            .checked_sub(self.first_state)
+            .map(usize::from)
+            .filter(|offset| *offset < self.state_count())
+        else {
+            return state;
+        };
+        let mut rest = offset;
+        let mut stride = 1usize;
+        let mut found = None;
+        for property in self.properties.iter().rev() {
+            let index = rest % property.values.len();
+            rest /= property.values.len();
+            if property.name == name {
+                found = Some((property, index, stride));
+            }
+            stride *= property.values.len();
+        }
+        let Some((property, index, stride)) = found else {
+            return state;
+        };
+        let Some(new_index) = property.values.iter().position(|v| *v == value) else {
+            return state;
+        };
+        let offset = offset - index * stride + new_index * stride;
+        u16::try_from(usize::from(self.first_state) + offset).unwrap_or(state)
+    }
+
+    /// The value of property `name` of `state`, without allocating:
+    /// [`Block::property_values`]'s answer for one property.
+    pub fn property_of(&self, state: u16, name: &str) -> Option<&'static str> {
+        let mut rest = usize::from(state.checked_sub(self.first_state)?);
+        if rest >= self.state_count() {
+            return None;
+        }
+        let mut found = None;
+        for property in self.properties.iter().rev() {
+            let index = rest % property.values.len();
+            rest /= property.values.len();
+            if property.name == name {
+                found = Some(property.values[index]);
+            }
+        }
+        found
+    }
+
     /// The state vanilla's block-state codec reads from saved `{id, properties}` data
     /// (`StateDefinition.propertiesCodec`, V `StateDefinition.java:56-67,133-141`): every
     /// property starts at its default-state value; a known property with an allowed value takes
@@ -188,10 +237,7 @@ pub fn block_of_state(state: u16) -> Option<&'static Block> {
 /// The value of property `name` in `state`, e.g. `property_of(state, "facing")`. `None` if the
 /// state is unknown or its block has no such property.
 pub fn property_of(state: u16, name: &str) -> Option<&'static str> {
-    let block = block_of_state(state)?;
-    let position = block.properties.iter().position(|p| p.name == name)?;
-    let indices = block.value_indices(state)?;
-    Some(block.properties[position].values[indices[position]])
+    block_of_state(state)?.property_of(state, name)
 }
 
 /// The default state id of the block named `name`.
@@ -414,6 +460,37 @@ mod tests {
                 );
                 for (name, value) in values {
                     assert_eq!(property_of(state, name), Some(value));
+                }
+            }
+        }
+    }
+
+    /// The non-allocating property helpers answer like the vector-based ones.
+    #[test]
+    fn property_helpers_agree_with_the_allocating_forms() {
+        for block in BLOCKS {
+            for offset in 0..block.state_count() {
+                let state = block.first_state + u16::try_from(offset).unwrap();
+                let values = block.property_values(state).unwrap();
+                for (name, value) in &values {
+                    assert_eq!(block.property_of(state, name), Some(*value));
+                    assert_eq!(block.with_property(state, name, value), state);
+                }
+                assert_eq!(block.with_property(state, "not_a_property", "x"), state);
+                let Some((name, _)) = values.first() else {
+                    continue;
+                };
+                assert_eq!(block.with_property(state, name, "not_a_value"), state);
+                let allowed = block.properties.iter().find(|p| p.name == *name).unwrap();
+                for value in allowed.values {
+                    let overrides: Vec<(&str, &str)> = values
+                        .iter()
+                        .map(|(n, v)| if n == name { (*n, *value) } else { (*n, *v) })
+                        .collect();
+                    assert_eq!(
+                        block.with_property(state, name, value),
+                        block.state_with(&overrides).unwrap()
+                    );
                 }
             }
         }

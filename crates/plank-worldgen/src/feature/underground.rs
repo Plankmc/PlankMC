@@ -96,12 +96,58 @@ struct OreTarget {
 
 #[derive(Debug, Clone)]
 enum RuleTest {
-    Block(u16),
-    Tag(String),
-    Height { min: i32, max: i32 },
+    /// A block match: the target's block index (its state properties are ignored).
+    Block(Option<usize>),
+    /// A block tag, resolved once to the set of its block indices.
+    Tag(TagRule),
+    Height {
+        min: i32,
+        max: i32,
+    },
     Any(Vec<Self>),
     All(Vec<Self>),
     Not(Box<Self>),
+}
+
+/// A block tag resolved on first use: a bitset over block indices, so a match is one bit
+/// test instead of a registry lookup, a string hash and a linear scan of the tag's ids.
+#[derive(Debug, Clone)]
+struct TagRule {
+    name: String,
+    blocks: std::sync::OnceLock<Option<Box<[u64]>>>,
+}
+
+impl TagRule {
+    const fn new(name: String) -> Self {
+        Self {
+            name,
+            blocks: std::sync::OnceLock::new(),
+        }
+    }
+
+    /// Whether block `index` is in the tag, as `registry_tag(...).contains(index)`.
+    fn matches(&self, index: usize) -> bool {
+        let blocks = self.blocks.get_or_init(|| {
+            let tag = plank_data::tags::registry_tag("minecraft:block", &self.name)?;
+            let highest = tag
+                .ids
+                .iter()
+                .filter_map(|id| usize::try_from(*id).ok())
+                .max()?;
+            let mut words = vec![0u64; highest / 64 + 1];
+            for id in tag.ids {
+                if let Ok(id) = usize::try_from(*id) {
+                    words[id / 64] |= 1 << (id % 64);
+                }
+            }
+            Some(words.into_boxed_slice())
+        });
+        blocks.as_ref().is_some_and(|words| {
+            words
+                .get(index / 64)
+                .is_some_and(|word| word & (1 << (index % 64)) != 0)
+        })
+    }
 }
 
 impl OreConfig {
@@ -191,21 +237,22 @@ impl RuleTest {
             .and_then(Value::as_str)
             .ok_or_else(|| invalid("ore rule test is missing predicate_type"))?;
         match kind {
-            "minecraft:block_match" => Ok(Self::Block(
-                super::provider::block_state(
+            "minecraft:block_match" => {
+                let state = super::provider::block_state(
                     object
                         .get("block")
                         .ok_or_else(|| invalid("block_match is missing block"))?,
                 )
-                .ok_or_else(|| invalid("invalid block_match block"))?,
-            )),
-            "minecraft:tag_match" => Ok(Self::Tag(
+                .ok_or_else(|| invalid("invalid block_match block"))?;
+                Ok(Self::Block(plank_data::blocks::block_index(state)))
+            }
+            "minecraft:tag_match" => Ok(Self::Tag(TagRule::new(
                 object
                     .get("tag")
                     .and_then(Value::as_str)
                     .ok_or_else(|| invalid("tag_match is missing tag"))?
                     .to_owned(),
-            )),
+            ))),
             "minecraft:height_match" => Ok(Self::Height {
                 min: integer(object, "min_inclusive")?,
                 max: integer(object, "max_inclusive")?,
@@ -223,13 +270,10 @@ impl RuleTest {
 
     fn matches(&self, state: u16, y: i32) -> bool {
         match self {
-            Self::Block(target) => {
-                plank_data::blocks::block_index(state) == plank_data::blocks::block_index(*target)
+            Self::Block(target) => plank_data::blocks::block_index(state) == *target,
+            Self::Tag(tag) => {
+                plank_data::blocks::block_index(state).is_some_and(|block| tag.matches(block))
             }
-            Self::Tag(tag) => plank_data::blocks::block_index(state).is_some_and(|block| {
-                plank_data::tags::registry_tag("minecraft:block", tag)
-                    .is_some_and(|tag| tag.contains(u32::try_from(block).unwrap_or(u32::MAX)))
-            }),
             Self::Height { min, max } => (*min..=*max).contains(&y),
             Self::Any(rules) => rules.iter().any(|rule| rule.matches(state, y)),
             Self::All(rules) => rules.iter().all(|rule| rule.matches(state, y)),
@@ -347,9 +391,13 @@ fn do_place_ore(
     } = *shape;
     let mut placed = 0;
     let tested_len = usize::try_from(size_xz * size_y * size_xz).unwrap_or_default();
-    let mut tested = vec![false; tested_len];
-    let mut data = vec![0.0; usize::try_from(config.size * 4).unwrap_or_default()];
-    for index in 0..config.size {
+    // Reused across ore features: the visited-position bitset and the vein data.
+    let (mut tested, mut data) = region.take_ore_scratch();
+    tested.clear();
+    tested.resize(tested_len.div_ceil(64), 0);
+    data.resize(usize::try_from(config.size * 4).unwrap_or_default(), 0.0);
+    let mut index = 0;
+    while index < config.size {
         let step = index as f32 / config.size as f32;
         let offset = usize::try_from(index * 4).unwrap_or_default();
         data[offset] = lerp(f64::from(step), x0, x1);
@@ -358,91 +406,115 @@ fn do_place_ore(
         let scale = random.next_double() * f64::from(config.size) / 16.0;
         data[offset + 3] =
             (f64::from(mth_sin(f64::from(std::f32::consts::PI * step)) + 1.0) * scale + 1.0) / 2.0;
+        index += 1;
     }
-    for first in 0..config.size - 1 {
+    let outer_end = config.size - 1;
+    let mut first = 0;
+    while first < outer_end {
         let first_offset = usize::try_from(first * 4).unwrap_or_default();
-        if data[first_offset + 3] <= 0.0 {
-            continue;
-        }
-        for second in first + 1..config.size {
-            let second_offset = usize::try_from(second * 4).unwrap_or_default();
-            if data[second_offset + 3] <= 0.0 {
-                continue;
-            }
-            let dx = data[first_offset] - data[second_offset];
-            let dy = data[first_offset + 1] - data[second_offset + 1];
-            let dz = data[first_offset + 2] - data[second_offset + 2];
-            let dr = data[first_offset + 3] - data[second_offset + 3];
-            if dr * dr > dx * dx + dy * dy + dz * dz {
-                if dr > 0.0 {
-                    data[second_offset + 3] = -1.0;
-                } else {
-                    data[first_offset + 3] = -1.0;
+        if data[first_offset + 3] > 0.0 {
+            let mut second = first + 1;
+            while second < config.size {
+                let second_offset = usize::try_from(second * 4).unwrap_or_default();
+                if data[second_offset + 3] > 0.0 {
+                    let dx = data[first_offset] - data[second_offset];
+                    let dy = data[first_offset + 1] - data[second_offset + 1];
+                    let dz = data[first_offset + 2] - data[second_offset + 2];
+                    let dr = data[first_offset + 3] - data[second_offset + 3];
+                    if dr * dr > dx * dx + dy * dy + dz * dz {
+                        if dr > 0.0 {
+                            data[second_offset + 3] = -1.0;
+                        } else {
+                            data[first_offset + 3] = -1.0;
+                        }
+                    }
                 }
+                second += 1;
             }
         }
+        first += 1;
     }
-    for index in 0..config.size {
+    let mut index = 0;
+    while index < config.size {
         let offset = usize::try_from(index * 4).unwrap_or_default();
         let radius = data[offset + 3];
-        if radius < 0.0 {
-            continue;
-        }
-        let center_x = data[offset];
-        let center_y = data[offset + 1];
-        let center_z = data[offset + 2];
-        let x_min = ((center_x - radius).floor() as i32).max(x_start);
-        let y_min = ((center_y - radius).floor() as i32).max(y_start);
-        let z_min = ((center_z - radius).floor() as i32).max(z_start);
-        let x_max = ((center_x + radius).floor() as i32).max(x_min);
-        let y_max = ((center_y + radius).floor() as i32).max(y_min);
-        let z_max = ((center_z + radius).floor() as i32).max(z_min);
-        for x in x_min..=x_max {
-            let normalized_x = (f64::from(x) + 0.5 - center_x) / radius;
-            if normalized_x * normalized_x >= 1.0 {
-                continue;
-            }
-            for y in y_min..=y_max {
-                let normalized_y = (f64::from(y) + 0.5 - center_y) / radius;
-                if normalized_x * normalized_x + normalized_y * normalized_y >= 1.0 {
-                    continue;
+        if radius >= 0.0 {
+            let center_x = data[offset];
+            let center_y = data[offset + 1];
+            let center_z = data[offset + 2];
+            let x_min = ((center_x - radius).floor() as i32).max(x_start);
+            let y_min = ((center_y - radius).floor() as i32).max(y_start);
+            let z_min = ((center_z - radius).floor() as i32).max(z_start);
+            let x_max = ((center_x + radius).floor() as i32).max(x_min);
+            let y_max = ((center_y + radius).floor() as i32).max(y_min);
+            let z_max = ((center_z + radius).floor() as i32).max(z_min);
+            let mut x = x_min;
+            loop {
+                let normalized_x = (f64::from(x) + 0.5 - center_x) / radius;
+                if normalized_x * normalized_x < 1.0 {
+                    let mut y = y_min;
+                    loop {
+                        // Depends on y only: checked once per row instead of per block.
+                        if !region.is_outside_build_height(y) {
+                            let normalized_y = (f64::from(y) + 0.5 - center_y) / radius;
+                            if normalized_x * normalized_x + normalized_y * normalized_y < 1.0 {
+                                let mut z = z_min;
+                                loop {
+                                    let normalized_z = (f64::from(z) + 0.5 - center_z) / radius;
+                                    if normalized_x * normalized_x
+                                        + normalized_y * normalized_y
+                                        + normalized_z * normalized_z
+                                        < 1.0
+                                    {
+                                        let bit = x - x_start
+                                            + (y - y_start) * size_xz
+                                            + (z - z_start) * size_xz * size_y;
+                                        // The index aliases neighbouring rows and can pass the
+                                        // initial size (the probed box is one wider than the
+                                        // index assumes); like vanilla's `BitSet`, the set
+                                        // grows instead of refusing those positions.
+                                        let bit = usize::try_from(bit).unwrap_or_default();
+                                        let word = bit / 64;
+                                        if word >= tested.len() {
+                                            tested.resize(word + 1, 0);
+                                        }
+                                        let mask = 1u64 << (bit % 64);
+                                        if tested[word] & mask == 0 {
+                                            tested[word] |= mask;
+                                            let pos = BlockPos::new(x, y, z);
+                                            if region.can_write(pos) {
+                                                let state = region.block(pos);
+                                                if let Some(replacement) =
+                                                    replacement(config, region, random, state, pos)
+                                                {
+                                                    region.set_block_in_section(pos, replacement);
+                                                    placed += 1;
+                                                }
+                                            }
+                                        }
+                                    }
+                                    if z >= z_max {
+                                        break;
+                                    }
+                                    z += 1;
+                                }
+                            }
+                        }
+                        if y >= y_max {
+                            break;
+                        }
+                        y += 1;
+                    }
                 }
-                for z in z_min..=z_max {
-                    let normalized_z = (f64::from(z) + 0.5 - center_z) / radius;
-                    if normalized_x * normalized_x
-                        + normalized_y * normalized_y
-                        + normalized_z * normalized_z
-                        >= 1.0
-                        || region.is_outside_build_height(y)
-                    {
-                        continue;
-                    }
-                    let bit =
-                        x - x_start + (y - y_start) * size_xz + (z - z_start) * size_xz * size_y;
-                    // The index aliases neighbouring rows and can pass the initial size (the
-                    // probed box is one wider than the index assumes); like vanilla's `BitSet`,
-                    // the set grows instead of refusing those positions.
-                    let bit = usize::try_from(bit).unwrap_or_default();
-                    if tested.get(bit).copied().unwrap_or(false) {
-                        continue;
-                    }
-                    if bit >= tested.len() {
-                        tested.resize(bit + 1, false);
-                    }
-                    tested[bit] = true;
-                    let pos = BlockPos::new(x, y, z);
-                    if !region.can_write(pos) {
-                        continue;
-                    }
-                    let state = region.block(pos);
-                    if let Some(replacement) = replacement(config, region, random, state, pos) {
-                        region.set_block_in_section(pos, replacement);
-                        placed += 1;
-                    }
+                if x >= x_max {
+                    break;
                 }
+                x += 1;
             }
         }
+        index += 1;
     }
+    region.restore_ore_scratch(tested, data);
     placed > 0
 }
 
@@ -537,14 +609,25 @@ pub(crate) fn mth_cos(value: f64) -> f32 {
     table_sin((value * 10_430.378_350_470_453 + 16_384.0) as i64)
 }
 
-#[allow(
-    clippy::cast_possible_truncation,
-    clippy::cast_precision_loss,
-    reason = "the index fits in 16 bits; the entry is narrowed to float as in Java"
-)]
+/// `Mth.SIN`'s 65,536 entries, built once: entry `i` is `(float) sin(i / 10430.378...)`.
+fn sine_table() -> &'static [f32] {
+    #[allow(
+        clippy::cast_possible_truncation,
+        clippy::cast_precision_loss,
+        reason = "the index fits in 16 bits; the entry is narrowed to float as in Java"
+    )]
+    fn build() -> Box<[f32]> {
+        (0..65_536i64)
+            .map(|index| (index as f64 / 10_430.378_350_470_453).sin() as f32)
+            .collect()
+    }
+    static TABLE: std::sync::OnceLock<Box<[f32]>> = std::sync::OnceLock::new();
+    TABLE.get_or_init(build)
+}
+
 fn table_sin(scaled: i64) -> f32 {
     let index = scaled & 65_535;
-    (index as f64 / 10_430.378_350_470_453).sin() as f32
+    sine_table()[usize::try_from(index).unwrap_or(0)]
 }
 
 fn place_disk(
@@ -593,5 +676,76 @@ pub(crate) fn mark_above_for_post_processing(region: &mut FeatureLevel<'_>, pos:
             return;
         }
         region.mark_post_processing(above);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The resolved tag bitset answers like the registry lookup it replaces, for every block
+    /// state and for tags that exist and one that does not.
+    #[test]
+    fn tag_rules_match_the_registry_tags() {
+        let names = [
+            "minecraft:stone_ore_replaceables",
+            "minecraft:deepslate_ore_replaceables",
+            "minecraft:iron_ore_replaceables",
+            "minecraft:copper_ore_replaceables",
+            "minecraft:diamond_ore_replaceables",
+            "minecraft:redstone_ore_replaceables",
+            "minecraft:lapis_ore_replaceables",
+            "minecraft:coal_ore_replaceables",
+            "minecraft:gold_ore_replaceables",
+            "minecraft:does_not_exist",
+        ];
+        for name in names {
+            let rule = TagRule::new(name.to_owned());
+            for state in
+                (0..plank_data::blocks::STATE_COUNT).filter_map(|state| u16::try_from(state).ok())
+            {
+                let expected = plank_data::blocks::block_index(state).is_some_and(|block| {
+                    plank_data::tags::registry_tag("minecraft:block", name)
+                        .is_some_and(|tag| tag.contains(u32::try_from(block).unwrap_or(u32::MAX)))
+                });
+                let got =
+                    plank_data::blocks::block_index(state).is_some_and(|block| rule.matches(block));
+                assert_eq!(got, expected, "{name} at state {state}");
+            }
+        }
+    }
+
+    /// The sine table answers like the direct computation, wraps at 65,536 and handles
+    /// negative indices like the mask did.
+    #[test]
+    #[allow(
+        clippy::cast_possible_truncation,
+        clippy::cast_precision_loss,
+        reason = "the test repeats the table's own expression"
+    )]
+    fn sine_table_matches_the_direct_sine() {
+        for index in [0i64, 1, 16_383, 16_384, 32_767, 65_535] {
+            assert_eq!(
+                table_sin(index),
+                (index as f64 / 10_430.378_350_470_453).sin() as f32
+            );
+            assert_eq!(table_sin(index + 65_536), table_sin(index));
+            assert_eq!(table_sin(index - 65_536), table_sin(index));
+        }
+        assert_eq!(table_sin(-1), table_sin(65_535));
+    }
+
+    /// A block match ignores the state's properties, as the old index comparison did.
+    #[test]
+    fn block_rules_compare_block_indices() {
+        let target = plank_data::blocks::default_state("minecraft:oak_log").unwrap();
+        let rule = RuleTest::Block(plank_data::blocks::block_index(target));
+        for state in
+            (0..plank_data::blocks::STATE_COUNT).filter_map(|state| u16::try_from(state).ok())
+        {
+            let expected =
+                plank_data::blocks::block_index(state) == plank_data::blocks::block_index(target);
+            assert_eq!(rule.matches(state, 0), expected, "state {state}");
+        }
     }
 }
