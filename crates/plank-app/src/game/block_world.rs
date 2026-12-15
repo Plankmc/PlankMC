@@ -582,6 +582,21 @@ impl ServerState {
         .with_raids(&mut self.world.raids)
     }
 
+    /// The players' facts alone: like [`ServerState::level_blocks`] it refreshes the rules and
+    /// the difficulty, but it builds no world snapshot (for the paths that only read the
+    /// facts).
+    pub(crate) fn player_facts(&mut self) -> Vec<PlayerFacts> {
+        self.refresh_rules();
+        self.refresh_difficulty();
+        let level = self.world.level;
+        player_snapshot(
+            &self.players,
+            &self.tracking,
+            level,
+            &self.block_changes.context.teams,
+        )
+    }
+
     /// What [`ServerState::level_blocks`] builds its world from, with the rules and the
     /// difficulty refreshed (M10b: the entity phase builds the world beside the player port,
     /// `entities::player_port`).
