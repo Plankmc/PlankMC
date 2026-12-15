@@ -389,6 +389,9 @@ fn cart_loop() {
             for (label, kind, at, nbt) in carts {
                 lab.summon(label, kind, at, nbt).await?;
             }
+            // The carts' spawn syncs go out on the tick after the summon: let them pass before
+            // the compared run, or a loaded server's delayed sync is the section's first line.
+            lab.steps("settle carts", 3).await?;
             let from = lab.s.records().len();
             lab.steps("run", 1800).await?;
             // The tracker resends each cart's position several times a tick, and a resend near a
@@ -428,6 +431,14 @@ fn per_cart_sequences(lines: &[String]) -> Vec<String> {
                 out.push(line);
             }
         }
+    }
+    for lines in carts.values_mut() {
+        // A position sync sent by the settle ticks before the run can arrive after the section
+        // boundary (a loaded server's tracker lags a tick): the run is compared from its own
+        // first motion, so the leading syncs that carry no step belong to the settle before it.
+        let start = lines.iter().position(|l| l.starts_with('['));
+        let end = start.unwrap_or(lines.len());
+        lines.drain(..end);
     }
     carts
         .into_iter()

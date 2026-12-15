@@ -1,9 +1,10 @@
 //! M5 W2-2: signed chat on Plank and on an offline throwaway Paper 26.3, both trusting the same
 //! fake services key (M5 design D12, D15, D18; spike B).
 //!
-//! The fake services are bound on `0.0.0.0` so the container reaches them through
-//! `host.docker.internal` (discovery URL in `JVM_DD_OPTS`, `--add-host ...:host-gateway`); the
-//! in-process Plank uses the loopback URL. Both servers are offline and load the fake's
+//! The fake services are bound on `0.0.0.0`; Paper's throwaway shares the host's network
+//! ([`PaperProps::with_discovery`]) and reaches them on the host's loopback (discovery URL in
+//! `JVM_DD_OPTS`); the in-process Plank uses the loopback URL. Both servers are offline and
+//! load the fake's
 //! `/publickeys`, so a `chat_session_update` signed by the fake services key is accepted for the
 //! player's offline UUID.
 //!

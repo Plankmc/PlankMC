@@ -116,7 +116,7 @@ use std::num::NonZeroU32;
 use std::path::PathBuf;
 use std::pin::Pin;
 use std::task::Poll;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, bail};
 use plank_config::PlankConfig;
@@ -2506,6 +2506,7 @@ impl<'a> TickScript<'a> {
     /// Runs one game tick (`tick step 1`) and records what every player received after its
     /// `ticking_step` until quiet.
     pub async fn step(&mut self, label: &str) -> Result<&StepRecord> {
+        let start_time = self.game_time()?;
         let marks = self.begin();
         let answer = self.rcon.command("tick step 1")?;
         if answer.to_ascii_lowercase().contains("unable") {
@@ -2533,6 +2534,16 @@ impl<'a> TickScript<'a> {
                 })
             });
         let delimiters: Vec<usize> = join_all(waits).await.into_iter().collect::<Result<_>>()?;
+        // `ticking_step` is sent when the command runs, before the stepped tick executes: wait
+        // for the tick's game time to advance, reading every client so a slow tick is not cut
+        // off by the quiet window before its packets arrive.
+        let deadline = Instant::now() + Duration::from_secs(30);
+        while self.game_time()? < start_time + 1 {
+            if Instant::now() >= deadline {
+                bail!("tick step 1: the game time did not advance past {start_time}");
+            }
+            self.read_all(Some(Duration::from_millis(20))).await?;
+        }
         self.settle().await?;
         let (options, extras, entities) = (self.options, self.extras, self.entities);
         let labels = &mut self.labels;

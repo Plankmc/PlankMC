@@ -55,7 +55,22 @@ fn sculk_line(l: &str) -> Option<String> {
     if l.starts_with("add_entity ") {
         return Some(mask(l, " at (", ")"));
     }
-    if l.starts_with("entity_data ") || l.starts_with("attributes ") {
+    if l.starts_with("entity_data ") {
+        // The mob flags (left-handed) are synced, but their 5 % roll draws from each server's
+        // own level random (`Mob.finalizeSpawn`), so the warden's flag can differ between the
+        // two runs: the flags entry is dropped, the rest of the metadata still counts.
+        let masked = mask(l, " at (", ")");
+        let Some((head, tail)) = masked.split_once('[') else {
+            return Some(masked);
+        };
+        let entries: Vec<&str> = tail
+            .trim_end_matches(']')
+            .split(", ")
+            .filter(|entry| !entry.starts_with("15="))
+            .collect();
+        return (!entries.is_empty()).then(|| format!("{head}[{}]", entries.join(", ")));
+    }
+    if l.starts_with("attributes ") {
         return Some(mask(l, " at (", ")"));
     }
     let kept = l.starts_with("block_update ")

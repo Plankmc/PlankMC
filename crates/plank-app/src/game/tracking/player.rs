@@ -36,6 +36,8 @@ pub(in crate::game) struct LivingData {
     pub invisible: bool,
     /// Glowing (the effect, shared flags bit 6).
     pub glowing: bool,
+    /// Experience score (index 18, `Player.DATA_SCORE_ID`).
+    pub score: i32,
 }
 
 /// `Entity.DATA_TICKS_FROZEN` (int).
@@ -79,6 +81,8 @@ pub(super) struct AvatarData {
     pub(super) skin_parts: u8,
     /// Index 17: absorption (M10 D33).
     pub(super) absorption: f32,
+    /// Index 18: experience score (`Player.DATA_SCORE_ID`).
+    pub(super) score: i32,
     /// Index 19: the left shoulder parrot's variant (M11d PR).
     pub(super) shoulder_left: Option<u32>,
     /// Index 20: the right shoulder parrot's variant (M11d PR).
@@ -98,12 +102,13 @@ impl AvatarData {
         main_hand: 1,
         skin_parts: 0,
         absorption: 0.0,
+        score: 0,
         shoulder_left: None,
         shoulder_right: None,
     };
 
     /// The indices this model covers, ascending (vanilla's packing order).
-    pub(super) const INDICES: [u8; 12] = [
+    pub(super) const INDICES: [u8; 13] = [
         player_data::SHARED_FLAGS,
         player_data::AIR_SUPPLY,
         player_data::POSE,
@@ -114,6 +119,7 @@ impl AvatarData {
         player_data::MAIN_HAND,
         player_data::SKIN_PARTS,
         player_data::ABSORPTION,
+        player_data::SCORE,
         player_data::SHOULDER_PARROT_LEFT,
         player_data::SHOULDER_PARROT_RIGHT,
     ];
@@ -129,6 +135,7 @@ impl AvatarData {
             player_data::SLEEPING_POS => EntityDataValue::OptionalBlockPos(self.sleeping_pos),
             player_data::MAIN_HAND => EntityDataValue::humanoid_arm(self.main_hand),
             player_data::ABSORPTION => EntityDataValue::Float(self.absorption),
+            player_data::SCORE => EntityDataValue::Int(self.score),
             player_data::SHOULDER_PARROT_LEFT => {
                 EntityDataValue::OptionalUnsignedInt(self.shoulder_left)
             }
@@ -177,6 +184,7 @@ impl SynchedData {
             health: living.health,
             arrow_count: living.arrow_count,
             absorption: living.absorption,
+            score: living.score,
             // A player restored while sleeping starts with its pose and bed position set,
             // so the pairing data carries them (vanilla's synched data does too).
             pose: player.pose().id(),
@@ -894,6 +902,9 @@ impl Tracking {
         tracked
             .data
             .set(ARROW_COUNT, |v| v.arrow_count = data.arrow_count);
+        tracked
+            .data
+            .set(player_data::SCORE, |v| v.score = data.score);
         tracked.data.set_flag(FLAG_ON_FIRE, data.on_fire);
         tracked.data.set_flag(FLAG_INVISIBLE, data.invisible);
         tracked.data.set_flag(FLAG_GLOWING, data.glowing);

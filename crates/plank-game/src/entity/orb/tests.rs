@@ -62,6 +62,8 @@ fn orbs(world: &MemoryWorld) -> Vec<(i32, i32, i32)> {
 fn paper_award_ladder() {
     // S6: 2 → 1 + 1, 6 → 3 + 3, 7 → one orb, 10 × 0.7 = 7 → one orb.
     assert_eq!(split(2), [1, 1]);
+    // A ghast's 5 experience: 3 + 1 + 1 (three orbs, as Paper drops).
+    assert_eq!(split(5), [3, 1, 1]);
     assert_eq!(split(6), [3, 3]);
     assert_eq!(split(7), [7]);
     assert_eq!(split(16), [7, 7, 1, 1]);
