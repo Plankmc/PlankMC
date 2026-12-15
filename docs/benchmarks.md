@@ -2069,3 +2069,70 @@ reverted on the branch; no zoom change is kept.
 What is left: climate noise sampling is now a larger share of the biome fill than the
 search, and sharing it between neighbouring chunks was not attempted; the search keeps its
 tree shape and hint.
+
+## 2026-12-15 - Density culling (A3 cell certification, B1 hierarchical culling, B2 short-circuit)
+
+Code under test: `perf/cull` from `integ/perf` at `23c8a468`, `plank-worldgen`'s density
+sampler. No code was kept: the ceiling was measured first, as the task requires, and it is
+small. The numbers come from temporary instrumentation (counters in the chunk fill and a
+debug print of the sampler compiler's intervals, both reverted) run once in a cloud sandbox
+on a 6-vCPU cloud VM; nothing is committed but this section.
+
+### The optimistic ceiling: how much a cell-level decision could save
+
+Per-block final density over 15 chunks (seeds 0, 1234567 and -4172144997902289642, five
+positions each: (0,0), (5,5), (-27,-27), (40,69), (8,-45)), grouping blocks into cells and
+sections and asking whether every block in the group has the same sign. This is the best
+any exact certification could ever do, with perfect bounds:
+
+| Group | All blocks solid | All blocks non-solid | Mixed |
+|---|---:|---:|---:|
+| 4x4x8 cell | 18.9-32.3 % | 54.6-73.2 % | 1.0-14.6 % |
+| 8x8x8 (2x2 cells) | 17.2-30.7 % | 53.6-72.9 % | 2.1-21.4 % |
+| 16x16x16 section | 4.2-25.0 % | 50.0-70.8 % | 4.2-41.7 % |
+
+So 85-99 % of blocks sit in a same-sign 4x4x8 cell, and filling such cells without
+per-block evaluation would be worth real CPU. The bounds available in the graph, however,
+cannot certify the solid ones.
+
+### The provable ceiling: what conservative bounds decide
+
+Ranges the sampler compiler already derives (vanilla's `Interval`; printed by the temporary
+instrumentation): `minecraft:overworld/caves/noodle` is [-0.1228, 64], the squeeze of the
+interpolated terrain density is [-0.4583, 0.4583], and the final density is unbounded
+([-inf, inf]) because the offset and jaggedness splines extend with their derivatives.
+`final_density` is `min(squeeze(interpolated), noodle) + beardifier`.
+
+For any cell, let the interpolated node's corner values bound it to `[cmin, cmax]` (the
+interpolation is a sequence of convex combinations, so this is sound up to the accumulated
+rounding, which a margin covers). Squeeze is monotone, so the final interval is
+`[min(squeeze(cmin), -0.1228), min(squeeze(cmax), 64)] + beardifier`. The lower end is never
+positive, at any granularity: a cell can never be certified solid, because the cave noodle
+can always be negative there. The upper end is below zero only when every corner is
+negative - i.e. only non-solid cells are certifiable. The interpolated node itself has
+range [-inf, inf], so no region can be certified before its corners are evaluated, which is
+where the cost is.
+
+The non-solid certificate is also mostly worthless: below the aquifer's skip line the
+exact density still feeds the aquifer's pressure test, and above it a negative density is
+only sign-tested (the global fluid is returned), so at most the per-block interpolation of
+those blocks could be skipped - the interpolation is 1.7 % of chunk CPU self time, and the
+buffer writes remain. Plumbing the skip line and the target interpolated sampler into the
+volume evaluator was not worth that.
+
+### B2: bound-driven branch skipping
+
+Measured with the public sampler API on the same four chunks and two seeds: `sloped_cheese`
+crosses its 1.5625 range-choice threshold at 325-498 of the 1,225 corner samples of a
+chunk, so the range choice's outside branch (the cave noises) is needed in every chunk;
+`pillars` crosses its 0.03 threshold in seven of eight chunks (0-89 of 1,225 samples); and
+the Y-gradient blend alphas take both 0 and 1 over the corner lattice by construction. No
+whole-volume `range_choice` or `lerp` branch is therefore skippable, and a per-cell skip
+would need the volume evaluator to run a branch on a masked sub-volume - a rewrite whose
+cache semantics (a cache hit returns volume-path rounding, a recomputation value-path
+rounding) is exactly what the exactness rules forbid. The already-short-circuited
+`min`/`max` value samplers stay as they are.
+
+What is left: the measured same-sign ceiling is high, so a future attempt needs tighter
+per-cell noise bounds (a Lipschitz bound per octave, or evaluating a coarse grid and
+validating it), not the compiler's global intervals.
