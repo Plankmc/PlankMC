@@ -96,12 +96,58 @@ struct OreTarget {
 
 #[derive(Debug, Clone)]
 enum RuleTest {
-    Block(u16),
-    Tag(String),
-    Height { min: i32, max: i32 },
+    /// A block match: the target's block index (its state properties are ignored).
+    Block(Option<usize>),
+    /// A block tag, resolved once to the set of its block indices.
+    Tag(TagRule),
+    Height {
+        min: i32,
+        max: i32,
+    },
     Any(Vec<Self>),
     All(Vec<Self>),
     Not(Box<Self>),
+}
+
+/// A block tag resolved on first use: a bitset over block indices, so a match is one bit
+/// test instead of a registry lookup, a string hash and a linear scan of the tag's ids.
+#[derive(Debug, Clone)]
+struct TagRule {
+    name: String,
+    blocks: std::sync::OnceLock<Option<Box<[u64]>>>,
+}
+
+impl TagRule {
+    const fn new(name: String) -> Self {
+        Self {
+            name,
+            blocks: std::sync::OnceLock::new(),
+        }
+    }
+
+    /// Whether block `index` is in the tag, as `registry_tag(...).contains(index)`.
+    fn matches(&self, index: usize) -> bool {
+        let blocks = self.blocks.get_or_init(|| {
+            let tag = plank_data::tags::registry_tag("minecraft:block", &self.name)?;
+            let highest = tag
+                .ids
+                .iter()
+                .filter_map(|id| usize::try_from(*id).ok())
+                .max()?;
+            let mut words = vec![0u64; highest / 64 + 1];
+            for id in tag.ids {
+                if let Ok(id) = usize::try_from(*id) {
+                    words[id / 64] |= 1 << (id % 64);
+                }
+            }
+            Some(words.into_boxed_slice())
+        });
+        blocks.as_ref().is_some_and(|words| {
+            words
+                .get(index / 64)
+                .is_some_and(|word| word & (1 << (index % 64)) != 0)
+        })
+    }
 }
 
 impl OreConfig {
@@ -191,21 +237,22 @@ impl RuleTest {
             .and_then(Value::as_str)
             .ok_or_else(|| invalid("ore rule test is missing predicate_type"))?;
         match kind {
-            "minecraft:block_match" => Ok(Self::Block(
-                super::provider::block_state(
+            "minecraft:block_match" => {
+                let state = super::provider::block_state(
                     object
                         .get("block")
                         .ok_or_else(|| invalid("block_match is missing block"))?,
                 )
-                .ok_or_else(|| invalid("invalid block_match block"))?,
-            )),
-            "minecraft:tag_match" => Ok(Self::Tag(
+                .ok_or_else(|| invalid("invalid block_match block"))?;
+                Ok(Self::Block(plank_data::blocks::block_index(state)))
+            }
+            "minecraft:tag_match" => Ok(Self::Tag(TagRule::new(
                 object
                     .get("tag")
                     .and_then(Value::as_str)
                     .ok_or_else(|| invalid("tag_match is missing tag"))?
                     .to_owned(),
-            )),
+            ))),
             "minecraft:height_match" => Ok(Self::Height {
                 min: integer(object, "min_inclusive")?,
                 max: integer(object, "max_inclusive")?,
@@ -223,13 +270,10 @@ impl RuleTest {
 
     fn matches(&self, state: u16, y: i32) -> bool {
         match self {
-            Self::Block(target) => {
-                plank_data::blocks::block_index(state) == plank_data::blocks::block_index(*target)
+            Self::Block(target) => plank_data::blocks::block_index(state) == *target,
+            Self::Tag(tag) => {
+                plank_data::blocks::block_index(state).is_some_and(|block| tag.matches(block))
             }
-            Self::Tag(tag) => plank_data::blocks::block_index(state).is_some_and(|block| {
-                plank_data::tags::registry_tag("minecraft:block", tag)
-                    .is_some_and(|tag| tag.contains(u32::try_from(block).unwrap_or(u32::MAX)))
-            }),
             Self::Height { min, max } => (*min..=*max).contains(&y),
             Self::Any(rules) => rules.iter().any(|rule| rule.matches(state, y)),
             Self::All(rules) => rules.iter().all(|rule| rule.matches(state, y)),
@@ -593,5 +637,56 @@ pub(crate) fn mark_above_for_post_processing(region: &mut FeatureLevel<'_>, pos:
             return;
         }
         region.mark_post_processing(above);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The resolved tag bitset answers like the registry lookup it replaces, for every block
+    /// state and for tags that exist and one that does not.
+    #[test]
+    fn tag_rules_match_the_registry_tags() {
+        let names = [
+            "minecraft:stone_ore_replaceables",
+            "minecraft:deepslate_ore_replaceables",
+            "minecraft:iron_ore_replaceables",
+            "minecraft:copper_ore_replaceables",
+            "minecraft:diamond_ore_replaceables",
+            "minecraft:redstone_ore_replaceables",
+            "minecraft:lapis_ore_replaceables",
+            "minecraft:coal_ore_replaceables",
+            "minecraft:gold_ore_replaceables",
+            "minecraft:does_not_exist",
+        ];
+        for name in names {
+            let rule = TagRule::new(name.to_owned());
+            for state in
+                (0..plank_data::blocks::STATE_COUNT).filter_map(|state| u16::try_from(state).ok())
+            {
+                let expected = plank_data::blocks::block_index(state).is_some_and(|block| {
+                    plank_data::tags::registry_tag("minecraft:block", name)
+                        .is_some_and(|tag| tag.contains(u32::try_from(block).unwrap_or(u32::MAX)))
+                });
+                let got =
+                    plank_data::blocks::block_index(state).is_some_and(|block| rule.matches(block));
+                assert_eq!(got, expected, "{name} at state {state}");
+            }
+        }
+    }
+
+    /// A block match ignores the state's properties, as the old index comparison did.
+    #[test]
+    fn block_rules_compare_block_indices() {
+        let target = plank_data::blocks::default_state("minecraft:oak_log").unwrap();
+        let rule = RuleTest::Block(plank_data::blocks::block_index(target));
+        for state in
+            (0..plank_data::blocks::STATE_COUNT).filter_map(|state| u16::try_from(state).ok())
+        {
+            let expected =
+                plank_data::blocks::block_index(state) == plank_data::blocks::block_index(target);
+            assert_eq!(rule.matches(state, 0), expected, "state {state}");
+        }
     }
 }
