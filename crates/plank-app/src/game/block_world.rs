@@ -641,27 +641,31 @@ impl ServerState {
 /// The boxes of the entities with `blocksBuilding` (alive): mobs, boats and minecarts,
 /// armor stands, end crystals, primed TNT and falling blocks. Items, experience orbs,
 /// projectiles, frames, paintings and clouds do not block building.
+///
+/// The box order is not the entity id order: only [`BlockWorld::obstructing`] reads the list
+/// (an `any` over the boxes), so it is not observable.
 pub(crate) fn building_entity_boxes(store: &plank_game::entity::store::EntityStore) -> Vec<Aabb> {
     use plank_game::entity::EntityKind;
     use plank_game::entity::static_entity::StaticKind;
-    store
-        .iter()
-        .filter(|e| {
-            e.base.is_alive()
-                && match &e.kind {
-                    EntityKind::Mob(_)
-                    | EntityKind::Vehicle(_)
-                    | EntityKind::PrimedTnt(_)
-                    | EntityKind::FallingBlock(_) => true,
-                    EntityKind::Static(stored) => matches!(
-                        stored.kind(),
-                        Some(StaticKind::ArmorStand | StaticKind::EndCrystal)
-                    ),
-                    _ => false,
-                }
-        })
-        .map(plank_game::entity::Entity::bounding_box)
-        .collect()
+    let mut boxes = Vec::new();
+    for e in store.values() {
+        let building = e.base.is_alive()
+            && match &e.kind {
+                EntityKind::Mob(_)
+                | EntityKind::Vehicle(_)
+                | EntityKind::PrimedTnt(_)
+                | EntityKind::FallingBlock(_) => true,
+                EntityKind::Static(stored) => matches!(
+                    stored.kind(),
+                    Some(StaticKind::ArmorStand | StaticKind::EndCrystal)
+                ),
+                _ => false,
+            };
+        if building {
+            boxes.push(e.bounding_box());
+        }
+    }
+    boxes
 }
 
 /// The snapshots a [`LevelBlocks`] of the level is built from ([`ServerState::level_inputs`]).
