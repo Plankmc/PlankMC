@@ -317,16 +317,21 @@ async fn golem_body(lab: &mut Lab<'_>) -> Result<()> {
     .await?;
     lab.steps("settle", 2).await?;
 
-    // Iron: the T of four iron blocks, the pumpkin placed last.
+    // Iron: the T of four iron blocks, the pumpkin placed last, by the player: a pumpkin set
+    // by `/setblock` never checks the golem pattern (its `setPlacedBy` does).
     let from = lab.s.records().len();
     lab.cmds(&[
         "setblock 3 -59 2 minecraft:iron_block",
         "setblock 4 -59 2 minecraft:iron_block",
         "setblock 5 -59 2 minecraft:iron_block",
         "setblock 4 -60 2 minecraft:iron_block",
-        "setblock 4 -58 2 minecraft:carved_pumpkin",
+        "tp Alpha 5.5 -60 2.5 0 0",
+        "item replace entity Alpha weapon.mainhand with minecraft:carved_pumpkin",
     ])
     .await?;
+    lab.s
+        .use_on_step("pumpkin", ALPHA, BlockPos::new(4, -59, 2), 1)
+        .await?;
     lab.steps("iron after", 3).await?;
     lab.window("an iron golem built", from, Style::QUIET, &|l| {
         if l.starts_with("add_entity ") {
@@ -345,9 +350,13 @@ async fn golem_body(lab: &mut Lab<'_>) -> Result<()> {
     lab.cmds(&[
         "setblock 8 -60 2 minecraft:snow_block",
         "setblock 8 -59 2 minecraft:snow_block",
-        "setblock 8 -58 2 minecraft:carved_pumpkin",
+        "tp Alpha 9.5 -60 2.5 0 0",
+        "item replace entity Alpha weapon.mainhand with minecraft:carved_pumpkin",
     ])
     .await?;
+    lab.s
+        .use_on_step("pumpkin", ALPHA, BlockPos::new(8, -59, 2), 1)
+        .await?;
     lab.steps("snow after", 3).await?;
     lab.window("a snow golem built", from, Style::QUIET, &|l| {
         if l.starts_with("add_entity ") {
@@ -365,9 +374,13 @@ async fn golem_body(lab: &mut Lab<'_>) -> Result<()> {
     let from = lab.s.records().len();
     lab.cmds(&[
         "setblock 12 -60 2 minecraft:copper_block",
-        "setblock 12 -59 2 minecraft:carved_pumpkin",
+        "tp Alpha 13.5 -60 2.5 0 0",
+        "item replace entity Alpha weapon.mainhand with minecraft:carved_pumpkin",
     ])
     .await?;
+    lab.s
+        .use_on_step("pumpkin", ALPHA, BlockPos::new(12, -60, 2), 1)
+        .await?;
     lab.steps("copper after", 3).await?;
     lab.window("a copper golem built", from, Style::QUIET, &|l| {
         if l.starts_with("add_entity ") {
@@ -407,6 +420,8 @@ async fn snow_body(lab: &mut Lab<'_>) -> Result<()> {
         "{Tags:[\"m\"],PersistenceRequired:1b}",
     )
     .await?;
+    // A snow golem only leaves its trail when mob griefing is on (the lab turns it off).
+    lab.cmd("gamerule mob_griefing true").await?;
     let from = lab.s.records().len();
     // The golem walks at random: step until a snow layer appears, so the compared row is not
     // `false` on both sides.
@@ -420,6 +435,7 @@ async fn snow_body(lab: &mut Lab<'_>) -> Result<()> {
             break;
         }
     }
+    lab.cmd("gamerule mob_griefing false").await?;
     anyhow::ensure!(snow, "the snow golem left no snow layer in 1000 ticks");
     lab.out.push(format!("snow appeared {snow}"));
     Ok(())
