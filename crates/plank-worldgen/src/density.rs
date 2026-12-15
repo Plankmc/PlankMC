@@ -398,11 +398,14 @@ impl<'a> ChunkNoise<'a> {
     /// default block, else the fluid (or air); the flag says whether the fluid is marked for
     /// post-processing (`shouldScheduleFluidUpdate`).
     pub(crate) fn compute_substance(&self, pos: DensityPos, density: f32) -> (Option<Fluid>, bool) {
+        // Vanilla decides the solid block before the aquifer is touched at all; most blocks
+        // of a chunk are solid, so this keeps them off the aquifer borrow and its grid.
+        if density > 0.0 {
+            return (None, false);
+        }
         let mut aquifer = self.aquifer.borrow_mut();
         if let Some(aquifer) = aquifer.as_mut() {
             aquifer.substance(&self.context, pos, density)
-        } else if density > 0.0 {
-            (None, false)
         } else {
             (Some(self.settings.global_fluid(pos.y)), false)
         }
