@@ -881,10 +881,7 @@ pub fn stack_decode_version() -> Option<GameVersion> {
 }
 
 /// Runs `f` with [`stack_decode_version`] set to `version`.
-pub(crate) fn with_stack_decode_version<T>(
-    version: Option<GameVersion>,
-    f: impl FnOnce() -> T,
-) -> T {
+pub fn with_stack_decode_version<T>(version: Option<GameVersion>, f: impl FnOnce() -> T) -> T {
     struct Restore(Option<GameVersion>);
     impl Drop for Restore {
         fn drop(&mut self) {

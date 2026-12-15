@@ -67,6 +67,12 @@ pub fn read_stack(input: &mut &[u8]) -> Result<EncodedStack> {
     EncodedStack::read_with(input, Some(component_value_length)).context("reading a stack")
 }
 
+/// Reads one optional stack as `version` encodes it (component type ids are translated to the
+/// canonical tables while measuring each component).
+pub fn read_stack_in(version: plank_data::GameVersion, input: &mut &[u8]) -> Result<EncodedStack> {
+    plank_protocol::types::with_stack_decode_version(Some(version), || read_stack(input))
+}
+
 /// Decodes a pre-encoded stack into an [`ItemStack`] (the patch normalised against the item's
 /// defaults).
 pub fn decode_stack(stack: &EncodedStack) -> Result<ItemStack> {
@@ -591,6 +597,42 @@ pub fn normalize_container_set_content(
     let stacks = input;
     let total = count.checked_add(1)?;
 
+    // The source stack at `offset`: its translated canonical bytes and its encoded length.
+    fn normal_stack(
+        bytes: &[u8],
+        offset: usize,
+        from: plank_data::GameVersion,
+        to: plank_data::GameVersion,
+    ) -> Option<(Vec<u8>, usize)> {
+        let mut probe = &bytes[offset..];
+        let before = probe.len();
+        let stack = read_stack_in(from, &mut probe).ok()?;
+        let len = before - probe.len();
+        let canonical = plank_items::translate::optional_stack(stack.as_bytes(), from, to).ok()?;
+        Some((canonical, len))
+    }
+
+    // The translated bytes of every remaining stack when they all translate (no locked stack).
+    fn all_normal(
+        bytes: &[u8],
+        offset: usize,
+        remaining: usize,
+        from: plank_data::GameVersion,
+        to: plank_data::GameVersion,
+    ) -> Option<Vec<Vec<u8>>> {
+        let mut at = offset;
+        let mut out = Vec::with_capacity(remaining);
+        for index in 0..remaining {
+            let (canonical, len) = normal_stack(bytes, at, from, to)?;
+            at += len;
+            out.push(canonical);
+            if index + 1 == remaining && at != bytes.len() {
+                return None;
+            }
+        }
+        (at == bytes.len()).then_some(out)
+    }
+
     fn solve(
         bytes: &[u8],
         offset: usize,
@@ -598,53 +640,112 @@ pub fn normalize_container_set_content(
         from: plank_data::GameVersion,
         to: plank_data::GameVersion,
         failed: &mut HashSet<(usize, usize)>,
-        out: &mut Vec<Vec<u8>>,
-    ) -> bool {
+    ) -> Option<Vec<Vec<u8>>> {
         if remaining == 0 {
-            return offset == bytes.len();
+            return (offset == bytes.len()).then(Vec::new);
         }
-        if failed.contains(&(offset, remaining)) {
-            return false;
+        if failed.contains(&(offset, remaining)) || offset >= bytes.len() {
+            return None;
         }
-        let rest = &bytes[offset..];
-        for len in 1..=rest.len() {
-            if let Ok(canonical) = plank_items::translate::optional_stack(&rest[..len], from, to) {
-                out.push(canonical);
-                if solve(bytes, offset + len, remaining - 1, from, to, failed, out) {
-                    return true;
-                }
-                out.pop();
-            }
+        if let Some((canonical, len)) = normal_stack(bytes, offset, from, to)
+            && let Some(mut rest) = solve(bytes, offset + len, remaining - 1, from, to, failed)
+        {
+            rest.insert(0, canonical);
+            return Some(rest);
         }
         // A stack with an unmodelled component cannot be translated: keep its bytes raw and
-        // find the split whose suffix parses.
-        for len in 1..=rest.len() {
-            out.push(rest[..len].to_vec());
-            if solve(bytes, offset + len, remaining - 1, from, to, failed, out) {
-                return true;
+        // find the split whose suffix translates. Trying the all-normal suffix first keeps a
+        // wrong split from claiming interior bytes as further raw stacks.
+        for len in 1..=bytes.len() - offset {
+            if let Some(mut rest) = all_normal(bytes, offset + len, remaining - 1, from, to) {
+                rest.insert(0, bytes[offset..offset + len].to_vec());
+                return Some(rest);
             }
-            out.pop();
         }
         failed.insert((offset, remaining));
-        false
+        None
     }
 
-    let mut out_stacks = Vec::with_capacity(total);
-    if !solve(
-        stacks,
-        0,
-        total,
-        from,
-        to,
-        &mut HashSet::new(),
-        &mut out_stacks,
-    ) {
-        return None;
-    }
+    let out_stacks = solve(stacks, 0, total, from, to, &mut HashSet::new())?;
     let mut out = Vec::with_capacity(body.len());
     out.extend_from_slice(&body[..prefix_len]);
     for stack in out_stacks {
         out.extend_from_slice(&stack);
     }
     Some(out)
+}
+
+#[cfg(test)]
+mod normalize_tests {
+    use super::*;
+
+    /// The 63 stacks of the Paper-saved chest Y: a locked stack at index 0, then decodable
+    /// stacks (session 26.3 wire bytes).
+    const PAPER_CHEST_Y: &str = "010101000f010102090000000101040800067b613a31627d0201000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000019a08020003090d0121020da301000003010100060a010004626f6c6401080005636f6c6f7200037265640800047465787400035265640001f709010035010d00000001dc0a0100390154000141000108000170000002f10a0100470201020100ff0000000000010101001001030a706c616e6b3a746573744000000000000000000100000000";
+
+    fn unhex(text: &str) -> Vec<u8> {
+        (0..text.len())
+            .step_by(2)
+            .map(|i| u8::from_str_radix(&text[i..i + 2], 16).unwrap())
+            .collect()
+    }
+
+    #[test]
+    fn locked_stack_is_kept_raw_while_the_rest_translate() {
+        let stacks = unhex(PAPER_CHEST_Y);
+        let mut body = vec![2, 1, 63];
+        body.extend_from_slice(&stacks);
+        let out = normalize_container_set_content(
+            &body,
+            plank_data::GameVersion::V26_3,
+            plank_data::GameVersion::V26_4,
+        )
+        .expect("the chest normalizes");
+        assert_eq!(&out[..3], &body[..3]);
+        let mut probe = &out[3..];
+        let mut lengths = Vec::new();
+        while !probe.is_empty() {
+            let before = probe.len();
+            if let Ok(stack) = read_stack(&mut probe) {
+                lengths.push((before - probe.len(), stack.as_bytes().len()));
+            } else {
+                eprintln!(
+                    "normal read failed at offset {} remaining {}",
+                    out.len() - 3 - before,
+                    before
+                );
+                // find raw split fallback
+                let mut found = false;
+                for len in 1..=before {
+                    let mut p = &probe[len..];
+                    let mut ok = true;
+                    while !p.is_empty() {
+                        if read_stack(&mut p).is_err() {
+                            ok = false;
+                            break;
+                        }
+                    }
+                    if ok {
+                        eprintln!("found raw len {len} rest ok");
+                        let after = &probe[len..];
+                        // count rest
+                        let mut q = after;
+                        let mut n = 0;
+                        while !q.is_empty() {
+                            if read_stack(&mut q).is_err() {
+                                break;
+                            }
+                            n += 1;
+                        }
+                        eprintln!("rest stacks {n}");
+                        probe = after;
+                        found = true;
+                        break;
+                    }
+                }
+                assert!(found, "no raw split");
+            }
+        }
+        eprintln!("normalized lengths: {lengths:?} total {}", out.len());
+    }
 }
