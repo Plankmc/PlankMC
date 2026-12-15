@@ -1500,6 +1500,13 @@ impl Player {
             uuid: self.uuid().as_u128(),
             time_since_rest: self.rest.ticks(),
             warden_tracker: self.warden_tracker,
+            bad_omen: self.effect_amplifier("minecraft:bad_omen"),
+            trial_omen: plank_items::registry::id_of(
+                "minecraft:mob_effect",
+                "minecraft:trial_omen",
+            )
+            .and_then(|effect| self.living.effects.active.get(&effect))
+            .map(|instance| instance.duration),
         }
     }
 

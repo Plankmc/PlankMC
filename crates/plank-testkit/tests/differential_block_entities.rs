@@ -68,7 +68,7 @@ use plank_testkit::inventory_cases::{
 };
 use plank_testkit::tick_cases::{
     Kind, RenderExtras, RenderOptions, TickScript, TickServer, TickSetup, block_entity_rows,
-    chunks_of, saved_last_update, saved_states,
+    chunks_of, saved_block_state, saved_last_update, saved_states,
 };
 use plank_types::{BlockPos, ChunkPos};
 
@@ -78,15 +78,26 @@ use plank_types::{BlockPos, ChunkPos};
 
 /// Rows where Plank differs from Paper on purpose, per test (`(test, pin)`); a pin must cover a
 /// row of its test.
-const KNOWN_BLOCK_ENTITIES: &[(&str, Known)] = &[(
-    "block_entities_vault",
-    Known {
-        label: "t=1..120 @Alpha",
-        paper: Expect::Has("block.vault.close_shutter"),
-        plank: Expect::Has("block.vault.close_shutter"),
-        why: "the outbox sends block updates after sounds and item spawns after level events, so the packets of one tick arrive in another order (the set and the saved data agree)",
-    },
-)];
+const KNOWN_BLOCK_ENTITIES: &[(&str, Known)] = &[
+    (
+        "block_entities_vault",
+        Known {
+            label: "t=1..120 @Alpha",
+            paper: Expect::Has("block.vault.close_shutter"),
+            plank: Expect::Has("block.vault.close_shutter"),
+            why: "the outbox sends block updates after sounds and item spawns after level events, so the packets of one tick arrive in another order (the set and the saved data agree)",
+        },
+    ),
+    (
+        "block_entities_ominous_vault",
+        Known {
+            label: "t=1..120 @Alpha",
+            paper: Expect::Has("item I1 at (2.500, -58.925, 0.500)"),
+            plank: Expect::Has("item I1 at (2.500, -58.925, 0.500)"),
+            why: "the outbox sends level events, sounds and item spawns of one tick in another order (the set and the saved data agree)",
+        },
+    ),
+];
 
 // =============================================================================================
 // Running and comparing
@@ -1134,6 +1145,139 @@ fn mask_resume_time(text: &str) -> String {
 #[ignore = "differential: needs Docker (throwaway Paper)"]
 fn block_entities_vault() {
     differential("block_entities_vault", &TickSetup::default(), vault);
+}
+
+// ---------------------------------------------------------------------------------------------
+// Ominous trial spawner: a bad omen player turns it ominous
+// ---------------------------------------------------------------------------------------------
+
+const OMEN_SPAWNER: BlockPos = p(2, -60, 0);
+
+fn trial_omen(server: &TickServer) -> Pin<Box<dyn Future<Output = Result<Report>> + '_>> {
+    Box::pin(trial_omen_script(server))
+}
+
+/// The trial spawner's omen conversion: a player with bad omen II in its sight is detected,
+/// the bad omen becomes a trial omen of 36000 ticks and the spawner becomes ominous (the
+/// block state, the two 3020 level events, the ominous config's timings).
+#[test]
+#[ignore = "differential: needs Docker (throwaway Paper)"]
+fn block_entities_trial_spawner_omen() {
+    differential(
+        "block_entities_trial_spawner_omen",
+        &TickSetup::default(),
+        trial_omen,
+    );
+}
+
+async fn trial_omen_script(server: &TickServer) -> Result<Report> {
+    let mut s = start(server, &["Alpha"]).await?;
+    s.set_extras(RenderExtras {
+        items: true,
+        item_motion: false,
+        ..RenderExtras::default()
+    });
+    // One hundred mobs, a thousand ticks apart: nothing spawns while the omen is observed.
+    let config = "total_mobs:100.0f,ticks_between_spawn:1000,\
+                  spawn_potentials:[{weight:1,data:{entity:{id:\"minecraft:pig\"}}}]";
+    build(
+        &mut s,
+        &[
+            set(
+                OMEN_SPAWNER,
+                &format!(
+                    "trial_spawner[ominous=false]{{required_player_range:14,\
+                     normal_config:{{{config}}},ominous_config:{{{config}}}}}"
+                ),
+            ),
+            "tp Alpha 2.5 -60 3.5 0 0".to_owned(),
+        ],
+    )
+    .await?;
+    s.command("effect give Alpha minecraft:bad_omen 600 1")
+        .await?;
+    // The detection runs every 20 ticks: 25 steps hold one.
+    for i in 1..=25 {
+        s.step(&format!("t={i}")).await?;
+    }
+    let records = s.saved(&[chunk_of(OMEN_SPAWNER)]).await?;
+    s.put(
+        "saved trial spawner state",
+        saved_block_state(&records, OMEN_SPAWNER),
+    );
+    for (row, value) in block_entity_rows(
+        &records,
+        "saved trial spawner",
+        &[("trial_spawner", OMEN_SPAWNER)],
+    ) {
+        s.put(row, mask_trial_times(&value));
+    }
+    finish(s).await
+}
+
+/// The saved times are absolute game times, which the two servers do not share.
+fn mask_trial_times(text: &str) -> String {
+    let mut text = text.to_owned();
+    for key in ["next_mob_spawns_at: ", "cooldown_ends_at: "] {
+        let Some(start) = text.find(key) else {
+            continue;
+        };
+        let rest = &text[start + key.len()..];
+        let end = rest
+            .find(|c: char| !c.is_ascii_digit() && c != '-')
+            .unwrap_or(rest.len());
+        text.replace_range(start + key.len()..start + key.len() + end, "<time>");
+    }
+    text
+}
+
+// ---------------------------------------------------------------------------------------------
+// Ominous vault: an ominous trial key opens it for the ominous reward table
+// ---------------------------------------------------------------------------------------------
+
+fn ominous_vault(server: &TickServer) -> Pin<Box<dyn Future<Output = Result<Report>> + '_>> {
+    Box::pin(ominous_vault_script(server))
+}
+
+/// An ominous vault takes an ominous trial key and ejects from the ominous reward table.
+#[test]
+#[ignore = "differential: needs Docker (throwaway Paper)"]
+fn block_entities_ominous_vault() {
+    differential(
+        "block_entities_ominous_vault",
+        &TickSetup::default(),
+        ominous_vault,
+    );
+}
+
+async fn ominous_vault_script(server: &TickServer) -> Result<Report> {
+    let mut s = start(server, &["Alpha"]).await?;
+    s.set_extras(RenderExtras {
+        items: true,
+        item_motion: false,
+        ..RenderExtras::default()
+    });
+    build(
+        &mut s,
+        &[
+            set(
+                VAULT,
+                "vault[facing=north,vault_state=active,ominous=true]{config:{\
+                 loot_table:\"minecraft:chests/trial_chambers/reward_ominous\",\
+                 key_item:{id:\"minecraft:ominous_trial_key\",count:1}}}",
+            ),
+            "tp Alpha 2.5 -60 2.5 0 0".to_owned(),
+            give("Alpha", "ominous_trial_key", 1),
+        ],
+    )
+    .await?;
+    s.use_on_step("insert the key", "Alpha", VAULT, 3).await?;
+    run_to(&mut s, 120).await?;
+    let records = s.saved(&[chunk_of(VAULT)]).await?;
+    for (row, value) in block_entity_rows(&records, "saved ominous vault", &[("vault", VAULT)]) {
+        s.put(row, mask_resume_time(&value));
+    }
+    finish(s).await
 }
 
 // =============================================================================================
