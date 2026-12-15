@@ -343,16 +343,13 @@ fn player_maps(world: &Path) -> Vec<(i32, Vec<String>)> {
                     decoration.string("type").unwrap_or("?"),
                     decoration
                         .get("x")
-                        .map(plank_testkit::blocks_cases::canon)
-                        .unwrap_or_default(),
+                        .map_or_default(plank_testkit::blocks_cases::canon),
                     decoration
                         .get("z")
-                        .map(plank_testkit::blocks_cases::canon)
-                        .unwrap_or_default(),
+                        .map_or_default(plank_testkit::blocks_cases::canon),
                     decoration
                         .get("rotation")
-                        .map(plank_testkit::blocks_cases::canon)
-                        .unwrap_or_default(),
+                        .map_or_default(plank_testkit::blocks_cases::canon),
                 ));
             }
         }
