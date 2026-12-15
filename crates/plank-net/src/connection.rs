@@ -1,7 +1,7 @@
 //! One client connection, from handshake to play.
 
 use std::net::SocketAddr;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use bytes::Bytes;
@@ -11,7 +11,9 @@ use plank_ports::{
     LoginAttempt, LoginDecision, Outbound, SessionQuery, SpawnGate, SpawnRequest,
 };
 use plank_protocol::crypto::{self, Cfb8};
-use plank_protocol::frame::{FrameDecoder, FrameEncoder, FrameError, split_packet_id};
+use plank_protocol::frame::{
+    FrameCompressor, FrameDecoder, FrameEncoder, FrameError, split_packet_id,
+};
 use plank_protocol::packets::configuration::{self as cfg, ClientInformation};
 use plank_protocol::packets::handshake::{Intent, Intention};
 use plank_protocol::packets::{login, play, status};
@@ -840,7 +842,13 @@ async fn play_phase(
         address: Some(peer),
         sink: Box::new(QueueSink(tx)),
     });
-    let writer_task = tokio::spawn(write_loop(writer, encoder, rx, write_cipher));
+    let writer_task = tokio::spawn(write_loop(
+        writer,
+        encoder,
+        rx,
+        write_cipher,
+        Arc::clone(&shared.compressor),
+    ));
 
     let mut read_cipher = read_cipher;
     let result = async {
@@ -877,6 +885,7 @@ async fn write_loop(
     encoder: FrameEncoder,
     rx: flume::Receiver<Outbound>,
     mut cipher: Option<Cfb8>,
+    compressor: Arc<Mutex<FrameCompressor>>,
 ) {
     let mut buffer = Vec::with_capacity(64 * 1024);
     while let Ok(message) = rx.recv_async().await {
@@ -884,7 +893,7 @@ async fn write_loop(
         let result = match message {
             Outbound::Packet(packet) => {
                 tap::record(State::Play, &packet);
-                encode_into(&encoder, &packet, &mut buffer)
+                encode_into(&encoder, &packet, &mut buffer, &compressor)
             }
             Outbound::Flush => Ok(()),
             Outbound::Close => {
@@ -931,8 +940,14 @@ fn encode_into(
     encoder: &FrameEncoder,
     packet: &Bytes,
     buffer: &mut Vec<u8>,
+    compressor: &Mutex<FrameCompressor>,
 ) -> std::result::Result<(), FrameError> {
-    encoder.encode(packet, buffer)
+    // The compressor is plain state: a poisoned lock still holds a usable one.
+    let mut compressor = match compressor.lock() {
+        Ok(guard) => guard,
+        Err(poisoned) => poisoned.into_inner(),
+    };
+    encoder.encode_with(&mut compressor, packet, buffer)
 }
 
 #[cfg(test)]

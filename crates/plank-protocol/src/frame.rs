@@ -10,15 +10,18 @@
 //! one handover exception: [`FrameDecoder::decrypt_buffered`] transforms bytes queued before the
 //! cipher switch, exactly once; every later read is decrypted by the caller.
 
-use std::io::{Read, Write};
+use std::io::Read;
 
 use bytes::{Buf, BytesMut};
-use flate2::Compression;
 use flate2::read::ZlibDecoder;
-use flate2::write::ZlibEncoder;
+use libdeflater::{CompressionLvl, Compressor};
 
 use crate::types::{VarInt, peek_varint};
 use crate::{Decode, DecodeError, Encode};
+
+/// The deflate level of compressed frame bodies: zlib's level 6, flate2's and Java's
+/// `Deflater` default.
+const DEFLATE_LEVEL: i32 = 6;
 
 /// Largest frame body: the biggest value a 3-byte `VarInt` can hold.
 pub const MAX_FRAME_LEN: usize = 2_097_151;
@@ -165,6 +168,41 @@ impl FrameDecoder {
     }
 }
 
+/// A reusable zlib compressor for frame bodies.
+///
+/// `FrameEncoder` is stateless, so every compressed packet would otherwise allocate a new
+/// compressor (zlib's `deflateInit` allocates its state and tables again per packet). One
+/// `FrameCompressor` kept for the process (behind a lock) reuses that state; the compressed
+/// bytes are written straight into the output buffer, so it holds no buffer of its own.
+pub struct FrameCompressor {
+    compressor: Compressor,
+    scratch: Vec<u8>,
+}
+
+impl Default for FrameCompressor {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl FrameCompressor {
+    /// A compressor at [`DEFLATE_LEVEL`], the level the encoder always used.
+    pub fn new() -> Self {
+        // libdeflate's default level is 6, the level Plank has always used.
+        let level = CompressionLvl::new(DEFLATE_LEVEL).unwrap_or_default();
+        Self {
+            compressor: Compressor::new(level),
+            scratch: Vec::new(),
+        }
+    }
+}
+
+impl std::fmt::Debug for FrameCompressor {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("FrameCompressor").finish_non_exhaustive()
+    }
+}
+
 /// Frame encoder (stateless apart from the compression setting).
 #[derive(Debug, Clone, Copy, Default)]
 pub struct FrameEncoder {
@@ -182,35 +220,79 @@ impl FrameEncoder {
         self.threshold = threshold;
     }
 
+    /// The compression threshold, `None` when compression is off.
+    pub fn threshold(&self) -> Option<usize> {
+        self.threshold
+    }
+
     /// Appends the frame for `packet` (`VarInt id` + body) to `out`.
     pub fn encode(&self, packet: &[u8], out: &mut Vec<u8>) -> Result<(), FrameError> {
+        match self.threshold {
+            Some(threshold) if packet.len() >= threshold => {
+                self.encode_with(&mut FrameCompressor::new(), packet, out)
+            }
+            _ => self.encode_plain(packet, out),
+        }
+    }
+
+    /// [`Self::encode`] with a compressor kept across packets.
+    pub fn encode_with(
+        &self,
+        compressor: &mut FrameCompressor,
+        packet: &[u8],
+        out: &mut Vec<u8>,
+    ) -> Result<(), FrameError> {
         if packet.len() > MAX_UNCOMPRESSED_LEN {
             return Err(FrameError::BadUncompressedSize(packet.len()));
         }
-        let mut body = Vec::new();
-        let body: &[u8] = match self.threshold {
-            None => packet,
-            Some(threshold) if packet.len() < threshold => {
-                VarInt(0).encode(&mut body)?;
-                body.extend_from_slice(packet);
-                &body
-            }
-            Some(_) => {
-                let len =
-                    i32::try_from(packet.len()).map_err(|_| FrameError::TooLarge(packet.len()))?;
-                VarInt(len).encode(&mut body)?;
-                let mut encoder = ZlibEncoder::new(body, Compression::default());
-                encoder.write_all(packet)?;
-                body = encoder.finish()?;
-                &body
-            }
+        let Some(_) = self
+            .threshold
+            .filter(|threshold| packet.len() >= *threshold)
+        else {
+            return self.encode_plain(packet, out);
         };
-        if body.len() > MAX_FRAME_LEN {
-            return Err(FrameError::TooLarge(body.len()));
+        let data_len =
+            i32::try_from(packet.len()).map_err(|_| FrameError::TooLarge(packet.len()))?;
+        let bound = compressor.compressor.zlib_compress_bound(packet.len());
+        compressor.scratch.clear();
+        compressor.scratch.resize(bound, 0);
+        let written = compressor
+            .compressor
+            .zlib_compress(packet, &mut compressor.scratch)
+            .map_err(|e| {
+                FrameError::Zlib(std::io::Error::other(format!(
+                    "libdeflate could not compress: {e:?}"
+                )))
+            })?;
+        let body_len = VarInt::size(data_len) + written;
+        if body_len > MAX_FRAME_LEN {
+            return Err(FrameError::TooLarge(body_len));
         }
-        let len = i32::try_from(body.len()).map_err(|_| FrameError::TooLarge(body.len()))?;
-        VarInt(len).encode(out)?;
-        out.extend_from_slice(body);
+        let body_len = i32::try_from(body_len).map_err(|_| FrameError::TooLarge(body_len))?;
+        VarInt(body_len).encode(out)?;
+        VarInt(data_len).encode(out)?;
+        out.extend_from_slice(&compressor.scratch[..written]);
+        Ok(())
+    }
+
+    /// The frame of a packet that is sent as-is (compression off or below the threshold).
+    fn encode_plain(&self, packet: &[u8], out: &mut Vec<u8>) -> Result<(), FrameError> {
+        if packet.len() > MAX_UNCOMPRESSED_LEN {
+            return Err(FrameError::BadUncompressedSize(packet.len()));
+        }
+        let body_len = match self.threshold {
+            None => packet.len(),
+            Some(_) => VarInt::size(0) + packet.len(),
+        };
+        if body_len > MAX_FRAME_LEN {
+            return Err(FrameError::TooLarge(body_len));
+        }
+        let body_len = i32::try_from(body_len).map_err(|_| FrameError::TooLarge(body_len))?;
+        VarInt(body_len).encode(out)?;
+        if self.threshold.is_some() {
+            VarInt(0).encode(out)?;
+        }
+        out.extend_from_slice(packet);
         Ok(())
     }
 }
@@ -261,18 +343,36 @@ mod tests {
     }
 
     #[test]
+    fn a_reused_compressor_writes_the_same_frames() {
+        let mut encoder = FrameEncoder::new();
+        encoder.set_compression(Some(64));
+        let mut compressor = FrameCompressor::new();
+        for len in [0usize, 1, 63, 64, 65, 1000, 65_536, 300_000] {
+            let packet: Vec<u8> = (0..len)
+                .map(|i| u8::try_from(i * 7 % 251).unwrap_or(0))
+                .collect();
+            let mut reused = Vec::new();
+            encoder
+                .encode_with(&mut compressor, &packet, &mut reused)
+                .unwrap();
+            let mut fresh = Vec::new();
+            encoder.encode(&packet, &mut fresh).unwrap();
+            assert_eq!(reused, fresh, "at {len} bytes");
+
+            let mut decoder = FrameDecoder::new();
+            decoder.set_compression(Some(64));
+            decoder.queue(&reused);
+            assert_eq!(decoder.next_packet().unwrap().unwrap(), packet, "at {len}");
+        }
+    }
+
+    #[test]
     fn rejects_compressed_packet_below_threshold() {
-        // Hand-build a frame declaring an uncompressed size of 10 with threshold 256.
-        let mut body = Vec::new();
-        VarInt(10).encode(&mut body).unwrap();
-        let mut zlib = ZlibEncoder::new(Vec::new(), Compression::default());
-        zlib.write_all(&[0u8; 10]).unwrap();
-        body.extend(zlib.finish().unwrap());
+        // A frame of a 10-byte packet compressed with no threshold, decoded with one of 256.
+        let mut encoder = FrameEncoder::new();
+        encoder.set_compression(Some(0));
         let mut wire = Vec::new();
-        VarInt(i32::try_from(body.len()).unwrap())
-            .encode(&mut wire)
-            .unwrap();
-        wire.extend(body);
+        encoder.encode(&[0u8; 10], &mut wire).unwrap();
 
         let mut decoder = FrameDecoder::new();
         decoder.set_compression(Some(256));

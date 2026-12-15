@@ -28,14 +28,15 @@ mod sink;
 pub mod tap;
 
 use std::net::SocketAddr;
-use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use plank_ports::{
     Authenticator, ConfigurationSource, GameGateway, LoginGate, ProxyForwarding, StatusProvider,
 };
 use plank_protocol::crypto::{CryptoError, ServerKey};
+use plank_protocol::frame::FrameCompressor;
 pub use rcon::{RconServer, RconSettings};
 use tokio::net::TcpListener;
 use tokio::sync::Semaphore;
@@ -106,6 +107,10 @@ pub(crate) struct Shared {
     pub server_key: ServerKey,
     /// Bounds concurrent session-server calls; permits are held inside the blocking closure.
     pub auth_slots: Arc<Semaphore>,
+    /// The one zlib compressor of the process's frame writers: libdeflate's state is about a
+    /// megabyte, so each connection holding one would cost tens of megabytes. Compression is
+    /// a small share of a core, so one compressor served under a lock keeps up.
+    pub compressor: Arc<Mutex<FrameCompressor>>,
 }
 
 impl Shared {
@@ -138,6 +143,7 @@ impl NetServer {
                 session_id: Uuid::new_v4(),
                 server_key,
                 auth_slots: Arc::new(Semaphore::new(AUTH_PERMITS)),
+                compressor: Arc::new(Mutex::new(FrameCompressor::new())),
             }),
             next_id: AtomicU64::new(1),
         })
