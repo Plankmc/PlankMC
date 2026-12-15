@@ -182,11 +182,6 @@ impl FrameEncoder {
         self.threshold = threshold;
     }
 
-    /// The compression threshold, `None` when compression is off.
-    pub fn threshold(&self) -> Option<usize> {
-        self.threshold
-    }
-
     /// Appends the frame for `packet` (`VarInt id` + body) to `out`.
     pub fn encode(&self, packet: &[u8], out: &mut Vec<u8>) -> Result<(), FrameError> {
         if packet.len() > MAX_UNCOMPRESSED_LEN {
