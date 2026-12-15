@@ -1,7 +1,7 @@
 //! One client connection, from handshake to play.
 
 use std::net::SocketAddr;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use bytes::Bytes;
@@ -28,6 +28,7 @@ use tokio::time::Instant as TokioInstant;
 use tracing::{debug, info, trace, warn};
 
 use crate::Shared;
+use crate::frame_cache::{self, FrameCache};
 use crate::login as login_flow;
 use crate::sink::{QUEUE_CAPACITY, QueueSink};
 use crate::tap;
@@ -840,7 +841,13 @@ async fn play_phase(
         address: Some(peer),
         sink: Box::new(QueueSink(tx)),
     });
-    let writer_task = tokio::spawn(write_loop(writer, encoder, rx, write_cipher));
+    let writer_task = tokio::spawn(write_loop(
+        writer,
+        encoder,
+        rx,
+        write_cipher,
+        Arc::clone(&shared.frames),
+    ));
 
     let mut read_cipher = read_cipher;
     let result = async {
@@ -877,6 +884,7 @@ async fn write_loop(
     encoder: FrameEncoder,
     rx: flume::Receiver<Outbound>,
     mut cipher: Option<Cfb8>,
+    frames: Arc<Mutex<FrameCache>>,
 ) {
     let mut buffer = Vec::with_capacity(64 * 1024);
     while let Ok(message) = rx.recv_async().await {
@@ -884,7 +892,7 @@ async fn write_loop(
         let result = match message {
             Outbound::Packet(packet) => {
                 tap::record(State::Play, &packet);
-                encode_into(&encoder, &packet, &mut buffer)
+                encode_into(&encoder, &packet, &mut buffer, &frames)
             }
             Outbound::Flush => Ok(()),
             Outbound::Close => {
@@ -927,12 +935,30 @@ async fn flush_writer(
     Ok(())
 }
 
+/// Frames `packet` into `buffer`, reusing the frame an identical packet already got: the
+/// compression threshold is a server setting, so the frame is the same for every connection
+/// and the cache only saves the zlib work (the bytes written are identical).
 fn encode_into(
     encoder: &FrameEncoder,
     packet: &Bytes,
     buffer: &mut Vec<u8>,
+    frames: &Mutex<FrameCache>,
 ) -> std::result::Result<(), FrameError> {
-    encoder.encode(packet, buffer)
+    let Some(threshold) = encoder
+        .threshold()
+        .filter(|threshold| packet.len() >= *threshold)
+    else {
+        return encoder.encode(packet, buffer);
+    };
+    if let Some(frame) = frame_cache::lock(frames).get(packet, threshold) {
+        buffer.extend_from_slice(&frame);
+        return Ok(());
+    }
+    let start = buffer.len();
+    encoder.encode(packet, buffer)?;
+    let frame = Bytes::copy_from_slice(&buffer[start..]);
+    frame_cache::lock(frames).insert(packet.clone(), frame, threshold);
+    Ok(())
 }
 
 #[cfg(test)]

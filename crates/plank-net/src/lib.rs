@@ -21,6 +21,7 @@
 #![forbid(unsafe_code)]
 
 mod connection;
+mod frame_cache;
 mod login;
 mod proxy;
 pub mod rcon;
@@ -28,10 +29,11 @@ mod sink;
 pub mod tap;
 
 use std::net::SocketAddr;
-use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use frame_cache::FrameCache;
 use plank_ports::{
     Authenticator, ConfigurationSource, GameGateway, LoginGate, ProxyForwarding, StatusProvider,
 };
@@ -106,6 +108,9 @@ pub(crate) struct Shared {
     pub server_key: ServerKey,
     /// Bounds concurrent session-server calls; permits are held inside the blocking closure.
     pub auth_slots: Arc<Semaphore>,
+    /// Compressed frames shared by every connection (each client of the same packet would
+    /// compress it again otherwise).
+    pub frames: Arc<Mutex<FrameCache>>,
 }
 
 impl Shared {
@@ -138,6 +143,7 @@ impl NetServer {
                 session_id: Uuid::new_v4(),
                 server_key,
                 auth_slots: Arc::new(Semaphore::new(AUTH_PERMITS)),
+                frames: Arc::new(Mutex::new(FrameCache::default())),
             }),
             next_id: AtomicU64::new(1),
         })
