@@ -233,9 +233,9 @@ impl ZoomCache {
     }
 
     fn slot(&self, x: i32, y: i32, z: i32) -> usize {
-        let hash = (x as u32).wrapping_mul(0x9E37_79B1)
-            ^ (y as u32).wrapping_mul(0x85EB_CA77)
-            ^ (z as u32).wrapping_mul(0xC2B2_AE3D);
+        let hash = x.cast_unsigned().wrapping_mul(0x9E37_79B1)
+            ^ y.cast_unsigned().wrapping_mul(0x85EB_CA77)
+            ^ z.cast_unsigned().wrapping_mul(0xC2B2_AE3D);
         hash as usize & self.mask
     }
 }

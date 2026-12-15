@@ -1641,6 +1641,10 @@ fn y_intersect(left: (i32, i32), right: (i32, i32)) -> (i32, i32) {
 
 /// The value of a pure Y gradient (through caches) at block `y`, or `None` when `sampler`
 /// is not one.
+#[allow(
+    clippy::cast_precision_loss,
+    reason = "the Y coordinate is bounded and converted like the sampler's own gradient"
+)]
 fn gradient_at_y(sampler: &Sampler, y: i32) -> Option<f32> {
     match sampler {
         Sampler::Gradient {

@@ -331,7 +331,7 @@ fn positive_y_extent(volume: &DensityVolume, density: &[f32]) -> (i32, i32) {
             continue;
         }
         for (offset, value) in column.iter().enumerate() {
-            if !(*value <= 0.0) {
+            if *value > 0.0 || value.is_nan() {
                 let y = volume.min_y() + i32::try_from(offset).unwrap_or(0);
                 min_y = min_y.min(y);
                 max_y = max_y.max(y);
@@ -1830,7 +1830,8 @@ mod ore_extent_tests {
                                     y - volume.min_y(),
                                     z - volume.min_z(),
                                 );
-                                positive |= !(buffer[index] <= 0.0);
+                                let value = buffer[index];
+                                positive |= value > 0.0 || value.is_nan();
                             }
                         }
                         positive
@@ -1959,13 +1960,17 @@ mod column_biome_tests {
         let parent_x = (-7i32 - 2) >> 2;
         let parent_z = (9i32 - 2) >> 2;
         let mut calls = 0;
-        for y in (-40..40).rev() {
+        for y in (-40i32..40).rev() {
             // The same block row is read twice, like a rule tree that asks the biome in
             // several conditions.
             for _ in 0..2 {
-                for (dx, dz) in [(0, 0), (0, 1), (1, 0), (1, 1)] {
-                    let expected = u32::from_ne_bytes([y as u8, dx as u8, dz as u8, 0x5a]);
-                    let value = biomes.get((parent_x + dx, y, parent_z + dz), || {
+                for (dx, dz) in [(0u32, 0u32), (0, 1), (1, 0), (1, 1)] {
+                    let expected = y.cast_unsigned().wrapping_mul(31) ^ dx ^ dz.wrapping_mul(256);
+                    let (cell_x, cell_z) = (
+                        parent_x + i32::try_from(dx).unwrap(),
+                        parent_z + i32::try_from(dz).unwrap(),
+                    );
+                    let value = biomes.get((cell_x, y, cell_z), || {
                         calls += 1;
                         expected
                     });
@@ -1976,7 +1981,7 @@ mod column_biome_tests {
         // One resolve per (corner, cell Y), not per read.
         assert_eq!(calls, 80 * 4);
         // A row revisited after the ring moved past it resolves again, to the same value.
-        let expected = u32::from_ne_bytes([39u8, 0, 0, 0x5a]);
+        let expected = 39u32.wrapping_mul(31);
         let value = biomes.get((parent_x, 39, parent_z), || {
             calls += 1;
             expected
