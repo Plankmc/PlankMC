@@ -752,6 +752,7 @@ pub fn capture_carried_drops(world: &mut dyn BlockWorld, id: i32, items: &mut Ve
         tool: Some(&tool),
         entity_present: true,
         luck: 0.0,
+        maps: world.exploration_maps(),
     };
     let stacks = match &table.random_sequence {
         Some(id) => crate::loot::eval::generate(table, &ctx, sequences.get(id)),

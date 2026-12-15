@@ -263,11 +263,20 @@ fn add_trade_set_with(
     level: i32,
     villager_type: &'static str,
 ) {
+    let origin = state
+        .block_changes
+        .context
+        .entities
+        .get(merchant)
+        .map_or(plank_types::BlockPos::new(0, 0, 0), |held| {
+            held.base.block_pos()
+        });
     let info = MerchantInfo {
         entity: merchant,
         profession: i32::try_from(profession).unwrap_or(i32::MAX),
         level,
         villager_type,
+        origin,
     };
     let hooks = Arc::clone(&state.block_changes.context.hooks);
     let scope = state.hook_scope();
@@ -276,12 +285,20 @@ fn add_trade_set_with(
     let sequence = trade_data()
         .trade_set(set)
         .and_then(|trade_set| trade_set.random_sequence.clone());
+    let generator = Arc::clone(&state.world.generator);
+    let dimension = crate::game::map::dimension_name(state.world.level);
+    let seam = crate::game::map::MapSeam::new(
+        generator,
+        &mut state.world.maps,
+        &mut state.map_index,
+        dimension,
+    );
     let offers = if let Some(sequence) = sequence {
         let random = state.block_changes.context.loot_sequences.get(&sequence);
-        add_offers_from_trade_set(set, &info, random, hooks.as_ref(), scope)
+        add_offers_from_trade_set(set, &info, random, hooks.as_ref(), scope, &seam)
     } else {
         let random = &mut state.block_changes.context.random;
-        add_offers_from_trade_set(set, &info, random, hooks.as_ref(), scope)
+        add_offers_from_trade_set(set, &info, random, hooks.as_ref(), scope, &seam)
     };
     if offers.is_empty() {
         return;

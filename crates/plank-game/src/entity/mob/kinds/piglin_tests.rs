@@ -477,6 +477,7 @@ fn m11c1_pg_barter_lines_match_the_oracle() {
                 tool: None,
                 entity_present: true,
                 luck: 0.0,
+                maps: None,
             };
             let items = crate::loot::eval::generate_entity(table, &ctx, &params, &mut random);
             let parts: Vec<String> = items

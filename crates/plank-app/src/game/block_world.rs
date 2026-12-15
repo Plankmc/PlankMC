@@ -28,6 +28,8 @@
 //! with a container menu open ([`super::containers::viewer_snapshot`], D17) and the players in
 //! the level (M9b D4) are snapshots taken when [`ServerState::level_blocks`] builds the view.
 
+use std::sync::Arc;
+
 use indexmap::IndexMap;
 use plank_data::dimension::DimensionType;
 use plank_data::shapes::Aabb;
@@ -168,6 +170,9 @@ pub(crate) struct LevelBlocks<'a> {
     players: Vec<PlayerFacts>,
     /// The level's raids (M11e RV), when the view was built with them.
     raids: Option<&'a mut super::village::RaidsLevel>,
+    /// The exploration-map seam (the structure search and the map store), when the view was
+    /// built with it.
+    maps: Option<super::map::MapSeam<'a>>,
     behaviour: &'static dyn BlockBehaviour,
 }
 
@@ -190,6 +195,7 @@ impl<'a> LevelBlocks<'a> {
             viewers: Vec::new(),
             players: Vec::new(),
             raids: None,
+            maps: None,
             behaviour: blocks::vanilla(),
         }
     }
@@ -212,6 +218,13 @@ impl<'a> LevelBlocks<'a> {
     #[must_use]
     pub fn with_raids(mut self, raids: &'a mut super::village::RaidsLevel) -> Self {
         self.raids = Some(raids);
+        self
+    }
+
+    /// The same view with the exploration-map seam (an `exploration_map` loot function).
+    #[must_use]
+    pub fn with_maps(mut self, maps: super::map::MapSeam<'a>) -> Self {
+        self.maps = Some(maps);
         self
     }
 
@@ -533,6 +546,12 @@ impl BlockWorld for LevelBlocks<'_> {
         &self.changes.context
     }
 
+    fn exploration_maps(&self) -> Option<&dyn plank_game::exploration::ExplorationMaps> {
+        self.maps
+            .as_ref()
+            .map(|maps| maps as &dyn plank_game::exploration::ExplorationMaps)
+    }
+
     fn behaviour(&self) -> &'static dyn BlockBehaviour {
         self.behaviour
     }
@@ -571,6 +590,14 @@ impl ServerState {
     /// refreshed.
     pub(crate) fn level_blocks(&mut self) -> LevelBlocks<'_> {
         let inputs = self.level_inputs();
+        let generator = Arc::clone(&self.world.generator);
+        let dimension = super::map::dimension_name(self.world.level);
+        let maps = super::map::MapSeam::new(
+            generator,
+            &mut self.world.maps,
+            &mut self.map_index,
+            dimension,
+        );
         LevelBlocks::new(
             &mut self.world.chunks,
             &mut self.block_changes,
@@ -580,6 +607,7 @@ impl ServerState {
         .with_viewers(inputs.viewers)
         .with_players(inputs.players)
         .with_raids(&mut self.world.raids)
+        .with_maps(maps)
     }
 
     /// The players' facts alone: like [`ServerState::level_blocks`] it refreshes the rules and

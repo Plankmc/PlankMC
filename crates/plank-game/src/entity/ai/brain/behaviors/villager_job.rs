@@ -1119,18 +1119,37 @@ pub(crate) fn ensure_offers(cx: &mut AiCx<'_, '_>) {
     let scope = cx.mob.world.context_ref().hook_scope();
     let mut offers = MerchantOffers::new();
     if let Some(set) = trade_tables::trade_data().profession_trade_set(profession_name, level) {
+        let origin = cx
+            .mob
+            .entity()
+            .map_or(plank_types::BlockPos::new(0, 0, 0), |held| {
+                held.base.block_pos()
+            });
         let info = MerchantInfo {
             entity,
             profession: i32::try_from(profession).unwrap_or(i32::MAX),
             level,
             villager_type,
+            origin,
         };
-        let mut random = EntityRandom(cx.mob.e());
-        for offer in
-            trade_tables::add_offers_from_trade_set(set, &info, &mut random, &*hooks, scope)
+        // The entity random is cloned so the map seam (which borrows the world) can be held
+        // while the offers are generated; the draws are written back after.
+        let mut copy = cx.mob.e().clone();
         {
-            offers.push(offer);
+            let maps = cx.mob.world.exploration_maps();
+            let mut random = EntityRandom(&mut copy);
+            for offer in trade_tables::add_offers_from_trade_set(
+                set,
+                &info,
+                &mut random,
+                &*hooks,
+                scope,
+                maps.unwrap_or(&crate::exploration::NoExplorationMaps),
+            ) {
+                offers.push(offer);
+            }
         }
+        *cx.mob.e() = copy;
     }
     if let Some(state) = villager::state_mut(cx.mob.mob_mut()) {
         state.offers = Some(offers);
