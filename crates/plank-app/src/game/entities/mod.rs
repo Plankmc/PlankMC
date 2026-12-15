@@ -966,6 +966,8 @@ impl ServerState {
                 let id = entity.id();
                 self.entities.store_tracked.swap_remove(&id);
                 self.tracking.remove_entity(id, &mut self.players);
+                // The frame's map markers go with it, as on every removal.
+                self.forget_frame_markers(id);
             }
         }
         for record in std::mem::take(&mut self.world.chunks.items.record_arrivals) {
@@ -1295,6 +1297,10 @@ impl ServerState {
             EntityEvent::Removed { id, .. } => {
                 self.entities.store_tracked.swap_remove(id);
                 self.tracking.remove_entity(*id, &mut self.players);
+                // A frame that leaves the level takes its map markers with it
+                // (`ItemFrame.remove` calls `removedFromFrame` on every removal, a chunk
+                // unload included: Paper's answer to the unload question).
+                self.forget_frame_markers(*id);
             }
             EntityEvent::MotionSync { id } => {
                 if let Some(entity) = self.block_changes.context.entities.get_mut(*id) {
