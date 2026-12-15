@@ -209,6 +209,9 @@ async fn hive_body(lab: &mut Lab<'_>) -> Result<()> {
         }
         sound_shape(l).or_else(|| Some(pin_animal_line(l)))
     });
+    lab.require_lines(from, "the shears emptying the hive", |l| {
+        l.starts_with("block_update")
+    })?;
 
     // A glass bottle on another full hive: a honey bottle.
     lab.cmds(&[
@@ -231,6 +234,9 @@ async fn hive_body(lab: &mut Lab<'_>) -> Result<()> {
         }
         sound_shape(l).or_else(|| Some(pin_animal_line(l)))
     });
+    lab.require_lines(from, "the bottle emptying the hive", |l| {
+        l.starts_with("block_update")
+    })?;
     Ok(())
 }
 
@@ -311,23 +317,34 @@ async fn golem_body(lab: &mut Lab<'_>) -> Result<()> {
     .await?;
     lab.steps("settle", 2).await?;
 
-    // Iron: the T of four iron blocks, the pumpkin placed last.
+    // Iron: the T of four iron blocks, the pumpkin placed last, by the player: a pumpkin set
+    // by `/setblock` never checks the golem pattern (its `setPlacedBy` does).
     let from = lab.s.records().len();
     lab.cmds(&[
         "setblock 3 -59 2 minecraft:iron_block",
         "setblock 4 -59 2 minecraft:iron_block",
         "setblock 5 -59 2 minecraft:iron_block",
         "setblock 4 -60 2 minecraft:iron_block",
-        "setblock 4 -58 2 minecraft:carved_pumpkin",
+        "tp Alpha 5.5 -60 2.5 0 0",
+        "item replace entity Alpha weapon.mainhand with minecraft:carved_pumpkin",
     ])
     .await?;
+    lab.s
+        .use_on_step("pumpkin", ALPHA, BlockPos::new(4, -59, 2), 1)
+        .await?;
     lab.steps("iron after", 3).await?;
     lab.window("an iron golem built", from, Style::QUIET, &|l| {
+        if is_pickup(l) {
+            return None;
+        }
         if l.starts_with("add_entity ") {
             return spawn_shape(l);
         }
         sound_shape(l).or_else(|| Some(pin_animal_line(l)))
     });
+    lab.require_lines(from, "the iron golem spawning", |l| {
+        l.starts_with("add_entity") && l.contains("iron_golem")
+    })?;
     lab.cmd("kill @e[type=minecraft:iron_golem]").await?;
     lab.steps("clear", 22).await?;
 
@@ -336,16 +353,26 @@ async fn golem_body(lab: &mut Lab<'_>) -> Result<()> {
     lab.cmds(&[
         "setblock 8 -60 2 minecraft:snow_block",
         "setblock 8 -59 2 minecraft:snow_block",
-        "setblock 8 -58 2 minecraft:carved_pumpkin",
+        "tp Alpha 9.5 -60 2.5 0 0",
+        "item replace entity Alpha weapon.mainhand with minecraft:carved_pumpkin",
     ])
     .await?;
+    lab.s
+        .use_on_step("pumpkin", ALPHA, BlockPos::new(8, -59, 2), 1)
+        .await?;
     lab.steps("snow after", 3).await?;
     lab.window("a snow golem built", from, Style::QUIET, &|l| {
+        if is_pickup(l) {
+            return None;
+        }
         if l.starts_with("add_entity ") {
             return spawn_shape(l);
         }
         sound_shape(l).or_else(|| Some(pin_animal_line(l)))
     });
+    lab.require_lines(from, "the snow golem spawning", |l| {
+        l.starts_with("add_entity") && l.contains("snow_golem")
+    })?;
     lab.cmd("kill @e[type=minecraft:snow_golem]").await?;
     lab.steps("clear", 22).await?;
 
@@ -353,16 +380,26 @@ async fn golem_body(lab: &mut Lab<'_>) -> Result<()> {
     let from = lab.s.records().len();
     lab.cmds(&[
         "setblock 12 -60 2 minecraft:copper_block",
-        "setblock 12 -59 2 minecraft:carved_pumpkin",
+        "tp Alpha 13.5 -60 2.5 0 0",
+        "item replace entity Alpha weapon.mainhand with minecraft:carved_pumpkin",
     ])
     .await?;
-    lab.steps("copper after", 3).await?;
+    lab.s
+        .use_on_step("pumpkin", ALPHA, BlockPos::new(12, -60, 2), 1)
+        .await?;
+    lab.steps("copper after", 8).await?;
     lab.window("a copper golem built", from, Style::QUIET, &|l| {
+        if is_pickup(l) {
+            return None;
+        }
         if l.starts_with("add_entity ") {
             return spawn_shape(l);
         }
         sound_shape(l).or_else(|| Some(pin_animal_line(l)))
     });
+    lab.require_lines(from, "the copper golem spawning", |l| {
+        l.starts_with("add_entity") && l.contains("copper_golem")
+    })?;
     Ok(())
 }
 
@@ -373,7 +410,12 @@ async fn golem_body(lab: &mut Lab<'_>) -> Result<()> {
 #[test]
 #[ignore = "Docker: a throwaway Paper beside an in-process Plank"]
 fn snow_trail() {
-    differential("animals_snow_trail", |lab| Box::pin(snow_body(lab)));
+    // A snowy biome: a golem only leaves snow where the biome is cold enough for it.
+    differential_with(
+        &setup().with_biome("snowy_plains"),
+        "animals_snow_trail",
+        |lab| Box::pin(snow_body(lab)),
+    );
 }
 
 async fn snow_body(lab: &mut Lab<'_>) -> Result<()> {
@@ -392,12 +434,36 @@ async fn snow_body(lab: &mut Lab<'_>) -> Result<()> {
         "{Tags:[\"m\"],PersistenceRequired:1b}",
     )
     .await?;
+    // A snow golem only leaves its trail when mob griefing is on (the lab turns it off).
+    let rule = lab.cmd("gamerule mob_griefing true").await?;
+    lab.out.push(format!("mob_griefing: {rule}"));
     let from = lab.s.records().len();
-    lab.s.run_ticks("walk", 200).await?;
-    // The golem walks at random: only whether a snow layer appeared is compared.
-    let snow = (from..lab.s.records().len())
-        .flat_map(|index| lab.record_lines(index, Style::QUIET))
-        .any(|l| l.starts_with("block_update") && l.contains("snow"));
+    // The golem walks at random: step until a snow layer appears, so the compared row is not
+    // `false` on both sides.
+    let mut snow = false;
+    for step in 1..=10 {
+        lab.s.run_ticks(&format!("walk {step}"), 100).await?;
+        snow = (from..lab.s.records().len())
+            .flat_map(|index| lab.record_lines(index, Style::QUIET))
+            // A tick's four layers land in one section packet, not four block updates.
+            .any(|l| {
+                (l.starts_with("block_update") || l.starts_with("section_update"))
+                    && l.contains("snow")
+            });
+        if snow {
+            break;
+        }
+    }
+    lab.cmd("gamerule mob_griefing false").await?;
+    let states = lab.s.saved_states(&[BlockPos::new(4, -60, 4)]).await?;
+    for (pos, state) in states {
+        lab.out
+            .push(format!("saved under the golem {pos:?} {state}"));
+    }
+    anyhow::ensure!(
+        snow,
+        "the snow golem left no snow layer in 1000 ticks ({rule})"
+    );
     lab.out.push(format!("snow appeared {snow}"));
     Ok(())
 }

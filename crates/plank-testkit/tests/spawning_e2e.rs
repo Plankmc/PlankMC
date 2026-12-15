@@ -505,6 +505,11 @@ fn slimes_spawn_only_in_slime_chunks() {
     println!("{} slimes seen in 2000 ticks", slimes.len());
     assert!(!slimes.is_empty(), "no slime spawned in 2000 ticks");
     let spawns: Vec<[f64; 3]> = slimes.iter().copied().filter(|p| at_spawn(*p)).collect();
+    assert!(
+        !spawns.is_empty(),
+        "none of the {} slimes was first seen at a spawn position: the chunk check would be vacuous",
+        slimes.len()
+    );
     let outside: Vec<String> = spawns
         .iter()
         .filter(|[x, _, z]| {

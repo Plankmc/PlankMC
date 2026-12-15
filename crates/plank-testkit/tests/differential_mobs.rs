@@ -382,6 +382,22 @@ impl<'a> Lab<'a> {
             .with_context(|| format!("no entity labelled {label}"))
     }
 
+    /// Fails unless one of the records from `from` has a line matching `keep`: an explicit
+    /// per-server check that the event a window compares really happened (two empty traces
+    /// are equal but prove nothing).
+    pub(crate) fn require_lines(
+        &self,
+        from: usize,
+        what: &str,
+        mut keep: impl FnMut(&str) -> bool,
+    ) -> Result<()> {
+        let matched = (from..self.s.records().len())
+            .flat_map(|index| self.record_lines(index, Style::QUIET))
+            .any(|line| keep(&line));
+        anyhow::ensure!(matched, "{what}: the event did not happen on this server");
+        Ok(())
+    }
+
     /// Alpha attacks `target`, recorded as an action.
     pub(crate) async fn attack(&mut self, label: &str, target: &str) -> Result<()> {
         let id = self.entity_id(target)?;
