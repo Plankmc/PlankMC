@@ -432,6 +432,14 @@ fn per_cart_sequences(lines: &[String]) -> Vec<String> {
             }
         }
     }
+    for lines in carts.values_mut() {
+        // A position sync sent by the settle ticks before the run can arrive after the section
+        // boundary (a loaded server's tracker lags a tick): the run is compared from its own
+        // first motion, so the leading syncs that carry no step belong to the settle before it.
+        let start = lines.iter().position(|l| l.starts_with('['));
+        let end = start.unwrap_or(lines.len());
+        lines.drain(..end);
+    }
     carts
         .into_iter()
         .flat_map(|(cart, lines)| std::iter::once(format!("## {cart}")).chain(lines))
