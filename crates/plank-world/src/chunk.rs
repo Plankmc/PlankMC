@@ -1064,9 +1064,17 @@ impl BlockWriteBatch {
         else {
             return false;
         };
-        let index = ContainerKind::BlockStates.index(x, offset % 16, z);
+        self.record_at(x, offset, z, state)
+    }
+
+    /// [`BlockWriteBatch::record`] for a position already known to be inside the chunk:
+    /// `offset` is the block offset above `min_y` (0..height). The terrain fill walks the
+    /// chunk volume, so it knows every position is in range and skips the checks.
+    pub fn record_at(&mut self, x: usize, offset: usize, z: usize, state: u16) -> bool {
+        debug_assert!(x < 16 && z < 16 && offset < self.height);
+        let index = ContainerKind::BlockStates.index(x, offset & 15, z);
         let index = u16::try_from(index).unwrap_or_default();
-        let runs = &mut self.sections[offset / 16];
+        let runs = &mut self.sections[offset >> 4];
         if let Some(last) = runs.last_mut() {
             // The previous write of this run is the block above in the same column: a run
             // continues while it stays inside the section (its index is at least a word).
@@ -1367,6 +1375,31 @@ mod tests {
             assert_eq!(a.non_air_count(), b.non_air_count());
             assert_eq!(a.fluid_count(), b.fluid_count());
         }
+    }
+
+    #[test]
+    fn record_at_matches_record_inside_the_chunk() {
+        let dimension = overworld();
+        let mut by_record_chunk = Chunk::empty(ChunkPos::new(-1, 2), dimension, 0);
+        let mut by_offset_chunk = by_record_chunk.clone();
+        let mut by_record = BlockWriteBatch::new(&by_record_chunk);
+        let mut by_offset = BlockWriteBatch::new(&by_offset_chunk);
+        for offset in 0..by_record_chunk.height() {
+            let y = by_record_chunk.min_y() + i32::try_from(offset).unwrap();
+            for x in [0usize, 3, 15] {
+                for z in [0usize, 7, 15] {
+                    let state = u16::try_from((offset * 7 + x + z) % 30).unwrap();
+                    assert_eq!(
+                        by_record.record(x, y, z, state),
+                        by_offset.record_at(x, offset, z, state),
+                        "offset {offset} x {x} z {z}"
+                    );
+                }
+            }
+        }
+        by_record.apply(&mut by_record_chunk);
+        by_offset.apply(&mut by_offset_chunk);
+        assert_eq!(by_record_chunk.sections(), by_offset_chunk.sections());
     }
 
     #[test]

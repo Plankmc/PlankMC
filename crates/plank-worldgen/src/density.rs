@@ -633,6 +633,8 @@ impl NoiseGenerator {
         // one palette and bit-storage pass per section instead of one per block.
         let mut batch = BlockWriteBatch::new(&chunk);
         let volume = *noise.volume();
+        // The volume starts at or above the chunk's bottom: the block offset of its first row.
+        let base = usize::try_from(volume.min_y() - chunk.min_y()).unwrap_or(0);
         for z in 0..volume.size_z() {
             for x in 0..volume.size_x() {
                 for index in (0..volume.size_y()).rev() {
@@ -648,7 +650,8 @@ impl NoiseGenerator {
                     };
                     #[allow(clippy::cast_sign_loss, reason = "local columns are 0..16")]
                     let (local_x, local_z) = (x as usize, z as usize);
-                    batch.record(local_x, y, local_z, state);
+                    let offset = base + usize::try_from(index).unwrap_or(0);
+                    batch.record_at(local_x, offset, local_z, state);
                     if schedule && blocks::has_fluid(state) {
                         chunk.mark_post_processing(local_x, y, local_z);
                     }
