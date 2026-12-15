@@ -61,7 +61,8 @@ fn spawn_shape(l: &str) -> Option<String> {
 #[test]
 #[ignore = "Docker: a throwaway Paper beside an in-process Plank"]
 fn hatching() {
-    // Random ticks on for the turtle egg (night makes its hatch chance 1).
+    // Random ticks on for the turtle egg, in the night window where the timeline raises its
+    // hatch chance to 1 (around 21500 ticks).
     differential_with(
         &setup().with_random_tick_speed(4096),
         "animals_hatching",
@@ -74,7 +75,7 @@ async fn hatching_body(lab: &mut Lab<'_>) -> Result<()> {
     lab.cmds(&[
         "gamemode creative Alpha",
         "tp Alpha 0.5 -60 0.5 0 0",
-        "time set 18000",
+        "time set 21500",
         "difficulty normal",
         "gamerule advance_time false",
         // Sand under the egg, the egg at its last stage with two eggs.
@@ -169,7 +170,7 @@ async fn hive_body(lab: &mut Lab<'_>) -> Result<()> {
     lab.cmds(&[
         "gamemode creative Alpha",
         "tp Alpha 0.5 -60 0.5 0 0",
-        "time set 18000",
+        "time set 21500",
         "difficulty normal",
     ])
     .await?;
@@ -290,7 +291,7 @@ async fn golem_body(lab: &mut Lab<'_>) -> Result<()> {
     lab.cmds(&[
         "gamemode creative Alpha",
         "tp Alpha 0.5 -60 0.5 0 0",
-        "time set 18000",
+        "time set 21500",
         "difficulty normal",
     ])
     .await?;
@@ -366,7 +367,7 @@ async fn snow_body(lab: &mut Lab<'_>) -> Result<()> {
     lab.cmds(&[
         "gamemode creative Alpha",
         "tp Alpha 0.5 -60 0.5 0 0",
-        "time set 18000",
+        "time set 21500",
         "difficulty normal",
     ])
     .await?;
