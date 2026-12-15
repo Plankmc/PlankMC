@@ -554,6 +554,7 @@ fn app_ports(
 ///
 /// Any reason to refuse the world (held lock, refused or unreadable `level.dat`, orphaned
 /// data, a storage failure during pregeneration) is an error.
+#[allow(clippy::too_many_lines, reason = "the startup sequence in order")]
 pub fn launch_cancellable(
     config: LaunchConfig,
     cancel: Arc<AtomicBool>,

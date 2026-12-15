@@ -890,6 +890,10 @@ fn oracle_state(state: u16) -> u16 {
 
 /// The `B` lines of every block state with `probes`, grouped per block: key `<prefix><block>`
 /// and the block's lines.
+#[allow(
+    clippy::too_many_lines,
+    reason = "both versions' state space in one walk"
+)]
 pub(crate) fn pathtype_state_lines(probes: &mut [Probe], prefix: &str) -> Vec<(String, String)> {
     let mut world = MemoryWorld::new();
     let mut cache = PathTypeCache::default();
