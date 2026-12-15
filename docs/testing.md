@@ -1571,6 +1571,16 @@ tests instead. Each Docker host needs memory for the reference container plus it
 slots. CI runs the differential suite in three shards, one runner each. Distributing the
 archive, starting the shards and merging their reports is not automated yet.
 
+## Close runs
+
+The Docker profile run once at a milestone close, one row per run. Groups are the module
+groups of the Docker test binary (`g0`–`g6`, the 44 modules of the profile; see
+[research/packet-oracle-runs.md](research/packet-oracle-runs.md) for the split):
+
+| date | commit | groups | result |
+|---|---|---|---|
+| 2026-12-15 | `ada20956` | g0–g6 | all pass; g1, g3 and g6 re-run green after the flake fixes (the carts' spawn sync, the villager's sleep, the bucket use's acknowledgement, the ghast's orb wait, the empty player key) |
+
 ## Continuous integration
 
 `.github/workflows/ci.yml`:
