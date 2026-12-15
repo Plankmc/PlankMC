@@ -4,11 +4,12 @@
 //! unbreakable blocks (hardness −1). The player's speed (`Player.getDestroySpeed`) starts
 //! from the held item's `tool` component (the first rule with a speed whose blocks contain the
 //! state, else the default mining speed; 1 without the component); above 1 it gains the
-//! `mining_efficiency` attribute; the effect factor multiplies it (Haste, Conduit Power and
-//! Mining Fatigue: [`crate::living::effects::behaviour::dig_speed_multiplier`]); then
+//! `mining_efficiency` attribute; the haste/conduit factor multiplies it, then the mining
+//! fatigue one ([`crate::living::effects::behaviour::DigSpeedFactors`]); then
 //! `block_break_speed` multiplies it, `submerged_mining_speed` too when the eyes are in
 //! water, and it is divided by 5 off the ground.
 
+use crate::living::effects::behaviour::DigSpeedFactors;
 use plank_data::tags::registry_tag;
 use plank_items::components::tool::Tool;
 use plank_items::registry::{Blocks, HolderSet};
@@ -62,9 +63,9 @@ pub struct DigConditions {
     pub eyes_in_water: bool,
     /// `onGround()`.
     pub on_ground: bool,
-    /// The effect factor of the player's active effects
-    /// ([`crate::living::effects::behaviour::dig_speed_multiplier`]; 1 without any).
-    pub effect_factor: f32,
+    /// The effect factors of the player's active effects
+    /// ([`crate::living::effects::behaviour::dig_speed_factors`]; both 1 without any).
+    pub effect_factors: DigSpeedFactors,
 }
 
 impl Default for DigConditions {
@@ -73,7 +74,7 @@ impl Default for DigConditions {
             attributes: MiningAttributes::default(),
             eyes_in_water: false,
             on_ground: true,
-            effect_factor: 1.0,
+            effect_factors: DigSpeedFactors::default(),
         }
     }
 }
@@ -139,7 +140,10 @@ pub fn player_destroy_speed(stack: &ItemStack, state: u16, conditions: &DigCondi
     if speed > 1.0 {
         speed += conditions.attributes.mining_efficiency;
     }
-    speed *= conditions.effect_factor;
+    // Vanilla multiplies by the haste factor and then, separately, by the fatigue one: the
+    // two f32 roundings are kept apart.
+    speed *= conditions.effect_factors.haste;
+    speed *= conditions.effect_factors.fatigue;
     speed *= conditions.attributes.block_break_speed;
     if conditions.eyes_in_water {
         speed *= conditions.attributes.submerged_mining_speed;
@@ -209,9 +213,25 @@ mod tests {
         let hand = ItemStack::EMPTY;
         let base = DigConditions::default();
         let base_progress = destroy_progress(&hand, stone, &base);
-        for (factor, label) in [(1.4, "haste"), (0.3, "mining fatigue")] {
+        for (factors, label) in [
+            (
+                DigSpeedFactors {
+                    haste: 1.4,
+                    fatigue: 1.0,
+                },
+                "haste",
+            ),
+            (
+                DigSpeedFactors {
+                    haste: 1.0,
+                    fatigue: 0.3,
+                },
+                "mining fatigue",
+            ),
+        ] {
+            let factor = factors.haste * factors.fatigue;
             let conditions = DigConditions {
-                effect_factor: factor,
+                effect_factors: factors,
                 ..base
             };
             let progress = destroy_progress(&hand, stone, &conditions);
@@ -223,6 +243,32 @@ mod tests {
                 if factor > 1.0 { "sooner" } else { "later" }
             );
         }
+    }
+
+    /// Haste and Mining Fatigue both active multiply in vanilla's order, one f32
+    /// multiplication each: `(speed × haste) × fatigue`, never `speed × (haste × fatigue)`,
+    /// which rounds one ulp differently here.
+    #[test]
+    fn haste_then_fatigue_multiply_in_sequence() {
+        let stone = state("minecraft:stone");
+        let pickaxe = item("minecraft:iron_pickaxe");
+        let conditions = DigConditions {
+            attributes: MiningAttributes {
+                mining_efficiency: 1.0,
+                ..MiningAttributes::default()
+            },
+            effect_factors: DigSpeedFactors {
+                haste: 1.2,
+                fatigue: 0.3,
+            },
+            ..DigConditions::default()
+        };
+        // Iron pickaxe: 6, + 1 efficiency = 7.
+        assert_close(tool_speed(&pickaxe, stone), 6.0);
+        let speed = player_destroy_speed(&pickaxe, stone, &conditions);
+        assert_eq!(speed, 7.0f32 * 1.2f32 * 0.3f32);
+        assert_eq!(speed.to_bits(), 0x4021_47af);
+        assert_ne!(speed, 7.0f32 * (1.2f32 * 0.3f32));
     }
 
     #[test]

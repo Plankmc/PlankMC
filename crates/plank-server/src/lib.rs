@@ -246,6 +246,7 @@ impl LaunchConfig {
             compression_threshold: usize::try_from(props.network_compression_threshold).ok(),
             prevent_proxy_connections: props.prevent_proxy_connections,
             accepts_transfers: props.accepts_transfers,
+            proxy_protocol: plank.proxies.proxy_protocol,
             login_timeout: DEFAULT_LOGIN_TIMEOUT,
         };
         // Vanilla listens on `server-ip` (0.0.0.0 when empty) and refuses port 0; an empty
@@ -573,6 +574,10 @@ pub fn launch_cancellable(
             "Velocity is enabled, but no secret key was specified. A secret key is required. \
              Disabling velocity..."
         );
+    }
+    // Paper's message when `proxies.proxy-protocol` is on.
+    if config.plank.proxies.proxy_protocol {
+        warn!("Using HAProxy, please ensure the server port is adequately firewalled.");
     }
 
     let inbox = GameInbox::new();
@@ -1240,6 +1245,7 @@ mod tests {
                 compression_threshold: None,
                 prevent_proxy_connections: false,
                 accepts_transfers: false,
+                proxy_protocol: false,
                 login_timeout: DEFAULT_LOGIN_TIMEOUT,
             },
             plank,
@@ -1437,6 +1443,7 @@ mod tests {
     fn plank_config(velocity: (bool, bool, &str), bungee: (bool, bool)) -> PlankConfig {
         PlankConfig {
             proxies: ProxiesConfig {
+                proxy_protocol: false,
                 velocity: VelocityConfig {
                     enabled: velocity.0,
                     online_mode: velocity.1,

@@ -62,6 +62,9 @@ pub enum ConnectionError {
     /// The peer closed the connection.
     #[error("closed by peer")]
     Closed,
+    /// The PROXY protocol header was missing, truncated or invalid (the connection is closed).
+    #[error(transparent)]
+    Proxy(#[from] crate::proxy::Error),
     /// The server ended the connection on purpose.
     #[error("disconnected: {0}")]
     Disconnected(String),
@@ -202,6 +205,24 @@ pub(crate) async fn handle(
     let deadline = TokioInstant::now() + shared.settings.login_timeout;
     let mut conn = Conn::new(stream);
     conn.set_deadline(Some(deadline));
+
+    // With `proxies.proxy-protocol`, every connection starts with a header; the forwarded
+    // address replaces the socket peer everywhere below (login, bans, logs, forwarding).
+    let peer = if shared.settings.proxy_protocol {
+        let (header, rest) = crate::proxy::read(&mut conn.reader, deadline).await?;
+        if !rest.is_empty() {
+            conn.decoder.queue(&rest);
+        }
+        match header {
+            crate::proxy::Header::Forwarded(address) => {
+                debug!("connection {id}: PROXY protocol address {address} (socket {peer})");
+                address
+            }
+            crate::proxy::Header::Local => peer,
+        }
+    } else {
+        peer
+    };
 
     let packet = conn.read_packet().await?;
     let (packet_id, body) = split_packet_id(&packet)?;
