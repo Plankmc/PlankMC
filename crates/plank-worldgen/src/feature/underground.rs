@@ -609,21 +609,25 @@ pub(crate) fn mth_cos(value: f64) -> f32 {
     table_sin((value * 10_430.378_350_470_453 + 16_384.0) as i64)
 }
 
-#[allow(
-    clippy::cast_possible_truncation,
-    clippy::cast_precision_loss,
-    reason = "the index fits in 16 bits; the entry is narrowed to float as in Java"
-)]
-fn table_sin(scaled: i64) -> f32 {
-    /// `Mth.SIN`'s 65,536 entries, built once: entry `i` is `(float) sin(i / 10430.378...)`.
-    static TABLE: std::sync::OnceLock<Box<[f32]>> = std::sync::OnceLock::new();
-    let table = TABLE.get_or_init(|| {
+/// `Mth.SIN`'s 65,536 entries, built once: entry `i` is `(float) sin(i / 10430.378...)`.
+fn sine_table() -> &'static [f32] {
+    #[allow(
+        clippy::cast_possible_truncation,
+        clippy::cast_precision_loss,
+        reason = "the index fits in 16 bits; the entry is narrowed to float as in Java"
+    )]
+    fn build() -> Box<[f32]> {
         (0..65_536i64)
             .map(|index| (index as f64 / 10_430.378_350_470_453).sin() as f32)
             .collect()
-    });
+    }
+    static TABLE: std::sync::OnceLock<Box<[f32]>> = std::sync::OnceLock::new();
+    TABLE.get_or_init(build)
+}
+
+fn table_sin(scaled: i64) -> f32 {
     let index = scaled & 65_535;
-    table[usize::try_from(index).unwrap_or(0)]
+    sine_table()[usize::try_from(index).unwrap_or(0)]
 }
 
 fn place_disk(
@@ -714,6 +718,11 @@ mod tests {
     /// The sine table answers like the direct computation, wraps at 65,536 and handles
     /// negative indices like the mask did.
     #[test]
+    #[allow(
+        clippy::cast_possible_truncation,
+        clippy::cast_precision_loss,
+        reason = "the test repeats the table's own expression"
+    )]
     fn sine_table_matches_the_direct_sine() {
         for index in [0i64, 1, 16_383, 16_384, 32_767, 65_535] {
             assert_eq!(
