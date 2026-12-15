@@ -193,6 +193,7 @@ pub fn launch_config_with(
             compression_threshold,
             prevent_proxy_connections: false,
             accepts_transfers: false,
+            proxy_protocol: plank.proxies.proxy_protocol,
             login_timeout: DEFAULT_LOGIN_TIMEOUT,
         },
         plank,

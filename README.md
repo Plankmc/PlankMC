@@ -91,6 +91,12 @@ signed chat with `enforce-secure-profile`). Proxy forwarding and the services ho
 `plank.toml` next to `server.properties`, with Paper's key names:
 
 ```toml
+[proxies]
+# Read a HAProxy PROXY protocol v1/v2 header before every connection and use the forwarded
+# client address (Paper's proxies.proxy-protocol). Off by default; when on, a connection
+# without a valid header is closed.
+proxy-protocol = false
+
 [proxies.velocity]
 enabled = true
 online-mode = true
@@ -105,6 +111,11 @@ online-mode = true
 ```
 
 Unknown keys and malformed values stop the server at startup; the Velocity secret is never logged.
+With `proxy-protocol = true` every connection, status pings included, must begin with a PROXY
+protocol v1 or v2 header from the proxy in front of the server; the forwarded address is used for
+login (including IP bans and the session check), logs and the proxy forwarding checks. A missing
+or malformed header closes the connection instead of falling back to the socket address, so direct
+clients can no longer connect, exactly as in Paper.
 
 ## Worlds with data packs
 
