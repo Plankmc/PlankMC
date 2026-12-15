@@ -548,6 +548,10 @@ fn a_join_loop_is_reported_with_the_last_packets() {
         .finish();
     super::with_subscriber(subscriber, || {
         let (mut state, storage, rx) = state(2);
+        // Warm up the first join sequence (everything is built lazily) under another name so
+        // it does not count towards the loop this test watches.
+        join_full(&mut state, &storage, &rx, 9, "Warm");
+        state.handle(Inbound::Leave { connection: 9 }, Instant::now());
         for _ in 0..2 {
             join_full(&mut state, &storage, &rx, 1, "Loop");
             state.handle(Inbound::Leave { connection: 1 }, Instant::now());

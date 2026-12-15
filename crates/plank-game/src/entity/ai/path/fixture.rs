@@ -915,6 +915,9 @@ pub(crate) fn pathtype_state_lines(probes: &mut [Probe], prefix: &str) -> Vec<(S
         // A block that gained a property has old states without an exact counterpart: pair
         // them, in order, with the canonical states that keep the 26.3 property set.
         for (block_name, property) in ADDED_IN_26_4 {
+            if unpaired.is_empty() {
+                break;
+            }
             let Some(block) = plank_data::blocks::block(block_name) else {
                 continue;
             };
@@ -925,7 +928,11 @@ pub(crate) fn pathtype_state_lines(probes: &mut [Probe], prefix: &str) -> Vec<(S
                 .filter_map(|offset| u16::try_from(usize::from(block.first_state) + offset).ok())
                 .filter(|state| crate::blocks::families::state::get(*state, property) == value)
                 .collect();
-            for (old, canonical) in unpaired.drain(..candidates.len()).zip(candidates) {
+            let take = unpaired.len().min(candidates.len());
+            for (old, canonical) in unpaired
+                .drain(..take)
+                .zip(candidates.into_iter().take(take))
+            {
                 pairs.push((old, canonical));
             }
         }

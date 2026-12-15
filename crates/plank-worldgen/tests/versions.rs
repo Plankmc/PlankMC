@@ -12,6 +12,7 @@ const SEED: i64 = 1_234_567_890;
 
 #[test]
 fn every_version_decodes_every_dimension() {
+    plank_mojang::testing::install_templates().expect("official server jar");
     let mut failures = Vec::new();
     for version in plank_data::game_version::ALL {
         game_data::with_version(version, || {

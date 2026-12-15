@@ -317,13 +317,13 @@ mod tests {
     #[test]
     fn parser_ids_match_the_registry() {
         for (id, name) in [
-            (16, "minecraft:team_color"),
-            (24, "minecraft:objective"),
-            (25, "minecraft:objective_criteria"),
-            (26, "minecraft:operation"),
-            (30, "minecraft:scoreboard_slot"),
-            (31, "minecraft:score_holder"),
-            (33, "minecraft:team"),
+            (55, "minecraft:team_color"),
+            (37, "minecraft:objective"),
+            (38, "minecraft:objective_criteria"),
+            (39, "minecraft:operation"),
+            (49, "minecraft:scoreboard_slot"),
+            (48, "minecraft:score_holder"),
+            (54, "minecraft:team"),
         ] {
             assert_eq!(parser_id(name), Some(id), "{name}");
         }
