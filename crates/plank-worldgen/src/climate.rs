@@ -260,6 +260,9 @@ impl<T> ParameterList<T> {
 struct RTree {
     root: Arc<RTreeNode>,
     leaf_spaces: Vec<[Parameter; 7]>,
+    /// The axis order the spaces are stored in, narrowest interval first
+    /// ([`RTree::axis_order`]); targets are permuted into it before a search.
+    order: [u8; 7],
 }
 
 #[allow(
@@ -271,7 +274,7 @@ impl RTree {
     const CHILDREN_PER_NODE: usize = 19;
 
     fn create<T>(values: &[(ParameterPoint, T)]) -> Self {
-        let leaf_spaces = values
+        let mut leaf_spaces = values
             .iter()
             .map(|(point, _)| point.parameter_space())
             .collect::<Vec<_>>();
@@ -285,10 +288,35 @@ impl RTree {
                 })
             })
             .collect();
-        Self {
-            root: Self::build(leaves),
-            leaf_spaces,
+        let root = Self::build(leaves);
+        // The distance sums its axes in the stored order and stops once the partial sum
+        // cannot beat the limit, so summing the narrowest axes first usually stops sooner.
+        // Reordering the axes changes no distance (the sum is exact and every term is
+        // non-negative) and the tree keeps its shape and child order: the build above is
+        // untouched and only the stored spaces are permuted.
+        let order = Self::axis_order(&leaf_spaces);
+        let root = Arc::new(permuted(Arc::unwrap_or_clone(root), order));
+        for space in &mut leaf_spaces {
+            permute_space(space, order);
         }
+        Self {
+            root,
+            leaf_spaces,
+            order,
+        }
+    }
+
+    /// The axes by ascending mean interval width over the leaves, ties by axis index.
+    fn axis_order(leaf_spaces: &[[Parameter; 7]]) -> [u8; 7] {
+        let mut widths = [0i64; 7];
+        for space in leaf_spaces {
+            for (width, parameter) in widths.iter_mut().zip(space) {
+                *width += parameter.max() - parameter.min();
+            }
+        }
+        let mut order = [0, 1, 2, 3, 4, 5, 6];
+        order.sort_by_key(|&axis| (widths[usize::from(axis)], axis));
+        order
     }
 
     fn build(mut children: Vec<Arc<RTreeNode>>) -> Arc<RTreeNode> {
@@ -390,6 +418,11 @@ impl RTree {
     }
 
     fn search(&self, target: [i64; 7], candidate: Option<usize>) -> usize {
+        let mut permuted = [0i64; 7];
+        for (axis, &source) in self.order.iter().enumerate() {
+            permuted[axis] = target[usize::from(source)];
+        }
+        let target = permuted;
         let mut closest = candidate.map(|index| {
             (
                 index,
@@ -406,7 +439,45 @@ impl RTree {
     }
 }
 
-#[derive(Debug)]
+/// Reorders a parameter space into `order` (see [`RTree::axis_order`]).
+fn permute_space(space: &mut [Parameter; 7], order: [u8; 7]) {
+    let original = *space;
+    for (axis, &source) in order.iter().enumerate() {
+        space[axis] = original[usize::from(source)];
+    }
+}
+
+/// The tree with every stored parameter space permuted into `order`; children keep their
+/// order, so the visit order is unchanged.
+fn permuted(node: RTreeNode, order: [u8; 7]) -> RTreeNode {
+    match node {
+        RTreeNode::Leaf {
+            mut parameter_space,
+            index,
+        } => {
+            permute_space(&mut parameter_space, order);
+            RTreeNode::Leaf {
+                parameter_space,
+                index,
+            }
+        }
+        RTreeNode::SubTree {
+            mut parameter_space,
+            children,
+        } => {
+            permute_space(&mut parameter_space, order);
+            RTreeNode::SubTree {
+                parameter_space,
+                children: children
+                    .into_iter()
+                    .map(|child| Arc::new(permuted(Arc::unwrap_or_clone(child), order)))
+                    .collect(),
+            }
+        }
+    }
+}
+
+#[derive(Debug, Clone)]
 enum RTreeNode {
     Leaf {
         parameter_space: [Parameter; 7],
