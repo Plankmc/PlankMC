@@ -1635,7 +1635,8 @@ What it says:
 - Four workers cut wall time 3.1x for 12 % more CPU per chunk (SMT contention, the same
   direction as the earlier 22 % terrain figure), and the four pregen threads are uneven
   (30/29/21/18 %), so the 4-worker tail is a scheduling effect, not a stage.
-## 2026-12-15 -- Chunk generation baseline at server level
+
+## 2026-12-15 - Chunk generation baseline at server level
 
 Server-level baseline for the chunk-generation work: how much server CPU Plank spends per
 generated chunk against Paper 26.3 build 259, with a duplicate baseline to measure the noise.
