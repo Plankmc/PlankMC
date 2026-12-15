@@ -206,6 +206,63 @@ fn painting_variant() {
 
 #[test]
 #[ignore = "Docker: a throwaway Paper beside an in-process Plank"]
+fn name_tag() {
+    differential("statics_name_tag", |lab| {
+        Box::pin(async move {
+            lab.s.set_movement_quiet(true);
+            preamble(lab).await?;
+            lab.cmds(&["fill 8 -61 8 14 -61 8 minecraft:stone"]).await?;
+            // A cow that stays put, and a stand beside it.
+            let cow = lab
+                .summon(
+                    "cow",
+                    "cow",
+                    [10.5, -60.0, 8.5],
+                    "{NoAI:1b,Silent:1b,Tags:[\"c\"]}",
+                )
+                .await?;
+            let stand = lab
+                .summon(
+                    "stand2",
+                    "armor_stand",
+                    [12.5, -60.0, 8.5],
+                    "{Tags:[\"s2\"],Rotation:[0f,0f]}",
+                )
+                .await?;
+            lab.steps("settle", 2).await?;
+
+            // Survival: the tag is consumed and the entity gets the name.
+            lab.cmd("item replace entity Alpha weapon.mainhand with minecraft:name_tag[custom_name='Bob'] 2")
+                .await?;
+            let from = lab.s.records().len();
+            interact_at(lab, "name the cow", &cow, [0.0, 0.5, 0.0]).await?;
+            interact_at(lab, "name the stand", &stand, [0.0, 1.0, 0.0]).await?;
+            lab.steps("window", 2).await?;
+            lab.window("name tags in survival", from, Style::QUIET, &line);
+
+            // An empty name is still a name (Paper applies it); the data changes.
+            lab.cmd("item replace entity Alpha weapon.mainhand with minecraft:name_tag[custom_name=''] 2")
+                .await?;
+            let from = lab.s.records().len();
+            interact_at(lab, "empty name on the cow", &cow, [0.0, 0.5, 0.0]).await?;
+            lab.steps("window", 2).await?;
+            lab.window("empty name tag", from, Style::QUIET, &line);
+
+            // Creative keeps the tag.
+            lab.cmd("gamemode creative Alpha").await?;
+            lab.cmd("item replace entity Alpha weapon.mainhand with minecraft:name_tag[custom_name='Kim'] 2")
+                .await?;
+            let from = lab.s.records().len();
+            interact_at(lab, "rename the cow", &cow, [0.0, 0.5, 0.0]).await?;
+            lab.steps("window", 2).await?;
+            lab.window("name tag in creative", from, Style::QUIET, &line);
+            Ok(())
+        })
+    });
+}
+
+#[test]
+#[ignore = "Docker: a throwaway Paper beside an in-process Plank"]
 fn armor_stand() {
     differential("statics_armor_stand", |lab| {
         Box::pin(async move {

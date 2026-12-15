@@ -49,6 +49,7 @@ pub mod lightning;
 pub mod mob;
 pub mod mount;
 pub mod multipart;
+pub mod name_tag;
 pub mod nbt;
 pub mod orb;
 pub mod physics;
