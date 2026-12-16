@@ -176,9 +176,13 @@ pub fn in_portal_dimension(world: &dyn BlockWorld) -> bool {
     world.context_ref().environment.infiniburn != END_INFINIBURN
 }
 
-/// `BaseFireBlock.playerWillDestroy`: level event 1009 for everyone in range.
+/// `BaseFireBlock.playerWillDestroy`: level event 1009 for everyone in range (26.3; 26.4
+/// dropped the override, so the extinguish sound follows the entity sound rules instead).
 pub fn player_will_destroy(world: &mut dyn BlockWorld, state: u16, pos: BlockPos, player: i32) {
     let _ = (state, player);
+    if plank_data::game_data::current() == plank_data::GameVersion::V26_4 {
+        return;
+    }
     world.context().events.push(WorldEvent::LevelEvent {
         event: EXTINGUISH_EVENT,
         pos,
@@ -207,7 +211,13 @@ pub fn can_be_placed_at(
     if !state::is_air(world.state(pos)) {
         return false;
     }
-    can_survive(world, get_state(world, pos), pos) || is_portal(world, pos, forward, random)
+    // 26.4 also requires the position to be inside the build bounds (for the survive test).
+    let survives = if plank_data::game_data::current() == plank_data::GameVersion::V26_4 {
+        world.in_bounds(pos) && can_survive(world, get_state(world, pos), pos)
+    } else {
+        can_survive(world, get_state(world, pos), pos)
+    };
+    survives || is_portal(world, pos, forward, random)
 }
 
 /// `BaseFireBlock.isPortal`: in a dimension with portals, the first neighbour (in direction

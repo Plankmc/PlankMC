@@ -1256,6 +1256,15 @@ fn breaking_fire_1009() {
             }]
         );
     }
+    // 26.4 dropped the override: breaking fire sends no 1009.
+    plank_data::game_data::with_version(plank_data::GameVersion::V26_4, || {
+        let mut world = fire_world();
+        world.put(F, fire_age(5));
+        world
+            .behaviour()
+            .player_will_destroy(&mut world, fire_age(5), F, 7);
+        assert!(world.context_ref().events.events().is_empty());
+    });
     // Other blocks: no 1009.
     let mut world = fire_world();
     world.put(F, s("stone"));
