@@ -1063,3 +1063,172 @@ fn m11b_ominous_item_spawner_drops_a_plain_item() {
     );
     assert_eq!(item.stack().count(), 2);
 }
+
+/// A world with an ominous item spawner holding `item` that goes after `after` ticks, and a
+/// game event listener beside it. Returns the world and the entity id.
+fn ominous_spawner_world(item: plank_items::ItemStack, after: i64) -> (MemoryWorld, i32) {
+    use crate::entity::ominous_item_spawner;
+
+    let mut world = MemoryWorld::new();
+    let stone = plank_data::blocks::default_state("minecraft:stone").unwrap();
+    world.put(BlockPos::new(0, 63, 0), stone);
+    world.listen(BlockPos::new(2, 64, 0), 16);
+    let id = ominous_item_spawner::spawn(&mut world, Vec3::new(0.5, 64.0, 0.5), item).unwrap();
+    match &mut world.context().entities.get_mut(id).unwrap().kind {
+        EntityKind::OminousItemSpawner(spawner) => spawner.spawn_item_after_ticks = after,
+        other => panic!("not an ominous item spawner: {other:?}"),
+    }
+    world.context().events.entities.take();
+    world.context().events.drain().for_each(drop);
+    world.take_game_events();
+    (world, id)
+}
+
+/// One server tick of the spawner: the age goes up, then the entity ticks.
+fn tick_ominous_spawner(world: &mut MemoryWorld, id: i32) {
+    world
+        .context()
+        .entities
+        .get_mut(id)
+        .unwrap()
+        .base
+        .tick_count += 1;
+    crate::entity::ominous_item_spawner::tick(world, id);
+}
+
+fn about_to_spawn_sounds(world: &mut MemoryWorld) -> usize {
+    use crate::world::events::WorldEvent;
+    let wanted =
+        crate::entity::mob::sounds::sound_id("minecraft:block.trial_spawner.about_to_spawn_item");
+    let count = world
+        .context()
+        .events
+        .events()
+        .iter()
+        .filter(|event| matches!(event, WorldEvent::Sound { sound, .. } if Some(*sound) == wanted))
+        .count();
+    world.context().events.drain().for_each(drop);
+    count
+}
+
+#[test]
+fn close_fixes_empty_ominous_item_spawner_with_no_delay_is_killed_on_its_first_tick() {
+    use crate::entity::RemovalReason;
+    use crate::entity::events::EntityEvent;
+    use crate::world::game_event::GameEvent;
+
+    let (mut world, id) = ominous_spawner_world(plank_items::ItemStack::EMPTY, 0);
+    tick_ominous_spawner(&mut world, id);
+    assert!(world.context_ref().entities.get(id).is_none());
+    // The sound plays at `after - 36`, which a delay of 0 never reaches.
+    assert_eq!(about_to_spawn_sounds(&mut world), 0);
+    let events = world.context().events.entities.take();
+    assert_eq!(
+        events,
+        vec![EntityEvent::Removed {
+            id,
+            reason: RemovalReason::Killed
+        }]
+    );
+    let posted = world.take_game_events();
+    assert_eq!(posted.len(), 1, "{posted:?}");
+    assert_eq!(posted[0].event, GameEvent::ENTITY_DIE);
+    assert_eq!(posted[0].origin, Vec3::new(0.5, 64.0, 0.5));
+    assert_eq!(
+        posted[0].context.source,
+        Some(crate::entity::EntityRef::Stored(id))
+    );
+}
+
+#[test]
+fn close_fixes_empty_ominous_item_spawner_plays_its_sound_and_is_killed_at_the_delay() {
+    use crate::world::game_event::GameEvent;
+
+    let (mut world, id) = ominous_spawner_world(plank_items::ItemStack::EMPTY, 50);
+    let mut sounds = 0;
+    for age in 1..50 {
+        tick_ominous_spawner(&mut world, id);
+        let heard = about_to_spawn_sounds(&mut world);
+        // 50 - 36 = 14: the sound plays at that age whatever the item is.
+        assert_eq!(heard, usize::from(age == 14), "age {age}");
+        sounds += heard;
+        assert!(world.context_ref().entities.get(id).is_some(), "age {age}");
+    }
+    assert_eq!(sounds, 1);
+    tick_ominous_spawner(&mut world, id);
+    assert!(world.context_ref().entities.get(id).is_none());
+    let posted = world.take_game_events();
+    assert_eq!(posted.len(), 1, "{posted:?}");
+    assert_eq!(posted[0].event, GameEvent::ENTITY_DIE);
+}
+
+/// The order after the spawn of `item`: level event 3021, `ENTITY_PLACE`, removal as killed,
+/// `ENTITY_DIE` with the spawner as its source.
+fn check_ominous_spawn_order(item: plank_items::ItemStack, projectile: bool) {
+    use crate::entity::events::EntityEvent;
+    use crate::entity::{EntityRef, RemovalReason};
+    use crate::world::game_event::GameEvent;
+
+    let (mut world, id) = ominous_spawner_world(item, 40);
+    for _ in 0..40 {
+        tick_ominous_spawner(&mut world, id);
+    }
+    assert!(world.context_ref().entities.get(id).is_none());
+    assert_eq!(about_to_spawn_sounds(&mut world), 1);
+    let events = world.context().events.entities.take();
+    let level = events
+        .iter()
+        .position(|e| {
+            matches!(
+                e,
+                EntityEvent::LevelEvent {
+                    event: 3021,
+                    data: 1,
+                    ..
+                }
+            )
+        })
+        .expect("level event 3021");
+    let removed = events
+        .iter()
+        .position(|e| matches!(e, EntityEvent::Removed { id: gone, reason: RemovalReason::Killed } if *gone == id))
+        .expect("removed as killed");
+    assert!(level < removed, "{events:?}");
+    assert!(events.iter().all(|e| !matches!(
+        e,
+        EntityEvent::Removed {
+            reason: RemovalReason::Discarded,
+            ..
+        }
+    )));
+    let posted = world.take_game_events();
+    let kinds: Vec<_> = posted.iter().map(|p| p.event).collect();
+    assert_eq!(kinds, vec![GameEvent::ENTITY_PLACE, GameEvent::ENTITY_DIE]);
+    assert_eq!(posted[1].context.source, Some(EntityRef::Stored(id)));
+    assert_eq!(posted[1].origin, Vec3::new(0.5, 64.0, 0.5));
+    let placed = posted[0].context.source.expect("the spawned entity");
+    assert_ne!(placed, EntityRef::Stored(id));
+    let spawned = world.context_ref().entities.iter().any(|e| {
+        matches!(e.kind, EntityKind::Projectile(_)) == projectile
+            && Some(EntityRef::Stored(e.base.id)) == Some(placed)
+    });
+    assert!(spawned);
+}
+
+#[test]
+fn close_fixes_ominous_item_spawner_orders_the_events_after_a_plain_item() {
+    use plank_items::{ItemId, ItemStack};
+    check_ominous_spawn_order(
+        ItemStack::of(ItemId::from_name("minecraft:diamond").unwrap(), 1),
+        false,
+    );
+}
+
+#[test]
+fn close_fixes_ominous_item_spawner_orders_the_events_after_a_projectile() {
+    use plank_items::{ItemId, ItemStack};
+    check_ominous_spawn_order(
+        ItemStack::of(ItemId::from_name("minecraft:arrow").unwrap(), 1),
+        true,
+    );
+}
