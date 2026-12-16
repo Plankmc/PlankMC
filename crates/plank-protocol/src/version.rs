@@ -868,9 +868,13 @@ impl VersionTranslate for BlockEvent {
 
 impl VersionTranslate for LevelEvent {
     fn translate(&mut self, ids: &IdTranslator) -> Result<(), TranslateError> {
-        // 2001 is the destroy-block particles/sound event: its data is the broken state's id.
-        if self.event == 2001 {
-            self.data = ids.block_state(self.data)?;
+        match self.event {
+            // The destroy-block particles/sound, the block particles and the brush-complete
+            // event carry a block state id in their data.
+            2001 | 2014 | 3008 => self.data = ids.block_state(self.data)?,
+            // The jukebox plays a song by its `minecraft:jukebox_song` registry id.
+            1010 => self.data = ids.registry("minecraft:jukebox_song", self.data)?,
+            _ => {}
         }
         Ok(())
     }
@@ -1750,6 +1754,55 @@ mod tests {
         let adapter = VersionAdapter::explicit(GameVersion::V26_3, GameVersion::V26_3);
         assert_eq!(adapter.clientbound(State::Play, &bytes).unwrap(), bytes);
         assert_eq!(adapter.serverbound(State::Play, &bytes).unwrap(), bytes);
+    }
+
+    #[test]
+    fn level_event_data_is_translated() {
+        let adapter = VersionAdapter::new(GameVersion::V26_3);
+        let translate = |event: LevelEvent| {
+            let canonical = encode_packet(&event).unwrap();
+            let sent = adapter.clientbound(State::Play, &canonical).unwrap();
+            let (_, body) = crate::frame::split_packet_id(&sent).unwrap();
+            decode_exact::<LevelEvent>(body).unwrap()
+        };
+        // 1010: the jukebox song id.
+        let (old, new) = first_shifted_registry("minecraft:jukebox_song");
+        assert_eq!(
+            translate(LevelEvent {
+                event: 1010,
+                pos: BlockPos::new(0, 0, 0),
+                data: new,
+                global: false
+            })
+            .data,
+            old
+        );
+        // 2014 and 3008: a block state id.
+        let (old, new) = first_shifted_state();
+        for event in [2014, 3008] {
+            assert_eq!(
+                translate(LevelEvent {
+                    event,
+                    pos: BlockPos::new(0, 0, 0),
+                    data: new,
+                    global: false
+                })
+                .data,
+                old,
+                "event {event}"
+            );
+        }
+        // Another event's data is not an id and stays as it is.
+        assert_eq!(
+            translate(LevelEvent {
+                event: 1011,
+                pos: BlockPos::new(0, 0, 0),
+                data: 7,
+                global: false
+            })
+            .data,
+            7
+        );
     }
 
     #[test]
