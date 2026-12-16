@@ -631,6 +631,7 @@ mod upgrade_prompt_tests {
                 missing_version: 1,
                 ..plank_anvil::upgrade::RecordSurvey::default()
             },
+            poi_records: plank_anvil::upgrade::RecordSurvey::default(),
             region_files: 2,
         };
         let text = upgrade_proposal("world_v2", &mixed);
