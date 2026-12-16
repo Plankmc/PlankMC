@@ -282,6 +282,9 @@ pub fn generate_in_process(spec: &WorldSpec, dimension_id: &str) -> Result<Norma
     // One release per worldlab process: the generator, the features and the carvers read it
     // through plank_data's installed version.
     plank_data::game_data::install(spec.game_version());
+    // Structure templates and the feature templates are not in the repository: read them
+    // from the official server jar of the selected release, like the server does.
+    plank_mojang::testing::install_templates()?;
     let level = level_of(dimension_id)?;
     let dimension = dimension_type(dimension_id)
         .with_context(|| format!("no dimension type {dimension_id}"))?;
@@ -752,5 +755,33 @@ mod tests {
             .is_err()
         );
         let _ = std::fs::remove_dir_all(&dir);
+    }
+}
+
+#[cfg(test)]
+mod version_tests {
+    use super::*;
+    use crate::settings::LevelType;
+
+    #[test]
+    fn in_process_26_4_generates_terrain() {
+        plank_mojang::testing::install_templates().expect("official server jar");
+        let spec = WorldSpec {
+            version: "26.4".to_owned(),
+            level_type: LevelType::Normal,
+            seed: 1_234_567_890,
+            generator_settings: None,
+            structures: false,
+            center: ChunkCoord::new(0, 0),
+            radius: 0,
+        };
+        let world = generate_in_process(&spec, "minecraft:overworld").unwrap();
+        let chunk = world.chunks.values().next().unwrap();
+        let non_air: usize = chunk
+            .sections
+            .iter()
+            .map(|section| usize::from(section.non_air.unwrap_or(0)))
+            .sum();
+        assert!(non_air > 1_000, "only {non_air} non-air blocks");
     }
 }
