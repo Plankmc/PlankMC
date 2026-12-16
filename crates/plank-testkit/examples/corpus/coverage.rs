@@ -556,12 +556,13 @@ fn registries(corpus: &mut Corpus) -> Result<()> {
         if index == 0 {
             continue;
         }
-        corpus.push(&ContainerSetSlot {
+        let packet = ContainerSetSlot {
             container_id: VarInt(0),
             state_id: VarInt(1),
             slot: 36,
             stack: EncodedStack::bare(index, 1),
-        })?;
+        };
+        corpus.push_slot(&packet, name, &[])?;
         corpus.meant(name);
     }
     // The default state of every block, through the block's own name.
@@ -643,6 +644,13 @@ fn registries(corpus: &mut Corpus) -> Result<()> {
     })
 }
 
+/// Whether the translation table lists `name` as an entry that 26.3 does not have.
+fn only_26_4(registry: &str, name: &str) -> Result<bool> {
+    let table = plank_data::translation::registry(registry)
+        .with_context(|| format!("translation of {registry}"))?;
+    Ok(table.only_26_4.contains(&name))
+}
+
 impl Corpus {
     /// The text the oracle must find in what the client reads from the last packet.
     fn meant(&mut self, text: &str) {
@@ -664,6 +672,35 @@ impl Corpus {
         Ok(plank_data::registry::synced_registry(name)
             .with_context(|| format!("registry {name}"))?
             .entries)
+    }
+
+    /// Writes a slot packet whose stack is `item` with these components in its patch. The item
+    /// translator has no typed error for an entry the session's version lacks, so the translation
+    /// table decides: a refused stack that names such an entry is about the entry, any other
+    /// refused stack is a packet the server drops.
+    pub(super) fn push_slot(
+        &mut self,
+        packet: &ContainerSetSlot,
+        item: &str,
+        components: &[&str],
+    ) -> Result<()> {
+        let bytes = encode_packet(packet)?;
+        let refused = matches!(
+            self.adapter.clientbound(State::Play, &bytes),
+            Err(TranslateError::Stack(_))
+        );
+        let missing = only_26_4("minecraft:item", item)?
+            || components
+                .iter()
+                .map(|name| only_26_4("minecraft:data_component_type", name))
+                .collect::<Result<Vec<_>>>()?
+                .contains(&true);
+        if refused && missing {
+            self.absent += 1;
+            self.skipped = true;
+            return Ok(());
+        }
+        self.push_canonical(State::Play, &bytes)
     }
 
     /// Writes a canonical packet in the session's form, or records why a server drops it.

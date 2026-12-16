@@ -768,12 +768,14 @@ mod corpus {
             .filter_map(|(name, _)| ItemId::from_name(name))
             .collect();
         let slot = |corpus: &mut Corpus, stack: &ItemStack| -> Result<()> {
-            corpus.push(&ContainerSetSlot {
+            let packet = ContainerSetSlot {
                 container_id: VarInt(0),
                 state_id: VarInt(0),
                 slot: 36,
                 stack: encode_stack(stack)?,
-            })
+            };
+            let components: Vec<&str> = stack.patch().entries().map(|(ty, _)| ty.name()).collect();
+            corpus.push_slot(&packet, stack.item().name(), &components)
         };
         for item in &items {
             let stack = ItemStack::of(*item, 1);
@@ -849,13 +851,8 @@ mod corpus {
             for candidate in &candidates {
                 let mut stack = ItemStack::of(stone, 1);
                 stack.set(ty, candidate.clone());
-                if let Ok(encoded) = encode_stack(&stack) {
-                    corpus.push(&ContainerSetSlot {
-                        container_id: VarInt(0),
-                        state_id: VarInt(0),
-                        slot: 36,
-                        stack: encoded,
-                    })?;
+                if encode_stack(&stack).is_ok() {
+                    slot(corpus, &stack)?;
                     sent = true;
                     break;
                 }
