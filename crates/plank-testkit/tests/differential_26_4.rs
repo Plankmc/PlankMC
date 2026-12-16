@@ -29,7 +29,6 @@ use plank_testkit::client::{
 use plank_testkit::compare::{
     ChunkView, OVERWORLD_SECTIONS, diff_chunk, login_diff, position_diff,
 };
-use plank_testkit::fixtures::workspace_root;
 use plank_testkit::harness::{
     PlankUnderTest, TempWorld, ensure_paper_26_4, ensure_paper_26_4_online, launch_config_with,
     paper_26_4_props, reference_settings, reference_world, start_plank_for_version,
@@ -98,30 +97,11 @@ fn paper_26_4_reference_join() {
     assert!(play.contains(&"minecraft:login"));
 }
 
-/// The cached 26.4 server jar (`cargo xtask extract-templates --version 26.4`) or
-/// `PLANK_VANILLA_JAR`.
-fn vanilla_26_4_jar() -> PathBuf {
-    if let Some(path) = std::env::var_os("PLANK_VANILLA_JAR").filter(|v| !v.is_empty()) {
-        return PathBuf::from(path);
-    }
-    let target = std::env::var_os("CARGO_TARGET_DIR")
-        .map_or_else(|| workspace_root().join("target"), PathBuf::from);
-    target.join("xtask-cache/mojang-26.4/server.jar")
-}
-
 #[test]
 fn vanilla_26_4_reference_join() {
-    let jar = vanilla_26_4_jar();
-    assert!(
-        jar.is_file(),
-        "no cached 26.4 server jar at {}: run `cargo xtask extract-templates --version 26.4` or set PLANK_VANILLA_JAR",
-        jar.display()
-    );
+    let (dir, jar) = plank_testkit::vanilla::runtime(plank_data::GameVersion::V26_4);
     let world = TempWorld::empty().unwrap();
-    let props = PaperProps::flat(4).with_vanilla(
-        jar.parent().unwrap(),
-        jar.file_name().unwrap().to_str().unwrap(),
-    );
+    let props = PaperProps::flat(4).with_vanilla(&dir, &jar);
     let server = ThrowawayPaper::start(world.path(), &props).expect("start vanilla 26.4");
     let trace = runtime()
         .block_on(TestClient::join_26_4(server.addr(), "RefVanilla264", 1))
@@ -901,22 +881,11 @@ fn full_26_4_session_matches_paper() {
 /// The props of the 26.4 oracle, with both extra dimensions enabled: the vanilla 26.4
 /// server when its jar is cached, else the pinned Paper 26.4 reference.
 fn reference_26_4_props() -> PaperProps {
-    let jar = vanilla_26_4_jar();
-    if jar.is_file() {
-        PaperProps::flat(4)
-            .with_dimensions()
-            .with("region-file-compression", "deflate")
-            .with_vanilla(
-                jar.parent().unwrap(),
-                jar.file_name().unwrap().to_str().unwrap(),
-            )
-    } else {
-        println!("no cached vanilla 26.4 jar; the oracle is the Paper 26.4 reference");
-        ensure_paper_26_4().expect("start the Paper 26.4 reference");
-        paper_26_4_props(4)
-            .with_dimensions()
-            .with("region-file-compression", "deflate")
-    }
+    let (dir, jar) = plank_testkit::vanilla::runtime(plank_data::GameVersion::V26_4);
+    PaperProps::flat(4)
+        .with_dimensions()
+        .with("region-file-compression", "deflate")
+        .with_vanilla(&dir, &jar)
 }
 
 /// Starts Plank in 26.4 mode on `world`, with the nether and the end.

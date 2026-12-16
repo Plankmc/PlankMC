@@ -69,4 +69,5 @@ pub mod session;
 pub mod stacks;
 pub mod tick_cases;
 pub mod trace;
+pub mod vanilla;
 pub mod world_scan;
