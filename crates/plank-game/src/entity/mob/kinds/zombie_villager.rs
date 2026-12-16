@@ -131,6 +131,10 @@ pub fn type_for_biome(biome: &str) -> &'static str {
         "badlands" | "desert" | "eroded_badlands" | "wooded_badlands" => "minecraft:desert",
         "bamboo_jungle" | "jungle" | "sparse_jungle" => "minecraft:jungle",
         "savanna_plateau" | "savanna" | "windswept_savanna" => "minecraft:savanna",
+        // 26.4 adds the ice caves; the biome does not exist in 26.3 mode.
+        "ice_caves" if plank_data::game_data::current() == plank_data::GameVersion::V26_4 => {
+            "minecraft:snow"
+        }
         "deep_frozen_ocean" | "frozen_ocean" | "frozen_river" | "ice_spikes" | "snowy_beach"
         | "snowy_taiga" | "snowy_plains" | "grove" | "snowy_slopes" | "frozen_peaks"
         | "jagged_peaks" => "minecraft:snow",
