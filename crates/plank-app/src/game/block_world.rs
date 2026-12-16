@@ -783,6 +783,81 @@ fn player_snapshot(
 ) -> Vec<PlayerFacts> {
     let mut connections: Vec<_> = players.keys().copied().collect();
     connections.sort_unstable();
+    // The effects the facts ask for by name, resolved once per build instead of once per
+    // player: the registry does not change between them (or between builds).
+    let effect = plank_game::living::effects::effect_id;
+    let invisibility = effect("minecraft:invisibility");
+    let bad_omen = effect("minecraft:bad_omen");
+    let trial_omen = effect("minecraft:trial_omen");
+    // The players of the level are at most all of them: one allocation for the list.
+    let mut facts = Vec::with_capacity(players.len());
+    facts.extend(
+        connections
+            .into_iter()
+            .filter_map(|connection| players.get(&connection).map(|p| (connection, p)))
+            .filter(|(_, player)| player.level() == level)
+            .map(|(connection, player)| {
+                let feet = player.pos();
+                let crouching = tracking.is_crouching(connection);
+                let (height, eye) = if player.in_low_pose() {
+                    (LOW_HEIGHT, LOW_EYE_HEIGHT)
+                } else if crouching {
+                    (CROUCHING_HEIGHT, CROUCHING_EYE_HEIGHT)
+                } else {
+                    (PLAYER_HEIGHT, STANDING_EYE_HEIGHT)
+                };
+                let game_mode = player.game_mode();
+                let equipment = super::inventory::equipment::current_equipment_items(player);
+                let effects = &player.living().effects.active;
+                PlayerFacts {
+                    team: teams.member_id(player.name()),
+                    entity_id: player.entity_id(),
+                    feet,
+                    bounding_box: [
+                        feet.x - PLAYER_HALF_WIDTH,
+                        feet.y,
+                        feet.z - PLAYER_HALF_WIDTH,
+                        feet.x + PLAYER_HALF_WIDTH,
+                        feet.y + height,
+                        feet.z + PLAYER_HALF_WIDTH,
+                    ],
+                    eyes: plank_types::Vec3::new(feet.x, feet.y + eye, feet.z),
+                    game_mode,
+                    // `isAlive`: a dead or dying player is no target, pusher or despawn anchor.
+                    alive: !player.is_dead(),
+                    sneaking: crouching,
+                    creative_flying: game_mode == plank_types::GameMode::Creative
+                        && player.is_flying(),
+                    spectator: player.is_spectator(),
+                    on_ground: player.on_ground(),
+                    // M11a: what the mobs' AI reads of a player.
+                    sprinting: tracking.is_sprinting(connection),
+                    invisible: player.living().effects.has(invisibility),
+                    hands: [equipment[0], equipment[1]],
+                    head: equipment[5],
+                    armor: [equipment[2], equipment[3], equipment[4], equipment[5]],
+                    uuid: player.uuid().as_u128(),
+                    time_since_rest: player.time_since_rest(),
+                    warden_tracker: player.warden_tracker(),
+                    bad_omen: effects.get(&bad_omen).map(|instance| instance.amplifier),
+                    trial_omen: effects.get(&trial_omen).map(|instance| instance.duration),
+                }
+            }),
+    );
+    facts
+}
+
+/// The build before the per-player lookups were hoisted and the equipment stacks skipped,
+/// kept as the test oracle (see `player_snapshot_matches_the_stack_building_path`).
+#[cfg(test)]
+pub(crate) fn player_snapshot_full(
+    players: &rustc_hash::FxHashMap<plank_ports::ConnectionId, super::player::Player>,
+    tracking: &super::tracking::Tracking,
+    level: plank_ports::LevelId,
+    teams: &plank_game::scoreboard::TeamRules,
+) -> Vec<PlayerFacts> {
+    let mut connections: Vec<_> = players.keys().copied().collect();
+    connections.sort_unstable();
     connections
         .into_iter()
         .filter_map(|connection| players.get(&connection).map(|p| (connection, p)))

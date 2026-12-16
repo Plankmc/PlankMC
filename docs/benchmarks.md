@@ -4844,3 +4844,167 @@ Exactness, checked before the A/B and with no golden regenerated:
 
 No change from this task is kept: the revert is `8b9e8ea9`, and the branch's commits are the
 split table (`841d6b21`) and the two measured-then-reverted candidates.
+
+## 2026-12-16 - Tick profile split: player facts by caller
+
+The folded stacks of the 2026-12-16 tick and network profile (tree A, both workloads, both
+blocks, `*.Server_thread.folded`; `mobs-2200` block 2 covers 94.5 % of its CPU, the other
+cells 96.8-100.4 %) split by caller, before any code change. `player_snapshot`
+(`crates/plank-app/src/game/block_world.rs`) builds one `PlayerFacts` per player in the level;
+every count below is its inclusive samples, so a stack counts once however deep the build
+sits. Shares are of the tick thread's samples: 9,204 for the two 50-bot exploration blocks
+(5,085 and 4,119), 38,323 for the two `mobs-2200` blocks (21,019 and 17,304). LTO moves a
+leaf between neighbouring names from block to block, so the per-block columns are shown but
+the merged share is the one to rank by.
+
+### Callers of `player_snapshot`
+
+50-bot exploration (`a-explore`):
+
+| Enclosing phase | Entry point | Block 1 | Block 2 | Merged | Merged % |
+|---|---|---:|---:|---:|---:|
+| `with_player_living` (living tick, fall damage, omen updates) | `level_blocks` | 288 | 202 | 490 | 5.32 % |
+| `move_exhaustion` (per accepted move) | `player_facts` | 167 | 107 | 274 | 2.98 % |
+| `players_server_travel` (mob push) | `level_blocks` | 60 | 99 | 159 | 1.73 % |
+| `move_exhaustion` | `level_blocks` | 38 | 89 | 127 | 1.38 % |
+| `tick_players_living` | `level_blocks` | 63 | 54 | 117 | 1.27 % |
+| `tick_block_entities` | `level_blocks` | 61 | 0 | 61 | 0.66 % |
+| `check_fall_damage` (per accepted move) | `player_facts` | 10 | 32 | 42 | 0.46 % |
+| `flush_player_game_events` | `level_blocks` | 6 | 4 | 10 | 0.11 % |
+| `entity_phase` | other | 4 | 5 | 9 | 0.10 % |
+| `post_process_chunk` | `level_blocks` | 4 | 3 | 7 | 0.08 % |
+| `tick_players_living` | `player_facts` | 2 | 4 | 6 | 0.07 % |
+| other (generation spawn, travel facts) | | 3 | 3 | 6 | 0.07 % |
+| Total | | 706 | 613 | 1,319 | 14.33 % |
+
+`mobs-2200` (`a-mobs`):
+
+| Enclosing phase | Entry point | Block 1 | Block 2 | Merged | Merged % |
+|---|---|---:|---:|---:|---:|
+| `with_player_living` | `level_blocks` | 82 | 99 | 181 | 0.47 % |
+| `tick_players_living` | `level_blocks` | 88 | 63 | 151 | 0.39 % |
+| `move_exhaustion` | `player_facts` | 81 | 60 | 141 | 0.37 % |
+| `players_server_travel` | `level_blocks` | 40 | 44 | 84 | 0.22 % |
+| `check_fall_damage` | `player_facts` | 29 | 32 | 61 | 0.16 % |
+| `move_exhaustion` | `level_blocks` | 23 | 25 | 48 | 0.13 % |
+| `tick_players_living` | `player_facts` | 1 | 5 | 6 | 0.02 % |
+| `tick_block_events`, `tick_block_entities`, `flush_player_game_events` | `level_blocks` | 7 | 3 | 10 | 0.03 % |
+| other (entity phase, travel facts) | | 3 | 5 | 8 | 0.02 % |
+| Total | | 358 | 336 | 694 | 1.81 % |
+
+### Inside one build
+
+Samples whose innermost matching frame is the part (merged over the blocks; "equipment"
+includes the drop of the `[ItemStack; 8]` its client views return):
+
+| Part | Explore samples | Explore % | Mobs samples | Mobs % |
+|---|---:|---:|---:|---:|
+| Equipment stacks (`current_equipment`, 8 client views) and their drop | 384 | 4.17 % | 212 | 0.55 % |
+| Effect id by name (`effect_id`, 3 per player: invisibility, bad omen, trial omen) | 215 | 2.34 % | 119 | 0.31 % |
+| Vec growth (`collect` with no size hint) | 203 | 2.21 % | 110 | 0.29 % |
+| Pose flags (`is_crouching`, `is_sprinting`) | 120 | 1.30 % | 1 | 0.00 % |
+| Players-map lookup (`players.get(&connection)`) | 66 | 0.72 % | 33 | 0.09 % |
+| Vec write of the facts | 48 | 0.52 % | 26 | 0.07 % |
+| Connection sort (`sort_unstable` of the keys) | 34 | 0.37 % | 21 | 0.05 % |
+| Rest (per-player closure, self time, extend) | 249 | 2.71 % | 172 | 0.45 % |
+
+### What the split says
+
+One build is O(players), and the tick calls it O(players) times. Per player per tick the
+per-player paths alone build it at least six times: the living tick's `with_player_living`,
+the travel's mob push, and for one accepted move the exhaustion's `player_facts` and
+`level_blocks` and the fall damage's `player_facts` and `with_player_living`. On top of that
+come the level phases (scheduled ticks, random ticks, block events, block entities), the
+entity phase, post-processing and creature spawn per chunk, one `player_facts` for the
+living batch and one for the travels. For 50 players that is roughly 15,000 facts per tick
+where 50 would describe the level once.
+
+Not every caller reads what it builds. `with_player_living` builds a whole `level_blocks`
+and then replaces its player list with the facts its caller already built
+(`.with_players(facts.to_vec())`, `crates/plank-app/src/game/player/living.rs`): that build
+is never read (490 samples, 5.32 % of the exploration tick). `move_exhaustion` and
+`check_fall_damage` build `player_facts()` and then a second list inside `level_blocks()` /
+`with_player_living`, and the second one is read by the fluid scan while the first is read
+for the player's own eyes (401 and 42 samples). The level phases do read the facts (fire
+spread, growth rules), so they need a list; the per-player paths mostly need one list per
+tick, not one per player.
+
+So the repeated work is both the number of builds and the cost of one: the equipment stacks
+(4.17 %), the by-name effect id scans (2.34 %), the unsized `collect` (2.21 %), the pose
+flags (1.30 %) and the key sort (0.37 %) are inside the build every time.
+## 2026-12-16 - Tick A/B: player facts build
+
+Two candidates from the caller split above (`3d415d22`), each measured alone against the
+fixed base `aae58686` with the tick A/B kit of the 2026-12-16 profile method: `mobs-2200`
+(canonical fixture, 120 s warm-up, 36 windows) and the 50-bot exploration (explore plan on
+that fixture's terrain, warm-up 0, 12 windows), three matched blocks on separate fresh
+6-vCPU VMs, the server on a 4-logical-CPU budget and the bench client on its own core,
+baseline, duplicate baseline and candidate in a per-block rotated order. Ratios are paired
+inside a block, median [min-max] over the blocks; the noise band is the largest
+`|duplicate / baseline - 1|`.
+
+### `a6921455`: level views take the caller's player facts (dropped)
+
+`with_player_living` built a whole `level_blocks` and then replaced its player list with
+the facts its caller already built; `move_exhaustion` built `player_facts()` and a second
+list inside `level_blocks`.
+
+| Workload | Metric | Candidate / baseline | Duplicate / baseline (A/A) | Noise band |
+|---|---|---:|---:|---:|
+| explore | CPU ms/tick | 0.974 [0.971-0.981] | 0.996 [0.981-1.002] | 1.9 % |
+| explore | MSPT mean | 0.968 [0.959-0.972] | 1.001 [0.975-1.011] | 2.5 % |
+| explore | MSPT p95 | 0.993 [0.984-0.995] | 1.004 [1.001-1.015] | 1.5 % |
+| explore | MSPT p99 | 1.012 [0.953-1.032] | 0.993 [0.975-1.014] | 2.5 % |
+| explore | KiB/s per bot | 0.997 [0.995-1.000] | 1.001 [0.994-1.002] | 0.6 % |
+| explore | Peak RSS | 1.001 [0.998-1.003] | 1.001 [0.999-1.002] | 0.2 % |
+| mobs | CPU ms/tick | 1.022 [1.002-1.040] | 1.004 [1.001-1.015] | 1.5 % |
+| mobs | MSPT mean | 1.025 [0.999-1.049] | 0.999 [0.994-1.012] | 1.2 % |
+| mobs | MSPT p95 | 1.029 [1.026-1.035] | 1.006 [0.991-1.006] | 0.9 % |
+| mobs | MSPT p99 | 1.046 [1.015-1.054] | 1.019 [0.997-1.025] | 2.5 % |
+| mobs | KiB/s per bot | 1.018 [1.002-1.021] | 1.024 [1.021-1.033] | 3.3 % |
+| mobs | Peak RSS | 1.001 [1.000-1.004] | 1.001 [0.999-1.002] | 0.2 % |
+
+Dropped. In the exploration CPU per tick is 2.6 % below baseline (band 1.9 %), in the same
+direction in every block, and MSPT mean follows. In `mobs-2200` CPU per tick is 2.2 % above
+baseline (band 1.5 %), all three blocks at or above 1, so the keep rule's "nothing regresses
+beyond its band" fails. The removed work is real (a snapshot built and then replaced), but
+the mobs regression is beyond noise and the change cannot be kept on this measurement.
+Peak RSS: 577.0 / 577.8 / 577.6 MiB (explore block 1 base / cand / dup), 576.0 / 577.8 /
+577.2 (block 2), 578.6 / 577.2 / 578.2 (block 3); 490.8 / 492.9 / 491.3 MiB (mobs block 1),
+491.8 / 492.1 / 492.7 (block 2), 491.1 / 490.9 / 490.5 (block 3).
+
+### `4478af01`: one facts build made cheap (kept)
+
+The build resolved three effect ids by name for every player, built the eight equipment
+stacks per player to read six item ids, and grew its list from four entries. It now resolves
+the ids once per build, reads the equipment items from the slots, and allocates the list
+once. The old build stays as the test oracle
+(`player_snapshot_matches_the_stack_building_path`).
+
+| Workload | Metric | Candidate / baseline | Duplicate / baseline (A/A) | Noise band |
+|---|---|---:|---:|---:|
+| explore | CPU ms/tick | 0.965 [0.945-0.986] | 0.993 [0.989-1.015] | 1.5 % |
+| explore | MSPT mean | 0.953 [0.916-0.960] | 0.993 [0.993-1.029] | 2.9 % |
+| explore | MSPT p95 | 0.945 [0.937-0.963] | 1.002 [0.994-1.006] | 0.6 % |
+| explore | MSPT p99 | 0.970 [0.940-0.989] | 1.012 [0.973-1.032] | 3.2 % |
+| explore | KiB/s per bot | 0.998 [0.998-1.000] | 0.999 [0.999-1.002] | 0.2 % |
+| explore | Peak RSS | 0.999 [0.998-0.999] | 0.999 [0.996-1.003] | 0.4 % |
+| mobs | CPU ms/tick | 0.990 [0.933-1.007] | 0.999 [0.958-1.035] | 4.2 % |
+| mobs | MSPT mean | 0.992 [0.925-1.012] | 0.994 [0.950-1.041] | 5.0 % |
+| mobs | MSPT p95 | 1.001 [0.943-1.012] | 0.996 [0.970-1.062] | 6.2 % |
+| mobs | MSPT p99 | 0.970 [0.958-1.032] | 0.997 [0.993-1.079] | 7.9 % |
+| mobs | KiB/s per bot | 1.005 [1.004-1.010] | 1.011 [1.003-1.016] | 1.6 % |
+| mobs | Peak RSS | 0.997 [0.994-1.002] | 0.999 [0.998-1.002] | 0.2 % |
+
+Kept. In the exploration CPU per tick falls 3.5 % (band 1.5 %), in every block below 1, with
+MSPT mean down 4.7 % and p95 down 5.5 %; p99 (0.970) stays inside its 3.2 % band and KiB/s
+and peak RSS are unchanged beyond noise. In `mobs-2200` every metric is inside its noise
+band (the duplicate itself spread 4.2 % on CPU there), so nothing regresses beyond noise.
+Peak RSS: explore 577.79 / 576.97 / 577.41 MiB (block 1 base / cand / dup), 576.36 /
+575.73 / 578.32 (block 2), 578.46 / 577.57 / 576.29 (block 3); mobs 490.89 / 491.80 /
+491.75 MiB (block 1), 492.21 / 490.73 / 491.73 (block 2), 492.57 / 489.64 / 491.55 (block 3).
+
+The exploration is the workload the split ranks: player facts are 14.3 % of its tick thread
+against 1.8 % in `mobs-2200`, so the same relative win inside the build moves far less of
+the mobs tick. Nothing else was changed: tick threading, snapshots, SIMD and the other
+workers' rows stay as they are.
