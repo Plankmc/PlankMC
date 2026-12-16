@@ -213,7 +213,10 @@ pub fn apply_tick(
 ) -> bool {
     // 26.4: the freezing effect freezes its entity for one tick every tick.
     if effect_name(instance.effect) == names_of::FREEZING {
-        if state.fire_ticks <= 0 && !immune_to_freezing(ctx.entity_type()) {
+        if state.fire_ticks <= 0
+            && !immune_to_freezing(ctx.entity_type())
+            && !wearing_freeze_immune(ctx)
+        {
             state.ticks_frozen =
                 crate::living::tick::TICKS_REQUIRED_TO_FREEZE.min(state.ticks_frozen + 1);
         }
@@ -243,6 +246,26 @@ pub fn apply_tick(
         ),
     };
     run(state, ctx, action)
+}
+
+/// Whether the entity wears an item of `#minecraft:freeze_immune_wearables` (the armour slots).
+fn wearing_freeze_immune(ctx: &dyn LivingCtx) -> bool {
+    let Some(tag) =
+        plank_data::tags::static_tag("minecraft:item", "minecraft:freeze_immune_wearables")
+    else {
+        return false;
+    };
+    [
+        plank_items::components::equippable::EquipmentSlot::Head,
+        plank_items::components::equippable::EquipmentSlot::Chest,
+        plank_items::components::equippable::EquipmentSlot::Legs,
+        plank_items::components::equippable::EquipmentSlot::Feet,
+    ]
+    .iter()
+    .filter_map(|slot| {
+        plank_items::registry::id_of("minecraft:item", ctx.equipment(*slot).item().name())
+    })
+    .any(|id| tag.contains(id))
 }
 
 /// Whether `entity_type` is in the entity type tag `tag`.

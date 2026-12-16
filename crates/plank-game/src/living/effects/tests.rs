@@ -22,6 +22,7 @@ struct Ctx {
     events: LivingEvents,
     abilities: Abilities,
     entity_type: &'static str,
+    head: Option<ItemStack>,
 }
 
 impl Ctx {
@@ -31,6 +32,7 @@ impl Ctx {
             events: LivingEvents::new(),
             abilities: Abilities::default(),
             entity_type: "minecraft:player",
+            head: None,
         }
     }
 
@@ -50,8 +52,10 @@ impl LivingCtx for Ctx {
 
     fn equipment(&self, slot: EquipmentSlot) -> &ItemStack {
         static EMPTY: OnceLock<ItemStack> = OnceLock::new();
-        let _ = slot;
-        EMPTY.get_or_init(|| ItemStack::EMPTY)
+        match (&self.head, slot) {
+            (Some(head), EquipmentSlot::Head) => head,
+            _ => EMPTY.get_or_init(|| ItemStack::EMPTY),
+        }
     }
 
     fn abilities(&self) -> Abilities {
@@ -810,4 +814,21 @@ fn the_freezing_effect_is_refused_for_immune_entities() {
             instance("freezing", 100, 0)
         ));
     });
+}
+
+#[test]
+fn freeze_immune_wearables_stop_the_freezing_effect() {
+    let (mut state, mut ctx) = (LivingState::new_player(), Ctx::new());
+    let leather = plank_items::ItemId::from_name("minecraft:leather_helmet").unwrap();
+    ctx.head = Some(ItemStack::of(leather, 1));
+    assert!(add_effect(
+        &mut state,
+        &mut ctx,
+        instance("freezing", 100, 0)
+    ));
+    ticks(&mut state, &mut ctx, 2);
+    assert_eq!(state.ticks_frozen, 0, "the leather helmet stops it");
+    ctx.head = None;
+    ticks(&mut state, &mut ctx, 2);
+    assert_eq!(state.ticks_frozen, 2);
 }
