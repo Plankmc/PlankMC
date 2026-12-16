@@ -176,6 +176,69 @@ fn pick_cell_rows(
     )
 }
 
+/// The four picks of one parent cell row, one per `fract_y` (0, 1/4, 1/2, 3/4), computed
+/// together: the x and z terms of a corner do not depend on `fract_y`, so each is formed once
+/// and the four candidates only redo the y term. Gives exactly what [`pick_cell_rows`] gives
+/// for each `fract_y`.
+fn pick_cell_rows_all(
+    (parent_x, parent_y, parent_z): (i32, i32, i32),
+    fract_x: f64,
+    fract_z: f64,
+    lower: &RowFiddles,
+    upper: &RowFiddles,
+) -> [(i32, i32, i32); 4] {
+    // Per corner: the z and x squared terms in the order `fiddled_distance` adds them, and
+    // the cell's y fiddle.
+    let mut xz = [(0.0f64, 0.0f64); 8];
+    let mut fiddle_y = [0.0f64; 8];
+    for (corner, (xz, fiddle_y)) in xz.iter_mut().zip(&mut fiddle_y).enumerate() {
+        let (x_even, y_even, z_even) = (corner & 4 == 0, corner & 2 == 0, corner & 1 == 0);
+        let offset_x = if x_even { fract_x } else { fract_x - 1.0 };
+        let offset_z = if z_even { fract_z } else { fract_z - 1.0 };
+        let row = if y_even { lower } else { upper };
+        let fiddles = row[usize::from(!x_even) * 2 + usize::from(!z_even)];
+        *xz = (
+            (offset_z + fiddles[2]) * (offset_z + fiddles[2]),
+            (offset_x + fiddles[0]) * (offset_x + fiddles[0]),
+        );
+        *fiddle_y = fiddles[1];
+    }
+    let mut picks = [(0, 0, 0); 4];
+    for (index, pick) in picks.iter_mut().enumerate() {
+        let fract_y = f64::from(u32::try_from(index).unwrap_or(0)) / 4.0;
+        let mut best = 0;
+        let mut best_distance = f64::INFINITY;
+        for corner in 0..8 {
+            let y_even = corner & 2 == 0;
+            let offset_y = if y_even { fract_y } else { fract_y - 1.0 };
+            let y = offset_y + fiddle_y[corner];
+            let distance = (xz[corner].0 + y * y) + xz[corner].1;
+            if best_distance > distance {
+                best = corner;
+                best_distance = distance;
+            }
+        }
+        *pick = (
+            if best & 4 == 0 {
+                parent_x
+            } else {
+                parent_x + 1
+            },
+            if best & 2 == 0 {
+                parent_y
+            } else {
+                parent_y + 1
+            },
+            if best & 1 == 0 {
+                parent_z
+            } else {
+                parent_z + 1
+            },
+        );
+    }
+    picks
+}
+
 /// Row memo shared by the columns of one surface pass: neighbouring columns read the same
 /// parent cells, and hashing a row is the expensive part of a zoom, so each row is hashed
 /// once per pass instead of once per column.
@@ -257,6 +320,8 @@ pub struct ColumnZoom<'a> {
     /// The cell Y of `lower`/`upper`, the two rows the corner search of the current block
     /// reads (`i32::MIN`: none yet).
     pair_y: i32,
+    /// The corner search of `pair_y` for each `fract_y` (0, 1/4, 1/2, 3/4).
+    picks: [(i32, i32, i32); 4],
     lower: RowFiddles,
     upper: RowFiddles,
     /// The rows of a cell Y without a shared cache, in the slot `cell_y & 31`, tagged with
@@ -274,6 +339,7 @@ impl<'a> ColumnZoom<'a> {
             x,
             z,
             pair_y: i32::MIN,
+            picks: [(0, 0, 0); 4],
             lower: [[0.0; 3]; 4],
             upper: [[0.0; 3]; 4],
             rows: [(i32::MIN, [[0.0; 3]; 4]); 32],
@@ -303,8 +369,13 @@ impl<'a> ColumnZoom<'a> {
             }
             self.lower = self.row(parent_x, parent_y, parent_z);
             self.pair_y = parent_y;
+            // The four y values of a parent cell use fract_y 0, 1/4, 1/2 and 3/4: one pick
+            // each, computed together so the x and z terms are shared.
+            self.picks = pick_cell_rows_all(parent, fract.0, fract.2, &self.lower, &self.upper);
         }
-        pick_cell_rows(parent, fract, &self.lower, &self.upper)
+        #[allow(clippy::cast_sign_loss, reason = "the index is the low two bits")]
+        let index = ((y - 2) & 3) as usize;
+        self.picks[index]
     }
 
     /// The four cells of row (`parent_x`, `cell_y`, `parent_z`), from the shared cache or

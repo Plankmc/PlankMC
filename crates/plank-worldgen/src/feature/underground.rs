@@ -391,8 +391,9 @@ fn do_place_ore(
     } = *shape;
     let mut placed = 0;
     let tested_len = usize::try_from(size_xz * size_y * size_xz).unwrap_or_default();
-    // Reused across ore features: the visited-position bitset and the vein data.
-    let (mut tested, mut data) = region.take_ore_scratch();
+    // Reused across ore features: the visited-position bitset, the vein data and the
+    // per-axis normalized offsets.
+    let (mut tested, mut data, mut axis) = region.take_ore_scratch();
     tested.clear();
     tested.resize(tested_len.div_ceil(64), 0);
     data.resize(usize::try_from(config.size * 4).unwrap_or_default(), 0.0);
@@ -448,62 +449,82 @@ fn do_place_ore(
             let x_max = ((center_x + radius).floor() as i32).max(x_min);
             let y_max = ((center_y + radius).floor() as i32).max(y_min);
             let z_max = ((center_z + radius).floor() as i32).max(z_min);
+            // The build height check depends on y only: clamping the rows to it visits
+            // exactly the rows the check let through.
+            let build_min = region.min_y();
+            let build_max = region.min_y() + region.height() - 1;
+            let y_min = y_min.max(build_min);
+            let y_max = y_max.min(build_max);
+            if y_min > y_max {
+                index += 1;
+                continue;
+            }
+            let z_count = usize::try_from(z_max - z_min + 1).unwrap_or(0);
+            let y_count = usize::try_from(y_max - y_min + 1).unwrap_or(0);
+            axis.clear();
+            axis.resize(z_count + y_count, 0.0);
+            for (slot, z) in (z_min..=z_max).enumerate() {
+                let normalized_z = (f64::from(z) + 0.5 - center_z) / radius;
+                axis[slot] = normalized_z * normalized_z;
+            }
+            for (slot, y) in (y_min..=y_max).enumerate() {
+                let normalized_y = (f64::from(y) + 0.5 - center_y) / radius;
+                axis[z_count + slot] = normalized_y * normalized_y;
+            }
+            let stride_z = size_xz * size_y;
             let mut x = x_min;
             loop {
                 let normalized_x = (f64::from(x) + 0.5 - center_x) / radius;
-                if normalized_x * normalized_x < 1.0 {
+                let normalized_x2 = normalized_x * normalized_x;
+                if normalized_x2 < 1.0 {
+                    let mut bit_xy = x - x_start + (y_min - y_start) * size_xz;
                     let mut y = y_min;
                     loop {
                         // Depends on y only: checked once per row instead of per block.
-                        if !region.is_outside_build_height(y) {
-                            let normalized_y = (f64::from(y) + 0.5 - center_y) / radius;
-                            if normalized_x * normalized_x + normalized_y * normalized_y < 1.0 {
-                                let mut z = z_min;
-                                loop {
-                                    let normalized_z = (f64::from(z) + 0.5 - center_z) / radius;
-                                    if normalized_x * normalized_x
-                                        + normalized_y * normalized_y
-                                        + normalized_z * normalized_z
-                                        < 1.0
-                                    {
-                                        let bit = x - x_start
-                                            + (y - y_start) * size_xz
-                                            + (z - z_start) * size_xz * size_y;
-                                        // The index aliases neighbouring rows and can pass the
-                                        // initial size (the probed box is one wider than the
-                                        // index assumes); like vanilla's `BitSet`, the set
-                                        // grows instead of refusing those positions.
-                                        let bit = usize::try_from(bit).unwrap_or_default();
-                                        let word = bit / 64;
-                                        if word >= tested.len() {
-                                            tested.resize(word + 1, 0);
-                                        }
-                                        let mask = 1u64 << (bit % 64);
-                                        if tested[word] & mask == 0 {
-                                            tested[word] |= mask;
-                                            let pos = BlockPos::new(x, y, z);
-                                            if region.can_write(pos) {
-                                                let state = region.block(pos);
-                                                if let Some(replacement) =
-                                                    replacement(config, region, random, state, pos)
-                                                {
-                                                    region.set_block_in_section(pos, replacement);
-                                                    placed += 1;
-                                                }
+                        let y_slot = usize::try_from(y - y_min).unwrap_or(0);
+                        let normalized_xy = normalized_x2 + axis[z_count + y_slot];
+                        if normalized_xy < 1.0 {
+                            let mut bit = bit_xy + (z_min - z_start) * stride_z;
+                            let mut z = z_min;
+                            loop {
+                                let z_slot = usize::try_from(z - z_min).unwrap_or(0);
+                                if normalized_xy + axis[z_slot] < 1.0 {
+                                    // The index aliases neighbouring rows and can pass the
+                                    // initial size (the probed box is one wider than the
+                                    // index assumes); like vanilla's `BitSet`, the set
+                                    // grows instead of refusing those positions.
+                                    let bit = usize::try_from(bit).unwrap_or_default();
+                                    let word = bit / 64;
+                                    if word >= tested.len() {
+                                        tested.resize(word + 1, 0);
+                                    }
+                                    let mask = 1u64 << (bit % 64);
+                                    if tested[word] & mask == 0 {
+                                        tested[word] |= mask;
+                                        let pos = BlockPos::new(x, y, z);
+                                        if region.can_write(pos) {
+                                            let state = region.block(pos);
+                                            if let Some(replacement) =
+                                                replacement(config, region, random, state, pos)
+                                            {
+                                                region.set_block_in_section(pos, replacement);
+                                                placed += 1;
                                             }
                                         }
                                     }
-                                    if z >= z_max {
-                                        break;
-                                    }
-                                    z += 1;
                                 }
+                                if z >= z_max {
+                                    break;
+                                }
+                                z += 1;
+                                bit += stride_z;
                             }
                         }
                         if y >= y_max {
                             break;
                         }
                         y += 1;
+                        bit_xy += size_xz;
                     }
                 }
                 if x >= x_max {
@@ -514,7 +535,7 @@ fn do_place_ore(
         }
         index += 1;
     }
-    region.restore_ore_scratch(tested, data);
+    region.restore_ore_scratch(tested, data, axis);
     placed > 0
 }
 

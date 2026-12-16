@@ -43,6 +43,7 @@ pub mod embedded;
 pub mod enchant;
 pub mod entity;
 pub mod environment;
+pub mod exploration;
 pub mod fire;
 pub mod fluids;
 pub mod growth;

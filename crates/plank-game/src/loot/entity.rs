@@ -296,6 +296,7 @@ fn generate(
         tool: None,
         entity_present: true,
         luck,
+        maps: world.exploration_maps(),
     };
     generate_entity(table, &ctx, params, random)
 }
