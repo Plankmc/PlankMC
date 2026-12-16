@@ -65,23 +65,8 @@ pub fn tick_chunk_with(
     if speed <= 0 {
         return;
     }
-    // An empty section consumes no draws: tick_section returns before its first draw. Skip
-    // such sections by finding the next section with a random-tick list under one chunk
-    // borrow; a tick can add a position to any section, so the scan restarts above the
-    // section that was just ticked.
-    let mut next = 0;
-    loop {
-        let Some((index, section_y)) = world.chunk_at(chunk).and_then(|c| {
-            (min_section_y..)
-                .take(sections)
-                .enumerate()
-                .skip(next)
-                .find(|&(index, _)| c.sections()[index].is_randomly_ticking())
-        }) else {
-            return;
-        };
+    for (index, section_y) in (min_section_y..).take(sections).enumerate() {
         tick_section(world, chunk, index, section_y, speed, random);
-        next = index + 1;
     }
 }
 
@@ -141,37 +126,6 @@ fn tick_section(
 /// the section is built from containers).
 fn ticking_list(section: &Section) -> &[u16] {
     section.random_ticks()
-}
-
-/// The loop before the section scan, kept as the tests' oracle: visits every section in
-/// order and lets [`tick_section`] return before the draws of an empty one.
-#[cfg(test)]
-fn tick_chunk_with_old(
-    world: &mut dyn BlockWorld,
-    chunk: ChunkPos,
-    speed: i32,
-    random: &mut SimpleRandom,
-    lcg: &mut PositionLcg,
-) {
-    let Some((sections, min_section_y)) = world
-        .chunk_at(chunk)
-        .map(|c| (c.sections().len(), c.min_section_y()))
-    else {
-        return;
-    };
-    let (min_x, min_z) = (chunk.min_block_x(), chunk.min_block_z());
-    for _ in 0..speed.max(0) {
-        if random.next_int_bounded(48) == 0 {
-            let column = lcg.block_random_pos(min_x, 0, min_z, 15);
-            precipitation::tick_column(world, column.x, column.z);
-        }
-    }
-    if speed <= 0 {
-        return;
-    }
-    for (index, section_y) in (min_section_y..).take(sections).enumerate() {
-        tick_section(world, chunk, index, section_y, speed, random);
-    }
 }
 
 #[cfg(test)]
@@ -373,79 +327,5 @@ mod tests {
         tick_chunk(&mut world, chunk);
         assert_eq!(world.context_ref().tick_random, expected);
         assert_eq!(world.context_ref().position_lcg, lcg);
-    }
-
-    /// The section scan against the old visit-every-section loop, with random sections and
-    /// block writes from the random ticks themselves: same ticks, same draw count, same
-    /// lists at the end.
-    #[test]
-    fn section_scan_matches_the_old_visit_order() {
-        use std::sync::{Arc, Mutex};
-
-        use crate::world::flags::UpdateFlags;
-
-        let (wheat, stone) = (wheat(), stone());
-        for seed in 0..24u64 {
-            // The same content for both runs: wheat (randomly ticking) and stone in several
-            // sections of the chunk.
-            let mut placements = Vec::new();
-            let mut r = SimpleRandom::new(i64::try_from(seed).unwrap());
-            for _ in 0..20 {
-                let (x, y, z) = (
-                    r.next_int() & 0x0f,
-                    (r.next_int() & 0x7f) - 32,
-                    r.next_int() & 0x0f,
-                );
-                let state = if r.next_int() & 1 == 0 { wheat } else { stone };
-                placements.push((BlockPos::new(x, y, z), state));
-            }
-            let run = |tick: fn(
-                &mut dyn BlockWorld,
-                ChunkPos,
-                i32,
-                &mut SimpleRandom,
-                &mut PositionLcg,
-            )| {
-                let writes = Arc::new(Mutex::new(0u32));
-                let counter = Arc::clone(&writes);
-                let scripted = Scripted::leak(move |world, call| {
-                    if let Call::RandomTick(pos) = call {
-                        let mut n = counter.lock().unwrap();
-                        *n += 1;
-                        // Writes that add and remove list entries, also in other sections.
-                        let target = match *n % 4 {
-                            0 => pos,
-                            1 => BlockPos::new(pos.x, pos.y + 16, pos.z),
-                            2 => BlockPos::new(pos.x, pos.y - 16, pos.z),
-                            _ => BlockPos::new((pos.x + 5) & 15, pos.y + 33, pos.z),
-                        };
-                        let state = if *n & 1 == 0 { stone } else { wheat };
-                        drop(n);
-                        world.set_block_default(target, state, UpdateFlags::EMPTY);
-                    }
-                    false
-                });
-                let mut world = MemoryWorld::with_behaviour(scripted);
-                for &(pos, state) in &placements {
-                    world.put(pos, state);
-                }
-                let mut random = SimpleRandom::new(i64::try_from(seed).unwrap() * 7 + 1);
-                let mut lcg = PositionLcg::new(i32::try_from(seed).unwrap() + 3);
-                tick(&mut world, ChunkPos::new(0, 0), 6, &mut random, &mut lcg);
-                let lists: Vec<Vec<u16>> = world
-                    .chunk_at(ChunkPos::new(0, 0))
-                    .unwrap()
-                    .sections()
-                    .iter()
-                    .map(|section| section.random_ticks().to_vec())
-                    .collect();
-                (scripted.take(), random, lcg, lists)
-            };
-            assert_eq!(
-                run(tick_chunk_with_old),
-                run(tick_chunk_with),
-                "seed {seed}"
-            );
-        }
     }
 }
