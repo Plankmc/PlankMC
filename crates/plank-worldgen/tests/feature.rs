@@ -533,6 +533,7 @@ fn run_ore(
 /// air holes of [`run_ore`], for ores that ignore air, ones that always avoid it and ones that
 /// draw for it.
 #[test]
+#[allow(clippy::too_many_lines, reason = "the table of official values")]
 fn ore_placement_uses_the_26_4_algorithm_only_in_26_4() {
     use plank_data::GameVersion;
 
