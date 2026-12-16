@@ -1172,6 +1172,8 @@ fn section_block_states(section: &Compound) -> Vec<String> {
 /// One chunk's content, in a form that survives palette and key reordering.
 #[derive(Debug, Default, PartialEq)]
 struct DecodedChunk {
+    /// The root `DataVersion`.
+    data_version: Option<i32>,
     /// The whole chunk record (top-level keys minus the allowed ones).
     record: String,
     /// Every non-air block state by `section_y << 12 | index`.
@@ -1240,6 +1242,7 @@ fn decode_world(world: &Path, dimension: &Path, allowed: &AllowedDifferences) ->
                 continue;
             };
             let mut chunk = DecodedChunk {
+                data_version: root.int("DataVersion"),
                 record: canonical_record(&plank_nbt::Tag::Compound(root.clone()), allowed.chunk),
                 ..DecodedChunk::default()
             };
@@ -1442,10 +1445,17 @@ fn compare_worlds(name: &str, before: &Path, after: &Path, allowed: &AllowedDiff
                 .chunks
                 .get(pos)
                 .unwrap_or_else(|| panic!("{name} ({dimension}): chunk {pos:?} was lost"));
-            if allowed.records {
+            // A chunk the oracle never loaded keeps its stored 26.3 form: its content is
+            // still compared below, but its record cannot be (the oracle did not fix it).
+            if allowed.records && chunk.data_version == Some(5136) {
                 assert_eq!(
                     chunk.record, other.record,
                     "{name} ({dimension}): chunk record of {pos:?}"
+                );
+            } else if allowed.records {
+                println!(
+                    "{name} ({dimension}): {pos:?} was not rewritten by the oracle (DataVersion {:?})",
+                    chunk.data_version
                 );
             }
             assert_eq!(
