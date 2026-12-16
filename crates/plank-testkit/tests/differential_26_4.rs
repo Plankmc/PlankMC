@@ -2960,6 +2960,11 @@ fn the_official_data_fixer_and_the_plank_upgrade_agree() {
         .collect::<Vec<_>>()
         .join("");
     assert!(
+        source_text.contains("PlankPatched"),
+        "the patched chest is in the world ({} chunks read)",
+        chunk_roots(&rich).len()
+    );
+    assert!(
         source_text.contains("minecraft:custom_data"),
         "the custom_data edge case is in the world"
     );
@@ -3135,9 +3140,10 @@ fn patch_edge_cases(world: &Path) -> Vec<&'static str> {
             let status = STATUSES[slot % STATUSES.len()];
             root.insert("Status", status);
             if slot % 2 == 1 {
+                // `target_status` may not be empty in 26.4's RetroGen codec.
                 root.insert(
                     "below_zero_retrogen",
-                    Compound::new().with("target_status", status),
+                    Compound::new().with("target_status", "minecraft:full"),
                 );
             }
             per_dimension.insert(dimension.to_owned(), slot + 1);
