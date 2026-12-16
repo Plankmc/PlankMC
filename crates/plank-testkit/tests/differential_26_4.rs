@@ -3197,7 +3197,14 @@ fn patch_edge_cases(world: &Path) -> Vec<&'static str> {
                             Compound::new().with("slot", "head"),
                         ),
                     )
-                    .with("Pos", vec![30.0f64, -60.0, 30.0]),
+                    .with(
+                        "Pos",
+                        Tag::List(vec![
+                            Tag::Double(30.0),
+                            Tag::Double(-60.0),
+                            Tag::Double(30.0),
+                        ]),
+                    ),
             ));
             entities.push(Tag::Compound(
                 Compound::new()
@@ -3210,7 +3217,14 @@ fn patch_edge_cases(world: &Path) -> Vec<&'static str> {
                             Compound::new().with("consume_seconds", 1.0f32),
                         ),
                     )
-                    .with("Pos", vec![31.0f64, -60.0, 31.0]),
+                    .with(
+                        "Pos",
+                        Tag::List(vec![
+                            Tag::Double(31.0),
+                            Tag::Double(-60.0),
+                            Tag::Double(31.0),
+                        ]),
+                    ),
             ));
         }
         changed
