@@ -11,7 +11,7 @@ use plank_game::environment::{
     climate,
 };
 use plank_types::BlockPos;
-use plank_world::block_flags::{FLUID, NOT_AIR, block_flags};
+use plank_world::block_flags::{FLUID, NOT_AIR};
 use plank_world::{Chunk, ContainerKind, HeightmapKind};
 use serde_json::{Map, Value};
 
@@ -1010,6 +1010,9 @@ impl<'a> SurfaceGenerator<'a> {
 
         let mut column = ColumnConditions::new(self.program.conditions.len());
         let mut zoom_cache = ZoomCache::new();
+        // The flags of the column being walked, section by section: the main walk and its
+        // lookahead read the same column and only ever descend, so each section is read once.
+        let mut column_flags = vec![0u8; chunk.height()];
         for x in 0..16 {
             for z in 0..16 {
                 column.reset();
@@ -1049,21 +1052,12 @@ impl<'a> SurfaceGenerator<'a> {
                 let mut next_ceiling_stone_y = i32::MAX;
                 // The walk descends one column: each section is read once for its 16 blocks
                 // (a single-valued one costs one lookup), instead of resolving every block.
-                let mut column_flags = [0u8; 16];
-                let mut loaded_section = i32::MIN;
+                // Sections above the first visited one are never read.
+                let mut lowest_loaded =
+                    usize::try_from((height - chunk.min_y()) / 16).unwrap_or(0) + 1;
                 for y in (min_y..=height).rev() {
-                    let section_y = y.div_euclid(16);
-                    if section_y != loaded_section {
-                        loaded_section = section_y;
-                        match usize::try_from(section_y - chunk.min_section_y())
-                            .ok()
-                            .and_then(|index| chunk.sections().get(index))
-                        {
-                            Some(section) => section.column_flags(x, z, &mut column_flags),
-                            None => column_flags = [0; 16],
-                        }
-                    }
-                    let old_flags = column_flags[usize::try_from(y & 15).unwrap_or(0)];
+                    let old_flags =
+                        column_flags_at(chunk, x, z, y, &mut column_flags, &mut lowest_loaded);
                     if old_flags & NOT_AIR == 0 {
                         stone_depth_above = 0;
                         water_height = i32::MIN;
@@ -1079,12 +1073,18 @@ impl<'a> SurfaceGenerator<'a> {
                     if next_ceiling_stone_y >= y {
                         next_ceiling_stone_y = i32::MIN / 2;
                         for lookahead_y in ((min_y - 1)..y).rev() {
-                            let next = if lookahead_y < min_y {
+                            let next_flags = if lookahead_y < min_y {
                                 0
                             } else {
-                                chunk.block(x, lookahead_y, z)
+                                column_flags_at(
+                                    chunk,
+                                    x,
+                                    z,
+                                    lookahead_y,
+                                    &mut column_flags,
+                                    &mut lowest_loaded,
+                                )
                             };
-                            let next_flags = block_flags(next);
                             if next_flags & NOT_AIR == 0 || next_flags & FLUID != 0 {
                                 next_ceiling_stone_y = lookahead_y + 1;
                                 break;
@@ -1831,6 +1831,31 @@ fn collect_condition_random_names(condition: &MaterialCondition, names: &mut Has
         | MaterialCondition::Steep
         | MaterialCondition::AbovePreliminarySurface => {}
     }
+}
+
+/// The flags of the block at `y` in column `(x, z)`, reading its section into `flags` the
+/// first time: `lowest_loaded` is the lowest section index read so far, and the walk only
+/// ever descends, so the loaded sections are a suffix and each is read once per column.
+fn column_flags_at(
+    chunk: &Chunk,
+    x: usize,
+    z: usize,
+    y: i32,
+    flags: &mut [u8],
+    lowest_loaded: &mut usize,
+) -> u8 {
+    let offset = usize::try_from(y - chunk.min_y()).unwrap_or(0);
+    let section = offset / 16;
+    while *lowest_loaded > section {
+        *lowest_loaded -= 1;
+        let index = *lowest_loaded;
+        let mut loaded = [0u8; 16];
+        if let Some(section) = chunk.sections().get(index) {
+            section.column_flags(x, z, &mut loaded);
+        }
+        flags[index * 16..index * 16 + 16].copy_from_slice(&loaded);
+    }
+    flags[offset]
 }
 
 fn column_height(chunk: &Chunk, x: usize, z: usize, min_y: i32, max_y: i32) -> i32 {
