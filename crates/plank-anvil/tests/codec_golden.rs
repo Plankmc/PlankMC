@@ -1916,7 +1916,7 @@ fn decode_as_at(root: Compound, pos: ChunkPos) -> ChunkLoadResult {
 
 // --- 26.4 mode: the same chunk in the 26.4 stored form ---------------------------------------
 
-/// The 26.4 stored form of the flat fixture: `status` instead of `Status`, DataVersion 5136.
+/// The 26.4 stored form of the flat fixture: `status` instead of `Status`, `DataVersion` 5136.
 fn flat_root_26_4() -> Compound {
     let mut root = flat_root();
     root.remove("Status");
