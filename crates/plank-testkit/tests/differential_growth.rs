@@ -2250,6 +2250,28 @@ fn ice_mechanics_26_4() {
                 },
             );
             cmd(&mut s, "kill @e[type=minecraft:ice_ball]").await?;
+            // 7. A frostbite throws its ice ball at an iron golem ten blocks away.
+            build(
+                &mut s,
+                &[
+                    set(p(26, 63, 36), "stone"),
+                    set(p(36, 63, 36), "stone"),
+                    "summon minecraft:iron_golem 36.5 64.0 36.5 {NoAI:1b,NoGravity:1b,PersistenceRequired:1b}".to_owned(),
+                    "summon minecraft:frostbite 26.5 64.0 36.5 {PersistenceRequired:1b,equipment:{mainhand:{id:\"minecraft:ice_ball\",count:1}}}".to_owned(),
+                ],
+            )
+            .await?;
+            s.run_ticks(&format!("{RAW}frostbite_attack"), 400).await?;
+            let answer = s.query("data get entity @e[type=minecraft:iron_golem,limit=1] Health")?;
+            s.put(
+                "check: the ice ball hit the golem",
+                if answer.contains("100.0f") {
+                    "false"
+                } else {
+                    "true"
+                },
+            );
+
             finish(s).await
         })
     });
