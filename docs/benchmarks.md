@@ -4302,3 +4302,97 @@ exploration CPU per tick), and the queue change `93226ca0` (B here, on hold: 21.
 exploration CPU per tick in its confirmation A/B, with 0.4 % more peak RSS in mobs).
 
 Out of scope for this profile, not proposed: tick threading, snapshots and SIMD.
+
+## 2026-12-16 - Tick profile split: block-read chunk and section lookups by caller
+
+The folded stacks of the 2026-12-16 tick and network profile (tree A, `mobs-2200`, both
+blocks, `*.Server_thread.folded`; block 2 covers 94.5 % of its CPU, the rest 96.8-100.4 %)
+split by caller, before any code change. Every count is the samples of one leaf summed over
+the stacks that carry it, so a line counts once per sample. Shares are of the tick thread's
+samples, 38,323 for the two blocks together (21,019 and 17,304). The entity index, chunk
+ticking/random ticks, tracking and scans rows belong to the other workers on this batch and
+are listed only to show the split.
+
+### `eq<ChunkPos, ChunkPos>` (the chunk-position comparison), by caller
+
+| Caller | Block 1 | Block 2 | Merged | Merged % | Scope |
+|---|---:|---:|---:|---:|---|
+| Block reads, `for_each_chunk_state` (collision gather 795, fluid scan 285 of the chunk-holder lookups) | 4 | 791 | 795 | 2.07 % | this task |
+| `ChunkTracker::is_sent` (chunk set membership) | 28 | 609 | 637 | 1.66 % | other worker |
+| Random ticks, `chunk_at` | 217 | 6 | 223 | 0.58 % | other worker |
+| Entity index (`ChunkSlices`) | 201 | 0 | 201 | 0.52 % | other worker |
+| Fluid, `touching_unloaded_chunk` | 57 | 4 | 61 | 0.16 % | this task |
+| AI freezing | 0 | 35 | 35 | 0.09 % | - |
+| Movement: climbable | 26 | 0 | 26 | 0.07 % | this task |
+| Collision gather, `collect_colliders` | 24 | 0 | 24 | 0.06 % | this task |
+| Movement: in wall | 0 | 22 | 22 | 0.06 % | this task |
+| Movement: step effects | 8 | 9 | 17 | 0.04 % | this task |
+| Movement: travel | 4 | 7 | 11 | 0.03 % | this task |
+| Neighbour updates, `check_neighbour_blocks` | 3 | 0 | 3 | 0.01 % | this task |
+| Movement: `state_if_loaded` | 0 | 2 | 2 | 0.01 % | this task |
+| Chunk holder, other | 3 | 2 | 5 | 0.01 % | - |
+| `is_loaded` | 1 | 0 | 1 | 0.00 % | this task |
+| Total | 576 | 1,481 | 2,057 | 5.37 % | |
+
+The two blocks split the leaf differently (LTO inlining moves it between `eq<ChunkPos>`,
+`spec_eq` and the surrounding `get`), so the merged column is the one to read for ranking:
+the block-read path is the largest in-scope caller either way, and in block 2 it is the
+largest caller of all.
+
+### The section read behind it
+
+`locate` (`BitStorage::locate`, the per-block section read) is 984 samples (2.57 %): 644
+under `find_supporting_block`, 99 under `travel`, 63 under the `physics::inside` walk, 36
+under `check_neighbour_blocks`, 4 under `collect_colliders` and 138 elsewhere. The palette
+`get` leaf under `block` is another 1,643 samples (4.29 %). Both are paid once per block,
+while the section itself is selected once per X run (already done, `d019cb64`).
+
+### What the split says
+
+Inside one physics query the chunk is resolved once per (Y row, Z row, X run) and the
+section once per X run: a standing mob's collision box spans about five Y rows, so the same
+chunk and the same section are looked up again and again for one query. A query's chunk
+depends only on X and Z, so a lookup cache spanning the rows of one `for_each_chunk_state`
+call removes the repeats; the section depends only on the chunk and the Y row, so it can
+be held across the Z rows and X runs of that row. Both are repeated work this table shows.
+
+## 2026-12-16 - Tick A/B: block-read chunk and section caching (dropped)
+
+Two candidates from the caller split above (`2b142843`), each measured alone against the
+fixed base `ebdf778e` with the tick A/B kit of the 2026-12-16 profile method: `mobs-2200`
+(canonical fixture, 120 s warm-up, 36 windows) and, for the second, the 50-bot exploration
+(explore plan on that fixture's terrain, warm-up 0, 12 windows), three matched blocks on
+separate fresh 6-vCPU VMs, the server on a 4-logical-CPU budget, baseline, duplicate
+baseline and candidate in a per-block rotated order. Ratios are paired inside a block,
+median [min-max]; the noise band is the largest `|duplicate / baseline - 1|`.
+
+| Candidate | Workload | Metric | Candidate / baseline | Duplicate / baseline (A/A) | Noise band |
+|---|---|---|---:|---:|---:|
+| `d9cdb4ec`: an 8-entry chunk cache and a per-(chunk, Y row) section cache in `for_each_chunk_state` | mobs | CPU ms/tick | 1.003 [0.998-1.007] | 0.998 [0.993-1.015] | 1.5 % |
+| | mobs | MSPT mean | 0.998 [0.998-1.007] | 0.999 [0.994-1.016] | 1.6 % |
+| | mobs | MSPT p95 | 1.003 [0.993-1.015] | 0.997 [0.979-1.027] | 2.7 % |
+| | mobs | MSPT p99 | 0.987 [0.986-1.015] | 0.987 [0.977-1.028] | 2.8 % |
+| | mobs | KiB/s per bot | 1.001 [0.986-1.023] | 1.007 [0.989-1.023] | 2.3 % |
+| | mobs | Peak RSS | 1.002 [1.001-1.006] | 1.000 [0.998-1.001] | 0.2 % |
+| `e52546c7`: a block row read with one palette resolution and a stepped storage slot, plus the air table fetched once per shape walk | mobs | CPU ms/tick | 1.005 [0.984-1.039] | 1.015 [0.992-1.033] | 3.3 % |
+| | mobs | MSPT mean | 1.003 [0.982-1.050] | 1.018 [0.993-1.035] | 3.5 % |
+| | mobs | MSPT p95 | 1.007 [0.969-1.054] | 1.027 [1.001-1.053] | 5.3 % |
+| | mobs | MSPT p99 | 1.024 [0.988-1.029] | 1.010 [0.983-1.031] | 3.1 % |
+| | mobs | KiB/s per bot | 0.993 [0.983-1.007] | 1.002 [0.989-1.020] | 2.0 % |
+| | mobs | Peak RSS | 1.001 [1.000-1.002] | 1.002 [0.996-1.003] | 0.4 % |
+| | explore | CPU ms/tick | 0.998 [0.988-1.005] | 0.989 [0.986-1.002] | 1.4 % |
+| | explore | MSPT mean | 0.996 [0.974-1.000] | 0.984 [0.979-1.003] | 2.1 % |
+| | explore | MSPT p95 | 0.990 [0.935-1.020] | 0.987 [0.967-1.010] | 3.3 % |
+| | explore | MSPT p99 | 0.997 [0.960-1.048] | 0.996 [0.981-1.004] | 1.9 % |
+| | explore | KiB/s per bot | 1.001 [0.999-1.002] | 0.998 [0.997-0.998] | 0.3 % |
+| | explore | Peak RSS | 0.999 [0.998-1.000] | 1.000 [0.999-1.002] | 0.2 % |
+
+Both dropped. Neither candidate's CPU per tick is beyond the band in either workload (the
+first even sits 0.2 % above its duplicate's noise on peak RSS), and no metric improves in the
+same direction in every block. The chunk and section lookups the split ranks first are real,
+but the repeats a query can remove are a small part of them: the first lookup per query stays,
+and the A/B does not resolve the rest. The exploration was not run for the first candidate:
+its block reads are 5.6 % of that tick thread against 26.5 % in `mobs-2200`, so it cannot
+turn a below-band result into a win.
+
+No change from this task is kept. The split commit (`2b142843`) is the branch's only commit.
