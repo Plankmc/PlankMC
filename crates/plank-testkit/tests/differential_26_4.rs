@@ -1005,6 +1005,21 @@ const CONTENT_ALLOWED: AllowedDifferences = AllowedDifferences {
     ..AllowedDifferences::NONE
 };
 
+/// The official data fixer against Plank's upgrade: no server runs, so nothing ticks. Only the
+/// level's version stamps differ (the official fixer leaves the old ones; the server writes
+/// them on save, and Plank's upgrade writes them directly).
+const EXACT_ALLOWED: AllowedDifferences = AllowedDifferences {
+    level: &[
+        ("DataVersion", "the stored version stamp"),
+        ("Version", "the version stamp's name and id"),
+        (
+            "version_history",
+            "the history gains the target version on save",
+        ),
+    ],
+    ..AllowedDifferences::NONE
+};
+
 /// The upgrade oracle (E): both sides are opened and saved by the same vanilla 26.4 server, so
 /// nothing about Plank's own runtime is allowed to differ. Only what a run really shows is
 /// added here, with the reason.
@@ -2770,10 +2785,22 @@ fn compare_with_official(
                 official_root.remove("DataVersion");
                 plank_root.remove("DataVersion");
             }
-            let allowed_keys = if path == "level.dat" {
+            if path == "level.dat" {
+                // The official LEVEL schema materializes empty saved-data stubs at the root
+                // (`dragon_fight={}`, `world_gen_settings={}`, ...); the values they stand for
+                // live in `Data` and in the saved-data files, which are compared below. Only
+                // the version stamps of `Data` are allowed to differ.
                 counts.saved_data += 1;
-                allowed.level
-            } else if path.starts_with("players/") || path.starts_with("playerdata/") {
+                let data = |root: &Compound| {
+                    canonical_record(
+                        &plank_nbt::Tag::Compound(root.compound("Data").unwrap().clone()),
+                        allowed.level,
+                    )
+                };
+                assert_eq!(data(&official_root), data(&plank_root), "{path}");
+                continue;
+            }
+            let allowed_keys = if path.starts_with("players/") || path.starts_with("playerdata/") {
                 counts.player_files += 1;
                 allowed.player
             } else {
