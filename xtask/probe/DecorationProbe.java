@@ -39,7 +39,7 @@ public final class DecorationProbe {
     }
     int frames = 0;
     for (String line : Files.readAllLines(trace)) {
-      if (line.startsWith("C ") || line.startsWith("P ") || line.startsWith("FAIL ")) {
+      if (line.startsWith("C ") || line.startsWith("P ") || line.startsWith("R ") || line.startsWith("FAIL ")) {
         kept.append(line).append('\n');
         frames = line.startsWith("FAIL ") ? 12 : 0;
       } else if (frames > 0 && line.startsWith("\tat ")) {
