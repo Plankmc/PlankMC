@@ -124,11 +124,10 @@ fn wrong_version_clients_get_the_paper_disconnect() {
         .unwrap();
         match server_version {
             plank_data::GameVersion::V26_3 => {
-                // A newer client: Paper 26.3's second case (the text is still vanilla's key
-                // in this commit; Paper's configured sentence comes with the text change).
-                assert_eq!(kicked.reason, "multiplayer.disconnect.incompatible[26.3]");
-                assert_eq!(json["translate"], "multiplayer.disconnect.incompatible");
-                assert_eq!(json["with"], serde_json::json!(["26.3"]));
+                // A newer client: Paper 26.3's second case.
+                let text = "Outdated server! I'm still on 26.3";
+                assert_eq!(kicked.reason, text);
+                assert_eq!(json, serde_json::json!(text));
             }
             plank_data::GameVersion::V26_4 => {
                 // An older client: Paper 26.4's first case.

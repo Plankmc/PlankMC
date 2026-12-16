@@ -1899,7 +1899,7 @@ mod tests {
 
     #[tokio::test]
     async fn an_older_client_is_outdated_on_26_3() {
-        older_client_kick(settings(TIMEOUT), "multiplayer.disconnect.outdated_client").await;
+        older_client_kick(settings(TIMEOUT), "Outdated client! Please use 26.3").await;
     }
 
     #[tokio::test]

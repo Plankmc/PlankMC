@@ -306,19 +306,27 @@ pub(crate) async fn handle(
             conn.set_state(State::Login);
             let game_version = shared.settings.game_version;
             if intention.protocol_version.0 != game_version.protocol() {
-                // Paper's patch of the handshake (SPIGOT-7546) treats every client below
-                // the server's protocol as outdated; every other mismatch is the second
-                // case. Measured on Paper 26.3 and Paper 26.4.
+                // Measured against Paper 26.3 and Paper 26.4 (build 67): a client below
+                // the server is "outdated", every other mismatch "outdated server"
+                // (SPIGOT-7546). Paper 26.3 reads both texts from its configuration as
+                // plain sentences; Paper 26.4 sends the vanilla translation keys. Plank
+                // has no configuration keys yet, so 26.3 sends Paper's defaults.
                 let outdated = intention.protocol_version.0 < game_version.protocol();
-                let key = if outdated {
-                    "multiplayer.disconnect.outdated_client"
-                } else {
-                    "multiplayer.disconnect.incompatible"
+                let reason = match game_version {
+                    plank_data::GameVersion::V26_3 => TextComponent::text(if outdated {
+                        format!("Outdated client! Please use {}", game_version.name())
+                    } else {
+                        format!("Outdated server! I'm still on {}", game_version.name())
+                    }),
+                    plank_data::GameVersion::V26_4 => TextComponent::translatable(
+                        if outdated {
+                            "multiplayer.disconnect.outdated_client"
+                        } else {
+                            "multiplayer.disconnect.outdated_server"
+                        },
+                        vec![TextComponent::text(game_version.name())],
+                    ),
                 };
-                let reason = TextComponent::translatable(
-                    key,
-                    vec![TextComponent::text(game_version.name())],
-                );
                 return login_disconnect(&mut conn, reason).await;
             }
             if intention.intent == Intent::Transfer && !shared.settings.accepts_transfers {
