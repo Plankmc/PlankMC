@@ -256,6 +256,8 @@ pub enum ProjectileKind {
     Trident(TridentState),
     /// `minecraft:snowball`.
     Snowball(ItemProjectile),
+    /// `minecraft:ice_ball` (26.4).
+    IceBall(ItemProjectile),
     /// `minecraft:egg`.
     Egg(ItemProjectile),
     /// `minecraft:ender_pearl`.
@@ -285,11 +287,12 @@ pub enum ProjectileKind {
 }
 
 /// The `minecraft:entity_type` keys of the 14 projectile kinds, in [`ProjectileKind`] order.
-pub const PROJECTILE_TYPES: [&str; 14] = [
+pub const PROJECTILE_TYPES: [&str; 15] = [
     "minecraft:arrow",
     "minecraft:spectral_arrow",
     "minecraft:trident",
     "minecraft:snowball",
+    "minecraft:ice_ball",
     "minecraft:egg",
     "minecraft:ender_pearl",
     "minecraft:experience_bottle",
@@ -333,6 +336,7 @@ impl ProjectileKind {
                 foil_from_item: false,
             }),
             "minecraft:snowball" => Self::Snowball(thrown("minecraft:snowball")),
+            "minecraft:ice_ball" => Self::IceBall(thrown("minecraft:ice_ball")),
             "minecraft:egg" => Self::Egg(thrown("minecraft:egg")),
             "minecraft:ender_pearl" => Self::EnderPearl(thrown("minecraft:ender_pearl")),
             "minecraft:experience_bottle" => {
@@ -753,6 +757,7 @@ pub fn tick(world: &mut dyn BlockWorld, players: &mut dyn PlayerPort, id: i32) {
             ProjectileKind::Arrow(_) | ProjectileKind::SpectralArrow(_) => Family::Arrow,
             ProjectileKind::Trident(_) => Family::Trident,
             ProjectileKind::Snowball(_)
+            | ProjectileKind::IceBall(_)
             | ProjectileKind::Egg(_)
             | ProjectileKind::ExperienceBottle(_) => Family::Throwable,
             ProjectileKind::EnderPearl(_) => Family::Pearl,

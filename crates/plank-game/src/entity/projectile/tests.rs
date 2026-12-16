@@ -1230,6 +1230,7 @@ fn stored(name: &str) -> Compound {
         )
         .with("DealtDamage", true),
         "minecraft:snowball" => out.with("Item", stack_tag("minecraft:snowball")),
+        "minecraft:ice_ball" => out.with("Item", stack_tag("minecraft:ice_ball")),
         "minecraft:egg" => out.with("Item", stack_tag("minecraft:brown_egg")),
         "minecraft:ender_pearl" => out.with("Item", stack_tag("minecraft:ender_pearl")),
         "minecraft:experience_bottle" => out.with("Item", stack_tag("minecraft:experience_bottle")),

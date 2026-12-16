@@ -91,6 +91,7 @@ enum Shot {
     Arrow,
     SpectralArrow,
     Snowball,
+    IceBall,
     Egg,
     ExperienceBottle,
     SplashPotion,
@@ -107,6 +108,7 @@ impl Shot {
             "minecraft:arrow" | "minecraft:tipped_arrow" => Self::Arrow,
             "minecraft:spectral_arrow" => Self::SpectralArrow,
             "minecraft:snowball" => Self::Snowball,
+            "minecraft:ice_ball" => Self::IceBall,
             "minecraft:egg" | "minecraft:blue_egg" | "minecraft:brown_egg" => Self::Egg,
             "minecraft:experience_bottle" => Self::ExperienceBottle,
             "minecraft:splash_potion" => Self::SplashPotion,
@@ -124,6 +126,7 @@ impl Shot {
             Self::Arrow => "minecraft:arrow",
             Self::SpectralArrow => "minecraft:spectral_arrow",
             Self::Snowball => "minecraft:snowball",
+            Self::IceBall => "minecraft:ice_ball",
             Self::Egg => "minecraft:egg",
             Self::ExperienceBottle => "minecraft:experience_bottle",
             Self::SplashPotion => "minecraft:splash_potion",
@@ -145,13 +148,15 @@ impl Shot {
             up: 0.0,
         };
         match self {
-            Self::Arrow | Self::SpectralArrow | Self::Snowball | Self::Egg => DispenseConfig {
-                position: default,
-                power: DEFAULT_POWER,
-                uncertainty: DEFAULT_UNCERTAINTY,
-                event: LAUNCH,
-                override_event: None,
-            },
+            Self::Arrow | Self::SpectralArrow | Self::Snowball | Self::IceBall | Self::Egg => {
+                DispenseConfig {
+                    position: default,
+                    power: DEFAULT_POWER,
+                    uncertainty: DEFAULT_UNCERTAINTY,
+                    event: LAUNCH,
+                    override_event: None,
+                }
+            }
             Self::ExperienceBottle | Self::SplashPotion | Self::LingeringPotion => DispenseConfig {
                 position: default,
                 power: DEFAULT_POWER * 1.25,
@@ -291,6 +296,7 @@ fn as_projectile(
             dispensed_arrow(arrow, single);
         }
         ProjectileKind::Snowball(thrown)
+        | ProjectileKind::IceBall(thrown)
         | ProjectileKind::Egg(thrown)
         | ProjectileKind::ExperienceBottle(thrown)
         | ProjectileKind::SplashPotion(thrown)

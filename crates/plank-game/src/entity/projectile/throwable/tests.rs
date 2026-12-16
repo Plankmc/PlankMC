@@ -19,6 +19,7 @@ use plank_types::{BlockPos, ChunkPos, Vec3};
 
 use super::super::potion::{self, box_distance_sqr, splash_duration};
 use super::super::{Projectile, ProjectileKind, get_mut};
+use super::{ice_ball_hit, thrown_amount};
 use crate::blocks::families::state::{get_bool, with_bool};
 use crate::entity::events::EntityEvent;
 use crate::entity::players::{HitKnockback, PlayerChange, PlayerHit, PlayerLiving, PlayerPort};
@@ -1029,4 +1030,47 @@ fn effectless_lingering_no_cloud() {
             .any(|e| matches!(e, EntityEvent::Spawned { .. }))
     );
     assert!(world.context_ref().entities.is_empty());
+}
+
+// =============================================================================================
+// Ice ball (26.4)
+// =============================================================================================
+
+/// Its damage is `ceil(clamp(|motion| × 1.3, 0, i32::MAX))`: 1 at speed 0.5, 2 at speed 1.
+#[test]
+fn ice_ball_damage_follows_its_speed() {
+    let mut world = MemoryWorld::new();
+    let id = throw(
+        &mut world,
+        "minecraft:ice_ball",
+        Vec3::ZERO,
+        Vec3::new(0.5, 0.0, 0.0),
+        None,
+    );
+    let target = crate::entity::EntityRef::Stored(999);
+    assert_eq!(thrown_amount(&world, id, target), 1.0);
+    world.context().entities.get_mut(id).unwrap().base.motion = Vec3::new(1.0, 0.0, 0.0);
+    assert_eq!(thrown_amount(&world, id, target), 2.0);
+    world.context().entities.get_mut(id).unwrap().base.motion = Vec3::ZERO;
+    assert_eq!(thrown_amount(&world, id, target), 0.0);
+}
+
+/// The hit broadcasts entity event 3 and discards the ball.
+#[test]
+fn ice_ball_breaks_and_discards() {
+    let mut world = MemoryWorld::new();
+    let id = throw(
+        &mut world,
+        "minecraft:ice_ball",
+        Vec3::ZERO,
+        Vec3::new(0.5, 0.0, 0.0),
+        None,
+    );
+    ice_ball_hit(&mut world, id);
+    assert!(!alive(&world, id));
+    let events = world.context().events.entities.take();
+    assert!(events.iter().any(|event| matches!(
+        event,
+        EntityEvent::EntityEvent { id: event_id, event: 3 } if *event_id == id
+    )));
 }

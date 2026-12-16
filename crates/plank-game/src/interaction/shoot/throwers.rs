@@ -56,6 +56,13 @@ impl Thrower {
                 1.5,
                 0.0,
             ),
+            "minecraft:ice_ball" => thrower(
+                "minecraft:ice_ball",
+                "minecraft:entity.ice_ball.throw",
+                SoundSource::Neutral,
+                1.5,
+                0.0,
+            ),
             "minecraft:egg" | "minecraft:blue_egg" | "minecraft:brown_egg" => thrower(
                 "minecraft:egg",
                 "minecraft:entity.egg.throw",
@@ -123,6 +130,7 @@ pub(super) fn throw(
     )?;
     match kind_mut(&mut entity)? {
         ProjectileKind::Snowball(thrown)
+        | ProjectileKind::IceBall(thrown)
         | ProjectileKind::Egg(thrown)
         | ProjectileKind::EnderPearl(thrown)
         | ProjectileKind::ExperienceBottle(thrown)
