@@ -717,6 +717,9 @@ mod tests {
                     actual, expected,
                     "{label} step {step} hint {candidate:?} plus_one {plus_one}"
                 );
+                if plus_one {
+                    candidate = Some(actual);
+                }
             }
             // Every leaf must also be a valid hint, not only the previous result.
             for hint in [None, Some(order[step % order.len()])] {
@@ -727,7 +730,6 @@ mod tests {
                     "{label} step {step} hint {hint:?}"
                 );
             }
-            candidate = Some(actual);
         }
     }
 
