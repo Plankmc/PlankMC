@@ -1,0 +1,135 @@
+//! 26.4's biomes step: one biome per block from the 4×4×4 noise biomes.
+//!
+//! 26.3 stores the noise biomes and zooms when a block's biome is asked for; 26.4 runs the zoom
+//! once per chunk (`ChunkStatusTasks.upscaleBiomes`, `CachedChunkBiomeResolver`) and stores the
+//! result. Nothing of 26.3 uses this module, and generation itself still zooms on demand.
+
+use std::ops::Range;
+
+use plank_game::environment::biome_zoom::{cell_fiddles, hashed_seed};
+use plank_types::ChunkPos;
+use plank_world::ContainerKind;
+
+/// Quart cells of the chunk along x and z, with one cell of margin on each side.
+const SIDE: usize = 6;
+
+/// The noise biomes and corner jitters of a chunk and its margin of one cell.
+struct Cells {
+    biomes: Vec<u32>,
+    fiddles: Vec<[f64; 3]>,
+    height: usize,
+}
+
+impl Cells {
+    fn index(&self, x: usize, y: usize, z: usize) -> usize {
+        (x * SIDE + z) * self.height + y
+    }
+}
+
+/// The biome of every block of `chunk`, for each section of `sections` from the lowest up: 4096
+/// ids per section in the container's index order (Y, then Z, then X).
+///
+/// `noise_biome` gives the noise biome at quart coordinates (a block's, divided by four). It is
+/// asked for the chunk and for one cell around it, so it must answer for the eight neighbours.
+/// Vanilla drops the noise biomes of a chunk before its features: a neighbour that no longer has
+/// them answers with its block biome at the cell's lowest corner (the coordinates times four).
+///
+/// `sections` is the chunk's whole range of section coordinates: a height outside it reads the
+/// lowest or highest cell, so a part of the range would give other values at its ends. `seed` is
+/// the world seed, not its hash.
+pub fn upscale_biomes(
+    noise_biome: impl Fn(i32, i32, i32) -> u32,
+    seed: i64,
+    chunk: ChunkPos,
+    sections: Range<i32>,
+) -> Vec<Vec<u32>> {
+    let count = usize::try_from(sections.end - sections.start).unwrap_or(0);
+    if count == 0 {
+        return Vec::new();
+    }
+    let zoom_seed = hashed_seed(seed);
+    let (low, high) = (sections.start * 4, sections.end * 4 - 1);
+    let height = count * 4 + 2;
+    let mut cells = Cells {
+        biomes: Vec::with_capacity(SIDE * SIDE * height),
+        fiddles: Vec::with_capacity(SIDE * SIDE * height),
+        height,
+    };
+    for x in chunk.x * 4 - 1..chunk.x * 4 + 5 {
+        for z in chunk.z * 4 - 1..chunk.z * 4 + 5 {
+            for y in low - 1..=high + 1 {
+                // The margin below and above repeats the end cell, with its own jitter.
+                cells.biomes.push(noise_biome(x, y.clamp(low, high), z));
+                cells.fiddles.push(cell_fiddles(zoom_seed, (x, y, z)));
+            }
+        }
+    }
+    (0..count)
+        .map(|section| upscale_section(&cells, section * 4))
+        .collect()
+}
+
+/// One section; `bottom` is the cell row below it in `cells`.
+fn upscale_section(cells: &Cells, bottom: usize) -> Vec<u32> {
+    let mut blocks = vec![0; 4096];
+    // The blocks between eight cell centres share their corners; the outer groups are cut off
+    // at the section's faces.
+    let group = |cell: usize| (cell * 4).saturating_sub(2)..(cell * 4 + 2).min(16);
+    for cell_x in 0..5 {
+        for cell_z in 0..5 {
+            for cell_y in 0..5 {
+                let corners: [usize; 8] = std::array::from_fn(|corner| {
+                    cells.index(
+                        cell_x + (corner >> 2),
+                        bottom + cell_y + ((corner >> 1) & 1),
+                        cell_z + (corner & 1),
+                    )
+                });
+                let first = cells.biomes[corners[0]];
+                let uniform = corners.iter().all(|&at| cells.biomes[at] == first);
+                for x in group(cell_x) {
+                    for z in group(cell_z) {
+                        for y in group(cell_y) {
+                            let biome = if uniform {
+                                first
+                            } else {
+                                cells.biomes[corners[nearest(cells, &corners, [x, y, z])]]
+                            };
+                            blocks[ContainerKind::BlockStates.index(x, y, z)] = biome;
+                        }
+                    }
+                }
+            }
+        }
+    }
+    blocks
+}
+
+/// The corner nearest to a block given by its coordinates in the section: the first minimum in
+/// the order x, y, z. The squares are added x, y, z as the 26.4 resolver does; the on-demand zoom
+/// adds them z, y, x, which can decide an exact tie the other way.
+fn nearest(cells: &Cells, corners: &[usize; 8], block: [usize; 3]) -> usize {
+    const QUARTERS: [f64; 4] = [0.0, 0.25, 0.5, 0.75];
+    let [x, y, z] = block.map(|at| QUARTERS[(at + 2) & 3]);
+    let square = |value: f64| value * value;
+    let mut best = 0;
+    let mut best_distance = f64::INFINITY;
+    for (corner, &at) in corners.iter().enumerate() {
+        let side = |bit: usize, offset: f64| {
+            if corner & bit == 0 {
+                offset
+            } else {
+                offset - 1.0
+            }
+        };
+        let [jitter_x, jitter_y, jitter_z] = cells.fiddles[at];
+        let distance = square(side(4, x) + jitter_x)
+            + square(side(2, y) + jitter_y)
+            + square(side(1, z) + jitter_z);
+        if best_distance > distance {
+            best = corner;
+            best_distance = distance;
+        }
+    }
+    best
+}

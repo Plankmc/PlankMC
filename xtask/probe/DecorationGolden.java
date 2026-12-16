@@ -479,6 +479,46 @@ public final class DecorationGolden {
     }
 
     /**
+     * upscale:<chunk x>:<chunk z>:<range>:<count>: the block biomes of the first <count> chunks of
+     * the square whose lowest and highest sections, and the blocks on the chunk's side faces in
+     * both, hold several biomes. One line: the numbers of biomes in the lowest section, in the
+     * highest and in the fullest one, then the hash of each section's 4096 names (Y, Z, X).
+     */
+    void upscaleCases(String arg) {
+        String[] parts = arg.split(":");
+        int found = 0, range = Integer.parseInt(parts[3]);
+        for (int i = 0; i < range * range && found < Integer.parseInt(parts[4]); i++) {
+            int cx = Integer.parseInt(parts[1]) + i % range, cz = Integer.parseInt(parts[2]) + i / range;
+            biomes(cx, cz);
+            var sections = holder(cx, cz).chunk.getSections();
+            StringBuilder hashes = new StringBuilder();
+            int[] inside = new int[sections.length];
+            boolean edges = true;
+            int most = 0;
+            for (int s = 0; s < sections.length; s++) {
+                var all = new TreeSet<String>();
+                var faces = new TreeSet<String>();
+                long hash = 0xcbf29ce484222325L;
+                for (int at = 0; at < 4096; at++) {
+                    int x = at & 15, y = at >> 8, z = at >> 4 & 15;
+                    String name = sections[s].getBiome(x, y, z).unwrapKey().orElseThrow().identifier().toString();
+                    hash = text(hash, name);
+                    all.add(name);
+                    if (x == 0 || x == 15 || z == 0 || z == 15) faces.add(name);
+                }
+                inside[s] = all.size();
+                most = Math.max(most, all.size());
+                if ((s == 0 || s == sections.length - 1) && faces.size() < 2) edges = false;
+                hashes.append(' ').append(hash);
+            }
+            if (!edges || most < 3) continue;
+            found++;
+            out.println("XU " + level.getSeed() + " " + cx + " " + cz + " " + inside[0] + " " + inside[sections.length - 1] + " " + most + hashes);
+        }
+        holders.clear();
+    }
+
+    /**
      * ore:<feature>:<fill>:<seed>:<holes>: one ore at (-1, 0, -1) in a filled region, the twin of
      * run_ore in crates/plank-worldgen/tests/feature.rs. With holes=1 every block with
      * (x + 2y + 3z) mod 13 = 0 is air, so some of the rock touches air and some does not.
@@ -711,6 +751,10 @@ public final class DecorationGolden {
                     out.println("FAIL " + arg + " " + error);
                     error.printStackTrace(out);
                 }
+                continue;
+            }
+            if (arg.startsWith("upscale:")) {
+                golden.upscaleCases(arg);
                 continue;
             }
             if (arg.startsWith("biome:")) {

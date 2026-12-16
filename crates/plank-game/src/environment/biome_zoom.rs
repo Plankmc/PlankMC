@@ -71,7 +71,7 @@ fn fiddle(rval: i64) -> f64 {
 
 /// The three fiddles (`getFiddle`) of cell (`x`, `y`, `z`): how far its corner is jittered on
 /// each axis, from the cell's linear congruential hash of the seed.
-fn cell_fiddles(seed: i64, (x, y, z): (i32, i32, i32)) -> [f64; 3] {
+pub fn cell_fiddles(seed: i64, (x, y, z): (i32, i32, i32)) -> [f64; 3] {
     let (x, y, z) = (i64::from(x), i64::from(y), i64::from(z));
     let mut rval = lcg(seed, x);
     rval = lcg(rval, y);
