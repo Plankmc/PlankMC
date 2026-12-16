@@ -169,7 +169,23 @@ fn main() {
             filter,
         );
         if sections {
-            // The section hashes are the whole output in this mode.
+            if let Some(proto) = chunks.get(&center) {
+                for (index, section) in proto.chunk.sections().iter().enumerate() {
+                    let section_y = proto.chunk.min_section_y() + i32::try_from(index).unwrap_or(0);
+                    let mut line = format!("RD {} {} {section_y}", center.x, center.z);
+                    for ly in 0..16 {
+                        let mut hash = 0xcbf2_9ce4_8422_2325u64;
+                        for lz in 0..16 {
+                            for lx in 0..16 {
+                                hash = mix(hash, i32::from(section.block(lx, ly, lz)));
+                            }
+                        }
+                        line.push(' ');
+                        line.push_str(&hash.cast_signed().to_string());
+                    }
+                    println!("{line}");
+                }
+            }
         } else if agg {
             let mut totals: std::collections::BTreeMap<&str, (u64, u64)> =
                 std::collections::BTreeMap::new();

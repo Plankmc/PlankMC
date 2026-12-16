@@ -128,6 +128,24 @@ public final class DecorationGolden {
         return (hash ^ value) * P;
     }
 
+    static void sectionHashes(String prefix, ChunkAccess chunk) {
+        ChunkPos pos = chunk.getPos();
+        for (int section = 0; section < chunk.getSectionsCount(); section++) {
+            var states = chunk.getSection(section).getStates();
+            StringBuilder line = new StringBuilder(prefix + " " + pos.x() + " " + pos.z() + " " + (chunk.getMinSectionY() + section));
+            for (int ly = 0; ly < 16; ly++) {
+                long hash = 0xcbf29ce484222325L;
+                for (int lz = 0; lz < 16; lz++) {
+                    for (int lx = 0; lx < 16; lx++) {
+                        hash = mix(hash, Block.BLOCK_STATE_REGISTRY.getId(states.get(lx, ly, lz)));
+                    }
+                }
+                line.append(' ').append(hash);
+            }
+            out.println(line);
+        }
+    }
+
     /** -Ddim=overworld (default) | the_nether | the_end, with or without the minecraft: prefix. */
     static ServerLevel levelFor(MinecraftServer server) {
         String dim = System.getProperty("dim", "overworld").replace("minecraft:", "");
@@ -357,30 +375,14 @@ public final class DecorationGolden {
                     + " " + heightHash(chunk, Heightmap.Types.WORLD_SURFACE_WG));
             }
         }
-        if (Boolean.getBoolean("section_hash")) {
-            ProtoChunk centerChunk = holder(cx, cz).chunk;
-            for (int section = 0; section < centerChunk.getSectionsCount(); section++) {
-                var states = centerChunk.getSection(section).getStates();
-                StringBuilder line = new StringBuilder("RS " + cx + " " + cz + " " + (centerChunk.getMinSectionY() + section));
-                BlockPos.MutableBlockPos cursor = new BlockPos.MutableBlockPos();
-                for (int ly = 0; ly < 16; ly++) {
-                    long hash = 0xcbf29ce484222325L;
-                    for (int lz = 0; lz < 16; lz++) {
-                        for (int lx = 0; lx < 16; lx++) {
-                            hash = mix(hash, Block.BLOCK_STATE_REGISTRY.getId(states.get(lx, ly, lz)));
-                        }
-                    }
-                    line.append(' ').append(hash);
-                }
-                out.println(line);
-            }
-        }
+        if (Boolean.getBoolean("section_hash")) sectionHashes("RS", holder(cx, cz).chunk);
         for (int dz = -1; dz <= 1; dz++) {
             for (int dx = -1; dx <= 1; dx++) {
                 decorate(index, cx + dx, cz + dz);
             }
         }
         ProtoChunk center = holder(cx, cz).chunk;
+        if (Boolean.getBoolean("section_hash")) sectionHashes("RD", center);
         StringBuilder heights = new StringBuilder();
         for (Heightmap.Types type : new Heightmap.Types[] {
             Heightmap.Types.WORLD_SURFACE_WG, Heightmap.Types.WORLD_SURFACE, Heightmap.Types.OCEAN_FLOOR_WG,
