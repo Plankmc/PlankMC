@@ -2434,6 +2434,37 @@ fn ensure_26_3_inputs(world: &Path) -> Vec<&'static str> {
     patched
 }
 
+/// Removes the 5125 default sound fields from every equippable and consumable component,
+/// counting them.
+fn strip_component_sounds(tag: &mut plank_nbt::Tag, stripped: &mut usize) {
+    match tag {
+        plank_nbt::Tag::Compound(compound) => {
+            if let Some(components) = compound.compound_mut("components") {
+                if let Some(equippable) = components.compound_mut("minecraft:equippable") {
+                    *stripped += usize::from(equippable.remove("equip_sound").is_some());
+                    *stripped += usize::from(equippable.remove("shearing_sound").is_some());
+                }
+                if let Some(consumable) = components.compound_mut("minecraft:consumable") {
+                    *stripped += usize::from(consumable.remove("sound").is_some());
+                }
+            }
+            let keys: Vec<String> = compound.iter().map(|(key, _)| key.to_owned()).collect();
+            for key in keys {
+                if let Some(mut value) = compound.remove(&key) {
+                    strip_component_sounds(&mut value, stripped);
+                    compound.insert(key, value);
+                }
+            }
+        }
+        plank_nbt::Tag::List(items) => {
+            for item in items {
+                strip_component_sounds(item, stripped);
+            }
+        }
+        _ => {}
+    }
+}
+
 /// Removes the default sound fields from every equippable and consumable component in the
 /// world (region records and player files): the 26.3 codec fills them on save, and the 5125
 /// fix's input is a component without them. Returns how many components were stripped.
