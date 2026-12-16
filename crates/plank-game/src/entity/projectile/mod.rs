@@ -430,6 +430,22 @@ impl Projectile {
     }
 }
 
+/// `Entity.getWeaponItem` of a stored entity in 26.4: a `ThrowableBallProjectile` (the
+/// snowball and the ice ball) returns its item; every other entity has none. Empty in 26.3,
+/// where the ball projectiles inherit `Entity`'s null.
+pub fn weapon_of(entity: &Entity) -> ItemStack {
+    if plank_data::game_data::current() != plank_data::GameVersion::V26_4 {
+        return ItemStack::EMPTY;
+    }
+    let EntityKind::Projectile(projectile) = &entity.kind else {
+        return ItemStack::EMPTY;
+    };
+    match &projectile.kind {
+        ProjectileKind::Snowball(item) | ProjectileKind::IceBall(item) => item.stack.clone(),
+        _ => ItemStack::EMPTY,
+    }
+}
+
 /// The projectile of record `id`, if it is one.
 pub fn get(world: &dyn BlockWorld, id: i32) -> Option<&Projectile> {
     match &world.context_ref().entities.get(id)?.kind {
@@ -676,6 +692,28 @@ pub fn may_break(
         return false;
     }
     let owner = owner(world, players, id);
+    let predicate_matches = projectile
+        .common
+        .can_break
+        .as_ref()
+        .and_then(|tag| AdventurePredicate::decode(&NbtOps, tag).ok())
+        .is_some_and(|predicate| adventure_matches(&predicate, world, pos));
+    if plank_data::game_data::current() == plank_data::GameVersion::V26_4 {
+        // `ownerCanBreakBlock`: the stored predicate first, then the owner's rule (a mob
+        // obeys `mob_griefing`).
+        if predicate_matches {
+            return true;
+        }
+        return match owner {
+            None => default_game_mode != GameMode::Adventure,
+            Some(EntityRef::Player(player)) => world
+                .players()
+                .iter()
+                .find(|facts| facts.entity_id == player)
+                .is_none_or(|facts| facts.game_mode != GameMode::Adventure),
+            Some(EntityRef::Stored(_)) => world.context_ref().rules.mob_griefing,
+        };
+    }
     let checks_predicate = match owner {
         None => default_game_mode == GameMode::Adventure,
         Some(EntityRef::Player(player)) => world
@@ -688,12 +726,7 @@ pub fn may_break(
     if !checks_predicate {
         return true;
     }
-    projectile
-        .common
-        .can_break
-        .as_ref()
-        .and_then(|tag| AdventurePredicate::decode(&NbtOps, tag).ok())
-        .is_some_and(|predicate| adventure_matches(&predicate, world, pos))
+    predicate_matches
 }
 
 /// A block's `onProjectileHit` for a projectile of the entity phase. Paper sends what the

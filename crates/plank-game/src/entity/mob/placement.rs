@@ -363,7 +363,7 @@ const fn ignores_light(reason: SpawnReason) -> bool {
 /// `Monster.checkColdVariantSpawnRules`: the monster rule, then (not for a spawner) true in a
 /// `#spawns_cold_variants_underground` biome or under the open sky counted above any powder
 /// snow.
-fn cold_variant_rule(
+pub(crate) fn cold_variant_rule(
     world: &dyn BlockWorld,
     type_id: i32,
     reason: SpawnReason,

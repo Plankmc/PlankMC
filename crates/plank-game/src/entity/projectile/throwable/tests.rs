@@ -269,10 +269,35 @@ fn snowball_egg_event_3_then_remove() {
     );
     assert!(matches!(hit.knockback, HitKnockback::Direction { .. }));
     assert_eq!(port.inner.get(5).unwrap().state.health, 20.0);
+    assert_eq!(
+        port.inner.get(5).unwrap().motion,
+        Vec3::ZERO,
+        "26.3 refuses the zero-damage hit"
+    );
     assert!(matches!(
         events[0],
         EntityEvent::EntityEvent { event: 3, .. }
     ));
+
+    // 26.4: the snowball is a ThrowableBallProjectile whose weapon is its item, so the
+    // zero-damage hit passes Player.hurtServer and knocks the victim back (no damage).
+    plank_data::game_data::with_version(plank_data::GameVersion::V26_4, || {
+        let mut world = new_world();
+        add_player(&mut world, 5, v(0.5, 64.0, 0.5));
+        add_player(&mut world, 6, v(0.5, 64.0, 20.5));
+        let id = throw(
+            &mut world,
+            "minecraft:snowball",
+            v(0.5, 65.0, 3.5),
+            v(0.0, 0.0, -1.0),
+            Some(6),
+        );
+        let mut port = recording(&world);
+        let _ = run_until_gone(&mut world, &mut port, id, 10);
+        let victim = port.inner.get(5).unwrap();
+        assert_ne!(victim.motion, Vec3::ZERO, "the knockback ran");
+        assert_eq!(victim.state.health, 20.0, "still no damage");
+    });
 }
 
 /// B20 (Paper): an egg's hit draws `nextInt(8)` and always `nextInt(32)` from the entity

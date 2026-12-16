@@ -727,3 +727,60 @@ fn m11e_tr_satisfied_by_and_take() {
     let emeralds = ItemStack::of(item("minecraft:emerald"), 2);
     assert!(!offer.satisfied_by(&emeralds, &ItemStack::EMPTY));
 }
+
+/// MV-B2: the 26.4 trade registrations (cake one emerald, iron sword three uses, the
+/// wandering trader's icicle and ice crystal) are patched on top of the 26.3 data; 26.3
+/// keeps the embedded values.
+#[test]
+fn mv_b2_trades_26_4() {
+    use plank_data::{GameVersion, game_data};
+
+    use super::int_provider::ContextIntProvider;
+
+    let check = |version: GameVersion, patched: bool| {
+        game_data::with_version(version, || {
+            let data = trade_data();
+            let cake = data.trade("minecraft:farmer/4/emerald_cake").unwrap();
+            let sword = data
+                .trade("minecraft:weaponsmith/1/emerald_enchanted_iron_sword")
+                .unwrap();
+            assert_eq!(
+                cake.wants.count,
+                ContextIntProvider::exactly(if patched { 1 } else { 3 })
+            );
+            assert_eq!(
+                sword.max_uses,
+                ContextIntProvider::exactly(if patched { 3 } else { 12 })
+            );
+            assert_eq!(
+                data.trade("minecraft:wandering_trader/emerald_icicle")
+                    .is_some(),
+                patched
+            );
+            assert_eq!(
+                data.trade("minecraft:wandering_trader/emerald_ice_crystal")
+                    .is_some(),
+                patched
+            );
+            let tag = data.tag_contents("minecraft:wandering_trader/common");
+            if patched {
+                let icicle = tag
+                    .iter()
+                    .position(|entry| *entry == "minecraft:wandering_trader/emerald_icicle")
+                    .unwrap();
+                assert_eq!(
+                    tag[icicle - 1],
+                    "minecraft:wandering_trader/emerald_sulfur_spike"
+                );
+                assert_eq!(
+                    tag.last(),
+                    Some(&"minecraft:wandering_trader/emerald_ice_crystal")
+                );
+            } else {
+                assert!(!tag.contains(&"minecraft:wandering_trader/emerald_icicle"));
+            }
+        });
+    };
+    check(GameVersion::V26_3, false);
+    check(GameVersion::V26_4, true);
+}

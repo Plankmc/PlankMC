@@ -812,6 +812,43 @@ fn may_break_tag_rule_can_break() {
     assert!(!may_break(&world, &players, arrow, survival, stone));
 }
 
+/// MV-B2: 26.4's `ownerCanBreakBlock` checks the stored predicate first, then the owner's
+/// rule: a mob obeys `mob_griefing`, where 26.3 always required the predicate of a mob.
+#[test]
+fn mv_b2_may_break_owner_rule_in_26_4() {
+    use plank_data::{GameVersion, game_data};
+
+    let mut world = world();
+    let stone = BlockPos::new(0, 64, 0);
+    world.put(stone, default_state("minecraft:stone").unwrap());
+    let arrow = projectile(&mut world, "minecraft:arrow", v(0.5, 70.0, 0.5), Vec3::ZERO);
+    let mob = world.add_mob("minecraft:cow", v(0.5, 64.0, 0.5));
+    let mob_uuid = world.context_ref().entities.get(mob).unwrap().base.uuid;
+    set_owner(&mut world, arrow, Some(mob_uuid));
+    let players = players(&world);
+    let survival = GameMode::Survival;
+    // 26.3: a mob owner always needs the predicate.
+    assert!(!may_break(&world, &players, arrow, survival, stone));
+    game_data::with_version(GameVersion::V26_4, || {
+        assert!(
+            may_break(&world, &players, arrow, survival, stone),
+            "griefing on"
+        );
+        world.context().rules.mob_griefing = false;
+        assert!(
+            !may_break(&world, &players, arrow, survival, stone),
+            "griefing off"
+        );
+        // The predicate wins over the rule.
+        get_mut(&mut world, arrow).unwrap().common.can_break =
+            Some(Tag::Compound(Compound::new().with(
+                "blocks",
+                Tag::List(vec![Tag::String("minecraft:stone".to_owned())]),
+            )));
+        assert!(may_break(&world, &players, arrow, survival, stone));
+    });
+}
+
 // =============================================================================================
 // B3, B12: hits
 // =============================================================================================

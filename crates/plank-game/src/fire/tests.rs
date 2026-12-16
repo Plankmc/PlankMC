@@ -652,6 +652,12 @@ fn soul_fire_base() {
     assert!(!place::spawns_destroy_particles(soul_fire_default()));
     assert!(!place::spawns_destroy_particles(fire_age(3)));
     assert!(place::spawns_destroy_particles(s("stone")));
+    // 26.4 removed the override: fire sends the normal destroy event.
+    plank_data::game_data::with_version(plank_data::GameVersion::V26_4, || {
+        assert!(place::spawns_destroy_particles(soul_fire_default()));
+        assert!(place::spawns_destroy_particles(fire_age(3)));
+        assert!(place::spawns_destroy_particles(s("stone")));
+    });
 }
 
 #[test]
@@ -1256,6 +1262,15 @@ fn breaking_fire_1009() {
             }]
         );
     }
+    // 26.4 dropped the override: breaking fire sends no 1009.
+    plank_data::game_data::with_version(plank_data::GameVersion::V26_4, || {
+        let mut world = fire_world();
+        world.put(F, fire_age(5));
+        world
+            .behaviour()
+            .player_will_destroy(&mut world, fire_age(5), F, 7);
+        assert!(world.context_ref().events.events().is_empty());
+    });
     // Other blocks: no 1009.
     let mut world = fire_world();
     world.put(F, s("stone"));
@@ -1361,4 +1376,100 @@ fn portal_random_tick_spawns_zombified_piglin() {
         portal::random_tick(&mut world, portal_default(), pos, &mut random);
         assert_eq!(piglins(&world), 0, "case {change}");
     }
+}
+
+/// MV-B2: 26.4 places fire before its flint and steel sound (after the game event), while
+/// lighting a campfire or candle still plays it first; 26.3 always plays first.
+///
+/// The three records live in three separate outboxes (`changed`, the game events and
+/// `events`), so `MemoryWorld` cannot record their interleaving; the test pins the branch
+/// decision and, through the shared level random, that the pitch is still the first draw of
+/// the use in every mode, with the block, the game event and the sound all happening.
+#[test]
+fn mv_b2_flint_sound_order_in_26_4() {
+    use plank_data::{GameVersion, game_data};
+
+    let run = |lights: bool| {
+        let mut world = fire_world();
+        let clicked = if lights {
+            with_bool(s("campfire"), "lit", false)
+        } else {
+            s("stone")
+        };
+        world.put(F, clicked);
+        world.listen(F, 8);
+        world.context().random = LegacyRandom::new(1);
+        let mut stack = item_stack("flint_and_steel", 1);
+        let outcome = use_on(&mut world, &survival(), &mut stack, top(F)).unwrap();
+        assert_eq!(
+            outcome.result,
+            InteractionResult::Success(SwingSource::Client)
+        );
+        let pitch = LegacyRandom::new(1).next_float() * 0.4 + 0.8;
+        let played = sounds(&world);
+        assert_eq!(played.len(), 1, "one sound");
+        assert!((played[0].2 - pitch).abs() < 1e-9, "the first draw");
+        assert!(!world.changed().is_empty(), "the block was written");
+        assert!(!world.game_events().is_empty(), "the game event was posted");
+    };
+    run(false);
+    run(true);
+    assert!(starter::sound_before_block(false), "26.3 fire");
+    assert!(starter::sound_before_block(true), "26.3 campfire");
+    game_data::with_version(GameVersion::V26_4, || {
+        run(false);
+        run(true);
+        assert!(!starter::sound_before_block(false), "26.4 fire");
+        assert!(starter::sound_before_block(true), "26.4 campfire");
+    });
+}
+
+/// MV-B2: 26.4 plays the flint and steel sound with the player's sound source; 26.3 always
+/// uses blocks.
+#[test]
+fn mv_b2_flint_and_steel_sound_source_in_26_4() {
+    use plank_data::{GameVersion, game_data};
+
+    fn source(world: &MemoryWorld) -> Option<crate::world::events::SoundSource> {
+        world
+            .context_ref()
+            .events
+            .events()
+            .iter()
+            .find_map(|event| match *event {
+                WorldEvent::Sound { source, .. } => Some(source),
+                _ => None,
+            })
+    }
+
+    let mut world = fire_world();
+    world.put(F, s("stone"));
+    let mut stack = item_stack("flint_and_steel", 1);
+    dispatch(&mut world, &survival(), &mut stack, top(F));
+    assert_eq!(
+        source(&world),
+        Some(crate::world::events::SoundSource::Blocks)
+    );
+    assert_eq!(
+        sounds(&world)[0].3,
+        Some(7),
+        "26.3 excludes the user, whose client plays it"
+    );
+    game_data::with_version(GameVersion::V26_4, || {
+        let mut world = fire_world();
+        world.put(F, s("stone"));
+        let mut stack = item_stack("flint_and_steel", 1);
+        dispatch(&mut world, &survival(), &mut stack, top(F));
+        assert_eq!(
+            source(&world),
+            Some(crate::world::events::SoundSource::Players)
+        );
+        assert_eq!(sounds(&world)[0].3, None, "26.4 plays it for the user too");
+        // Lighting an unlit campfire goes through the same call.
+        let mut world = fire_world();
+        world.put(F, with_bool(s("campfire"), "lit", false));
+        let mut stack = item_stack("flint_and_steel", 1);
+        use_on(&mut world, &survival(), &mut stack, top(F)).unwrap();
+        assert_eq!(sounds(&world)[0].3, None);
+    });
 }

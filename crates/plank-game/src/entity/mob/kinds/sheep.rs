@@ -25,11 +25,13 @@
 //! server swing; the shears' durability is the caller's (`hurtAndBreak(1)`). Shears on a sheep
 //! that is not ready consume the action without effect.
 //!
-//! **Dyeing** ([`dye`], `DyeItem.interactLivingEntity`, after the breeding core passed): a dye
-//! of another colour on a live, unsheared sheep plays `item.dye.use` at the sheep for everyone
-//! but the player, then asks Paper's `entity.sheep_dye_wool` hook (a cancel passes; a change
-//! picks the colour), and the colour changes. The answer is a client swing; the caller uses up
-//! one dye.
+//! **Dyeing** ([`dye`]): a dye of another colour on a live, unsheared sheep plays
+//! `item.dye.use` at the sheep for everyone but the player, then asks Paper's
+//! `entity.sheep_dye_wool` hook (a cancel passes; a change picks the colour), and the colour
+//! changes. The answer is a client swing; the caller uses up one dye. In 26.3 the `DyeItem`
+//! hook runs it after the mob's own interaction (the breeding core) passed; in 26.4 it is
+//! `Sheep.mobInteract`'s branch before `super.mobInteract`, it reads `#sheep_wool_dyes`, and
+//! it answers CONSUME for a sheep that already has the colour.
 //!
 //! **Lambs** ([`mixed_color`]): the colour the two parents' dyes craft into (a 2×1 crafting
 //! grid), else either parent's by `L.nextBoolean()`.
@@ -149,12 +151,15 @@ pub fn ready_for_shearing(cx: &MobCtx<'_>) -> bool {
 }
 
 /// `mobInteract`'s species part: shearing (see the module documentation); `Pass` hands over to
-/// the breeding core.
+/// the breeding core. In 26.4 the dye branch lives here too, before the breeding path.
 pub fn interact(cx: &mut MobCtx<'_>, player: i32, hand: Hand) -> InteractionResult {
     let Some(item) = hand_item(cx, player, hand) else {
         return InteractionResult::Pass;
     };
     if item.name() != "minecraft:shears" {
+        if plank_data::game_data::current() == plank_data::GameVersion::V26_4 {
+            return dye(cx, player, hand);
+        }
         return InteractionResult::Pass;
     }
     if !ready_for_shearing(cx) {
@@ -294,11 +299,17 @@ pub(super) fn spawn_with_offset(cx: &mut MobCtx<'_>, stack: ItemStack, dy: f64) 
     Some(id)
 }
 
-/// `DyeItem.interactLivingEntity` on a sheep (see the module documentation).
+/// `DyeItem.interactLivingEntity` on a sheep in 26.3, `Sheep.mobInteract`'s dye branch in
+/// 26.4 (see the module documentation).
 pub fn dye(cx: &mut MobCtx<'_>, player: i32, hand: Hand) -> InteractionResult {
     let Some(item) = hand_item(cx, player, hand) else {
         return InteractionResult::Pass;
     };
+    let is_26_4 = plank_data::game_data::current() == plank_data::GameVersion::V26_4;
+    // 26.4 reads the item tag; 26.3 the `DyeItem` class, whose items are these same dyes.
+    if is_26_4 && !item_tagged(item, "minecraft:sheep_wool_dyes") {
+        return InteractionResult::Pass;
+    }
     let Some(color) = dye_of(item) else {
         return InteractionResult::Pass;
     };
@@ -306,8 +317,17 @@ pub fn dye(cx: &mut MobCtx<'_>, player: i32, hand: Hand) -> InteractionResult {
         return InteractionResult::Pass;
     };
     let alive = cx.entity().is_some_and(|e| e.base.is_alive()) && cx.mob().living.health > 0.0;
-    if !alive || current.sheared || current.color == color {
+    if !alive || current.sheared {
         return InteractionResult::Pass;
+    }
+    if current.color == color {
+        // The 26.4 branch answers CONSUME for a sheep that already has the colour; the
+        // 26.3 item hook answers PASS.
+        return if is_26_4 {
+            InteractionResult::Consume
+        } else {
+            InteractionResult::Pass
+        };
     }
     if let Some(sound) = sound_id("minecraft:item.dye.use") {
         let pos = cx.base().pos;

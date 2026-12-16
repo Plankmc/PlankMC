@@ -46,8 +46,13 @@ impl SculkBehaviour for SculkBlockBehaviour {
             let xp_per_growth = spreader.growth_spawn_cost;
             if random.next_int_bounded(xp_per_growth) < charge {
                 let growth_pos = relative(charge_pos, Direction::Up);
-                let growth_state =
-                    random_growth_state(world, growth_pos, random, spreader.is_world_generation);
+                let growth_state = random_growth_state(
+                    world,
+                    growth_pos,
+                    random,
+                    spreader.is_world_generation,
+                    spreader.can_place_shriekers,
+                );
                 world.set_block_default(growth_pos, growth_state, UpdateFlags::ALL);
                 play_place_sound(world, growth_state, charge_pos);
             }
@@ -102,8 +107,18 @@ fn random_growth_state(
     pos: BlockPos,
     random: &mut LegacyRandom,
     is_world_gen: bool,
+    can_place_shriekers: bool,
 ) -> u16 {
-    let mut growth = if random.next_int_bounded(SHRIEKER_PLACEMENT_RATE) == 0 {
+    // 26.4 short-circuits the roll when shriekers are off (the world-generation spreader),
+    // so that draw disappears; 26.3 always draws.
+    let shrieker_roll = if can_place_shriekers
+        || plank_data::game_data::current() != plank_data::GameVersion::V26_4
+    {
+        random.next_int_bounded(SHRIEKER_PLACEMENT_RATE) == 0
+    } else {
+        false
+    };
+    let mut growth = if shrieker_roll {
         let shrieker = state::default_of(SCULK_SHRIEKER).unwrap_or(0);
         state::with_bool(shrieker, "can_summon", is_world_gen)
     } else {
@@ -175,7 +190,7 @@ mod tests {
         let mut random = LegacyRandom::new(0);
         let mut shriekers = 0;
         for _ in 0..110 {
-            let growth = random_growth_state(&world, p(0, 1, 0), &mut random, false);
+            let growth = random_growth_state(&world, p(0, 1, 0), &mut random, false, true);
             if state::name(growth) == SCULK_SHRIEKER {
                 shriekers += 1;
                 assert!(!state::get_bool(growth, "can_summon"));
@@ -184,7 +199,7 @@ mod tests {
         assert!(shriekers > 0);
         // A fluid above waterlogs the growth.
         world.put(p(0, 1, 0), s("water"));
-        let growth = random_growth_state(&world, p(0, 1, 0), &mut random, false);
+        let growth = random_growth_state(&world, p(0, 1, 0), &mut random, false, true);
         assert!(state::get_bool(growth, "waterlogged"));
         // World generation lets a shrieker summon.
         let shrieker = state::with_bool(
@@ -193,6 +208,60 @@ mod tests {
             true,
         );
         assert!(state::get_bool(shrieker, "can_summon"));
+    }
+
+    /// MV-B2: the 26.4 world-generation spreader places no shriekers and draws no roll for
+    /// them; 26.3 still draws it, and the catalyst's spreader still places them in 26.4.
+    #[test]
+    fn mv_b2_worldgen_spreader_places_no_shriekers_in_26_4() {
+        use plank_data::{GameVersion, game_data};
+
+        let world = MemoryWorld::new();
+        let mut random = LegacyRandom::new(0);
+        let before = random.clone();
+        let mut shriekers = 0;
+        for _ in 0..110 {
+            if state::name(random_growth_state(
+                &world,
+                p(0, 1, 0),
+                &mut random,
+                true,
+                false,
+            )) == SCULK_SHRIEKER
+            {
+                shriekers += 1;
+            }
+        }
+        assert!(shriekers > 0, "26.3 draws the roll for world generation");
+        assert_ne!(random, before);
+
+        game_data::with_version(GameVersion::V26_4, || {
+            let mut random = LegacyRandom::new(0);
+            let before = random.clone();
+            for _ in 0..110 {
+                let growth = random_growth_state(&world, p(0, 1, 0), &mut random, true, false);
+                assert_eq!(state::name(growth), SCULK_SENSOR);
+            }
+            assert_eq!(random, before, "26.4 draws no shrieker roll");
+            let mut random = LegacyRandom::new(0);
+            let mut shriekers = 0;
+            for _ in 0..110 {
+                if state::name(random_growth_state(
+                    &world,
+                    p(0, 1, 0),
+                    &mut random,
+                    false,
+                    true,
+                )) == SCULK_SHRIEKER
+                {
+                    shriekers += 1;
+                }
+            }
+            assert!(
+                shriekers > 0,
+                "the catalyst's spreader still places shriekers"
+            );
+        });
     }
 
     #[test]

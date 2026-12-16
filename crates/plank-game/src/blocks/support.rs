@@ -48,6 +48,11 @@ pub fn is_collision_shape_full_block(state: u16) -> bool {
     physics::state(state).is_some_and(|p| p.full_collision)
 }
 
+/// The outline shape (`BlockState.getShape`), empty for unknown states.
+pub fn outline_shape(state: u16) -> &'static [Aabb] {
+    physics::state(state).map_or(&[], physics::StatePhysics::outline_shape)
+}
+
 /// The support shape (`getBlockSupportShape`), empty for unknown states.
 pub fn support_shape(state: u16) -> &'static [Aabb] {
     physics::state(state).map_or(&[], physics::StatePhysics::support_shape)

@@ -565,9 +565,9 @@ fn health_clamped_to_a_lower_maximum() {
     assert!(events.contains(&LivingEvent::HealthChanged));
 }
 
-/// 26.4 drops the non-air support gate of the frozen speed penalty; 26.3 keeps it.
+/// MV-B2: 26.4 drops the non-air support gate of the frozen speed penalty; 26.3 keeps it.
 #[test]
-fn frozen_speed_penalty_needs_no_support_in_26_4() {
+fn mv_b2_frozen_speed_penalty_needs_no_support_in_26_4() {
     use plank_data::{GameVersion, game_data};
 
     assert!(!super::applies_frozen_speed_penalty(true, 5), "26.3");

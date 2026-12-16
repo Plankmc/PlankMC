@@ -70,6 +70,15 @@ fn m11d_rd_steer_boost_draws_140_to_980_from_the_entity_random() {
     assert!((140..=980).contains(&state.boost_time_total));
     // A running boost is not restarted.
     assert!(!state.boost(&mut random));
+    // 26.4 draws `nextIntBetweenInclusive(140, 700)`: the range shrinks to 561 values.
+    plank_data::game_data::with_version(plank_data::GameVersion::V26_4, || {
+        let mut random = JavaRandom::new(42);
+        let mut state = BoostState::default();
+        assert!(state.boost(&mut random));
+        let mut expected = JavaRandom::new(42);
+        assert_eq!(state.boost_time_total, expected.next_int(561) + 140);
+        assert!((140..=700).contains(&state.boost_time_total));
+    });
 }
 
 #[test]
@@ -88,9 +97,73 @@ fn m11d_rd_steer_tick_stops_after_the_total() {
     state.tick();
     assert!(!state.boosting);
     assert_eq!(state.boost_time, 5);
+    assert_eq!(state.boost_time_total, 3, "26.3 keeps the total");
     // A stopped boost does not tick on.
     state.tick();
     assert_eq!(state.boost_time, 5);
+    // 26.4 clears the synched total when the boost stops.
+    plank_data::game_data::with_version(plank_data::GameVersion::V26_4, || {
+        let mut state = BoostState {
+            boosting: true,
+            boost_time: 4,
+            boost_time_total: 3,
+        };
+        state.tick();
+        assert!(!state.boosting);
+        assert_eq!(state.boost_time_total, 0);
+    });
+}
+
+/// The `item_based_steering` child is saved and loaded in 26.4 only; a non-boosting state
+/// loads a zero total.
+#[test]
+fn mv_b2_steering_boost_state_saves_in_26_4_only() {
+    use plank_data::{GameVersion, game_data};
+    use plank_nbt::Compound;
+
+    let state = BoostState {
+        boosting: true,
+        boost_time: 3,
+        boost_time_total: 200,
+    };
+    let mut out = Compound::new();
+    super::save(&state, &mut out);
+    assert!(out.compound("item_based_steering").is_none(), "26.3");
+
+    let mut out = Compound::new();
+    game_data::with_version(GameVersion::V26_4, || super::save(&state, &mut out));
+    let child = out.compound("item_based_steering").unwrap();
+    assert_eq!(child.boolean("boosting"), Some(true));
+    assert_eq!(child.int("boost_time"), Some(3));
+    assert_eq!(child.int("boost_time_total"), Some(200));
+
+    let mut loaded = BoostState::default();
+    game_data::with_version(GameVersion::V26_4, || super::load(&mut loaded, &out));
+    assert_eq!(loaded, state);
+
+    // A saved non-boosting state loads with its total cleared.
+    let stopped = BoostState {
+        boosting: false,
+        boost_time: 5,
+        boost_time_total: 200,
+    };
+    let mut out = Compound::new();
+    game_data::with_version(GameVersion::V26_4, || super::save(&stopped, &mut out));
+    let mut loaded = BoostState::default();
+    game_data::with_version(GameVersion::V26_4, || super::load(&mut loaded, &out));
+    assert_eq!(
+        loaded,
+        BoostState {
+            boosting: false,
+            boost_time: 5,
+            boost_time_total: 0,
+        }
+    );
+
+    // 26.3 leaves the state alone.
+    let mut loaded = BoostState::default();
+    super::load(&mut loaded, &out);
+    assert_eq!(loaded, BoostState::default());
 }
 
 #[test]

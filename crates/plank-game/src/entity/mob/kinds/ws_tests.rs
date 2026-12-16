@@ -895,3 +895,46 @@ fn summon_pattern_never_spawns_on_peaceful() {
             .any(|entity| entity.base.type_id == ty("wither"))
     );
 }
+
+/// MV-B2: a silent wither still sends the 1022 destroy sound in 26.3 but not in 26.4 (the
+/// blocks are destroyed either way).
+#[test]
+fn mv_b2_silent_wither_sends_no_destroy_sound_in_26_4() {
+    use plank_data::{GameVersion, game_data};
+
+    let run = || {
+        let mut h = Harness::new("minecraft:wither", Vec3::new(0.5, 64.0, 0.5));
+        for x in -2..3 {
+            for y in 63..68 {
+                for z in -2..3 {
+                    h.world.put(BlockPos::new(x, y, z), state("stone"));
+                }
+            }
+        }
+        base_mut(&mut h.world, h.id).silent = true;
+        hurt(&mut h, &DamageSource::of("minecraft:magic"), 4.0);
+        base_mut(&mut h.world, h.id).tick_count = 0;
+        for _ in 0..DESTROY_BLOCKS_DELAY {
+            h.run(|cx| custom_server_ai_step(cx, None));
+        }
+        let destroyed = plank_data::blocks::is_air(h.world.state(BlockPos::new(1, 64, 1)));
+        let sounded = h
+            .world
+            .context_ref()
+            .events
+            .entities
+            .events()
+            .iter()
+            .any(|event| {
+                matches!(
+                    event,
+                    crate::entity::events::EntityEvent::LevelEvent { event: 1022, .. }
+                )
+            });
+        (destroyed, sounded)
+    };
+    assert_eq!(run(), (true, true), "26.3");
+    game_data::with_version(GameVersion::V26_4, || {
+        assert_eq!(run(), (true, false), "26.4");
+    });
+}

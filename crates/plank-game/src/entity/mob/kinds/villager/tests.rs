@@ -220,6 +220,17 @@ fn m11e_vc_type_by_biome_is_the_source_map() {
                 .is_some()
         );
     }
+    // MV-B2: 26.4 maps the ice caves to the snow type; the biome does not exist in 26.3.
+    assert_eq!(
+        crate::entity::mob::kinds::zombie_villager::type_for_biome("minecraft:ice_caves"),
+        "minecraft:plains"
+    );
+    plank_data::game_data::with_version(plank_data::GameVersion::V26_4, || {
+        assert_eq!(
+            crate::entity::mob::kinds::zombie_villager::type_for_biome("minecraft:ice_caves"),
+            "minecraft:snow"
+        );
+    });
 }
 
 // =============================================================================================

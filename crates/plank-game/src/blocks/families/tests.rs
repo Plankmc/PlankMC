@@ -386,6 +386,38 @@ fn wall_post_from_block_above() {
     assert!(get_bool(world.state(p(3, 0, 3)), "up"));
 }
 
+/// MV-B2: a wall reads the outline shape of a `#wall_side_shape_override` block above it
+/// (the honey block) in 26.4; 26.3 reads its collision shape.
+#[test]
+fn mv_b2_wall_side_shape_reads_honey_outline_in_26_4() {
+    use plank_data::{GameVersion, game_data};
+
+    fn wall_with_honey() -> MemoryWorld {
+        let mut world = MemoryWorld::new();
+        floor(&mut world);
+        world.put(p(0, 0, -1), s("cobblestone_wall"));
+        world.put(p(0, 0, 1), s("cobblestone_wall"));
+        place(
+            &mut world,
+            &placer(0.0, 60.0),
+            "cobblestone_wall",
+            top(p(0, -1, 0)),
+        );
+        world.set_block_default(p(0, 1, 0), s("honey_block"), UpdateFlags::ALL);
+        world
+    }
+
+    let world = wall_with_honey();
+    let wall = world.state(p(0, 0, 0));
+    assert_eq!(get(wall, "north"), Some("low"), "26.3: the collision shape");
+    game_data::with_version(GameVersion::V26_4, || {
+        let world = wall_with_honey();
+        let wall = world.state(p(0, 0, 0));
+        assert_eq!(get(wall, "north"), Some("tall"), "26.4: the outline shape");
+        assert_eq!(get(wall, "south"), Some("tall"));
+    });
+}
+
 #[test]
 fn bed_needs_replaceable_head() {
     let mut world = MemoryWorld::new();
@@ -1173,6 +1205,39 @@ mod m9b {
         assert_eq!(world.state(p(2, 0, 0)), s("brown_mushroom"));
         world.set_block_default(p(2, 0, 1), s("stone"), UpdateFlags::ALL);
         assert_eq!(world.state(p(2, 0, 0)), 0);
+        // 26.4 reads the sturdy up face of the block below, so glass (a full collision cube
+        // that is not a solid render block) takes a mushroom in the dark.
+        plank_data::game_data::with_version(plank_data::GameVersion::V26_4, || {
+            let mut world = MemoryWorld::new();
+            world.put(p(10, -1, 0), s("glass"));
+            world.set_sky_light(p(10, 0, 0), 0);
+            place(&mut world, &who, "red_mushroom", top(p(10, -1, 0)));
+            assert_eq!(world.state(p(10, 0, 0)), s("red_mushroom"));
+            // A top slab (no solid render shape, a full top face) also supports it.
+            world.put(p(12, -1, 0), sw("stone_slab", &[("type", "top")]));
+            world.set_sky_light(p(12, 0, 0), 0);
+            place(&mut world, &who, "brown_mushroom", top(p(12, -1, 0)));
+            assert_eq!(world.state(p(12, 0, 0)), s("brown_mushroom"));
+        });
+        // 26.4: survival is only the CENTER support, so full light does not refuse it and a
+        // fence post or a wall top holds one (neither is a solid render block).
+        let mut world = MemoryWorld::new();
+        for soil in ["stone", "oak_fence", "cobblestone_wall"] {
+            world.put(p(20, -1, 0), s(soil));
+            assert!(
+                !families::can_survive(&world, s("brown_mushroom"), p(20, 0, 0)),
+                "26.3, {soil}"
+            );
+        }
+        plank_data::game_data::with_version(plank_data::GameVersion::V26_4, || {
+            for soil in ["stone", "oak_fence", "cobblestone_wall"] {
+                world.put(p(20, -1, 0), s(soil));
+                assert!(
+                    families::can_survive(&world, s("brown_mushroom"), p(20, 0, 0)),
+                    "26.4, {soil}"
+                );
+            }
+        });
     }
 
     #[test]
@@ -1566,4 +1631,43 @@ mod m9b {
         assert!(sounds.contains(&(water_sound, None)));
         assert!(same_block(world.state(p(8, 0, 0)), s("dried_ghast")));
     }
+}
+
+/// MV-B2: 26.3 also reschedules a leaf next to a log when it already holds distance 1; 26.4
+/// only reschedules when the neighbour's distance differs from the stored one.
+#[test]
+fn mv_b2_leaves_update_shape_schedule_in_26_4() {
+    use plank_data::{GameVersion, game_data};
+
+    use crate::blocks::shape_update::ShapeUpdate;
+
+    fn scheduled(leaf_distance: i32, neighbour: u16) -> bool {
+        let mut world = MemoryWorld::new();
+        let pos = p(0, 0, 0);
+        let leaf = sw("oak_leaves", &[("distance", &leaf_distance.to_string())]);
+        world.put(pos, leaf);
+        super::plants::update_shape(
+            &mut world,
+            &ShapeUpdate {
+                pos,
+                state: leaf,
+                direction: Direction::East,
+                neighbor_pos: p(1, 0, 0),
+                neighbor_state: neighbour,
+            },
+        );
+        has_scheduled_tick(&world, TickKind::Block, pos, crate::world::block_id(leaf))
+    }
+
+    let log = s("oak_log");
+    let leaf_one = sw("oak_leaves", &[("distance", "1")]);
+    // stored / from neighbour: 1/1 neither; 2/2 26.3 only; 4/1 both.
+    assert!(!scheduled(1, log), "1/1: 26.3 no");
+    assert!(scheduled(2, leaf_one), "2/2: 26.3 yes");
+    assert!(scheduled(4, log), "4/1: both yes");
+    game_data::with_version(GameVersion::V26_4, || {
+        assert!(!scheduled(1, log), "1/1: 26.4 no");
+        assert!(!scheduled(2, leaf_one), "2/2: 26.4 no");
+        assert!(scheduled(4, log), "4/1: 26.4 yes");
+    });
 }

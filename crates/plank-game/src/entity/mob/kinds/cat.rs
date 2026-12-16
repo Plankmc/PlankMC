@@ -209,6 +209,23 @@ pub fn interact(cx: &mut MobCtx<'_>, player: i32, hand: Hand) -> InteractionResu
             if let Some(color) = sheep::dye_of(item)
                 && color != collar
             {
+                // 26.4 adds `level.playSound(null, this, DYE_USE, PLAYERS)`: everyone hears
+                // it. 26.3 recolours silently.
+                if plank_data::game_data::current() == plank_data::GameVersion::V26_4
+                    && let Some(sound) = sound_id("minecraft:item.dye.use")
+                {
+                    let pos = cx.base().pos;
+                    cx.world.context().events.entities.push(
+                        crate::entity::events::EntityEvent::Sound {
+                            sound,
+                            source: crate::world::events::SoundSource::Players,
+                            pos,
+                            volume: 1.0,
+                            pitch: 1.0,
+                            except: None,
+                        },
+                    );
+                }
                 update(cx, |data| data.collar_color = color);
                 cx.mob_mut().mob.persistence_required = true;
                 return InteractionResult::Success(SwingSource::Client);

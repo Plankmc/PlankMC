@@ -388,7 +388,12 @@ fn toggle_age_lock(cx: &mut MobCtx<'_>, player: i32) -> InteractionResult {
     } else {
         "minecraft:item.golden_dandelion.use"
     };
-    if let Some(sound) = crate::combat::attack::sound_id(name) {
+    // 26.4 skips the sound for a silent mob; 26.3 always plays it.
+    let silent =
+        cx.base().silent && plank_data::game_data::current() == plank_data::GameVersion::V26_4;
+    if let Some(sound) = crate::combat::attack::sound_id(name)
+        && !silent
+    {
         let pos = cx.base().block_pos();
         cx.world.context().events.push(WorldEvent::Sound {
             sound,
