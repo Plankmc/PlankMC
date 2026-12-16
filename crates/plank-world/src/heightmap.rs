@@ -297,6 +297,18 @@ mod tests {
     use super::*;
 
     #[test]
+    fn prime_reads_a_chunk_solid_to_its_top() {
+        let stone = plank_data::blocks::default_state("minecraft:stone").unwrap();
+        let sections = vec![Arc::new(Section::filled(stone, 0)); 4];
+        let maps = prime(&sections, &HeightmapKind::FINAL);
+        for (kind, map) in HeightmapKind::FINAL.iter().zip(maps) {
+            for column in 0..256 {
+                assert_eq!(map.get(column), 64, "{kind:?} {column}");
+            }
+        }
+    }
+
+    #[test]
     fn kinds_match_vanilla_ids_and_names() {
         for (id, kind) in HeightmapKind::ALL.into_iter().enumerate() {
             assert_eq!(usize::from(kind.network_id()), id);
