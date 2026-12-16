@@ -84,6 +84,7 @@ impl Crevasse {
     }
 
     /// `wouldExposeSideLiquid`: a horizontal neighbour holds any fluid.
+    #[allow(clippy::unused_self, reason = "mirrors vanilla's instance method")]
     fn would_expose_side_liquid(&self, level: &FeatureLevel<'_>, pos: BlockPos) -> bool {
         HORIZONTAL
             .into_iter()
@@ -113,6 +114,7 @@ impl Crevasse {
     }
 
     /// `findColumn`.
+    #[allow(clippy::unused_self, reason = "mirrors vanilla's instance method")]
     fn find_column<'a>(
         &self,
         columns: &'a HashMap<i64, CarveColumn>,
@@ -123,6 +125,7 @@ impl Crevasse {
     }
 
     /// `getFillLevel`.
+    #[allow(clippy::unused_self, reason = "mirrors vanilla's instance method")]
     fn fill_level(
         &self,
         columns: &HashMap<i64, CarveColumn>,
@@ -355,18 +358,18 @@ impl Crevasse {
             carved_any = true;
             carve_pos = offset(carve_pos, 0, -1, 0);
         }
-        if carved_any {
-            if let Some(state) = self
+        if carved_any
+            && let Some(state) = self
                 .surface_block
                 .optional_state(level, random, column.surface)
-            {
-                level.set_block(column.surface, state, 2);
-            }
+        {
+            level.set_block(column.surface, state, 2);
         }
     }
 }
 
 impl Placer for Crevasse {
+    #[allow(clippy::cast_precision_loss, reason = "vanilla's float yaw arithmetic")]
     fn place(
         &self,
         context: &mut FeatureContext<'_, '_>,
@@ -394,7 +397,7 @@ impl Placer for Crevasse {
             );
         }
         self.remove_disconnected_columns(&mut columns, origin);
-        if (columns.len() as i32) < self.min_footprint {
+        if i32::try_from(columns.len()).unwrap_or(i32::MAX) < self.min_footprint {
             return false;
         }
         let fill_level = self.fill_level(&columns, origin.y, fill_depth);

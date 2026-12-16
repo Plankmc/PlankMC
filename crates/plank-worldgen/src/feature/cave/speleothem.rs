@@ -703,10 +703,10 @@ impl SpeleothemCluster {
                 let thickness = self.layer_thickness.sample(random);
                 self.replace_with_base(level, at(ceiling_y), thickness, Direction::Up);
                 let mut max_height = self.max_height_for_column(scanned, cluster_height);
-                if self.placement.mode == PlacementMode::FloorAndCeiling {
-                    if let Some(floor_y) = floor {
-                        max_height = cluster_height.min(ceiling_y - floor_y);
-                    }
+                if self.placement.mode == PlacementMode::FloorAndCeiling
+                    && let Some(floor_y) = floor
+                {
+                    max_height = cluster_height.min(ceiling_y - floor_y);
                 }
                 self.speleothem_height(random, dx, dz, density, max_height)
             }
@@ -803,10 +803,10 @@ impl SpeleothemCluster {
 
     /// `getMaxHeightForThisColumn`.
     fn max_height_for_column(&self, scanned: Column, cluster_height: i32) -> i32 {
-        if self.placement.mode != PlacementMode::FloorAndCeiling {
-            if let Some(height) = scanned.height() {
-                return cluster_height.min(height);
-            }
+        if self.placement.mode != PlacementMode::FloorAndCeiling
+            && let Some(height) = scanned.height()
+        {
+            return cluster_height.min(height);
         }
         cluster_height
     }
