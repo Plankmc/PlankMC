@@ -3767,9 +3767,9 @@ Pooled over the two blocks: mobs A 52.80 ms/tick (coverage 95.8 %, block 2 at 94
 5-24 % between blocks (mobs A 59.96 -> 45.65, mobs B 44.11 -> 38.00; the run's own average
 MSPT moved 43.65 -> 36.31 ms and 37.92 -> 33.71 ms), so only the direction of a tree
 difference is usable here: B is cheaper in `mobs-2200` in both orders (paired B/A 0.736 in
-block 1 and 0.832 in block 2), while the exploration is flat (0.967 and 1.005). The earlier
-matched A/B of the queue change alone measured 0.864 [0.839-0.888] CPU per tick in
-`mobs-2200` and 0.969 [0.961-0.975] in the exploration; this profile is consistent with the
+block 1 and 0.832 in block 2), while the exploration is flat (0.967 and 1.005). The
+confirmation A/B of the queue change (same candidate, matched blocks) measured 0.784
+[0.783-0.816] CPU per tick in `mobs-2200` and 0.966 [0.960-0.978] in the exploration; this profile is consistent with the
 direction of that result and does not replace it.
 
 ### Thread split, from the kernel counter
@@ -4154,7 +4154,7 @@ Compared with the 2026-12-15 tick and network profile's top lists (mobs: `is_som
 Kept in the same period, for context: player facts without a world snapshot (`c225708f`,
 3.6 % mobs CPU), entity obstacle boxes on demand (`aca49fa8`, `4f1c6f82`, 11.4 % mobs CPU and
 8.1 % MSPT mean), libdeflate compression (`cad1a472`, `b7a9707b`, 2.6 % mobs and 3.0 %
-exploration CPU per tick), and the queue change `93226ca0` (B here; 16.3 % mobs and 3.1 %
-exploration CPU per tick against the tracking half, on hold).
+exploration CPU per tick), and the queue change `93226ca0` (B here, on hold: 21.6 % mobs and 3.4 %
+exploration CPU per tick in its confirmation A/B, with 0.4 % more peak RSS in mobs).
 
 Out of scope for this profile, not proposed: tick threading, snapshots and SIMD.
