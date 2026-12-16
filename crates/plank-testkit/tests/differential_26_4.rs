@@ -1881,11 +1881,11 @@ const RICH_COMMANDS: &[(&str, &str)] = &[
         "Summoned new Armor Stand",
     ),
     (
-        r#"summon minecraft:chest_minecart 7 -60 7 {NoGravity:1b,Items:[{Slot:0b,id:"minecraft:apple",count:3}]}"#,
+        r#"summon minecraft:chest_minecart 40 -60 40 {NoGravity:1b,Items:[{Slot:0b,id:"minecraft:apple",count:3}]}"#,
         "Summoned new Minecart with Chest",
     ),
     (
-        r#"summon minecraft:oak_boat 8 -60 8 {NoGravity:1b}"#,
+        r#"summon minecraft:oak_boat 44 -60 44 {NoGravity:1b}"#,
         "Summoned new Oak Boat",
     ),
     (
