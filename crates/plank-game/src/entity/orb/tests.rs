@@ -348,7 +348,7 @@ fn mv_b2_lava_pop_uses_the_synchronized_random_in_26_4() {
             clippy::cast_possible_wrap,
             reason = "the low 64 bits of the UUID, as Java's long"
         )]
-        let seed = uuid as u64 as i64 ^ 99;
+        let seed = uuid as u64 as i64 ^ 0x63;
         let mut random = JavaRandom::new(seed);
         let ex = (random.next_float() - random.next_float()) * 0.2;
         let ez = (random.next_float() - random.next_float()) * 0.2;
