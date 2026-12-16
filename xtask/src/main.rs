@@ -10,6 +10,7 @@
 mod affected;
 mod arch;
 mod codegen;
+mod export;
 mod extract;
 mod extract_game;
 mod fixtures;
@@ -66,6 +67,21 @@ pub const SYNCED_REGISTRIES: &[&str] = &[
     "minecraft:block_transformer",
     "minecraft:worldgen/block_state_provider",
 ];
+
+/// The synchronized registries added after 26.3, in vanilla's send order (they follow the
+/// shared list): 26.4 synchronizes the block sound sets and the dispense behaviours.
+pub const SYNCED_REGISTRIES_26_4: &[&str] =
+    &["minecraft:block_sound_set", "minecraft:dispense_behavior"];
+
+/// Every synchronized registry of `version`, in vanilla's send order
+/// (`RegistryDataLoader.SYNCHRONIZED_REGISTRIES`).
+pub fn synced_registries(version: &str) -> impl Iterator<Item = &'static str> {
+    let extra: &'static [&'static str] = match version {
+        "26.4" => SYNCED_REGISTRIES_26_4,
+        _ => &[],
+    };
+    SYNCED_REGISTRIES.iter().chain(extra).copied()
+}
 
 /// Fields of a biome that vanilla's `Biome.NETWORK_CODEC` sends (generation settings such as
 /// features and spawners stay on the server).
@@ -183,6 +199,14 @@ enum Command {
     },
     /// Enforce the hexagonal dependency rules between workspace crates.
     CheckArch,
+    /// Print the working-tree diff (or the named files) gzip-compressed and base64-encoded
+    /// between markers, with the SHA-256 of the plain bytes: the way a run in a sandbox whose
+    /// only output is the log brings its results back.
+    Export {
+        /// Files to print (relative to the workspace root); with none, the working-tree diff.
+        #[arg(value_name = "PATH")]
+        paths: Vec<std::path::PathBuf>,
+    },
     /// List what a diff can break (the crates it touches plus their reverse dependencies, the
     /// Docker suites and the policy gates) and print the clippy and nextest selections. Work
     /// packages run only that; the full suite runs once per batch.
@@ -249,6 +273,7 @@ fn main() -> anyhow::Result<()> {
         Command::PaperRef { rev } => reference::paper(&rev),
         Command::Decompile { version } => reference::decompile(&version),
         Command::CheckArch => arch::run(),
+        Command::Export { paths } => export::run(&paths),
         Command::Affected { base, print } => affected::run(&base, print),
         Command::Fixtures { action, staging } => fixtures::run(action, staging),
     }
