@@ -1635,3 +1635,76 @@ fn the_vanilla_upgrade_and_the_plank_upgrade_agree() {
     assert!(!old_items.is_empty(), "the oracle player has items");
     assert_eq!(old_items, new_items, "player inventory");
 }
+
+/// (H) A chunk older than 26.3 is never overwritten: Plank 26.4 opens the world, the player
+/// plays near the chunk and the server saves, and the stored record is still byte-identical.
+#[test]
+fn an_older_chunk_is_never_overwritten() {
+    use plank_anvil::RegionCompression;
+    use plank_anvil::region::{MAX_DECOMPRESSED_BYTES, OpenMode, RegionFile};
+
+    let empty = TempWorld::empty().unwrap();
+    let props = PaperProps::flat(4)
+        .with("region-file-compression", "deflate")
+        .with("spawn-monsters", "false");
+    let server = ThrowawayPaper::start(empty.path(), &props).expect("start the 26.3 server");
+    std::thread::sleep(Duration::from_secs(3));
+    server.save_all().unwrap();
+    let saved = tempfile::tempdir().unwrap();
+    let dest = saved.path().join("world");
+    server.stop_and_copy_world(&dest).unwrap();
+
+    // The overworld region folder of a 26.3 world (the 26.4 dimensions layout or the root).
+    let region_dir = if dest.join("dimensions/minecraft/overworld/region").is_dir() {
+        dest.join("dimensions/minecraft/overworld/region")
+    } else {
+        dest.join("region")
+    };
+    let file = region_dir.join("r.0.0.mca");
+    let pos = ChunkPos::new(0, 0);
+    // Rewrite the spawn chunk as a chunk nobody visited since an earlier update.
+    let patched = {
+        let mut region = RegionFile::open(&file, OpenMode::ReadWrite)
+            .unwrap()
+            .unwrap();
+        let record = region.read(pos).unwrap().expect("the spawn chunk exists");
+        let (bytes, _) = record.decompress_prefix(MAX_DECOMPRESSED_BYTES);
+        let (_, mut root, _) = plank_nbt::from_file_prefix(&bytes).unwrap();
+        root.insert("DataVersion", 4903i32);
+        let raw = plank_nbt::to_file_bytes("", &root).unwrap();
+        let compressed = RegionCompression::Zlib.compress(&raw).unwrap();
+        region
+            .write(pos, RegionCompression::Zlib, &compressed, 7)
+            .unwrap();
+        region.sync().unwrap();
+        let record = region.read(pos).unwrap().unwrap();
+        record.decompress_prefix(MAX_DECOMPRESSED_BYTES).0
+    };
+
+    let world = TempWorld::copy_from(&dest).unwrap();
+    let copy_file = if world
+        .path()
+        .join("dimensions/minecraft/overworld/region")
+        .is_dir()
+    {
+        world
+            .path()
+            .join("dimensions/minecraft/overworld/region/r.0.0.mca")
+    } else {
+        world.path().join("region/r.0.0.mca")
+    };
+    let plank = start_plank_26_4_on(world);
+    join_plank_26_4(&plank);
+    let world = plank.shutdown();
+
+    let mut region = RegionFile::open(&copy_file, OpenMode::ReadOnly)
+        .unwrap()
+        .unwrap();
+    let record = region
+        .read(pos)
+        .unwrap()
+        .expect("the chunk is still stored");
+    let (bytes, _) = record.decompress_prefix(MAX_DECOMPRESSED_BYTES);
+    assert_eq!(bytes, patched, "the older chunk was overwritten");
+    assert!(world.path().exists());
+}
