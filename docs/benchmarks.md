@@ -2873,6 +2873,109 @@ Exactness: no golden was regenerated.
   1234567 in all three dimensions included, as does the whole workspace suite
   (7,372 tests, 16 skipped) and `clippy --workspace --all-targets -D warnings`.
 
+## 2026-12-16 - Section write path, third pass
+
+Third pass over the section/palette path after the second-batch re-profile ("Chunk CPU
+profile after the second batch", rank 1: 21.1 % of chunk CPU at one worker, 23.3 % at four).
+Code under test: `perf/sections3` from `integ/perf` at `5a8cbbc5`, release build, seed
+1234567, structures on, fresh normal worlds. The folded stacks are the re-profile's
+(`dev-notes/perf/data/reprofile2/out/`, pregen r32 at 1 and 4 workers).
+
+### Where it goes
+
+The palette value read (`Option<&u32>::copied` under `PalettedContainer::value_of_raw`,
+5.40 % self at one worker and 2.51 % at four) split by caller:
+
+| Caller | w1 | w4 |
+|---|---:|---:|
+| surface pass, `SurfaceGenerator::apply_with` -> `Chunk::block` | 3.31 % | 1.78 % |
+| decoration, `possible_biomes_around` -> `extend_chunk_biomes` | 0.77 % | - |
+| heightmap priming, `block_at` | 0.47 % | 0.20 % |
+| surface biome lookup, `stored_noise_biome` | 0.31 % | 0.10 % |
+| feature placement, `FeatureLevel::noise_biome` | 0.21 % | - |
+| ore placement, reads and writes | 0.18 % | 0.18 % |
+| biome fill writes, `set_biome` | 0.09 % | 0.04 % |
+| light engine, `state_at` | 0.07 % | 0.11 % |
+
+The rows are rounded to 0.01 % and need not sum exactly to the total.
+
+The surface pass is the only large reader: it resolved every block of a column through
+`Chunk::block`, and `column_height` repeated that scan six times per column. The other
+target, `PalettedContainer::grow_flat` (4.0 % self at one worker), was called from
+`set_many` during the batched terrain fill: every fresh section starts single-valued, so
+its first write of another state grows a zero-width palette by re-encoding all 4,096
+entries through a one-entry mapping table.
+
+### What changed
+
+Measured one at a time, each on top of the previous tip:
+
+| Commit | Change | Result |
+|---|---|---|
+| `e4b42d1c` | `set_many` writes a single-valued container straight into the grown storage, one write at a time, instead of growing step by step. | Dropped (within noise everywhere), reverted by `97656179`. |
+| `84f97acc` | `Section::column_flags` returns the flags of a column's 16 blocks (a single-valued section is one lookup); the surface walk reads a section at a time, `column_height` reads a section column instead of a block at a time, and heightmap priming does the same per 16 offsets. | Kept. |
+| `dfe9eac8` | `set_many` skips the first palette growth's re-encode: with a zero-width storage the flat buffer is all zeros, so the new palette is `[single, value]` and no entry changes. Later growths keep the general path. | Kept. |
+| `dc933622` | The surface lookahead is served from the same per-column flags array as the main walk: the walk only descends, so each visited section is read once per column and the lookahead is an array read. | Kept. |
+
+The first form traded the 4,096-entry grow loop for a located read-modify-write per written
+block, which is a wash on a dense section; the reverted commit is the record of that. The
+second form removes the grow loop without touching the write loop.
+
+### Measurement
+
+The shared A/B kit, Plank against Plank (no Paper cell), baseline and a duplicate baseline
+(the same binary rerun) against the candidate, 3 matched blocks on separate fresh 6-vCPU
+VMs, the server on a 4-logical-CPU budget, the variant and cell order rotated per block.
+CPU per chunk is the server process's user plus system time over the measured interval per
+chunk. Each row is one change measured alone; median [min-max] of the within-block
+candidate/base ratio, and the noise band (largest `|duplicate/base - 1|`) in parentheses.
+
+| Change | view r32 w1 | view r32 w4 | bulk r32 w1 | bulk r32 w4 |
+|---|---:|---:|---:|---:|
+| `e4b42d1c` (per-write form) | 1.001 [0.985-1.007] (1.8 %) | 0.997 [0.996-0.999] (0.3 %) | 0.999 [0.996-1.000] (0.2 %) | 1.001 [0.994-1.002] (0.3 %) |
+| `84f97acc` (column reads) | 0.997 [0.992-1.011] (2.8 %) | **0.989 [0.988-0.996]** (0.4 %) | 0.990 [0.986-0.993] (1.0 %) | 0.994 [0.978-0.999] (1.3 %) |
+| `dfe9eac8` (first growth) | 1.005 [0.999-1.006] (0.8 %) | 0.997 [0.995-1.007] (0.9 %) | **0.993 [0.990-0.993]** (0.4 %) | 0.999 [0.990-1.009] (0.9 %) |
+| `dc933622` (lookahead) | 0.994 [0.986-0.999] (0.8 %) | **0.991 [0.988-0.992]** (0.4 %) | **0.993 [0.992-0.997]** (0.2 %) | **0.990 [0.988-0.995]** (0.8 %) |
+
+Bold is strictly beyond that cell's noise band. Absolute CPU per chunk of each run:
+
+| Change | view w1 | view w4 | bulk w1 | bulk w4 |
+|---|---:|---:|---:|---:|
+| `84f97acc` | 16.55 -> 16.57 | 25.36 -> 25.23 | 15.03 -> 14.92 | 20.75 -> 20.63 |
+| `dfe9eac8` | 17.01 -> 16.99 | 25.50 -> 25.46 | 15.31 -> 15.21 | 20.79 -> 20.76 |
+| `dc933622` | 16.40 -> 16.38 | 25.22 -> 24.95 | 14.91 -> 14.81 | 20.57 -> 20.40 |
+
+Kept and dropped:
+- Kept: `84f97acc`, `dfe9eac8`, `dc933622`. Each beats its band in at least one cell with the
+  same direction in every block there (the column read wins view r32 at four workers, the
+  first-growth skip wins bulk r32 at one worker, the lookahead wins three cells), and no
+  cell regresses beyond its band in CPU, wall time or peak RSS.
+- Dropped: `e4b42d1c` (the per-write form), within noise in every cell, so it was reverted
+  whatever its profile share suggested.
+- Not measured: caching `column_height` across the pass. A material rule can write
+  `minecraft:air` over the top block of a column (the overworld surface rule has such a
+  branch), so a cached height would need invalidation to stay exact; it was left out.
+- The honest summary of the profile's 4.0 %: most of that sample share did not turn into
+  server CPU. Skipping the first growth's re-encode won 0.7 % in one cell, and the
+  per-write form won nothing.
+
+### Exactness
+
+No golden was regenerated.
+- `column_flags_equal_block_flags` (new, randomized): over sections grown through every
+  palette type, a column's flags equal `block_flags` of each block read one at a time.
+- `batched_set_blocks_equals_per_block` (the old path as oracle): random write sequences
+  through `Section::set_blocks` against `Section::set_block` per block, comparing the block
+  container (palette order, bits per entry, packed words), counts and random-tick list
+  order; it covers the fresh single-valued start and growth into 5+ bits.
+- `skipping_air_sections_finds_the_same_height` compares `column_height` with a
+  block-by-block scan over sections of stone, cave air, water and a range clipped by
+  `min_y`.
+- The `plank-worldgen` suite passes, the worldgen goldens for seeds 0 and 1234567 in all
+  three dimensions included, as does the whole workspace suite (7,397 tests, 16 skipped);
+  `clippy --workspace --all-targets -D warnings` is clean with and without
+  `plank-testkit/docker`, and `fmt --all -- --check` is clean.
+
 ## 2026-12-15 - Surface rules, second pass
 
 Code under test: `perf/surface2` (from `integ/perf`), the surface rule evaluator of
