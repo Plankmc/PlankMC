@@ -1062,6 +1062,11 @@ mod tests {
         Outbound::Packet(Bytes::from_static(b"packet"))
     }
 
+    /// The memory test's pipe and frame sizes.
+    const PIPE_BYTES: usize = 8 * 1024;
+    /// `"packet"` (6 bytes) plus its one-byte frame length.
+    const FRAME_BYTES: usize = 7;
+
     #[tokio::test]
     async fn a_client_that_stops_reading_is_bounded_then_released() {
         let (tx, rx) = flume::bounded(QUEUE_CAPACITY);
@@ -1097,9 +1102,6 @@ mod tests {
         // the writer holds on top is bounded too: the batch in progress (at most
         // BATCH_MESSAGES plus its boundary), the frames already written to the pipe, and the
         // buffer of the flush it blocks in.
-        const PIPE_BYTES: usize = 8 * 1024;
-        /// `"packet"` (6 bytes) plus its one-byte frame length.
-        const FRAME_BYTES: usize = 7;
         let tick_bytes = BATCH_MESSAGES * FRAME_BYTES;
         // A tick's flush is a whole buffer at a time: at most this many complete flushes fit
         // the pipe (the next one blocks part-way).

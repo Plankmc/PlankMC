@@ -171,8 +171,8 @@ mod tests {
     fn a_big_tick_survives_a_writer_that_drains() {
         let (sink, rx, pending) = sink();
         let mut taken: Vec<Outbound> = Vec::new();
-        for i in 0..40_000 {
-            sink.send(packet((i % 251) as u8)).unwrap();
+        for i in 0..40_000_usize {
+            sink.send(packet(u8::try_from(i % 251).unwrap())).unwrap();
             // A writer that keeps up: every handed-over batch is consumed at once.
             if let Some(batch) = writer_takes(&rx, &pending) {
                 taken.extend(batch);
@@ -185,7 +185,11 @@ mod tests {
         // Everything arrives, in order, with the single flush at the end.
         assert_eq!(taken.len(), 40_001);
         for (i, message) in taken[..40_000].iter().enumerate() {
-            assert_eq!(*message, packet((i % 251) as u8), "message {i}");
+            assert_eq!(
+                *message,
+                packet(u8::try_from(i % 251).unwrap()),
+                "message {i}"
+            );
         }
         assert_eq!(taken.last(), Some(&Outbound::Flush));
         assert_eq!(taken.iter().filter(|m| **m == Outbound::Flush).count(), 1);
@@ -196,8 +200,8 @@ mod tests {
     fn a_big_tick_is_dropped_at_the_bound_without_a_writer() {
         let (sink, _rx, pending) = sink();
         let mut sent = 0;
-        for i in 0..40_000 {
-            if sink.send(packet((i % 251) as u8)).is_err() {
+        for i in 0..40_000_usize {
+            if sink.send(packet(u8::try_from(i % 251).unwrap())).is_err() {
                 break;
             }
             sent += 1;
