@@ -315,10 +315,19 @@ fn run_java_uncached(
             .arg("--user")
             .arg(format!("{}:{}", uid.trim(), gid.trim()));
     }
-    let mut docker = docker;
-    for property in properties {
-        docker.arg(format!("-D{property}"));
-    }
+    let mut java_args: Vec<String> = properties
+        .iter()
+        .map(|property| format!("-D{property}"))
+        .collect();
+    java_args.extend(
+        [
+            "-Xmx3G",
+            "--add-opens",
+            "java.base/java.lang=ALL-UNNAMED",
+            "-cp",
+        ]
+        .map(str::to_owned),
+    );
     util::run(
         docker
             .arg("-v")
@@ -328,16 +337,8 @@ fn run_java_uncached(
             .arg("-v")
             .arg(util::docker_volume(probe_dir, "/out", false))
             // The server logs to `logs/` under the working directory.
-            .args([
-                "-w",
-                "/out",
-                JDK_IMAGE,
-                "java",
-                "-Xmx3G",
-                "--add-opens",
-                "java.base/java.lang=ALL-UNNAMED",
-                "-cp",
-            ])
+            .args(["-w", "/out", JDK_IMAGE, "java"])
+            .args(&java_args)
             .arg(classpath.join(":"))
             .arg(format!("/probe/{file_name}"))
             .arg(format!("/out/{output}")),
