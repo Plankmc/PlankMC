@@ -816,7 +816,7 @@ fn player_snapshot(
 }
 
 /// The build before the per-player lookups were hoisted and the equipment stacks skipped,
-/// kept as the test oracle (see `snapshot_matches_the_stack_building_path`).
+/// kept as the test oracle (see `player_snapshot_matches_the_stack_building_path`).
 #[cfg(test)]
 pub(crate) fn player_snapshot_full(
     players: &rustc_hash::FxHashMap<plank_ports::ConnectionId, super::player::Player>,
