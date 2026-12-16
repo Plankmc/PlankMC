@@ -1047,10 +1047,23 @@ impl<'a> SurfaceGenerator<'a> {
                 let mut stone_depth_above = 0;
                 let mut water_height = i32::MIN;
                 let mut next_ceiling_stone_y = i32::MAX;
+                // The walk descends one column: each section is read once for its 16 blocks
+                // (a single-valued one costs one lookup), instead of resolving every block.
+                let mut column_flags = [0u8; 16];
+                let mut loaded_section = i32::MIN;
                 for y in (min_y..=height).rev() {
-                    let old = chunk.block(x, y, z);
-                    // One table read answers both questions of the two below.
-                    let old_flags = block_flags(old);
+                    let section_y = y.div_euclid(16);
+                    if section_y != loaded_section {
+                        loaded_section = section_y;
+                        match usize::try_from(section_y - chunk.min_section_y())
+                            .ok()
+                            .and_then(|index| chunk.sections().get(index))
+                        {
+                            Some(section) => section.column_flags(x, z, &mut column_flags),
+                            None => column_flags = [0; 16],
+                        }
+                    }
+                    let old_flags = column_flags[usize::try_from(y & 15).unwrap_or(0)];
                     if old_flags & NOT_AIR == 0 {
                         stone_depth_above = 0;
                         water_height = i32::MIN;
@@ -1822,24 +1835,30 @@ fn collect_condition_random_names(condition: &MaterialCondition, names: &mut Has
 
 fn column_height(chunk: &Chunk, x: usize, z: usize, min_y: i32, max_y: i32) -> i32 {
     // Downwards from the top, stepping over sections with only air (no block of theirs can
-    // be the first non-air one).
+    // be the first non-air one) and reading the rest a column at a time.
     let min_section_y = chunk.min_section_y();
     let mut y = max_y - 1;
     while y >= min_y {
         let section_y = y.div_euclid(16);
         let section_bottom = section_y * 16;
-        let empty = usize::try_from(section_y - min_section_y)
+        let section = usize::try_from(section_y - min_section_y)
             .ok()
-            .and_then(|index| chunk.sections().get(index))
-            .is_some_and(|section| section.is_empty());
-        if empty {
+            .and_then(|index| chunk.sections().get(index));
+        let Some(section) = section.filter(|section| !section.is_empty()) else {
             y = section_bottom - 1;
             continue;
+        };
+        let mut flags = [0u8; 16];
+        section.column_flags(x, z, &mut flags);
+        let top = usize::try_from(y - section_bottom).unwrap_or(15).min(15);
+        // The scan never goes below `min_y`, like the block-by-block walk it replaces.
+        let bottom = usize::try_from((min_y - section_bottom).max(0)).unwrap_or(0);
+        for local in (bottom..=top).rev() {
+            if flags[local] & NOT_AIR != 0 {
+                return section_bottom + i32::try_from(local).unwrap_or(0) + 1;
+            }
         }
-        if block_flags(chunk.block(x, y, z)) & NOT_AIR != 0 {
-            return y + 1;
-        }
-        y -= 1;
+        y = section_bottom - 1;
     }
     min_y
 }

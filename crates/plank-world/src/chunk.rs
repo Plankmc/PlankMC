@@ -199,6 +199,31 @@ impl Section {
         u16::try_from(raw).unwrap_or_default()
     }
 
+    /// Fills `out` (bottom first) with the flags ([`block_flags`]) of the 16 blocks of column
+    /// `(x, z)`: the surface and heightmap passes walk whole columns and only ask for flags,
+    /// so they read a section once instead of resolving one block at a time.
+    pub fn column_flags(&self, x: usize, z: usize, out: &mut [u8; 16]) {
+        let kind = ContainerKind::BlockStates;
+        match self.blocks.palette() {
+            Palette::Single(value) => out.fill(flags_of(*value)),
+            Palette::Indirect(ids) => {
+                let mut index = kind.index(x, 0, z);
+                for flags in out.iter_mut() {
+                    let raw = self.blocks.storage().get(index);
+                    *flags = ids.get(raw as usize).map_or(0, |&id| flags_of(id));
+                    index += 256;
+                }
+            }
+            Palette::Global => {
+                let mut index = kind.index(x, 0, z);
+                for flags in out.iter_mut() {
+                    *flags = flags_of(self.blocks.storage().get(index));
+                    index += 256;
+                }
+            }
+        }
+    }
+
     /// Sets the block state at local coordinates. Returns the previous state.
     ///
     /// The counts and the random-tick list follow the write.
