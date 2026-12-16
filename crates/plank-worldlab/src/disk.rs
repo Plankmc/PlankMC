@@ -675,7 +675,13 @@ fn read_region(
 }
 
 fn classify(pos: ChunkCoord, nbt: &Compound, dimension: &DimensionType) -> Outcome {
-    let Some(status) = nbt.get("Status").and_then(Tag::as_str).map(full_identifier) else {
+    // 26.4 renamed the root `Status` tag to `status`; both releases are read here.
+    let Some(status) = nbt
+        .get("Status")
+        .or_else(|| nbt.get("status"))
+        .and_then(Tag::as_str)
+        .map(full_identifier)
+    else {
         return Outcome::error("missing Status".to_owned());
     };
     if status != FULL {
