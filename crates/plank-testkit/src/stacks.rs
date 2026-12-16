@@ -340,7 +340,9 @@ impl MenuView {
     }
 
     /// Applies one captured packet of a `version` session: the packet is recognised by its
-    /// name in that version and its stacks are read as it encodes them.
+    /// name in that version. Its stacks are read in the canonical form, because the client
+    /// normalizes a session's play packets before the trace stores them (see
+    /// [`crate::client::TestClient`]).
     pub fn apply_for(&mut self, packet: &Captured, version: GameVersion) -> Result<()> {
         if packet.state != State::Play {
             return Ok(());
@@ -370,7 +372,7 @@ impl MenuView {
                 }
             }
             "minecraft:container_set_content" => {
-                let content = decode_container_set_content_in(version, &packet.body)?;
+                let content = decode_container_set_content(&packet.body)?;
                 let menu = self.menus.entry(content.container_id.0).or_default();
                 menu.state_id = content.state_id.0;
                 menu.slots = content
@@ -381,7 +383,7 @@ impl MenuView {
                 self.carried = decode_stack(&content.carried)?;
             }
             "minecraft:container_set_slot" => {
-                let set = decode_container_set_slot_in(version, &packet.body)?;
+                let set = decode_container_set_slot(&packet.body)?;
                 let stack = decode_stack(&set.stack)?;
                 match set.container_id.0 {
                     // Id -1 sets the carried stack (legacy form; 26.3 sends set_cursor_item).
@@ -398,11 +400,10 @@ impl MenuView {
                 }
             }
             "minecraft:set_cursor_item" => {
-                self.carried =
-                    decode_stack(&decode_set_cursor_item_in(version, &packet.body)?.stack)?;
+                self.carried = decode_stack(&decode_set_cursor_item(&packet.body)?.stack)?;
             }
             "minecraft:set_player_inventory" => {
-                let set = decode_set_player_inventory_in(version, &packet.body)?;
+                let set = decode_set_player_inventory(&packet.body)?;
                 let menu_slot = inventory_to_menu_slot(set.slot.0)
                     .with_context(|| format!("inventory slot {}", set.slot.0))?;
                 let menu = self.menus.entry(0).or_default();
