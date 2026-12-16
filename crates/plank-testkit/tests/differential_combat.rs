@@ -1631,8 +1631,7 @@ async fn ice_ball_throw(s: &mut CombatScript<'_>, r: &mut Report) -> Result<()> 
         .iter()
         .rev()
         .find(|(label, _)| label.starts_with("ice ball throw"))
-        .map(|(_, value)| value.clone())
-        .unwrap_or_default();
+        .map_or_else(String::new, |(_, value)| value.clone());
     anyhow::ensure!(
         row.contains("Health") && !row.contains("20.0f"),
         "the ice ball did not hurt the victim: {row}"

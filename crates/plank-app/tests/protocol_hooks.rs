@@ -3,6 +3,8 @@
 //! process-wide and the test kit's client installs one too, so an in-process server test can pass
 //! while a real server, which has only its own hooks, drops the packet.
 
+#![allow(clippy::unwrap_used, clippy::expect_used, reason = "test data")]
+
 use plank_data::GameVersion;
 use plank_protocol::State;
 use plank_protocol::version::VersionAdapter;

@@ -1056,7 +1056,9 @@ async fn join(
             Err(error) => return Err(error),
         }
     }
-    let session = session.ok_or_else(|| last.expect("an attempt failed"))?;
+    let Some(session) = session else {
+        return Err(last.unwrap_or_else(|| anyhow::anyhow!("{name} could not join")));
+    };
     let id = session
         .trace()
         .own_entity_id()

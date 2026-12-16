@@ -20,10 +20,8 @@ use std::collections::BTreeMap;
 
 use anyhow::{Context, Result, anyhow, ensure};
 use plank_data::GameVersion;
-use plank_items::components::ComponentValue;
-use plank_items::registry::IdTranslation;
-use plank_items::wire::{Reader, decode_optional_stack};
-use plank_items::{ComponentType, ItemId, ItemStack};
+use plank_items::wire::decode_optional_stack;
+use plank_items::{ItemId, ItemStack};
 use plank_protocol::State;
 use plank_protocol::packets::play::{
     ContainerSetContent, ContainerSetSlot, EquipmentEntry, SetCursorItem, SetEquipment,
@@ -437,6 +435,7 @@ pub fn inventory_to_menu_slot(index: i32) -> Option<usize> {
 mod tests {
     #![allow(clippy::unwrap_used, clippy::expect_used)]
 
+    use plank_items::ComponentType;
     use plank_items::components::ComponentValue;
     use plank_protocol::Encode;
     use plank_protocol::ids_26_3::play::clientbound as cb;
