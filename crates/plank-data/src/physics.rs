@@ -447,7 +447,11 @@ mod tests {
     /// Every 26.3 state reads the 26.3 probe's values in 26.3 mode, so a later difference in
     /// either data file cannot slip in.
     #[test]
-    #[allow(clippy::too_many_lines, reason = "one pass over every probed state")]
+    #[allow(
+        clippy::too_many_lines,
+        clippy::cast_possible_truncation,
+        reason = "one linear comparison of every probe field; JSON numbers are f64, the table f32"
+    )]
     fn the_26_3_mode_reads_the_26_3_probe_values() {
         let physics = data("26.3", "block_physics.json");
         let shape_list = data("26.3", "block_shapes.json");
@@ -499,10 +503,6 @@ mod tests {
                     name.to_owned()
                 }
             };
-            #[allow(
-                clippy::cast_possible_truncation,
-                reason = "the probe writes float values"
-            )]
             let bits = |value: &serde_json::Value| (value.as_f64().unwrap() as f32).to_bits();
             (
                 bits(&sound["volume"]),

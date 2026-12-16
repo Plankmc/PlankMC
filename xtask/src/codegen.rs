@@ -1354,7 +1354,7 @@ fn gen_probe_tables(data: &Path, out: &Path, registries: &Value) -> Result<Vec<(
 /// canonical values (content gating means it never exists in a 26.3 world).
 #[allow(
     clippy::too_many_lines,
-    reason = "one pass over both probe files in order"
+    reason = "one linear data mapping with its sanity checks"
 )]
 fn gen_block_physics_26_3(root: &Path) -> Result<String> {
     let newer = root.join("data").join("26.4");
@@ -1581,6 +1581,10 @@ fn gen_map_colors(colors: &Value, state_count: u64) -> Result<String> {
     clippy::too_many_lines,
     clippy::too_many_arguments,
     reason = "one table per section, written in order"
+)]
+#[allow(
+    clippy::too_many_arguments,
+    reason = "the probe tables it resolves against"
 )]
 fn gen_block_physics(
     blocks: &[Value],
