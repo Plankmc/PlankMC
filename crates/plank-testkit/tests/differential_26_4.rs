@@ -913,6 +913,9 @@ fn reference_26_4_props() -> PaperProps {
     PaperProps::flat(4)
         .with_dimensions()
         .with("region-file-compression", "deflate")
+        // No mobs: the two oracle runs would otherwise spawn different slimes.
+        .with("difficulty", "peaceful")
+        .with("spawn-monsters", "false")
         .with_vanilla(&dir, &jar)
 }
 
@@ -1439,7 +1442,14 @@ fn rcon_all(server: &ThrowawayPaper, commands: &[&str]) {
             .rcon(command)
             .unwrap_or_else(|error| panic!("{command}: {error}"));
         println!("{command} -> {reply}");
-        for bad in ["Unknown", "Incorrect", "Expected", "Failed", "error"] {
+        for bad in [
+            "Unknown",
+            "Incorrect",
+            "Expected",
+            "Failed",
+            "error",
+            "not loaded",
+        ] {
             assert!(!reply.contains(bad), "{command}: {reply}");
         }
     }
@@ -1477,10 +1487,11 @@ fn rich_26_3_world(dest: &Path) {
         .with("spawn-monsters", "false")
         .with("difficulty", "peaceful");
     let server = ThrowawayPaper::start(empty.path(), &props).expect("start the 26.3 server");
-    rcon_all(&server, RICH_COMMANDS);
+    // The player joins first: its chunks must be loaded before blocks are placed in them.
     let mut session = runtime()
         .block_on(Session::join(server.addr(), "Oracle"))
         .unwrap();
+    rcon_all(&server, RICH_COMMANDS);
     rcon_all(
         &server,
         &[
