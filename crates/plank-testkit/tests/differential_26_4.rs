@@ -1755,12 +1755,10 @@ fn compare_worlds(name: &str, before: &Path, after: &Path, allowed: &AllowedDiff
                 println!("{name} ({dimension}): {} extra player file(s)", extra.len());
             }
         } else {
-            // The upgrade changes component contents inside the player file; its full
-            // comparison happens once both sides are the same version (the oracle test).
+            // The upgrade's component changes are normalized, so the rest is exact.
             assert_eq!(
-                old.players.len(),
-                new.players.len(),
-                "{name} ({dimension}): player file count"
+                old.players, new.players,
+                "{name} ({dimension}): player files"
             );
         }
         println!(
@@ -2101,6 +2099,14 @@ fn rich_26_3_world(dest: &Path) {
             ("effect give Oracle minecraft:speed 600 2", "Applied effect"),
             (
                 "item replace entity Oracle enderchest.0 with minecraft:diamond 5",
+                "Replaced",
+            ),
+            (
+                r#"item replace block 2 -60 2 container.4 with minecraft:leather_boots[minecraft:equippable={slot:"head"}]"#,
+                "Replaced",
+            ),
+            (
+                r#"item replace block 2 -60 2 container.5 with minecraft:bread[minecraft:consumable={consume_seconds:1.0}]"#,
                 "Replaced",
             ),
             (
