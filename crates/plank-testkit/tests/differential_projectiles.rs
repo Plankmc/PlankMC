@@ -3466,10 +3466,10 @@ async fn mob_potions_script(server: &TickServer, cases: &[MobCase], ticks: u32) 
         let mob = entities.iter().find(|e| tag_of(e) == case.tag);
         let mut text = mob.map_or_else(|| "-".to_owned(), |e| entity_text(e, MOB_KEYS));
         if case.mob == "enderman" {
-            // A hurt enderman teleports at random (maybe out of the saved chunks): only
-            // whether it was hurt is compared.
-            let hurt = mob.is_none_or(|e| e.float("Health").is_some_and(|h| h < 40.0));
-            text = format!("hurt={hurt}");
+            // A hurt enderman teleports at random (maybe out of the saved chunks): the row is
+            // "gone or hurt"; the exact damage is the blaze's row.
+            let gone_or_hurt = mob.is_none_or(|e| e.float("Health").is_some_and(|h| h < 40.0));
+            text = format!("gone or hurt={gone_or_hurt}");
         }
         s.put(
             format!("mob {} after {}", case.tag, case.potion),
