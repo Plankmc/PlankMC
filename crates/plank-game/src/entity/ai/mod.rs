@@ -70,6 +70,8 @@ pub struct LivingFacts {
     pub sprinting: bool,
     /// Invisible.
     pub invisible: bool,
+    /// `isSilent()` (a player's silent flag is not modelled: always false).
+    pub silent: bool,
     /// Sneaking.
     pub sneaking: bool,
     /// The item id in the head slot.

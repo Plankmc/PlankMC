@@ -24,6 +24,7 @@ fn facts(entity: EntityRef, type_name: &str, x: f64) -> LivingFacts {
         baby: false,
         sprinting: false,
         invisible: false,
+        silent: false,
         sneaking: false,
         head: ItemId::AIR,
         hands: [ItemId::AIR; 2],

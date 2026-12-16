@@ -531,6 +531,18 @@ pub fn is_dancing(cx: &MobCtx<'_>) -> bool {
 /// The imitated sound of an entity type name (`MOB_SOUND_MAP`), `None` for a type outside it.
 #[allow(clippy::too_many_lines, reason = "one entry per imitated mob")]
 pub fn imitated_sound(type_name: &str) -> Option<&'static str> {
+    let in_26_4 = plank_data::game_data::current() == plank_data::GameVersion::V26_4;
+    match type_name {
+        // 26.3 maps the happy ghast to the empty sound; 26.4 dropped the entry.
+        "minecraft:happy_ghast" => {
+            return (!in_26_4).then_some("minecraft:intentionally_empty");
+        }
+        // 26.4 added frostbite.
+        "minecraft:frostbite" => {
+            return in_26_4.then_some("minecraft:entity.parrot.imitate.frostbite");
+        }
+        _ => {}
+    }
     const MAP: &[(&str, &str)] = &[
         ("minecraft:blaze", "minecraft:entity.parrot.imitate.blaze"),
         ("minecraft:bogged", "minecraft:entity.parrot.imitate.bogged"),
@@ -651,6 +663,14 @@ pub fn imitated_sound(type_name: &str) -> Option<&'static str> {
         .map(|(_, sound)| *sound)
 }
 
+/// `PARROT_CAN_IMITATE_SOUND`: the mob has an imitated sound and, in 26.4, is not silent (26.3
+/// checks the silence after the pick instead).
+fn can_imitate(facts: &crate::entity::ai::LivingFacts) -> bool {
+    let named = crate::entity::types::type_name(facts.type_id)
+        .is_some_and(|name| imitated_sound(name).is_some());
+    named && (plank_data::game_data::current() != plank_data::GameVersion::V26_4 || !facts.silent)
+}
+
 /// `imitateNearbyMobs`: half the time, a random nearby mob in the imitation map has its sound
 /// played at 0.7 volume with the parrot pitch.
 pub fn imitate_nearby_mobs(cx: &mut MobCtx<'_>) {
@@ -672,8 +692,7 @@ pub fn imitate_nearby_mobs(cx: &mut MobCtx<'_>) {
     let own = cx.id;
     let mobs = cx.living_in(&area, &mut |facts| {
         !matches!(facts.entity, crate::entity::EntityRef::Stored(id) if id == own)
-            && crate::entity::types::type_name(facts.type_id)
-                .is_some_and(|name| imitated_sound(name).is_some())
+            && can_imitate(facts)
     });
     if mobs.is_empty() {
         return;
@@ -682,12 +701,13 @@ pub fn imitate_nearby_mobs(cx: &mut MobCtx<'_>) {
     let pick = cx.e().next_int(i32::try_from(mobs.len()).unwrap_or(1)) as usize;
     let chosen = mobs[pick];
     let name = crate::entity::types::type_name(chosen.type_id).unwrap_or("");
-    let Some(sound) = imitated_sound(name).and_then(sound_id) else {
-        return;
-    };
+    // The pitch draws happen before the sound is resolved, as in vanilla.
     let a = cx.e().next_float();
     let b = cx.e().next_float();
     let pitch = (a - b) * 0.2 + 1.0;
+    let Some(sound) = imitated_sound(name).and_then(sound_id) else {
+        return;
+    };
     cx.sound(sound, 0.7, pitch);
 }
 
