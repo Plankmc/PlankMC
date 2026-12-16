@@ -3602,8 +3602,8 @@ ratio of the two variants' CPU per tick in the same block.
 
 - Sent-chunk bit mask: `ChunkTracker::is_sent` (Paper's `isChunkSent`, the chunk condition of
   entity tracking, run for every entity x player pair of a tick) was an `FxHashSet<ChunkPos>`
-  lookup, and the profile put `eq<ChunkPos>` at 2.6 % of the mobs window. The tracker kept a
-  bit per chunk of the view window next to the set instead.
+  lookup, and the profile put `eq<ChunkPos>` at 2.6 % of the mobs window. The tracker now
+  keeps a bit per chunk of the view window next to the set.
 - One viewer lookup per burst: the change pass looked a viewer's `Player` up once per
   (viewer, packet) instead of once per burst.
 - Allocation-free viewer walk: `EntityTracker::update_viewers` collected every player id and
@@ -3640,34 +3640,85 @@ ratio of the two variants' CPU per tick in the same block.
 The queue change alone (`all / track`, CPU per tick): **0.864 [0.839-0.888]** in `mobs-2200`
 and **0.969 [0.961-0.975]** in the exploration, both far beyond the 1.9 % / 0.6 % bands.
 
-### Kept: one queue item per flush (`93226ca0`)
-
-Against the baseline, CPU per tick falls 16.3 % in `mobs-2200` (0.837) and 4.0 % in the
-exploration (0.960); the queue change alone, against the tracking half, is 13.6 % and 3.1 %
-(`all / track` 0.864 and 0.969). MSPT mean follows (0.929 and 0.968 against the baseline).
-The workload is unchanged: same chunk counts (8,550 in mobs), KiB/s within its band in both
-workloads, TPS 20, and peak RSS flat. In the exploration MSPT p99 is 1.045 [1.024-1.047]
-against a 3.9 % band, while mean and p95 improve and the bytes sent and chunks delivered do
-not change: about 12 ticks of 1,200 decide the tail, so this run neither proves nor clears it,
-and the confirmation A/B below decides.
-
 ### Dropped: the three tracking commits (`3b341312`, `6267a874`, `cf7fc5d6`)
 
 Their sum is 0.5 % CPU per tick in both workloads (0.995 median), which is not strictly
 beyond the noise band in either (1.9 % in mobs, 0.6 % in explore), and no other metric beats
 its band: MSPT mean 0.996 / 0.993, p95 1.012 / 0.974, p99 0.999 / 1.003, RSS flat. A win
-equal to its band is not a win, so the branch keeps only the queue change; the profile's
+equal to its band is not a win, so the branch carries only the queue change; the profile's
 tracking shares were already smaller than they looked, and the per-pair test and the walk
 were not where the tick time went once the queue was fixed.
+
+### One queue item per flush (`93226ca0`): fails the memory clause, decision pending
+
+Against the first run's baseline, CPU per tick falls 16.3 % in `mobs-2200` (0.837) and 4.0 %
+in the exploration (0.960); against the tracking half, the queue change alone is 13.6 % and
+3.1 % (`all / track` 0.864 and 0.969). MSPT mean follows (0.929 and 0.968 against the
+baseline). The workload is unchanged: same chunk counts (8,550 in mobs), KiB/s within its
+band in both workloads, TPS 20, and peak RSS flat in that run. In the exploration MSPT p99 is
+1.045 [1.024-1.047] there, against a 3.9 % band, while mean and p95 improve and the bytes sent
+and chunks delivered do not change: about 12 ticks of 1,200 decide the tail, so that run
+neither proves nor clears it.
+
+After `integ/perf` (now carrying the obstacle-box work) was merged into the branch, the
+change was measured again on fresh VMs: base `integ/perf` (`e9b5d7da`), duplicate the same
+binary, candidate the merged branch (`ef38dab9`), rotated order, the 50-bot exploration in 6
+blocks and `mobs-2200` in 3. The pass rule was fixed before the data:
+
+- (a) CPU per tick beats its band in at least one workload, same direction in every block;
+- (b) for explore p99 the change fails if the median cand/base is above 1 + band (the band is
+  the largest `|dup/base - 1|` of the 6 blocks), or if the candidate is worse than both the
+  baseline and the duplicate in 5 or more of the 6 blocks;
+- (c) nothing else regresses beyond its band.
+
+| Workload | Metric | cand / base | dup / base (A/A) | Noise band |
+|---|---|---:|---:|---:|
+| explore | CPU ms/tick | 0.966 [0.960-0.978] | 1.006 [0.992-1.023] | 2.3 % |
+| explore | MSPT mean | 0.971 [0.960-0.990] | 1.009 [0.996-1.040] | 4.0 % |
+| explore | MSPT p95 | 0.990 [0.962-1.009] | 1.008 [0.986-1.047] | 4.7 % |
+| explore | MSPT p99 | 1.003 [0.942-1.047] | 1.009 [0.972-1.061] | 6.1 % |
+| explore | KiB/s per bot | 1.001 [0.995-1.003] | 1.003 [0.999-1.004] | 0.4 % |
+| explore | Peak RSS | 1.000 [0.997-1.004] | 1.001 [0.995-1.003] | 0.5 % |
+| mobs | CPU ms/tick | 0.784 [0.783-0.816] | 0.998 [0.972-1.011] | 2.8 % |
+| mobs | MSPT mean | 0.892 [0.888-0.929] | 1.002 [0.969-1.007] | 3.1 % |
+| mobs | MSPT p95 | 0.884 [0.877-0.949] | 0.983 [0.957-1.029] | 4.3 % |
+| mobs | MSPT p99 | 0.878 [0.871-0.953] | 0.984 [0.972-1.034] | 3.4 % |
+| mobs | KiB/s per bot | 0.983 [0.981-1.018] | 0.992 [0.990-1.017] | 1.7 % |
+| mobs | Peak RSS | 1.004 [1.002-1.007] | 0.999 [0.999-1.001] | 0.1 % |
+
+Every block's absolute explore p99 (base / duplicate / candidate), blocks 1 to 6:
+23.542 / 22.892 / 22.183, 21.933 / 22.117 / 22.033, 22.275 / 22.958 / 22.325,
+20.875 / 22.142 / 21.850, 21.217 / 21.342 / 21.242, 20.283 / 20.483 / 20.383.
+Every block's absolute mobs peak RSS in MiB (base / candidate / duplicate):
+490.06 / 493.28 / 490.50, 490.68 / 491.43 / 490.26, 491.36 / 493.47 / 490.70.
+
+(a) passes: CPU per tick is 0.966 [0.960-0.978] in the exploration against a 2.3 % band, the
+candidate lower in all six blocks, and 0.784 [0.783-0.816] in `mobs-2200` against 2.8 %.
+(b) passes: the exploration p99 median 1.003 is below 1 + 6.1 %, and no block has the
+candidate worse than both the baseline and the duplicate.
+(c) fails on one metric: peak RSS in `mobs-2200`, 1.004 [1.002-1.007] against a 0.1 % band
+(about +2 MiB on 490 MiB), above the baseline in every block. The memory is most likely the
+per-connection batch buffers - the queue now holds batches instead of single messages - but
+that was not measured. Nothing else regresses beyond its band: explore RSS 1.000
+[0.997-1.004] against 0.5 %, every MSPT cell within or better than its band, KiB/s within
+0.4 % / 1.7 %, chunks, wall and TPS flat.
+
+Verdict: the change fails the memory clause. It is neither called noise nor kept: the
+trade-off (~2 MiB of peak RSS for a 21.6 % mobs and 3.4 % explore CPU per tick win) is with the maintainers, decision pending.
 
 ### Exactness
 
 The queue change moves no byte: the writer receives the same message sequence, in the same
 order, split into items only; every flush boundary is the same `Flush` message at the same
-place. The workspace suite passes on the final tree, the sink tests cover the message bound
-(one batch, across batches, a 40,000-message burst with and without a draining writer, the
-511/512/513 boundaries, close at the bound, writer gone, count back to zero) and the writer
-test `a_client_that_stops_reading_is_bounded_then_released` runs the real write loop against a
+place. The workspace suite passes on the merged tree (7,392 tests, 16 skipped), and so do the
+Docker differentials that cover packets: 25 tests over `differential_commands`,
+`differential_dimensions`, `differential_entities` and `differential_fire`, and 40 over
+`differential_mobs`, `differential_mounts`, `differential_multiplayer`,
+`differential_online`, `differential_pets`, `differential_projectiles` and
+`differential_proxy`. The sink tests cover the message bound (one batch, across batches, a
+40,000-message burst with and without a draining writer, the 511/512/513 boundaries, close at
+the bound, writer gone, count back to zero) and the writer test
+`a_client_that_stops_reading_is_bounded_then_released` runs the real write loop against a
 pipe nobody reads and checks the held messages stay within the 16,384-message bound plus one
 batch and the blocked buffer, that the sink fails at the bound, and that everything drains
 afterwards. No golden changed.
