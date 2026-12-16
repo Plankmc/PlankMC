@@ -1144,6 +1144,7 @@ mod tests {
 
     fn spec(radius: u32) -> WorldSpec {
         WorldSpec {
+            version: "26.3".to_owned(),
             level_type: LevelType::Flat,
             seed: crate::settings::DEFAULT_SEED,
             generator_settings: None,

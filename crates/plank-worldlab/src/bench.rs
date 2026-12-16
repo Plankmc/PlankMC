@@ -320,6 +320,7 @@ impl BenchScenario {
     /// The pregenerated square.
     pub fn world_spec(&self) -> WorldSpec {
         WorldSpec {
+            version: "26.3".to_owned(),
             level_type: LevelType::Normal,
             seed: self.seed,
             generator_settings: None,

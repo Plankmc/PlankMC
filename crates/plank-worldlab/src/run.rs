@@ -300,6 +300,7 @@ mod tests {
         RunOptions {
             dimension: crate::settings::OVERWORLD.to_owned(),
             world: WorldSpec {
+                version: "26.3".to_owned(),
                 level_type: LevelType::Flat,
                 seed: DEFAULT_SEED,
                 generator_settings: None,

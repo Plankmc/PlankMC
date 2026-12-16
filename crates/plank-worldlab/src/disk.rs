@@ -46,8 +46,8 @@
 //! * a `BlockLight` / `SkyLight` byte array that is not 2048 bytes fails the chunk under any
 //!   state (vanilla's `DataLayer` constructor throws, so the chunk does not load);
 //! * when a world is read ([`read_world`]), a FULL chunk whose `DataVersion` is missing or is
-//!   not 26.3's ([`plank_data::GameVersion::V26_3`]) is skipped with the reason:
-//!   vanilla would run the data fixers from version -1, and Paper refuses newer chunks.
+//!   not one this build serves (26.3 or 26.4) is skipped with the reason: vanilla would run
+//!   the data fixers from version -1, and Paper refuses newer chunks.
 //!
 //! **Owner: WP-B.**
 
@@ -682,9 +682,13 @@ fn classify(pos: ChunkCoord, nbt: &Compound, dimension: &DimensionType) -> Outco
         return Outcome::Skipped(format!("status {status}"), true);
     }
     // Vanilla reads `DataVersion` as any number (`getIntOr`); a missing one means version -1.
+    // Every release Plank serves has its own data version: a 26.3 or 26.4 world reads here.
     let expected = i64::from(plank_data::GameVersion::V26_3.data_version());
     match nbt.get("DataVersion").map(Tag::as_i64) {
-        Some(Some(version)) if version == expected => {}
+        Some(Some(version))
+            if plank_data::game_version::ALL
+                .iter()
+                .any(|known| i64::from(known.data_version()) == version) => {}
         Some(Some(version)) => {
             return Outcome::error(format!("DataVersion {version}, expected {expected}"));
         }
@@ -1755,6 +1759,7 @@ mod tests {
 
     fn spec(radius: u32) -> WorldSpec {
         WorldSpec {
+            version: "26.3".to_owned(),
             level_type: LevelType::Flat,
             seed: 1,
             generator_settings: None,

@@ -243,6 +243,7 @@ mod tests {
 
     fn spec() -> WorldSpec {
         WorldSpec {
+            version: "26.3".to_owned(),
             level_type: LevelType::Flat,
             seed: 42,
             generator_settings: None,
@@ -284,6 +285,7 @@ mod tests {
         // Writing again over the same directory replaces the dump.
         let single = generate_in_process(
             &WorldSpec {
+                version: "26.3".to_owned(),
                 radius: 0,
                 ..spec()
             },
@@ -330,6 +332,7 @@ mod tests {
         let dir = temp_dir("malformed");
         let world = generate_in_process(
             &WorldSpec {
+                version: "26.3".to_owned(),
                 radius: 0,
                 ..spec()
             },

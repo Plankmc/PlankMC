@@ -91,6 +91,7 @@ pub fn plank_server_gen(
         "Plank's server only creates the classic flat preset; drop --generator-settings or use \
          the in-process generator"
     );
+    plank_data::game_data::install(spec.game_version());
     let level = level_of(dimension)?;
     let world = out.join("world");
     ensure!(
@@ -113,7 +114,7 @@ pub fn plank_server_gen(
             ..plank_app::ServerSettings::default()
         },
         net: plank_net::NetSettings {
-            game_version: plank_data::GameVersion::default(),
+            game_version: spec.game_version(),
             bind: "127.0.0.1:0".parse()?,
             compression_threshold: None,
             prevent_proxy_connections: false,
@@ -278,6 +279,9 @@ fn stored_generator(
 /// lighting step lights a chunk that became ready (M8 D34), so every chunk of the square has
 /// its whole neighbourhood lit; the extra ring is not part of the result.
 pub fn generate_in_process(spec: &WorldSpec, dimension_id: &str) -> Result<NormalizedWorld> {
+    // One release per worldlab process: the generator, the features and the carvers read it
+    // through plank_data's installed version.
+    plank_data::game_data::install(spec.game_version());
     let level = level_of(dimension_id)?;
     let dimension = dimension_type(dimension_id)
         .with_context(|| format!("no dimension type {dimension_id}"))?;
@@ -288,6 +292,7 @@ pub fn generate_in_process(spec: &WorldSpec, dimension_id: &str) -> Result<Norma
         stored_generator(spec, level, dimension)?
     };
     let lit_square = WorldSpec {
+        version: "26.3".to_owned(),
         radius: spec.radius.saturating_add(1),
         ..spec.clone()
     };
@@ -603,6 +608,7 @@ mod tests {
 
     fn spec(radius: u32, settings: Option<&str>) -> WorldSpec {
         WorldSpec {
+            version: "26.3".to_owned(),
             level_type: LevelType::Flat,
             seed: 1_234_567_890,
             generator_settings: settings.map(str::to_owned),

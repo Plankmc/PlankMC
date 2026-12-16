@@ -1133,6 +1133,7 @@ pub fn build_world(scenario: &SpawnScenario, out: &Path) -> Result<SpawnPlan> {
     let _ = std::fs::remove_dir_all(out.join("locate"));
     let (center, radius) = pregen_square(&located, scenario.radius)?;
     let spec = crate::settings::WorldSpec {
+        version: "26.3".to_owned(),
         level_type: LevelType::Normal,
         seed: scenario.seed,
         generator_settings: None,

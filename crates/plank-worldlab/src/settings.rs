@@ -111,6 +111,8 @@ pub fn parse_dimension(text: &str) -> Option<&'static str> {
 /// What to generate: the world settings and the square of chunks to look at.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct WorldSpec {
+    /// The Minecraft release both sides generate (Paper's `--version` in `run`).
+    pub version: String,
     /// Level type.
     pub level_type: LevelType,
     /// World seed.
@@ -126,6 +128,11 @@ pub struct WorldSpec {
 }
 
 impl WorldSpec {
+    /// The release as a [`plank_data::GameVersion`].
+    pub fn game_version(&self) -> plank_data::GameVersion {
+        plank_data::GameVersion::parse(&self.version).unwrap_or_default()
+    }
+
     /// Whether `pos` lies in the square.
     pub fn contains(&self, pos: ChunkCoord) -> bool {
         let r = i64::from(self.radius);
@@ -342,6 +349,7 @@ mod tests {
 
     fn spec(radius: u32) -> WorldSpec {
         WorldSpec {
+            version: "26.3".to_owned(),
             level_type: LevelType::Flat,
             seed: DEFAULT_SEED,
             generator_settings: None,

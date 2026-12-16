@@ -374,6 +374,7 @@ struct WorldArgs {
 impl WorldArgs {
     fn spec(&self) -> WorldSpec {
         WorldSpec {
+            version: "26.3".to_owned(),
             level_type: self.level_type,
             seed: self.seed,
             generator_settings: self.generator_settings.clone(),
@@ -976,8 +977,10 @@ fn compare_stats(args: &CompareStatsArgs) -> Result<ExitCode> {
 
 fn compare_net(args: CompareNetArgs) -> Result<ExitCode> {
     let known = args.diff.known();
+    let mut world = args.world.spec();
+    world.version = args.paper.version.clone();
     let options = CompareNetOptions {
-        world: args.world.spec(),
+        world,
         positions: args.positions,
         paper: args.paper.options(),
         diff: args.diff.options(),
@@ -991,7 +994,10 @@ fn compare_net(args: CompareNetArgs) -> Result<ExitCode> {
 
 fn run_all(args: RunArgs) -> Result<ExitCode> {
     let known = args.diff.known();
-    let world = args.world.spec();
+    let mut world = args.world.spec();
+    // One release drives both sides: `--version` is Paper's release, and Plank generates
+    // the same one with its own data.
+    world.version = args.paper.version.clone();
     let out = args.out.unwrap_or_else(util::default_run_dir);
     let options = RunOptions {
         world,
@@ -1021,9 +1027,11 @@ fn relight_disk(args: RelightDiskArgs) -> Result<ExitCode> {
         .or_else(|| recorded.as_ref().map(|s| s.center))
         .unwrap_or_default();
     let square = WorldSpec {
+        version: "26.3".to_owned(),
         radius,
         center,
         ..recorded.unwrap_or(WorldSpec {
+            version: "26.3".to_owned(),
             level_type: LevelType::Normal,
             seed: DEFAULT_SEED,
             generator_settings: None,
