@@ -372,7 +372,13 @@ fn tracker_mut<'a>(
                 None
             }
         }
-        Species::Frostbite(data) => freezing.then_some(&mut data.zombie.freezing),
+        Species::Frostbite(data) => {
+            if drowning {
+                Some(&mut data.zombie.drowning)
+            } else {
+                freezing.then_some(&mut data.zombie.freezing)
+            }
+        }
         Species::Drowned(data) => freezing.then_some(&mut data.zombie.freezing),
         Species::ZombieVillager(data) => freezing.then_some(&mut data.zombie.freezing),
         Species::ZombifiedPiglin(data) => freezing.then_some(&mut data.zombie.freezing),

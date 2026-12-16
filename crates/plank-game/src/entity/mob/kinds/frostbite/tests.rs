@@ -131,3 +131,22 @@ fn freeze_immune_wearables_stop_the_conversion() {
         assert!(matches!(mob(&world, id).species, Species::Zombie(_)));
     });
 }
+
+/// A frostbite with its eyes in water drowns back into a zombie after 600 + 300 ticks.
+#[test]
+fn a_frostbite_with_its_eyes_in_water_becomes_a_zombie() {
+    plank_data::game_data::with_version(plank_data::GameVersion::V26_4, || {
+        let (mut world, id) = world_with("frostbite");
+        for y in 64..=66 {
+            world.put(BlockPos::new(8, y, 8), s("water"));
+        }
+        for _ in 0..901 {
+            with_cx(&mut world, id, |cx| super::ai_step(cx));
+        }
+        assert!(world.context_ref().entities.get(id).is_none());
+        assert!(world.context_ref().entities.iter().any(|entity| matches!(
+            &entity.kind,
+            EntityKind::Mob(mob) if matches!(mob.species, Species::Zombie(_))
+        )));
+    });
+}
