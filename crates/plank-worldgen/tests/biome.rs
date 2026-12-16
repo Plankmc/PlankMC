@@ -270,3 +270,31 @@ fn ice_caves_is_selected_only_in_26_4() {
         assert_ne!(source.find(&target), ice_caves);
     });
 }
+
+#[test]
+fn ice_caves_is_really_generated_at_the_26_4_reference_position() {
+    use plank_data::GameVersion;
+    use plank_data::game_data;
+
+    plank_mojang::testing::install_templates().expect("official server jar");
+    // World-lab seed 1234567890 around chunk (-80, 6): Paper 26.4 saved ice caves in every
+    // cell of chunk (-81, 5) section 0, and Plank matched it in the 2026-12-16 comparison.
+    game_data::with_version(GameVersion::V26_4, || {
+        let settings = DensityCompiler::new(1_234_567_890)
+            .compile_settings("minecraft:overworld")
+            .unwrap();
+        let router = settings.router();
+        let source = MultiNoiseBiomeSource::from_preset("minecraft:overworld").unwrap();
+        let ice_caves = biome_id("minecraft:ice_caves").unwrap();
+        assert_eq!(source.biome_at(router, -324, 0, 20), Some(ice_caves));
+        // 26.3 has no ice caves: the same position is a surface or ordinary cave biome.
+        game_data::with_version(GameVersion::V26_3, || {
+            let settings = DensityCompiler::new(1_234_567_890)
+                .compile_settings("minecraft:overworld")
+                .unwrap();
+            let router = settings.router();
+            let source = MultiNoiseBiomeSource::from_preset("minecraft:overworld").unwrap();
+            assert_ne!(source.biome_at(router, -324, 0, 20), Some(ice_caves));
+        });
+    });
+}
