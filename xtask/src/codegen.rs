@@ -1352,6 +1352,10 @@ fn gen_probe_tables(data: &Path, out: &Path, registries: &Value) -> Result<Vec<(
 /// canonical lists by value. Registry references stay names, resolved through the canonical
 /// registries by [`gen_block_physics`], and a canonical state 26.3 does not have keeps the
 /// canonical values (content gating means it never exists in a 26.3 world).
+#[allow(
+    clippy::too_many_lines,
+    reason = "one pass over both probe files in order"
+)]
 fn gen_block_physics_26_3(root: &Path) -> Result<String> {
     let newer = root.join("data").join("26.4");
     let older = root.join("data").join("26.3");
@@ -1461,13 +1465,12 @@ fn gen_block_physics_26_3(root: &Path) -> Result<String> {
         let index = mapped[sound].as_u64().context("sound index")?;
         mapped[sound] = Value::from(u64::try_from(sound_map[usize::try_from(index)?])?);
         let key = serde_json::to_string(&mapped)?;
-        let index = match kind_index.get(&key) {
-            Some(index) => *index,
-            None => {
-                kinds.push(mapped);
-                kind_index.insert(key, kinds.len() - 1);
-                kinds.len() - 1
-            }
+        let index = if let Some(index) = kind_index.get(&key) {
+            *index
+        } else {
+            kinds.push(mapped);
+            kind_index.insert(key, kinds.len() - 1);
+            kinds.len() - 1
         };
         state_kinds[usize::try_from(canonical)?] = u64::try_from(index)?;
     }
@@ -1502,7 +1505,7 @@ fn shape_index_map(older: &Value, newer: &Value) -> Result<Vec<usize>> {
             index
                 .get(&serde_json::to_string(shape)?)
                 .copied()
-                .with_context(|| format!("shape {} is not in 26.4's shape list", shape))
+                .with_context(|| format!("shape {shape} is not in 26.4's shape list"))
         })
         .collect()
 }
@@ -1576,6 +1579,7 @@ fn gen_map_colors(colors: &Value, state_count: u64) -> Result<String> {
 
 #[allow(
     clippy::too_many_lines,
+    clippy::too_many_arguments,
     reason = "one table per section, written in order"
 )]
 fn gen_block_physics(

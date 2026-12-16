@@ -197,9 +197,7 @@ pub fn blocked_damage(
     amount: f32,
     weapon: Option<&ItemStack>,
 ) -> Option<f32> {
-    let Some(component) = blocking_item(state).and_then(blocks_attacks) else {
-        return None;
-    };
+    let component = blocking_item(state).and_then(blocks_attacks)?;
     if component
         .bypassed_by
         .as_ref()

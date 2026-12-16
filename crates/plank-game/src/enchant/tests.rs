@@ -779,19 +779,15 @@ fn mv_b2_replace_disk_obeys_mob_griefing_for_mobs_in_26_4() {
         }
         world.context().rules.mob_griefing = griefing;
         let at = Vec3::new(0.5, 64.0, 0.5);
-        let facts = match mob_name {
-            Some(name) => {
-                let id = world.add_mob(name, at);
-                world.context().entities.get_mut(id).unwrap().base.on_ground = true;
-                crate::enchant::location::facts_from_world(&world, EntityRef::Stored(id)).unwrap()
-            }
-            None => {
-                let raw = crate::entity::static_entity::armor_stand::new_raw(at, 0.0, None);
-                let id = crate::entity::static_entity::place::spawn(&mut world, raw).unwrap();
-                world.context().entities.get_mut(id).unwrap().base.on_ground = true;
-                crate::enchant::location::facts_from_world(&world, EntityRef::Stored(id)).unwrap()
-            }
+        let id = if let Some(name) = mob_name {
+            world.add_mob(name, at)
+        } else {
+            let raw = crate::entity::static_entity::armor_stand::new_raw(at, 0.0, None);
+            crate::entity::static_entity::place::spawn(&mut world, raw).unwrap()
         };
+        world.context().entities.get_mut(id).unwrap().base.on_ground = true;
+        let facts =
+            crate::enchant::location::facts_from_world(&world, EntityRef::Stored(id)).unwrap();
         let boots = equipment(vec![(
             EquipmentSlot::Feet,
             tool("minecraft:diamond_boots", &[("frost_walker", 2)]),
