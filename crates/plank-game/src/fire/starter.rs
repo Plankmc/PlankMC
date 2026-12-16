@@ -61,11 +61,12 @@ fn play_sound(
     sound: &str,
     pitch: f32,
     except: Option<i32>,
+    source: SoundSource,
 ) {
     if let Some(sound) = sound_id(sound) {
         world.context().events.push(WorldEvent::Sound {
             sound,
-            source: SoundSource::Blocks,
+            source,
             pos: [
                 f64::from(pos.x) + 0.5,
                 f64::from(pos.y) + 0.5,
@@ -103,17 +104,32 @@ pub fn use_on(
     };
     if flint_and_steel {
         let pitch = context.random.next_float() * 0.4 + 0.8;
+        // 26.4 plays the player's own sound source (players by default); 26.3 always
+        // blocks.
+        let source = if plank_data::game_data::current() == plank_data::GameVersion::V26_4 {
+            SoundSource::Players
+        } else {
+            SoundSource::Blocks
+        };
         play_sound(
             world,
             pos,
             FLINT_AND_STEEL_SOUND,
             pitch,
             Some(placer.entity_id),
+            source,
         );
     } else {
         let random = &mut *context.random;
         let pitch = (random.next_float() - random.next_float()) * 0.2 + 1.0;
-        play_sound(world, pos, FIRE_CHARGE_SOUND, pitch, None);
+        play_sound(
+            world,
+            pos,
+            FIRE_CHARGE_SOUND,
+            pitch,
+            None,
+            SoundSource::Blocks,
+        );
     }
     // The fire's state is computed after the sound, like vanilla's.
     let new_state = if lights {

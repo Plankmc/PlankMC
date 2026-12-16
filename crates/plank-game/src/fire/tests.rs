@@ -1362,3 +1362,41 @@ fn portal_random_tick_spawns_zombified_piglin() {
         assert_eq!(piglins(&world), 0, "case {change}");
     }
 }
+
+/// MV-B2: 26.4 plays the flint and steel sound with the player's sound source; 26.3 always
+/// uses blocks.
+#[test]
+fn mv_b2_flint_and_steel_sound_source_in_26_4() {
+    use plank_data::{GameVersion, game_data};
+
+    fn source(world: &MemoryWorld) -> Option<crate::world::events::SoundSource> {
+        world
+            .context_ref()
+            .events
+            .events()
+            .iter()
+            .find_map(|event| match *event {
+                WorldEvent::Sound { source, .. } => Some(source),
+                _ => None,
+            })
+    }
+
+    let mut world = fire_world();
+    world.put(F, s("stone"));
+    let mut stack = item_stack("flint_and_steel", 1);
+    dispatch(&mut world, &survival(), &mut stack, top(F));
+    assert_eq!(
+        source(&world),
+        Some(crate::world::events::SoundSource::Blocks)
+    );
+    game_data::with_version(GameVersion::V26_4, || {
+        let mut world = fire_world();
+        world.put(F, s("stone"));
+        let mut stack = item_stack("flint_and_steel", 1);
+        dispatch(&mut world, &survival(), &mut stack, top(F));
+        assert_eq!(
+            source(&world),
+            Some(crate::world::events::SoundSource::Players)
+        );
+    });
+}
