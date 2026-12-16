@@ -1565,10 +1565,13 @@ fn random_living_ticks_keep_the_shared_damage_sources_fresh() {
             .wrapping_add(1_442_695_040_888_963_407);
         u32::try_from(seed >> 33).unwrap()
     };
-    for _ in 0..80 {
+    use plank_protocol::packets::play;
+
+    let mut sequence = 0;
+    for _ in 0..120 {
         let player = u64::from(next() % 3) + 1;
         let name = names[usize::try_from(player - 1).unwrap()];
-        match next() % 7 {
+        match next() % 11 {
             0 => {
                 let pos = game.player(player).pos();
                 let dx = f64::from(next() % 3) - 1.0;
@@ -1592,7 +1595,50 @@ fn random_living_ticks_keep_the_shared_damage_sources_fresh() {
                 .state
                 .console_command(&format!("give {name} minecraft:diamond_sword 1")),
             5 => game.send(player, Serverbound::Punch(Punch)),
-            _ => {}
+            6 => {
+                // A spear in the main hand, then the stab action (which charges it).
+                game.state
+                    .console_command(&format!("give {name} minecraft:iron_spear 1"));
+                game.send(
+                    player,
+                    Serverbound::PlayerAction(play::PlayerAction {
+                        action: play::PlayerActionKind::Stab,
+                        pos: BlockPos::new(0, 0, 0),
+                        face: 0,
+                        sequence: VarInt(sequence),
+                    }),
+                );
+                sequence += 1;
+            }
+            7 => {
+                // A shield, then the use that raises it (and stops on a hit).
+                game.state
+                    .console_command(&format!("give {name} minecraft:shield 1"));
+                game.send(
+                    player,
+                    Serverbound::UseItem(play::UseItem {
+                        hand: play::InteractionHand::MainHand,
+                        sequence: VarInt(sequence),
+                        yaw: 0.0,
+                        pitch: 0.0,
+                    }),
+                );
+                sequence += 1;
+            }
+            8 => game.state.console_command(&format!("kill {name}")),
+            9 => game.state.console_command(&format!(
+                "gamemode {} {name}",
+                if next() & 1 == 0 {
+                    "creative"
+                } else {
+                    "survival"
+                }
+            )),
+            _ => game.state.console_command(&format!(
+                "tp {name} {} -60 {}",
+                next() % 16,
+                next() % 16
+            )),
         }
         game.tick();
     }

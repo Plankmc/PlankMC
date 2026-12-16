@@ -53,6 +53,7 @@ use plank_protocol::types::LpVec3;
 use plank_protocol::types::VarInt;
 use plank_protocol::{Encode, Packet, encode_packet};
 use plank_types::{Identifier, TextComponent, Vec3};
+use rustc_hash::FxHashMap;
 use tracing::debug;
 
 use super::super::ServerState;
@@ -223,6 +224,45 @@ impl Player {
     }
 }
 
+/// The players behind damage sources, resolved on demand instead of as a list built before
+/// the body: the context's own player as it was before its body ran (it is out of the map
+/// and being changed), every other player as the map holds them at the call. Nothing changes
+/// the map while the body runs (the world view does not hold it), so the others answer the
+/// same at any point of the body.
+pub(in crate::game) struct PlayerSources<'a> {
+    /// The context's own player's entity id and its source before the body.
+    pub(in crate::game) own: (i32, SourceEntity),
+    /// The rest of the players, without the context's own (taken out).
+    pub(in crate::game) players: &'a FxHashMap<ConnectionId, Player>,
+    /// The list the old code built before the body, as the test oracle.
+    #[cfg(test)]
+    pub(in crate::game) oracle: &'a [(i32, SourceEntity)],
+}
+
+impl PlayerSources<'_> {
+    /// The source of player entity `id`, or `None` when no player has it.
+    fn get(&self, id: i32) -> Option<SourceEntity> {
+        let answer = if id == self.own.0 {
+            Some(self.own.1.clone())
+        } else {
+            self.players
+                .values()
+                .find(|player| player.entity_id() == id)
+                .map(source_of)
+        };
+        #[cfg(test)]
+        assert_eq!(
+            answer,
+            self.oracle
+                .iter()
+                .find(|(source, _)| *source == id)
+                .map(|(_, source)| source.clone()),
+            "the lazy player source differs from the old list (entity {id})"
+        );
+        answer
+    }
+}
+
 /// The [`LivingCtx`] of a player: the level, its equipment (a snapshot in
 /// [`EQUIPMENT_ORDER`]; changes are written back afterwards), its abilities, its position,
 /// motion and load state, the players as damage sources, and the outbox. The living tick and
@@ -247,9 +287,8 @@ pub(in crate::game) struct PlayerCtx<'a> {
     client_loaded: bool,
     motion: Vec3,
     motion_set: bool,
-    /// The players behind damage sources ([`damage_sources`]), built once per tick by the
-    /// living tick and shared by every player's context.
-    sources: &'a [(i32, SourceEntity)],
+    /// The players behind damage sources, resolved on demand.
+    sources: PlayerSources<'a>,
     events: LivingEvents,
     // M10b (B11, B33): the shooter's facts and the inventory (slots 0-35, a snapshot whose
     // changes are written back afterwards).
@@ -271,7 +310,7 @@ impl<'a> PlayerCtx<'a> {
         world: &'a mut dyn BlockWorld,
         player: &Player,
         eyes: Vec3,
-        sources: &'a [(i32, SourceEntity)],
+        sources: PlayerSources<'a>,
     ) -> Self {
         let vitals = &player.movement.vitals;
         Self {
@@ -347,7 +386,9 @@ impl<'a> PlayerCtx<'a> {
     }
 }
 
-/// The players as damage sources ([`source_of`]), in entity id order.
+/// The players as damage sources ([`source_of`]), in entity id order: the list the living
+/// context used to build before every body, kept as the lazy sources' test oracle.
+#[cfg(test)]
 pub(in crate::game) fn damage_sources<'p>(
     players: impl IntoIterator<Item = &'p Player>,
 ) -> Vec<(i32, SourceEntity)> {
@@ -423,11 +464,7 @@ impl LivingCtx for PlayerCtx<'_> {
 
     fn source_entity(&mut self, entity: EntityRef) -> Option<SourceEntity> {
         match entity {
-            EntityRef::Player(id) => self
-                .sources
-                .iter()
-                .find(|(source, _)| *source == id)
-                .map(|(_, source)| source.clone()),
+            EntityRef::Player(id) => self.sources.get(id),
             EntityRef::Stored(id) => {
                 let stored = self.world.context_ref().entities.get(id)?;
                 let hurt_knockback = self
@@ -605,18 +642,15 @@ impl ServerState {
         let mut connections: Vec<ConnectionId> = self.players.keys().copied().collect();
         connections.sort_unstable();
         let facts = self.player_facts();
-        // The players as damage sources, one list for the whole tick: each player's living
-        // context would otherwise rebuild it, display names included, for every player.
-        let mut sources = damage_sources(self.players.values());
         for connection in connections {
             // D31: a removed body is out of the level until it respawns (DR).
-            let Some(player) = self.players.get(&connection) else {
-                continue;
-            };
-            if player.body_removed() {
+            if self
+                .players
+                .get(&connection)
+                .is_none_or(Player::body_removed)
+            {
                 continue;
             }
-            let entity_id = player.entity_id();
             // `Player.tick`'s sleep counter and bed checks, or the rest stat while awake.
             self.tick_player_sleep(connection);
             // A crossbow that finished loading in this tick's use update shows its
@@ -626,7 +660,7 @@ impl ServerState {
                 player.living.use_state.is_using()
                     && player.living.use_state.item.item().name() == "minecraft:crossbow"
             });
-            self.tick_player_living(connection, entity_id, &facts, &mut sources);
+            self.tick_player_living(connection, &facts);
             // M11d PR: `ServerPlayer.handleShoulderEntities` after the player's tick.
             self.handle_player_shoulders(connection);
             if loading {
@@ -646,9 +680,6 @@ impl ServerState {
                 // M11b FI: a puffed pufferfish stings the player who touches it.
                 self.touch_pufferfish(connection);
             }
-            // Everything above changed this player (or removed the body): the next context
-            // sees the source the old per-call build would make.
-            self.refresh_damage_source(&mut sources, connection, entity_id);
         }
     }
 
@@ -765,21 +796,13 @@ impl ServerState {
     }
 
     /// One player's living tick and what it asks the application to do.
-    fn tick_player_living(
-        &mut self,
-        connection: ConnectionId,
-        entity_id: i32,
-        facts: &[PlayerFacts],
-        sources: &mut Vec<(i32, SourceEntity)>,
-    ) {
+    fn tick_player_living(&mut self, connection: ConnectionId, facts: &[PlayerFacts]) {
         // M12 Q2: `handlePortal` runs in the base tick, before the rest of the tick.
         self.handle_player_portal(connection);
-        // The portal may have moved (or removed) the player: the shared list is the one the
-        // old per-call build would make now.
-        self.refresh_damage_source(sources, connection, entity_id);
         let Some(player) = self.players.get_mut(&connection) else {
             return;
         };
+        let entity_id = player.entity_id();
         let mut input = TickInput::standing(player.pos());
         if let Some(own) = facts.iter().find(|f| f.entity_id == entity_id) {
             input.eyes = own.eyes;
@@ -797,20 +820,15 @@ impl ServerState {
             .filter(|state| state.is_using())
             .map(|state| (state.slot(), state.item.clone()));
         let mark = self.outbox_len();
-        let outcome = self.with_player_living_sources(
-            connection,
-            facts,
-            sources.as_slice(),
-            |state, body, ctx| {
-                let report = tick::player_tick(state, body, ctx, &input);
-                // M10b (B29, B36): the impulse grace and the Riptide spin.
-                state.impulse.tick();
-                plank_game::interaction::shoot::spin_attack_tick(state, ctx);
-                // M10b (B44): Wind Burst's bursts queued by the last tick's attacks.
-                plank_game::combat::mace::explode_pending(state, ctx);
-                report
-            },
-        );
+        let outcome = self.with_player_living(connection, facts, |state, body, ctx| {
+            let report = tick::player_tick(state, body, ctx, &input);
+            // M10b (B29, B36): the impulse grace and the Riptide spin.
+            state.impulse.tick();
+            plank_game::interaction::shoot::spin_attack_tick(state, ctx);
+            // M10b (B44): Wind Burst's bursts queued by the last tick's attacks.
+            plank_game::combat::mace::explode_pending(state, ctx);
+            report
+        });
         let Some((report, events)) = outcome else {
             return;
         };
@@ -930,29 +948,15 @@ impl ServerState {
         facts: &[PlayerFacts],
         body: impl FnOnce(&mut LivingState, &mut PlayerBody, &mut dyn LivingCtx) -> R,
     ) -> Option<(R, Vec<LivingEvent>)> {
-        let sources = damage_sources(self.players.values());
-        self.with_player_living_sources(connection, facts, &sources, body)
-    }
-
-    /// [`Self::with_player_living`] with the damage sources already built for `players`
-    /// (the living tick builds them once for all players).
-    pub(in crate::game) fn with_player_living_sources<R>(
-        &mut self,
-        connection: ConnectionId,
-        facts: &[PlayerFacts],
-        sources: &[(i32, SourceEntity)],
-        body: impl FnOnce(&mut LivingState, &mut PlayerBody, &mut dyn LivingCtx) -> R,
-    ) -> Option<(R, Vec<LivingEvent>)> {
-        // The old path, as the oracle: a caller that keeps `sources` between calls must
-        // refresh every player it changed.
+        // The list the old code built here, with the player still in the map: the oracle
+        // the lazy sources are compared with in tests.
         #[cfg(test)]
-        assert_eq!(
-            sources,
-            damage_sources(self.players.values()).as_slice(),
-            "stale damage sources"
-        );
+        let oracle = damage_sources(self.players.values());
         let mut player = self.players.remove(&connection)?;
         let entity_id = player.entity_id();
+        // The player is out of the map and the body changes it: its source is the state
+        // before the body ran, as the old list had it.
+        let own = (entity_id, source_of(&player));
         let position = player.pos();
         let eyes = facts
             .iter()
@@ -961,7 +965,13 @@ impl ServerState {
                 f.eyes
             });
         let (result, events) = {
-            let mut world = self.level_blocks().with_players(facts.to_vec());
+            let (mut world, players) = self.level_blocks_with_players(facts.to_vec());
+            let sources = PlayerSources {
+                own,
+                players,
+                #[cfg(test)]
+                oracle: &oracle,
+            };
             let mut ctx = PlayerCtx::new(&mut world, &player, eyes, sources);
             let result = body(
                 &mut player.living,
@@ -972,29 +982,6 @@ impl ServerState {
         };
         self.players.insert(connection, player);
         Some((result, events))
-    }
-
-    /// Replaces `connection`'s entry in a shared damage-source list with its current
-    /// [`source_of`] (or removes it when the player left the map), keeping the entity-id
-    /// order [`damage_sources`] gives.
-    fn refresh_damage_source(
-        &self,
-        sources: &mut Vec<(i32, SourceEntity)>,
-        connection: ConnectionId,
-        entity_id: i32,
-    ) {
-        let fresh = self.players.get(&connection).map(source_of);
-        match (
-            fresh,
-            sources.binary_search_by_key(&entity_id, |&(id, _)| id),
-        ) {
-            (Some(source), Ok(index)) => sources[index].1 = source,
-            (Some(source), Err(index)) => sources.insert(index, (entity_id, source)),
-            (None, Ok(index)) => {
-                sources.remove(index);
-            }
-            (None, Err(_)) => {}
-        }
     }
 
     /// The omen changes the trial spawners queued while they saw a player (M11): the bad omen
