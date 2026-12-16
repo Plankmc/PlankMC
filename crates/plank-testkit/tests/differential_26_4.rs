@@ -978,6 +978,10 @@ const UPGRADE_ALLOWED: AllowedDifferences = AllowedDifferences {
             "recipeBook",
             "vanilla stores the recipe lists in hash-set order, which is not stable",
         ),
+        (
+            "attributes",
+            "the attribute map is stored in hash order; the entries are the same set",
+        ),
     ],
     ..AllowedDifferences::NONE
 };
