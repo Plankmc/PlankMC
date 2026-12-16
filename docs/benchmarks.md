@@ -3818,3 +3818,36 @@ surface probes. `interpolate_blocks` already reads each corner once and writes e
 once, B5 corner sharing was measured slower, and A1 column plans are in place, so a third
 change would not remove repeated work the table shows. The two changes above are the whole
 of this task.
+
+## 2026-12-16 - Chunk generation after the third batch, against Paper
+
+The whole batch at once: density interpolation (beardifier volume, climate per column) and the
+third section pass (column reads, first palette growth, surface lookahead). Base `52e24f07`,
+candidate `8ee461e0`, the same base binary rerun as duplicate, and Paper 26.3 in every block;
+shared A/B kit, 3 blocks on fresh 6-vCPU VMs, 4-logical-CPU server budget, fresh worlds, seed
+1234567. Median [min-max] of the ratios inside each block; the band is the largest
+`|duplicate / base - 1|`.
+
+| Cell | Base ms/chunk | Now ms/chunk | Paper ms/chunk | Now / base CPU | Band |
+|---|---:|---:|---:|---:|---:|
+| view r32, 1 worker | 16.76 | 15.74 | 32.79 | 0.939 [0.928-0.944] | 2.8 % |
+| view r32, 4 workers | 25.43 | 23.81 | 42.28 | 0.936 [0.934-0.939] | 0.6 % |
+| bulk r32, 1 worker | 15.00 | 14.18 | 24.30 | 0.946 [0.945-0.970] | 3.7 % |
+| bulk r32, 4 workers | 20.83 | 19.59 | 33.45 | 0.940 [0.939-0.941] | 1.0 % |
+
+Against Paper (last chunk for the view, wall time for the bulk cells):
+
+| Cell | Now / Paper CPU | Now / Paper time | Now / Paper peak RSS |
+|---|---:|---:|---:|
+| view r32, 1 worker | 0.483 [0.480-0.485] | 0.668 [0.662-0.668] | 0.087 |
+| view r32, 4 workers | 0.563 [0.557-0.565] | 0.543 [0.535-0.547] | 0.090 |
+| bulk r32, 1 worker | 0.588 [0.584-0.606] | 0.847 [0.833-0.848] | 0.050 |
+| bulk r32, 4 workers | 0.586 [0.585-0.587] | 0.643 [0.641-0.647] | 0.074 |
+
+Every cell is beyond its band with the same direction in every block, and time follows CPU
+(0.929-0.946 of the base). The chunk sets are identical across variants and both bulk squares
+are complete.
+
+Peak RSS is 0.999-1.003 of the base and inside its band in three cells. In the view at 1 worker
+it is 1.006 [1.001-1.006] against a 0.4 % band, about 3 MiB on 589 and above the base in every
+block. No single change showed it when measured alone, and its cause was not looked for.
