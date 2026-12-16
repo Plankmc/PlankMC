@@ -4387,12 +4387,13 @@ median [min-max]; the noise band is the largest `|duplicate / baseline - 1|`.
 | | explore | KiB/s per bot | 1.001 [0.999-1.002] | 0.998 [0.997-0.998] | 0.3 % |
 | | explore | Peak RSS | 0.999 [0.998-1.000] | 1.000 [0.999-1.002] | 0.2 % |
 
-Both dropped. Neither candidate's CPU per tick is beyond the band in either workload (the
-first even sits 0.2 % above its duplicate's noise on peak RSS), and no metric improves in the
-same direction in every block. The chunk and section lookups the split ranks first are real,
+Both dropped. Neither candidate's CPU per tick is beyond the band in any workload it was
+measured in, and no metric improves beyond its band. The first candidate's peak RSS is higher
+than the baseline in all three blocks, with its median at the edge of the 0.2 % band. The chunk and section lookups the split ranks first are real,
 but the repeats a query can remove are a small part of them: the first lookup per query stays,
 and the A/B does not resolve the rest. The exploration was not run for the first candidate:
 its block reads are 5.6 % of that tick thread against 26.5 % in `mobs-2200`, so it cannot
 turn a below-band result into a win.
 
-No change from this task is kept. The split commit (`2b142843`) is the branch's only commit.
+No change from this task is kept. The two candidates stay on `wip/perf/physics-chunk-cache`
+and `wip/perf/physics-block-row`.
