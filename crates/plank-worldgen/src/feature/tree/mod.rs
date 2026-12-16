@@ -325,7 +325,7 @@ fn is_water_source(level: &FeatureLevel<'_>, pos: BlockPos) -> bool {
 
 /// `isFluidAtPosition(pos, fluid -> fluid.is(FluidTags.WATER))`.
 fn is_water(level: &FeatureLevel<'_>, pos: BlockPos) -> bool {
-    level.fluid(pos) == plank_data::physics::Fluid::Water
+    level.fluid(pos).is_water()
 }
 
 /// `state.setValue(WATERLOGGED, value)` when the block has the property.
@@ -951,6 +951,29 @@ mod version_tests {
     use plank_types::ChunkPos;
     use plank_world::Chunk;
     use rustc_hash::FxHashMap;
+
+    /// Roots are waterlogged in any water (the fluid tag), leaves in a source only.
+    #[test]
+    fn roots_take_flowing_water_and_leaves_a_source() {
+        for version in [GameVersion::V26_3, GameVersion::V26_4] {
+            game_data::with_version(version, || {
+                let dimension =
+                    plank_data::dimension::dimension_type("minecraft:overworld").unwrap();
+                let chunk = ChunkPos::new(0, 0);
+                let mut chunks = FxHashMap::default();
+                chunks.insert(chunk, ProtoChunk::new(Chunk::empty(chunk, dimension, 0)));
+                let fallback = |_: i32, _: i32, _: i32| 0;
+                let mut level = FeatureLevel::new(&mut chunks, chunk, 1, 63, &fallback);
+                let pos = BlockPos::new(8, 0, 8);
+                for (amount, source) in [("0", true), ("1", false)] {
+                    let water = plank_data::blocks::default_state("minecraft:water").unwrap();
+                    level.set_block(pos, with_property(water, "level", amount), TREE_FLAGS);
+                    assert!(is_water(&level, pos), "{version}: level {amount}");
+                    assert_eq!(is_water_source(&level, pos), source, "{version}: {amount}");
+                }
+            });
+        }
+    }
 
     /// Two leaves at distance 1 in a row beside the trunk: the 26.3 bucket walk queues the
     /// second at distance 1 (min of its own and the next layer) and marks it in the shape,
