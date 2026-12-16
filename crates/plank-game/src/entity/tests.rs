@@ -122,6 +122,23 @@ fn insertion_order_kept_on_removal() {
     );
 }
 
+/// The unordered record walk yields exactly the records of the id-ordered one: same set, no
+/// lookup order promise.
+#[test]
+fn values_are_the_same_records_as_iter() {
+    let mut store = EntityStore::new();
+    for id in [7, 2, 9, 4] {
+        store.add(tnt(id, at(f64::from(id), 64.0, 3.0)));
+    }
+    store.add_player(5, player_box(at(5.0, 64.0, 3.0)));
+    store.remove(2, RemovalReason::Killed);
+    let ordered: Vec<i32> = store.iter().map(Entity::id).collect();
+    assert_eq!(ordered, [4, 7, 9]);
+    let mut unordered: Vec<i32> = store.values().map(Entity::id).collect();
+    unordered.sort_unstable();
+    assert_eq!(unordered, ordered);
+}
+
 /// The brute-force model of Moonrise's query order: entries filed with a sequence number that
 /// changes whenever their (clamped) section changes.
 /// Chunk X, clamped section, chunk Z.
