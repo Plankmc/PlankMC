@@ -892,6 +892,10 @@ struct AllowedDifferences {
     saved_data_skips: &'static [(&'static str, &'static str)],
     /// Whether the whole chunk record is compared (both sides must then be the same version).
     records: bool,
+    /// Whether a terrain chunk missing from the result is tolerated. Only for a comparison
+    /// whose "nothing lost" claim is made separately against the original world: a freshly
+    /// generated oracle world need not have exactly the chunks of another run.
+    allow_missing: bool,
 }
 
 impl AllowedDifferences {
@@ -903,6 +907,7 @@ impl AllowedDifferences {
         saved_data: &[],
         saved_data_skips: &[],
         records: true,
+        allow_missing: false,
     };
 }
 
@@ -949,6 +954,7 @@ const CONTENT_ALLOWED: AllowedDifferences = AllowedDifferences {
 /// nothing about Plank's own runtime is allowed to differ. Only what a run really shows is
 /// added here, with the reason.
 const UPGRADE_ALLOWED: AllowedDifferences = AllowedDifferences {
+    allow_missing: true,
     chunk: &[
         (
             "LastUpdate",
@@ -1445,15 +1451,14 @@ fn compare_worlds(name: &str, before: &Path, after: &Path, allowed: &AllowedDiff
         }
         for (pos, chunk) in &old.chunks {
             let Some(other) = new.chunks.get(pos) else {
-                // An entity- or POI-only position can move between two runs; a terrain
-                // chunk cannot disappear.
+                // An entity- or POI-only position can move between two runs, and a generated
+                // oracle world may hold chunks the other run did not generate; the no-loss
+                // claim for such a comparison is made against the original world instead.
                 assert!(
-                    !chunk.has_region,
+                    !chunk.has_region || allowed.allow_missing,
                     "{name} ({dimension}): chunk {pos:?} was lost"
                 );
-                println!(
-                    "{name} ({dimension}): entity/POI-only position {pos:?} differs between runs"
-                );
+                println!("{name} ({dimension}): {pos:?} is missing from the result");
                 continue;
             };
             // A chunk the oracle never loaded keeps its stored 26.3 form: its content is
@@ -1967,6 +1972,14 @@ fn the_vanilla_upgrade_and_the_plank_upgrade_agree() {
     .expect("the rich world upgrades");
     println!("rich upgrade report: {report:?}");
     assert_upgrade_fixes(&rich, plank.path());
+    // Nothing of the original 26.3 world is lost by the upgrade; the oracle comparison
+    // below then checks the result against vanilla's own upgrade.
+    compare_worlds(
+        "rich 26.3 to Plank upgrade",
+        &rich,
+        plank.path(),
+        &CONTENT_ALLOWED,
+    );
     let plank_normalized = scratch.path().join("plank-normalized");
     oracle_opens_and_saves(plank.path(), &plank_normalized, false);
 
