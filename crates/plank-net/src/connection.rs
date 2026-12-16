@@ -311,9 +311,12 @@ pub(crate) async fn handle(
         intention.host.0.len()
     );
 
-    // Vanilla checks the handshake's connection id before it looks at the intent
-    // (`ServerHandshakePacketListenerImpl.handleIntention`, `DedicatedServer.acceptsConnection`).
-    if !connection_allowed(&intention.host.0, &shared.settings.allowed_connection_ids) {
+    // Vanilla 26.4 checks the handshake's connection id before it looks at the intent
+    // (`ServerHandshakePacketListenerImpl.handleIntention`, `DedicatedServer.acceptsConnection`);
+    // 26.3 has no such key and ignores it.
+    if shared.settings.game_version == plank_data::GameVersion::V26_4
+        && !connection_allowed(&intention.host.0, &shared.settings.allowed_connection_ids)
+    {
         return match intention.intent {
             Intent::Login | Intent::Transfer => {
                 // A login disconnect needs the login state's packet table.

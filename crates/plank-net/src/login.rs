@@ -1917,10 +1917,10 @@ mod tests {
         .await;
     }
 
-    /// A connection id outside `allowed-connection-ids` is refused in the handshake, in both
-    /// versions (the check has no version branch).
+    /// A connection id outside `allowed-connection-ids` is refused in the handshake in 26.4;
+    /// 26.3 has no such key and ignores it.
     #[tokio::test]
-    async fn a_connection_id_outside_the_allow_list_is_rejected() {
+    async fn a_connection_id_outside_the_allow_list_is_rejected_only_in_26_4() {
         for version in [GameVersion::V26_3, GameVersion::V26_4] {
             let mut settings = settings(TIMEOUT);
             settings.game_version = version;
@@ -1940,9 +1940,19 @@ mod tests {
                 version,
             )
             .await;
-            client
-                .expect_disconnect_containing("multiplayer.disconnect.rejected")
-                .await;
+            if version == GameVersion::V26_3 {
+                assert!(
+                    matches!(
+                        client.read_login().await,
+                        login::Clientbound::LoginFinished(_)
+                    ),
+                    "26.3 ignores the key"
+                );
+            } else {
+                client
+                    .expect_disconnect_containing("multiplayer.disconnect.rejected")
+                    .await;
+            }
             server.stop();
         }
     }
