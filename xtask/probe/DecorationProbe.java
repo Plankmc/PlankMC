@@ -31,14 +31,16 @@ public final class DecorationProbe {
     String cases = System.getProperty("cases", "5,7");
     DecorationGolden.main(cases.split(" "));
     Path trace = Path.of(args[0]);
+    try {
     StringBuilder kept = new StringBuilder();
     java.util.Map<String, long[]> totals = new java.util.TreeMap<>();
     for (String line : Files.readAllLines(trace)) {
       if (line.startsWith("T ")) {
         String[] parts = line.split(" ");
-        long writes = Long.parseLong(parts[3]);
-        long hash = Long.parseLong(parts[4]);
-        long[] total = totals.computeIfAbsent(parts[2], key -> new long[] {0, 0xcbf29ce484222325L});
+        // T <case> <x> <z> <feature> <writes> <hash>
+        long writes = Long.parseLong(parts[5]);
+        long hash = Long.parseLong(parts[6]);
+        long[] total = totals.computeIfAbsent(parts[4], key -> new long[] {0, 0xcbf29ce484222325L});
         total[0] += writes;
         total[1] = mix(mix(mix(total[1], (int) writes), (int) hash), (int) (hash >>> 32));
       }
@@ -66,6 +68,8 @@ public final class DecorationProbe {
     }
     for (String line : terrain) kept.append(line).append('\n');
     Files.writeString(trace, kept.toString());
-    Runtime.getRuntime().halt(0);
+    } finally {
+      Runtime.getRuntime().halt(0);
+    }
   }
 }
