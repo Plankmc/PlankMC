@@ -463,11 +463,26 @@ pub fn add_effect(
     ctx: &mut dyn LivingCtx,
     instance: MobEffectInstance,
 ) -> bool {
-    // 26.4: `#immune_to_freezing` entities cannot get the freezing effect
-    // (`LivingEntity.canBeAffected`).
-    if effect_name(instance.effect) == behaviour::names_of::FREEZING
-        && behaviour::immune_to_freezing(ctx.entity_type())
-    {
+    // 26.4: the per-effect immunity tags of `LivingEntity.canBeAffected`. In 26.3 mode the
+    // tags do not exist (the per-mob checks below stay the 26.3 rules).
+    let effect = effect_name(instance.effect);
+    let immune = match effect {
+        behaviour::names_of::FREEZING => behaviour::immune_to_freezing(ctx.entity_type()),
+        behaviour::names_of::POISON => {
+            behaviour::entity_type_tagged(ctx.entity_type(), "minecraft:immune_to_poison")
+        }
+        behaviour::names_of::REGENERATION => {
+            behaviour::entity_type_tagged(ctx.entity_type(), "minecraft:immune_to_regeneration")
+        }
+        behaviour::names_of::WEAKNESS => {
+            behaviour::entity_type_tagged(ctx.entity_type(), "minecraft:immune_to_weakness")
+        }
+        behaviour::names_of::WITHER => {
+            behaviour::entity_type_tagged(ctx.entity_type(), "minecraft:immune_to_wither")
+        }
+        _ => false,
+    };
+    if immune {
         return false;
     }
     // M11c2 WS: the wither takes no effect (`WitherBoss.addEffect` returns false).

@@ -47,6 +47,7 @@ pub mod names_of {
     pub const OOZING: &str = "minecraft:oozing";
     pub const INFESTED: &str = "minecraft:infested";
     pub const FREEZING: &str = "minecraft:freezing";
+    pub const WEAKNESS: &str = "minecraft:weakness";
 }
 
 /// The `minecraft:mob_effect` registry id of `name`.
@@ -244,16 +245,21 @@ pub fn apply_tick(
     run(state, ctx, action)
 }
 
-/// Whether `entity_type` is in `#minecraft:immune_to_freezing` (26.4; the tag replaced
-/// `#freeze_immune_entity_types`).
-pub fn immune_to_freezing(entity_type: &str) -> bool {
+/// Whether `entity_type` is in the entity type tag `tag`.
+pub fn entity_type_tagged(entity_type: &str, tag: &str) -> bool {
     let (Some(tag), Some(id)) = (
-        plank_data::tags::registry_tag("minecraft:entity_type", "minecraft:immune_to_freezing"),
+        plank_data::tags::registry_tag("minecraft:entity_type", tag),
         plank_items::registry::id_of("minecraft:entity_type", entity_type),
     ) else {
         return false;
     };
     tag.contains(id)
+}
+
+/// Whether `entity_type` is in `#minecraft:immune_to_freezing` (26.4; the tag replaced
+/// `#freeze_immune_entity_types`).
+pub fn immune_to_freezing(entity_type: &str) -> bool {
+    entity_type_tagged(entity_type, "minecraft:immune_to_freezing")
 }
 
 /// `LivingEntity.isInvertedHealAndHarm`: the entity type is in

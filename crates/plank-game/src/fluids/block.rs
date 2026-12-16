@@ -165,8 +165,27 @@ pub(crate) fn filled(name: &str) -> Option<ItemStack> {
 }
 
 /// `shouldSpreadLiquid`: `false` when lava at `pos` turned into obsidian, cobblestone or
-/// basalt (the write with flags 3, then level event 1501); always `true` for water.
+/// basalt (the write with flags 3, then level event 1501), or when water next to blue ice
+/// turned into brittle ice (26.4; no level event); `true` otherwise.
 fn should_spread_liquid(world: &mut dyn BlockWorld, pos: BlockPos, state: u16) -> bool {
+    if fluid_state(state).is_water() {
+        // 26.4: water touching blue ice becomes brittle ice.
+        for direction in Direction::ALL {
+            if !matches!(
+                direction,
+                Direction::North | Direction::South | Direction::East | Direction::West
+            ) {
+                continue;
+            }
+            if name(world.state(relative(pos, direction.opposite()))) == "minecraft:blue_ice" {
+                if let Some(brittle) = default_of("minecraft:brittle_ice") {
+                    world.set_block_default(pos, brittle, UpdateFlags::ALL);
+                }
+                return false;
+            }
+        }
+        return true;
+    }
     if !fluid_state(state).is_lava() {
         return true;
     }
@@ -460,6 +479,23 @@ mod tests {
             assert_eq!(world.state(P), s("lava"));
             assert!(fizzes(&mut world).is_empty());
         }
+        // 26.4: water next to blue ice becomes brittle ice (no fizz); packed ice does not.
+        for direction in [
+            Direction::North,
+            Direction::East,
+            Direction::South,
+            Direction::West,
+        ] {
+            let mut world = MemoryWorld::new();
+            world.put(relative(P, direction), s("blue_ice"));
+            world.set_block_default(P, s("water"), UpdateFlags::ALL);
+            assert_eq!(world.state(P), s("brittle_ice"), "{direction:?}");
+            assert!(fizzes(&mut world).is_empty());
+        }
+        let mut world = MemoryWorld::new();
+        world.put(relative(P, Direction::North), s("packed_ice"));
+        world.set_block_default(P, s("water"), UpdateFlags::ALL);
+        assert_eq!(world.state(P), s("water"));
         // Packed ice is not blue ice.
         let mut world = MemoryWorld::new();
         world.put(relative(P, Direction::Down), s("soul_soil"));
