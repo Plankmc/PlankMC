@@ -1111,7 +1111,11 @@ pub(crate) fn freezing(world: &mut dyn BlockWorld, id: i32) {
     let feet = base.block_pos();
     let in_powder_snow =
         crate::blocks::families::state::name(world.state(feet)) == "minecraft:powder_snow";
-    let can_freeze = can_freeze(base.type_id, mob);
+    let can_freeze = can_freeze(
+        base.type_id,
+        mob,
+        on_fire(base.type_id, base.remaining_fire_ticks),
+    );
     let has_freezing = has_effect(&mob.living, "minecraft:freezing");
     let tick_count = base.tick_count;
     let Some((base, _)) = mob_mut(world, id) else {
@@ -1174,10 +1178,9 @@ const POWDER_SNOW_SLOW: &str = "minecraft:powder_snow";
 /// `canFreeze` of a mob of type `type_id`: never for a skeleton (`Skeleton.canFreeze`, it
 /// turns into a stray instead), else not of `#freeze_immune_entity_types` and wearing nothing
 /// of `#freeze_immune_wearables`.
-pub fn can_freeze(type_id: i32, mob: &super::Mob) -> bool {
-    if plank_data::game_data::current() == plank_data::GameVersion::V26_4
-        && mob.living.fire_ticks > 0
-    {
+pub fn can_freeze(type_id: i32, mob: &super::Mob, on_fire: bool) -> bool {
+    // `Entity.canFreeze` refuses an entity on fire (26.4 only; 26.3 had no such rule).
+    if on_fire && plank_data::game_data::current() == plank_data::GameVersion::V26_4 {
         return false;
     }
     let immune = if plank_data::game_data::current() == plank_data::GameVersion::V26_4 {
@@ -1187,6 +1190,12 @@ pub fn can_freeze(type_id: i32, mob: &super::Mob) -> bool {
             || type_tagged(type_id, "minecraft:freeze_immune_entity_types")
     };
     !immune && !freeze_immune_wearer(mob)
+}
+
+/// `isOnFire`: burning and not fire immune (the base value, not the living mirror).
+pub fn on_fire(type_id: i32, remaining_fire_ticks: i32) -> bool {
+    remaining_fire_ticks > 0
+        && !crate::entity::types::info(type_id).is_some_and(|info| info.fire_immune)
 }
 
 /// Wears an item of `#minecraft:freeze_immune_wearables` (leather armour).

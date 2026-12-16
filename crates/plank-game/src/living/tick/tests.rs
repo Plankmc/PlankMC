@@ -579,3 +579,66 @@ fn frozen_speed_penalty_needs_no_support_in_26_4() {
         assert!(!super::applies_frozen_speed_penalty(true, 0));
     });
 }
+
+/// The freezing effect alone freezes a player to 140 and hurts for 1.5 every 40 ticks (26.4).
+#[test]
+fn the_freezing_effect_freezes_the_player_and_deals_one_and_a_half() {
+    use plank_data::{GameVersion, game_data};
+
+    game_data::with_version(GameVersion::V26_4, || {
+        let feet = Vec3::new(0.5, 0.0, 0.5);
+        let mut rig = Rig::new(feet);
+        let freezing = plank_data::effects::mob_effect_id("minecraft:freezing").unwrap();
+        rig.state
+            .effects
+            .add(crate::living::effects::MobEffectInstance::new(
+                u32::from(freezing),
+                400,
+                0,
+            ));
+        let hurts = rig.hurts(200);
+        assert_eq!(rig.state.ticks_frozen, 140, "capped at 140");
+        assert_eq!(
+            hurts,
+            [
+                (160, "minecraft:freeze".to_owned(), 1.5),
+                (200, "minecraft:freeze".to_owned(), 1.5)
+            ]
+        );
+    });
+}
+
+/// In 26.4 a burning player melts even under the freezing effect; in 26.3 the fire does not
+/// stop powder-snow freezing.
+#[test]
+fn fire_melts_frozen_players_only_in_26_4() {
+    use plank_data::{GameVersion, game_data};
+
+    let feet = Vec3::new(0.5, 0.0, 0.5);
+    // 26.4: on fire, the frozen ticks fall by 2.
+    game_data::with_version(GameVersion::V26_4, || {
+        let mut rig = Rig::new(feet);
+        rig.state.ticks_frozen = 100;
+        ignite_for_ticks(&mut rig.state, 100);
+        rig.tick();
+        assert_eq!(rig.state.ticks_frozen, 98);
+    });
+    // 26.3: the fire does not stop the freezing effect's +1 per tick. (Powder snow would
+    // melt under a burning player in both versions, so the effect isolates the gate.)
+    game_data::with_version(GameVersion::V26_3, || {
+        let mut rig = Rig::new(feet);
+        let freezing = plank_data::effects::mob_effect_id("minecraft:freezing").unwrap();
+        rig.state
+            .effects
+            .add(crate::living::effects::MobEffectInstance::new(
+                u32::from(freezing),
+                400,
+                0,
+            ));
+        ignite_for_ticks(&mut rig.state, 100);
+        for _ in 0..10 {
+            rig.tick();
+        }
+        assert_eq!(rig.state.ticks_frozen, 10);
+    });
+}

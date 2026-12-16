@@ -327,3 +327,56 @@ fn a_dying_mob_drops_its_ai() {
     world.step(19);
     assert!(world.context_ref().entities.get(id).is_none());
 }
+
+/// 26.4 `Entity.canFreeze` refuses an entity on fire; 26.3 has no such rule. The fire is set
+/// by the sunburn path, never by writing the living mirror.
+#[test]
+fn a_burning_mob_does_not_freeze_in_26_4() {
+    use plank_data::GameVersion;
+    for version in [GameVersion::V26_3, GameVersion::V26_4] {
+        plank_data::game_data::with_version(version, || {
+            let mut world = sun_world(true);
+            let id = add(&mut world, "zombie", Vec3::new(0.5, 64.0, 0.5), |_| {});
+            world.context().entity_random.set_seed(3);
+            run_sunburn(&mut world, id, 400);
+            world.put(
+                BlockPos::new(0, 64, 0),
+                plank_data::blocks::default_state("minecraft:powder_snow").unwrap(),
+            );
+            assert!(
+                world
+                    .context_ref()
+                    .entities
+                    .get(id)
+                    .unwrap()
+                    .base
+                    .remaining_fire_ticks
+                    > 0,
+                "the sunburn path set the base on fire"
+            );
+            let entity = world.context().entities.get_mut(id).unwrap();
+            entity.base.ticks_frozen = 140;
+            entity.base.tick_count = 40;
+            let before = mob(&world, id).living.health;
+            freezing(&mut world, id);
+            let after = mob(&world, id).living.health;
+            let frozen = world
+                .context_ref()
+                .entities
+                .get(id)
+                .unwrap()
+                .base
+                .ticks_frozen;
+            if version == GameVersion::V26_4 {
+                assert_eq!(frozen, 138, "the burning mob melts");
+                assert_eq!(after, before, "no freeze damage");
+            } else {
+                assert_eq!(frozen, 140, "26.3 keeps freezing");
+                assert!(after < before, "26.3 takes the freeze damage");
+            }
+        });
+    }
+    // Fire-immune types are never on fire.
+    assert!(!super::on_fire(type_of("blaze"), 100));
+    assert!(super::on_fire(type_of("zombie"), 100));
+}

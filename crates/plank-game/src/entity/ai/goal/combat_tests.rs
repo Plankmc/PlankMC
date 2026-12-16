@@ -210,3 +210,131 @@ fn mob_look_at_turns_the_body_by_at_most_the_step() {
     );
     let _ = h.world.game_time();
 }
+
+// =============================================================================================
+// RangedZombie's ranged attack (frostbite, 26.4)
+// =============================================================================================
+
+fn ice_ball() -> plank_items::ItemId {
+    plank_items::ItemId::from_name("minecraft:ice_ball").unwrap()
+}
+
+fn equip_ice_ball(h: &mut Harness) {
+    let id = h.id;
+    mob_mut(h, id).mob.equipment.set(
+        EquipmentSlot::Mainhand,
+        plank_items::ItemStack::of(ice_ball(), 1),
+    );
+}
+
+fn zombie_ranged() -> crate::entity::ai::goal::ranged::RangedAttackGoal {
+    crate::entity::ai::goal::ranged::RangedAttackGoal::ranged_zombie(ice_ball())
+}
+
+/// The 25 and 9 thresholds are squared distances: 4 blocks is inside both, 6 and 10 are
+/// outside 25, 17 is beyond the 16-block maximum range. Without the ice ball the goal never
+/// runs.
+#[test]
+fn ranged_zombie_window_is_squared_and_needs_the_ice_ball() {
+    for (dx, expected) in [(4.0, false), (6.0, true), (10.0, true), (17.0, false)] {
+        let (mut h, _) = with_target("frostbite", Vec3::new(dx + 0.5, 64.0, 0.5));
+        let mut goal = zombie_ranged();
+        h.nav.path = Some(path_to(dx as i32, 0));
+        assert!(!h.run(|cx| goal.can_use(cx)), "{dx}: no ice ball");
+        equip_ice_ball(&mut h);
+        assert_eq!(h.run(|cx| goal.can_use(cx)), expected, "{dx} blocks");
+    }
+}
+
+/// At 4 blocks a reachable path keeps it from shooting; an unreachable one allows it.
+#[test]
+fn ranged_zombie_shoots_at_four_blocks_only_when_the_path_cannot_reach() {
+    let (mut h, _) = with_target("frostbite", Vec3::new(4.5, 64.0, 0.5));
+    equip_ice_ball(&mut h);
+    let mut goal = zombie_ranged();
+    h.nav.path = Some(path_to(4, 0));
+    assert!(!h.run(|cx| goal.can_use(cx)), "the path reaches");
+    let node = PathNode {
+        x: 4,
+        y: 64,
+        z: 0,
+        ..PathNode::default()
+    };
+    h.nav.path = Some(Path::new(vec![node], BlockPos::new(4, 64, 0), false));
+    assert!(h.run(|cx| goal.can_use(cx)), "the path cannot reach");
+}
+
+/// Start sets the aggressive flag and the ranged state; stop clears them.
+#[test]
+fn ranged_zombie_start_and_stop_toggle_aggression() {
+    let (mut h, _) = with_target("frostbite", Vec3::new(6.5, 64.0, 0.5));
+    equip_ice_ball(&mut h);
+    let mut goal = zombie_ranged();
+    let id = h.id;
+    h.run(|cx| goal.start(cx));
+    assert!(goal.is_ranged);
+    assert!(mob(&h, id).mob.aggressive);
+    h.run(|cx| goal.stop(cx));
+    assert!(!goal.is_ranged);
+    assert!(!mob(&h, id).mob.aggressive);
+}
+
+/// In range the frostbite keeps moving to the target (its `stopWhenInRange` is false).
+#[test]
+fn ranged_zombie_keeps_moving_in_range() {
+    let (mut h, target) = with_target("frostbite", Vec3::new(4.5, 64.0, 0.5));
+    equip_ice_ball(&mut h);
+    h.nav = RecordingNavigator::accepting();
+    h.nav.path = Some(path_to(4, 0));
+    let mut goal = zombie_ranged();
+    goal.target = Some(target);
+    h.run(|cx| goal.tick(cx));
+    assert!(!h.nav.requests.contains(&NavRequest::Stop));
+    assert!(
+        h.nav
+            .requests
+            .iter()
+            .any(|r| matches!(r, NavRequest::MoveToEntity { .. }))
+    );
+}
+
+/// A target that comes inside 3 blocks with a clear path ends the goal, even though the
+/// base goal would continue while the navigation runs.
+#[test]
+fn ranged_zombie_stops_when_the_target_is_close_and_reachable() {
+    let (mut h, target) = with_target("frostbite", Vec3::new(3.5, 64.0, 0.5));
+    equip_ice_ball(&mut h);
+    h.nav = RecordingNavigator::accepting();
+    h.nav.path = Some(path_to(3, 0));
+    let mut goal = zombie_ranged();
+    goal.target = Some(target);
+    assert!(!h.run(|cx| goal.can_continue(cx)));
+}
+
+/// One attack sends exactly one main-hand swing event.
+#[test]
+fn ranged_zombie_swings_once_per_attack() {
+    let (mut h, target) = with_target("frostbite", Vec3::new(6.5, 64.0, 0.5));
+    equip_ice_ball(&mut h);
+    h.nav = RecordingNavigator::accepting();
+    let mut goal = zombie_ranged();
+    goal.target = Some(target);
+    goal.see_time = 5;
+    goal.attack_time = 1;
+    h.run(|cx| goal.tick(cx));
+    let swings = h
+        .world
+        .context_ref()
+        .events
+        .entities
+        .events()
+        .iter()
+        .filter(|event| {
+            matches!(
+                event,
+                crate::entity::events::EntityEvent::SwingAnimation { .. }
+            )
+        })
+        .count();
+    assert_eq!(swings, 1);
+}
