@@ -1,7 +1,7 @@
 //! The adjacent-version world upgrade, run only on a numbered copy.
 //!
 //! v1.0 can move a world from 26.3 (data version 5023) to 26.4 (5136). It is deliberately not
-//! a DataFixerUpper port: it applies only the fixes vanilla registers between the two
+//! a `DataFixerUpper` port: it applies only the fixes vanilla registers between the two
 //! versions, in the order they run, and refuses anything else. Every document must carry the
 //! exact source version; a document at another version stops the upgrade instead of being
 //! guessed at.
@@ -591,7 +591,7 @@ fn rename_fluid_list(list: &mut Tag) {
                 _ => None,
             };
             if let Some(renamed) = renamed {
-                *fluid = renamed.to_owned();
+                renamed.clone_into(fluid);
             }
         }
     }
