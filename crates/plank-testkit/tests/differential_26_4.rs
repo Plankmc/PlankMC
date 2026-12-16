@@ -895,6 +895,10 @@ struct AllowedDifferences {
     /// Whether the 5125 default component sounds are stripped before comparing (a source
     /// world has them absent, an upgraded one has them).
     strip_component_sounds: bool,
+    /// Whether a pending block/fluid tick's delay is normalized to 0 before comparing: it
+    /// counts down with the ticks of each run, while the tick's kind, position and priority
+    /// are compared.
+    normalize_tick_delays: bool,
     /// Whether a terrain chunk missing from the result is tolerated. Only for a comparison
     /// whose "nothing lost" claim is made separately against the original world: a freshly
     /// generated oracle world need not have exactly the chunks of another run.
@@ -911,6 +915,7 @@ impl AllowedDifferences {
         saved_data_skips: &[],
         records: true,
         strip_component_sounds: false,
+        normalize_tick_delays: true,
         allow_missing: false,
     };
 }
@@ -1183,6 +1188,9 @@ fn section_block_states(section: &Compound) -> Vec<String> {
 /// `root` with the differences a comparison declares as normalized removed.
 fn normalized_record(root: &Compound, allowed: &AllowedDifferences) -> Compound {
     let mut root = root.clone();
+    if allowed.normalize_tick_delays {
+        normalize_tick_delays(&mut root);
+    }
     if allowed.strip_component_sounds {
         let mut tag = plank_nbt::Tag::Compound(std::mem::take(&mut root));
         strip_component_sounds(&mut tag, &mut 0);
@@ -1216,6 +1224,20 @@ fn in_range_sections(root: &Compound, dimension_id: &str) -> (Compound, usize) {
         });
     }
     (root, dropped)
+}
+
+/// Sets every pending block/fluid tick's delay to 0: the delay counts down with the ticks
+/// of each run, the tick itself (kind, position, priority) does not.
+fn normalize_tick_delays(root: &mut Compound) {
+    for key in ["block_ticks", "fluid_ticks"] {
+        if let Some(Tag::List(ticks)) = root.get_mut(key) {
+            for tick in ticks.iter_mut() {
+                if let Tag::Compound(tick) = tick {
+                    tick.insert("t", 0i32);
+                }
+            }
+        }
+    }
 }
 
 /// One chunk's content, in a form that survives palette and key reordering.
