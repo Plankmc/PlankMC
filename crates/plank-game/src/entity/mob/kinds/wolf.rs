@@ -421,16 +421,7 @@ pub fn interact(cx: &mut MobCtx<'_>, player: i32, hand: Hand) -> InteractionResu
             return InteractionResult::Success(SwingSource::Client);
         }
         // Shears take off a shearable body item (Entity.mobInteract's generic path).
-        if item.name() == "minecraft:shears"
-            && owned
-            && !sneaking(cx, player)
-            && body_can_be_sheared(&body)
-        {
-            cx.mob_mut()
-                .mob
-                .equipment
-                .set(EquipmentSlot::Body, ItemStack::EMPTY);
-            super::sheep::spawn_with_offset(cx, body, 0.0);
+        if shear_body(cx, item, player, owned, &body) {
             return InteractionResult::Success(SwingSource::Client);
         }
         // The wolf armour equip and repair branches are not modelled yet.
@@ -453,23 +444,7 @@ pub fn interact(cx: &mut MobCtx<'_>, player: i32, hand: Hand) -> InteractionResu
         }
         let color = super::sheep::dye_of(item).unwrap_or(DEFAULT_COLLAR);
         if color != wolf.collar {
-            // 26.4 adds `level.playSound(player, this, DYE_USE, PLAYERS)`: everyone but the
-            // player hears it. 26.3 recolours silently.
-            if plank_data::game_data::current() == plank_data::GameVersion::V26_4
-                && let Some(sound) = super::super::sounds::sound_id("minecraft:item.dye.use")
-            {
-                let pos = cx.base().pos;
-                cx.world.context().events.entities.push(
-                    crate::entity::events::EntityEvent::Sound {
-                        sound,
-                        source: crate::world::events::SoundSource::Players,
-                        pos,
-                        volume: 1.0,
-                        pitch: 1.0,
-                        except: Some(player),
-                    },
-                );
-            }
+            play_dye_sound(cx, player);
             wolf.collar = color;
             set_wolf_data(cx, &wolf);
             return InteractionResult::Success(SwingSource::Client);
@@ -500,6 +475,54 @@ pub fn interact(cx: &mut MobCtx<'_>, player: i32, hand: Hand) -> InteractionResu
         cx.entity_event(6);
     }
     InteractionResult::Success(SwingSource::Server)
+}
+
+/// Shears on a shearable body item: takes it out and drops it. Whether the branch ran.
+fn shear_body(
+    cx: &mut MobCtx<'_>,
+    item: ItemId,
+    player: i32,
+    owned: bool,
+    body: &ItemStack,
+) -> bool {
+    if item.name() != "minecraft:shears"
+        || !owned
+        || sneaking(cx, player)
+        || !body_can_be_sheared(body)
+    {
+        return false;
+    }
+    cx.mob_mut()
+        .mob
+        .equipment
+        .set(EquipmentSlot::Body, ItemStack::EMPTY);
+    let body = body.clone();
+    super::sheep::spawn_with_offset(cx, body, 0.0);
+    true
+}
+
+/// The 26.4 collar-dye sound, `level.playSound(player, this, DYE_USE, PLAYERS)`: everyone but
+/// the player hears it. 26.3 recolours silently.
+fn play_dye_sound(cx: &mut MobCtx<'_>, player: i32) {
+    if plank_data::game_data::current() != plank_data::GameVersion::V26_4 {
+        return;
+    }
+    let Some(sound) = super::super::sounds::sound_id("minecraft:item.dye.use") else {
+        return;
+    };
+    let pos = cx.base().pos;
+    cx.world
+        .context()
+        .events
+        .entities
+        .push(crate::entity::events::EntityEvent::Sound {
+            sound,
+            source: crate::world::events::SoundSource::Players,
+            pos,
+            volume: 1.0,
+            pitch: 1.0,
+            except: Some(player),
+        });
 }
 
 /// `applyTamingSideEffects`: a tamed wolf has 40 max health and full health.
