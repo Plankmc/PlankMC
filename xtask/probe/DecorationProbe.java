@@ -27,6 +27,16 @@ public final class DecorationProbe {
     DecorationGolden.main(cases.split(" "));
     Path trace = Path.of(args[0]);
     StringBuilder kept = new StringBuilder();
+    java.util.Map<String, Long> totals = new java.util.TreeMap<>();
+    for (String line : Files.readAllLines(trace)) {
+      if (line.startsWith("T ")) {
+        String[] parts = line.split(" ");
+        totals.merge(parts[2], Long.parseLong(parts[3]), Long::sum);
+      }
+    }
+    for (var entry : totals.entrySet()) {
+      if (entry.getValue() > 0) kept.append("F ").append(entry.getKey()).append(' ').append(entry.getValue()).append('\n');
+    }
     int frames = 0;
     for (String line : Files.readAllLines(trace)) {
       if (line.startsWith("C ") || line.startsWith("P ") || line.startsWith("FAIL ")) {

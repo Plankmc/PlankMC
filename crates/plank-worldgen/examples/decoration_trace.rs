@@ -20,6 +20,19 @@ use plank_worldgen::pipeline::{
 
 fn main() {
     let mut args = std::env::args().skip(1);
+    let mut version = plank_data::GameVersion::default();
+    if let Some(first) = args.clone().next()
+        && let Some(parsed) = plank_data::GameVersion::parse(&first)
+    {
+        version = parsed;
+        args.next();
+    }
+    plank_data::game_data::install(version);
+    plank_mojang::testing::install_templates().expect("official server jar");
+    let agg = args.clone().next().as_deref() == Some("agg");
+    if agg {
+        args.next();
+    }
     let seed: i64 = args
         .next()
         .and_then(|value| value.parse().ok())
@@ -130,10 +143,23 @@ fn main() {
             &case.to_string(),
             filter,
         );
-        for (index, (label, feature, writes, hash)) in trace.entries.iter().enumerate() {
-            match trace.region_hashes.get(index) {
-                Some(region) => println!("T {label} {feature} {writes} {hash} {region}"),
-                None => println!("T {label} {feature} {writes} {hash}"),
+        if agg {
+            let mut totals: std::collections::BTreeMap<&str, u64> =
+                std::collections::BTreeMap::new();
+            for (_, feature, writes, _) in &trace.entries {
+                *totals.entry(feature.as_str()).or_default() += u64::try_from(*writes).unwrap_or(0);
+            }
+            for (feature, writes) in totals {
+                if writes > 0 {
+                    println!("F {feature} {writes}");
+                }
+            }
+        } else {
+            for (index, (label, feature, writes, hash)) in trace.entries.iter().enumerate() {
+                match trace.region_hashes.get(index) {
+                    Some(region) => println!("T {label} {feature} {writes} {hash} {region}"),
+                    None => println!("T {label} {feature} {writes} {hash}"),
+                }
             }
         }
         for (x, y, z, state) in &trace.dumped {
