@@ -80,10 +80,12 @@ fn client_26_4_joins_plank() {
     server.shutdown();
 }
 
-/// A client of the other version is refused right after the handshake with vanilla's login
+/// A client of the other version is refused right after the handshake with Paper's login
 /// disconnect, not left hanging: 26.3 against a 26.4 server and 26.4 against a 26.3 server.
+/// Paper 26.3 sends its configured sentences; Paper 26.4 sends the vanilla translation keys
+/// (measured against both reference servers).
 #[test]
-fn wrong_version_clients_get_the_vanilla_disconnect() {
+fn wrong_version_clients_get_the_paper_disconnect() {
     for (server_version, client_version) in [
         (
             plank_data::GameVersion::V26_4,
@@ -113,14 +115,6 @@ fn wrong_version_clients_get_the_vanilla_disconnect() {
             State::Login,
             "{client_version} on {server_version}"
         );
-        assert_eq!(
-            kicked.reason,
-            format!(
-                "multiplayer.disconnect.incompatible[{}]",
-                server_version.name()
-            ),
-            "{client_version} on {server_version}"
-        );
         let json: serde_json::Value = serde_json::from_str(
             kicked
                 .json
@@ -128,12 +122,24 @@ fn wrong_version_clients_get_the_vanilla_disconnect() {
                 .expect("a login disconnect carries JSON text"),
         )
         .unwrap();
-        assert_eq!(json["translate"], "multiplayer.disconnect.incompatible");
-        assert_eq!(
-            json["with"],
-            serde_json::json!([server_version.name()]),
-            "{client_version} on {server_version}: the message names the server's version"
-        );
+        match server_version {
+            plank_data::GameVersion::V26_3 => {
+                // A newer client: Paper 26.3's second case (the text is still vanilla's key
+                // in this commit; Paper's configured sentence comes with the text change).
+                assert_eq!(kicked.reason, "multiplayer.disconnect.incompatible[26.3]");
+                assert_eq!(json["translate"], "multiplayer.disconnect.incompatible");
+                assert_eq!(json["with"], serde_json::json!(["26.3"]));
+            }
+            plank_data::GameVersion::V26_4 => {
+                // An older client: Paper 26.4's first case.
+                assert_eq!(
+                    kicked.reason,
+                    "multiplayer.disconnect.outdated_client[26.4]"
+                );
+                assert_eq!(json["translate"], "multiplayer.disconnect.outdated_client");
+                assert_eq!(json["with"], serde_json::json!(["26.4"]));
+            }
+        }
         server.shutdown();
     }
 }

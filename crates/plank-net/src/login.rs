@@ -1874,8 +1874,8 @@ mod tests {
         server.stop();
     }
 
-    /// Paper calls a client older than the server outdated (SPIGOT-7546); 26.4 has no Paper
-    /// build yet, so it follows vanilla's fixed protocol 754.
+    /// Paper calls a client older than the server outdated (SPIGOT-7546). It sends its
+    /// configured sentences in 26.3 and the vanilla translation keys in 26.4 (measured).
     async fn older_client_kick(settings: NetSettings, key: &str) {
         let server = TestServer::start(
             settings,
@@ -1903,10 +1903,10 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn an_older_client_is_incompatible_on_26_4() {
+    async fn an_older_client_is_outdated_on_26_4() {
         older_client_kick(
             settings_26_4(TIMEOUT),
-            "multiplayer.disconnect.incompatible",
+            "multiplayer.disconnect.outdated_client",
         )
         .await;
     }

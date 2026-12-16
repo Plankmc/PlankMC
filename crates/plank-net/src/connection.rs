@@ -48,9 +48,6 @@ const KEEP_ALIVE_INTERVAL: Duration = Duration::from_secs(15);
 const WRITE_BUFFER_SOFT_LIMIT: usize = 256 * 1024;
 /// The channel of Velocity's modern-forwarding login query.
 const VELOCITY_CHANNEL: &str = "velocity:player_info";
-/// The protocol of 1.16.5: vanilla calls a client below it "outdated", every other mismatch
-/// "incompatible".
-const ANCIENT_CLIENT_PROTOCOL: i32 = 754;
 
 /// Why a connection ended.
 #[derive(Debug, thiserror::Error)]
@@ -309,10 +306,11 @@ pub(crate) async fn handle(
             conn.set_state(State::Login);
             let game_version = shared.settings.game_version;
             if intention.protocol_version.0 != game_version.protocol() {
-                // Vanilla's rule: only a client older than 1.16.5 (protocol 754) gets the
-                // "outdated client" text; every other mismatch, newer or older, gets
-                // "incompatible client" with the server's version name.
-                let key = if intention.protocol_version.0 < ANCIENT_CLIENT_PROTOCOL {
+                // Paper's patch of the handshake (SPIGOT-7546) treats every client below
+                // the server's protocol as outdated; every other mismatch is the second
+                // case. Measured on Paper 26.3 and Paper 26.4.
+                let outdated = intention.protocol_version.0 < game_version.protocol();
+                let key = if outdated {
                     "multiplayer.disconnect.outdated_client"
                 } else {
                     "multiplayer.disconnect.incompatible"
