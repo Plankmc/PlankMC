@@ -171,14 +171,21 @@ fn main() {
         if sections {
             // The section hashes are the whole output in this mode.
         } else if agg {
-            let mut totals: std::collections::BTreeMap<&str, u64> =
+            let mut totals: std::collections::BTreeMap<&str, (u64, u64)> =
                 std::collections::BTreeMap::new();
-            for (_, feature, writes, _) in &trace.entries {
-                *totals.entry(feature.as_str()).or_default() += u64::try_from(*writes).unwrap_or(0);
+            for (_, feature, writes, hash) in &trace.entries {
+                let total = totals
+                    .entry(feature.as_str())
+                    .or_insert((0, 0xcbf2_9ce4_8422_2325));
+                total.0 += u64::try_from(*writes).unwrap_or(0);
+                total.1 = mix(
+                    mix(mix(total.1, *writes), *hash as i32),
+                    ((*hash as u64) >> 32) as i32,
+                );
             }
-            for (feature, writes) in totals {
+            for (feature, (writes, hash)) in totals {
                 if writes > 0 {
-                    println!("F {feature} {writes}");
+                    println!("F {feature} {writes} {}", hash.cast_signed());
                 }
             }
         } else {
