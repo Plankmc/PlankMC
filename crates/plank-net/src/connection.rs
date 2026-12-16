@@ -1297,7 +1297,20 @@ async fn write_message<W: AsyncWrite + Unpin>(
         Outbound::Packet(packet) => match adapter.clientbound(State::Play, &packet) {
             Ok(packet) => Outbound::Packet(packet.into()),
             Err(error) => {
-                warn!("dropping a packet that could not be translated: {error}");
+                let (id, name) = plank_protocol::frame::split_packet_id(&packet)
+                    .ok()
+                    .map(|(id, _)| {
+                        let name = plank_protocol::version_ids::table(
+                            adapter.canonical().name(),
+                            "play",
+                            "clientbound",
+                        )
+                        .and_then(|table| table.name_of(id))
+                        .unwrap_or("unknown");
+                        (id, name)
+                    })
+                    .unwrap_or((-1, "unknown"));
+                warn!("dropping a play packet {id} ({name}): {error}");
                 return true;
             }
         },
