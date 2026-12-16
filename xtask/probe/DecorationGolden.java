@@ -357,6 +357,23 @@ public final class DecorationGolden {
                     + " " + heightHash(chunk, Heightmap.Types.WORLD_SURFACE_WG));
             }
         }
+        if (Boolean.getBoolean("section_hash")) {
+            for (int section = 0; section < center.getSectionsCount(); section++) {
+                var states = center.getSection(section).getStates();
+                StringBuilder line = new StringBuilder("RS " + cx + " " + cz + " " + (center.getMinSectionY() + section));
+                BlockPos.MutableBlockPos cursor = new BlockPos.MutableBlockPos();
+                for (int ly = 0; ly < 16; ly++) {
+                    long hash = 0xcbf29ce484222325L;
+                    for (int lz = 0; lz < 16; lz++) {
+                        for (int lx = 0; lx < 16; lx++) {
+                            hash = mix(hash, Block.BLOCK_STATE_REGISTRY.getId(states.get(lx, ly, lz)));
+                        }
+                    }
+                    line.append(' ').append(hash);
+                }
+                out.println(line);
+            }
+        }
         for (int dz = -1; dz <= 1; dz++) {
             for (int dx = -1; dx <= 1; dx++) {
                 decorate(index, cx + dx, cz + dz);

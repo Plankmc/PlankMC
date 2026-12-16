@@ -35,6 +35,10 @@ fn main() {
     if agg {
         first += 1;
     }
+    let sections = args.get(first).map(String::as_str) == Some("sections");
+    if sections {
+        first += 1;
+    }
     let seed: i64 = args
         .get(first)
         .and_then(|value| value.parse().ok())
@@ -122,6 +126,24 @@ fn main() {
                     heightmap_hash(&chunk, HeightmapKind::OceanFloorWg),
                     heightmap_hash(&chunk, HeightmapKind::WorldSurfaceWg)
                 );
+                if sections && pos == center {
+                    for (index, section) in chunk.sections().iter().enumerate() {
+                        let section_y = chunk.min_section_y() + i32::try_from(index).unwrap_or(0);
+                        let mut line = format!("RS {} {} {section_y}", center.x, center.z);
+                        for ly in 0..16 {
+                            let mut hash = 0xcbf2_9ce4_8422_2325u64;
+                            for lz in 0..16 {
+                                for lx in 0..16 {
+                                    let state = section.block(lx, ly, lz);
+                                    hash = mix(hash, i32::from(state));
+                                }
+                            }
+                            line.push(' ');
+                            line.push_str(&hash.cast_signed().to_string());
+                        }
+                        println!("{line}");
+                    }
+                }
             }
         }
         let mut trace = Trace::default();
