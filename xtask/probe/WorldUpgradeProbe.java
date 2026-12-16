@@ -109,7 +109,7 @@ public class WorldUpgradeProbe {
     }
     CompoundTag tag = NbtIo.readCompressed(file, NbtAccounter.unlimitedHeap());
     int version = NbtUtils.getDataVersion(tag);
-    CompoundTag fixed = type.update(FIXER, tag, version, TARGET);
+    CompoundTag fixed = type.updateToCurrentVersion(FIXER, tag, version);
     write(fixed, out);
   }
 
