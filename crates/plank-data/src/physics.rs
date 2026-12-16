@@ -339,9 +339,42 @@ impl StatePhysics {
     }
 }
 
+/// The physics tables of one version, in the canonical id space.
+#[derive(Clone, Copy)]
+struct Tables {
+    /// Per block, in `BLOCKS` order.
+    blocks: &'static [BlockPhysics],
+    /// The kind of every block state, by canonical state id.
+    state_kinds: &'static [u16],
+    /// Distinct per-state physics.
+    states: &'static [StatePhysics],
+}
+
+/// The tables of `version`: 26.3's values are stored in canonical order, so the lookup is a
+/// plain array index either way.
+fn tables(version: crate::GameVersion) -> Tables {
+    match version {
+        crate::GameVersion::V26_3 => Tables {
+            blocks: generated_26_3::BLOCK_PHYSICS,
+            state_kinds: generated_26_3::STATE_KINDS,
+            states: generated_26_3::STATE_PHYSICS,
+        },
+        crate::GameVersion::V26_4 => Tables {
+            blocks: generated::BLOCK_PHYSICS,
+            state_kinds: generated::STATE_KINDS,
+            states: generated::STATE_PHYSICS,
+        },
+    }
+}
+
+/// The tables of the version the current thread runs.
+fn current() -> Tables {
+    tables(crate::game_data::current())
+}
+
 /// The physics of block `index` (its `minecraft:block` registry id).
 pub fn block(index: usize) -> Option<&'static BlockPhysics> {
-    generated::BLOCK_PHYSICS.get(index)
+    current().blocks.get(index)
 }
 
 /// The physics of the block named `name`, e.g. `minecraft:stone`.
@@ -356,19 +389,25 @@ pub fn block_of_state(state: u16) -> Option<&'static BlockPhysics> {
 
 /// The per-state physics of `state`.
 pub fn state(state: u16) -> Option<&'static StatePhysics> {
-    let kind = generated::STATE_KINDS.get(usize::from(state))?;
-    generated::STATE_PHYSICS.get(usize::from(*kind))
+    let tables = current();
+    let kind = tables.state_kinds.get(usize::from(state))?;
+    tables.states.get(usize::from(*kind))
 }
 
 /// Number of distinct per-state entries.
 pub fn state_kind_count() -> usize {
-    generated::STATE_PHYSICS.len()
+    current().states.len()
 }
 
 #[rustfmt::skip]
 #[allow(clippy::unreadable_literal, clippy::excessive_precision)]
 #[path = "generated/block_physics.rs"]
 mod generated;
+
+#[rustfmt::skip]
+#[allow(clippy::unreadable_literal, clippy::excessive_precision)]
+#[path = "generated/block_physics_26_3.rs"]
+mod generated_26_3;
 
 #[cfg(test)]
 mod tests {
@@ -392,6 +431,202 @@ mod tests {
             assert!(state(s).is_some());
         }
         assert!(state(u16::try_from(STATE_COUNT).unwrap()).is_none());
+    }
+
+    /// Reads one committed data file of `version`.
+    fn data(version: &str, file: &str) -> serde_json::Value {
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../data")
+            .join(version)
+            .join(file);
+        let text = std::fs::read_to_string(&path)
+            .unwrap_or_else(|error| panic!("{}: {error}", path.display()));
+        serde_json::from_str(&text).unwrap()
+    }
+
+    /// Every 26.3 state reads the 26.3 probe's values in 26.3 mode, so a later difference in
+    /// either data file cannot slip in.
+    #[test]
+    #[allow(
+        clippy::too_many_lines,
+        clippy::cast_possible_truncation,
+        reason = "one linear comparison of every probe field; JSON numbers are f64, the table f32"
+    )]
+    fn the_26_3_mode_reads_the_26_3_probe_values() {
+        let physics = data("26.3", "block_physics.json");
+        let shape_list = data("26.3", "block_shapes.json");
+        let sound_list = data("26.3", "sound_types.json");
+        let fields: Vec<&str> = physics["state_fields"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|field| field.as_str().unwrap())
+            .collect();
+        let at = |field: &str| fields.iter().position(|known| *known == field).unwrap();
+        let shapes = shape_list["shapes"].as_array().unwrap();
+        let sounds = sound_list.as_array().unwrap();
+        let kinds = physics["kinds"].as_array().unwrap();
+        let sound_events = static_registry("minecraft:sound_event").unwrap();
+        let mut states = Vec::new();
+        for block in physics["blocks"].as_array().unwrap() {
+            let name = block["name"].as_str().unwrap();
+            for kind in block["states"].as_array().unwrap() {
+                states.push((name, usize::try_from(kind.as_u64().unwrap()).unwrap()));
+            }
+        }
+
+        let boxes = |kind: &serde_json::Value, field: &str| -> Vec<[f64; 6]> {
+            let index = usize::try_from(kind[at(field)].as_u64().unwrap()).unwrap();
+            shapes[index]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|b| {
+                    let b = b.as_array().unwrap();
+                    let mut out = [0.0; 6];
+                    for (slot, value) in out.iter_mut().zip(b) {
+                        *slot = value.as_f64().unwrap();
+                    }
+                    out
+                })
+                .collect()
+        };
+        // The sound type's own name is a Java constant label (two were renamed between the
+        // versions); what a client hears is the events, the volume and the pitch.
+        let sound = |kind: &serde_json::Value| -> (u32, u32, Vec<String>) {
+            let sound = &sounds[usize::try_from(kind[at("sound")].as_u64().unwrap()).unwrap()];
+            let event = |key: &str| {
+                let name = sound[key].as_str().unwrap();
+                if name.is_empty() || name == "minecraft:intentionally_empty" {
+                    "<empty>".to_owned()
+                } else {
+                    name.to_owned()
+                }
+            };
+            let bits = |value: &serde_json::Value| (value.as_f64().unwrap() as f32).to_bits();
+            (
+                bits(&sound["volume"]),
+                bits(&sound["pitch"]),
+                ["break", "step", "place", "hit", "fall"]
+                    .map(event)
+                    .to_vec(),
+            )
+        };
+
+        let mut checked = 0usize;
+        for (state_26_3, (block, kind)) in states.iter().enumerate() {
+            let Some(state_26_4) =
+                crate::translation::BLOCK_STATES.from_26_3(u32::try_from(state_26_3).unwrap())
+            else {
+                continue;
+            };
+            let kind = &kinds[*kind];
+            let got = crate::game_data::with_version(crate::GameVersion::V26_3, || {
+                state(u16::try_from(state_26_4).unwrap()).unwrap()
+            });
+            let what = format!("{block} state {state_26_3} (canonical {state_26_4})");
+
+            assert_eq!(
+                got.collision_shape(),
+                boxes(kind, "collision"),
+                "{what}: collision"
+            );
+            assert_eq!(
+                got.outline_shape(),
+                boxes(kind, "outline"),
+                "{what}: outline"
+            );
+            assert_eq!(
+                got.occlusion_shape(),
+                boxes(kind, "occlusion"),
+                "{what}: occlusion"
+            );
+            assert_eq!(
+                got.support_shape(),
+                boxes(kind, "support"),
+                "{what}: support"
+            );
+            assert_eq!(
+                got.sturdy,
+                u32::try_from(kind[at("sturdy")].as_u64().unwrap()).unwrap(),
+                "{what}: sturdy"
+            );
+            for field in [
+                "full_collision",
+                "solid",
+                "conductor",
+                "signal_source",
+                "analog_output",
+                "random_ticks",
+                "fluid_source",
+                "ignited_by_lava",
+                "suffocating",
+            ] {
+                let expected = kind[at(field)].as_bool().unwrap();
+                let actual = match field {
+                    "full_collision" => got.full_collision,
+                    "solid" => got.solid,
+                    "conductor" => got.conductor,
+                    "signal_source" => got.signal_source,
+                    "analog_output" => got.analog_output,
+                    "random_ticks" => got.random_ticks,
+                    "fluid_source" => got.fluid_source,
+                    "ignited_by_lava" => got.ignited_by_lava,
+                    _ => got.suffocating,
+                };
+                assert_eq!(actual, expected, "{what}: {field}");
+            }
+            let fluid = match kind[at("fluid")].as_str().unwrap() {
+                "empty" => Fluid::Empty,
+                "water" => Fluid::Water,
+                "flowing_water" => Fluid::FlowingWater,
+                "lava" => Fluid::Lava,
+                "flowing_lava" => Fluid::FlowingLava,
+                other => panic!("{what}: unknown fluid {other}"),
+            };
+            assert_eq!(got.fluid, fluid, "{what}: fluid");
+            for field in ["fluid_amount", "dynamic", "ignite_odds", "burn_odds"] {
+                let expected = u8::try_from(kind[at(field)].as_u64().unwrap()).unwrap();
+                let actual = match field {
+                    "fluid_amount" => got.fluid_amount,
+                    "dynamic" => got.dynamic,
+                    "ignite_odds" => got.ignite_odds,
+                    _ => got.burn_odds,
+                };
+                assert_eq!(actual, expected, "{what}: {field}");
+            }
+            let sound_type = got.sound_type();
+            let events = [
+                sound_type.break_sound,
+                sound_type.step_sound,
+                sound_type.place_sound,
+                sound_type.hit_sound,
+                sound_type.fall_sound,
+            ]
+            .map(|id| {
+                if id == u32::MAX {
+                    "<empty>".to_owned()
+                } else {
+                    sound_events.entry(id).unwrap().to_owned()
+                }
+            })
+            .to_vec();
+            assert_eq!(
+                (
+                    sound_type.volume.to_bits(),
+                    sound_type.pitch.to_bits(),
+                    events
+                ),
+                sound(kind),
+                "{what}: sound"
+            );
+            checked += 1;
+        }
+        assert_eq!(
+            checked,
+            states.len(),
+            "every 26.3 state has a canonical state"
+        );
     }
 
     #[test]
