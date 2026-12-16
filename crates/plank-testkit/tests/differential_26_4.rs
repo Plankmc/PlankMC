@@ -2987,7 +2987,7 @@ fn patch_all_entities(world: &Path, mut patch: impl FnMut(&mut Compound) -> bool
 }
 
 /// An item stack with `id` and a `components` compound of `component`.
-fn component_item(id: &str, component: &str, value: Tag) -> Tag {
+fn component_item(id: &str, component: &str, value: impl Into<Tag>) -> Tag {
     Tag::Compound(
         Compound::new()
             .with("id", id)
