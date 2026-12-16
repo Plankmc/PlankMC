@@ -890,8 +890,9 @@ fn check_expectations(
                 .values()
                 .flat_map(|chunk| &chunk.sections)
                 .map(|section| {
+                    // An expectation names a block; a state with properties also matches.
                     (0..SECTION_BLOCKS)
-                        .filter(|&i| section.blocks.get(i) == name)
+                        .filter(|&i| section.blocks.get(i).split('[').next() == Some(name.as_str()))
                         .count()
                 })
                 .sum();
