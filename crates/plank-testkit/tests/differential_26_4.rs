@@ -1547,6 +1547,12 @@ fn compare_worlds(name: &str, before: &Path, after: &Path, allowed: &AllowedDiff
                     chunk.data_version, chunk.status, other.status
                 );
             }
+            // A proto chunk is still being generated: its content is generation progress,
+            // not stored content, and it differs between two runs. When records are not
+            // compared (an upgrade against its source) every chunk is checked instead.
+            if allowed.records && !both_full {
+                continue;
+            }
             assert_eq!(
                 chunk.blocks, other.blocks,
                 "{name} ({dimension}): blocks of {pos:?}"
