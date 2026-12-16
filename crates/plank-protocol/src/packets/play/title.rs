@@ -148,7 +148,7 @@ mod tests {
 
         // 26.3: the packet ends at the port.
         let only_26_3 = Transfer {
-            properties: Default::default(),
+            properties: std::collections::BTreeMap::default(),
             ..packet
         };
         let body = with_packet_encode_version(Some(GameVersion::V26_3), || {
@@ -213,7 +213,7 @@ mod tests {
         let packet = Transfer {
             host: "example.org".into(),
             port: VarInt(25565),
-            properties: Default::default(),
+            properties: std::collections::BTreeMap::default(),
         };
         let bytes = encode_packet(&packet).unwrap();
         let mut expected = vec![0x85, 0x01, 11];
