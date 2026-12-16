@@ -57,8 +57,16 @@ impl Parameter {
     }
 
     /// Distance from `target` to this interval, or zero when it lies inside.
-    pub const fn distance(self, target: i64) -> i64 {
-        let above = target - self.max;
+    ///
+    /// 26.4 adds one to the distance of a target above the interval (vanilla compares the
+    /// first out-of-range block as one past the maximum), which can change which parameter
+    /// point wins a tie; 26.3 keeps its original distance.
+    pub fn distance(self, target: i64) -> i64 {
+        let above = if plank_data::game_data::current().at_least(plank_data::GameVersion::V26_4) {
+            target - self.max + 1
+        } else {
+            target - self.max
+        };
         let below = self.min - target;
         if above > 0 {
             above
@@ -494,6 +502,28 @@ mod tests {
     use super::*;
     use crate::biome::MultiNoiseBiomeSource;
     use crate::density::DensityCompiler;
+
+    #[test]
+    fn distance_counts_the_first_block_above_the_interval_in_26_4_only() {
+        use plank_data::GameVersion;
+        use plank_data::game_data;
+
+        let interval = Parameter::span(-0.15, 0.15);
+        // The target 2000 is 500 above the quantized maximum 1500 in 26.3 and 501 in 26.4.
+        assert_eq!(interval.distance(2000), 500, "the default is 26.3");
+        assert_eq!(
+            game_data::with_version(GameVersion::V26_4, || interval.distance(2000)),
+            501
+        );
+        assert_eq!(
+            game_data::with_version(GameVersion::V26_4, || interval.distance(0)),
+            0
+        );
+        assert_eq!(
+            game_data::with_version(GameVersion::V26_4, || interval.distance(-2000)),
+            500
+        );
+    }
 
     /// Deterministic xorshift, so a failure reproduces with the same targets.
     struct Rng(u64);

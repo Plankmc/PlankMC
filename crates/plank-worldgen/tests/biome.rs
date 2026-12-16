@@ -233,3 +233,40 @@ fn the_column_climate_sampler_matches_the_point_sampler() {
         }
     }
 }
+
+#[test]
+fn ice_caves_is_selected_only_in_26_4() {
+    use plank_data::GameVersion;
+    use plank_data::game_data;
+
+    // Cold ocean water at depth: temperature -0.9, humidity 0, continentalness -0.5,
+    // erosion 0, depth 0.5, weirdness 0.
+    let target = TargetPoint::from_floats(-0.9, 0.0, -0.5, 0.0, 0.5, 0.0);
+    let (count_26_3, count_26_4) = (
+        game_data::with_version(GameVersion::V26_3, || {
+            MultiNoiseBiomeSource::from_preset("minecraft:overworld")
+                .unwrap()
+                .parameter_count()
+        }),
+        game_data::with_version(GameVersion::V26_4, || {
+            MultiNoiseBiomeSource::from_preset("minecraft:overworld")
+                .unwrap()
+                .parameter_count()
+        }),
+    );
+    assert_eq!(count_26_3, 7_594);
+    assert_eq!(count_26_4, 7_595, "the ice caves point is 26.4 only");
+
+    let ice_caves = game_data::with_version(GameVersion::V26_4, || {
+        let source = MultiNoiseBiomeSource::from_preset("minecraft:overworld").unwrap();
+        let selected = source.find(&target);
+        assert_eq!(selected, biome_id("minecraft:ice_caves").unwrap());
+        selected
+    });
+    assert!(ice_caves > 0);
+    game_data::with_version(GameVersion::V26_3, || {
+        let source = MultiNoiseBiomeSource::from_preset("minecraft:overworld").unwrap();
+        assert!(!source.possible_biomes().contains(&ice_caves));
+        assert_ne!(source.find(&target), ice_caves);
+    });
+}
