@@ -109,6 +109,18 @@ impl TempWorld {
         Ok(Self { dir, path })
     }
 
+    /// A private copy of the world at `source` (the folder itself is the world).
+    pub fn copy_from(source: &Path) -> Result<Self> {
+        let dir = tempfile::tempdir().context("creating a temporary world folder")?;
+        let path = dir.path().join(
+            source
+                .file_name()
+                .map_or_else(|| "world".into(), |name| name.to_os_string()),
+        );
+        fixtures::copy_tree(source, &path)?;
+        Ok(Self { dir, path })
+    }
+
     /// The world folder.
     pub fn path(&self) -> &Path {
         &self.path

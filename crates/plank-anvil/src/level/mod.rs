@@ -959,6 +959,19 @@ impl OtherLevelDocuments {
         let stored_difficulty = difficulty(overrides.compound("data"), level_data);
         overrides.insert("DataVersion", gate::current_data_version());
         let data = overrides.compound_entry("data");
+        // Paper 26.4 reads these fields as required; a document that lost them (for
+        // example one created by a merge into an absent file) is completed from level.dat.
+        if !data.contains_key("game_type") {
+            data.insert("game_type", level_data.int("GameType").unwrap_or(0));
+        }
+        if !data.contains_key("initialized") {
+            data.insert("initialized", true);
+        }
+        if !data.contains_key("spawn")
+            && let Some(spawn) = level_data.compound("spawn")
+        {
+            data.insert("spawn", spawn.clone());
+        }
         data.insert("game_time", save.game_time);
         if let Some(setting) = save.difficulty {
             let settings = DifficultySettings {

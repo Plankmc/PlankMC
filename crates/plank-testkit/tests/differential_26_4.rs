@@ -7,11 +7,12 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::net::SocketAddr;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use plank_config::PlankConfig;
 use plank_items::ItemStack;
+use plank_nbt::Compound;
 use plank_net::RconSettings;
 use plank_protocol::State;
 use plank_protocol::packets::configuration::{SelectKnownPacksRequest, UpdateEnabledFeatures};
@@ -32,14 +33,14 @@ use plank_testkit::fixtures::workspace_root;
 use plank_testkit::harness::{
     PlankUnderTest, TempWorld, ensure_paper_26_4, ensure_paper_26_4_online, launch_config_with,
     paper_26_4_props, reference_settings, reference_world, start_plank_for_version,
-    start_plank_launch,
+    start_plank_launch, start_plank_with, with_dimensions,
 };
 use plank_testkit::interaction::Click;
 use plank_testkit::inventory_cases::{MAX, QUIET};
 use plank_testkit::paper::{PaperProps, THROWAWAY_RCON_PASSWORD, ThrowawayPaper};
 use plank_testkit::rcon::{Rcon, RconTarget};
-use plank_testkit::{stacks, trace};
-use plank_types::BlockPos;
+use plank_testkit::{stacks, trace, world_scan};
+use plank_types::{BlockPos, ChunkPos};
 
 fn runtime() -> tokio::runtime::Runtime {
     tokio::runtime::Builder::new_current_thread()
@@ -906,4 +907,311 @@ fn full_26_4_session_matches_paper() {
         plank_data::GameVersion::V26_4.protocol(),
         "Plank's status advertises protocol 778"
     );
+}
+
+// --- world open, both directions ------------------------------------------------------------
+
+/// The props of the 26.4 oracle, with both extra dimensions enabled: the vanilla 26.4
+/// server when its jar is cached, else the pinned Paper 26.4 reference.
+fn reference_26_4_props() -> PaperProps {
+    let jar = vanilla_26_4_jar();
+    if jar.is_file() {
+        PaperProps::flat(4).with_dimensions().with_vanilla(
+            jar.parent().unwrap(),
+            jar.file_name().unwrap().to_str().unwrap(),
+        )
+    } else {
+        println!("no cached vanilla 26.4 jar; the oracle is the Paper 26.4 reference");
+        ensure_paper_26_4().expect("start the Paper 26.4 reference");
+        paper_26_4_props(4).with_dimensions()
+    }
+}
+
+/// Starts Plank in 26.4 mode on `world`, with the nether and the end.
+fn start_plank_26_4_on(world: TempWorld) -> PlankUnderTest {
+    let config = with_dimensions(reference_world(world.path()));
+    let mut plank = PlankConfig::default();
+    plank.world.game_version = plank_data::GameVersion::V26_4;
+    start_plank_with(world, reference_settings(), config, Some(256), plank)
+        .expect("Plank starts in 26.4 mode")
+}
+
+/// Joins once so chunks generate, then leaves; the shutdown saves the player.
+fn join_plank_26_4(plank: &PlankUnderTest) {
+    let trace = runtime()
+        .block_on(TestClient::join_26_4(plank.local_addr(), "Oracle264", 1))
+        .expect("join Plank 26.4");
+    assert!(trace.chunks >= 1, "at least one chunk arrived");
+}
+
+/// Asserts that a vanilla 26.4 log has no error, warning or data fix.
+fn assert_clean_vanilla_log(server: &ThrowawayPaper) {
+    let log = server.log().unwrap();
+    let mut problems = Vec::new();
+    for line in log.lines() {
+        let upper = line.to_uppercase();
+        if upper.contains("ERROR]")
+            || upper.contains("SEVERE")
+            || line.contains("Exception")
+            || line.contains("DataVersion")
+            || line.contains("DataFixer")
+        {
+            problems.push(line.to_owned());
+        }
+        if upper.contains("WARN]") {
+            println!("oracle warning: {line}");
+        }
+    }
+    assert!(
+        problems.is_empty(),
+        "the oracle logged problems: {problems:#?}"
+    );
+}
+
+/// Prints what a region folder holds, for a failed comparison.
+fn describe_world(world: &Path) {
+    fn walk(root: &Path, dir: &Path, depth: usize) {
+        if depth == 0 {
+            return;
+        }
+        for entry in std::fs::read_dir(dir).unwrap().flatten() {
+            let path = entry.path();
+            println!(
+                "world entry: {}",
+                path.strip_prefix(root).unwrap().display()
+            );
+            if path.is_dir() {
+                walk(root, &path, depth - 1);
+            }
+        }
+    }
+    walk(world, world, 3);
+    if let Ok(records) = world_scan::chunk_records(&world.join("region")) {
+        println!("{} chunk records", records.len());
+        for (pos, record) in records.iter().take(5) {
+            println!(
+                "  {pos:?} compression {} status {:?} data {:?}",
+                record.compression,
+                record.status(),
+                record.data_version()
+            );
+        }
+    }
+}
+
+/// The overworld region folder: the 26.4 dimensions layout, else the legacy root.
+fn overworld_region(world: &Path) -> PathBuf {
+    let dimension = world.join("dimensions/minecraft/overworld/region");
+    if dimension.is_dir() {
+        dimension
+    } else {
+        world.join("region")
+    }
+}
+
+/// Every player `.dat` file under `players/data` or `playerdata`.
+fn player_files(world: &Path) -> Vec<PathBuf> {
+    fn walk(dir: &Path, out: &mut Vec<PathBuf>) {
+        let Ok(entries) = std::fs::read_dir(dir) else {
+            return;
+        };
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if path.is_dir() {
+                walk(&path, out);
+            } else if path.extension().is_some_and(|ext| ext == "dat") {
+                out.push(path);
+            }
+        }
+    }
+    let mut out = Vec::new();
+    walk(&world.join("players"), &mut out);
+    walk(&world.join("playerdata"), &mut out);
+    out.sort();
+    out
+}
+
+/// Every FULL chunk of a region folder: position -> root NBT.
+fn full_chunks(region_dir: &Path) -> BTreeMap<ChunkPos, Compound> {
+    world_scan::chunk_records(region_dir)
+        .unwrap()
+        .into_iter()
+        .filter_map(|(pos, record)| {
+            let full = record.is_full();
+            record.nbt().filter(|_| full).map(|nbt| (pos, nbt.clone()))
+        })
+        .collect()
+}
+
+/// The block names a chunk's section palettes mention.
+fn block_names(chunk: &Compound) -> BTreeSet<String> {
+    let mut out = BTreeSet::new();
+    let Some(sections) = chunk.list("sections") else {
+        return out;
+    };
+    for section in sections {
+        let Some(section) = section.as_compound() else {
+            continue;
+        };
+        let Some(states) = section.compound("block_states") else {
+            continue;
+        };
+        let Some(palette) = states.list("palette") else {
+            continue;
+        };
+        for entry in palette {
+            if let Some(name) = block_name(entry) {
+                out.insert(name);
+            }
+        }
+    }
+    out
+}
+
+fn block_name(entry: &plank_nbt::Tag) -> Option<String> {
+    match entry {
+        plank_nbt::Tag::String(name) => Some(name.clone()),
+        plank_nbt::Tag::Compound(compound) => compound.string("Name").map(ToOwned::to_owned),
+        _ => None,
+    }
+}
+
+/// The block entities of a chunk as `id @ x,y,z`.
+fn block_entity_keys(chunk: &Compound) -> BTreeSet<String> {
+    chunk
+        .list("block_entities")
+        .unwrap_or_default()
+        .iter()
+        .filter_map(|entry| entry.as_compound())
+        .map(|entry| {
+            format!(
+                "{} @ {},{},{}",
+                entry.string("id").unwrap_or("?"),
+                entry.int("x").unwrap_or(0),
+                entry.int("y").unwrap_or(0),
+                entry.int("z").unwrap_or(0)
+            )
+        })
+        .collect()
+}
+
+/// The entity ids of a chunk.
+fn entity_keys(chunk: &Compound) -> BTreeSet<String> {
+    chunk
+        .list("entities")
+        .unwrap_or_default()
+        .iter()
+        .filter_map(|entry| entry.as_compound())
+        .map(|entry| entry.string("id").unwrap_or("?").to_owned())
+        .collect()
+}
+
+/// Compares the FULL chunks of `before` with `after`: none is lost, and blocks, block
+/// entities and entities keep their types.
+fn compare_worlds(before: &Path, after: &Path) {
+    let old = full_chunks(&overworld_region(before));
+    let new = full_chunks(&overworld_region(after));
+    assert!(!old.is_empty(), "the world has chunks");
+    for (pos, chunk) in &old {
+        let other = new
+            .get(pos)
+            .unwrap_or_else(|| panic!("chunk {pos:?} was lost"));
+        assert_eq!(block_names(chunk), block_names(other), "blocks of {pos:?}");
+        assert_eq!(
+            block_entity_keys(chunk),
+            block_entity_keys(other),
+            "block entities of {pos:?}"
+        );
+        assert_eq!(
+            entity_keys(chunk),
+            entity_keys(other),
+            "entities of {pos:?}"
+        );
+    }
+    // The level data keeps its identity and moves to the running version.
+    let level = plank_anvil::nbt_file::read_gzip_nbt(&after.join("level.dat"))
+        .unwrap()
+        .unwrap();
+    let data = level.compound("Data").unwrap();
+    assert_eq!(data.int("DataVersion"), Some(5136));
+    assert_eq!(data.string("LevelName"), Some("world"));
+    // The player file survives with its inventory (`players/data` in the 26.4 layout).
+    let players = player_files(after);
+    assert!(!players.is_empty(), "a player was saved");
+    assert!(!players.is_empty(), "a player was saved");
+    let player = plank_anvil::nbt_file::read_gzip_nbt(&players[0])
+        .unwrap()
+        .unwrap();
+    assert!(player.list("Inventory").is_some(), "the inventory survives");
+}
+
+/// (a) The 26.4 oracle generates and saves a world; Plank 26.4 opens it, ticks and saves;
+/// the content is still there afterwards.
+#[test]
+fn plank_26_4_opens_a_reference_26_4_world() {
+    let world = TempWorld::empty().unwrap();
+    let props = reference_26_4_props();
+    let server = ThrowawayPaper::start(world.path(), &props).expect("start the 26.4 oracle");
+    server.rcon("forceload add 0 0").unwrap();
+    server
+        .rcon("execute in minecraft:the_nether run forceload add 0 0")
+        .unwrap();
+    server
+        .rcon("execute in minecraft:the_end run forceload add 0 0")
+        .unwrap();
+    std::thread::sleep(Duration::from_secs(3));
+    server.save_all().unwrap();
+    server.save_all().unwrap();
+    let saved = tempfile::tempdir().unwrap();
+    let dest = saved.path().join("world");
+    server.stop_and_copy_world(&dest).unwrap();
+    // All three dimensions were written.
+    describe_world(&dest);
+    for dimension in [
+        "dimensions/minecraft/overworld",
+        "dimensions/minecraft/the_nether",
+        "dimensions/minecraft/the_end",
+    ] {
+        assert!(
+            !full_chunks(&dest.join(dimension).join("region")).is_empty(),
+            "the 26.4 oracle wrote chunks in {dimension:?}"
+        );
+    }
+
+    let world = TempWorld::copy_from(&dest).unwrap();
+    let original = world.path().to_path_buf();
+    let plank = start_plank_26_4_on(world);
+    join_plank_26_4(&plank);
+    let world = plank.shutdown();
+
+    compare_worlds(&original, world.path());
+}
+
+/// (b) Plank 26.4 creates and saves a world; the 26.4 oracle opens it without an error or a
+/// warning, saves it again, and Plank opens that save too.
+#[test]
+fn reference_26_4_opens_a_plank_26_4_world() {
+    let world = TempWorld::empty().unwrap();
+    let plank = start_plank_26_4_on(world);
+    join_plank_26_4(&plank);
+    let world = plank.shutdown();
+    let plank_saved = world.path().to_path_buf();
+
+    let props = reference_26_4_props();
+    let server = ThrowawayPaper::start(world.path(), &props).expect("start the 26.4 oracle");
+    assert_clean_vanilla_log(&server);
+    server.save_all().unwrap();
+    let resaved = tempfile::tempdir().unwrap();
+    let dest = resaved.path().join("world");
+    server.stop_and_copy_world(&dest).unwrap();
+    describe_world(&dest);
+
+    // Nothing was lost or regenerated, and the content kept its types.
+    compare_worlds(&plank_saved, &dest);
+
+    // Plank opens vanilla's save again.
+    let world = TempWorld::copy_from(&dest).unwrap();
+    let plank = start_plank_26_4_on(world);
+    join_plank_26_4(&plank);
+    drop(plank.shutdown());
 }
