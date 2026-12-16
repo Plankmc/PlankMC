@@ -1194,6 +1194,30 @@ fn normalized_record(root: &Compound, allowed: &AllowedDifferences) -> Compound 
     root
 }
 
+/// `root` without the sections outside the dimension's buildable range, which vanilla (and
+/// Plank's codec) drop when the chunk loads; returns how many were dropped.
+fn in_range_sections(root: &Compound, dimension_id: &str) -> (Compound, usize) {
+    let Some(kind) = plank_data::dimension::dimension_type(dimension_id) else {
+        return (root.clone(), 0);
+    };
+    let min = kind.min_y >> 4;
+    let max = min + i32::try_from(kind.section_count()).unwrap();
+    let mut root = root.clone();
+    let mut dropped = 0;
+    if let Some(Tag::List(sections)) = root.get_mut("sections") {
+        sections.retain(|section| {
+            let y = section
+                .as_compound()
+                .and_then(|section| section.byte("Y"))
+                .map_or(0, i32::from);
+            let keep = (min..max).contains(&y);
+            dropped += usize::from(!keep);
+            keep
+        });
+    }
+    (root, dropped)
+}
+
 /// One chunk's content, in a form that survives palette and key reordering.
 #[derive(Debug, Default, PartialEq)]
 struct DecodedChunk {
@@ -1259,7 +1283,12 @@ struct DecodedWorld {
 }
 
 /// Reads one dimension folder of a world into memory.
-fn decode_world(world: &Path, dimension: &Path, allowed: &AllowedDifferences) -> DecodedWorld {
+fn decode_world(
+    world: &Path,
+    dimension: &Path,
+    dimension_id: &str,
+    allowed: &AllowedDifferences,
+) -> DecodedWorld {
     let mut counts = Counts::default();
     let mut chunks: BTreeMap<ChunkPos, DecodedChunk> = BTreeMap::new();
     let region_dir = dimension.join("region");
@@ -1268,6 +1297,12 @@ fn decode_world(world: &Path, dimension: &Path, allowed: &AllowedDifferences) ->
             let Some(root) = record.nbt() else {
                 continue;
             };
+            let (root, dropped) = in_range_sections(root, dimension_id);
+            if dropped > 0 {
+                println!(
+                    "{dimension_id}: dropped {dropped} section(s) outside the dimension, as vanilla does on load"
+                );
+            }
             let mut chunk = DecodedChunk {
                 has_region: true,
                 data_version: root.int("DataVersion"),
@@ -1439,8 +1474,8 @@ fn compare_worlds(name: &str, before: &Path, after: &Path, allowed: &AllowedDiff
                 .strip_prefix(before)
                 .unwrap_or_else(|_| Path::new("")),
         );
-        let old = decode_world(before, &before_dir, allowed);
-        let new = decode_world(after, &after_dir, allowed);
+        let old = decode_world(before, &before_dir, &dimension, allowed);
+        let new = decode_world(after, &after_dir, &dimension, allowed);
         if old.counts.chunks == 0 && new.counts.chunks == 0 {
             // A saved-data-only folder (the world root next to the dimension folders).
             continue;
