@@ -138,6 +138,36 @@ starts, `--world-copy=no` stops, and `world-copy-on-incompatible = "ask" | "yes"
 without `-it`, systemd) there is nobody to ask: it reads one line if one is already available
 and otherwise acts as `N`, so an incompatible world never blocks forever.
 
+## Worlds from another game version
+
+One build serves both Minecraft 26.3 and 26.4. The version is configured in `plank.toml`
+(`game-version = "26.3"` or `"26.4"` in the `[world]` table) or with `--game-version`; the
+command-line flag wins. A world stores its own `DataVersion`, and Plank compares it with the
+configured version before the world opens:
+
+* **Equal**: the world opens normally.
+* **26.3 world on a 26.4 server**: Plank offers to upgrade a numbered copy. The original is
+  never modified, so it stays as the backup, and only the copy (`world_v2`, then `world_v3`, ...)
+  is upgraded from DataVersion 5023 to 5136.
+* **26.4 world on a 26.3 server**: refused, with a message saying so; Plank never downgrades.
+* **Any other version**: refused too. The upgrade is only for the adjacent 26.3 -> 26.4 step;
+  open a world from an older release once in vanilla or Paper of the target version first.
+
+```
+Create a copy named world_v2, upgrade it from Minecraft 26.3 to 26.4 and start it? The original world is left untouched. [Y/N]
+```
+
+The answer comes from `--world-copy=yes|no`, then `world-copy-on-incompatible` in `plank.toml`
+(`"ask"` by default), then the console; a non-interactive start without an answer acts as `N`.
+The upgrade rewrites the copy's `level.dat`, chunks, entities, block entities, items and their
+components, player data, maps, saved data and POI by registry name (never by raw id), then
+points `level-name` in `server.properties` at the copy.
+
+While it runs, the copy holds a `.plank-upgrade` marker. If the process is interrupted, the
+next start refuses that copy with a clear message instead of opening it half-upgraded; delete
+the copy and let Plank copy the original again. On any doubt (an unknown or older document
+version inside the world, an unreadable record), the upgrade stops and the copy is refused.
+
 ## Commands, operators and RCON
 
 Plank runs vanilla's commands (the list is in `docs/known-differences.md`) from players, the

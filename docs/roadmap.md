@@ -104,7 +104,9 @@ Items marked v1.x there are the post-v1.0 backlog; the main ones are listed here
 - Multi-version (ADR 0030): 26.4 clients log in and play, and the 26.3 mode stays the
   regression oracle, but two 26.4 synchronized registries (`block_sound_set`,
   `dispense_behavior`) are not sent yet (see known differences), and joining with a real
-  26.4 launcher client is still a manual playtest.
+  26.4 launcher client is still a manual playtest. A 26.3 world can be upgraded to
+  26.4 on a numbered copy (the adjacent step only, the original never modified); a full
+  DataFixerUpper port is still missing.
 - Worlds: old chunks are not blended; the per-player spawn finder and
   `random_sequences.dat` are not used or kept.
 - Lighting, ticks, fluids, redstone, items, recipes, maps, levels, mobs,
