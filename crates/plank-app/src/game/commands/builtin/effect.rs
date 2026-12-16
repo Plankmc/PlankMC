@@ -44,7 +44,8 @@ use crate::game::ServerState;
 use crate::game::block_world::LevelBlocks;
 use crate::game::commands::arguments::world::{CommandWorld, PlayerView};
 use crate::game::commands::arguments::{
-    EntityArgument, EntitySelector, ResourceArgument, ResourceRef,
+    EntityArgument, EntitySelector, ResourceOrTagArgument, ResourceOrTagRef, command_error,
+    text_arg,
 };
 use crate::game::commands::level_change::with_level;
 use crate::game::commands::world_impl::StateWorld;
@@ -127,8 +128,10 @@ pub(super) fn register(registry: &mut CommandRegistry) {
                 .then(
                     argument("effect", effect_argument()).runs(registry, |context, exec| {
                         let targets = targets(context, exec)?;
-                        let effect = effect_ref(context)?;
-                        clear_one(exec, &targets, &effect)
+                        for effect in effect_ref(context)? {
+                            clear_one(exec, &targets, &effect)?;
+                        }
+                        Ok(1.into())
                     }),
                 ),
         );
@@ -139,8 +142,10 @@ pub(super) fn register(registry: &mut CommandRegistry) {
     registry.register(node);
 }
 
-fn effect_argument() -> ResourceArgument {
-    ResourceArgument::new(
+fn effect_argument() -> ResourceOrTagArgument {
+    // 26.4 takes an effect or a tag of effects; 26.3's parser has no tag form (the tag is
+    // refused below when the running version is 26.3).
+    ResourceOrTagArgument::new(
         Identifier::minecraft("mob_effect").unwrap_or_else(|_| unreachable!("a valid registry id")),
     )
 }
@@ -160,19 +165,53 @@ fn source_entity(exec: &mut Exec<'_>) -> Result<PlayerView, CommandSyntaxError> 
 }
 
 /// The parsed effect: its registry id and translatable name.
+#[derive(Clone)]
 struct Effect {
     id: u32,
     name: TextComponent,
 }
 
-fn effect_ref(context: &Context) -> Result<Effect, CommandSyntaxError> {
-    let resource = context.argument::<ResourceRef>("effect")?;
-    let name = resource.id.to_string();
-    Ok(Effect {
-        id: effect_id(&name),
-        // `MobEffect.getDisplayName`: `effect.<namespace>.<path>`.
-        name: TextComponent::translatable(format!("effect.{}", name.replacen(':', ".", 1)), vec![]),
-    })
+fn effect_ref(context: &Context) -> Result<Vec<Effect>, CommandSyntaxError> {
+    let resource = context.argument::<ResourceOrTagRef>("effect")?;
+    let ids: Vec<Identifier> = if resource.tag {
+        if !plank_data::game_data::current().at_least(plank_data::GameVersion::V26_4) {
+            // 26.3 parses a bare effect id only: a tag is not a resource there.
+            return Err(command_error(
+                "argument.resource.not_found",
+                vec![
+                    text_arg(resource.printable()),
+                    text_arg(resource.registry.to_string()),
+                ],
+            ));
+        }
+        let registry = plank_data::registry::static_registry(resource.registry.as_str());
+        let tag = plank_data::tags::registry_tag(resource.registry.as_str(), resource.id.as_str());
+        match tag.zip(registry) {
+            Some((tag, registry)) => tag
+                .ids
+                .iter()
+                .filter_map(|id| registry.entry(*id))
+                .filter_map(|name| Identifier::parse(name).ok())
+                .collect(),
+            None => Vec::new(),
+        }
+    } else {
+        vec![resource.id.clone()]
+    };
+    Ok(ids
+        .into_iter()
+        .map(|id| {
+            let name = id.to_string();
+            Effect {
+                id: effect_id(&name),
+                // `MobEffect.getDisplayName`: `effect.<namespace>.<path>`.
+                name: TextComponent::translatable(
+                    format!("effect.{}", name.replacen(':', ".", 1)),
+                    vec![],
+                ),
+            }
+        })
+        .collect())
 }
 
 fn count(n: usize) -> i32 {
@@ -188,8 +227,14 @@ fn give(
     visible: bool,
 ) -> CommandOutcome {
     let targets = targets(context, exec)?;
-    let effect = effect_ref(context)?;
-    let instant = effects::behaviour::is_instantaneous(effect.id);
+    let effects = effect_ref(context)?;
+    let effect = effects
+        .first()
+        .cloned()
+        .ok_or_else(|| command_error_key("commands.effect.give.failed", vec![]))?;
+    let instant = effects
+        .iter()
+        .any(|effect| effects::behaviour::is_instantaneous(effect.id));
     let duration = match seconds {
         Some(seconds) if instant || seconds == -1 => seconds,
         Some(seconds) => seconds * 20,

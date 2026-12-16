@@ -123,6 +123,19 @@ pub fn parser_id(name: &str) -> Option<u32> {
     plank_data::registry::static_registry(ARGUMENT_TYPE_REGISTRY)?.id_of(name)
 }
 
+/// The properties of a validatable argument: the `VarInt` id of its context key set
+/// (`minecraft:context_key_set`) in 26.4's wire form. 26.3's form has no such field.
+pub fn context_key_set(name: &str) -> Vec<u8> {
+    use plank_protocol::Encode;
+    let id = plank_data::registry::static_registry("minecraft:context_key_set")
+        .and_then(|registry| registry.id_of(name))
+        .and_then(|id| i32::try_from(id).ok())
+        .unwrap_or(0);
+    let mut out = Vec::new();
+    let _ = plank_protocol::types::VarInt(id).encode(&mut out);
+    out
+}
+
 /// A text component used as a Brigadier [`Message`] (error messages and suggestion
 /// tooltips). [`Message::string`] renders it in English with the server's language table, as
 /// vanilla's `getString()` does; network code can downcast the message to send the component.

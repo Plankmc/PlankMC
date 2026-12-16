@@ -35,7 +35,7 @@ impl TimeArgument {
     }
 }
 
-fn unit_factor(unit: &str) -> Option<f32> {
+fn unit_factor(unit: &str) -> Option<f64> {
     match unit {
         "d" => Some(24_000.0),
         "s" => Some(20.0),
@@ -44,17 +44,22 @@ fn unit_factor(unit: &str) -> Option<f32> {
     }
 }
 
-/// Java's `Math.round(float)`: `floor(x + 0.5)`, saturating, NaN to 0.
-fn java_round(value: f32) -> i32 {
+/// Java's `Math.round(double)`: `floor(x + 0.5)`, saturating, NaN to 0.
+fn java_round(value: f64) -> i32 {
     // The saturating float-to-int cast is Java's behaviour.
     #[allow(clippy::cast_possible_truncation)]
-    let rounded = (f64::from(value) + 0.5).floor() as i32;
+    let rounded = (value + 0.5).floor() as i32;
     rounded
 }
 
 impl ArgumentType<CommandSource> for TimeArgument {
     fn parse(&self, reader: &mut StringReader) -> Result<ArgumentValue, CommandSyntaxError> {
-        let value = reader.read_float()?;
+        // 26.4 reads the number as a double, 26.3 as a float (16777217 is not a float).
+        let value = if plank_data::game_data::current().at_least(plank_data::GameVersion::V26_4) {
+            reader.read_double()?
+        } else {
+            f64::from(reader.read_float()?)
+        };
         let unit = reader.read_unquoted_string();
         let Some(factor) = unit_factor(&unit) else {
             return Err(
@@ -78,7 +83,12 @@ impl ArgumentType<CommandSource> for TimeArgument {
         builder: SuggestionsBuilder,
     ) -> Result<Suggestions, CommandSyntaxError> {
         let mut reader = StringReader::new(builder.remaining());
-        if reader.read_float().is_err() {
+        let read = if plank_data::game_data::current().at_least(plank_data::GameVersion::V26_4) {
+            reader.read_double().is_ok()
+        } else {
+            reader.read_float().is_ok()
+        };
+        if !read {
             return Ok(builder.build());
         }
         let mut units = builder.create_offset(builder.start() + reader.cursor());
@@ -91,10 +101,16 @@ impl ArgumentType<CommandSource> for TimeArgument {
     }
 
     fn wire(&self) -> Option<ArgumentWire> {
-        Some(ArgumentWire::with_properties(
-            "minecraft:time",
-            self.minimum.to_be_bytes().to_vec(),
-        ))
+        // 26.4 writes flags and the bounds that exist; 26.3 writes one minimum (`i32::MIN`
+        // when it has none), so the adapter converts between the two forms.
+        let mut properties = Vec::new();
+        if self.minimum == i32::MIN {
+            properties.push(0);
+        } else {
+            properties.push(0x01);
+            properties.extend_from_slice(&self.minimum.to_be_bytes());
+        }
+        Some(ArgumentWire::with_properties("minecraft:time", properties))
     }
 }
 
