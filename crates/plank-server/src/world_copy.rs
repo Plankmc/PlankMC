@@ -121,7 +121,7 @@ pub fn guard_before_start(
             plank_anvil::upgrade::MARKER
         ));
     }
-    let supported = config.settings.game_version.data_version();
+    let supported = config.plank.world.game_version.data_version();
     let Some(reason) = world_copy::inspect_version(&config.world.dir, supported)
         .with_context(|| format!("checking {} for an upgrade", config.world.dir.display()))?
     else {

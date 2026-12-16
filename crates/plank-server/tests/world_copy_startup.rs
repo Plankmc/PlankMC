@@ -138,3 +138,100 @@ fn a_world_with_data_packs_starts_on_a_copy_when_accepted() {
     let props = fs::read_to_string(dir.path().join("server.properties")).unwrap();
     assert!(props.contains("level-name=world_v2"), "{props}");
 }
+
+/// Rewrites `level.dat`'s `Data.DataVersion`.
+fn set_data_version(world: &Path, version: i32) {
+    let path = world.join("level.dat");
+    let mut root = plank_anvil::nbt_file::read_gzip_nbt(&path)
+        .unwrap()
+        .unwrap();
+    root.compound_entry("Data").insert("DataVersion", version);
+    let bytes = plank_anvil::nbt_file::encode_gzip_nbt(&root).unwrap();
+    plank_anvil::nbt_file::write_atomic(&path, &bytes).unwrap();
+}
+
+fn stored_data_version(world: &Path) -> Option<i32> {
+    plank_anvil::nbt_file::read_gzip_nbt(&world.join("level.dat"))
+        .unwrap()
+        .unwrap()
+        .compound("Data")
+        .and_then(|data| data.int("DataVersion"))
+}
+
+#[test]
+fn a_26_4_world_is_refused_in_26_3_mode() {
+    let dir = server_dir();
+    create_world(dir.path());
+    set_data_version(&dir.path().join("world"), 5136);
+    let before = snapshot(&dir.path().join("world"));
+
+    let output = run(
+        dir.path(),
+        &["--game-version", "26.3", "--world-copy=no"],
+        false,
+    );
+    assert!(!output.status.success(), "the server must not start");
+    let text = format!(
+        "{}{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert!(text.contains("never downgrades"), "{text}");
+    // The original is untouched and no copy was made.
+    assert_eq!(snapshot(&dir.path().join("world")), before);
+    assert!(!dir.path().join("world_v2").exists());
+}
+
+#[test]
+fn a_26_3_world_upgrades_on_a_copy_in_26_4_mode() {
+    let dir = server_dir();
+    create_world(dir.path());
+    let before = snapshot(&dir.path().join("world"));
+
+    let output = run(
+        dir.path(),
+        &["--game-version", "26.4", "--world-copy=yes", "--port", "0"],
+        true,
+    );
+    assert!(output.status.success(), "{output:?}");
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(stdout.contains("Preparing level \"world_v2\""), "{stdout}");
+
+    // The original keeps its 26.3 data, the copy is 26.4.
+    assert_eq!(snapshot(&dir.path().join("world")), before);
+    assert_eq!(stored_data_version(&dir.path().join("world")), Some(5023));
+    assert_eq!(
+        stored_data_version(&dir.path().join("world_v2")),
+        Some(5136)
+    );
+    assert!(!dir.path().join("world_v2/.plank-upgrade").exists());
+    let props = fs::read_to_string(dir.path().join("server.properties")).unwrap();
+    assert!(props.contains("level-name=world_v2"), "{props}");
+}
+
+#[test]
+fn an_interrupted_upgrade_is_refused() {
+    let dir = server_dir();
+    create_world(dir.path());
+    fs::write(
+        dir.path().join("world/.plank-upgrade"),
+        "upgrade in progress\n",
+    )
+    .unwrap();
+    let before = snapshot(&dir.path().join("world"));
+
+    let output = run(
+        dir.path(),
+        &["--game-version", "26.4", "--world-copy=yes"],
+        false,
+    );
+    assert!(!output.status.success(), "the server must not start");
+    let text = format!(
+        "{}{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert!(text.contains("interrupted"), "{text}");
+    assert_eq!(snapshot(&dir.path().join("world")), before);
+    assert!(!dir.path().join("world_v2").exists());
+}
