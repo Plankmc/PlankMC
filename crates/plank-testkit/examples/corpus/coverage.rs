@@ -684,10 +684,10 @@ impl Corpus {
                 )
                 .and_then(|table| table.name_of(id))
                 .unwrap_or("unknown");
-                self.dropped
-                    .entry(name.to_owned())
-                    .or_insert_with(|| (0, error.to_string()))
-                    .0 += 1;
+                *self
+                    .dropped
+                    .entry((name.to_owned(), error.to_string()))
+                    .or_default() += 1;
                 self.skipped = true;
                 Ok(())
             }

@@ -115,8 +115,8 @@ mod corpus {
         names: String,
         /// The last packet was not written, so it has no record to name.
         skipped: bool,
-        /// Packets a server would drop because the adapter refuses them: name, count, reason.
-        dropped: BTreeMap<String, (usize, String)>,
+        /// Packets a server would drop because the adapter refuses them, counted by name and reason.
+        dropped: BTreeMap<(String, String), usize>,
         /// Packets about entries the session's version does not have.
         absent: usize,
     }
@@ -196,7 +196,7 @@ mod corpus {
             corpus
                 .dropped
                 .iter()
-                .fold(String::new(), |mut text, (name, (count, reason))| {
+                .fold(String::new(), |mut text, ((name, reason), count)| {
                     let _ = writeln!(text, "{name}\t{count}\t{reason}");
                     text
                 });
@@ -207,11 +207,7 @@ mod corpus {
             corpus.packets,
             version.name(),
             path.display(),
-            corpus
-                .dropped
-                .values()
-                .map(|(count, _)| count)
-                .sum::<usize>(),
+            corpus.dropped.values().sum::<usize>(),
             corpus.absent
         );
         Ok(())
