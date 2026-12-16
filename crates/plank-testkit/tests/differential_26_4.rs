@@ -306,6 +306,9 @@ struct Facts {
     chest_menu_type: i32,
     chest_slot: ItemStack,
     chest_hotbar: ItemStack,
+    ice_ball_golem_health: String,
+    frostbite_spawn_health: String,
+    frostbite_loot: String,
     respawn: (String, i32, bool, i64, i32, u8),
 }
 
@@ -662,6 +665,92 @@ async fn play_session(who: &str, addr: SocketAddr, rcon: &mut Rcon) -> (Facts, L
     session.close(open.container_id.0).await.unwrap();
     session.pump_until_quiet(QUIET, MAX).await.unwrap();
 
+    // The player's ice ball: an iron golem three blocks east is hit, its health drops. The
+    // throw is the item use (the ice ball's item), so this steps the item, the projectile and
+    // the hurt on both servers.
+    rcon.command("give Alpha minecraft:ice_ball").unwrap();
+    rcon.command(
+        "summon minecraft:iron_golem 3.5 -60 0.5 {NoAI:1b,NoGravity:1b,PersistenceRequired:1b}",
+    )
+    .unwrap();
+    session.pump_until_quiet(QUIET, MAX).await.unwrap();
+    session
+        .use_item(InteractionHand::MainHand, -90.0, 10.0)
+        .await
+        .unwrap();
+    session.pump_for(Duration::from_millis(1500)).await.unwrap();
+    let ice_ball_golem_health = rcon
+        .command("data get entity @e[type=minecraft:iron_golem,limit=1] Health")
+        .unwrap();
+    assert!(
+        !ice_ball_golem_health.contains("100.0f"),
+        "the ice ball hurt the golem: {ice_ball_golem_health}"
+    );
+    rcon.command("kill @e[type=minecraft:iron_golem]").unwrap();
+
+    // The frostbite spawn egg places a frostbite (full 24 health), and twenty killed
+    // frostbites drop their loot table's items: over enough kills the set of drops is the same
+    // on both servers (the counts are random, the set is not).
+    // Midnight: a frostbite is a zombie and burns in the day, which would change its health.
+    rcon.command("time set 18000").unwrap();
+    rcon.command("setblock 2 -60 2 minecraft:stone").unwrap();
+    rcon.command("item replace entity Alpha weapon.mainhand with minecraft:frostbite_spawn_egg")
+        .unwrap();
+    session.pump_until_quiet(QUIET, MAX).await.unwrap();
+    session
+        .use_item_on(
+            InteractionHand::MainHand,
+            BlockPos::new(2, -60, 2),
+            direction::UP,
+            [0.5, 1.0, 0.5],
+        )
+        .await
+        .unwrap();
+    session.pump_until_quiet(QUIET, MAX).await.unwrap();
+    let frostbite_spawn_health = rcon
+        .command("data get entity @e[type=minecraft:frostbite,limit=1] Health")
+        .unwrap();
+    assert!(
+        frostbite_spawn_health.contains("24.0f"),
+        "the spawn egg placed a frostbite: {frostbite_spawn_health}"
+    );
+    rcon.command("kill @e[type=minecraft:item]").unwrap();
+    rcon.command("gamerule mob_drops true").unwrap();
+    for _ in 0..20 {
+        rcon.command(
+            "summon minecraft:frostbite 10.5 -60 10.5 {NoAI:1b,NoGravity:1b,PersistenceRequired:1b}",
+        )
+        .unwrap();
+    }
+    rcon.command(
+        "item replace entity @e[type=minecraft:frostbite] weapon.mainhand with minecraft:air",
+    )
+    .unwrap();
+    // Out of pickup range: the drops must stay on the ground for the query.
+    rcon.command("tp Alpha 20 -60 20").unwrap();
+    // `/damage` runs the death pipeline (Plank's `/kill` removes a non-player entity
+    // without its loot), and the loot drops while the death animation runs.
+    let killed = rcon
+        .command("execute as @e[type=minecraft:frostbite] run damage @s 1000 minecraft:generic")
+        .unwrap();
+    session.pump_for(Duration::from_millis(2000)).await.unwrap();
+    let loot = rcon
+        .command("execute as @e[type=minecraft:item] run data get entity @s Item.id")
+        .unwrap();
+    let frostbite_loot: BTreeSet<String> = loot
+        .split('"')
+        .filter(|word| word.starts_with("minecraft:"))
+        .map(str::to_owned)
+        .collect();
+    assert!(
+        frostbite_loot.contains("minecraft:rotten_flesh")
+            && frostbite_loot.contains("minecraft:ice_ball"),
+        "the frostbite loot: {loot} (kill: {killed})"
+    );
+    let frostbite_loot = frostbite_loot.into_iter().collect::<Vec<_>>().join(",");
+    rcon.command("gamerule mob_drops false").unwrap();
+    rcon.command("kill @e[type=minecraft:item]").unwrap();
+
     // Death and respawn: the server sends respawn and a fresh play login.
     let mark = session.mark();
     rcon.command("kill Alpha").unwrap();
@@ -736,6 +825,9 @@ async fn play_session(who: &str, addr: SocketAddr, rcon: &mut Rcon) -> (Facts, L
             chest_menu_type: open.menu_type.0,
             chest_slot,
             chest_hotbar,
+            ice_ball_golem_health,
+            frostbite_spawn_health,
+            frostbite_loot,
             respawn,
         },
         login,
@@ -858,6 +950,9 @@ fn compare_facts(paper: &Facts, plank: &Facts, paper_login: &Login, plank_login:
         chest_menu_type,
         chest_slot,
         chest_hotbar,
+        ice_ball_golem_health,
+        frostbite_spawn_health,
+        frostbite_loot,
         respawn,
     );
     assert!(

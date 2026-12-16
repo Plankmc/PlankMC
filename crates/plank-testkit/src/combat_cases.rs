@@ -67,7 +67,7 @@ use plank_protocol::types::{LpVec3, VarInt};
 use plank_protocol::{Decode, State, decode_exact};
 use plank_types::{BlockPos, Vec3};
 
-use crate::client::{Captured, Kicked, Session, SystemMessage};
+use crate::client::{Captured, Kicked, LoginOptions, Session, SystemMessage};
 use crate::interaction::Click;
 pub use crate::inventory_cases::Kind;
 use crate::inventory_cases::{Row, clip, encoded_text};
@@ -99,6 +99,8 @@ pub struct CombatSetup {
     pub difficulty: String,
     /// View and simulation distance.
     pub view_distance: u8,
+    /// The game version both servers run (26.3 unless a 26.4 comparison asks).
+    pub version: plank_data::GameVersion,
 }
 
 impl Default for CombatSetup {
@@ -110,6 +112,7 @@ impl Default for CombatSetup {
                 .to_vec(),
             difficulty: "normal".to_owned(),
             view_distance: 4,
+            version: plank_data::GameVersion::default(),
         }
     }
 }
@@ -133,9 +136,12 @@ impl CombatServer {
     /// Starts a server of `kind` with the tick harness's world rules and the combat rules.
     pub fn start(kind: Kind, setup: &CombatSetup) -> Result<Self> {
         let names: Vec<&str> = setup.players.iter().map(String::as_str).collect();
-        let tick_setup = TickSetup::default()
-            .with_operators(&names)
-            .with_distances(setup.view_distance, setup.view_distance);
+        let tick_setup = TickSetup {
+            version: setup.version,
+            ..TickSetup::default()
+        }
+        .with_operators(&names)
+        .with_distances(setup.view_distance, setup.view_distance);
         let tick = TickServer::start(kind, &tick_setup)?;
         let mut rcon = tick.connect()?;
         let difficulty = format!("difficulty {}", setup.difficulty);
@@ -609,8 +615,9 @@ impl<'a> CombatScript<'a> {
             extra: Vec::new(),
             records: Vec::new(),
         };
+        let version = server.tick_server().version;
         for name in server.players() {
-            let (session, id) = join(server.addr(), name).await?;
+            let (session, id) = join(server.addr(), name, version).await?;
             script.names.insert(id, name.clone());
             script.fighters.push(Fighter {
                 name: name.clone(),
@@ -743,7 +750,8 @@ impl<'a> CombatScript<'a> {
     /// Joins `name` again after a kick (or a disconnect) and settles.
     pub async fn rejoin(&mut self, name: &str) -> Result<()> {
         let addr = self.server.addr();
-        let (session, id) = join(addr, name).await?;
+        let version = self.server.tick_server().version;
+        let (session, id) = join(addr, name, version).await?;
         self.names.insert(id, name.to_owned());
         let fighter = self.fighter_mut(name)?;
         fighter.session = Some(session);
@@ -1026,8 +1034,29 @@ fn player_action(action: PlayerActionKind) -> PlayerAction {
 
 /// Joins `name` as an operator and waits until it may act; returns the session and its entity
 /// id.
-async fn join(addr: SocketAddr, name: &str) -> Result<(Session, i32)> {
-    let session = Session::join_op(addr, name, OPERATOR_LEVEL).await?;
+async fn join(
+    addr: SocketAddr,
+    name: &str,
+    version: plank_data::GameVersion,
+) -> Result<(Session, i32)> {
+    let login = LoginOptions::for_version(addr, version);
+    // A fresh reference runtime can still throttle the first connections.
+    let mut last = None;
+    let mut session = None;
+    for attempt in 0..3 {
+        match Session::join_op_login(addr, name, OPERATOR_LEVEL, &login).await {
+            Ok(joined) => {
+                session = Some(joined);
+                break;
+            }
+            Err(error) if attempt < 2 && error.to_string().contains("Connection throttled") => {
+                last = Some(error);
+                tokio::time::sleep(Duration::from_secs(5)).await;
+            }
+            Err(error) => return Err(error),
+        }
+    }
+    let session = session.ok_or_else(|| last.expect("an attempt failed"))?;
     let id = session
         .trace()
         .own_entity_id()
