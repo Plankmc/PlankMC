@@ -1561,7 +1561,7 @@ fn decode_world(
         }
     }
     // The whole player file, and the item stacks inside it for the item count.
-    let mut players = BTreeSet::new();
+    let mut players = BTreeMap::new();
     for file in player_files(world) {
         if let Ok(Some(player)) = plank_anvil::nbt_file::read_gzip_nbt(&file) {
             counts.player_files += 1;
