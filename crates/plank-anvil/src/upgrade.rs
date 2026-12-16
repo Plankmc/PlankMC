@@ -89,6 +89,8 @@ pub struct UpgradeReport {
     pub player_files: usize,
     /// Saved-data files rewritten.
     pub saved_data_files: usize,
+    /// Records older than 26.3, kept untouched: only the adjacent upgrade is supported.
+    pub older_records: usize,
 }
 
 /// Upgrades `world` in place from `from` to `to`. Only 26.3 -> 26.4 is supported.
@@ -123,6 +125,13 @@ pub fn upgrade_world(
         }
     }
     marker.finish()?;
+    if report.older_records > 0 {
+        tracing::warn!(
+            "{} chunk, entity or POI records are older than 26.3 and were kept untouched; \
+             open the world once in the Minecraft version that wrote them to upgrade them",
+            report.older_records
+        );
+    }
     info!(
         "Upgraded the world copy to Minecraft {}: {} chunks, {} entity records, {} POI \
          records, {} player files, {} saved-data files",
@@ -355,8 +364,22 @@ fn upgrade_region(
                 });
             }
         };
-        if !version_is_source(&root, file)? {
-            continue;
+        match root.int("DataVersion") {
+            Some(version) if version == GameVersion::V26_3.data_version() => {}
+            Some(version) if version == GameVersion::V26_4.data_version() => continue,
+            // A chunk nobody visited since an earlier update: vanilla would run the whole
+            // datafixer chain, Plank only knows the adjacent step. Keep it byte for byte
+            // (it is never overwritten) and report it, instead of refusing the whole world.
+            found if found.is_none_or(|version| version < GameVersion::V26_3.data_version()) => {
+                report.older_records += 1;
+                continue;
+            }
+            found => {
+                return Err(UpgradeError::StoredVersion {
+                    file: file.to_path_buf(),
+                    found,
+                });
+            }
         }
         match kind {
             RecordKind::Chunk => fix_chunk(&mut root, dimension),
@@ -1002,5 +1025,48 @@ mod tests {
         assert_eq!(root.int("DataVersion"), Some(5136));
         assert_eq!(root.string("status"), Some("minecraft:noise_biomes"));
         assert!(!root.contains_key("Status"));
+    }
+}
+
+#[cfg(test)]
+mod older_tests {
+    use super::*;
+    use crate::RegionCompression;
+    use crate::region::{OpenMode, RegionFile};
+    use plank_types::ChunkPos;
+
+    #[test]
+    fn an_older_record_is_kept_and_counted() {
+        let dir = tempfile::tempdir().unwrap();
+        let region_dir = dir.path().join("region");
+        fs::create_dir_all(&region_dir).unwrap();
+        let file = region_dir.join("r.0.0.mca");
+        let root = Compound::new()
+            .with("DataVersion", 4903i32)
+            .with("Level", Compound::new().with("Status", "full"));
+        let raw = plank_nbt::to_file_bytes("", &root).unwrap();
+        let compressed = RegionCompression::Zlib.compress(&raw).unwrap();
+        {
+            let mut region = RegionFile::open(&file, OpenMode::ReadWrite)
+                .unwrap()
+                .unwrap();
+            region
+                .write(ChunkPos::new(0, 0), RegionCompression::Zlib, &compressed, 7)
+                .unwrap();
+            region.sync().unwrap();
+        }
+        let before = fs::read(&file).unwrap();
+        let mut report = UpgradeReport::default();
+        upgrade_region_dir(
+            &region_dir,
+            RecordKind::Chunk,
+            "minecraft:overworld",
+            &mut report,
+        )
+        .unwrap();
+        assert_eq!(report.older_records, 1);
+        assert_eq!(report.chunks, 0);
+        // The record is untouched (the region file is not rewritten at all).
+        assert_eq!(fs::read(&file).unwrap(), before);
     }
 }
