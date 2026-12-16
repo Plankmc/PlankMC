@@ -114,6 +114,16 @@ pub struct ChunkSave {
     pub intent: SaveIntent,
 }
 
+/// What is still to do for a [`ChunkLoadResult::PendingUpgrade`] chunk.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum PendingUpgrade {
+    /// The terrain below zero of a chunk from 1.17 (`below_zero_retrogen`).
+    BelowZeroRetrogen,
+    /// The light and the rest of the generation of a chunk from before 1.13 (`UpgradeData`
+    /// without a retrogen: the nether and the end).
+    UpgradeData,
+}
+
 /// The outcome of loading one chunk.
 #[derive(Debug, Clone, PartialEq)]
 pub enum ChunkLoadResult {
@@ -124,6 +134,9 @@ pub enum ChunkLoadResult {
     /// A stored chunk that never finished generating (a proto chunk), with what its
     /// replacement must adopt.
     NotFull(Box<ProtoCarry>),
+    /// A stored chunk with real content whose upgrade from an old version only vanilla or Paper
+    /// can finish. The chunk, its POI record and its entities are never overwritten.
+    PendingUpgrade(PendingUpgrade),
     /// The chunk was saved by a version Plank does not read (its `DataVersion`, if any). It is
     /// never overwritten.
     Refused {
