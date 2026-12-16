@@ -1613,10 +1613,18 @@ fn compare_worlds(name: &str, before: &Path, after: &Path, allowed: &AllowedDiff
             );
         }
         if allowed.records {
-            assert_eq!(
-                old.players, new.players,
-                "{name} ({dimension}): player files"
-            );
+            // A player file the source has must survive; a file the result adds (a client
+            // joined the Plank side) is printed, not a failure.
+            for player in &old.players {
+                assert!(
+                    new.players.contains(player),
+                    "{name} ({dimension}): player file lost or changed"
+                );
+            }
+            let extra: Vec<_> = new.players.difference(&old.players).collect();
+            if !extra.is_empty() {
+                println!("{name} ({dimension}): {} extra player file(s)", extra.len());
+            }
         } else {
             // The upgrade changes component contents inside the player file; its full
             // comparison happens once both sides are the same version (the oracle test).
@@ -1669,11 +1677,17 @@ fn compare_worlds(name: &str, before: &Path, after: &Path, allowed: &AllowedDiff
                 .unwrap_or_else(|| panic!("{name} ({dimension}): saved data {path} was lost"));
             assert_eq!(document, other, "{name} ({dimension}): saved data {path}");
         }
-        assert_eq!(
-            old_saved.keys().collect::<Vec<_>>(),
-            new_saved.keys().collect::<Vec<_>>(),
-            "{name} ({dimension}): saved-data document names"
-        );
+        // A document the source has must survive; the server creates defaults it lacked.
+        let extra: Vec<_> = new_saved
+            .keys()
+            .filter(|path| !old_saved.contains_key(*path))
+            .collect();
+        if !extra.is_empty() {
+            println!(
+                "{name} ({dimension}): {} saved-data document(s) added by the server: {extra:?}",
+                extra.len()
+            );
+        }
         saved_data_compared += old_saved.len();
     }
     assert!(
