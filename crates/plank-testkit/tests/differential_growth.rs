@@ -174,6 +174,21 @@ fn differential(test: &str, setup: &TickSetup, script: Script) {
 // Script helpers
 // =============================================================================================
 
+/// The three doubles of a `data get entity ... Pos` answer.
+fn parse_pos(answer: &str) -> Option<[f64; 3]> {
+    let list = answer.split_once('[')?.1.split_once(']')?.0;
+    let mut parts = list.split(',');
+    let mut next = || {
+        parts
+            .next()?
+            .trim()
+            .trim_end_matches(['d', 'f'])
+            .parse()
+            .ok()
+    };
+    Some([next()?, next()?, next()?])
+}
+
 const fn p(x: i32, y: i32, z: i32) -> BlockPos {
     BlockPos::new(x, y, z)
 }
@@ -2197,7 +2212,7 @@ fn ice_mechanics_26_4() {
             }
             let answer = s.query("data get entity Alpha active_effects")?;
             s.put("player effects", answer);
-            // 5. A zombie in powder snow converts to frostbite, and back after another cycle.
+            // 5. A zombie in powder snow converts to frostbite (which never converts back by freezing).
             build(
                 &mut s,
                 &[
@@ -2250,28 +2265,64 @@ fn ice_mechanics_26_4() {
                 },
             );
             cmd(&mut s, "kill @e[type=minecraft:ice_ball]").await?;
-            // 7. A frostbite throws its ice ball at an iron golem ten blocks away.
+            // 7. A frostbite shoots an ice ball at an iron golem twelve blocks away and
+            // hurts it before it can close to melee range.
             build(
                 &mut s,
                 &[
                     set(p(26, 63, 36), "stone"),
-                    set(p(36, 63, 36), "stone"),
-                    "summon minecraft:iron_golem 36.5 64.0 36.5 {NoAI:1b,NoGravity:1b,PersistenceRequired:1b}".to_owned(),
+                    set(p(38, 63, 36), "stone"),
+                    "summon minecraft:iron_golem 38.5 64.0 36.5 {NoAI:1b,NoGravity:1b,PersistenceRequired:1b}".to_owned(),
                     "summon minecraft:frostbite 26.5 64.0 36.5 {PersistenceRequired:1b,equipment:{mainhand:{id:\"minecraft:ice_ball\",count:1}}}".to_owned(),
                 ],
             )
             .await?;
-            s.run_ticks(&format!("{RAW}frostbite_attack"), 400).await?;
-            let answer = s.query("data get entity @e[type=minecraft:iron_golem,limit=1] Health")?;
+            let full = s.query("data get entity @e[type=minecraft:iron_golem,limit=1] Health")?;
+            let mut last_frostbite = String::new();
+            let mut hurt_from = None;
+            for _ in 0..40 {
+                s.run_ticks(&format!("{RAW}frostbite_attack"), 5).await?;
+                last_frostbite =
+                    s.query("data get entity @e[type=minecraft:frostbite,limit=1] Pos")?;
+                let health =
+                    s.query("data get entity @e[type=minecraft:iron_golem,limit=1] Health")?;
+                if health != full {
+                    hurt_from = Some(last_frostbite.clone());
+                    break;
+                }
+            }
+            let golem = s.query("data get entity @e[type=minecraft:iron_golem,limit=1] Pos")?;
+            let distance = hurt_from
+                .as_deref()
+                .and_then(parse_pos)
+                .zip(parse_pos(&golem))
+                .map(|(a, b)| {
+                    ((a[0] - b[0]).powi(2) + (a[1] - b[1]).powi(2) + (a[2] - b[2]).powi(2)).sqrt()
+                });
             s.put(
-                "check: the ice ball hit the golem",
-                if answer.contains("100.0f") {
-                    "false"
-                } else {
-                    "true"
+                "check: the ice ball hurt the golem",
+                if hurt_from.is_some() { "true" } else { "false" },
+            );
+            s.put(
+                "check: it was hurt from more than 5 blocks",
+                match distance {
+                    Some(distance) if distance > 5.0 => "true",
+                    _ => "false",
                 },
             );
-
+            // 8. A shulker attached to the bottom face cracks the brittle ice below it.
+            build(
+                &mut s,
+                &[
+                    set(p(12, 64, 12), "stone"),
+                    set(p(12, 65, 12), "brittle_ice"),
+                    "summon minecraft:shulker 12.5 66.0 12.5 {AttachFace:0b,PersistenceRequired:1b}".to_owned(),
+                ],
+            )
+            .await?;
+            s.run_ticks(&format!("{RAW}shulker"), 26).await?;
+            let answer = s.query("execute if block 12 65 12 minecraft:brittle_ice[age=2]")?;
+            s.put("shulker cracked brittle ice", answer);
             finish(s).await
         })
     });
