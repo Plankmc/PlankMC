@@ -61,6 +61,7 @@ public final class DecorationGolden {
         @Override public ChunkAccess getChunkIfPresentUnchecked(ChunkStatus status) {
             return chunk.getPersistedStatus().isOrAfter(status) ? chunk : null;
         }
+        @Override public ChunkAccess getLatestChunk() { return chunk; }
         @Override protected void addSaveDependency(CompletableFuture<?> sync) {}
         @Override public int getTicketLevel() { return 0; }
         @Override public int getQueueLevel() { return 0; }
