@@ -66,7 +66,7 @@ impl RangedAttackGoal {
             max_range: f32::MAX,
             ranged_threshold: None,
             is_ranged: false,
-            stop_when_in_range: false,
+            stop_when_in_range: true,
             difficulty_intervals: false,
         }
     }
@@ -78,6 +78,7 @@ impl RangedAttackGoal {
             weapon_gate: Some(weapon),
             max_range: 16.0,
             ranged_threshold: Some(25.0),
+            stop_when_in_range: false,
             difficulty_intervals: true,
             ..Self::with_intervals(1.0, 20, 40, 16.0)
         }
