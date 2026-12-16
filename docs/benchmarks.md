@@ -3695,11 +3695,10 @@ Run 1 measured `874c5fb2`; run 2 measured the final `818082d1`, whose only diffe
 the lint-required iterator form of the same 4x4 column loop (no operation changed). Both
 4-worker cells and, in run 2, bulk 1-worker beat their band with the same direction in
 every block; view 1-worker is within noise in both runs (0.4 % lower in run 2). Wall time
-follows CPU (0.988-0.993 in run 2). Peak RSS moves by 1-3 MiB at about 600 MiB: run 2
-bulk 4-worker has a median ratio of 1.005 inside its 0.7 % band (max 1.009), while view
-4-worker reads 1.003 against a 0.2 % band in both runs - one to two MiB, the same
-granularity as the A/A band and far below the ~20 MiB block-to-block spread, so no cell
-regresses beyond measurement noise.
+follows CPU (0.988-0.993 in run 2). For the final commit every
+median peak RSS ratio is inside its band (run 2: 1.001, 1.000, 1.000 and 1.005 against 0.6,
+0.2, 0.1 and 0.7 %). Run 1, on the earlier form of the loop, read 1.003 against 0.2 % in the
+view at 4 workers (about 1 MiB of 607); the final commit does not repeat it.
 
 ### No third change
 
