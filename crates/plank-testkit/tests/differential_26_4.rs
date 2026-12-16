@@ -892,6 +892,9 @@ struct AllowedDifferences {
     saved_data_skips: &'static [(&'static str, &'static str)],
     /// Whether the whole chunk record is compared (both sides must then be the same version).
     records: bool,
+    /// Whether the 5125 default component sounds are stripped before comparing (a source
+    /// world has them absent, an upgraded one has them).
+    strip_component_sounds: bool,
     /// Whether a terrain chunk missing from the result is tolerated. Only for a comparison
     /// whose "nothing lost" claim is made separately against the original world: a freshly
     /// generated oracle world need not have exactly the chunks of another run.
@@ -907,6 +910,7 @@ impl AllowedDifferences {
         saved_data: &[],
         saved_data_skips: &[],
         records: true,
+        strip_component_sounds: false,
         allow_missing: false,
     };
 }
@@ -947,6 +951,7 @@ const CONTENT_ALLOWED: AllowedDifferences = AllowedDifferences {
         "the upgrade stamps the player file's version",
     )],
     records: false,
+    strip_component_sounds: true,
     ..AllowedDifferences::NONE
 };
 
@@ -1175,6 +1180,20 @@ fn section_block_states(section: &Compound) -> Vec<String> {
         .collect()
 }
 
+/// `root` with the differences a comparison declares as normalized removed.
+fn normalized_record(root: &Compound, allowed: &AllowedDifferences) -> Compound {
+    let mut root = root.clone();
+    if allowed.strip_component_sounds {
+        let mut tag = plank_nbt::Tag::Compound(std::mem::take(&mut root));
+        strip_component_sounds(&mut tag, &mut 0);
+        let plank_nbt::Tag::Compound(normalized) = tag else {
+            unreachable!()
+        };
+        root = normalized;
+    }
+    root
+}
+
 /// One chunk's content, in a form that survives palette and key reordering.
 #[derive(Debug, Default, PartialEq)]
 struct DecodedChunk {
@@ -1252,7 +1271,10 @@ fn decode_world(world: &Path, dimension: &Path, allowed: &AllowedDifferences) ->
             let mut chunk = DecodedChunk {
                 has_region: true,
                 data_version: root.int("DataVersion"),
-                record: canonical_record(&plank_nbt::Tag::Compound(root.clone()), allowed.chunk),
+                record: canonical_record(
+                    &plank_nbt::Tag::Compound(normalized_record(root, allowed)),
+                    allowed.chunk,
+                ),
                 ..DecodedChunk::default()
             };
             if let Some(sections) = root.list("sections") {
@@ -1267,9 +1289,13 @@ fn decode_world(world: &Path, dimension: &Path, allowed: &AllowedDifferences) ->
                 }
             }
             for entry in root.list("block_entities").unwrap_or_default() {
+                let mut normalized = entry.clone();
+                if allowed.strip_component_sounds {
+                    strip_component_sounds(&mut normalized, &mut 0);
+                }
                 chunk
                     .block_entities
-                    .insert(canonical_record(entry, allowed.block_entity));
+                    .insert(canonical_record(&normalized, allowed.block_entity));
                 count_items(entry, &mut counts.items);
             }
             counts.chunks += usize::from(root.contains_key("sections"));
@@ -1286,9 +1312,13 @@ fn decode_world(world: &Path, dimension: &Path, allowed: &AllowedDifferences) ->
             };
             let entry = chunks.entry(pos).or_default();
             for entity in root.list("Entities").unwrap_or_default() {
+                let mut normalized = entity.clone();
+                if allowed.strip_component_sounds {
+                    strip_component_sounds(&mut normalized, &mut 0);
+                }
                 entry
                     .entities
-                    .insert(canonical_record(entity, allowed.entity));
+                    .insert(canonical_record(&normalized, allowed.entity));
                 count_items(entity, &mut counts.items);
             }
             counts.entities += entry.entities.len();
@@ -1319,6 +1349,7 @@ fn decode_world(world: &Path, dimension: &Path, allowed: &AllowedDifferences) ->
                     count_items(value, &mut counts.items);
                 }
             }
+            let player = normalized_record(&player, allowed);
             players.insert(canonical_record(
                 &plank_nbt::Tag::Compound(player),
                 allowed.player,
@@ -2276,41 +2307,41 @@ fn ensure_26_3_inputs(world: &Path) -> Vec<&'static str> {
     patched
 }
 
+fn strip_component_sounds(tag: &mut plank_nbt::Tag, stripped: &mut usize) {
+    match tag {
+        plank_nbt::Tag::Compound(compound) => {
+            if let Some(components) = compound.compound_mut("components") {
+                if let Some(equippable) = components.compound_mut("minecraft:equippable") {
+                    *stripped += usize::from(equippable.remove("equip_sound").is_some());
+                    *stripped += usize::from(equippable.remove("shearing_sound").is_some());
+                }
+                if let Some(consumable) = components.compound_mut("minecraft:consumable") {
+                    *stripped += usize::from(consumable.remove("sound").is_some());
+                }
+            }
+            let keys: Vec<String> = compound.iter().map(|(key, _)| key.to_owned()).collect();
+            for key in keys {
+                if let Some(mut value) = compound.remove(&key) {
+                    strip_component_sounds(&mut value, stripped);
+                    compound.insert(key, value);
+                }
+            }
+        }
+        plank_nbt::Tag::List(items) => {
+            for item in items {
+                strip_component_sounds(item, stripped);
+            }
+        }
+        _ => {}
+    }
+}
+
 /// Removes the default sound fields from every equippable and consumable component in the
 /// world (region records and player files): the 26.3 codec fills them on save, and the 5125
 /// fix's input is a component without them. Returns how many components were stripped.
 fn strip_item_sounds(world: &Path) -> usize {
     use plank_anvil::RegionCompression;
     use plank_anvil::region::{MAX_DECOMPRESSED_BYTES, OpenMode, RegionFile, SlotState};
-
-    fn strip(tag: &mut plank_nbt::Tag, stripped: &mut usize) {
-        match tag {
-            plank_nbt::Tag::Compound(compound) => {
-                if let Some(components) = compound.compound_mut("components") {
-                    if let Some(equippable) = components.compound_mut("minecraft:equippable") {
-                        *stripped += usize::from(equippable.remove("equip_sound").is_some());
-                        *stripped += usize::from(equippable.remove("shearing_sound").is_some());
-                    }
-                    if let Some(consumable) = components.compound_mut("minecraft:consumable") {
-                        *stripped += usize::from(consumable.remove("sound").is_some());
-                    }
-                }
-                let keys: Vec<String> = compound.iter().map(|(key, _)| key.to_owned()).collect();
-                for key in keys {
-                    if let Some(mut value) = compound.remove(&key) {
-                        strip(&mut value, stripped);
-                        compound.insert(key, value);
-                    }
-                }
-            }
-            plank_nbt::Tag::List(items) => {
-                for item in items {
-                    strip(item, stripped);
-                }
-            }
-            _ => {}
-        }
-    }
 
     let mut stripped = 0;
     for (_, dir) in dimensions(world) {
@@ -2342,12 +2373,15 @@ fn strip_item_sounds(world: &Path) -> usize {
                         continue;
                     };
                     let before = stripped;
-                    strip(&mut plank_nbt::Tag::Compound(root.clone()), &mut stripped);
+                    strip_component_sounds(
+                        &mut plank_nbt::Tag::Compound(root.clone()),
+                        &mut stripped,
+                    );
                     if stripped == before {
                         continue;
                     }
                     let mut tag = plank_nbt::Tag::Compound(root);
-                    strip(&mut tag, &mut 0);
+                    strip_component_sounds(&mut tag, &mut 0);
                     let plank_nbt::Tag::Compound(root) = tag else {
                         unreachable!()
                     };
@@ -2367,12 +2401,12 @@ fn strip_item_sounds(world: &Path) -> usize {
             continue;
         };
         let before = stripped;
-        strip(&mut plank_nbt::Tag::Compound(player.clone()), &mut stripped);
+        strip_component_sounds(&mut plank_nbt::Tag::Compound(player.clone()), &mut stripped);
         if stripped == before {
             continue;
         }
         let mut tag = plank_nbt::Tag::Compound(player);
-        strip(&mut tag, &mut 0);
+        strip_component_sounds(&mut tag, &mut 0);
         let plank_nbt::Tag::Compound(player) = tag else {
             unreachable!()
         };
