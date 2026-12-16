@@ -1628,6 +1628,8 @@ fn compare_worlds(name: &str, before: &Path, after: &Path, allowed: &AllowedDiff
         );
         let old = decode_world(before, &before_dir, &dimension, allowed);
         let new = decode_world(after, &after_dir, &dimension, allowed);
+        let mut records_compared = 0;
+        let mut positions_skipped = 0;
         if old.counts.chunks == 0 && new.counts.chunks == 0 {
             // A saved-data-only folder (the world root next to the dimension folders).
             continue;
@@ -1662,13 +1664,6 @@ fn compare_worlds(name: &str, before: &Path, after: &Path, allowed: &AllowedDiff
                 "{name} ({dimension}): no {label} in the result world"
             );
         }
-        println!(
-            "{name} ({dimension}): {records_compared} chunk records compared, {positions_skipped} proto positions skipped"
-        );
-        assert!(
-            records_compared > 0,
-            "{name} ({dimension}): no chunk record was compared"
-        );
         // A player file appears when the test client joins the Plank side; only a source
         // that had one requires it.
         if old.counts.player_files > 0 {
@@ -1682,8 +1677,6 @@ fn compare_worlds(name: &str, before: &Path, after: &Path, allowed: &AllowedDiff
                 new.counts.player_files
             );
         }
-        let mut records_compared = 0;
-        let mut positions_skipped = 0;
         for (pos, chunk) in &old.chunks {
             let Some(other) = new.chunks.get(pos) else {
                 // An entity- or POI-only position can move between two runs, and a generated
@@ -1770,6 +1763,13 @@ fn compare_worlds(name: &str, before: &Path, after: &Path, allowed: &AllowedDiff
                 "{name} ({dimension}): player file count"
             );
         }
+        println!(
+            "{name} ({dimension}): {records_compared} chunk records compared, {positions_skipped} proto positions skipped"
+        );
+        assert!(
+            records_compared > 0,
+            "{name} ({dimension}): no chunk record was compared"
+        );
         let mut old_saved = old.saved_data;
         let mut new_saved = new.saved_data;
         for (suffix, reason) in allowed.saved_data_skips {
