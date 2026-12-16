@@ -1542,11 +1542,6 @@ fn compare_worlds(name: &str, before: &Path, after: &Path, allowed: &AllowedDiff
             ("entities", old.counts.entities, new.counts.entities),
             ("items", old.counts.items, new.counts.items),
             ("saved data", old.counts.saved_data, new.counts.saved_data),
-            (
-                "player files",
-                old.counts.player_files,
-                new.counts.player_files,
-            ),
         ] {
             if old_count == 0 {
                 assert_eq!(
@@ -1558,6 +1553,19 @@ fn compare_worlds(name: &str, before: &Path, after: &Path, allowed: &AllowedDiff
             assert!(
                 new_count > 0,
                 "{name} ({dimension}): no {label} in the result world"
+            );
+        }
+        // A player file appears when the test client joins the Plank side; only a source
+        // that had one requires it.
+        if old.counts.player_files > 0 {
+            assert!(
+                new.counts.player_files > 0,
+                "{name} ({dimension}): no player file in the result world"
+            );
+        } else {
+            println!(
+                "{name} ({dimension}): the source has no player file; the result has {}",
+                new.counts.player_files
             );
         }
         for (pos, chunk) in &old.chunks {
