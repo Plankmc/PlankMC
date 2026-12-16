@@ -111,16 +111,6 @@ pub const DROWNED_FREEZING: TrackerSpec = TrackerSpec {
     sound: Some(1058),
 };
 
-/// The frostbite's freezing tracker: into a zombie (sound 1057).
-pub const FROSTBITE_FREEZING: TrackerSpec = TrackerSpec {
-    data_slot: "DATA_FROSTBITE_CONVERSION_ID",
-    total_affliction: 140,
-    total_conversion: 300,
-    to_type: "minecraft:zombie",
-    reason: TransformReason::Frozen,
-    sound: Some(1057),
-};
-
 /// `registerGoals` of a zombie (also the husk's and the zombie villager's): see the module
 /// documentation.
 pub fn register_goals(ai: &mut MobAi, type_id: i32) {
@@ -352,7 +342,6 @@ pub fn tick_freezing(cx: &mut MobCtx<'_>) {
         Species::Zombie(_) => FREEZING_TO_FROSTBITE,
         Species::Husk(_) => HUSK_FREEZING,
         Species::Drowned(_) => DROWNED_FREEZING,
-        Species::Frostbite(_) => FROSTBITE_FREEZING,
         _ => return,
     };
     let feet = cx.base().block_pos();

@@ -1104,7 +1104,7 @@ fn fall_damage(
 
 /// The freezing part of `aiStep`: out of powder snow (or unable to freeze) the frozen ticks
 /// fall by 2; a fully frozen mob that can freeze takes 1 `freeze` damage every 40 ticks.
-fn freezing(world: &mut dyn BlockWorld, id: i32) {
+pub(crate) fn freezing(world: &mut dyn BlockWorld, id: i32) {
     let Some((base, mob)) = mob_of(world.as_dyn(), id) else {
         return;
     };

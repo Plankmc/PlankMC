@@ -94,19 +94,16 @@ fn a_zombie_in_powder_snow_becomes_a_frostbite() {
     });
 }
 
-/// A frostbite in powder snow freezes back into a zombie after the same timers.
+/// A frostbite does not convert when freezing (`Frostbite.convertsWhenFreezing` is false).
 #[test]
-fn a_frostbite_in_powder_snow_becomes_a_zombie() {
+fn a_frostbite_in_powder_snow_stays_a_frostbite() {
     plank_data::game_data::with_version(plank_data::GameVersion::V26_4, || {
         let (mut world, id) = world_with("frostbite");
         world.put(BlockPos::new(8, 64, 8), s("powder_snow"));
-        for _ in 0..441 {
+        for _ in 0..900 {
             with_cx(&mut world, id, super::zombie::tick_freezing);
         }
-        assert!(world.context_ref().entities.iter().any(|entity| matches!(
-            &entity.kind,
-            EntityKind::Mob(mob) if matches!(mob.species, Species::Zombie(_))
-        )));
+        assert!(matches!(mob(&world, id).species, Species::Frostbite(_)));
     });
 }
 
@@ -149,5 +146,33 @@ fn a_frostbite_with_its_eyes_in_water_becomes_a_zombie() {
             &entity.kind,
             EntityKind::Mob(mob) if matches!(mob.species, Species::Zombie(_))
         )));
+    });
+}
+
+/// The freezing effect on a stored villager, through the same order as the mob tick (the
+/// effects, then the freezing pass).
+#[test]
+fn the_freezing_effect_reaches_the_freeze_damage() {
+    plank_data::game_data::with_version(plank_data::GameVersion::V26_4, || {
+        let (mut world, id) = world_with("villager");
+        let freezing = plank_data::effects::mob_effect_id("minecraft:freezing").unwrap();
+        super::super::super::living::with_living(&mut world, id, |state, ctx| {
+            crate::living::effects::add_effect(
+                state,
+                ctx,
+                crate::living::effects::MobEffectInstance::new(u32::from(freezing), 400, 0),
+            );
+        });
+        for _ in 0..200 {
+            super::super::super::living::with_living(&mut world, id, |state, ctx| {
+                crate::living::effects::tick_effects(state, ctx);
+            });
+            crate::entity::mob::tick::freezing(&mut world, id);
+        }
+        let health = match &world.context_ref().entities.get(id).unwrap().kind {
+            EntityKind::Mob(mob) => mob.living.health,
+            _ => panic!("not a mob"),
+        };
+        assert!(health < 20.0, "health {health}");
     });
 }

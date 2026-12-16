@@ -477,7 +477,7 @@ enum Behaviour {
 }
 
 /// The items `ProjectileDispenseBehavior` shoots (M10b design B37).
-const PROJECTILE_ITEMS: [&str; 13] = [
+const PROJECTILE_ITEMS: [&str; 14] = [
     "arrow",
     "tipped_arrow",
     "spectral_arrow",
@@ -485,6 +485,7 @@ const PROJECTILE_ITEMS: [&str; 13] = [
     "blue_egg",
     "brown_egg",
     "snowball",
+    "ice_ball",
     "experience_bottle",
     "splash_potion",
     "lingering_potion",

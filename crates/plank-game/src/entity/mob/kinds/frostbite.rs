@@ -70,12 +70,13 @@ impl Default for FrostbiteData {
 impl FrostbiteData {
     /// `Zombie.readAdditionalSaveData`.
     pub fn load(&mut self, nbt: &Compound) {
-        super::zombie::load_data(&mut self.zombie, nbt);
+        // `Frostbite.convertsWhenFreezing` is false: the freezing tracker is not saved.
+        super::zombie::load_data_with(&mut self.zombie, nbt, true, false);
     }
 
     /// `Zombie.addAdditionalSaveData`.
     pub fn save(&self, out: &mut Compound) {
-        super::zombie::save_data(&self.zombie, out);
+        super::zombie::save_data_with(&self.zombie, out, true, false);
     }
 }
 
