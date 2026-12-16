@@ -11,7 +11,7 @@ use std::fmt;
 
 use crate::biome_id;
 use crate::climate::{ClimateError, Parameter, ParameterList, ParameterPoint, TargetPoint};
-use crate::density::{DensityPos, NoiseRouter};
+use crate::density::{ClimateColumn, DensityPos, NoiseRouter};
 use plank_world::Chunk;
 
 type Entry = (ParameterPoint, &'static str);
@@ -118,26 +118,31 @@ impl MultiNoiseBiomeSource {
 
     /// Fills every 4×4×4 biome cell in every section of `chunk`.
     ///
-    /// One [`NoiseRouter::climate_sampler`] serves the whole chunk, so the climate parts that
-    /// do not depend on Y are sampled once per column; the cells get the same climate as
-    /// [`MultiNoiseBiomeSource::biome_at`] gives them, searched in the same order.
+    /// One [`NoiseRouter::climate_sampler`] serves the whole chunk. The climate parts that do
+    /// not depend on Y are sampled once per quart column ([`ClimateSampler::column`]) and read
+    /// at every quart Y ([`ClimateSampler::target_in_column`]); the cells get the same climate
+    /// as [`MultiNoiseBiomeSource::biome_at`] gives them, searched in the same order.
     pub fn fill_chunk(&self, router: &NoiseRouter, chunk: &mut Chunk) {
         let chunk_pos = chunk.pos();
         let min_section_y = chunk.min_section_y();
         let section_count = chunk.sections().len();
         let climate = router.climate_sampler();
+        let quart_x = |x: usize| chunk_pos.x * 4 + i32::try_from(x).unwrap_or(0);
+        let quart_z = |z: usize| chunk_pos.z * 4 + i32::try_from(z).unwrap_or(0);
+        let columns: [[Option<ClimateColumn>; 4]; 4] = std::array::from_fn(|x| {
+            std::array::from_fn(|z| climate.column(quart_x(x), quart_z(z)))
+        });
         for section_index in 0..section_count {
             let section_y = min_section_y + i32::try_from(section_index).unwrap_or(0);
             if let Some(section) = chunk.section_mut(section_index) {
                 // Vanilla's order (x, then y, then z innermost): the climate search starts
                 // from the previous result, so exact ties follow the fill order.
-                for x in 0..4 {
+                for (x, columns_x) in columns.iter().enumerate() {
                     for y in 0..4 {
-                        for z in 0..4 {
-                            let quart_x = chunk_pos.x * 4 + i32::try_from(x).unwrap_or(0);
+                        for (z, column) in columns_x.iter().enumerate() {
                             let quart_y = section_y * 4 + i32::try_from(y).unwrap_or(0);
-                            let quart_z = chunk_pos.z * 4 + i32::try_from(z).unwrap_or(0);
-                            if let Some(target) = climate.target(quart_x, quart_y, quart_z) {
+                            let Some(column) = column else { continue };
+                            if let Some(target) = climate.target_in_column(column, quart_y) {
                                 section.set_biome(x, y, z, self.find(&target));
                             }
                         }

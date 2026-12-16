@@ -191,9 +191,10 @@ fn climate_search_previous_result_is_isolated_per_thread() {
     assert_eq!(selected, biome_id("minecraft:river").unwrap());
 }
 
-/// A chunk's biome fill samples the climate through one column-memoizing sampler; every cell
-/// must get bit for bit the climate the per-point sampler gives, for every built-in setting
-/// (including the Y-dependent depth) at negative, far and ordinary columns.
+/// A chunk's biome fill samples the climate through one column-memoizing sampler, and its
+/// further-reduced form samples the Y-independent outputs once per column; every cell must get
+/// bit for bit the climate the per-point sampler gives, for every built-in setting (including
+/// the Y-dependent depth) at negative, far and ordinary columns.
 #[test]
 fn the_column_climate_sampler_matches_the_point_sampler() {
     plank_mojang::testing::install_templates().expect("official server jar");
@@ -227,6 +228,21 @@ fn the_column_climate_sampler_matches_the_point_sampler() {
                                 climate.target(qx, quart_y, qz),
                                 router.climate_target(qx, quart_y, qz),
                                 "{id} seed {seed} quart {qx},{quart_y},{qz}"
+                            );
+                        }
+                    }
+                }
+                for x in 0..4 {
+                    for z in 0..4 {
+                        let (qx, qz) = (chunk_x * 4 + x, chunk_z * 4 + z);
+                        let column = climate.column(qx, qz);
+                        for quart_y in -16..80 {
+                            assert_eq!(
+                                column
+                                    .as_ref()
+                                    .and_then(|column| climate.target_in_column(column, quart_y)),
+                                router.climate_target(qx, quart_y, qz),
+                                "{id} seed {seed} column {qx},{qz} quart y {quart_y}"
                             );
                         }
                     }
