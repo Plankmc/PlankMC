@@ -194,9 +194,9 @@ fn only_a_frostbite_melee_hit_freezes() {
             with_cx(&mut world, attacker_id, |cx| {
                 after_hurt_target(cx, crate::entity::EntityRef::Stored(target));
             });
-            let mob = match &world.context_ref().entities.get(target).unwrap().kind {
-                EntityKind::Mob(mob) => mob,
-                _ => panic!("not a mob"),
+            let EntityKind::Mob(mob) = &world.context_ref().entities.get(target).unwrap().kind
+            else {
+                panic!("not a mob")
             };
             assert_eq!(
                 mob.living.effects.has(u32::from(freezing)),
@@ -213,7 +213,6 @@ fn only_a_frostbite_melee_hit_freezes() {
 fn the_freezing_tracker_round_trips_through_the_entity_codec() {
     use crate::entity::mob::nbt;
     use crate::util::java_random::JavaRandom;
-    use plank_nbt::Compound;
 
     for version in [
         plank_data::GameVersion::V26_4,
@@ -222,9 +221,9 @@ fn the_freezing_tracker_round_trips_through_the_entity_codec() {
         plank_data::game_data::with_version(version, || {
             let (mut world, id) = world_with("zombie");
             {
-                let mob = match &mut world.context().entities.get_mut(id).unwrap().kind {
-                    EntityKind::Mob(mob) => mob,
-                    _ => panic!("not a mob"),
+                let EntityKind::Mob(mob) = &mut world.context().entities.get_mut(id).unwrap().kind
+                else {
+                    panic!("not a mob")
                 };
                 let tracker = &mut mob.species.zombie_mut().unwrap().freezing;
                 tracker.affliction_time = 7;
