@@ -358,9 +358,10 @@ public final class DecorationGolden {
             }
         }
         if (Boolean.getBoolean("section_hash")) {
-            for (int section = 0; section < center.getSectionsCount(); section++) {
-                var states = center.getSection(section).getStates();
-                StringBuilder line = new StringBuilder("RS " + cx + " " + cz + " " + (center.getMinSectionY() + section));
+            ProtoChunk centerChunk = holder(cx, cz).chunk;
+            for (int section = 0; section < centerChunk.getSectionsCount(); section++) {
+                var states = centerChunk.getSection(section).getStates();
+                StringBuilder line = new StringBuilder("RS " + cx + " " + cz + " " + (centerChunk.getMinSectionY() + section));
                 BlockPos.MutableBlockPos cursor = new BlockPos.MutableBlockPos();
                 for (int ly = 0; ly < 16; ly++) {
                     long hash = 0xcbf29ce484222325L;
