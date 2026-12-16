@@ -109,10 +109,12 @@ pub fn state_for_placement(
     let state = with(state, THICKNESS, thickness(world, state, pos, tip, merge));
     // Icicle: attached when it is a stalactite or stalagmite start (a property only the
     // icicle state has; `with_bool` leaves other speleothems alone).
-    let attached = match tip {
-        Direction::Down => !same_block(world.state(relative(pos, Direction::Up)), state),
-        Direction::Up => !same_block(world.state(relative(pos, Direction::Down)), state),
-        _ => false,
+    let attached = if tip == Direction::Down {
+        !same_block(world.state(relative(pos, Direction::Up)), state)
+    } else if tip == Direction::Up {
+        !same_block(world.state(relative(pos, Direction::Down)), state)
+    } else {
+        false
     };
     Some(with_bool(state, "attached", attached))
 }

@@ -67,7 +67,7 @@ fn should_crack(world: &dyn BlockWorld, body: &ContactBody) -> bool {
     }
     match body.entity {
         EntityRef::Player(_) => true,
-        _ => world.context_ref().rules.mob_griefing,
+        EntityRef::Stored(_) => world.context_ref().rules.mob_griefing,
     }
 }
 
