@@ -1172,6 +1172,8 @@ fn section_block_states(section: &Compound) -> Vec<String> {
 /// One chunk's content, in a form that survives palette and key reordering.
 #[derive(Debug, Default, PartialEq)]
 struct DecodedChunk {
+    /// Whether a region record (terrain) exists at this position.
+    has_region: bool,
     /// The root `DataVersion`.
     data_version: Option<i32>,
     /// The whole chunk record (top-level keys minus the allowed ones).
@@ -1242,6 +1244,7 @@ fn decode_world(world: &Path, dimension: &Path, allowed: &AllowedDifferences) ->
                 continue;
             };
             let mut chunk = DecodedChunk {
+                has_region: true,
                 data_version: root.int("DataVersion"),
                 record: canonical_record(&plank_nbt::Tag::Compound(root.clone()), allowed.chunk),
                 ..DecodedChunk::default()
@@ -1441,10 +1444,18 @@ fn compare_worlds(name: &str, before: &Path, after: &Path, allowed: &AllowedDiff
             );
         }
         for (pos, chunk) in &old.chunks {
-            let other = new
-                .chunks
-                .get(pos)
-                .unwrap_or_else(|| panic!("{name} ({dimension}): chunk {pos:?} was lost"));
+            let Some(other) = new.chunks.get(pos) else {
+                // An entity- or POI-only position can move between two runs; a terrain
+                // chunk cannot disappear.
+                assert!(
+                    !chunk.has_region,
+                    "{name} ({dimension}): chunk {pos:?} was lost"
+                );
+                println!(
+                    "{name} ({dimension}): entity/POI-only position {pos:?} differs between runs"
+                );
+                continue;
+            };
             // A chunk the oracle never loaded keeps its stored 26.3 form: its content is
             // still compared below, but its record cannot be (the oracle did not fix it).
             if allowed.records && chunk.data_version == Some(5136) {
