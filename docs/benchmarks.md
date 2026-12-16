@@ -3218,3 +3218,144 @@ commit is reverted; no flat-cell read is kept.
   a distinct (parent cell, fraction) key, so there is nothing to share across columns; the
   row hashing is already memoized. A corner prune (skip the Y term when the X/Z terms alone
   exceed the best) is estimated below the noise band and was not tried.
+
+## 2026-12-15 - Chunk CPU profile after the second batch
+
+Re-run of the chunk CPU sampling profile on the integrated tree after the second batch of
+phase-2 work. Code under test: `integ/perf` at `31ecf130`, seed 1234567, structures on, fresh
+normal worlds. Same machine class (a 6-vCPU Linux VM, AMD EPYC 9J14, 3 cores with 2 SMT
+threads each), same cells and the same tooling as the two profiles above: the benchmark-only
+in-process sampler (pprof-rs, 199 Hz of process CPU time, frame pointers, `SIGUSR1`/`SIGUSR2`
+windows), radius-32 pregeneration with 1 and 4 workers and a cold view join at radius 32.
+Since the last profile (`6b70c5b0`) the tree gained the features batch, the surface second
+pass, the section-write second pass, the aquifer second pass, the biome-search second pass
+and libdeflate compression. Raw folded stacks, logs and the per-cell analysis are under
+`dev-notes/perf/data/reprofile2/`.
+
+The cold view cell is missing this round: the job carrying it did not finish inside the
+measurement VM's time limit, so no view profile was written. The two pregen cells below are
+complete; the view columns keep the first profile and the previous one.
+
+### Cell cost
+
+| Cell | Chunks | Wall s (first / prev / now) | Server CPU s (first / prev / now) | CPU per chunk ms (first / prev / now) | Ratio prev -> now | Samples (first / prev / now) |
+|---|---|---|---|---|---|---|
+| pregen r32, 1 worker | 4,225 | 95.1 / 78.9 / 63.3 | 98.3 / 81.8 / 64.4 | 23.3 / 19.4 / 15.2 | 0.78 | 19,272 / 16,120 / 12,806 |
+| pregen r32, 4 workers | 4,225 | 30.7 / 24.1 / 22.7 | 109.8 / 89.2 / 68.7 | 26.0 / 21.1 / 16.3 | 0.77 | 21,304 / 17,519 / 13,675 |
+| cold view r32, 1 worker | 3,725 | 87.6 / 71.7 / - | 101.1 / 83.8 / - | 27.1 / 22.5 / - | - | 19,527 / 16,230 / - |
+
+The new CPU is the sampler's own process-CPU count (samples at 199 Hz), not `/proc` ticks:
+the two agreed to about 1 % in the previous profile. 22 % less CPU per chunk at one worker
+and 23 % at four since the previous profile, 35 and 37 % since the first one. This is a
+profile window, not a matched A/B (different VMs, one run each); it is consistent in size with
+the product of the second batch's own A/Bs (features 3.1-5.5 %, surface 6.3-8.0 %, sections
+1.4-2.2 %, aquifer 2.1-2.7 %, biome 1.3-1.6 %, together roughly 15-20 %), whose noise bands
+were 0.1-3.8 %.
+
+Thread split: pregen 1 worker 95.9 % in the single pregen thread and 4.0 % chunk IO; pregen 4
+workers 28.6 / 16.3 / 17.0 / 35.6 % over the four pregen threads and 2.4 % chunk IO (more
+uneven than the previous 33.7 / 30.2 / 18.0 / 15.3 %, the same scheduling tail).
+
+### Stage shares
+
+The same partition as the two profiles before (each sample counts once, for the innermost
+matching stage), first profile / previous / now:
+
+| Stage | w1 first | w1 prev | w1 now | w4 first | w4 prev | w4 now | view first | view prev | view now |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| Column fill, block writes (sections, palette, bit storage) | 24.4 | 20.2 | 21.1 | 27.0 | 21.5 | 23.3 | 27.3 | 21.8 | - |
+| Biome fill (multi-noise search, climate distance, biome zoom) | 11.9 | 12.6 | 10.1 | 14.6 | 15.5 | 14.5 | 11.1 | 13.4 | - |
+| Aquifer | 10.7 | 0.6 | 0.7 | 12.7 | 4.1 | 0.7 | 11.2 | 6.8 | - |
+| Features/decoration | 10.8 | 13.0 | 12.6 | 8.6 | 10.1 | 9.9 | 6.5 | 7.6 | - |
+| Surface rules | 8.8 | 8.1 | 9.1 | 8.8 | 8.9 | 5.0 | 7.9 | 9.0 | - |
+| Noise volumes | 9.1 | 19.1 | 13.0 | 6.8 | 7.1 | 15.4 | 9.6 | 10.4 | - |
+| Rest of the density graph (sampler, squeeze, cache) | 7.4 | 7.5 | 13.1 | 5.8 | 8.6 | 8.4 | 7.7 | 7.9 | - |
+| Allocation/free | 3.6 | 5.5 | 3.9 | 2.2 | 4.6 | 3.1 | 2.9 | 3.5 | - |
+| Structure starts/references | 2.9 | 3.8 | 4.3 | 3.4 | 4.2 | 5.8 | 3.9 | 4.6 | - |
+| Other worldgen | 2.3 | 1.3 | 1.1 | 3.7 | 5.5 | 4.1 | 2.2 | 1.3 | - |
+| Light engine | 2.0 | 2.2 | 3.0 | 2.0 | 3.4 | 3.0 | 0.5 | 0.8 | - |
+| Serialization/compression/region IO | 1.8 | 2.0 | 2.1 | 1.3 | 1.8 | 1.1 | 2.7 | 4.0 | - |
+| Interpolation | 1.8 | 1.6 | 2.8 | 1.2 | 1.7 | 2.7 | 1.8 | 2.8 | - |
+| Carvers | 1.0 | 1.8 | 2.3 | 1.0 | 1.9 | 2.0 | 1.7 | 1.2 | - |
+| Storage/other | 0.9 | 0.2 | 0.4 | 0.3 | 0.2 | 0.3 | 1.1 | 2.0 | - |
+| Locks/waits/idle | 0.4 | 0.1 | 0.2 | 0.3 | 0.4 | 0.2 | 0.3 | 0.4 | - |
+| Heightmaps | 0.4 | 0.3 | 0.3 | 0.5 | 0.5 | 0.5 | 0.2 | 0.4 | - |
+| Network encode | 0.0 | 0.0 | 0.1 | 0.0 | 0.0 | 0.0 | 0.1 | 0.1 | - |
+| Chunk pipeline/dispatch | 0.0 | 0.0 | 0.0 | 0.0 | 0.0 | 0.0 | 1.3 | 2.0 | - |
+
+Read the rows with inlining in mind, as before. Two names moved between stages without the
+work moving: the aquifer second pass's `AnchorCandidates::nearest_two` (4.2 % self at one
+worker) is classified under density graph because the helper's path says `density`, not
+`aquifer`; and the surface second pass renamed `evaluate_condition` to
+`evaluate_condition_prepared` (still surface) and the zoom to `pick_cell_rows_all` (still
+biome). With that in mind the second batch shrank noise (19.1 -> 13.0 % at one worker), surface
+at four workers (8.9 -> 5.0 %) and features a little; block writes (21.1 / 23.3 %) and the
+density/sampler group are still the largest.
+
+### Top 25 functions by self time, pregen r32, 1 worker
+
+| Share | Function |
+|---|---|
+| 8.2 % | `SurfaceGenerator::evaluate_condition_prepared` |
+| 5.4 % | `Option<&u32>::copied` (palette reads, 4.8 points in `PalettedContainer::value_of_raw`) |
+| 5.3 % | `feature::underground::do_place_ore` |
+| 4.2 % | `AnchorCandidates::nearest_two` (aquifer anchor search) |
+| 4.1 % | `biome_zoom::pick_cell_rows_all` |
+| 4.0 % | `PalettedContainer::grow_flat` (inside `set_many`) |
+| 3.7 % | `Sampler::value` |
+| 2.9 % | `GradientNoise::add_to_volume_with` (SmearedPerlin closure) |
+| 2.8 % | `sampler::interpolate_blocks` |
+| 2.6 % | `Beardifier::sample_unchecked` |
+| 2.6 % | `BitStorage::get` |
+| 2.1 % | `Sampler::volume` |
+| 2.0 % | `GradientNoise::add_to_volume_with` (Perlin closure) |
+| 2.0 % | `GradientNoise::grad_dot` |
+| 1.7 % | `noise::lerp` |
+| 1.6 % | `LightNibble::layer` |
+| 1.3 % | `BitStorage::locate` |
+| 1.3 % | `climate::RTreeNode::visit` |
+| 1.1 % | `PalettedContainer::get` |
+| 1.1 % | `GradientNoise::permute` |
+| 1.1 % | `<usize as SliceIndex<[f64]>>::index` |
+| 1.1 % | `climate::parameter_distance` |
+| 1.1 % | `carver::apply_mask` |
+| 1.0 % | `climate::Parameter::distance` |
+| 1.0 % | `malloc` |
+
+The 4-worker cell reorders this list around a different mix: `ChunkNoise::compute_substance`
+4.1 %, `evaluate_condition_prepared` 4.1 %, `block_flags` 4.0 % (the block flag table the
+surface and light passes read), `noise::lerp` 3.8 %,
+`BitStorage::get` 3.3 %, `do_place_ore` 3.3 %, `Beardifier::sample` 3.1 %,
+`SliceIndex<[Operation]>::get` 2.8 % (the surface program), `BitStorage::locate` 2.7 %,
+`pick_cell_rows_all` 2.6 %, `Option<&u32>::copied` 2.5 %, `ColumnBiomes::get` 2.5 % and
+`ColumnBiomes::new` 2.1 %. The aquifer anchor cache is 0.2 % there against 4.2 % at one
+worker, and the per-block chunk-position and block-run comparisons (`ChunkPos::eq` 1.4 %,
+`NonNull<BlockRun>::eq` 1.5 %) show up only at four workers.
+
+### What is left, re-ranked
+
+Ceilings are the share of chunk CPU the idea could remove if it removed its whole measured
+group (innermost-match stage, or the named inclusive frame where inlining breaks the stage).
+They are upper bounds, not expected wins. The view column is not measured this round.
+
+| Rank | Candidate | Ceiling w1 / w4 | Why it sits here |
+|---|---|---|---|
+| 1 | Remaining section/palette write and read path | 21.1 / 23.3 % | Still the largest stage. `PalettedContainer` is 15.0 % inclusive at one worker, `BitStorage` 5.8 %, `Section::set_block` 6.8 %, `set_many` 4.1 % with `grow_flat` 4.0 % self (palette growth inside the batched terrain fill), and the palette read alone is 4.8 % in `Option<&u32>::copied` under `value_of_raw`. The second pass's A/B won only 1.4-2.2 %, so most of the ceiling is untouched. |
+| 2 | Surface rules: the per-block condition walk | 9.1 / 5.0 % | `evaluate_condition_prepared` is the largest single self function (8.2 % at one worker, 4.1 % at four) after the memoized second pass; `block_biome` is 8.8 / 10.9 % inclusive and the surface program (`SliceIndex<[Operation]>::get`) 2.8 % self at four. |
+| 3 | Features/decoration, ore placement | 12.6 / 9.9 % | `place_ore` is 12.3 / 8.1 % inclusive and `do_place_ore` 5.3 / 3.3 % self. The features batch was kept (3.1-5.5 % A/B) but ore is still the third self function at one worker: the remaining cost is the per-block rule matching and the vein writes. |
+| 4 | Biome fill, search and zoom | 10.1 / 14.5 % | The second pass won 1.3-1.6 % in two cells, yet the stage is still 10-15 %: `RTreeNode::visit` 3.4 / 4.6 % inclusive, `parameter_distance` 2.1 / 3.1 %, `pick_cell_rows_all` 4.2 / 2.7 % inclusive, `stored_noise_biome` 3.9 / 4.7 % inclusive (the surface pass resolving other chunks' fills, inside `block_biome`), `ColumnBiomes::get` 2.5 % self plus `ColumnBiomes::new` 2.1 % at four workers. |
+| 5 | Aquifer: anchor search | 6.3 / 6.4 % (`compute_substance` inclusive) | The second pass won 2.1-2.7 %; what is left is `AnchorCandidates::nearest_two` at 4.2 % self at one worker (0.2 % at four): the 12-cell search is rebuilt every 12 blocks in Y and 16 in X/Z and each block still ranks its candidates. |
+| 6 | Density sampler and interpolation structure | 13.1 / 8.4 % (stage, includes the aquifer helper) | `Sampler::volume` is 22.7 / 22.0 % inclusive, `interpolate_blocks` 11.2 / 10.2 %, `Sampler::value` 5.9 % inclusive. A1 column plans are in place and B5 corner sharing measured slower and was dropped, so this is the per-block interpolation and sampler dispatch around the noise, not a missing invariant. |
+| 7 | Structure starts/references | 4.3 / 5.8 % | The start-cache lookups cost more at four workers than in the previous profile (4.2 -> 5.8 %); the per-chunk start cache is the idea. |
+| 8 | Allocation/free | 3.9 / 3.1 % | `malloc` 1.0 %, `free` 0.8 %, `cfree` 0.7 % self at one worker. Buffer reuse is the only idea and the temporary-density-storage experiment was already dropped. |
+| 9 | Light engine | 3.0 / 3.0 % | `LightNibble::layer` alone is 1.6 % self at one worker; B6 (light by fixed point) is the remaining idea. It is small in pregeneration and was smallest in the view. |
+| 10 | Serialization/compression/region IO | 2.1 / 1.1 % | libdeflate is in and the four-worker share halved; the save side is no longer a target. |
+| 11 | Beardifier | 3.3 / 4.9 % inclusive | `sample_unchecked` 2.6 % self at one worker, `sample` 3.1 % at four: structure contributions inside the terrain density, only reachable by a structural change to how it is sampled. |
+| 12 | Carvers | 2.3 / 2.0 % | `apply_mask` 1.1 % self; small. |
+| 13 | Chunk pipeline/dispatch in the view | not measured | The previous view profile had it at 2.0 %; this round's view cell is missing, so it keeps the previous number. |
+
+Not ranked here, studied by another team, share only: the noise octaves (SIMD across X/Z
+lanes, B4) are 28.4 / 28.9 % inclusive in `NoiseGenerator::fill`, with 10.0 % self in
+`plank_worldgen::noise` leaves plus 1.7 % in `noise::lerp` at one worker (5.0 % plus 3.8 % at
+four). Tick snapshot/precompute ideas do not appear in this chunk profile; the only wait
+share is 0.2 % (locks/waits/idle), measured in the separate tick and network profile.
