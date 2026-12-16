@@ -348,8 +348,8 @@ fn compare_colours(what: &str, paper: &SavedMap, plank: &SavedMap) {
                 "pixel ({}, {}): Paper {} Plank {}",
                 i % 128,
                 i / 128,
-                paper_colours[i] as u8,
-                plank_colours[i] as u8
+                paper_colours[i].cast_unsigned(),
+                plank_colours[i].cast_unsigned()
             )
         })
         .collect();
