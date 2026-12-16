@@ -2028,7 +2028,7 @@ fn a_retrogen_chunk_is_never_loaded_as_content() {
             );
             assert_eq!(
                 decode_flat(root),
-                ChunkLoadResult::PendingUpgrade,
+                ChunkLoadResult::PendingUpgrade(plank_ports::PendingUpgrade::Retrogen),
                 "{status}"
             );
         }
@@ -2036,7 +2036,10 @@ fn a_retrogen_chunk_is_never_loaded_as_content() {
         let mut root = flat_root_26_4();
         root.insert("status", "minecraft:terrain");
         root.insert("retrogen", 7i32);
-        assert_eq!(decode_flat(root), ChunkLoadResult::PendingUpgrade);
+        assert_eq!(
+            decode_flat(root),
+            ChunkLoadResult::PendingUpgrade(plank_ports::PendingUpgrade::Retrogen)
+        );
         // A complete chunk is read: a leftover record on a FULL chunk is not pending work.
         let mut root = flat_root_26_4();
         root.insert("retrogen", Compound::new());
@@ -2061,9 +2064,44 @@ fn a_4096_entry_biome_container_is_a_pending_upgrade() {
                         Tag::from("minecraft:desert"),
                     ]),
                 )
-                // 4096 entries at 2 bits: one per block, as 26.4's `biomes` stores them.
-                .with("data", Tag::LongArray(vec![0i64; 256])),
+                // 4096 entries at 1 bit: one per block, as 26.4's `biomes` stores them.
+                .with("data", Tag::LongArray(vec![0i64; 64])),
         );
-        assert_eq!(decode_flat(root), ChunkLoadResult::PendingUpgrade);
+        assert_eq!(
+            decode_flat(root),
+            ChunkLoadResult::PendingUpgrade(plank_ports::PendingUpgrade::BiomesByBlock)
+        );
     });
+}
+
+#[test]
+fn a_single_biome_section_with_leftover_data_still_loads_in_26_3() {
+    // One palette entry is valid with a data array beside it: `from_disk` ignores the data.
+    let mut root = flat_root();
+    section_with_y_mut(&mut root, -4).insert(
+        "biomes",
+        Compound::new()
+            .with("palette", Tag::List(vec![Tag::from("minecraft:plains")]))
+            .with("data", Tag::LongArray(vec![0i64; 64])),
+    );
+    loaded(decode_flat(root));
+}
+
+#[test]
+fn a_damaged_26_3_biome_container_is_corrupt_not_pending() {
+    // A 4096-entry-shaped container is not a 26.3 pending upgrade: it is damage.
+    let mut root = flat_root();
+    section_with_y_mut(&mut root, -4).insert(
+        "biomes",
+        Compound::new()
+            .with(
+                "palette",
+                Tag::List(vec![
+                    Tag::from("minecraft:plains"),
+                    Tag::from("minecraft:desert"),
+                ]),
+            )
+            .with("data", Tag::LongArray(vec![0i64; 64])),
+    );
+    corrupt(decode_flat(root));
 }

@@ -1384,6 +1384,98 @@ fn upgraded_entities(key: ChunkKey) -> Compound {
         .with("Entities", Tag::List(vec![Tag::Compound(stand)]))
 }
 
+/// A chunk whose 26.4 upgrade is pending (a `retrogen` record, readable or not, or a biome
+/// container with one entry per block) is never written: its chunk, POI and entity records
+/// keep their bytes whatever the game asks storage to save. Runs in 26.4 mode, so this test
+/// binary relies on nextest's per-test process for `game_data::install`.
+#[test]
+fn a_chunk_waiting_for_its_26_4_upgrade_is_never_written() {
+    plank_data::game_data::install(plank_data::GameVersion::V26_4);
+    let engine = Engine::with(1, |region| {
+        let world = region.parent().unwrap();
+        for folder in ["region", "poi", "entities"] {
+            fs::create_dir_all(world.join(folder)).unwrap();
+        }
+        for (index, (key, status, record)) in [
+            (key(2, 3), "minecraft:empty", Tag::Compound(Compound::new())),
+            // A record that is there but unreadable protects the chunk too.
+            (key(3, 3), "minecraft:terrain", Tag::Int(7)),
+            (
+                key(4, 3),
+                "minecraft:noise_biomes",
+                Tag::Compound(Compound::new().with("target_status", "minecraft:full")),
+            ),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let mut root = upgraded_chunk(key, status, record);
+            if let Some(record) = root.remove("below_zero_retrogen") {
+                root.insert("retrogen", record);
+            }
+            if index == 2 {
+                // A 26.4 biome container: two entries, 4096 of them (64 longs at one bit).
+                if let Some(Tag::List(sections)) = root.get_mut("sections")
+                    && let Some(Tag::Compound(section)) = sections
+                        .iter_mut()
+                        .find(|s| matches!(s, Tag::Compound(c) if c.byte("Y") == Some(-4)))
+                {
+                    section.insert(
+                        "biomes",
+                        Compound::new()
+                            .with(
+                                "palette",
+                                Tag::List(vec![
+                                    Tag::from("minecraft:plains"),
+                                    Tag::from("minecraft:desert"),
+                                ]),
+                            )
+                            .with("data", Tag::LongArray(vec![0i64; 64])),
+                    );
+                }
+            }
+            plant(region, key.pos, &root);
+            plant(&world.join("poi"), key.pos, &upgraded_poi(key));
+            plant(&world.join("entities"), key.pos, &upgraded_entities(key));
+        }
+    });
+    let world = engine.region_dir().parent().unwrap().to_path_buf();
+    let stored = || ["region", "poi", "entities"].map(|folder| snapshot(&world.join(folder)));
+    let before = stored();
+
+    for key in [key(2, 3), key(3, 3), key(4, 3)] {
+        let intent = match engine.load(key) {
+            ChunkLoadResult::NotFull(_) => SaveIntent::ReplaceProto,
+            _ => SaveIntent::Update,
+        };
+        engine.storage.save_chunk(key, save(key, 1, intent));
+        engine.storage.save_entities(key, EntitySave::clear());
+        engine.storage.invalidate_poi(
+            key,
+            PoiInvalidation {
+                changed: vec![BlockPos::new(key.pos.x * 16 + 2, -64, key.pos.z * 16)],
+            },
+        );
+        engine.storage.save_poi(
+            key,
+            PoiSave {
+                sections: vec![PoiSectionSave {
+                    y: -4,
+                    valid: true,
+                    records: Vec::new(),
+                }],
+            },
+        );
+    }
+    engine.flush(1);
+    let report = engine.storage.shutdown();
+    assert_eq!(report.chunks_written, 0);
+    assert!(
+        stored() == before,
+        "the region, POI and entity files are unchanged"
+    );
+}
+
 /// The `below_zero_retrogen` the data fixer writes for a finished chunk.
 fn retrogen_record() -> Tag {
     Tag::Compound(Compound::new().with("target_status", "minecraft:spawn"))

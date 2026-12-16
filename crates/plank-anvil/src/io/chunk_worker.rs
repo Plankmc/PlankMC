@@ -1511,17 +1511,26 @@ fn log_unusable(key: ChunkKey, path: &Path, result: &ChunkLoadResult) {
             max = gate::supported_range(DataKind::Chunk).1
         ),
         ChunkLoadResult::PendingUpgrade(step) => error!(
-            "Chunk [{}, {}] in {} {}, which Plank does not run; the chunk, its POI data and its \
-             entities are kept on disk untouched, and generated terrain that is not saved is \
-             shown instead. Load the chunk once with vanilla or Paper 26.3 to finish the upgrade",
+            "Chunk [{}, {}] in {} {}; the chunk, its POI data and its entities are kept on \
+             disk untouched, and generated terrain that is not saved is shown instead. {}",
             key.pos.x,
             key.pos.z,
             path.display(),
             match step {
                 PendingUpgrade::BelowZeroRetrogen =>
-                    "waits for the below-zero retrogen of its upgrade from 1.17",
+                    "waits for the below-zero retrogen of its upgrade from 1.17, which Plank does not run",
                 PendingUpgrade::UpgradeData =>
-                    "is from before 1.13 and waits for the rest of its generation (UpgradeData)",
+                    "is from before 1.13 and waits for the rest of its generation (UpgradeData), which Plank does not run",
+                PendingUpgrade::Retrogen =>
+                    "waits for the 26.4 biome step of its retrogen record, which Plank does not run yet",
+                PendingUpgrade::BiomesByBlock =>
+                    "holds a 26.4 biome container with one entry per block, which Plank cannot read yet",
+            },
+            match step {
+                PendingUpgrade::BelowZeroRetrogen | PendingUpgrade::UpgradeData =>
+                    "Load the chunk once with vanilla or Paper 26.3 to finish the upgrade",
+                PendingUpgrade::Retrogen | PendingUpgrade::BiomesByBlock =>
+                    "Open the world with vanilla 26.4 to finish it (26.3 refuses this world)",
             }
         ),
         ChunkLoadResult::Corrupt { reason } => log_corrupt(key, path, reason),

@@ -255,3 +255,46 @@ fn survives_autosave_and_stop(root: impl FnOnce(ChunkPos) -> Compound) {
         "the chunk record and the POI record are unchanged"
     );
 }
+
+#[test]
+fn a_chunk_waiting_for_its_26_4_upgrade_survives_autosave_and_stop() {
+    plank_data::game_data::install(plank_data::GameVersion::V26_4);
+    survives_autosave_and_stop(upgraded_chunk);
+}
+
+/// The 26.4 form of the upgraded chunk: `retrogen` and a 4096-entry biome container.
+fn upgraded_chunk_26_4(pos: ChunkPos) -> Compound {
+    let mut root = upgraded_chunk(pos);
+    root.remove("Status");
+    root.insert("status", "minecraft:noise_biomes");
+    if let Some(record) = root.remove("below_zero_retrogen") {
+        root.insert("retrogen", record);
+    }
+    root.insert("DataVersion", 5136i32);
+    if let Some(Tag::List(sections)) = root.get_mut("sections")
+        && let Some(Tag::Compound(section)) = sections
+            .iter_mut()
+            .find(|section| matches!(section, Tag::Compound(c) if c.byte("Y") == Some(-4)))
+    {
+        section.insert(
+            "biomes",
+            Compound::new()
+                .with(
+                    "palette",
+                    Tag::List(vec![
+                        Tag::from("minecraft:plains"),
+                        Tag::from("minecraft:desert"),
+                    ]),
+                )
+                .with("data", Tag::LongArray(vec![0i64; 64])),
+        );
+    }
+    root
+}
+
+/// The POI record of that chunk, at the 26.4 data version.
+fn upgraded_poi_26_4(pos: ChunkPos) -> Compound {
+    let mut root = upgraded_poi(pos);
+    root.insert("DataVersion", 5136i32);
+    root
+}
