@@ -195,7 +195,10 @@ fn main() {
                     .or_insert((0, 0xcbf2_9ce4_8422_2325));
                 total.0 += u64::try_from(*writes).unwrap_or(0);
                 total.1 = mix(
-                    mix(mix(total.1, *writes), *hash as i32),
+                    mix(
+                        mix(total.1, i32::try_from(*writes).unwrap_or(i32::MAX)),
+                        *hash as i32,
+                    ),
                     ((*hash as u64) >> 32) as i32,
                 );
             }
