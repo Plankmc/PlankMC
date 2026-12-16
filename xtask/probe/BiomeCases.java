@@ -44,7 +44,7 @@ public final class BiomeCases {
   }
 
   static String name(final Holder<Biome> biome) {
-    return biome.unwrapKey().orElseThrow().location().toString();
+    return biome.unwrapKey().orElseThrow().identifier().toString();
   }
 
   public static void main(final String[] args) throws Exception {
@@ -55,7 +55,7 @@ public final class BiomeCases {
 
     SharedConstants.tryDetectVersion();
     Bootstrap.bootStrap();
-    HolderLookup.Provider lookup = VanillaRegistries.createLookup();
+    HolderLookup.Provider lookup = VanillaRegistries.createWorldLookup();
     Climate.ParameterList<Holder<Biome>> parameters =
         new MultiNoiseBiomeSourceParameterList(
                 MultiNoiseBiomeSourceParameterList.Preset.OVERWORLD,
