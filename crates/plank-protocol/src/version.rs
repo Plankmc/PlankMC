@@ -35,9 +35,9 @@ use crate::packets::play::recipe::{
 use crate::packets::play::{
     AddEntity, AddTransientBlock, ArgumentParser, BlockEvent, BlockUpdate, CommandNodeKind,
     Commands, EntityDataValue, Explode, LevelChunkWithLight, LevelEvent, LevelParticles, Login,
-    OpenScreen, ParticleOptions, RemoveEntities, RemoveMobEffect, Respawn, SectionBlockChange,
-    SectionBlocksUpdate, SetEntityData, Sound, SoundEntity, SoundEventRef, SpawnInfo, StopSound,
-    Transfer, UpdateMobEffect,
+    OpenScreen, ParticleOptions, PlayerAction, RemoveEntities, RemoveMobEffect, Respawn,
+    SectionBlockChange, SectionBlocksUpdate, SetEntityData, Sound, SoundEntity, SoundEventRef,
+    SpawnInfo, StopSound, Transfer, UpdateMobEffect,
 };
 use crate::types::{
     DelimitedStack, EncodedItemCost, EncodedStack, EncodedStackTemplate, HashedStack, HolderSet,
@@ -544,6 +544,14 @@ impl VersionTranslate for DelimitedStack {
         self.encode(&mut bytes)?;
         let translated = translate_stack(StackForm::Delimited, &bytes, ids)?;
         *self = decode_exact::<DelimitedStack>(&translated)?;
+        Ok(())
+    }
+}
+
+impl VersionTranslate for PlayerAction {
+    fn translate(&mut self, _ids: &IdTranslator) -> Result<(), TranslateError> {
+        // The action ordinal is written by the packet's version context (see
+        // `PlayerActionKind`), the position and face carry no registry id.
         Ok(())
     }
 }
@@ -1464,6 +1472,7 @@ fn translate_payload(
         "play", "clientbound", "minecraft:place_ghost_recipe" => PlaceGhostRecipe,
         "play", "clientbound", "minecraft:recipe_book_add" => RecipeBookAdd,
         "play", "clientbound", "minecraft:update_recipes" => UpdateRecipes,
+        "play", "serverbound", "minecraft:player_action" => PlayerAction,
         "play", "serverbound", "minecraft:set_creative_mode_slot" => SetCreativeModeSlot,
         "play", "serverbound", "minecraft:container_click" => ContainerClick,
         "play", "clientbound", "minecraft:award_stats" => AwardStats,
@@ -1606,6 +1615,74 @@ mod tests {
 
     fn entity_type(version: GameVersion, name: &str) -> i32 {
         registry_id("minecraft:entity_type", version, name).unwrap()
+    }
+
+    /// The player action ordinals cross the adapter: 26.3's nine actions keep their ordinals
+    /// to and from a 26.3 session, 26.4's ten its own, and cancel to a 26.3 session is an
+    /// error rather than another number.
+    #[test]
+    fn player_action_ordinals_translate_through_the_adapter() {
+        use crate::packets::play::PlayerActionKind;
+
+        let action = |action| PlayerAction {
+            action,
+            pos: BlockPos::new(0, 0, 0),
+            face: 0,
+            sequence: VarInt(0),
+        };
+        let session = VersionAdapter::new(GameVersion::V26_3);
+        for (kind, ordinal) in [
+            (PlayerActionKind::StartDestroyBlock, 0),
+            (PlayerActionKind::ChangeDestroyDirection, 1),
+            (PlayerActionKind::AbortDestroyBlock, 2),
+            (PlayerActionKind::StopDestroyBlock, 3),
+            (PlayerActionKind::DropAllItems, 4),
+            (PlayerActionKind::DropItem, 5),
+            (PlayerActionKind::ReleaseUseItem, 6),
+            (PlayerActionKind::SwapItemWithOffhand, 7),
+            (PlayerActionKind::Stab, 8),
+        ] {
+            let canonical = encode_packet(&action(kind)).unwrap();
+            let sent = session
+                .serverbound_to_session(State::Play, &canonical)
+                .unwrap();
+            let (_, body) = crate::frame::split_packet_id(&sent).unwrap();
+            assert_eq!(body[0], ordinal, "{kind:?} to 26.3");
+            let back = session.serverbound(State::Play, &sent).unwrap();
+            assert_eq!(
+                decode_exact::<PlayerAction>(&back[1..]).unwrap().action,
+                kind,
+                "{kind:?} from 26.3"
+            );
+        }
+        let cancel = encode_packet(&action(PlayerActionKind::CancelUseItem)).unwrap();
+        assert!(
+            session
+                .serverbound_to_session(State::Play, &cancel)
+                .is_err(),
+            "26.3 has no cancel_use_item"
+        );
+
+        let session = VersionAdapter::new(GameVersion::V26_4);
+        for (kind, ordinal) in [
+            (PlayerActionKind::ReleaseUseItem, 6),
+            (PlayerActionKind::CancelUseItem, 7),
+            (PlayerActionKind::SwapItemWithOffhand, 8),
+            (PlayerActionKind::Stab, 9),
+        ] {
+            let canonical = encode_packet(&action(kind)).unwrap();
+            let sent = session
+                .serverbound_to_session(State::Play, &canonical)
+                .unwrap();
+            let (_, body) = crate::frame::split_packet_id(&sent).unwrap();
+            assert_eq!(body[0], ordinal, "{kind:?} to 26.4");
+            let back = session.serverbound(State::Play, &sent).unwrap();
+            assert_eq!(
+                decode_exact::<PlayerAction>(&back[1..]).unwrap().action,
+                kind,
+                "{kind:?} from 26.4"
+            );
+        }
     }
 
     #[test]
