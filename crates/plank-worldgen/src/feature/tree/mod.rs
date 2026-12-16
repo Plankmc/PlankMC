@@ -952,8 +952,9 @@ mod version_tests {
     use plank_world::Chunk;
     use rustc_hash::FxHashMap;
 
-    /// A leaf already at distance 0 beside the trunk: the 26.3 bucket walk queues it at
-    /// distance 0 and marks it in the shape, the 26.4 pass drops it (0 < 1) and does not.
+    /// Two leaves at distance 1 in a row beside the trunk: the 26.3 bucket walk queues the
+    /// second at distance 1 (min of its own and the next layer) and marks it in the shape,
+    /// while the 26.4 pass needs its distance to be at least the next layer (2) and drops it.
     #[test]
     fn leaf_distance_pass_is_version_gated() {
         plank_mojang::testing::install_templates().expect("official server jar");
@@ -970,10 +971,11 @@ mod version_tests {
                 let leaves = with_property(
                     plank_data::blocks::default_state("minecraft:oak_leaves").unwrap(),
                     "distance",
-                    "0",
+                    "1",
                 );
                 level.set_block(BlockPos::new(0, 0, 0), log, TREE_FLAGS);
                 level.set_block(BlockPos::new(1, 0, 0), leaves, TREE_FLAGS);
+                level.set_block(BlockPos::new(2, 0, 0), leaves, TREE_FLAGS);
                 let mut sets = TreeSets {
                     roots: JavaHashSet::new(),
                     trunks: JavaHashSet::new(),
@@ -986,10 +988,11 @@ mod version_tests {
                     max: BlockPos::new(2, 2, 2),
                 };
                 let shape = update_leaves(&mut level, &bounds, &sets);
+                assert!(shape.is_full(3, 2, 2), "{version}: the first leaf");
                 assert_eq!(
-                    shape.is_full(3, 2, 2),
+                    shape.is_full(4, 2, 2),
                     expected,
-                    "{version}: the leaf beside the trunk"
+                    "{version}: the second leaf"
                 );
             });
         }
