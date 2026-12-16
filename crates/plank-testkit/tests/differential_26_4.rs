@@ -1491,10 +1491,20 @@ fn compare_worlds(name: &str, before: &Path, after: &Path, allowed: &AllowedDiff
                 "{name} ({dimension}): POI records of {pos:?}"
             );
         }
-        assert_eq!(
-            old.players, new.players,
-            "{name} ({dimension}): player files"
-        );
+        if allowed.records {
+            assert_eq!(
+                old.players, new.players,
+                "{name} ({dimension}): player files"
+            );
+        } else {
+            // The upgrade changes component contents inside the player file; its full
+            // comparison happens once both sides are the same version (the oracle test).
+            assert_eq!(
+                old.players.len(),
+                new.players.len(),
+                "{name} ({dimension}): player file count"
+            );
+        }
         let mut old_saved = old.saved_data;
         let mut new_saved = new.saved_data;
         for (suffix, reason) in allowed.saved_data_skips {
