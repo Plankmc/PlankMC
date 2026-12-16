@@ -313,13 +313,15 @@ impl Default for WorldContext {
 }
 
 impl WorldContext {
-    /// Lockstep test mode (ADR 0029): the entity random, the level random and the random-tick
-    /// random restart from `seed`, and every entity ticks (no activation range), as on the
-    /// reference server with its ranges at 0.
+    /// Lockstep test mode (ADR 0029): the entity random, the level random, the random-tick
+    /// random and the brains' shuffle random restart from `seed`, and every entity ticks (no
+    /// activation range), as on the reference server with its ranges at 0. Only the test mode
+    /// calls this: in normal play the shuffle random keeps its clock seed.
     pub fn seed_lockstep(&mut self, seed: i64) {
         self.entity_random = JavaRandom::new(seed).with_float_double();
         self.random = LegacyRandom::new(seed).with_float_double();
         self.tick_random = random::SimpleRandom::new(seed);
+        self.shuffle_random = JavaRandom::new(seed);
         self.entities.activation.disable();
     }
 
