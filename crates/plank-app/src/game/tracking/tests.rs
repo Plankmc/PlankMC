@@ -1540,3 +1540,60 @@ fn attribute_command_tree_matches_paper() {
         render_node(&paper, root_child(&paper, "attribute"))
     );
 }
+
+/// Randomized ticks with three players walking, being damaged, poisoned, healed and given
+/// items. The living tick shares one damage-source list across the players and
+/// `with_player_living_sources` asserts it equals the old per-call rebuild at every use;
+/// this scenario drives that assertion over random player changes.
+#[test]
+fn random_living_ticks_keep_the_shared_damage_sources_fresh() {
+    let mut game = game(2);
+    let names = ["Alpha", "Bravo", "Charlie"];
+    for (index, name) in names.iter().enumerate() {
+        let x = 6.5 + 4.0 * f64::from(u32::try_from(index).unwrap());
+        game.join(
+            u64::try_from(index).unwrap() + 1,
+            name,
+            Some(stored_at([x, -60.0, 7.5], true)),
+            2,
+        );
+    }
+    let mut seed = 0x1234_5678_u64;
+    let mut next = move || {
+        seed = seed
+            .wrapping_mul(6_364_136_223_846_793_005)
+            .wrapping_add(1_442_695_040_888_963_407);
+        u32::try_from(seed >> 33).unwrap()
+    };
+    for _ in 0..80 {
+        let player = u64::from(next() % 3) + 1;
+        let name = names[usize::try_from(player - 1).unwrap()];
+        match next() % 7 {
+            0 => {
+                let pos = game.player(player).pos();
+                let dx = f64::from(next() % 3) - 1.0;
+                let dz = f64::from(next() % 3) - 1.0;
+                game.walk(
+                    player,
+                    Vec3::new(pos.x + dx * 0.1, pos.y, pos.z + dz * 0.1),
+                    true,
+                );
+            }
+            1 => game
+                .state
+                .console_command(&format!("damage {name} {}", next() % 5 + 1)),
+            2 => game
+                .state
+                .console_command(&format!("effect give {name} poison 6 3")),
+            3 => game
+                .state
+                .console_command(&format!("effect give {name} regeneration 6 3")),
+            4 => game
+                .state
+                .console_command(&format!("give {name} minecraft:diamond_sword 1")),
+            5 => game.send(player, Serverbound::Punch(Punch)),
+            _ => {}
+        }
+        game.tick();
+    }
+}
