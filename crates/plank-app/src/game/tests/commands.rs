@@ -400,7 +400,7 @@ fn statistics_use_the_session_ids(version: plank_data::GameVersion) {
         let only_26_4 = StatKey::new(StatKind::Used, "minecraft:ice_ball");
         let player = state.players.get_mut(&1).unwrap();
         player.stats_mut().take_dirty();
-        for key in keys.iter().chain(&[only_26_4.clone()]) {
+        for key in keys.iter().chain(std::slice::from_ref(&only_26_4)) {
             player.stats_mut().award(key.clone(), 1);
         }
         state.handle(
