@@ -3622,3 +3622,192 @@ lanes, B4) are 28.4 / 28.9 % inclusive in `NoiseGenerator::fill`, with 10.0 % se
 `plank_worldgen::noise` leaves plus 1.7 % in `noise::lerp` at one worker (5.0 % plus 3.8 % at
 four). Tick snapshot/precompute ideas do not appear in this chunk profile; the only wait
 share is 0.2 % (locks/waits/idle), measured in the separate tick and network profile.
+
+## 2026-12-16 - Noise volume loop, specialized shape
+
+Code under test: `perf/volume` from `integ/perf` at `62571e2b` (candidate `761f915a`,
+reverted in `29674244`). Dropped: no cell beat its noise band in a consistent direction.
+The work stays on `wip/perf/volume`.
+
+### What was built
+
+`GradientNoise::add_to_volume_with` is the hottest noise path, and 95.3 % of the sampled
+noise volume points come from one volume shape: the interpolation-cell grid of a
+16x384x16 chunk at cell sizes 4/8/4, 5x49x5 samples at block steps 4/8/4. `PerlinNoise`
+and `SmearedPerlinNoise` now dispatch exactly that shape to a scalar specialization and
+keep the general loop for every other shape.
+
+The specialization keeps the general loop's arithmetic, operation for operation: the same
+per-Y lattice inputs, the same per-column lattice-Y cell cache, the same eight corner
+gradients in vanilla's corner order, the same `lerp3` tree and the same amplitude
+multiply-add, with no fused operations and no reassociation. Only the loop structure
+changes: the extents and steps are constants, so each column is a fixed 49-sample chunk of
+the buffer (no per-sample bounds check); the per-X, per-Y and per-Z lattice inputs are
+computed once per volume; the four X/Y lattice permutations of a run of equal lattice Y
+are computed once and shared by the five Z columns; and the corner gradients are read
+from a float copy of the gradient table instead of converting the integer one per corner.
+
+Exactness was proven before measuring: a unit property test over 2,000 random and
+adversarial volumes compares the specialization with the general loop bit for bit
+(random permutation tables and offsets, plain and smeared noise, farlands and wrap-boundary
+block coordinates, zero/negative/extreme scales, random and non-zero starting buffers);
+the full `plank-worldgen` suite passes, worldgen goldens included, and no golden was
+regenerated.
+
+### Numbers
+
+Server A/B (shared kit, 3 blocks, duplicate baseline, no Paper), CPU per chunk,
+candidate / baseline, median [min-max], paired inside each block:
+
+| Cell | Base ms/chunk | Cand / base | Noise band |
+|---|---:|---:|---:|
+| view r32, 1 worker | 16.73 | 0.998 [0.992-1.028] | 0.9 % |
+| view r32, 4 workers | 25.34 | 1.002 [0.998-1.004] | 1.1 % |
+| bulk r32, 1 worker | 15.04 | 1.000 [0.997-1.001] | 0.5 % |
+| bulk r32, 4 workers | 20.85 | 0.995 [0.993-1.004] | 0.3 % |
+
+Wall time and peak RSS stay within their bands, the view chunk sets are identical across
+variants, and every coordinate of the 65x65 bulk square reopened `minecraft:full` with no
+extras.
+
+Inlining was checked in the built binaries, which are stripped: comparing function extents
+from `.eh_frame` between the base and candidate builds, the only changed functions are the
+two volume wrappers, which grow from 4,440 / 4,209 bytes to 10,472 / 9,420 bytes, plus one
+new 776-byte function; no function shrank. The specialization is therefore inlined into the
+wrappers and the general loop was not outlined, unlike the earlier AVX2 attempt.
+
+### Decision
+
+Dropped. No cell beats its noise band with the same direction in every block: the three
+other cells are within noise and their directions differ, and although bulk w4 reads
+0.995 against a 0.3 % band, its per-block range crosses 1.0, so it is not a consistent
+win. A same-binary probe of the specialization against the general loop was only about
+5-8 % faster at best, which over the 4-7 % wrapper share is at most a few tenths of a
+percent of server CPU: below what this A/B can resolve. The general loop is already tight
+(the per-sample lerp arithmetic dominates), so the shape specialization has no headroom
+left that is worth keeping.
+
+## 2026-12-16 - Density interpolation
+
+Code under test: `perf/interp`, branched from `integ/perf` at `e9b5d7da`. The folded stacks are
+the two pregeneration cells of the 2026-12-15 re-profile (`data/reprofile2/out/pregen-w1.folded`
+and `pregen-w4.folded`, 12,806 and 13,675 samples). Seed 1234567, structures on, the same
+radius-32 cells as the profile above.
+
+### The callers of `Sampler::value`
+
+A chunk volume is 16x384x16 = 98,304 blocks; its interpolation corner grid is 5x49x5 = 1,225
+samples (1.25 % of the blocks). The table splits the value-path stacks by call site and by the
+region over which the answer is already fixed. Shares are inclusive samples of the whole cell;
+the aquifer row is listed for completeness but is out of scope. The folded stacks are
+symbol-based, so a `Sampler::value` inlined into `naive_volume` appears as `naive_volume`; the
+beardifier row therefore uses the `Beardifier::sample*` frames as well as the `naive_volume`
+inclusive share. Rows with a nested call site overlap the rows they are inside.
+
+| Call site | How often | w1 share | w4 share | Already known for |
+|---|---|---:|---:|---|
+| `naive_volume` -> `Sampler::value`, Beardifier (and Distance) side of the root add | once per block of a block-step volume (98,304 per chunk) | 775 (6.05 %) incl.; `Beardifier::sample*` 417 (3.26 %) | 1,027 (7.51 %) incl.; `Beardifier::sample*` 668 (4.88 %) | zero at every block outside the affected box, and for the whole chunk when the beardifier is empty |
+| `ClimateSampler::target` -> `Sampler::value` (6 outputs) | once per quart cell (1,536 per chunk, 9,216 calls) | 241 (1.88 %) | 309 (2.26 %) | temperature, vegetation, continents, erosion, ridges and the offset term of depth: the whole column. Only depth's Y gradient varies |
+| `SamplerContext::value_cached` -> input | once per cache miss at a position | 116 (0.91 %) | 111 (0.81 %) | the cache cell or volume itself; a hit is the reuse |
+| `SamplerContext::sliced_y` -> input (nested, `by_column`) | once per column, or once per sample without it | 50 (0.39 %) | 79 (0.58 %) | the whole block column |
+| recursive `Sampler::value` (nested) | once per child node per parent sample | 100 (0.78 %) | 150 (1.10 %) | the same position as the parent |
+| aquifer `surface_level` / `compute_fluid` / `pressure` | once per quart column or aquifer cell | 173 (1.35 %) | 196 (1.43 %) | the quart column or cell, in a `HashMap`; aquifer, not this task |
+| `find_surface` -> `Sampler::value` | once per probe Y | 14 (0.11 %) | 6 (0.04 %) | nothing; genuinely per-Y |
+| `sample_uncached` (`biome_at`, spawn) | per point, no column context | 26 (0.20 %) | 25 (0.18 %) | nothing, but a climate caller could pass a column context |
+| `interpolate_blocks` (not a value caller) | one corner volume per interpolated node, then every block | 1,439 (11.24 %) incl., 352 (2.75 %) self | 1,391 (10.17 %) incl., 295 (2.16 %) self | each cell's corners are read once and the same four corner values serve the whole cell; no per-block corner read is repeated |
+
+### What the table shows
+
+The per-sample value calls come in three kinds. The largest is the beardifier side of the
+root add: it is sampled once per block of the whole chunk volume although its contribution is
+exactly zero outside the affected box, and exactly zero for every block of the chunk when the
+beardifier is `EMPTY` (all chunks with no nearby terrain-adapting structure). The second is
+the climate sampler, where five of the six outputs and the offset term of the sixth are already
+fixed for the whole column; the per-column cache has the values, but every quart cell still
+pays six dispatches and six column-cache lookups to read them. The third kind is genuine 3D
+work that no reuse can remove: the beard kernel inside the affected box, the aquifer's surface
+level and the surface probes.
+
+`interpolate_blocks` itself is not a repeated-work problem: it samples its corner volume once
+and every block is written once from the same four corners, with six lerps per eight-block
+group. Its self share is the write and step loop. Cross-chunk corner sharing (B5) already
+measured slower and was dropped, and A1 column plans are in place, so the only changes this
+analysis supports are in the two repeated value paths above.
+
+### Kept: the beardifier volume skips its empty space (commit `b20feb51`)
+
+The root density add samples its beardifier side once per block of the block-step volume
+(98,304 blocks per chunk) through `Sampler::value`, which dispatches to
+`Beardifier::sample`. That sample is exactly zero outside the affected box and for
+`EMPTY`, which covers every chunk with no nearby terrain-adapting structure. The volume
+now zeroes its output once and samples only the blocks inside the affected box, in the
+same y-fastest order; the `Distance` side keeps the per-block path because it has no empty
+region.
+
+Exactness: a unit test builds 400 pseudo-random beardifiers (empty, with and without an
+affected box, with rigid pieces and junctions, both projections) and compares the new
+volume with the old per-block `Sampler::value` loop bit for bit, over block-step, 4/8/4 and
+single-sample volumes at negative and positive coordinates. The `plank-worldgen` suite
+(worldgen goldens for seeds 0 and 1234567 in all three dimensions) passes, and the chunk
+sets and 65x65 bulk squares are identical and complete in every measurement below.
+
+Incremental A/B against `e9b5d7da` (the branch point), 3 blocks, duplicate baseline:
+
+| Cell | Base ms/chunk | Candidate ms/chunk | Candidate / base | Noise band |
+|---|---:|---:|---:|---:|
+| view r32, 1 worker | 16.87 | 16.32 | 0.968 [0.948-0.979] | 0.6 % |
+| view r32, 4 workers | 25.55 | 24.63 | 0.964 [0.958-0.966] | 0.4 % |
+| bulk r32, 1 worker | 15.12 | 14.63 | 0.968 [0.968-0.969] | 0.4 % |
+| bulk r32, 4 workers | 20.86 | 20.10 | 0.960 [0.958-0.965] | 0.3 % |
+
+All four cells beat their noise band with the same direction in every block: 3.2-4.0 % less
+CPU per chunk, wall time follows (0.957-0.970), peak RSS stays within its band (ratios
+0.998-1.002).
+
+### Kept: one sample per biome column (commit `818082d1`)
+
+`ClimateSampler::target` evaluates all six climate outputs at every quart cell, so at each
+of the 96 quart Y values of a chunk's 16 columns, five outputs (temperature, vegetation,
+continents, erosion, ridges) went through the full `Sampler::value` dispatch and their
+per-column cache lookups again to return a value that cannot change with Y; only depth has
+a Y term. The sampler now also exposes the column: it samples the outputs that provably
+ignore Y once at `y = 0`, and `MultiNoiseBiomeSource::fill_chunk` reads those values at
+every quart Y while still sampling depth at each cell. The biome search order is unchanged.
+
+Exactness: the biome test now compares the column path with the uncached point sampler
+(`NoiseRouter::climate_target`) bit for bit, for all seven built-in settings at two seeds
+and five chunk positions including far negative and positive columns and quart Y from -16
+to 80; the existing per-chunk biome golden for vanilla 26.3 also passes. The
+`plank-worldgen` suite passes.
+
+Incremental A/B against the beardifier commit, 3 blocks, duplicate baseline, two
+independent runs:
+
+| Run | Cell | Base ms/chunk | Candidate ms/chunk | Candidate / base | Noise band |
+|---|---|---:|---:|---:|---:|
+| 1 | view r32, 1 worker | 16.10 | 16.03 | 1.000 [0.995-1.000] | 1.2 % |
+| 1 | view r32, 4 workers | 24.57 | 24.19 | 0.990 [0.985-0.993] | 0.5 % |
+| 1 | bulk r32, 1 worker | 14.58 | 14.47 | 0.998 [0.992-0.998] | 0.4 % |
+| 1 | bulk r32, 4 workers | 20.07 | 19.85 | 0.992 [0.989-0.992] | 0.8 % |
+| 2 | view r32, 1 worker | 16.19 | 16.12 | 0.996 [0.983-0.997] | 1.0 % |
+| 2 | view r32, 4 workers | 24.59 | 24.24 | 0.988 [0.981-0.991] | 0.3 % |
+| 2 | bulk r32, 1 worker | 14.57 | 14.52 | 0.994 [0.994-0.996] | 0.3 % |
+| 2 | bulk r32, 4 workers | 20.14 | 19.98 | 0.992 [0.991-0.995] | 0.4 % |
+
+Run 1 measured `874c5fb2`; run 2 measured the final `818082d1`, whose only difference is
+the lint-required iterator form of the same 4x4 column loop (no operation changed). Both
+4-worker cells and, in run 2, bulk 1-worker beat their band with the same direction in
+every block; view 1-worker is within noise in both runs (0.4 % lower in run 2). Wall time
+follows CPU (0.988-0.993 in run 2). For the final commit every
+median peak RSS ratio is inside its band (run 2: 1.001, 1.000, 1.000 and 1.005 against 0.6,
+0.2, 0.1 and 0.7 %). Run 1, on the earlier form of the loop, read 1.003 against 0.2 % in the
+view at 4 workers (about 1 MiB of 607); the final commit does not repeat it.
+
+### No third change
+
+The table's remaining work is genuine per-block 3D evaluation that no reuse removes: the
+beard kernel inside the affected box, `Distance`, the aquifer's surface level and the
+surface probes. `interpolate_blocks` already reads each corner once and writes each block
+once, B5 corner sharing was measured slower, and A1 column plans are in place, so a third
+change would not remove repeated work the table shows. The two changes above are the whole
+of this task.
