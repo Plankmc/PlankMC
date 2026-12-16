@@ -403,11 +403,17 @@ fn spawn_at_location(world: &mut dyn BlockWorld, snapshot: &Entity, stack: ItemS
         EntityKind::Static(stored) => stored.facing().unwrap_or(3),
         _ => 3,
     };
-    let (sx, _, sz) = step(facing);
+    let (sx, sy, sz) = step(facing);
+    // 26.4 lowers what a down-facing frame drops by 0.25 (`yItemOffset`); 26.3 has none.
+    let y_offset = if sy < 0 && plank_data::game_data::current() == plank_data::GameVersion::V26_4 {
+        -0.25
+    } else {
+        0.0
+    };
     let spec = SpawnSpec {
         pos: [
             snapshot.base.pos.x + f64::from(sx) * f64::from(0.15_f32),
-            snapshot.base.pos.y,
+            snapshot.base.pos.y + y_offset,
             snapshot.base.pos.z + f64::from(sz) * f64::from(0.15_f32),
         ],
         motion: RANDOM_MOTION,
