@@ -479,3 +479,146 @@ fn recipes_differential() {
     );
     assert_rows("recipes_differential", &rows(&paper, &plank), KNOWN_RECIPES);
 }
+
+// =============================================================================================
+// Order of simultaneous advancement completions
+// =============================================================================================
+
+/// What Alpha received since `from`, in order: each `recipe_book_add`'s display ids and each
+/// chat announcement. A completion's rewards (the recipe) come before its announcement, and
+/// the next completion after both, so this is the order the advancements finished in.
+fn completion_trace(trace: &JoinTrace, from: usize) -> Result<Vec<String>> {
+    let mut out = Vec::new();
+    for packet in trace.packets.iter().skip(from) {
+        if packet.state != State::Play {
+            continue;
+        }
+        if packet.id == cb::RECIPE_BOOK_ADD {
+            let add: RecipeBookAdd = decode_exact(&packet.body)?;
+            let ids: Vec<String> = add
+                .entries
+                .iter()
+                .map(|entry| entry.contents.id.0.to_string())
+                .collect();
+            out.push(format!("recipe {}", ids.join(" ")));
+        } else if packet.id == cb::SYSTEM_CHAT {
+            let message = plank_testkit::client::SystemMessage::from_body(&packet.body)?;
+            out.push(format!("chat {:?}", message.component));
+        }
+    }
+    Ok(out)
+}
+
+/// The recipes and the announcements as two ordered lists. Plank queues the chat announcement
+/// of a completion until the trigger is over (it is broadcast to every player), where Paper
+/// sends it between that completion's recipe and the next one, so the two lists are compared
+/// each in its own order, not interleaved (`docs/known-differences.md`).
+fn put_completions(s: &mut Script<'_>, what: &str, trace: &[String]) {
+    let recipes = trace.iter().filter(|l| l.starts_with("recipe"));
+    for (n, line) in recipes.enumerate() {
+        s.put(format!("{what}: recipe #{n}"), line.clone());
+    }
+    let chats = trace.iter().filter(|l| l.starts_with("chat"));
+    for (n, line) in chats.enumerate() {
+        s.put(format!("{what}: announcement #{n}"), line.clone());
+    }
+}
+
+/// The recipe advancements one iron ingot can complete (`has_iron_ingot` of
+/// `inventory_changed`), in the manager's order.
+fn iron_recipe_advancements() -> Vec<String> {
+    use plank_game::advancement::AdvancementManager;
+    let manager = AdvancementManager::vanilla();
+    let iron = plank_items::ItemId::from_name("minecraft:iron_ingot").unwrap();
+    let mut ids: Vec<String> = Vec::new();
+    for (a, c) in manager.inventory_candidates(Some(iron)) {
+        let advancement = manager.get(a).unwrap();
+        let name = &advancement.criteria[c].name;
+        if advancement.id.starts_with("minecraft:recipes/")
+            && name == "has_iron_ingot"
+            && !ids.contains(&advancement.id)
+        {
+            ids.push(advancement.id.clone());
+        }
+    }
+    ids.sort();
+    ids
+}
+
+async fn advancement_order(s: &mut Script<'_>) -> Result<()> {
+    s.join("Alpha").await?;
+    s.quietly("tp Alpha 0.5 -60 0.5 0 90").await?;
+    s.quietly("gamemode survival Alpha").await?;
+
+    // A new player: one iron ingot completes smelt_iron and a number of recipe advancements
+    // at once, fired in the order of the player's full listener table.
+    let from = s.session("Alpha")?.mark();
+    s.quietly("give Alpha minecraft:iron_ingot 1").await?;
+    let new_player = completion_trace(s.session("Alpha")?.trace(), from)?;
+    anyhow::ensure!(
+        new_player
+            .iter()
+            .filter(|l| l.starts_with("recipe"))
+            .count()
+            >= 5,
+        "a new player: too few completions: {new_player:?}"
+    );
+    put_completions(s, "new player", &new_player);
+
+    // A player whose maps are rebuilt by revokes: everything done (every map dropped), then
+    // 14 recipe advancements revoked in reverse order (the table of 16 grows to 32 on the
+    // 13th key), one iron ingot again: only those can complete, in the order of the new map.
+    s.quietly("advancement grant Alpha everything").await?;
+    s.quietly("recipe take Alpha *").await?;
+    s.quietly("clear Alpha").await?;
+    let ids = iron_recipe_advancements();
+    anyhow::ensure!(
+        ids.len() >= 14,
+        "only {} iron recipe advancements",
+        ids.len()
+    );
+    for id in ids.iter().take(14).rev() {
+        s.quietly(&format!("advancement revoke Alpha only {id}"))
+            .await?;
+    }
+    let from = s.session("Alpha")?.mark();
+    s.quietly("give Alpha minecraft:iron_ingot 1").await?;
+    let rebuilt = completion_trace(s.session("Alpha")?.trace(), from)?;
+    anyhow::ensure!(
+        rebuilt.iter().filter(|l| l.starts_with("recipe")).count() == 14,
+        "revoked: expected 14 completions: {rebuilt:?}"
+    );
+    put_completions(s, "revoked 14", &rebuilt);
+    Ok(())
+}
+
+async fn advancement_order_report(server: &Server) -> Report {
+    let mut s = Script::new(server, &["Alpha"], OPTIONS)
+        .unwrap()
+        .with_quiet(QUIET);
+    advancement_order(&mut s)
+        .await
+        .unwrap_or_else(|e| panic!("advancement order script failed: {e:#}"));
+    s.finish().await.unwrap()
+}
+
+#[test]
+#[ignore = "differential: needs Docker (throwaway Paper)"]
+fn advancement_completion_order() {
+    log_to_stdout();
+    let (paper, plank) = side_by_side(
+        |started| {
+            let world = tempfile::tempdir().unwrap();
+            let server = Server::paper(&world.path().join("new")).unwrap();
+            started.now();
+            server.prepare().unwrap();
+            runtime().block_on(advancement_order_report(&server))
+        },
+        || {
+            let server = Server::plank_new().unwrap();
+            server.prepare().unwrap();
+            runtime().block_on(advancement_order_report(&server))
+        },
+    );
+    assert_rows("advancement_completion_order", &rows(&paper, &plank), &[]);
+}

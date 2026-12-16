@@ -16,6 +16,8 @@
 //! data, structures, light, player-specific state) make the criterion fail rather than pass,
 //! so an unsupported condition never awards an advancement by accident.
 
+pub mod listeners;
+
 use std::collections::HashMap;
 use std::sync::OnceLock;
 
@@ -172,6 +174,8 @@ pub struct AdvancementManager {
     inventory_slots: Vec<(AdvancementIdx, usize)>,
     /// `(advancement, criterion)` of each recipe trigger, by recipe id.
     by_recipe: HashMap<String, Vec<(AdvancementIdx, usize)>>,
+    /// The listener map key's hash of each criterion ([`listeners::key_hash`]).
+    key_hashes: Vec<Vec<i32>>,
 }
 
 impl AdvancementManager {
@@ -246,6 +250,7 @@ impl AdvancementManager {
             inventory_by_item: HashMap::new(),
             inventory_slots: Vec::new(),
             by_recipe: HashMap::new(),
+            key_hashes: Vec::new(),
         };
         manager.index();
         Ok(manager)
@@ -287,6 +292,17 @@ impl AdvancementManager {
                 }
             }
         }
+        self.key_hashes = self
+            .entries
+            .iter()
+            .map(|advancement| {
+                advancement
+                    .criteria
+                    .iter()
+                    .map(|criterion| listeners::key_hash(&advancement.id, &criterion.name))
+                    .collect()
+            })
+            .collect();
         self.by_trigger = by_trigger;
         self.by_recipe = by_recipe;
         self.inventory_by_item = inventory_by_item;
@@ -336,6 +352,20 @@ impl AdvancementManager {
             .iter()
             .copied()
             .chain(self.inventory_slots.iter().copied())
+    }
+
+    /// Every trigger id some criterion listens to.
+    pub fn triggers(&self) -> impl Iterator<Item = &str> {
+        self.by_trigger.keys().map(String::as_str)
+    }
+
+    /// The hash of the listener map key `(advancement, criterion)`.
+    pub fn key_hash(&self, a: AdvancementIdx, c: usize) -> i32 {
+        self.key_hashes
+            .get(a)
+            .and_then(|hashes| hashes.get(c))
+            .copied()
+            .unwrap_or(0)
     }
 
     /// The criteria of the `recipe_unlocked` and `recipe_crafted` triggers listening to
