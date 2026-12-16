@@ -2146,6 +2146,8 @@ fn the_vanilla_upgrade_and_the_plank_upgrade_agree() {
     let scratch = tempfile::tempdir().unwrap();
     let rich = scratch.path().join("rich-26.3");
     rich_26_3_world(&rich);
+    let edge = patch_edge_cases(&rich);
+    println!("patched edge cases: {edge:?}");
     let patched = ensure_26_3_inputs(&rich);
     let stripped = strip_item_sounds(&rich);
     println!("patched the 26.3 world: {patched:?}; stripped {stripped} default component sounds");
@@ -2849,4 +2851,412 @@ fn the_official_data_fixer_and_the_plank_upgrade_agree() {
     .expect("the official fixer runs");
 
     compare_with_official(&rich, &official, plank.path(), &EXACT_ALLOWED);
+}
+
+// --- edge cases patched into the 26.3 world (C) ---------------------------------------------
+
+/// Every chunk generation status of 26.4, in order.
+const STATUSES: [&str; 11] = [
+    "minecraft:empty",
+    "minecraft:structure_starts",
+    "minecraft:structure_references",
+    "minecraft:noise_biomes",
+    "minecraft:biomes",
+    "minecraft:terrain",
+    "minecraft:features",
+    "minecraft:initialize_light",
+    "minecraft:light",
+    "minecraft:spawn",
+    "minecraft:full",
+];
+
+/// Applies `patch` to every chunk record of every dimension, writing back each changed one;
+/// returns how many records changed.
+fn patch_all_chunks(world: &Path, mut patch: impl FnMut(&str, &mut Compound) -> bool) -> usize {
+    use plank_anvil::RegionCompression;
+    use plank_anvil::region::{MAX_DECOMPRESSED_BYTES, OpenMode, RegionFile, SlotState};
+
+    let mut changed = 0;
+    for (_, dir) in dimensions(world) {
+        let region_dir = dir.join("region");
+        if !region_dir.is_dir() {
+            continue;
+        }
+        let mut files: Vec<PathBuf> = std::fs::read_dir(&region_dir)
+            .unwrap()
+            .flatten()
+            .map(|entry| entry.path())
+            .filter(|path| path.extension().is_some_and(|ext| ext == "mca"))
+            .collect();
+        files.sort();
+        for file in files {
+            let mut region = RegionFile::open(&file, OpenMode::ReadWrite)
+                .unwrap()
+                .unwrap();
+            for pos in region.occupied() {
+                if region.slot_state(pos) != SlotState::Present {
+                    continue;
+                }
+                let Some(record) = region.read(pos).unwrap() else {
+                    continue;
+                };
+                let (bytes, _) = record.decompress_prefix(MAX_DECOMPRESSED_BYTES);
+                let Ok((_, mut root, _)) = plank_nbt::from_file_prefix(&bytes) else {
+                    continue;
+                };
+                if !patch(&dimension_id(world, &dir), &mut root) {
+                    continue;
+                }
+                let raw = plank_nbt::to_file_bytes("", &root).unwrap();
+                let compressed = RegionCompression::Zlib.compress(&raw).unwrap();
+                let timestamp = region.timestamp(pos);
+                region
+                    .write(pos, RegionCompression::Zlib, &compressed, timestamp)
+                    .unwrap();
+                changed += 1;
+            }
+            region.sync().unwrap();
+        }
+    }
+    changed
+}
+
+/// The dimension id of a world folder: `dimensions/<namespace>/<name>` is
+/// `<namespace>:<name>`, anything else is the overworld.
+fn dimension_id(world: &Path, dir: &Path) -> String {
+    if let Ok(rest) = dir.strip_prefix(world.join("dimensions")) {
+        let parts: Vec<String> = rest
+            .components()
+            .map(|component| component.as_os_str().to_string_lossy().into_owned())
+            .collect();
+        if parts.len() >= 2 {
+            return format!("{}:{}", parts[0], parts[1]);
+        }
+    }
+    "minecraft:overworld".to_owned()
+}
+
+/// Applies `patch` to every entity record of every dimension; returns how many changed.
+fn patch_all_entities(world: &Path, mut patch: impl FnMut(&mut Compound) -> bool) -> usize {
+    use plank_anvil::RegionCompression;
+    use plank_anvil::region::{MAX_DECOMPRESSED_BYTES, OpenMode, RegionFile, SlotState};
+
+    let mut changed = 0;
+    for (_, dir) in dimensions(world) {
+        let entities_dir = dir.join("entities");
+        if !entities_dir.is_dir() {
+            continue;
+        }
+        let mut files: Vec<PathBuf> = std::fs::read_dir(&entities_dir)
+            .unwrap()
+            .flatten()
+            .map(|entry| entry.path())
+            .filter(|path| path.extension().is_some_and(|ext| ext == "mca"))
+            .collect();
+        files.sort();
+        for file in files {
+            let mut region = RegionFile::open(&file, OpenMode::ReadWrite)
+                .unwrap()
+                .unwrap();
+            for pos in region.occupied() {
+                if region.slot_state(pos) != SlotState::Present {
+                    continue;
+                }
+                let Some(record) = region.read(pos).unwrap() else {
+                    continue;
+                };
+                let (bytes, _) = record.decompress_prefix(MAX_DECOMPRESSED_BYTES);
+                let Ok((_, mut root, _)) = plank_nbt::from_file_prefix(&bytes) else {
+                    continue;
+                };
+                if !patch(&mut root) {
+                    continue;
+                }
+                let raw = plank_nbt::to_file_bytes("", &root).unwrap();
+                let compressed = RegionCompression::Zlib.compress(&raw).unwrap();
+                let timestamp = region.timestamp(pos);
+                region
+                    .write(pos, RegionCompression::Zlib, &compressed, timestamp)
+                    .unwrap();
+                changed += 1;
+            }
+            region.sync().unwrap();
+        }
+    }
+    changed
+}
+
+/// An item stack with `id` and a `components` compound of `component`.
+fn component_item(id: &str, component: &str, value: Tag) -> Tag {
+    Tag::Compound(
+        Compound::new()
+            .with("id", id)
+            .with("count", 1i32)
+            .with("components", Compound::new().with(component, value)),
+    )
+}
+
+/// The edge cases the official fixer must agree on (C):
+/// * a chunk of every status, half of them with a below-zero retrogen, across the three
+///   dimensions, plus one chunk without a status and one with an un-namespaced status;
+/// * `UpgradeData` with pending neighbour block and fluid ticks;
+/// * equippable/consumable items inside a container component, a bundle, a shulker box, a
+///   villager's offers, an item display, a thrown item and `level.dat`'s player;
+/// * item-looking data inside `minecraft:custom_data` and command storage, which the official
+///   fixer must leave alone (it works on typed positions only).
+fn patch_edge_cases(world: &Path) -> Vec<&'static str> {
+    let mut done = Vec::new();
+    let mut per_dimension: BTreeMap<String, usize> = BTreeMap::new();
+    let mut index = 0;
+    let changed = patch_all_chunks(world, |dimension, root| {
+        let slot = *per_dimension.entry(dimension.to_owned()).or_insert(0);
+        if slot < STATUSES.len() * 2 {
+            let status = STATUSES[slot % STATUSES.len()];
+            root.insert("Status", status);
+            if slot % 2 == 1 {
+                root.insert(
+                    "below_zero_retrogen",
+                    Compound::new().with("target_status", status),
+                );
+            }
+            per_dimension.insert(dimension.to_owned(), slot + 1);
+            return true;
+        }
+        if per_dimension.len() < 3
+            || per_dimension
+                .values()
+                .any(|&count| count < STATUSES.len() * 2)
+        {
+            return false;
+        }
+        match index {
+            // One chunk without a status key, one with the status written without namespace.
+            22 => {
+                root.remove("Status");
+                index += 1;
+                true
+            }
+            23 => {
+                root.insert("Status", "full");
+                index += 1;
+                true
+            }
+            // UpgradeData with pending neighbour ticks.
+            24 => {
+                root.insert(
+                    "UpgradeData",
+                    Compound::new()
+                        .with("Sides", 15i8)
+                        .with(
+                            "neighbor_block_ticks",
+                            Tag::List(vec![Tag::Compound(
+                                Compound::new()
+                                    .with("i", "minecraft:repeater")
+                                    .with("x", 20)
+                                    .with("y", -60)
+                                    .with("z", 20)
+                                    .with("t", 2)
+                                    .with("p", 0),
+                            )]),
+                        )
+                        .with(
+                            "neighbor_fluid_ticks",
+                            Tag::List(vec![Tag::Compound(
+                                Compound::new()
+                                    .with("i", "minecraft:flowing_water")
+                                    .with("x", 20)
+                                    .with("y", -60)
+                                    .with("z", 21)
+                                    .with("t", 1)
+                                    .with("p", 0),
+                            )]),
+                        ),
+                );
+                index += 1;
+                true
+            }
+            // The component-bearing items, including one opaque custom_data item.
+            25 => {
+                let fake = Compound::new()
+                    .with("id", "minecraft:stone")
+                    .with("count", 1i32)
+                    .with(
+                        "components",
+                        Compound::new()
+                            .with("minecraft:equippable", Compound::new().with("slot", "head")),
+                    );
+                let items = vec![
+                    component_item(
+                        "minecraft:shulker_box",
+                        "minecraft:container",
+                        Tag::List(vec![Tag::Compound(Compound::new().with("slot", 0i8).with(
+                            "item",
+                            component_item(
+                                "minecraft:leather_boots",
+                                "minecraft:equippable",
+                                Compound::new().with("slot", "head"),
+                            ),
+                        ))]),
+                    ),
+                    component_item(
+                        "minecraft:bundle",
+                        "minecraft:bundle_contents",
+                        Tag::List(vec![component_item(
+                            "minecraft:bread",
+                            "minecraft:consumable",
+                            Compound::new().with("consume_seconds", 1.0f32),
+                        )]),
+                    ),
+                    Tag::Compound(
+                        Compound::new()
+                            .with("id", "minecraft:diamond_sword")
+                            .with("count", 1i32)
+                            .with(
+                                "components",
+                                Compound::new().with("minecraft:custom_data", fake),
+                            ),
+                    ),
+                ];
+                if let Some(Tag::List(list)) = root.get_mut("block_entities") {
+                    for entity in list.iter_mut() {
+                        let Tag::Compound(entity) = entity else {
+                            continue;
+                        };
+                        if entity.string("id") == Some("minecraft:chest")
+                            && !entity.contains_key("PlankPatched")
+                        {
+                            let mut stored = entity.list("Items").unwrap_or_default().to_vec();
+                            stored.extend(items);
+                            entity.insert("Items", Tag::List(stored));
+                            entity.insert("PlankPatched", 1i8);
+                            index += 1;
+                            return true;
+                        }
+                    }
+                }
+                false
+            }
+            _ => false,
+        }
+    });
+    if changed > 0 {
+        done.push("statuses, retrogen, UpgradeData and component items");
+    }
+    // Villager offers, an item display and a thrown item in the entity records.
+    let changed = patch_all_entities(world, |root| {
+        let Some(Tag::List(entities)) = root.get_mut("Entities") else {
+            return false;
+        };
+        let mut changed = false;
+        for entity in entities.iter_mut() {
+            let Tag::Compound(entity) = entity else {
+                continue;
+            };
+            match entity.string("id") {
+                Some("minecraft:villager") if !changed => {
+                    entity.insert(
+                        "Offers",
+                        Compound::new().with(
+                            "Recipes",
+                            Tag::List(vec![Tag::Compound(
+                                Compound::new()
+                                    .with(
+                                        "buy",
+                                        component_item(
+                                            "minecraft:emerald",
+                                            "minecraft:equippable",
+                                            Compound::new().with("slot", "head"),
+                                        ),
+                                    )
+                                    .with(
+                                        "sell",
+                                        component_item(
+                                            "minecraft:bread",
+                                            "minecraft:consumable",
+                                            Compound::new().with("consume_seconds", 1.0f32),
+                                        ),
+                                    )
+                                    .with("maxUses", 8i32),
+                            )]),
+                        ),
+                    );
+                    changed = true;
+                }
+                _ => {}
+            }
+        }
+        if changed {
+            entities.push(Tag::Compound(
+                Compound::new()
+                    .with("id", "minecraft:item_display")
+                    .with(
+                        "item",
+                        component_item(
+                            "minecraft:leather_boots",
+                            "minecraft:equippable",
+                            Compound::new().with("slot", "head"),
+                        ),
+                    )
+                    .with("Pos", vec![30.0f64, -60.0, 30.0]),
+            ));
+            entities.push(Tag::Compound(
+                Compound::new()
+                    .with("id", "minecraft:item")
+                    .with(
+                        "Item",
+                        component_item(
+                            "minecraft:bread",
+                            "minecraft:consumable",
+                            Compound::new().with("consume_seconds", 1.0f32),
+                        ),
+                    )
+                    .with("Pos", vec![31.0f64, -60.0, 31.0]),
+            ));
+        }
+        changed
+    });
+    if changed > 0 {
+        done.push("villager offers, item display and thrown item");
+    }
+    // The player in level.dat, and command storage with item-looking data.
+    let level_path = world.join("level.dat");
+    let mut level = plank_anvil::nbt_file::read_gzip_nbt(&level_path)
+        .unwrap()
+        .unwrap();
+    let player = level.compound_entry("Data").compound_entry("Player");
+    if !player.contains_key("Inventory") {
+        player.insert(
+            "Inventory",
+            Tag::List(vec![component_item(
+                "minecraft:leather_boots",
+                "minecraft:equippable",
+                Compound::new().with("slot", "head"),
+            )]),
+        );
+        let bytes = plank_anvil::nbt_file::encode_gzip_nbt(&level).unwrap();
+        plank_anvil::nbt_file::write_atomic(&level_path, &bytes).unwrap();
+        done.push("level.dat player inventory");
+    }
+    let storage =
+        world.join("dimensions/minecraft/overworld/data/minecraft/command_storage_minecraft.dat");
+    if let Some(parent) = storage.parent() {
+        std::fs::create_dir_all(parent).unwrap();
+    }
+    let fake = Compound::new().with(
+        "opaque",
+        Compound::new()
+            .with("id", "minecraft:stone")
+            .with("count", 1i32)
+            .with(
+                "components",
+                Compound::new().with("minecraft:equippable", Compound::new().with("slot", "head")),
+            ),
+    );
+    let document = Compound::new()
+        .with("DataVersion", 5023i32)
+        .with("data", fake);
+    let bytes = plank_anvil::nbt_file::encode_gzip_nbt(&document).unwrap();
+    std::fs::write(&storage, bytes).unwrap();
+    done.push("command storage with item-looking data");
+    done
 }
