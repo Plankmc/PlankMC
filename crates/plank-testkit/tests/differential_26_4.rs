@@ -1487,7 +1487,7 @@ fn rich_26_3_world(dest: &Path) {
             "op Oracle",
             "effect give Oracle minecraft:speed 600 2",
             r#"execute as Oracle run data merge entity @s {EnderItems:[{Slot:0b,id:"minecraft:diamond",count:5}]}"#,
-            "give Oracle minecraft:filled_map",
+            "give Oracle minecraft:filled_map[minecraft:map_id=0] 1",
             "give Oracle minecraft:totem_of_undying",
         ],
     );
