@@ -2,6 +2,7 @@
 //! speleothems (pointed dripstone and sulfur spikes, single and in clusters), large dripstone,
 //! geodes and monster rooms.
 
+mod crevasse;
 mod geode;
 mod lake;
 mod monster_room;
@@ -44,6 +45,7 @@ pub(super) fn decode(
         FeatureKind::LargeDripstone | FeatureKind::LargeSpeleothem => {
             Arc::new(speleothem::LargeDripstone::decode(object()?)?)
         }
+        FeatureKind::Crevasse => Arc::new(crevasse::Crevasse::decode(object()?)?),
         FeatureKind::Geode => Arc::new(geode::Geode::decode(object()?)?),
         FeatureKind::MonsterRoom => Arc::new(monster_room::MonsterRoom),
         _ => return Ok(None),
