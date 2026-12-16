@@ -888,6 +888,8 @@ struct AllowedDifferences {
     entity: &'static [(&'static str, &'static str)],
     player: &'static [(&'static str, &'static str)],
     saved_data: &'static [(&'static str, &'static str)],
+    /// Saved-data files (path suffix, reason) whose counters differ between two runs.
+    saved_data_skips: &'static [(&'static str, &'static str)],
     /// Whether the whole chunk record is compared (both sides must then be the same version).
     records: bool,
 }
@@ -899,6 +901,7 @@ impl AllowedDifferences {
         entity: &[],
         player: &[],
         saved_data: &[],
+        saved_data_skips: &[],
         records: true,
     };
 }
@@ -1455,11 +1458,28 @@ fn compare_worlds(name: &str, before: &Path, after: &Path, allowed: &AllowedDiff
             old.players, new.players,
             "{name} ({dimension}): player files"
         );
+        let mut old_saved = old.saved_data;
+        let mut new_saved = new.saved_data;
+        for (suffix, reason) in allowed.saved_data_skips {
+            let old_key = old_saved
+                .keys()
+                .find(|path| path.ends_with(suffix))
+                .unwrap_or_else(|| panic!("{name} ({dimension}): no {suffix} on the source side"))
+                .clone();
+            let new_key = new_saved
+                .keys()
+                .find(|path| path.ends_with(suffix))
+                .unwrap_or_else(|| panic!("{name} ({dimension}): no {suffix} on the result side"))
+                .clone();
+            println!("{name} ({dimension}): skipping {suffix}: {reason}");
+            old_saved.remove(&old_key);
+            new_saved.remove(&new_key);
+        }
         assert_eq!(
-            old.saved_data, new.saved_data,
+            old_saved, new_saved,
             "{name} ({dimension}): saved-data documents"
         );
-        saved_data_compared += old.saved_data.len();
+        saved_data_compared += old_saved.len();
     }
     assert!(
         saved_data_compared > 0,
@@ -1738,7 +1758,7 @@ fn rich_26_3_world(dest: &Path) {
                 "Replaced",
             ),
             (
-                r#"item replace entity Oracle weapon.mainhand with minecraft:bread[minecraft:consumable={consume_seconds:1.0}]"#,
+                r#"item replace entity Oracle hotbar.1 with minecraft:bread[minecraft:consumable={consume_seconds:1.0}]"#,
                 "Replaced",
             ),
             (
@@ -1749,7 +1769,10 @@ fn rich_26_3_world(dest: &Path) {
                 r#"item replace entity @e[type=minecraft:armor_stand,limit=1] weapon.offhand with minecraft:bread[minecraft:consumable={consume_seconds:1.0}]"#,
                 "Replaced",
             ),
-            ("give Oracle minecraft:map", "Gave"),
+            (
+                "item replace entity Oracle hotbar.0 with minecraft:map 1",
+                "Replaced",
+            ),
             ("give Oracle minecraft:totem_of_undying", "Gave"),
         ],
     );
