@@ -879,8 +879,25 @@ fn full_26_4_session_matches_paper() {
 // --- world open and upgrade comparisons -----------------------------------------------
 
 /// Entity keys allowed to differ after a same-version open/save cycle, with the reason.
-/// Empty: any difference must be explained here before the comparison accepts it.
-const ALLOWED_ENTITY_KEYS: &[(&str, &str)] = &[];
+/// Any other difference must be explained here before the comparison accepts it.
+const ALLOWED_ENTITY_KEYS: &[(&str, &str)] = &[
+    (
+        "Motion",
+        "the entity ticks between the oracle's save and Plank's; its Pos is compared",
+    ),
+    (
+        "LastGossipDecay",
+        "a villager's gossip decay advances with the game time",
+    ),
+    (
+        "attributes",
+        "attribute defaults are materialized when an entity is saved; the values are the entity type's",
+    ),
+    (
+        "Bukkit.Aware",
+        "Plank stores Paper's activation state; it is session metadata, not entity content",
+    ),
+];
 
 /// Block-entity keys allowed to differ after a same-version open/save cycle, with the reason.
 const ALLOWED_BLOCK_ENTITY_KEYS: &[(&str, &str)] = &[];
@@ -1204,7 +1221,9 @@ fn compare_worlds(name: &str, before: &Path, after: &Path) {
             // A saved-data-only folder (the world root next to the dimension folders).
             continue;
         }
-        // D: the comparison is only meaningful when both sides have the content.
+        println!("{name} ({dimension}): source {old_counts:?}, result {new_counts:?}");
+        // D: a kind the source has must exist on both sides before it is compared; a kind
+        // the source lacks must not appear in the result either.
         for (label, old_count, new_count) in [
             ("chunks", old_counts.chunks, new_counts.chunks),
             ("blocks", old_counts.blocks, new_counts.blocks),
@@ -1217,10 +1236,13 @@ fn compare_worlds(name: &str, before: &Path, after: &Path) {
             ("items", old_counts.items, new_counts.items),
             ("saved data", old_counts.saved_data, new_counts.saved_data),
         ] {
-            assert!(
-                old_count > 0,
-                "{name} ({dimension}): no {label} in the source world"
-            );
+            if old_count == 0 {
+                assert_eq!(
+                    new_count, 0,
+                    "{name} ({dimension}): {label} appeared from nowhere"
+                );
+                continue;
+            }
             assert!(
                 new_count > 0,
                 "{name} ({dimension}): no {label} in the result world"
@@ -1260,6 +1282,14 @@ fn plank_26_4_opens_a_reference_26_4_world() {
     let world = TempWorld::empty().unwrap();
     let props = reference_26_4_props();
     let server = ThrowawayPaper::start(world.path(), &props).expect("start the 26.4 oracle");
+    server
+        .rcon("setblock 0 -60 1 chest{Items:[{Slot:0b,id:\"minecraft:diamond_sword\",count:1}]}")
+        .unwrap();
+    server.rcon("summon minecraft:villager 1 -60 1").unwrap();
+    server.rcon("summon minecraft:armor_stand 2 -60 2").unwrap();
+    server
+        .rcon("execute in minecraft:the_nether run summon minecraft:pig 0 64 0")
+        .unwrap();
     server.rcon("forceload add -1 -1").unwrap();
     server
         .rcon("execute in minecraft:the_nether run forceload add 0 0")
@@ -1321,6 +1351,14 @@ fn a_plank_upgrade_keeps_the_26_3_world_and_is_accepted_by_the_26_4_oracle() {
         .with_dimensions()
         .with("region-file-compression", "deflate");
     let server = ThrowawayPaper::start(empty.path(), &paper_26_3).expect("start the 26.3 server");
+    server
+        .rcon("setblock 0 -60 1 chest{Items:[{Slot:0b,id:\"minecraft:diamond_sword\",count:1}]}")
+        .unwrap();
+    server.rcon("summon minecraft:villager 1 -60 1").unwrap();
+    server.rcon("summon minecraft:armor_stand 2 -60 2").unwrap();
+    server
+        .rcon("execute in minecraft:the_nether run summon minecraft:pig 0 64 0")
+        .unwrap();
     server.rcon("forceload add -2 -2").unwrap();
     server
         .rcon("execute in minecraft:the_nether run forceload add 0 0")
