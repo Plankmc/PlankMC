@@ -115,7 +115,8 @@ impl TagSet {
             TagSetValue::Tag(tag) => match self.registry {
                 TagRegistry::VillagerTrade => data.tag_contents(tag),
                 TagRegistry::Structure => {
-                    plank_data::tags::structure_tag(tag).map_or_default(|found| {
+                    let version = plank_data::game_data::current();
+                    plank_data::tags::structure_tag(version, tag).map_or_default(|found| {
                         found
                             .ids
                             .iter()
