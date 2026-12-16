@@ -1188,3 +1188,21 @@ fn m11d_wf_can_mate_needs_a_tamed_wolf_and_a_standing_partner() {
         assert!(!mate_allowed(&cx, partner), "an untamed wolf");
     }
 }
+
+/// Gates audit: a dye of the colour the collar already has does nothing in 26.3; in 26.4 the
+/// click goes on to the sitting toggle (`Wolf.mobInteract`).
+#[test]
+fn gates_a_dye_of_the_collar_colour_toggles_sitting_in_26_4() {
+    use plank_data::{GameVersion, game_data};
+
+    let sits = [GameVersion::V26_3, GameVersion::V26_4].map(|version| {
+        game_data::with_version(version, || {
+            let (mut world, id) = world_with(item("minecraft:blue_dye"));
+            tame_wolf(&mut world, id);
+            edit_wolf(&mut world, id, |wolf| wolf.collar = 11);
+            interact(&mut world, id, Hand::Main);
+            wolf_of(&world, id).tame.sitting
+        })
+    });
+    assert_eq!(sits, [false, true], "sits after the click (26.3, 26.4)");
+}
