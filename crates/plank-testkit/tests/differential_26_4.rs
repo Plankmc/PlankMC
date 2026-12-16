@@ -2810,7 +2810,7 @@ fn the_official_data_fixer_and_the_plank_upgrade_agree() {
     plank_testkit::vanilla_probe::run_probe(
         plank_data::GameVersion::V26_4,
         "WorldUpgradeProbe.java",
-        &[(&rich, "/world", true), (&official, "/out", false)],
+        &[(&rich, "/world", false), (&official, "/out", false)],
         &["/world", "/out"],
     )
     .expect("the official fixer runs");
