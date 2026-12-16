@@ -909,7 +909,7 @@ mod version_tests {
                 .flat_map(|chunk| &chunk.sections)
                 .map(|section| {
                     (0..crate::model::SECTION_BLOCKS)
-                        .filter(|&i| section.blocks.get(i) == name)
+                        .filter(|&i| section.blocks.get(i).split('[').next() == Some(name))
                         .count()
                 })
                 .sum()
