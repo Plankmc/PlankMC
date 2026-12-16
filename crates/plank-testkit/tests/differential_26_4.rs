@@ -956,6 +956,29 @@ const UPGRADE_ALLOWED: AllowedDifferences = AllowedDifferences {
             "the chunk accumulates inhabited time while each server runs",
         ),
     ],
+    player: &[
+        (
+            "Motion",
+            "the player falls for a different number of ticks; Pos is compared",
+        ),
+        (
+            "OnGround",
+            "the player lands at a different tick; Pos is compared",
+        ),
+        ("XpSeed", "the enchantment seed is drawn per session"),
+        (
+            "active_effects",
+            "an effect's remaining duration counts down with the ticks of each run",
+        ),
+        (
+            "warden_spawn_tracker",
+            "it counts ticks since the last warden warning",
+        ),
+        (
+            "recipeBook",
+            "vanilla stores the recipe lists in hash-set order, which is not stable",
+        ),
+    ],
     ..AllowedDifferences::NONE
 };
 
