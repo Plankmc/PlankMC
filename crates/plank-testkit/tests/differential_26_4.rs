@@ -882,6 +882,10 @@ fn full_26_4_session_matches_paper() {
 /// reason. A list applies only at its place, and only to the record's own keys (never to a
 /// nested compound or to another kind of record).
 #[derive(Debug, Default, Clone, Copy)]
+#[allow(
+    clippy::struct_excessive_bools,
+    reason = "independent switches of one comparison"
+)]
 struct AllowedDifferences {
     chunk: &'static [(&'static str, &'static str)],
     block_entity: &'static [(&'static str, &'static str)],
@@ -1520,6 +1524,7 @@ fn dimensions(world: &Path) -> Vec<(String, PathBuf)> {
 
 /// Compares every dimension of two worlds: no chunk is lost, every block state, block
 /// entity and entity is equal, and every kind of content exists on both sides first.
+#[allow(clippy::too_many_lines, reason = "one comparison step by step")]
 fn compare_worlds(name: &str, before: &Path, after: &Path, allowed: &AllowedDifferences) {
     let mut saved_data_compared = 0;
     for (dimension, before_dir) in dimensions(before) {
@@ -2114,6 +2119,7 @@ fn map_documents(world: &Path) -> BTreeMap<String, String> {
 /// and by Plank on another, both then opened by vanilla; blocks, entities, block entities,
 /// inventories, level data, maps and POI are compared.
 #[test]
+#[allow(clippy::too_many_lines, reason = "the whole oracle flow in order")]
 fn the_vanilla_upgrade_and_the_plank_upgrade_agree() {
     let scratch = tempfile::tempdir().unwrap();
     let rich = scratch.path().join("rich-26.3");
@@ -2363,18 +2369,18 @@ fn ensure_26_3_inputs(world: &Path) -> Vec<&'static str> {
     if !chunks
         .iter()
         .any(|chunk| stored_status(chunk) != "minecraft:full")
-    {
-        if patch_first_chunk(world, |root| {
+        && patch_first_chunk(world, |root| {
             root.insert("Status", "minecraft:light");
             true
-        }) {
-            patched.push("a proto chunk (Status light)");
-        }
+        })
+    {
+        patched.push("a proto chunk (Status light)");
     }
-    if !chunks.iter().any(|chunk| {
+    let has_retrogen = chunks.iter().any(|chunk| {
         chunk.contains_key("below_zero_retrogen") || chunk.contains_key("blending_data")
-    }) {
-        if patch_first_chunk(world, |root| {
+    });
+    if !has_retrogen
+        && patch_first_chunk(world, |root| {
             root.insert(
                 "below_zero_retrogen",
                 Compound::new().with("target_status", "minecraft:full"),
@@ -2386,18 +2392,18 @@ fn ensure_26_3_inputs(world: &Path) -> Vec<&'static str> {
                     .with("max_section", 20i32),
             );
             true
-        }) {
-            patched.push("below-zero retrogen and blending data");
-        }
-    }
-    if !chunks
-        .iter()
-        .any(|chunk| has_fluid_tick(chunk, "minecraft:flowing_water"))
-        || !chunks
-            .iter()
-            .any(|chunk| has_fluid_tick(chunk, "minecraft:flowing_lava"))
+        })
     {
-        if patch_first_chunk(world, |root| {
+        patched.push("below-zero retrogen and blending data");
+    }
+    let has_water = chunks
+        .iter()
+        .any(|chunk| has_fluid_tick(chunk, "minecraft:flowing_water"));
+    let has_lava = chunks
+        .iter()
+        .any(|chunk| has_fluid_tick(chunk, "minecraft:flowing_lava"));
+    if (!has_water || !has_lava)
+        && patch_first_chunk(world, |root| {
             let mut ticks = root.list("fluid_ticks").unwrap_or_default().to_vec();
             for (fluid, x) in [
                 ("minecraft:flowing_water", 9),
@@ -2421,40 +2427,11 @@ fn ensure_26_3_inputs(world: &Path) -> Vec<&'static str> {
             }
             root.insert("fluid_ticks", Tag::List(ticks));
             true
-        }) {
-            patched.push("flowing water and lava ticks");
-        }
+        })
+    {
+        patched.push("flowing water and lava ticks");
     }
     patched
-}
-
-fn strip_component_sounds(tag: &mut plank_nbt::Tag, stripped: &mut usize) {
-    match tag {
-        plank_nbt::Tag::Compound(compound) => {
-            if let Some(components) = compound.compound_mut("components") {
-                if let Some(equippable) = components.compound_mut("minecraft:equippable") {
-                    *stripped += usize::from(equippable.remove("equip_sound").is_some());
-                    *stripped += usize::from(equippable.remove("shearing_sound").is_some());
-                }
-                if let Some(consumable) = components.compound_mut("minecraft:consumable") {
-                    *stripped += usize::from(consumable.remove("sound").is_some());
-                }
-            }
-            let keys: Vec<String> = compound.iter().map(|(key, _)| key.to_owned()).collect();
-            for key in keys {
-                if let Some(mut value) = compound.remove(&key) {
-                    strip_component_sounds(&mut value, stripped);
-                    compound.insert(key, value);
-                }
-            }
-        }
-        plank_nbt::Tag::List(items) => {
-            for item in items {
-                strip_component_sounds(item, stripped);
-            }
-        }
-        _ => {}
-    }
 }
 
 /// Removes the default sound fields from every equippable and consumable component in the
@@ -2559,6 +2536,7 @@ fn walk_components(tag: &plank_nbt::Tag, f: &mut impl FnMut(&Compound)) {
 
 /// Each of the four real fixes between 5023 and 5136 has its input in the 26.3 world and its
 /// output in Plank's upgraded copy.
+#[allow(clippy::too_many_lines, reason = "each fix asserted in turn")]
 fn assert_upgrade_fixes(source: &Path, upgraded: &Path) {
     let source_chunks = chunk_roots(source);
     let upgraded_chunks = chunk_roots(upgraded);
