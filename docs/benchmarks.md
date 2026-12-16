@@ -4385,3 +4385,11 @@ deviation of the metric.
   0.868 [0.846-0.872], p95 0.918 [0.871-0.939], p99 0.943 [0.925-0.947], KiB/s per bot
   0.998 [0.993-1.006] and peak RSS 0.999 [0.995-1.000]; `mobs-2200` CPU per tick 0.979
   [0.964-1.018] against a 2.8 % band. The numbers were good, the design was not.
+- `1d7e1fc4` **Damage sources on demand: kept.** Each living context answers a player source
+  when the pipeline asks for it: its own player from a snapshot taken before the body, every
+  other player from the player map at the call (the world view does not hold the map, so no
+  player changes behind it). The 50-bot exploration: CPU per tick 0.925 [0.923-0.927]
+  against a 2.3 % band, MSPT mean 0.858 [0.857-0.871], p95 0.898 [0.893-0.902], p99 0.936
+  [0.918-0.943], KiB/s per bot 0.999 [0.993-1.003], peak RSS 1.000 [0.999-1.002].
+  `mobs-2200`: CPU per tick 0.981 [0.979-0.992] against a 1.2 % band, MSPT mean 0.988
+  [0.985-0.990]. Measured at `acecb507`, a test-only import move on top.
