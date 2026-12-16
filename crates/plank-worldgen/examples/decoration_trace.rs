@@ -168,7 +168,9 @@ fn main() {
             &case.to_string(),
             filter,
         );
-        if agg {
+        if sections {
+            // The section hashes are the whole output in this mode.
+        } else if agg {
             let mut totals: std::collections::BTreeMap<&str, u64> =
                 std::collections::BTreeMap::new();
             for (_, feature, writes, _) in &trace.entries {
