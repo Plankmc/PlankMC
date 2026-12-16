@@ -155,6 +155,8 @@ pub enum Reactor {
     SnowLayer,
     /// Frosted ice.
     FrostedIce,
+    /// Brittle ice (26.4).
+    BrittleIce,
     /// Fire.
     Fire,
     /// Soul fire.
@@ -443,6 +445,7 @@ fn m9b_reactor_of_class(class: &str, name: &str) -> Reactor {
         "IceBlock" => R::Ice,
         "SnowLayerBlock" => R::SnowLayer,
         "FrostedIceBlock" => R::FrostedIce,
+        "BrittleIceBlock" => R::BrittleIce,
         "FireBlock" => R::Fire,
         "SoulFireBlock" => R::SoulFire,
         "NetherPortalBlock" => R::NetherPortal,
@@ -641,6 +644,7 @@ mod tests {
             ("ice", R::Ice),
             ("snow", R::SnowLayer),
             ("frosted_ice", R::FrostedIce),
+            ("brittle_ice", R::BrittleIce),
             ("fire", R::Fire),
             ("soul_fire", R::SoulFire),
             ("nether_portal", R::NetherPortal),

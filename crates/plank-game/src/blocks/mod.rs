@@ -22,6 +22,7 @@
 pub mod amethyst;
 pub mod bed_spawn;
 pub mod beehive;
+pub mod brittle_ice;
 pub mod cake;
 pub mod cauldron;
 pub mod composter;

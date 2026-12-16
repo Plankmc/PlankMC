@@ -1514,6 +1514,7 @@ impl BlockBehaviour for FamiliesBehaviour {
         }
         match reactor(state) {
             Reactor::RedstoneOre => ore::step_on(world, state, pos, entity),
+            Reactor::BrittleIce => crate::blocks::brittle_ice::step_on(world, state, pos, entity),
             _ => crate::blocks::contact::step_on(world, state, pos, entity),
         }
     }
