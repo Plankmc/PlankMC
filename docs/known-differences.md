@@ -7,7 +7,6 @@ Each one is either intentional or scheduled; nothing here is unknown.
 | Area | Paper | Plank | Status |
 |---|---|---|---|
 | Status `version.name` | `Paper 26.3` | `26.3` | Intentional (server branding) |
-| Synchronized registries in 26.4 | Sends every 26.4 registry, including `minecraft:block_sound_set` and `minecraft:dispense_behavior` | Does not send those two yet. `data/26.4` has their entries, but the codegen's synchronized list is shared with 26.3 and their entry data is missing from `data/26.4/registry_data.json`, which only a data generator run on the official 26.4 jar produces | Later (a 26.4 client keeps its own built-in data for them and joins; `differential_26_4` skips exactly these two) |
 | Brand (`minecraft:brand`) | `Paper` | `Plank` | Intentional |
 | `chat_type` registry | Adds `paper:raw` (with data, sorted by path between `msg_command_outgoing` and `say_command`) | Vanilla entries only | Intentional until the chat API exists; chat type ids after index 3 therefore differ |
 | Heightmap order in chunk packets | Hash-map order (observed `1, 5, 4`) | `1, 4, 5` | Equivalent; tests compare order-insensitively |

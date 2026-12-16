@@ -208,7 +208,7 @@ adapter returns the packet untouched. Packet ids are always looked up by name in
 | item stacks and their components | done | `EncodedStack`/`EncodedStackTemplate`/`EncodedItemCost` and the component patches are translated by `plank-items` through the protocol stack hook |
 | recipe displays | done | `SlotDisplay` item stacks and items go through the same translation |
 | command argument types | done | the parser is identified by name from the compiled-in registry (the hard-coded 26.3 `parser_id` is gone from decoding), its property layout is selected by name, and the adapter translates the id and re-encodes the properties; `brigadier:string`'s kind becomes `word`/`quoted_string`/`greedy_string` and back, and renamed or merged parsers resolve through the `LEGACY` decisions |
-| registry data | not needed | entries cross the wire by name; the client assigns ids by index |
+| registry data | done | each version sends its own synchronized list and entry data (26.4 adds `block_sound_set` and `dispense_behavior` after the registries 26.3 also has); entries cross the wire by name and the client assigns ids by index |
 
 ## Estimate, risks and order
 
