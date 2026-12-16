@@ -12,7 +12,7 @@ use std::time::Duration;
 
 use plank_config::PlankConfig;
 use plank_items::ItemStack;
-use plank_nbt::Compound;
+use plank_nbt::{Compound, Tag};
 use plank_net::RconSettings;
 use plank_protocol::State;
 use plank_protocol::packets::configuration::{SelectKnownPacksRequest, UpdateEnabledFeatures};
@@ -1564,7 +1564,7 @@ fn a_plank_upgrade_keeps_the_26_3_world_and_is_accepted_by_the_26_4_oracle() {
     // The 26.4 oracle accepts the upgraded copy.
     let props = reference_26_4_props();
     let server = ThrowawayPaper::start(copy.path(), &props).expect("start the 26.4 oracle");
-    assert_clean_oracle_log(&server);
+    assert_clean_oracle_log(&server, true);
     server.save_all().unwrap();
     // The original world was never modified.
     assert_eq!(world_scan::snapshot(source.path()).unwrap(), original);
@@ -1738,7 +1738,7 @@ fn oracle_opens_and_saves(world: &Path, dest: &Path, expect_datafix: bool) {
     server.stop_and_copy_world(dest).unwrap();
 }
 
-/// A player's inventory and ender chest, canonical.
+/// A player's inventory and ender chest entries, canonical.
 fn player_inventory(world: &Path) -> BTreeSet<String> {
     let mut out = BTreeSet::new();
     for file in player_files(world) {
@@ -1747,7 +1747,7 @@ fn player_inventory(world: &Path) -> BTreeSet<String> {
         };
         for key in ["Inventory", "EnderItems"] {
             for entry in player.list(key).unwrap_or_default() {
-                out.insert(canonical(entry, ALLOWED_ENTITY_KEYS));
+                out.insert(canonical_record(entry, &[]));
             }
         }
     }
