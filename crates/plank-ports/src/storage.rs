@@ -124,6 +124,10 @@ pub enum ChunkLoadResult {
     /// A stored chunk that never finished generating (a proto chunk), with what its
     /// replacement must adopt.
     NotFull(Box<ProtoCarry>),
+    /// A stored chunk with real content and a pending below-zero retrogen: the upgrade of a
+    /// 1.17 world left it, and only vanilla or Paper can finish it. Plank does not run that
+    /// step, so the chunk, its POI record and its entities are never overwritten.
+    PendingUpgrade,
     /// The chunk was saved by a version Plank does not read (its `DataVersion`, if any). It is
     /// never overwritten.
     Refused {

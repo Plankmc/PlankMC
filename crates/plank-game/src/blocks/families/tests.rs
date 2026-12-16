@@ -1567,3 +1567,42 @@ mod m9b {
         assert!(same_block(world.state(p(8, 0, 0)), s("dried_ghast")));
     }
 }
+
+#[test]
+fn a_sign_item_carries_its_text_into_the_placed_block_entity() {
+    use plank_items::components::records::SignText;
+    use plank_items::components::scalar::DyeColor;
+    use plank_items::components::text::Text;
+    use plank_items::{ComponentType, ComponentValue};
+
+    let kind = plank_data::registry::static_registry("minecraft:block_entity_type")
+        .and_then(|r| r.id_of("minecraft:sign"))
+        .unwrap();
+    let mut stack = ItemStack::of(ItemId::from_name("minecraft:oak_sign").unwrap(), 1);
+    let lines = |texts: [&str; 4]| texts.iter().map(|t| Text::literal(*t)).collect();
+    stack.set(
+        ComponentType::SIGN_TEXT_FRONT,
+        ComponentValue::SignText(std::sync::Arc::new(SignText {
+            messages: lines(["one", "two", "three", "four"]),
+            filtered_messages: None,
+            color: DyeColor::Red,
+            has_glowing_text: true,
+        })),
+    );
+    stack.set(ComponentType::WAXED, ComponentValue::Unit);
+    let mut entity = super::block_entity::new_with_defaults(kind, 0, 64, 0).unwrap();
+    super::block_entity::apply_components(&mut entity, &stack);
+    let front = entity.nbt.compound("front_text").unwrap();
+    assert_eq!(front.string("color"), Some("red"));
+    assert_eq!(front.byte("has_glowing_text"), Some(1));
+    assert_eq!(front.list("messages").map(<[_]>::len), Some(4));
+    assert_eq!(entity.nbt.byte("is_waxed"), Some(1));
+    // The back text keeps its default (empty) lines; nothing is left under `components`.
+    assert!(entity.nbt.compound("back_text").is_some());
+    assert!(
+        entity
+            .nbt
+            .compound("components")
+            .is_none_or(plank_nbt::Compound::is_empty)
+    );
+}

@@ -29,11 +29,12 @@ use plank_anvil::{
 use plank_data::dimension::{DimensionType, dimension_type};
 use plank_nbt::{Compound, Tag};
 use plank_ports::{
-    ChunkKey, ChunkLoadResult, ChunkSave, FlatSettings, IoCompletion, IoCompletionSink, LevelId,
-    LevelSave, PlayerFields, PlayerLoadRequest, PlayerLoadResult, PlayerSave, SaveIntent,
-    StorageBacklog, StorageError, StorageErrorKind, StoredAbilities, WorldStorage,
+    ChunkKey, ChunkLoadResult, ChunkSave, EntitySave, FlatSettings, IoCompletion, IoCompletionSink,
+    LevelId, LevelSave, PlayerFields, PlayerLoadRequest, PlayerLoadResult, PlayerSave,
+    PoiInvalidation, PoiSave, PoiSectionSave, SaveIntent, StorageBacklog, StorageError,
+    StorageErrorKind, StoredAbilities, WorldStorage,
 };
-use plank_types::{ChunkPos, Difficulty, GameMode};
+use plank_types::{BlockPos, ChunkPos, Difficulty, GameMode};
 use plank_world::{BlockEntity, Chunk, LocalPos, SavedTick, ScheduledTick};
 use tempfile::TempDir;
 use uuid::Uuid;
@@ -1305,4 +1306,148 @@ fn overlapping_slots_are_never_relocated_or_written() {
     }
     engine.storage.shutdown();
     assert_eq!(fs::read(&region).unwrap(), before);
+}
+
+// --- chunks that still wait for their below-zero retrogen ------------------------------------
+
+/// A block no generated or empty chunk has at the place the tests look at.
+fn built() -> u16 {
+    plank_data::blocks::default_state("minecraft:diamond_block").unwrap()
+}
+
+/// A chunk as the upgrade of a 1.17 world leaves it: the blocks a player built (a diamond
+/// block and a chest holding three diamonds), an unfinished `status` and `record` under
+/// `below_zero_retrogen`.
+fn upgraded_chunk(key: ChunkKey, status: &str, record: Tag) -> Compound {
+    let mut content = chunk(key, built());
+    let y = content.min_y();
+    let chest = plank_data::blocks::default_state("minecraft:chest").unwrap();
+    content.set_block(1, y, 0, chest);
+    let ctx = CodecContext {
+        dimension: overworld(),
+        source: Path::new("built"),
+    };
+    let mut root = codec::encode_chunk(&content, 7, &ctx).unwrap();
+    let diamonds = Compound::new()
+        .with("Slot", 0i8)
+        .with("id", "minecraft:diamond")
+        .with("count", 3i32);
+    root.insert(
+        "block_entities",
+        Tag::List(vec![Tag::Compound(
+            Compound::new()
+                .with("id", "minecraft:chest")
+                .with("x", key.pos.x * 16 + 1)
+                .with("y", y)
+                .with("z", key.pos.z * 16)
+                .with("Items", Tag::List(vec![Tag::Compound(diamonds)])),
+        )]),
+    );
+    root.insert("Status", status);
+    root.insert("below_zero_retrogen", record);
+    root
+}
+
+/// The POI record of that chunk: one bed.
+fn upgraded_poi(key: ChunkKey) -> Compound {
+    let home = Compound::new()
+        .with(
+            "pos",
+            Tag::IntArray(vec![key.pos.x * 16 + 2, -64, key.pos.z * 16]),
+        )
+        .with("type", "minecraft:home")
+        .with("free_tickets", 1i32);
+    let section = Compound::new()
+        .with("Valid", 1i8)
+        .with("Records", Tag::List(vec![Tag::Compound(home)]));
+    Compound::new()
+        .with("DataVersion", 5023i32)
+        .with("Sections", Compound::new().with("-4", section))
+}
+
+/// The entity record of that chunk: one armor stand.
+fn upgraded_entities(key: ChunkKey) -> Compound {
+    let stand = Compound::new()
+        .with("id", "minecraft:armor_stand")
+        .with("UUID", Tag::IntArray(vec![1, 2, 3, 4]))
+        .with(
+            "Pos",
+            Tag::List(vec![
+                Tag::Double(f64::from(key.pos.x * 16) + 3.5),
+                Tag::Double(-60.0),
+                Tag::Double(f64::from(key.pos.z * 16) + 3.5),
+            ]),
+        );
+    Compound::new()
+        .with("DataVersion", 5023i32)
+        .with("Position", Tag::IntArray(vec![key.pos.x, key.pos.z]))
+        .with("Entities", Tag::List(vec![Tag::Compound(stand)]))
+}
+
+/// The `below_zero_retrogen` the data fixer writes for a finished chunk.
+fn retrogen_record() -> Tag {
+    Tag::Compound(Compound::new().with("target_status", "minecraft:spawn"))
+}
+
+/// A chunk with a pending below-zero retrogen holds what players built in 1.17. Plank does not
+/// run that step, so it must leave the chunk, its POI record and its entities as they are,
+/// whatever the game asks it to save.
+#[test]
+fn a_chunk_waiting_for_its_below_zero_retrogen_is_never_written() {
+    let cases = [
+        (key(2, 2), "minecraft:empty", retrogen_record()),
+        (key(3, 2), "minecraft:features", retrogen_record()),
+        // A record that is there but unreadable protects the chunk too.
+        (key(4, 2), "minecraft:empty", Tag::Compound(Compound::new())),
+        (key(5, 2), "minecraft:empty", Tag::Int(7)),
+    ];
+    let engine = Engine::with(1, |region| {
+        let world = region.parent().unwrap();
+        for folder in ["region", "poi", "entities"] {
+            fs::create_dir_all(world.join(folder)).unwrap();
+        }
+        for (key, status, record) in &cases {
+            let root = upgraded_chunk(*key, status, record.clone());
+            plant(region, key.pos, &root);
+            plant(&world.join("poi"), key.pos, &upgraded_poi(*key));
+            plant(&world.join("entities"), key.pos, &upgraded_entities(*key));
+        }
+    });
+    let world = engine.region_dir().parent().unwrap().to_path_buf();
+    let stored = || ["region", "poi", "entities"].map(|folder| snapshot(&world.join(folder)));
+    let before = stored();
+
+    for (key, ..) in &cases {
+        // What the game does with the answer: an unfinished chunk is generated anew and
+        // replaces the record.
+        let intent = match engine.load(*key) {
+            ChunkLoadResult::NotFull(_) => SaveIntent::ReplaceProto,
+            _ => SaveIntent::Update,
+        };
+        engine.storage.save_chunk(*key, save(*key, 1, intent));
+        engine.storage.save_entities(*key, EntitySave::clear());
+        engine.storage.invalidate_poi(
+            *key,
+            PoiInvalidation {
+                changed: vec![BlockPos::new(key.pos.x * 16 + 2, -64, key.pos.z * 16)],
+            },
+        );
+        engine.storage.save_poi(
+            *key,
+            PoiSave {
+                sections: vec![PoiSectionSave {
+                    y: -4,
+                    valid: true,
+                    records: Vec::new(),
+                }],
+            },
+        );
+    }
+    engine.flush(1);
+    let report = engine.storage.shutdown();
+    assert_eq!(report.chunks_written, 0);
+    assert!(
+        stored() == before,
+        "the region, POI and entity files are unchanged"
+    );
 }

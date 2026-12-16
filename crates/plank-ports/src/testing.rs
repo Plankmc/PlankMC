@@ -499,7 +499,9 @@ impl State {
             None => ChunkLoadResult::Missing,
         };
         match result {
-            ChunkLoadResult::Refused { .. } | ChunkLoadResult::Corrupt { .. } => {
+            ChunkLoadResult::PendingUpgrade
+            | ChunkLoadResult::Refused { .. }
+            | ChunkLoadResult::Corrupt { .. } => {
                 self.refused.insert(key);
             }
             ChunkLoadResult::NotFull(_) => {

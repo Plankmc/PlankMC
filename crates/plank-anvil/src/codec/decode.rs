@@ -11,8 +11,8 @@ use super::block_entities::{self, BLOCK_ENTITIES};
 use super::heightmaps::{self, HEIGHTMAPS};
 use super::sections::{self, SECTIONS};
 use super::{
-    CodecContext, FULL_STATUS, LIGHT_STATUS, OWNED_ROOT_KEYS, PROTO_KEEP_KEYS, SPAWN_STATUS, light,
-    parse_identifier, split_off,
+    BELOW_ZERO_RETROGEN, CodecContext, FULL_STATUS, LIGHT_STATUS, OWNED_ROOT_KEYS, PROTO_KEEP_KEYS,
+    SPAWN_STATUS, light, parse_identifier, split_off,
 };
 use crate::gate::{self, DataKind, Gate};
 
@@ -114,6 +114,12 @@ pub(super) fn decode(
             };
         }
     };
+
+    // Vanilla goes on from the stored blocks of such a chunk (the fixer sets an upgraded 1.17
+    // chunk back to `empty`); Plank cannot, and generating it anew would lose what was built.
+    if !full && root.contains_key(BELOW_ZERO_RETROGEN) {
+        return ChunkLoadResult::PendingUpgrade;
+    }
 
     // R12: the slot decides the position; `yPos` is never read.
     let stored = ChunkPos::new(root.int("xPos").unwrap_or(0), root.int("zPos").unwrap_or(0));

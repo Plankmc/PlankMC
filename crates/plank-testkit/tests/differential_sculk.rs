@@ -324,3 +324,54 @@ async fn catalyst_body(lab: &mut Lab<'_>) -> Result<()> {
         .extend(counts.into_iter().map(|(line, n)| format!("  {n} {line}")));
     Ok(())
 }
+
+// =============================================================================================
+// Ominous item spawner
+// =============================================================================================
+
+#[test]
+#[ignore = "Docker: a throwaway Paper beside an in-process Plank"]
+fn ominous_item_spawner_without_item() {
+    differential("sculk_ominous_item_spawner_empty", |lab| {
+        Box::pin(ominous_spawner_body(lab, ""))
+    });
+}
+
+#[test]
+#[ignore = "Docker: a throwaway Paper beside an in-process Plank"]
+fn ominous_item_spawner_with_item() {
+    differential("sculk_ominous_item_spawner_item", |lab| {
+        Box::pin(ominous_spawner_body(
+            lab,
+            "item:{id:\"minecraft:diamond\",count:1},",
+        ))
+    });
+}
+
+/// An ominous item spawner (delay 100, with or without an item) beside a sculk sensor. After
+/// the summon's own vibration has settled, the next 55 ticks are compared one by one, so the
+/// tick of the removal and of the sensor's reaction both count. The sensor must have reacted
+/// on each server in the window, so the case cannot pass empty: the spawner is killed, which
+/// posts the entity-die game event with the spawner as its source.
+async fn ominous_spawner_body(lab: &mut Lab<'_>, item: &str) -> Result<()> {
+    preamble(lab).await?;
+    lab.cmd("setblock 3 -60 2 minecraft:sculk_sensor").await?;
+    lab.steps("registered", 3).await?;
+    lab.cmd(&format!(
+        "summon minecraft:ominous_item_spawner 3.5 -59.5 3.5 {{{item}spawn_item_after_ticks:100L}}"
+    ))
+    .await?;
+    // The summon's own vibration, the sensor's cooldown and the first 40 ticks pass unseen.
+    lab.s.run_ticks("settle", 55).await?;
+    let from = lab.s.records().len();
+    for tick in 56..=110 {
+        let before = lab.s.records().len();
+        lab.s.run_ticks(&format!("t{tick}"), 1).await?;
+        lab.window(&format!("tick {tick}"), before, Style::QUIET, &sculk_line);
+    }
+    lab.require_lines(from, "the spawner removed", |l| l.starts_with("remove "))?;
+    lab.require_lines(from, "the sensor reacting", |l| {
+        l.starts_with("block_update ") && l.contains("power=")
+    })?;
+    Ok(())
+}
