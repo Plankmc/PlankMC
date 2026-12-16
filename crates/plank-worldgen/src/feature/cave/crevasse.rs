@@ -157,6 +157,8 @@ impl Crevasse {
         origin: BlockPos,
     ) {
         let Some(origin_column) = self.find_column(columns, origin.x, origin.z).copied() else {
+            // Vanilla clears the map when the origin has no column: nothing is placed.
+            columns.clear();
             return;
         };
         if self.has_steep_neighbor(columns, origin_column) {
@@ -350,8 +352,9 @@ impl Crevasse {
             // Above the fill level the column is air, not the provider's block: the fill
             // block (water) would otherwise reach the surface and stop the next columns.
             let placed = if should_fill { fill } else { None };
-            let placement_block = placed
-                .and_then(plank_data::blocks::block_index)
+            // Vanilla passes the AIR block above the fill level: a neighbour that is
+            // already air must stay air, not become a wall.
+            let placement_block = plank_data::blocks::block_index(placed.unwrap_or(air))
                 .and_then(|index| u32::try_from(index).ok());
             self.seal_external_sides(level, columns, column, carve_pos, placement_block);
             level.set_block(carve_pos, placed.unwrap_or(air), 2);
@@ -468,13 +471,65 @@ mod tests {
                     "y {y} above the fill level must be air"
                 );
             }
-            for y in 5..=5 {
-                assert_eq!(
-                    level.block(BlockPos::new(8, y, 8)),
-                    water,
-                    "y {y} at the fill level is water"
-                );
+            assert_eq!(
+                level.block(BlockPos::new(8, 5, 8)),
+                water,
+                "the fill level is water"
+            );
+        });
+    }
+
+    /// Above the fill level the placement block is air, so an open air neighbour stays air;
+    /// sealing it would build a wall vanilla does not.
+    #[test]
+    fn ice_crevasse_leaves_an_open_air_neighbour_above_the_fill_level() {
+        plank_mojang::testing::install_templates().expect("official server jar");
+        game_data::with_version(GameVersion::V26_4, || {
+            let dimension = plank_data::dimension::dimension_type("minecraft:overworld").unwrap();
+            let pos = ChunkPos::new(0, 0);
+            let mut chunks = FxHashMap::default();
+            chunks.insert(pos, ProtoChunk::new(Chunk::empty(pos, dimension, 0)));
+            let fallback = |_: i32, _: i32, _: i32| 0;
+            let mut level = FeatureLevel::new(&mut chunks, pos, 1, 63, &fallback);
+            let stone = plank_data::blocks::default_state("minecraft:stone").unwrap();
+            for y in 0..=10 {
+                level.set_block(BlockPos::new(8, y, 8), stone, 2);
             }
+            let source = plank_data::worldgen::feature("minecraft:ice_crevasse").unwrap();
+            let value: serde_json::Value = serde_json::from_str(source).unwrap();
+            let crevasse = Crevasse::decode(value.as_object().unwrap()).unwrap();
+            let column = CarveColumn {
+                surface: BlockPos::new(8, 10, 8),
+                original_surface: stone,
+                depth: 5,
+            };
+            let columns = HashMap::from([(ChunkPos::new(8, 8).pack(), column)]);
+            let mut random = Random::legacy(7);
+            crevasse.carve_column(&mut level, &columns, column, 5, &mut random);
+            // East of the column, above the fill level: vanilla leaves the air alone.
+            assert!(
+                is_air(level.block(BlockPos::new(9, 9, 8))),
+                "the open air neighbour was sealed"
+            );
+        });
+    }
+
+    /// An origin with no column clears the map: vanilla then places nothing.
+    #[test]
+    fn ice_crevasse_without_an_origin_column_places_nothing() {
+        plank_mojang::testing::install_templates().expect("official server jar");
+        game_data::with_version(GameVersion::V26_4, || {
+            let source = plank_data::worldgen::feature("minecraft:ice_crevasse").unwrap();
+            let value: serde_json::Value = serde_json::from_str(source).unwrap();
+            let crevasse = Crevasse::decode(value.as_object().unwrap()).unwrap();
+            let column = CarveColumn {
+                surface: BlockPos::new(40, 10, 40),
+                original_surface: 0,
+                depth: 3,
+            };
+            let mut columns = HashMap::from([(ChunkPos::new(40, 40).pack(), column)]);
+            crevasse.remove_disconnected_columns(&mut columns, BlockPos::new(0, 10, 0));
+            assert!(columns.is_empty(), "columns without the origin were kept");
         });
     }
 }
