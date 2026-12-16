@@ -250,6 +250,22 @@ impl Conn {
 }
 
 /// Runs a connection to completion.
+/// The connection id of a handshake host's query string (`_id`), if it has one
+/// (`ServerConnectionDetails.fromIntentPacket`).
+fn connection_id(host: &str) -> Option<&str> {
+    let (_, query) = host.split_once('?')?;
+    query.split('&').find_map(|pair| {
+        let (key, value) = pair.split_once('=')?;
+        (key == "_id").then_some(value)
+    })
+}
+
+/// Whether a handshake host may connect: no allow-list, or its `_id` is listed
+/// (`DedicatedServer.acceptsConnection`).
+fn connection_allowed(host: &str, allowed: &[String]) -> bool {
+    allowed.is_empty() || connection_id(host).is_some_and(|id| allowed.iter().any(|a| a == id))
+}
+
 pub(crate) async fn handle(
     id: ConnectionId,
     stream: TcpStream,
@@ -1374,6 +1390,23 @@ mod tests {
     use super::*;
     use plank_data::game_version::GameVersion;
     use tokio::net::TcpListener;
+
+    #[test]
+    fn connection_ids_filter_the_handshake_host() {
+        let allowed = vec!["abc".to_owned(), "def".to_owned()];
+        // No allow-list: everybody.
+        assert!(connection_allowed("localhost", &[]));
+        // An allow-list needs the _id query entry.
+        assert!(!connection_allowed("localhost", &allowed));
+        assert!(!connection_allowed("localhost?_id=xyz", &allowed));
+        assert!(connection_allowed("localhost?_id=abc", &allowed));
+        assert!(connection_allowed(
+            "localhost?_id=abc&_o=1.2.3.4:5",
+            &allowed
+        ));
+        assert_eq!(connection_id("a?b=1&_id=z"), Some("z"));
+        assert_eq!(connection_id("a?b=1"), None);
+    }
 
     async fn loopback_conn() -> (Conn, TcpStream) {
         let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");

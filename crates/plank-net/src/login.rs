@@ -1912,4 +1912,34 @@ mod tests {
         )
         .await;
     }
+
+    /// A connection id outside `allowed-connection-ids` is refused in the handshake, in both
+    /// versions (the check has no version branch).
+    #[tokio::test]
+    async fn a_connection_id_outside_the_allow_list_is_rejected() {
+        for version in [GameVersion::V26_3, GameVersion::V26_4] {
+            let mut settings = settings(TIMEOUT);
+            settings.game_version = version;
+            settings.allowed_connection_ids = vec!["abc".to_owned()];
+            let server = TestServer::start(
+                settings,
+                TestLogin::new(false, false),
+                TestAuth::new(authenticated_profile(1_000)),
+                Arc::new(TestForwarding::default()),
+            )
+            .await;
+            let mut client = TestClient::begin_version(
+                server.address,
+                Intent::Login,
+                "localhost",
+                "Alex",
+                version,
+            )
+            .await;
+            client
+                .expect_disconnect_containing("multiplayer.disconnect.rejected")
+                .await;
+            server.stop();
+        }
+    }
 }
