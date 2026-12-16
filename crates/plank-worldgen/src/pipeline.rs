@@ -1452,11 +1452,36 @@ impl NoiseChunkGenerator {
         origin: BlockPos,
         radius: i32,
     ) -> Option<(BlockPos, Identifier)> {
+        self.find_structure(targets, origin, radius, false)
+    }
+
+    /// `ChunkGenerator.findNearestMapStructure` for an exploration map (see
+    /// [`ChunkGenerator::locate_map_structure`]): [`Self::locate_structure`]'s scan, but a
+    /// found start is claimed when `create_reference` (each start is referenced once, so a
+    /// second map skips it) and only the reference position is returned.
+    pub fn locate_map_structure(
+        &self,
+        targets: &[Identifier],
+        origin: BlockPos,
+        radius: i32,
+        create_reference: bool,
+    ) -> Option<BlockPos> {
+        self.find_structure(targets, origin, radius, create_reference)
+            .map(|(pos, _)| pos)
+    }
+
+    /// The ring scan of [`Self::locate_structure`], claiming a found start when
+    /// `create_reference`.
+    fn find_structure(
+        &self,
+        targets: &[Identifier],
+        origin: BlockPos,
+        radius: i32,
+        create_reference: bool,
+    ) -> Option<(BlockPos, Identifier)> {
         if !self.structures {
             return None;
         }
-        let env = self.structure_env();
-        let placement = self.starts.placement(env);
         let wanted: Vec<usize> = self
             .structure_registry
             .structures()
@@ -1468,7 +1493,24 @@ impl NoiseChunkGenerator {
             return None;
         }
         let contains = |index: usize| wanted.contains(&index);
+        let env = self.structure_env();
         // Stronghold rings first, like vanilla.
+        if let Some(found) = self.find_structure_in_rings(&env, &contains, origin, create_reference)
+        {
+            return Some(found);
+        }
+        self.find_structure_in_spread(&env, &contains, origin, radius, create_reference)
+    }
+
+    /// The nearest valid start of a concentric-rings placement (the strongholds), if any.
+    fn find_structure_in_rings(
+        &self,
+        env: &StructureEnv<'_>,
+        contains: &dyn Fn(usize) -> bool,
+        origin: BlockPos,
+        create_reference: bool,
+    ) -> Option<(BlockPos, Identifier)> {
+        let placement = self.starts.placement(*env);
         let mut nearest: Option<(BlockPos, Identifier)> = None;
         let mut nearest_distance = f64::MAX;
         for set in self.structure_registry.sets() {
@@ -1480,11 +1522,17 @@ impl NoiseChunkGenerator {
             {
                 continue;
             }
-            let Some(rings) = placement.rings().positions(&env, set) else {
+            let Some(rings) = placement.rings().positions(env, set) else {
                 continue;
             };
             for chunk in rings.positions() {
-                if let Some(found) = self.structure_at(&env, *chunk, &contains) {
+                if let Some(found) = self.structure_at(
+                    env,
+                    *chunk,
+                    set.placement.common().locate_offset,
+                    contains,
+                    create_reference,
+                ) {
                     let distance = horizontal_distance_sqr(origin, found.0);
                     if distance < nearest_distance {
                         nearest_distance = distance;
@@ -1493,9 +1541,19 @@ impl NoiseChunkGenerator {
                 }
             }
         }
-        if nearest.is_some() {
-            return nearest;
-        }
+        nearest
+    }
+
+    /// The first ring of the chunk-grid spiral holding a valid start, the nearest one in it.
+    fn find_structure_in_spread(
+        &self,
+        env: &StructureEnv<'_>,
+        contains: &dyn Fn(usize) -> bool,
+        origin: BlockPos,
+        radius: i32,
+        create_reference: bool,
+    ) -> Option<(BlockPos, Identifier)> {
+        let placement = self.starts.placement(*env);
         let origin_chunk = ChunkPos::new(origin.x >> 4, origin.z >> 4);
         for radius in 0..=radius {
             let mut found_here: Option<(BlockPos, Identifier)> = None;
@@ -1534,7 +1592,13 @@ impl NoiseChunkGenerator {
                         if !placement.is_structure_chunk(set, chunk.x, chunk.z) {
                             continue;
                         }
-                        if let Some(found) = self.structure_at(&env, chunk, &contains) {
+                        if let Some(found) = self.structure_at(
+                            env,
+                            chunk,
+                            common.locate_offset,
+                            contains,
+                            create_reference,
+                        ) {
                             let distance = horizontal_distance_sqr(origin, found.0);
                             if distance < here_distance {
                                 here_distance = distance;
@@ -1551,24 +1615,41 @@ impl NoiseChunkGenerator {
         None
     }
 
-    /// The first wanted valid start of `chunk`, at the chunk's corner.
+    /// The first wanted valid start of `chunk`, at the chunk's corner plus `offset` (the
+    /// placement's `locate_offset`, what `StructurePlacement.getLocatePos` reports); with
+    /// `claim` only a start that can still be referenced is taken, and is referenced.
     fn structure_at(
         &self,
         env: &StructureEnv<'_>,
         chunk: ChunkPos,
+        offset: (i32, i32, i32),
         wanted: &dyn Fn(usize) -> bool,
+        claim: bool,
     ) -> Option<(BlockPos, Identifier)> {
         let starts = self.starts.starts(env, chunk);
         for shared in &starts.starts {
-            let start = shared.lock().ok()?;
-            let Some(structure) = &start.structure else {
+            let mut start = shared.lock().ok()?;
+            let Some(structure) = start.structure.clone() else {
                 continue;
             };
             if !start.is_valid() || !wanted(structure.index) {
                 continue;
             }
+            if claim {
+                if !start.can_be_referenced() {
+                    continue;
+                }
+                start.add_reference();
+            }
             let id = Identifier::parse(&structure.id).ok()?;
-            return Some((BlockPos::new(chunk.x * 16, 0, chunk.z * 16), id));
+            return Some((
+                BlockPos::new(
+                    chunk.x.wrapping_mul(16).wrapping_add(offset.0),
+                    offset.1,
+                    chunk.z.wrapping_mul(16).wrapping_add(offset.2),
+                ),
+                id,
+            ));
         }
         None
     }
@@ -1606,6 +1687,14 @@ impl NoiseChunkGenerator {
             }
         }
         None
+    }
+
+    /// The biome at `pos` (`Level.getBiome`) for a map's biome preview (see
+    /// [`ChunkGenerator::biome_at`]).
+    pub fn biome_at(&self, pos: BlockPos) -> Option<Identifier> {
+        let id = self.noise_biome(pos.x >> 2, pos.y >> 2, pos.z >> 2);
+        let name = plank_data::registry::synced_registry(crate::BIOME_REGISTRY)?.entry(id)?;
+        Identifier::parse(name).ok()
     }
 
     /// `/place structure`: generates `structure` at the chunk of `pos` and places its pieces
@@ -1893,6 +1982,20 @@ impl ChunkGenerator for NoiseChunkGenerator {
         self.locate_biome(biomes, origin, radius, horizontal, vertical)
     }
 
+    fn locate_map_structure(
+        &self,
+        structures: &[Identifier],
+        origin: BlockPos,
+        radius: i32,
+        create_reference: bool,
+    ) -> Option<BlockPos> {
+        self.locate_map_structure(structures, origin, radius, create_reference)
+    }
+
+    fn biome_at(&self, pos: BlockPos) -> Option<Identifier> {
+        self.biome_at(pos)
+    }
+
     fn place_structure(
         &self,
         structure: &str,
@@ -2066,6 +2169,21 @@ impl ChunkGenerator for OverworldGenerator {
             .locate_biome(biomes, origin, radius, horizontal, vertical)
     }
 
+    fn locate_map_structure(
+        &self,
+        structures: &[Identifier],
+        origin: BlockPos,
+        radius: i32,
+        create_reference: bool,
+    ) -> Option<BlockPos> {
+        self.0
+            .locate_map_structure(structures, origin, radius, create_reference)
+    }
+
+    fn biome_at(&self, pos: BlockPos) -> Option<Identifier> {
+        self.0.biome_at(pos)
+    }
+
     fn place_structure(
         &self,
         structure: &str,
@@ -2200,5 +2318,77 @@ mod m11b_tests {
         }
         assert!(!mob_generation("minecraft:end"));
         assert!(!mob_generation("plank_test:unknown"));
+    }
+
+    fn overworld_generator() -> NoiseChunkGenerator {
+        NoiseChunkGenerator::new(1_234_567_890, GeneratorSpec::overworld().expect("spec"))
+            .expect("generator")
+            .with_structures(true)
+    }
+
+    /// A located position is the start chunk's corner plus the placement's `locate_offset`
+    /// (`StructurePlacement.getLocatePos`): buried treasure's placement is offset by 9 in x
+    /// and z.
+    #[test]
+    fn locate_structure_applies_the_locate_offset() {
+        plank_mojang::testing::install_templates().expect("official server jar");
+        let generator = overworld_generator();
+        let targets = [Identifier::parse("minecraft:buried_treasure").unwrap()];
+        let found = generator
+            .locate_structure(&targets, BlockPos::new(0, 64, 0), 100)
+            .expect("a buried treasure within 100 chunks");
+        assert_eq!(
+            (
+                found.0.x.rem_euclid(16),
+                found.0.y,
+                found.0.z.rem_euclid(16)
+            ),
+            (9, 0, 9),
+            "{found:?} is not its start chunk's corner plus [9, 0, 9]"
+        );
+    }
+
+    /// A map's search claims the start it finds (vanilla's `createReference`): the next
+    /// search skips it, while a search that does not claim finds the same one again.
+    #[test]
+    fn locate_map_structure_claims_its_start_once() {
+        plank_mojang::testing::install_templates().expect("official server jar");
+        let generator = overworld_generator();
+        let origin = BlockPos::new(0, 64, 0);
+        // Common structures, so the search finds one in any terrain.
+        let targets: Vec<Identifier> = [
+            "minecraft:village_plains",
+            "minecraft:pillager_outpost",
+            "minecraft:ruined_portal",
+            "minecraft:shipwreck",
+        ]
+        .iter()
+        .filter_map(|id| Identifier::parse(id).ok())
+        .collect();
+        let unclaimed = generator.locate_map_structure(&targets, origin, 100, false);
+        let unclaimed = unclaimed.expect("a structure within 100 chunks");
+        assert_eq!(
+            generator.locate_map_structure(&targets, origin, 100, false),
+            Some(unclaimed),
+            "without a claim the same nearest start is found"
+        );
+        let first = generator.locate_map_structure(&targets, origin, 100, true);
+        assert_eq!(first, Some(unclaimed));
+        let second = generator.locate_map_structure(&targets, origin, 100, true);
+        assert!(second.is_some(), "another structure");
+        assert_ne!(first, second, "the claimed start was searched again");
+    }
+
+    /// The biome at a position is the one the locate spiral samples there.
+    #[test]
+    fn biome_at_agrees_with_the_locate_spiral() {
+        plank_mojang::testing::install_templates().expect("official server jar");
+        let generator = overworld_generator();
+        let pos = BlockPos::new(0, 64, 0);
+        let biome = generator.biome_at(pos).expect("a biome at the origin");
+        assert_eq!(
+            generator.locate_biome(std::slice::from_ref(&biome), pos, 0, 32, 64),
+            Some(pos)
+        );
     }
 }

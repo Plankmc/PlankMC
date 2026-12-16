@@ -924,7 +924,7 @@ pub struct ExclusionZone {
 /// The fields every structure placement has.
 #[derive(Debug, Clone, PartialEq)]
 pub struct PlacementCommon {
-    /// `locate_offset` (only `/locate` reads it).
+    /// `locate_offset`, added to a located chunk's corner (`/locate` and exploration maps).
     pub locate_offset: (i32, i32, i32),
     /// `frequency_reduction_method`.
     pub frequency_reduction: FrequencyReduction,

@@ -404,29 +404,45 @@ fn cart_loop() {
                 (l.starts_with("sync ") || l.starts_with("motion ")).then(|| l.to_owned())
             });
             let lines = lab.out.split_off(start + 1);
-            lab.out.extend(per_cart_sequences(&lines));
+            let sequences = per_cart_sequences(&lines);
+            // Every cart must have moved: a loop where none did has no compared lines either.
+            let mut moving = 0;
+            let mut current = false;
+            for line in &sequences {
+                if line.starts_with("## ") {
+                    current = false;
+                } else if line.contains("motion ") && !current {
+                    current = true;
+                    moving += 1;
+                }
+            }
+            anyhow::ensure!(
+                moving == 3,
+                "only {moving} of the 3 carts moved on the loop"
+            );
+            lab.out.extend(sequences);
             Ok(())
         })
     });
 }
 
-/// The lines of a `section` regrouped per cart: under `## E<n>`, its motion packets with the
-/// step they came in and its positions, each position only when it changes.
+/// The lines of a `section` regrouped per cart: under `## E<n>`, its motion packets and its
+/// positions, each position only when it changes.
+///
+/// The step a packet came in is not kept: a packet at a step boundary lands in either
+/// neighbouring record (recording jitter, not the cart's behaviour). The values and their
+/// order are still compared exactly.
 fn per_cart_sequences(lines: &[String]) -> Vec<String> {
-    let mut step = String::new();
     let mut carts: std::collections::BTreeMap<String, Vec<String>> =
         std::collections::BTreeMap::new();
     for line in lines {
         let text = line.trim_start();
         if text.starts_with('[') {
-            text.clone_into(&mut step);
-        } else if let Some(cart) = text.split_whitespace().nth(1) {
+            continue;
+        }
+        if let Some(cart) = text.split_whitespace().nth(1) {
             let out = carts.entry(cart.to_owned()).or_default();
-            let line = if text.starts_with("motion ") {
-                format!("{step} {text}")
-            } else {
-                text.to_owned()
-            };
+            let line = text.to_owned();
             if out.last() != Some(&line) {
                 out.push(line);
             }
@@ -434,9 +450,9 @@ fn per_cart_sequences(lines: &[String]) -> Vec<String> {
     }
     for lines in carts.values_mut() {
         // A position sync sent by the settle ticks before the run can arrive after the section
-        // boundary (a loaded server's tracker lags a tick): the run is compared from its own
-        // first motion, so the leading syncs that carry no step belong to the settle before it.
-        let start = lines.iter().position(|l| l.starts_with('['));
+        // boundary (a loaded server's tracker lags a tick): the run is compared from its first
+        // motion, so the leading syncs belong to the settle before it.
+        let start = lines.iter().position(|l| l.starts_with("motion "));
         let end = start.unwrap_or(lines.len());
         lines.drain(..end);
     }

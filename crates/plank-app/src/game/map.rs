@@ -11,11 +11,15 @@
 //! [`ServerState::lock_map`], [`ServerState::scale_map`] and
 //! [`ServerState::post_process_map`] are the functions the cartography table menu calls.
 
+use std::cell::RefCell;
 use std::collections::{BTreeMap, HashMap};
+use std::sync::Arc;
 
 use plank_data::dimension::DimensionType;
+use plank_game::exploration::{ExplorationMapRequest, ExplorationMaps};
 use plank_game::map::{
-    Banner, FrameFacts, HolderFacts, MapData, MapId, MapIndex, MapRuntime, MapUpdate, MapWorld,
+    Banner, DecorationType, FrameFacts, HolderFacts, MapData, MapId, MapIndex, MapRuntime,
+    MapUpdate, MapWorld,
 };
 use plank_game::world::events::SoundSource;
 use plank_items::codec::Codec;
@@ -760,6 +764,180 @@ pub(crate) fn dimension_name(level: plank_ports::LevelId) -> Identifier {
         .name()
         .and_then(|name| Identifier::parse(name).ok())
         .unwrap_or_else(|| unreachable!("a valid id"))
+}
+
+// =============================================================================================
+// The exploration-map seam
+// =============================================================================================
+
+/// The `exploration_map` seam over one level: the structure search (the world generator) and
+/// the level's map store. The loot engine holds its world shared while it applies functions,
+/// so the store and the id counter sit behind `RefCell`s; the game thread is single-threaded.
+pub(crate) struct MapSeam<'a> {
+    generator: Arc<dyn plank_ports::ChunkGenerator>,
+    maps: RefCell<&'a mut Maps>,
+    index: RefCell<&'a mut MapIndex>,
+    dimension: Identifier,
+    sea_level: i32,
+}
+
+impl std::fmt::Debug for MapSeam<'_> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("MapSeam")
+            .field("dimension", &self.dimension)
+            .finish_non_exhaustive()
+    }
+}
+
+impl<'a> MapSeam<'a> {
+    /// The seam of `maps` and the id `index` in `dimension`, searching with `generator`.
+    pub(crate) fn new(
+        generator: Arc<dyn plank_ports::ChunkGenerator>,
+        maps: &'a mut Maps,
+        index: &'a mut MapIndex,
+        dimension: Identifier,
+    ) -> Self {
+        let sea_level = generator.sea_level();
+        Self {
+            generator,
+            maps: RefCell::new(maps),
+            index: RefCell::new(index),
+            dimension,
+            sea_level,
+        }
+    }
+}
+
+impl ExplorationMaps for MapSeam<'_> {
+    /// Vanilla's `ExplorationMapFunction.run`: the nearest structure of the destination, a
+    /// map centred on it (`MapItem.applyNewSavedData`: zoomed, tracking position, unlimited
+    /// tracking), its biome preview painted and the map item's `+` target decoration.
+    fn make_map(&self, stack: &mut ItemStack, request: &ExplorationMapRequest<'_>) -> bool {
+        if stack.is_empty() {
+            return false;
+        }
+        let targets: Vec<Identifier> = request
+            .structures
+            .iter()
+            .filter_map(|name| Identifier::parse(name).ok())
+            .collect();
+        let Some(pos) = self.generator.locate_map_structure(
+            &targets,
+            request.origin,
+            request.search_radius,
+            request.skip_existing_chunks,
+        ) else {
+            return false;
+        };
+        let mut maps = self.maps.borrow_mut();
+        let id = maps.create(
+            &mut self.index.borrow_mut(),
+            f64::from(pos.x),
+            f64::from(pos.z),
+            request.zoom,
+            true,
+            true,
+            self.dimension.clone(),
+        );
+        let Some(entry) = maps.get_mut(id) else {
+            return false;
+        };
+        // `MapItem.applyNewSavedData` sets the id on the stack.
+        stack.set(ComponentType::MAP_ID, ComponentValue::Int(id));
+        paint_biome_preview(
+            &mut entry.data,
+            &mut entry.runtime,
+            self.generator.as_ref(),
+            self.sea_level,
+        );
+        let decoration = DecorationType::from_name(request.decoration)
+            .or_else(|| DecorationType::from_name("minecraft:mansion"))
+            .unwrap_or_else(DecorationType::player);
+        MapData::add_target_decoration(stack, pos, "+", decoration);
+        true
+    }
+}
+
+/// `MapItem.renderBiomePreviewMap`: the watery biomes of the map's area outline it in orange,
+/// with a brown shore, at the map's scale around its centre. The colours are vanilla's packed
+/// `MapColor` ids (orange 15, brown 26, with a brightness).
+fn paint_biome_preview(
+    data: &mut MapData,
+    runtime: &mut MapRuntime,
+    generator: &dyn plank_ports::ChunkGenerator,
+    sea_level: i32,
+) {
+    const SIZE: i32 = 128;
+    let scale = 1i32 << u32::try_from(data.scale).unwrap_or(0);
+    let start_x = data.center_x / scale - 64;
+    let start_z = data.center_z / scale - 64;
+    let water = plank_data::tags::registry_tag(
+        "minecraft:worldgen/biome",
+        "minecraft:water_on_map_outlines",
+    );
+    let biomes = plank_data::registry::synced_registry("minecraft:worldgen/biome");
+    let mut watery = [false; 16384];
+    for row in 0..SIZE {
+        for column in 0..SIZE {
+            let pos = BlockPos::new(
+                (start_x + column) * scale,
+                sea_level,
+                (start_z + row) * scale,
+            );
+            let is_watery = generator
+                .biome_at(pos)
+                .and_then(|name| biomes.and_then(|registry| registry.id_of(name.as_str())))
+                .is_some_and(|id| water.is_some_and(|tag| tag.contains(id)));
+            #[allow(clippy::cast_sign_loss, reason = "0..16384, the pixel index")]
+            {
+                watery[(row * SIZE + column) as usize] = is_watery;
+            }
+        }
+    }
+    #[allow(clippy::cast_sign_loss, reason = "0..16384, the pixel index")]
+    let watery_at = |x: i32, z: i32| watery[(z * SIZE + x) as usize];
+    for map_x in 1..SIZE - 1 {
+        for map_z in 1..SIZE - 1 {
+            let mut count = 0;
+            for dx in -1..=1 {
+                for dz in -1..=1 {
+                    if (dx != 0 || dz != 0) && watery_at(map_x + dx, map_z + dz) {
+                        count += 1;
+                    }
+                }
+            }
+            // Brightness ids: LOW 0, NORMAL 1, HIGH 2, LOWEST 3.
+            let mut brightness = 3u8;
+            let mut color = 0u8;
+            if watery_at(map_x, map_z) {
+                color = 15;
+                if count > 7 && map_z % 2 == 0 {
+                    #[allow(clippy::cast_precision_loss, reason = "vanilla's float arithmetic")]
+                    let wave = (map_z as f32).sin() * 7.0;
+                    #[allow(clippy::cast_possible_truncation, reason = "vanilla's int cast")]
+                    let offset = wave as i32;
+                    match ((map_x + offset) / 8) % 5 {
+                        0 | 4 => brightness = 0,
+                        1 | 3 => brightness = 1,
+                        2 => brightness = 2,
+                        _ => {}
+                    }
+                } else if count > 7 {
+                    color = 0;
+                } else if count > 5 {
+                    brightness = 1;
+                } else if count > 1 {
+                    brightness = 0;
+                }
+            } else if count > 0 {
+                color = 26;
+                brightness = if count > 3 { 1 } else { 3 };
+            }
+            if color != 0 {
+                data.set_color(runtime, map_x, map_z, (color << 2) | brightness);
+            }
+        }
+    }
 }
 
 #[cfg(test)]
