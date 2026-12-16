@@ -410,6 +410,18 @@ async fn dump_memories(lab: &mut Lab<'_>, stage: &str, lines: &mut Vec<String>) 
     Ok(())
 }
 
+/// The first int array of a command answer (`pos: [I; x, y, z]`).
+fn int_array(text: &str) -> Option<[i32; 3]> {
+    let start = text.find("[I; ")?;
+    let nums = &text[start + 4..];
+    let end = nums.find(']')?;
+    let parts: Vec<i32> = nums[..end]
+        .split(',')
+        .filter_map(|p| p.trim().parse().ok())
+        .collect();
+    (parts.len() == 3).then(|| [parts[0], parts[1], parts[2]])
+}
+
 // =============================================================================================
 // Sleeping and the outfit
 // =============================================================================================
@@ -424,8 +436,10 @@ fn sleep_and_outfit() {
 
 /// An unemployed villager beside a lectern and a bed: it takes the job in the day (the
 /// `VILLAGER_DATA` update) and lies down at night (the pose, the sleeping position and the
-/// bed's occupied state). The metadata updates of the whole run are compared as a set, then
-/// the saved sleeping position and the lying height.
+/// bed's occupied state). The morning runs until both claims exist and the villager is stood
+/// beside its bed, so the evening's sleep does not depend on the random walk home. The
+/// metadata updates of the whole run are compared as a set, then the saved sleeping position
+/// and the lying height.
 async fn sleep_and_outfit_body(lab: &mut Lab<'_>) -> Result<()> {
     preamble(lab).await?;
     lab.cmds(&[
@@ -444,11 +458,48 @@ async fn sleep_and_outfit_body(lab: &mut Lab<'_>) -> Result<()> {
     )
     .await?;
     lab.steps("settle", 5).await?;
-    lab.s.run_ticks("morning", 400).await?;
+    // The bed and the job site are claimed after the villager's random AI decides to scan
+    // for them (every twenty ticks, with a jitter and a retry back-off after a failed path):
+    // run in short chunks until both are claimed, so the evening starts with the villager
+    // owning what it is about to use instead of depending on a fixed morning length.
+    let mut bed = None;
+    let mut employed = false;
+    for _ in 0..40 {
+        let answers = lab
+            .s
+            .commands(&[
+                "data get entity @e[tag=m,limit=1] Brain.memories.\"minecraft:home\"",
+                "data get entity @e[tag=m,limit=1] Brain.memories.\"minecraft:job_site\"",
+            ])
+            .await?;
+        bed = int_array(&answers[0]);
+        employed = answers[1].contains("[I; ");
+        if bed.is_some() && employed {
+            break;
+        }
+        lab.s.run_ticks("morning", 20).await?;
+    }
+    let Some(bed) = bed else {
+        anyhow::bail!("the villager never claimed a bed in the morning");
+    };
+    anyhow::ensure!(
+        employed,
+        "the villager never took the lectern as its job site"
+    );
+    // The walk home is random too (a stroll can leave the villager far from its bed): stand
+    // it beside the claimed bed, still within the reach `SleepInBed` asks, so the sleep rows
+    // exist without depending on that walk.
+    lab.cmd(&format!(
+        "tp @e[tag=m,limit=1] {}.5 {} {}.5",
+        bed[0] - 1,
+        bed[1],
+        bed[2]
+    ))
+    .await?;
     lab.cmd("time set 13000").await?;
-    // Whether the villager reaches its bed within a fixed number of ticks depends on its
-    // random AI choices: run in short chunks until it lies down (the sleeping pose in its
-    // metadata), so both servers are compared with the sleep having happened.
+    // Whether the villager lies down quickly depends on its random AI choices: run in short
+    // chunks until it lies down (the sleeping pose in its metadata), so both servers are
+    // compared with the sleep having happened.
     let mut slept = false;
     for _ in 0..60 {
         lab.s.run_ticks("evening", 20).await?;
