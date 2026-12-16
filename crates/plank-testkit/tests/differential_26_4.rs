@@ -2762,8 +2762,14 @@ fn compare_with_official(
                     .unwrap()
                     .unwrap_or_else(|| panic!("{} is not NBT", file.display()))
             };
-            let official_root = read(&official_file);
-            let plank_root = read(&plank.join(&relative));
+            let mut official_root = read(&official_file);
+            let mut plank_root = read(&plank.join(&relative));
+            if path != "level.dat" {
+                // The stored DataVersion is a stamp the server writes on save, not content:
+                // the official fixer leaves the old one in its output.
+                official_root.remove("DataVersion");
+                plank_root.remove("DataVersion");
+            }
             let allowed_keys = if path == "level.dat" {
                 counts.saved_data += 1;
                 allowed.level
