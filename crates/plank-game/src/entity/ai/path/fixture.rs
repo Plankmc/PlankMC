@@ -842,7 +842,6 @@ fn probe_text(
         world,
         cache,
         mob_pos: p,
-        cells: Default::default(),
     };
     let mut s = String::with_capacity(4 + 2 * probes.len());
     s.push(cx.raw(p.x, p.y, p.z).digit());

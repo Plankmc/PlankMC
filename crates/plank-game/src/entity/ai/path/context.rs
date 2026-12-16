@@ -7,10 +7,9 @@
 
 use plank_data::shapes::Aabb;
 use plank_types::{BlockPos, Vec3};
-use rustc_hash::FxHashMap;
 
 use super::cache::PathTypeCache;
-use super::types::{Malus, PathType};
+use super::types::Malus;
 use crate::world::BlockWorld;
 
 /// What the fall rules read (`getMaxFallDistance`).
@@ -69,10 +68,6 @@ pub struct PathfindingContext<'a> {
     pub cache: &'a mut PathTypeCache,
     /// The mob's block position.
     pub mob_pos: BlockPos,
-    /// The cell type per position of one search: a cell covered by the boxes of two nodes is
-    /// typed once. Cleared by the evaluator's `prepare`, so it never spans two searches (the
-    /// level cannot change inside one).
-    pub cells: FxHashMap<i64, PathType>,
 }
 
 impl FallFacts {
