@@ -848,6 +848,7 @@ impl ServerState {
                 killing_blow: Some(source.kind.clone()),
                 direct_entity_type: direct_entity_type.map(str::to_owned),
                 source_entity_type: source_entity_type.map(str::to_owned),
+                is_direct: source.causing == source.direct,
                 weapon: weapon.cloned(),
             },
         );
@@ -903,6 +904,8 @@ pub enum TriggerEvent {
         direct_entity_type: Option<String>,
         /// The causing entity's type (the shooter or the attacker).
         source_entity_type: Option<String>,
+        /// Whether the causing entity is the direct entity (`DamageSource.isDirect`).
+        is_direct: bool,
         /// The weapon.
         weapon: Option<ItemStack>,
     },
@@ -1200,12 +1203,14 @@ fn context_for<'a>(
             killing_blow,
             direct_entity_type,
             source_entity_type,
+            is_direct,
             weapon,
         } => {
             context.entity_type = Some(entity_type);
             context.damage_type = killing_blow.as_deref();
             context.direct_entity_type = direct_entity_type.as_deref();
             context.source_entity_type = source_entity_type.as_deref();
+            context.damage_is_direct = Some(*is_direct);
             context.tool = weapon.as_ref();
         }
         TriggerEvent::KilledByEntity(entity_type)
