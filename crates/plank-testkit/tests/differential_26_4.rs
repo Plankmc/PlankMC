@@ -1892,7 +1892,7 @@ const RICH_COMMANDS: &[(&str, &str)] = &[
         "Summoned new Cleric",
     ),
     (
-        r#"summon minecraft:wolf 3 -60 3 {NoAI:1b,NoGravity:1b,Tame:1b,Owner:[I;1,2,3,4]}"#,
+        r"summon minecraft:wolf 3 -60 3 {NoAI:1b,NoGravity:1b,Tame:1b,Owner:[I;1,2,3,4]}",
         "Summoned new Wolf",
     ),
     (
@@ -1908,7 +1908,7 @@ const RICH_COMMANDS: &[(&str, &str)] = &[
         "Summoned new Item Frame",
     ),
     (
-        r#"summon minecraft:armor_stand 6 -60 6 {NoGravity:1b,ShowArms:1b}"#,
+        r"summon minecraft:armor_stand 6 -60 6 {NoGravity:1b,ShowArms:1b}",
         "Summoned new Armor Stand",
     ),
     (
@@ -1916,7 +1916,7 @@ const RICH_COMMANDS: &[(&str, &str)] = &[
         "Summoned new Minecart with Chest",
     ),
     (
-        r#"summon minecraft:oak_boat 44 -60 44 {NoGravity:1b}"#,
+        r"summon minecraft:oak_boat 44 -60 44 {NoGravity:1b}",
         "Summoned new Oak Boat",
     ),
     (
@@ -1987,7 +1987,7 @@ fn rich_26_3_world(dest: &Path) {
                 "Replaced",
             ),
             (
-                r#"item replace entity Oracle hotbar.1 with minecraft:bread[minecraft:consumable={consume_seconds:1.0}]"#,
+                r"item replace entity Oracle hotbar.1 with minecraft:bread[minecraft:consumable={consume_seconds:1.0}]",
                 "Replaced",
             ),
             (
@@ -1995,7 +1995,7 @@ fn rich_26_3_world(dest: &Path) {
                 "Replaced",
             ),
             (
-                r#"item replace entity @e[type=minecraft:armor_stand,limit=1] weapon.offhand with minecraft:bread[minecraft:consumable={consume_seconds:1.0}]"#,
+                r"item replace entity @e[type=minecraft:armor_stand,limit=1] weapon.offhand with minecraft:bread[minecraft:consumable={consume_seconds:1.0}]",
                 "Replaced",
             ),
             (
