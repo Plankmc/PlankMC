@@ -1378,6 +1378,20 @@ fn portal_random_tick_spawns_zombified_piglin() {
     }
 }
 
+/// MV-B2: 26.4 places fire before its flint and steel sound (after the game event), while
+/// lighting a campfire or candle still plays it first; 26.3 always plays first.
+#[test]
+fn mv_b2_flint_sound_order_in_26_4() {
+    use plank_data::{GameVersion, game_data};
+
+    assert!(starter::sound_before_block(false), "26.3 fire");
+    assert!(starter::sound_before_block(true), "26.3 campfire");
+    game_data::with_version(GameVersion::V26_4, || {
+        assert!(!starter::sound_before_block(false), "26.4 fire");
+        assert!(starter::sound_before_block(true), "26.4 campfire");
+    });
+}
+
 /// MV-B2: 26.4 plays the flint and steel sound with the player's sound source; 26.3 always
 /// uses blocks.
 #[test]

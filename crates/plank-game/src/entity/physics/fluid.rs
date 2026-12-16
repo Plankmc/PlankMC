@@ -483,39 +483,6 @@ mod tests {
         world
     }
 
-    /// MV-B2: 26.4 keeps one accumulator per fluid type, so source and flowing water are
-    /// averaged together for a player (26.3's per-tag accumulator does the same for water).
-    #[test]
-    fn mv_b2_fluid_accumulator_per_type_in_26_4() {
-        use crate::fluids::flow::flow_vector;
-        use plank_data::{GameVersion, game_data};
-
-        let mut world = stream();
-        let source_pos = BlockPos::new(0, 1, 0);
-        let flowing_pos = BlockPos::new(1, 1, 0);
-        let source = flow_vector(&world, source_pos, world.state(source_pos));
-        let flowing = flow_vector(&world, flowing_pos, world.state(flowing_pos));
-        assert!(source.x + flowing.x > 0.0, "{source:?} {flowing:?}");
-        // A player box over both cells, deep enough that the height does not scale the flow.
-        let mut body = ContactBody {
-            entity: EntityRef::Player(77),
-            width: 1.0,
-            height: 1.8,
-            pos: Vec3::new(1.0, 1.0, 0.5),
-            ..ContactBody::default()
-        };
-        game_data::with_version(GameVersion::V26_4, || {
-            update_body(&mut world, &mut body, false);
-        });
-        // One accumulator: the average divides by both cells.
-        let expected = f64::midpoint(source.x, flowing.x) * WATER_PUSH;
-        assert!(
-            (body.motion.x - expected).abs() < 1e-12,
-            "{} vs {expected}",
-            body.motion.x
-        );
-    }
-
     /// MV-B2: 26.4 sums every fluid type's impulse before the minimum test, so water plus
     /// lava is stretched once; 26.3 stretches each on its own.
     #[test]

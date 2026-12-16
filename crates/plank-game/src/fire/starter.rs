@@ -31,6 +31,7 @@ use crate::blocks::sign::sound_id;
 use crate::entity::EntityRef;
 use crate::interaction::place_context::{Hand, Hit};
 use crate::interaction::use_on::{InteractionResult, SwingSource, UseContext, UseOutcome};
+use crate::loot::random::RandomSource;
 use crate::world::events::{SoundSource, WorldEvent};
 use crate::world::flags::UpdateFlags;
 use crate::world::game_event::{GameEvent, GameEventContext, block_center};
@@ -79,6 +80,12 @@ fn play_sound(
     }
 }
 
+/// Whether the flint and steel sound plays before the block write: always in 26.3, and in
+/// 26.4 only when lighting a campfire or candle (placing fire plays it after the game event).
+pub(crate) fn sound_before_block(lights: bool) -> bool {
+    lights || plank_data::game_data::current() != plank_data::GameVersion::V26_4
+}
+
 /// `FlintAndSteelItem.useOn` and `FireChargeItem.useOn` (the use dispatch asks only for those
 /// two items); see the module documentation. Always `Some`: these items answer every click on
 /// a block.
@@ -102,23 +109,22 @@ pub fn use_on(
         }
         target
     };
-    if flint_and_steel {
-        let pitch = context.random.next_float() * 0.4 + 0.8;
-        // 26.4 plays the player's own sound source (players by default); 26.3 always
-        // blocks.
-        let source = if plank_data::game_data::current() == plank_data::GameVersion::V26_4 {
-            SoundSource::Players
+    let in_26_4 = plank_data::game_data::current() == plank_data::GameVersion::V26_4;
+    // The flint and steel sound: 26.4 plays the player's own source for everyone (the client
+    // no longer plays it); 26.3 plays blocks except to the user, whose client plays it.
+    let play_flint = |world: &mut dyn BlockWorld, pos, random: &mut dyn RandomSource| {
+        let pitch = random.next_float() * 0.4 + 0.8;
+        let (source, except) = if in_26_4 {
+            (SoundSource::Players, None)
         } else {
-            SoundSource::Blocks
-        };
-        // 26.4 plays it for everyone, the user included (the client no longer plays it);
-        // 26.3 excludes the user, whose client plays it.
-        let except = if plank_data::game_data::current() == plank_data::GameVersion::V26_4 {
-            None
-        } else {
-            Some(placer.entity_id)
+            (SoundSource::Blocks, Some(placer.entity_id))
         };
         play_sound(world, pos, FLINT_AND_STEEL_SOUND, pitch, except, source);
+    };
+    if flint_and_steel {
+        if sound_before_block(lights) {
+            play_flint(world, pos, context.random);
+        }
     } else {
         let random = &mut *context.random;
         let pitch = (random.next_float() - random.next_float()) * 0.2 + 1.0;
@@ -160,6 +166,9 @@ pub fn use_on(
         block_center(event_pos),
         &GameEventContext::of(EntityRef::Player(placer.entity_id)),
     );
+    if flint_and_steel && !sound_before_block(lights) {
+        play_flint(world, pos, context.random);
+    }
     let mut replies = Vec::new();
     if flint_and_steel {
         hurt_held_item(stack, 1, placer, hand, context.random, &mut replies);
