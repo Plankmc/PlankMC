@@ -52,19 +52,120 @@ pub struct ClearTitles {
 }
 
 /// `minecraft:transfer` (play): tells the client to connect to another server.
-#[derive(Debug, Clone, PartialEq, Eq, Encode, Decode, Packet)]
+///
+/// 26.4 added a map of properties after the port; 26.3's form ends at the port. The struct keeps
+/// the 26.4 form in process (like [`SpawnInfo`](crate::packets::play::SpawnInfo)) and the codec
+/// writes the form of the packet's version.
+#[derive(Debug, Clone, PartialEq, Eq, Packet)]
 #[packet(id = cb::TRANSFER)]
 pub struct Transfer {
     /// Host name or address.
     pub host: String,
     /// Port.
     pub port: VarInt,
+    /// Extra connection properties (26.4 only; empty when the server has none).
+    pub properties: std::collections::BTreeMap<String, String>,
+}
+
+/// Whether the packet being written carries the properties map (26.4's form).
+fn writes_properties() -> bool {
+    crate::types::packet_encode_version()
+        .is_none_or(|version| version.at_least(plank_data::GameVersion::V26_4))
+}
+
+/// Whether the packet being read carries the properties map.
+fn reads_properties() -> bool {
+    crate::types::stack_decode_version()
+        .is_none_or(|version| version.at_least(plank_data::GameVersion::V26_4))
+}
+
+impl Encode for Transfer {
+    fn encode(&self, out: &mut Vec<u8>) -> Result<(), crate::EncodeError> {
+        self.host.encode(out)?;
+        self.port.encode(out)?;
+        if writes_properties() {
+            let len = i32::try_from(self.properties.len()).map_err(|_| {
+                crate::EncodeError::StringTooLong {
+                    len: self.properties.len(),
+                    max: i32::MAX as usize,
+                }
+            })?;
+            VarInt(len).encode(out)?;
+            for (key, value) in &self.properties {
+                key.encode(out)?;
+                value.encode(out)?;
+            }
+        }
+        Ok(())
+    }
+}
+
+impl Decode for Transfer {
+    fn decode(input: &mut &[u8]) -> Result<Self, crate::DecodeError> {
+        let host = String::decode(input)?;
+        let port = VarInt::decode(input)?;
+        let mut properties = std::collections::BTreeMap::new();
+        if reads_properties() {
+            let len = VarInt::decode(input)?.0;
+            for _ in 0..len {
+                let key = String::decode(input)?;
+                let value = String::decode(input)?;
+                properties.insert(key, value);
+            }
+        }
+        Ok(Self {
+            host,
+            port,
+            properties,
+        })
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::{decode_exact, encode_packet};
+
+    #[test]
+    fn transfer_writes_the_properties_map_only_in_26_4() {
+        use plank_data::GameVersion;
+
+        use crate::types::{with_packet_encode_version, with_stack_decode_version};
+
+        let packet = Transfer {
+            host: "localhost".into(),
+            port: VarInt(25565),
+            properties: [("a".to_owned(), "b".to_owned())].into(),
+        };
+        // 26.4: host, VarInt port (25565 = DD C7 01), map length 1, key "a", value "b".
+        let mut expected = vec![9];
+        expected.extend_from_slice(b"localhost");
+        expected.extend_from_slice(&[0xDD, 0xC7, 0x01, 1, 1, b'a', 1, b'b']);
+        let mut body = Vec::new();
+        packet.encode(&mut body).unwrap();
+        assert_eq!(body, expected);
+        assert_eq!(decode_exact::<Transfer>(&expected).unwrap(), packet);
+
+        // 26.3: the packet ends at the port.
+        let only_26_3 = Transfer {
+            properties: std::collections::BTreeMap::default(),
+            ..packet
+        };
+        let body = with_packet_encode_version(Some(GameVersion::V26_3), || {
+            let mut body = Vec::new();
+            only_26_3.encode(&mut body).unwrap();
+            body
+        });
+        let mut expected = vec![9];
+        expected.extend_from_slice(b"localhost");
+        expected.extend_from_slice(&[0xDD, 0xC7, 0x01]);
+        assert_eq!(body, expected);
+        let decoded = with_stack_decode_version(Some(GameVersion::V26_3), || {
+            decode_exact::<Transfer>(&expected)
+        })
+        .unwrap();
+        assert_eq!(decoded, only_26_3);
+    }
 
     #[test]
     fn title_layouts() {
@@ -112,11 +213,13 @@ mod tests {
         let packet = Transfer {
             host: "example.org".into(),
             port: VarInt(25565),
+            properties: std::collections::BTreeMap::default(),
         };
         let bytes = encode_packet(&packet).unwrap();
         let mut expected = vec![0x85, 0x01, 11];
         expected.extend_from_slice(b"example.org");
-        expected.extend_from_slice(&[0xDD, 0xC7, 0x01]);
+        // The port, then 26.4's empty properties map.
+        expected.extend_from_slice(&[0xDD, 0xC7, 0x01, 0]);
         assert_eq!(bytes, expected);
         assert_eq!(decode_exact::<Transfer>(&bytes[2..]).unwrap(), packet);
     }

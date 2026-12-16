@@ -20,7 +20,9 @@ use plank_data::translation;
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 
-use crate::packets::play::advancement::{AdvancementUpdate, DisplayInfo, UpdateAdvancements};
+use crate::packets::play::advancement::{
+    AdvancementUpdate, AwardStats, DisplayInfo, UpdateAdvancements,
+};
 use crate::packets::play::entity::{EquipmentEntry, SetEquipment, entity_data_serializer};
 use crate::packets::play::inventory::{
     ContainerClick, ContainerSetContent, ContainerSetSlot, MerchantOffer, MerchantOffers,
@@ -35,7 +37,7 @@ use crate::packets::play::{
     Commands, EntityDataValue, Explode, LevelChunkWithLight, LevelEvent, LevelParticles, Login,
     OpenScreen, ParticleOptions, RemoveEntities, RemoveMobEffect, Respawn, SectionBlockChange,
     SectionBlocksUpdate, SetEntityData, Sound, SoundEntity, SoundEventRef, SpawnInfo, StopSound,
-    UpdateMobEffect,
+    Transfer, UpdateMobEffect,
 };
 use crate::types::{
     DelimitedStack, EncodedItemCost, EncodedStack, EncodedStackTemplate, HashedStack, HolderSet,
@@ -542,6 +544,64 @@ impl VersionTranslate for DelimitedStack {
         self.encode(&mut bytes)?;
         let translated = translate_stack(StackForm::Delimited, &bytes, ids)?;
         *self = decode_exact::<DelimitedStack>(&translated)?;
+        Ok(())
+    }
+}
+
+/// The registry a statistic's value comes from, by its stat type's name.
+fn stat_value_registry(stat_type: &str) -> Option<&'static str> {
+    Some(match stat_type {
+        "minecraft:mined" => "minecraft:block",
+        "minecraft:crafted"
+        | "minecraft:used"
+        | "minecraft:broken"
+        | "minecraft:picked_up"
+        | "minecraft:dropped" => "minecraft:item",
+        "minecraft:killed" | "minecraft:killed_by" => "minecraft:entity_type",
+        "minecraft:custom" => "minecraft:custom_stat",
+        _ => return None,
+    })
+}
+
+impl VersionTranslate for AwardStats {
+    fn translate(&mut self, ids: &IdTranslator) -> Result<(), TranslateError> {
+        let source = ids.source();
+        let mut kept = Vec::with_capacity(self.stats.len());
+        for stat in &self.stats {
+            // The value's registry depends on the stat type, which is read in the source
+            // version first.
+            let Some(type_name) = plank_data::translation::entry_name(
+                "minecraft:stat_type",
+                source,
+                stat.stat_type.0,
+            ) else {
+                continue;
+            };
+            let Some(value_registry) = stat_value_registry(type_name) else {
+                continue;
+            };
+            let Ok(stat_type) = ids.registry("minecraft:stat_type", stat.stat_type.0) else {
+                continue;
+            };
+            // An entry the target version does not have is left out, never sent with
+            // another id.
+            let Ok(value) = ids.registry(value_registry, stat.value.0) else {
+                continue;
+            };
+            kept.push(crate::packets::play::StatValue {
+                stat_type: VarInt(stat_type),
+                value: VarInt(value),
+                amount: stat.amount,
+            });
+        }
+        self.stats = kept;
+        Ok(())
+    }
+}
+
+impl VersionTranslate for Transfer {
+    fn translate(&mut self, _ids: &IdTranslator) -> Result<(), TranslateError> {
+        // The host, the port and the 26.4 properties are names, not registry ids.
         Ok(())
     }
 }
@@ -1406,6 +1466,8 @@ fn translate_payload(
         "play", "clientbound", "minecraft:update_recipes" => UpdateRecipes,
         "play", "serverbound", "minecraft:set_creative_mode_slot" => SetCreativeModeSlot,
         "play", "serverbound", "minecraft:container_click" => ContainerClick,
+        "play", "clientbound", "minecraft:award_stats" => AwardStats,
+        "play", "clientbound", "minecraft:transfer" => Transfer,
         "play", "clientbound", "minecraft:login" => Login,
         "play", "clientbound", "minecraft:respawn" => Respawn,
     }

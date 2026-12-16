@@ -355,3 +355,106 @@ fn pending_commands_finish_on_completion() {
     // A second completion for the same token is ignored.
     state.complete_command(crate::game::commands::PendingToken(1), Box::new(8_i32));
 }
+
+/// The body of the last `id` packet sent to `client`, as the network boundary writes it for a
+/// session of `version`.
+fn session_body(client: &Recorder, id: i32, version: plank_data::GameVersion) -> Vec<u8> {
+    crate::install_protocol_hooks();
+    let (_, body) = packets(client)
+        .into_iter()
+        .rev()
+        .find(|(sent, _)| *sent == id)
+        .expect("the packet was sent");
+    let mut packet = Vec::new();
+    plank_protocol::Encode::encode(&VarInt(id), &mut packet).unwrap();
+    packet.extend_from_slice(&body);
+    let wire = plank_protocol::version::VersionAdapter::new(version)
+        .clientbound(plank_protocol::State::Play, &packet)
+        .unwrap();
+    plank_protocol::frame::split_packet_id(&wire)
+        .unwrap()
+        .1
+        .to_vec()
+}
+
+/// The statistics packet names blocks, items and entity types by the ids of the client's
+/// version.
+fn statistics_use_the_session_ids(version: plank_data::GameVersion) {
+    use plank_game::stat::{StatKey, StatKind};
+    use plank_protocol::packets::play::{AwardStats, ClientCommand, ClientCommandAction};
+    plank_data::game_data::with_version(version, || {
+        let (mut state, storage, rx) = state(2);
+        let client = join(&mut state, &storage, &rx, 1, "Alex");
+        let keys = [
+            StatKey::new(StatKind::Mined, "minecraft:cactus"),
+            StatKey::new(StatKind::Crafted, "minecraft:diamond_pickaxe"),
+            StatKey::new(StatKind::Used, "minecraft:diamond_pickaxe"),
+            StatKey::new(StatKind::Broken, "minecraft:diamond_pickaxe"),
+            StatKey::new(StatKind::PickedUp, "minecraft:diamond_pickaxe"),
+            StatKey::new(StatKind::Dropped, "minecraft:diamond_pickaxe"),
+            StatKey::new(StatKind::Killed, "minecraft:zombie"),
+            StatKey::new(StatKind::KilledBy, "minecraft:zombie"),
+            StatKey::new(StatKind::Custom, "minecraft:walk_one_cm"),
+        ];
+        // An item 26.3 does not have: its statistic is sent in 26.4 mode only.
+        let only_26_4 = StatKey::new(StatKind::Used, "minecraft:ice_ball");
+        let player = state.players.get_mut(&1).unwrap();
+        player.stats_mut().take_dirty();
+        for key in keys.iter().chain(std::slice::from_ref(&only_26_4)) {
+            player.stats_mut().award(key.clone(), 1);
+        }
+        state.handle(
+            Inbound::Packet {
+                connection: 1,
+                packet: Serverbound::ClientCommand(ClientCommand {
+                    action: ClientCommandAction::RequestStats,
+                }),
+            },
+            Instant::now(),
+        );
+        let body = session_body(&client, cb::AWARD_STATS, version);
+        let mut sent: Vec<String> = AwardStats::decode(&mut body.as_slice())
+            .unwrap()
+            .stats
+            .iter()
+            .filter_map(|stat| {
+                let name = |registry: &str, id: VarInt| {
+                    plank_data::translation::entry_name(registry, version, id.0)
+                };
+                let kind = StatKind::from_name(name("minecraft:stat_type", stat.stat_type)?)?;
+                let value = name(kind.value_registry(), stat.value).unwrap_or("an unknown id");
+                Some(format!("{} {value}", kind.name()))
+            })
+            .collect();
+        sent.sort();
+        let mut expected: Vec<String> = keys
+            .iter()
+            .map(|key| format!("{} {}", key.kind.name(), key.value))
+            .collect();
+        if version == plank_data::GameVersion::V26_4 {
+            expected.push(format!("{} {}", only_26_4.kind.name(), only_26_4.value));
+        }
+        expected.sort();
+        assert_eq!(sent, expected, "{version}");
+        // A 26.4 session's bytes are the packet's own encoding.
+        if version == plank_data::GameVersion::V26_4 {
+            let raw = packets(&client)
+                .into_iter()
+                .rev()
+                .find(|(sent, _)| *sent == cb::AWARD_STATS)
+                .unwrap()
+                .1;
+            assert_eq!(body, raw, "the 26.4 wire form is the packet's own encoding");
+        }
+    });
+}
+
+#[test]
+fn statistics_use_the_26_3_ids() {
+    statistics_use_the_session_ids(plank_data::GameVersion::V26_3);
+}
+
+#[test]
+fn statistics_use_the_26_4_ids() {
+    statistics_use_the_session_ids(plank_data::GameVersion::V26_4);
+}

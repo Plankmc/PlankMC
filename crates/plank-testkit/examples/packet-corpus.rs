@@ -246,6 +246,7 @@ mod corpus {
         corpus.push(&Transfer {
             host: "localhost".to_owned(),
             port: VarInt(25565),
+            properties: std::collections::BTreeMap::new(),
         })?;
         Ok(())
     }
