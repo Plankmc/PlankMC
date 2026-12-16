@@ -1297,9 +1297,9 @@ async fn write_message<W: AsyncWrite + Unpin>(
         Outbound::Packet(packet) => match adapter.clientbound(State::Play, &packet) {
             Ok(packet) => Outbound::Packet(packet.into()),
             Err(error) => {
-                let (id, name) = plank_protocol::frame::split_packet_id(&packet)
-                    .ok()
-                    .map(|(id, _)| {
+                let (id, name) = plank_protocol::frame::split_packet_id(&packet).ok().map_or(
+                    (-1, "unknown"),
+                    |(id, _)| {
                         let name = plank_protocol::version_ids::table(
                             adapter.canonical().name(),
                             "play",
@@ -1308,8 +1308,8 @@ async fn write_message<W: AsyncWrite + Unpin>(
                         .and_then(|table| table.name_of(id))
                         .unwrap_or("unknown");
                         (id, name)
-                    })
-                    .unwrap_or((-1, "unknown"));
+                    },
+                );
                 warn!("dropping a play packet {id} ({name}): {error}");
                 return true;
             }

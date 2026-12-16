@@ -43,7 +43,6 @@
 //! Draws use the entity random (B7). Not modelled: the first tick's bubble-column push
 //! (`handleFirstTickBubbleColumn`) and the projectile-land game events.
 
-use plank_items::ItemStack;
 use plank_types::{BlockPos, GameMode, Vec3};
 
 use super::deflect::{self, Deflection, Deflector};
@@ -323,8 +322,7 @@ pub(super) fn hit_target(
                         .context_ref()
                         .entities
                         .get(id)
-                        .map(super::weapon_of)
-                        .unwrap_or_default();
+                        .map_or(plank_items::ItemStack::EMPTY, super::weapon_of);
                     let source = DamageSource {
                         kind: "minecraft:thrown".to_owned(),
                         direct: Some(EntityRef::Stored(id)),
