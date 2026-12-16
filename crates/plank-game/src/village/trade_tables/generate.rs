@@ -8,6 +8,7 @@
 
 use plank_items::components::ComponentType;
 
+use crate::exploration::ExplorationMaps;
 use crate::hooks::{GameHooks, Scope, VillagerAcquireTrade};
 use crate::loot::random::RandomSource;
 
@@ -26,6 +27,8 @@ pub struct MerchantInfo<'a> {
     pub level: i32,
     /// Its `minecraft:villager_type` name (`minecraft:plains` on a fresh villager).
     pub villager_type: &'a str,
+    /// Its position: the loot context's `ORIGIN`, where an exploration map searches from.
+    pub origin: plank_types::BlockPos,
 }
 
 /// Generates the offers of trade set `set_id` from the shipped data.
@@ -38,8 +41,9 @@ pub fn add_offers_from_trade_set(
     random: &mut dyn RandomSource,
     hooks: &dyn GameHooks,
     scope: Scope,
+    maps: &dyn ExplorationMaps,
 ) -> Vec<Offer> {
-    add_offers_from(trade_data(), set_id, info, random, hooks, scope)
+    add_offers_from(trade_data(), set_id, info, random, hooks, scope, maps)
 }
 
 /// [`add_offers_from_trade_set`] against any decoded data (tests build small documents).
@@ -50,6 +54,7 @@ pub(crate) fn add_offers_from(
     random: &mut dyn RandomSource,
     hooks: &dyn GameHooks,
     scope: Scope,
+    maps: &dyn ExplorationMaps,
 ) -> Vec<Offer> {
     let Some(set) = data.trade_set(set_id) else {
         return Vec::new();
@@ -66,7 +71,7 @@ pub(crate) fn add_offers_from(
             let trade = members[member];
             match data
                 .trade(trade)
-                .and_then(|trade| create_offer(trade, info, random))
+                .and_then(|trade| create_offer(trade, info, random, maps))
             {
                 None => {
                     potential.remove(pick);
@@ -86,7 +91,7 @@ pub(crate) fn add_offers_from(
             let member = leftover.remove(pick);
             let Some(offer) = data
                 .trade(members[member])
-                .and_then(|trade| create_offer(trade, info, random))
+                .and_then(|trade| create_offer(trade, info, random, maps))
             else {
                 continue;
             };
@@ -131,6 +136,7 @@ pub fn create_offer(
     trade: &Trade,
     info: &MerchantInfo<'_>,
     random: &mut dyn RandomSource,
+    maps: &dyn ExplorationMaps,
 ) -> Option<Offer> {
     if let Some(predicate) = &trade.merchant_predicate
         && !predicate.matches(info.villager_type)
@@ -139,7 +145,7 @@ pub fn create_offer(
     }
     let mut stack = trade.gives.create();
     for modifier in &trade.modifiers {
-        if functions::apply(modifier, &mut stack, random) == Outcome::Discard {
+        if functions::apply(modifier, &mut stack, random, maps, info.origin) == Outcome::Discard {
             return None;
         }
     }

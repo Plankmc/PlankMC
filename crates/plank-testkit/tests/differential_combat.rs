@@ -386,6 +386,18 @@ fn put(report: &mut Report, record: &CombatRecord) {
     }
 }
 
+/// Fails unless some row of `label` recorded at least one line: an action that produced
+/// nothing on this server would compare equal to nothing on the other.
+fn require_lines(report: &Report, label: &str) -> Result<()> {
+    let prefix = format!("{label} @");
+    let recorded = report
+        .rows
+        .iter()
+        .any(|(l, v)| l.starts_with(&prefix) && !v.is_empty() && v != "-");
+    anyhow::ensure!(recorded, "{label}: nothing recorded on this server");
+    Ok(())
+}
+
 /// Runs `steps` as `label` and puts its rows.
 async fn act(
     s: &mut CombatScript<'_>,
@@ -1228,7 +1240,8 @@ async fn smash(
         Act::wait_ticks(3),
         Act::move_to(A, [0.5, GROUND, 0.5], true),
     ]);
-    act(s, r, label, &steps).await
+    act(s, r, label, &steps).await?;
+    require_lines(r, label)
 }
 
 async fn mace(s: &mut CombatScript<'_>, r: &mut Report) -> Result<()> {
@@ -1570,6 +1583,7 @@ async fn ghast_return(s: &mut CombatScript<'_>, r: &mut Report) -> Result<()> {
         .id_of_type("fireball")
         .context("the fireball was not announced")?;
     act(s, r, "hit the fireball", &hit(ball)).await?;
+    require_lines(r, "hit the fireball")?;
     // 50 ticks (2.5 s at 20 TPS): the kill, the ghast's experience orbs and their merges are
     // tick counts, so wait ticks and not wall time (a loaded Paper ticks slower than Plank).
     s.wait_ticks(50).await?;

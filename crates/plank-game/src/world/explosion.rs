@@ -1273,6 +1273,7 @@ fn explosion_loot(
             tool: Some(&tool),
             entity_present: explosion.source.is_some(),
             luck: 0.0,
+            maps: world.exploration_maps(),
         };
         crate::loot::eval::generate_exploded(table, &ctx, radius, &mut random)
     };

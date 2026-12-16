@@ -580,6 +580,40 @@ fn gen_tags(
         out.push_str("    ] },\n");
     }
     out.push_str("];\n");
+    // Structure tags are not sent to clients, but the exploration-map functions resolve
+    // their destinations through them.
+    if let (Some(structures), Some(structure_tags)) = (
+        dynamic.get("minecraft:worldgen/structure"),
+        tags.get("minecraft:worldgen/structure"),
+    ) {
+        let structure_ids: IndexMap<&str, usize> = entries_of(structures)?
+            .into_iter()
+            .enumerate()
+            .map(|(index, entry)| (entry, index))
+            .collect();
+        out.push_str(
+            "\n/// Structure tags (not sent to clients): the exploration-map destinations.\n",
+        );
+        out.push_str("pub static STRUCTURE_TAGS: &[Tag] = &[\n");
+        for (tag, entries) in structure_tags.as_object().context("structure tags")? {
+            let resolved = entries_of(entries)?
+                .into_iter()
+                .map(|entry| {
+                    structure_ids
+                        .get(entry)
+                        .map(ToString::to_string)
+                        .with_context(|| format!("structure tag {tag}: unknown entry {entry}"))
+                })
+                .collect::<Result<Vec<_>>>()?;
+            let _ = writeln!(
+                out,
+                "    Tag {{ name: {}, ids: &[{}] }},",
+                lit(tag),
+                resolved.join(", ")
+            );
+        }
+        out.push_str("];\n");
+    }
     Ok(out)
 }
 

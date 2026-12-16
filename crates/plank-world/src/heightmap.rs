@@ -255,14 +255,15 @@ pub(crate) fn prime(sections: &[Arc<Section>], kinds: &[HeightmapKind]) -> Vec<B
 }
 
 /// Vanilla `Heightmap.update` (V `Heightmap.java:82-109`) after the block at column `(x, z)`,
-/// `offset` blocks above the bottom of the world, became `state`; `sections` already hold the
-/// new block. Keeps a correct heightmap equal to a fresh [`prime`].
+/// `offset` blocks above the bottom of the world, became `state` (whose block flags are
+/// `flags`); `sections` already hold the new block. Keeps a correct heightmap equal to a
+/// fresh [`prime`].
 pub(crate) fn update(
     storage: &mut BitStorage,
     kind: HeightmapKind,
     sections: &[Arc<Section>],
     (x, offset, z): (usize, usize, usize),
-    state: u16,
+    flags: u8,
 ) {
     let column = x + z * 16;
     let first_available = i64::from(storage.get(column));
@@ -270,7 +271,7 @@ pub(crate) fn update(
     if y <= first_available - 2 {
         return;
     }
-    if kind.matches(state) {
+    if kind.matches_flags(flags) {
         if y >= first_available {
             storage.set(column, u32::try_from(offset + 1).unwrap_or_default());
         }

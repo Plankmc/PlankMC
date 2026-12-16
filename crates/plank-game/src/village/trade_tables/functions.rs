@@ -5,10 +5,10 @@
 //! `set_random_potion` and `set_stew_effect`. Each mirrors its vanilla function, including its
 //! draw order on the shared random.
 //!
-//! `exploration_map` is a hook: locating structures needs a level, which offer generation does
-//! not have. With no structure found vanilla returns the stack unchanged, and the following
-//! `filtered(map_id)` then discards it; Plank behaves the same but never finds a structure, so
-//! map offers do not appear until structure locating is wired.
+//! `exploration_map` needs a level (the structure search and the map store), which offer
+//! generation and chest loot reach through the app's [`crate::exploration::ExplorationMaps`]
+//! seam: with no structure found vanilla returns the stack unchanged, and the following
+//! `filtered(map_id)` then discards it.
 
 use std::sync::Arc;
 
@@ -17,7 +17,9 @@ use plank_items::components::scalar::DyeColor;
 use plank_items::components::{ComponentType, ComponentValue};
 use plank_items::registry::{MobEffects, Potions, Ref};
 use plank_items::{ItemId, ItemStack};
+use plank_types::BlockPos;
 
+use crate::exploration::{ExplorationMapRequest, ExplorationMaps};
 use crate::loot::random::RandomSource;
 
 use super::data::{ComponentPredicate, EnchantmentPredicate, ItemFilter, ItemModifier};
@@ -46,7 +48,8 @@ const INSTANTANEOUS_EFFECTS: [&str; 3] = [
     "minecraft:saturation",
 ];
 
-/// Applies `modifier` to `stack`, drawing from `random` exactly as vanilla does.
+/// Applies `modifier` to `stack`, drawing from `random` exactly as vanilla does. `maps` makes
+/// the exploration maps (the app's seam) at `origin`, the loot context's position.
 #[allow(
     clippy::too_many_lines,
     reason = "one arm per modifier type, as the vanilla registry"
@@ -55,6 +58,8 @@ pub fn apply(
     modifier: &ItemModifier,
     stack: &mut ItemStack,
     random: &mut dyn RandomSource,
+    maps: &dyn ExplorationMaps,
+    origin: BlockPos,
 ) -> Outcome {
     match modifier {
         ItemModifier::EnchantRandomly {
@@ -137,8 +142,29 @@ pub fn apply(
                 );
             }
         }
-        ItemModifier::ExplorationMap { .. } => {
-            // A hook: no structure locating in offer generation (see the module docs).
+        ItemModifier::ExplorationMap {
+            destination,
+            decoration,
+            zoom,
+            search_radius,
+            skip_existing_chunks,
+        } => {
+            // An empty stack and an unfound structure leave it unchanged (then the trade's
+            // `filtered` modifier discards the offer).
+            if !stack.is_empty() {
+                let structures = destination.names();
+                maps.make_map(
+                    stack,
+                    &ExplorationMapRequest {
+                        structures: &structures,
+                        decoration: decoration.as_deref().unwrap_or("minecraft:mansion"),
+                        zoom: *zoom,
+                        search_radius: *search_radius,
+                        skip_existing_chunks: *skip_existing_chunks,
+                        origin,
+                    },
+                );
+            }
         }
         ItemModifier::Filtered {
             filter,
@@ -151,7 +177,7 @@ pub fn apply(
                 on_fail
             };
             if let Some(chosen) = chosen {
-                return apply(chosen, stack, random);
+                return apply(chosen, stack, random, maps, origin);
             }
         }
         ItemModifier::SetPotion { potion } => set_potion(stack, potion),

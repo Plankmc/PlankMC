@@ -54,7 +54,7 @@ use super::{
     saturating_dec, stopped_load,
 };
 use crate::codec::{self, CodecContext};
-use crate::compression::RegionCompression;
+use crate::compression::{RegionCompression, RegionCompressor};
 use crate::error::{EncodeError, RegionError};
 use crate::fault::{self, FaultPoint};
 use crate::gate::{self, DATA_VERSION, DataKind, Gate, MIN_DATA_VERSION};
@@ -144,6 +144,8 @@ pub(crate) struct ChunkWorker {
     env: WorkerEnv,
     paths: WorldPaths,
     compression: RegionCompression,
+    /// Reused across the records this worker compresses.
+    compressor: RegionCompressor,
     cache: RegionCache,
     reads: VecDeque<ChunkKey>,
     poi_reads: VecDeque<ChunkKey>,
@@ -179,6 +181,7 @@ impl ChunkWorker {
             env,
             paths,
             compression,
+            compressor: RegionCompressor::new(),
             cache: RegionCache::new(region_cache),
             reads: VecDeque::new(),
             poi_reads: VecDeque::new(),
@@ -965,8 +968,8 @@ impl ChunkWorker {
         let bytes = plank_nbt::to_file_bytes("", root)
             .map_err(|e| EncodeError::from(e).to_string())
             .and_then(|raw| {
-                compression
-                    .compress(&raw)
+                self.compressor
+                    .compress(compression, &raw)
                     .map_err(|e| format!("compression failed: {e}"))
             })
             .map_err(|e| slot_unencodable(what, pos, &e, StorageErrorKind::Encode))?;
@@ -1178,7 +1181,7 @@ impl ChunkWorker {
             dimension,
             source: path,
         };
-        let bytes = match encode_record(save, self.compression, &ctx) {
+        let bytes = match encode_record(save, self.compression, &mut self.compressor, &ctx) {
             Ok(bytes) => bytes,
             Err(e) => {
                 return Err(unencodable(pos, &e.to_string(), StorageErrorKind::Encode));
@@ -1456,12 +1459,13 @@ fn decode_record(
 fn encode_record(
     save: &ChunkSave,
     compression: RegionCompression,
+    compressor: &mut RegionCompressor,
     ctx: &CodecContext<'_>,
 ) -> Result<Vec<u8>, EncodeError> {
     let root = codec::encode_chunk(&save.chunk, save.game_time, ctx)?;
     let raw = plank_nbt::to_file_bytes("", &root)?;
-    compression
-        .compress(&raw)
+    compressor
+        .compress(compression, &raw)
         .map_err(|e| EncodeError::Invalid(format!("compression failed: {e}")))
 }
 
