@@ -115,7 +115,7 @@ fn check(expected: &Expected) {
 
 #[test]
 fn plains_matches_the_official_server() {
-    plank_mojang::testing::install_templates().expect("official server jar");
+    plank_mojang::testing::install_templates().unwrap();
     check(&Expected {
         seed: 0,
         chunk: (5, 7),
@@ -136,7 +136,7 @@ fn plains_matches_the_official_server() {
 
 #[test]
 fn mangrove_swamp_matches_the_official_server() {
-    plank_mojang::testing::install_templates().expect("official server jar");
+    plank_mojang::testing::install_templates().unwrap();
     check(&Expected {
         seed: 0,
         chunk: (-90, -143),
@@ -157,7 +157,7 @@ fn mangrove_swamp_matches_the_official_server() {
 
 #[test]
 fn frozen_ocean_matches_the_official_server() {
-    plank_mojang::testing::install_templates().expect("official server jar");
+    plank_mojang::testing::install_templates().unwrap();
     check(&Expected {
         seed: 0,
         chunk: (-146, 140),
@@ -178,7 +178,7 @@ fn frozen_ocean_matches_the_official_server() {
 
 #[test]
 fn deep_dark_matches_the_official_server() {
-    plank_mojang::testing::install_templates().expect("official server jar");
+    plank_mojang::testing::install_templates().unwrap();
     check(&Expected {
         seed: 0,
         chunk: (42, 72),
@@ -207,7 +207,7 @@ fn deep_dark_matches_the_official_server() {
 
 #[test]
 fn swamp_matches_the_official_server() {
-    plank_mojang::testing::install_templates().expect("official server jar");
+    plank_mojang::testing::install_templates().unwrap();
     check(&Expected {
         seed: 1_234_567,
         chunk: (-43, 0),
@@ -228,7 +228,7 @@ fn swamp_matches_the_official_server() {
 
 #[test]
 fn lush_caves_match_the_official_server() {
-    plank_mojang::testing::install_templates().expect("official server jar");
+    plank_mojang::testing::install_templates().unwrap();
     check(&Expected {
         seed: 1_234_567,
         chunk: (9, 9),
@@ -251,7 +251,7 @@ fn lush_caves_match_the_official_server() {
 /// swamp water that rule puts there is marked for post-processing.
 #[test]
 fn swamp_over_a_cave_marks_its_new_surface_water() {
-    plank_mojang::testing::install_templates().expect("official server jar");
+    plank_mojang::testing::install_templates().unwrap();
     check(&Expected {
         seed: 0,
         chunk: (-90, 6),
@@ -273,7 +273,7 @@ fn swamp_over_a_cave_marks_its_new_surface_water() {
 /// Coral trees and claws (each coral block a placed feature of its own).
 #[test]
 fn warm_ocean_coral_matches_the_official_server() {
-    plank_mojang::testing::install_templates().expect("official server jar");
+    plank_mojang::testing::install_templates().unwrap();
     check(&Expected {
         seed: 0,
         chunk: (29, -197),
@@ -297,7 +297,7 @@ fn warm_ocean_coral_matches_the_official_server() {
 /// small positive density (stone).
 #[test]
 fn noise_volume_interpolation_matches_the_official_server() {
-    plank_mojang::testing::install_templates().expect("official server jar");
+    plank_mojang::testing::install_templates().unwrap();
     check(&Expected {
         seed: 0,
         chunk: (-184, 182),
@@ -322,7 +322,7 @@ fn ice_caves_26_4_matches_the_official_server() {
     use plank_data::game_data;
 
     game_data::with_version(GameVersion::V26_4, || {
-        plank_mojang::testing::install_templates().expect("official server jar");
+        plank_mojang::testing::install_templates().unwrap();
         // DecorationGolden (xtask/probe/DecorationProbe.java) against the official 26.4 jar.
         check(&Expected {
             seed: 1_234_567_890,
@@ -354,7 +354,7 @@ fn check_whole_26_4(spec: &str, cases: &[Whole]) {
     use plank_worldgen::pipeline::{ChunkSummary, GeneratorSpec, NoiseChunkGenerator};
 
     plank_data::game_data::with_version(plank_data::GameVersion::V26_4, || {
-        plank_mojang::testing::install_templates().expect("official server jar");
+        plank_mojang::testing::install_templates().unwrap();
         let mut wrong = Vec::new();
         for (name, seed, x, z, official) in cases {
             let spec = match spec {
