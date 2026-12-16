@@ -112,9 +112,11 @@ pub enum PlayerActionKind {
     DropItem,
     /// 6: release the used item (bows, shields, ...).
     ReleaseUseItem,
-    /// 7: swap the main hand and off hand stacks.
+    /// 26.4 only (ordinal 7 there): stop using the item without releasing it.
+    CancelUseItem,
+    /// 7 in 26.3, 8 in 26.4: swap the main hand and off hand stacks.
     SwapItemWithOffhand,
-    /// 8: spear stab.
+    /// 8 in 26.3, 9 in 26.4: spear stab.
     Stab,
 }
 
@@ -131,10 +133,41 @@ impl PlayerActionKind {
         Self::Stab,
     ];
 
-    /// The ordinal.
+    /// The 26.3 ordinal (the list before 26.4 inserted [`Self::CancelUseItem`]).
     #[allow(clippy::cast_possible_truncation, clippy::cast_possible_wrap)] // at most 8
     pub fn ordinal(self) -> i32 {
         Self::ALL.iter().position(|&kind| kind == self).unwrap_or(0) as i32
+    }
+
+    /// The wire ordinal of `version`, `None` for an action that version does not have
+    /// ([`Self::CancelUseItem`] in 26.3).
+    pub fn wire_ordinal(self, version: plank_data::GameVersion) -> Option<i32> {
+        if version.at_least(plank_data::GameVersion::V26_4) {
+            Some(match self {
+                Self::CancelUseItem => 7,
+                Self::SwapItemWithOffhand => 8,
+                Self::Stab => 9,
+                other => other.ordinal(),
+            })
+        } else if self == Self::CancelUseItem {
+            None
+        } else {
+            Some(self.ordinal())
+        }
+    }
+
+    /// The action of `ordinal` on `version`'s wire.
+    pub fn from_wire(ordinal: i32, version: plank_data::GameVersion) -> Option<Self> {
+        if version.at_least(plank_data::GameVersion::V26_4) {
+            Some(match ordinal {
+                7 => Self::CancelUseItem,
+                8 => Self::SwapItemWithOffhand,
+                9 => Self::Stab,
+                other => *Self::ALL.get(usize::try_from(other).ok()?)?,
+            })
+        } else {
+            Self::ALL.get(usize::try_from(ordinal).ok()?).copied()
+        }
     }
 
     /// Whether the action is one of the four digging actions (the only ones whose sequence
@@ -150,22 +183,35 @@ impl PlayerActionKind {
     }
 }
 
+/// The version whose action ordinals are written: the session's during translation, the
+/// canonical one otherwise.
+fn action_encode_version() -> plank_data::GameVersion {
+    crate::types::packet_encode_version().unwrap_or_else(plank_data::translation::canonical_version)
+}
+
+/// The version whose action ordinals are read.
+fn action_decode_version() -> plank_data::GameVersion {
+    crate::types::stack_decode_version().unwrap_or_else(plank_data::translation::canonical_version)
+}
+
 impl Encode for PlayerActionKind {
     fn encode(&self, out: &mut Vec<u8>) -> Result<(), EncodeError> {
-        VarInt(self.ordinal()).encode(out)
+        let ordinal =
+            self.wire_ordinal(action_encode_version())
+                .ok_or(EncodeError::InvalidValue(
+                    "player action not in this version",
+                ))?;
+        VarInt(ordinal).encode(out)
     }
 }
 
 impl Decode for PlayerActionKind {
     fn decode(input: &mut &[u8]) -> Result<Self, DecodeError> {
         let ordinal = VarInt::decode(input)?.0;
-        usize::try_from(ordinal)
-            .ok()
-            .and_then(|i| Self::ALL.get(i).copied())
-            .ok_or(DecodeError::InvalidValue {
-                what: "player action",
-                value: ordinal.into(),
-            })
+        Self::from_wire(ordinal, action_decode_version()).ok_or(DecodeError::InvalidValue {
+            what: "player action",
+            value: ordinal.into(),
+        })
     }
 }
 
@@ -652,13 +698,76 @@ mod tests {
         assert_eq!(PlayerActionKind::Stab.ordinal(), 8);
         assert!(PlayerActionKind::ChangeDestroyDirection.is_digging());
         assert!(!PlayerActionKind::DropItem.is_digging());
-        // Ordinal 9 does not exist.
-        assert!(decode_exact::<PlayerAction>(&[9, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]).is_err());
+        // Ordinal 9 does not exist in 26.3 (it is 26.4's stab).
+        assert!(
+            crate::types::with_stack_decode_version(Some(plank_data::GameVersion::V26_3), || {
+                decode_exact::<PlayerAction>(&[9, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0])
+            })
+            .is_err()
+        );
         // Faces wrap like `Direction.from3DDataValue`: 8 → 2 (north).
         let decoded = decode_exact::<PlayerAction>(&[0, 0, 0, 0, 0, 0, 0, 0, 0, 8, 0]).unwrap();
         assert_eq!(decoded.face, direction::NORTH);
         let bad = PlayerAction { face: 6, ..packet };
         assert!(bad.encode(&mut Vec::new()).is_err());
+    }
+
+    #[test]
+    fn player_action_ordinals_are_per_version() {
+        use plank_data::GameVersion;
+
+        use crate::types::{with_packet_encode_version, with_stack_decode_version};
+
+        // 26.3: release 6, swap 7, stab 8, and no cancel.
+        for (kind, ordinal) in [
+            (PlayerActionKind::ReleaseUseItem, 6),
+            (PlayerActionKind::SwapItemWithOffhand, 7),
+            (PlayerActionKind::Stab, 8),
+        ] {
+            assert_eq!(kind.wire_ordinal(GameVersion::V26_3), Some(ordinal));
+            assert_eq!(
+                PlayerActionKind::from_wire(ordinal, GameVersion::V26_3),
+                Some(kind)
+            );
+        }
+        assert_eq!(
+            PlayerActionKind::CancelUseItem.wire_ordinal(GameVersion::V26_3),
+            None
+        );
+        assert_eq!(PlayerActionKind::from_wire(9, GameVersion::V26_3), None);
+
+        // 26.4 inserted cancel at 7: swap is 8 and stab 9.
+        for (kind, ordinal) in [
+            (PlayerActionKind::ReleaseUseItem, 6),
+            (PlayerActionKind::CancelUseItem, 7),
+            (PlayerActionKind::SwapItemWithOffhand, 8),
+            (PlayerActionKind::Stab, 9),
+        ] {
+            assert_eq!(kind.wire_ordinal(GameVersion::V26_4), Some(ordinal));
+            assert_eq!(
+                PlayerActionKind::from_wire(ordinal, GameVersion::V26_4),
+                Some(kind)
+            );
+        }
+        assert_eq!(PlayerActionKind::from_wire(10, GameVersion::V26_4), None);
+
+        // The codec picks the mapping from the translation context: ordinal 7 is swap for a
+        // 26.3 client and cancel for a 26.4 one.
+        let decoded = with_stack_decode_version(Some(GameVersion::V26_3), || {
+            decode_exact::<PlayerActionKind>(&[7])
+        })
+        .unwrap();
+        assert_eq!(decoded, PlayerActionKind::SwapItemWithOffhand);
+        assert_eq!(
+            decode_exact::<PlayerActionKind>(&[7]).unwrap(),
+            PlayerActionKind::CancelUseItem
+        );
+        let body = with_packet_encode_version(Some(GameVersion::V26_3), || {
+            let mut out = Vec::new();
+            PlayerActionKind::Stab.encode(&mut out).unwrap();
+            out
+        });
+        assert_eq!(body, [8]);
     }
 
     #[test]
