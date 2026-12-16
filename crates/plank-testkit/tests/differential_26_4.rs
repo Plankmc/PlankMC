@@ -1676,7 +1676,8 @@ fn rich_26_3_world(dest: &Path) {
         .with("difficulty", "peaceful");
     let server = ThrowawayPaper::start(empty.path(), &props).expect("start the 26.3 server");
     // The player joins first: its chunks must be loaded before blocks are placed in them.
-    let mut session = runtime()
+    let runtime = runtime();
+    let mut session = runtime
         .block_on(Session::join(server.addr(), "Oracle"))
         .unwrap();
     rcon_all(&server, RICH_COMMANDS);
@@ -1706,7 +1707,7 @@ fn rich_26_3_world(dest: &Path) {
         ],
     );
     // The player uses the empty map, so the server creates and paints a map document.
-    runtime().block_on(async {
+    runtime.block_on(async {
         session
             .send(&UseItem {
                 hand: InteractionHand::MainHand,
@@ -1718,7 +1719,7 @@ fn rich_26_3_world(dest: &Path) {
             .unwrap();
         session.pump_for(Duration::from_secs(1)).await.unwrap();
     });
-    runtime().block_on(session.disconnect()).unwrap();
+    runtime.block_on(session.disconnect()).unwrap();
     server.save_all().unwrap();
     server.stop_and_copy_world(dest).unwrap();
 }
