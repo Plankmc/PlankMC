@@ -1557,3 +1557,15 @@ mod hooks {
         assert_eq!(state.players[&1].main_hand_stack().count(), 1);
     }
 }
+
+/// 26.4 counts flint and steel and fire charges as block placements, so a click at the build
+/// limit shows the `build.tooHigh` message for them too.
+#[test]
+fn fire_lighters_are_placements_in_26_4() {
+    plank_data::game_data::with_version(plank_data::GameVersion::V26_4, || {
+        for name in ["minecraft:flint_and_steel", "minecraft:fire_charge"] {
+            let stack = ItemStack::of(ItemId::from_name(name).unwrap(), 1);
+            assert!(super::was_block_placement_attempt(&stack), "{name}");
+        }
+    });
+}
