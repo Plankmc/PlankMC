@@ -4502,3 +4502,70 @@ typed again for overlapping boxes, the origin twice), in the brain's expiry scan
 selector's per-goal fact lists. The block-read path under movement is the largest AI cost but
 its chunk and section caching was already measured and dropped, and the tag and attribute
 lookups are already cached; neither is repeated here.
+
+## 2026-12-16 - Tick A/B: AI cell memo and brain expiry (both dropped)
+
+The two candidates from the AI split above, each measured alone against the fixed base
+`aae58686` with the tick A/B kit of the 2026-12-16 profile method: `mobs-2200` (canonical
+fixture, 120 s warm-up, 36 windows) and the 50-bot exploration (explore plan on that fixture's
+terrain, warm-up 0, 12 windows), three matched blocks on separate fresh 6-vCPU VMs, the server
+on a 4-logical-CPU budget, baseline, duplicate baseline (the same base binary rerun) and
+candidate in a per-block rotated order. Ratios are paired inside a block, median [min-max] over
+the three blocks; the noise band is the largest `|duplicate / baseline - 1|`.
+
+| Candidate | Workload | Metric | Candidate / baseline | Duplicate / baseline (A/A) | Noise band |
+|---|---|---|---|---:|---:|---:|
+| `84e98417`: cell-type memo in the walk evaluator | mobs | CPU ms/tick | 0.999 [0.999-1.017] | 1.003 [1.002-1.004] | 0.4 % |
+| | mobs | MSPT mean | 0.999 [0.998-1.020] | 1.006 [1.002-1.006] | 0.6 % |
+| | mobs | MSPT p95 | 1.005 [0.997-1.039] | 1.008 [1.000-1.025] | 2.5 % |
+| | mobs | MSPT p99 | 1.017 [0.986-1.027] | 0.997 [0.993-1.040] | 4.0 % |
+| | mobs | KiB/s per bot | 0.997 [0.994-1.002] | 0.987 [0.985-0.998] | 1.5 % |
+| | mobs | Peak RSS | 0.999 [0.999-1.000] | 1.001 [1.000-1.002] | 0.2 % |
+| | explore | CPU ms/tick | 0.998 [0.997-1.012] | 1.006 [0.988-1.007] | 1.2 % |
+| | explore | MSPT mean | 1.008 [1.007-1.020] | 1.007 [0.989-1.008] | 1.1 % |
+| | explore | MSPT p95 | 1.014 [1.013-1.033] | 1.014 [0.993-1.017] | 1.7 % |
+| | explore | MSPT p99 | 0.982 [0.963-1.043] | 0.977 [0.963-1.022] | 3.7 % |
+| | explore | KiB/s per bot | 0.998 [0.996-1.007] | 0.999 [0.993-1.002] | 0.7 % |
+| | explore | Peak RSS | 0.999 [0.997-1.002] | 1.000 [1.000-1.001] | 0.1 % |
+| `f787ff65`: tick only expiring brain memories | mobs | CPU ms/tick | 0.997 [0.993-0.997] | 1.006 [0.988-1.012] | 1.2 % |
+| | mobs | MSPT mean | 0.995 [0.991-0.998] | 1.004 [0.988-1.014] | 1.4 % |
+| | mobs | MSPT p95 | 1.001 [0.983-1.004] | 1.010 [1.008-1.037] | 3.7 % |
+| | mobs | MSPT p99 | 0.984 [0.984-0.998] | 1.010 [0.996-1.060] | 6.0 % |
+| | mobs | KiB/s per bot | 1.003 [0.989-1.003] | 1.002 [0.989-1.004] | 1.1 % |
+| | mobs | Peak RSS | 1.001 [0.998-1.008] | 1.000 [0.997-1.002] | 0.3 % |
+| | explore | CPU ms/tick | 1.007 [1.003-1.011] | 1.003 [0.987-1.008] | 1.3 % |
+| | explore | MSPT mean | 1.007 [1.004-1.010] | 1.004 [0.976-1.011] | 2.4 % |
+| | explore | MSPT p95 | 1.001 [0.995-1.007] | 0.991 [0.955-1.014] | 4.5 % |
+| | explore | MSPT p99 | 1.034 [1.008-1.060] | 0.987 [0.958-1.051] | 5.1 % |
+| | explore | KiB/s per bot | 0.999 [0.999-1.000] | 0.999 [0.997-1.000] | 0.3 % |
+| | explore | Peak RSS | 0.998 [0.998-0.998] | 0.999 [0.998-1.002] | 0.2 % |
+
+Both dropped. Neither candidate's CPU per tick is beyond its band in either workload: the cell
+memo reads 0.999 in `mobs-2200` (band 0.4 %) and 0.998 in the exploration (band 1.2 %), with
+its direction differing between the mobs blocks; the brain expiry reads 0.997 in `mobs-2200`
+(band 1.2 %) and 1.007, the wrong way, in the exploration (band 1.3 %). MSPT moves with the
+band in both (the server holds 20 TPS and the tick is paced), and no other metric is out
+beyond its band in the same direction in every block.
+
+Peak RSS of the brain candidate in `mobs-2200` has one block beyond the band: block 2 is
+489.47 -> 493.21 MiB (+3.74 MiB, +0.8 %) against 490.23 for the duplicate of the same base
+binary; blocks 1 and 3 are 493.24 -> 492.24 and 491.05 -> 491.64 MiB. The change stores a
+16-byte bit set per brain (about 16 KiB for a thousand brains), so the 3.7 MiB is run
+variation, not the change; it is reported because it is beyond the band.
+
+Exactness, checked before the A/B and with no golden regenerated:
+- Cell memo (`84e98417`): the memo lives in the path context of one search and is cleared by
+  the evaluator's `prepare`, so no answer crosses a search; inside one search the level is
+  read-only (the same assumption the existing node and collision memos make). The 269 walk
+  path cases, the amphibious, fly and swim goldens (path, open heap in array order, closed
+  set, node costs) and the 50 path tests pass, plus a new randomized test: 4,000 random cells
+  in a random terrain, both evaluators, at the world bottom and top, a chunk border and an
+  unloaded chunk, each compared against the direct cell type with the memo emptied first.
+- Brain expiry (`f787ff65`): a bit set of the slots with a finite time to live replaces the
+  full scan; each slot's countdown is independent, so the visit order is not observable. A
+  new randomized 5,000-step test drives set, set-with-expiry, erase, clear and the expiry tick
+  over eight memories and compares every observable (value, time to live) against a model
+  that ticks every slot; the brain suite passes.
+
+No change from this task is kept: the revert is `8b9e8ea9`, and the branch's commits are the
+split table (`841d6b21`) and the two measured-then-reverted candidates.
