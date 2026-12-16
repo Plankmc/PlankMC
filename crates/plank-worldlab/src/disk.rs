@@ -354,7 +354,9 @@ fn downsample_biomes(container: &Compound) -> Result<Paletted> {
     for cy in 0..4 {
         for cz in 0..4 {
             for cx in 0..4 {
-                let index = ((cy * 4) << 4 | (cz * 4)) << 4 | (cx * 4);
+                // The centre block of a 4x4x4 cell: the biome zoom always picks the cell's own
+                // corner there, so it is the noise biome the cell was filled from.
+                let index = ((cy * 4 + 2) << 4 | (cz * 4 + 2)) << 4 | (cx * 4 + 2);
                 cells.push(indices[index]);
             }
         }
