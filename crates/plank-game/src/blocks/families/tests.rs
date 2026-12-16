@@ -386,6 +386,38 @@ fn wall_post_from_block_above() {
     assert!(get_bool(world.state(p(3, 0, 3)), "up"));
 }
 
+/// MV-B2: a wall reads the outline shape of a `#wall_side_shape_override` block above it
+/// (the honey block) in 26.4; 26.3 reads its collision shape.
+#[test]
+fn mv_b2_wall_side_shape_reads_honey_outline_in_26_4() {
+    use plank_data::{GameVersion, game_data};
+
+    fn wall_with_honey() -> MemoryWorld {
+        let mut world = MemoryWorld::new();
+        floor(&mut world);
+        world.put(p(0, 0, -1), s("cobblestone_wall"));
+        world.put(p(0, 0, 1), s("cobblestone_wall"));
+        place(
+            &mut world,
+            &placer(0.0, 60.0),
+            "cobblestone_wall",
+            top(p(0, -1, 0)),
+        );
+        world.set_block_default(p(0, 1, 0), s("honey_block"), UpdateFlags::ALL);
+        world
+    }
+
+    let world = wall_with_honey();
+    let wall = world.state(p(0, 0, 0));
+    assert_eq!(get(wall, "north"), Some("low"), "26.3: the collision shape");
+    game_data::with_version(GameVersion::V26_4, || {
+        let world = wall_with_honey();
+        let wall = world.state(p(0, 0, 0));
+        assert_eq!(get(wall, "north"), Some("tall"), "26.4: the outline shape");
+        assert_eq!(get(wall, "south"), Some("tall"));
+    });
+}
+
 #[test]
 fn bed_needs_replaceable_head() {
     let mut world = MemoryWorld::new();
