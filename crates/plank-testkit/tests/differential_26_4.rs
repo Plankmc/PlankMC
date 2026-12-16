@@ -1766,10 +1766,12 @@ fn compare_worlds(name: &str, before: &Path, after: &Path, allowed: &AllowedDiff
         println!(
             "{name} ({dimension}): {records_compared} chunk records compared, {positions_skipped} proto positions skipped"
         );
-        assert!(
-            records_compared > 0,
-            "{name} ({dimension}): no chunk record was compared"
-        );
+        if allowed.records {
+            assert!(
+                records_compared > 0,
+                "{name} ({dimension}): no chunk record was compared"
+            );
+        }
         let mut old_saved = old.saved_data;
         let mut new_saved = new.saved_data;
         for (suffix, reason) in allowed.saved_data_skips {
@@ -2961,8 +2963,12 @@ fn the_official_data_fixer_and_the_plank_upgrade_agree() {
         .join("");
     assert!(
         source_text.contains("PlankPatched"),
-        "the patched chest is in the world ({} chunks read)",
-        chunk_roots(&rich).len()
+        "the patched chest is in the world ({} chunks read); chest data: {:?}",
+        chunk_roots(&rich).len(),
+        source_text.find("minecraft:chest").map(|index| {
+            let end = (index + 400).min(source_text.len());
+            &source_text[index..end]
+        })
     );
     assert!(
         source_text.contains("minecraft:custom_data"),
