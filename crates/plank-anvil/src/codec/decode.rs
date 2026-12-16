@@ -57,7 +57,7 @@ pub(super) fn decode(
     // creature pass.
     let (full, creature_pass) = match parse_identifier(&status) {
         Some(id) if id == FULL_STATUS || id == SPAWN_STATUS => (true, false),
-        Some(id) if id == LIGHT_STATUS => (true, true),
+        Some(id) if id == LIGHT_STATUS => (true, !still_upgrading(&root)),
         Some(id) if PROTO_STATUSES.contains(&id.as_str()) => (false, false),
         _ => {
             return ChunkLoadResult::Corrupt {
@@ -125,6 +125,15 @@ pub(super) fn decode(
         }
         Err(reason) => ChunkLoadResult::Corrupt { reason },
     }
+}
+
+/// Whether vanilla takes a chunk at `light` as still upgrading from 1.17 (`isUpgrading`), and so
+/// skips its creature pass: the retrogen is readable and its target status comes after `light`.
+fn still_upgrading(root: &Compound) -> bool {
+    root.compound(BELOW_ZERO_RETROGEN)
+        .and_then(|retrogen| retrogen.string("target_status"))
+        .and_then(parse_identifier)
+        .is_some_and(|target| target == SPAWN_STATUS || target == FULL_STATUS)
 }
 
 /// The `PostProcessing` lists of a chunk root when they hold at least one position and have

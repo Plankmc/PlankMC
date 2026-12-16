@@ -122,7 +122,9 @@ still read when the compression trailer after it is damaged (vanilla never reads
   codec returns `PendingUpgrade`: the chunk, its POI record and its entity record are never
   written, none of the three is used, generated terrain is served from memory, and one error line
   names the chunk. Loading the chunk once with vanilla or Paper 26.3 finishes the upgrade. A
-  `light` or `spawn` chunk with the key already has its terrain and loads as a full chunk.
+  `light` or `spawn` chunk with the key already has its terrain and loads as a full chunk; a
+  `light` one takes no creature pass when vanilla would skip it (the key is readable and its
+  target status comes after `light`).
 - The same holds for a proto at `terrain`, `features` or `initialize_light` with an `UpgradeData`
   key, readable or not. The upgrade of a chunk from before 1.13 whose light was not finished
   gives it such a status over the blocks players built (the old `carvers` is `terrain` today). In
