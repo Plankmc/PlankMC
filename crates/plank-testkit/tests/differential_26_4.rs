@@ -1461,19 +1461,29 @@ fn compare_worlds(name: &str, before: &Path, after: &Path, allowed: &AllowedDiff
         let mut old_saved = old.saved_data;
         let mut new_saved = new.saved_data;
         for (suffix, reason) in allowed.saved_data_skips {
-            let old_key = old_saved
+            let old_keys: Vec<String> = old_saved
                 .keys()
-                .find(|path| path.ends_with(suffix))
-                .unwrap_or_else(|| panic!("{name} ({dimension}): no {suffix} on the source side"))
-                .clone();
-            let new_key = new_saved
+                .filter(|path| path.ends_with(suffix))
+                .cloned()
+                .collect();
+            let new_keys: Vec<String> = new_saved
                 .keys()
-                .find(|path| path.ends_with(suffix))
-                .unwrap_or_else(|| panic!("{name} ({dimension}): no {suffix} on the result side"))
-                .clone();
-            println!("{name} ({dimension}): skipping {suffix}: {reason}");
-            old_saved.remove(&old_key);
-            new_saved.remove(&new_key);
+                .filter(|path| path.ends_with(suffix))
+                .cloned()
+                .collect();
+            assert!(
+                !old_keys.is_empty(),
+                "{name} ({dimension}): no {suffix} on the source side"
+            );
+            assert_eq!(old_keys, new_keys, "{name} ({dimension}): {suffix} files");
+            println!(
+                "{name} ({dimension}): skipping {} {suffix} file(s): {reason}",
+                old_keys.len()
+            );
+            for key in old_keys {
+                old_saved.remove(&key);
+                new_saved.remove(&key);
+            }
         }
         for (path, document) in &old_saved {
             let other = new_saved
