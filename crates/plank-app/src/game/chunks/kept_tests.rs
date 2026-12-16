@@ -3,11 +3,14 @@
 
 use std::path::Path;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
 use plank_anvil::codec::{self, CodecContext};
+use plank_anvil::fault::{FaultAction, FaultHook, FaultPoint};
 use plank_anvil::{AnvilOptions, NewWorldOptions, RegionCompression, WorldPaths, inspect};
 use plank_data::dimension::{DimensionType, dimension_type};
+use plank_game::entity::Entity;
 use plank_nbt::{Compound, Tag};
 use plank_ports::testing::CollectingSink;
 use plank_ports::{ChunkGenerator, FlatSettings, IoCompletion, IoCompletionSink, WorldStorage};
@@ -95,6 +98,18 @@ fn run_until(
     storage: &dyn WorldStorage,
     sink: &CollectingSink,
     now: &mut u64,
+    done: impl FnMut(&ChunkManager, u64) -> bool,
+) {
+    run_with_entities(chunks, storage, sink, now, None, done);
+}
+
+/// [`run_until`] with the level's entity store, whose records are saved with their chunks.
+fn run_with_entities(
+    chunks: &mut ChunkManager,
+    storage: &dyn WorldStorage,
+    sink: &CollectingSink,
+    now: &mut u64,
+    entities: Option<&EntityStore>,
     mut done: impl FnMut(&ChunkManager, u64) -> bool,
 ) {
     let deadline = Instant::now() + TIMEOUT;
@@ -110,7 +125,7 @@ fn run_until(
                 storage,
                 generator: &EmptyGenerator,
                 game_time: i64::try_from(*now).unwrap(),
-                entities: None,
+                entities,
             },
         );
         std::thread::sleep(Duration::from_millis(1));
@@ -125,6 +140,9 @@ fn run_until(
                 IoCompletion::ChunkSaveFailed { key, error } => {
                     chunks.on_save_failed(key.pos, &error);
                 }
+                IoCompletion::EntitySaveFailed { key, error } => {
+                    chunks.on_entity_save_failed(key.pos, &error);
+                }
                 _ => {}
             }
         }
@@ -133,6 +151,11 @@ fn run_until(
 
 /// Opens the world at `dir` with one storage thread, creating it the first time.
 fn open(dir: &Path) -> plank_anvil::OpenedWorld {
+    open_with(dir, None)
+}
+
+/// [`open`] with injected storage failures.
+fn open_with(dir: &Path, fault_hook: Option<Arc<dyn FaultHook>>) -> plank_anvil::OpenedWorld {
     let mut options = AnvilOptions::new(
         dir.to_path_buf(),
         "world".into(),
@@ -147,6 +170,7 @@ fn open(dir: &Path) -> plank_anvil::OpenedWorld {
         },
     );
     options.io_threads = 1;
+    options.fault_hook = fault_hook;
     plank_anvil::open_world(options).unwrap()
 }
 
@@ -270,6 +294,11 @@ const STAND: u128 = 0x0000_0001_0000_0002_0000_0003_0000_0004;
 
 /// The entity record of that chunk: one armor stand.
 fn stored_stand(pos: ChunkPos) -> Compound {
+    stored_stand_named(pos, 4)
+}
+
+/// An entity record with one armor stand whose UUID ends in `last`.
+fn stored_stand_named(pos: ChunkPos, last: i32) -> Compound {
     let at = [
         f64::from(pos.x * 16) + 3.5,
         -60.0,
@@ -277,7 +306,7 @@ fn stored_stand(pos: ChunkPos) -> Compound {
     ];
     let stand = Compound::new()
         .with("id", "minecraft:armor_stand")
-        .with("UUID", Tag::IntArray(vec![1, 2, 3, 4]))
+        .with("UUID", Tag::IntArray(vec![1, 2, 3, last]))
         .with("Pos", Tag::List(at.into_iter().map(Tag::Double).collect()));
     Compound::new()
         .with("DataVersion", 5023i32)
@@ -363,4 +392,267 @@ fn the_stand_is_stored_once(damage: impl FnOnce(&mut Compound)) {
         (1, vec![0, 0], true),
         "(stands in the files, stands in the game in each session, record unchanged)"
     );
+}
+
+/// Why the saves of the chunk fail.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Failure {
+    TooLarge,
+    /// Two header entries share the chunk's sectors, so the slot is read and never written.
+    ProtectedSlot,
+    Io,
+}
+
+/// Fails the saves of one chunk while armed and counts the tries that reach the region.
+#[derive(Debug)]
+struct FailingSaves {
+    chunk: ChunkPos,
+    action: FaultAction,
+    armed: AtomicBool,
+    tries: AtomicUsize,
+}
+
+impl FaultHook for FailingSaves {
+    fn before(&self, point: FaultPoint) -> FaultAction {
+        if point != FaultPoint::ChunkSave(plank_ports::ChunkKey::overworld(self.chunk)) {
+            return FaultAction::Proceed;
+        }
+        self.tries.fetch_add(1, Ordering::SeqCst);
+        if self.armed.load(Ordering::SeqCst) {
+            self.action
+        } else {
+            FaultAction::Proceed
+        }
+    }
+}
+
+/// How the chunk leaves the game after its save failed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Leaves {
+    Unloads,
+    Stops,
+}
+
+/// What is left after a failed chunk save: the stands in the record of the chunk and of the next
+/// one, the stands in the game after a restart, whether the last edit of the chunk is stored,
+/// and how many saves of the chunk reached its region.
+#[derive(Debug, PartialEq, Eq)]
+struct Outcome {
+    in_chunk: Vec<i32>,
+    in_next: Vec<i32>,
+    in_game: Vec<i32>,
+    edit_stored: bool,
+    tries: usize,
+}
+
+const CHUNK: ChunkPos = ChunkPos::new(0, 0);
+const NEXT: ChunkPos = ChunkPos::new(1, 0);
+
+/// Stores [`CHUNK`] with stand 4 and the entity record of [`NEXT`] with stand 5. A `protected`
+/// slot shares its sectors with another header entry.
+fn plant_two_stands(dir: &Path, protected: bool) {
+    let region = WorldPaths::new(dir).region_dir(LevelId::OVERWORLD);
+    let entities = region.parent().unwrap().join("entities");
+    let mut root = upgraded_chunk(CHUNK);
+    root.remove("below_zero_retrogen");
+    root.insert("Status", "minecraft:full");
+    for (folder, at, root) in [
+        (&region, CHUNK, root),
+        (&entities, CHUNK, stored_stand_named(CHUNK, 4)),
+        (&entities, NEXT, stored_stand_named(NEXT, 5)),
+    ] {
+        std::fs::create_dir_all(folder).unwrap();
+        inspect::write_raw_chunk_nbt(folder, at, RegionCompression::Zlib, &root).unwrap();
+    }
+    if protected {
+        // The unused last entry of the header points at the sectors of chunk (0, 0).
+        let file = region.join("r.0.0.mca");
+        let mut bytes = std::fs::read(&file).unwrap();
+        bytes.copy_within(0..4, 1023 * 4);
+        std::fs::write(&file, bytes).unwrap();
+    }
+}
+
+/// Reads the two entity records, then starts the world again and looks at the game.
+fn what_is_left(dir: &Path, tries: usize) -> Outcome {
+    let region = WorldPaths::new(dir).region_dir(LevelId::OVERWORLD);
+    let entities = region.parent().unwrap().join("entities");
+    let stands = |at: ChunkPos| -> Vec<i32> {
+        inspect::read_chunk_nbt(&entities, at)
+            .unwrap()
+            .iter()
+            .flat_map(|root| root.list("Entities").unwrap_or_default().iter())
+            .map(
+                |entity| match entity.as_compound().and_then(|entity| entity.get("UUID")) {
+                    Some(Tag::IntArray(uuid)) => uuid[3],
+                    other => panic!("the stand has a UUID: {other:?}"),
+                },
+            )
+            .collect()
+    };
+    let (in_chunk, in_next) = (stands(CHUNK), stands(NEXT));
+
+    let sink = CollectingSink::new();
+    let storage = open(dir).start(Arc::clone(&sink) as Arc<dyn IoCompletionSink>);
+    let mut chunks = manager();
+    let mut now = 0;
+    chunks.add_player(1, CHUNK, now);
+    run_until(&mut chunks, &storage, &sink, &mut now, |chunks, _| {
+        chunks.holders.values().all(ChunkHolder::is_ready)
+    });
+    let mut in_game: Vec<i32> = chunks
+        .items
+        .take_arrivals()
+        .iter()
+        .map(|entity| i32::try_from(entity.base.uuid & 0xFFFF_FFFF).unwrap())
+        .collect();
+    in_game.sort_unstable();
+    let gold = plank_data::blocks::default_state("minecraft:gold_block").unwrap();
+    let edit_stored = chunks.get(CHUNK).unwrap().block(5, 0, 5) == gold;
+    storage.shutdown();
+    Outcome {
+        in_chunk,
+        in_next,
+        in_game,
+        edit_stored,
+        tries,
+    }
+}
+
+/// A chunk with stand 4 and its neighbour with stand 5 are loaded. The save of the chunk fails,
+/// then the two stands change places, the chunk is edited again and several autosaves pass.
+/// `heals` ends the failure before the chunk leaves the game.
+fn after_a_failed_save(failure: Failure, leaves: Leaves, heals: bool) -> Outcome {
+    let temp = tempfile::tempdir().unwrap();
+    let dir = temp.path().join("world");
+    let hook = Arc::new(FailingSaves {
+        chunk: CHUNK,
+        action: match failure {
+            Failure::TooLarge => FaultAction::TooLarge,
+            Failure::ProtectedSlot => FaultAction::Proceed,
+            Failure::Io => FaultAction::IoError,
+        },
+        armed: AtomicBool::new(true),
+        tries: AtomicUsize::new(0),
+    });
+    let opened = open_with(&dir, Some(Arc::clone(&hook) as Arc<dyn FaultHook>));
+    plant_two_stands(&dir, failure == Failure::ProtectedSlot);
+
+    let sink = CollectingSink::new();
+    let storage = opened.start(Arc::clone(&sink) as Arc<dyn IoCompletionSink>);
+    let mut chunks = manager();
+    let mut now = 0;
+    chunks.add_player(1, CHUNK, now);
+    run_until(&mut chunks, &storage, &sink, &mut now, |chunks, _| {
+        chunks.holders.values().all(ChunkHolder::is_ready)
+    });
+    let mut store = EntityStore::new();
+    for (id, mut entity) in (1..).zip(chunks.items.take_arrivals()) {
+        entity.base.id = id;
+        store.add(entity);
+    }
+    chunks.items.refresh_records(&store);
+    let edit = |chunks: &mut ChunkManager, block: &str| {
+        let state = plank_data::blocks::default_state(block).unwrap();
+        let Some(HolderState::Ready { chunk, .. }) =
+            chunks.holders.get_mut(&CHUNK).map(|h| &mut h.state)
+        else {
+            panic!("the chunk is ready");
+        };
+        chunk.set_block(5, 0, 5, state);
+    };
+    let autosaves = |chunks: &mut ChunkManager, store: &EntityStore, now: &mut u64| {
+        let until = *now + 50;
+        run_with_entities(chunks, &storage, &sink, now, Some(store), |_, now| {
+            now >= until
+        });
+    };
+    edit(&mut chunks, "minecraft:stone");
+    autosaves(&mut chunks, &store, &mut now);
+
+    let ids: Vec<i32> = store.iter().map(Entity::id).collect();
+    assert_eq!(ids.len(), 2, "both stands are in the game");
+    for id in ids {
+        let base = &mut store.get_mut(id).unwrap().base;
+        let from_chunk = base.pos.x < 16.0;
+        base.pos.x += if from_chunk { 16.0 } else { -16.0 };
+    }
+    chunks.items.refresh_records(&store);
+    edit(&mut chunks, "minecraft:gold_block");
+    autosaves(&mut chunks, &store, &mut now);
+
+    hook.armed.store(!heals, Ordering::SeqCst);
+    if leaves == Leaves::Unloads {
+        chunks.remove_player(1, now);
+        run_with_entities(
+            &mut chunks,
+            &storage,
+            &sink,
+            &mut now,
+            Some(&store),
+            |chunks, _| chunks.loaded_count() == 0,
+        );
+        store = EntityStore::new();
+        chunks.items.refresh_records(&store);
+    }
+    chunks.save_all(&ChunkCtx {
+        storage: &storage,
+        generator: &EmptyGenerator,
+        game_time: i64::try_from(now).unwrap(),
+        entities: Some(&store),
+    });
+    storage.shutdown();
+    let tries = hook.tries.load(Ordering::SeqCst);
+
+    what_is_left(&dir, tries)
+}
+
+/// Every stand is stored once, where it stands.
+fn stands_right(edit_stored: bool, tries: usize) -> Outcome {
+    Outcome {
+        in_chunk: vec![5],
+        in_next: vec![4],
+        in_game: vec![4, 5],
+        edit_stored,
+        tries,
+    }
+}
+
+/// The chunk is tried once more when it leaves the game, not at every autosave.
+#[test]
+fn entities_of_a_chunk_that_stays_too_large_are_stored_once() {
+    for leaves in [Leaves::Unloads, Leaves::Stops] {
+        let outcome = after_a_failed_save(Failure::TooLarge, leaves, false);
+        assert_eq!(outcome, stands_right(false, 2), "{leaves:?}");
+    }
+}
+
+/// The last try stores a chunk that shrank again.
+#[test]
+fn a_chunk_that_is_no_longer_too_large_is_stored_when_it_leaves() {
+    for leaves in [Leaves::Unloads, Leaves::Stops] {
+        let outcome = after_a_failed_save(Failure::TooLarge, leaves, true);
+        assert_eq!(outcome, stands_right(true, 2), "{leaves:?}");
+    }
+}
+
+/// A protected slot is never tried again.
+#[test]
+fn entities_of_a_chunk_whose_slot_is_protected_are_stored_once() {
+    for leaves in [Leaves::Unloads, Leaves::Stops] {
+        let outcome = after_a_failed_save(Failure::ProtectedSlot, leaves, false);
+        assert_eq!(outcome, stands_right(false, 1), "{leaves:?}");
+    }
+}
+
+/// An I/O error does not stop the saves: the chunk and its entities are stored once the disk
+/// works again.
+#[test]
+fn entities_of_a_chunk_whose_disk_failed_are_stored_once() {
+    for leaves in [Leaves::Unloads, Leaves::Stops] {
+        let mut outcome = after_a_failed_save(Failure::Io, leaves, true);
+        assert!(outcome.tries > 2, "every autosave tries again");
+        outcome.tries = 0;
+        assert_eq!(outcome, stands_right(true, 0), "{leaves:?}");
+    }
 }

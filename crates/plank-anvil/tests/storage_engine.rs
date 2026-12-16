@@ -824,6 +824,53 @@ fn unencodable_saves_are_reported_and_not_retried() {
     assert_eq!(report.chunks_written, 0);
 }
 
+/// The lines this process logs, on every thread.
+fn process_log() -> Arc<Mutex<Vec<u8>>> {
+    #[derive(Clone)]
+    struct Lines(Arc<Mutex<Vec<u8>>>);
+    impl std::io::Write for Lines {
+        fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+            self.0.lock().unwrap().extend_from_slice(bytes);
+            Ok(bytes.len())
+        }
+
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+    let lines = Lines(Arc::default());
+    let writer = lines.clone();
+    let subscriber = tracing_subscriber::fmt()
+        .with_ansi(false)
+        .with_writer(move || writer.clone())
+        .finish();
+    tracing::subscriber::set_global_default(subscriber).unwrap();
+    lines.0
+}
+
+/// A chunk that stays too large is reported at its first failure only.
+#[test]
+fn a_chunk_that_stays_too_large_is_logged_once() {
+    let log = process_log();
+    let engine = Engine::new(1);
+    let a = key(77, 78);
+    engine
+        .hook
+        .always(FaultPoint::ChunkSave(a), FaultAction::TooLarge);
+    for marker in 1..=3 {
+        engine
+            .storage
+            .save_chunk(a, save(a, marker, SaveIntent::Update));
+        assert_eq!(engine.sink.save_failed(a).kind, StorageErrorKind::TooLarge);
+    }
+    let text = String::from_utf8(log.lock().unwrap().clone()).unwrap();
+    let lines = text
+        .lines()
+        .filter(|line| line.contains("Chunk [77, 78] cannot be saved"))
+        .count();
+    assert_eq!(lines, 1, "{text}");
+}
+
 /// One byte more than a stored string can hold, in 3-byte characters.
 fn too_long_text() -> String {
     format!("{}x", "\u{20AC}".repeat(21_845))

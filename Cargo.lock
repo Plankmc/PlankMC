@@ -956,6 +956,7 @@ dependencies = [
  "tempfile",
  "thiserror",
  "tracing",
+ "tracing-subscriber",
  "uuid",
  "xxhash-rust",
 ]

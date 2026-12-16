@@ -166,6 +166,8 @@ pub(crate) struct ChunkWorker {
     /// either.
     pending_upgrade: HashSet<ChunkKey>,
     not_full: HashSet<ChunkKey>,
+    /// Chunks whose record was too large to store: logged once each.
+    too_large: HashSet<ChunkKey>,
     replace_granted: HashSet<ChunkKey>,
     /// Regions whose open failure was already logged (the chunk messages still follow).
     unreadable_regions: HashSet<PathBuf>,
@@ -202,6 +204,7 @@ impl ChunkWorker {
             refused: HashSet::new(),
             pending_upgrade: HashSet::new(),
             not_full: HashSet::new(),
+            too_large: HashSet::new(),
             replace_granted: HashSet::new(),
             unreadable_regions: HashSet::new(),
             barriers: Vec::new(),
@@ -1232,7 +1235,20 @@ impl ChunkWorker {
                 Ok(Written::Stored)
             }
             Err(e @ RegionError::TooLarge { .. }) => {
-                Err(unencodable(pos, &e.to_string(), StorageErrorKind::TooLarge))
+                let reason = e.to_string();
+                if self.too_large.insert(key) {
+                    error!(
+                        "Chunk [{}, {}] cannot be saved ({reason}); the previous copy on disk is \
+                         kept. It is tried once more when it unloads or the server stops",
+                        pos.x, pos.z
+                    );
+                } else {
+                    debug!("Chunk [{}, {}] is still too large: {reason}", pos.x, pos.z);
+                }
+                Err(StorageError::new(
+                    StorageErrorKind::TooLarge,
+                    format!("chunk [{}, {}] cannot be saved: {reason}", pos.x, pos.z),
+                ))
             }
             Err(RegionError::ProtectedSlot { .. }) => Err(refused(
                 pos,

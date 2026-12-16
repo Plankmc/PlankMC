@@ -78,7 +78,10 @@ pub(crate) enum VolatileReason {
     NotReproducible,
     /// Storage refused a save (the slot is protected or was found unreadable).
     SaveRefused,
-    /// A save failed permanently (too large or not encodable); retrying cannot help.
+    /// A save was too large for the region file. It is tried once more when the chunk leaves
+    /// the game, if it changed since.
+    SaveTooLarge,
+    /// A save could not be encoded; retrying cannot help.
     SaveFailed,
 }
 
@@ -238,6 +241,25 @@ impl ChunkHolder {
             self.state,
             HolderState::Ready {
                 persistence: Persistence::Persistent,
+                ..
+            }
+        )
+    }
+
+    /// Whether the entities in the chunk are saved: those of a persistent chunk and of one whose
+    /// own save failed. The latter is the stored chunk with newer edits, so its entities are in
+    /// the right place; left out, one that walked away would be stored twice and one that came
+    /// would be lost.
+    pub fn saves_entities(&self) -> bool {
+        matches!(
+            self.state,
+            HolderState::Ready {
+                persistence: Persistence::Persistent
+                    | Persistence::Volatile(
+                        VolatileReason::SaveRefused
+                            | VolatileReason::SaveTooLarge
+                            | VolatileReason::SaveFailed
+                    ),
                 ..
             }
         )

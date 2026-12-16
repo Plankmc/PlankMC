@@ -37,7 +37,13 @@ data it did not parse.
 1. **The application** marks such chunks `Volatile`. A `Volatile` chunk is served (generated in
    memory for a flat world, empty otherwise) and never handed to `save_chunk`. Reasons:
    `Refused` (including a chunk whose upgrade is not finished, below), `Corrupt` (including unreadable), `NotReproducible` (no generator can rebuild the
-   world's terrain), `SaveRefused`, `SaveFailed`.
+   world's terrain), `SaveRefused`, `SaveTooLarge`, `SaveFailed`.
+
+   The last three are not terrain shown in place of a stored chunk: they are the stored chunk with
+   newer edits whose own save failed. Its entities are still saved, in their own record, so one
+   that walks out is not stored twice and one that walks in is not lost. The price: after a
+   restart the older blocks are back around them. A chunk that was too large is tried once more
+   when it unloads or the server stops, if it changed since; a refused one never is.
 2. **The adapter** keeps its own refusal sets per worker (`refused`, `not_full`,
    `replace_granted`) and honours `SaveIntent`, so even an application bug cannot overwrite a
    refused, corrupt or proto slot:
