@@ -1223,6 +1223,8 @@ fn in_range_sections(root: &Compound, dimension_id: &str) -> (Compound, usize) {
 struct DecodedChunk {
     /// Whether a region record (terrain) exists at this position.
     has_region: bool,
+    /// The stored generation status.
+    status: String,
     /// The root `DataVersion`.
     data_version: Option<i32>,
     /// The whole chunk record (top-level keys minus the allowed ones).
@@ -1305,6 +1307,7 @@ fn decode_world(
             }
             let mut chunk = DecodedChunk {
                 has_region: true,
+                status: stored_status(&root),
                 data_version: root.int("DataVersion"),
                 record: canonical_record(
                     &plank_nbt::Tag::Compound(normalized_record(&root, allowed)),
@@ -1529,15 +1532,19 @@ fn compare_worlds(name: &str, before: &Path, after: &Path, allowed: &AllowedDiff
             };
             // A chunk the oracle never loaded keeps its stored 26.3 form: its content is
             // still compared below, but its record cannot be (the oracle did not fix it).
-            if allowed.records && chunk.data_version == Some(5136) {
+            // A proto chunk's status is generation progress, which differs between two runs
+            // even when both load it; its blocks are compared below and the upgrade's own
+            // status changes are asserted on Plank's copy directly.
+            let both_full = chunk.status == "minecraft:full" && other.status == "minecraft:full";
+            if allowed.records && chunk.data_version == Some(5136) && both_full {
                 assert_eq!(
                     chunk.record, other.record,
                     "{name} ({dimension}): chunk record of {pos:?}"
                 );
             } else if allowed.records {
                 println!(
-                    "{name} ({dimension}): {pos:?} was not rewritten by the oracle (DataVersion {:?})",
-                    chunk.data_version
+                    "{name} ({dimension}): {pos:?} is not compared as a record (DataVersion {:?}, status {:?} vs {:?})",
+                    chunk.data_version, chunk.status, other.status
                 );
             }
             assert_eq!(
