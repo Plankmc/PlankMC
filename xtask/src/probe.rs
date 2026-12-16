@@ -318,7 +318,16 @@ fn run_java_uncached(
             .arg("-v")
             .arg(util::docker_volume(probe_dir, "/out", false))
             // The server logs to `logs/` under the working directory.
-            .args(["-w", "/out", JDK_IMAGE, "java", "-cp"])
+            .args([
+                "-w",
+                "/out",
+                JDK_IMAGE,
+                "java",
+                "-Xmx3G",
+                "--add-opens",
+                "java.base/java.lang=ALL-UNNAMED",
+                "-cp",
+            ])
             .arg(classpath.join(":"))
             .arg(format!("/probe/{file_name}"))
             .arg(format!("/out/{output}")),

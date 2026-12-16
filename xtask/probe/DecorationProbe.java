@@ -1,0 +1,36 @@
+// Runs DecorationGolden (our oracle, copied from the M12 notes) for one case and keeps only
+// its compact result lines. It is Plank's own code: it calls the game, it contains no game
+// code.
+//
+//   java -cp <server jar>:<libraries...> DecorationProbe.java <out.txt>
+//
+// The case is fixed here while the oracle is proven against the 26.3 jar; the 26.4 run uses
+// the case list in the file's CASES property.
+
+import java.nio.file.Files;
+import java.nio.file.Path;
+
+public final class DecorationProbe {
+  public static void main(final String[] args) throws Exception {
+    Files.writeString(Path.of("eula.txt"), "eula=true\n");
+    Files.writeString(
+        Path.of("server.properties"),
+        "level-seed=0\n"
+            + "generate-structures=false\n"
+            + "online-mode=false\n"
+            + "server-port=0\n"
+            + "spawn-protection=0\n"
+            + "sync-chunk-writes=false\n");
+    System.setProperty("out", args[0]);
+    String cases = System.getProperty("cases", "5,7");
+    DecorationGolden.main(cases.split(" "));
+    Path trace = Path.of(args[0]);
+    StringBuilder kept = new StringBuilder();
+    for (String line : Files.readAllLines(trace)) {
+      if (line.startsWith("C ") || line.startsWith("P ") || line.startsWith("FAIL ")) {
+        kept.append(line).append('\n');
+      }
+    }
+    Files.writeString(trace, kept.toString());
+  }
+}
