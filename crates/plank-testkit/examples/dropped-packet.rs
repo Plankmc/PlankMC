@@ -20,7 +20,7 @@ use plank_ports::{
     LoginGate, Outbound, ProxyForwarding, ServerStatus, SessionQuery, StatusProvider,
 };
 use plank_protocol::encode_packet;
-use plank_protocol::packets::configuration::FinishConfiguration;
+use plank_protocol::packets::configuration::{FinishConfiguration, SelectKnownPacksRequest};
 use plank_protocol::packets::play::Serverbound;
 use plank_protocol::packets::play::block::BlockUpdate;
 use plank_protocol::types::VarInt;
@@ -29,6 +29,8 @@ use plank_types::{BlockPos, GameProfile, TextComponent};
 
 /// A login without registries that is followed by the one packet.
 struct Control {
+    /// Offers no pack; the server goes on when the client answers.
+    known_packs: Vec<u8>,
     finish: Vec<u8>,
     packet: Vec<u8>,
     sent: AtomicBool,
@@ -86,7 +88,7 @@ impl ProxyForwarding for Control {
 impl ConfigurationSource for Control {
     fn plan(&self) -> Arc<ConfigurationPlan> {
         Arc::new(ConfigurationPlan {
-            initial: Vec::new(),
+            initial: vec![self.known_packs.clone().into()],
             known_packs: Vec::new(),
             registries: Vec::new(),
             registries_with_data: Vec::new(),
@@ -116,6 +118,7 @@ async fn main() -> Result<()> {
         .context("no block is new in 26.4")?;
     let state = plank_data::blocks::default_state(block).context("the block's state")?;
     let control = Arc::new(Control {
+        known_packs: encode_packet(&SelectKnownPacksRequest { packs: Vec::new() })?,
         finish: encode_packet(&FinishConfiguration)?,
         packet: encode_packet(&BlockUpdate {
             pos: BlockPos::new(0, 0, 0),
