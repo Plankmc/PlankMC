@@ -920,8 +920,46 @@ impl AllowedDifferences {
     };
 }
 
+/// Chunk keys that two server runs necessarily change: ticks, light and save times.
+/// Everything else in a chunk record is compared exactly.
+const RUNTIME_CHUNK_DIFFERENCES: &[(&str, &str)] = &[
+    (
+        "LastUpdate",
+        "the wall-clock time of each oracle run's save",
+    ),
+    (
+        "InhabitedTime",
+        "the chunk accumulates inhabited time while each server runs",
+    ),
+    (
+        "Heightmaps",
+        "they are recomputed from the blocks, which are compared position by position",
+    ),
+    (
+        "block_ticks",
+        "pending ticks fire at different times in two runs; the source comparison checks that the upgrade keeps them",
+    ),
+    (
+        "fluid_ticks",
+        "pending ticks fire at different times in two runs; the source comparison checks that the upgrade keeps them and renames the fluid",
+    ),
+    (
+        "sections",
+        "the light arrays are recomputed while each server runs; the block states are compared decoded",
+    ),
+    (
+        "isLightOn",
+        "trusted light is recomputed while each server runs",
+    ),
+    (
+        "starlight.light_version",
+        "Plank writes its light version key when it saves",
+    ),
+];
+
 /// A world opened and saved again by the same server version: only what ticking changes.
 const OPEN_ALLOWED: AllowedDifferences = AllowedDifferences {
+    chunk: RUNTIME_CHUNK_DIFFERENCES,
     entity: &[
         (
             "Motion",
@@ -965,36 +1003,7 @@ const CONTENT_ALLOWED: AllowedDifferences = AllowedDifferences {
 /// added here, with the reason.
 const UPGRADE_ALLOWED: AllowedDifferences = AllowedDifferences {
     allow_missing: true,
-    chunk: &[
-        (
-            "LastUpdate",
-            "the wall-clock time of each oracle run's save",
-        ),
-        (
-            "InhabitedTime",
-            "the chunk accumulates inhabited time while each server runs",
-        ),
-        (
-            "Heightmaps",
-            "they are recomputed from the blocks, which are compared position by position",
-        ),
-        (
-            "block_ticks",
-            "pending ticks fire at different times in two runs; the source comparison checks that the upgrade keeps them",
-        ),
-        (
-            "fluid_ticks",
-            "pending ticks fire at different times in two runs; the source comparison checks that the upgrade keeps them and renames the fluid",
-        ),
-        (
-            "sections",
-            "the light arrays are recomputed while each server runs; the block states are compared decoded",
-        ),
-        (
-            "isLightOn",
-            "trusted light is recomputed while each server runs",
-        ),
-    ],
+    chunk: RUNTIME_CHUNK_DIFFERENCES,
     saved_data_skips: &[
         (
             "world_clocks.dat",
