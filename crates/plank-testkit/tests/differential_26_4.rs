@@ -3277,6 +3277,7 @@ fn patch_edge_cases(world: &Path) -> Vec<&'static str> {
                             Compound::new().with("slot", "head"),
                         ),
                     )
+                    .with("UUID", Tag::IntArray(vec![11, 12, 13, 14]))
                     .with(
                         "Pos",
                         Tag::List(vec![
@@ -3297,6 +3298,7 @@ fn patch_edge_cases(world: &Path) -> Vec<&'static str> {
                             Compound::new().with("consume_seconds", 1.0f32),
                         ),
                     )
+                    .with("UUID", Tag::IntArray(vec![21, 22, 23, 24]))
                     .with(
                         "Pos",
                         Tag::List(vec![
