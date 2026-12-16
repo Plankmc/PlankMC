@@ -315,3 +315,30 @@ fn noise_volume_interpolation_matches_the_official_server() {
         entities: &[],
     });
 }
+
+#[test]
+fn ice_caves_26_4_matches_the_official_server() {
+    use plank_data::GameVersion;
+    use plank_data::game_data;
+
+    game_data::with_version(GameVersion::V26_4, || {
+        plank_mojang::testing::install_templates().expect("official server jar");
+        // DecorationGolden (xtask/probe/DecorationProbe.java) against the official 26.4 jar.
+        check(&Expected {
+            seed: 1_234_567_890,
+            chunk: (-80, 6),
+            blocks: -6_509_492_724_277_854_267,
+            heights: [
+                -1_491_626_644_044_398_655,
+                1_736_448_955_775_528_929,
+                7_770_809_183_354_573_202,
+                609_792_783_063_133_658,
+                1_736_448_955_775_528_929,
+                3_919_700_103_079_385_134,
+            ],
+            post: (528, 2_562_865_182_662_155_736),
+            ticks: (0, 110),
+            entities: &[],
+        });
+    });
+}
