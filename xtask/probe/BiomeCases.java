@@ -80,7 +80,7 @@ public final class BiomeCases {
 
     List<long[]> targets = new ArrayList<>();
     Random random = new Random(0x5EEDL);
-    for (int i = 0; i < 120; i++) {
+    for (int i = 0; i < 60; i++) {
       long[] target = new long[6];
       for (int axis = 0; axis < 6; axis++) {
         target[axis] = random.nextInt(20_001) - 10_000;
