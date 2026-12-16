@@ -2711,6 +2711,26 @@ explain the gap between the two (SMT sharing of the four server CPUs, code layou
 per-lane hash cost under the real octave mix) before adding more lanes. The work stays on
 `wip/perf/simd`, not on this branch.
 
+#### Follow-up (2026-12-16): why the kernel won alone and lost in the server
+
+Bulk cells only, three fresh VMs, one run per variant and block, process CPU per chunk,
+median [min-max] against the base build. "Not taken" is the candidate binary with only its
+two dispatch conditions patched, so the AVX2 kernel is present but never runs:
+
+| Cell | Kernel not taken / base | Kernel taken / base | A/A band |
+|---|---:|---:|---:|
+| bulk r32, 1 worker | 1.029 [1.027-1.029] | 1.010 [1.009-1.010] | 0.53 % |
+| bulk r32, 4 workers | 1.035 [1.032-1.041] | 1.007 [1.005-1.010] | 0.47 % |
+
+The build that carries the kernel makes the scalar path about 3 % slower, and running the
+kernel wins back only part of that. In that build the scalar corner loop is no longer
+inlined into its volume wrappers; how much of the loss is inlining and how much is code
+layout was not separated. The view cells were not tested this way. The volume wrappers the
+kernel can reach are 3.8-6.8 % of server CPU, not the 23-28 % of the whole
+`NoiseGenerator::fill`, and 95.3 % of the sampled points come from one shape, 5x49x5 at
+steps 4/8/4. Noise SIMD is closed on this evidence. For any later kernel, the reference is
+the scalar path of the base build, never the scalar compiled next to the kernel.
+
 ## 2026-12-15 - Tick A/B: shared compressed frames (dropped), player facts (kept)
 
 Two candidates from the tick and network profile above, each measured against the same
