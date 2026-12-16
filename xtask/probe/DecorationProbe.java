@@ -27,9 +27,14 @@ public final class DecorationProbe {
     DecorationGolden.main(cases.split(" "));
     Path trace = Path.of(args[0]);
     StringBuilder kept = new StringBuilder();
+    int frames = 0;
     for (String line : Files.readAllLines(trace)) {
       if (line.startsWith("C ") || line.startsWith("P ") || line.startsWith("FAIL ")) {
         kept.append(line).append('\n');
+        frames = line.startsWith("FAIL ") ? 12 : 0;
+      } else if (frames > 0 && line.startsWith("\tat ")) {
+        kept.append(line).append('\n');
+        frames--;
       }
     }
     Files.writeString(trace, kept.toString());
