@@ -3285,3 +3285,74 @@ to ore placement and re-reading a section after each write raised the hit rate t
 (the ore scan writes a block at most tested positions, so each write had dropped the
 section), but its branch measured no faster either: the plain chunk lookup is cheaper than
 a cached read plus the per-write invalidate/refresh.
+
+## 2026-12-16 - Tick A/B: entity obstacle boxes on demand
+
+Code under test: `perf/boxes` from `integ/perf` at `e6990fd8`, release build, every setting
+at its default. Kept commits `aca49fa8` and `4f1c6f82`. Machine: a 6-vCPU Linux cloud VM,
+the server pinned to a 4-logical-CPU budget and the bench client to the remaining core.
+
+Where it went: the 2026-12-15 tick and network profile ranked level inputs second for
+`mobs-2200` (15.6 % of the window, `building_entity_boxes` 14.2 % inclusive): every
+`level_blocks()` view filtered and boxed all loaded entities, and the move packet path
+builds three views per accepted move (food exhaustion, fluid state, fall damage) that never
+ask an obstacle question. The player-facts half was fixed earlier (`c225708f`); this is the
+rest.
+
+### What changed
+
+| Commit | Change |
+|---|---|
+| `aca49fa8` | `building_entity_boxes` walks the store's record map directly (`EntityStore::values`) instead of the id `BTreeSet` plus one hash lookup per id. The box order is no longer the id order; only `obstructing` reads the list and it is an `any` over the boxes, so the order is not observable. |
+| `4f1c6f82` | `LevelBlocks` keeps only the players' boxes and builds the store's entity boxes on the first `obstructing` call (`with_building_entities`). `context()` pins that snapshot before handing out a mutable world, so the boxes are exactly the construction-time snapshot the eager list was, even if a rule adds, removes or moves an entity through the same view. |
+
+### Exactness
+
+- The old eager list stays as the test oracle (`eager_obstacles`): a randomized test
+  (`lazy_building_entity_boxes_match_the_eager_snapshot`) compares `obstructing` over 40
+  rounds of random adds of building (primed TNT) and non-building (experience orb) records,
+  removals, short moves and teleports, with 200 random boxes per round. It also mutates the
+  store through the view's own `context()` and checks the answers stay the construction
+  snapshot (the pin).
+- `values_are_the_same_records_as_iter` checks the unordered walk yields the same record set
+  as the id-ordered one.
+- The whole workspace suite passes and no golden was regenerated.
+
+### Tick A/B
+
+The tick kit's protocol: three matched blocks on separate fresh 6-vCPU VMs, the server on a
+4-logical-CPU budget and the bench client on its own core, baseline, duplicate baseline
+(the same binary rerun) and candidate in a per-block rotated order. `mobs-2200` (canonical
+fixture, 120 s warm-up, 36 windows) and the 50-bot exploration (explore plan on that
+fixture's terrain, warm-up 0, 12 windows). Ratios are paired inside a block, median
+[min-max] over the blocks; the noise band is the largest `|duplicate / baseline - 1|`.
+
+| Workload | Metric | Candidate / baseline | Duplicate / baseline (A/A) | Noise band |
+|---|---|---:|---:|---:|
+| mobs | CPU ms/tick | 0.886 [0.884-0.890] | 1.001 [0.985-1.002] | 1.5 % |
+| mobs | MSPT mean | 0.919 [0.915-0.922] | 1.001 [0.980-1.003] | 2.0 % |
+| mobs | MSPT p95 | 0.919 [0.912-0.938] | 1.009 [0.986-1.011] | 1.4 % |
+| mobs | MSPT p99 | 0.928 [0.925-0.945] | 1.029 [1.015-1.038] | 3.8 % |
+| mobs | KiB/s per bot | 0.992 [0.989-1.005] | 1.005 [0.996-1.007] | 0.7 % |
+| mobs | Peak RSS | 0.999 [0.995-1.005] | 1.000 [0.997-1.005] | 0.5 % |
+| explore | CPU ms/tick | 0.990 [0.981-0.998] | 1.008 [0.995-1.008] | 0.8 % |
+| explore | MSPT mean | 0.981 [0.971-0.982] | 0.994 [0.992-1.006] | 0.8 % |
+| explore | MSPT p95 | 0.986 [0.969-0.989] | 1.001 [0.998-1.002] | 0.2 % |
+| explore | MSPT p99 | 1.013 [0.993-1.016] | 0.984 [0.978-1.003] | 2.2 % |
+| explore | KiB/s per bot | 1.001 [0.998-1.003] | 1.001 [0.999-1.003] | 0.3 % |
+| explore | Peak RSS | 0.998 [0.997-1.001] | 1.000 [1.000-1.001] | 0.1 % |
+
+### Decision
+
+Kept both. In `mobs-2200` CPU per tick falls 11.4 % (band 1.5 %) in every block, and MSPT
+mean and p95 fall 8.1 % (bands 2.0 and 1.4 %), with peak RSS, KiB/s and the chunk count flat.
+In the 50-bot exploration CPU per tick reads 0.990 [0.981-0.998] against a 0.8 % band: the
+same direction in every block and just past the band, MSPT mean and p95 are 1.9 % and 1.4 %
+lower against 0.8 % and 0.2 % bands, and p99 (1.013) stays inside its 2.2 % band. Nothing
+regressed beyond noise.
+
+The store's per-candidate slot lookup was the other half of the profile's entity store row:
+the id-ordered record walk that `aca49fa8` removes is most of it, but the spatial queries
+still hash a record per candidate that passes their chunk filter. Filing the box or the slot
+in the index entry would remove that too, but the filed box would have to be invalidated on
+every move and pose change, and it was left out.
