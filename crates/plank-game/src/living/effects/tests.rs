@@ -800,7 +800,7 @@ fn immunities_by_tag_and_class_in_every_add_path() {
         assert!(!takes(kind, "poison") && takes(kind, "wither"), "{kind}");
     }
     // The wither takes nothing through `addEffect`, but only wither is refused by
-    // `canBeAffected`, which `forceAddEffect` asks.
+    // `canBeAffected`.
     for effect in ["speed", "poison", "wither"] {
         assert!(!takes("minecraft:wither", effect), "{effect}");
     }
@@ -812,28 +812,6 @@ fn immunities_by_tag_and_class_in_every_add_path() {
             assert!(takes(kind, effect), "{kind} {effect}");
         }
     }
-}
-
-#[test]
-fn force_add_effect_asks_can_be_affected_only() {
-    let force = |kind: &'static str, effect: &str| {
-        let (mut state, mut ctx) = (LivingState::new_player(), Ctx::of(kind));
-        force_add_effect(&mut state, &mut ctx, instance(effect, 600, 0))
-            && state.effects.has(id(effect))
-    };
-    assert!(!force("minecraft:zombie", "poison") && force("minecraft:zombie", "speed"));
-    assert!(!force("minecraft:wither", "wither"));
-    assert!(force("minecraft:wither", "speed"));
-    // It replaces what is there, with no merge.
-    let (mut state, mut ctx) = (LivingState::new_player(), Ctx::of("minecraft:cow"));
-    add_effect(&mut state, &mut ctx, instance("speed", 600, 2));
-    assert!(force_add_effect(
-        &mut state,
-        &mut ctx,
-        instance("speed", 100, 0)
-    ));
-    let kept = state.effects.active.get(&id("speed")).unwrap();
-    assert_eq!((kept.duration, kept.amplifier), (100, 0));
 }
 
 #[test]

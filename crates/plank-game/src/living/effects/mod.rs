@@ -232,21 +232,6 @@ impl Effects {
         changed
     }
 
-    /// The map part of `forceAddEffect`: the instance replaces any other of its effect.
-    fn force_put(&mut self, instance: MobEffectInstance) {
-        let effect = instance.effect;
-        if self.active.insert(effect, instance).is_some() {
-            self.notices.push(Notice::Updated {
-                effect,
-                forced: true,
-            });
-        } else {
-            self.order.retain(|&id| id != effect);
-            self.order.push(effect);
-            self.notices.push(Notice::Added(effect));
-        }
-    }
-
     /// `removeEffect`: the removed instance (`None` while the effects tick: Paper defers it).
     /// The side effects wait for [`apply_pending`]; [`remove_effect`] runs them at once.
     pub fn remove(&mut self, effect: u32) -> Option<MobEffectInstance> {
@@ -491,8 +476,9 @@ pub fn can_be_affected(entity_type: &str, effect: u32) -> bool {
     true
 }
 
-/// Whether `addEffect` takes `effect`: `WitherBoss.addEffect` refuses everything (Paper lets a
-/// plugin through; Plank has none), the others ask [`can_be_affected`].
+/// Whether `addEffect` takes `effect`. The wither needs a rule of its own: `WitherBoss`
+/// overrides `addEffect` to refuse everything (Paper lets a plugin through; Plank has none),
+/// while its `canBeAffected` refuses only wither, and the other mobs ask [`can_be_affected`].
 fn accepts_add(entity_type: &str, effect: u32) -> bool {
     crate::entity::mob::kinds::wither::accepts_add_effect(entity_type)
         && can_be_affected(entity_type, effect)
@@ -512,22 +498,6 @@ pub fn add_effect(
     let changed = state.effects.add(instance);
     apply_pending(state, ctx);
     changed
-}
-
-/// `forceAddEffect`: puts the effect in the map whatever is there (no merge), for an entity
-/// that [`can_be_affected`] it. Unlike [`add_effect`] it does not refuse everything on the
-/// wither, only wither.
-pub fn force_add_effect(
-    state: &mut LivingState,
-    ctx: &mut dyn LivingCtx,
-    instance: MobEffectInstance,
-) -> bool {
-    if !can_be_affected(ctx.entity_type(), instance.effect) {
-        return false;
-    }
-    state.effects.force_put(instance);
-    apply_pending(state, ctx);
-    true
 }
 
 /// `removeEffect` with its side effects: `true` when the effect was there (or the removal
