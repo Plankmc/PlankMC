@@ -165,8 +165,11 @@ points `level-name` in `server.properties` at the copy.
 
 While it runs, the copy holds a `.plank-upgrade` marker. If the process is interrupted, the
 next start refuses that copy with a clear message instead of opening it half-upgraded; delete
-the copy and let Plank copy the original again. On any doubt (an unknown or older document
-version inside the world, an unreadable record), the upgrade stops and the copy is refused.
+the copy and let Plank copy the original again. Chunk, entity and POI records older than 26.3
+are kept untouched and counted (the prompt shows the count before you accept): they stay on
+disk but are not shown in 26.4 until the Minecraft version that wrote them upgrades them. An
+unreadable record, or a `level.dat`, player or saved-data document at another version, stops
+the upgrade and the copy is refused.
 
 Keep a backup of the original world: the guard never touches it, but a disk failure or a
 mistake outside Plank can still lose it, and the copy is the only upgraded result.

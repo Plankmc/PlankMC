@@ -109,6 +109,93 @@ pub struct UpgradeReport {
     pub missing_version_records: usize,
 }
 
+/// What an upgrade would find in the world's region records, before it asks.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub struct Survey {
+    /// Records already at a version the upgrade reads or leaves (26.4, or 5016-5023).
+    pub upgradable_records: usize,
+    /// Records older than 26.3: kept untouched, not shown in 26.4 until upgraded.
+    pub older_records: usize,
+    /// Records with no `DataVersion`: kept untouched, damage rather than age.
+    pub missing_version_records: usize,
+}
+
+impl Survey {
+    /// Whether every record can be upgraded or is already 26.4.
+    pub fn is_clean(&self) -> bool {
+        self.older_records == 0 && self.missing_version_records == 0
+    }
+}
+
+/// Counts the region records of every dimension by data version, without writing anything.
+///
+/// It reads every record (the same cost as the upgrade itself), because the operator must
+/// know before accepting the copy how many records will stay behind.
+pub fn survey_world(world: &Path) -> Result<Survey, UpgradeError> {
+    let mut survey = Survey::default();
+    for dimension in dimensions(world) {
+        for folder in ["region", "entities", "poi"] {
+            survey_region_dir(&dimension.join(folder), &mut survey)?;
+        }
+    }
+    Ok(survey)
+}
+
+/// [`survey_world`] over the region files of one folder.
+fn survey_region_dir(dir: &Path, survey: &mut Survey) -> Result<(), UpgradeError> {
+    let entries = match fs::read_dir(dir) {
+        Ok(entries) => entries,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(()),
+        Err(source) => {
+            return Err(UpgradeError::Io {
+                path: dir.to_path_buf(),
+                source,
+            });
+        }
+    };
+    let mut files: Vec<PathBuf> = entries
+        .flatten()
+        .map(|entry| entry.path())
+        .filter(|path| path.extension().is_some_and(|ext| ext == "mca"))
+        .collect();
+    files.sort();
+    for file in files {
+        let Some(mut region) = RegionFile::open(&file, OpenMode::ReadOnly)? else {
+            continue;
+        };
+        for pos in region.occupied() {
+            if region.slot_state(pos) != SlotState::Present {
+                continue;
+            }
+            let Some(record) = region.read(pos)? else {
+                continue;
+            };
+            let (bytes, error) = record.decompress_prefix(crate::region::MAX_DECOMPRESSED_BYTES);
+            if let Some(error) = error {
+                return Err(UpgradeError::Decode {
+                    file: file.clone(),
+                    reason: format!("chunk [{}, {}] does not decompress: {error}", pos.x, pos.z),
+                });
+            }
+            let root = match plank_nbt::from_file_prefix(&bytes) {
+                Ok((_, root, _)) => root,
+                Err(parse) => {
+                    return Err(UpgradeError::Decode {
+                        file: file.clone(),
+                        reason: format!("chunk [{}, {}] is not NBT: {parse}", pos.x, pos.z),
+                    });
+                }
+            };
+            match root.int("DataVersion") {
+                Some(version) if version >= OLDEST_26_3 => survey.upgradable_records += 1,
+                Some(_) => survey.older_records += 1,
+                None => survey.missing_version_records += 1,
+            }
+        }
+    }
+    Ok(())
+}
+
 /// Upgrades `world` in place from `from` to `to`. Only 26.3 -> 26.4 is supported.
 ///
 /// The caller must already be working on a copy. On error the marker stays, so the next
@@ -1093,6 +1180,9 @@ mod older_tests {
             region.sync().unwrap();
         }
         let before = fs::read(&file).unwrap();
+        let survey = survey_world(dir.path()).unwrap();
+        assert_eq!(survey.older_records, 1);
+        assert!(!survey.is_clean());
         let mut report = UpgradeReport::default();
         upgrade_region_dir(
             &region_dir,
@@ -1104,6 +1194,46 @@ mod older_tests {
         assert_eq!(report.older_records, 1);
         assert_eq!(report.chunks, 0);
         // The record is untouched (the region file is not rewritten at all).
+        assert_eq!(fs::read(&file).unwrap(), before);
+    }
+
+    #[test]
+    fn a_record_without_a_version_is_counted_apart() {
+        let dir = tempfile::tempdir().unwrap();
+        let region_dir = dir.path().join("region");
+        fs::create_dir_all(&region_dir).unwrap();
+        let file = region_dir.join("r.0.0.mca");
+        let root = Compound::new().with("Level", Compound::new().with("Status", "full"));
+        let raw = plank_nbt::to_file_bytes("", &root).unwrap();
+        let compressed = RegionCompression::Zlib.compress(&raw).unwrap();
+        {
+            let mut region = RegionFile::open(&file, OpenMode::ReadWrite)
+                .unwrap()
+                .unwrap();
+            region
+                .write(
+                    ChunkPos::new(3, -2),
+                    RegionCompression::Zlib,
+                    &compressed,
+                    7,
+                )
+                .unwrap();
+            region.sync().unwrap();
+        }
+        let before = fs::read(&file).unwrap();
+        let survey = survey_world(dir.path()).unwrap();
+        assert_eq!(survey.missing_version_records, 1);
+        assert_eq!(survey.older_records, 0);
+        let mut report = UpgradeReport::default();
+        upgrade_region_dir(
+            &region_dir,
+            RecordKind::Chunk,
+            "minecraft:overworld",
+            &mut report,
+        )
+        .unwrap();
+        assert_eq!(report.missing_version_records, 1);
+        assert_eq!(report.older_records, 0);
         assert_eq!(fs::read(&file).unwrap(), before);
     }
 }

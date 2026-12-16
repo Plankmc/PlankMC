@@ -213,12 +213,23 @@ fn guard_game_version(
         "The world \"{}\" was saved by Minecraft 26.3; this server runs 26.4",
         config.world.level_name
     );
+    // Count what stays behind before asking: the operator must know it before accepting.
+    let survey = plank_anvil::upgrade::survey_world(&config.world.dir)
+        .with_context(|| format!("counting the records of {}", config.world.dir.display()))?;
+    if !survey.is_clean() {
+        warn!(
+            "The world \"{}\" has {} chunk records older than 26.3 and {} with no \
+             DataVersion: they stay on disk but are not shown in 26.4 until the Minecraft \
+             version that wrote them upgrades them",
+            config.world.level_name, survey.older_records, survey.missing_version_records
+        );
+    }
     let (target, copy_name) = copy_target(&config.world.dir);
     let new_level_name = renamed_level_name(&config.world.level_name, &copy_name);
     let accepted = match policy(flag, config.plank.world_copy_on_incompatible) {
         WorldCopyPolicy::Yes => true,
         WorldCopyPolicy::No => false,
-        WorldCopyPolicy::Ask => match prompt.ask(&upgrade_proposal(&copy_name)) {
+        WorldCopyPolicy::Ask => match prompt.ask(&upgrade_proposal(&copy_name, &survey)) {
             PromptAnswer::Line(answer) if is_yes(&answer) => true,
             PromptAnswer::Line(_) => false,
             PromptAnswer::NoInput => return Err(upgrade_stopping(config, true)),
@@ -247,12 +258,22 @@ fn guard_game_version(
     Ok(())
 }
 
-/// The upgrade question the operator answers.
-fn upgrade_proposal(copy_name: &str) -> String {
-    format!(
+/// The upgrade question the operator answers, naming what stays behind.
+fn upgrade_proposal(copy_name: &str, survey: &plank_anvil::upgrade::Survey) -> String {
+    let mut text = format!(
         "Create a copy named {copy_name}, upgrade it from Minecraft 26.3 to 26.4 and start it? \
-         The original world is left untouched. [Y/N]"
-    )
+         The original world is left untouched."
+    );
+    if !survey.is_clean() {
+        text.push_str(&format!(
+            " {} chunk records are older than 26.3 and {} have no DataVersion: they stay on \
+             disk but are not shown in 26.4 until the Minecraft version that wrote them \
+             upgrades them.",
+            survey.older_records, survey.missing_version_records
+        ));
+    }
+    text.push_str(" [Y/N]");
+    text
 }
 
 /// The error that stops the server when an upgrade is declined.
@@ -550,5 +571,35 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         fs::create_dir_all(dir.path().join("world_v2")).unwrap();
         assert_eq!(copy_target(&dir.path().join("world_v2")).1, "world_v3");
+    }
+}
+
+#[cfg(test)]
+mod upgrade_prompt_tests {
+    use super::*;
+    use plank_anvil::upgrade::Survey;
+
+    #[test]
+    fn upgrade_proposal_names_what_stays() {
+        let clean = Survey {
+            upgradable_records: 10,
+            ..Survey::default()
+        };
+        let text = upgrade_proposal("world_v2", &clean);
+        assert!(text.contains("world_v2"), "{text}");
+        assert!(!text.contains("older than"), "{text}");
+        assert!(text.ends_with("[Y/N]"), "{text}");
+
+        let mixed = Survey {
+            upgradable_records: 10,
+            older_records: 3,
+            missing_version_records: 1,
+        };
+        let text = upgrade_proposal("world_v2", &mixed);
+        assert!(
+            text.contains("3 chunk records are older than 26.3"),
+            "{text}"
+        );
+        assert!(text.contains("1 have no DataVersion"), "{text}");
     }
 }
