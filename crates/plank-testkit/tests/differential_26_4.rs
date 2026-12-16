@@ -1307,7 +1307,7 @@ fn decode_world(
                 has_region: true,
                 data_version: root.int("DataVersion"),
                 record: canonical_record(
-                    &plank_nbt::Tag::Compound(normalized_record(root, allowed)),
+                    &plank_nbt::Tag::Compound(normalized_record(&root, allowed)),
                     allowed.chunk,
                 ),
                 ..DecodedChunk::default()
