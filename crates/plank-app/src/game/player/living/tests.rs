@@ -416,6 +416,7 @@ fn facts_taken_before_another_player_changed_stay_the_old_ones() {
 #[allow(
     clippy::cast_precision_loss,
     clippy::cast_possible_truncation,
+    clippy::too_many_lines,
     clippy::unwrap_used,
     reason = "one randomized scenario; the casts only pick random test positions"
 )]
@@ -471,11 +472,9 @@ fn player_snapshot_matches_the_stack_building_path() {
                 }
                 continue;
             }
-            if !present {
-                if let Some(index) = parked.iter().position(|(id, _)| *id == connection) {
-                    let (_, player) = parked.swap_remove(index);
-                    state.players.insert(connection, player);
-                }
+            if !present && let Some(index) = parked.iter().position(|(id, _)| *id == connection) {
+                let (_, player) = parked.swap_remove(index);
+                state.players.insert(connection, player);
             }
             let Some(player) = state.players.get_mut(&connection) else {
                 continue;
