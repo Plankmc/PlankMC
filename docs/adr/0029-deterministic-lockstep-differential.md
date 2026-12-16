@@ -307,7 +307,8 @@ begins and steps. UUIDs are not compared (their draws precede the reseed).
 `--against <dump>` compares Plank with Plank and needs no Paper: the dump of a base build is the
 reference for a candidate build with the same scenario, seed and ticks, and every field counts,
 the UUIDs included. A scenario is only usable for this if the base build matches itself in two
-runs. It covers simulation state with no player online, not packets.
+runs; for brain mobs that needs the level's shuffle random, which the lockstep mode seeds too
+(one per level, so this does not make them match Paper: mismatch 3 stands). It covers simulation state with no player online, not packets.
 
 Findings:
 

@@ -552,3 +552,17 @@ fn kept_block_entities_rebind_their_ticker_on_state_changes() {
     world.set_block_default(other, rebound, UpdateFlags::ALL);
     assert_eq!(order(&world), [other, P]);
 }
+
+/// Two levels that started from different clock seeds draw the same brain shuffles once the
+/// lockstep mode has seeded them (ADR 0029).
+#[test]
+fn lockstep_seeds_the_shuffle_random() {
+    let mut a = crate::world::WorldContext::new(1000, 1);
+    let mut b = crate::world::WorldContext::new(1000, 2);
+    assert_ne!(a.shuffle_random.next_long(), b.shuffle_random.next_long());
+    a.seed_lockstep(7);
+    b.seed_lockstep(7);
+    for _ in 0..16 {
+        assert_eq!(a.shuffle_random.next_long(), b.shuffle_random.next_long());
+    }
+}
