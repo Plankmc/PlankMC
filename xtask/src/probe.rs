@@ -289,9 +289,9 @@ fn run_java_uncached(
     }
 
     if probe_dir.exists() {
-        fs::remove_dir_all(&probe_dir)?;
+        fs::remove_dir_all(probe_dir)?;
     }
-    fs::create_dir_all(&probe_dir)?;
+    fs::create_dir_all(probe_dir)?;
     let probe_src_dir = source.parent().context("probe source folder")?;
     let file_name = source
         .file_name()
@@ -316,7 +316,7 @@ fn run_java_uncached(
             .arg("-v")
             .arg(util::docker_volume(probe_src_dir, "/probe", true))
             .arg("-v")
-            .arg(util::docker_volume(&probe_dir, "/out", false))
+            .arg(util::docker_volume(probe_dir, "/out", false))
             // The server logs to `logs/` under the working directory.
             .args(["-w", "/out", JDK_IMAGE, "java", "-cp"])
             .arg(classpath.join(":"))
