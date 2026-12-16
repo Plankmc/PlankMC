@@ -892,6 +892,8 @@ struct AllowedDifferences {
     entity: &'static [(&'static str, &'static str)],
     player: &'static [(&'static str, &'static str)],
     saved_data: &'static [(&'static str, &'static str)],
+    /// `level.dat` keys allowed to differ (the version stamp).
+    level: &'static [(&'static str, &'static str)],
     /// Saved-data files (path suffix, reason) whose counters differ between two runs.
     saved_data_skips: &'static [(&'static str, &'static str)],
     /// Whether the whole chunk record is compared (both sides must then be the same version).
@@ -916,6 +918,7 @@ impl AllowedDifferences {
         entity: &[],
         player: &[],
         saved_data: &[],
+        level: &[],
         saved_data_skips: &[],
         records: true,
         strip_component_sounds: false,
@@ -2691,4 +2694,126 @@ fn assert_upgrade_fixes(source: &Path, upgraded: &Path) {
         "equippable items in the chest, a frame, the armor stand and the player: {equippable}"
     );
     assert!(consumable >= 4, "consumable items: {consumable}");
+}
+
+// --- the official data fixer as the oracle -------------------------------------------------
+
+/// Every region record of `dir`, by position, as decoded NBT.
+fn record_roots(dir: &Path) -> BTreeMap<ChunkPos, Compound> {
+    world_scan::chunk_records(dir)
+        .unwrap()
+        .into_iter()
+        .filter_map(|(pos, record)| record.nbt().map(|nbt| (pos, nbt.clone())))
+        .collect()
+}
+
+/// Compares the official fixer's output tree with Plank's upgraded world, record by record.
+///
+/// `source` is the 26.3 world both started from: every record of it must appear in the
+/// official output and in Plank's copy, so nothing is skipped silently.
+fn compare_with_official(
+    source: &Path,
+    official: &Path,
+    plank: &Path,
+    allowed: &AllowedDifferences,
+) {
+    let mut counts = Counts::default();
+    let mut files = Vec::new();
+    fn walk(root: &Path, dir: &Path, out: &mut Vec<PathBuf>) {
+        for entry in std::fs::read_dir(dir).unwrap().flatten() {
+            let path = entry.path();
+            if path.is_dir() {
+                walk(root, &path, out);
+            } else {
+                out.push(path.strip_prefix(root).unwrap().to_path_buf());
+            }
+        }
+    }
+    walk(official, official, &mut files);
+    files.sort();
+    for relative in files {
+        let official_file = official.join(&relative);
+        let path = relative.display().to_string();
+        if path.ends_with(".mca") {
+            let dir = official_file.parent().unwrap();
+            let official_records = record_roots(dir);
+            let source_records = record_roots(&source.join(dir.strip_prefix(official).unwrap()));
+            let plank_records = record_roots(&plank.join(dir.strip_prefix(official).unwrap()));
+            assert_eq!(
+                official_records.len(),
+                source_records.len(),
+                "{path}: every source record was fixed"
+            );
+            println!("{path}: {} records", official_records.len());
+            for (pos, root) in &official_records {
+                let other = plank_records
+                    .get(pos)
+                    .unwrap_or_else(|| panic!("{path}: {pos:?} is missing from Plank's copy"));
+                let expected =
+                    canonical_record(&plank_nbt::Tag::Compound(root.clone()), allowed.chunk);
+                let actual =
+                    canonical_record(&plank_nbt::Tag::Compound(other.clone()), allowed.chunk);
+                assert_eq!(expected, actual, "{path}: {pos:?}");
+                counts.chunks += 1;
+            }
+        } else if path.ends_with(".dat") {
+            let read = |file: &Path| {
+                plank_anvil::nbt_file::read_gzip_nbt(file)
+                    .unwrap()
+                    .unwrap_or_else(|| panic!("{} is not NBT", file.display()))
+            };
+            let official_root = read(&official_file);
+            let plank_root = read(&plank.join(&relative));
+            let allowed_keys = if path == "level.dat" {
+                counts.saved_data += 1;
+                allowed.level
+            } else if path.starts_with("players/") || path.starts_with("playerdata/") {
+                counts.player_files += 1;
+                allowed.player
+            } else {
+                counts.saved_data += 1;
+                allowed.saved_data
+            };
+            assert_eq!(
+                canonical_record(&plank_nbt::Tag::Compound(official_root), allowed_keys),
+                canonical_record(&plank_nbt::Tag::Compound(plank_root), allowed_keys),
+                "{path}"
+            );
+        }
+    }
+    println!("official comparison counts: {counts:?}");
+}
+
+/// The official 26.4 data fixer applied offline to the same rich 26.3 world, compared with
+/// Plank's upgrade record by record and key by key. No server runs, so nothing ticks and no
+/// allowed difference is needed beyond the version stamp of `level.dat`.
+#[test]
+fn the_official_data_fixer_and_the_plank_upgrade_agree() {
+    let scratch = tempfile::tempdir().unwrap();
+    let rich = scratch.path().join("rich-26.3");
+    rich_26_3_world(&rich);
+    let patched = ensure_26_3_inputs(&rich);
+    let stripped = strip_item_sounds(&rich);
+    println!("patched the 26.3 world: {patched:?}; stripped {stripped} default component sounds");
+
+    let plank = TempWorld::copy_from(&rich).unwrap();
+    let report = plank_anvil::upgrade::upgrade_world(
+        plank.path(),
+        plank_data::GameVersion::V26_3,
+        plank_data::GameVersion::V26_4,
+    )
+    .expect("the rich world upgrades");
+    println!("upgrade report: {report:?}");
+
+    let official = scratch.path().join("official");
+    std::fs::create_dir_all(&official).unwrap();
+    plank_testkit::vanilla_probe::run_probe(
+        plank_data::GameVersion::V26_4,
+        "WorldUpgradeProbe.java",
+        &[(&rich, "/world", true), (&official, "/out", false)],
+        &["/world", "/out"],
+    )
+    .expect("the official fixer runs");
+
+    compare_with_official(&rich, &official, plank.path(), &AllowedDifferences::NONE);
 }
