@@ -567,7 +567,7 @@ impl GamePlayers<'_> {
             Knockback::Default | Knockback::None => None,
         };
         let mut ctx =
-            PlayerCtx::new(world, &player, eyes, sources).with_direct_knockback(direct_knockback);
+            PlayerCtx::new(world, &player, eyes, &sources).with_direct_knockback(direct_knockback);
         let result = body(player.living_mut(), &mut ctx);
         // `HitKnockback::None` drops the pipeline's push (the hurt still marks the motion, as
         // vanilla's `markHurt` does).
