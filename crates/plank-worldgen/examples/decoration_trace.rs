@@ -100,7 +100,7 @@ fn main() {
     for (position, arg) in args[first..].iter().enumerate() {
         let (case, arg) = match arg.split_once('@') {
             Some((case, rest)) => (case.parse().unwrap_or(position), rest.to_owned()),
-            None => (position, arg),
+            None => (position, arg.clone()),
         };
         let Some((x, z)) = arg.split_once(',') else {
             continue;
