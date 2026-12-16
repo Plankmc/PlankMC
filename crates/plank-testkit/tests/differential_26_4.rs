@@ -1611,7 +1611,11 @@ fn the_vanilla_upgrade_and_the_plank_upgrade_agree() {
     compare_level_data(&oracle, &plank_normalized);
     let old_maps = map_documents(&oracle);
     let new_maps = map_documents(&plank_normalized);
-    assert!(!old_maps.is_empty(), "the oracle has map saved data");
+    assert!(
+        !old_maps.is_empty(),
+        "the oracle has map saved data; saved data files: {:?}",
+        saved_data_files(&oracle)
+    );
     assert_eq!(old_maps, new_maps, "map saved data");
 
     let old_items = player_inventory(&oracle);
