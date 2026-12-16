@@ -19,7 +19,7 @@ use plank_protocol::packets::configuration::{SelectKnownPacksRequest, UpdateEnab
 use plank_protocol::packets::login::v26_4;
 use plank_protocol::packets::play::{
     BlockUpdate, ClickType, InteractionHand, LevelChunkWithLight, Login, OpenScreen,
-    PlayerPosition, Respawn, SetHealth,
+    PlayerPosition, Respawn, SetHealth, UseItem,
 };
 use plank_protocol::types::direction;
 use plank_testkit::client::{
@@ -1786,7 +1786,7 @@ fn compare_level_data(source_26_3: &Path, before: &Path, after: &Path) {
     assert!((left - right).abs() < 1000, "level Time: {left} vs {right}");
     let rules = |data: &Compound| {
         data.compound("GameRules")
-            .map(|rules| canonical(&plank_nbt::Tag::Compound(rules.clone()), &[]))
+            .map(|rules| canonical_record(&plank_nbt::Tag::Compound(rules.clone()), &[]))
     };
     assert_eq!(rules(&old), rules(&new), "level game rules");
 }
@@ -1803,7 +1803,7 @@ fn map_documents(world: &Path) -> BTreeMap<String, String> {
             root.remove("DataVersion");
             out.insert(
                 file.strip_prefix(world).unwrap().display().to_string(),
-                canonical(&plank_nbt::Tag::Compound(root), &[]),
+                canonical_record(&plank_nbt::Tag::Compound(root), &[]),
             );
         }
     }
@@ -2180,7 +2180,7 @@ fn strip_item_sounds(world: &Path) -> usize {
                         continue;
                     };
                     let (bytes, _) = record.decompress_prefix(MAX_DECOMPRESSED_BYTES);
-                    let Ok((_, mut root, _)) = plank_nbt::from_file_prefix(&bytes) else {
+                    let Ok((_, root, _)) = plank_nbt::from_file_prefix(&bytes) else {
                         continue;
                     };
                     let before = stripped;
@@ -2205,7 +2205,7 @@ fn strip_item_sounds(world: &Path) -> usize {
         }
     }
     for file in player_files(world) {
-        let Ok(Some(mut player)) = plank_anvil::nbt_file::read_gzip_nbt(&file) else {
+        let Ok(Some(player)) = plank_anvil::nbt_file::read_gzip_nbt(&file) else {
             continue;
         };
         let before = stripped;
