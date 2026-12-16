@@ -1328,6 +1328,16 @@ async fn write_loop<W: AsyncWrite + Unpin>(
 
 /// Writes one queued message, flushing on an explicit flush or a large buffer; `false` when
 /// the writer is done (the connection closed or a write failed).
+/// The log line of a clientbound packet the version adapter could not translate: the fixed
+/// prefix the tests and the packet check tool match, then the packet's id, its name and the
+/// error.
+pub const DROPPED_PACKET_LOG: &str = "dropping a play packet";
+
+/// The exact line logged for an untranslatable packet.
+pub fn dropped_packet_line(id: i32, name: &str, error: impl std::fmt::Display) -> String {
+    format!("{DROPPED_PACKET_LOG} {id} ({name}): {error}")
+}
+
 async fn write_message<W: AsyncWrite + Unpin>(
     message: Outbound,
     writer: &mut W,
@@ -1356,7 +1366,7 @@ async fn write_message<W: AsyncWrite + Unpin>(
                         (id, name)
                     },
                 );
-                warn!("dropping a play packet {id} ({name}): {error}");
+                warn!("{}", dropped_packet_line(id, name, error));
                 return true;
             }
         },
@@ -1462,6 +1472,45 @@ mod tests {
             .encode(&[0x00, 0x00], &mut frame)
             .expect("frame");
         frame
+    }
+
+    /// The dropped packet line is an interface (the packet check tool matches it): its exact
+    /// text is fixed here.
+    #[test]
+    fn a_dropped_packet_line_names_the_packet() {
+        assert_eq!(
+            dropped_packet_line(17, "minecraft:commands", "no such packet"),
+            "dropping a play packet 17 (minecraft:commands): no such packet"
+        );
+        assert!(dropped_packet_line(1, "unknown", "x").starts_with(DROPPED_PACKET_LOG));
+    }
+
+    /// A packet the adapter rejects is dropped, and the rest of its batch still goes out.
+    #[tokio::test]
+    async fn an_untranslatable_packet_does_not_end_the_batch() {
+        use plank_protocol::Encode as _;
+        use plank_protocol::types::VarInt;
+
+        let (mut writer, _reader) = tokio::io::duplex(64);
+        let mut buffer = Vec::new();
+        let mut cipher = None;
+        let adapter = VersionAdapter::new(GameVersion::V26_3);
+        let mut bad = Vec::new();
+        VarInt(9999).encode(&mut bad).unwrap();
+        let kept = write_message(
+            Outbound::Packet(bad.into()),
+            &mut writer,
+            &FrameEncoder::new(),
+            &mut buffer,
+            &mut cipher,
+            &adapter,
+        )
+        .await;
+        assert!(kept, "the batch goes on");
+        assert!(
+            buffer.is_empty(),
+            "nothing was written for the dropped packet"
+        );
     }
 
     /// Records the connections the game is told to leave.

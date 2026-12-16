@@ -31,7 +31,7 @@ use plank_brigadier::{
 use plank_ports::LevelId;
 use plank_protocol::encode_packet;
 use plank_protocol::packets::play::command::{
-    ArgumentParser, CommandNode, CommandNodeKind, Commands,
+    ArgumentParser, CommandNode, CommandNodeKind, Commands, Suggestions as WireSuggestions,
 };
 use plank_protocol::types::VarInt;
 use plank_types::{Identifier, Vec3};
@@ -268,10 +268,12 @@ fn encode_tree(copy: &CommandTree<CommandSource>) -> Commands {
                         suggestions: argument
                             .custom_suggestions()
                             .and_then(provider_name)
+                            .map(WireSuggestions::Named)
                             .or_else(|| {
                                 dimension
                                     .then(|| Identifier::minecraft(ASK_SERVER).ok())
                                     .flatten()
+                                    .map(WireSuggestions::Named)
                             }),
                     }
                 }
