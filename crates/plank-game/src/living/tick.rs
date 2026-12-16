@@ -713,12 +713,17 @@ fn tick_freezing(
     if !(can_freeze && (body.is_in_powder_snow || has_freezing)) {
         state.ticks_frozen = (state.ticks_frozen - 2).max(0);
     }
-    // `updateFrozenEffectMovementSpeedPenalty`: the penalty is updated in place, with no
-    // supporting-block requirement.
+    // `updateFrozenEffectMovementSpeedPenalty`: the penalty is updated in place. 26.4 needs
+    // no supporting block; 26.3 adds it only above a non-air block.
+    let below = ctx.world().state(block_containing(Vec3::new(
+        input.feet.x,
+        input.feet.y - 0.2,
+        input.feet.z,
+    )));
     state
         .attributes
         .remove_modifier(names::MOVEMENT_SPEED, POWDER_SNOW_MODIFIER_ID);
-    if state.ticks_frozen > 0 {
+    if applies_frozen_speed_penalty(plank_data::blocks::is_air(below), state.ticks_frozen) {
         state.attributes.add_modifier(
             names::MOVEMENT_SPEED,
             powder_snow_modifier(state.ticks_frozen),
@@ -735,6 +740,13 @@ fn tick_freezing(
             if has_freezing { 1.5 } else { 1.0 },
         );
     }
+}
+
+/// Whether the frozen speed penalty is (re)added: while frozen, in 26.4 whatever the support
+/// block; in 26.3 only above a non-air block (`getBlockStateOnLegacy().isAir()` gate).
+fn applies_frozen_speed_penalty(below_air: bool, ticks_frozen: i32) -> bool {
+    let blocked = below_air && plank_data::game_data::current() == plank_data::GameVersion::V26_3;
+    !blocked && ticks_frozen > 0
 }
 
 /// The powder-snow slowdown for `ticks_frozen`: `−0.05 × percent frozen` (a float), `add_value`.
