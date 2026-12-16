@@ -275,6 +275,7 @@ pub fn instant_effect(
                 amplifier,
                 scale,
                 source: Some(direct),
+                owner,
             };
             players.apply(world, id, change);
         }

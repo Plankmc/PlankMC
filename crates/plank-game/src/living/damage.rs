@@ -1341,6 +1341,33 @@ mod tests {
         nothing
     }
 
+    /// A harming potion of another player is `indirect_magic` with that player as the cause:
+    /// pvp off refuses it, pvp on hurts and the source is the owner's.
+    #[test]
+    fn an_instant_harm_of_another_player_obeys_pvp() {
+        use crate::living::effects::behaviour::apply_instant_from;
+        let harm = effect_id("minecraft:instant_damage").unwrap();
+        let source = DamageSource {
+            kind: "minecraft:indirect_magic".to_owned(),
+            direct: Some(EntityRef::Stored(STAND)),
+            causing: Some(EntityRef::Player(ATTACKER)),
+            position: None,
+        };
+        let mut ctx = TestCtx::new();
+        let mut state = LivingState::new_player();
+        ctx.world.context().rules.pvp = false;
+        apply_instant_from(&mut state, &mut ctx, harm, 0, 1.0, Some(&source));
+        assert_eq!(state.health, 20.0);
+        ctx.world.context().rules.pvp = true;
+        apply_instant_from(&mut state, &mut ctx, harm, 0, 1.0, Some(&source));
+        assert_eq!(state.health, 14.0);
+        // Without a source the harm stays plain `magic`, which no gate of the cause touches.
+        let mut other = LivingState::new_player();
+        ctx.world.context().rules.pvp = false;
+        apply_instant_from(&mut other, &mut ctx, harm, 0, 1.0, None);
+        assert_eq!(other.health, 14.0);
+    }
+
     /// D23: every gate refuses with no event and no state change, in vanilla's stages: the
     /// invulnerability gates (bypassed by `bypasses_invulnerability` and creative causes), the
     /// equipped immunity, the load window, Paper's cramming, pvp, the abilities, the dead

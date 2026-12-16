@@ -273,6 +273,20 @@ pub fn apply_instant(
     amplifier: i32,
     health_multiplier: f64,
 ) {
+    apply_instant_from(state, ctx, effect, amplifier, health_multiplier, None);
+}
+
+/// [`apply_instant`] with the damage source of a harm: the potion or cloud and its owner
+/// (`indirectMagic(direct, owner)`), so the player's pvp and team gates, the killer and the
+/// death message see the owner. Without one the harm is plain `magic`.
+pub fn apply_instant_from(
+    state: &mut LivingState,
+    ctx: &mut dyn LivingCtx,
+    effect: u32,
+    amplifier: i32,
+    health_multiplier: f64,
+    source: Option<&DamageSource>,
+) {
     let amp = (amplifier & 31).cast_unsigned();
     let inverted = is_inverted_heal_and_harm(&*ctx);
     let heal = |base: i32| TickAction::Heal(scaled_amount(base, amp, health_multiplier));
@@ -280,6 +294,16 @@ pub fn apply_instant(
         kind: "minecraft:magic",
         amount: scaled_amount(base, amp, health_multiplier),
     };
+    if let Some(source) = source
+        && let Some(amount) = match effect_name(effect) {
+            names_of::INSTANT_DAMAGE if !inverted => Some(scaled_amount(6, amp, health_multiplier)),
+            names_of::INSTANT_HEALTH if inverted => Some(scaled_amount(6, amp, health_multiplier)),
+            _ => None,
+        }
+    {
+        damage::hurt(state, ctx, source, amount);
+        return;
+    }
     let action = match effect_name(effect) {
         names_of::INSTANT_HEALTH if inverted => harm(6),
         names_of::INSTANT_DAMAGE if inverted => heal(4),
