@@ -105,6 +105,11 @@ fn generate(data: &Path) -> Result<Vec<(PathBuf, String)>> {
         ),
     ];
     files.extend(gen_probe_tables(data, &data_out, &static_registries)?);
+    // The older version's block physics, in the canonical id space (see the generator).
+    files.push((
+        data_out.join("block_physics_26_3.rs"),
+        gen_block_physics_26_3(&root)?,
+    ));
     files.extend(gen_entity_tables(data, &data_out, &static_registries)?);
     // Version translation (ADR 0030 amendment A1) always reads both data trees, whichever
     // version the canonical tables come from.
@@ -1316,6 +1321,7 @@ fn gen_probe_tables(data: &Path, out: &Path, registries: &Value) -> Result<Vec<(
                 &item_ids,
                 &be_ids,
                 &block_ids,
+                TARGET_VERSION,
             )?,
         ),
         (out.join("shapes.rs"), gen_shapes(&shapes)?),
@@ -1336,6 +1342,213 @@ fn gen_probe_tables(data: &Path, out: &Path, registries: &Value) -> Result<Vec<(
             gen_map_colors(&read(data, crate::probe::MAP_COLORS_FILE)?, state_count)?,
         ),
     ])
+}
+
+/// The 26.3 block physics table, indexed like the canonical one.
+///
+/// The engine runs on the canonical (26.4) id space, so the 26.3 probe values are emitted in
+/// canonical order: every 26.3 state is matched to its 26.4 state (the same block-state
+/// translation `gen_translations` writes) and its shape and sound indices are resolved to the
+/// canonical lists by value. Registry references stay names, resolved through the canonical
+/// registries by [`gen_block_physics`], and a canonical state 26.3 does not have keeps the
+/// canonical values (content gating means it never exists in a 26.3 world).
+#[allow(
+    clippy::too_many_lines,
+    reason = "one linear data mapping with its sanity checks"
+)]
+fn gen_block_physics_26_3(root: &Path) -> Result<String> {
+    let newer = root.join("data").join("26.4");
+    let older = root.join("data").join("26.3");
+    let newer_physics = read(&newer, crate::probe::PHYSICS_FILE)?;
+    let older_physics = read(&older, crate::probe::PHYSICS_FILE)?;
+    if entries_of(&older_physics["state_fields"])? != crate::probe::STATE_FIELDS {
+        bail!("data/26.3/block_physics.json: state fields differ from xtask's STATE_FIELDS");
+    }
+    let fields = KindFields(
+        crate::probe::STATE_FIELDS
+            .iter()
+            .map(|f| (*f).to_owned())
+            .collect(),
+    );
+
+    let newer_blocks = read(&newer, "blocks.json")?;
+    let older_blocks = read(&older, "blocks.json")?;
+    let newer_entries = block_state_entries(&newer_blocks)?;
+    let older_entries = block_state_entries(&older_blocks)?;
+    let newer_defaults = block_default_properties(&newer_blocks, &newer_entries)?;
+    let older_count = older_entries
+        .iter()
+        .map(|(_, _, id)| id + 1)
+        .max()
+        .unwrap_or(0);
+    let from_26_3 =
+        translate_block_states(&older_entries, &newer_entries, &newer_defaults, older_count);
+
+    let shape_map = shape_index_map(
+        &read(&older, crate::probe::SHAPES_FILE)?,
+        &read(&newer, crate::probe::SHAPES_FILE)?,
+    )?;
+    let sound_map = sound_index_map(
+        &read(&older, crate::probe::SOUNDS_FILE)?,
+        &read(&newer, crate::probe::SOUNDS_FILE)?,
+    )?;
+
+    let older_kinds = older_physics["kinds"].as_array().context("kinds")?;
+    let mut older_state_kinds = Vec::new();
+    for block in older_physics["blocks"].as_array().context("blocks")? {
+        for kind in block["states"].as_array().context("states")? {
+            older_state_kinds.push(kind.as_u64().context("kind index")?);
+        }
+    }
+    if older_state_kinds.len() as u64
+        != older_physics["state_count"]
+            .as_u64()
+            .context("state_count")?
+    {
+        bail!("data/26.3/block_physics.json: states listed do not match state_count");
+    }
+
+    // Start from the canonical tables: the 26.3 values replace their states and blocks.
+    let mut kinds = newer_physics["kinds"].as_array().context("kinds")?.clone();
+    let mut blocks = newer_physics["blocks"]
+        .as_array()
+        .context("blocks")?
+        .clone();
+    let mut state_kinds = Vec::new();
+    for block in &blocks {
+        for kind in block["states"].as_array().context("states")? {
+            state_kinds.push(kind.as_u64().context("kind index")?);
+        }
+    }
+    let mut kind_index: HashMap<String, usize> = HashMap::new();
+    for (index, kind) in kinds.iter().enumerate() {
+        kind_index
+            .entry(serde_json::to_string(kind)?)
+            .or_insert(index);
+    }
+
+    let block_names = newer_blocks
+        .as_array()
+        .context("blocks.json")?
+        .iter()
+        .map(|b| b["name"].as_str().context("block name"))
+        .collect::<Result<Vec<_>>>()?;
+    let block_ids: IndexMap<&str, usize> = block_names
+        .iter()
+        .enumerate()
+        .map(|(index, name)| (*name, index))
+        .collect();
+    for block in older_physics["blocks"].as_array().context("blocks")? {
+        let name = block["name"].as_str().context("name")?;
+        let canonical = *block_ids
+            .get(name)
+            .with_context(|| format!("26.3 block {name} is not in 26.4's blocks.json"))?;
+        blocks[canonical] = block.clone();
+    }
+
+    let shape_fields = [
+        fields.get("collision")?,
+        fields.get("outline")?,
+        fields.get("occlusion")?,
+        fields.get("support")?,
+    ];
+    let sound = fields.get("sound")?;
+    for (state, kind) in older_state_kinds.iter().enumerate() {
+        let Some(canonical) = from_26_3.get(state).copied().flatten() else {
+            continue;
+        };
+        let mut mapped = older_kinds[usize::try_from(*kind)?].clone();
+        for field in shape_fields {
+            let index = mapped[field].as_u64().context("shape index")?;
+            mapped[field] = Value::from(u64::try_from(shape_map[usize::try_from(index)?])?);
+        }
+        let index = mapped[sound].as_u64().context("sound index")?;
+        mapped[sound] = Value::from(u64::try_from(sound_map[usize::try_from(index)?])?);
+        let key = serde_json::to_string(&mapped)?;
+        let index = if let Some(index) = kind_index.get(&key) {
+            *index
+        } else {
+            kinds.push(mapped);
+            kind_index.insert(key, kinds.len() - 1);
+            kinds.len() - 1
+        };
+        state_kinds[usize::try_from(canonical)?] = u64::try_from(index)?;
+    }
+
+    let registries = read(&newer, "registries.json")?;
+    let item_ids = registry_ids(&registries, "minecraft:item")?;
+    let be_ids = registry_ids(&registries, "minecraft:block_entity_type")?;
+    gen_block_physics(
+        &blocks,
+        &kinds,
+        &state_kinds,
+        &fields,
+        &item_ids,
+        &be_ids,
+        &block_ids,
+        "26.3",
+    )
+}
+
+/// Shape index of every 26.3 shape in the canonical shape list, matched by box value.
+fn shape_index_map(older: &Value, newer: &Value) -> Result<Vec<usize>> {
+    let older = older["shapes"].as_array().context("shapes")?;
+    let newer = newer["shapes"].as_array().context("shapes")?;
+    let index: HashMap<String, usize> = newer
+        .iter()
+        .enumerate()
+        .map(|(index, shape)| Ok((serde_json::to_string(shape)?, index)))
+        .collect::<Result<_>>()?;
+    older
+        .iter()
+        .map(|shape| {
+            index
+                .get(&serde_json::to_string(shape)?)
+                .copied()
+                .with_context(|| format!("shape {shape} is not in 26.4's shape list"))
+        })
+        .collect()
+}
+
+/// Sound type index of every 26.3 sound type in the canonical list: matched by value (an
+/// absent sound event is the empty one on both sides), then by its five sound events (two
+/// types were renamed between the versions).
+fn sound_index_map(older: &Value, newer: &Value) -> Result<Vec<usize>> {
+    const EVENTS: [&str; 5] = ["break", "step", "place", "hit", "fall"];
+    fn normalize(sound: &Value) -> Result<(String, Vec<String>)> {
+        let mut full = sound.clone();
+        for event in EVENTS {
+            if full[event].as_str() == Some("") {
+                full[event] = Value::String("minecraft:intentionally_empty".to_owned());
+            }
+        }
+        let events = EVENTS
+            .iter()
+            .map(|event| full[*event].as_str().unwrap_or_default().to_owned())
+            .collect();
+        Ok((serde_json::to_string(&full)?, events))
+    }
+
+    let older = older.as_array().context("sound types")?;
+    let newer = newer.as_array().context("sound types")?;
+    let mut by_value: HashMap<String, usize> = HashMap::new();
+    let mut by_events: HashMap<Vec<String>, usize> = HashMap::new();
+    for (index, sound) in newer.iter().enumerate() {
+        let (value, events) = normalize(sound)?;
+        by_value.entry(value).or_insert(index);
+        by_events.entry(events).or_insert(index);
+    }
+    older
+        .iter()
+        .map(|sound| {
+            let (value, events) = normalize(sound)?;
+            by_value
+                .get(&value)
+                .or_else(|| by_events.get(&events))
+                .copied()
+                .with_context(|| format!("sound type {value} is not in 26.4's sound types"))
+        })
+        .collect()
 }
 
 /// The per-state map colours (`MapColor` ids), from the map colour probe.
@@ -1368,6 +1581,10 @@ fn gen_map_colors(colors: &Value, state_count: u64) -> Result<String> {
     clippy::too_many_lines,
     reason = "one table per section, written in order"
 )]
+#[allow(
+    clippy::too_many_arguments,
+    reason = "the probe tables it resolves against"
+)]
 fn gen_block_physics(
     blocks: &[Value],
     kinds: &[Value],
@@ -1376,8 +1593,9 @@ fn gen_block_physics(
     item_ids: &IndexMap<&str, usize>,
     be_ids: &IndexMap<&str, usize>,
     block_ids: &IndexMap<&str, usize>,
+    version: &str,
 ) -> Result<String> {
-    let mut out = header(crate::probe::PHYSICS_FILE);
+    let mut out = header_for(version, crate::probe::PHYSICS_FILE);
     out.push_str(
         "use crate::physics::{BlockPhysics as B, Experience as X, Fluid, OffsetType as O, \
          PushReaction as P, StatePhysics as S};\n\n",
