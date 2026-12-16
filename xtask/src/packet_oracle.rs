@@ -170,8 +170,69 @@ fn without_26_4_only(source: &str) -> String {
     out
 }
 
+/// Stacks with components that the official codec must have read in the sessions: the packet, the
+/// place in it and the component. `packet-session` sets up each one.
+const SESSION_STACKS: [(&str, &str, &str); 8] = [
+    ("minecraft:set_equipment", "head", "minecraft:damage"),
+    ("minecraft:set_entity_data", "item", "minecraft:damage"),
+    (
+        "minecraft:merchant_offers",
+        "cost",
+        "minecraft:potion_contents",
+    ),
+    (
+        "minecraft:merchant_offers",
+        "result",
+        "minecraft:enchantments",
+    ),
+    (
+        "minecraft:update_advancements",
+        "minecraft:adventure/hero_of_the_village",
+        "minecraft:banner_patterns",
+    ),
+    (
+        "minecraft:update_advancements",
+        "minecraft:adventure/voluntary_exile",
+        "minecraft:banner_patterns",
+    ),
+    (
+        "minecraft:container_set_content",
+        "slot",
+        "minecraft:damage",
+    ),
+    (
+        "minecraft:container_set_content",
+        "slot",
+        "minecraft:custom_name",
+    ),
+];
+
+/// Prints how often the sessions sent each of [`SESSION_STACKS`] and returns the missing ones.
+fn missing_session_stacks(report: &Path) -> Vec<String> {
+    let text = fs::read_to_string(report.with_file_name("stacks.tsv")).unwrap_or_default();
+    let mut missing = Vec::new();
+    println!("stacks with components in the sessions:");
+    for (packet, place, component) in SESSION_STACKS {
+        let start = format!("{packet}\t{place}\t{component}\t");
+        let count = text
+            .lines()
+            .find_map(|line| line.strip_prefix(&start))
+            .unwrap_or("0");
+        println!("  {count:>5}  {packet} {place} {component}");
+        if count == "0" {
+            missing.push(format!(
+                "the official codec read no {packet} with {component} ({place}) in the sessions"
+            ));
+        }
+    }
+    missing
+}
+
 /// The log line of a server that refuses to translate a packet (`plank-net`'s writer).
-const DROPPED: &str = "dropping a packet that could not be translated: ";
+const DROPPED: &str = "dropping a play packet ";
+
+/// The source of that log line.
+const DROPPED_SOURCE: &str = "crates/plank-net/src/connection.rs";
 
 /// Checks everything Plank sends to a client of `version` with that version's official codecs:
 /// the packet corpus and real sessions (`packet-session`) against the server binary, which runs in
@@ -180,6 +241,11 @@ const DROPPED: &str = "dropping a packet that could not be translated: ";
 /// dropped by the server, and when a session does not get through.
 pub fn check(frames: &Path, version: &str) -> Result<()> {
     let root = util::workspace_root();
+    // With another text in the log every dropped packet of a session would go unseen.
+    ensure!(
+        fs::read_to_string(root.join(DROPPED_SOURCE))?.contains(&format!("warn!(\"{DROPPED}")),
+        "{DROPPED_SOURCE} no longer logs \"{DROPPED}\": update DROPPED in xtask"
+    );
     let frames = root.join(frames).join(version);
     if frames.exists() {
         fs::remove_dir_all(&frames)?;
@@ -228,6 +294,7 @@ pub fn check(frames: &Path, version: &str) -> Result<()> {
     if let Err(error) = run(version, &frames, Some(&report), true, true, Mode::Check) {
         problems.push(format!("{error:#}"));
     }
+    problems.extend(missing_session_stacks(&report));
 
     let mut dropped = 0;
     let mut out = std::io::stdout();
@@ -241,7 +308,7 @@ pub fn check(frames: &Path, version: &str) -> Result<()> {
             fields.next().unwrap_or("")
         )?;
     }
-    // The server's log has only the reason: its message does not name the packet.
+    // The rest of the log line: the packet's id and name, and the reason.
     let mut reasons: BTreeMap<String, u64> = BTreeMap::new();
     for line in fs::read_to_string(&log).unwrap_or_default().lines() {
         if let Some((_, reason)) = line.split_once(DROPPED) {

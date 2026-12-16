@@ -29,7 +29,9 @@ It prints the frames per packet and ends with an error when a packet
 * re-encodes differently (the order of map entries is ignored and counted as `reordered`),
 * was dropped by the server because it could not be translated (`DROPPED`),
 
-or when a session does not get through or does not receive a packet of its `REQUIRED` list. Packets
+or when a session does not get through, does not receive a packet of its `REQUIRED` list, or the
+official codec did not read in it each of the stacks with components of `SESSION_STACKS` (worn,
+lying on the ground, traded, in a container, as an advancement icon). Packets
 about entries that 26.3 does not have are counted apart. Files go to `target/packet-check/<version>`:
 `report/report.jsonl`, `report/problems.txt` (every bad frame), `report/nested.tsv` (how often each
 nested type was read; 0 is a gap of the check) and `server.log`.

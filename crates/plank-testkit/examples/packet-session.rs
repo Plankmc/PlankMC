@@ -31,12 +31,13 @@ mod session {
     use plank_protocol::State;
     use plank_protocol::packets::play::block::{InteractionHand, UseItemOn};
     use plank_protocol::packets::play::chat::{Chat, LastSeenUpdate};
+    use plank_protocol::packets::play::combat::Interact;
     use plank_protocol::packets::play::entity::AddEntity;
     use plank_protocol::packets::play::inventory::{
         ClickType, ContainerClick, ServerboundContainerClose,
     };
     use plank_protocol::packets::play::{Attack, OpenScreen, Punch};
-    use plank_protocol::types::{BlockHitResult, BoundedString, HashedStack, VarInt};
+    use plank_protocol::types::{BlockHitResult, BoundedString, HashedStack, LpVec3, VarInt};
     use plank_testkit::client::decode;
     use plank_testkit::client::{KnownPacks, LoginOptions, Session, TestClient, operators_json};
 
@@ -204,7 +205,9 @@ mod session {
         let (feet, _) = standing(operator)?;
         let chest = plank_types::BlockPos::new(feet.x + 2, feet.y, feet.z);
         for command in [
-            "setblock ~2 ~ ~ chest{Items:[{Slot:0b,id:\"minecraft:stone\",count:5}]}",
+            "setblock ~2 ~ ~ chest{Items:[{Slot:0b,id:\"minecraft:stone\",count:5},\
+             {Slot:1b,id:\"minecraft:iron_pickaxe\",count:1,components:\
+             {\"minecraft:damage\":7,\"minecraft:custom_name\":\"Pick\"}}]}",
             "item replace entity @s weapon.mainhand with air",
         ] {
             operator.send_command(command).await?;
@@ -254,6 +257,84 @@ mod session {
         operator.pump_for(STEP).await
     }
 
+    /// The last entity of `name` announced since `mark`.
+    fn announced(session: &Session, mark: usize, name: &str) -> Result<VarInt> {
+        // The test client hands over every packet with the engine's ids, in a 26.3 session too.
+        let wanted = plank_data::registry::static_registry("minecraft:entity_type")
+            .and_then(|types| types.id_of(name))
+            .with_context(|| format!("entity type {name}"))?;
+        let mut found = None;
+        for packet in session
+            .trace()
+            .play_since_name(mark, "minecraft:add_entity")
+        {
+            let entity = decode::<AddEntity>(packet)?;
+            if u32::try_from(entity.entity_type.0) == Ok(wanted) {
+                found = Some(entity.entity_id);
+            }
+        }
+        found.with_context(|| format!("no {name} was announced"))
+    }
+
+    /// A villager that keeps its one trade: both stacks have components.
+    const OFFERING: &str = "{NoAI:1b,Xp:10,VillagerData:\
+             {profession:\"minecraft:cleric\",level:2,type:\"minecraft:plains\"},\
+             Offers:{Recipes:[{maxUses:5,buy:{id:\"minecraft:potion\",count:1,components:\
+             {\"minecraft:potion_contents\":{potion:\"minecraft:water\"}}},\
+             sell:{id:\"minecraft:iron_sword\",count:1,components:\
+             {\"minecraft:enchantments\":{\"minecraft:sharpness\":2}}}}]}}";
+
+    /// Stacks with components outside the own inventory: worn by a player the visitor sees, lying
+    /// on the ground, in a villager's offers and as advancement icons. `packet-check` requires
+    /// that the official codec read each of them (`SESSION_STACKS` in `xtask`).
+    async fn stacks(
+        server: &mut Server,
+        operator: &mut Session,
+        visitor: &mut Session,
+    ) -> Result<()> {
+        let mark = operator.mark();
+        for command in [
+            "item replace entity @s armor.head with \
+             iron_helmet[damage=5,enchantments={\"minecraft:protection\":1}]",
+            "summon item ~1 ~ ~2 {Item:{id:\"minecraft:iron_pickaxe\",count:1,components:\
+             {\"minecraft:damage\":7}},PickupDelay:32767s}",
+            "advancement grant @s only minecraft:adventure/voluntary_exile",
+            "advancement grant @s only minecraft:adventure/hero_of_the_village",
+        ] {
+            operator.send_command(command).await?;
+            operator.pump_for(STEP).await?;
+            visitor.pump_for(STEP).await?;
+        }
+        server.console(&format!(
+            "execute at {OPERATOR} run summon villager ~2 ~ ~ {OFFERING}"
+        ))?;
+        operator.pump_for(Duration::from_millis(500)).await?;
+        let entity_id = announced(operator, mark, "minecraft:villager")?;
+        let mark = operator.mark();
+        operator
+            .send(&Interact {
+                entity_id,
+                hand: InteractionHand::MainHand,
+                location: LpVec3::ZERO,
+                using_secondary_action: false,
+            })
+            .await?;
+        operator.pump_for(Duration::from_millis(500)).await?;
+        let opened = operator
+            .trace()
+            .play_since_name(mark, "minecraft:open_screen")
+            .next()
+            .context("the villager did not trade")?;
+        let container_id = decode::<OpenScreen>(opened)?.container_id;
+        operator
+            .send(&ServerboundContainerClose { container_id })
+            .await?;
+        operator
+            .send_command("kill @e[type=!player,distance=..10]")
+            .await?;
+        operator.pump_for(STEP).await
+    }
+
     /// Walks around, fights a zombie both ways and stands near an explosion. The visitor watches.
     async fn fight(operator: &mut Session, visitor: &mut Session) -> Result<()> {
         let (_, at) = standing(operator)?;
@@ -271,21 +352,7 @@ mod session {
             operator.send_command(command).await?;
             operator.pump_for(STEP).await?;
         }
-        // The test client hands over every packet with the engine's ids, in a 26.3 session too.
-        let zombies = plank_data::registry::static_registry("minecraft:entity_type")
-            .and_then(|types| types.id_of("minecraft:zombie"))
-            .context("zombie type")?;
-        let mut target = None;
-        for packet in operator
-            .trace()
-            .play_since_name(mark, "minecraft:add_entity")
-        {
-            let entity = decode::<AddEntity>(packet)?;
-            if u32::try_from(entity.entity_type.0) == Ok(zombies) {
-                target = Some(entity.entity_id);
-            }
-        }
-        let entity_id = target.context("no zombie was announced")?;
+        let entity_id = announced(operator, mark, "minecraft:zombie")?;
         for _ in 0..2 {
             operator.send(&Attack { entity_id }).await?;
             operator.send(&Punch).await?;
@@ -369,6 +436,14 @@ mod session {
             Ok((Self(child), addr))
         }
 
+        /// Runs a command from the console, which has no length limit.
+        fn console(&mut self, command: &str) -> Result<()> {
+            let console = self.0.stdin.as_mut().context("the console is closed")?;
+            writeln!(console, "{command}")?;
+            console.flush()?;
+            Ok(())
+        }
+
         /// Stops the server from its console, so the tap and the log are complete.
         fn stop(mut self) -> Result<()> {
             if let Some(mut console) = self.0.stdin.take() {
@@ -400,7 +475,7 @@ mod session {
             .build()?;
         let dir = std::env::temp_dir().join(format!("plank-packet-session-{}", std::process::id()));
         std::fs::create_dir_all(&dir)?;
-        let (server, addr) = Server::start(Path::new(binary), &dir, version, Path::new(log))?;
+        let (mut server, addr) = Server::start(Path::new(binary), &dir, version, Path::new(log))?;
         let login = LoginOptions::for_version(addr, version);
 
         runtime.block_on(async {
@@ -412,6 +487,9 @@ mod session {
                 Session::join_with_login(addr, VISITOR, KnownPacks::None, &login).await?;
             visitor.pump_for(Duration::from_secs(2)).await?;
             container(&mut operator).await.context("using a chest")?;
+            stacks(&mut server, &mut operator, &mut visitor)
+                .await
+                .context("stacks with components")?;
             fight(&mut operator, &mut visitor)
                 .await
                 .context("fighting")?;

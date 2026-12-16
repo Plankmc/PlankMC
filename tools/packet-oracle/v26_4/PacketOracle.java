@@ -364,6 +364,10 @@ public final class PacketOracle {
         new PrintWriter(Files.newBufferedWriter(out.resolveSibling("nested.tsv"), StandardCharsets.UTF_8))) {
       NESTED_SEEN.forEach((name, count) -> writer.println(name + "\t" + count));
     }
+    try (PrintWriter writer =
+        new PrintWriter(Files.newBufferedWriter(out.resolveSibling("stacks.tsv"), StandardCharsets.UTF_8))) {
+      SESSION_STACKS.forEach((stack, count) -> writer.println(stack + "\t" + count));
+    }
     long errors = 0;
     long warnings = 0;
     try (PrintWriter writer = new PrintWriter(Files.newBufferedWriter(out, StandardCharsets.UTF_8))) {
@@ -542,6 +546,9 @@ public final class PacketOracle {
       stat.error(frame.bytes, buf.readableBytes() + " bytes left over after decoding");
       problems.println(where(file, index, frame, id) + " LEFTOVER " + buf.readableBytes() + " " + print(packet));
       return;
+    }
+    if (file.getFileName().toString().startsWith("tap-")) {
+      sessionStacks(packet);
     }
     if (stat.count <= VALUES_PER_PACKET || !expected.isEmpty()) {
       printed = print(packet) + levelEventData(packet);
@@ -771,6 +778,44 @@ public final class PacketOracle {
       } catch (IllegalAccessException error) {
         throw new IllegalStateException(error);
       }
+    }
+  }
+
+  /** Packet, place in it and component, with the number of stacks a real session sent like that. */
+  static final Map<String, Long> SESSION_STACKS = new TreeMap<>();
+
+  /** Counts the components in the patches of the stacks of the packets that carry stacks in play. */
+  static void sessionStacks(final Packet<?> packet) {
+    if (packet instanceof net.minecraft.network.protocol.game.ClientboundSetEquipmentPacket equipment) {
+      equipment.getSlots().forEach(
+          slot -> sessionStack(packet, slot.getFirst().getName(), slot.getSecond().getComponentsPatch()));
+    } else if (packet instanceof net.minecraft.network.protocol.game.ClientboundSetEntityDataPacket data) {
+      for (var item : data.packedItems()) {
+        if (item.value() instanceof net.minecraft.world.item.ItemStack stack) {
+          sessionStack(packet, "item", stack.getComponentsPatch());
+        }
+      }
+    } else if (packet instanceof net.minecraft.network.protocol.game.ClientboundMerchantOffersPacket merchant) {
+      for (var offer : merchant.getOffers()) {
+        sessionStack(packet, "cost", offer.getItemCostA().components().asPatch());
+        offer.getItemCostB().ifPresent(cost -> sessionStack(packet, "cost", cost.components().asPatch()));
+        sessionStack(packet, "result", offer.getResult().getComponentsPatch());
+      }
+    } else if (packet instanceof net.minecraft.network.protocol.game.ClientboundUpdateAdvancementsPacket update) {
+      for (var added : update.added()) {
+        String id = added.advancement().id().toString();
+        added.advancement().value().display()
+            .ifPresent(display -> sessionStack(packet, id, display.icon().components()));
+      }
+    } else if (packet instanceof net.minecraft.network.protocol.game.ClientboundContainerSetContentPacket content) {
+      content.items().forEach(stack -> sessionStack(packet, "slot", stack.getComponentsPatch()));
+    }
+  }
+
+  static void sessionStack(final Packet<?> packet, final String place, final DataComponentPatch patch) {
+    for (var type : patch.split().added().keySet()) {
+      String key = packet.type().id() + "\t" + place + "\t" + BuiltInRegistries.DATA_COMPONENT_TYPE.getKey(type);
+      SESSION_STACKS.merge(key, 1L, Long::sum);
     }
   }
 
