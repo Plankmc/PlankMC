@@ -463,6 +463,13 @@ pub fn add_effect(
     ctx: &mut dyn LivingCtx,
     instance: MobEffectInstance,
 ) -> bool {
+    // 26.4: `#immune_to_freezing` entities cannot get the freezing effect
+    // (`LivingEntity.canBeAffected`).
+    if effect_name(instance.effect) == behaviour::names_of::FREEZING
+        && behaviour::immune_to_freezing(ctx.entity_type())
+    {
+        return false;
+    }
     // M11c2 WS: the wither takes no effect (`WitherBoss.addEffect` returns false).
     if !crate::entity::mob::kinds::wither::can_be_affected(ctx.entity_type()) {
         return false;

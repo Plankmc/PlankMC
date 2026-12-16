@@ -46,6 +46,7 @@ pub mod names_of {
     pub const WIND_CHARGED: &str = "minecraft:wind_charged";
     pub const OOZING: &str = "minecraft:oozing";
     pub const INFESTED: &str = "minecraft:infested";
+    pub const FREEZING: &str = "minecraft:freezing";
 }
 
 /// The `minecraft:mob_effect` registry id of `name`.
@@ -91,7 +92,7 @@ pub fn should_apply_tick(effect: u32, duration: i32, amplifier: i32) -> bool {
         names_of::REGENERATION => every(50, duration, amplifier),
         names_of::POISON => every(25, duration, amplifier),
         names_of::WITHER => every(40, duration, amplifier),
-        names_of::HUNGER | names_of::ABSORPTION | names_of::BAD_OMEN => true,
+        names_of::HUNGER | names_of::ABSORPTION | names_of::BAD_OMEN | names_of::FREEZING => true,
         names_of::INSTANT_HEALTH | names_of::INSTANT_DAMAGE | names_of::SATURATION => duration >= 1,
         names_of::RAID_OMEN => duration == 1,
         _ => false,
@@ -209,6 +210,14 @@ pub fn apply_tick(
     ctx: &mut dyn LivingCtx,
     instance: &MobEffectInstance,
 ) -> bool {
+    // 26.4: the freezing effect freezes its entity for one tick every tick.
+    if effect_name(instance.effect) == names_of::FREEZING {
+        if state.fire_ticks <= 0 && !immune_to_freezing(ctx.entity_type()) {
+            state.ticks_frozen =
+                crate::living::tick::TICKS_REQUIRED_TO_FREEZE.min(state.ticks_frozen + 1);
+        }
+        return true;
+    }
     // M11e: the omen effects start raids (the village rules of `Raids.createOrExtendRaid`).
     match effect_name(instance.effect) {
         names_of::BAD_OMEN => return crate::village::omen_live::bad_omen_tick(state, ctx),
@@ -233,6 +242,18 @@ pub fn apply_tick(
         ),
     };
     run(state, ctx, action)
+}
+
+/// Whether `entity_type` is in `#minecraft:immune_to_freezing` (26.4; the tag replaced
+/// `#freeze_immune_entity_types`).
+pub fn immune_to_freezing(entity_type: &str) -> bool {
+    let (Some(tag), Some(id)) = (
+        plank_data::tags::registry_tag("minecraft:entity_type", "minecraft:immune_to_freezing"),
+        plank_items::registry::id_of("minecraft:entity_type", entity_type),
+    ) else {
+        return false;
+    };
+    tag.contains(id)
 }
 
 /// `LivingEntity.isInvertedHealAndHarm`: the entity type is in

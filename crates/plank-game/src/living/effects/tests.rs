@@ -21,6 +21,7 @@ struct Ctx {
     world: MemoryWorld,
     events: LivingEvents,
     abilities: Abilities,
+    entity_type: &'static str,
 }
 
 impl Ctx {
@@ -29,6 +30,7 @@ impl Ctx {
             world: MemoryWorld::new(),
             events: LivingEvents::new(),
             abilities: Abilities::default(),
+            entity_type: "minecraft:player",
         }
     }
 
@@ -58,6 +60,10 @@ impl LivingCtx for Ctx {
 
     fn events(&mut self) -> &mut LivingEvents {
         &mut self.events
+    }
+
+    fn entity_type(&self) -> &'static str {
+        self.entity_type
     }
 }
 
@@ -762,4 +768,46 @@ fn dig_speed_from_haste_and_fatigue() {
             fatigue: 0.0027
         }
     );
+}
+
+#[test]
+fn the_freezing_effect_freezes_every_tick_up_to_the_cap() {
+    let (mut state, mut ctx) = (LivingState::new_player(), Ctx::new());
+    assert!(should_apply_tick(id("freezing"), 100, 0));
+    assert!(add_effect(
+        &mut state,
+        &mut ctx,
+        instance("freezing", 100, 0)
+    ));
+    ticks(&mut state, &mut ctx, 3);
+    assert_eq!(state.ticks_frozen, 3);
+    state.ticks_frozen = crate::living::tick::TICKS_REQUIRED_TO_FREEZE;
+    ticks(&mut state, &mut ctx, 1);
+    assert_eq!(
+        state.ticks_frozen,
+        crate::living::tick::TICKS_REQUIRED_TO_FREEZE
+    );
+}
+
+#[test]
+fn the_freezing_effect_is_refused_for_immune_entities() {
+    plank_data::game_data::with_version(plank_data::GameVersion::V26_4, || {
+        use super::behaviour;
+        assert!(behaviour::immune_to_freezing("minecraft:zombie"));
+        assert!(behaviour::immune_to_freezing("minecraft:frostbite"));
+        assert!(!behaviour::immune_to_freezing("minecraft:cow"));
+        let (mut state, mut ctx) = (LivingState::new_player(), Ctx::new());
+        ctx.entity_type = "minecraft:zombie";
+        assert!(!add_effect(
+            &mut state,
+            &mut ctx,
+            instance("freezing", 100, 0)
+        ));
+        ctx.entity_type = "minecraft:cow";
+        assert!(add_effect(
+            &mut state,
+            &mut ctx,
+            instance("freezing", 100, 0)
+        ));
+    });
 }

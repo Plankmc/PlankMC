@@ -1112,11 +1112,12 @@ fn freezing(world: &mut dyn BlockWorld, id: i32) {
     let in_powder_snow =
         crate::blocks::families::state::name(world.state(feet)) == "minecraft:powder_snow";
     let can_freeze = can_freeze(base.type_id, mob);
+    let has_freezing = has_effect(&mob.living, "minecraft:freezing");
     let tick_count = base.tick_count;
     let Some((base, _)) = mob_mut(world, id) else {
         return;
     };
-    if !in_powder_snow || !can_freeze {
+    if !can_freeze || (!in_powder_snow && !has_freezing) {
         let frozen = (base.ticks_frozen - 2).max(0);
         if frozen != base.ticks_frozen {
             base.ticks_frozen = frozen;
@@ -1130,7 +1131,9 @@ fn freezing(world: &mut dyn BlockWorld, id: i32) {
         return;
     };
     if tick_count % 40 == 0 && base.ticks_frozen >= TICKS_REQUIRED_TO_FREEZE && can_freeze {
-        hurt_self(world, id, "minecraft:freeze", 1.0);
+        // The freezing effect hurts for half again as much (26.4's FreezingMobEffect).
+        let amount = if has_freezing { 1.5 } else { 1.0 };
+        hurt_self(world, id, "minecraft:freeze", amount);
     }
 }
 
@@ -1172,9 +1175,13 @@ const POWDER_SNOW_SLOW: &str = "minecraft:powder_snow";
 /// turns into a stray instead), else not of `#freeze_immune_entity_types` and wearing nothing
 /// of `#freeze_immune_wearables`.
 pub fn can_freeze(type_id: i32, mob: &super::Mob) -> bool {
-    !matches!(mob.species, super::species::Species::Skeleton(_))
-        && !type_tagged(type_id, "minecraft:freeze_immune_entity_types")
-        && !freeze_immune_wearer(mob)
+    let immune = if plank_data::game_data::current() == plank_data::GameVersion::V26_4 {
+        type_tagged(type_id, "minecraft:immune_to_freezing")
+    } else {
+        matches!(mob.species, super::species::Species::Skeleton(_))
+            || type_tagged(type_id, "minecraft:freeze_immune_entity_types")
+    };
+    !immune && !freeze_immune_wearer(mob)
 }
 
 /// Wears an item of `#minecraft:freeze_immune_wearables` (leather armour).
