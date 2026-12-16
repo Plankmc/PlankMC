@@ -1865,14 +1865,23 @@ fn compare_worlds(name: &str, before: &Path, after: &Path, allowed: &AllowedDiff
                 chunk.poi, other.poi,
                 "{name} ({dimension}): POI records of {pos:?}"
             );
-            assert_eq!(
-                chunk.biomes, other.biomes,
-                "{name} ({dimension}): biomes of {pos:?}"
-            );
-            assert_eq!(
-                chunk.noise_biomes, other.noise_biomes,
-                "{name} ({dimension}): noise biomes of {pos:?}"
-            );
+            if allowed.records {
+                assert_eq!(
+                    chunk.biomes, other.biomes,
+                    "{name} ({dimension}): biomes of {pos:?}"
+                );
+                assert_eq!(
+                    chunk.noise_biomes, other.noise_biomes,
+                    "{name} ({dimension}): noise biomes of {pos:?}"
+                );
+            } else {
+                // The 5116 fix moves the stored biome container to `noise_biomes`; a 26.3
+                // source has none there yet.
+                assert_eq!(
+                    chunk.biomes, other.noise_biomes,
+                    "{name} ({dimension}): biomes of {pos:?} moved to noise biomes"
+                );
+            }
         }
         if allowed.records {
             // A player file the source has must survive and match; a file the result adds
