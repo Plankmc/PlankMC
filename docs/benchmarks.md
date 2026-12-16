@@ -2711,7 +2711,7 @@ explain the gap between the two (SMT sharing of the four server CPUs, code layou
 per-lane hash cost under the real octave mix) before adding more lanes. The work stays on
 `wip/perf/simd`, not on this branch.
 
-#### Follow-up (2026-12-16): why the kernel won alone and lost in the server
+### Follow-up (2026-12-16): why the kernel won alone and lost in the server
 
 Bulk cells only, three fresh VMs, one run per variant and block, process CPU per chunk,
 median [min-max] against the base build. "Not taken" is the candidate binary with only its
