@@ -4302,3 +4302,62 @@ exploration CPU per tick), and the queue change `93226ca0` (B here, on hold: 21.
 exploration CPU per tick in its confirmation A/B, with 0.4 % more peak RSS in mobs).
 
 Out of scope for this profile, not proposed: tick threading, snapshots and SIMD.
+
+## 2026-12-16 - Tick thread by caller: chunk ticking and player/entity scans
+
+The starting table for the chunk-ticking and scan work: the tick thread's folded stacks split
+by caller. Source: the `Server_thread` stacks of tree A of the 2026-12-16 tick and network
+profile above (the 50-bot exploration), both blocks merged: 9,204 samples, 5,085 in block 1
+and 4,119 in block 2. A row counts the samples whose stack contains the frame (inclusive), so
+a row contains the rows nested under it; shares are of the merged tick thread unless the row
+says otherwise. 75.3 % of the tick thread is the level tick (`tick_level`); the rest is packet
+handling and the manager work around it.
+
+The phases the level tick calls (direct callee of `tick_level`):
+
+| Phase | Samples | Share |
+|---|---:|---:|
+| `tick_random` (random ticks) | 1,810 | 19.7 % |
+| `tick_players_living` (living tick of every player) | 1,582 | 17.2 % |
+| `ChunkManager::tick` (unloads, loads, generation, light) | 896 | 9.7 % |
+| `tick_scheduled` (block and fluid ticks) | 511 | 5.6 % |
+| `players_server_travel` | 363 | 3.9 % |
+| `tick_entity_phase` | 361 | 3.9 % |
+| `tick_entity_trackers` | 361 | 3.9 % |
+| `light::pass` | 279 | 3.0 % |
+| `update_ticking_levels` | 213 | 2.3 % |
+| `send_chunks` | 177 | 1.9 % |
+| `tick_block_entities` | 128 | 1.4 % |
+| `tick_advancements` | 82 | 0.9 % |
+
+The repeated groups, with their caller chain (innermost frame first) and the share in each
+block:
+
+| Group | Caller chain | Block 1 | Block 2 | Merged |
+|---|---|---:|---:|---:|
+| Random-tick section list read | `as_slice<u16>` <- `deref<u16>` <- `Section::random_ticks` <- `ticking_list` <- `tick_section` <- `tick_chunk_with` <- `tick_chunk` <- `level::random_ticks` <- `tick_random` <- `tick_level` | 17.9 % | 16.6 % | 17.3 % |
+| Random ticks, whole phase | `tick_random` | 20.1 % | 19.2 % | 19.7 % |
+| The block ticks the draws hit | `random_tick` (behaviour) <- `tick_section` | 1.0 % | 1.3 % | 1.1 % |
+| Precipitation trigger | `tick_column` <- `tick_chunk_with` | 0.4 % | 0.4 % | 0.4 % |
+| Damage sources of a player living tick | `damage_sources` <- `with_player_living` <- `tick_player_living` <- `tick_players_living` | 9.8 % | 11.2 % | 10.4 % |
+| A source's display name | `display_name` <- `source_of` <- closure <- `damage_sources` | 6.7 % | 7.3 % | 7.0 % |
+| The entity-type identifier in it | `player_type` <- `display_name` | 2.7 % | 2.4 % | 2.6 % |
+| Locator-bar waypoint work | any `waypoint` frame (`update_waypoint`, `update_player`, `waypoint_views`, `send_waypoints`) | 6.2 % | 4.7 % | 5.5 % |
+| Player snapshot for the block world | `player_snapshot` <- `level_inputs` / `player_facts` | 13.9 % | 14.9 % | 14.3 % |
+| Block world inputs | `level_blocks` | 12.6 % | 14.2 % | 13.3 % |
+| Living context of one player | `with_player_living` | 21.3 % | 22.3 % | 21.8 % |
+| Scheduled block and fluid ticks | `tick_scheduled` | 4.5 % | 6.9 % | 5.6 % |
+| Ticking-level update | `update_ticking_levels` | 2.5 % | 2.1 % | 2.3 % |
+
+What the table says:
+
+- Random ticks are 19.7 % of the tick thread, and 17.3 points of that is one read: the
+  conversion of a section's `Vec<u16>` random-tick list to a slice, for every section of every
+  entity-ticking chunk, every tick. The ticks the draws actually hit are 1.1 %. The list is
+  empty in most sections, but every section is still visited and its list read.
+- The scans are the second group: `with_player_living` is 21.8 %, and each of the 50 players'
+  living ticks rebuilds the damage-source list of all 50 players, display names included
+  (10.4 %, 7.0 % of it text, 2.6 % the parsed `minecraft:player` identifier). The locator bar
+  rebuilds its view map and rescans its link map per move packet (5.5 %).
+- `player_snapshot` (14.3 %) is rebuilt for every `level_blocks` call; it belongs to the
+  block-world input work, not to this task.
