@@ -1030,7 +1030,6 @@ fn relight_disk(args: RelightDiskArgs) -> Result<ExitCode> {
         .or_else(|| recorded.as_ref().map(|s| s.center))
         .unwrap_or_default();
     let square = WorldSpec {
-        version: "26.3".to_owned(),
         radius,
         center,
         ..recorded.unwrap_or(WorldSpec {

@@ -60,11 +60,11 @@ impl Parameter {
 
     /// Distance from `target` to this interval, or zero when it lies inside.
     ///
-    /// 26.4 adds one to the distance of a target above the interval (vanilla compares the
-    /// first out-of-range block as one past the maximum), which can change which parameter
-    /// point wins a tie; 26.3 keeps its original distance.
-    pub fn distance(self, target: i64) -> i64 {
-        let above = if plank_data::game_data::current().at_least(plank_data::GameVersion::V26_4) {
+    /// With `plus_one` (26.4) a target above the interval is one further: vanilla compares
+    /// the first out-of-range block as one past the maximum. 26.3 passes `false` and keeps
+    /// its original distance.
+    pub fn distance(self, target: i64, plus_one: bool) -> i64 {
+        let above = if plus_one {
             target - self.max + 1
         } else {
             target - self.max
@@ -186,7 +186,7 @@ impl ParameterPoint {
             .parameters
             .iter()
             .zip(target.values)
-            .map(|(parameter, target)| parameter.distance(target))
+            .map(|(parameter, target)| parameter.distance(target, false))
             .map(|distance| distance * distance)
             .sum::<i64>();
         axes + self.offset * self.offset
@@ -251,7 +251,12 @@ impl<T> ParameterList<T> {
                 results.resize(self.cache_id + 1, usize::MAX);
             }
             let previous = (results[self.cache_id] != usize::MAX).then_some(results[self.cache_id]);
-            let index = self.index.search(target.parameter_array(), previous);
+            // Resolve the release once per search, not once per axis distance.
+            let plus_one =
+                plank_data::game_data::current().at_least(plank_data::GameVersion::V26_4);
+            let index = self
+                .index
+                .search(target.parameter_array(), previous, plus_one);
             results[self.cache_id] = index;
             index
         });
@@ -425,7 +430,7 @@ impl RTree {
             .collect()
     }
 
-    fn search(&self, target: [i64; 7], candidate: Option<usize>) -> usize {
+    fn search(&self, target: [i64; 7], candidate: Option<usize>, plus_one: bool) -> usize {
         let mut permuted = [0i64; 7];
         for (axis, &source) in self.order.iter().enumerate() {
             permuted[axis] = target[usize::from(source)];
@@ -434,14 +439,15 @@ impl RTree {
         let mut closest = candidate.map(|index| {
             (
                 index,
-                parameter_distance(&self.leaf_spaces[index], &target, i64::MAX),
+                parameter_distance(&self.leaf_spaces[index], &target, i64::MAX, plus_one),
             )
         });
         let mut minimum = closest.map_or(i64::MAX, |(_, distance)| distance);
         // A distance is a sum of squares: zero is the minimum, and a leaf must be strictly
         // closer to replace the candidate, so nothing can improve on an exact candidate.
         if minimum != 0 {
-            self.root.visit(&target, &mut closest, &mut minimum);
+            self.root
+                .visit(&target, &mut closest, &mut minimum, plus_one);
         }
         closest.map_or(0, |(index, _)| index)
     }
@@ -526,13 +532,19 @@ impl RTreeNode {
         }
     }
 
-    fn distance(&self, target: &[i64; 7], limit: i64) -> i64 {
-        parameter_distance(self.parameter_space(), target, limit)
+    fn distance(&self, target: &[i64; 7], limit: i64, plus_one: bool) -> i64 {
+        parameter_distance(self.parameter_space(), target, limit, plus_one)
     }
 
     /// Visits this node and its descendants in tree order, keeping the first minimum: a
     /// candidate stays unless a leaf is strictly closer, so ties keep the previous result.
-    fn visit(&self, target: &[i64; 7], closest: &mut Option<(usize, i64)>, minimum: &mut i64) {
+    fn visit(
+        &self,
+        target: &[i64; 7],
+        closest: &mut Option<(usize, i64)>,
+        minimum: &mut i64,
+        plus_one: bool,
+    ) {
         if *minimum == 0 {
             return;
         }
@@ -541,7 +553,7 @@ impl RTreeNode {
                 index,
                 parameter_space,
             } => {
-                let distance = parameter_distance(parameter_space, target, *minimum);
+                let distance = parameter_distance(parameter_space, target, *minimum, plus_one);
                 if *minimum > distance {
                     *minimum = distance;
                     *closest = Some((*index, distance));
@@ -551,11 +563,11 @@ impl RTreeNode {
                 for child in children {
                     match child.as_ref() {
                         // A leaf's bound is its own distance: compute it once, not twice.
-                        Self::Leaf { .. } => child.visit(target, closest, minimum),
+                        Self::Leaf { .. } => child.visit(target, closest, minimum, plus_one),
                         subtree @ Self::SubTree { .. } => {
-                            let bound = subtree.distance(target, *minimum);
+                            let bound = subtree.distance(target, *minimum, plus_one);
                             if *minimum > bound {
-                                subtree.visit(target, closest, minimum);
+                                subtree.visit(target, closest, minimum, plus_one);
                             }
                         }
                     }
@@ -568,10 +580,15 @@ impl RTreeNode {
 /// Squared interval distance over the seven axes, stopping once the partial sum cannot beat
 /// `limit` (a lower bound of the remaining axes is never negative). Callers only use a value
 /// below `limit` as an exact distance, so the early sum is never mistaken for one.
-fn parameter_distance(parameters: &[Parameter; 7], target: &[i64; 7], limit: i64) -> i64 {
+fn parameter_distance(
+    parameters: &[Parameter; 7],
+    target: &[i64; 7],
+    limit: i64,
+    plus_one: bool,
+) -> i64 {
     let mut sum = 0;
     for axis in 0..7 {
-        let distance = parameters[axis].distance(target[axis]);
+        let distance = parameters[axis].distance(target[axis], plus_one);
         sum += distance * distance;
         if sum >= limit {
             break;
@@ -588,24 +605,12 @@ mod tests {
 
     #[test]
     fn distance_counts_the_first_block_above_the_interval_in_26_4_only() {
-        use plank_data::GameVersion;
-        use plank_data::game_data;
-
         let interval = Parameter::span(-0.15, 0.15);
         // The target 2000 is 500 above the quantized maximum 1500 in 26.3 and 501 in 26.4.
-        assert_eq!(interval.distance(2000), 500, "the default is 26.3");
-        assert_eq!(
-            game_data::with_version(GameVersion::V26_4, || interval.distance(2000)),
-            501
-        );
-        assert_eq!(
-            game_data::with_version(GameVersion::V26_4, || interval.distance(0)),
-            0
-        );
-        assert_eq!(
-            game_data::with_version(GameVersion::V26_4, || interval.distance(-2000)),
-            500
-        );
+        assert_eq!(interval.distance(2000, false), 500);
+        assert_eq!(interval.distance(2000, true), 501);
+        assert_eq!(interval.distance(0, true), 0);
+        assert_eq!(interval.distance(-2000, true), 500);
     }
 
     /// Deterministic xorshift, so a failure reproduces with the same targets.
@@ -676,13 +681,13 @@ mod tests {
         let mut candidate = None;
         for (step, target) in targets.iter().enumerate() {
             let expected = exhaustive(values, &order, target, candidate);
-            let actual = tree.search(target.parameter_array(), candidate);
+            let actual = tree.search(target.parameter_array(), candidate, false);
             assert_eq!(actual, expected, "{label} step {step} hint {candidate:?}");
             // Every leaf must also be a valid hint, not only the previous result.
             for hint in [None, Some(order[step % order.len()])] {
                 let expected = exhaustive(values, &order, target, hint);
                 assert_eq!(
-                    tree.search(target.parameter_array(), hint),
+                    tree.search(target.parameter_array(), hint, false),
                     expected,
                     "{label} step {step} hint {hint:?}"
                 );

@@ -1087,8 +1087,26 @@ impl DiffAccumulator {
             });
         self.add(Category::BlockState, count, examples);
         let room = self.room(Category::Biome);
+        // 26.3 chunks hold 4x4x4 cells, 26.4 chunks the per-block array of a section.
+        let biome_values =
+            if l.biomes.indices.len() > SECTION_BIOMES || r.biomes.indices.len() > SECTION_BIOMES {
+                SECTION_BLOCKS
+            } else {
+                SECTION_BIOMES
+            };
+        let cell_pos = |i: usize| {
+            if biome_values == SECTION_BIOMES {
+                cell_pos(i)
+            } else {
+                [
+                    pos.x * 16 + local(i & 15),
+                    y * 16 + local(i >> 8),
+                    pos.z * 16 + local((i >> 4) & 15),
+                ]
+            }
+        };
         let (count, examples) =
-            diff_paletted(&l.biomes, &r.biomes, SECTION_BIOMES, room, |i, a, b| {
+            diff_paletted(&l.biomes, &r.biomes, biome_values, room, |i, a, b| {
                 example(pos, Some(cell_pos(i)), Some(y), a, b)
             });
         self.add(Category::Biome, count, examples);

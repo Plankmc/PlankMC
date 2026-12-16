@@ -128,7 +128,6 @@ pub fn relight_disk(options: &RelightOptions, known: &KnownDifferences) -> Resul
         options.square.radius
     );
     let interior = WorldSpec {
-        version: "26.3".to_owned(),
         radius: options.interior,
         ..options.square.clone()
     };

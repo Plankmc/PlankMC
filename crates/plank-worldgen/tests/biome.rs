@@ -19,9 +19,11 @@ fn climate_parameters_quantize_and_measure_like_vanilla() {
     assert_eq!(quantize_coord(-0.2225), -2_225);
 
     let span = Parameter::span(-0.45, -0.15);
-    assert_eq!(span.distance(-6_000), 1_500);
-    assert_eq!(span.distance(-3_000), 0);
-    assert_eq!(span.distance(2_000), 3_500);
+    assert_eq!(span.distance(-6_000, false), 1_500);
+    assert_eq!(span.distance(-3_000, false), 0);
+    assert_eq!(span.distance(2_000, false), 3_500);
+    // 26.4 counts the first block above the interval.
+    assert_eq!(span.distance(2_000, true), 3_501);
 }
 
 #[test]

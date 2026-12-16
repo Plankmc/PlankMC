@@ -195,9 +195,15 @@ fn check_chunk(
             .blocks
             .check(SECTION_BLOCKS)
             .map_err(|e| format!("section {expected_y} blocks: {e}"))?;
+        // 26.3 dumps hold 4x4x4 cells; a 26.4 dump holds the per-block 16x16x16 container.
+        let biome_values = if section.biomes.indices.len() > SECTION_BIOMES {
+            SECTION_BLOCKS
+        } else {
+            SECTION_BIOMES
+        };
         section
             .biomes
-            .check(SECTION_BIOMES)
+            .check(biome_values)
             .map_err(|e| format!("section {expected_y} biomes: {e}"))?;
     }
     for (kind, values) in &chunk.heightmaps {

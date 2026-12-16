@@ -314,8 +314,9 @@ fn biome_container(container: &Compound, entries: usize) -> Result<Paletted> {
     Paletted::from_palette_indices(&names, &indices).context("palette index out of range")
 }
 
-/// The 4x4x4 biome cells of a section: 26.4 keeps them in `noise_biomes`, and its `biomes`
-/// container is per block (16x16x16), sampled down here when a chunk has no `noise_biomes`.
+/// The biome container of a section: 26.4 keeps the 4x4x4 cells in `noise_biomes`, and its
+/// `biomes` container is the full per-block 16x16x16 array, kept as it is so the comparison
+/// sees every block.
 fn section_biomes(section: &Compound) -> Result<Paletted> {
     match section.get("noise_biomes") {
         Some(Tag::Compound(container)) => {
@@ -326,7 +327,7 @@ fn section_biomes(section: &Compound) -> Result<Paletted> {
             None => Ok(Paletted::single(DEFAULT_BIOME)),
             Some(Tag::Compound(container)) => match biome_container(container, SECTION_BIOMES) {
                 Ok(cells) => Ok(cells),
-                Err(_) => downsample_biomes(container),
+                Err(_) => per_block_biomes(container),
             },
             Some(other) => bail!("biomes is a {:?}", other.tag_type()),
         },
@@ -334,7 +335,7 @@ fn section_biomes(section: &Compound) -> Result<Paletted> {
 }
 
 /// Reads a 26.4 per-block biome container (4096 entries) and keeps one value per 4x4x4 cell.
-fn downsample_biomes(container: &Compound) -> Result<Paletted> {
+fn per_block_biomes(container: &Compound) -> Result<Paletted> {
     const BLOCKS: usize = 4096;
     let palette = palette_list(container)?;
     let names: Vec<String> = palette
@@ -350,18 +351,7 @@ fn downsample_biomes(container: &Compound) -> Result<Paletted> {
     }
     let bits = ceil_log2(u32::try_from(n)?);
     let indices = container_indices(container, n, bits, BLOCKS)?;
-    let mut cells = Vec::with_capacity(SECTION_BIOMES);
-    for cy in 0..4 {
-        for cz in 0..4 {
-            for cx in 0..4 {
-                // The centre block of a 4x4x4 cell: the biome zoom always picks the cell's own
-                // corner there, so it is the noise biome the cell was filled from.
-                let index = ((cy * 4 + 2) << 4 | (cz * 4 + 2)) << 4 | (cx * 4 + 2);
-                cells.push(indices[index]);
-            }
-        }
-    }
-    Paletted::from_palette_indices(&names, &cells).context("palette index out of range")
+    Paletted::from_palette_indices(&names, &indices).context("palette index out of range")
 }
 
 /// The canonical name and state id of a block-state palette entry.
