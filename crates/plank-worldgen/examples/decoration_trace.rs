@@ -201,7 +201,7 @@ fn main() {
                 for lx in 0..16 {
                     let state = section.block(lx, usize::try_from(layer_y).unwrap_or(0), lz);
                     line.push(' ');
-                    line.push_str(&format!("{state}:{}", state_name(state)));
+                    let _ = write!(line, "{state}:{}", state_name(state));
                 }
             }
             println!("{line}");
@@ -231,14 +231,17 @@ fn main() {
                 let total = totals
                     .entry(feature.as_str())
                     .or_insert((0, 0xcbf2_9ce4_8422_2325));
-                total.0 += u64::try_from(*writes).unwrap_or(0);
-                total.1 = mix(
-                    mix(
-                        mix(total.1, i32::try_from(*writes).unwrap_or(i32::MAX)),
-                        *hash as i32,
-                    ),
-                    ((*hash as u64) >> 32) as i32,
-                );
+                total.0 += u64::from(*writes);
+                // The oracle mixes the hash as two Java ints, low half first.
+                let [a, b, c, d, e, f, g, h] = hash.to_le_bytes();
+                let writes = i32::try_from(*writes).unwrap_or(i32::MAX);
+                for value in [
+                    writes,
+                    i32::from_le_bytes([a, b, c, d]),
+                    i32::from_le_bytes([e, f, g, h]),
+                ] {
+                    total.1 = mix(total.1, value);
+                }
             }
             for (feature, (writes, hash)) in totals {
                 if writes > 0 {
@@ -431,19 +434,19 @@ fn state_name(state: u16) -> String {
         return format!("?{state}");
     };
     let mut text = block.name.to_owned();
-    if let Some(values) = block.property_values(state) {
-        if !values.is_empty() {
-            text.push('[');
-            for (index, (name, value)) in values.iter().enumerate() {
-                if index > 0 {
-                    text.push(',');
-                }
-                text.push_str(name);
-                text.push('=');
-                text.push_str(value);
+    if let Some(values) = block.property_values(state)
+        && !values.is_empty()
+    {
+        text.push('[');
+        for (index, (name, value)) in values.iter().enumerate() {
+            if index > 0 {
+                text.push(',');
             }
-            text.push(']');
+            text.push_str(name);
+            text.push('=');
+            text.push_str(value);
         }
+        text.push(']');
     }
     text
 }
