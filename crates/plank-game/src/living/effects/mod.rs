@@ -475,13 +475,6 @@ pub fn add_effect(
             return false;
         }
     } else {
-        // 26.3: the shared tag rule (`ignores_poison_and_regen`, infested, oozing) ...
-        if !plank_items::registry::id_of("minecraft:entity_type", ctx.entity_type())
-            .is_none_or(|entity_type| can_be_affected(entity_type, instance.effect))
-        {
-            return false;
-        }
-        // ... then the mobs' own overrides.
         // M11b CS: `Spider.canBeAffected`: poison never affects spiders.
         if !crate::entity::mob::kinds::spider::can_be_affected(ctx.entity_type(), instance.effect) {
             return false;

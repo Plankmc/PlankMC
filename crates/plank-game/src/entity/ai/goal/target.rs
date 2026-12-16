@@ -83,7 +83,6 @@ impl EntityClass {
             iron_golem: i32,
             turtle: i32,
             wolf: i32,
-            zombies: [i32; 5],
             piglins: [i32; 2],
         }
         static IDS: std::sync::OnceLock<Ids> = std::sync::OnceLock::new();
@@ -95,14 +94,6 @@ impl EntityClass {
                 iron_golem: id("minecraft:iron_golem"),
                 turtle: id("minecraft:turtle"),
                 wolf: id("minecraft:wolf"),
-                zombies: [
-                    "minecraft:zombie",
-                    "minecraft:husk",
-                    "minecraft:drowned",
-                    "minecraft:zombie_villager",
-                    "minecraft:zombified_piglin",
-                ]
-                .map(id),
                 piglins: ["minecraft:piglin", "minecraft:piglin_brute"].map(id),
             }
         });
@@ -123,7 +114,7 @@ impl EntityClass {
                         | "minecraft:wither_skeleton"
                 )
             ),
-            Self::Zombie => ids.zombies.contains(&type_id),
+            Self::Zombie => crate::entity::types::is_zombie(type_id),
             Self::AbstractPiglin => ids.piglins.contains(&type_id),
             Self::Raider => crate::entity::mob::tick::type_tagged(type_id, "minecraft:raiders"),
             Self::Guardian => matches!(

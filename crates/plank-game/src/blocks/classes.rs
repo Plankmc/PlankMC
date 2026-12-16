@@ -36,12 +36,8 @@ mod tests {
         seen.dedup();
         assert_eq!(
             seen,
-            [
-                "BrittleIceBlock",
-                "CrackingIceBlock",
-                "FrostedIceBlock",
-                "IceBlock"
-            ]
+            ["BrittleIceBlock", "FrostedIceBlock", "IceBlock"],
+            "CrackingIceBlock is abstract and has no registered block"
         );
     }
 }
