@@ -441,10 +441,19 @@ impl VersionAdapter {
         } else {
             self.ids_to_canonical()
         };
-        // The in-process form is the canonical default: only the session side of the boundary
-        // asks the codecs for a version's wire form.
-        let decode = if to_session { None } else { Some(source) };
-        let encode = if to_session { Some(target) } else { None };
+        // The play login and respawn carry a superset in process (`SpawnInfo` keeps the
+        // 26.3-only fields): the in-process form is always decoded as the superset, and its
+        // wire form is written only when translating to a session.
+        let (decode, encode) =
+            if state_name == "play" && direction == "clientbound" && superset_payload(Some(name)) {
+                if to_session {
+                    (None, Some(target))
+                } else {
+                    (Some(source), None)
+                }
+            } else {
+                (Some(source), Some(target))
+            };
         let translated = crate::types::with_stack_decode_version(decode, || {
             crate::types::with_packet_encode_version(encode, || {
                 translate_payload(state_name, direction, name, body, &translator)
