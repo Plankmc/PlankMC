@@ -1475,9 +1475,16 @@ fn compare_worlds(name: &str, before: &Path, after: &Path, allowed: &AllowedDiff
             old_saved.remove(&old_key);
             new_saved.remove(&new_key);
         }
+        for (path, document) in &old_saved {
+            let other = new_saved
+                .get(path)
+                .unwrap_or_else(|| panic!("{name} ({dimension}): saved data {path} was lost"));
+            assert_eq!(document, other, "{name} ({dimension}): saved data {path}");
+        }
         assert_eq!(
-            old_saved, new_saved,
-            "{name} ({dimension}): saved-data documents"
+            old_saved.keys().collect::<Vec<_>>(),
+            new_saved.keys().collect::<Vec<_>>(),
+            "{name} ({dimension}): saved-data document names"
         );
         saved_data_compared += old_saved.len();
     }
