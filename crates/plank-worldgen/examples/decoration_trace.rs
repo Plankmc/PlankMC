@@ -19,24 +19,27 @@ use plank_worldgen::pipeline::{
 };
 
 fn main() {
-    let mut args = std::env::args().skip(1);
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    let mut first = 0;
     let mut version = plank_data::GameVersion::default();
-    if let Some(first) = args.clone().next()
-        && let Some(parsed) = plank_data::GameVersion::parse(&first)
+    if let Some(parsed) = args
+        .first()
+        .and_then(|value| plank_data::GameVersion::parse(value))
     {
         version = parsed;
-        args.next();
+        first += 1;
     }
     plank_data::game_data::install(version);
     plank_mojang::testing::install_templates().expect("official server jar");
-    let agg = args.clone().next().as_deref() == Some("agg");
+    let agg = args.get(first).map(String::as_str) == Some("agg");
     if agg {
-        args.next();
+        first += 1;
     }
     let seed: i64 = args
-        .next()
+        .get(first)
         .and_then(|value| value.parse().ok())
         .unwrap_or_default();
+    first += 1;
     let dump = std::env::var("DUMP").ok();
     let spec = match std::env::var("DIM").as_deref() {
         Ok("nether") => GeneratorSpec::nether(),
@@ -94,7 +97,7 @@ fn main() {
             }
         }
     }
-    for (position, arg) in args.enumerate() {
+    for (position, arg) in args[first..].iter().enumerate() {
         let (case, arg) = match arg.split_once('@') {
             Some((case, rest)) => (case.parse().unwrap_or(position), rest.to_owned()),
             None => (position, arg),
