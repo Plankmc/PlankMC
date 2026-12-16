@@ -355,9 +355,9 @@ fn vanilla_26_4_biome_selection_matches_the_probe() {
                     let mut text = format!("point {name}");
                     for axis in point.axes() {
                         let (min, max) = axis.bounds();
-                        write!(text, " {min} {max}").unwrap();
+                        let _ = write!(text, " {min} {max}");
                     }
-                    write!(text, " {}", point.offset()).unwrap();
+                    let _ = write!(text, " {}", point.offset());
                     assert_eq!(text, line);
                 }
                 Some("target") => {
