@@ -1175,6 +1175,11 @@ const POWDER_SNOW_SLOW: &str = "minecraft:powder_snow";
 /// turns into a stray instead), else not of `#freeze_immune_entity_types` and wearing nothing
 /// of `#freeze_immune_wearables`.
 pub fn can_freeze(type_id: i32, mob: &super::Mob) -> bool {
+    if plank_data::game_data::current() == plank_data::GameVersion::V26_4
+        && mob.living.fire_ticks > 0
+    {
+        return false;
+    }
     let immune = if plank_data::game_data::current() == plank_data::GameVersion::V26_4 {
         type_tagged(type_id, "minecraft:immune_to_freezing")
     } else {

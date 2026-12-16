@@ -242,6 +242,26 @@ pub fn perform_ranged_attack(cx: &mut AiCx<'_, '_>, target: EntityRef, power: f3
     if let Some(sound) = super::super::sounds::sound_id("minecraft:entity.frostbite.throw") {
         cx.mob.sound(sound, 1.0, pitch);
     }
+    // `Frostbite.performRangedAttack` ends with `swingForAttack(MAIN_HAND)`.
+    let effects = &cx.mob.mob().living.effects;
+    let amp = |name: &str| {
+        plank_data::effects::mob_effect_id(name).and_then(|id| effects.amplifier(u32::from(id)))
+    };
+    let swing = crate::combat::strength::swing_of(
+        &stack,
+        crate::combat::strength::SwingUse::Attack,
+        amp("minecraft:haste"),
+        amp("minecraft:conduit_power"),
+        amp("minecraft:mining_fatigue"),
+    );
+    cx.mob.world.context().events.entities.push(
+        crate::entity::events::EntityEvent::SwingAnimation {
+            id: cx.mob.id,
+            hand: 0,
+            kind: swing.kind,
+            duration: swing.duration,
+        },
+    );
 }
 
 /// `Frostbite.doHurtTarget`: the zombie's hit, then 60 ticks of freezing on a living target.
@@ -285,9 +305,9 @@ pub fn ai_step(cx: &mut MobCtx<'_>) {
         total_conversion: 300,
         to_type: "minecraft:zombie",
         reason: TransformReason::Drowned,
-        // Frostbite's drowning conversion is the plain zombie sound; the freezing one is
-        // 1057.
-        sound: Some(1040),
+        // `Frostbite.getConversionSound` is 1057 (the drowning tracker uses it; there is no
+        // freezing conversion, `convertsWhenFreezing` is false).
+        sound: Some(1057),
     };
     zombie::tick_drowning(cx, &drowning);
     if cx.entity().is_some() {

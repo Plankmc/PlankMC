@@ -702,22 +702,23 @@ fn tick_freezing(
     equipment: &[ItemStack],
     report: &mut TickReport,
 ) {
-    let can_freeze = can_freeze(input.game_mode, equipment);
-    // The +1 per tick in powder snow is the contact pass's freeze effect (CF); outside (or
-    // unable to freeze) the frozen ticks melt by 2.
-    if !(body.is_in_powder_snow && can_freeze) {
+    // 26.4 `Entity.canFreeze` also refuses an entity on fire (26.3 had no such rule).
+    let on_fire =
+        is_on_fire(state) && plank_data::game_data::current() == plank_data::GameVersion::V26_4;
+    let can_freeze = can_freeze(input.game_mode, equipment) && !on_fire;
+    let has_freezing = plank_data::effects::mob_effect_id("minecraft:freezing")
+        .is_some_and(|id| state.effects.has(u32::from(id)));
+    // The +1 per tick in powder snow is the contact pass's freeze effect (CF); the freezing
+    // effect adds its own tick. Outside both (or unable to freeze) the frozen ticks melt by 2.
+    if !(can_freeze && (body.is_in_powder_snow || has_freezing)) {
         state.ticks_frozen = (state.ticks_frozen - 2).max(0);
     }
-    // `removeFrost`, then `tryAddFrost` at the legacy on-position.
+    // `updateFrozenEffectMovementSpeedPenalty`: the penalty is updated in place, with no
+    // supporting-block requirement.
     state
         .attributes
         .remove_modifier(names::MOVEMENT_SPEED, POWDER_SNOW_MODIFIER_ID);
-    let below = ctx.world().state(block_containing(Vec3::new(
-        input.feet.x,
-        input.feet.y - 0.2,
-        input.feet.z,
-    )));
-    if !plank_data::blocks::is_air(below) && state.ticks_frozen > 0 {
+    if state.ticks_frozen > 0 {
         state.attributes.add_modifier(
             names::MOVEMENT_SPEED,
             powder_snow_modifier(state.ticks_frozen),
@@ -725,7 +726,14 @@ fn tick_freezing(
         );
     }
     if body.tick_count % 40 == 0 && is_fully_frozen(state) && can_freeze {
-        hurt(state, ctx, report, "minecraft:freeze", 1.0);
+        // The freezing effect hurts for half again as much.
+        hurt(
+            state,
+            ctx,
+            report,
+            "minecraft:freeze",
+            if has_freezing { 1.5 } else { 1.0 },
+        );
     }
 }
 

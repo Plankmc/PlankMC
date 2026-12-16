@@ -348,8 +348,10 @@ pub(crate) fn thrown_amount(world: &dyn BlockWorld, id: i32, target: EntityRef) 
                 _ => (false, None),
             });
     if let Some(speed) = ice_ball_speed {
-        #[allow(clippy::cast_possible_truncation, reason = "vanilla's float")]
-        let damage = (speed * 1.3).clamp(0.0, f64::from(i32::MAX)) as f32;
+        // Vanilla works in float: `(float) length`, times 1.3, clamped, then ceil.
+        #[allow(clippy::cast_possible_truncation, reason = "vanilla's (float) cast")]
+        let speed = speed as f32;
+        let damage = (speed * 1.3).clamp(0.0, 2.147_483_6e9_f32);
         return damage.ceil();
     }
     let blaze = matches!(target, EntityRef::Stored(victim)

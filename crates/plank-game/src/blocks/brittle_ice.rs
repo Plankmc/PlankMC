@@ -124,6 +124,12 @@ fn slightly_melt(world: &mut dyn BlockWorld, state: u16, pos: BlockPos) -> bool 
     }
     let older = with_int(state, "age", age + 1);
     world.set_block_default(pos, older, UpdateFlags::CLIENTS);
+    // 26.4: `level.gameEvent(BLOCK_CHANGE, pos, Context.of(state))`.
+    world.post_game_event(
+        crate::world::game_event::GameEvent::BLOCK_CHANGE,
+        crate::world::game_event::block_center(pos),
+        &crate::world::game_event::GameEventContext::of_state(older),
+    );
     crate::blocks::sign::play_block_sound(world, pos, CRACK_SOUND);
     if age == 0 {
         world.context().events.push(WorldEvent::LevelEvent {

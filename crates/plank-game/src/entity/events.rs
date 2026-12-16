@@ -73,6 +73,17 @@ pub enum EntityEvent {
         /// The count reported.
         amount: i32,
     },
+    /// `swing_animation` of a mob's hand to its viewers (`Mob.swingForAttack`).
+    SwingAnimation {
+        /// The entity id.
+        id: i32,
+        /// The hand (`InteractionHand` id).
+        hand: i32,
+        /// The `SwingAnimationType` id.
+        kind: i32,
+        /// The duration in ticks.
+        duration: i32,
+    },
     /// `entity_event` (`Level.broadcastEntityEvent`).
     EntityEvent {
         /// The entity id.

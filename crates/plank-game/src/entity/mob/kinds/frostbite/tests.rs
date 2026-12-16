@@ -206,3 +206,57 @@ fn only_a_frostbite_melee_hit_freezes() {
         }
     });
 }
+
+/// A zombie's freezing tracker survives the production entity NBT codec in 26.4, and 26.3
+/// writes no freezing keys.
+#[test]
+fn the_freezing_tracker_round_trips_through_the_entity_codec() {
+    use crate::entity::mob::nbt;
+    use crate::util::java_random::JavaRandom;
+    use plank_nbt::Compound;
+
+    for version in [
+        plank_data::GameVersion::V26_4,
+        plank_data::GameVersion::V26_3,
+    ] {
+        plank_data::game_data::with_version(version, || {
+            let (mut world, id) = world_with("zombie");
+            {
+                let mob = match &mut world.context().entities.get_mut(id).unwrap().kind {
+                    EntityKind::Mob(mob) => mob,
+                    _ => panic!("not a mob"),
+                };
+                let tracker = &mut mob.species.zombie_mut().unwrap().freezing;
+                tracker.affliction_time = 7;
+                tracker.conversion_time = 123;
+                tracker.converting = true;
+                tracker.afflicted = true;
+            }
+            let out =
+                crate::entity::nbt::encode(world.context_ref().entities.get(id).unwrap()).unwrap();
+            let has_freezing = out.contains_key("FreezingTime");
+            assert_eq!(has_freezing, version == plank_data::GameVersion::V26_4);
+            // A zombie converts in water in both versions, so its drowning keys stay.
+            assert!(out.contains_key("DrownedConversionTime"));
+            let mut e = JavaRandom::new(5);
+            let decoded = nbt::decode(&out, "minecraft:zombie", ty("zombie"), &mut e).unwrap();
+            let EntityKind::Mob(mob) = &decoded.kind else {
+                panic!("not a mob")
+            };
+            let Some(zombie) = mob.species.zombie() else {
+                panic!("{:?}", mob.species)
+            };
+            let tracker = &zombie.freezing;
+            if version == plank_data::GameVersion::V26_4 {
+                assert_eq!(
+                    (
+                        tracker.affliction_time,
+                        tracker.conversion_time,
+                        tracker.converting
+                    ),
+                    (7, 123, true)
+                );
+            }
+        });
+    }
+}
