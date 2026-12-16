@@ -390,6 +390,16 @@ mod tests {
     use super::super::test_support::{failure, key_at, value};
     use super::*;
 
+    /// 26.4 reads the number as a double (26.3 as a float), so no tick is lost above 2^24.
+    #[test]
+    fn time_keeps_every_tick_in_26_4() {
+        let time = TimeArgument::time();
+        let parsed = plank_data::game_data::with_version(plank_data::GameVersion::V26_4, || {
+            value::<i32, _>(&time, "16777217")
+        });
+        assert_eq!(parsed, 16_777_217);
+    }
+
     #[test]
     fn time_units_and_rounding() {
         let time = TimeArgument::time();
