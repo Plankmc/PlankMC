@@ -4355,3 +4355,44 @@ chunk and the same section are looked up again and again for one query. A query'
 depends only on X and Z, so a lookup cache spanning the rows of one `for_each_chunk_state`
 call removes the repeats; the section depends only on the chunk and the Y row, so it can
 be held across the Z rows and X runs of that row. Both are repeated work this table shows.
+
+## 2026-12-16 - Tick A/B: block-read chunk and section caching (dropped)
+
+Two candidates from the caller split above (`2b142843`), each measured alone against the
+fixed base `ebdf778e` with the tick A/B kit of the 2026-12-16 profile method: `mobs-2200`
+(canonical fixture, 120 s warm-up, 36 windows) and, for the second, the 50-bot exploration
+(explore plan on that fixture's terrain, warm-up 0, 12 windows), three matched blocks on
+separate fresh 6-vCPU VMs, the server on a 4-logical-CPU budget, baseline, duplicate
+baseline and candidate in a per-block rotated order. Ratios are paired inside a block,
+median [min-max]; the noise band is the largest `|duplicate / baseline - 1|`.
+
+| Candidate | Workload | Metric | Candidate / baseline | Duplicate / baseline (A/A) | Noise band |
+|---|---|---|---:|---:|---:|
+| `d9cdb4ec`: an 8-entry chunk cache and a per-(chunk, Y row) section cache in `for_each_chunk_state` | mobs | CPU ms/tick | 1.003 [0.998-1.007] | 0.998 [0.993-1.015] | 1.5 % |
+| | mobs | MSPT mean | 0.998 [0.998-1.007] | 0.999 [0.994-1.016] | 1.6 % |
+| | mobs | MSPT p95 | 1.003 [0.993-1.015] | 0.997 [0.979-1.027] | 2.7 % |
+| | mobs | MSPT p99 | 0.987 [0.986-1.015] | 0.987 [0.977-1.028] | 2.8 % |
+| | mobs | KiB/s per bot | 1.001 [0.986-1.023] | 1.007 [0.989-1.023] | 2.3 % |
+| | mobs | Peak RSS | 1.002 [1.001-1.006] | 1.000 [0.998-1.001] | 0.2 % |
+| `e52546c7`: a block row read with one palette resolution and a stepped storage slot, plus the air table fetched once per shape walk | mobs | CPU ms/tick | 1.005 [0.984-1.039] | 1.015 [0.992-1.033] | 3.3 % |
+| | mobs | MSPT mean | 1.003 [0.982-1.050] | 1.018 [0.993-1.035] | 3.5 % |
+| | mobs | MSPT p95 | 1.007 [0.969-1.054] | 1.027 [1.001-1.053] | 5.3 % |
+| | mobs | MSPT p99 | 1.024 [0.988-1.029] | 1.010 [0.983-1.031] | 3.1 % |
+| | mobs | KiB/s per bot | 0.993 [0.983-1.007] | 1.002 [0.989-1.020] | 2.0 % |
+| | mobs | Peak RSS | 1.001 [1.000-1.002] | 1.002 [0.996-1.003] | 0.4 % |
+| | explore | CPU ms/tick | 0.998 [0.988-1.005] | 0.989 [0.986-1.002] | 1.4 % |
+| | explore | MSPT mean | 0.996 [0.974-1.000] | 0.984 [0.979-1.003] | 2.1 % |
+| | explore | MSPT p95 | 0.990 [0.935-1.020] | 0.987 [0.967-1.010] | 3.3 % |
+| | explore | MSPT p99 | 0.997 [0.960-1.048] | 0.996 [0.981-1.004] | 1.9 % |
+| | explore | KiB/s per bot | 1.001 [0.999-1.002] | 0.998 [0.997-0.998] | 0.3 % |
+| | explore | Peak RSS | 0.999 [0.998-1.000] | 1.000 [0.999-1.002] | 0.2 % |
+
+Both dropped. Neither candidate's CPU per tick is beyond the band in either workload (the
+first even sits 0.2 % above its duplicate's noise on peak RSS), and no metric improves in the
+same direction in every block. The chunk and section lookups the split ranks first are real,
+but the repeats a query can remove are a small part of them: the first lookup per query stays,
+and the A/B does not resolve the rest. The exploration was not run for the first candidate:
+its block reads are 5.6 % of that tick thread against 26.5 % in `mobs-2200`, so it cannot
+turn a below-band result into a win.
+
+No change from this task is kept. The split commit (`2b142843`) is the branch's only commit.
