@@ -1622,7 +1622,8 @@ impl Sampler {
                     }
                 }
             }
-            Self::Distance { .. } | Self::Beardifier => naive_volume(cx, self, out, volume),
+            Self::Distance { .. } => naive_volume(cx, self, out, volume),
+            Self::Beardifier => beardifier_volume(cx, out, volume),
             Self::EndIslands(islands) => {
                 // One value per column, repeated along Y.
                 #[allow(clippy::cast_sign_loss, reason = "sizes are positive")]
@@ -1815,6 +1816,39 @@ fn naive_volume(
             for y in 0..volume.size_y {
                 out[index] = sampler.value(cx, block_x, volume.block_y(y), block_z);
                 index += 1;
+            }
+        }
+    }
+}
+
+/// The beardifier's volume: `Beardifier::sample` is exactly zero outside the affected box and
+/// with `EMPTY`, so the whole volume is zeroed once and only the blocks inside the box are
+/// sampled. Identical to [`naive_volume`] with a [`Sampler::Beardifier`] (whose outside-box and
+/// empty answers are the positive zero written here).
+fn beardifier_volume(cx: &SamplerContext<'_>, out: &mut [f32], volume: &DensityVolume) {
+    out.fill(0.0);
+    let Some(beardifier) = cx.beardifier else {
+        return;
+    };
+    let Some(affected) = beardifier.affected_box() else {
+        return;
+    };
+    for z in 0..volume.size_z {
+        let block_z = volume.block_z(z);
+        if block_z < affected.min_z || block_z > affected.max_z {
+            continue;
+        }
+        for x in 0..volume.size_x {
+            let block_x = volume.block_x(x);
+            if block_x < affected.min_x || block_x > affected.max_x {
+                continue;
+            }
+            for y in 0..volume.size_y {
+                let block_y = volume.block_y(y);
+                if block_y < affected.min_y || block_y > affected.max_y {
+                    continue;
+                }
+                out[volume.index(x, y, z)] = beardifier.sample(block_x, block_y, block_z);
             }
         }
     }
@@ -2645,4 +2679,150 @@ fn constant(expr: &Expr) -> Option<f32> {
 #[allow(clippy::cast_possible_truncation, reason = "the codec reads an int")]
 fn constant_i32(expr: &Expr) -> i32 {
     constant(expr).map_or(0, |value| value as i32)
+}
+
+#[cfg(test)]
+mod beardifier_tests {
+    use super::*;
+    use crate::structure::bbox::BoundingBox;
+    use crate::structure::beard::Rigid;
+    use crate::structure::types::{JigsawJunction, Projection, TerrainAdaptation};
+
+    /// A tiny deterministic generator; the test never touches randomness outside itself.
+    struct Lcg(u64);
+
+    impl Lcg {
+        fn next(&mut self) -> u32 {
+            self.0 = self
+                .0
+                .wrapping_mul(6_364_136_223_846_793_005)
+                .wrapping_add(1_442_695_040_888_963_407);
+            (self.0 >> 32) as u32
+        }
+
+        fn range(&mut self, min: i32, max: i32) -> i32 {
+            let span = (max - min + 1) as u32;
+            min + (self.next() % span) as i32
+        }
+    }
+
+    fn random_beardifier(rng: &mut Lcg) -> Beardifier {
+        match rng.next() % 3 {
+            0 => Beardifier::EMPTY,
+            _ => {
+                let rigids = (0..rng.next() % 3)
+                    .map(|_| {
+                        let x = rng.range(-40, 40);
+                        let y = rng.range(-80, 120);
+                        let z = rng.range(-40, 40);
+                        let bbox = BoundingBox::new(
+                            x,
+                            y,
+                            z,
+                            x + rng.range(-8, 8),
+                            y + rng.range(0, 16),
+                            z + rng.range(-8, 8),
+                        );
+                        let adaptation = match rng.next() % 5 {
+                            0 => TerrainAdaptation::Bury,
+                            1 => TerrainAdaptation::BeardThin,
+                            2 => TerrainAdaptation::BeardBox,
+                            3 => TerrainAdaptation::Encapsulate,
+                            _ => TerrainAdaptation::None,
+                        };
+                        Rigid {
+                            bbox,
+                            adaptation,
+                            ground_level_delta: rng.range(-2, 2),
+                        }
+                    })
+                    .collect();
+                let junctions = (0..rng.next() % 3)
+                    .map(|_| JigsawJunction {
+                        source_x: rng.range(-40, 40),
+                        source_ground_y: rng.range(-80, 120),
+                        source_z: rng.range(-40, 40),
+                        delta_y: rng.range(-4, 4),
+                        dest_projection: if rng.next() % 2 == 0 {
+                            Projection::Rigid
+                        } else {
+                            Projection::TerrainMatching
+                        },
+                    })
+                    .collect();
+                let a = rng.next() % 4;
+                let affected = match a {
+                    0 => None,
+                    _ => Some(BoundingBox::new(
+                        rng.range(-64, 0),
+                        rng.range(-100, 40),
+                        rng.range(-64, 0),
+                        rng.range(0, 64),
+                        rng.range(40, 160),
+                        rng.range(0, 64),
+                    )),
+                };
+                Beardifier::new(rigids, junctions, affected)
+            }
+        }
+    }
+
+    /// The beardifier volume fast path must be bit for bit the old per-block
+    /// `Sampler::value` loop, for empty, boxed and piece-carrying beardifiers and for block,
+    /// stepped and single-sample volumes at negative and positive coordinates.
+    #[test]
+    fn beardifier_volume_matches_the_point_loop() {
+        let mut rng = Lcg(0x1234_5678_9abc_def0);
+        for _ in 0..400 {
+            let beardifier = random_beardifier(&mut rng);
+            let size = [
+                if rng.next() % 3 == 0 {
+                    1
+                } else {
+                    rng.range(2, 9)
+                },
+                if rng.next() % 3 == 0 {
+                    1
+                } else {
+                    rng.range(2, 13)
+                },
+                if rng.next() % 3 == 0 {
+                    1
+                } else {
+                    rng.range(2, 9)
+                },
+            ];
+            let min = [rng.range(-80, 80), rng.range(-100, 100), rng.range(-80, 80)];
+            let step = match rng.next() % 3 {
+                0 => [1, 1, 1],
+                1 => [4, 8, 4],
+                _ => [rng.range(1, 5), rng.range(1, 9), rng.range(1, 5)],
+            };
+            let volume = DensityVolume::with_steps(size, min, step);
+            let cx = SamplerContext::uncached(DensityContext::with_beardifier(&beardifier));
+            let sampler = Sampler::Beardifier;
+            let mut got = vec![f32::NAN; volume.size()];
+            sampler.volume(&cx, &mut got, &volume);
+
+            let mut expected = vec![0.0f32; volume.size()];
+            let mut index = 0;
+            for z in 0..volume.size_z() {
+                let block_z = volume.block_z(z);
+                for x in 0..volume.size_x() {
+                    let block_x = volume.block_x(x);
+                    for y in 0..volume.size_y() {
+                        expected[index] = sampler.value(&cx, block_x, volume.block_y(y), block_z);
+                        index += 1;
+                    }
+                }
+            }
+            for (i, (got, expected)) in got.iter().zip(&expected).enumerate() {
+                assert_eq!(
+                    got.to_bits(),
+                    expected.to_bits(),
+                    "sample {i} differs for volume {size:?} at {min:?} step {step:?}"
+                );
+            }
+        }
+    }
 }
