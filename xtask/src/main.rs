@@ -165,9 +165,23 @@ enum Command {
         /// Fail when any recorded packet does not decode.
         #[arg(long)]
         strict: bool,
+        /// Write official encodings of every serverbound packet instead of reading frames.
+        #[arg(long)]
+        serverbound: bool,
         /// Minecraft version to run the oracle against.
         #[arg(long, default_value = TARGET_VERSION)]
         version: String,
+    },
+    /// Checks every packet of the corpus and of real sessions with the official codecs of 26.3
+    /// and 26.4: fails on a decode error, left-over bytes, a wrong name, a re-encode difference
+    /// or a packet the server dropped.
+    PacketCheck {
+        /// Only this Minecraft version.
+        #[arg(long)]
+        version: Option<String>,
+        /// Directory for the recorded frames.
+        #[arg(long, default_value = "target/packet-check")]
+        frames: std::path::PathBuf,
     },
     /// Runs a cargo command with the clientbound packet tap on (frames in `--frames`), keeping
     /// the frames even when the command fails.
@@ -266,8 +280,34 @@ fn main() -> anyhow::Result<()> {
             out,
             reencode,
             strict,
+            serverbound,
             version,
-        } => packet_oracle::run(&version, &frames, out.as_deref(), reencode, strict),
+        } => packet_oracle::run(
+            &version,
+            &frames,
+            out.as_deref(),
+            reencode,
+            strict,
+            if serverbound {
+                packet_oracle::Mode::Serverbound
+            } else {
+                packet_oracle::Mode::Frames
+            },
+        ),
+        Command::PacketCheck { version, frames } => {
+            let versions = version.map_or_else(
+                || vec!["26.3".to_owned(), "26.4".to_owned()],
+                |version| vec![version],
+            );
+            let mut failed = Vec::new();
+            for version in versions {
+                if let Err(error) = packet_oracle::check(&frames, &version) {
+                    failed.push(format!("{error:#}"));
+                }
+            }
+            anyhow::ensure!(failed.is_empty(), "{}", failed.join("; "));
+            Ok(())
+        }
         Command::PacketAudit { frames, command } => packet_oracle::audit(&frames, &command),
         Command::Codegen { check } => codegen::run(check),
         Command::PaperRef { rev } => reference::paper(&rev),

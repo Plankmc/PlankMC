@@ -10,11 +10,50 @@ field order or a wrong enum id shows up as a decode error, leftover bytes or a r
 difference. (It found that `set_objective` wrote a presence byte before the display name and
 render type, and nothing after a remove.)
 
-## Running
+## The check for both versions
+
+```sh
+cargo xtask packet-check                    # 26.3 and 26.4; --version 26.3 or 26.4 for one
+```
+
+For each version it writes the packet corpus, builds the server with the packet tap, plays real
+sessions against it (`packet-session`: join, movement, a fight, an explosion, containers,
+commands, a trip to the nether, death) and reads every packet with that version's official codec.
+The server is the real binary in its own process, so it has only what the product installs; the
+test kit, which installs hooks of its own, is in the client's process.
+
+It prints the frames per packet and ends with an error when a packet
+
+* does not decode or leaves bytes over,
+* names another registry entry than Plank meant (corpus packets that state a name),
+* re-encodes differently (the order of map entries is ignored and counted as `reordered`),
+* was dropped by the server because it could not be translated (`DROPPED`),
+
+or when a session does not get through or does not receive a packet of its `REQUIRED` list. Packets
+about entries that 26.3 does not have are counted apart. Files go to `target/packet-check/<version>`:
+`report/report.jsonl`, `report/problems.txt` (every bad frame), `report/nested.tsv` (how often each
+nested type was read; 0 is a gap of the check) and `server.log`.
+
+What it does not prove: packets that no session or corpus case sends (`never` in its output), ids
+that Plank does not name in the corpus (for example the data of `level_event`), and when a server
+sends a packet. [`v26_4/PacketOracle.java`](v26_4/PacketOracle.java) is the program behind it; for
+26.3 its parts marked `26.4 only` are left out.
+
+The other direction: the official codec writes every serverbound packet with every enum value,
+and Plank reads them. The second command also compares the default components of every item.
+
+```sh
+cargo xtask packet-oracle --serverbound --version 26.4
+cargo run -p plank-testkit --example packet-serverbound
+cargo xtask packet-oracle --serverbound --version 26.3 --out target/packet-oracle-26.3/report.jsonl
+cargo run -p plank-testkit --example packet-serverbound -- 26.3
+```
+
+## Running the 26.3 oracle by hand
 
 ```sh
 # The generated corpus (nested types with variants and optionals).
-cargo run -p plank-testkit --example packet-corpus --features packet-tap
+cargo run -p plank-testkit --example packet-corpus --features packet-tap -- 26.3
 
 # Optional: record what the end-to-end suites actually send.
 cargo nextest run -p plank-testkit --test inprocess --features plank-testkit/packet-tap

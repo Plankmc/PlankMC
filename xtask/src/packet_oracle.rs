@@ -3,9 +3,13 @@
 //! JDK container against the official server jar) and reports what the real client would reject.
 //!
 //! The tap (`plank-net`, feature `packet-tap`) writes the frames; this command downloads and
-//! verifies the 26.3 server jar from Mojang's manifest when it is not cached, extracts the inner
+//! verifies the server jar of the chosen version from Mojang's manifest when it is not cached, extracts the inner
 //! server jar and the bundled libraries, runs the oracle over the frames and prints the per
 //! packet id table plus the coverage of the clientbound packet ids in `data/<version>/packets.json`.
+//!
+//! 26.4 has its own oracle program (`tools/packet-oracle/v26_4`), which also encodes instances of
+//! every serverbound packet (`--serverbound`) for the `packet-serverbound` example of
+//! `plank-testkit` to decode with Plank's codecs.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
@@ -21,7 +25,21 @@ use crate::util;
 
 const JDK_IMAGE: &str = "eclipse-temurin:25-jdk";
 const ORACLE_SOURCE: &str = "tools/packet-oracle/PacketOracle.java";
+const ORACLE_SOURCE_26_4: &str = "tools/packet-oracle/v26_4/PacketOracle.java";
+const SERVERBOUND: &str = "serverbound.jsonl";
+const CRYPTO: &str = "crypto.jsonl";
 const REPORT: &str = "report.jsonl";
+
+/// What the oracle does.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Mode {
+    /// Reads recorded frames with the version's own program.
+    Frames,
+    /// Writes official encodings of every serverbound packet.
+    Serverbound,
+    /// Reads recorded frames with the program that also checks names and ignores map order.
+    Check,
+}
 
 /// Runs the oracle over the frames in `frames` and prints the report.
 pub fn run(
@@ -30,13 +48,19 @@ pub fn run(
     out: Option<&Path>,
     reencode: bool,
     strict: bool,
+    mode: Mode,
 ) -> Result<()> {
+    let serverbound = mode == Mode::Serverbound;
     let root = util::workspace_root();
     let frames = if frames.is_absolute() {
         frames.to_path_buf()
     } else {
         root.join(frames)
     };
+    if serverbound {
+        // This mode reads no frames; the folder is still mounted.
+        fs::create_dir_all(&frames)?;
+    }
     ensure!(
         frames.is_dir(),
         "{} does not exist: run the suites with PLANK_PACKET_TAP pointing at it first",
@@ -57,8 +81,22 @@ pub fn run(
     let libraries = ensure_libraries(&dir)?;
     let classpath = classpath(&dir, &inner, &libraries)?;
 
-    let source_dir = root.join(ORACLE_SOURCE).parent().map(Path::to_path_buf);
-    let source_dir = source_dir.context("oracle source folder")?;
+    let source = if version == "26.4" {
+        ORACLE_SOURCE_26_4
+    } else {
+        ORACLE_SOURCE
+    };
+    let source_dir = if mode != Mode::Frames && version != "26.4" {
+        // These modes come from one program: its 26.4-only parts are left out here.
+        let dir = out_dir.join("source");
+        fs::create_dir_all(&dir)?;
+        let text = fs::read_to_string(root.join(ORACLE_SOURCE_26_4))?;
+        fs::write(dir.join("PacketOracle.java"), without_26_4_only(&text))?;
+        dir
+    } else {
+        let dir = root.join(source).parent().map(Path::to_path_buf);
+        dir.context("oracle source folder")?
+    };
     let mut docker = Command::new("docker");
     docker.args(["run", "--rm"]);
     // Run as the calling user so the report is not owned by root.
@@ -83,16 +121,191 @@ pub fn run(
             .args(["-w", "/out", JDK_IMAGE, "java", "-Xmx3g", "-cp"])
             .arg(classpath.join(":"))
             .arg("/probe/PacketOracle.java")
-            .args(["--in", "/frames", "--out"])
-            .arg(format!("/out/{REPORT}"))
-            .args(reencode.then_some("--reencode")),
+            .args(if serverbound {
+                vec![
+                    "--serverbound".to_owned(),
+                    format!("/out/{SERVERBOUND}"),
+                    "--crypto".to_owned(),
+                    format!("/out/{CRYPTO}"),
+                ]
+            } else {
+                vec![
+                    "--in".to_owned(),
+                    "/frames".to_owned(),
+                    "--out".to_owned(),
+                    format!("/out/{REPORT}"),
+                ]
+            })
+            .args((reencode && !serverbound).then_some("--reencode")),
     )?;
+    if serverbound {
+        let cases = out_dir.join(SERVERBOUND);
+        ensure!(cases.exists(), "the oracle wrote no serverbound cases");
+        return serverbound_coverage(&cases, version);
+    }
     ensure!(report.exists(), "the oracle wrote no report");
     let registry_ids = out_dir.join("registry_ids.txt");
     if registry_ids.exists() {
         print_registry_ids(&registry_ids)?;
     }
-    summarize(&report, version, strict)
+    summarize(&report, version, strict, mode)
+}
+
+/// `source` without the lines marked `// 26.4 only` and the blocks between `// begin 26.4 only`
+/// and `// end 26.4 only`.
+fn without_26_4_only(source: &str) -> String {
+    let mut out = String::with_capacity(source.len());
+    let mut skipping = false;
+    for line in source.lines() {
+        match line.trim() {
+            "// begin 26.4 only" => skipping = true,
+            "// end 26.4 only" => skipping = false,
+            other if skipping || other.ends_with("// 26.4 only") => {}
+            _ => {
+                out.push_str(line);
+                out.push('\n');
+            }
+        }
+    }
+    out
+}
+
+/// The log line of a server that refuses to translate a packet (`plank-net`'s writer).
+const DROPPED: &str = "dropping a packet that could not be translated: ";
+
+/// Checks everything Plank sends to a client of `version` with that version's official codecs:
+/// the packet corpus and real sessions (`packet-session`) against the server binary, which runs in
+/// a process of its own with nothing but what the product installs. Fails when a packet does not
+/// decode, leaves bytes over, names another entry than Plank meant, re-encodes differently or was
+/// dropped by the server, and when a session does not get through.
+pub fn check(frames: &Path, version: &str) -> Result<()> {
+    let root = util::workspace_root();
+    let frames = root.join(frames).join(version);
+    if frames.exists() {
+        fs::remove_dir_all(&frames)?;
+    }
+    fs::create_dir_all(&frames)?;
+    let mut problems = Vec::new();
+
+    util::run(
+        Command::new("cargo")
+            .current_dir(&root)
+            .args(["run", "-p", "plank-testkit", "--example", "packet-corpus"])
+            .args(["--features", "packet-tap", "--", version])
+            .env("PLANK_PACKET_TAP", &frames),
+    )?;
+    util::run(Command::new("cargo").current_dir(&root).args([
+        "build",
+        "-p",
+        "plank-server",
+        "--features",
+        "plank-net/packet-tap",
+    ]))?;
+    let target = std::env::var_os("CARGO_TARGET_DIR")
+        .map_or_else(|| root.join("target"), |dir| root.join(dir));
+    let log = frames.join("server.log");
+    let session = util::run(
+        Command::new("cargo")
+            .current_dir(&root)
+            .args(["run", "-p", "plank-testkit", "--example", "packet-session"])
+            .args(["--", version])
+            .arg(target.join("debug").join("plank"))
+            .arg(&log)
+            .env("PLANK_PACKET_TAP", &frames),
+    );
+    if let Err(error) = session {
+        problems.push(format!("the session did not get through: {error:#}"));
+    }
+    let started = format!("Starting minecraft server version {version}");
+    if !fs::read_to_string(&log)
+        .unwrap_or_default()
+        .contains(&started)
+    {
+        problems.push(format!("the server's log does not say \"{started}\""));
+    }
+
+    let report = frames.join("report").join(REPORT);
+    if let Err(error) = run(version, &frames, Some(&report), true, true, Mode::Check) {
+        problems.push(format!("{error:#}"));
+    }
+
+    let mut dropped = 0;
+    let mut out = std::io::stdout();
+    for line in fs::read_to_string(frames.join("corpus.drops"))?.lines() {
+        let mut fields = line.splitn(3, '\t');
+        let (name, count) = (fields.next().unwrap_or(""), fields.next().unwrap_or("0"));
+        dropped += count.parse::<u64>()?;
+        writeln!(
+            out,
+            "  DROPPED (corpus): {name} x{count}: {}",
+            fields.next().unwrap_or("")
+        )?;
+    }
+    // The server's log has only the reason: its message does not name the packet.
+    let mut reasons: BTreeMap<String, u64> = BTreeMap::new();
+    for line in fs::read_to_string(&log).unwrap_or_default().lines() {
+        if let Some((_, reason)) = line.split_once(DROPPED) {
+            *reasons.entry(reason.to_owned()).or_default() += 1;
+        }
+    }
+    for (reason, count) in &reasons {
+        dropped += count;
+        writeln!(out, "  DROPPED (session) x{count}: {reason}")?;
+    }
+    if dropped > 0 {
+        problems.push(format!("{dropped} packets dropped instead of sent"));
+    }
+    for problem in &problems {
+        writeln!(out, "packet check {version}: {problem}")?;
+    }
+    ensure!(
+        problems.is_empty(),
+        "packet check {version}: {} problems",
+        problems.len()
+    );
+    writeln!(
+        out,
+        "packet check {version}: clean, a client reads every packet exactly and none was dropped"
+    )?;
+    Ok(())
+}
+
+/// Prints how many cases each serverbound packet of the version has, and the ones with none.
+fn serverbound_coverage(cases: &Path, version: &str) -> Result<()> {
+    let mut counts: BTreeMap<(String, String), u64> = BTreeMap::new();
+    for line in fs::read_to_string(cases)?.lines() {
+        let case: Value = serde_json::from_str(line).context("serverbound case")?;
+        let key = (
+            case["state"].as_str().context("state")?.to_owned(),
+            case["packet"].as_str().context("packet")?.to_owned(),
+        );
+        *counts.entry(key).or_default() += 1;
+    }
+    let path = util::workspace_root()
+        .join("data")
+        .join(version)
+        .join("packets.json");
+    let packets: Value = serde_json::from_str(&fs::read_to_string(path)?)?;
+    let mut missing = 0;
+    for state in ["handshake", "status", "login", "configuration", "play"] {
+        let Some(serverbound) = packets[state]["serverbound"].as_object() else {
+            continue;
+        };
+        for name in serverbound.keys() {
+            let count = counts
+                .get(&(state.to_owned(), name.clone()))
+                .copied()
+                .unwrap_or(0);
+            missing += u64::from(count == 0);
+            writeln!(std::io::stdout(), "{state:<13} {name:<44} {count:>5}")?;
+        }
+    }
+    writeln!(
+        std::io::stdout(),
+        "serverbound: {} cases, {missing} packets without one",
+        counts.values().sum::<u64>()
+    )?;
+    Ok(())
 }
 
 /// Runs a cargo command with the packet tap on and keeps its frames even when the suite
@@ -242,7 +455,7 @@ fn collect_jars(dir: &Path, out: &mut Vec<PathBuf>) -> Result<()> {
     clippy::too_many_lines,
     reason = "the table, the registry dump and the coverage"
 )]
-fn summarize(report: &Path, version: &str, strict: bool) -> Result<()> {
+fn summarize(report: &Path, version: &str, strict: bool, mode: Mode) -> Result<()> {
     let text = fs::read_to_string(report)?;
     let mut seen: BTreeMap<(String, i64), (u64, u64, u64, u64)> = BTreeMap::new();
     let mut names: BTreeMap<(String, i64), String> = BTreeMap::new();
@@ -298,7 +511,15 @@ fn summarize(report: &Path, version: &str, strict: bool) -> Result<()> {
         let packets: Value = serde_json::from_str(&fs::read_to_string(&packets_path)?)?;
         let mut expected: BTreeSet<(String, i64)> = BTreeSet::new();
         let mut labels: BTreeMap<(String, i64), String> = BTreeMap::new();
-        for state in ["login", "configuration", "play"] {
+        // The 26.3 oracle does not read status frames, and its list stays short.
+        let full = version == "26.4" || mode == Mode::Check;
+        let states: &[&str] = if full {
+            &["status", "login", "configuration", "play"]
+        } else {
+            &["login", "configuration", "play"]
+        };
+        let shown = if full { usize::MAX } else { 20 };
+        for &state in states {
             let Some(clientbound) = packets[state]["clientbound"].as_object() else {
                 continue;
             };
@@ -323,7 +544,7 @@ fn summarize(report: &Path, version: &str, strict: bool) -> Result<()> {
             never.len(),
             failed
         )?;
-        for key in never.iter().take(20) {
+        for key in never.iter().take(shown) {
             writeln!(
                 std::io::stdout(),
                 "  never: {} {} {}",
@@ -332,11 +553,11 @@ fn summarize(report: &Path, version: &str, strict: bool) -> Result<()> {
                 labels.get(key).map_or("", String::as_str)
             )?;
         }
-        if never.len() > 20 {
+        if never.len() > shown {
             writeln!(
                 std::io::stdout(),
                 "  ... {} more never-exercised ids",
-                never.len() - 20
+                never.len() - shown
             )?;
         }
         for (state, id, error) in &failures {
@@ -370,6 +591,10 @@ fn summarize(report: &Path, version: &str, strict: bool) -> Result<()> {
     }
     if strict && !failures.is_empty() {
         anyhow::bail!("{} packet ids failed to decode", failures.len());
+    }
+    // The check counts encodings that only order a map differently apart.
+    if strict && mode == Mode::Check && !warned.is_empty() {
+        anyhow::bail!("{} packet ids re-encode differently", warned.len());
     }
     Ok(())
 }
