@@ -33,6 +33,16 @@ public final class DecorationProbe {
     Path trace = Path.of(args[0]);
     try {
     StringBuilder kept = new StringBuilder();
+    if (Boolean.getBoolean("summary")) {
+      for (String line : Files.readAllLines(trace)) {
+        if (line.startsWith("X") || line.startsWith("FAIL ") || line.startsWith("\tat ") || line.startsWith("Q ")
+            || Boolean.getBoolean("features") && line.startsWith("T ")) {
+          kept.append(line).append('\n');
+        }
+      }
+      Files.writeString(trace, kept.toString());
+      return;
+    }
     java.util.Map<String, long[]> totals = new java.util.TreeMap<>();
     for (String line : Files.readAllLines(trace)) {
       if (line.startsWith("T ")) {

@@ -370,6 +370,107 @@ public final class DecorationGolden {
         }
     }
 
+    static long text(long hash, String text) {
+        for (byte b : text.getBytes(java.nio.charset.StandardCharsets.UTF_8)) hash = (hash ^ (b & 0xffL)) * P;
+        return hash;
+    }
+
+    /** Noise biomes (4x4x4 cells), by name: Y, then Z, then X. */
+    static long biomeHash(ProtoChunk chunk) {
+        var biomes = chunk.getNoiseBiomeChunk();
+        if (biomes == null) return 0;
+        long hash = 0xcbf29ce484222325L;
+        int minQuartY = chunk.getMinY() >> 2;
+        for (int y = minQuartY; y < minQuartY + (chunk.getHeight() >> 2); y++) {
+            for (int z = 0; z < 4; z++) {
+                for (int x = 0; x < 4; x++) {
+                    hash = text(hash, biomes.getNoiseBiome(x, y, z).unwrapKey().orElseThrow().identifier().toString());
+                }
+            }
+        }
+        return hash;
+    }
+
+    static String marks(ChunkAccess chunk) {
+        long post = 0xcbf29ce484222325L;
+        int count = 0;
+        ShortList[] lists = chunk.getPostProcessing();
+        for (int section = 0; section < lists.length; section++) {
+            if (lists[section] == null) continue;
+            for (int i = 0; i < lists[section].size(); i++) {
+                post = mix(mix(post, section), lists[section].getShort(i));
+                count++;
+            }
+        }
+        return count + " " + post;
+    }
+
+    static <T> long tickHash(long hash, net.minecraft.world.ticks.ProtoChunkTicks<T> ticks, net.minecraft.core.Registry<T> registry) {
+        for (var tick : ticks.scheduledTicks()) {
+            hash = mix(mix(mix(mix(hash, tick.pos().getX()), tick.pos().getY()), tick.pos().getZ()), tick.delay());
+            hash = text(hash, String.valueOf(registry.getKey(tick.type())));
+        }
+        return hash;
+    }
+
+    /** One line with everything a whole-chunk golden compares, and the block counts of -Dcount=a,b. */
+    @SuppressWarnings("unchecked")
+    void summary(int cx, int cz, String terrain) {
+        ProtoChunk chunk = holder(cx, cz).chunk;
+        StringBuilder line = new StringBuilder("X " + level.getSeed() + " " + cx + " " + cz + " " + blockHash(chunk) + " " + biomeHash(chunk));
+        for (Heightmap.Types type : new Heightmap.Types[] {
+            Heightmap.Types.WORLD_SURFACE_WG, Heightmap.Types.WORLD_SURFACE, Heightmap.Types.OCEAN_FLOOR_WG,
+            Heightmap.Types.OCEAN_FLOOR, Heightmap.Types.MOTION_BLOCKING, Heightmap.Types.MOTION_BLOCKING_NO_LEAVES
+        }) line.append(' ').append(heightHash(chunk, type));
+        var fluids = (net.minecraft.world.ticks.ProtoChunkTicks<net.minecraft.world.level.material.Fluid>) chunk.getFluidTicks();
+        var blocks = (net.minecraft.world.ticks.ProtoChunkTicks<Block>) chunk.getBlockTicks();
+        long ticks = tickHash(0xcbf29ce484222325L, fluids, BuiltInRegistries.FLUID);
+        ticks = tickHash(ticks, blocks, BuiltInRegistries.BLOCK);
+        TreeSet<String> entities = new TreeSet<>();
+        for (BlockPos pos : chunk.getBlockEntitiesPos()) {
+            CompoundTag tag = chunk.getBlockEntityNbtForSaving(pos, level.registryAccess()).copy();
+            String id = tag.getStringOr("id", "");
+            for (String key : new String[] {"id", "x", "y", "z", "components"}) tag.remove(key);
+            entities.add(pos.getX() + " " + pos.getY() + " " + pos.getZ() + " " + id + " " + StructureGolden.canon(tag, false));
+        }
+        line.append(' ').append(marks(chunk)).append(' ').append(fluids.count()).append(' ').append(blocks.count()).append(' ').append(ticks)
+            .append(' ').append(entities.size()).append(' ').append(StructureGolden.fnv(String.join("\n", entities)));
+        out.println(line);
+        out.println("XT " + cx + " " + cz + " " + terrain);
+        if (Boolean.getBoolean("ticks")) {
+            for (var tick : fluids.scheduledTicks()) out.println("XK fluid " + tick.pos().getX() + " " + tick.pos().getY() + " " + tick.pos().getZ() + " " + BuiltInRegistries.FLUID.getKey(tick.type()) + " " + tick.delay());
+            for (var tick : blocks.scheduledTicks()) out.println("XK block " + tick.pos().getX() + " " + tick.pos().getY() + " " + tick.pos().getZ() + " " + BuiltInRegistries.BLOCK.getKey(tick.type()) + " " + tick.delay());
+        }
+        if (Boolean.getBoolean("blocks")) {
+            // One line per layer, run-length coded: state id * count, Z then X.
+            BlockPos.MutableBlockPos at = new BlockPos.MutableBlockPos();
+            for (int y = chunk.getMinY(); y <= chunk.getMaxY(); y++) {
+                StringBuilder row = new StringBuilder("XB " + y);
+                int last = -1, run = 0;
+                for (int i = 0; i <= 256; i++) {
+                    int id = i == 256 ? -1 : Block.BLOCK_STATE_REGISTRY.getId(chunk.getBlockState(at.set(cx * 16 + i % 16, y, cz * 16 + i / 16)));
+                    if (id != last && run > 0) { row.append(' ').append(last).append('*').append(run); run = 0; }
+                    last = id;
+                    run++;
+                }
+                out.println(row);
+            }
+        }
+        if (Boolean.getBoolean("entities")) for (String entity : entities) out.println("XE " + entity);
+        String names = System.getProperty("count", "");
+        if (!names.isEmpty()) {
+            Map<String, Integer> counts = new HashMap<>();
+            BlockPos.MutableBlockPos cursor = new BlockPos.MutableBlockPos();
+            for (int y = chunk.getMinY(); y <= chunk.getMaxY(); y++)
+                for (int z = 0; z < 16; z++)
+                    for (int x = 0; x < 16; x++)
+                        counts.merge(BuiltInRegistries.BLOCK.getKey(chunk.getBlockState(cursor.set(cx * 16 + x, y, cz * 16 + z)).getBlock()).getPath(), 1, Integer::sum);
+            StringBuilder text = new StringBuilder("XN " + cx + " " + cz);
+            for (String name : names.split(",")) text.append(' ').append(name).append('=').append(counts.getOrDefault(name, 0));
+            out.println(text);
+        }
+    }
+
     void runCase(int index, int cx, int cz) {
         holders.clear();
         if (structures) structuresPrepare(cx, cz, 3);
@@ -384,11 +485,13 @@ public final class DecorationGolden {
             }
         }
         if (Boolean.getBoolean("section_hash")) sectionHashes("RS", holder(cx, cz).chunk);
+        String terrain = blockHash(holder(cx, cz).chunk) + " " + marks(holder(cx, cz).chunk);
         for (int dz = -1; dz <= 1; dz++) {
             for (int dx = -1; dx <= 1; dx++) {
                 decorate(index, cx + dx, cz + dz);
             }
         }
+        summary(cx, cz, terrain);
         ProtoChunk center = holder(cx, cz).chunk;
         if (Boolean.getBoolean("section_hash")) sectionHashes("RD", center);
         String layerDump = System.getProperty("layer_dump", "");
@@ -546,6 +649,20 @@ public final class DecorationGolden {
         int index = 0;
         for (String arg : args) {
             int[] pos;
+            if (arg.startsWith("biome:")) {
+                // biome:<path>:<y>: the chunk of the closest such biome, as /locate searches.
+                String[] wanted = arg.split(":");
+                var found = golden.level.findClosestBiome3d(
+                    biome -> biome.unwrapKey().orElseThrow().identifier().getPath().equals(wanted[1]),
+                    new BlockPos(0, Integer.parseInt(wanted[2]), 0), 6400, 32, 64);
+                if (found == null) {
+                    out.println("FAIL " + index++ + " no " + arg);
+                    continue;
+                }
+                BlockPos at = found.getFirst();
+                arg = (at.getX() >> 4) + "," + (at.getZ() >> 4);
+                out.println("XL " + wanted[1] + " " + at.getX() + " " + at.getY() + " " + at.getZ() + " " + arg);
+            }
             String[] parts = arg.split(",");
             pos = new int[] {Integer.parseInt(parts[0]), Integer.parseInt(parts[1])};
             try {

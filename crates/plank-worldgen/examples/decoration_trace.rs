@@ -8,14 +8,25 @@
 //! `DUMP=<case>:<feature>` also lists that feature's writes (`W`). `U` names the feature
 //! types that are not implemented yet. `FILTER=a|b` places only the placed features whose
 //! id contains one of the `|`-separated parts (the oracle's `-Dfilter=` takes the same text).
+//!
+//! `SUMMARY=1` prints only the whole-chunk lines our probe prints with `-Dsummary=true`: `X`
+//! (`ChunkSummary`), `XT` (terrain blocks and marks), `XN` (the block counts `COUNT=a,b` asks
+//! for), `XE` (block entities, with `ENTITIES=1`), `XK` (ticks in order, with `TICKS=1`), `XB`
+//! (each layer's states, run-length coded, with `BLOCKS=1`) and the `T` lines with
+//! `FEATURES=1` (the neighbourhood hash after each feature too, with `FULLHASH=1`). A case can be `biome:<path>:<y>`: the chunk
+//! of the closest such biome (`XL`), found like the probe finds it.
 
 #![allow(clippy::print_stdout, clippy::too_many_lines, clippy::expect_used)]
 
-use plank_types::ChunkPos;
+use std::collections::BTreeMap;
+use std::fmt::Write as _;
+
+use plank_types::{BlockPos, ChunkPos, Identifier};
 use plank_world::HeightmapKind;
 use plank_worldgen::feature::level::{Trace, mix};
 use plank_worldgen::pipeline::{
-    GeneratorSpec, NoiseChunkGenerator, chunk_block_hash, heightmap_hash,
+    ChunkSummary, GeneratorSpec, NoiseChunkGenerator, block_entity_lines, chunk_block_hash,
+    heightmap_hash, marks_hash,
 };
 
 fn main() {
@@ -110,6 +121,12 @@ fn main() {
         }
     }
     for (position, arg) in args[first..].iter().enumerate() {
+        let located = locate(&generator, arg);
+        let arg = located.as_ref().unwrap_or(arg);
+        if std::env::var("SUMMARY").is_ok() {
+            summary(&generator, seed, arg);
+            continue;
+        }
         let (case, arg) = match arg.split_once('@') {
             Some((case, rest)) => (case.parse().unwrap_or(position), rest.to_owned()),
             None => (position, arg.clone()),
@@ -311,6 +328,100 @@ fn main() {
         for (pos, entity) in chunk.block_entities().live() {
             println!("E {case} {pos:?} {:?}", entity.nbt);
         }
+    }
+}
+
+/// Resolves a `biome:<path>:<y>` case to its chunk, printing where the biome is.
+fn locate(generator: &NoiseChunkGenerator, arg: &str) -> Option<String> {
+    let (path, y) = arg.strip_prefix("biome:")?.split_once(':')?;
+    let biome = Identifier::parse(&format!("minecraft:{path}")).ok()?;
+    let origin = BlockPos::new(0, y.parse().ok()?, 0);
+    let at = generator.locate_biome(&[biome], origin, 6400, 32, 64)?;
+    let chunk = format!("{},{}", at.x >> 4, at.z >> 4);
+    println!("XL {path} {} {} {} {chunk}", at.x, at.y, at.z);
+    Some(chunk)
+}
+
+/// The whole-chunk lines of one case (`SUMMARY`).
+fn summary(generator: &NoiseChunkGenerator, seed: i64, arg: &str) {
+    let Some((Ok(x), Ok(z))) = arg
+        .split_once(',')
+        .map(|(x, z)| (x.parse::<i32>(), z.parse::<i32>()))
+    else {
+        println!("FAIL no {arg}");
+        return;
+    };
+    let center = ChunkPos::new(x, z);
+    let terrain = generator.terrain_chunk(center, generator.dimension());
+    let wanted = |name: &str| std::env::var(name).is_ok();
+    let mut trace = Trace::default();
+    trace.full_hash = wanted("FULLHASH");
+    let recorder = wanted("FEATURES").then_some(&mut trace);
+    let chunks = generator.decorate_around(center, generator.dimension(), recorder, "0", None);
+    for (index, (label, feature, writes, hash)) in trace.entries.iter().enumerate() {
+        let region = trace.region_hashes.get(index);
+        let region = region.map_or_else(String::new, |hash| format!(" {hash}"));
+        println!("T {label} {feature} {writes} {hash}{region}");
+    }
+    let Some(proto) = chunks.get(&center) else {
+        return;
+    };
+    println!("X {seed} {x} {z} {}", ChunkSummary::of(proto));
+    let (marks, hash) = marks_hash(&terrain);
+    println!("XT {x} {z} {} {marks} {hash}", chunk_block_hash(&terrain));
+    if wanted("TICKS") {
+        for (list, ticks) in [("fluid", &proto.fluid_ticks), ("block", &proto.block_ticks)] {
+            let names = plank_data::registry::static_registry(&format!("minecraft:{list}"));
+            for tick in ticks {
+                let name = names
+                    .and_then(|names| names.entry(tick.kind))
+                    .unwrap_or("?");
+                let at = tick.pos;
+                println!("XK {list} {} {} {} {name} {}", at.x, at.y, at.z, tick.delay);
+            }
+        }
+    }
+    if wanted("BLOCKS") {
+        print_layers(&proto.chunk);
+    }
+    if wanted("ENTITIES") {
+        for line in block_entity_lines(&proto.chunk) {
+            println!("XE {line}");
+        }
+    }
+    let Ok(names) = std::env::var("COUNT") else {
+        return;
+    };
+    let mut counts = BTreeMap::new();
+    let chunk = &proto.chunk;
+    for y in chunk.min_y()..chunk.min_y() + i32::try_from(chunk.height()).unwrap_or(0) {
+        for at in 0..256 {
+            if let Some(block) =
+                plank_data::blocks::block_of_state(chunk.block(at % 16, y, at / 16))
+            {
+                *counts.entry(block.name).or_insert(0) += 1;
+            }
+        }
+    }
+    let mut line = format!("XN {x} {z}");
+    for name in names.split(',') {
+        let count = counts.get(format!("minecraft:{name}").as_str());
+        let _ = write!(line, " {name}={}", count.unwrap_or(&0));
+    }
+    println!("{line}");
+}
+
+/// Every layer's states, run-length coded (`XB y state*count ...`), Z then X.
+fn print_layers(chunk: &plank_world::Chunk) {
+    for y in chunk.min_y()..chunk.min_y() + i32::try_from(chunk.height()).unwrap_or(0) {
+        let states: Vec<u16> = (0..256)
+            .map(|at| chunk.block(at % 16, y, at / 16))
+            .collect();
+        let mut line = format!("XB {y}");
+        for run in states.chunk_by(|a, b| a == b) {
+            let _ = write!(line, " {}*{}", run[0], run.len());
+        }
+        println!("{line}");
     }
 }
 
