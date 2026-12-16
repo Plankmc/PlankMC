@@ -75,6 +75,9 @@ pub fn sync_data(type_id: i32, data: &StrayData, synched: &mut SynchedData) {
 }
 
 /// The monster rules and, but for a spawner, the open sky above the powder snow cover over `pos` (`Stray.checkStraySpawnRules`).
+///
+/// 26.4 replaces the class rule with `Monster.checkColdVariantSpawnRules`, which also accepts a
+/// `#spawns_cold_variants_underground` biome without the sky check; 26.3 keeps the sky-only rule.
 pub fn check_spawn_rules(
     world: &dyn BlockWorld,
     type_id: i32,
@@ -82,6 +85,9 @@ pub fn check_spawn_rules(
     pos: plank_types::BlockPos,
     l: &mut dyn crate::loot::random::RandomSource,
 ) -> bool {
+    if plank_data::game_data::current() == plank_data::GameVersion::V26_4 {
+        return super::super::placement::cold_variant_rule(world, type_id, reason, pos, l);
+    }
     let mut sky = pos;
     loop {
         sky = plank_types::BlockPos::new(sky.x, sky.y + 1, sky.z);
