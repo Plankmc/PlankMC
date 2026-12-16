@@ -4396,3 +4396,90 @@ its block reads are 5.6 % of that tick thread against 26.5 % in `mobs-2200`, so 
 turn a below-band result into a win.
 
 No change from this task is kept. The split commit (`2b142843`) is the branch's only commit.
+## 2026-12-16 - Tick profile split: player facts by caller
+
+The folded stacks of the 2026-12-16 tick and network profile (tree A, both workloads, both
+blocks, `*.Server_thread.folded`; `mobs-2200` block 2 covers 94.5 % of its CPU, the other
+cells 96.8-100.4 %) split by caller, before any code change. `player_snapshot`
+(`crates/plank-app/src/game/block_world.rs`) builds one `PlayerFacts` per player in the level;
+every count below is its inclusive samples, so a stack counts once however deep the build
+sits. Shares are of the tick thread's samples: 9,204 for the two 50-bot exploration blocks
+(5,085 and 4,119), 38,323 for the two `mobs-2200` blocks (21,019 and 17,304). LTO moves a
+leaf between neighbouring names from block to block, so the per-block columns are shown but
+the merged share is the one to rank by.
+
+### Callers of `player_snapshot`
+
+50-bot exploration (`a-explore`):
+
+| Enclosing phase | Entry point | Block 1 | Block 2 | Merged | Merged % |
+|---|---|---:|---:|---:|---:|
+| `with_player_living` (living tick, fall damage, omen updates) | `level_blocks` | 288 | 202 | 490 | 5.32 % |
+| `move_exhaustion` (per accepted move) | `player_facts` | 167 | 107 | 274 | 2.98 % |
+| `players_server_travel` (mob push) | `level_blocks` | 60 | 99 | 159 | 1.73 % |
+| `move_exhaustion` | `level_blocks` | 38 | 89 | 127 | 1.38 % |
+| `tick_players_living` | `level_blocks` | 63 | 54 | 117 | 1.27 % |
+| `tick_block_entities` | `level_blocks` | 61 | 0 | 61 | 0.66 % |
+| `check_fall_damage` (per accepted move) | `player_facts` | 10 | 32 | 42 | 0.46 % |
+| `flush_player_game_events` | `level_blocks` | 6 | 4 | 10 | 0.11 % |
+| `entity_phase` | other | 4 | 5 | 9 | 0.10 % |
+| `post_process_chunk` | `level_blocks` | 4 | 3 | 7 | 0.08 % |
+| `tick_players_living` | `player_facts` | 2 | 4 | 6 | 0.07 % |
+| other (generation spawn, travel facts) | | 3 | 3 | 6 | 0.07 % |
+| Total | | 706 | 613 | 1,319 | 14.33 % |
+
+`mobs-2200` (`a-mobs`):
+
+| Enclosing phase | Entry point | Block 1 | Block 2 | Merged | Merged % |
+|---|---|---:|---:|---:|---:|
+| `with_player_living` | `level_blocks` | 82 | 99 | 181 | 0.47 % |
+| `tick_players_living` | `level_blocks` | 88 | 63 | 151 | 0.39 % |
+| `move_exhaustion` | `player_facts` | 81 | 60 | 141 | 0.37 % |
+| `players_server_travel` | `level_blocks` | 40 | 44 | 84 | 0.22 % |
+| `check_fall_damage` | `player_facts` | 29 | 32 | 61 | 0.16 % |
+| `move_exhaustion` | `level_blocks` | 23 | 25 | 48 | 0.13 % |
+| `tick_players_living` | `player_facts` | 1 | 5 | 6 | 0.02 % |
+| `tick_block_events`, `tick_block_entities`, `flush_player_game_events` | `level_blocks` | 7 | 3 | 10 | 0.03 % |
+| other (entity phase, travel facts) | | 3 | 5 | 8 | 0.02 % |
+| Total | | 358 | 336 | 694 | 1.81 % |
+
+### Inside one build
+
+Samples whose innermost matching frame is the part (merged over the blocks; "equipment"
+includes the drop of the `[ItemStack; 8]` its client views return):
+
+| Part | Explore samples | Explore % | Mobs samples | Mobs % |
+|---|---:|---:|---:|---:|
+| Equipment stacks (`current_equipment`, 8 client views) and their drop | 384 | 4.17 % | 212 | 0.55 % |
+| Effect id by name (`effect_id`, 3 per player: invisibility, bad omen, trial omen) | 215 | 2.34 % | 119 | 0.31 % |
+| Vec growth (`collect` with no size hint) | 203 | 2.21 % | 110 | 0.29 % |
+| Pose flags (`is_crouching`, `is_sprinting`) | 120 | 1.30 % | 1 | 0.00 % |
+| Players-map lookup (`players.get(&connection)`) | 66 | 0.72 % | 33 | 0.09 % |
+| Vec write of the facts | 48 | 0.52 % | 26 | 0.07 % |
+| Connection sort (`sort_unstable` of the keys) | 34 | 0.37 % | 21 | 0.05 % |
+| Rest (per-player closure, self time, extend) | 249 | 2.71 % | 172 | 0.45 % |
+
+### What the split says
+
+One build is O(players), and the tick calls it O(players) times. Per player per tick the
+per-player paths alone build it at least six times: the living tick's `with_player_living`,
+the travel's mob push, and for one accepted move the exhaustion's `player_facts` and
+`level_blocks` and the fall damage's `player_facts` and `with_player_living`. On top of that
+come the level phases (scheduled ticks, random ticks, block events, block entities), the
+entity phase, post-processing and creature spawn per chunk, one `player_facts` for the
+living batch and one for the travels. For 50 players that is roughly 15,000 facts per tick
+where 50 would describe the level once.
+
+Not every caller reads what it builds. `with_player_living` builds a whole `level_blocks`
+and then replaces its player list with the facts its caller already built
+(`.with_players(facts.to_vec())`, `crates/plank-app/src/game/player/living.rs`): that build
+is never read (490 samples, 5.32 % of the exploration tick). `move_exhaustion` and
+`check_fall_damage` build `player_facts()` and then a second list inside `level_blocks()` /
+`with_player_living`, and the second one is read by the fluid scan while the first is read
+for the player's own eyes (401 and 42 samples). The level phases do read the facts (fire
+spread, growth rules), so they need a list; the per-player paths mostly need one list per
+tick, not one per player.
+
+So the repeated work is both the number of builds and the cost of one: the equipment stacks
+(4.17 %), the by-name effect id scans (2.34 %), the unsized `collect` (2.21 %), the pose
+flags (1.30 %) and the key sort (0.37 %) are inside the build every time.
