@@ -1068,6 +1068,8 @@ struct DecodedChunk {
     block_entities: BTreeSet<String>,
     /// Canonical entity NBT (from the entities region files).
     entities: BTreeSet<String>,
+    /// Canonical POI record NBT (from the poi region files, without `DataVersion`).
+    poi: BTreeSet<String>,
 }
 
 /// The totals a comparison asserts on both sides before comparing.
@@ -1148,6 +1150,21 @@ fn decode_world(world: &Path, dimension: &Path) -> (BTreeMap<ChunkPos, DecodedCh
                 count_items(entity, &mut counts.items);
             }
             counts.entities += entry.entities.len();
+        }
+    }
+    let poi_dir = dimension.join("poi");
+    if poi_dir.is_dir() {
+        for (pos, record) in world_scan::chunk_records(&poi_dir).unwrap() {
+            let Some(root) = record.nbt() else {
+                continue;
+            };
+            let mut record = root.clone();
+            record.remove("DataVersion");
+            chunks
+                .entry(pos)
+                .or_default()
+                .poi
+                .insert(canonical(&plank_nbt::Tag::Compound(record), &[]));
         }
     }
     // Player inventories.
@@ -1267,6 +1284,10 @@ fn compare_worlds(name: &str, before: &Path, after: &Path) {
             assert_eq!(
                 chunk.entities, other.entities,
                 "{name} ({dimension}): entities of {pos:?}"
+            );
+            assert_eq!(
+                chunk.poi, other.poi,
+                "{name} ({dimension}): POI records of {pos:?}"
             );
         }
     }
@@ -1407,4 +1428,195 @@ fn a_plank_upgrade_keeps_the_26_3_world_and_is_accepted_by_the_26_4_oracle() {
     server.save_all().unwrap();
     // The original world was never modified.
     assert_eq!(world_scan::snapshot(source.path()).unwrap(), original);
+}
+
+// --- the rich 26.3 world and the vanilla upgrade oracle (E) -----------------------------------
+
+/// Runs RCON commands, failing on an obvious command error.
+fn rcon_all(server: &ThrowawayPaper, commands: &[&str]) {
+    for command in commands {
+        let reply = server
+            .rcon(command)
+            .unwrap_or_else(|error| panic!("{command}: {error}"));
+        println!("{command} -> {reply}");
+        for bad in ["Unknown", "Incorrect", "Expected", "Failed", "error"] {
+            assert!(!reply.contains(bad), "{command}: {reply}");
+        }
+    }
+}
+
+/// The content of the rich 26.3 world, made by the 26.3 server: containers with items that
+/// have components, a villager, a pet, frames, a map, a spawner, fluids and ticks, a scoreboard
+/// and bossbar, and (from the joined player) ender-chest items and an effect.
+const RICH_COMMANDS: &[&str] = &[
+    "gamerule doMobSpawning false",
+    "gamerule doFireTick false",
+    "setblock 2 -60 2 chest",
+    r#"data merge block 2 -60 2 {Items:[{Slot:0b,id:"minecraft:diamond_sword",count:1,components:{"minecraft:custom_name":"Relic","minecraft:enchantments":{levels:{"minecraft:sharpness":3}}}},{Slot:1b,id:"minecraft:written_book",count:1,components:{"minecraft:written_book_content":{title:"Tome",author:"Scribe",pages:["Hello"]}}},{Slot:2b,id:"minecraft:bundle",count:1},{Slot:3b,id:"minecraft:potion",count:1,components:{"minecraft:potion_contents":{potion:"minecraft:healing"}}}]}"#,
+    "setblock 5 -60 5 spawner",
+    r#"data merge block 5 -60 5 {EntityId:"minecraft:zombie"}"#,
+    "summon minecraft:villager 1 -60 1 {NoAI:1b,NoGravity:1b,Silent:1b}",
+    "summon minecraft:wolf 3 -60 3 {NoAI:1b,NoGravity:1b,Tame:1b,Owner:[I;1,2,3,4]}",
+    r#"summon minecraft:item_frame 4 -60 4 {Facing:1b,Item:{id:"minecraft:gold_ingot",count:1}}"#,
+    "summon minecraft:armor_stand 6 -60 6 {NoGravity:1b,ShowArms:1b}",
+    r#"summon minecraft:chest_minecart 7 -60 7 {Items:[{Slot:0b,id:"minecraft:apple",count:3}]}"#,
+    "summon minecraft:oak_boat 8 -60 8",
+    "setblock 9 -60 9 water",
+    "setblock 10 -60 10 repeater[delay=2]",
+    "scoreboard objectives add upgrade_test dummy \"Upgrade Test\"",
+    "scoreboard players set Sides upgrade_test 7",
+    "bossbar add upgrade:test \"Upgrade Bar\"",
+    "bossbar set upgrade:test value 3",
+    "team add upgraders",
+    "team join upgraders Sides",
+    "forceload add -2 -2",
+    "execute in minecraft:the_nether run forceload add 0 0",
+    "execute in minecraft:the_end run forceload add 0 0",
+];
+
+/// Makes the rich 26.3 world: the 26.3 server generates it, the commands fill it and a player
+/// joins for ender-chest items and an effect; then it is saved and copied to `dest`.
+fn rich_26_3_world(dest: &Path) {
+    let empty = TempWorld::empty().unwrap();
+    let props = PaperProps::flat(4)
+        .with_dimensions()
+        .with("region-file-compression", "deflate")
+        .with("spawn-monsters", "false")
+        .with("difficulty", "peaceful");
+    let server = ThrowawayPaper::start(empty.path(), &props).expect("start the 26.3 server");
+    rcon_all(&server, RICH_COMMANDS);
+    let mut session = runtime()
+        .block_on(Session::join(server.addr(), "Oracle"))
+        .unwrap();
+    rcon_all(
+        &server,
+        &[
+            "op Oracle",
+            "effect give Oracle minecraft:speed 600 2",
+            r#"execute as Oracle run data merge entity @s {EnderItems:[{Slot:0b,id:"minecraft:diamond",count:5}]}"#,
+            "give Oracle minecraft:filled_map",
+            "give Oracle minecraft:totem_of_undying",
+        ],
+    );
+    std::thread::sleep(Duration::from_secs(2));
+    runtime().block_on(session.disconnect()).unwrap();
+    server.save_all().unwrap();
+    server.stop_and_copy_world(dest).unwrap();
+}
+
+/// The oracle opens `world` (a copy), the same player joins so its file is upgraded too, and
+/// the saved result is copied to `dest`.
+fn oracle_opens_and_saves(world: &Path, dest: &Path) {
+    let copy = TempWorld::copy_from(world).unwrap();
+    let props = reference_26_4_props();
+    let server = ThrowawayPaper::start(copy.path(), &props).expect("start the 26.4 oracle");
+    let trace = runtime()
+        .block_on(TestClient::join_26_4(server.addr(), "Oracle", 1))
+        .expect("join the 26.4 oracle");
+    assert!(trace.chunks >= 1);
+    server.save_all().unwrap();
+    server.stop_and_copy_world(dest).unwrap();
+}
+
+/// A player's inventory and ender chest, canonical.
+fn player_inventory(world: &Path) -> BTreeSet<String> {
+    let mut out = BTreeSet::new();
+    for file in player_files(world) {
+        let Ok(Some(player)) = plank_anvil::nbt_file::read_gzip_nbt(&file) else {
+            continue;
+        };
+        for key in ["Inventory", "EnderItems"] {
+            for entry in player.list(key).unwrap_or_default() {
+                out.insert(canonical(entry, ALLOWED_ENTITY_KEYS));
+            }
+        }
+    }
+    out
+}
+
+/// The level keys a version upgrade must keep in meaning.
+fn compare_level_data(before: &Path, after: &Path) {
+    let read = |world: &Path| {
+        plank_anvil::nbt_file::read_gzip_nbt(&world.join("level.dat"))
+            .unwrap()
+            .unwrap()
+            .compound("Data")
+            .unwrap()
+            .clone()
+    };
+    let old = read(before);
+    let new = read(after);
+    for key in [
+        "LevelName",
+        "GameType",
+        "Time",
+        "DayTime",
+        "difficulty_settings",
+    ] {
+        assert_eq!(old.get(key), new.get(key), "level {key}");
+    }
+    let rules = |data: &Compound| {
+        data.compound("GameRules")
+            .map(|rules| canonical(&plank_nbt::Tag::Compound(rules.clone()), &[]))
+    };
+    assert_eq!(rules(&old), rules(&new), "level game rules");
+}
+
+/// Map saved data, canonical and without its `DataVersion`.
+fn map_documents(world: &Path) -> BTreeMap<String, String> {
+    let mut out = BTreeMap::new();
+    for file in saved_data_files(world) {
+        let name = file.file_name().unwrap().to_string_lossy();
+        if !name.starts_with("map_") && !file.to_string_lossy().contains("/maps/") {
+            continue;
+        }
+        if let Ok(Some(mut root)) = plank_anvil::nbt_file::read_gzip_nbt(&file) {
+            root.remove("DataVersion");
+            out.insert(
+                file.strip_prefix(world).unwrap().display().to_string(),
+                canonical(&plank_nbt::Tag::Compound(root), &[]),
+            );
+        }
+    }
+    out
+}
+
+/// The upgrade oracle: one rich 26.3 world, upgraded by the vanilla 26.4 server on one copy
+/// and by Plank on another, both then opened by vanilla; blocks, entities, block entities,
+/// inventories, level data, maps and POI are compared.
+#[test]
+fn the_vanilla_upgrade_and_the_plank_upgrade_agree() {
+    let scratch = tempfile::tempdir().unwrap();
+    let rich = scratch.path().join("rich-26.3");
+    rich_26_3_world(&rich);
+
+    let oracle = scratch.path().join("oracle");
+    oracle_opens_and_saves(&rich, &oracle);
+
+    let plank = TempWorld::copy_from(&rich).unwrap();
+    let report = plank_anvil::upgrade::upgrade_world(
+        plank.path(),
+        plank_data::GameVersion::V26_3,
+        plank_data::GameVersion::V26_4,
+    )
+    .expect("the rich world upgrades");
+    println!("rich upgrade report: {report:?}");
+    let plank_normalized = scratch.path().join("plank-normalized");
+    oracle_opens_and_saves(plank.path(), &plank_normalized);
+
+    compare_worlds(
+        "vanilla upgrade vs Plank upgrade",
+        &oracle,
+        &plank_normalized,
+    );
+    compare_level_data(&oracle, &plank_normalized);
+    let old_maps = map_documents(&oracle);
+    let new_maps = map_documents(&plank_normalized);
+    assert!(!old_maps.is_empty(), "the oracle has map saved data");
+    assert_eq!(old_maps, new_maps, "map saved data");
+
+    let old_items = player_inventory(&oracle);
+    let new_items = player_inventory(&plank_normalized);
+    assert!(!old_items.is_empty(), "the oracle player has items");
+    assert_eq!(old_items, new_items, "player inventory");
 }
