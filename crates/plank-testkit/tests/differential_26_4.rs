@@ -876,10 +876,17 @@ fn full_26_4_session_matches_paper() {
     );
 }
 
-// --- world open, both directions ------------------------------------------------------------
+// --- world open and upgrade comparisons -----------------------------------------------
 
-/// The props of the 26.4 oracle, with both extra dimensions enabled: the vanilla 26.4
-/// server when its jar is cached, else the pinned Paper 26.4 reference.
+/// Entity keys allowed to differ after a same-version open/save cycle, with the reason.
+/// Empty: any difference must be explained here before the comparison accepts it.
+const ALLOWED_ENTITY_KEYS: &[(&str, &str)] = &[];
+
+/// Block-entity keys allowed to differ after a same-version open/save cycle, with the reason.
+const ALLOWED_BLOCK_ENTITY_KEYS: &[(&str, &str)] = &[];
+
+/// The props of the 26.4 oracle, with both extra dimensions enabled (the official vanilla
+/// 26.4 server, from the versioned runtime helper).
 fn reference_26_4_props() -> PaperProps {
     let (dir, jar) = plank_testkit::vanilla::runtime(plank_data::GameVersion::V26_4);
     PaperProps::flat(4)
@@ -905,8 +912,8 @@ fn join_plank_26_4(plank: &PlankUnderTest) {
     assert!(trace.chunks >= 1, "at least one chunk arrived");
 }
 
-/// Asserts that a vanilla 26.4 log has no error, warning or data fix.
-fn assert_clean_vanilla_log(server: &ThrowawayPaper) {
+/// Asserts that the oracle's log has no error, exception or data fix. Warnings are printed.
+fn assert_clean_oracle_log(server: &ThrowawayPaper) {
     let log = server.log().unwrap();
     let mut problems = Vec::new();
     for line in log.lines() {
@@ -927,57 +934,6 @@ fn assert_clean_vanilla_log(server: &ThrowawayPaper) {
         problems.is_empty(),
         "the oracle logged problems: {problems:#?}"
     );
-}
-
-/// Prints what a region folder holds, for a failed comparison.
-fn describe_world(world: &Path) {
-    fn walk(root: &Path, dir: &Path, depth: usize) {
-        if depth == 0 {
-            return;
-        }
-        for entry in std::fs::read_dir(dir).unwrap().flatten() {
-            let path = entry.path();
-            println!(
-                "world entry: {}",
-                path.strip_prefix(root).unwrap().display()
-            );
-            if path.is_dir() {
-                walk(root, &path, depth - 1);
-            }
-        }
-    }
-    walk(world, world, 3);
-    if let Ok(records) = world_scan::chunk_records(&world.join("region")) {
-        println!("{} chunk records", records.len());
-        for (pos, record) in records.iter().take(5) {
-            println!(
-                "  {pos:?} compression {} status {:?} data {:?}",
-                record.compression,
-                record.status(),
-                record.data_version()
-            );
-        }
-    }
-}
-
-/// The overworld region folder: the 26.4 dimensions layout, else the legacy root.
-fn overworld_region(world: &Path) -> PathBuf {
-    fn has_mca(dir: &Path) -> bool {
-        std::fs::read_dir(dir).is_ok_and(|entries| {
-            entries.flatten().any(|entry| {
-                entry
-                    .path()
-                    .extension()
-                    .is_some_and(|extension| extension == "mca")
-            })
-        })
-    }
-    let dimension = world.join("dimensions/minecraft/overworld/region");
-    if has_mca(&dimension) {
-        dimension
-    } else {
-        world.join("region")
-    }
 }
 
 /// Every player `.dat` file under `players/data` or `playerdata`.
@@ -1002,137 +958,309 @@ fn player_files(world: &Path) -> Vec<PathBuf> {
     out
 }
 
-/// Every decodable chunk of a region folder, whatever its status.
-fn all_chunks(region_dir: &Path) -> BTreeMap<ChunkPos, Compound> {
-    world_scan::chunk_records(region_dir)
-        .unwrap()
-        .into_iter()
-        .filter_map(|(pos, record)| record.nbt().map(|nbt| (pos, nbt.clone())))
-        .collect()
+/// A canonical, order-insensitive form of an NBT tag: compound keys sorted and filtered by
+/// `allowed`, list order kept.
+fn canonical(tag: &plank_nbt::Tag, allowed: &[(&str, &str)]) -> String {
+    match tag {
+        plank_nbt::Tag::Compound(compound) => {
+            let mut items: Vec<String> = compound
+                .iter()
+                .filter(|(key, _)| !allowed.iter().any(|(skipped, _)| skipped == key))
+                .map(|(key, value)| format!("{key}={}", canonical(value, allowed)))
+                .collect();
+            items.sort();
+            format!("{{{}}}", items.join(","))
+        }
+        plank_nbt::Tag::List(list) => format!(
+            "[{}]",
+            list.iter()
+                .map(|item| canonical(item, allowed))
+                .collect::<Vec<_>>()
+                .join(",")
+        ),
+        other => format!("{other:?}"),
+    }
 }
 
-/// Every FULL chunk of a region folder: position -> root NBT.
-fn full_chunks(region_dir: &Path) -> BTreeMap<ChunkPos, Compound> {
-    world_scan::chunk_records(region_dir)
+/// The canonical name and properties of a block-state palette entry.
+fn block_state_name(entry: &plank_nbt::Tag) -> String {
+    match entry {
+        plank_nbt::Tag::String(name) => name.clone(),
+        plank_nbt::Tag::Compound(compound) => {
+            let name = compound.string("Name").unwrap_or("minecraft:air");
+            let mut properties: Vec<String> = compound
+                .compound("Properties")
+                .map(|properties| {
+                    properties
+                        .iter()
+                        .map(|(key, value)| format!("{key}={}", value.as_str().unwrap_or("")))
+                        .collect()
+                })
+                .unwrap_or_default();
+            properties.sort();
+            if properties.is_empty() {
+                name.to_owned()
+            } else {
+                format!("{name}[{}]", properties.join(","))
+            }
+        }
+        _ => "?".to_owned(),
+    }
+}
+
+/// One section's 4096 block states, decoded from its palette and packed data.
+fn section_block_states(section: &Compound) -> Vec<String> {
+    const AIR: &str = "minecraft:air";
+    let Some(states) = section.compound("block_states") else {
+        return vec![AIR.to_owned(); 4096];
+    };
+    let Some(palette) = states.list("palette") else {
+        return vec![AIR.to_owned(); 4096];
+    };
+    let names: Vec<String> = palette.iter().map(block_state_name).collect();
+    if names.len() == 1 {
+        return vec![names[0].clone(); 4096];
+    }
+    let bits = usize::try_from((names.len() - 1).ilog2().max(0) + 1)
         .unwrap()
-        .into_iter()
-        .filter_map(|(pos, record)| {
-            let full = record.is_full();
-            record.nbt().filter(|_| full).map(|nbt| (pos, nbt.clone()))
+        .max(4);
+    let Some(data) = states.long_array("data") else {
+        return vec![AIR.to_owned(); 4096];
+    };
+    let per_long = 64 / bits;
+    let mask = (1u64 << bits) - 1;
+    (0..4096)
+        .map(|index| {
+            let long = data[index / per_long] as u64;
+            let value = usize::try_from((long >> ((index % per_long) * bits)) & mask).unwrap();
+            names.get(value).cloned().unwrap_or_else(|| AIR.to_owned())
         })
         .collect()
 }
 
-/// The block names a chunk's section palettes mention.
-fn block_names(chunk: &Compound) -> BTreeSet<String> {
-    let mut out = BTreeSet::new();
-    let Some(sections) = chunk.list("sections") else {
-        return out;
-    };
-    for section in sections {
-        let Some(section) = section.as_compound() else {
-            continue;
-        };
-        let Some(states) = section.compound("block_states") else {
-            continue;
-        };
-        let Some(palette) = states.list("palette") else {
-            continue;
-        };
-        for entry in palette {
-            if let Some(name) = block_name(entry) {
-                out.insert(name);
+/// One chunk's content, in a form that survives palette and key reordering.
+#[derive(Debug, Default, PartialEq)]
+struct DecodedChunk {
+    /// Every non-air block state by `section_y << 12 | index`.
+    blocks: BTreeMap<i64, String>,
+    /// Canonical block-entity NBT.
+    block_entities: BTreeSet<String>,
+    /// Canonical entity NBT (from the entities region files).
+    entities: BTreeSet<String>,
+}
+
+/// The totals a comparison asserts on both sides before comparing.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+struct Counts {
+    chunks: usize,
+    blocks: usize,
+    block_entities: usize,
+    entities: usize,
+    items: usize,
+    saved_data: usize,
+}
+
+/// Counts item stacks in an NBT tree (a compound with a string `id` and a numeric `count`).
+fn count_items(tag: &plank_nbt::Tag, out: &mut usize) {
+    match tag {
+        plank_nbt::Tag::Compound(compound) => {
+            if compound.string("id").is_some() && compound.get("count").is_some() {
+                *out += 1;
             }
+            for (_, value) in compound.iter() {
+                count_items(value, out);
+            }
+        }
+        plank_nbt::Tag::List(list) => {
+            for item in list {
+                count_items(item, out);
+            }
+        }
+        _ => {}
+    }
+}
+
+/// Reads one dimension folder of a world into memory.
+fn decode_world(world: &Path, dimension: &Path) -> (BTreeMap<ChunkPos, DecodedChunk>, Counts) {
+    let mut counts = Counts::default();
+    let mut chunks: BTreeMap<ChunkPos, DecodedChunk> = BTreeMap::new();
+    let region_dir = dimension.join("region");
+    if region_dir.is_dir() {
+        for (pos, record) in world_scan::chunk_records(&region_dir).unwrap() {
+            let Some(root) = record.nbt() else {
+                continue;
+            };
+            let mut chunk = DecodedChunk::default();
+            if let Some(sections) = root.list("sections") {
+                for section in sections.iter().filter_map(plank_nbt::Tag::as_compound) {
+                    let y = i64::from(section.byte("Y").unwrap_or(0));
+                    for (index, state) in section_block_states(section).into_iter().enumerate() {
+                        if state != "minecraft:air" {
+                            chunk.blocks.insert((y << 12) | index as i64, state);
+                        }
+                    }
+                }
+            }
+            for entry in root.list("block_entities").unwrap_or_default() {
+                chunk
+                    .block_entities
+                    .insert(canonical(entry, ALLOWED_BLOCK_ENTITY_KEYS));
+                count_items(entry, &mut counts.items);
+            }
+            counts.chunks += usize::from(root.contains_key("sections"));
+            counts.blocks += chunk.blocks.len();
+            counts.block_entities += chunk.block_entities.len();
+            chunks.insert(pos, chunk);
+        }
+    }
+    let entities_dir = dimension.join("entities");
+    if entities_dir.is_dir() {
+        for (pos, record) in world_scan::chunk_records(&entities_dir).unwrap() {
+            let Some(root) = record.nbt() else {
+                continue;
+            };
+            let entry = chunks.entry(pos).or_default();
+            for entity in root.list("Entities").unwrap_or_default() {
+                entry
+                    .entities
+                    .insert(canonical(entity, ALLOWED_ENTITY_KEYS));
+                count_items(entity, &mut counts.items);
+            }
+            counts.entities += entry.entities.len();
+        }
+    }
+    // Player inventories.
+    for file in player_files(world) {
+        if let Ok(Some(player)) = plank_anvil::nbt_file::read_gzip_nbt(&file) {
+            for key in ["Inventory", "EnderItems"] {
+                if let Some(list) = player.get(key) {
+                    count_items(list, &mut counts.items);
+                }
+            }
+        }
+    }
+    counts.saved_data = saved_data_files(world).len();
+    (chunks, counts)
+}
+
+/// Every saved-data `.dat` under the world's `data` folders.
+fn saved_data_files(world: &Path) -> Vec<PathBuf> {
+    fn walk(dir: &Path, out: &mut Vec<PathBuf>) {
+        let Ok(entries) = std::fs::read_dir(dir) else {
+            return;
+        };
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if path.is_dir() {
+                walk(&path, out);
+            } else if path.extension().is_some_and(|ext| ext == "dat") {
+                out.push(path);
+            }
+        }
+    }
+    let mut out = Vec::new();
+    walk(&world.join("data"), &mut out);
+    if let Ok(entries) = std::fs::read_dir(world.join("dimensions")) {
+        for namespace in entries.flatten() {
+            if let Ok(dimensions) = std::fs::read_dir(namespace.path()) {
+                for dimension in dimensions.flatten() {
+                    walk(&dimension.path().join("data"), &mut out);
+                }
+            }
+        }
+    }
+    out.sort();
+    out
+}
+
+/// The dimension folders of a world, with their ids.
+fn dimensions(world: &Path) -> Vec<(String, PathBuf)> {
+    let mut out = vec![("minecraft:overworld".to_owned(), world.to_path_buf())];
+    for namespace in ["minecraft", "plank"] {
+        let dir = world.join("dimensions").join(namespace);
+        let Ok(entries) = std::fs::read_dir(&dir) else {
+            continue;
+        };
+        for entry in entries.flatten().filter(|e| e.path().is_dir()) {
+            let name = entry.file_name().to_string_lossy().into_owned();
+            out.push((format!("{namespace}:{name}"), entry.path()));
         }
     }
     out
 }
 
-fn block_name(entry: &plank_nbt::Tag) -> Option<String> {
-    match entry {
-        plank_nbt::Tag::String(name) => Some(name.clone()),
-        plank_nbt::Tag::Compound(compound) => compound.string("Name").map(ToOwned::to_owned),
-        _ => None,
-    }
-}
-
-/// The block entities of a chunk as `id @ x,y,z`.
-fn block_entity_keys(chunk: &Compound) -> BTreeSet<String> {
-    chunk
-        .list("block_entities")
-        .unwrap_or_default()
-        .iter()
-        .filter_map(|entry| entry.as_compound())
-        .map(|entry| {
-            format!(
-                "{} @ {},{},{}",
-                entry.string("id").unwrap_or("?"),
-                entry.int("x").unwrap_or(0),
-                entry.int("y").unwrap_or(0),
-                entry.int("z").unwrap_or(0)
-            )
-        })
-        .collect()
-}
-
-/// The entity ids of a chunk.
-fn entity_keys(chunk: &Compound) -> BTreeSet<String> {
-    chunk
-        .list("entities")
-        .unwrap_or_default()
-        .iter()
-        .filter_map(|entry| entry.as_compound())
-        .map(|entry| entry.string("id").unwrap_or("?").to_owned())
-        .collect()
-}
-
-/// Compares the FULL chunks of `before` with `after`: none is lost, and blocks, block
-/// entities and entities keep their types.
-fn compare_worlds(before: &Path, after: &Path) {
-    let old = full_chunks(&overworld_region(before));
-    let new = full_chunks(&overworld_region(after));
-    assert!(!old.is_empty(), "the world has chunks");
-    for (pos, chunk) in &old {
-        let other = new
-            .get(pos)
-            .unwrap_or_else(|| panic!("chunk {pos:?} was lost"));
-        assert_eq!(block_names(chunk), block_names(other), "blocks of {pos:?}");
-        assert_eq!(
-            block_entity_keys(chunk),
-            block_entity_keys(other),
-            "block entities of {pos:?}"
+/// Compares every dimension of two worlds: no chunk is lost, every block state, block
+/// entity and entity is equal, and every kind of content exists on both sides first.
+fn compare_worlds(name: &str, before: &Path, after: &Path) {
+    for (dimension, before_dir) in dimensions(before) {
+        let after_dir = after.join(
+            before_dir
+                .strip_prefix(before)
+                .unwrap_or_else(|_| Path::new("")),
         );
-        assert_eq!(
-            entity_keys(chunk),
-            entity_keys(other),
-            "entities of {pos:?}"
-        );
+        let (old, old_counts) = decode_world(before, &before_dir);
+        let (new, new_counts) = decode_world(after, &after_dir);
+        if old_counts.chunks == 0 && new_counts.chunks == 0 {
+            // A saved-data-only folder (the world root next to the dimension folders).
+            continue;
+        }
+        // D: the comparison is only meaningful when both sides have the content.
+        for (label, old_count, new_count) in [
+            ("chunks", old_counts.chunks, new_counts.chunks),
+            ("blocks", old_counts.blocks, new_counts.blocks),
+            (
+                "block entities",
+                old_counts.block_entities,
+                new_counts.block_entities,
+            ),
+            ("entities", old_counts.entities, new_counts.entities),
+            ("items", old_counts.items, new_counts.items),
+            ("saved data", old_counts.saved_data, new_counts.saved_data),
+        ] {
+            assert!(
+                old_count > 0,
+                "{name} ({dimension}): no {label} in the source world"
+            );
+            assert!(
+                new_count > 0,
+                "{name} ({dimension}): no {label} in the result world"
+            );
+        }
+        for (pos, chunk) in &old {
+            let other = new
+                .get(pos)
+                .unwrap_or_else(|| panic!("{name} ({dimension}): chunk {pos:?} was lost"));
+            assert_eq!(
+                chunk.blocks, other.blocks,
+                "{name} ({dimension}): blocks of {pos:?}"
+            );
+            assert_eq!(
+                chunk.block_entities, other.block_entities,
+                "{name} ({dimension}): block entities of {pos:?}"
+            );
+            assert_eq!(
+                chunk.entities, other.entities,
+                "{name} ({dimension}): entities of {pos:?}"
+            );
+        }
     }
-    // The level data keeps its identity and moves to the running version.
+    // Level data keeps its identity and reaches the running version.
     let level = plank_anvil::nbt_file::read_gzip_nbt(&after.join("level.dat"))
         .unwrap()
         .unwrap();
     let data = level.compound("Data").unwrap();
     assert_eq!(data.int("DataVersion"), Some(5136));
     assert_eq!(data.string("LevelName"), Some("world"));
-    // The player file survives with its inventory (`players/data` in the 26.4 layout).
-    let players = player_files(after);
-    assert!(!players.is_empty(), "a player was saved");
-    assert!(!players.is_empty(), "a player was saved");
-    let player = plank_anvil::nbt_file::read_gzip_nbt(&players[0])
-        .unwrap()
-        .unwrap();
-    assert!(player.list("Inventory").is_some(), "the inventory survives");
 }
 
-/// (a) The 26.4 oracle generates and saves a world; Plank 26.4 opens it, ticks and saves;
-/// the content is still there afterwards.
+/// (a) The 26.4 oracle generates and saves a world (all three dimensions); Plank 26.4 opens
+/// it, ticks and saves; `dest` (the oracle's save, untouched) and Plank's folder match.
 #[test]
 fn plank_26_4_opens_a_reference_26_4_world() {
     let world = TempWorld::empty().unwrap();
     let props = reference_26_4_props();
     let server = ThrowawayPaper::start(world.path(), &props).expect("start the 26.4 oracle");
-    server.rcon("forceload add 0 0").unwrap();
+    server.rcon("forceload add -1 -1").unwrap();
     server
         .rcon("execute in minecraft:the_nether run forceload add 0 0")
         .unwrap();
@@ -1141,30 +1269,17 @@ fn plank_26_4_opens_a_reference_26_4_world() {
         .unwrap();
     std::thread::sleep(Duration::from_secs(3));
     server.save_all().unwrap();
-    server.save_all().unwrap();
     let saved = tempfile::tempdir().unwrap();
     let dest = saved.path().join("world");
     server.stop_and_copy_world(&dest).unwrap();
-    // All three dimensions were written.
-    describe_world(&dest);
-    for dimension in [
-        "dimensions/minecraft/overworld",
-        "dimensions/minecraft/the_nether",
-        "dimensions/minecraft/the_end",
-    ] {
-        assert!(
-            !full_chunks(&dest.join(dimension).join("region")).is_empty(),
-            "the 26.4 oracle wrote chunks in {dimension:?}"
-        );
-    }
 
     let world = TempWorld::copy_from(&dest).unwrap();
-    let original = world.path().to_path_buf();
     let plank = start_plank_26_4_on(world);
     join_plank_26_4(&plank);
     let world = plank.shutdown();
 
-    compare_worlds(&original, world.path());
+    // `dest` is the oracle's folder, never opened by Plank; the other is after Plank.
+    compare_worlds("oracle to Plank", &dest, world.path());
 }
 
 /// (b) Plank 26.4 creates and saves a world; the 26.4 oracle opens it without an error or a
@@ -1179,35 +1294,33 @@ fn reference_26_4_opens_a_plank_26_4_world() {
 
     let props = reference_26_4_props();
     let server = ThrowawayPaper::start(world.path(), &props).expect("start the 26.4 oracle");
-    assert_clean_vanilla_log(&server);
+    assert_clean_oracle_log(&server);
     server.save_all().unwrap();
     let resaved = tempfile::tempdir().unwrap();
     let dest = resaved.path().join("world");
     server.stop_and_copy_world(&dest).unwrap();
-    describe_world(&dest);
 
-    // Nothing was lost or regenerated, and the content kept its types.
-    compare_worlds(&plank_saved, &dest);
+    // Nothing was lost or changed, and the content kept its types.
+    compare_worlds("Plank to oracle", &plank_saved, &dest);
 
-    // Plank opens vanilla's save again.
+    // Plank opens the oracle's save again.
     let world = TempWorld::copy_from(&dest).unwrap();
     let plank = start_plank_26_4_on(world);
     join_plank_26_4(&plank);
     drop(plank.shutdown());
 }
 
-/// The upgrade oracle: a Paper 26.3 world upgraded by Plank is accepted by the 26.4 oracle
-/// (no error, no chunk regenerated) and keeps every chunk's block, block-entity and entity
-/// types; the fixture itself is never touched.
+/// (c) A 26.3 world upgraded by Plank keeps every block state, block entity and entity of
+/// the original in all three dimensions (the comparison is against the original, not the
+/// upgraded copy), and the 26.4 oracle accepts the copy.
 #[test]
-fn a_plank_upgrade_is_accepted_by_the_26_4_oracle() {
-    // A real 26.3 world, made by the 26.3 Paper reference (the vanilla 26.3 jar is not
-    // available here either): spawn chunks, both extra dimensions, and a player.
+fn a_plank_upgrade_keeps_the_26_3_world_and_is_accepted_by_the_26_4_oracle() {
+    // A real 26.3 world, made by the 26.3 server: spawn chunks, both extra dimensions.
     let empty = TempWorld::empty().unwrap();
     let paper_26_3 = PaperProps::flat(4)
         .with_dimensions()
         .with("region-file-compression", "deflate");
-    let server = ThrowawayPaper::start(empty.path(), &paper_26_3).expect("start Paper 26.3");
+    let server = ThrowawayPaper::start(empty.path(), &paper_26_3).expect("start the 26.3 server");
     server.rcon("forceload add -2 -2").unwrap();
     server
         .rcon("execute in minecraft:the_nether run forceload add 0 0")
@@ -1221,49 +1334,27 @@ fn a_plank_upgrade_is_accepted_by_the_26_4_oracle() {
     let saved_world = saved.path().join("world");
     server.stop_and_copy_world(&saved_world).unwrap();
     let source = TempWorld::copy_from(&saved_world).unwrap();
-    let fixture_before = world_scan::snapshot(source.path()).unwrap();
+    let original = world_scan::snapshot(source.path()).unwrap();
+
     let copy = TempWorld::copy_from(source.path()).unwrap();
     let report = plank_anvil::upgrade::upgrade_world(
         copy.path(),
         plank_data::GameVersion::V26_3,
         plank_data::GameVersion::V26_4,
     )
-    .expect("the 26.3 fixture upgrades");
+    .expect("the 26.3 world upgrades");
     println!("upgrade report: {report:?}");
     assert!(report.chunks > 0, "chunks were upgraded");
 
+    // C: the original 26.3 world is the yardstick; the upgrade only changes the documented
+    // version keys and item-component defaults.
+    compare_worlds("26.3 to upgraded", source.path(), copy.path());
+
+    // The 26.4 oracle accepts the upgraded copy.
     let props = reference_26_4_props();
     let server = ThrowawayPaper::start(copy.path(), &props).expect("start the 26.4 oracle");
-    assert_clean_vanilla_log(&server);
+    assert_clean_oracle_log(&server);
     server.save_all().unwrap();
-    let out = tempfile::tempdir().unwrap();
-    let oracle = out.path().join("world");
-    server.stop_and_copy_world(&oracle).unwrap();
-
-    println!(
-        "overworld region: {}",
-        overworld_region(copy.path()).display()
-    );
-    describe_world(copy.path());
-    let before = all_chunks(&overworld_region(copy.path()));
-    let after = all_chunks(&overworld_region(&oracle));
-    println!("{} chunks before, {} after", before.len(), after.len());
-    assert!(!before.is_empty());
-    for (pos, chunk) in &before {
-        let other = after
-            .get(pos)
-            .unwrap_or_else(|| panic!("chunk {pos:?} was lost"));
-        assert_eq!(block_names(chunk), block_names(other), "blocks of {pos:?}");
-        assert_eq!(
-            block_entity_keys(chunk),
-            block_entity_keys(other),
-            "block entities of {pos:?}"
-        );
-        assert_eq!(
-            entity_keys(chunk),
-            entity_keys(other),
-            "entities of {pos:?}"
-        );
-    }
-    assert_eq!(world_scan::snapshot(source.path()).unwrap(), fixture_before);
+    // The original world was never modified.
+    assert_eq!(world_scan::snapshot(source.path()).unwrap(), original);
 }
