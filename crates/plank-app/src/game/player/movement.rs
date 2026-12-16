@@ -1507,6 +1507,7 @@ impl Player {
             )
             .and_then(|effect| self.living.effects.active.get(&effect))
             .map(|instance| instance.duration),
+            spawn_protection: None,
         }
     }
 

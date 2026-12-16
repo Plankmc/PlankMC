@@ -706,6 +706,9 @@ pub struct PlayerFacts {
     pub bad_omen: Option<i32>,
     /// The trial omen's remaining duration, if the effect is active.
     pub trial_omen: Option<i32>,
+    /// The spawn protection as it applies to this player (`isUnderSpawnProtection`), when the
+    /// level has a spawn point; the application fills it from its settings and op list.
+    pub spawn_protection: Option<crate::interaction::rules::SpawnProtection>,
 }
 
 impl PlayerFacts {
@@ -741,6 +744,7 @@ impl PlayerFacts {
             warden_tracker: crate::blocks::sculk::warden::WardenTracker::default(),
             bad_omen: None,
             trial_omen: None,
+            spawn_protection: None,
         }
     }
 }

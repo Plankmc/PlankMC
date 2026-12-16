@@ -1,6 +1,6 @@
 //! Tests of brittle ice (26.4, MV-B).
 
-use plank_types::BlockPos;
+use plank_types::{BlockPos, Vec3};
 
 use super::*;
 use crate::entity::physics::inside::ContactBody;
@@ -137,6 +137,45 @@ fn frostbite_and_stray_do_not_crack_it() {
             assert!(pending(&world, I).is_empty(), "{entity_type}");
         }
     });
+}
+
+#[test]
+fn a_protected_player_does_not_crack_it() {
+    let mut world = world();
+    let mut facts = crate::world::PlayerFacts::standing(1, Vec3::new(8.5, 64.0, 8.5));
+    facts.spawn_protection = Some(crate::interaction::rules::SpawnProtection {
+        spawn: I,
+        radius: 16,
+        any_ops: true,
+        is_op: false,
+        in_spawn_dimension: true,
+    });
+    world.add_player(facts);
+    crack(
+        &mut world,
+        brittle(0),
+        I,
+        &body("minecraft:player", true, true),
+    );
+    assert_eq!(world.state(I), brittle(0));
+    // An op is exempt.
+    let mut world = self::world();
+    let mut facts = crate::world::PlayerFacts::standing(1, Vec3::new(8.5, 64.0, 8.5));
+    facts.spawn_protection = Some(crate::interaction::rules::SpawnProtection {
+        spawn: I,
+        radius: 16,
+        any_ops: true,
+        is_op: true,
+        in_spawn_dimension: true,
+    });
+    world.add_player(facts);
+    crack(
+        &mut world,
+        brittle(0),
+        I,
+        &body("minecraft:player", true, true),
+    );
+    assert_eq!(world.state(I), brittle(1));
 }
 
 #[test]

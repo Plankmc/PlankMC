@@ -49,7 +49,7 @@ pub fn step_on(world: &mut dyn BlockWorld, state: u16, pos: BlockPos, entity: En
 
 /// The cracking of one step of `body`.
 fn crack(world: &mut dyn BlockWorld, state: u16, pos: BlockPos, body: &ContactBody) {
-    if !should_crack(world, body)
+    if !should_crack(world, body, pos)
         || has_scheduled_tick(world, TickKind::Block, pos, block_id(state))
     {
         return;
@@ -60,13 +60,20 @@ fn crack(world: &mut dyn BlockWorld, state: u16, pos: BlockPos, body: &ContactBo
     schedule_block_tick(world, pos, state, TICK_DELAY);
 }
 
-/// `BrittleIceBlock.shouldEntityIncreaseCracking` (without the spawn-protection check).
-fn should_crack(world: &dyn BlockWorld, body: &ContactBody) -> bool {
+/// `BrittleIceBlock.shouldEntityIncreaseCracking`: a living entity not in
+/// `#does_not_break_brittle_ice`; a player inside spawn protection does not crack it, and a
+/// non-player needs `mob_griefing`.
+fn should_crack(world: &dyn BlockWorld, body: &ContactBody, pos: BlockPos) -> bool {
     if !body.living || type_tagged(body.type_id, DOES_NOT_BREAK) {
         return false;
     }
     match body.entity {
-        EntityRef::Player(_) => true,
+        EntityRef::Player(id) => !world
+            .players()
+            .iter()
+            .find(|player| player.entity_id == id)
+            .and_then(|player| player.spawn_protection)
+            .is_some_and(|protection| protection.protects(pos)),
         EntityRef::Stored(_) => world.context_ref().rules.mob_griefing,
     }
 }
