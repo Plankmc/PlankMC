@@ -301,7 +301,17 @@ fn entity_effect(
                 });
             }
         }
-        EntityEffect::ReplaceDisk(disk) => replace_disk(world, disk, item.level, facts.pos),
+        EntityEffect::ReplaceDisk(disk) => {
+            // 26.4: a mob's disk replacement obeys `mob_griefing` (Frost Walker on a mob,
+            // the sulfur cube's archetypes); a player's does not. 26.3 has no such check.
+            let mob = facts.player.is_none();
+            if plank_data::game_data::current() != plank_data::GameVersion::V26_4
+                || !mob
+                || world.context_ref().rules.mob_griefing
+            {
+                replace_disk(world, disk, item.level, facts.pos);
+            }
+        }
         EntityEffect::PlaySound(sound) => {
             if !facts.silent && !sound.sounds.is_empty() {
                 let last = sound.sounds.len() - 1;

@@ -760,3 +760,44 @@ fn conditions_entity_and_damage_source() {
     // Unknown condition types fail decoding.
     assert!(decode_effect_condition(&json!({"type": "minecraft:nonsense"})).is_err());
 }
+
+/// MV-B2: in 26.4 a mob's `replace_disk` (Frost Walker on the sulfur cube's body item) is
+/// skipped when `mob_griefing` is off; a player's still runs, and 26.3 never checks.
+#[test]
+fn mv_b2_replace_disk_obeys_mob_griefing_for_mobs_in_26_4() {
+    use plank_data::{GameVersion, game_data};
+
+    let run = |player: bool, griefing: bool| {
+        let mut world = MemoryWorld::new();
+        let water = state("minecraft:water");
+        for x in -8..=8 {
+            for z in -8..=8 {
+                world.put(BlockPos::new(x, 63, z), water);
+            }
+        }
+        world.context().rules.mob_griefing = griefing;
+        let boots = equipment(vec![(
+            EquipmentSlot::Feet,
+            tool("minecraft:diamond_boots", &[("frost_walker", 2)]),
+        )]);
+        let facts = if player {
+            walker(true, Vec3::new(0.5, 64.0, 0.5))
+        } else {
+            let mut facts = EntityFacts::at(EntityRef::Stored(1), Vec3::new(0.5, 64.0, 0.5));
+            facts.on_ground = true;
+            facts
+        };
+        let mut random = JavaRandom::new(29);
+        let mut active = LocationEffectState::default();
+        run_location_changed(&mut world, &facts, &boots, &mut active, &mut random);
+        world.state(BlockPos::new(0, 63, 0)) == state("minecraft:frosted_ice")
+    };
+
+    // 26.3: the mob freezes the water whatever the rule.
+    assert!(run(false, false));
+    game_data::with_version(GameVersion::V26_4, || {
+        assert!(!run(false, false), "a mob with mob_griefing off");
+        assert!(run(false, true), "a mob with mob_griefing on");
+        assert!(run(true, false), "a player ignores mob_griefing");
+    });
+}
