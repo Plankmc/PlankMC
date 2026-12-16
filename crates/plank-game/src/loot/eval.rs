@@ -51,6 +51,8 @@ pub struct LootContext<'a> {
     pub entity_present: bool,
     /// The breaker's luck attribute (0 without effects).
     pub luck: f32,
+    /// The exploration-map seam, when the world has one (`exploration_map`).
+    pub maps: Option<&'a dyn crate::exploration::ExplorationMaps>,
 }
 
 /// The entity parameters of an entity or gift roll (`LootContextParamSets.ENTITY`, `GIFT`).
@@ -360,6 +362,7 @@ pub fn apply_function(
         tool: None,
         entity_present: entity.is_some(),
         luck: 0.0,
+        maps: world.exploration_maps(),
     };
     let roll = Roll {
         ctx: &ctx,
@@ -615,7 +618,13 @@ fn apply(
         FunctionKind::Item(modifier) => {
             use crate::village::trade_tables::functions::{Outcome, apply};
             let mut stack = ItemStack::new(drop.item, drop.count, drop.patch.clone());
-            let outcome = apply(&modifier.0, &mut stack, random);
+            let outcome = apply(
+                &modifier.0,
+                &mut stack,
+                random,
+                ctx.maps.unwrap_or(&crate::exploration::NoExplorationMaps),
+                ctx.pos,
+            );
             if outcome == Outcome::Discard {
                 drop.count = 0;
             } else {

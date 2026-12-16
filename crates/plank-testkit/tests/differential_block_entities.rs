@@ -68,7 +68,8 @@ use plank_testkit::inventory_cases::{
 };
 use plank_testkit::tick_cases::{
     Kind, RenderExtras, RenderOptions, TickScript, TickServer, TickSetup, block_entity_rows,
-    chunks_of, saved_block_state, saved_last_update, saved_states,
+    chunks_of, entity_text, saved_block_entity, saved_block_state, saved_entities,
+    saved_last_update, saved_states,
 };
 use plank_types::{BlockPos, ChunkPos};
 
@@ -216,6 +217,76 @@ fn differential(test: &str, setup: &TickSetup, script: Script) {
         failures.len(),
         failures.join("\n\n")
     );
+}
+
+/// Runs `script` on both servers like [`differential`] and compares every row, after rewriting
+/// each embedded game time as its offset from the row `anchor: game time` (the two servers do
+/// not share absolute game time, but every offset from the anchor must match exactly).
+fn relative_differential(test: &str, setup: &TickSetup, script: Script) {
+    let (mut paper, mut plank) = side_by_side(
+        |started| run(Kind::Paper, setup, script, Some(&|| started.now())),
+        || run(Kind::Plank, setup, script, None),
+    );
+    relativize(&mut paper);
+    relativize(&mut plank);
+    let rows = rows(&paper, &plank);
+    let mut failures: Vec<String> = Vec::new();
+    for row in &rows {
+        if row.paper != row.plank {
+            failures.push(format!(
+                "WHERE {}: {}",
+                row.label,
+                first_difference(&row.paper, &row.plank)
+            ));
+        }
+    }
+    println!(
+        "{test}: {} rows compared, {} problems",
+        rows.len(),
+        failures.len()
+    );
+    let shown: Vec<&String> = failures.iter().take(12).collect();
+    assert!(
+        failures.is_empty(),
+        "{test}: {} problems (first {} shown)\n\n{}",
+        failures.len(),
+        shown.len(),
+        shown
+            .iter()
+            .map(|failure| failure.as_str())
+            .collect::<Vec<_>>()
+            .join("\n\n")
+    );
+}
+
+/// Rewrites `next_mob_spawns_at: N` and `cooldown_ends_at: N` in every row as `N - anchor`
+/// and drops the anchor row itself (an absolute game time the servers do not share).
+fn relativize(report: &mut Report) {
+    let Some(anchor) = report
+        .get("anchor: game time")
+        .and_then(|value| value.parse::<i64>().ok())
+    else {
+        return;
+    };
+    report
+        .rows
+        .retain(|(label, _)| label != "anchor: game time");
+    for (_, value) in &mut report.rows {
+        for key in ["next_mob_spawns_at: ", "cooldown_ends_at: "] {
+            let mut from = 0;
+            while let Some(at) = value[from..].find(key) {
+                let start = from + at + key.len();
+                let rest = &value[start..];
+                let len = rest
+                    .find(|c: char| !c.is_ascii_digit() && c != '-')
+                    .unwrap_or(rest.len());
+                if let Ok(n) = rest[..len].parse::<i64>() {
+                    value.replace_range(start..start + len, &(n - anchor).to_string());
+                }
+                from = start + len;
+            }
+        }
+    }
 }
 
 // =============================================================================================
@@ -1163,11 +1234,29 @@ fn trial_omen(server: &TickServer) -> Pin<Box<dyn Future<Output = Result<Report>
 #[test]
 #[ignore = "differential: needs Docker (throwaway Paper)"]
 fn block_entities_trial_spawner_omen() {
-    differential(
+    relative_differential(
         "block_entities_trial_spawner_omen",
         &TickSetup::default(),
         trial_omen,
     );
+}
+
+/// Makes a placed trial spawner work in the tick lab: the lab world stores `spawn_mobs
+/// false` and a spawner placed by `setblock` has no peaceful override, so the rule must be
+/// on (natural monster spawning stays off, so only the spawner's mobs exist). Detection needs
+/// a survival player in range with line of sight.
+async fn prepare_trial_spawner(s: &mut TickScript<'_>) -> Result<()> {
+    build(
+        s,
+        &[
+            "difficulty normal".to_owned(),
+            "gamemode survival Alpha".to_owned(),
+            "gamerule spawn_mobs true".to_owned(),
+            "gamerule spawn_monsters false".to_owned(),
+            "kill @e[type=!minecraft:player]".to_owned(),
+        ],
+    )
+    .await
 }
 
 async fn trial_omen_script(server: &TickServer) -> Result<Report> {
@@ -1177,9 +1266,22 @@ async fn trial_omen_script(server: &TickServer) -> Result<Report> {
         item_motion: false,
         ..RenderExtras::default()
     });
-    // One hundred mobs, a thousand ticks apart: nothing spawns while the omen is observed.
-    let config = "total_mobs:100.0f,ticks_between_spawn:1000,\
-                  spawn_potentials:[{weight:1,data:{entity:{id:\"minecraft:pig\"}}}]";
+    prepare_trial_spawner(&mut s).await?;
+    // Both servers must check on the same game-time boundary (the check is
+    // `(pos + gameTime) % 20`): align before the spawner exists, so the approach rows carry
+    // no packets of it. Natural mob spawning is off and the ambient mobs are killed.
+    step_to_multiple(&mut s, 20, "align").await?;
+    let anchor = s.game_time()?;
+    s.put("anchor: game time", anchor.to_string());
+    // Two mobs, one at a time, twenty ticks apart: the wave spawns while the omen converts.
+    // The spawn position is explicit: a throwaway Paper and Plank do not share the level
+    // random's state (natural spawning is on), so a drawn position would differ; the
+    // position selection is covered by the unit tests instead.
+    let config = "spawn_range:1,total_mobs:2.0f,simultaneous_mobs:1.0f,\
+                  ticks_between_spawn:20,\
+                  spawn_potentials:[{weight:1,data:{entity:{id:\"minecraft:pig\",\
+                  \"NoAI\":1b,\"Silent\":1b,Pos:[2.5d,-59.5d,2.5d]}}}],\
+                  loot_tables_to_eject:[{weight:1,data:\"minecraft:empty\"}]";
     build(
         &mut s,
         &[
@@ -1191,44 +1293,185 @@ async fn trial_omen_script(server: &TickServer) -> Result<Report> {
                 ),
             ),
             "tp Alpha 2.5 -60 3.5 0 0".to_owned(),
+            // The spawner only detects players when it may spawn: the lab turns the mob
+            // spawn rules off, and a peaceful level skips the check too (the omen case).
+            "gamemode survival Alpha".to_owned(),
+            "gamerule spawn_mobs true".to_owned(),
+            "difficulty normal".to_owned(),
         ],
     )
     .await?;
     s.command("effect give Alpha minecraft:bad_omen 600 1")
         .await?;
-    // The detection runs every 20 ticks: 25 steps hold one.
-    for i in 1..=25 {
+    // The detection runs every 20 ticks, and the wave spawns its first mob 20 ticks later.
+    for i in 1..=100 {
         s.step(&format!("t={i}")).await?;
     }
     let records = s.saved(&[chunk_of(OMEN_SPAWNER)]).await?;
-    s.put(
-        "saved trial spawner state",
-        saved_block_state(&records, OMEN_SPAWNER),
+    let saved = saved_block_entity(&records, OMEN_SPAWNER).expect("the trial spawner is saved");
+    let detected = saved
+        .list("registered_players")
+        .map_or(0, <[plank_nbt::Tag]>::len);
+    let tracked = saved
+        .list("current_mobs")
+        .map_or(0, <[plank_nbt::Tag]>::len);
+    s.put("wave: detected players", detected.to_string());
+    s.put("wave: tracked mobs", tracked.to_string());
+    // The scene must reach the active wave on both servers, or the saved NBT comparison
+    // below would pass while nothing happened (the audit's per-server assertions too).
+    anyhow::ensure!(detected > 0, "the trial spawner never detected the player");
+    anyhow::ensure!(tracked > 0, "the trial spawner never spawned a mob");
+    let state = saved_block_state(&records, OMEN_SPAWNER);
+    anyhow::ensure!(
+        state.contains("ominous=true"),
+        "the trial spawner did not turn ominous: {state}"
     );
+    s.put("saved trial spawner state", state);
     for (row, value) in block_entity_rows(
         &records,
         "saved trial spawner",
         &[("trial_spawner", OMEN_SPAWNER)],
     ) {
-        s.put(row, mask_trial_times(&value));
+        s.put(row, mask_trial_uuids(&value));
     }
     finish(s).await
 }
 
-/// The saved times are absolute game times, which the two servers do not share.
-fn mask_trial_times(text: &str) -> String {
+/// The saved entity UUIDs are per-server values (times are compared as offsets, see
+/// [`relative_differential`]).
+fn mask_trial_uuids(text: &str) -> String {
     let mut text = text.to_owned();
-    for key in ["next_mob_spawns_at: ", "cooldown_ends_at: "] {
-        let Some(start) = text.find(key) else {
-            continue;
-        };
-        let rest = &text[start + key.len()..];
-        let end = rest
-            .find(|c: char| !c.is_ascii_digit() && c != '-')
-            .unwrap_or(rest.len());
-        text.replace_range(start + key.len()..start + key.len() + end, "<time>");
+    // `current_mobs: [IntArray([...])]` holds the tracked mobs' UUIDs.
+    if let Some(start) = text.find("current_mobs: ") {
+        let after = start + "current_mobs: ".len();
+        if let Some(end) = text[after..].find(")]") {
+            text.replace_range(after..after + end + 3, "<uuids>");
+        }
     }
     text
+}
+
+// ---------------------------------------------------------------------------------------------
+// Ominous item spawner: an ominous trial spawner dispenses its item, which is shot
+// ---------------------------------------------------------------------------------------------
+
+const ITEM_SPAWNER: BlockPos = p(2, -60, 0);
+
+fn ominous_item_spawner(server: &TickServer) -> Pin<Box<dyn Future<Output = Result<Report>> + '_>> {
+    Box::pin(ominous_item_spawner_script(server))
+}
+
+/// An ominous trial spawner with a detected player draws its dispensing item, places the
+/// ominous item spawner above a mob or the player and that spawner drops the item after its
+/// delay: the dispensed item data and the trial spawner's game times (as offsets) are
+/// compared exactly.
+///
+/// The scene does not rely on the level random's state (a throwaway Paper and Plank do not
+/// share it): the cooldown is set explicitly, after the wave's pig exists, so the dispense
+/// tick is fixed and the position search always has an entity to pick; the key table always
+/// rolls one trial key. The item spawner's position and its own spawn delay (60 to 120,
+/// drawn from the level random) are the masked values.
+#[test]
+#[ignore = "differential: needs Docker (throwaway Paper)"]
+fn block_entities_ominous_item_spawner() {
+    relative_differential(
+        "block_entities_ominous_item_spawner",
+        &TickSetup::default(),
+        ominous_item_spawner,
+    );
+}
+
+async fn ominous_item_spawner_script(server: &TickServer) -> Result<Report> {
+    let mut s = start(server, &["Alpha"]).await?;
+    prepare_trial_spawner(&mut s).await?;
+    // The detection phase must match before the spawner exists (see the omen script).
+    step_to_multiple(&mut s, 20, "align").await?;
+    let anchor = s.game_time()?;
+    s.put("anchor: game time", anchor.to_string());
+    // One pig (at a fixed position), then the item spawner is dispensed at the explicit
+    // cooldown: the wave's pig exists by then, so the mob-or-player draw always has an
+    // entity, and the key table is one item.
+    let config = "spawn_range:1,total_mobs:1.0f,simultaneous_mobs:1.0f,\
+                  ticks_between_spawn:20,\
+                  spawn_potentials:[{weight:1,data:{entity:{id:\"minecraft:pig\",\
+                  \"NoAI\":1b,\"Silent\":1b,Pos:[2.5d,-59.5d,2.5d]}}}],\
+                  loot_tables_to_eject:[{weight:1,data:\"minecraft:empty\"}],\
+                  items_to_drop_when_ominous:\"minecraft:spawners/trial_chamber/key\"";
+    build(
+        &mut s,
+        &[
+            set(
+                ITEM_SPAWNER,
+                &format!(
+                    "trial_spawner[ominous=true]{{required_player_range:14,\
+                     normal_config:{{{config}}},ominous_config:{{{config}}},\
+                     cooldown_ends_at:{}L}}",
+                    anchor + 120
+                ),
+            ),
+            "tp Alpha 2.5 -60 3.5 0 0".to_owned(),
+        ],
+    )
+    .await?;
+    // The 3x3 chunks around the spawner hold the item spawner and what it drops.
+    let chunks: Vec<ChunkPos> = (-1..=1)
+        .flat_map(|x| (-1..=1).map(move |z| ChunkPos::new(x, z)))
+        .collect();
+    // The dispense at the cooldown; at 150 the item (60 to 120 ticks) has not spawned yet.
+    // The ticks are not recorded: the dispense sound's position and the item's delay are
+    // drawn from each server's own level random, so only the saved state is compared.
+    for _ in 1..=150 {
+        s.command("tick step 1").await?;
+    }
+    let dispensed = saved_entity_named(&mut s, &chunks, "minecraft:ominous_item_spawner")
+        .await?
+        .expect("the ominous item spawner was not dispensed");
+    s.put("dispensed: item", entity_text(&dispensed, &["item"]));
+    // 110 more ticks: the item has spawned (and the survival player picked it up) and the
+    // item spawner is gone; the next dispense (160 after the first) has not happened.
+    for _ in 151..=260 {
+        s.command("tick step 1").await?;
+    }
+    let after = saved_entity_named(&mut s, &chunks, "minecraft:ominous_item_spawner").await?;
+    s.put("after the drop: item spawner", after.is_some().to_string());
+    anyhow::ensure!(
+        after.is_none(),
+        "the ominous item spawner never shot its item"
+    );
+    let records = s.saved(&[chunk_of(ITEM_SPAWNER)]).await?;
+    let saved = saved_block_entity(&records, ITEM_SPAWNER).expect("the trial spawner is saved");
+    let tracked = saved
+        .list("current_mobs")
+        .map_or(0, <[plank_nbt::Tag]>::len);
+    s.put("wave: tracked mobs", tracked.to_string());
+    anyhow::ensure!(tracked > 0, "the trial spawner never spawned a mob");
+    s.put(
+        "saved trial spawner state",
+        saved_block_state(&records, ITEM_SPAWNER),
+    );
+    for (row, value) in block_entity_rows(
+        &records,
+        "saved trial spawner",
+        &[("trial_spawner", ITEM_SPAWNER)],
+    ) {
+        s.put(row, mask_trial_uuids(&value));
+    }
+    finish(s).await
+}
+
+/// The saved entity of type `name` in `chunks`, if one was saved.
+async fn saved_entity_named(
+    s: &mut TickScript<'_>,
+    chunks: &[ChunkPos],
+    name: &str,
+) -> Result<Option<plank_nbt::Compound>> {
+    s.saved(chunks).await?;
+    let records = s.server().entity_records(chunks)?;
+    Ok(records
+        .values()
+        .flat_map(|record| saved_entities(record))
+        .find(|entity| entity.string("id") == Some(name))
+        .cloned())
 }
 
 // ---------------------------------------------------------------------------------------------

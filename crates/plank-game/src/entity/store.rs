@@ -416,6 +416,13 @@ impl EntityStore {
         self.ids.iter().filter_map(|id| self.get(*id))
     }
 
+    /// Every record, in the map's own order (not the entity id order of
+    /// [`EntityStore::iter`]): for callers whose result does not depend on the order, so the
+    /// per-id lookups of the ordered walk are not paid.
+    pub fn values(&self) -> impl Iterator<Item = &Entity> {
+        self.entities.values().map(|slot| &*slot.entity)
+    }
+
     /// The number of records.
     pub fn len(&self) -> usize {
         self.entities.len()

@@ -2860,6 +2860,16 @@ impl<'a> TickScript<'a> {
         report
     }
 
+    /// Every player quits cleanly; returns the report with each player's lines passed through
+    /// `keep` first (see [`TickScript::report_with`]).
+    pub async fn finish_with(self, keep: impl Fn(&[String]) -> Vec<String>) -> Result<Report> {
+        let report = self.report_with(keep);
+        for player in self.players {
+            player.session.disconnect().await?;
+        }
+        Ok(report)
+    }
+
     /// Every player quits cleanly; returns the report.
     pub async fn finish(self) -> Result<Report> {
         let report = self.report();
