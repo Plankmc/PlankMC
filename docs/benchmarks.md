@@ -3642,13 +3642,14 @@ and **0.969 [0.961-0.975]** in the exploration, both far beyond the 1.9 % / 0.6 
 
 ### Kept: one queue item per flush (`93226ca0`)
 
-CPU per tick falls 16.3 % in `mobs-2200` and 3.1 % in the exploration against the tracking
-half, and MSPT mean follows (0.929 and 0.968 against the baseline). The workload is
-unchanged: same chunk counts (8,550 in mobs), KiB/s within its band in both workloads, TPS 20,
-and peak RSS flat. In the exploration MSPT p99 is the one regression: 1.045 [1.024-1.047]
-against a 3.9 % band, while mean and p95 improve; the bytes sent and the chunks delivered do
-not change. It is recorded as a tail cost of bunching the writer's encoding at the flush, not
-a delivery change.
+Against the baseline, CPU per tick falls 16.3 % in `mobs-2200` (0.837) and 4.0 % in the
+exploration (0.960); the queue change alone, against the tracking half, is 13.6 % and 3.1 %
+(`all / track` 0.864 and 0.969). MSPT mean follows (0.929 and 0.968 against the baseline).
+The workload is unchanged: same chunk counts (8,550 in mobs), KiB/s within its band in both
+workloads, TPS 20, and peak RSS flat. In the exploration MSPT p99 is 1.045 [1.024-1.047]
+against a 3.9 % band, while mean and p95 improve and the bytes sent and chunks delivered do
+not change: about 12 ticks of 1,200 decide the tail, so this run neither proves nor clears it,
+and the confirmation A/B below decides.
 
 ### Dropped: the three tracking commits (`3b341312`, `6267a874`, `cf7fc5d6`)
 
