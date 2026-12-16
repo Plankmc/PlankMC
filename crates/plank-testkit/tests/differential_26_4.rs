@@ -1345,6 +1345,23 @@ fn normalize_tick_delays(root: &mut Compound) {
     }
 }
 
+/// [`normalized_record`] for one tag (an entity or block entity).
+fn normalized_tag(tag: &plank_nbt::Tag, allowed: &AllowedDifferences) -> plank_nbt::Tag {
+    let mut tag = tag.clone();
+    if allowed.strip_component_sounds {
+        strip_component_sounds(&mut tag, &mut 0);
+    }
+    if let plank_nbt::Tag::Compound(compound) = &mut tag {
+        if allowed.normalize_counters {
+            normalize_counters(compound);
+        }
+        if allowed.normalize_tick_delays {
+            normalize_tick_delays(compound);
+        }
+    }
+    tag
+}
+
 /// One chunk's content, in a form that survives palette and key reordering.
 #[derive(Debug, Default, PartialEq)]
 struct DecodedChunk {
@@ -1458,13 +1475,10 @@ fn decode_world(
                 }
             }
             for entry in root.list("block_entities").unwrap_or_default() {
-                let mut normalized = entry.clone();
-                if allowed.strip_component_sounds {
-                    strip_component_sounds(&mut normalized, &mut 0);
-                }
-                chunk
-                    .block_entities
-                    .insert(canonical_record(&normalized, allowed.block_entity));
+                chunk.block_entities.insert(canonical_record(
+                    &normalized_tag(entry, allowed),
+                    allowed.block_entity,
+                ));
                 count_items(entry, &mut counts.items);
             }
             counts.chunks += usize::from(root.contains_key("sections"));
@@ -1481,13 +1495,10 @@ fn decode_world(
             };
             let entry = chunks.entry(pos).or_default();
             for entity in root.list("Entities").unwrap_or_default() {
-                let mut normalized = entity.clone();
-                if allowed.strip_component_sounds {
-                    strip_component_sounds(&mut normalized, &mut 0);
-                }
-                entry
-                    .entities
-                    .insert(canonical_record(&normalized, allowed.entity));
+                entry.entities.insert(canonical_record(
+                    &normalized_tag(entity, allowed),
+                    allowed.entity,
+                ));
                 count_items(entity, &mut counts.items);
             }
             counts.entities += entry.entities.len();
