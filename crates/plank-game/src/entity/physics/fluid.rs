@@ -220,6 +220,11 @@ pub fn lava_height(world: &dyn BlockWorld, id: i32) -> Option<f64> {
 /// (`None` otherwise), the push added to the body's motion.
 fn push(world: &dyn BlockWorld, body: &mut ContactBody, water: bool, scale: f64) -> Option<f64> {
     let (height, flow, count) = scan(world, body, water)?;
+    // `CurrentAccumulator.applyTo`: an accumulated current shorter than 1e-5 (squared) is
+    // skipped (26.4's `getImpulse` has the same test).
+    if length_sqr(flow) < 1.0e-5 {
+        return Some(height);
+    }
     if length(flow) > 0.0 {
         let mut flow = if count > 0 {
             mul(flow, 1.0 / f64::from(count))
@@ -551,6 +556,24 @@ mod tests {
         let old = pushed(None);
         let new = pushed(Some(GameVersion::V26_4));
         assert!(old.z > new.z, "26.3 {old:?}, 26.4 {new:?}");
+    }
+
+    /// A current whose accumulated length squared is under 1e-5 is skipped, not stretched to
+    /// the minimum (a box barely touching the surface).
+    #[test]
+    fn tiny_current_is_skipped() {
+        let mut world = stream();
+        let surface = 1.0 + f64::from(7.0_f32 / 9.0);
+        let mut body = ContactBody {
+            entity: EntityRef::Player(77),
+            width: 0.6,
+            height: 1.8,
+            pos: Vec3::new(1.5, surface - 1.0e-6, 0.5),
+            in_water: true,
+            ..ContactBody::default()
+        };
+        update_body(&mut world, &mut body, false);
+        assert_eq!(body.motion, Vec3::ZERO);
     }
 
     #[test]
