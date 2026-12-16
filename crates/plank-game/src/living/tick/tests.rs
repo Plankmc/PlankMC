@@ -608,37 +608,40 @@ fn the_freezing_effect_freezes_the_player_and_deals_one_and_a_half() {
     });
 }
 
-/// In 26.4 a burning player melts even under the freezing effect; in 26.3 the fire does not
-/// stop powder-snow freezing.
+/// The fire gate of `canFreeze` is 26.4-only: an in-powder-snow player keeps its frozen ticks
+/// in 26.3 but loses them in 26.4. The fire comes from `igniteForTicks`.
 #[test]
 fn fire_melts_frozen_players_only_in_26_4() {
     use plank_data::{GameVersion, game_data};
 
     let feet = Vec3::new(0.5, 0.0, 0.5);
-    // 26.4: on fire, the frozen ticks fall by 2.
-    game_data::with_version(GameVersion::V26_4, || {
-        let mut rig = Rig::new(feet);
-        rig.state.ticks_frozen = 100;
-        ignite_for_ticks(&mut rig.state, 100);
-        rig.tick();
-        assert_eq!(rig.state.ticks_frozen, 98);
-    });
-    // 26.3: the fire does not stop the freezing effect's +1 per tick. (Powder snow would
-    // melt under a burning player in both versions, so the effect isolates the gate.)
-    game_data::with_version(GameVersion::V26_3, || {
-        let mut rig = Rig::new(feet);
-        let freezing = plank_data::effects::mob_effect_id("minecraft:freezing").unwrap();
-        rig.state
-            .effects
-            .add(crate::living::effects::MobEffectInstance::new(
-                u32::from(freezing),
-                400,
-                0,
-            ));
-        ignite_for_ticks(&mut rig.state, 100);
-        for _ in 0..10 {
-            rig.tick();
-        }
-        assert_eq!(rig.state.ticks_frozen, 10);
-    });
+    for version in [GameVersion::V26_3, GameVersion::V26_4] {
+        game_data::with_version(version, || {
+            let mut rig = Rig::new(feet);
+            rig.state.ticks_frozen = 50;
+            ignite_for_ticks(&mut rig.state, 100);
+            rig.body.is_in_powder_snow = true;
+            let mut report = TickReport::default();
+            let mut ctx = Ctx {
+                world: &mut rig.world,
+                equipment: rig.equipment.clone(),
+                abilities: rig.abilities,
+                events: LivingEvents::new(),
+            };
+            super::tick_freezing(
+                &mut rig.state,
+                &mut rig.body,
+                &mut ctx,
+                &rig.input,
+                &rig.equipment,
+                &mut report,
+            );
+            let expected = if version == GameVersion::V26_3 {
+                50
+            } else {
+                48
+            };
+            assert_eq!(rig.state.ticks_frozen, expected, "{version:?}");
+        });
+    }
 }
