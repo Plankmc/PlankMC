@@ -3851,3 +3851,454 @@ are complete.
 Peak RSS is 0.999-1.003 of the base and inside its band in three cells. In the view at 1 worker
 it is 1.006 [1.001-1.006] against a 0.4 % band, about 3 MiB on 589 and above the base in every
 block. No single change showed it when measured alone, and its cause was not looked for.
+
+## 2026-12-16 - Tick and network profile, after the first tick batch
+
+Re-profile of the server tick and network after the first tick batch, and the ranking of what
+is left. Two trees, profiled on the same fresh VM per block:
+
+- **A** = `integ/perf` at `1a03596e`.
+- **B** = `ef38dab9`, the held queue change `93226ca0` ("hand one queue item per flush to the
+  writer") on top of `e9b5d7da`. A also carries the later interpolation merge (`818082d1`,
+  `b20feb51`, world generation only) that B does not have; for the mobs workload the two
+  trees differ by the queue change alone. B is on hold, a decision is pending.
+
+Machine: a 6-vCPU Linux cloud VM (AMD EPYC 9J14, 3 cores with 2 SMT threads each), the server
+pinned to a 4-logical-CPU budget and the bench client to the remaining core. Two blocks on two
+fresh VMs, tree order A then B in block 1 and B then A in block 2.
+
+Method (the method of the 2026-12-15 tick and network profile, reused):
+- `perf` is unavailable in the measurement VM, so this uses the benchmark-only in-process
+  sampler: pprof-rs at 199 Hz of process CPU time (`SIGPROF`/`ITIMER_PROF`), unwinding through
+  frame pointers, behind a `profiler` feature of `plank-server`. `SIGUSR1` starts it and
+  `SIGUSR2` writes the folded stacks, so each window brackets one workload. The patch is
+  applied inside the VM only and never committed; the shipped binary has neither the feature
+  nor the knob.
+- Workloads, same settings as the first tick profile: `mobs-2200` (canonical fixture, 25 bots,
+  view 8 / simulation 6, 120 s warm-up, 120 s window) and the 50-bot exploration (explore
+  plan on that fixture's terrain, view and simulation 10, the window starts when the server is
+  up so the join and chunk-send burst and the first walk are in it, 85 s). Every server runs
+  on the same 4-CPU budget.
+- The kernel's CPU counter is read from `/proc/<pid>/stat` (whole process) and every
+  `/proc/<pid>/task/<tid>/stat` (per thread) at the `SIGUSR1` and `SIGUSR2` boundaries of
+  every cell, next to the sample count. Coverage is `samples / (199 Hz x process CPU s)`.
+  One cell covers less than 95 %: `mobs-2200`, tree A, block 2, at 94.5 % (its numbers below
+  are marked). All other cells are 96.8-100.4 %.
+- Stage rows use the kit's `analyze-prof.py` partition (each sample counts once, for the
+  innermost matching frame). The tick-thread column is the same partition on the samples of
+  the `Server thread` alone. The two blocks of a tree are merged for the stage and function
+  tables; the CPU table keeps every block.
+
+### CPU per tick, from the kernel counter
+
+`CPU ms/tick` is process CPU over the window divided by `wall x 20`: the server holds 20 TPS
+(the mobs runs averaged 33.7-43.7 ms per tick, the exploration runs reported 20 TPS). This is a profile window, not a
+matched A/B: no duplicate baseline was run, so the block spread is the only noise estimate.
+
+| Workload | Tree | Block | Wall s | Process CPU s | Samples | Coverage | CPU ms/tick |
+|---|---|---:|---:|---:|---:|---:|---:|
+| mobs | A | 1 | 120.14 | 144.06 | 27,743 | 96.8 % | 59.96 |
+| mobs | A | 2 | 120.14 | 109.68 | 20,624 | 94.5 % (<95 %) | 45.65 |
+| mobs | B | 1 | 120.14 | 105.98 | 20,751 | 98.4 % | 44.11 |
+| mobs | B | 2 | 120.13 | 91.29 | 18,208 | 100.2 % | 38.00 |
+| explore | A | 1 | 85.13 | 63.39 | 12,372 | 98.1 % | 37.23 |
+| explore | A | 2 | 85.13 | 57.76 | 11,307 | 98.4 % | 33.92 |
+| explore | B | 1 | 85.14 | 61.32 | 11,917 | 97.7 % | 36.01 |
+| explore | B | 2 | 85.13 | 58.02 | 11,595 | 100.4 % | 34.08 |
+
+Pooled over the two blocks: mobs A 52.80 ms/tick (coverage 95.8 %, block 2 at 94.5 %), mobs B
+41.05 (99.2 %), explore A 35.58 (98.2 %), explore B 35.04 (99.0 %). The same tree moves
+5-24 % between blocks (mobs A 59.96 -> 45.65, mobs B 44.11 -> 38.00; the run's own average
+MSPT moved 43.65 -> 36.31 ms and 37.92 -> 33.71 ms), so only the direction of a tree
+difference is usable here: B is cheaper in `mobs-2200` in both orders (paired B/A 0.736 in
+block 1 and 0.832 in block 2), while the exploration is flat (0.967 and 1.005). The
+confirmation A/B of the queue change (same candidate, matched blocks) measured 0.784
+[0.783-0.816] CPU per tick in `mobs-2200` and 0.966 [0.960-0.978] in the exploration; this profile is consistent with the
+direction of that result and does not replace it.
+
+### Thread split, from the kernel counter
+
+Pooled over the two blocks, share of the process's CPU. Tick thread = `Server thread`;
+writers = the network writer thread (`Netty Server IO`); generation = the chunk-generation
+workers; chunk I/O = the chunk save/load workers. Others are ~0.1 % or less each (tracing
+appender, the profiler thread itself, signal handling, auth and file threads).
+
+| Workload | Tree | Process CPU s | Tick thread | Writers | Generation | Chunk I/O | Other |
+|---|---|---:|---:|---:|---:|---:|---:|
+| mobs | A | 253.7 | 77.6 % | 22.3 % | 0.0 % | 0.0 % | 0.0 % |
+| mobs | B | 197.3 | 91.0 % | 9.0 % | 0.0 % | 0.0 % | 0.0 % |
+| explore | A | 121.2 | 40.2 % | 23.4 % | 33.1 % | 2.6 % | 0.5 % |
+| explore | B | 119.3 | 39.1 % | 22.2 % | 35.3 % | 2.8 % | 0.4 % |
+
+The queue change is visible here: in `mobs-2200` the writer thread is 22.3 % of process CPU
+on A and 9.0 % on B, and the tick thread's own CPU is also lower on B (196.9 s against
+179.5 s pooled). In the exploration the split is the same on both trees: about 40 % tick
+thread, a third generation workers, a fifth writers, 3 % chunk I/O.
+
+### Stage shares
+
+`mobs-2200`, tree A (both blocks merged; block 2 covers 94.5 %, so every number of this
+column carries that): 48,367 samples.
+
+| Stage | Process samples | Process % | Tick samples | Tick % |
+|---|---:|---:|---:|---:|
+| physics/collision | 10,171 | 21.0 % | 10,171 | 26.5 % |
+| entity tracking/pairing | 7,610 | 15.7 % | 7,610 | 19.9 % |
+| entity AI/pathing | 7,163 | 14.8 % | 7,163 | 18.7 % |
+| other | 6,554 | 13.6 % | 4,786 | 12.5 % |
+| packet queue/broadcast | 5,046 | 10.4 % | 3,007 | 7.8 % |
+| chunk send: write | 2,656 | 5.5 % | 0 | 0.0 % |
+| locks/waits/scheduler | 2,487 | 5.1 % | 0 | 0.0 % |
+| level inputs (obstacles, player facts) | 2,095 | 4.3 % | 2,095 | 5.5 % |
+| scans over players/entities | 1,476 | 3.1 % | 1,476 | 3.9 % |
+| allocation | 1,036 | 2.1 % | 1,022 | 2.7 % |
+| compress | 840 | 1.7 % | 0 | 0.0 % |
+| player tick/movement | 377 | 0.8 % | 377 | 1.0 % |
+| I/O and storage | 366 | 0.8 % | 126 | 0.3 % |
+| chunk ticking/random ticks | 277 | 0.6 % | 277 | 0.7 % |
+| light | 171 | 0.4 % | 171 | 0.4 % |
+| chunk send: encode | 36 | 0.1 % | 36 | 0.1 % |
+| block updates | 6 | 0.0 % | 6 | 0.0 % |
+
+`mobs-2200`, tree B: 38,959 samples, coverage 99.2 %.
+
+| Stage | Process samples | Process % | Tick samples | Tick % |
+|---|---:|---:|---:|---:|
+| physics/collision | 9,490 | 24.4 % | 9,490 | 26.5 % |
+| entity AI/pathing | 7,270 | 18.7 % | 7,270 | 20.3 % |
+| entity tracking/pairing | 6,617 | 17.0 % | 6,617 | 18.5 % |
+| other | 6,184 | 15.9 % | 5,931 | 16.6 % |
+| level inputs (obstacles, player facts) | 2,418 | 6.2 % | 2,418 | 6.8 % |
+| chunk send: write | 2,091 | 5.4 % | 0 | 0.0 % |
+| scans over players/entities | 2,055 | 5.3 % | 2,055 | 5.7 % |
+| packet queue/broadcast | 732 | 1.9 % | 674 | 1.9 % |
+| compress | 628 | 1.6 % | 0 | 0.0 % |
+| allocation | 521 | 1.3 % | 509 | 1.4 % |
+| player tick/movement | 391 | 1.0 % | 391 | 1.1 % |
+| light | 173 | 0.4 % | 173 | 0.5 % |
+| chunk ticking/random ticks | 158 | 0.4 % | 158 | 0.4 % |
+| locks/waits/scheduler | 153 | 0.4 % | 1 | 0.0 % |
+| chunk send: encode | 43 | 0.1 % | 43 | 0.1 % |
+| I/O and storage | 34 | 0.1 % | 19 | 0.1 % |
+| block updates | 1 | 0.0 % | 1 | 0.0 % |
+
+50-bot exploration, tree A: 23,679 samples, coverage 98.2 %.
+
+| Stage | Process samples | Process % | Tick samples | Tick % |
+|---|---:|---:|---:|---:|
+| world generation | 8,316 | 35.1 % | 1 | 0.0 % |
+| compress | 4,512 | 19.1 % | 0 | 0.0 % |
+| chunk ticking/random ticks | 2,561 | 10.8 % | 2,384 | 25.9 % |
+| level inputs (obstacles, player facts) | 1,546 | 6.5 % | 1,546 | 16.8 % |
+| scans over players/entities | 1,068 | 4.5 % | 1,068 | 11.6 % |
+| entity tracking/pairing | 1,050 | 4.4 % | 1,049 | 11.4 % |
+| other | 1,035 | 4.4 % | 668 | 7.3 % |
+| light | 638 | 2.7 % | 634 | 6.9 % |
+| physics/collision | 523 | 2.2 % | 520 | 5.6 % |
+| packet queue/broadcast | 468 | 2.0 % | 306 | 3.3 % |
+| player tick/movement | 434 | 1.8 % | 434 | 4.7 % |
+| I/O and storage | 380 | 1.6 % | 24 | 0.3 % |
+| allocation | 345 | 1.5 % | 325 | 3.5 % |
+| chunk send: write | 332 | 1.4 % | 33 | 0.4 % |
+| locks/waits/scheduler | 218 | 0.9 % | 2 | 0.0 % |
+| chunk send: encode | 180 | 0.8 % | 168 | 1.8 % |
+| entity AI/pathing | 69 | 0.3 % | 38 | 0.4 % |
+| block updates | 3 | 0.0 % | 3 | 0.0 % |
+| spawning | 1 | 0.0 % | 1 | 0.0 % |
+
+50-bot exploration, tree B: 23,512 samples, coverage 99.0 %.
+
+| Stage | Process samples | Process % | Tick samples | Tick % |
+|---|---:|---:|---:|---:|
+| world generation | 8,821 | 37.5 % | 1 | 0.0 % |
+| compress | 4,288 | 18.2 % | 0 | 0.0 % |
+| chunk ticking/random ticks | 1,833 | 7.8 % | 1,662 | 18.3 % |
+| level inputs (obstacles, player facts) | 1,594 | 6.8 % | 1,594 | 17.5 % |
+| scans over players/entities | 1,139 | 4.8 % | 1,139 | 12.5 % |
+| other | 1,038 | 4.4 % | 781 | 8.6 % |
+| packet queue/broadcast | 969 | 4.1 % | 888 | 9.8 % |
+| entity tracking/pairing | 738 | 3.1 % | 738 | 8.1 % |
+| light | 651 | 2.8 % | 647 | 7.1 % |
+| physics/collision | 568 | 2.4 % | 563 | 6.2 % |
+| player tick/movement | 486 | 2.1 % | 486 | 5.3 % |
+| I/O and storage | 362 | 1.5 % | 21 | 0.2 % |
+| chunk send: write | 299 | 1.3 % | 34 | 0.4 % |
+| allocation | 277 | 1.2 % | 264 | 2.9 % |
+| chunk send: encode | 240 | 1.0 % | 224 | 2.5 % |
+| locks/waits/scheduler | 136 | 0.6 % | 1 | 0.0 % |
+| entity AI/pathing | 66 | 0.3 % | 35 | 0.4 % |
+| block updates | 7 | 0.0 % | 7 | 0.1 % |
+
+The exploration window starts at server up, and how much of the join burst falls inside it varies
+between runs: packet queue/broadcast is 2.0 % in tree A but 4.1 % in tree B, and chunk ticking is
+10.8 % against 7.8 % - the same kind of variation the two blocks of one tree show (the
+broadcast frame, inclusive: 0.4 % in block 1 vs 6.3 % in block 2 on B). Read the exploration shares as a range, not as a
+tree difference.
+
+### Top 25 functions by self time
+
+`mobs-2200`, tree A (merged; block 2 at 94.5 % coverage):
+
+| Share | Function | Nearest Plank owner |
+|---:|---|---|
+| 5.3 % | `eq` | `eq<ChunkPos>` |
+| 5.0 % | `syscall` | `send<Inbound>` |
+| 4.0 % | `get` | `move_up_out_of_solid<closure>` |
+| 3.2 % | `atomic_sub<usize>` | `{closure#0}<{async_fn_env#0}>` |
+| 2.8 % | `bounding_box` | `building_boxes::closure>` |
+| 2.5 % | `malloc` | `encode_packet<MoveEntityPos>` |
+| 2.4 % | `{closure#0}<closure>` | `for_each_chunk_state<closure>` |
+| 2.3 % | `{closure#0}` | `map<StatePhysics>` |
+| 2.2 % | `atomic_compare_exchange<u32>` | `lock<Outbound>>` |
+| 2.0 % | `locate` | `in_level<()>` |
+| 1.9 % | `cfree` | `drop<PathNode>` |
+| 1.7 % | `of` | `call_once<Entity) ->` |
+| 1.6 % | `{async_fn#0}` | `{closure#0}<{async_fn_env#0}>` |
+| 1.6 % | `lowest_set_bit` | `find<ChunkPos>` |
+| 1.5 % | `is_empty<(i32>` | `get<i32>` |
+| 1.5 % | `update_viewers` | `in_level<()>` |
+| 1.4 % | `copy_nonoverlapping<u8>` | `try_with<FrameCompressor>>` |
+| 1.4 % | `atomic_compare_exchange<usize>` | `poll_inner<{async_fn_env#0}>` |
+| 1.4 % | `tracked` | `in_level<()>` |
+| 1.4 % | `{closure#2}` | `{closure#0}<PlayerFacts>` |
+| 1.3 % | `mob_mut` | `in_level<()>` |
+| 1.2 % | `__libc_realloc` | `and_then<&str>` |
+| 1.2 % | `read<Outbound>` | `buffer_read<Outbound>` |
+| 1.0 % | `clone` | `in_level<()>` |
+| 1.0 % | `spec_eq<usize>` | `option::Option<Tag>` |
+
+`mobs-2200`, tree B:
+
+| Share | Function | Nearest Plank owner |
+|---:|---|---|
+| 7.4 % | `eq` | `{closure#0}<i32>` |
+| 3.5 % | `get` | `in_level<()>` |
+| 2.6 % | `cfree` | `{closure#0}<OwnedWriteHalf>>` |
+| 2.5 % | `malloc` | `grow_one<LivingEvent>` |
+| 2.5 % | `non_null<Global>` | `ptr<Global>` |
+| 2.4 % | `__libc_realloc` | `grow_one<LivingFacts>` |
+| 2.4 % | `is_some<RemovalReason>` | `is_none<RemovalReason>` |
+| 2.2 % | `for_each_chunk_state<closure>` | `for_each_block_shape<closure>` |
+| 2.1 % | `bounding_box` | `{closure#1}<Fn<(i32>` |
+| 2.0 % | `from` | `for_each_chunk_state<closure>` |
+| 2.0 % | `map<Entity>` | `update_activation::closure>` |
+| 2.0 % | `lowest_set_bit` | `find<(i32>` |
+| 1.9 % | `copy_nonoverlapping<u8>` | `with_player_living<Option<(i32>` |
+| 1.8 % | `base_tick` | `in_level<()>` |
+| 1.6 % | `is_empty<i32>` | `next<BlockPos>` |
+| 1.6 % | `spec_eq<usize>` | `option::Option<Tag>` |
+| 1.4 % | `{closure#0}` | `{closure#0}<BlockPos>` |
+| 1.4 % | `as_ref<LeashData>` | `call_once<Entity)>` |
+| 1.4 % | `{closure#0}<closure>` | `for_each_state<ChunkBlocks>` |
+| 1.3 % | `equal_same_length<u8>` | `is_some_and<Attribute>` |
+| 1.1 % | `atomic_sub<usize>` | `{closure#0}<OwnedWriteHalf>>` |
+| 1.1 % | `write<[f64>` | `building_boxes::closure>` |
+| 1.1 % | `atomic_load<u32>` | `state_table::closure>, !>` |
+| 1.0 % | `locate` | `{closure#0}<LevelBlocks>` |
+| 1.0 % | `clone` | `in_level<()>` |
+
+50-bot exploration, tree A:
+
+| Share | Function | Nearest Plank owner |
+|---:|---|---|
+| 8.0 % | `hc_matchfinder_longest_match` | `try_with<FrameCompressor>>` |
+| 6.7 % | `as_slice<u16>` | `in_level<()>` |
+| 4.1 % | `memcpy` | `try_with<FrameCompressor>>` |
+| 2.6 % | `evaluate_condition_prepared` | `run_program<closure>` |
+| 2.6 % | `__libc_realloc` | `map::Map<Values<u64>` |
+| 2.4 % | `lerp` | `add_to_volume_with<closure>` |
+| 2.2 % | `get` | `{closure#0}<LevelBlocks>` |
+| 2.2 % | `hc_matchfinder_get_link` | `{async_block#2}<{async_block_env#1}>` |
+| 2.2 % | `malloc` | `try_reserve_exact<String>` |
+| 1.9 % | `hc_matchfinder_prepend` | `{async_block#2}<{async_block_env#1}>` |
+| 1.7 % | `eq` | `eq<ChunkPos>` |
+| 1.5 % | `cfree` | `drop_glue<LitGrid>` |
+| 1.4 % | `block_flags` | `call_once<closure>` |
+| 1.3 % | `copied<u32>` | `get<closure>` |
+| 1.2 % | `run_program<closure>` | `{closure#0}<Chunk>` |
+| 1.2 % | `parameter_distance` | `try_with<Vec<usize>` |
+| 1.2 % | `syscall` | `in_level<()>` |
+| 1.1 % | `{closure#0}` | `{closure#0}<usize>` |
+| 1.1 % | `interpolate_blocks` | `zip<closure>` |
+| 1.1 % | `fill_with<closure>` | `{closure#0}<Chunk>` |
+| 1.0 % | `compute_substance` | `fill_with<closure>` |
+| 1.0 % | `pick_cell_rows_all` | `{closure#0}<Chunk>` |
+| 1.0 % | `eq<u8>` | `with_player_living<TickReport>` |
+| 0.9 % | `locate` | `call_once<closure>` |
+| 0.9 % | `add_to_volume_with<closure>` | `map<closure>` |
+
+50-bot exploration, tree B:
+
+| Share | Function | Nearest Plank owner |
+|---:|---|---|
+| 9.7 % | `lz_extend` | `try_with<FrameCompressor>>` |
+| 5.6 % | `get` | `call_once<closure>` |
+| 5.5 % | `hc_matchfinder_longest_match` | `{async_block#2}<{async_block_env#1}>` |
+| 3.8 % | `as_ref<Section>>` | `inner<Section>` |
+| 2.6 % | `__libc_realloc` | `map::Map<PlayerFacts>>` |
+| 2.4 % | `evaluate_condition_prepared` | `run_program<closure>` |
+| 2.1 % | `malloc` | `call_mut<SavedTick)>` |
+| 1.9 % | `cfree` | `drop_glue<Identifier>` |
+| 1.7 % | `{closure#0}` | `call_once<(usize)>` |
+| 1.6 % | `lerp` | `call_once<closure>` |
+| 1.4 % | `get<Operation>` | `get<Operation>` |
+| 1.3 % | `value` | `get_or_insert_with<Vec<f32>` |
+| 1.3 % | `interpolate_blocks` | `map<closure>` |
+| 1.3 % | `deflate_flush_block` | `try_with<FrameCompressor>>` |
+| 1.3 % | `run_program<closure>` | `{closure#0}<Chunk>` |
+| 1.2 % | `eq` | `eq<u32>` |
+| 1.1 % | `add_to_volume_with<closure>` | `map<closure>` |
+| 1.1 % | `block` | `map_or<Chunk>` |
+| 1.0 % | `visit` | `try_with<Vec<usize>` |
+| 1.0 % | `substance` | `fill_with<closure>` |
+| 1.0 % | `do_place_ore` | `call_once<closure>` |
+| 1.0 % | `copy_nonoverlapping<u8>` | `try_with<FrameCompressor>>` |
+| 1.0 % | `eq<u8>` | `and_then<&str>` |
+| 1.0 % | `parameter_distance` | `try_with<Vec<usize>` |
+| 0.9 % | `nearest_two` | `fill_with<closure>` |
+
+Two caveats when reading the leaf names. First, one symbol can be the shared code of several
+generic instantiations: `eq` appears with `eq<ChunkPos>`, `eq<i32>` and `eq<IndexEntry>` among
+its callers in the same row. Second, the release build is fat LTO with one codegen unit, so a
+small source change can move a name between leaves without the work moving - the exploration's
+compression leaves split differently on A and B (`hc_matchfinder...` against `lz_extend`) even
+though both are libdeflate in the writer. Compare stages and inclusive frames across trees, not
+single leaf rows.
+
+### What is left, ranked
+
+Ceilings are sample shares, i.e. the share of process CPU (or of the tick thread) that a
+change could remove if it removed the whole row. They are upper bounds from sample counts,
+not measured CPU savings. Rows are ranked by the larger process share of the two trees
+(ties by tick share). `other` is a long tail, not one candidate.
+
+`mobs-2200`:
+
+| Rank | What is left | A process | A tick | B process | B tick |
+|---|---|---:|---:|---:|---:|
+| 1 | Physics and collision (block reads, entity boxes, movement) | 21.0 % | 26.5 % | 24.4 % | 26.5 % |
+| 2 | Entity AI and pathfinding | 14.8 % | 18.7 % | 18.7 % | 20.3 % |
+| 3 | Entity tracking and pairing (`update_viewers`, `send_changes`) | 15.7 % | 19.9 % | 17.0 % | 18.5 % |
+| 4 | Other (long tail: activation map, `base_tick`, leash data, ...) | 13.6 % | 12.5 % | 15.9 % | 16.6 % |
+| 5 | Packet queue and broadcast (mostly gone on B) | 10.4 % | 7.8 % | 1.9 % | 1.9 % |
+| 6 | Network write and compression (off the tick thread) | 7.2 % | 0.0 % | 7.0 % | 0.0 % |
+| 7 | Level inputs (obstacle boxes, player facts) | 4.3 % | 5.5 % | 6.2 % | 6.8 % |
+| 8 | Scans over players/entities | 3.1 % | 3.9 % | 5.3 % | 5.7 % |
+| 9 | Locks, waits and scheduler (mutex/futex) | 5.1 % | 0.0 % | 0.4 % | 0.0 % |
+| 10 | Allocation and free | 2.1 % | 2.7 % | 1.3 % | 1.4 % |
+| 11 | Player tick and movement | 0.8 % | 1.0 % | 1.0 % | 1.1 % |
+| 12 | Chunk ticking, light and block updates | 1.0 % | 1.1 % | 0.8 % | 0.9 % |
+
+50-bot exploration:
+
+| Rank | What is left | A process | A tick | B process | B tick |
+|---|---|---:|---:|---:|---:|
+| 1 | World generation (off the tick thread) | 35.1 % | 0.0 % | 37.5 % | 0.0 % |
+| 2 | Compression and framing in the writers (off the tick thread) | 19.1 % | 0.0 % | 18.2 % | 0.0 % |
+| 3 | Chunk ticking and random ticks | 10.8 % | 25.9 % | 7.8 % | 18.3 % |
+| 4 | Level inputs (obstacle boxes, player facts) | 6.5 % | 16.8 % | 6.8 % | 17.5 % |
+| 5 | Scans over players/entities | 4.5 % | 11.6 % | 4.8 % | 12.5 % |
+| 6 | Entity tracking and pairing | 4.4 % | 11.4 % | 3.1 % | 8.1 % |
+| 7 | Other (long tail) | 4.4 % | 7.3 % | 4.4 % | 8.6 % |
+| 8 | Packet queue and broadcast | 2.0 % | 3.3 % | 4.1 % | 9.8 % |
+| 9 | Light engine | 2.7 % | 6.9 % | 2.8 % | 7.1 % |
+| 10 | Physics and collision | 2.2 % | 5.6 % | 2.4 % | 6.2 % |
+| 11 | Player tick and movement | 1.8 % | 4.7 % | 2.1 % | 5.3 % |
+| 12 | Chunk send: encode | 0.8 % | 1.8 % | 1.0 % | 2.5 % |
+| 13 | I/O and storage (off the tick thread) | 1.6 % | 0.3 % | 1.5 % | 0.2 % |
+| 14 | Allocation and free | 1.5 % | 3.5 % | 1.2 % | 2.9 % |
+| 15 | Network write (off the tick thread) | 1.4 % | 0.4 % | 1.3 % | 0.4 % |
+| 16 | Locks, waits and scheduler | 0.9 % | 0.0 % | 0.6 % | 0.0 % |
+| 17 | Entity AI and pathfinding | 0.3 % | 0.4 % | 0.3 % | 0.4 % |
+
+### Top five: callers, and what is repeated or unchanged since the last profile
+
+Compared with the 2026-12-15 tick and network profile's top lists (mobs: `is_some<RemovalReason>`
+6.9 %, tag-map closure 6.8 %, `eq<i32, i32>` slot lookups 6.6 %, futex `syscall` 5.1 %,
+`copied<u32>` 3.5 %, ...; explore: `as_slice<u16>` 6.9 %, zlib `longest_match_help` 5.7 %,
+`substance` 3.2 %, `fizzle_matches` 2.6 %, `evaluate_rule` 2.3 %, `as_ref<ArcInner<Section>>`
+2.3 %).
+
+`mobs-2200`, tree A:
+- `eq` 5.3 %: callers `eq<ChunkPos>` 2,057, `eq<i32>` 377, `{closure#0}<u32>` 30, `eq<i64>`
+  29. The chunk-position hash of block reads is the largest now; the entity-store slot key
+  (`eq<i32, i32>`, 6.6 % before) is a minor caller. Repeated every tick, unchanged in kind.
+- `syscall` 5.0 %: `futex_wait` 1,217, `notify_parked_local` 779, closure 220, scheduler 152,
+  `futex_wake` 33. Futex waits and wakes of the writer and worker threads. Unchanged (5.1 %
+  before) - this is the lock/queue half that the queue change targets.
+- `get` 4.0 %: `get` 1,643 (section block reads), `block` 259, `first_ground_below` 11. The
+  per-block section read behind physics; `copied<u32>` 3.5 % and `locate` 2.7 % were separate
+  leaves before and are inlined here now. Repeated, unchanged in kind.
+- `atomic_sub<usize>` 3.2 %: all from `fetch_sub`; the largest stacks are `drop<Outbound>`
+  inside `send_bytes` -> `try_send<Outbound>` (922 on the tick thread), i.e. the refcount of
+  every queued outbound message. Not in the previous top list; it is the cost the queue
+  change removes (on B it is 1.1 %, under `OwnedWriteHalf`).
+- `bounding_box` 2.8 %: `{closure#1}` 1,180 (entity boxes of the spatial candidate queries:
+  `chunk_candidates` under `nearest_living`, `touch_pufferfish`), `building_entity_boxes` 144
+  (the lazy obstacle list of `LevelBlocks`). Was 2.2 % (the obstacle list); repeated every
+  tick, and the obstacle half is now lazy.
+
+`mobs-2200`, tree B:
+- `eq` 7.4 %: `eq<ChunkPos>` 1,295, `eq<i32>` 983, `eq<IndexEntry>` 255, `ne<ItemStack>` 184.
+  Same leaf as A, both halves visible: block-read chunk lookup and the entity-store slot key.
+  Repeated; unchanged in kind.
+- `get` 3.5 %: `get` 1,240, `block` 108. Section reads; repeated, unchanged.
+- `cfree` 2.6 %: `alloc::unix::dealloc` 671, `drop` 179, `drop_glue<TextComponent>` 50,
+  `{async_fn#0}<OwnedWriteHalf>` 41. Freeing in the writer and the tick. Was 1.9 % ("dropping
+  queued packets in the writer"); repeated, unchanged in kind.
+- `malloc` 2.5 %: `grow_one<LivingEvent>`. Allocation; was 2.2 % (`TextComponent`). Repeated,
+  unchanged in kind, different owner.
+- `non_null<Global>` 2.5 %: `ptr<Global>` 530 and a vector growth 453. Was 2.5 %
+  (`WrappedGoal` allocation in the goal selector); repeated, unchanged in kind.
+
+50-bot exploration, tree A:
+- `hc_matchfinder_longest_match` 8.0 %: all from `deflate_compress_lazy_generic`
+  (libdeflate). Replaces the zlib leaves of the last profile (`longest_match_help` 5.7 %,
+  `fizzle_matches` 2.6 %, `insert_string` 1.5 %, `tally_dist` 1.4 %): same work, the
+  compression of chunk frames per connection in the writer tasks, now libdeflate (kept in
+  `cad1a472`/`b7a9707b`). Repeated per receiving player.
+- `as_slice<u16>` 6.7 %: `deref<u16>`, section block-state reads. Was 6.9 %; unchanged,
+  repeated.
+- `memcpy` 4.1 %: `load_machine_word_t_unaligned` 467, `load_u32_unaligned` 463,
+  `store_u64_unaligned` 30 - libdeflate's match copy. New leaf, same compression work.
+- `evaluate_condition_prepared` 2.6 %: the surface-rule program (`run_program`). Was
+  `evaluate_rule` 2.3 %; renamed by the flat rule program, same work.
+- `__libc_realloc` 2.6 %: `alloc::unix::realloc`. Writer and chunk buffers; was 2.4 %.
+  Repeated.
+
+50-bot exploration, tree B:
+- `lz_extend` 9.7 %: from `hc_matchfinder_longest_match`, libdeflate. Same compression work
+  as A; the leaf split differs because of LTO layout, not because more work is done.
+- `get` 5.6 %: `get` 991, `block` 173, `{closure#1}` 110, `noise_biome` 11. Section/block
+  reads; repeated.
+- `hc_matchfinder_longest_match` 5.5 %: `deflate_compress_lazy_generic`. The same compression
+  as A's first row, split differently.
+- `as_ref<Section>>` 3.8 %: `inner<Section>`. Section access; was 2.3 %
+  (`as_ref<ArcInner<Section>>`). Repeated.
+- `__libc_realloc` 2.6 %: writer buffers; repeated.
+
+### Already tried and dropped: do not repeat
+
+- **Shared compressed frames** (`891ca166`, reverted in `71eecd32`): a 32 MiB content-hashed
+  cache of compressed frames in the writers, so a chunk packet is compressed once for all
+  receiving players. It measured 0.965 [0.953-0.976] CPU per tick in the exploration and
+  0.981 [0.918-0.990] in mobs, with MSPT inside noise, but peak RSS rose 6.9 % (explore) and
+  8.2 % (mobs) in every block. Dropped on memory. With libdeflate now 1.6x faster than the
+  zlib it was tried on, the remaining CPU it could remove is smaller, not larger.
+- **The three tracking commits** (`3b341312`, `6267a874`, `cf7fc5d6`): a sent-chunk bit mask
+  for `ChunkTracker::is_sent`, one viewer lookup per burst, and an allocation-free viewer
+  walk. Together they measured 0.995 CPU per tick in both workloads - inside the 1.9 %
+  (mobs) and 0.6 % (explore) noise bands - with every other metric inside its band too.
+  Dropped: a win equal to its band is not a win.
+- **Chunk-packet encode cache (A6)**: the first tick profile put `encode_chunk` at 0.5 % of
+  the exploration and 0.1 % of mobs; compression is 30-50 times more expensive per chunk.
+  Dropped then; this profile still shows encode at 0.8-1.0 % of the exploration process and
+  0.1 % of mobs.
+
+Kept in the same period, for context: player facts without a world snapshot (`c225708f`,
+3.6 % mobs CPU), entity obstacle boxes on demand (`aca49fa8`, `4f1c6f82`, 11.4 % mobs CPU and
+8.1 % MSPT mean), libdeflate compression (`cad1a472`, `b7a9707b`, 2.6 % mobs and 3.0 %
+exploration CPU per tick), and the queue change `93226ca0` (B here, on hold: 21.6 % mobs and 3.4 %
+exploration CPU per tick in its confirmation A/B, with 0.4 % more peak RSS in mobs).
+
+Out of scope for this profile, not proposed: tick threading, snapshots and SIMD.
