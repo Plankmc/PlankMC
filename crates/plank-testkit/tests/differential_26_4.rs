@@ -1465,8 +1465,8 @@ fn count_items(tag: &plank_nbt::Tag, out: &mut usize) {
 struct DecodedWorld {
     chunks: BTreeMap<ChunkPos, DecodedChunk>,
     counts: Counts,
-    /// Canonical player files.
-    players: BTreeSet<String>,
+    /// The normalized player files, by file name.
+    players: BTreeMap<String, Compound>,
     /// Saved-data documents: path relative to the world -> canonical record without
     /// `DataVersion`.
     saved_data: BTreeMap<String, String>,
@@ -1570,11 +1570,14 @@ fn decode_world(
                     count_items(value, &mut counts.items);
                 }
             }
-            let player = normalized_record(&player, allowed);
-            players.insert(canonical_record(
-                &plank_nbt::Tag::Compound(player),
-                allowed.player,
-            ));
+            let normalized = normalized_tag(&plank_nbt::Tag::Compound(player), allowed);
+            let plank_nbt::Tag::Compound(player) = normalized else {
+                unreachable!()
+            };
+            players.insert(
+                file.file_name().unwrap().to_string_lossy().into_owned(),
+                without_keys(player, allowed.player),
+            );
         }
     }
     // Every saved-data document, keyed by its path from the world root.
@@ -1802,22 +1805,38 @@ fn compare_worlds(name: &str, before: &Path, after: &Path, allowed: &AllowedDiff
             );
         }
         if allowed.records {
-            // A player file the source has must survive; a file the result adds (a client
-            // joined the Plank side) is printed, not a failure.
-            for player in &old.players {
+            // A player file the source has must survive and match; a file the result adds
+            // (a client joined the Plank side) is printed, not a failure.
+            for (file, player) in &old.players {
+                let other = new
+                    .players
+                    .get(file)
+                    .unwrap_or_else(|| panic!("{name} ({dimension}): player file {file} lost"));
+                let mut differences = Vec::new();
+                nbt_differences(
+                    &plank_nbt::Tag::Compound(player.clone()),
+                    &plank_nbt::Tag::Compound(other.clone()),
+                    "player",
+                    &mut differences,
+                );
                 assert!(
-                    new.players.contains(player),
-                    "{name} ({dimension}): player file lost or changed"
+                    differences.is_empty(),
+                    "{name} ({dimension}): player file {file} differs:\n{}",
+                    differences.join("\n")
                 );
             }
-            let extra: Vec<_> = new.players.difference(&old.players).collect();
-            if !extra.is_empty() {
-                println!("{name} ({dimension}): {} extra player file(s)", extra.len());
+            for file in new
+                .players
+                .keys()
+                .filter(|file| !old.players.contains_key(*file))
+            {
+                println!("{name} ({dimension}): extra player file {file}");
             }
         } else {
             // The upgrade's component changes are normalized, so the rest is exact.
             assert_eq!(
-                old.players, new.players,
+                old.players.values().collect::<Vec<_>>(),
+                new.players.values().collect::<Vec<_>>(),
                 "{name} ({dimension}): player files"
             );
         }
