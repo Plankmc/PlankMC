@@ -419,7 +419,7 @@ public final class DecorationGolden {
             var serial = net.minecraft.world.level.levelgen.structure.pieces.StructurePieceSerializationContext.fromLevel(level);
             CompoundTag starts = new CompoundTag();
             for (var entry : center.getAllStarts().entrySet()) {
-                if (!entry.getValue().isValid()) continue;
+                if (entry.getValue().getPieces().isEmpty()) continue;
                 starts.put(String.valueOf(level.registryAccess().lookupOrThrow(net.minecraft.core.registries.Registries.STRUCTURE).getKey(entry.getKey())),
                     entry.getValue().createTag(serial, center.getPos()));
             }
