@@ -487,28 +487,51 @@ fn region_hash(region: &FxHashMap<ChunkPos, ProtoChunk>, base: u16) -> (usize, i
 }
 
 /// Runs a configured ore feature on a fresh filled region in `version` and answers whether it
-/// placed anything, the random tail and the region hash.
+/// placed anything, the random tail, the number of ore blocks and the region hash. With `holes`
+/// every block with `(x + 2y + 3z) mod 13 = 0` is air, so some of the rock touches air.
 fn run_ore(
     version: plank_data::GameVersion,
     feature_id: &str,
     fill: &str,
     seed: i64,
+    holes: bool,
 ) -> (bool, i64, usize, i64) {
     plank_data::game_data::with_version(version, || {
         let features = FeatureCompiler::overworld().unwrap();
         let feature = features.configured(feature_id).unwrap();
         let mut region = filled_region(default_state(fill).unwrap());
+        let air = default_state("minecraft:air").unwrap();
+        let mut hole_count = 0;
+        if holes {
+            for (pos, proto) in &mut region {
+                let bottom = proto.chunk.min_y();
+                let top = bottom + i32::try_from(proto.chunk.height()).unwrap();
+                for (y, at) in (bottom..top).flat_map(|y| (0..256).map(move |at| (y, at))) {
+                    let (x, z) = (pos.x * 16 + (at & 15), pos.z * 16 + (at >> 4));
+                    if (x + 2 * y + 3 * z).rem_euclid(13) == 0 {
+                        let local = |v: i32| usize::try_from(v & 15).unwrap();
+                        proto.chunk.set_block(local(x), y, local(z), air);
+                        let counted = (-16..=16).contains(&y)
+                            && (-17..=15).contains(&x)
+                            && (-17..=15).contains(&z);
+                        hole_count += usize::from(counted);
+                    }
+                }
+            }
+        }
         let mut random = Random::legacy(seed);
         let placed = place_configured(&mut region, feature, &mut random);
         let (changed, hash) = region_hash(&region, default_state(fill).unwrap());
+        let changed = changed - hole_count;
         (placed, random.next_long(), changed, hash)
     })
 }
 
-/// The 26.3 ore algorithm stays exactly the pinned golden, and 26.4 runs its own: the same
-/// feature and seed give a different result because the vein culling, the per-column Y range
-/// and the target loop changed. The 26.4 numbers are locked from this branch; the official
-/// 26.4 oracle has not produced an exact ore golden yet (docs/research/26.4-worldgen.md).
+/// The 26.3 ore algorithm stays exactly the pinned golden, and 26.4 runs its own. Every 26.4
+/// line was printed by the official 26.4 server (`ore:` cases of
+/// `xtask/probe/DecorationGolden.java`): the feature in a filled region, with or without the
+/// air holes of [`run_ore`], for ores that ignore air, ones that always avoid it and ones that
+/// draw for it.
 #[test]
 fn ore_placement_uses_the_26_4_algorithm_only_in_26_4() {
     use plank_data::GameVersion;
@@ -519,6 +542,7 @@ fn ore_placement_uses_the_26_4_algorithm_only_in_26_4() {
         "minecraft:ore_blackstone",
         "minecraft:netherrack",
         12_345,
+        false,
     );
     assert_eq!(
         old,
@@ -529,22 +553,163 @@ fn ore_placement_uses_the_26_4_algorithm_only_in_26_4() {
             -2_142_249_203_429_739_490
         )
     );
-    let new = run_ore(
-        GameVersion::V26_4,
-        "minecraft:ore_blackstone",
-        "minecraft:netherrack",
-        12_345,
-    );
-    assert_eq!(
-        new,
+    // Ore, fill, seed, holes: random tail, ore blocks, region hash.
+    let official = [
         (
-            true,
+            "ore_blackstone",
+            "netherrack",
+            12_345,
+            false,
             2_793_202_081_520_123_400,
             114,
-            5_433_765_427_451_702_095
+            5_433_765_427_451_702_095,
         ),
-        "pin the 26.4 algorithm"
-    );
+        (
+            "ore_blackstone",
+            "netherrack",
+            -987_654_321,
+            false,
+            3_490_104_085_363_375_755,
+            126,
+            2_453_297_051_606_364_837,
+        ),
+        (
+            "ore_coal_buried",
+            "stone",
+            12_345,
+            true,
+            6_968_704_615_890_252_414,
+            22,
+            66_269_507_329_635_514,
+        ),
+        (
+            "ore_coal_buried",
+            "stone",
+            -987_654_321,
+            true,
+            -108_867_925_612_382_479,
+            16,
+            7_327_924_108_273_582_824,
+        ),
+        (
+            "ore_diamond_small",
+            "deepslate",
+            12_345,
+            true,
+            -1_589_248_208_719_184_439,
+            2,
+            3_033_867_664_123_369_874,
+        ),
+        (
+            "ore_diamond_small",
+            "deepslate",
+            -987_654_321,
+            true,
+            8_345_837_345_192_473_287,
+            1,
+            995_516_142_977_521_397,
+        ),
+        (
+            "ore_diamond_medium",
+            "deepslate",
+            12_345,
+            true,
+            6_263_426_242_320_050_498,
+            4,
+            -6_297_083_873_060_396_452,
+        ),
+        (
+            "ore_diamond_medium",
+            "deepslate",
+            -987_654_321,
+            true,
+            -5_215_176_448_378_564_162,
+            3,
+            -7_547_917_112_987_315_069,
+        ),
+        (
+            "ore_diamond_large",
+            "deepslate",
+            12_345,
+            true,
+            -8_201_417_328_859_773_479,
+            8,
+            -8_996_272_450_557_832_750,
+        ),
+        (
+            "ore_diamond_large",
+            "deepslate",
+            -987_654_321,
+            true,
+            4_585_680_528_424_549_479,
+            9,
+            -3_741_633_273_169_954_117,
+        ),
+        (
+            "ore_gold_buried",
+            "deepslate",
+            12_345,
+            true,
+            5_214_154_196_546_862_051,
+            6,
+            8_388_736_903_292_112_168,
+        ),
+        (
+            "ore_gold_buried",
+            "deepslate",
+            -987_654_321,
+            true,
+            -2_542_810_451_433_629_484,
+            4,
+            -8_089_369_480_938_634_676,
+        ),
+        (
+            "ore_lapis_buried",
+            "stone",
+            12_345,
+            true,
+            -1_295_923_446_742_132_471,
+            3,
+            5_615_153_702_209_433_951,
+        ),
+        (
+            "ore_lapis_buried",
+            "stone",
+            -987_654_321,
+            true,
+            6_627_692_235_655_387_586,
+            3,
+            3_011_458_524_176_009_005,
+        ),
+        (
+            "ore_andesite",
+            "stone",
+            12_345,
+            true,
+            3_180_423_061_858_541_526,
+            654,
+            -8_407_591_474_017_530_128,
+        ),
+        (
+            "ore_andesite",
+            "stone",
+            -987_654_321,
+            true,
+            -560_010_028_597_652_678,
+            675,
+            5_271_091_001_027_815_161,
+        ),
+    ];
+    for (ore, fill, seed, holes, tail, count, hash) in official {
+        let placed = run_ore(
+            GameVersion::V26_4,
+            &format!("minecraft:{ore}"),
+            &format!("minecraft:{fill}"),
+            seed,
+            holes,
+        );
+        assert_eq!(placed, (true, tail, count, hash), "{ore} in {fill}, {seed}");
+    }
 }
 
 #[test]

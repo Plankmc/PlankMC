@@ -429,6 +429,13 @@ public final class DecorationGolden {
         TreeSet<String> entities = new TreeSet<>();
         for (BlockPos pos : chunk.getBlockEntitiesPos()) {
             CompoundTag tag = chunk.getBlockEntityNbtForSaving(pos, level.registryAccess()).copy();
+            if (tag.getStringOr("id", "").equals("DUMMY")) {
+                // A placeholder: the full chunk creates the block's own entity from it.
+                BlockState state = chunk.getBlockState(pos);
+                var entity = ((net.minecraft.world.level.block.EntityBlock) state.getBlock()).newBlockEntity(pos, state);
+                if (entity == null) continue;
+                tag = entity.saveWithFullMetadata(level.registryAccess());
+            }
             String id = tag.getStringOr("id", "");
             for (String key : new String[] {"id", "x", "y", "z", "components"}) tag.remove(key);
             entities.add(pos.getX() + " " + pos.getY() + " " + pos.getZ() + " " + id + " " + StructureGolden.canon(tag, false));
