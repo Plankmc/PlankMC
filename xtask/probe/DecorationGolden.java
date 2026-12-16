@@ -133,16 +133,24 @@ public final class DecorationGolden {
         for (int section = 0; section < chunk.getSectionsCount(); section++) {
             var states = chunk.getSection(section).getStates();
             StringBuilder line = new StringBuilder(prefix + " " + pos.x() + " " + pos.z() + " " + (chunk.getMinSectionY() + section));
+            StringBuilder names = new StringBuilder(prefix + "N " + pos.x() + " " + pos.z() + " " + (chunk.getMinSectionY() + section));
             for (int ly = 0; ly < 16; ly++) {
                 long hash = 0xcbf29ce484222325L;
+                long nameHash = 0xcbf29ce484222325L;
                 for (int lz = 0; lz < 16; lz++) {
                     for (int lx = 0; lx < 16; lx++) {
-                        hash = mix(hash, Block.BLOCK_STATE_REGISTRY.getId(states.get(lx, ly, lz)));
+                        var state = states.get(lx, ly, lz);
+                        hash = mix(hash, Block.BLOCK_STATE_REGISTRY.getId(state));
+                        for (byte b : state.toString().getBytes(java.nio.charset.StandardCharsets.UTF_8)) {
+                            nameHash = (nameHash ^ (b & 0xffL)) * P;
+                        }
                     }
                 }
                 line.append(' ').append(hash);
+                names.append(' ').append(nameHash);
             }
             out.println(line);
+            out.println(names);
         }
     }
 
