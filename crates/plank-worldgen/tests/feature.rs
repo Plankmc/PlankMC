@@ -554,3 +554,29 @@ fn disk_family_matches_the_fixed_origin_26_3_golden_and_marks_neighbors() {
             .any(|section| !section.is_empty())
     }));
 }
+
+#[test]
+fn all_26_4_feature_graphs_compile_and_resolve() {
+    use plank_data::GameVersion;
+    use plank_data::game_data;
+
+    plank_mojang::testing::install_templates().expect("official server jar");
+    game_data::with_version(GameVersion::V26_4, || {
+        let features = FeatureCompiler::overworld().unwrap();
+        assert_eq!(features.configured_len(), 261);
+        assert_eq!(features.placed_len(), 299);
+        for &(id, _) in plank_data::worldgen::current_tables().features {
+            assert!(features.configured(id).is_some(), "{id}");
+        }
+        for &(id, _) in plank_data::worldgen::current_tables().placed_features {
+            assert!(features.placed(id).is_some(), "{id}");
+        }
+        let types = features.configured_types();
+        assert!(types.contains("minecraft:crevasse"), "ice crevasse");
+        assert!(types.contains("minecraft:large_speleothem"), "large icicle");
+        assert!(
+            !types.contains("minecraft:large_dripstone"),
+            "dropped in 26.4"
+        );
+    });
+}

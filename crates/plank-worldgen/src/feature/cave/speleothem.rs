@@ -3,6 +3,8 @@
 //! `minecraft:large_dripstone` (`LargeDripstoneFeature`), with the shared helpers of vanilla
 //! `SpeleothemUtils`.
 
+use serde_json::Value;
+
 use plank_game::loot::random::RandomSource;
 use plank_game::world::Direction;
 use plank_types::BlockPos;
@@ -11,7 +13,7 @@ use plank_world::HeightmapKind;
 use super::super::blockset::{BlockSet, block_index};
 use super::super::level::{FeatureLevel, offset, step};
 use super::super::provider::{FloatProvider, IntProvider, with_property};
-use super::super::{FeatureContext, FeatureError, Placer};
+use super::super::{FeatureContext, FeatureError, Placer, invalid};
 use super::{
     Column, HORIZONTAL, Object, block_set_field, float_field, float_provider_field, int_field,
     int_max, int_min, int_provider_field, is_air, is_block, known, mth_cos, mth_sin,
@@ -85,6 +87,7 @@ impl Blocks {
         tip: Direction,
         height: i32,
         merged_tip: bool,
+        transformer: BaseBlockTransformer,
     ) {
         if !self.is_base(level.block(step(start, tip.opposite()))) {
             return;
@@ -104,11 +107,14 @@ impl Blocks {
             column.push(if merged_tip { "tip_merge" } else { "tip" });
         }
         let mut pos = start;
-        for thickness in column {
+        for (index, thickness) in column.into_iter().enumerate() {
             let mut state = self.pointed(tip, thickness);
             if is_block(state, self.pointed) {
                 let water = level.fluid(pos).is_water();
                 state = with_property(state, "waterlogged", if water { "true" } else { "false" });
+            }
+            if index == 0 && transformer == BaseBlockTransformer::SetAttached {
+                state = with_property(state, "attached", "true");
             }
             level.set_block(pos, state, 2);
             pos = step(pos, tip);
@@ -129,6 +135,23 @@ fn is_neither_empty_nor_water(state: u16) -> bool {
 /// `isEmptyOrWaterOrLava`.
 fn is_empty_or_water_or_lava(state: u16) -> bool {
     is_empty_or_water(state) || is_block(state, known().lava)
+}
+
+/// `getAvailableSpeleothemHeight`: how much of `desired` fits towards `direction`.
+fn available_speleothem_height(
+    level: &FeatureLevel<'_>,
+    base: BlockPos,
+    direction: Direction,
+    desired: i32,
+    can_place: impl Fn(u16) -> bool,
+) -> i32 {
+    let mut pos = base;
+    let mut available = 0;
+    while available < desired && can_place(level.block(pos)) {
+        available += 1;
+        pos = step(pos, direction);
+    }
+    available
 }
 
 /// `getSpeleothemHeight`.
@@ -261,8 +284,14 @@ impl Placer for Speleothem {
         self.patch_of_base_blocks(level, random, root);
         let taller = random.next_float() < self.chance_of_taller_generation
             && is_empty_or_water(level.block(step(origin, tip)));
-        self.blocks
-            .grow(level, origin, tip, if taller { 2 } else { 1 }, false);
+        self.blocks.grow(
+            level,
+            origin,
+            tip,
+            if taller { 2 } else { 1 },
+            false,
+            BaseBlockTransformer::None,
+        );
         true
     }
 }
@@ -283,6 +312,80 @@ pub(super) struct SpeleothemCluster {
     chance_at_max_distance_from_center: f32,
     max_distance_from_edge_affecting_chance: i32,
     max_distance_from_center_affecting_height_bias: i32,
+    /// 26.4 placement options; the 26.3 behaviour is selected by version, not by these.
+    placement: PlacementOptions,
+}
+
+/// `SpeleothemClusterFeature.PlacementMode`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+enum PlacementMode {
+    #[default]
+    FloorAndCeiling,
+    FloorOnly,
+    CeilingOnly,
+}
+
+/// `SpeleothemUtils.BaseBlockTransformer`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+enum BaseBlockTransformer {
+    #[default]
+    None,
+    SetAttached,
+}
+
+/// `SpeleothemClusterFeature.PlacementOptions` (26.4, optional in the codec).
+#[derive(Debug, Clone, Copy)]
+struct PlacementOptions {
+    mode: PlacementMode,
+    transformer: BaseBlockTransformer,
+    allow_water: bool,
+}
+
+impl Default for PlacementOptions {
+    fn default() -> Self {
+        Self {
+            mode: PlacementMode::FloorAndCeiling,
+            transformer: BaseBlockTransformer::None,
+            allow_water: true,
+        }
+    }
+}
+
+impl PlacementOptions {
+    fn decode(object: &Object) -> Result<Self, FeatureError> {
+        let Some(value) = object.get("placement_options") else {
+            return Ok(Self::default());
+        };
+        let options = value
+            .as_object()
+            .ok_or_else(|| invalid("placement_options must be an object"))?;
+        let string = |name: &str| -> Result<&str, FeatureError> {
+            options
+                .get(name)
+                .and_then(Value::as_str)
+                .ok_or_else(|| invalid(format!("placement_options.{name} must be a string")))
+        };
+        let mode = match string("placement_mode")? {
+            "floor_and_ceiling" => PlacementMode::FloorAndCeiling,
+            "floor_only" => PlacementMode::FloorOnly,
+            "ceiling_only" => PlacementMode::CeilingOnly,
+            other => return Err(invalid(format!("unknown placement_mode '{other}'"))),
+        };
+        let transformer = match string("base_block_transformer")? {
+            "none" => BaseBlockTransformer::None,
+            "set_attached" => BaseBlockTransformer::SetAttached,
+            other => return Err(invalid(format!("unknown base_block_transformer '{other}'"))),
+        };
+        let allow_water = options
+            .get("allow_water_placement")
+            .and_then(Value::as_bool)
+            .ok_or_else(|| invalid("placement_options.allow_water_placement must be a bool"))?;
+        Ok(Self {
+            mode,
+            transformer,
+            allow_water,
+        })
+    }
 }
 
 impl SpeleothemCluster {
@@ -320,6 +423,7 @@ impl SpeleothemCluster {
                 "max_distance_from_center_affecting_height_bias",
                 None,
             )?,
+            placement: PlacementOptions::decode(object)?,
         })
     }
 
@@ -433,6 +537,20 @@ impl SpeleothemCluster {
         cluster_height: i32,
         density: f32,
     ) {
+        if plank_data::game_data::current().at_least(plank_data::GameVersion::V26_4) {
+            self.place_column_26_4(
+                level,
+                random,
+                pos,
+                dx,
+                dz,
+                chance_of_water,
+                chance,
+                cluster_height,
+                density,
+            );
+            return;
+        }
         let Some(base_column) = Column::scan(
             level,
             pos,
@@ -511,6 +629,7 @@ impl SpeleothemCluster {
                 Direction::Down,
                 actual_stalactite,
                 merge_tips,
+                BaseBlockTransformer::None,
             );
         }
         if let Some(floor_y) = floor {
@@ -520,8 +639,176 @@ impl SpeleothemCluster {
                 Direction::Up,
                 actual_stalagmite,
                 merge_tips,
+                BaseBlockTransformer::None,
             );
         }
+    }
+
+    /// `placeColumn` with the 26.4 placement options, available-height clamp and height
+    /// limits. The 26.3 path above stays verbatim.
+    #[allow(
+        clippy::too_many_arguments,
+        clippy::too_many_lines,
+        reason = "vanilla's placeColumn"
+    )]
+    fn place_column_26_4(
+        &self,
+        level: &mut FeatureLevel<'_>,
+        random: &mut Random,
+        pos: BlockPos,
+        dx: i32,
+        dz: i32,
+        chance_of_water: f32,
+        chance: f64,
+        cluster_height: i32,
+        density: f32,
+    ) {
+        let can_place = |state: u16| {
+            if self.placement.allow_water {
+                is_empty_or_water(state)
+            } else {
+                is_air(state)
+            }
+        };
+        let Some(scanned) = Column::scan(
+            level,
+            pos,
+            self.floor_to_ceiling_search_range,
+            can_place,
+            is_neither_empty_nor_water,
+        ) else {
+            return;
+        };
+        let placement = self.filter_placement_column(scanned);
+        if placement.ceiling.is_none() && placement.floor.is_none() {
+            return;
+        }
+        let at = |y: i32| BlockPos::new(pos.x, y, pos.z);
+        let want_pool = random.next_float() < chance_of_water;
+        let column = match placement.floor {
+            Some(floor_y) if want_pool && self.can_place_pool(level, at(floor_y)) => {
+                level.set_block(at(floor_y), known().water_state, 2);
+                Column {
+                    floor: Some(floor_y - 1),
+                    ceiling: placement.ceiling,
+                }
+            }
+            _ => placement,
+        };
+        let floor = column.floor;
+        let lava = known().lava;
+        let want_stalactite = random.next_double() < chance;
+        let stalactite_height = match column.ceiling {
+            Some(ceiling_y) if want_stalactite && !is_block(level.block(at(ceiling_y)), lava) => {
+                let thickness = self.layer_thickness.sample(random);
+                self.replace_with_base(level, at(ceiling_y), thickness, Direction::Up);
+                let mut max_height = self.max_height_for_column(scanned, cluster_height);
+                if self.placement.mode == PlacementMode::FloorAndCeiling {
+                    if let Some(floor_y) = floor {
+                        max_height = cluster_height.min(ceiling_y - floor_y);
+                    }
+                }
+                self.speleothem_height(random, dx, dz, density, max_height)
+            }
+            _ => 0,
+        };
+        let want_stalagmite = random.next_double() < chance;
+        let stalagmite_height = match floor {
+            Some(floor_y) if want_stalagmite && !is_block(level.block(at(floor_y)), lava) => {
+                let thickness = self.layer_thickness.sample(random);
+                self.replace_with_base(level, at(floor_y), thickness, Direction::Down);
+                if column.ceiling.is_some() {
+                    let diff = self.max_stalagmite_stalactite_height_diff;
+                    0.max(stalactite_height + random.next_int_bounded(2 * diff + 1) - diff)
+                } else {
+                    let max_height = self.max_height_for_column(scanned, cluster_height);
+                    self.speleothem_height(random, dx, dz, density, max_height)
+                }
+            }
+            _ => 0,
+        };
+        let (actual_stalactite, actual_stalagmite) = match (column.ceiling, floor) {
+            (Some(ceiling_y), Some(floor_y))
+                if ceiling_y - stalactite_height <= floor_y + stalagmite_height =>
+            {
+                let lowest_bottom = (ceiling_y - stalactite_height).max(floor_y + 1);
+                let highest_top = (floor_y + stalagmite_height).min(ceiling_y - 1);
+                let bottom =
+                    random.next_int_bounded(highest_top + 1 - lowest_bottom + 1) + lowest_bottom;
+                (ceiling_y - bottom, bottom - 1 - floor_y)
+            }
+            _ => (stalactite_height, stalagmite_height),
+        };
+        let actual_stalactite = match column.ceiling {
+            Some(ceiling_y) => available_speleothem_height(
+                level,
+                at(ceiling_y - 1),
+                Direction::Down,
+                actual_stalactite,
+                can_place,
+            ),
+            None => actual_stalactite,
+        };
+        let actual_stalagmite = match floor {
+            Some(floor_y) => available_speleothem_height(
+                level,
+                at(floor_y + 1),
+                Direction::Up,
+                actual_stalagmite,
+                can_place,
+            ),
+            None => actual_stalagmite,
+        };
+        let merge_tips = random.next_boolean()
+            && actual_stalactite > 0
+            && actual_stalagmite > 0
+            && column.height() == Some(actual_stalactite + actual_stalagmite);
+        if let Some(ceiling_y) = column.ceiling {
+            self.blocks.grow(
+                level,
+                at(ceiling_y - 1),
+                Direction::Down,
+                actual_stalactite,
+                merge_tips,
+                self.placement.transformer,
+            );
+        }
+        if let Some(floor_y) = floor {
+            self.blocks.grow(
+                level,
+                at(floor_y + 1),
+                Direction::Up,
+                actual_stalagmite,
+                merge_tips,
+                self.placement.transformer,
+            );
+        }
+    }
+
+    /// `filterPlacementColumn`.
+    fn filter_placement_column(&self, column: Column) -> Column {
+        Column {
+            floor: if self.placement.mode == PlacementMode::CeilingOnly {
+                None
+            } else {
+                column.floor
+            },
+            ceiling: if self.placement.mode == PlacementMode::FloorOnly {
+                None
+            } else {
+                column.ceiling
+            },
+        }
+    }
+
+    /// `getMaxHeightForThisColumn`.
+    fn max_height_for_column(&self, scanned: Column, cluster_height: i32) -> i32 {
+        if self.placement.mode != PlacementMode::FloorAndCeiling {
+            if let Some(height) = scanned.height() {
+                return cluster_height.min(height);
+            }
+        }
+        cluster_height
     }
 }
 
@@ -560,6 +847,8 @@ pub(super) struct LargeDripstone {
     /// The block the column is embedded in: `dripstone_block` in 26.3, configurable from
     /// 26.4 (`large_speleothem`).
     base_block: u32,
+    /// Default state of `base_block`, what the column is made of.
+    base_state: u16,
     floor_to_ceiling_search_range: i32,
     column_radius: IntProvider,
     height_scale: FloatProvider,
@@ -579,6 +868,11 @@ impl LargeDripstone {
                 block_index(state_field(object, "base_block")?)
             } else {
                 known().dripstone_block
+            },
+            base_state: if object.contains_key("base_block") {
+                state_field(object, "base_block")?
+            } else {
+                plank_data::blocks::default_state("minecraft:dripstone_block").unwrap_or_default()
             },
             floor_to_ceiling_search_range: int_field(
                 object,
@@ -650,6 +944,8 @@ impl Wind {
 struct Dripstone {
     root: BlockPos,
     pointing_up: bool,
+    /// The block state the column is made of: `dripstone_block` in 26.3, `base_block` from 26.4.
+    base_state: u16,
     radius: i32,
     bluntness: f64,
     scale: f64,
@@ -727,7 +1023,7 @@ impl Dripstone {
                     let state = level.block(adjusted);
                     if is_empty_or_water_or_lava(state) {
                         out_of_stone = true;
-                        level.set_block(adjusted, known.dripstone, 2);
+                        level.set_block(adjusted, self.base_state, 2);
                     } else if out_of_stone && known.base_stone_overworld.contains(state) {
                         break;
                     }
@@ -789,6 +1085,7 @@ impl Placer for LargeDripstone {
         let mut stalactite = Dripstone {
             root: BlockPos::new(origin.x, ceiling - 1, origin.z),
             pointing_up: false,
+            base_state: self.base_state,
             radius,
             bluntness: f64::from(self.stalactite_bluntness.sample(random)),
             scale: f64::from(self.height_scale.sample(random)),
@@ -796,6 +1093,7 @@ impl Placer for LargeDripstone {
         let mut stalagmite = Dripstone {
             root: BlockPos::new(origin.x, floor + 1, origin.z),
             pointing_up: true,
+            base_state: self.base_state,
             radius,
             bluntness: f64::from(self.stalagmite_bluntness.sample(random)),
             scale: f64::from(self.height_scale.sample(random)),
