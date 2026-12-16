@@ -358,12 +358,18 @@ impl Slot {
     };
 }
 
+/// A memory slot per id must fit the expiry bit set.
+const _: () = assert!(MemoryId::COUNT <= 128);
+
 /// The memories of a brain: a fixed array indexed by [`MemoryId`] (design D15); a missing
 /// slot is an unregistered memory. A goal mob's memories are empty (nothing registered).
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct Memories {
     /// The slots, `MemoryId::COUNT` long once anything is registered.
     slots: Vec<Option<Slot>>,
+    /// The slots whose value has a finite time to live, bit `MemoryId::index`: the only slots
+    /// [`Memories::forget_outdated`] can change.
+    expiring: u128,
     /// The brain's active activities (a bit set), published by the brain before its passes
     /// (M11e BA): behaviors read it where the source asks `brain.isActive(...)`. Not a
     /// memory: never registered, saved or shown in NBT.
@@ -493,6 +499,7 @@ impl Memories {
                 ttl,
             }
         };
+        self.mark_expiry(memory);
     }
 
     /// `eraseMemory` (ignored when unregistered).
@@ -500,12 +507,27 @@ impl Memories {
         if let Some(slot) = self.slot_mut(memory) {
             *slot = Slot::EMPTY;
         }
+        self.expiring &= !(1u128 << memory.index());
     }
 
     /// `clearMemories`: empties every slot (the registrations stay).
     pub fn clear(&mut self) {
         for slot in self.slots.iter_mut().flatten() {
             *slot = Slot::EMPTY;
+        }
+        self.expiring = 0;
+    }
+
+    /// Sets or clears `memory`'s bit of [`Memories::expiring`] from its slot.
+    fn mark_expiry(&mut self, memory: MemoryId) {
+        let bit = 1u128 << memory.index();
+        let expires = self
+            .slot(memory)
+            .is_some_and(|slot| slot.value.is_some() && slot.ttl != NEVER_EXPIRE);
+        if expires {
+            self.expiring |= bit;
+        } else {
+            self.expiring &= !bit;
         }
     }
 
@@ -594,15 +616,28 @@ impl Memories {
     }
 
     /// `forgetOutdatedMemories` (`MemorySlot.tick` on every slot): an expiring value is
-    /// cleared when its time to live is 0 or less, else counted down.
+    /// cleared when its time to live is 0 or less, else counted down. Only the slots with a
+    /// finite time to live are visited; every other slot would not change.
     pub fn forget_outdated(&mut self) {
-        for slot in self.slots.iter_mut().flatten() {
-            if slot.value.is_some() && slot.ttl != NEVER_EXPIRE {
-                if slot.ttl <= 0 {
-                    *slot = Slot::EMPTY;
-                } else {
-                    slot.ttl -= 1;
+        let mut bits = self.expiring;
+        while bits != 0 {
+            let index = bits.trailing_zeros();
+            bits &= bits - 1;
+            let expired = match self.slots.get_mut(index as usize).and_then(Option::as_mut) {
+                Some(slot) if slot.value.is_some() && slot.ttl != NEVER_EXPIRE => {
+                    if slot.ttl <= 0 {
+                        *slot = Slot::EMPTY;
+                        true
+                    } else {
+                        slot.ttl -= 1;
+                        false
+                    }
                 }
+                // A slot that cannot expire keeps no bit (never set, or already emptied).
+                _ => true,
+            };
+            if expired {
+                self.expiring &= !(1u128 << index);
             }
         }
     }
