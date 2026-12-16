@@ -246,6 +246,9 @@ pub fn perform_ranged_attack(cx: &mut AiCx<'_, '_>, target: EntityRef, power: f3
 
 /// `Frostbite.doHurtTarget`: the zombie's hit, then 60 ticks of freezing on a living target.
 pub fn after_hurt_target(cx: &mut MobCtx<'_>, target: EntityRef) {
+    if !matches!(cx.mob().species, Species::Frostbite(_)) {
+        return;
+    }
     let Some(freezing) = plank_data::effects::mob_effect_id("minecraft:freezing") else {
         return;
     };

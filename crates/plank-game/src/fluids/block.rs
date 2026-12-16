@@ -169,7 +169,11 @@ pub(crate) fn filled(name: &str) -> Option<ItemStack> {
 /// turned into brittle ice (26.4; no level event); `true` otherwise.
 fn should_spread_liquid(world: &mut dyn BlockWorld, pos: BlockPos, state: u16) -> bool {
     if fluid_state(state).is_water() {
-        // 26.4: water touching blue ice becomes brittle ice.
+        // 26.4 only: water touching blue ice becomes brittle ice (in 26.3 it stays water
+        // and schedules its tick).
+        if plank_data::game_data::current() != plank_data::GameVersion::V26_4 {
+            return true;
+        }
         for direction in Direction::ALL {
             if !matches!(
                 direction,
@@ -480,20 +484,27 @@ mod tests {
             assert!(fizzes(&mut world).is_empty());
         }
         // 26.4: water next to blue ice becomes brittle ice (no fizz); packed ice does not.
-        for direction in [
-            Direction::North,
-            Direction::East,
-            Direction::South,
-            Direction::West,
-        ] {
+        plank_data::game_data::with_version(plank_data::GameVersion::V26_4, || {
+            for direction in [
+                Direction::North,
+                Direction::East,
+                Direction::South,
+                Direction::West,
+            ] {
+                let mut world = MemoryWorld::new();
+                world.put(relative(P, direction), s("blue_ice"));
+                world.set_block_default(P, s("water"), UpdateFlags::ALL);
+                assert_eq!(world.state(P), s("brittle_ice"), "{direction:?}");
+                assert!(fizzes(&mut world).is_empty());
+            }
             let mut world = MemoryWorld::new();
-            world.put(relative(P, direction), s("blue_ice"));
+            world.put(relative(P, Direction::North), s("packed_ice"));
             world.set_block_default(P, s("water"), UpdateFlags::ALL);
-            assert_eq!(world.state(P), s("brittle_ice"), "{direction:?}");
-            assert!(fizzes(&mut world).is_empty());
-        }
+            assert_eq!(world.state(P), s("water"));
+        });
+        // 26.3: water beside blue ice stays water.
         let mut world = MemoryWorld::new();
-        world.put(relative(P, Direction::North), s("packed_ice"));
+        world.put(relative(P, Direction::North), s("blue_ice"));
         world.set_block_default(P, s("water"), UpdateFlags::ALL);
         assert_eq!(world.state(P), s("water"));
         // Packed ice is not blue ice.

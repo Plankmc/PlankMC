@@ -24,6 +24,13 @@ fn s(name: &str) -> u16 {
 
 const P: Vec3 = Vec3::new(8.5, 64.0, 8.5);
 
+/// A mob of `mob` added at [`P`] in `world`.
+fn spawn_mob(world: &mut MemoryWorld, mob: &str) -> i32 {
+    let mut entity = spawn::create(world, ty(mob), P);
+    spawn::sync_data(&mut entity);
+    spawn::add_mob(world, entity, SpawnReason::Command).unwrap()
+}
+
 /// A world with `mob` at [`P`] in a box of stone, and its entity id.
 fn world_with(mob: &str) -> (MemoryWorld, i32) {
     let mut world = MemoryWorld::new();
@@ -32,9 +39,7 @@ fn world_with(mob: &str) -> (MemoryWorld, i32) {
             world.put(BlockPos::new(x, 63, z), s("stone"));
         }
     }
-    let mut entity = spawn::create(&mut world, ty(mob), P);
-    spawn::sync_data(&mut entity);
-    let id = spawn::add_mob(&mut world, entity, SpawnReason::Command).unwrap();
+    let id = spawn_mob(&mut world, mob);
     (world, id)
 }
 
@@ -174,5 +179,30 @@ fn the_freezing_effect_reaches_the_freeze_damage() {
             _ => panic!("not a mob"),
         };
         assert!(health < 20.0, "health {health}");
+    });
+}
+
+/// Only a frostbite's melee hit adds freezing: the shared attack path calls the hook for
+/// every mob.
+#[test]
+fn only_a_frostbite_melee_hit_freezes() {
+    plank_data::game_data::with_version(plank_data::GameVersion::V26_4, || {
+        let freezing = plank_data::effects::mob_effect_id("minecraft:freezing").unwrap();
+        for (attacker, expected) in [("zombie", false), ("spider", false), ("frostbite", true)] {
+            let (mut world, attacker_id) = world_with(attacker);
+            let target = spawn_mob(&mut world, "cow");
+            with_cx(&mut world, attacker_id, |cx| {
+                after_hurt_target(cx, crate::entity::EntityRef::Stored(target));
+            });
+            let mob = match &world.context_ref().entities.get(target).unwrap().kind {
+                EntityKind::Mob(mob) => mob,
+                _ => panic!("not a mob"),
+            };
+            assert_eq!(
+                mob.living.effects.has(u32::from(freezing)),
+                expected,
+                "{attacker}"
+            );
+        }
     });
 }
