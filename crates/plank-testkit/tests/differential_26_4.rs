@@ -2112,6 +2112,18 @@ fn rich_26_3_world(dest: &Path) {
                 "Replaced",
             ),
             (
+                r#"item replace entity Oracle hotbar.2 with minecraft:shulker_box[minecraft:container=[{slot:0b,item:{id:"minecraft:leather_boots",count:1,components:{"minecraft:equippable":{slot:"head"}}}}]]"#,
+                "Replaced",
+            ),
+            (
+                r#"item replace entity Oracle hotbar.3 with minecraft:bundle[minecraft:bundle_contents=[{id:"minecraft:bread",count:1,components:{"minecraft:consumable":{consume_seconds:1.0}}}]]"#,
+                "Replaced",
+            ),
+            (
+                r#"item replace entity Oracle hotbar.4 with minecraft:diamond_sword[minecraft:custom_data={opaque:{id:"minecraft:stone",count:1,components:{"minecraft:equippable":{slot:"head"}}}}]"#,
+                "Replaced",
+            ),
+            (
                 r#"item replace entity @e[type=minecraft:armor_stand,limit=1] armor.head with minecraft:leather_boots[minecraft:equippable={slot:"head"}]"#,
                 "Replaced",
             ),
@@ -2956,33 +2968,16 @@ fn the_official_data_fixer_and_the_plank_upgrade_agree() {
 
     // The opaque custom_data item is really in the world, and what the upgrader does to it
     // is visible (the official fixer only works on typed positions).
-    let source_text = chunk_roots(&rich)
+    let source_text = player_files(&rich)
         .iter()
-        .map(|root| canonical_value(&plank_nbt::Tag::Compound(root.clone())))
+        .filter_map(|file| plank_anvil::nbt_file::read_gzip_nbt(file).ok().flatten())
+        .map(|root| canonical_value(&plank_nbt::Tag::Compound(root)))
         .collect::<Vec<_>>()
         .join("");
-    assert!(
-        source_text.contains("PlankPatched"),
-        "the patched chest is in the world ({} chunks read); chest data: {:?}",
-        chunk_roots(&rich).len(),
-        source_text.find("minecraft:chest").map(|index| {
-            let end = (index + 400).min(source_text.len());
-            &source_text[index..end]
-        })
-    );
     assert!(
         source_text.contains("minecraft:custom_data"),
-        "the custom_data edge case is in the world"
+        "the custom_data edge case is in the player file"
     );
-    let upgraded_text = chunk_roots(plank.path())
-        .iter()
-        .map(|root| canonical_value(&plank_nbt::Tag::Compound(root.clone())))
-        .collect::<Vec<_>>()
-        .join("");
-    if let Some(index) = upgraded_text.find("minecraft:custom_data=") {
-        let end = (index + 600).min(upgraded_text.len());
-        println!("upgraded custom_data: {}", &upgraded_text[index..end]);
-    }
 }
 
 // --- edge cases patched into the 26.3 world (C) ---------------------------------------------
@@ -3214,68 +3209,6 @@ fn patch_edge_cases(world: &Path) -> Vec<&'static str> {
     if changed > 0 {
         done.push("statuses, retrogen, UpgradeData and component items");
     }
-    let items_changed = patch_all_chunks(world, |_, root| {
-        let fake = Compound::new()
-            .with("id", "minecraft:stone")
-            .with("count", 1i32)
-            .with(
-                "components",
-                Compound::new().with("minecraft:equippable", Compound::new().with("slot", "head")),
-            );
-        let items = vec![
-            component_item(
-                "minecraft:shulker_box",
-                "minecraft:container",
-                Tag::List(vec![Tag::Compound(Compound::new().with("slot", 0i8).with(
-                    "item",
-                    component_item(
-                        "minecraft:leather_boots",
-                        "minecraft:equippable",
-                        Compound::new().with("slot", "head"),
-                    ),
-                ))]),
-            ),
-            component_item(
-                "minecraft:bundle",
-                "minecraft:bundle_contents",
-                Tag::List(vec![component_item(
-                    "minecraft:bread",
-                    "minecraft:consumable",
-                    Compound::new().with("consume_seconds", 1.0f32),
-                )]),
-            ),
-            Tag::Compound(
-                Compound::new()
-                    .with("id", "minecraft:diamond_sword")
-                    .with("count", 1i32)
-                    .with(
-                        "components",
-                        Compound::new().with("minecraft:custom_data", fake),
-                    ),
-            ),
-        ];
-        let Some(Tag::List(list)) = root.get_mut("block_entities") else {
-            return false;
-        };
-        for entity in list.iter_mut() {
-            let Tag::Compound(entity) = entity else {
-                continue;
-            };
-            if entity.string("id") == Some("minecraft:chest")
-                && !entity.contains_key("PlankPatched")
-            {
-                let mut stored = entity.list("Items").unwrap_or_default().to_vec();
-                stored.extend(items);
-                entity.insert("Items", Tag::List(stored));
-                entity.insert("PlankPatched", 1i8);
-                return true;
-            }
-        }
-        false
-    });
-    if items_changed > 0 {
-        done.push("component items in a chest");
-    }
 
     // Villager offers, an item display and a thrown item in the entity records.
     let changed = patch_all_entities(world, |root| {
@@ -3410,7 +3343,6 @@ fn patch_edge_cases(world: &Path) -> Vec<&'static str> {
     // The inputs really are there: the probe would otherwise compare nothing.
     for expected in [
         "statuses, retrogen, UpgradeData and component items",
-        "component items in a chest",
         "villager offers, item display and thrown item",
         "level.dat player inventory",
         "command storage with item-looking data",
