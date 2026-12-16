@@ -405,7 +405,13 @@ fn upgrade_saved_data(world: &Path, report: &mut UpgradeReport) -> Result<(), Up
             continue;
         }
         root.insert("DataVersion", GameVersion::V26_4.data_version());
-        fix_items_tree(&mut root);
+        // Command storage is arbitrary NBT; the official fixer has no typed items there.
+        if !file
+            .file_name()
+            .is_some_and(|name| name.to_string_lossy().starts_with("command_storage_"))
+        {
+            fix_items_tree(&mut root);
+        }
         write_gzip(&file, &root)?;
         report.saved_data_files += 1;
     }
@@ -804,8 +810,17 @@ fn rename_fluid_list(list: &mut Tag) {
     }
 }
 
+/// Component payloads stored as opaque NBT: the official data fixer does not look inside
+/// them, so neither does Plank.
+const OPAQUE_COMPONENTS: [&str; 4] = [
+    "minecraft:custom_data",
+    "minecraft:block_entity_data",
+    "minecraft:entity_data",
+    "minecraft:bucket_entity_data",
+];
+
 /// Walks the tree and fixes every item-stack compound (a string `id` and a `components`
-/// compound).
+/// compound), except inside opaque component payloads.
 fn fix_items_tree(root: &mut Compound) {
     let keys: Vec<String> = root.iter().map(|(key, _)| key.to_owned()).collect();
     for key in keys {
@@ -840,6 +855,10 @@ fn fix_items_tag(tag: &mut Tag) {
             }
             let keys: Vec<String> = compound.iter().map(|(key, _)| key.to_owned()).collect();
             for key in keys {
+                // User data under an opaque component is left exactly as stored.
+                if OPAQUE_COMPONENTS.contains(&key.as_str()) {
+                    continue;
+                }
                 let Some(mut value) = compound.remove(&key) else {
                     continue;
                 };
