@@ -463,50 +463,44 @@ pub fn add_effect(
     ctx: &mut dyn LivingCtx,
     instance: MobEffectInstance,
 ) -> bool {
-    // 26.4: the per-effect immunity tags of `LivingEntity.canBeAffected`. In 26.3 mode the
-    // tags do not exist (the per-mob checks below stay the 26.3 rules).
-    let effect = effect_name(instance.effect);
-    let immune = match effect {
-        behaviour::names_of::FREEZING => behaviour::immune_to_freezing(ctx.entity_type()),
-        behaviour::names_of::POISON => {
-            behaviour::entity_type_tagged(ctx.entity_type(), "minecraft:immune_to_poison")
-        }
-        behaviour::names_of::REGENERATION => {
-            behaviour::entity_type_tagged(ctx.entity_type(), "minecraft:immune_to_regeneration")
-        }
-        behaviour::names_of::WEAKNESS => {
-            behaviour::entity_type_tagged(ctx.entity_type(), "minecraft:immune_to_weakness")
-        }
-        behaviour::names_of::WITHER => {
-            behaviour::entity_type_tagged(ctx.entity_type(), "minecraft:immune_to_wither")
-        }
-        _ => false,
-    };
-    if immune {
-        return false;
-    }
-    // M11c2 WS: the wither takes no effect (`WitherBoss.addEffect` returns false).
+    // M11c2 WS: the wither takes no effect (`WitherBoss.addEffect` returns false), in both
+    // versions.
     if !crate::entity::mob::kinds::wither::can_be_affected(ctx.entity_type()) {
         return false;
     }
-    // `Spider.canBeAffected`: poison never affects spiders (M11b CS).
-    if !crate::entity::mob::kinds::spider::can_be_affected(ctx.entity_type(), instance.effect) {
-        return false;
-    }
-    // M11c1 SP: the parched's weakness and the wither skeleton's wither immunities.
-    if !crate::entity::mob::kinds::skeleton::can_be_affected(
-        ctx.entity_type(),
-        effect_name(instance.effect),
-    ) {
-        return false;
-    }
-    // M11d NT: `AbstractNautilus.canBeAffected`: poison never affects the nautilus family.
-    if matches!(
-        ctx.entity_type(),
-        "minecraft:nautilus" | "minecraft:zombie_nautilus"
-    ) && effect_name(instance.effect) == behaviour::names_of::POISON
-    {
-        return false;
+    // 26.4: `LivingEntity.canBeAffected` is one tag per effect (the per-mob overrides are
+    // gone there). 26.3 keeps its own rules below.
+    if plank_data::game_data::current() == plank_data::GameVersion::V26_4 {
+        if !behaviour::can_be_affected(ctx.entity_type(), instance.effect) {
+            return false;
+        }
+    } else {
+        // 26.3: the shared tag rule (`ignores_poison_and_regen`, infested, oozing) ...
+        if !plank_items::registry::id_of("minecraft:entity_type", ctx.entity_type())
+            .is_none_or(|entity_type| can_be_affected(entity_type, instance.effect))
+        {
+            return false;
+        }
+        // ... then the mobs' own overrides.
+        // M11b CS: `Spider.canBeAffected`: poison never affects spiders.
+        if !crate::entity::mob::kinds::spider::can_be_affected(ctx.entity_type(), instance.effect) {
+            return false;
+        }
+        // M11c1 SP: the parched's weakness and the wither skeleton's wither immunities.
+        if !crate::entity::mob::kinds::skeleton::can_be_affected(
+            ctx.entity_type(),
+            effect_name(instance.effect),
+        ) {
+            return false;
+        }
+        // M11d NT: `AbstractNautilus.canBeAffected`: poison never affects the nautilus family.
+        if matches!(
+            ctx.entity_type(),
+            "minecraft:nautilus" | "minecraft:zombie_nautilus"
+        ) && effect_name(instance.effect) == behaviour::names_of::POISON
+        {
+            return false;
+        }
     }
     let changed = state.effects.add(instance);
     apply_pending(state, ctx);

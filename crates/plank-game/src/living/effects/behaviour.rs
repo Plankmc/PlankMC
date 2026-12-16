@@ -285,6 +285,22 @@ pub fn immune_to_freezing(entity_type: &str) -> bool {
     entity_type_tagged(entity_type, "minecraft:immune_to_freezing")
 }
 
+/// `LivingEntity.canBeAffected` in 26.4: one immunity tag per effect (it is final there, so
+/// the per-mob overrides of 26.3 are gone). Other effects are always accepted here.
+pub fn can_be_affected(entity_type: &str, effect: u32) -> bool {
+    let tag = match effect_name(effect) {
+        names_of::INFESTED => "minecraft:immune_to_infested",
+        names_of::FREEZING => "minecraft:immune_to_freezing",
+        names_of::OOZING => "minecraft:immune_to_oozing",
+        names_of::REGENERATION => "minecraft:immune_to_regeneration",
+        names_of::POISON => "minecraft:immune_to_poison",
+        names_of::WITHER => "minecraft:immune_to_wither",
+        names_of::WEAKNESS => "minecraft:immune_to_weakness",
+        _ => return true,
+    };
+    !entity_type_tagged(entity_type, tag)
+}
+
 /// `LivingEntity.isInvertedHealAndHarm`: the entity type is in
 /// `#minecraft:inverted_healing_and_harm` (the undead).
 pub fn is_inverted_heal_and_harm(ctx: &dyn LivingCtx) -> bool {
