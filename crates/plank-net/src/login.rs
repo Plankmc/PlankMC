@@ -173,6 +173,7 @@ mod tests {
                 description: TextComponent::text("test"),
                 favicon: None,
                 enforces_secure_chat: false,
+                contact: None,
             }
         }
     }
@@ -508,6 +509,7 @@ mod tests {
             proxy_protocol: false,
             login_timeout: timeout,
             game_version: plank_data::game_version::GameVersion::default(),
+            allowed_connection_ids: Vec::new(),
         }
     }
 

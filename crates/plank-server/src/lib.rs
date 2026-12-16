@@ -239,6 +239,8 @@ impl LaunchConfig {
             max_block_ticks: tick_cap(plank.ticks.max_block_ticks),
             max_fluid_ticks: tick_cap(plank.ticks.max_fluid_ticks),
             game_version: plank.world.game_version,
+            status_contact_details: Some(props.status_contact_details.clone())
+                .filter(|text| !text.is_empty()),
             // Spigot and Paper settings are not read from any file yet (M4 design D2).
             ..ServerSettings::default()
         };
@@ -250,6 +252,7 @@ impl LaunchConfig {
             proxy_protocol: plank.proxies.proxy_protocol,
             login_timeout: DEFAULT_LOGIN_TIMEOUT,
             game_version: plank.world.game_version,
+            allowed_connection_ids: props.allowed_connection_ids.clone(),
         };
         // Vanilla listens on `server-ip` (0.0.0.0 when empty) and refuses port 0; an empty
         // password is refused when the listener starts.
@@ -1258,6 +1261,7 @@ mod tests {
                 proxy_protocol: false,
                 login_timeout: DEFAULT_LOGIN_TIMEOUT,
                 game_version: plank_data::GameVersion::default(),
+                allowed_connection_ids: Vec::new(),
             },
             plank,
             world: WorldConfig {
