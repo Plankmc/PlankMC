@@ -816,8 +816,8 @@ mod tests {
         expected.extend_from_slice(&[0x09, 0, 2, 4, b't', b'e', b'l', b'l']);
         expected.extend_from_slice(&[0x16, 0, 7]);
         expected.extend_from_slice(b"command");
-        expected.extend_from_slice(&[20, 20]);
-        expected.extend_from_slice(b"minecraft:ask_server");
+        // The parser id, then 26.4's suggestion type id of ask_server (no data).
+        expected.extend_from_slice(&[20, 0]);
         expected.extend_from_slice(&[0x26, 0, 7]);
         expected.extend_from_slice(b"targets");
         expected.extend_from_slice(&[12, 0x02]);

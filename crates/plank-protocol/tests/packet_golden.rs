@@ -387,19 +387,9 @@ fn golden_commands_m6(name: &str) -> Commands {
         .clientbound(plank_protocol::State::Play, &full)
         .unwrap_or_else(|e| panic!("{name}: back to 26.3: {e}"));
     let (_, back_body) = plank_protocol::frame::split_packet_id(&back).unwrap();
-    // 26.4 merged `minecraft:resource` and `minecraft:resource_key` into one parser (and the
-    // `resource_or_tag` pair likewise); both 26.3 parser ids normalize to the canonical parser
-    // and back to the 26.3 `*_key` form. Everything else must be byte-identical.
-    if back_body != bytes {
-        assert_eq!(back_body.len(), bytes.len(), "{name}: length differs");
-        let merged = [(46u8, 47u8), (44, 45)];
-        for (at, (&got, &want)) in back_body.iter().zip(&bytes).enumerate() {
-            assert!(
-                got == want || merged.contains(&(got, want)) || merged.contains(&(want, got)),
-                "{name}: re-encoding differs at {at}: got {got}, expected {want}"
-            );
-        }
-    }
+    // The 26.3 tree comes back byte for byte: the adapter picks the merged 26.3 parser from
+    // the registry each argument names.
+    assert_eq!(back_body, bytes, "{name}: re-encoding differs");
     // The translated back tree is the same canonical tree (all fields preserved).
     let mut again_input = back_body;
     let mut again = Commands::decode_for(GameVersion::V26_3, &mut again_input).unwrap();
