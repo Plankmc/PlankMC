@@ -185,8 +185,19 @@ pub fn can_survive(world: &dyn BlockWorld, state: u16, pos: BlockPos) -> bool {
         Family::ShelfMushroom => get_dir(state, "facing")
             .is_some_and(|facing| sturdy(world.state(relative(pos, facing.opposite())), facing)),
         Family::Mushroom => {
+            // `MushroomBlock.canSupportCenter`: the 26.4 support is the sturdy up face of the
+            // block below; 26.3 required a solid render block.
+            let supported = if plank_data::game_data::current() == plank_data::GameVersion::V26_4 {
+                state::sturdy_at(
+                    world,
+                    relative(pos, Direction::Down),
+                    plank_data::shapes::Face::Up,
+                )
+            } else {
+                is_solid_render(below)
+            };
             in_tag(below, "minecraft:overrides_mushroom_light_requirement")
-                || (raw_brightness(world, pos, 0) < MUSHROOM_MAX_LIGHT && is_solid_render(below))
+                || (raw_brightness(world, pos, 0) < MUSHROOM_MAX_LIGHT && supported)
         }
         _ => true,
     }

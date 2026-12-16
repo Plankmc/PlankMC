@@ -1205,6 +1205,20 @@ mod m9b {
         assert_eq!(world.state(p(2, 0, 0)), s("brown_mushroom"));
         world.set_block_default(p(2, 0, 1), s("stone"), UpdateFlags::ALL);
         assert_eq!(world.state(p(2, 0, 0)), 0);
+        // 26.4 reads the sturdy up face of the block below, so glass (a full collision cube
+        // that is not a solid render block) takes a mushroom in the dark.
+        plank_data::game_data::with_version(plank_data::GameVersion::V26_4, || {
+            let mut world = MemoryWorld::new();
+            world.put(p(10, -1, 0), s("glass"));
+            world.set_sky_light(p(10, 0, 0), 0);
+            place(&mut world, &who, "red_mushroom", top(p(10, -1, 0)));
+            assert_eq!(world.state(p(10, 0, 0)), s("red_mushroom"));
+            // A top slab (no solid render shape, a full top face) also supports it.
+            world.put(p(12, -1, 0), sw("stone_slab", &[("type", "top")]));
+            world.set_sky_light(p(12, 0, 0), 0);
+            place(&mut world, &who, "brown_mushroom", top(p(12, -1, 0)));
+            assert_eq!(world.state(p(12, 0, 0)), s("brown_mushroom"));
+        });
     }
 
     #[test]

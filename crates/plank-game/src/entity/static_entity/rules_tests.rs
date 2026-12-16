@@ -587,7 +587,7 @@ fn mv_b2_down_facing_frame_drops_items_lower_in_26_4() {
         let snapshot = w.context_ref().entities.get(id).unwrap().clone();
         match version {
             Some(version) => {
-                game_data::with_version(version, || hanging::drop_item(&mut w, &snapshot, None))
+                game_data::with_version(version, || hanging::drop_item(&mut w, &snapshot, None));
             }
             None => hanging::drop_item(&mut w, &snapshot, None),
         }
@@ -596,7 +596,10 @@ fn mv_b2_down_facing_frame_drops_items_lower_in_26_4() {
 
     let (frame_y, ys) = run(None, 0);
     assert!(!ys.is_empty());
-    assert!(ys.iter().all(|y| *y == frame_y), "26.3: {ys:?}");
+    assert!(
+        ys.iter().all(|y| (*y - frame_y).abs() < 1e-9),
+        "26.3: {ys:?}"
+    );
     let (frame_y, ys) = run(Some(GameVersion::V26_4), 0);
     assert!(!ys.is_empty());
     assert!(
@@ -605,5 +608,8 @@ fn mv_b2_down_facing_frame_drops_items_lower_in_26_4() {
     );
     let (frame_y, ys) = run(Some(GameVersion::V26_4), 3);
     assert!(!ys.is_empty());
-    assert!(ys.iter().all(|y| *y == frame_y), "26.4, south: {ys:?}");
+    assert!(
+        ys.iter().all(|y| (*y - frame_y).abs() < 1e-9),
+        "26.4, south: {ys:?}"
+    );
 }
