@@ -4541,3 +4541,37 @@ the bound, writer gone, count back to zero) and the writer test
 pipe nobody reads and checks the held messages stay within the 16,384-message bound plus one
 batch and the blocked buffer, that the sink fails at the bound, and that everything drains
 afterwards. No golden changed.
+
+## 2026-12-16 - Running total after the tick batches: CPU and peak memory against `52e24f07`
+
+Memory may rise by up to 1 % per hand-off when CPU clearly improves, so the total is measured
+directly instead of by multiplying the single results. Base `52e24f07`, candidate `cc7e8e7f`
+(density interpolation, the third section pass, obstacle boxes on demand and one queue item per
+flush), the same base binary rerun as duplicate; 3 blocks per scenario on fresh VMs, without
+Paper. Median [min-max] of the ratios inside each block; the band is the largest
+`|duplicate / base - 1|`.
+
+| Scenario | CPU / base | CPU band | Peak RSS / base | RSS band |
+|---|---:|---:|---:|---:|
+| view r32, 1 worker | 0.935 [0.932-0.941] | 0.5 % | 0.999 [0.998-1.000] | 0.6 % |
+| view r32, 4 workers | 0.934 [0.932-0.935] | 0.3 % | 0.999 [0.997-1.001] | 0.1 % |
+| bulk r32, 1 worker | 0.950 [0.946-0.955] | 0.5 % | 0.999 [0.998-1.003] | 0.1 % |
+| bulk r32, 4 workers | 0.941 [0.936-0.951] | 0.7 % | 0.999 [0.998-1.002] | 1.2 % |
+| `mobs-2200` | 0.796 [0.794-0.809] | 2.1 % | 1.001 [1.000-1.003] | 0.1 % |
+| 50-bot exploration | 0.921 [0.919-0.929] | 1.2 % | 1.002 [1.001-1.014] | 0.3 % |
+
+CPU is per chunk in the first four rows and per tick in the last two, and beats its band in
+every block of every scenario. Tick time:
+
+| Workload | MSPT mean | Band | MSPT p95 | Band | MSPT p99 | Band |
+|---|---:|---:|---:|---:|---:|---:|
+| `mobs-2200` | 0.900 [0.898-0.918] | 2.0 % | 0.910 [0.908-0.922] | 4.9 % | 0.911 [0.887-0.914] | 3.0 % |
+| 50-bot exploration | 0.954 [0.938-0.958] | 0.7 % | 0.967 [0.952-0.990] | 4.6 % | 0.995 [0.966-1.025] | 2.0 % |
+
+The exploration's p95 and p99 are inside their bands, so no gain is claimed there. Chunks
+delivered and TPS are unchanged.
+
+Peak memory is at most 1.002 of the base in the median. The exploration's third block is the
+exception at 1.014 (583.2 MiB against 575.3); the other two are 1.001 and 1.002, and three
+blocks cannot say whether that one is chance. The 1.006 seen in the view at 1 worker after the
+third chunk batch did not repeat here.
