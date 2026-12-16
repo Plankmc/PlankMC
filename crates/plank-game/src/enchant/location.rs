@@ -303,8 +303,9 @@ fn entity_effect(
         }
         EntityEffect::ReplaceDisk(disk) => {
             // 26.4: a mob's disk replacement obeys `mob_griefing` (Frost Walker on a mob,
-            // the sulfur cube's archetypes); a player's does not. 26.3 has no such check.
-            let mob = facts.player.is_none();
+            // the sulfur cube's archetypes); a player's or another living entity's does not.
+            // 26.3 has no such check.
+            let mob = facts.mob;
             if plank_data::game_data::current() != plank_data::GameVersion::V26_4
                 || !mob
                 || world.context_ref().rules.mob_griefing
@@ -450,6 +451,7 @@ pub fn facts_from_world(world: &dyn BlockWorld, entity: EntityRef) -> Option<Ent
             facts.tick_count = base.tick_count;
             facts.in_water = base.physics.in_water;
             if let crate::entity::EntityKind::Mob(mob) = &stored.kind {
+                facts.mob = true;
                 // M11a: a mob's baby flag and equipment (Smite and Bane match its type, loot
                 // conditions its fire, hands and age).
                 facts.baby = mob.is_baby();

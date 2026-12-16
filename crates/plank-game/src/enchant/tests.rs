@@ -762,12 +762,14 @@ fn conditions_entity_and_damage_source() {
 }
 
 /// MV-B2: in 26.4 a mob's `replace_disk` (Frost Walker on the sulfur cube's body item) is
-/// skipped when `mob_griefing` is off; a player's still runs, and 26.3 never checks.
+/// skipped when `mob_griefing` is off; a player's and an armor stand's still run, and 26.3
+/// never checks. The facts come from the world (`facts_from_world`), as the server builds them.
 #[test]
 fn mv_b2_replace_disk_obeys_mob_griefing_for_mobs_in_26_4() {
     use plank_data::{GameVersion, game_data};
 
-    let run = |player: bool, griefing: bool| {
+    // `None`: an armor stand (a stored living entity that is not a Mob).
+    let run = |mob_name: Option<&str>, griefing: bool| {
         let mut world = MemoryWorld::new();
         let water = state("minecraft:water");
         for x in -8..=8 {
@@ -776,17 +778,24 @@ fn mv_b2_replace_disk_obeys_mob_griefing_for_mobs_in_26_4() {
             }
         }
         world.context().rules.mob_griefing = griefing;
+        let at = Vec3::new(0.5, 64.0, 0.5);
+        let facts = match mob_name {
+            Some(name) => {
+                let id = world.add_mob(name, at);
+                world.context().entities.get_mut(id).unwrap().base.on_ground = true;
+                crate::enchant::location::facts_from_world(&world, EntityRef::Stored(id)).unwrap()
+            }
+            None => {
+                let raw = crate::entity::static_entity::armor_stand::new_raw(at, 0.0, None);
+                let id = crate::entity::static_entity::place::spawn(&mut world, raw).unwrap();
+                world.context().entities.get_mut(id).unwrap().base.on_ground = true;
+                crate::enchant::location::facts_from_world(&world, EntityRef::Stored(id)).unwrap()
+            }
+        };
         let boots = equipment(vec![(
             EquipmentSlot::Feet,
             tool("minecraft:diamond_boots", &[("frost_walker", 2)]),
         )]);
-        let facts = if player {
-            walker(true, Vec3::new(0.5, 64.0, 0.5))
-        } else {
-            let mut facts = EntityFacts::at(EntityRef::Stored(1), Vec3::new(0.5, 64.0, 0.5));
-            facts.on_ground = true;
-            facts
-        };
         let mut random = JavaRandom::new(29);
         let mut active = LocationEffectState::default();
         run_location_changed(&mut world, &facts, &boots, &mut active, &mut random);
@@ -794,10 +803,10 @@ fn mv_b2_replace_disk_obeys_mob_griefing_for_mobs_in_26_4() {
     };
 
     // 26.3: the mob freezes the water whatever the rule.
-    assert!(run(false, false));
+    assert!(run(Some("minecraft:cow"), false));
     game_data::with_version(GameVersion::V26_4, || {
-        assert!(!run(false, false), "a mob with mob_griefing off");
-        assert!(run(false, true), "a mob with mob_griefing on");
-        assert!(run(true, false), "a player ignores mob_griefing");
+        assert!(!run(Some("minecraft:cow"), false), "a mob, griefing off");
+        assert!(run(Some("minecraft:cow"), true), "a mob, griefing on");
+        assert!(run(None, false), "an armor stand is not a Mob");
     });
 }
