@@ -284,6 +284,13 @@ impl<T> ParameterList<T> {
         &self.values[index].1
     }
 
+    /// Finds the value for `target` under a chosen distance rule, without the
+    /// previous-result cache: used to test what 26.4's rule changes.
+    pub fn find_with_distance_rule(&self, target: &TargetPoint, plus_one: bool) -> &T {
+        let index = self.index.search(target.parameter_array(), None, plus_one);
+        &self.values[index].1
+    }
+
     /// Bootstrap entries in insertion order.
     pub fn values(&self) -> &[(ParameterPoint, T)] {
         &self.values

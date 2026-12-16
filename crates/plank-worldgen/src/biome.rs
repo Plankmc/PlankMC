@@ -103,6 +103,11 @@ impl MultiNoiseBiomeSource {
         *self.parameters.find(target)
     }
 
+    /// Selects with a chosen 26.3/26.4 distance rule, without the previous-result cache.
+    pub fn find_with_distance_rule(&self, target: &TargetPoint, plus_one: bool) -> u32 {
+        *self.parameters.find_with_distance_rule(target, plus_one)
+    }
+
     /// Samples and selects one biome at quart coordinates.
     pub fn biome_at(
         &self,

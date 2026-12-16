@@ -328,6 +328,8 @@ fn vanilla_26_4_biome_selection_matches_the_probe() {
     game_data::with_version(GameVersion::V26_4, || {
         let source = MultiNoiseBiomeSource::from_preset("minecraft:overworld").unwrap();
         let mut targets = 0;
+        let mut seen = std::collections::BTreeSet::new();
+        let mut changed_by_rule = 0;
         for line in golden.lines() {
             if line.starts_with('#') {
                 continue;
@@ -365,11 +367,30 @@ fn vanilla_26_4_biome_selection_matches_the_probe() {
                         values[0], values[1], values[2], values[3], values[4], values[5],
                     ]);
                     assert_eq!(source.find(&target), biome_id(name).unwrap(), "{line}");
+                    seen.insert(name.to_owned());
+                    if source.find_with_distance_rule(&target, false)
+                        != source.find_with_distance_rule(&target, true)
+                    {
+                        changed_by_rule += 1;
+                    }
                     targets += 1;
                 }
                 other => panic!("unexpected golden line {other:?}: {line}"),
             }
         }
-        assert!(targets >= 90, "only {targets} targets");
+        assert!(targets >= 200, "only {targets} targets");
+        for required in [
+            "minecraft:ice_caves",
+            "minecraft:sulfur_caves",
+            "minecraft:dripstone_caves",
+            "minecraft:deep_dark",
+            "minecraft:lush_caves",
+        ] {
+            assert!(seen.contains(required), "no target selects {required}");
+        }
+        assert!(
+            changed_by_rule >= 1,
+            "no target's answer changes with the 26.3 distance rule"
+        );
     });
 }
