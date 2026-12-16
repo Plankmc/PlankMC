@@ -480,7 +480,7 @@ impl ChunkManager {
                 SaveIntent::ReplaceProto,
                 Some(carry),
             ),
-            ChunkLoadResult::PendingUpgrade | ChunkLoadResult::Refused { .. } => generating(
+            ChunkLoadResult::PendingUpgrade(_) | ChunkLoadResult::Refused { .. } => generating(
                 Persistence::Volatile(VolatileReason::Refused),
                 SaveIntent::Update,
                 None,

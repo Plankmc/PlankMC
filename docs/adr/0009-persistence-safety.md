@@ -36,7 +36,7 @@ data it did not parse.
 
 1. **The application** marks such chunks `Volatile`. A `Volatile` chunk is served (generated in
    memory for a flat world, empty otherwise) and never handed to `save_chunk`. Reasons:
-   `Refused` (including a chunk with a pending below-zero retrogen, below), `Corrupt` (including unreadable), `NotReproducible` (no generator can rebuild the
+   `Refused` (including a chunk whose upgrade is not finished, below), `Corrupt` (including unreadable), `NotReproducible` (no generator can rebuild the
    world's terrain), `SaveRefused`, `SaveFailed`.
 2. **The adapter** keeps its own refusal sets per worker (`refused`, `not_full`,
    `replace_granted`) and honours `SaveIntent`, so even an application bug cannot overwrite a
@@ -119,6 +119,11 @@ still read when the compression trailer after it is damaged (vanilla never reads
   written, none of the three is used, generated terrain is served from memory, and one error line
   names the chunk. Loading the chunk once with vanilla or Paper 26.3 finishes the upgrade. A
   `light` or `spawn` chunk with the key already has its terrain and loads as a full chunk.
+- The same holds for a proto at `terrain`, `features` or `initialize_light` with an `UpgradeData`
+  key, readable or not. The upgrade of a chunk from before 1.13 whose light was not finished
+  gives it such a status over the blocks players built (the old `carvers` is `terrain` today). In
+  the overworld it also gets the retrogen key; in the nether and the end `UpgradeData` is the
+  only sign, and no chunk generated since 1.13 has it.
 - Player files and `level.dat` are merged: Plank rewrites only the keys it owns and preserves
   everything else; a player's vehicle position follows the player.
 
