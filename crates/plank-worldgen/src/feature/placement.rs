@@ -184,6 +184,49 @@ impl PlacementModifier {
     }
 }
 
+/// The blocks of a `minecraft:cuboid` modifier. 26.3 runs `0..=size` (the far face is
+/// `size`), 26.4 runs `0..size` (the far face is `size - 1`).
+#[allow(clippy::too_many_arguments, reason = "the modifier's parameters")]
+fn cuboid_positions(
+    origin: BlockPos,
+    width: i32,
+    height: i32,
+    length: i32,
+    edges: bool,
+    include_interior: bool,
+    v26_4: bool,
+) -> Vec<BlockPos> {
+    let (height_range, width_range, length_range, height, width, length) = if v26_4 {
+        (
+            0..height,
+            0..width,
+            0..length,
+            height - 1,
+            width - 1,
+            length - 1,
+        )
+    } else {
+        (0..=height, 0..=width, 0..=length, height, width, length)
+    };
+    let mut output = Vec::new();
+    for x in width_range {
+        for y in height_range.clone() {
+            for z in length_range.clone() {
+                let x_edge = x == 0 || x == width;
+                let y_edge = y == 0 || y == height;
+                let z_edge = z == 0 || z == length;
+                if (edges || !y_edge || (!x_edge && !z_edge))
+                    && (edges || !x_edge || !z_edge)
+                    && (include_interior || x_edge || y_edge || z_edge)
+                {
+                    output.push(BlockPos::new(origin.x + x, origin.y + y, origin.z + z));
+                }
+            }
+        }
+    }
+    output
+}
+
 fn position(value: &Value) -> Result<Position, ProviderError> {
     let values = value
         .as_array()
@@ -529,26 +572,17 @@ impl PlacementModifier {
                 let height = y_size.sample(random);
                 let width = xz_size.sample(random);
                 let length = xz_size.sample(random);
-                let edges = *include_edges;
-                for x in 0..=width {
-                    for y in 0..=height {
-                        for z in 0..=length {
-                            let x_edge = x == 0 || x == width;
-                            let y_edge = y == 0 || y == height;
-                            let z_edge = z == 0 || z == length;
-                            if (edges || !y_edge || (!x_edge && !z_edge))
-                                && (edges || !x_edge || !z_edge)
-                                && (*include_interior || x_edge || y_edge || z_edge)
-                            {
-                                output.push(BlockPos::new(
-                                    origin.x + x,
-                                    origin.y + y,
-                                    origin.z + z,
-                                ));
-                            }
-                        }
-                    }
-                }
+                let v26_4 =
+                    plank_data::game_data::current().at_least(plank_data::GameVersion::V26_4);
+                output.extend(cuboid_positions(
+                    origin,
+                    width,
+                    height,
+                    length,
+                    *include_edges,
+                    *include_interior,
+                    v26_4,
+                ));
             }
             Self::RandomlySelected(placements) => {
                 let len = i32::try_from(placements.len()).unwrap_or(1);
@@ -556,5 +590,24 @@ impl PlacementModifier {
                 placements[index].modify(context, random, origin, output);
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn cuboid_far_face_follows_the_version() {
+        let origin = BlockPos::new(0, 0, 0);
+        let old = cuboid_positions(origin, 2, 1, 2, true, true, false);
+        assert_eq!(old.len(), 18, "26.3 runs 0..=size");
+        assert!(old.contains(&BlockPos::new(2, 0, 0)));
+        assert!(old.contains(&BlockPos::new(0, 1, 0)));
+        let new = cuboid_positions(origin, 2, 1, 2, true, true, true);
+        assert_eq!(new.len(), 4, "26.4 runs 0..size");
+        assert!(!new.contains(&BlockPos::new(2, 0, 0)));
+        assert!(!new.contains(&BlockPos::new(0, 1, 0)));
+        assert!(new.contains(&BlockPos::new(1, 0, 1)));
     }
 }

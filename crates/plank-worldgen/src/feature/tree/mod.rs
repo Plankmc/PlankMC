@@ -605,10 +605,12 @@ impl Placer for Tree {
         };
         let mut shape = update_leaves(context.level, &bounds, &sets);
         // 26.4 also fills the foliage positions into the shape after the distance pass.
-        for pos in sets.foliage.to_vec() {
-            let (x, y, z) = local(&bounds, pos);
-            if !shape.is_full(x, y, z) {
-                shape.fill(x, y, z);
+        if plank_data::game_data::current().at_least(plank_data::GameVersion::V26_4) {
+            for pos in sets.foliage.to_vec() {
+                let (x, y, z) = local(&bounds, pos);
+                if !shape.is_full(x, y, z) {
+                    shape.fill(x, y, z);
+                }
             }
         }
         shape::update_shape_at_edge(context.level, &shape, &bounds);
@@ -694,13 +696,79 @@ fn local(bounds: &Bounds, pos: BlockPos) -> (usize, usize, usize) {
     )
 }
 
-/// `TreeFeature.updateLeaves`: the leaf distance pass; returns the shape of the tree.
-///
-/// 26.4 walks the trunk blocks in breadth-first layers and only writes a leaf block that
-/// already has a distance property at least as large as the layer's, then queues it for the
-/// next layer while the distance stays below seven. Logs, roots, decorations and foliage are
-/// part of the shape from the start (foliage is filled by the caller).
+/// `TreeFeature.updateLeaves` in the running version: 26.3 keeps its bucket walk, 26.4
+/// uses the rewritten breadth-first pass.
 fn update_leaves(level: &mut FeatureLevel<'_>, bounds: &Bounds, sets: &TreeSets) -> Voxels {
+    match plank_data::game_data::current() {
+        plank_data::GameVersion::V26_3 => update_leaves_26_3(level, bounds, sets),
+        plank_data::GameVersion::V26_4 => update_leaves_26_4(level, bounds, sets),
+    }
+}
+
+/// The 26.3 `TreeFeature.updateLeaves`: buckets by distance, walking the lowest bucket first.
+fn update_leaves_26_3(level: &mut FeatureLevel<'_>, bounds: &Bounds, sets: &TreeSets) -> Voxels {
+    let mut shape = Voxels::new(bounds.size());
+    for pos in sets
+        .decorations
+        .to_vec()
+        .into_iter()
+        .chain(sets.roots.to_vec())
+    {
+        if bounds.inside(pos) {
+            let (x, y, z) = local(bounds, pos);
+            shape.fill(x, y, z);
+        }
+    }
+    let mut to_check: Vec<JavaHashSet> = (0..7).map(|_| JavaHashSet::new()).collect();
+    for pos in sets.trunks.to_vec() {
+        to_check[0].insert(pos);
+    }
+    let mut smallest = 0usize;
+    loop {
+        while smallest >= 7 || !to_check[smallest].is_empty() {
+            if smallest >= 7 {
+                return shape;
+            }
+            let Some(pos) = to_check[smallest].pop_first() else {
+                break;
+            };
+            if !bounds.inside(pos) {
+                continue;
+            }
+            if smallest != 0 {
+                let state = level.block(pos);
+                let distance = smallest.to_string();
+                level.set_block(pos, with_property(state, "distance", &distance), TREE_FLAGS);
+            }
+            let (x, y, z) = local(bounds, pos);
+            shape.fill(x, y, z);
+            for direction in ALL {
+                let neighbor = rel(pos, direction, 1);
+                if !bounds.inside(neighbor) {
+                    continue;
+                }
+                let (nx, ny, nz) = local(bounds, neighbor);
+                if shape.is_full(nx, ny, nz) {
+                    continue;
+                }
+                if let Some(distance) = optional_distance(level.block(neighbor)) {
+                    let next = usize::try_from(distance).unwrap_or(7).min(smallest + 1);
+                    if next < 7 {
+                        to_check[next].insert(neighbor);
+                        smallest = smallest.min(next);
+                    }
+                }
+            }
+        }
+        smallest += 1;
+    }
+}
+
+/// The 26.4 `TreeFeature.updateLeaves`: breadth-first layers; it only writes a leaf block
+/// that already has a distance property at least as large as the layer's, then queues it for
+/// the next layer while the distance stays below seven. Logs, roots, decorations and foliage
+/// are part of the shape from the start (foliage is filled by the caller).
+fn update_leaves_26_4(level: &mut FeatureLevel<'_>, bounds: &Bounds, sets: &TreeSets) -> Voxels {
     let mut shape = Voxels::new(bounds.size());
     for pos in sets
         .decorations
@@ -872,5 +940,57 @@ impl Placer for FallenTree {
         }
         Self::decorate(context, random, &logs, &self.log_decorators);
         true
+    }
+}
+
+#[cfg(test)]
+mod version_tests {
+    use super::*;
+    use crate::feature::level::ProtoChunk;
+    use plank_data::{GameVersion, game_data};
+    use plank_types::ChunkPos;
+    use rustc_hash::FxHashMap;
+
+    /// A leaf already at distance 0 beside the trunk: the 26.3 bucket walk queues it at
+    /// distance 0 and marks it in the shape, the 26.4 pass drops it (0 < 1) and does not.
+    #[test]
+    fn leaf_distance_pass_is_version_gated() {
+        plank_mojang::testing::install_templates().expect("official server jar");
+        for (version, expected) in [(GameVersion::V26_3, true), (GameVersion::V26_4, false)] {
+            game_data::with_version(version, || {
+                let dimension =
+                    plank_data::dimension::dimension_type("minecraft:overworld").unwrap();
+                let pos = ChunkPos::new(0, 0);
+                let mut chunks = FxHashMap::default();
+                chunks.insert(pos, ProtoChunk::new(Chunk::empty(pos, dimension, 0)));
+                let fallback = |_: i32, _: i32, _: i32| 0;
+                let mut level = FeatureLevel::new(&mut chunks, pos, 1, 63, &fallback);
+                let log = plank_data::blocks::default_state("minecraft:oak_log").unwrap();
+                let leaves = with_property(
+                    plank_data::blocks::default_state("minecraft:oak_leaves").unwrap(),
+                    "distance",
+                    "0",
+                );
+                level.set_block(BlockPos::new(0, 0, 0), log, TREE_FLAGS);
+                level.set_block(BlockPos::new(1, 0, 0), leaves, TREE_FLAGS);
+                let mut sets = TreeSets {
+                    roots: JavaHashSet::new(),
+                    trunks: JavaHashSet::new(),
+                    foliage: JavaHashSet::new(),
+                    decorations: JavaHashSet::new(),
+                };
+                sets.trunks.insert(BlockPos::new(0, 0, 0));
+                let bounds = Bounds {
+                    min: BlockPos::new(-2, -2, -2),
+                    max: BlockPos::new(2, 2, 2),
+                };
+                let shape = update_leaves(&mut level, &bounds, &sets);
+                assert_eq!(
+                    shape.is_full(3, 2, 2),
+                    expected,
+                    "{version}: the leaf beside the trunk"
+                );
+            });
+        }
     }
 }
