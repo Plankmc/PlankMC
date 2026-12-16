@@ -118,6 +118,19 @@ public final class BiomeCases {
       }
     }
 
+    // Keep the golden small enough to come back through one log tail, spread over the set.
+    if (targets.size() > 96) {
+      List<long[]> spread = new ArrayList<>(96);
+      int stride = targets.size() / 96;
+      for (int i = 0; i < targets.size(); i += stride) {
+        spread.add(targets.get(i));
+        if (spread.size() == 96) {
+          break;
+        }
+      }
+      targets = spread;
+    }
+
     for (long[] target : targets) {
       Climate.TargetPoint point =
           new Climate.TargetPoint(
