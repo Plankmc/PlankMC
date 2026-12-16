@@ -109,21 +109,60 @@ pub struct UpgradeReport {
     pub missing_version_records: usize,
 }
 
+/// One kind of region record, counted before an upgrade asks.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub struct RecordSurvey {
+    /// Records at a 26.3 source version (5016-5023) or already 26.4.
+    pub upgradable: usize,
+    /// Records older than 26.3: kept untouched, not shown in 26.4 until upgraded.
+    pub older: usize,
+    /// Records with no `DataVersion`: kept untouched, damage rather than age.
+    pub missing_version: usize,
+    /// Records newer than the source that are not the target: the upgrade must refuse.
+    pub newer: usize,
+}
+
+impl RecordSurvey {
+    /// The records that stay on disk as they are.
+    pub fn stays_behind(&self) -> usize {
+        self.older + self.missing_version
+    }
+}
+
 /// What an upgrade would find in the world's region records, before it asks.
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 pub struct Survey {
-    /// Records already at a version the upgrade reads or leaves (26.4, or 5016-5023).
-    pub upgradable_records: usize,
-    /// Records older than 26.3: kept untouched, not shown in 26.4 until upgraded.
-    pub older_records: usize,
-    /// Records with no `DataVersion`: kept untouched, damage rather than age.
-    pub missing_version_records: usize,
+    /// `region/` records.
+    pub chunks: RecordSurvey,
+    /// `entities/` records.
+    pub entity_records: RecordSurvey,
+    /// `poi/` records.
+    pub poi_records: RecordSurvey,
+    /// Region files read for the counts.
+    pub region_files: usize,
 }
 
 impl Survey {
-    /// Whether every record can be upgraded or is already 26.4.
+    /// Whether every record can be upgraded or is already 26.4, so nothing stays behind.
     pub fn is_clean(&self) -> bool {
-        self.older_records == 0 && self.missing_version_records == 0
+        let kinds = [self.chunks, self.entity_records, self.poi_records];
+        kinds.iter().all(|kind| kind.stays_behind() == 0)
+    }
+
+    /// Whether a record is newer than the source and not the target: the upgrade would fail
+    /// after the copy, so the guard refuses before asking.
+    pub fn has_newer(&self) -> bool {
+        let kinds = [self.chunks, self.entity_records, self.poi_records];
+        kinds.iter().any(|kind| kind.newer > 0)
+    }
+
+    /// `(chunks, entity records, POI records)` that stay on disk as they are.
+    pub fn stays_behind(&self) -> (usize, usize, usize) {
+        (
+            self.chunks.stays_behind(),
+            self.entity_records.stays_behind(),
+            self.poi_records.stays_behind(),
+        )
     }
 }
 
@@ -134,15 +173,23 @@ impl Survey {
 pub fn survey_world(world: &Path) -> Result<Survey, UpgradeError> {
     let mut survey = Survey::default();
     for dimension in dimensions(world) {
-        for folder in ["region", "entities", "poi"] {
-            survey_region_dir(&dimension.join(folder), &mut survey)?;
+        for (folder, kind) in [
+            ("region", RecordKind::Chunk),
+            ("entities", RecordKind::Entities),
+            ("poi", RecordKind::Poi),
+        ] {
+            survey_region_dir(&dimension.join(folder), kind, &mut survey)?;
         }
     }
     Ok(survey)
 }
 
 /// [`survey_world`] over the region files of one folder.
-fn survey_region_dir(dir: &Path, survey: &mut Survey) -> Result<(), UpgradeError> {
+fn survey_region_dir(
+    dir: &Path,
+    kind: RecordKind,
+    survey: &mut Survey,
+) -> Result<(), UpgradeError> {
     let entries = match fs::read_dir(dir) {
         Ok(entries) => entries,
         Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(()),
@@ -160,6 +207,7 @@ fn survey_region_dir(dir: &Path, survey: &mut Survey) -> Result<(), UpgradeError
         .collect();
     files.sort();
     for file in files {
+        survey.region_files += 1;
         let Some(mut region) = RegionFile::open(&file, OpenMode::ReadOnly)? else {
             continue;
         };
@@ -186,10 +234,17 @@ fn survey_region_dir(dir: &Path, survey: &mut Survey) -> Result<(), UpgradeError
                     });
                 }
             };
+            let count = match kind {
+                RecordKind::Chunk => &mut survey.chunks,
+                RecordKind::Entities => &mut survey.entity_records,
+                RecordKind::Poi => &mut survey.poi_records,
+            };
             match root.int("DataVersion") {
-                Some(version) if version >= OLDEST_26_3 => survey.upgradable_records += 1,
-                Some(_) => survey.older_records += 1,
-                None => survey.missing_version_records += 1,
+                Some(version) if (OLDEST_26_3..=5023).contains(&version) => count.upgradable += 1,
+                Some(5136) => count.upgradable += 1,
+                Some(version) if version < OLDEST_26_3 => count.older += 1,
+                Some(_) => count.newer += 1,
+                None => count.missing_version += 1,
             }
         }
     }
@@ -1186,7 +1241,7 @@ mod older_tests {
         }
         let before = fs::read(&file).unwrap();
         let survey = survey_world(dir.path()).unwrap();
-        assert_eq!(survey.older_records, 1);
+        assert_eq!(survey.chunks.older, 1);
         assert!(!survey.is_clean());
         let mut report = UpgradeReport::default();
         upgrade_region_dir(
@@ -1227,8 +1282,8 @@ mod older_tests {
         }
         let before = fs::read(&file).unwrap();
         let survey = survey_world(dir.path()).unwrap();
-        assert_eq!(survey.missing_version_records, 1);
-        assert_eq!(survey.older_records, 0);
+        assert_eq!(survey.chunks.missing_version, 1);
+        assert_eq!(survey.chunks.older, 0);
         let mut report = UpgradeReport::default();
         upgrade_region_dir(
             &region_dir,
@@ -1412,5 +1467,179 @@ mod keep_tests {
         .unwrap();
         assert_eq!(report.chunks, 1);
         assert_eq!(read_root(&file).int("DataVersion"), Some(5136));
+    }
+}
+
+#[cfg(test)]
+mod version_tests {
+    use super::*;
+    use crate::RegionCompression;
+    use crate::region::{OpenMode, RegionFile};
+    use plank_types::ChunkPos;
+
+    /// The versions the upgrader decides about: one below the 26.3 range, its ends, the
+    /// release and the target.
+    const VERSIONS: [i32; 5] = [5015, 5016, 5022, 5023, 5136];
+
+    fn write_gzip(path: &Path, root: &Compound) {
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        let bytes = nbt_file::encode_gzip_nbt(root).unwrap();
+        fs::write(path, bytes).unwrap();
+    }
+
+    fn read_gzip(path: &Path) -> Compound {
+        nbt_file::read_gzip_nbt(path).unwrap().unwrap()
+    }
+
+    #[test]
+    fn the_chunk_record_version_limits() {
+        for version in VERSIONS {
+            let dir = tempfile::tempdir().unwrap();
+            let region_dir = dir.path().join("region");
+            fs::create_dir_all(&region_dir).unwrap();
+            let file = region_dir.join("r.0.0.mca");
+            let root = Compound::new()
+                .with("DataVersion", version)
+                .with("Level", Compound::new());
+            let raw = plank_nbt::to_file_bytes("", &root).unwrap();
+            let compressed = RegionCompression::Zlib.compress(&raw).unwrap();
+            {
+                let mut region = RegionFile::open(&file, OpenMode::ReadWrite)
+                    .unwrap()
+                    .unwrap();
+                region
+                    .write(ChunkPos::new(0, 0), RegionCompression::Zlib, &compressed, 1)
+                    .unwrap();
+                region.sync().unwrap();
+            }
+            let before = fs::read(&file).unwrap();
+            let mut report = UpgradeReport::default();
+            upgrade_region_dir(
+                &region_dir,
+                RecordKind::Chunk,
+                "minecraft:overworld",
+                &mut report,
+            )
+            .unwrap();
+            let mut region = RegionFile::open(&file, OpenMode::ReadOnly)
+                .unwrap()
+                .unwrap();
+            let record = region.read(ChunkPos::new(0, 0)).unwrap().unwrap();
+            let (bytes, _) = record.decompress_prefix(crate::region::MAX_DECOMPRESSED_BYTES);
+            let root = plank_nbt::from_file_prefix(&bytes).unwrap().1;
+            match version {
+                5015 => {
+                    assert_eq!(report.older_records, 1, "{version}");
+                    assert_eq!(root.int("DataVersion"), Some(5015));
+                    assert_eq!(fs::read(&file).unwrap(), before);
+                }
+                5136 => {
+                    assert_eq!(report.chunks, 0, "{version}");
+                    assert_eq!(root.int("DataVersion"), Some(5136));
+                }
+                _ => {
+                    assert_eq!(report.chunks, 1, "{version}");
+                    assert_eq!(root.int("DataVersion"), Some(5136), "{version}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn the_player_and_saved_data_version_limits() {
+        for version in VERSIONS {
+            // A player file.
+            let dir = tempfile::tempdir().unwrap();
+            let player = dir
+                .path()
+                .join("players/data/00000000-0000-0000-0000-000000000000.dat");
+            write_gzip(&player, &Compound::new().with("DataVersion", version));
+            let mut report = UpgradeReport::default();
+            let result = upgrade_players(dir.path(), &mut report);
+            // A saved-data document.
+            let dir2 = tempfile::tempdir().unwrap();
+            let saved = dir2.path().join("data/minecraft/test.dat");
+            write_gzip(&saved, &Compound::new().with("DataVersion", version));
+            let mut report2 = UpgradeReport::default();
+            let result2 = upgrade_saved_data(dir2.path(), &mut report2);
+            if version == 5015 {
+                assert!(result.is_err(), "{version}");
+                assert!(result2.is_err(), "{version}");
+                assert_eq!(read_gzip(&player).int("DataVersion"), Some(5015));
+                assert_eq!(read_gzip(&saved).int("DataVersion"), Some(5015));
+                continue;
+            }
+            result.unwrap();
+            result2.unwrap();
+            assert_eq!(
+                read_gzip(&player).int("DataVersion"),
+                Some(5136),
+                "{version}"
+            );
+            assert_eq!(
+                read_gzip(&saved).int("DataVersion"),
+                Some(5136),
+                "{version}"
+            );
+            let expected = usize::from(version != 5136);
+            assert_eq!(report.player_files, expected, "{version}");
+            assert_eq!(report2.saved_data_files, expected, "{version}");
+        }
+    }
+}
+
+#[cfg(test)]
+mod failure_tests {
+    use super::*;
+
+    fn snapshot(root: &Path) -> Vec<(PathBuf, Vec<u8>)> {
+        fn walk(dir: &Path, out: &mut Vec<(PathBuf, Vec<u8>)>) {
+            let mut entries: Vec<_> = fs::read_dir(dir)
+                .unwrap()
+                .map(|entry| entry.unwrap().path())
+                .collect();
+            entries.sort();
+            for path in entries {
+                if path.is_dir() {
+                    walk(&path, out);
+                } else {
+                    out.push((path.clone(), fs::read(&path).unwrap()));
+                }
+            }
+        }
+        let mut out = Vec::new();
+        walk(root, &mut out);
+        out
+    }
+
+    #[test]
+    fn an_io_failure_during_the_upgrade_keeps_the_marker_and_the_original() {
+        let dir = tempfile::tempdir().unwrap();
+        let source = dir.path().join("source");
+        fs::create_dir_all(&source).unwrap();
+        let level = Compound::new().with(
+            "Data",
+            Compound::new()
+                .with("DataVersion", 5023i32)
+                .with("version", 19133i32),
+        );
+        fs::write(
+            source.join("level.dat"),
+            nbt_file::encode_gzip_nbt(&level).unwrap(),
+        )
+        .unwrap();
+        let original = snapshot(&source);
+
+        // The copy is upgraded; a file where the saved-data folder belongs makes the write
+        // fail (a full disk fails the same way: an I/O error in the middle).
+        let copy = dir.path().join("copy");
+        fs::create_dir_all(&copy).unwrap();
+        fs::copy(source.join("level.dat"), copy.join("level.dat")).unwrap();
+        fs::write(copy.join("data"), b"not a folder").unwrap();
+        let error = upgrade_world(&copy, GameVersion::V26_3, GameVersion::V26_4).unwrap_err();
+        assert!(matches!(error, UpgradeError::Io { .. }), "{error}");
+        // The marker stays, so the next start refuses the copy, and the original is intact.
+        assert!(interrupted(&copy).is_some());
+        assert_eq!(snapshot(&source), original);
     }
 }

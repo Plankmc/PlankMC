@@ -214,14 +214,38 @@ fn guard_game_version(
         config.world.level_name
     );
     // Count what stays behind before asking: the operator must know it before accepting.
+    info!(
+        "Counting the region records of \"{}\" before the upgrade...",
+        config.world.level_name
+    );
     let survey = plank_anvil::upgrade::survey_world(&config.world.dir)
         .with_context(|| format!("counting the records of {}", config.world.dir.display()))?;
+    info!(
+        "Read {} region files: {} chunks, {} entity records and {} POI records can be \
+         upgraded",
+        survey.region_files,
+        survey.chunks.upgradable,
+        survey.entity_records.upgradable,
+        survey.poi_records.upgradable
+    );
+    if survey.has_newer() {
+        return Err(anyhow!(
+            "refusing to open the world \"{}\": it holds region records newer than 26.3 \
+             that are not 26.4 (chunks {}, entity records {}, POI records {}); Plank upgrades \
+             only a 26.3 world to 26.4, and the world was not modified",
+            config.world.level_name,
+            survey.chunks.newer,
+            survey.entity_records.newer,
+            survey.poi_records.newer
+        ));
+    }
     if !survey.is_clean() {
+        let (older_chunks, older_entities, older_poi) = survey.stays_behind();
         warn!(
-            "The world \"{}\" has {} chunk records older than 26.3 and {} with no \
-             DataVersion: they stay on disk but are not shown in 26.4 until the Minecraft \
-             version that wrote them upgrades them",
-            config.world.level_name, survey.older_records, survey.missing_version_records
+            "The world \"{}\" has records that stay behind: chunks {}, entity records {}, \
+             POI records {} (older than 26.3 or without a DataVersion). They stay on disk but \
+             are not shown in 26.4 until the Minecraft version that wrote them upgrades them",
+            config.world.level_name, older_chunks, older_entities, older_poi
         );
     }
     let (target, copy_name) = copy_target(&config.world.dir);
@@ -267,12 +291,12 @@ fn upgrade_proposal(copy_name: &str, survey: &plank_anvil::upgrade::Survey) -> S
     if !survey.is_clean() {
         use std::fmt::Write as _;
 
+        let (chunks, entities, poi) = survey.stays_behind();
         let _ = write!(
             text,
-            " {} chunk records are older than 26.3 and {} have no DataVersion: they stay on \
-             disk but are not shown in 26.4 until the Minecraft version that wrote them \
-             upgrades them.",
-            survey.older_records, survey.missing_version_records
+            " Records that stay behind: chunks {chunks}, entity records {entities}, POI \
+             records {poi} (older than 26.3 or without a DataVersion). They stay on disk but \
+             are not shown in 26.4 until the Minecraft version that wrote them upgrades them."
         );
     }
     text.push_str(" [Y/N]");
@@ -585,24 +609,33 @@ mod upgrade_prompt_tests {
     #[test]
     fn upgrade_proposal_names_what_stays() {
         let clean = Survey {
-            upgradable_records: 10,
+            chunks: plank_anvil::upgrade::RecordSurvey {
+                upgradable: 10,
+                ..plank_anvil::upgrade::RecordSurvey::default()
+            },
+            region_files: 1,
             ..Survey::default()
         };
         let text = upgrade_proposal("world_v2", &clean);
         assert!(text.contains("world_v2"), "{text}");
-        assert!(!text.contains("older than"), "{text}");
+        assert!(!text.contains("stay behind"), "{text}");
         assert!(text.ends_with("[Y/N]"), "{text}");
 
         let mixed = Survey {
-            upgradable_records: 10,
-            older_records: 3,
-            missing_version_records: 1,
+            chunks: plank_anvil::upgrade::RecordSurvey {
+                upgradable: 10,
+                older: 3,
+                ..plank_anvil::upgrade::RecordSurvey::default()
+            },
+            entity_records: plank_anvil::upgrade::RecordSurvey {
+                missing_version: 1,
+                ..plank_anvil::upgrade::RecordSurvey::default()
+            },
+            region_files: 2,
         };
         let text = upgrade_proposal("world_v2", &mixed);
-        assert!(
-            text.contains("3 chunk records are older than 26.3"),
-            "{text}"
-        );
-        assert!(text.contains("1 have no DataVersion"), "{text}");
+        assert!(text.contains("chunks 3"), "{text}");
+        assert!(text.contains("entity records 1"), "{text}");
+        assert!(text.contains("POI records 0"), "{text}");
     }
 }
