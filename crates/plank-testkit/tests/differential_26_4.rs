@@ -1340,6 +1340,10 @@ struct DecodedWorld {
 }
 
 /// Reads one dimension folder of a world into memory.
+#[allow(
+    clippy::too_many_lines,
+    reason = "one record kind after the other, in stored order"
+)]
 fn decode_world(
     world: &Path,
     dimension: &Path,
