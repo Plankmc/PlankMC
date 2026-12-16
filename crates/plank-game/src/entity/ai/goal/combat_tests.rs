@@ -236,10 +236,10 @@ fn zombie_ranged() -> crate::entity::ai::goal::ranged::RangedAttackGoal {
 /// runs.
 #[test]
 fn ranged_zombie_window_is_squared_and_needs_the_ice_ball() {
-    for (dx, expected) in [(4.0, false), (6.0, true), (10.0, true), (17.0, false)] {
-        let (mut h, _) = with_target("frostbite", Vec3::new(dx + 0.5, 64.0, 0.5));
+    for (dx, expected) in [(4, false), (6, true), (10, true), (17, false)] {
+        let (mut h, _) = with_target("frostbite", Vec3::new(f64::from(dx) + 0.5, 64.0, 0.5));
         let mut goal = zombie_ranged();
-        h.nav.path = Some(path_to(dx as i32, 0));
+        h.nav.path = Some(path_to(dx, 0));
         assert!(!h.run(|cx| goal.can_use(cx)), "{dx}: no ice ball");
         equip_ice_ball(&mut h);
         assert_eq!(h.run(|cx| goal.can_use(cx)), expected, "{dx} blocks");
