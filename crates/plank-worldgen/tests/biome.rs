@@ -319,6 +319,8 @@ fn ice_caves_is_really_generated_at_the_26_4_reference_position() {
 
 #[test]
 fn vanilla_26_4_biome_selection_matches_the_probe() {
+    use std::fmt::Write as _;
+
     use plank_data::GameVersion;
     use plank_data::game_data;
 
@@ -349,8 +351,6 @@ fn vanilla_26_4_biome_selection_matches_the_probe() {
                         .filter(|(_, biome)| *biome == biome_id(name).unwrap())
                         .collect();
                     assert_eq!(points.len(), 1, "{name}");
-                    use std::fmt::Write as _;
-
                     let point = points[0].0;
                     let mut text = format!("point {name}");
                     for axis in point.axes() {
