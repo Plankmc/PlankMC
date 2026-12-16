@@ -50,6 +50,10 @@ data it did not parse.
    shown in its place has other points of interest. The application sends no POI save or
    invalidation for a `Volatile` chunk, and the adapter drops one that comes anyway.
 
+   The entities of such a chunk are not loaded, even when their own record is readable: in the
+   terrain shown instead they could walk into the next chunk and be stored twice. The record
+   keeps its bytes. An entity save that was made while the chunk was still in use is written.
+
    Intents merge upward when saves coalesce, so a later `Update` of a chunk that replaced a proto
    is still allowed.
 

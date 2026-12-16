@@ -1525,6 +1525,50 @@ fn the_poi_record_of_a_corrupt_chunk_is_never_written() {
     assert!(snapshot(&poi) == before, "the POI file is unchanged");
 }
 
+/// The entities of a chunk were saved while it was in use. If it cannot be read when it loads
+/// again, the save that still waits is written all the same.
+#[test]
+fn an_entity_save_made_before_its_chunk_became_unreadable_is_written() {
+    let a = key(2, 2);
+    let engine = Engine::new(1);
+    engine.storage.save_chunk(a, save(a, 1, SaveIntent::Update));
+    engine.flush(1);
+
+    engine
+        .hook
+        .once(FaultPoint::ChunkLoad(a), FaultAction::IoError);
+    engine.park();
+    let Some(Tag::List(stands)) = upgraded_entities(a).remove("Entities") else {
+        panic!("the record has entities");
+    };
+    let entities = stands
+        .into_iter()
+        .filter_map(|stand| match stand {
+            Tag::Compound(stand) => Some(stand),
+            _ => None,
+        })
+        .collect();
+    engine.storage.load_chunk(a);
+    engine.storage.save_entities(
+        a,
+        EntitySave {
+            entities,
+            raw: None,
+        },
+    );
+    engine.unpark();
+    assert!(matches!(
+        engine.sink.loaded(a),
+        ChunkLoadResult::Corrupt { .. }
+    ));
+    engine.flush(2);
+    engine.assert_no_failures();
+    engine.storage.shutdown();
+    let folder = engine.region_dir().parent().unwrap().join("entities");
+    let stored = inspect::read_chunk_nbt(&folder, a.pos).unwrap().unwrap();
+    assert_eq!(stored.list("Entities").map(<[Tag]>::len), Some(1));
+}
+
 /// Asks storage to invalidate and to replace the POI section of [`upgraded_poi`].
 fn change_poi(engine: &Engine, key: ChunkKey) {
     engine.storage.invalidate_poi(

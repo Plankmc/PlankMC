@@ -238,6 +238,12 @@ impl ItemStore {
         self.record_arrivals.extend(records);
     }
 
+    /// The records waiting for the entity store, taken out as the next entity phase does.
+    #[cfg(test)]
+    pub fn take_arrivals(&mut self) -> Vec<Entity> {
+        std::mem::take(&mut self.record_arrivals)
+    }
+
     /// The disk form of the entities in chunk `pos`: the entity store's records (by entity id,
     /// as of the last refresh), then record arrivals (M10 D9). A record that cannot be encoded
     /// (an item whose stack does not encode) is left out. `store` is the level's entity store,

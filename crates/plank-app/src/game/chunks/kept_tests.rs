@@ -131,6 +131,38 @@ fn run_until(
     }
 }
 
+/// Opens the world at `dir` with one storage thread, creating it the first time.
+fn open(dir: &Path) -> plank_anvil::OpenedWorld {
+    let mut options = AnvilOptions::new(
+        dir.to_path_buf(),
+        "world".into(),
+        NewWorldOptions {
+            seed: 1,
+            game_mode: GameMode::Creative,
+            difficulty: Difficulty::Normal,
+            hardcore: false,
+            preset: plank_anvil::WorldPreset::Flat(FlatSettings::classic()),
+            generate_structures: false,
+            spawn_y: -60,
+        },
+    );
+    options.io_threads = 1;
+    plank_anvil::open_world(options).unwrap()
+}
+
+/// A manager that autosaves and unloads within a few ticks.
+fn manager() -> ChunkManager {
+    let tuning = StorageTuning {
+        autosave_period_ticks: 10,
+        max_autosave_chunks_per_tick: 1000,
+        max_concurrent_loads_per_player: 10_000,
+        max_generations_per_tick: 10_000,
+        chunk_unload_delay_ticks: 5,
+        ..StorageTuning::default()
+    };
+    ChunkManager::new(LevelId::OVERWORLD, overworld(), 2, &tuning)
+}
+
 #[test]
 fn a_chunk_waiting_for_its_below_zero_retrogen_survives_autosave_and_stop() {
     survives_autosave_and_stop(upgraded_chunk);
@@ -155,21 +187,7 @@ fn survives_autosave_and_stop(root: impl FnOnce(ChunkPos) -> Compound) {
     let pos = ChunkPos::new(0, 0);
     let temp = tempfile::tempdir().unwrap();
     let dir = temp.path().join("world");
-    let mut options = AnvilOptions::new(
-        dir.clone(),
-        "world".into(),
-        NewWorldOptions {
-            seed: 1,
-            game_mode: GameMode::Creative,
-            difficulty: Difficulty::Normal,
-            hardcore: false,
-            preset: plank_anvil::WorldPreset::Flat(FlatSettings::classic()),
-            generate_structures: false,
-            spawn_y: -60,
-        },
-    );
-    options.io_threads = 1;
-    let opened = plank_anvil::open_world(options).unwrap();
+    let opened = open(&dir);
     let region = WorldPaths::new(&dir).region_dir(LevelId::OVERWORLD);
     let poi = region.parent().unwrap().join("poi");
     for (folder, root) in [(&region, root(pos)), (&poi, upgraded_poi(pos))] {
@@ -187,15 +205,7 @@ fn survives_autosave_and_stop(root: impl FnOnce(ChunkPos) -> Compound) {
 
     let sink = CollectingSink::new();
     let storage = opened.start(Arc::clone(&sink) as Arc<dyn IoCompletionSink>);
-    let tuning = StorageTuning {
-        autosave_period_ticks: 10,
-        max_autosave_chunks_per_tick: 1000,
-        max_concurrent_loads_per_player: 10_000,
-        max_generations_per_tick: 10_000,
-        chunk_unload_delay_ticks: 5,
-        ..StorageTuning::default()
-    };
-    let mut chunks = ChunkManager::new(LevelId::OVERWORLD, overworld(), 2, &tuning);
+    let mut chunks = manager();
     let mut now = 0;
     chunks.add_player(1, pos, now);
     run_until(&mut chunks, &storage, &sink, &mut now, |chunks, _| {
@@ -253,5 +263,104 @@ fn survives_autosave_and_stop(root: impl FnOnce(ChunkPos) -> Compound) {
     assert!(
         stored() == before,
         "the chunk record and the POI record are unchanged"
+    );
+}
+
+const STAND: u128 = 0x0000_0001_0000_0002_0000_0003_0000_0004;
+
+/// The entity record of that chunk: one armor stand.
+fn stored_stand(pos: ChunkPos) -> Compound {
+    let at = [
+        f64::from(pos.x * 16) + 3.5,
+        -60.0,
+        f64::from(pos.z * 16) + 3.5,
+    ];
+    let stand = Compound::new()
+        .with("id", "minecraft:armor_stand")
+        .with("UUID", Tag::IntArray(vec![1, 2, 3, 4]))
+        .with("Pos", Tag::List(at.into_iter().map(Tag::Double).collect()));
+    Compound::new()
+        .with("DataVersion", 5023i32)
+        .with("Position", Tag::IntArray(vec![pos.x, pos.z]))
+        .with("Entities", Tag::List(vec![Tag::Compound(stand)]))
+}
+
+#[test]
+fn an_entity_of_a_corrupt_chunk_is_not_stored_twice() {
+    the_stand_is_stored_once(|root| {
+        root.insert("Status", "minecraft:no_such_status");
+    });
+}
+
+#[test]
+fn an_entity_of_a_refused_chunk_is_not_stored_twice() {
+    the_stand_is_stored_once(|root| {
+        root.insert("DataVersion", 4903i32);
+    });
+}
+
+/// Stores a chunk that `damage` makes unusable, with a readable entity record. Terrain is
+/// generated in its place; whatever of the record reaches the game walks into the next chunk
+/// before the stop, and the world is started again.
+fn the_stand_is_stored_once(damage: impl FnOnce(&mut Compound)) {
+    let pos = ChunkPos::new(0, 0);
+    let next = ChunkPos::new(1, 0);
+    let temp = tempfile::tempdir().unwrap();
+    let dir = temp.path().join("world");
+    let mut opened = Some(open(&dir));
+    let region = WorldPaths::new(&dir).region_dir(LevelId::OVERWORLD);
+    let entities = region.parent().unwrap().join("entities");
+    let mut root = upgraded_chunk(pos);
+    root.remove("below_zero_retrogen");
+    root.insert("Status", "minecraft:full");
+    damage(&mut root);
+    for (folder, root) in [(&region, root), (&entities, stored_stand(pos))] {
+        std::fs::create_dir_all(folder).unwrap();
+        inspect::write_raw_chunk_nbt(folder, pos, RegionCompression::Zlib, &root).unwrap();
+    }
+    let record = || format!("{:?}", inspect::read_raw_record(&entities, pos).unwrap());
+    let before = record();
+
+    let mut in_game = Vec::new();
+    for _ in 0..2 {
+        let sink = CollectingSink::new();
+        let storage = opened
+            .take()
+            .unwrap_or_else(|| open(&dir))
+            .start(Arc::clone(&sink) as Arc<dyn IoCompletionSink>);
+        let mut chunks = manager();
+        let mut now = 0;
+        chunks.add_player(1, pos, now);
+        run_until(&mut chunks, &storage, &sink, &mut now, |chunks, _| {
+            chunks.holders.values().all(ChunkHolder::is_ready)
+        });
+        // The entity phase takes the loaded records; the stands walk into the next chunk.
+        let mut store = EntityStore::new();
+        for (id, mut entity) in (1..).zip(chunks.items.take_arrivals()) {
+            assert_eq!(entity.base.uuid, STAND);
+            entity.base.id = id;
+            entity.base.pos.x = f64::from(next.x * 16) + 3.5;
+            store.add(entity);
+        }
+        in_game.push(store.iter().count());
+        chunks.items.refresh_records(&store);
+        chunks.save_all(&ChunkCtx {
+            storage: &storage,
+            generator: &EmptyGenerator,
+            game_time: i64::try_from(now).unwrap(),
+            entities: Some(&store),
+        });
+        assert_eq!(storage.shutdown().failures, 0);
+    }
+
+    let in_files: usize = [pos, next]
+        .into_iter()
+        .filter_map(|pos| inspect::read_chunk_nbt(&entities, pos).unwrap())
+        .map(|root| root.list("Entities").map_or(0, <[Tag]>::len))
+        .sum();
+    assert_eq!(
+        (in_files, in_game, record() == before),
+        (1, vec![0, 0], true),
+        "(stands in the files, stands in the game in each session, record unchanged)"
     );
 }
