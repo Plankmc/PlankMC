@@ -8,7 +8,7 @@
 //! x-major, then y, then z). Pinned bit for bit by the climate probe (D36).
 
 use plank_types::{BlockPos, ChunkPos};
-use plank_world::ContainerKind;
+use plank_world::{Chunk, ContainerKind};
 use sha2::{Digest, Sha256};
 
 use crate::world::BlockWorld;
@@ -32,7 +32,17 @@ pub fn hashed_seed(seed: i64) -> i64 {
 /// (`x >> 2`, `y >> 2`, `z >> 2` of a block), clamped to the chunk's sections like vanilla's
 /// `getNoiseBiome`; 0 in a chunk that is not loaded.
 pub fn noise_biome(world: &dyn BlockWorld, quart_x: i32, quart_y: i32, quart_z: i32) -> u32 {
-    let Some(chunk) = world.chunk_at(ChunkPos::new(quart_x >> 2, quart_z >> 2)) else {
+    noise_biome_in(&|pos| world.chunk_at(pos), quart_x, quart_y, quart_z)
+}
+
+/// [`noise_biome`] over any view of the loaded chunks.
+pub fn noise_biome_in(
+    chunk_at: &dyn Fn(ChunkPos) -> Option<&Chunk>,
+    quart_x: i32,
+    quart_y: i32,
+    quart_z: i32,
+) -> u32 {
+    let Some(chunk) = chunk_at(ChunkPos::new(quart_x >> 2, quart_z >> 2)) else {
         return 0;
     };
     let sections = chunk.sections();
@@ -397,8 +407,14 @@ impl<'a> ColumnZoom<'a> {
 /// the zoom picks with the level's hashed seed.
 pub fn biome_at(world: &dyn BlockWorld, pos: BlockPos) -> u32 {
     let seed = world.context_ref().environment.biome_zoom_seed;
+    biome_in(&|chunk| world.chunk_at(chunk), seed, pos)
+}
+
+/// [`biome_at`] over any view of the loaded chunks, for the hashed seed `seed`. Callers that
+/// need `Level.isLoaded` first ask for the chunk of `pos` themselves.
+pub fn biome_in(chunk_at: &dyn Fn(ChunkPos) -> Option<&Chunk>, seed: i64, pos: BlockPos) -> u32 {
     let (x, y, z) = zoomed_cell(seed, pos.x, pos.y, pos.z);
-    noise_biome(world, x, y, z)
+    noise_biome_in(chunk_at, x, y, z)
 }
 
 #[cfg(test)]
@@ -460,5 +476,32 @@ mod tests {
         world.put(BlockPos::new(8, 64, 8), 0);
         world.context().environment.biome_zoom_seed = hashed_seed(1);
         assert_eq!(biome_at(&world, BlockPos::new(8, 64, 8)), 7);
+    }
+
+    /// The location trigger once indexed a section's biome container with block coordinates
+    /// (`x`, `z` up to 15, the height in quarters), `((y << 2 | z) << 2) | x`: the wrong cell
+    /// for most positions, which is why the cell coordinates are shifted now.
+    #[test]
+    fn block_coordinates_are_not_cell_coordinates() {
+        let mut wrong = 0;
+        for x in 0..16usize {
+            for z in 0..16usize {
+                for y in 0..4usize {
+                    let old = (((y << 2) | z) << 2) | x;
+                    assert!(old < 64);
+                    if old != ContainerKind::Biomes.index(x >> 2, y, z >> 2) {
+                        wrong += 1;
+                    }
+                }
+            }
+        }
+        assert_eq!(wrong, 999);
+    }
+
+    #[test]
+    #[should_panic(expected = "out of range")]
+    #[cfg(debug_assertions)]
+    fn a_container_index_out_of_range_is_caught_in_debug() {
+        let _ = ContainerKind::Biomes.index(15, 0, 0);
     }
 }

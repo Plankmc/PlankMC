@@ -966,6 +966,7 @@ impl ServerState {
         let announce = self.game_rules().get_bool("show_advancement_messages");
         let world = TriggerWorld {
             chunks: &self.world.chunks,
+            zoom_seed: self.block_changes.context.environment.biome_zoom_seed,
         };
         if let Some(player) = self.players.get_mut(&connection) {
             trigger(player, Some(&world), announce, event);
@@ -1171,6 +1172,8 @@ pub enum TriggerEvent {
 pub struct TriggerWorld<'a> {
     /// The level's chunks.
     pub chunks: &'a super::chunks::ChunkManager,
+    /// The level's hashed biome seed (`BiomeManager.biomeZoomSeed`).
+    pub zoom_seed: i64,
 }
 
 impl TriggerWorld<'_> {
@@ -1181,16 +1184,15 @@ impl TriggerWorld<'_> {
         Some(chunk.block(x, pos.y, z))
     }
 
+    /// `Level.getBiome(pos)` for a loaded chunk (`LocationPredicate` asks `isLoaded` first):
+    /// the zoomed block biome, with the height clamped to the sections like the source.
     fn biome_at(&self, pos: BlockPos) -> Option<u32> {
-        let chunk = self.chunks.get(pos.chunk())?;
-        let x = usize::try_from(pos.x.rem_euclid(16)).ok()?;
-        let z = usize::try_from(pos.z.rem_euclid(16)).ok()?;
-        let relative = pos.y.checked_sub(chunk.min_y())?;
-        let section = usize::try_from(relative.div_euclid(16)).ok()?;
-        let local_y = usize::try_from(relative.rem_euclid(16) >> 2).ok()?;
-        let section = chunk.sections().get(section)?;
-        let index = plank_world::ContainerKind::Biomes.index(x, local_y, z);
-        Some(section.biomes().get(index))
+        self.chunks.get(pos.chunk())?;
+        Some(plank_game::environment::biome_zoom::biome_in(
+            &|chunk| self.chunks.get(chunk),
+            self.zoom_seed,
+            pos,
+        ))
     }
 }
 
