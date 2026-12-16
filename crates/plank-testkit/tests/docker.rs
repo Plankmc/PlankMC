@@ -20,6 +20,7 @@ mod differential;
 mod differential_animals;
 mod differential_block_entities;
 mod differential_blocks;
+mod differential_books;
 mod differential_bosses;
 mod differential_combat;
 mod differential_commands;

@@ -1233,7 +1233,7 @@ impl ServerState {
         let connection = request.connection;
         let enforces_secure_chat = self.enforces_secure_chat();
 
-        let mut player = Player::new(request, entity_id, spawn, now);
+        let mut player = Player::new(request, entity_id, spawn, now, self.tick_count);
         // M6 W1-A: the op level and the command tree for that level (D5).
         let op_level = self.op_level(id);
         let tree = self.commands.tree_packet(op_level);
