@@ -419,7 +419,7 @@ pub fn fall_on(
             crate::entity::push_up::turtle_egg_fall_on(world, state, pos, entity);
             base_fall(state, fall_distance)
         }
-        "minecraft:pointed_dripstone"
+        "minecraft:pointed_dripstone" | "minecraft:icicle"
             if get(state, "vertical_direction") == Some("up")
                 && get(state, "thickness") == Some("tip") =>
         {

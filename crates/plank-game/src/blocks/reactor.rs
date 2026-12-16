@@ -462,7 +462,7 @@ fn m9b_reactor_of_class(class: &str, name: &str) -> Reactor {
         | "WeatheringCopperBarsBlock"
         | "WeatheringLanternBlock"
         | "WeatheringLightningRodBlock" => R::Weathering,
-        "PointedDripstoneBlock" | "SulfurSpikeBlock" => R::Speleothem,
+        "PointedDripstoneBlock" | "SulfurSpikeBlock" | "IcicleBlock" => R::Speleothem,
         "CauldronBlock" => R::Cauldron(CauldronKind::Empty),
         "LayeredCauldronBlock" if name == "minecraft:powder_snow_cauldron" => {
             R::Cauldron(CauldronKind::PowderSnow)
@@ -660,6 +660,7 @@ mod tests {
             ("waxed_copper_block", R::None),
             ("pointed_dripstone", R::Speleothem),
             ("sulfur_spike", R::Speleothem),
+            ("icicle", R::Speleothem),
             ("cauldron", R::Cauldron(CauldronKind::Empty)),
             ("water_cauldron", R::Cauldron(CauldronKind::Water)),
             ("lava_cauldron", R::Cauldron(CauldronKind::Lava)),
