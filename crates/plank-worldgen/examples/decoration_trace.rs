@@ -233,13 +233,8 @@ fn main() {
                     .or_insert((0, 0xcbf2_9ce4_8422_2325));
                 total.0 += u64::from(*writes);
                 // The oracle mixes the hash as two Java ints, low half first.
-                let [a, b, c, d, e, f, g, h] = hash.to_le_bytes();
                 let writes = i32::try_from(*writes).unwrap_or(i32::MAX);
-                for value in [
-                    writes,
-                    i32::from_le_bytes([a, b, c, d]),
-                    i32::from_le_bytes([e, f, g, h]),
-                ] {
+                for value in [writes, half(*hash, 0), half(*hash, 32)] {
                     total.1 = mix(total.1, value);
                 }
             }
@@ -412,6 +407,12 @@ fn summary(generator: &NoiseChunkGenerator, seed: i64, arg: &str) {
         let _ = write!(line, " {name}={}", count.unwrap_or(&0));
     }
     println!("{line}");
+}
+
+/// The 32 bits of `hash` from bit `shift` on, as a Java `int`.
+fn half(hash: i64, shift: u32) -> i32 {
+    let bits = (hash.cast_unsigned() >> shift) & u64::from(u32::MAX);
+    u32::try_from(bits).unwrap_or(0).cast_signed()
 }
 
 /// Every layer's states, run-length coded (`XB y state*count ...`), Z then X.

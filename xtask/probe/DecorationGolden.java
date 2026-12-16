@@ -471,6 +471,54 @@ public final class DecorationGolden {
         }
     }
 
+    /**
+     * ore:<feature>:<fill>:<seed>:<holes>: one ore at (-1, 0, -1) in a filled region, the twin of
+     * run_ore in crates/plank-worldgen/tests/feature.rs. With holes=1 every block with
+     * (x + 2y + 3z) mod 13 = 0 is air, so some of the rock touches air and some does not.
+     */
+    void oreCase(String arg) {
+        String[] parts = arg.split(":");
+        holders.clear();
+        BlockState fill = BuiltInRegistries.BLOCK.getValue(net.minecraft.resources.Identifier.withDefaultNamespace(parts[2])).defaultBlockState();
+        BlockState air = net.minecraft.world.level.block.Blocks.AIR.defaultBlockState();
+        boolean holes = parts[4].equals("1");
+        for (int cz = -2; cz <= 1; cz++) {
+            for (int cx = -2; cx <= 1; cx++) {
+                ProtoChunk chunk = holder(cx, cz).chunk;
+                for (int y = chunk.getMinY(); y <= chunk.getMaxY(); y++) {
+                    var section = chunk.getSection(chunk.getSectionIndex(y));
+                    for (int z = 0; z < 16; z++) {
+                        for (int x = 0; x < 16; x++) {
+                            boolean hole = holes && Math.floorMod(cx * 16 + x + 2 * y + 3 * (cz * 16 + z), 13) == 0;
+                            section.setBlockState(x, y & 15, z, hole ? air : fill, false);
+                        }
+                    }
+                }
+                chunk.setPersistedStatus(ChunkStatus.TERRAIN);
+            }
+        }
+        WorldGenRegion region = new WorldGenRegion(level, cache(-1, -1), step(ChunkStatus.FEATURES), holder(-1, -1).chunk);
+        var feature = level.registryAccess().lookupOrThrow(net.minecraft.core.registries.Registries.FEATURE)
+            .getValue(net.minecraft.resources.Identifier.withDefaultNamespace(parts[1]));
+        var random = new net.minecraft.world.level.levelgen.LegacyRandomSource(Long.parseLong(parts[3]));
+        boolean placed = feature.place(region, generator, random, new BlockPos(-1, 0, -1));
+        long tail = random.nextLong();
+        long hash = 0xcbf29ce484222325L;
+        int changed = 0;
+        BlockPos.MutableBlockPos at = new BlockPos.MutableBlockPos();
+        for (int y = -16; y <= 16; y++) {
+            for (int z = -17; z <= 15; z++) {
+                for (int x = -17; x <= 15; x++) {
+                    BlockState state = holder(x >> 4, z >> 4).chunk.getBlockState(at.set(x, y, z));
+                    if (state != fill && !state.isAir()) changed++;
+                    hash = mix(hash, Block.BLOCK_STATE_REGISTRY.getId(state));
+                }
+            }
+        }
+        out.println("XO " + arg + " " + placed + " " + tail + " " + changed + " " + hash);
+        holders.clear();
+    }
+
     void runCase(int index, int cx, int cz) {
         holders.clear();
         if (structures) structuresPrepare(cx, cz, 3);
@@ -649,6 +697,15 @@ public final class DecorationGolden {
         int index = 0;
         for (String arg : args) {
             int[] pos;
+            if (arg.startsWith("ore:")) {
+                try {
+                    golden.oreCase(arg);
+                } catch (Throwable error) {
+                    out.println("FAIL " + arg + " " + error);
+                    error.printStackTrace(out);
+                }
+                continue;
+            }
             if (arg.startsWith("biome:")) {
                 // biome:<path>:<y>: the chunk of the closest such biome, as /locate searches.
                 String[] wanted = arg.split(":");
