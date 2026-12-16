@@ -29,6 +29,7 @@
 //! The live state keeps the disc as an [`ItemSlot`]: a `RecordItem` Plank cannot decode stays
 //! as it was saved and counts as no disc.
 
+use std::collections::HashMap;
 use std::sync::OnceLock;
 
 use plank_items::components::{ComponentType, ComponentValue};
@@ -88,15 +89,35 @@ impl Song {
     }
 }
 
-/// The song of registry id `id` (the network id, as `jukebox_playable` holds it).
+/// The song of canonical registry id `id` (the network id, as `jukebox_playable` holds it):
+/// the id names the song in the canonical registry, and the running version's data gives its
+/// properties.
 pub fn song(id: u32) -> Option<Song> {
-    static SONGS: OnceLock<Vec<Option<Song>>> = OnceLock::new();
-    SONGS
-        .get_or_init(|| {
-            plank_data::registry::registry_data(SONG_REGISTRY)
-                .unwrap_or_default()
-                .iter()
-                .map(|(_, json)| {
+    let version = plank_data::game_data::current();
+    let canonical = plank_data::translation::canonical_version();
+    let name = plank_data::registry::synced_registry_for(canonical, SONG_REGISTRY)?.entry(id)?;
+    songs(version).get(name).copied().flatten()
+}
+
+/// `version`'s songs by name, from its registry data (built once per version).
+fn songs(version: plank_data::GameVersion) -> &'static HashMap<String, Option<Song>> {
+    static SONGS: [OnceLock<HashMap<String, Option<Song>>>; 2] = [OnceLock::new(), OnceLock::new()];
+    let slot = match version {
+        plank_data::GameVersion::V26_3 => &SONGS[0],
+        plank_data::GameVersion::V26_4 => &SONGS[1],
+    };
+    slot.get_or_init(|| {
+        let names = plank_data::registry::synced_registry_for(version, SONG_REGISTRY)
+            .map_or_default(|registry| registry.entries);
+        let data = plank_data::registry::registry_data_tables(version)
+            .iter()
+            .find(|(registry, _)| *registry == SONG_REGISTRY)
+            .map_or_default(|(_, data)| *data);
+        names
+            .iter()
+            .zip(data)
+            .map(|(name, (_, json))| {
+                let parsed = (|| {
                     let value: serde_json::Value = serde_json::from_str(json).ok()?;
                     #[allow(clippy::cast_possible_truncation, reason = "the codec reads a float")]
                     let length_in_seconds = value.get("length_in_seconds")?.as_f64()? as f32;
@@ -106,12 +127,11 @@ pub fn song(id: u32) -> Option<Song> {
                         length_in_seconds,
                         comparator_output,
                     })
-                })
-                .collect()
-        })
-        .get(usize::try_from(id).ok()?)
-        .copied()
-        .flatten()
+                })();
+                ((*name).to_owned(), parsed)
+            })
+            .collect()
+    })
 }
 
 /// `JukeboxSong.fromStack`: the song id of `stack`'s `jukebox_playable` component.
@@ -1069,5 +1089,39 @@ mod tests {
         assert!(written.contains_key(RECORD_ITEM));
         JukeboxLive::default().encode(&mut written);
         assert!(!written.contains_key(RECORD_ITEM));
+    }
+
+    /// Every song reads its own version's length and comparator output, in one process: the
+    /// cache is per version, and the canonical id resolves by name.
+    #[test]
+    fn every_song_reads_its_own_version() {
+        use plank_data::GameVersion;
+
+        let canonical = plank_data::translation::canonical_version();
+        let canonical_registry =
+            plank_data::registry::synced_registry_for(canonical, SONG_REGISTRY).unwrap();
+        for version in [GameVersion::V26_3, GameVersion::V26_4] {
+            let names = plank_data::registry::synced_registry_for(version, SONG_REGISTRY)
+                .unwrap()
+                .entries;
+            let data = plank_data::registry::registry_data_tables(version)
+                .iter()
+                .find(|(registry, _)| *registry == SONG_REGISTRY)
+                .map(|(_, data)| *data)
+                .unwrap();
+            assert_eq!(names.len(), data.len());
+            for (name, (_, json)) in names.iter().zip(data) {
+                let value: serde_json::Value = serde_json::from_str(json).unwrap();
+                #[allow(clippy::cast_possible_truncation, reason = "the codec reads a float")]
+                let length_in_seconds = value["length_in_seconds"].as_f64().unwrap() as f32;
+                let comparator_output =
+                    i32::try_from(value["comparator_output"].as_i64().unwrap()).unwrap();
+                let id = canonical_registry.id_of(name).unwrap();
+                let got = plank_data::game_data::with_version(version, || song(id))
+                    .unwrap_or_else(|| panic!("{version} has no song {name}"));
+                assert_eq!(got.length_in_seconds, length_in_seconds, "{version} {name}");
+                assert_eq!(got.comparator_output, comparator_output, "{version} {name}");
+            }
+        }
     }
 }
