@@ -1219,6 +1219,25 @@ mod m9b {
             place(&mut world, &who, "brown_mushroom", top(p(12, -1, 0)));
             assert_eq!(world.state(p(12, 0, 0)), s("brown_mushroom"));
         });
+        // 26.4: survival is only the CENTER support, so full light does not refuse it and a
+        // fence post or a wall top holds one (neither is a solid render block).
+        let mut world = MemoryWorld::new();
+        for soil in ["stone", "oak_fence", "cobblestone_wall"] {
+            world.put(p(20, -1, 0), s(soil));
+            assert!(
+                !families::can_survive(&world, s("brown_mushroom"), p(20, 0, 0)),
+                "26.3, {soil}"
+            );
+        }
+        plank_data::game_data::with_version(plank_data::GameVersion::V26_4, || {
+            for soil in ["stone", "oak_fence", "cobblestone_wall"] {
+                world.put(p(20, -1, 0), s(soil));
+                assert!(
+                    families::can_survive(&world, s("brown_mushroom"), p(20, 0, 0)),
+                    "26.4, {soil}"
+                );
+            }
+        });
     }
 
     #[test]
