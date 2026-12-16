@@ -35,8 +35,8 @@ about entries that 26.3 does not have are counted apart. Files go to `target/pac
 nested type was read; 0 is a gap of the check) and `server.log`.
 
 What it does not prove: packets that no session or corpus case sends (`never` in its output), ids
-that Plank does not name in the corpus (for example the data of `level_event`), and when a server
-sends a packet. [`v26_4/PacketOracle.java`](v26_4/PacketOracle.java) is the program behind it; for
+that Plank does not name in the corpus (songs and block states in `level_event` are named), and
+when a server sends a packet. [`v26_4/PacketOracle.java`](v26_4/PacketOracle.java) is the program behind it; for
 26.3 its parts marked `26.4 only` are left out.
 
 The other direction: the official codec writes every serverbound packet with every enum value,

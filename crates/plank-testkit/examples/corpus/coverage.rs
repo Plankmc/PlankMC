@@ -43,9 +43,7 @@ use uuid::Uuid;
 use super::{Corpus, bar, id};
 
 pub fn run(corpus: &mut Corpus, dir: &std::path::Path) -> Result<()> {
-    if corpus.is_26_4() {
-        status(dir)?;
-    }
+    status(dir, corpus.adapter.session())?;
     configuration_packets(corpus)?;
     spawning(corpus)?;
     players(corpus)?;
@@ -58,12 +56,12 @@ pub fn run(corpus: &mut Corpus, dir: &std::path::Path) -> Result<()> {
 }
 
 /// The status packets, which the packet tap does not record: the file uses state byte 3, read
-/// only by the 26.4 oracle.
-fn status(dir: &std::path::Path) -> Result<()> {
+/// only by `cargo xtask packet-check`.
+fn status(dir: &std::path::Path, version: plank_data::GameVersion) -> Result<()> {
     let status =
         |sample: Vec<(String, Uuid)>, favicon: Option<String>, secure: bool| ServerStatus {
-            version_name: "26.4".to_owned(),
-            protocol: plank_data::GameVersion::V26_4.protocol(),
+            version_name: version.name().to_owned(),
+            protocol: version.protocol(),
             max_players: 20,
             online_players: 1,
             sample,
@@ -100,6 +98,15 @@ fn status(dir: &std::path::Path) -> Result<()> {
 fn configuration_packets(corpus: &mut Corpus) -> Result<()> {
     corpus.push_in(State::Configuration, &configuration::FinishConfiguration)?;
     Ok(())
+}
+
+fn level_event(corpus: &mut Corpus, event: i32, data: i32) -> Result<()> {
+    corpus.push(&LevelEvent {
+        event,
+        pos: BlockPos::new(1, 2, 3),
+        data,
+        global: false,
+    })
 }
 
 fn spawn_info(level: &str, mode: i32) -> SpawnInfo {
@@ -443,12 +450,7 @@ fn small(corpus: &mut Corpus) -> Result<()> {
         })?;
     }
     for (event, data) in [(1000, 0), (2001, 1), (3021, 7)] {
-        corpus.push(&LevelEvent {
-            event,
-            pos: BlockPos::new(1, 2, 3),
-            data,
-            global: false,
-        })?;
+        level_event(corpus, event, data)?;
     }
     Ok(())
 }
@@ -571,6 +573,15 @@ fn registries(corpus: &mut Corpus) -> Result<()> {
             state: VarInt(i32::from(state)),
         })?;
         corpus.meant(&format!("Block{{{name}}}"));
+        // The level events whose data is a block state: destroyed (2001, 2014) and brushed (3008).
+        for event in [2001, 2014, 3008] {
+            level_event(corpus, event, i32::from(state))?;
+            corpus.meant(&format!("Block{{{name}}}"));
+        }
+    }
+    for (index, name) in (0i32..).zip(Corpus::synced("minecraft:jukebox_song")?) {
+        level_event(corpus, 1010, index)?;
+        corpus.meant(&format!("Song{{{name}}}"));
     }
     for (index, stat_type) in (0i32..).zip(Corpus::builtin("minecraft:stat_type")?) {
         let values = match *stat_type {

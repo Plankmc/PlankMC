@@ -262,8 +262,12 @@ public final class PacketOracle {
     return withStatic(loaded);
   }
 
+  /** The songs of the session, in the order of their network ids. */
+  static Registry<?> songs;
+
   static void rememberNames(final RegistryAccess access) {
     NAMES.clear();
+    songs = access.lookupOrThrow(Registries.JUKEBOX_SONG);
     access
         .registries()
         .forEach(
@@ -540,7 +544,7 @@ public final class PacketOracle {
       return;
     }
     if (stat.count <= VALUES_PER_PACKET || !expected.isEmpty()) {
-      printed = print(packet);
+      printed = print(packet) + levelEventData(packet);
     }
     if (stat.count <= VALUES_PER_PACKET) {
       values.println(where(file, index, frame, id) + " " + shorten(printed, 3000));
@@ -1563,6 +1567,22 @@ public final class PacketOracle {
     byte[] bytes = new byte[buf.readableBytes()];
     buf.getBytes(buf.readerIndex(), bytes);
     return bytes;
+  }
+
+  /** What the number in a level event stands for, when it is an id: a song or a block state. */
+  static String levelEventData(final Object packet) {
+    if (!(packet instanceof net.minecraft.network.protocol.game.ClientboundLevelEventPacket event)) {
+      return "";
+    }
+    return switch (event.getType()) {
+      case 1010 -> {
+        Object song = songs.byId(event.getData());
+        yield " Song{" + (song == null ? "none" : NAMES.get(song)) + "}";
+      }
+      case 2001, 2014, 3008 ->
+          " " + net.minecraft.world.level.block.Block.stateById(event.getData());
+      default -> "";
+    };
   }
 
   /** A payload of a channel the client does not know: it skips the contents, so nothing is left to compare. */

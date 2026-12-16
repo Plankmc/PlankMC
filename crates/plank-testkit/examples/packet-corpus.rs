@@ -236,6 +236,10 @@ mod corpus {
                 threshold: VarInt(256),
             };
             corpus.push_raw(State::Login, &encode_packet(&compression)?)?;
+            let disconnect = login::LoginDisconnect {
+                reason: plank_protocol::text::JsonText(TextComponent::text("closed")),
+            };
+            corpus.push_raw(State::Login, &encode_packet(&disconnect)?)?;
         }
         corpus.push_in(
             State::Login,
