@@ -311,6 +311,23 @@ pub(crate) async fn handle(
         intention.host.0.len()
     );
 
+    // Vanilla checks the handshake's connection id before it looks at the intent
+    // (`ServerHandshakePacketListenerImpl.handleIntention`, `DedicatedServer.acceptsConnection`).
+    if !connection_allowed(&intention.host.0, &shared.settings.allowed_connection_ids) {
+        return match intention.intent {
+            Intent::Login | Intent::Transfer => {
+                // A login disconnect needs the login state's packet table.
+                conn.set_state(State::Login);
+                conn.state = State::Login;
+                let reason =
+                    TextComponent::translatable("multiplayer.disconnect.rejected", Vec::new());
+                login_disconnect(&mut conn, reason).await
+            }
+            // No disconnect packet exists in the handshake state: vanilla just closes.
+            Intent::Status => Ok(()),
+        };
+    }
+
     match intention.intent {
         Intent::Status => {
             conn.set_state(State::Status);
@@ -657,18 +674,6 @@ async fn login_phase_26_4(
         address,
         profile: attempt_profile,
     };
-    let profile = match shared.ports.login.login(attempt) {
-        LoginDecision::Accept(profile) => profile,
-        LoginDecision::Reject(reason) => {
-            info!(
-                "Disconnecting {} ({address}): {}",
-                profile.name,
-                reason.to_plain_string()
-            );
-            return login_disconnect(conn, reason).await;
-        }
-    };
-    info!("UUID of player {} is {}", profile.name, profile.id);
 
     if let Some(keys) = &keys {
         send_login_named(
@@ -695,6 +700,22 @@ async fn login_phase_26_4(
         }
         conn.enable_session_cipher(keys);
     }
+
+    // 26.4 checks the admin lists and the player cap after the client confirmed the
+    // connection options (`ServerLoginPacketListenerImpl.State.VERIFYING`, checked in its
+    // tick), in online mode and offline mode alike.
+    let profile = match shared.ports.login.login(attempt) {
+        LoginDecision::Accept(profile) => profile,
+        LoginDecision::Reject(reason) => {
+            info!(
+                "Disconnecting {} ({address}): {}",
+                profile.name,
+                reason.to_plain_string()
+            );
+            return login_disconnect(conn, reason).await;
+        }
+    };
+    info!("UUID of player {} is {}", profile.name, profile.id);
 
     let threshold = shared.settings.compression_threshold;
     let options = if threshold.is_some() {

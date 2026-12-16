@@ -1799,6 +1799,10 @@ mod tests {
             panic!("expected apply_options");
         };
         assert_eq!(apply.options, v26_4::Options(v26_4::Options::ENCRYPTION.0));
+        assert!(
+            login.attempts().is_empty(),
+            "26.4 checks the admin lists only after options_applied"
+        );
         // The acknowledgement goes out in the clear, then the cipher is installed.
         client
             .send_v26_4(&v26_4::Serverbound::OptionsApplied(v26_4::OptionsApplied))
