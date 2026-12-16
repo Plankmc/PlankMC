@@ -1137,6 +1137,50 @@ fn canonical_value(tag: &plank_nbt::Tag) -> String {
     }
 }
 
+/// `root` without the top-level keys of `allowed` (each with a reason).
+fn without_keys(mut root: Compound, allowed: &[(&str, &str)]) -> Compound {
+    for (key, _) in allowed {
+        root.remove(key);
+    }
+    root
+}
+
+/// Lists the paths where two NBT tags differ, with short values, so a comparison reports the
+/// exact difference instead of two whole records.
+fn nbt_differences(
+    left: &plank_nbt::Tag,
+    right: &plank_nbt::Tag,
+    path: &str,
+    out: &mut Vec<String>,
+) {
+    use plank_nbt::Tag;
+    match (left, right) {
+        (Tag::Compound(left), Tag::Compound(right)) => {
+            for (key, value) in left.iter() {
+                match right.get(key) {
+                    Some(other) => nbt_differences(value, other, &format!("{path}.{key}"), out),
+                    None => out.push(format!("{path}.{key}: only on the left")),
+                }
+            }
+            for (key, _) in right.iter() {
+                if !left.contains_key(key) {
+                    out.push(format!("{path}.{key}: only on the right"));
+                }
+            }
+        }
+        (Tag::List(left), Tag::List(right)) => {
+            if left.len() != right.len() {
+                out.push(format!("{path}: list {} vs {}", left.len(), right.len()));
+            }
+            for (index, (value, other)) in left.iter().zip(right).enumerate() {
+                nbt_differences(value, other, &format!("{path}[{index}]"), out);
+            }
+        }
+        _ if left != right => out.push(format!("{path}: {left:?} vs {right:?}")),
+        _ => {}
+    }
+}
+
 /// One record's canonical form: its own top-level keys minus `allowed` (each with a reason),
 /// every nested value exact.
 fn canonical_record(tag: &plank_nbt::Tag, allowed: &[(&str, &str)]) -> String {
@@ -1372,7 +1416,7 @@ struct DecodedChunk {
     /// The root `DataVersion`.
     data_version: Option<i32>,
     /// The whole chunk record (top-level keys minus the allowed ones).
-    record: String,
+    record: Compound,
     /// Every non-air block state by `section_y << 12 | index`.
     blocks: BTreeMap<i64, String>,
     /// Canonical block-entity NBT.
@@ -1457,10 +1501,7 @@ fn decode_world(
                 has_region: true,
                 status: stored_status(&root),
                 data_version: root.int("DataVersion"),
-                record: canonical_record(
-                    &plank_nbt::Tag::Compound(normalized_record(&root, allowed)),
-                    allowed.chunk,
-                ),
+                record: without_keys(normalized_record(&root, allowed), allowed.chunk),
                 ..DecodedChunk::default()
             };
             if let Some(sections) = root.list("sections") {
@@ -1717,9 +1758,17 @@ fn compare_worlds(name: &str, before: &Path, after: &Path, allowed: &AllowedDiff
                 );
             }
             if allowed.records && chunk.data_version == Some(5136) && both_full {
-                assert_eq!(
-                    chunk.record, other.record,
-                    "{name} ({dimension}): chunk record of {pos:?}"
+                let mut differences = Vec::new();
+                nbt_differences(
+                    &plank_nbt::Tag::Compound(chunk.record.clone()),
+                    &plank_nbt::Tag::Compound(other.record.clone()),
+                    "chunk",
+                    &mut differences,
+                );
+                assert!(
+                    differences.is_empty(),
+                    "{name} ({dimension}): chunk record of {pos:?} differs:\n{}",
+                    differences.join("\n")
                 );
                 records_compared += 1;
             } else if allowed.records {
