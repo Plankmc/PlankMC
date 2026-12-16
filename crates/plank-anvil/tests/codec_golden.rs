@@ -1987,3 +1987,63 @@ fn version_26_4_gate_and_status_key() {
         });
     });
 }
+
+#[test]
+fn a_retrogen_chunk_is_never_loaded_as_content() {
+    use plank_data::GameVersion;
+    use plank_data::game_data::with_version;
+
+    with_version(GameVersion::V26_4, || {
+        for status in [
+            "minecraft:empty",
+            "minecraft:structure_starts",
+            "minecraft:noise_biomes",
+            "minecraft:terrain",
+        ] {
+            let mut root = flat_root_26_4();
+            root.insert("status", status);
+            root.insert(
+                "retrogen",
+                Compound::new().with("target_status", "minecraft:full"),
+            );
+            assert_eq!(
+                decode_flat(root),
+                ChunkLoadResult::PendingUpgrade,
+                "{status}"
+            );
+        }
+        // The record is there but unreadable: still protected.
+        let mut root = flat_root_26_4();
+        root.insert("status", "minecraft:terrain");
+        root.insert("retrogen", 7i32);
+        assert_eq!(decode_flat(root), ChunkLoadResult::PendingUpgrade);
+        // A complete chunk is read: a leftover record on a FULL chunk is not pending work.
+        let mut root = flat_root_26_4();
+        root.insert("retrogen", Compound::new());
+        loaded(decode_flat(root));
+    });
+}
+
+#[test]
+fn a_4096_entry_biome_container_is_a_pending_upgrade() {
+    use plank_data::GameVersion;
+    use plank_data::game_data::with_version;
+
+    with_version(GameVersion::V26_4, || {
+        let mut root = flat_root_26_4();
+        section_with_y_mut(&mut root, -4).insert(
+            "biomes",
+            Compound::new()
+                .with(
+                    "palette",
+                    Tag::List(vec![
+                        Tag::from("minecraft:plains"),
+                        Tag::from("minecraft:desert"),
+                    ]),
+                )
+                // 4096 entries at 2 bits: one per block, as 26.4's `biomes` stores them.
+                .with("data", Tag::LongArray(vec![0i64; 256])),
+        );
+        assert_eq!(decode_flat(root), ChunkLoadResult::PendingUpgrade);
+    });
+}

@@ -117,7 +117,20 @@ pub(super) fn decode(
 
     // Vanilla goes on from the stored blocks of such a chunk (the fixer sets an upgraded 1.17
     // chunk back to `empty`); Plank cannot, and generating it anew would lose what was built.
-    if !full && root.contains_key(BELOW_ZERO_RETROGEN) {
+    // The 26.4 record `retrogen` is the same pending upgrade, readable or not.
+    if !full && (root.contains_key(BELOW_ZERO_RETROGEN) || root.contains_key("retrogen")) {
+        if root.contains_key("retrogen") {
+            static LOGGED: std::sync::atomic::AtomicBool =
+                std::sync::atomic::AtomicBool::new(false);
+            if !LOGGED.swap(true, std::sync::atomic::Ordering::Relaxed) {
+                error!(
+                    file = %ctx.source.display(),
+                    "A chunk of this world waits for the 26.4 retrogen step. Its stored blocks \
+                     would be replaced by a new generation, so it is kept on disk untouched \
+                     (with its POI and entity records) and not loaded."
+                );
+            }
+        }
         return ChunkLoadResult::PendingUpgrade;
     }
 
@@ -163,6 +176,9 @@ pub(super) fn decode(
             chunk.mark_saved();
             ChunkLoadResult::Loaded(Box::new(chunk))
         }
+        // A 26.4 biome container Plank cannot read yet is a pending upgrade, not damage:
+        // the chunk is valid 26.4 data and must never be written over.
+        Err(reason) if reason == sections::PENDING_BIOMES => ChunkLoadResult::PendingUpgrade,
         Err(reason) => ChunkLoadResult::Corrupt { reason },
     }
 }

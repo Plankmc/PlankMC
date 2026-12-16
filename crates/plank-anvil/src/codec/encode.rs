@@ -11,19 +11,14 @@ use crate::gate;
 use plank_nbt::{Compound, Tag};
 use plank_world::{Chunk, LightOrigin};
 
-<<<<<<< HEAD
 /// Carried keys written right after the status, where vanilla writes them (R20 item 3).
 /// 26.4 renamed `below_zero_retrogen` to `retrogen`.
 fn early_carried_keys(version: plank_data::GameVersion) -> &'static [&'static str] {
     match version {
-        plank_data::GameVersion::V26_3 => &["blending_data", "below_zero_retrogen", "UpgradeData"],
+        plank_data::GameVersion::V26_3 => &["blending_data", BELOW_ZERO_RETROGEN, "UpgradeData"],
         plank_data::GameVersion::V26_4 => &["blending_data", "retrogen", "UpgradeData"],
     }
 }
-=======
-/// Carried keys written right after `Status`, where vanilla writes them (R20 item 3).
-const EARLY_CARRIED_KEYS: [&str; 3] = ["blending_data", BELOW_ZERO_RETROGEN, "UpgradeData"];
->>>>>>> feat/foundation
 
 /// See [`super::encode_chunk`].
 ///

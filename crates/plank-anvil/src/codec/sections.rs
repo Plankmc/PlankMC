@@ -15,6 +15,9 @@ use super::light::{BLOCK_LIGHT, BLOCK_STATE, LightReader, SKY_LIGHT, SKY_STATE};
 use super::parse_identifier;
 use crate::error::EncodeError;
 
+/// The sentinel error of a biome container whose length Plank cannot read yet.
+pub(super) const PENDING_BIOMES: &str = "a 26.4 biome container (4096 entries) is not readable yet";
+
 /// The root key of the section list.
 pub(super) const SECTIONS: &str = "sections";
 /// A section's Y (Byte).
@@ -217,9 +220,30 @@ fn read_container(
             problems.join("; ")
         );
     }
-    let data = container
+    let data: Option<Vec<u64>> = container
         .long_array(DATA)
         .map(|longs| longs.iter().map(|v| v.cast_unsigned()).collect());
+    // 26.4 stores 4096 biome entries per section (one per block); Plank's container has 64
+    // (4x4x4). A data array of another entry count is not read as 64: the chunk is corrupt
+    // and is never written over.
+    if kind == ContainerKind::Biomes
+        && let Some(longs) = &data
+    {
+        let bits = if palette.len() <= 1 {
+            1
+        } else {
+            usize::try_from((palette.len() - 1).ilog2() + 1)
+                .unwrap_or(1)
+                .max(1)
+        };
+        let per_long = 64 / bits;
+        let expected = 64usize.div_ceil(per_long);
+        if longs.len() != expected {
+            // Not corrupt: it is a 26.4 container (4096 entries) Plank cannot read yet. The
+            // caller turns this into `PendingUpgrade`, which is never written.
+            return Err(PENDING_BIOMES.to_owned());
+        }
+    }
     PalettedContainer::from_disk(kind, palette, data)
         .map(|decoded| (decoded, !problems.is_empty()))
         .map_err(|e| format!("section {y}: {label}: {e}"))

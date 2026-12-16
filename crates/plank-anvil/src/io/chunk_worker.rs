@@ -1495,8 +1495,9 @@ fn encode_record(
 }
 
 /// Why a [`ChunkLoadResult::PendingUpgrade`] chunk is not used.
-const PENDING_UPGRADE: &str =
-    "waits for the below-zero retrogen of its upgrade from 1.17, which Plank does not run";
+const PENDING_UPGRADE: &str = "waits for an upgrade step Plank does not run (the below-zero \
+                                retrogen of a 1.17 world, the 26.4 biome step, or a 26.4 biome \
+                                container Plank cannot read yet)";
 
 /// Logs a load that found unusable data (the codec does not log, amendment 11).
 fn log_unusable(key: ChunkKey, path: &Path, result: &ChunkLoadResult) {
@@ -1513,7 +1514,8 @@ fn log_unusable(key: ChunkKey, path: &Path, result: &ChunkLoadResult) {
         ChunkLoadResult::PendingUpgrade => error!(
             "Chunk [{}, {}] in {} {PENDING_UPGRADE}; the chunk, its POI data and its entities \
              are kept on disk untouched, and generated terrain that is not saved is shown \
-             instead. Load the chunk once with vanilla or Paper 26.3 to finish the upgrade",
+             instead. Load the chunk once with the vanilla or Paper version that wrote it to \
+             finish the upgrade",
             key.pos.x,
             key.pos.z,
             path.display()
