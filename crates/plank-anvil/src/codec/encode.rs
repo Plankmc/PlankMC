@@ -7,12 +7,14 @@ use super::block_entities::{self, BLOCK_ENTITIES};
 use super::heightmaps::{self, HEIGHTMAPS};
 use super::light::{IS_LIGHT_ON, LIGHT_VERSION, STARLIGHT_LIGHT_VERSION};
 use super::sections::{self, SECTIONS};
-use super::{BELOW_ZERO_RETROGEN, CodecContext, FULL_STATUS, LIGHT_STATUS, OWNED_ROOT_KEYS};
+use super::{
+    BELOW_ZERO_RETROGEN, CodecContext, FULL_STATUS, LIGHT_STATUS, OWNED_ROOT_KEYS, UPGRADE_DATA,
+};
 use crate::error::EncodeError;
 use crate::gate::DATA_VERSION;
 
 /// Carried keys written right after `Status`, where vanilla writes them (R20 item 3).
-const EARLY_CARRIED_KEYS: [&str; 3] = ["blending_data", BELOW_ZERO_RETROGEN, "UpgradeData"];
+const EARLY_CARRIED_KEYS: [&str; 3] = ["blending_data", BELOW_ZERO_RETROGEN, UPGRADE_DATA];
 
 /// See [`super::encode_chunk`].
 ///

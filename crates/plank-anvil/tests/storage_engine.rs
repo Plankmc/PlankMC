@@ -1313,10 +1313,10 @@ fn built() -> u16 {
     plank_data::blocks::default_state("minecraft:diamond_block").unwrap()
 }
 
-/// A chunk as the upgrade of a 1.17 world leaves it: the blocks a player built (a diamond
-/// block and a chest holding three diamonds), an unfinished `status` and `record` under
-/// `below_zero_retrogen`.
-fn upgraded_chunk(key: ChunkKey, status: &str, record: Tag) -> Compound {
+/// A chunk as the upgrade of an old world leaves it: the blocks a player built (a diamond
+/// block and a chest holding three diamonds), an unfinished `status` and `record` under the
+/// key `name`.
+fn upgraded_chunk(key: ChunkKey, status: &str, name: &str, record: Tag) -> Compound {
     let mut content = chunk(key, built());
     let y = content.min_y();
     let chest = plank_data::blocks::default_state("minecraft:chest").unwrap();
@@ -1342,7 +1342,7 @@ fn upgraded_chunk(key: ChunkKey, status: &str, record: Tag) -> Compound {
         )]),
     );
     root.insert("Status", status);
-    root.insert("below_zero_retrogen", record);
+    root.insert(name, record);
     root
 }
 
@@ -1392,20 +1392,102 @@ fn retrogen_record() -> Tag {
 /// whatever the game asks it to save.
 #[test]
 fn a_chunk_waiting_for_its_below_zero_retrogen_is_never_written() {
-    let cases = [
-        (key(2, 2), "minecraft:empty", retrogen_record()),
-        (key(3, 2), "minecraft:features", retrogen_record()),
-        // A record that is there but unreadable protects the chunk too.
-        (key(4, 2), "minecraft:empty", Tag::Compound(Compound::new())),
-        (key(5, 2), "minecraft:empty", Tag::Int(7)),
-    ];
+    stays_untouched(
+        "below_zero_retrogen",
+        &[
+            (key(2, 2), "minecraft:empty", retrogen_record()),
+            (key(3, 2), "minecraft:features", retrogen_record()),
+            // A record that is there but unreadable protects the chunk too.
+            (key(4, 2), "minecraft:empty", Tag::Compound(Compound::new())),
+            (key(5, 2), "minecraft:empty", Tag::Int(7)),
+        ],
+    );
+}
+
+/// A chunk from before 1.13 whose light was not finished comes out of the upgrade as an
+/// unfinished chunk over the blocks players built. In the nether and the end it has no
+/// retrogen, only its `UpgradeData`, which no newly generated chunk has.
+#[test]
+fn an_unfinished_chunk_with_upgrade_data_is_never_written() {
+    let record = || {
+        Tag::Compound(
+            Compound::new()
+                .with("Sides", 0i8)
+                .with("Indices", Compound::new()),
+        )
+    };
+    stays_untouched(
+        "UpgradeData",
+        &[
+            (key(2, 2), "minecraft:terrain", record()),
+            (key(3, 2), "minecraft:features", record()),
+            (key(4, 2), "minecraft:initialize_light", record()),
+            (key(5, 2), "minecraft:terrain", Tag::Int(7)),
+            (
+                key(6, 2),
+                "minecraft:features",
+                Tag::Compound(Compound::new()),
+            ),
+        ],
+    );
+}
+
+/// A corrupt chunk keeps its POI record: the points of the terrain shown in its place must not
+/// replace those of the chunk, which may be readable again later.
+#[test]
+fn the_poi_record_of_a_corrupt_chunk_is_never_written() {
+    let a = key(2, 2);
+    let engine = Engine::with(1, |region| {
+        let poi = region.parent().unwrap().join("poi");
+        fs::create_dir_all(region).unwrap();
+        fs::create_dir_all(&poi).unwrap();
+        plant(
+            region,
+            a.pos,
+            &stored_root(a.pos, 5023, "minecraft:no_such_status"),
+        );
+        plant(&poi, a.pos, &upgraded_poi(a));
+    });
+    let poi = engine.region_dir().parent().unwrap().join("poi");
+    let before = snapshot(&poi);
+    assert!(matches!(engine.load(a), ChunkLoadResult::Corrupt { .. }));
+    change_poi(&engine, a);
+    engine.flush(1);
+    engine.storage.shutdown();
+    assert!(snapshot(&poi) == before, "the POI file is unchanged");
+}
+
+/// Asks storage to invalidate and to replace the POI section of [`upgraded_poi`].
+fn change_poi(engine: &Engine, key: ChunkKey) {
+    engine.storage.invalidate_poi(
+        key,
+        PoiInvalidation {
+            changed: vec![BlockPos::new(key.pos.x * 16 + 2, -64, key.pos.z * 16)],
+        },
+    );
+    engine.storage.save_poi(
+        key,
+        PoiSave {
+            sections: vec![PoiSectionSave {
+                y: -4,
+                valid: true,
+                records: Vec::new(),
+            }],
+        },
+    );
+}
+
+/// Plants each case (its status and its record under the root key `name`) with a POI and an
+/// entity record, has the game's answer to the load and every other save stored, and checks
+/// that the three files are unchanged.
+fn stays_untouched(name: &str, cases: &[(ChunkKey, &str, Tag)]) {
     let engine = Engine::with(1, |region| {
         let world = region.parent().unwrap();
         for folder in ["region", "poi", "entities"] {
             fs::create_dir_all(world.join(folder)).unwrap();
         }
-        for (key, status, record) in &cases {
-            let root = upgraded_chunk(*key, status, record.clone());
+        for (key, status, record) in cases {
+            let root = upgraded_chunk(*key, status, name, record.clone());
             plant(region, key.pos, &root);
             plant(&world.join("poi"), key.pos, &upgraded_poi(*key));
             plant(&world.join("entities"), key.pos, &upgraded_entities(*key));
@@ -1415,7 +1497,7 @@ fn a_chunk_waiting_for_its_below_zero_retrogen_is_never_written() {
     let stored = || ["region", "poi", "entities"].map(|folder| snapshot(&world.join(folder)));
     let before = stored();
 
-    for (key, ..) in &cases {
+    for (key, ..) in cases {
         // What the game does with the answer: an unfinished chunk is generated anew and
         // replaces the record.
         let intent = match engine.load(*key) {
@@ -1424,22 +1506,7 @@ fn a_chunk_waiting_for_its_below_zero_retrogen_is_never_written() {
         };
         engine.storage.save_chunk(*key, save(*key, 1, intent));
         engine.storage.save_entities(*key, EntitySave::clear());
-        engine.storage.invalidate_poi(
-            *key,
-            PoiInvalidation {
-                changed: vec![BlockPos::new(key.pos.x * 16 + 2, -64, key.pos.z * 16)],
-            },
-        );
-        engine.storage.save_poi(
-            *key,
-            PoiSave {
-                sections: vec![PoiSectionSave {
-                    y: -4,
-                    valid: true,
-                    records: Vec::new(),
-                }],
-            },
-        );
+        change_poi(&engine, *key);
     }
     engine.flush(1);
     let report = engine.storage.shutdown();
