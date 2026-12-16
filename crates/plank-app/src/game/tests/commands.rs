@@ -387,12 +387,20 @@ fn statistics_use_the_session_ids(version: plank_data::GameVersion) {
         let client = join(&mut state, &storage, &rx, 1, "Alex");
         let keys = [
             StatKey::new(StatKind::Mined, "minecraft:cactus"),
+            StatKey::new(StatKind::Crafted, "minecraft:diamond_pickaxe"),
             StatKey::new(StatKind::Used, "minecraft:diamond_pickaxe"),
+            StatKey::new(StatKind::Broken, "minecraft:diamond_pickaxe"),
+            StatKey::new(StatKind::PickedUp, "minecraft:diamond_pickaxe"),
+            StatKey::new(StatKind::Dropped, "minecraft:diamond_pickaxe"),
             StatKey::new(StatKind::Killed, "minecraft:zombie"),
+            StatKey::new(StatKind::KilledBy, "minecraft:zombie"),
+            StatKey::new(StatKind::Custom, "minecraft:walk_one_cm"),
         ];
+        // An item 26.3 does not have: its statistic is sent in 26.4 mode only.
+        let only_26_4 = StatKey::new(StatKind::Used, "minecraft:ice_ball");
         let player = state.players.get_mut(&1).unwrap();
         player.stats_mut().take_dirty();
-        for key in &keys {
+        for key in keys.iter().chain(&[only_26_4.clone()]) {
             player.stats_mut().award(key.clone(), 1);
         }
         state.handle(
@@ -419,9 +427,25 @@ fn statistics_use_the_session_ids(version: plank_data::GameVersion) {
             })
             .collect();
         sent.sort();
-        let mut expected = keys.map(|key| format!("{} {}", key.kind.name(), key.value));
+        let mut expected: Vec<String> = keys
+            .iter()
+            .map(|key| format!("{} {}", key.kind.name(), key.value))
+            .collect();
+        if version == plank_data::GameVersion::V26_4 {
+            expected.push(format!("{} {}", only_26_4.kind.name(), only_26_4.value));
+        }
         expected.sort();
         assert_eq!(sent, expected, "{version}");
+        // A 26.4 session's bytes are the packet's own encoding.
+        if version == plank_data::GameVersion::V26_4 {
+            let raw = packets(&client)
+                .into_iter()
+                .rev()
+                .find(|(sent, _)| *sent == cb::AWARD_STATS)
+                .unwrap()
+                .1;
+            assert_eq!(body, raw, "the 26.4 wire form is the packet's own encoding");
+        }
     });
 }
 
