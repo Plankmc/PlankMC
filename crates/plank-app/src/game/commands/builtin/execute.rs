@@ -904,10 +904,9 @@ fn numeric_condition(
 }
 
 /// `Level.getBiome(pos)` as its `minecraft:worldgen/biome` registry id: the zoomed block
-/// biome of a loaded chunk (the position is a loaded one, the height clamps like the source).
+/// biome of a loaded position (`None` for an unloaded chunk or a height outside the world).
 fn biome_at(world: &dyn plank_game::world::BlockWorld, pos: BlockPos) -> Option<u32> {
-    world.chunk_at(pos.chunk())?;
-    Some(plank_game::environment::biome_zoom::biome_at(world, pos))
+    plank_game::environment::biome_zoom::loaded_biome(world, pos)
 }
 
 /// Whether a biome id matches an id or a tag of the biome registry.

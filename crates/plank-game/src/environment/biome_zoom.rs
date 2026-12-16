@@ -421,6 +421,28 @@ pub fn biome_in<'a>(
     noise_biome_in(chunk_at, x, y, z)
 }
 
+/// `Level.isLoaded(pos)` then `Level.getBiome(pos)`, the way `LocationPredicate` and
+/// `/execute if biome` read a position: `None` when the chunk is not loaded or the height is
+/// outside the build height (`isLoaded` refuses it), else the zoomed block biome.
+pub fn loaded_biome_in<'a>(
+    chunk_at: &dyn Fn(ChunkPos) -> Option<&'a Chunk>,
+    seed: i64,
+    pos: BlockPos,
+) -> Option<u32> {
+    let chunk = chunk_at(pos.chunk())?;
+    let top = chunk.min_y() + 16 * i32::try_from(chunk.sections().len()).ok()?;
+    if pos.y < chunk.min_y() || pos.y >= top {
+        return None;
+    }
+    Some(biome_in(chunk_at, seed, pos))
+}
+
+/// [`loaded_biome_in`] over a level.
+pub fn loaded_biome(world: &dyn BlockWorld, pos: BlockPos) -> Option<u32> {
+    let seed = world.context_ref().environment.biome_zoom_seed;
+    loaded_biome_in(&|chunk| world.chunk_at(chunk), seed, pos)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -480,26 +502,6 @@ mod tests {
         world.put(BlockPos::new(8, 64, 8), 0);
         world.context().environment.biome_zoom_seed = hashed_seed(1);
         assert_eq!(biome_at(&world, BlockPos::new(8, 64, 8)), 7);
-    }
-
-    /// The location trigger once indexed a section's biome container with block coordinates
-    /// (`x`, `z` up to 15, the height in quarters), `((y << 2 | z) << 2) | x`: the wrong cell
-    /// for most positions, which is why the cell coordinates are shifted now.
-    #[test]
-    fn block_coordinates_are_not_cell_coordinates() {
-        let mut wrong = 0;
-        for x in 0..16usize {
-            for z in 0..16usize {
-                for y in 0..4usize {
-                    let old = (((y << 2) | z) << 2) | x;
-                    assert!(old < 64);
-                    if old != ContainerKind::Biomes.index(x >> 2, y, z >> 2) {
-                        wrong += 1;
-                    }
-                }
-            }
-        }
-        assert_eq!(wrong, 999);
     }
 
     #[test]

@@ -1177,32 +1177,26 @@ pub struct TriggerWorld<'a> {
 }
 
 impl TriggerWorld<'_> {
-    fn block_at(&self, pos: BlockPos) -> Option<u16> {
-        let chunk = self.chunks.get(pos.chunk())?;
-        let x = usize::try_from(pos.x.rem_euclid(16)).ok()?;
-        let z = usize::try_from(pos.z.rem_euclid(16)).ok()?;
-        Some(chunk.block(x, pos.y, z))
-    }
-
-    /// `Level.getBiome(pos)` for a loaded chunk (`LocationPredicate` asks `isLoaded` first):
-    /// the zoomed block biome, with the height clamped to the sections like the source.
-    fn biome_at(&self, pos: BlockPos) -> Option<u32> {
-        self.chunks.get(pos.chunk())?;
-        Some(plank_game::environment::biome_zoom::biome_in(
-            &|chunk| self.chunks.get(chunk),
-            self.zoom_seed,
-            pos,
-        ))
+    /// Runs `read` on the level's loaded chunks as the triggers read them.
+    fn with_source<R>(
+        &self,
+        read: impl FnOnce(&plank_game::advancement::ChunkSource<'_>) -> R,
+    ) -> R {
+        let chunk_at = |pos| self.chunks.get(pos);
+        read(&plank_game::advancement::ChunkSource {
+            chunk_at: &chunk_at,
+            zoom_seed: self.zoom_seed,
+        })
     }
 }
 
 impl BlockSource for TriggerWorld<'_> {
     fn block_at(&self, pos: BlockPos) -> Option<u16> {
-        Self::block_at(self, pos)
+        self.with_source(|source| source.block_at(pos))
     }
 
     fn biome_at(&self, pos: BlockPos) -> Option<u32> {
-        Self::biome_at(self, pos)
+        self.with_source(|source| source.biome_at(pos))
     }
 }
 
