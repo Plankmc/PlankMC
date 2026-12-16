@@ -54,6 +54,12 @@ impl GameVersion {
         ALL.into_iter().find(|version| version.name() == text)
     }
 
+    /// The version that stores `data_version`, if this build supports it.
+    pub fn from_data_version(data_version: i32) -> Option<Self> {
+        ALL.into_iter()
+            .find(|version| version.data_version() == data_version)
+    }
+
     /// Whether this version is `other` or newer.
     pub fn at_least(self, other: Self) -> bool {
         self >= other

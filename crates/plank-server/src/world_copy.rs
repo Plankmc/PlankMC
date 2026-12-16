@@ -110,11 +110,26 @@ pub fn guard_before_start(
     flag: Option<WorldCopyFlag>,
     prompt: &mut dyn WorldCopyPrompt,
 ) -> Result<()> {
-    let Some(reason) = world_copy::inspect(&config.world.dir)
-        .with_context(|| format!("checking {} for data packs", config.world.dir.display()))?
+    // A copy whose upgrade did not finish carries a marker: it is incomplete and must never
+    // be opened as if it were.
+    if let Some(marker) = plank_anvil::upgrade::interrupted(&config.world.dir) {
+        return Err(anyhow!(
+            "refusing to open the world \"{}\": {} is present, so an upgrade was interrupted \
+             and this copy may be incomplete. Delete the copy and copy the original again.\n\
+             {marker}",
+            config.world.level_name,
+            plank_anvil::upgrade::MARKER
+        ));
+    }
+    let supported = config.settings.game_version.data_version();
+    let Some(reason) = world_copy::inspect_version(&config.world.dir, supported)
+        .with_context(|| format!("checking {} for an upgrade", config.world.dir.display()))?
     else {
         return Ok(());
     };
+    if let Incompatibility::GameVersion(version) = &reason {
+        return guard_game_version(config, flag, prompt, *version);
+    }
     let packs = reason.packs().unwrap_or_default().join(", ");
     warn!(
         "The world \"{}\" uses data packs: {packs}",
@@ -155,6 +170,105 @@ pub fn guard_before_start(
     config.world.level_name = new_level_name;
     config.world.dir = target;
     Ok(())
+}
+
+/// Handles a world stored by another Minecraft version: refuse a downgrade or a non-adjacent
+/// jump, and upgrade an adjacent older world only on a numbered copy.
+fn guard_game_version(
+    config: &mut LaunchConfig,
+    flag: Option<WorldCopyFlag>,
+    prompt: &mut dyn WorldCopyPrompt,
+    version: world_copy::GameVersion,
+) -> Result<()> {
+    use plank_data::GameVersion;
+
+    let stored = GameVersion::from_data_version(version.stored);
+    let supported = GameVersion::from_data_version(version.supported);
+    match (stored, supported) {
+        (Some(from), Some(to)) if from == GameVersion::V26_3 && to == GameVersion::V26_4 => {}
+        (Some(from), Some(to)) if from > to => {
+            return Err(anyhow!(
+                "refusing to open the world \"{}\": it was saved by Minecraft {} (DataVersion \
+                 {}) but this server runs Minecraft {}; Plank never downgrades, and the world \
+                 was not modified",
+                config.world.level_name,
+                from.name(),
+                version.stored,
+                to.name()
+            ));
+        }
+        _ => {
+            return Err(anyhow!(
+                "refusing to open the world \"{}\": it is stored at DataVersion {}, and this \
+                 server runs DataVersion {}; Plank upgrades only a 26.3 world to 26.4, and the \
+                 world was not modified. Open it once in the vanilla or Paper server of the \
+                 target version first",
+                config.world.level_name,
+                version.stored,
+                version.supported
+            ));
+        }
+    }
+    warn!(
+        "The world \"{}\" was saved by Minecraft 26.3; this server runs 26.4",
+        config.world.level_name
+    );
+    let (target, copy_name) = copy_target(&config.world.dir);
+    let new_level_name = renamed_level_name(&config.world.level_name, &copy_name);
+    let accepted = match policy(flag, config.plank.world_copy_on_incompatible) {
+        WorldCopyPolicy::Yes => true,
+        WorldCopyPolicy::No => false,
+        WorldCopyPolicy::Ask => match prompt.ask(&upgrade_proposal(&copy_name)) {
+            PromptAnswer::Line(answer) if is_yes(&answer) => true,
+            PromptAnswer::Line(_) => false,
+            PromptAnswer::NoInput => return Err(upgrade_stopping(config, true)),
+        },
+    };
+    if !accepted {
+        return Err(upgrade_stopping(config, false));
+    }
+    world_copy::copy_world(
+        &config.world.dir,
+        &target,
+        &Incompatibility::GameVersion(version),
+    )
+    .with_context(|| format!("copying and upgrading the world to {}", target.display()))?;
+    if let Some(server_dir) = server_dir(config) {
+        let properties = server_dir.join("server.properties");
+        set_property(&properties, "level-name", &new_level_name)
+            .with_context(|| format!("updating {}", properties.display()))?;
+    }
+    info!(
+        "Starting on the upgraded copy \"{copy_name}\"; the original world \"{}\" is untouched",
+        config.world.level_name
+    );
+    config.world.level_name = new_level_name;
+    config.world.dir = target;
+    Ok(())
+}
+
+/// The upgrade question the operator answers.
+fn upgrade_proposal(copy_name: &str) -> String {
+    format!(
+        "Create a copy named {copy_name}, upgrade it from Minecraft 26.3 to 26.4 and start it? \
+         The original world is left untouched. [Y/N]"
+    )
+}
+
+/// The error that stops the server when an upgrade is declined.
+fn upgrade_stopping(config: &LaunchConfig, no_input: bool) -> anyhow::Error {
+    let mut text = format!(
+        "stopping the server: the world \"{}\" was saved by Minecraft 26.3 and this server runs \
+         Minecraft 26.4, so it is upgraded only on a copy; the world was not modified",
+        config.world.level_name
+    );
+    if no_input {
+        text.push_str(
+            " There was no answer to read. Accept without a terminal with --world-copy=yes, or \
+             set world-copy-on-incompatible = \"yes\" in plank.toml",
+        );
+    }
+    anyhow!(text)
 }
 
 /// The question the operator answers.

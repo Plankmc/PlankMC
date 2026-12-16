@@ -16,6 +16,7 @@ use uuid::Uuid;
 use super::saved_data::{root_file, uuid_from_ints};
 use super::*;
 use crate::NewWorldOptions;
+use crate::gate::DATA_VERSION;
 
 const FLAT_UUID: &str = "c56c6bc4-95b6-4870-a54c-0a81c3b0d62d";
 const FLAT_TIME: i64 = 377_935;
