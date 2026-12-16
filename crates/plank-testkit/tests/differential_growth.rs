@@ -2278,16 +2278,15 @@ fn ice_mechanics_26_4() {
             )
             .await?;
             let full = s.query("data get entity @e[type=minecraft:iron_golem,limit=1] Health")?;
-            let mut last_frostbite = String::new();
             let mut hurt_from = None;
             for _ in 0..40 {
                 s.run_ticks(&format!("{RAW}frostbite_attack"), 5).await?;
-                last_frostbite =
+                let frostbite =
                     s.query("data get entity @e[type=minecraft:frostbite,limit=1] Pos")?;
                 let health =
                     s.query("data get entity @e[type=minecraft:iron_golem,limit=1] Health")?;
                 if health != full {
-                    hurt_from = Some(last_frostbite.clone());
+                    hurt_from = Some(frostbite);
                     break;
                 }
             }
