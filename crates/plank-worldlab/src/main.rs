@@ -981,7 +981,7 @@ fn compare_stats(args: &CompareStatsArgs) -> Result<ExitCode> {
 fn compare_net(args: CompareNetArgs) -> Result<ExitCode> {
     let known = args.diff.known();
     let mut world = args.world.spec();
-    world.version = args.paper.version.clone();
+    world.version.clone_from(&args.paper.version);
     let options = CompareNetOptions {
         world,
         positions: args.positions,
@@ -1000,7 +1000,7 @@ fn run_all(args: RunArgs) -> Result<ExitCode> {
     let mut world = args.world.spec();
     // One release drives both sides: `--version` is Paper's release, and Plank generates
     // the same one with its own data.
-    world.version = args.paper.version.clone();
+    world.version.clone_from(&args.paper.version);
     let out = args.out.unwrap_or_else(util::default_run_dir);
     let options = RunOptions {
         world,
