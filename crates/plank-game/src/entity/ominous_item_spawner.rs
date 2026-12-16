@@ -6,8 +6,10 @@
 //! item; the entity has no physics, no gravity and no passengers.
 //!
 //! **Tick** ([`tick`]): at `spawn_item_after_ticks - 36` the about-to-spawn sound plays at the
-//! block position; at `spawn_item_after_ticks` [`spawn_item`] runs and the entity is
-//! discarded.
+//! block position whatever the item is; from `spawn_item_after_ticks` on [`spawn_item`] runs
+//! (it does nothing for an empty item) and the entity is killed in every case (removal reason
+//! `Killed`, then the `ENTITY_DIE` game event with the entity as its source). A summon without
+//! data has a delay of 0, so it goes on its first tick.
 //!
 //! **Spawn** ([`spawn_item`]): a projectile item (arrow, potion, fire charge, wind charge,
 //! ...) is shot straight down with its dispense configuration's power and uncertainty (the
@@ -151,10 +153,7 @@ pub fn tick(world: &mut dyn BlockWorld, id: i32) {
         return;
     };
     let pos = entity.base.block_pos();
-    let (after, item) = (spawner.spawn_item_after_ticks, spawner.item.clone());
-    if item.is_empty() {
-        return;
-    }
+    let after = spawner.spawn_item_after_ticks;
     let age = i64::from(entity.base.tick_count);
     if age == after - TICKS_BEFORE_ABOUT_TO_SPAWN_SOUND {
         crate::redstone::interact::play_sound(
@@ -170,8 +169,9 @@ pub fn tick(world: &mut dyn BlockWorld, id: i32) {
     if age < after {
         return;
     }
+    // `spawnItem` does nothing for an empty item; the entity is killed either way.
     spawn_item(world, id);
-    super::remove_entity(world, id, super::RemovalReason::Discarded);
+    super::static_entity::kill_entity(world, id, None);
 }
 
 /// `OminousItemSpawner.spawnItem`: the held item as a projectile shot down or as an item

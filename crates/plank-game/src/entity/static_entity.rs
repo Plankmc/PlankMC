@@ -803,6 +803,21 @@ pub(crate) fn post_event(
     world.post_game_event(event, pos, &context);
 }
 
+/// `Entity.kill`: the entity is removed with the reason `Killed`, then the game is told it
+/// died (`ENTITY_DIE` at its position, `by` or the entity itself as the source).
+pub(crate) fn kill_entity(world: &mut dyn BlockWorld, id: i32, by: Option<EntityRef>) {
+    let Some(pos) = world.context_ref().entities.get(id).map(|e| e.base.pos) else {
+        return;
+    };
+    crate::entity::remove_entity(world, id, crate::entity::RemovalReason::Killed);
+    post_event(
+        world,
+        GameEvent::ENTITY_DIE,
+        pos,
+        by.or(Some(EntityRef::Stored(id))),
+    );
+}
+
 /// The block id of air, the `Blocks.AIR` of `updateNeighbourForOutputSignal`.
 pub(crate) fn air_block() -> u32 {
     crate::world::block_id(plank_data::blocks::default_state("minecraft:air").unwrap_or(0))

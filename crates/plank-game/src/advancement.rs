@@ -16,6 +16,8 @@
 //! data, structures, light, player-specific state) make the criterion fail rather than pass,
 //! so an unsupported condition never awards an advancement by accident.
 
+pub mod listeners;
+
 use std::collections::HashMap;
 use std::sync::OnceLock;
 
@@ -172,6 +174,8 @@ pub struct AdvancementManager {
     inventory_slots: Vec<(AdvancementIdx, usize)>,
     /// `(advancement, criterion)` of each recipe trigger, by recipe id.
     by_recipe: HashMap<String, Vec<(AdvancementIdx, usize)>>,
+    /// The listener map key's hash of each criterion ([`listeners::key_hash`]).
+    key_hashes: Vec<Vec<i32>>,
 }
 
 impl AdvancementManager {
@@ -246,6 +250,7 @@ impl AdvancementManager {
             inventory_by_item: HashMap::new(),
             inventory_slots: Vec::new(),
             by_recipe: HashMap::new(),
+            key_hashes: Vec::new(),
         };
         manager.index();
         Ok(manager)
@@ -287,6 +292,17 @@ impl AdvancementManager {
                 }
             }
         }
+        self.key_hashes = self
+            .entries
+            .iter()
+            .map(|advancement| {
+                advancement
+                    .criteria
+                    .iter()
+                    .map(|criterion| listeners::key_hash(&advancement.id, &criterion.name))
+                    .collect()
+            })
+            .collect();
         self.by_trigger = by_trigger;
         self.by_recipe = by_recipe;
         self.inventory_by_item = inventory_by_item;
@@ -336,6 +352,20 @@ impl AdvancementManager {
             .iter()
             .copied()
             .chain(self.inventory_slots.iter().copied())
+    }
+
+    /// Every trigger id some criterion listens to.
+    pub fn triggers(&self) -> impl Iterator<Item = &str> {
+        self.by_trigger.keys().map(String::as_str)
+    }
+
+    /// The hash of the listener map key `(advancement, criterion)`.
+    pub fn key_hash(&self, a: AdvancementIdx, c: usize) -> i32 {
+        self.key_hashes
+            .get(a)
+            .and_then(|hashes| hashes.get(c))
+            .copied()
+            .unwrap_or(0)
     }
 
     /// The criteria of the `recipe_unlocked` and `recipe_crafted` triggers listening to
@@ -834,6 +864,9 @@ pub struct TriggerContext<'a> {
     pub direct_entity_type: Option<&'a str>,
     /// The causing entity type of a damage source (the shooter or the attacker).
     pub source_entity_type: Option<&'a str>,
+    /// Whether the damage source's causing entity is its direct entity, by identity (both
+    /// absent counts as direct): `DamageSource.isDirect`.
+    pub damage_is_direct: Option<bool>,
     /// The child of a breeding.
     pub child_type: Option<&'a str>,
     /// The parent of a breeding.
@@ -886,6 +919,7 @@ impl<'a> TriggerContext<'a> {
             entity_type: None,
             direct_entity_type: None,
             source_entity_type: None,
+            damage_is_direct: None,
             child_type: None,
             parent_type: None,
             partner_type: None,
@@ -1666,6 +1700,13 @@ fn match_damage_source(value: &Value, context: &TriggerContext<'_>) -> bool {
             }
             "direct_entity" => match_entity_of(Some(value), context, context.direct_entity_type),
             "source_entity" => match_entity_of(Some(value), context, context.source_entity_type),
+            // `isDirect`: the expected value against "the causing entity is the direct
+            // entity", which the event carries because the types alone cannot tell (two
+            // skeletons: the shooter is not the arrow).
+            "is_direct" => match (value.as_bool(), context.damage_is_direct) {
+                (Some(expected), Some(actual)) => expected == actual,
+                _ => false,
+            },
             _ => false,
         };
         if !ok {
@@ -1724,6 +1765,32 @@ mod tests {
         assert!(criterion.matches(&context), "a returned fireball");
         context.direct_entity_type = Some("minecraft:arrow");
         assert!(!criterion.matches(&context), "another projectile");
+    }
+
+    #[test]
+    fn damage_source_is_direct_compares_the_fact_not_the_types() {
+        let mut context = TriggerContext::new("minecraft:overworld");
+        // Two skeletons: the shooter and the arrow differ whatever their types say.
+        context.direct_entity_type = Some("minecraft:skeleton");
+        context.source_entity_type = Some("minecraft:skeleton");
+        let expect_true = serde_json::json!({"is_direct": true});
+        let expect_false = serde_json::json!({"is_direct": false});
+        let none = serde_json::json!({});
+        // The event carries no fact: a stated expectation cannot hold, no expectation does.
+        context.damage_is_direct = None;
+        assert!(!match_damage_source(&expect_true, &context));
+        assert!(!match_damage_source(&expect_false, &context));
+        assert!(match_damage_source(&none, &context));
+        context.damage_is_direct = Some(false);
+        assert!(!match_damage_source(&expect_true, &context));
+        assert!(match_damage_source(&expect_false, &context));
+        assert!(match_damage_source(&none, &context));
+        context.damage_is_direct = Some(true);
+        assert!(match_damage_source(&expect_true, &context));
+        assert!(!match_damage_source(&expect_false, &context));
+        // The "tags" and entity keys still apply next to it.
+        let both = serde_json::json!({"is_direct": true, "direct_entity": {"minecraft:entity_type": "minecraft:skeleton"}});
+        assert!(match_damage_source(&both, &context));
     }
 
     #[test]

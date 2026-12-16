@@ -31,7 +31,7 @@ use crate::entity::events::EntityEvent;
 use crate::entity::item;
 use crate::entity::physics::movement::{self, MoverType};
 use crate::entity::physics::support;
-use crate::entity::{Entity, EntityKind, EntityRef, RemovalReason, remove_entity};
+use crate::entity::{Entity, EntityKind, EntityRef};
 use crate::living::damage::DamageSource;
 use crate::world::BlockWorld;
 use crate::world::events::{Particle, SoundSource, WorldEvent};
@@ -349,16 +349,7 @@ fn health(raw: &Compound) -> f32 {
 
 /// `Entity.kill` of a stand: removed, and the game told it died.
 fn kill(world: &mut dyn BlockWorld, id: i32, by: Option<EntityRef>) {
-    let Some(pos) = world.context_ref().entities.get(id).map(|e| e.base.pos) else {
-        return;
-    };
-    remove_entity(world, id, RemovalReason::Killed);
-    post_event(
-        world,
-        GameEvent::ENTITY_DIE,
-        pos,
-        by.or(Some(EntityRef::Stored(id))),
-    );
+    super::kill_entity(world, id, by);
 }
 
 /// `playBrokenSound`.
