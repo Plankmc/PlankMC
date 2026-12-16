@@ -28,6 +28,8 @@
 //! with a container menu open ([`super::containers::viewer_snapshot`], D17) and the players in
 //! the level (M9b D4) are snapshots taken when [`ServerState::level_blocks`] builds the view.
 
+use std::cell::OnceCell;
+
 use indexmap::IndexMap;
 use plank_data::dimension::DimensionType;
 use plank_data::shapes::Aabb;
@@ -42,7 +44,6 @@ use plank_ports::ConnectionId;
 use plank_types::{BlockPos, ChunkPos};
 use plank_world::{BlockEntity, BlockWrite, Chunk, LocalPos, ScheduledTicks};
 use rustc_hash::FxHashMap;
-use std::cell::OnceCell;
 
 use super::ServerState;
 use super::chunks::ChunkManager;
@@ -836,7 +837,7 @@ mod tests {
         use crate::StorageTuning;
 
         fn record(id: i32, pos: Vec3, building: bool) -> Entity {
-            if building {
+            let mut entity = if building {
                 let state = plank_data::blocks::default_state("minecraft:tnt").unwrap();
                 let type_id = plank_game::entity::types::type_id("minecraft:tnt").unwrap();
                 Entity {
@@ -859,7 +860,15 @@ mod tests {
                     Vec3::new(0.0, 0.0, 0.0),
                     0.0,
                 )
+            };
+            // Passengers and vehicles are records like any other: their boxes still count.
+            if id % 5 == 0 {
+                entity.base.passenger_ids = vec![id + 1];
             }
+            if id % 7 == 0 {
+                entity.base.vehicle = Some(id - 1);
+            }
+            entity
         }
 
         let overworld = dimension_type("minecraft:overworld").unwrap();
@@ -949,6 +958,36 @@ mod tests {
                 let expected = oracle.iter().any(|o| overlaps(o, &aabb));
                 assert_eq!(world.obstructing(&aabb), expected, "round {round}");
             }
+        }
+
+        // A second dimension has its own store and view: its records never leak into the
+        // overworld's answers.
+        let nether = dimension_type("minecraft:the_nether").unwrap();
+        let mut chunks = ChunkManager::new(LevelId::NETHER, nether, 2, &StorageTuning::default());
+        let mut changes = BlockChanges::default();
+        changes
+            .context
+            .entities
+            .add(record(1, Vec3::new(0.0, 64.0, 0.0), true));
+        changes
+            .context
+            .entities
+            .add(record(2, Vec3::new(8.0, 64.0, 0.0), false));
+        let oracle = eager_obstacles(&changes.context.entities);
+        let world =
+            LevelBlocks::new(&mut chunks, &mut changes, 0, Vec::new()).with_building_entities();
+        for _ in 0..100 {
+            let at = pos(&mut random);
+            let aabb = [
+                at.x - 3.0,
+                at.y - 2.0,
+                at.z - 3.0,
+                at.x + 3.0,
+                at.y + 4.0,
+                at.z + 3.0,
+            ];
+            let expected = oracle.iter().any(|o| overlaps(o, &aabb));
+            assert_eq!(world.obstructing(&aabb), expected, "the nether");
         }
     }
 
