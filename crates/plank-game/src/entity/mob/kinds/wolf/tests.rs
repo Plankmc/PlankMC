@@ -310,17 +310,41 @@ fn m11d_wf_an_owned_wolf_toggles_sitting_with_an_empty_hand() {
     );
 }
 
-#[test]
-fn m11d_wf_a_collar_dye_changes_the_collar() {
-    let (mut world, id) = world_with(item("minecraft:blue_dye"));
-    edit_wolf(&mut world, id, |wolf| {
+/// The `except` of every dye-use sound event queued in `world`.
+fn dye_sounds(world: &MemoryWorld) -> Vec<Option<i32>> {
+    let dye = crate::entity::mob::sounds::sound_id("minecraft:item.dye.use").unwrap();
+    world
+        .context_ref()
+        .events
+        .entities
+        .events()
+        .iter()
+        .filter_map(|event| match event {
+            crate::entity::events::EntityEvent::Sound { sound, except, .. } if *sound == dye => {
+                Some(*except)
+            }
+            _ => None,
+        })
+        .collect()
+}
+
+fn tame_wolf(world: &mut MemoryWorld, id: i32) {
+    edit_wolf(world, id, |wolf| {
         wolf.tame
             .set_owner(Some(u128::from(PLAYER.cast_unsigned())));
         wolf.tame.tame = true;
     });
+}
+
+#[test]
+fn m11d_wf_a_collar_dye_changes_the_collar() {
+    // 26.3 recolours silently.
+    let (mut world, id) = world_with(item("minecraft:blue_dye"));
+    tame_wolf(&mut world, id);
     let result = interact(&mut world, id, Hand::Main);
     assert_eq!(result, InteractionResult::Success(SwingSource::Client));
     assert_eq!(wolf_of(&world, id).collar, 11, "blue");
+    assert!(dye_sounds(&world).is_empty(), "26.3 has no dye sound");
     let collar = index(wolf_type(), "DATA_COLLAR_COLOR").unwrap();
     assert_eq!(
         world
@@ -333,6 +357,17 @@ fn m11d_wf_a_collar_dye_changes_the_collar() {
             .get(collar),
         Some(&DataValue::Int(11))
     );
+
+    // 26.4 plays `item.dye.use` for everyone but the player.
+    let (mut world, id) = world_with(item("minecraft:blue_dye"));
+    tame_wolf(&mut world, id);
+    plank_data::game_data::with_version(plank_data::GameVersion::V26_4, || {
+        assert_eq!(
+            interact(&mut world, id, Hand::Main),
+            InteractionResult::Success(SwingSource::Client)
+        );
+        assert_eq!(dye_sounds(&world), vec![Some(PLAYER)]);
+    });
 }
 
 #[test]

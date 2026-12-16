@@ -453,6 +453,23 @@ pub fn interact(cx: &mut MobCtx<'_>, player: i32, hand: Hand) -> InteractionResu
         }
         let color = super::sheep::dye_of(item).unwrap_or(DEFAULT_COLLAR);
         if color != wolf.collar {
+            // 26.4 adds `level.playSound(player, this, DYE_USE, PLAYERS)`: everyone but the
+            // player hears it. 26.3 recolours silently.
+            if plank_data::game_data::current() == plank_data::GameVersion::V26_4
+                && let Some(sound) = super::super::sounds::sound_id("minecraft:item.dye.use")
+            {
+                let pos = cx.base().pos;
+                cx.world.context().events.entities.push(
+                    crate::entity::events::EntityEvent::Sound {
+                        sound,
+                        source: crate::world::events::SoundSource::Players,
+                        pos,
+                        volume: 1.0,
+                        pitch: 1.0,
+                        except: Some(player),
+                    },
+                );
+            }
             wolf.collar = color;
             set_wolf_data(cx, &wolf);
             return InteractionResult::Success(SwingSource::Client);

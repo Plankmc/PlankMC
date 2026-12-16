@@ -290,42 +290,52 @@ fn shearing() {
 }
 
 /// A dye of another colour on an unsheared sheep: the dye sound for everyone but the player,
-/// the hook, the colour; the same colour, a sheared sheep or a cancel pass.
+/// the hook, the colour; the same colour, a sheared sheep or a cancel pass. 26.3 has no dye
+/// branch, so the dye does nothing there.
 #[test]
 fn dyeing() {
-    let mut h = harness();
-    let hooks = hooked(&mut h);
-    give(&mut h, "minecraft:red_dye");
-    assert_eq!(
-        interact(&mut h),
-        InteractionResult::Success(SwingSource::Client)
-    );
-    assert_eq!(sheep(&mut h).color, 14);
-    let dye = sound("minecraft:item.dye.use");
-    let events = h.world.context_ref().events.entities.events().to_vec();
-    assert!(events.iter().any(|e| matches!(e,
-        EntityEvent::Sound { sound, except: Some(PLAYER), .. } if *sound == dye)));
-    assert_eq!(interact(&mut h), InteractionResult::Pass, "already red");
+    use plank_data::{GameVersion, game_data};
 
-    give(&mut h, "minecraft:blue_dye");
-    hooks.answer(HookId::SheepDyeWool, Answer::Dye(4));
-    assert_eq!(
-        interact(&mut h),
-        InteractionResult::Success(SwingSource::Client)
-    );
-    assert_eq!(sheep(&mut h).color, 4, "the hook picked yellow");
-    hooks.answer(HookId::SheepDyeWool, Answer::Cancel);
+    let mut h = harness();
+    give(&mut h, "minecraft:red_dye");
     assert_eq!(interact(&mut h), InteractionResult::Pass);
-    assert_eq!(sheep(&mut h).color, 4);
-    hooks.allow(HookId::SheepDyeWool);
-    set_sheep(
-        &mut h,
-        SheepData {
-            color: 4,
-            sheared: true,
-        },
-    );
-    assert_eq!(interact(&mut h), InteractionResult::Pass, "sheared");
+    assert_eq!(sheep(&mut h).color, 0, "26.3 does not dye");
+
+    game_data::with_version(GameVersion::V26_4, || {
+        let mut h = harness();
+        let hooks = hooked(&mut h);
+        give(&mut h, "minecraft:red_dye");
+        assert_eq!(
+            interact(&mut h),
+            InteractionResult::Success(SwingSource::Client)
+        );
+        assert_eq!(sheep(&mut h).color, 14);
+        let dye = sound("minecraft:item.dye.use");
+        let events = h.world.context_ref().events.entities.events().to_vec();
+        assert!(events.iter().any(|e| matches!(e,
+            EntityEvent::Sound { sound, except: Some(PLAYER), .. } if *sound == dye)));
+        assert_eq!(interact(&mut h), InteractionResult::Pass, "already red");
+
+        give(&mut h, "minecraft:blue_dye");
+        hooks.answer(HookId::SheepDyeWool, Answer::Dye(4));
+        assert_eq!(
+            interact(&mut h),
+            InteractionResult::Success(SwingSource::Client)
+        );
+        assert_eq!(sheep(&mut h).color, 4, "the hook picked yellow");
+        hooks.answer(HookId::SheepDyeWool, Answer::Cancel);
+        assert_eq!(interact(&mut h), InteractionResult::Pass);
+        assert_eq!(sheep(&mut h).color, 4);
+        hooks.allow(HookId::SheepDyeWool);
+        set_sheep(
+            &mut h,
+            SheepData {
+                color: 4,
+                sheared: true,
+            },
+        );
+        assert_eq!(interact(&mut h), InteractionResult::Pass, "sheared");
+    });
 }
 
 /// `ate`: the wool grows back and a lamb grows 60 seconds; a cancelled hook skips both.
