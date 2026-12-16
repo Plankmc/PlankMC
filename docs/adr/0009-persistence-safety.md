@@ -46,6 +46,10 @@ data it did not parse.
    - `ReplaceProto`: a flat chunk replacing a non-FULL (proto) slot, carrying the proto's
      structure data (below).
 
+   The POI record of a refused, corrupt or pending chunk is never written either: the terrain
+   shown in its place has other points of interest. The application sends no POI save or
+   invalidation for a `Volatile` chunk, and the adapter drops one that comes anyway.
+
    Intents merge upward when saves coalesce, so a later `Update` of a chunk that replaced a proto
    is still allowed.
 

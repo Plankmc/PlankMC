@@ -1432,6 +1432,31 @@ fn an_unfinished_chunk_with_upgrade_data_is_never_written() {
     );
 }
 
+/// A corrupt chunk keeps its POI record: the points of the terrain shown in its place must not
+/// replace those of the chunk, which may be readable again later.
+#[test]
+fn the_poi_record_of_a_corrupt_chunk_is_never_written() {
+    let a = key(2, 2);
+    let engine = Engine::with(1, |region| {
+        let poi = region.parent().unwrap().join("poi");
+        fs::create_dir_all(region).unwrap();
+        fs::create_dir_all(&poi).unwrap();
+        plant(
+            region,
+            a.pos,
+            &stored_root(a.pos, 5023, "minecraft:no_such_status"),
+        );
+        plant(&poi, a.pos, &upgraded_poi(a));
+    });
+    let poi = engine.region_dir().parent().unwrap().join("poi");
+    let before = snapshot(&poi);
+    assert!(matches!(engine.load(a), ChunkLoadResult::Corrupt { .. }));
+    change_poi(&engine, a);
+    engine.flush(1);
+    engine.storage.shutdown();
+    assert!(snapshot(&poi) == before, "the POI file is unchanged");
+}
+
 /// Asks storage to invalidate and to replace the POI section of [`upgraded_poi`].
 fn change_poi(engine: &Engine, key: ChunkKey) {
     engine.storage.invalidate_poi(

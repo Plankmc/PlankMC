@@ -875,7 +875,8 @@ impl ChunkWorker {
     ) -> Result<(), StorageError> {
         const WHAT: &str = "POI";
         let pos = key.pos;
-        if dimension_of(key.level).is_none() || self.pending_upgrade.contains(&key) {
+        // The points of a chunk that is not used are not those of the terrain shown instead.
+        if dimension_of(key.level).is_none() || self.refused.contains(&key) {
             return Ok(());
         }
         let saving = work.save.is_some();
