@@ -731,6 +731,35 @@ mod tests {
         ]
     }
 
+    #[test]
+    fn the_26_3_parser_ids_are_unchanged() {
+        let id = |name: &str| {
+            plank_data::translation::entry_id(
+                "minecraft:command_argument_type",
+                GameVersion::V26_3,
+                name,
+            )
+        };
+        for (name, expected) in [
+            ("brigadier:float", 1),
+            ("brigadier:double", 2),
+            ("brigadier:integer", 3),
+            ("brigadier:long", 4),
+            ("brigadier:string", 5),
+            ("minecraft:entity", 6),
+            ("minecraft:score_holder", 31),
+            ("minecraft:time", 43),
+            ("minecraft:resource_or_tag", 44),
+            ("minecraft:resource_or_tag_key", 45),
+            ("minecraft:resource", 46),
+            ("minecraft:resource_key", 47),
+            ("minecraft:resource_selector", 48),
+            ("minecraft:uuid", 61),
+        ] {
+            assert_eq!(id(name), Some(expected), "{name}");
+        }
+    }
+
     proptest! {
         #[test]
         fn command_nodes_round_trip(

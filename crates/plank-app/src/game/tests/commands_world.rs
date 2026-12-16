@@ -544,6 +544,16 @@ fn every_available_rule_has_both_literals_with_its_type() {
     );
     let bool_id = i32::try_from(parser_id("minecraft:bool").unwrap()).unwrap();
     let int_id = i32::try_from(parser_id("minecraft:integer").unwrap()).unwrap();
+    // 26.3's parser ids, from the 26.3 registry.
+    let id_26_3 = |name: &str| {
+        plank_data::translation::entry_id(
+            "minecraft:command_argument_type",
+            plank_data::GameVersion::V26_3,
+            name,
+        )
+    };
+    assert_eq!(id_26_3("brigadier:bool"), Some(0));
+    assert_eq!(id_26_3("brigadier:integer"), Some(3));
     for rule in rules {
         for name in [rule.name.to_owned(), format!("minecraft:{}", rule.name)] {
             let (id, node) = child(&packet, gamerule, &name);
