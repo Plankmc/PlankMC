@@ -1596,12 +1596,13 @@ fn mv_b2_leaves_update_shape_schedule_in_26_4() {
 
     let log = s("oak_log");
     let leaf_one = sw("oak_leaves", &[("distance", "1")]);
-    assert!(scheduled(1, log), "26.3 reschedules at distance 1");
-    assert!(scheduled(4, log), "26.3 and 26.4: the distance differs");
-    assert!(!scheduled(2, leaf_one), "the stored distance matches");
+    // stored / from neighbour: 1/1 neither; 2/2 26.3 only; 4/1 both.
+    assert!(!scheduled(1, log), "1/1: 26.3 no");
+    assert!(scheduled(2, leaf_one), "2/2: 26.3 yes");
+    assert!(scheduled(4, log), "4/1: both yes");
     game_data::with_version(GameVersion::V26_4, || {
-        assert!(!scheduled(1, log), "26.4 at distance 1");
-        assert!(scheduled(4, log), "26.4: the distance differs");
-        assert!(!scheduled(2, leaf_one));
+        assert!(!scheduled(1, log), "1/1: 26.4 no");
+        assert!(!scheduled(2, leaf_one), "2/2: 26.4 no");
+        assert!(scheduled(4, log), "4/1: 26.4 yes");
     });
 }
