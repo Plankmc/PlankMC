@@ -3464,7 +3464,13 @@ async fn mob_potions_script(server: &TickServer, cases: &[MobCase], ticks: u32) 
     let entities = s.saved_entity_list(&chunks).await?;
     for (case, (potion_tag, seen)) in cases.iter().zip(&thrown) {
         let mob = entities.iter().find(|e| tag_of(e) == case.tag);
-        let text = mob.map_or_else(|| "-".to_owned(), |e| entity_text(e, MOB_KEYS));
+        let mut text = mob.map_or_else(|| "-".to_owned(), |e| entity_text(e, MOB_KEYS));
+        if case.mob == "enderman" {
+            // A hurt enderman teleports at random (maybe out of the saved chunks): only
+            // whether it was hurt is compared.
+            let hurt = mob.is_none_or(|e| e.float("Health").is_some_and(|h| h < 40.0));
+            text = format!("hurt={hurt}");
+        }
         s.put(
             format!("mob {} after {}", case.tag, case.potion),
             text.clone(),
@@ -3599,5 +3605,82 @@ fn projectiles_water_on_mobs() {
         "projectiles_water_on_mobs",
         &TickSetup::default(),
         water_bottles,
+    );
+}
+
+fn immunity(server: &TickServer) -> Pin<Box<dyn Future<Output = Result<Report>> + '_>> {
+    Box::pin(async move {
+        let case = |tag, mob, thrown, potion, effect| MobCase {
+            tag,
+            mob,
+            nbt: "",
+            thrown,
+            potion,
+            effect: Some(effect),
+        };
+        let cases = [
+            case(
+                "zombie_poison",
+                "zombie",
+                "splash_potion",
+                "poison",
+                ("minecraft:poison", false),
+            ),
+            case(
+                "zombie_regen",
+                "zombie",
+                "splash_potion",
+                "regeneration",
+                ("minecraft:regeneration", false),
+            ),
+            case(
+                "silverfish_infested",
+                "silverfish",
+                "splash_potion",
+                "infested",
+                ("minecraft:infested", false),
+            ),
+            case(
+                "slime_oozing",
+                "slime",
+                "splash_potion",
+                "oozing",
+                ("minecraft:oozing", false),
+            ),
+            case(
+                "cow_poison",
+                "cow",
+                "splash_potion",
+                "poison",
+                ("minecraft:poison", true),
+            ),
+            case(
+                "zombie_cloud",
+                "zombie",
+                "lingering_potion",
+                "poison",
+                ("minecraft:poison", false),
+            ),
+            case(
+                "zombie_slowness",
+                "zombie",
+                "splash_potion",
+                "slowness",
+                ("minecraft:slowness", true),
+            ),
+        ];
+        mob_potions_script(server, &cases, 40).await
+    })
+}
+
+/// Poison and regeneration on a zombie, infested on a silverfish and oozing on a slime are
+/// refused; a cow takes poison and a zombie slowness.
+#[test]
+#[ignore = "differential: needs Docker (throwaway Paper)"]
+fn projectiles_potions_immunity() {
+    differential(
+        "projectiles_potions_immunity",
+        &TickSetup::default(),
+        immunity,
     );
 }
