@@ -69,6 +69,7 @@ fn transfer(
     let packet = Transfer {
         host: host.clone(),
         port: VarInt(port),
+        properties: std::collections::BTreeMap::new(),
     };
     for target in targets {
         if let Some(player) = exec.state().players.get_mut(&target.connection) {

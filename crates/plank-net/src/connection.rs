@@ -3,6 +3,7 @@
 use std::cell::RefCell;
 use std::net::SocketAddr;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
 use bytes::Bytes;
@@ -28,7 +29,7 @@ use plank_protocol::{
     DecodeError, Encode, EncodeError, Packet, State, decode_exact, encode_packet, version_ids,
 };
 use plank_types::{GameProfile, Identifier, TextComponent};
-use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::io::{AsyncReadExt, AsyncWrite, AsyncWriteExt};
 use tokio::net::TcpStream;
 use tokio::net::tcp::{OwnedReadHalf, OwnedWriteHalf};
 use tokio::time::Instant as TokioInstant;
@@ -36,7 +37,7 @@ use tracing::{debug, info, trace, warn};
 
 use crate::Shared;
 use crate::login as login_flow;
-use crate::sink::{QUEUE_CAPACITY, QueueSink};
+use crate::sink::{Batch, QUEUE_CAPACITY, QueueSink};
 use crate::tap;
 
 /// Vanilla's `ReadTimeoutHandler(30)`.
@@ -1193,6 +1194,9 @@ async fn play_phase(
     let writer_adapter = adapter.clone();
 
     let (tx, rx) = flume::bounded(QUEUE_CAPACITY);
+    // The queue's bound is on messages: the sink counts what is unflushed or queued, the
+    // writer subtracts each batch it takes.
+    let pending = Arc::new(AtomicUsize::new(0));
     let name = profile.name.clone();
     // Also on a panic: the quit path must run to save the player.
     let leave = LeaveOnDrop {
@@ -1204,7 +1208,7 @@ async fn play_phase(
         profile,
         client_info,
         address: Some(peer),
-        sink: Box::new(QueueSink(tx)),
+        sink: Box::new(QueueSink::new(tx, Arc::clone(&pending))),
     });
     let writer_task = tokio::spawn(write_loop(
         writer,
@@ -1212,6 +1216,7 @@ async fn play_phase(
         rx,
         write_cipher,
         writer_adapter,
+        pending,
     ));
 
     let mut read_cipher = read_cipher;
@@ -1245,60 +1250,86 @@ async fn play_phase(
     result
 }
 
-async fn write_loop(
-    mut writer: OwnedWriteHalf,
+async fn write_loop<W: AsyncWrite + Unpin>(
+    mut writer: W,
     encoder: FrameEncoder,
-    rx: flume::Receiver<Outbound>,
+    rx: flume::Receiver<Batch>,
     mut cipher: Option<Cfb8>,
     adapter: VersionAdapter,
+    pending: Arc<AtomicUsize>,
 ) {
     let mut buffer = Vec::with_capacity(64 * 1024);
-    while let Ok(message) = rx.recv_async().await {
-        // Every clientbound packet of the session passes through the adapter, which maps the
-        // packet id and the ids inside the payload to the client's game version.
-        let message = match message {
-            Outbound::Packet(packet) => match adapter.clientbound(State::Play, &packet) {
-                Ok(packet) => Outbound::Packet(packet.into()),
-                Err(error) => {
-                    warn!("dropping a packet that could not be translated: {error}");
-                    continue;
-                }
-            },
-            other => other,
-        };
-        let is_flush = message == Outbound::Flush;
-        let result = match message {
-            Outbound::Packet(packet) => {
-                tap::record(State::Play, &packet);
-                encode_into(&encoder, &packet, &mut buffer)
+    'batches: while let Ok(batch) = rx.recv_async().await {
+        // The batch left the queue: its messages no longer count against the sink's bound.
+        pending.fetch_sub(batch.len(), Ordering::Relaxed);
+        for message in batch {
+            if !write_message(
+                message,
+                &mut writer,
+                &encoder,
+                &mut buffer,
+                &mut cipher,
+                &adapter,
+            )
+            .await
+            {
+                break 'batches;
             }
-            Outbound::Flush => Ok(()),
-            Outbound::Close => {
-                let _ = flush_writer(&mut writer, &mut buffer, &mut cipher).await;
-                let _ = writer.shutdown().await;
-                return;
-            }
-        };
-        if let Err(e) = &result {
-            warn!("dropping a packet that could not be framed: {e}");
-        }
-        // Write on explicit flushes (once per tick) or when the buffer grows large.
-        let flush_now = result.is_ok() && (is_flush || buffer.len() >= WRITE_BUFFER_SOFT_LIMIT);
-        if flush_now
-            && !buffer.is_empty()
-            && flush_writer(&mut writer, &mut buffer, &mut cipher)
-                .await
-                .is_err()
-        {
-            return;
         }
     }
     let _ = flush_writer(&mut writer, &mut buffer, &mut cipher).await;
 }
 
+/// Writes one queued message, flushing on an explicit flush or a large buffer; `false` when
+/// the writer is done (the connection closed or a write failed).
+async fn write_message<W: AsyncWrite + Unpin>(
+    message: Outbound,
+    writer: &mut W,
+    encoder: &FrameEncoder,
+    buffer: &mut Vec<u8>,
+    cipher: &mut Option<Cfb8>,
+    adapter: &VersionAdapter,
+) -> bool {
+    // Every clientbound packet of the session passes through the adapter, which maps the
+    // packet id and the ids inside the payload to the client's game version. A rejected
+    // packet is dropped, without ending the batch.
+    let message = match message {
+        Outbound::Packet(packet) => match adapter.clientbound(State::Play, &packet) {
+            Ok(packet) => Outbound::Packet(packet.into()),
+            Err(error) => {
+                warn!("dropping a packet that could not be translated: {error}");
+                return true;
+            }
+        },
+        other => other,
+    };
+    let is_flush = message == Outbound::Flush;
+    let result = match message {
+        Outbound::Packet(packet) => {
+            tap::record(State::Play, &packet);
+            encode_into(encoder, &packet, buffer)
+        }
+        Outbound::Flush => Ok(()),
+        Outbound::Close => {
+            let _ = flush_writer(writer, buffer, cipher).await;
+            let _ = writer.shutdown().await;
+            return false;
+        }
+    };
+    if let Err(e) = &result {
+        warn!("dropping a packet that could not be framed: {e}");
+    }
+    // Write on explicit flushes (once per tick) or when the buffer grows large.
+    let flush_now = result.is_ok() && (is_flush || buffer.len() >= WRITE_BUFFER_SOFT_LIMIT);
+    if !flush_now || buffer.is_empty() {
+        return true;
+    }
+    flush_writer(writer, buffer, cipher).await.is_ok()
+}
+
 /// Encrypts and writes everything buffered, including the play writer's `Close` and tail paths.
-async fn flush_writer(
-    writer: &mut OwnedWriteHalf,
+async fn flush_writer<W: AsyncWrite + Unpin>(
+    writer: &mut W,
     buffer: &mut Vec<u8>,
     cipher: &mut Option<Cfb8>,
 ) -> std::io::Result<()> {
@@ -1415,5 +1446,86 @@ mod tests {
             matches!(result, Err(ConnectionError::Timeout)),
             "a read-ready socket evaded the login deadline: {result:?}"
         );
+    }
+
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    use bytes::Bytes;
+    use plank_ports::ClientSink;
+    use tokio::io::{AsyncReadExt, DuplexStream, duplex};
+
+    use crate::sink::BATCH_MESSAGES;
+
+    fn packet() -> Outbound {
+        Outbound::Packet(Bytes::from_static(b"packet"))
+    }
+
+    /// The memory test's pipe and frame sizes.
+    const PIPE_BYTES: usize = 8 * 1024;
+    /// `"packet"` (6 bytes) plus its one-byte frame length.
+    const FRAME_BYTES: usize = 7;
+
+    #[tokio::test]
+    async fn a_client_that_stops_reading_is_bounded_then_released() {
+        let (tx, rx) = flume::bounded(QUEUE_CAPACITY);
+        let pending = Arc::new(AtomicUsize::new(0));
+        let sink = QueueSink::new(tx, Arc::clone(&pending));
+        // A tiny pipe nobody reads: the writer blocks in its first flush once it is full.
+        let (writer, mut reader): (DuplexStream, DuplexStream) = duplex(8 * 1024);
+        let task = tokio::spawn(write_loop(
+            writer,
+            FrameEncoder::new(),
+            rx,
+            None,
+            VersionAdapter::new(plank_data::GameVersion::V26_3),
+            Arc::clone(&pending),
+        ));
+        // Ticks of one batch of packets, each ending with the game's flush. Yielding lets
+        // the writer run (and block) between sends, as it does on its own thread in play.
+        let mut sent = 0;
+        'ticks: loop {
+            for _ in 0..BATCH_MESSAGES {
+                if sink.send(packet()).is_err() {
+                    break 'ticks;
+                }
+                sent += 1;
+                if sent % 256 == 0 {
+                    tokio::task::yield_now().await;
+                }
+            }
+            if sink.send(Outbound::Flush).is_err() {
+                break;
+            }
+        }
+        // The bound counts unflushed and queued messages (the old per-message bound). What
+        // the writer holds on top is bounded too: the batch in progress (at most
+        // BATCH_MESSAGES plus its boundary), the frames already written to the pipe, and the
+        // buffer of the flush it blocks in.
+        let tick_bytes = BATCH_MESSAGES * FRAME_BYTES;
+        // A tick's flush is a whole buffer at a time: at most this many complete flushes fit
+        // the pipe (the next one blocks part-way).
+        let written_flushes = PIPE_BYTES / tick_bytes + 1;
+        // Packets that fit the pipe, then the tick held in the blocked flush's buffer.
+        let pipe_packets = PIPE_BYTES / FRAME_BYTES;
+        let bound =
+            QUEUE_CAPACITY + BATCH_MESSAGES + 1 + pipe_packets + BATCH_MESSAGES + written_flushes;
+        let held = pending.load(Ordering::Relaxed);
+        assert!(held <= QUEUE_CAPACITY, "held {held}, sent {sent}");
+        assert!(
+            sent > QUEUE_CAPACITY && sent <= bound,
+            "sent {sent}, bound {bound}"
+        );
+        // Dropping the player hands its unflushed tail over...
+        drop(sink);
+        // ...and a reader that comes back releases everything: the writer drains every
+        // batch and its count falls to zero.
+        let drain = tokio::spawn(async move {
+            let mut buf = vec![0u8; 64 * 1024];
+            while reader.read(&mut buf).await.unwrap_or(0) != 0 {}
+        });
+        task.await.unwrap();
+        drain.await.unwrap();
+        assert_eq!(pending.load(Ordering::Relaxed), 0);
     }
 }

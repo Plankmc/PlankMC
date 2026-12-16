@@ -35,7 +35,7 @@ use crate::packets::play::{
     Commands, EntityDataValue, Explode, LevelChunkWithLight, LevelEvent, LevelParticles, Login,
     OpenScreen, ParticleOptions, RemoveEntities, RemoveMobEffect, Respawn, SectionBlockChange,
     SectionBlocksUpdate, SetEntityData, Sound, SoundEntity, SoundEventRef, SpawnInfo, StopSound,
-    UpdateMobEffect,
+    Transfer, UpdateMobEffect,
 };
 use crate::types::{
     DelimitedStack, EncodedItemCost, EncodedStack, EncodedStackTemplate, HashedStack, HolderSet,
@@ -542,6 +542,13 @@ impl VersionTranslate for DelimitedStack {
         self.encode(&mut bytes)?;
         let translated = translate_stack(StackForm::Delimited, &bytes, ids)?;
         *self = decode_exact::<DelimitedStack>(&translated)?;
+        Ok(())
+    }
+}
+
+impl VersionTranslate for Transfer {
+    fn translate(&mut self, _ids: &IdTranslator) -> Result<(), TranslateError> {
+        // The host, the port and the 26.4 properties are names, not registry ids.
         Ok(())
     }
 }
@@ -1406,6 +1413,7 @@ fn translate_payload(
         "play", "clientbound", "minecraft:update_recipes" => UpdateRecipes,
         "play", "serverbound", "minecraft:set_creative_mode_slot" => SetCreativeModeSlot,
         "play", "serverbound", "minecraft:container_click" => ContainerClick,
+        "play", "clientbound", "minecraft:transfer" => Transfer,
         "play", "clientbound", "minecraft:login" => Login,
         "play", "clientbound", "minecraft:respawn" => Respawn,
     }
