@@ -18,7 +18,7 @@ use plank_items::{ComponentType, ComponentValue, ItemId, ItemStack};
 use plank_types::{BlockPos, ChunkPos, Vec3};
 
 use super::super::potion::{self, box_distance_sqr, splash_duration};
-use super::super::{Projectile, ProjectileKind, get_mut};
+use super::super::{Projectile, ProjectileKind, get_mut, weapon_of};
 use super::{ice_ball_hit, thrown_amount};
 use crate::blocks::families::state::{get_bool, with_bool};
 use crate::entity::events::EntityEvent;
@@ -1098,4 +1098,32 @@ fn ice_ball_breaks_and_discards() {
         event,
         EntityEvent::EntityEvent { id: event_id, event: 3 } if *event_id == id
     )));
+}
+
+/// A snowball on a blaze deals 3 in both versions, but it carries its weapon only in 26.4
+/// (the post-attack effects of a ball projectile are 26.4-only).
+#[test]
+fn snowball_on_blaze_carries_its_weapon_only_in_26_4() {
+    for version in [
+        plank_data::GameVersion::V26_3,
+        plank_data::GameVersion::V26_4,
+    ] {
+        plank_data::game_data::with_version(version, || {
+            let mut world = MemoryWorld::new();
+            let id = throw(
+                &mut world,
+                "minecraft:snowball",
+                Vec3::ZERO,
+                Vec3::new(0.5, 0.0, 0.0),
+                None,
+            );
+            let blaze = world.add_mob("minecraft:blaze", Vec3::new(2.0, 0.0, 0.0));
+            assert_eq!(
+                thrown_amount(&world, id, crate::entity::EntityRef::Stored(blaze)),
+                3.0
+            );
+            let weapon = weapon_of(world.context_ref().entities.get(id).unwrap());
+            assert_eq!(weapon.is_empty(), version == plank_data::GameVersion::V26_3);
+        });
+    }
 }

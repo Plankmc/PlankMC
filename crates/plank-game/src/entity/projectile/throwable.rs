@@ -316,8 +316,15 @@ pub(super) fn hit_target(
                 let hurt = hurt(world, players, id, target, "minecraft:thrown", amount);
                 // `ThrowableBallProjectile.onHitEntity`: the weapon's post-attack effects
                 // only when the hit hurt and dealt damage (26.4; the ice ball is 26.4 only).
-                if hurt && amount > 0.0 && is_ice_ball(world.as_dyn(), id) {
-                    let weapon = ice_ball_weapon(world.as_dyn(), id);
+                if hurt && amount > 0.0 {
+                    // `ThrowableBallProjectile.getWeaponItem`: the projectile's item (empty
+                    // in 26.3, where the post-attack effects therefore never run).
+                    let weapon = world
+                        .context_ref()
+                        .entities
+                        .get(id)
+                        .map(super::weapon_of)
+                        .unwrap_or_default();
                     let source = DamageSource {
                         kind: "minecraft:thrown".to_owned(),
                         direct: Some(EntityRef::Stored(id)),
@@ -327,7 +334,7 @@ pub(super) fn hit_target(
                     super::arrow::post_attack_effects(
                         world,
                         players,
-                        weapon.as_ref(),
+                        Some(&weapon),
                         target,
                         &source,
                     );
@@ -346,25 +353,6 @@ pub(super) fn hit_target(
             }
             true
         }
-    }
-}
-
-/// Whether `id` is an ice ball.
-fn is_ice_ball(world: &dyn BlockWorld, id: i32) -> bool {
-    world.context_ref().entities.get(id).is_some_and(|entity| {
-        matches!(&entity.kind, EntityKind::Projectile(projectile)
-            if matches!(projectile.kind, ProjectileKind::IceBall(_)))
-    })
-}
-
-/// The item stack an ice ball carries (its weapon for post-attack effects).
-fn ice_ball_weapon(world: &dyn BlockWorld, id: i32) -> Option<ItemStack> {
-    match &world.context_ref().entities.get(id)?.kind {
-        EntityKind::Projectile(projectile) => match &projectile.kind {
-            ProjectileKind::IceBall(thrown) => Some(thrown.stack.clone()),
-            _ => None,
-        },
-        _ => None,
     }
 }
 
