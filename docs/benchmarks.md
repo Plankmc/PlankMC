@@ -4666,3 +4666,181 @@ deviation of the metric.
   [0.918-0.943], KiB/s per bot 0.999 [0.993-1.003], peak RSS 1.000 [0.999-1.002].
   `mobs-2200`: CPU per tick 0.981 [0.979-0.992] against a 1.2 % band, MSPT mean 0.988
   [0.985-0.990]. Measured at `acecb507`, a test-only import move on top.
+
+No change from this task is kept. The split commit (`2b142843`) is the branch's only commit.
+
+## 2026-12-16 - Tick profile split: mob AI and pathfinding by caller
+
+The folded stacks of the 2026-12-16 tick and network profile (tree A, `mobs-2200`, both
+blocks, `*.Server_thread.folded`; block 1 covers 96.8 % of its CPU and block 2 94.5 %), split
+by caller before any code change. Every count is the samples of one row summed over the stacks
+that carry it, so a line counts once per sample. Shares are of the tick thread's 38,323
+samples (21,019 and 17,304). The rows of one table overlap unless the text says otherwise.
+
+The AI subtree is every sample whose stack goes through a mob's `ai_step` under
+`tick_entity`: 17,535 samples, 45.8 % of the tick thread. It is much larger than the
+"entity AI/pathing" stage row of the profile (18.7 % of the tick thread) because the stage
+partition counts a sample once, for the innermost matching frame: a goal that moves the mob is
+counted under physics/collision, a goal that queries nearby entities under scans or tracking.
+The other workers' rows (player snapshot, chunk ticking and random ticks, player scans, entity
+index) are left alone here.
+
+### The AI subtree by the work it enters
+
+Each sample counts once, for the first Plank owner inside `ai_step` (the direct child of
+`ai_step` in the call chain).
+
+| Work | Block 1 | Block 2 | Merged | % of tick |
+|---|---:|---:|---:|---:|
+| Movement, `travel_mob` | 3,645 | 3,573 | 7,218 | 18.83 % |
+| Goal selector, `tick_selectors` | 2,067 | 1,969 | 4,036 | 10.53 % |
+| Block effects, `apply_recorded_effects` | 799 | 784 | 1,583 | 4.13 % |
+| Entity pushing, `push_entities` | 741 | 692 | 1,433 | 3.74 % |
+| Brain/custom step, `custom_server_ai_step` | 680 | 527 | 1,207 | 3.15 % |
+| Pre-step bookkeeping, `pre_ai_step` | 166 | 127 | 293 | 0.76 % |
+| Freezing, drowning, sunburn, water | 232 | 196 | 428 | 1.12 % |
+| Other | 715 | 622 | 1,337 | 3.49 % |
+
+Inside `server_ai_step` (6,439 samples) the direct children are the goal selector
+(`tick_selectors` 4,046, 62.8 %), the brain and species custom step (`custom_server_ai_step`
+1,215, 18.9 %), the navigation tick (690, 10.7 %), the `split` of the AI record (372, 5.8 %,
+whose leaf is a `Box<Brain>` deref and is read as an inlining artifact) and the move control
+(70).
+
+### The goal selector
+
+Every sample under `tick_selectors` (4,036) once more, overlapping items:
+
+| Item | Samples | % of selector |
+|---|---:|---:|
+| Path search (`find_path`) | 2,087 | 51.7 % |
+| Carries `LivingFacts` (built from players by goals) | 522 | 12.9 % |
+| Carries the entity store's `Slot` lookup | 248 | 6.1 % |
+| `can_take_locks` (selector bookkeeping) | 176 | 4.4 % |
+| Allocation and free leaves | 210 | 5.2 % |
+
+The path search is half the goal selector and nearly all of the AI's path work (2,087 of the
+2,092 path samples in the whole AI subtree).
+
+### The path search, `find_path` (2,092 samples)
+
+| Frame | Samples | % of path |
+|---|---:|---:|
+| `find_path_in` / `search` | 2,035 | 97.3 % |
+| `walk_neighbors` | 1,851 | 88.4 % |
+| `find_accepted_node` | 1,682 | 80.4 % |
+| `cached_type` | 966 | 46.2 % |
+| `box_type` | 866 | 41.4 % |
+| `static_path_type` | 807 | 38.6 % |
+| `cell_type` | 780 | 37.3 % |
+| `get_or_compute` (the raw type cache) | 711 | 34.0 % |
+| `check_neighbour_blocks` | 692 | 33.1 % |
+| `floor_level_of` | 419 | 20.0 % |
+| `try_jump_on` | 291 | 13.9 % |
+| `has_collisions` | 209 | 10.0 % |
+| `first_ground_below` | 192 | 9.2 % |
+| `update_cost_to_max` | 86 | 4.1 % |
+
+### What is repeated
+
+- **Cell types are evaluated again for every box that covers them.** `box_type` walks the
+  mob's box cell by cell through `cell_type`, and `cell_type` is not memoised: only the raw
+  block type behind it is (`PathTypeCache`), and only the whole box result is (`cached_type`,
+  per node position). The box grows upward from the node, so the cell above one node is the
+  cell below the next, and its `static_path_type` - including the 24-cell
+  `check_neighbour_blocks` scan when it is open over solid ground - runs once per covering
+  box. `check_neighbour_blocks` (692) and the raw lookups under it are the cost.
+- **The origin cell is evaluated twice in one `box_type`.** The corner loop already visits
+  `(0, 0, 0)`, and the function reads `cell(x, y, z)` again afterwards for the big-mob and
+  open-cell adjustments.
+- **`cached_type` hashes its position twice on a miss**: `get` to check, then `insert`.
+- **The brain's memory expiry walks every slot every brain tick.** `forget_outdated` iterates
+  all 115 `Option<Slot>`s (364 samples) although only slots with a finite time to live can
+  change; the rest are `NEVER_EXPIRE`.
+- **Goals rebuild `LivingFacts` from all players, per goal, per tick.** 638 AI samples carry
+  `LivingFacts` and one stack carries three nested `from_iter<LivingFacts>` (392 samples).
+- **Tag and registry lookups by name are already cached**: `static_tag` (692 AI samples) is an
+  address-keyed slot cache over `registry_tag`'s map, and `attribute_id` (191) has an
+  address hint per name. What is left in those rows is the cache check (a TLS access and a
+  four-word key comparison, 378 samples under `static_tag`) and `Tag::contains`'s linear scan,
+  not a repeated name search.
+- **Each search collects its target list into a fresh `Vec`** (`grow_one<BlockPos>`, 76
+  samples).
+
+### What the split says
+
+The repeated work worth removing is in the walk evaluator's cell evaluation (the same cell
+typed again for overlapping boxes, the origin twice), in the brain's expiry scan and in the
+selector's per-goal fact lists. The block-read path under movement is the largest AI cost but
+its chunk and section caching was already measured and dropped, and the tag and attribute
+lookups are already cached; neither is repeated here.
+
+## 2026-12-16 - Tick A/B: AI cell memo and brain expiry (both dropped)
+
+The two candidates from the AI split above, measured against the fixed base `aae58686`: the
+cell memo alone, then the brain expiry **on top of the cell memo** (its commit follows the
+memo's, so its rows are both changes together, not the brain change alone), with the tick A/B kit of the 2026-12-16 profile method: `mobs-2200` (canonical
+fixture, 120 s warm-up, 36 windows) and the 50-bot exploration (explore plan on that fixture's
+terrain, warm-up 0, 12 windows), three matched blocks on separate fresh 6-vCPU VMs, the server
+on a 4-logical-CPU budget, baseline, duplicate baseline (the same base binary rerun) and
+candidate in a per-block rotated order. Ratios are paired inside a block, median [min-max] over
+the three blocks; the noise band is the largest `|duplicate / baseline - 1|`.
+
+| Candidate | Workload | Metric | Candidate / baseline | Duplicate / baseline (A/A) | Noise band |
+|---|---|---|---|---:|---:|---:|
+| `84e98417`: cell-type memo in the walk evaluator | mobs | CPU ms/tick | 0.999 [0.999-1.017] | 1.003 [1.002-1.004] | 0.4 % |
+| | mobs | MSPT mean | 0.999 [0.998-1.020] | 1.006 [1.002-1.006] | 0.6 % |
+| | mobs | MSPT p95 | 1.005 [0.997-1.039] | 1.008 [1.000-1.025] | 2.5 % |
+| | mobs | MSPT p99 | 1.017 [0.986-1.027] | 0.997 [0.993-1.040] | 4.0 % |
+| | mobs | KiB/s per bot | 0.997 [0.994-1.002] | 0.987 [0.985-0.998] | 1.5 % |
+| | mobs | Peak RSS | 0.999 [0.999-1.000] | 1.001 [1.000-1.002] | 0.2 % |
+| | explore | CPU ms/tick | 0.998 [0.997-1.012] | 1.006 [0.988-1.007] | 1.2 % |
+| | explore | MSPT mean | 1.008 [1.007-1.020] | 1.007 [0.989-1.008] | 1.1 % |
+| | explore | MSPT p95 | 1.014 [1.013-1.033] | 1.014 [0.993-1.017] | 1.7 % |
+| | explore | MSPT p99 | 0.982 [0.963-1.043] | 0.977 [0.963-1.022] | 3.7 % |
+| | explore | KiB/s per bot | 0.998 [0.996-1.007] | 0.999 [0.993-1.002] | 0.7 % |
+| | explore | Peak RSS | 0.999 [0.997-1.002] | 1.000 [1.000-1.001] | 0.1 % |
+| `f787ff65`: tick only expiring brain memories, with the cell memo | mobs | CPU ms/tick | 0.997 [0.993-0.997] | 1.006 [0.988-1.012] | 1.2 % |
+| | mobs | MSPT mean | 0.995 [0.991-0.998] | 1.004 [0.988-1.014] | 1.4 % |
+| | mobs | MSPT p95 | 1.001 [0.983-1.004] | 1.010 [1.008-1.037] | 3.7 % |
+| | mobs | MSPT p99 | 0.984 [0.984-0.998] | 1.010 [0.996-1.060] | 6.0 % |
+| | mobs | KiB/s per bot | 1.003 [0.989-1.003] | 1.002 [0.989-1.004] | 1.1 % |
+| | mobs | Peak RSS | 1.001 [0.998-1.008] | 1.000 [0.997-1.002] | 0.3 % |
+| | explore | CPU ms/tick | 1.007 [1.003-1.011] | 1.003 [0.987-1.008] | 1.3 % |
+| | explore | MSPT mean | 1.007 [1.004-1.010] | 1.004 [0.976-1.011] | 2.4 % |
+| | explore | MSPT p95 | 1.001 [0.995-1.007] | 0.991 [0.955-1.014] | 4.5 % |
+| | explore | MSPT p99 | 1.034 [1.008-1.060] | 0.987 [0.958-1.051] | 5.1 % |
+| | explore | KiB/s per bot | 0.999 [0.999-1.000] | 0.999 [0.997-1.000] | 0.3 % |
+| | explore | Peak RSS | 0.998 [0.998-0.998] | 0.999 [0.998-1.002] | 0.2 % |
+
+Both dropped. Neither candidate's CPU per tick is beyond its band in either workload: the cell
+memo reads 0.999 in `mobs-2200` (band 0.4 %) and 0.998 in the exploration (band 1.2 %), with
+its direction differing between the mobs blocks; the memo and the brain expiry together read
+0.997 in `mobs-2200` (band 1.2 %) and 1.007, the wrong way, in the exploration (band 1.3 %).
+The brain expiry was not measured alone; with the memo near 1.000 and the pair inside the
+band, nothing points to a win there, and a change without a proven win is dropped. MSPT moves with the
+band in both (the server holds 20 TPS and the tick is paced), and no other metric is out
+beyond its band in the same direction in every block.
+
+Peak RSS of the brain candidate in `mobs-2200` has one block beyond the band: block 2 is
+489.47 -> 493.21 MiB (+3.74 MiB, +0.8 %) against 490.23 for the duplicate of the same base
+binary; blocks 1 and 3 are 493.24 -> 492.24 and 491.05 -> 491.64 MiB. The change stores a
+16-byte bit set per brain (about 16 KiB for a thousand brains), so the 3.7 MiB is run
+variation, not the change; it is reported because it is beyond the band.
+
+Exactness, checked before the A/B and with no golden regenerated:
+- Cell memo (`84e98417`): the memo lives in the path context of one search and is cleared by
+  the evaluator's `prepare`, so no answer crosses a search; inside one search the level is
+  read-only (the same assumption the existing node and collision memos make). The 269 walk
+  path cases, the amphibious, fly and swim goldens (path, open heap in array order, closed
+  set, node costs) and the 50 path tests pass, plus a new randomized test: 4,000 random cells
+  in a random terrain, both evaluators, at the world bottom and top, a chunk border and an
+  unloaded chunk, each compared against the direct cell type with the memo emptied first.
+- Brain expiry (`f787ff65`): a bit set of the slots with a finite time to live replaces the
+  full scan; each slot's countdown is independent, so the visit order is not observable. A
+  new randomized 5,000-step test drives set, set-with-expiry, erase, clear and the expiry tick
+  over eight memories and compares every observable (value, time to live) against a model
+  that ticks every slot; the brain suite passes.
+
+No change from this task is kept: the revert is `8b9e8ea9`, and the branch's commits are the
+split table (`841d6b21`) and the two measured-then-reverted candidates.
