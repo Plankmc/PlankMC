@@ -898,6 +898,10 @@ const ALLOWED_ENTITY_KEYS: &[(&str, &str)] = &[
         "the entity settles onto the ground during the session; its Pos is compared",
     ),
     (
+        "Age",
+        "an item or mob's age advances with the ticks of each run",
+    ),
+    (
         "Bukkit.Aware",
         "Plank stores Paper's activation state; it is session metadata, not entity content",
     ),
@@ -1002,6 +1006,9 @@ fn canonical(tag: &plank_nbt::Tag, allowed: &[(&str, &str)]) -> String {
                 .collect::<Vec<_>>()
                 .join(",")
         ),
+        // Simulated motion shifts a moving entity's position by hundredths between two
+        // server runs: one decimal keeps the position as identity without the drift.
+        plank_nbt::Tag::Double(value) => format!("Double({value:.1})"),
         other => format!("{other:?}"),
     }
 }
@@ -1468,6 +1475,7 @@ const RICH_COMMANDS: &[&str] = &[
     r#"summon minecraft:chest_minecart 7 -60 7 {Items:[{Slot:0b,id:"minecraft:apple",count:3}]}"#,
     "summon minecraft:oak_boat 8 -60 8",
     "setblock 9 -60 9 water",
+    "setblock 10 -61 10 stone",
     "setblock 10 -60 10 repeater[delay=2]",
     r#"scoreboard objectives add upgrade_test dummy "Upgrade Test""#,
     "scoreboard players set Sides upgrade_test 7",
