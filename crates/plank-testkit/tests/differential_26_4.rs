@@ -911,6 +911,8 @@ struct AllowedDifferences {
     /// Whether run counters (effect duration, warden timer, experience seed, weather and
     /// clock times, hash-ordered lists) are set to fixed values before comparing.
     normalize_counters: bool,
+    /// Whether flowing fluids may differ because each server run ticks them.
+    fluids_may_flow: bool,
     /// Whether a terrain chunk missing from the result is tolerated. Only for a comparison
     /// whose "nothing lost" claim is made separately against the original world: a freshly
     /// generated oracle world need not have exactly the chunks of another run.
@@ -927,6 +929,7 @@ impl AllowedDifferences {
         level: &[],
         saved_data_skips: &[],
         records: true,
+        fluids_may_flow: true,
         strip_component_sounds: false,
         normalize_tick_delays: true,
         normalize_light: true,
@@ -1222,34 +1225,31 @@ fn block_state_name(entry: &plank_nbt::Tag) -> String {
     }
 }
 
-/// One section's 4096 block states, decoded from its palette and packed data.
-fn section_block_states(section: &Compound) -> Vec<String> {
-    const AIR: &str = "minecraft:air";
-    let Some(states) = section.compound("block_states") else {
-        return vec![AIR.to_owned(); 4096];
-    };
-    let Some(palette) = states.list("palette") else {
-        return vec![AIR.to_owned(); 4096];
-    };
+/// One section's 4096 entries of the paletted container `key` (`block_states`, `biomes` or
+/// `noise_biomes`), decoded from its palette and packed data; `None` when the container is
+/// absent. `min_bits` is 4 for block states and 1 for biome containers.
+fn section_container(section: &Compound, key: &str, min_bits: usize) -> Option<Vec<String>> {
+    let states = section.compound(key)?;
+    let palette = states.list("palette")?;
     let names: Vec<String> = palette.iter().map(block_state_name).collect();
     if names.len() == 1 {
-        return vec![names[0].clone(); 4096];
+        return Some(vec![names[0].clone(); 4096]);
     }
     let bits = usize::try_from((names.len() - 1).ilog2() + 1)
         .unwrap()
-        .max(4);
-    let Some(data) = states.long_array("data") else {
-        return vec![AIR.to_owned(); 4096];
-    };
+        .max(min_bits);
+    let data = states.long_array("data")?;
     let per_long = 64 / bits;
     let mask = (1u64 << bits) - 1;
-    (0..4096)
-        .map(|index| {
-            let long = u64::from_ne_bytes(data[index / per_long].to_ne_bytes());
-            let value = usize::try_from((long >> ((index % per_long) * bits)) & mask).unwrap();
-            names.get(value).cloned().unwrap_or_else(|| AIR.to_owned())
-        })
-        .collect()
+    Some(
+        (0..4096)
+            .map(|index| {
+                let long = u64::from_ne_bytes(data[index / per_long].to_ne_bytes());
+                let value = usize::try_from((long >> ((index % per_long) * bits)) & mask).unwrap();
+                names.get(value).cloned().unwrap_or_default()
+            })
+            .collect(),
+    )
 }
 
 /// `root` with the differences a comparison declares as normalized removed.
@@ -1406,6 +1406,50 @@ fn normalized_tag(tag: &plank_nbt::Tag, allowed: &AllowedDifferences) -> plank_n
     tag
 }
 
+/// Whether a block state is a fluid, whose spread differs between two ticking runs.
+fn is_fluid(state: &str) -> bool {
+    state.starts_with("minecraft:water") || state.starts_with("minecraft:lava")
+}
+
+/// Compares two decoded block maps: every non-fluid block must match exactly; a position
+/// where either side is a fluid is counted instead (fluids flow while the server runs, and
+/// the exact fixer comparison covers the stored state).
+fn compare_blocks(
+    name: &str,
+    dimension: &str,
+    pos: ChunkPos,
+    left: &BTreeMap<i64, String>,
+    right: &BTreeMap<i64, String>,
+    fluids_may_flow: bool,
+) {
+    let mut flowed = 0;
+    for (index, state) in left {
+        match right.get(index) {
+            Some(other) if other == state => {}
+            Some(_) if !fluids_may_flow => {
+                panic!(
+                    "{name} ({dimension}) {pos:?} block {index}: {state} vs {:?}",
+                    right.get(index)
+                )
+            }
+            Some(other) if is_fluid(state) || is_fluid(other) => flowed += 1,
+            Some(other) => {
+                panic!("{name} ({dimension}) {pos:?} block {index}: {state} vs {other}")
+            }
+            None if fluids_may_flow && is_fluid(state) => flowed += 1,
+            None => panic!("{name} ({dimension}) {pos:?} block {index} lost: {state}"),
+        }
+    }
+    for (index, state) in right {
+        if !left.contains_key(index) && !(fluids_may_flow && is_fluid(state)) {
+            panic!("{name} ({dimension}) {pos:?} block {index} appeared: {state}");
+        }
+    }
+    if flowed > 0 {
+        println!("{name} ({dimension}) {pos:?}: {flowed} fluid positions changed between runs");
+    }
+}
+
 /// One chunk's content, in a form that survives palette and key reordering.
 #[derive(Debug, Default, PartialEq)]
 struct DecodedChunk {
@@ -1419,6 +1463,10 @@ struct DecodedChunk {
     record: Compound,
     /// Every non-air block state by `section_y << 12 | index`.
     blocks: BTreeMap<i64, String>,
+    /// Each section's biome container, by section Y.
+    biomes: BTreeMap<i32, Vec<String>>,
+    /// Each section's noise-biome container, by section Y.
+    noise_biomes: BTreeMap<i32, Vec<String>>,
     /// Canonical block-entity NBT.
     block_entities: BTreeSet<String>,
     /// Canonical entity NBT (from the entities region files).
@@ -1507,7 +1555,17 @@ fn decode_world(
             if let Some(sections) = root.list("sections") {
                 for section in sections.iter().filter_map(plank_nbt::Tag::as_compound) {
                     let y = i64::from(section.byte("Y").unwrap_or(0));
-                    for (index, state) in section_block_states(section).into_iter().enumerate() {
+                    if let Some(biomes) = section_container(section, "biomes", 1) {
+                        chunk.biomes.insert(y as i32, biomes);
+                    }
+                    if let Some(noise) = section_container(section, "noise_biomes", 1) {
+                        chunk.noise_biomes.insert(y as i32, noise);
+                    }
+                    for (index, state) in section_container(section, "block_states", 4)
+                        .unwrap_or_else(|| vec!["minecraft:air".to_owned(); 4096])
+                        .into_iter()
+                        .enumerate()
+                    {
                         if state != "minecraft:air" {
                             let index = i64::try_from(index).expect("index < 4096");
                             chunk.blocks.insert((y << 12) | index, state);
@@ -1787,9 +1845,13 @@ fn compare_worlds(name: &str, before: &Path, after: &Path, allowed: &AllowedDiff
             if allowed.records && !both_full {
                 continue;
             }
-            assert_eq!(
-                chunk.blocks, other.blocks,
-                "{name} ({dimension}): blocks of {pos:?}"
+            compare_blocks(
+                name,
+                dimension,
+                *pos,
+                &chunk.blocks,
+                &other.blocks,
+                allowed.fluids_may_flow,
             );
             assert_eq!(
                 chunk.block_entities, other.block_entities,
@@ -1802,6 +1864,14 @@ fn compare_worlds(name: &str, before: &Path, after: &Path, allowed: &AllowedDiff
             assert_eq!(
                 chunk.poi, other.poi,
                 "{name} ({dimension}): POI records of {pos:?}"
+            );
+            assert_eq!(
+                chunk.biomes, other.biomes,
+                "{name} ({dimension}): biomes of {pos:?}"
+            );
+            assert_eq!(
+                chunk.noise_biomes, other.noise_biomes,
+                "{name} ({dimension}): noise biomes of {pos:?}"
             );
         }
         if allowed.records {
