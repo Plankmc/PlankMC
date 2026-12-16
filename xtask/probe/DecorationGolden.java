@@ -383,6 +383,20 @@ public final class DecorationGolden {
         }
         ProtoChunk center = holder(cx, cz).chunk;
         if (Boolean.getBoolean("section_hash")) sectionHashes("RD", center);
+        String layerDump = System.getProperty("layer_dump", "");
+        if (!layerDump.isEmpty()) {
+            String[] parts = layerDump.split(",");
+            int sy = Integer.parseInt(parts[0]);
+            int ly = Integer.parseInt(parts[1]);
+            var states = center.getSection(sy - center.getMinSectionY()).getStates();
+            StringBuilder line = new StringBuilder("LD " + cx + " " + cz + " " + sy + " " + ly);
+            for (int lz = 0; lz < 16; lz++) {
+                for (int lx = 0; lx < 16; lx++) {
+                    line.append(' ').append(states.get(lx, ly, lz).toString().replace(' ', '_'));
+                }
+            }
+            out.println(line);
+        }
         StringBuilder heights = new StringBuilder();
         for (Heightmap.Types type : new Heightmap.Types[] {
             Heightmap.Types.WORLD_SURFACE_WG, Heightmap.Types.WORLD_SURFACE, Heightmap.Types.OCEAN_FLOOR_WG,

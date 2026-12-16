@@ -39,6 +39,14 @@ fn main() {
     if sections {
         first += 1;
     }
+    let layer: Option<(i32, i32)> = args.get(first).and_then(|arg| {
+        let rest = arg.strip_prefix("layer:")?;
+        let (section, layer) = rest.split_once(':')?;
+        Some((section.parse().ok()?, layer.parse().ok()?))
+    });
+    if layer.is_some() {
+        first += 1;
+    }
     let seed: i64 = args
         .get(first)
         .and_then(|value| value.parse().ok())
@@ -168,6 +176,19 @@ fn main() {
             &case.to_string(),
             filter,
         );
+        if let (Some((section_y, layer_y)), Some(proto)) = (layer, chunks.get(&center)) {
+            let section = &proto.chunk.sections()
+                [usize::try_from(section_y - proto.chunk.min_section_y()).unwrap_or(0)];
+            let mut line = format!("LD {} {} {section_y} {layer_y}", center.x, center.z);
+            for lz in 0..16 {
+                for lx in 0..16 {
+                    let state = section.block(lx, usize::try_from(layer_y).unwrap_or(0), lz);
+                    line.push(' ');
+                    line.push_str(&state_name(state));
+                }
+            }
+            println!("{line}");
+        }
         if sections {
             if let Some(proto) = chunks.get(&center) {
                 for (index, section) in proto.chunk.sections().iter().enumerate() {
@@ -291,4 +312,27 @@ fn main() {
             println!("E {case} {pos:?} {:?}", entity.nbt);
         }
     }
+}
+
+/// `minecraft:block[k=v,...]`, the oracle's `BlockState.toString` shape without spaces.
+fn state_name(state: u16) -> String {
+    let Some(block) = plank_data::blocks::block_of_state(state) else {
+        return format!("?{state}");
+    };
+    let mut text = block.name.to_owned();
+    if let Some(values) = plank_data::blocks::property_values(state) {
+        if !values.is_empty() {
+            text.push('[');
+            for (index, (name, value)) in values.iter().enumerate() {
+                if index > 0 {
+                    text.push(',');
+                }
+                text.push_str(name);
+                text.push('=');
+                text.push_str(value);
+            }
+            text.push(']');
+        }
+    }
+    text
 }

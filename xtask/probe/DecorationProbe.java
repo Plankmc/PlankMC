@@ -53,7 +53,7 @@ public final class DecorationProbe {
         frames = line.startsWith("FAIL ") ? 12 : 0;
       } else if (line.startsWith("R ")) {
         terrain.add(line);
-      } else if (line.startsWith("RS ") || line.startsWith("RD ")) {
+      } else if (line.startsWith("RS ") || line.startsWith("RD ") || line.startsWith("LD ")) {
         terrain.add(line);
       } else if (frames > 0 && line.startsWith("\tat ")) {
         kept.append(line).append('\n');
