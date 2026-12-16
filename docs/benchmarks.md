@@ -3583,3 +3583,50 @@ win. A same-binary probe of the specialization against the general loop was only
 percent of server CPU: below what this A/B can resolve. The general loop is already tight
 (the per-sample lerp arithmetic dominates), so the shape specialization has no headroom
 left that is worth keeping.
+
+## 2026-12-16 - Density interpolation
+
+Code under test: `perf/interp`, branched from `integ/perf` at `e9b5d7da`. The folded stacks are
+the two pregeneration cells of the 2026-12-15 re-profile (`data/reprofile2/out/pregen-w1.folded`
+and `pregen-w4.folded`, 12,806 and 13,675 samples). Seed 1234567, structures on, the same
+radius-32 cells as the profile above.
+
+### The callers of `Sampler::value`
+
+A chunk volume is 16x384x16 = 98,304 blocks; its interpolation corner grid is 5x49x5 = 1,225
+samples (1.25 % of the blocks). The table splits the value-path stacks by call site and by the
+region over which the answer is already fixed. Shares are inclusive samples of the whole cell;
+the aquifer row is listed for completeness but is out of scope. The folded stacks are
+symbol-based, so a `Sampler::value` inlined into `naive_volume` appears as `naive_volume`; the
+beardifier row therefore uses the `Beardifier::sample*` frames as well as the `naive_volume`
+inclusive share. Rows with a nested call site overlap the rows they are inside.
+
+| Call site | How often | w1 share | w4 share | Already known for |
+|---|---|---:|---:|---|
+| `naive_volume` -> `Sampler::value`, Beardifier (and Distance) side of the root add | once per block of a block-step volume (98,304 per chunk) | 775 (6.05 %) incl.; `Beardifier::sample*` 417 (3.26 %) | 1,027 (7.51 %) incl.; `Beardifier::sample*` 668 (4.88 %) | zero at every block outside the affected box, and for the whole chunk when the beardifier is empty |
+| `ClimateSampler::target` -> `Sampler::value` (6 outputs) | once per quart cell (1,536 per chunk, 9,216 calls) | 241 (1.88 %) | 309 (2.26 %) | temperature, vegetation, continents, erosion, ridges and the offset term of depth: the whole column. Only depth's Y gradient varies |
+| `SamplerContext::value_cached` -> input | once per cache miss at a position | 116 (0.91 %) | 111 (0.81 %) | the cache cell or volume itself; a hit is the reuse |
+| `SamplerContext::sliced_y` -> input (nested, `by_column`) | once per column, or once per sample without it | 50 (0.39 %) | 79 (0.58 %) | the whole block column |
+| recursive `Sampler::value` (nested) | once per child node per parent sample | 100 (0.78 %) | 150 (1.10 %) | the same position as the parent |
+| aquifer `surface_level` / `compute_fluid` / `pressure` | once per quart column or aquifer cell | 173 (1.35 %) | 196 (1.43 %) | the quart column or cell, in a `HashMap`; aquifer, not this task |
+| `find_surface` -> `Sampler::value` | once per probe Y | 14 (0.11 %) | 6 (0.04 %) | nothing; genuinely per-Y |
+| `sample_uncached` (`biome_at`, spawn) | per point, no column context | 26 (0.20 %) | 25 (0.18 %) | nothing, but a climate caller could pass a column context |
+| `interpolate_blocks` (not a value caller) | one corner volume per interpolated node, then every block | 1,439 (11.24 %) incl., 352 (2.75 %) self | 1,391 (10.17 %) incl., 295 (2.16 %) self | each cell's corners are read once and the same four corner values serve the whole cell; no per-block corner read is repeated |
+
+### What the table shows
+
+The per-sample value calls come in three kinds. The largest is the beardifier side of the
+root add: it is sampled once per block of the whole chunk volume although its contribution is
+exactly zero outside the affected box, and exactly zero for every block of the chunk when the
+beardifier is `EMPTY` (all chunks with no nearby terrain-adapting structure). The second is
+the climate sampler, where five of the six outputs and the offset term of the sixth are already
+fixed for the whole column; the per-column cache has the values, but every quart cell still
+pays six dispatches and six column-cache lookups to read them. The third kind is genuine 3D
+work that no reuse can remove: the beard kernel inside the affected box, the aquifer's surface
+level and the surface probes.
+
+`interpolate_blocks` itself is not a repeated-work problem: it samples its corner volume once
+and every block is written once from the same four corners, with six lerps per eight-block
+group. Its self share is the write and step loop. Cross-chunk corner sharing (B5) already
+measured slower and was dropped, and A1 column plans are in place, so the only changes this
+analysis supports are in the two repeated value paths above.
