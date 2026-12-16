@@ -938,3 +938,30 @@ fn mv_b2_silent_wither_sends_no_destroy_sound_in_26_4() {
         assert_eq!(run(), (true, false), "26.4");
     });
 }
+
+/// Gates audit: a powered wither refuses ice balls like arrows and wind charges (26.4
+/// `WitherBoss.hurtServer`); above half health one hurts.
+#[test]
+fn gates_a_powered_wither_refuses_ice_balls() {
+    plank_data::game_data::with_version(plank_data::GameVersion::V26_4, || {
+        let mut h = Harness::new("minecraft:wither", Vec3::new(0.5, 64.0, 0.5));
+        let ball = crate::interaction::shoot::fresh_projectile(
+            &mut h.world,
+            "minecraft:ice_ball",
+            Vec3::new(4.5, 64.0, 0.5),
+            0,
+        )
+        .unwrap();
+        let ball = crate::entity::add_fresh_entity(&mut h.world, ball);
+        let source = DamageSource {
+            kind: "minecraft:thrown".to_owned(),
+            direct: Some(crate::entity::EntityRef::Stored(ball)),
+            causing: None,
+            position: None,
+        };
+        assert!(hurt(&mut h, &source, 4.0), "above half health");
+        mob_mut(&mut h.world, h.id).living.health = 150.0;
+        assert!(is_powered(mob(&h.world, h.id)));
+        assert!(!hurt(&mut h, &source, 10.0), "powered: no ice ball");
+    });
+}

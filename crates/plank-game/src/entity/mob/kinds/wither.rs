@@ -943,7 +943,8 @@ fn source_direct_is_arrow_or_wind_charge(world: &dyn BlockWorld, source: &Damage
     };
     world.context_ref().entities.get(id).is_some_and(|entity| {
         matches!(&entity.kind, crate::entity::EntityKind::Projectile(projectile)
-            if projectile.kind.is_arrow() || matches!(projectile.kind, ProjectileKind::WindCharge(_)))
+            if projectile.kind.is_arrow()
+                || matches!(projectile.kind, ProjectileKind::WindCharge(_) | ProjectileKind::IceBall(_)))
     })
 }
 
