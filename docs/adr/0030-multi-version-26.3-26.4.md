@@ -114,7 +114,7 @@ an owned runtime snapshot (`plank-datapack::Snapshot`, installed through
    (`--server vanilla`), so world-generation, world-open and protocol comparisons run against
    it on the remote VM. Paper 26.4 builds are experimental and used only where they work.
    26.3 golden worlds (saved by vanilla 26.3) test the upgrader: open the copy with the 26.4
-   server and compare level/player data. Docker differentials stay on the cloud VM.
+   server and compare level/player data. Docker differentials stay on a cloud VM with Docker.
 
 ## Amendment A1 (2026-12-13): one canonical engine, 26.3 as a translated mode
 
@@ -253,5 +253,5 @@ Suggested order (each step ends with its own tests and gate):
 4. Wire the version into the handshake, status and configuration plan.
 5. Implement the 26.3 -> 26.4 upgrader behind the copy guard, then the explicit downgrade.
 6. Gate the 26.4 content and behaviour, with a unit test per rule.
-7. Run the vanilla 26.4 worldlab differential and the 26.3 golden-world upgrade test on cloud;
-   then re-measure against 26.4.1.
+7. Run the vanilla 26.4 worldlab differential and the 26.3 golden-world upgrade test in a
+   cloud sandbox; then re-measure against 26.4.1.
