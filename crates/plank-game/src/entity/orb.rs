@@ -434,11 +434,12 @@ pub fn tick(world: &mut dyn BlockWorld, id: i32) {
     }
     // 3. The lava pop.
     if in_lava {
-        let random = &mut world.context().entity_random;
-        let x = (random.next_float() - random.next_float()) * 0.2;
-        let z = (random.next_float() - random.next_float()) * 0.2;
+        let (x, z, synced) = lava_pop(world, snapshot.uuid);
         if let Some((base, _)) = orb_mut(world, id) {
             base.motion = Vec3::new(f64::from(x), f64::from(0.2_f32), f64::from(z));
+            if synced {
+                base.needs_sync = true;
+            }
         }
     }
     // 4. The merge scan.
@@ -488,6 +489,28 @@ pub fn tick(world: &mut dyn BlockWorld, id: i32) {
     if orb.age >= LIFETIME {
         discard(world, id);
     }
+}
+
+/// The lava pop's horizontal motion, and whether the orb must sync it: 26.4 draws from a
+/// random seeded with the orb's UUID and the game time (`setSynchronizedRandomSeed`, so the
+/// client predicts it); 26.3 draws four floats from the entity random `E`.
+fn lava_pop(world: &mut dyn BlockWorld, uuid: u128) -> (f32, f32, bool) {
+    if plank_data::game_data::current() == plank_data::GameVersion::V26_4 {
+        #[allow(
+            clippy::cast_possible_truncation,
+            clippy::cast_possible_wrap,
+            reason = "the low 64 bits of the UUID, as Java's long"
+        )]
+        let seed = uuid as u64 as i64 ^ world.game_time();
+        let mut random = JavaRandom::new(seed);
+        let x = (random.next_float() - random.next_float()) * 0.2;
+        let z = (random.next_float() - random.next_float()) * 0.2;
+        return (x, z, true);
+    }
+    let random = &mut world.context().entity_random;
+    let x = (random.next_float() - random.next_float()) * 0.2;
+    let z = (random.next_float() - random.next_float()) * 0.2;
+    (x, z, false)
 }
 
 /// `Entity.baseTick` for an orb: the fluid update, burning, the out-of-world discard and the

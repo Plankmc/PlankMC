@@ -312,3 +312,46 @@ fn value_saved_as_int() {
     assert_eq!(saved.get("Health"), Some(&Tag::Short(5)));
     assert_eq!(saved.get("Age"), Some(&Tag::Short(0)));
 }
+
+/// MV-B2: in lava, 26.4 draws the pop from a random seeded with the orb's UUID and the game
+/// time (so the client predicts it and the orb syncs); 26.3 draws the four floats from the
+/// entity random.
+#[test]
+fn mv_b2_lava_pop_uses_the_synchronized_random_in_26_4() {
+    use plank_data::{GameVersion, game_data};
+
+    let uuid = 0x1234_5678_9abc_def0_1122_3344_5566_7788_u128;
+    let mut world = floor_world();
+    world.set_game_time(99);
+    let mut expected = world.context_ref().entity_random.clone();
+    let ex = (expected.next_float() - expected.next_float()) * 0.2;
+    let ez = (expected.next_float() - expected.next_float()) * 0.2;
+    let before = format!("{:?}", world.context_ref().entity_random);
+    let (x, z, synced) = lava_pop(&mut world, uuid);
+    assert!(!synced);
+    assert_eq!((x, z), (ex, ez));
+    assert_ne!(format!("{:?}", world.context_ref().entity_random), before);
+
+    game_data::with_version(GameVersion::V26_4, || {
+        let mut world = floor_world();
+        world.set_game_time(99);
+        let before = format!("{:?}", world.context_ref().entity_random);
+        let (x, z, synced) = lava_pop(&mut world, uuid);
+        assert!(synced);
+        assert_eq!(
+            format!("{:?}", world.context_ref().entity_random),
+            before,
+            "the entity random is left alone"
+        );
+        #[allow(
+            clippy::cast_possible_truncation,
+            clippy::cast_possible_wrap,
+            reason = "the low 64 bits of the UUID, as Java's long"
+        )]
+        let seed = uuid as u64 as i64 ^ 99;
+        let mut random = JavaRandom::new(seed);
+        let ex = (random.next_float() - random.next_float()) * 0.2;
+        let ez = (random.next_float() - random.next_float()) * 0.2;
+        assert_eq!((x, z), (ex, ez));
+    });
+}
