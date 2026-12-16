@@ -63,15 +63,16 @@ impl ServerState {
     }
 }
 
-/// The stack after the edit, or `None` when the item is not a book and quill (Paper's book
-/// event leaves it alone).
+/// The stack after the edit, or `None` when the item is not a book and quill with writable
+/// content (Paper's book event leaves it alone; the source also checks the component before
+/// changing anything).
 fn edited_stack(
     stack: &ItemStack,
     pages: &[String],
     title: Option<&str>,
     author: &str,
 ) -> Option<ItemStack> {
-    if stack.item().name() != WRITABLE_BOOK {
+    if stack.item().name() != WRITABLE_BOOK || !stack.has(ComponentType::WRITABLE_BOOK_CONTENT) {
         return None;
     }
     match title {
@@ -357,6 +358,20 @@ mod tests {
         pump(&mut state, &storage, &channel);
 
         assert_eq!([slot_stack(&state, 9), slot_stack(&state, 41)], before);
+        assert!(set_slots(&recorder).is_empty());
+    }
+
+    #[test]
+    fn writable_book_without_the_component_is_unchanged() {
+        let mut book = stack_of("minecraft:writable_book", 1);
+        book.remove(ComponentType::WRITABLE_BOOK_CONTENT);
+        assert!(!book.has(ComponentType::WRITABLE_BOOK_CONTENT));
+        let (mut state, storage, channel, recorder) = setup(book.clone());
+        edit_book(&mut state, 0, &["new"], None);
+        edit_book(&mut state, 0, &["new"], Some("T"));
+        pump(&mut state, &storage, &channel);
+
+        assert_eq!(slot_stack(&state, 0), book);
         assert!(set_slots(&recorder).is_empty());
     }
 
