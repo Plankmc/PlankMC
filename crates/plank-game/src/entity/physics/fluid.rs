@@ -164,7 +164,7 @@ fn apply_impulse(body: &mut ContactBody, impulse: Vec3) {
     let (combined_x, combined_z) = (motion.x + impulse.x, motion.z + impulse.z);
     let length = length(impulse);
     let impulse = if combined_x * combined_x + combined_z * combined_z < 9.0e-6
-        && length > 1.0e-5
+        && length > f64::from(1.0e-5_f32)
         && length < MIN_PUSH
     {
         mul(normalize(impulse), MIN_PUSH)
@@ -197,7 +197,7 @@ fn push_impulse(
     scale: f64,
 ) -> Option<(f64, Vec3)> {
     let (height, flow, count) = scan(world, body, water)?;
-    if count == 0 || length_sqr(flow) < 1.0e-5 {
+    if count == 0 || length_sqr(flow) < f64::from(1.0e-5_f32) {
         return Some((height, Vec3::ZERO));
     }
     let flow = if body.entity.is_player() {
@@ -222,7 +222,7 @@ fn push(world: &dyn BlockWorld, body: &mut ContactBody, water: bool, scale: f64)
     let (height, flow, count) = scan(world, body, water)?;
     // `CurrentAccumulator.applyTo`: an accumulated current shorter than 1e-5 (squared) is
     // skipped (26.4's `getImpulse` has the same test).
-    if length_sqr(flow) < 1.0e-5 {
+    if length_sqr(flow) < f64::from(1.0e-5_f32) {
         return Some(height);
     }
     if length(flow) > 0.0 {
@@ -481,6 +481,41 @@ mod tests {
         world.put(BlockPos::new(0, 1, 0), water(0));
         world.put(BlockPos::new(1, 1, 0), water(1));
         world
+    }
+
+    /// MV-B2: 26.4 keeps one accumulator per fluid type, so source and flowing water are
+    /// averaged together for a player (both are the one water type). This test was dropped
+    /// from 9c753881 when the maintainer suspected two types; it is restored because the
+    /// premise (one accumulator) still holds.
+    #[test]
+    fn mv_b2_fluid_accumulator_per_type_in_26_4() {
+        use crate::fluids::flow::flow_vector;
+        use plank_data::{GameVersion, game_data};
+
+        let mut world = stream();
+        let source_pos = BlockPos::new(0, 1, 0);
+        let flowing_pos = BlockPos::new(1, 1, 0);
+        let source = flow_vector(&world, source_pos, world.state(source_pos));
+        let flowing = flow_vector(&world, flowing_pos, world.state(flowing_pos));
+        assert!(source.x + flowing.x > 0.0, "{source:?} {flowing:?}");
+        // A player box over both cells, deep enough that the height does not scale the flow.
+        let mut body = ContactBody {
+            entity: EntityRef::Player(77),
+            width: 1.0,
+            height: 1.8,
+            pos: Vec3::new(1.0, 1.0, 0.5),
+            ..ContactBody::default()
+        };
+        game_data::with_version(GameVersion::V26_4, || {
+            update_body(&mut world, &mut body, false);
+        });
+        // One accumulator: the average divides by both cells.
+        let expected = f64::midpoint(source.x, flowing.x) * WATER_PUSH;
+        assert!(
+            (body.motion.x - expected).abs() < 1e-12,
+            "{} vs {expected}",
+            body.motion.x
+        );
     }
 
     /// MV-B2: 26.4 sums every fluid type's impulse before the minimum test, so water plus
