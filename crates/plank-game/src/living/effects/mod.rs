@@ -232,6 +232,21 @@ impl Effects {
         changed
     }
 
+    /// The map part of `forceAddEffect`: the instance replaces any other of its effect.
+    fn force_put(&mut self, instance: MobEffectInstance) {
+        let effect = instance.effect;
+        if self.active.insert(effect, instance).is_some() {
+            self.notices.push(Notice::Updated {
+                effect,
+                forced: true,
+            });
+        } else {
+            self.order.retain(|&id| id != effect);
+            self.order.push(effect);
+            self.notices.push(Notice::Added(effect));
+        }
+    }
+
     /// `removeEffect`: the removed instance (`None` while the effects tick: Paper defers it).
     /// The side effects wait for [`apply_pending`]; [`remove_effect`] runs them at once.
     pub fn remove(&mut self, effect: u32) -> Option<MobEffectInstance> {
@@ -437,14 +452,33 @@ impl Effects {
     }
 }
 
-/// `LivingEntity.canBeAffected`: the entity-type tags `immune_to_infested`,
-/// `immune_to_oozing` and `ignores_poison_and_regen` (`minecraft:entity_type` registry id).
-pub fn can_be_affected(entity_type: u32, effect: u32) -> bool {
+/// `LivingEntity.canBeAffected` with the class overrides, the one rule every way of adding an
+/// effect asks. The class rules come first, as each override asks `super` last: a spider and a
+/// cave spider refuse poison, the wither skeleton and the wither refuse wither, the parched
+/// refuses weakness and the nautilus family refuses poison (Paper's options
+/// `spidersImmuneToPoisonEffect` and `immuneToWitherEffect` keep their default, `true`). Then
+/// the first entity-type tag the mob is in decides alone: `immune_to_infested` refuses only
+/// infested, `immune_to_oozing` only oozing and `ignores_poison_and_regen` poison and
+/// regeneration; a mob in the first of them is not asked about poison.
+pub fn can_be_affected(entity_type: &str, effect: u32) -> bool {
+    let name = effect_name(effect);
+    if !crate::entity::mob::kinds::spider::can_be_affected(entity_type, effect)
+        || !crate::entity::mob::kinds::skeleton::can_be_affected(entity_type, name)
+        || (entity_type == "minecraft:wither" && name == behaviour::names_of::WITHER)
+        || (matches!(
+            entity_type,
+            "minecraft:nautilus" | "minecraft:zombie_nautilus"
+        ) && name == behaviour::names_of::POISON)
+    {
+        return false;
+    }
+    let Some(entity) = plank_data::entities::entity_type_id(entity_type).map(u32::from) else {
+        return true;
+    };
     let tagged = |tag: &str| {
         plank_data::tags::registry_tag("minecraft:entity_type", tag)
-            .is_some_and(|tag| tag.contains(entity_type))
+            .is_some_and(|tag| tag.contains(entity))
     };
-    let name = effect_name(effect);
     if tagged("minecraft:immune_to_infested") {
         return name != behaviour::names_of::INFESTED;
     }
@@ -457,38 +491,43 @@ pub fn can_be_affected(entity_type: u32, effect: u32) -> bool {
     true
 }
 
-/// `addEffect` with its side effects (players: every type tag lets them be affected).
+/// Whether `addEffect` takes `effect`: `WitherBoss.addEffect` refuses everything (Paper lets a
+/// plugin through; Plank has none), the others ask [`can_be_affected`].
+fn accepts_add(entity_type: &str, effect: u32) -> bool {
+    crate::entity::mob::kinds::wither::accepts_add_effect(entity_type)
+        && can_be_affected(entity_type, effect)
+}
+
+/// `addEffect` with its side effects. `false` when the entity refuses the effect (nothing is
+/// changed) or when it already has it and the new one changes nothing. While the effects tick
+/// Paper answers `true` and decides when the add is replayed.
 pub fn add_effect(
     state: &mut LivingState,
     ctx: &mut dyn LivingCtx,
     instance: MobEffectInstance,
 ) -> bool {
-    // M11c2 WS: the wither takes no effect (`WitherBoss.addEffect` returns false).
-    if !crate::entity::mob::kinds::wither::can_be_affected(ctx.entity_type()) {
-        return false;
-    }
-    // `Spider.canBeAffected`: poison never affects spiders (M11b CS).
-    if !crate::entity::mob::kinds::spider::can_be_affected(ctx.entity_type(), instance.effect) {
-        return false;
-    }
-    // M11c1 SP: the parched's weakness and the wither skeleton's wither immunities.
-    if !crate::entity::mob::kinds::skeleton::can_be_affected(
-        ctx.entity_type(),
-        effect_name(instance.effect),
-    ) {
-        return false;
-    }
-    // M11d NT: `AbstractNautilus.canBeAffected`: poison never affects the nautilus family.
-    if matches!(
-        ctx.entity_type(),
-        "minecraft:nautilus" | "minecraft:zombie_nautilus"
-    ) && effect_name(instance.effect) == behaviour::names_of::POISON
-    {
+    if !state.effects.ticking && !accepts_add(ctx.entity_type(), instance.effect) {
         return false;
     }
     let changed = state.effects.add(instance);
     apply_pending(state, ctx);
     changed
+}
+
+/// `forceAddEffect`: puts the effect in the map whatever is there (no merge), for an entity
+/// that [`can_be_affected`] it. Unlike [`add_effect`] it does not refuse everything on the
+/// wither, only wither.
+pub fn force_add_effect(
+    state: &mut LivingState,
+    ctx: &mut dyn LivingCtx,
+    instance: MobEffectInstance,
+) -> bool {
+    if !can_be_affected(ctx.entity_type(), instance.effect) {
+        return false;
+    }
+    state.effects.force_put(instance);
+    apply_pending(state, ctx);
+    true
 }
 
 /// `removeEffect` with its side effects: `true` when the effect was there (or the removal
@@ -646,7 +685,10 @@ pub fn tick_effects(state: &mut LivingState, ctx: &mut dyn LivingCtx) {
     for deferred in std::mem::take(&mut state.effects.deferred) {
         match deferred {
             Deferred::Add(instance) => {
-                state.effects.add(instance);
+                // Paper replays the add through `addEffect`, which asks the entity again.
+                if accepts_add(ctx.entity_type(), instance.effect) {
+                    state.effects.add(instance);
+                }
             }
             Deferred::Remove(effect) => {
                 state.effects.remove(effect);

@@ -215,8 +215,7 @@ pub fn java_hash_order<T>(mut items: Vec<(u128, T)>) -> Vec<T> {
 
 /// `LivingEntity.canBeAffected` for a target.
 pub fn can_be_affected(target: &PotionTarget, effect: u32) -> bool {
-    plank_data::entities::entity_type_id(target.entity_type)
-        .is_none_or(|entity| effects::can_be_affected(u32::from(entity), effect))
+    effects::can_be_affected(target.entity_type, effect)
 }
 
 /// `indirectMagic(direct, owner)`.

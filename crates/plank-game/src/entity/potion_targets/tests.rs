@@ -209,3 +209,18 @@ fn only_what_is_on_fire_in_the_source_is_put_out() {
     assert_eq!(on_fire(blaze), Some(false));
     assert_eq!(on_fire(charged_blaze), Some(true));
 }
+
+#[test]
+fn a_cloud_does_not_mark_a_mob_that_can_take_none_of_its_effects() {
+    let mut world = world();
+    let zombie = add_mob(&mut world, "zombie");
+    let id = run_cloud(&mut world, "minecraft:poison", 12);
+    assert!(!has_effect(&world, zombie, "minecraft:poison"));
+    let (victims, radius) = match &world.context_ref().entities.get(id).unwrap().kind {
+        EntityKind::AreaEffectCloud(cloud) => (cloud.victims.clone(), cloud.radius),
+        _ => unreachable!(),
+    };
+    assert!(victims.is_empty());
+    // Only the per-tick shrink: radius on use (0.5 per victim) was not taken.
+    assert!(radius > 2.9, "{radius}");
+}
