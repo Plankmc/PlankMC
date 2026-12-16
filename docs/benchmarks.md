@@ -4396,3 +4396,109 @@ its block reads are 5.6 % of that tick thread against 26.5 % in `mobs-2200`, so 
 turn a below-band result into a win.
 
 No change from this task is kept. The split commit (`2b142843`) is the branch's only commit.
+
+## 2026-12-16 - Tick profile split: mob AI and pathfinding by caller
+
+The folded stacks of the 2026-12-16 tick and network profile (tree A, `mobs-2200`, both
+blocks, `*.Server_thread.folded`; block 1 covers 96.8 % of its CPU and block 2 94.5 %), split
+by caller before any code change. Every count is the samples of one row summed over the stacks
+that carry it, so a line counts once per sample. Shares are of the tick thread's 38,323
+samples (21,019 and 17,304). The rows of one table overlap unless the text says otherwise.
+
+The AI subtree is every sample whose stack goes through a mob's `ai_step` under
+`tick_entity`: 17,535 samples, 45.8 % of the tick thread. It is much larger than the
+"entity AI/pathing" stage row of the profile (18.7 % of the tick thread) because the stage
+partition counts a sample once, for the innermost matching frame: a goal that moves the mob is
+counted under physics/collision, a goal that queries nearby entities under scans or tracking.
+The other workers' rows (player snapshot, chunk ticking and random ticks, player scans, entity
+index) are left alone here.
+
+### The AI subtree by the work it enters
+
+Each sample counts once, for the first Plank owner inside `ai_step` (the direct child of
+`ai_step` in the call chain).
+
+| Work | Block 1 | Block 2 | Merged | % of tick |
+|---|---:|---:|---:|---:|
+| Movement, `travel_mob` | 3,645 | 3,573 | 7,218 | 18.83 % |
+| Goal selector, `tick_selectors` | 2,067 | 1,969 | 4,036 | 10.53 % |
+| Block effects, `apply_recorded_effects` | 799 | 784 | 1,583 | 4.13 % |
+| Entity pushing, `push_entities` | 741 | 692 | 1,433 | 3.74 % |
+| Brain/custom step, `custom_server_ai_step` | 680 | 527 | 1,207 | 3.15 % |
+| Pre-step bookkeeping, `pre_ai_step` | 166 | 127 | 293 | 0.76 % |
+| Freezing, drowning, sunburn, water | 232 | 196 | 428 | 1.12 % |
+| Other | 715 | 622 | 1,337 | 3.49 % |
+
+Inside `server_ai_step` (6,439 samples) the direct children are the goal selector
+(`tick_selectors` 4,046, 62.8 %), the brain and species custom step (`custom_server_ai_step`
+1,215, 18.9 %), the navigation tick (690, 10.7 %), the `split` of the AI record (372, 5.8 %,
+whose leaf is a `Box<Brain>` deref and is read as an inlining artifact) and the move control
+(70).
+
+### The goal selector
+
+Every sample under `tick_selectors` (4,036) once more, overlapping items:
+
+| Item | Samples | % of selector |
+|---|---:|---:|
+| Path search (`find_path`) | 2,087 | 51.7 % |
+| Carries `LivingFacts` (built from players by goals) | 522 | 12.9 % |
+| Carries the entity store's `Slot` lookup | 248 | 6.1 % |
+| `can_take_locks` (selector bookkeeping) | 176 | 4.4 % |
+| Allocation and free leaves | 210 | 5.2 % |
+
+The path search is half the goal selector and nearly all of the AI's path work (2,087 of the
+2,092 path samples in the whole AI subtree).
+
+### The path search, `find_path` (2,092 samples)
+
+| Frame | Samples | % of path |
+|---|---:|---:|
+| `find_path_in` / `search` | 2,035 | 97.3 % |
+| `walk_neighbors` | 1,851 | 88.4 % |
+| `find_accepted_node` | 1,682 | 80.4 % |
+| `cached_type` | 966 | 46.2 % |
+| `box_type` | 866 | 41.4 % |
+| `static_path_type` | 807 | 38.6 % |
+| `cell_type` | 780 | 37.3 % |
+| `get_or_compute` (the raw type cache) | 711 | 34.0 % |
+| `check_neighbour_blocks` | 692 | 33.1 % |
+| `floor_level_of` | 419 | 20.0 % |
+| `try_jump_on` | 291 | 13.9 % |
+| `has_collisions` | 209 | 10.0 % |
+| `first_ground_below` | 192 | 9.2 % |
+| `update_cost_to_max` | 86 | 4.1 % |
+
+### What is repeated
+
+- **Cell types are evaluated again for every box that covers them.** `box_type` walks the
+  mob's box cell by cell through `cell_type`, and `cell_type` is not memoised: only the raw
+  block type behind it is (`PathTypeCache`), and only the whole box result is (`cached_type`,
+  per node position). The box grows upward from the node, so the cell above one node is the
+  cell below the next, and its `static_path_type` - including the 24-cell
+  `check_neighbour_blocks` scan when it is open over solid ground - runs once per covering
+  box. `check_neighbour_blocks` (692) and the raw lookups under it are the cost.
+- **The origin cell is evaluated twice in one `box_type`.** The corner loop already visits
+  `(0, 0, 0)`, and the function reads `cell(x, y, z)` again afterwards for the big-mob and
+  open-cell adjustments.
+- **`cached_type` hashes its position twice on a miss**: `get` to check, then `insert`.
+- **The brain's memory expiry walks every slot every brain tick.** `forget_outdated` iterates
+  all 115 `Option<Slot>`s (364 samples) although only slots with a finite time to live can
+  change; the rest are `NEVER_EXPIRE`.
+- **Goals rebuild `LivingFacts` from all players, per goal, per tick.** 638 AI samples carry
+  `LivingFacts` and one stack carries three nested `from_iter<LivingFacts>` (392 samples).
+- **Tag and registry lookups by name are already cached**: `static_tag` (692 AI samples) is an
+  address-keyed slot cache over `registry_tag`'s map, and `attribute_id` (191) has an
+  address hint per name. What is left in those rows is the cache check (a TLS access and a
+  four-word key comparison, 378 samples under `static_tag`) and `Tag::contains`'s linear scan,
+  not a repeated name search.
+- **Each search collects its target list into a fresh `Vec`** (`grow_one<BlockPos>`, 76
+  samples).
+
+### What the split says
+
+The repeated work worth removing is in the walk evaluator's cell evaluation (the same cell
+typed again for overlapping boxes, the origin twice), in the brain's expiry scan and in the
+selector's per-goal fact lists. The block-read path under movement is the largest AI cost but
+its chunk and section caching was already measured and dropped, and the tag and attribute
+lookups are already cached; neither is repeated here.
