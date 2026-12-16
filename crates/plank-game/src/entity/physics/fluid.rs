@@ -7,9 +7,9 @@
 //! ([`crate::fluids::flow::flow_vector`]) summed (each scaled by the height found so far while
 //! it is under 0.4) and counted. A non-zero sum is averaged, normalised for non-players,
 //! scaled (water 0.014; lava 0.0023333333333333335, or 0.007 where the dimension has
-//! `fast_lava`) and stretched to 0.0045 when both lateral motions are under 0.003 and it is
-//! shorter; then added to the motion. An entity touching an unloaded chunk (its box grown by
-//! one) sees no fluid.
+//! `fast_lava`) and, when the lateral motion plus the push is still under 0.003 long, the
+//! push is between 1e-5 and 0.0045, stretched to exactly 0.0045; then added to the motion. An
+//! entity touching an unloaded chunk (its box grown by one) sees no fluid.
 //!
 //! Touching water resets the fall distance and, on entering (not on the first tick), plays the
 //! splash: `entity.generic.splash` (players: `entity.player.splash`, or the high-speed splash
@@ -154,7 +154,14 @@ fn push(world: &dyn BlockWorld, body: &mut ContactBody, water: bool, scale: f64)
         }
         flow = mul(flow, scale);
         let motion = body.motion;
-        if motion.x.abs() < 0.003 && motion.z.abs() < 0.003 && length(flow) < MIN_PUSH {
+        // `Mth.lengthSquared(motion.x + impulse.x, motion.z + impulse.z) < 9.0E-6` and the
+        // impulse between 1e-5 and 0.0045: stretched to exactly 0.0045.
+        let (combined_x, combined_z) = (motion.x + flow.x, motion.z + flow.z);
+        let impulse = length(flow);
+        if combined_x * combined_x + combined_z * combined_z < 9.0e-6
+            && impulse > 1.0e-5
+            && impulse < MIN_PUSH
+        {
             flow = mul(normalize(flow), MIN_PUSH);
         }
         body.motion = Vec3::new(motion.x + flow.x, motion.y + flow.y, motion.z + flow.z);
@@ -431,6 +438,23 @@ mod tests {
             height: 1.8,
             pos: Vec3::new(1.5, surface - 0.02, 0.5),
             motion: Vec3::new(0.0, 0.0, 0.003),
+            in_water: true,
+            ..ContactBody::default()
+        };
+        update_body(&mut world, &mut body, false);
+        assert!(
+            body.motion.x > 0.0 && body.motion.x < MIN_PUSH,
+            "{:?}",
+            body.motion
+        );
+        // Both axes under 0.003 but the combined lateral motion over it: no stretch (26.4
+        // tests the length of the sum, not each axis).
+        let mut body = ContactBody {
+            entity: EntityRef::Player(77),
+            width: 0.6,
+            height: 1.8,
+            pos: Vec3::new(1.5, surface - 0.02, 0.5),
+            motion: Vec3::new(0.0029, 0.0, 0.0029),
             in_water: true,
             ..ContactBody::default()
         };
