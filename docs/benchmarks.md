@@ -3376,3 +3376,67 @@ the id-ordered record walk that `aca49fa8` removes is most of it, but the spatia
 still hash a record per candidate that passes their chunk filter. Filing the box or the slot
 in the index entry would remove that too, but the filed box would have to be invalidated on
 every move and pose change, and it was left out.
+
+## 2026-12-16 - Noise volume loop, specialized shape
+
+Code under test: `perf/volume` from `integ/perf` at `62571e2b` (candidate `761f915a`,
+reverted in `29674244`). Dropped: no cell beat its noise band in a consistent direction.
+The work stays on `wip/perf/volume`.
+
+### What was built
+
+`GradientNoise::add_to_volume_with` is the hottest noise path, and 95.3 % of the sampled
+noise volume points come from one volume shape: the interpolation-cell grid of a
+16x384x16 chunk at cell sizes 4/8/4, 5x49x5 samples at block steps 4/8/4. `PerlinNoise`
+and `SmearedPerlinNoise` now dispatch exactly that shape to a scalar specialization and
+keep the general loop for every other shape.
+
+The specialization keeps the general loop's arithmetic, operation for operation: the same
+per-Y lattice inputs, the same per-column lattice-Y cell cache, the same eight corner
+gradients in vanilla's corner order, the same `lerp3` tree and the same amplitude
+multiply-add, with no fused operations and no reassociation. Only the loop structure
+changes: the extents and steps are constants, so each column is a fixed 49-sample chunk of
+the buffer (no per-sample bounds check); the per-X, per-Y and per-Z lattice inputs are
+computed once per volume; the four X/Y lattice permutations of a run of equal lattice Y
+are computed once and shared by the five Z columns; and the corner gradients are read
+from a float copy of the gradient table instead of converting the integer one per corner.
+
+Exactness was proven before measuring: a unit property test over 2,000 random and
+adversarial volumes compares the specialization with the general loop bit for bit
+(random permutation tables and offsets, plain and smeared noise, farlands and wrap-boundary
+block coordinates, zero/negative/extreme scales, random and non-zero starting buffers);
+the full `plank-worldgen` suite passes, worldgen goldens included, and no golden was
+regenerated.
+
+### Numbers
+
+Server A/B (shared kit, 3 blocks, duplicate baseline, no Paper), CPU per chunk,
+candidate / baseline, median [min-max], paired inside each block:
+
+| Cell | Base ms/chunk | Cand / base | Noise band |
+|---|---:|---:|---:|
+| view r32, 1 worker | 16.73 | 0.998 [0.992-1.028] | 0.9 % |
+| view r32, 4 workers | 25.34 | 1.002 [0.998-1.004] | 1.1 % |
+| bulk r32, 1 worker | 15.04 | 1.000 [0.997-1.001] | 0.5 % |
+| bulk r32, 4 workers | 20.85 | 0.995 [0.993-1.004] | 0.3 % |
+
+Wall time and peak RSS stay within their bands, the view chunk sets are identical across
+variants, and every coordinate of the 65x65 bulk square reopened `minecraft:full` with no
+extras.
+
+Inlining was checked in the built binaries, which are stripped: comparing function extents
+from `.eh_frame` between the base and candidate builds, the only changed functions are the
+two volume wrappers, which grow from 4,440 / 4,209 bytes to 10,472 / 9,420 bytes, plus one
+new 776-byte function; no function shrank. The specialization is therefore inlined into the
+wrappers and the general loop was not outlined, unlike the earlier AVX2 attempt.
+
+### Decision
+
+Dropped. No cell beats its noise band with the same direction in every block: the three
+other cells are within noise and their directions differ, and although bulk w4 reads
+0.995 against a 0.3 % band, its per-block range crosses 1.0, so it is not a consistent
+win. A same-binary probe of the specialization against the general loop was only about
+5-8 % faster at best, which over the 4-7 % wrapper share is at most a few tenths of a
+percent of server CPU: below what this A/B can resolve. The general loop is already tight
+(the per-sample lerp arithmetic dominates), so the shape specialization has no headroom
+left that is worth keeping.
