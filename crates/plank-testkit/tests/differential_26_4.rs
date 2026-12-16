@@ -3075,73 +3075,75 @@ fn patch_edge_cases(world: &Path) -> Vec<&'static str> {
                 index += 1;
                 true
             }
-            // The component-bearing items, including one opaque custom_data item.
-            25 => {
-                let fake = Compound::new()
-                    .with("id", "minecraft:stone")
-                    .with("count", 1i32)
-                    .with(
-                        "components",
-                        Compound::new()
-                            .with("minecraft:equippable", Compound::new().with("slot", "head")),
-                    );
-                let items = vec![
-                    component_item(
-                        "minecraft:shulker_box",
-                        "minecraft:container",
-                        Tag::List(vec![Tag::Compound(Compound::new().with("slot", 0i8).with(
-                            "item",
-                            component_item(
-                                "minecraft:leather_boots",
-                                "minecraft:equippable",
-                                Compound::new().with("slot", "head"),
-                            ),
-                        ))]),
-                    ),
-                    component_item(
-                        "minecraft:bundle",
-                        "minecraft:bundle_contents",
-                        Tag::List(vec![component_item(
-                            "minecraft:bread",
-                            "minecraft:consumable",
-                            Compound::new().with("consume_seconds", 1.0f32),
-                        )]),
-                    ),
-                    Tag::Compound(
-                        Compound::new()
-                            .with("id", "minecraft:diamond_sword")
-                            .with("count", 1i32)
-                            .with(
-                                "components",
-                                Compound::new().with("minecraft:custom_data", fake),
-                            ),
-                    ),
-                ];
-                if let Some(Tag::List(list)) = root.get_mut("block_entities") {
-                    for entity in list.iter_mut() {
-                        let Tag::Compound(entity) = entity else {
-                            continue;
-                        };
-                        if entity.string("id") == Some("minecraft:chest")
-                            && !entity.contains_key("PlankPatched")
-                        {
-                            let mut stored = entity.list("Items").unwrap_or_default().to_vec();
-                            stored.extend(items);
-                            entity.insert("Items", Tag::List(stored));
-                            entity.insert("PlankPatched", 1i8);
-                            index += 1;
-                            return true;
-                        }
-                    }
-                }
-                false
-            }
             _ => false,
         }
     });
     if changed > 0 {
         done.push("statuses, retrogen, UpgradeData and component items");
     }
+    let items_changed = patch_all_chunks(world, |_, root| {
+        let fake = Compound::new()
+            .with("id", "minecraft:stone")
+            .with("count", 1i32)
+            .with(
+                "components",
+                Compound::new().with("minecraft:equippable", Compound::new().with("slot", "head")),
+            );
+        let items = vec![
+            component_item(
+                "minecraft:shulker_box",
+                "minecraft:container",
+                Tag::List(vec![Tag::Compound(Compound::new().with("slot", 0i8).with(
+                    "item",
+                    component_item(
+                        "minecraft:leather_boots",
+                        "minecraft:equippable",
+                        Compound::new().with("slot", "head"),
+                    ),
+                ))]),
+            ),
+            component_item(
+                "minecraft:bundle",
+                "minecraft:bundle_contents",
+                Tag::List(vec![component_item(
+                    "minecraft:bread",
+                    "minecraft:consumable",
+                    Compound::new().with("consume_seconds", 1.0f32),
+                )]),
+            ),
+            Tag::Compound(
+                Compound::new()
+                    .with("id", "minecraft:diamond_sword")
+                    .with("count", 1i32)
+                    .with(
+                        "components",
+                        Compound::new().with("minecraft:custom_data", fake),
+                    ),
+            ),
+        ];
+        let Some(Tag::List(list)) = root.get_mut("block_entities") else {
+            return false;
+        };
+        for entity in list.iter_mut() {
+            let Tag::Compound(entity) = entity else {
+                continue;
+            };
+            if entity.string("id") == Some("minecraft:chest")
+                && !entity.contains_key("PlankPatched")
+            {
+                let mut stored = entity.list("Items").unwrap_or_default().to_vec();
+                stored.extend(items);
+                entity.insert("Items", Tag::List(stored));
+                entity.insert("PlankPatched", 1i8);
+                return true;
+            }
+        }
+        false
+    });
+    if items_changed > 0 {
+        done.push("component items in a chest");
+    }
+
     // Villager offers, an item display and a thrown item in the entity records.
     let changed = patch_all_entities(world, |root| {
         let Some(Tag::List(entities)) = root.get_mut("Entities") else {
@@ -3272,5 +3274,15 @@ fn patch_edge_cases(world: &Path) -> Vec<&'static str> {
     let bytes = plank_anvil::nbt_file::encode_gzip_nbt(&document).unwrap();
     std::fs::write(&storage, bytes).unwrap();
     done.push("command storage with item-looking data");
+    // The inputs really are there: the probe would otherwise compare nothing.
+    for expected in [
+        "statuses, retrogen, UpgradeData and component items",
+        "component items in a chest",
+        "villager offers, item display and thrown item",
+        "level.dat player inventory",
+        "command storage with item-looking data",
+    ] {
+        assert!(done.contains(&expected), "{expected} missing: {done:?}");
+    }
     done
 }
