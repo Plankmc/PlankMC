@@ -30,20 +30,16 @@ pub const PLAIN_AIR: u8 = 16;
 /// lava ticks and water does not.
 pub const RANDOM_TICKS: u8 = 32;
 
-static TABLE: OnceLock<Box<[u8]>> = OnceLock::new();
+static TABLE: OnceLock<Box<[u8; plank_data::blocks::STATE_SLOTS]>> = OnceLock::new();
 
 /// The flags of block state `state` (a combination of the constants in this module). Unknown
 /// state ids have no flags.
 pub fn block_flags(state: u16) -> u8 {
-    TABLE
-        .get_or_init(build)
-        .get(usize::from(state))
-        .copied()
-        .unwrap_or(0)
+    TABLE.get_or_init(build)[usize::from(state)]
 }
 
 /// Builds the table: one byte per state id.
-fn build() -> Box<[u8]> {
+fn build() -> Box<[u8; plank_data::blocks::STATE_SLOTS]> {
     let tagged = |name: &str| {
         let mut members = vec![false; BLOCKS.len()];
         if let Some(tag) = registry_tag("minecraft:block", name) {
@@ -58,7 +54,7 @@ fn build() -> Box<[u8]> {
     let motion = tagged("minecraft:blocks_motion_in_heightmap");
     let motion_no_leaves = tagged("minecraft:blocks_motion_in_heightmap_no_leaves");
 
-    let mut table = vec![0u8; plank_data::blocks::STATE_COUNT as usize];
+    let mut table = vec![0u8; plank_data::blocks::STATE_SLOTS];
     for (index, block) in BLOCKS.iter().enumerate() {
         let mut base = 0;
         if !blocks::is_air(block.first_state) {
@@ -91,7 +87,10 @@ fn build() -> Box<[u8]> {
             *slot = flags;
         }
     }
-    table.into_boxed_slice()
+    match table.into_boxed_slice().try_into() {
+        Ok(table) => table,
+        Err(_) => unreachable!("the table has one entry per state id"),
+    }
 }
 
 #[cfg(test)]

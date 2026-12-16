@@ -374,7 +374,9 @@ async fn until_slept(lab: &mut Lab<'_>) -> Result<()> {
         }
         lab.s.run_ticks("waiting to sleep", 20).await?;
     }
-    Ok(())
+    anyhow::bail!(
+        "no tagged villager slept within 800 ticks: the brain memories would be compared before any sleep"
+    )
 }
 
 /// Appends every saved memory of every tagged villager, prefixed by `stage`.
@@ -447,9 +449,10 @@ async fn sleep_and_outfit_body(lab: &mut Lab<'_>) -> Result<()> {
     // Whether the villager reaches its bed within a fixed number of ticks depends on its
     // random AI choices: run in short chunks until it lies down (the sleeping pose in its
     // metadata), so both servers are compared with the sleep having happened.
+    let mut slept = false;
     for _ in 0..60 {
         lab.s.run_ticks("evening", 20).await?;
-        let slept = (from..lab.s.records().len()).any(|index| {
+        slept = (from..lab.s.records().len()).any(|index| {
             lab.record_lines(index, Style::QUIET)
                 .iter()
                 .any(|l| l.starts_with("entity_data") && l.contains("pose 2"))
@@ -458,6 +461,10 @@ async fn sleep_and_outfit_body(lab: &mut Lab<'_>) -> Result<()> {
             break;
         }
     }
+    anyhow::ensure!(
+        slept,
+        "the villager never lay down within 1200 evening ticks: the pose and bed rows would be compared without a sleep"
+    );
     // Let the lying height settle: it is still easing when the villager just lay down.
     lab.s.run_ticks("settle in bed", 100).await?;
     lab.window("metadata of the run", from, Style::QUIET, &|l| {

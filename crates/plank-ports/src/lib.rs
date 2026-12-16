@@ -367,6 +367,29 @@ pub trait ChunkGenerator: Send + Sync {
         None
     }
 
+    /// `ChunkGenerator.findNearestMapStructure` for an exploration map: the reference
+    /// position (the start chunk's corner at y 0) of the nearest valid start of a structure
+    /// in `structures` (registry ids) within `radius` chunks of `origin`. When
+    /// `create_reference` the found start is claimed, as vanilla does: a start is referenced
+    /// once, so a later map skips it. The default knows no structures.
+    fn locate_map_structure(
+        &self,
+        structures: &[Identifier],
+        origin: BlockPos,
+        radius: i32,
+        create_reference: bool,
+    ) -> Option<BlockPos> {
+        let _ = (structures, origin, radius, create_reference);
+        None
+    }
+
+    /// The biome at `pos` (`Level.getBiome`), as its registry id, for a map's biome preview.
+    /// The default knows no biomes.
+    fn biome_at(&self, pos: BlockPos) -> Option<Identifier> {
+        let _ = pos;
+        None
+    }
+
     /// `/place structure`: generates `structure` (a `minecraft:worldgen/structure` id) at
     /// the chunk of `pos` and places its pieces into `level`. False when the structure is
     /// unknown or has no generator, or its start is invalid. The default knows no

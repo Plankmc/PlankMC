@@ -83,3 +83,111 @@ fn update_packets_carry_patches_and_decorations() {
     assert_eq!((patch.width, patch.height), (2, 1));
     assert_eq!(patch.colors, vec![1, 2]);
 }
+
+// =============================================================================================
+// The exploration-map seam
+// =============================================================================================
+
+/// A generator that knows one structure position and one biome (the map seam's inputs).
+struct MapGenerator {
+    structure: plank_types::BlockPos,
+    biome: Identifier,
+}
+
+impl plank_ports::ChunkGenerator for MapGenerator {
+    fn generate(
+        &self,
+        _pos: ChunkPos,
+        _dimension: &'static plank_data::dimension::DimensionType,
+    ) -> plank_world::Chunk {
+        panic!("an exploration map generates no chunks")
+    }
+
+    fn spawn_height(&self, _dimension: &'static plank_data::dimension::DimensionType) -> i32 {
+        64
+    }
+
+    fn sea_level(&self) -> i32 {
+        63
+    }
+
+    fn locate_map_structure(
+        &self,
+        structures: &[Identifier],
+        _origin: plank_types::BlockPos,
+        _radius: i32,
+        _create_reference: bool,
+    ) -> Option<plank_types::BlockPos> {
+        assert_eq!(
+            structures,
+            [Identifier::parse("minecraft:village_plains").unwrap()]
+        );
+        Some(self.structure)
+    }
+
+    fn biome_at(&self, _pos: plank_types::BlockPos) -> Option<Identifier> {
+        Some(self.biome.clone())
+    }
+}
+
+#[test]
+fn an_exploration_map_is_centred_on_the_structure() {
+    use plank_game::exploration::ExplorationMapRequest;
+    use plank_items::{ComponentType, ComponentValue, ItemId, ItemStack};
+
+    // A biome of the water outline tag, so the preview paints the map.
+    let tag = plank_data::tags::registry_tag(
+        "minecraft:worldgen/biome",
+        "minecraft:water_on_map_outlines",
+    )
+    .expect("the water outline tag");
+    let registry = plank_data::registry::synced_registry("minecraft:worldgen/biome")
+        .expect("the biome registry");
+    let biome =
+        Identifier::parse(registry.entry(tag.ids[0]).expect("a tagged biome")).expect("a biome id");
+
+    let mut maps = Maps::new();
+    let mut index = MapIndex::new();
+    let generator = std::sync::Arc::new(MapGenerator {
+        structure: plank_types::BlockPos::new(400, 0, -800),
+        biome,
+    });
+    let seam = MapSeam::new(generator, &mut maps, &mut index, overworld());
+    let mut stack = ItemStack::of(
+        ItemId::from_name("minecraft:filled_map").expect("filled map"),
+        1,
+    );
+    let request = ExplorationMapRequest {
+        structures: &["minecraft:village_plains"],
+        decoration: "minecraft:village_plains",
+        zoom: 2,
+        search_radius: 100,
+        skip_existing_chunks: true,
+        origin: plank_types::BlockPos::new(0, 64, 0),
+    };
+    assert!(seam.make_map(&mut stack, &request));
+    drop(seam);
+
+    let Some(ComponentValue::Int(id)) = stack.get(ComponentType::MAP_ID) else {
+        panic!("no map id: {:?}", stack.get(ComponentType::MAP_ID));
+    };
+    let entry = maps.get(*id).expect("the map was stored");
+    assert_eq!(entry.data.scale, 2);
+    // 512-block area around the structure: [192 - 256, 192 + 256) holds 400.
+    assert_eq!((entry.data.center_x, entry.data.center_z), (192, -832));
+    assert!(entry.data.tracking_position && entry.data.unlimited_tracking);
+    assert_eq!(entry.data.dimension, overworld());
+    // The watery biome paints the whole interior.
+    assert!(entry.data.colors.iter().any(|color| *color != 0));
+    // The '+' target decoration on the item, at the structure.
+    let Some(ComponentValue::MapDecorations(decorations)) =
+        stack.get(ComponentType::MAP_DECORATIONS)
+    else {
+        panic!("no map decorations");
+    };
+    let target = decorations.decorations.get("+").expect("the target");
+    assert_eq!(
+        (target.x, target.z, target.rotation),
+        (400.0, -800.0, 180.0)
+    );
+}

@@ -669,6 +669,7 @@ fn cycle_display_item_from_loot_table(
             tool: None,
             entity_present: false,
             luck: 0.0,
+            maps: world.exploration_maps(),
         };
         eval::generate(table, &context, &mut random)
     };
@@ -812,6 +813,7 @@ fn resolve_items_to_eject(
             tool: Some(tool),
             entity_present: true,
             luck,
+            maps: None,
         };
         eval::generate(table, &context, &mut random)
     };

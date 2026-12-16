@@ -161,6 +161,34 @@ fn saved_data_defaults_follow_vanilla() {
 }
 
 #[test]
+fn saved_data_writes_only_non_default_fields() {
+    let tag = flat_map().to_nbt();
+    for key in [
+        "scale",
+        "trackingPosition",
+        "unlimitedTracking",
+        "locked",
+        "banners",
+        "frames",
+    ] {
+        assert!(tag.get(key).is_none(), "{key} is written at its default");
+    }
+    for key in ["dimension", "xCenter", "zCenter", "colors"] {
+        assert!(tag.get(key).is_some(), "{key} is missing");
+    }
+    let mut map = flat_map();
+    map.scale = 3;
+    map.tracking_position = false;
+    map.unlimited_tracking = true;
+    map.locked = true;
+    let tag = map.to_nbt();
+    assert_eq!(tag.byte("scale"), Some(3));
+    assert_eq!(tag.byte("trackingPosition"), Some(0));
+    assert_eq!(tag.byte("unlimitedTracking"), Some(1));
+    assert_eq!(tag.byte("locked"), Some(1));
+}
+
+#[test]
 fn the_id_counter_starts_at_minus_one_and_wraps() {
     let mut index = MapIndex::new();
     assert_eq!(index.last(), -1);

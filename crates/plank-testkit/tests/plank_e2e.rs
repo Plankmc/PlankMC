@@ -9,7 +9,7 @@ use std::time::Duration;
 use plank_protocol::State;
 use plank_protocol::ids_26_3::{configuration::clientbound as cfg, play::clientbound as play};
 use plank_protocol::packets::play::{Login, PlayerPosition};
-use plank_testkit::client::{Kicked, KnownPacks, LoginOptions, TestClient, decode};
+use plank_testkit::client::{Kicked, KnownPacks, LoginOptions, TestClient, decode, decode_in};
 use plank_testkit::harness::{start_plank, start_plank_for_version};
 use plank_testkit::session::{PlaySession, chunk_pos};
 use plank_testkit::trace::packet_names;
@@ -75,7 +75,7 @@ fn client_26_4_joins_plank() {
         .in_state(State::Play)
         .find(|packet| packet.name_for(trace.version) == "minecraft:login")
         .expect("play login");
-    let login = decode::<Login>(login_packet).unwrap();
+    let login = decode_in::<Login>(trace.version, login_packet).unwrap();
     assert_eq!(login.spawn.dimension.as_str(), "minecraft:overworld");
     server.shutdown();
 }
