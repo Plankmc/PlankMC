@@ -981,4 +981,6 @@ fn needs_save(state: &HolderState, game_time: i64) -> bool {
 }
 
 #[cfg(test)]
+mod kept_tests;
+#[cfg(test)]
 mod tests;
