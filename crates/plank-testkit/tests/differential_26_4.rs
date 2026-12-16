@@ -959,6 +959,13 @@ const UPGRADE_ALLOWED: AllowedDifferences = AllowedDifferences {
             "the chunk accumulates inhabited time while each server runs",
         ),
     ],
+    saved_data_skips: &[
+        (
+            "world_clocks.dat",
+            "the world clock counts the ticks each run has made",
+        ),
+        ("weather.dat", "the weather timers count ticks of each run"),
+    ],
     player: &[
         (
             "Motion",
