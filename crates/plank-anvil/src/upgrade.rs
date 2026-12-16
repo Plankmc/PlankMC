@@ -1237,3 +1237,175 @@ mod older_tests {
         assert_eq!(fs::read(&file).unwrap(), before);
     }
 }
+
+#[cfg(test)]
+mod keep_tests {
+    use super::*;
+    use crate::RegionCompression;
+    use crate::region::{OpenMode, RegionFile};
+    use plank_types::ChunkPos;
+
+    fn chunk_root() -> Compound {
+        Compound::new()
+            .with("DataVersion", 5023i32)
+            .with("Status", "minecraft:full")
+            .with("xPos", 0i32)
+            .with("zPos", 0i32)
+            .with("BukkitValues", Compound::new().with("plugin:key", "kept"))
+            .with(
+                "sections",
+                Tag::List(vec![Tag::Compound(Compound::new().with("Y", 0i8).with(
+                    "block_states",
+                    Compound::new().with(
+                        "palette",
+                        Tag::List(vec![Tag::Compound(
+                                Compound::new()
+                                    .with("Name", "mymod:unknown_block")
+                                    .with("Properties", Compound::new().with("facing", "north")),
+                            )]),
+                    ),
+                ))]),
+            )
+            .with(
+                "block_entities",
+                Tag::List(vec![Tag::Compound(
+                    Compound::new()
+                        .with("id", "mymod:unknown_block_entity")
+                        .with("x", 0i32)
+                        .with("y", 0i32)
+                        .with("z", 0i32)
+                        .with("BukkitValues", Compound::new().with("plugin:data", 5i32)),
+                )]),
+            )
+    }
+
+    fn write_record(file: &Path, root: &Compound) {
+        let raw = plank_nbt::to_file_bytes("", root).unwrap();
+        let compressed = RegionCompression::Zlib.compress(&raw).unwrap();
+        let mut region = RegionFile::open(file, OpenMode::ReadWrite)
+            .unwrap()
+            .unwrap();
+        region
+            .write(ChunkPos::new(0, 0), RegionCompression::Zlib, &compressed, 7)
+            .unwrap();
+        region.sync().unwrap();
+    }
+
+    fn read_root(file: &Path) -> Compound {
+        let mut region = RegionFile::open(file, OpenMode::ReadOnly).unwrap().unwrap();
+        let record = region.read(ChunkPos::new(0, 0)).unwrap().unwrap();
+        let (bytes, _) = record.decompress_prefix(crate::region::MAX_DECOMPRESSED_BYTES);
+        plank_nbt::from_file_prefix(&bytes).unwrap().1
+    }
+
+    #[test]
+    fn unknown_names_and_plugin_data_survive() {
+        let dir = tempfile::tempdir().unwrap();
+        let region_dir = dir.path().join("region");
+        fs::create_dir_all(&region_dir).unwrap();
+        let file = region_dir.join("r.0.0.mca");
+        write_record(&file, &chunk_root());
+        let mut report = UpgradeReport::default();
+        upgrade_region_dir(
+            &region_dir,
+            RecordKind::Chunk,
+            "minecraft:overworld",
+            &mut report,
+        )
+        .unwrap();
+        assert_eq!(report.chunks, 1);
+        let root = read_root(&file);
+        assert_eq!(root.int("DataVersion"), Some(5136));
+        assert_eq!(
+            root.compound("BukkitValues").unwrap().string("plugin:key"),
+            Some("kept")
+        );
+        let section = root.list("sections").unwrap()[0].as_compound().unwrap();
+        let palette = section
+            .compound("block_states")
+            .unwrap()
+            .list("palette")
+            .unwrap();
+        assert_eq!(
+            palette[0].as_compound().unwrap().string("Name"),
+            Some("mymod:unknown_block")
+        );
+        let block_entity = root.list("block_entities").unwrap()[0]
+            .as_compound()
+            .unwrap();
+        assert_eq!(
+            block_entity.string("id"),
+            Some("mymod:unknown_block_entity")
+        );
+        assert_eq!(
+            block_entity
+                .compound("BukkitValues")
+                .unwrap()
+                .int("plugin:data"),
+            Some(5)
+        );
+    }
+
+    #[test]
+    fn a_truncated_record_stops_the_upgrade() {
+        let dir = tempfile::tempdir().unwrap();
+        let region_dir = dir.path().join("region");
+        fs::create_dir_all(&region_dir).unwrap();
+        let file = region_dir.join("r.0.0.mca");
+        write_record(&file, &chunk_root());
+        // Cut the payload short: the header still points past the end of the record.
+        let mut bytes = fs::read(&file).unwrap();
+        let cut = bytes.len() - 10;
+        bytes.truncate(cut);
+        fs::write(&file, &bytes).unwrap();
+        let mut report = UpgradeReport::default();
+        let error = upgrade_region_dir(
+            &region_dir,
+            RecordKind::Chunk,
+            "minecraft:overworld",
+            &mut report,
+        )
+        .unwrap_err();
+        assert!(
+            matches!(error, UpgradeError::Decode { .. } | UpgradeError::Region(_)),
+            "{error}"
+        );
+    }
+
+    #[test]
+    fn an_external_record_is_upgraded() {
+        let dir = tempfile::tempdir().unwrap();
+        let region_dir = dir.path().join("region");
+        fs::create_dir_all(&region_dir).unwrap();
+        let file = region_dir.join("r.0.0.mca");
+        // Poorly compressible bytes push the record past 256 sectors, into a .mcc file.
+        let mut x = 0x1234_5678u32;
+        let noise: Vec<i8> = (0..2_000_000)
+            .map(|_| {
+                x ^= x << 13;
+                x ^= x >> 17;
+                x ^= x << 5;
+                (x & 0xff) as i8
+            })
+            .collect();
+        let root = chunk_root().with("Noise", Tag::ByteArray(noise));
+        write_record(&file, &root);
+        assert!(
+            fs::read_dir(&region_dir)
+                .unwrap()
+                .flatten()
+                .any(|entry| entry.path().extension().is_some_and(|ext| ext == "mcc")),
+            "the record is external"
+        );
+        let mut report = UpgradeReport::default();
+        upgrade_region_dir(
+            &region_dir,
+            RecordKind::Chunk,
+            "minecraft:overworld",
+            &mut report,
+        )
+        .unwrap();
+        assert_eq!(report.chunks, 1);
+        assert_eq!(read_root(&file).int("DataVersion"), Some(5136));
+    }
+}
