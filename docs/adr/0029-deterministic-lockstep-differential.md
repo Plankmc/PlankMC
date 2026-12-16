@@ -304,6 +304,11 @@ stand, sends the scenario's rules, builds and `mob` lines (each `summon` precede
 `lockstep seed <seed + k>`, so the draws of a summon do not depend on the summons before it),
 begins and steps. UUIDs are not compared (their draws precede the reseed).
 
+`--against <dump>` compares Plank with Plank and needs no Paper: the dump of a base build is the
+reference for a candidate build with the same scenario, seed and ticks, and every field counts,
+the UUIDs included. A scenario is only usable for this if the base build matches itself in two
+runs. It covers simulation state with no player online, not packets.
+
 Findings:
 
 * The real server already draws Paper's per-tick `tickChunks` seed (`nextLong`) in its spawning
