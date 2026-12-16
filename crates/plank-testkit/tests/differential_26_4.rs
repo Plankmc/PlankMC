@@ -905,6 +905,12 @@ struct AllowedDifferences {
     /// counts down with the ticks of each run, while the tick's kind, position and priority
     /// are compared.
     normalize_tick_delays: bool,
+    /// Whether light arrays and light state keys are removed before comparing: light is
+    /// recomputed while each server runs, and the block states and biomes are compared exactly.
+    normalize_light: bool,
+    /// Whether run counters (effect duration, warden timer, experience seed, weather and
+    /// clock times, hash-ordered lists) are set to fixed values before comparing.
+    normalize_counters: bool,
     /// Whether a terrain chunk missing from the result is tolerated. Only for a comparison
     /// whose "nothing lost" claim is made separately against the original world: a freshly
     /// generated oracle world need not have exactly the chunks of another run.
@@ -923,6 +929,8 @@ impl AllowedDifferences {
         records: true,
         strip_component_sounds: false,
         normalize_tick_delays: true,
+        normalize_light: true,
+        normalize_counters: true,
         allow_missing: false,
     };
 }
@@ -950,18 +958,6 @@ const RUNTIME_CHUNK_DIFFERENCES: &[(&str, &str)] = &[
         "fluid_ticks",
         "pending ticks fire at different times in two runs; the source comparison checks that the upgrade keeps them and renames the fluid",
     ),
-    (
-        "sections",
-        "the light arrays are recomputed while each server runs; the block states are compared decoded",
-    ),
-    (
-        "isLightOn",
-        "trusted light is recomputed while each server runs",
-    ),
-    (
-        "starlight.light_version",
-        "Plank writes its light version key when it saves",
-    ),
 ];
 
 /// A world opened and saved again by the same server version: only what ticking changes.
@@ -975,10 +971,6 @@ const OPEN_ALLOWED: AllowedDifferences = AllowedDifferences {
         (
             "LastGossipDecay",
             "a villager's gossip decay advances with the game time",
-        ),
-        (
-            "attributes",
-            "attribute defaults are materialized when an entity is saved; the values are the entity type's",
         ),
         (
             "OnGround",
@@ -1026,17 +1018,10 @@ const EXACT_ALLOWED: AllowedDifferences = AllowedDifferences {
 const UPGRADE_ALLOWED: AllowedDifferences = AllowedDifferences {
     allow_missing: true,
     chunk: RUNTIME_CHUNK_DIFFERENCES,
-    saved_data_skips: &[
-        (
-            "world_clocks.dat",
-            "the world clock counts the ticks each run has made",
-        ),
-        ("weather.dat", "the weather timers count ticks of each run"),
-        (
-            "maps/0.dat",
-            "the map paints the blocks around the player, whose exact position differs between runs; the document's existence and its item are compared",
-        ),
-    ],
+    saved_data_skips: &[(
+        "maps/0.dat",
+        "the map paints the blocks around the player, whose exact position differs between runs; the document's existence and its item are compared",
+    )],
     player: &[
         (
             "Motion",
@@ -1045,19 +1030,6 @@ const UPGRADE_ALLOWED: AllowedDifferences = AllowedDifferences {
         (
             "OnGround",
             "the player lands at a different tick; Pos is compared",
-        ),
-        ("XpSeed", "the enchantment seed is drawn per session"),
-        (
-            "active_effects",
-            "an effect's remaining duration counts down with the ticks of each run",
-        ),
-        (
-            "warden_spawn_tracker",
-            "it counts ticks since the last warden warning",
-        ),
-        (
-            "recipeBook",
-            "vanilla stores the recipe lists in hash-set order, which is not stable",
         ),
         (
             "attributes",
@@ -1242,6 +1214,12 @@ fn normalized_record(root: &Compound, allowed: &AllowedDifferences) -> Compound 
     if allowed.normalize_tick_delays {
         normalize_tick_delays(&mut root);
     }
+    if allowed.normalize_light {
+        normalize_light(&mut root);
+    }
+    if allowed.normalize_counters {
+        normalize_counters(&mut root);
+    }
     if allowed.strip_component_sounds {
         let mut tag = plank_nbt::Tag::Compound(std::mem::take(&mut root));
         strip_component_sounds(&mut tag, &mut 0);
@@ -1275,6 +1253,82 @@ fn in_range_sections(root: &Compound, dimension_id: &str) -> (Compound, usize) {
         });
     }
     (root, dropped)
+}
+
+/// Removes the light arrays and light state keys: light is recomputed while each server runs,
+/// and the block states and biomes are compared exactly.
+fn normalize_light(root: &mut Compound) {
+    root.remove("isLightOn");
+    root.remove("starlight.light_version");
+    if let Some(Tag::List(sections)) = root.get_mut("sections") {
+        for section in sections.iter_mut() {
+            let Tag::Compound(section) = section else {
+                continue;
+            };
+            for key in [
+                "SkyLight",
+                "BlockLight",
+                "starlight.blocklight_state",
+                "starlight.skylight_state",
+            ] {
+                section.remove(key);
+            }
+        }
+    }
+}
+
+/// Sets the run counters that differ between two server runs to fixed values, keeping the
+/// rest of each record: effect duration, warden warning timer, experience seed, and the
+/// hash-ordered recipe and attribute lists (sorted).
+fn normalize_counters(root: &mut Compound) {
+    if root.contains_key("XpSeed") {
+        root.insert("XpSeed", 0i32);
+    }
+    if let Some(Tag::List(effects)) = root.get_mut("active_effects") {
+        for effect in effects.iter_mut() {
+            if let Tag::Compound(effect) = effect {
+                effect.insert("duration", 0i32);
+            }
+        }
+    }
+    if let Some(Tag::Compound(tracker)) = root.get_mut("warden_spawn_tracker") {
+        tracker.insert("ticks_since_last_warning", 0i32);
+    }
+    if let Some(Tag::Compound(book)) = root.get_mut("recipeBook") {
+        for key in ["recipes", "toBeDisplayed"] {
+            if let Some(Tag::List(list)) = book.get_mut(key) {
+                list.sort_by_key(canonical_value);
+            }
+        }
+    }
+    let entity = root.string("id").map(ToOwned::to_owned);
+    if let Some(Tag::List(attributes)) = root.get_mut("attributes") {
+        // Only the entries that differ from the entity type's default are content.
+        attributes.retain(|entry| {
+            let Tag::Compound(attribute) = entry else {
+                return true;
+            };
+            let Some(name) = attribute.string("id") else {
+                return true;
+            };
+            if attribute
+                .list("modifiers")
+                .is_some_and(|mods| !mods.is_empty())
+            {
+                return true;
+            }
+            let base = attribute.double("base").unwrap_or(f64::NAN);
+            let default = entity
+                .as_deref()
+                .and_then(plank_data::entities::entity_type_named)
+                .and_then(|kind| kind.attribute_base_named(name))
+                .or_else(|| {
+                    plank_data::attributes::attribute_named(name).map(|attribute| attribute.default)
+                });
+            default.is_none_or(|default| base != default)
+        });
+        attributes.sort_by_key(canonical_value);
+    }
 }
 
 /// Sets every pending block/fluid tick's delay to 0: the delay counts down with the ticks
@@ -1478,6 +1532,23 @@ fn decode_world(
             continue;
         };
         root.remove("DataVersion");
+        if allowed.normalize_counters {
+            if file.to_string_lossy().ends_with("weather.dat") {
+                let data = root.compound_entry("data");
+                for key in ["clear_weather_time", "rain_time", "thunder_time"] {
+                    data.insert(key, 0i32);
+                }
+            }
+            if file.to_string_lossy().ends_with("world_clocks.dat") {
+                let data = root.compound_entry("data");
+                let keys: Vec<String> = data.iter().map(|(key, _)| key.to_owned()).collect();
+                for key in keys {
+                    if let Some(clock) = data.compound_mut(&key) {
+                        clock.insert("total_ticks", 0i64);
+                    }
+                }
+            }
+        }
         let relative = file
             .strip_prefix(world)
             .unwrap_or(&file)
@@ -1591,6 +1662,13 @@ fn compare_worlds(name: &str, before: &Path, after: &Path, allowed: &AllowedDiff
                 "{name} ({dimension}): no {label} in the result world"
             );
         }
+        println!(
+            "{name} ({dimension}): {records_compared} chunk records compared, {positions_skipped} proto positions skipped"
+        );
+        assert!(
+            records_compared > 0,
+            "{name} ({dimension}): no chunk record was compared"
+        );
         // A player file appears when the test client joins the Plank side; only a source
         // that had one requires it.
         if old.counts.player_files > 0 {
@@ -1604,6 +1682,8 @@ fn compare_worlds(name: &str, before: &Path, after: &Path, allowed: &AllowedDiff
                 new.counts.player_files
             );
         }
+        let mut records_compared = 0;
+        let mut positions_skipped = 0;
         for (pos, chunk) in &old.chunks {
             let Some(other) = new.chunks.get(pos) else {
                 // An entity- or POI-only position can move between two runs, and a generated
@@ -1622,12 +1702,24 @@ fn compare_worlds(name: &str, before: &Path, after: &Path, allowed: &AllowedDiff
             // even when both load it; its blocks are compared below and the upgrade's own
             // status changes are asserted on Plank's copy directly.
             let both_full = chunk.status == "minecraft:full" && other.status == "minecraft:full";
+            if allowed.records
+                && !both_full
+                && (!chunk.block_entities.is_empty() || !chunk.entities.is_empty())
+            {
+                panic!(
+                    "{name} ({dimension}): content-bearing chunk {pos:?} was not compared \
+                     (statuses {:?} vs {:?})",
+                    chunk.status, other.status
+                );
+            }
             if allowed.records && chunk.data_version == Some(5136) && both_full {
                 assert_eq!(
                     chunk.record, other.record,
                     "{name} ({dimension}): chunk record of {pos:?}"
                 );
+                records_compared += 1;
             } else if allowed.records {
+                positions_skipped += 1;
                 println!(
                     "{name} ({dimension}): {pos:?} is not compared as a record (DataVersion {:?}, status {:?} vs {:?})",
                     chunk.data_version, chunk.status, other.status
@@ -1800,7 +1892,7 @@ fn reference_26_4_opens_a_plank_26_4_world() {
 
     let props = reference_26_4_props();
     let server = ThrowawayPaper::start(world.path(), &props).expect("start the 26.4 oracle");
-    assert_clean_oracle_log(&server, true);
+    assert_clean_oracle_log(&server, false);
     server.save_all().unwrap();
     let resaved = tempfile::tempdir().unwrap();
     let dest = resaved.path().join("world");
@@ -1876,7 +1968,7 @@ fn a_plank_upgrade_keeps_the_26_3_world_and_is_accepted_by_the_26_4_oracle() {
     // The 26.4 oracle accepts the upgraded copy.
     let props = reference_26_4_props();
     let server = ThrowawayPaper::start(copy.path(), &props).expect("start the 26.4 oracle");
-    assert_clean_oracle_log(&server, true);
+    assert_clean_oracle_log(&server, false);
     server.save_all().unwrap();
     // The original world was never modified.
     assert_eq!(world_scan::snapshot(source.path()).unwrap(), original);
@@ -2111,11 +2203,19 @@ fn compare_level_data(source_26_3: &Path, before: &Path, after: &Path) {
     let left = old.long("Time").unwrap();
     let right = new.long("Time").unwrap();
     assert!((left - right).abs() < 1000, "level Time: {left} vs {right}");
-    let rules = |data: &Compound| {
-        data.compound("GameRules")
-            .map(|rules| canonical_record(&plank_nbt::Tag::Compound(rules.clone()), &[]))
-    };
-    assert_eq!(rules(&old), rules(&new), "level game rules");
+    // The game rules are saved data in these versions (and are compared with every other
+    // saved-data document): they must really exist in the 26.3 source.
+    let rules: Vec<PathBuf> = saved_data_files(source_26_3)
+        .into_iter()
+        .filter(|file| {
+            file.file_name()
+                .is_some_and(|name| name == "game_rules.dat")
+        })
+        .collect();
+    assert!(
+        !rules.is_empty(),
+        "the 26.3 world has game rules saved data"
+    );
 }
 
 /// Map saved data, canonical and without its `DataVersion`.
@@ -2851,6 +2951,27 @@ fn the_official_data_fixer_and_the_plank_upgrade_agree() {
     .expect("the official fixer runs");
 
     compare_with_official(&rich, &official, plank.path(), &EXACT_ALLOWED);
+
+    // The opaque custom_data item is really in the world, and what the upgrader does to it
+    // is visible (the official fixer only works on typed positions).
+    let source_text = chunk_roots(&rich)
+        .iter()
+        .map(|root| canonical_value(&plank_nbt::Tag::Compound(root.clone())))
+        .collect::<Vec<_>>()
+        .join("");
+    assert!(
+        source_text.contains("minecraft:custom_data"),
+        "the custom_data edge case is in the world"
+    );
+    let upgraded_text = chunk_roots(plank.path())
+        .iter()
+        .map(|root| canonical_value(&plank_nbt::Tag::Compound(root.clone())))
+        .collect::<Vec<_>>()
+        .join("");
+    if let Some(index) = upgraded_text.find("minecraft:custom_data=") {
+        let end = (index + 600).min(upgraded_text.len());
+        println!("upgraded custom_data: {}", &upgraded_text[index..end]);
+    }
 }
 
 // --- edge cases patched into the 26.3 world (C) ---------------------------------------------
