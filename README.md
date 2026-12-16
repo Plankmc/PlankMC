@@ -168,6 +168,9 @@ next start refuses that copy with a clear message instead of opening it half-upg
 the copy and let Plank copy the original again. On any doubt (an unknown or older document
 version inside the world, an unreadable record), the upgrade stops and the copy is refused.
 
+Keep a backup of the original world: the guard never touches it, but a disk failure or a
+mistake outside Plank can still lose it, and the copy is the only upgraded result.
+
 ## Commands, operators and RCON
 
 Plank runs vanilla's commands (the list is in `docs/known-differences.md`) from players, the
