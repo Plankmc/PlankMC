@@ -1,0 +1,65 @@
+//! The functions below `/effect`: give and clear effects on a stored mob.
+
+#![allow(clippy::unwrap_used, reason = "test data")]
+
+use plank_types::{BlockPos, Vec3};
+
+use super::living::{clear_all_effects, clear_effect, give_effect};
+use crate::entity::mob::spawn;
+use crate::entity::{EntityKind, add_fresh_entity};
+use crate::living::effects::MobEffectInstance;
+use crate::world::memory::MemoryWorld;
+
+fn world() -> MemoryWorld {
+    let mut world = MemoryWorld::new();
+    let stone = plank_data::blocks::default_state("minecraft:stone").unwrap();
+    for x in -4..=4 {
+        for z in -4..=4 {
+            world.put(BlockPos::new(x, 63, z), stone);
+        }
+    }
+    world
+}
+
+fn add_mob(world: &mut MemoryWorld, name: &str) -> i32 {
+    let type_id = crate::entity::types::type_id(&format!("minecraft:{name}")).unwrap();
+    let mut entity = spawn::create(world, type_id, Vec3::new(0.5, 64.0, 0.5));
+    spawn::sync_data(&mut entity);
+    add_fresh_entity(world, entity)
+}
+
+fn has_effect(world: &MemoryWorld, id: i32, name: &str) -> bool {
+    let effect = u32::from(plank_data::effects::mob_effect_id(name).unwrap());
+    match &world.context_ref().entities.get(id).unwrap().kind {
+        EntityKind::Mob(mob) => mob.living.effects.has(effect),
+        _ => unreachable!(),
+    }
+}
+
+#[test]
+fn the_effect_command_functions_give_and_clear_on_mobs_with_immunity() {
+    let effect = |name: &str| u32::from(plank_data::effects::mob_effect_id(name).unwrap());
+    let mut world = world();
+    let zombie = add_mob(&mut world, "zombie");
+    let cow = add_mob(&mut world, "cow");
+    let poison = MobEffectInstance::new(effect("minecraft:poison"), 200, 0);
+    // The undead refuse poison: nothing is added, and the answer is false.
+    assert!(!give_effect(&mut world, zombie, poison.clone()));
+    assert!(!has_effect(&world, zombie, "minecraft:poison"));
+    assert!(give_effect(&mut world, cow, poison.clone()));
+    assert!(has_effect(&world, cow, "minecraft:poison"));
+    // The same effect again changes nothing: false.
+    assert!(!give_effect(&mut world, cow, poison));
+    assert!(give_effect(
+        &mut world,
+        zombie,
+        MobEffectInstance::new(effect("minecraft:speed"), 200, 0)
+    ));
+    // Clearing: one effect, an absent one, then all.
+    assert!(clear_effect(&mut world, cow, effect("minecraft:poison")));
+    assert!(!clear_effect(&mut world, cow, effect("minecraft:poison")));
+    assert!(clear_all_effects(&mut world, zombie));
+    assert!(!clear_all_effects(&mut world, zombie));
+    // Not a mob.
+    assert!(!clear_all_effects(&mut world, 9999));
+}
