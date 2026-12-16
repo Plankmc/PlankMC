@@ -1740,9 +1740,12 @@ fn rich_26_3_world(dest: &Path) {
     let server = ThrowawayPaper::start(empty.path(), &props).expect("start the 26.3 server");
     // The player joins first: its chunks must be loaded before blocks are placed in them.
     let runtime = runtime();
-    let mut session = runtime
-        .block_on(Session::join(server.addr(), "Oracle"))
-        .unwrap();
+    let mut session = runtime.block_on(async {
+        let mut session = Session::join(server.addr(), "Oracle").await.unwrap();
+        // The server ignores item use until the player is loaded.
+        session.wait_ready().await.unwrap();
+        session
+    });
     rcon_all(&server, RICH_COMMANDS);
     rcon_all(
         &server,
