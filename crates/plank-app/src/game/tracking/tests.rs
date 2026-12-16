@@ -1547,6 +1547,8 @@ fn attribute_command_tree_matches_paper() {
 /// this scenario drives that assertion over random player changes.
 #[test]
 fn random_living_ticks_keep_the_shared_damage_sources_fresh() {
+    use plank_protocol::packets::play;
+
     let mut game = game(2);
     let names = ["Alpha", "Bravo", "Charlie"];
     for (index, name) in names.iter().enumerate() {
@@ -1565,8 +1567,6 @@ fn random_living_ticks_keep_the_shared_damage_sources_fresh() {
             .wrapping_add(1_442_695_040_888_963_407);
         u32::try_from(seed >> 33).unwrap()
     };
-    use plank_protocol::packets::play;
-
     let mut sequence = 0;
     for _ in 0..120 {
         let player = u64::from(next() % 3) + 1;
