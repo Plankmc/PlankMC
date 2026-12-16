@@ -109,8 +109,10 @@ fn status_rank(status: &str) -> Option<usize> {
 /// Normalizes one chunk compound (any status; the caller filters).
 pub fn normalize_chunk_nbt(nbt: &Compound, dimension: &DimensionType) -> Result<NormalizedChunk> {
     let pos = ChunkCoord::new(int_field(nbt, "xPos")?, int_field(nbt, "zPos")?);
+    // 26.4 renamed the root `Status` tag to `status`.
     let status = full_identifier(
         nbt.get("Status")
+            .or_else(|| nbt.get("status"))
             .and_then(Tag::as_str)
             .context("missing Status")?,
     );
