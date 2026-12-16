@@ -875,6 +875,70 @@ pub struct DiskComparison {
     pub stats: Option<StatsReport>,
 }
 
+/// Checks the lab's `--expect-block` / `--expect-biome` assertions on both sides.
+fn check_expectations(
+    paper: &NormalizedWorld,
+    plank: &NormalizedWorld,
+    diff: &crate::settings::DiffOptions,
+) -> Result<()> {
+    let mut missing = Vec::new();
+    for name in &diff.expected_blocks {
+        let mut counts = Vec::new();
+        for world in [paper, plank] {
+            let count: usize = world
+                .chunks
+                .values()
+                .flat_map(|chunk| &chunk.sections)
+                .map(|section| {
+                    (0..SECTION_BLOCKS)
+                        .filter(|&i| section.blocks.get(i) == name)
+                        .count()
+                })
+                .sum();
+            counts.push(count);
+        }
+        eprintln!(
+            "[disk] expected `{name}`: Paper {} and Plank {} blocks",
+            counts[0], counts[1]
+        );
+        if counts.contains(&0) {
+            missing.push(format!("{name} (Paper {}, Plank {})", counts[0], counts[1]));
+        }
+    }
+    for name in &diff.expected_biomes {
+        let mut counts = Vec::new();
+        for world in [paper, plank] {
+            let count: usize = world
+                .chunks
+                .values()
+                .flat_map(|chunk| &chunk.sections)
+                .map(|section| {
+                    let size = if section.biomes.indices.len() > SECTION_BIOMES {
+                        SECTION_BLOCKS
+                    } else {
+                        SECTION_BIOMES
+                    };
+                    (0..size).filter(|&i| section.biomes.get(i) == name).count()
+                })
+                .sum();
+            counts.push(count);
+        }
+        eprintln!(
+            "[disk] expected biome `{name}`: Paper {} and Plank {} cells",
+            counts[0], counts[1]
+        );
+        if counts.contains(&0) {
+            missing.push(format!("{name} (Paper {}, Plank {})", counts[0], counts[1]));
+        }
+    }
+    ensure!(
+        missing.is_empty(),
+        "missing in the compared area: {}",
+        missing.join(", ")
+    );
+    Ok(())
+}
+
 /// `worldlab compare-disk`: Paper's world against Plank's source. A noise world
 /// (`level-type=normal`) gets the exact comparison of chunks and biomes only; use
 /// [`compare_disk_with_stats`] to also get its statistics.
@@ -917,59 +981,7 @@ pub fn compare_disk_with_stats(
             dropped += before - world.skipped.len();
         }
     }
-    for name in &options.diff.expected_blocks {
-        let mut counts = Vec::new();
-        for world in [&paper, &plank] {
-            let count: usize = world
-                .chunks
-                .values()
-                .flat_map(|chunk| &chunk.sections)
-                .map(|section| {
-                    (0..SECTION_BLOCKS)
-                        .filter(|&i| section.blocks.get(i) == name)
-                        .count()
-                })
-                .sum();
-            ensure!(
-                count > 0,
-                "{} has no `{name}` in the compared area",
-                world.source.label
-            );
-            counts.push(count);
-        }
-        eprintln!(
-            "[disk] expected `{name}`: Paper {} and Plank {} blocks",
-            counts[0], counts[1]
-        );
-    }
-    for name in &options.diff.expected_biomes {
-        let mut counts = Vec::new();
-        for world in [&paper, &plank] {
-            let count: usize = world
-                .chunks
-                .values()
-                .flat_map(|chunk| &chunk.sections)
-                .map(|section| {
-                    let size = if section.biomes.indices.len() > SECTION_BIOMES {
-                        SECTION_BLOCKS
-                    } else {
-                        SECTION_BIOMES
-                    };
-                    (0..size).filter(|&i| section.biomes.get(i) == name).count()
-                })
-                .sum();
-            ensure!(
-                count > 0,
-                "{} has no biome `{name}` in the compared area",
-                world.source.label
-            );
-            counts.push(count);
-        }
-        eprintln!(
-            "[disk] expected biome `{name}`: Paper {} and Plank {} cells",
-            counts[0], counts[1]
-        );
-    }
+    check_expectations(&paper, &plank, &options.diff)?;
     let mut report = diff_worlds(
         &paper,
         &plank,

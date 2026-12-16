@@ -888,4 +888,33 @@ mod version_tests {
             .sum();
         assert!(non_air > 1_000, "only {non_air} non-air blocks");
     }
+
+    #[test]
+    fn in_process_26_4_places_ice_features() {
+        plank_mojang::testing::install_templates().expect("official server jar");
+        let spec = WorldSpec {
+            version: "26.4".to_owned(),
+            level_type: LevelType::Normal,
+            seed: 1_234_567_890,
+            generator_settings: None,
+            structures: false,
+            center: ChunkCoord::new(-80, 6),
+            radius: 8,
+        };
+        let world = generate_in_process(&spec, "minecraft:overworld").unwrap();
+        let count = |name: &str| -> usize {
+            world
+                .chunks
+                .values()
+                .flat_map(|chunk| &chunk.sections)
+                .map(|section| {
+                    (0..crate::model::SECTION_BLOCKS)
+                        .filter(|&i| section.blocks.get(i) == name)
+                        .count()
+                })
+                .sum()
+        };
+        assert!(count("minecraft:brittle_ice") > 0, "no crevasse");
+        assert!(count("minecraft:icicle") > 0, "no icicle cluster");
+    }
 }
