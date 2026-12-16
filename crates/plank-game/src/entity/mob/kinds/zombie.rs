@@ -604,23 +604,26 @@ fn block_name(state: u16) -> &'static str {
 /// light emission below 14.
 pub fn valid_spawn_floor(state: u16) -> bool {
     let name = block_name(state);
-    let never = matches!(
-        name,
-        "minecraft:bedrock"
-            | "minecraft:barrier"
-            | "minecraft:moving_piston"
-            | "minecraft:ice"
-            | "minecraft:frosted_ice"
-            | "minecraft:repeater"
-            | "minecraft:chorus_flower"
-            | "minecraft:magma_block"
-            | "minecraft:scaffolding"
-            | "minecraft:firefly_bush"
-    ) || name.ends_with("_trapdoor")
-        || name.ends_with("_leaves")
-        || name == "minecraft:glass"
-        || name.ends_with("stained_glass")
-        || name == "minecraft:tinted_glass";
+    // Any `IceBlock` (ice, frosted ice, brittle ice, ...) refuses every monster but the polar
+    // bear, which has its own spawn rule.
+    let ice = plank_data::physics::block_of_state(state)
+        .is_some_and(|b| crate::blocks::classes::is_ice_block(b.class));
+    let never =
+        ice || matches!(
+            name,
+            "minecraft:bedrock"
+                | "minecraft:barrier"
+                | "minecraft:moving_piston"
+                | "minecraft:repeater"
+                | "minecraft:chorus_flower"
+                | "minecraft:magma_block"
+                | "minecraft:scaffolding"
+                | "minecraft:firefly_bush"
+        ) || name.ends_with("_trapdoor")
+            || name.ends_with("_leaves")
+            || name == "minecraft:glass"
+            || name.ends_with("stained_glass")
+            || name == "minecraft:tinted_glass";
     if never {
         return false;
     }
