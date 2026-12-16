@@ -23,6 +23,7 @@ public final class DecorationProbe {
             + "spawn-protection=0\n"
             + "sync-chunk-writes=false\n");
     System.setProperty("out", args[0]);
+    System.setProperty("nohalt", "true");
     String cases = System.getProperty("cases", "5,7");
     DecorationGolden.main(cases.split(" "));
     Path trace = Path.of(args[0]);
@@ -53,5 +54,6 @@ public final class DecorationProbe {
     }
     for (String line : terrain) kept.append(line).append('\n');
     Files.writeString(trace, kept.toString());
+    Runtime.getRuntime().halt(0);
   }
 }

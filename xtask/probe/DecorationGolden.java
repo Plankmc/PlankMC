@@ -514,6 +514,6 @@ public final class DecorationGolden {
             index++;
         }
         out.flush();
-        Runtime.getRuntime().halt(0);
+        if (!Boolean.getBoolean("nohalt")) Runtime.getRuntime().halt(0);
     }
 }
