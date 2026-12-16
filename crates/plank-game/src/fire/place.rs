@@ -196,6 +196,10 @@ pub fn player_will_destroy(world: &mut dyn BlockWorld, state: u16, pos: BlockPos
 /// and soul fire, whose `spawnDestroyByEntityParticles` does nothing (`Level.destroyBlock` and
 /// `Block.playerWillDestroy` both go through it).
 pub fn spawns_destroy_particles(state: u16) -> bool {
+    // 26.4 removed BaseFireBlock's empty override too, so fire sends the normal 2001 event.
+    if plank_data::game_data::current() == plank_data::GameVersion::V26_4 {
+        return true;
+    }
     !(is_fire(state) || is_soul_fire(state))
 }
 

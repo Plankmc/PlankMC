@@ -652,6 +652,12 @@ fn soul_fire_base() {
     assert!(!place::spawns_destroy_particles(soul_fire_default()));
     assert!(!place::spawns_destroy_particles(fire_age(3)));
     assert!(place::spawns_destroy_particles(s("stone")));
+    // 26.4 removed the override: fire sends the normal destroy event.
+    plank_data::game_data::with_version(plank_data::GameVersion::V26_4, || {
+        assert!(place::spawns_destroy_particles(soul_fire_default()));
+        assert!(place::spawns_destroy_particles(fire_age(3)));
+        assert!(place::spawns_destroy_particles(s("stone")));
+    });
 }
 
 #[test]
