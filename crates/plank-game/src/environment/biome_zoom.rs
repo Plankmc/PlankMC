@@ -36,8 +36,8 @@ pub fn noise_biome(world: &dyn BlockWorld, quart_x: i32, quart_y: i32, quart_z: 
 }
 
 /// [`noise_biome`] over any view of the loaded chunks.
-pub fn noise_biome_in(
-    chunk_at: &dyn Fn(ChunkPos) -> Option<&Chunk>,
+pub fn noise_biome_in<'a>(
+    chunk_at: &dyn Fn(ChunkPos) -> Option<&'a Chunk>,
     quart_x: i32,
     quart_y: i32,
     quart_z: i32,
@@ -412,7 +412,11 @@ pub fn biome_at(world: &dyn BlockWorld, pos: BlockPos) -> u32 {
 
 /// [`biome_at`] over any view of the loaded chunks, for the hashed seed `seed`. Callers that
 /// need `Level.isLoaded` first ask for the chunk of `pos` themselves.
-pub fn biome_in(chunk_at: &dyn Fn(ChunkPos) -> Option<&Chunk>, seed: i64, pos: BlockPos) -> u32 {
+pub fn biome_in<'a>(
+    chunk_at: &dyn Fn(ChunkPos) -> Option<&'a Chunk>,
+    seed: i64,
+    pos: BlockPos,
+) -> u32 {
     let (x, y, z) = zoomed_cell(seed, pos.x, pos.y, pos.z);
     noise_biome_in(chunk_at, x, y, z)
 }
