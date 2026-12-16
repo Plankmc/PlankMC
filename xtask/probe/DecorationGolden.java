@@ -392,7 +392,8 @@ public final class DecorationGolden {
             StringBuilder line = new StringBuilder("LD " + cx + " " + cz + " " + sy + " " + ly);
             for (int lz = 0; lz < 16; lz++) {
                 for (int lx = 0; lx < 16; lx++) {
-                    line.append(' ').append(states.get(lx, ly, lz).toString().replace(' ', '_'));
+                    var state = states.get(lx, ly, lz);
+                    line.append(' ').append(Block.BLOCK_STATE_REGISTRY.getId(state)).append(':').append(state.toString().replace(' ', '_'));
                 }
             }
             out.println(line);

@@ -184,7 +184,7 @@ fn main() {
                 for lx in 0..16 {
                     let state = section.block(lx, usize::try_from(layer_y).unwrap_or(0), lz);
                     line.push(' ');
-                    line.push_str(&state_name(state));
+                    line.push_str(&format!("{state}:{}", state_name(state)));
                 }
             }
             println!("{line}");
