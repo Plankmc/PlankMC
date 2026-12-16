@@ -737,11 +737,12 @@ pub fn interact(cx: &mut MobCtx<'_>, player: i32, hand: Hand) -> InteractionResu
     };
     if result == InteractionResult::Pass && which.is_animal() {
         let bred = breeding::interact(cx, player, hand);
-        // `interactOn` then tries the item on the mob: a dye on a sheep (26.4; 26.3 has no
-        // dye branch in `Sheep.mobInteract`).
+        // `interactOn` then tries the item on the mob: in 26.3 `DyeItem.interactLivingEntity`
+        // dyes the sheep after its own interaction. 26.4 already did it in
+        // `Sheep.mobInteract`, before the breeding path.
         if bred == InteractionResult::Pass
             && which == Which::Sheep
-            && plank_data::game_data::current() == plank_data::GameVersion::V26_4
+            && plank_data::game_data::current() != plank_data::GameVersion::V26_4
         {
             return sheep::dye(cx, player, hand);
         }
