@@ -51,6 +51,7 @@ use crate::game::commands::level_change::with_level;
 use crate::game::commands::world_impl::StateWorld;
 use crate::game::commands::{
     Builder, BuilderExt, CommandOutcome, CommandRegistry, Context, Exec, command_error_key,
+    command_error_key_with,
 };
 
 /// `Commands.LEVEL_GAMEMASTERS`.
@@ -128,10 +129,7 @@ pub(super) fn register(registry: &mut CommandRegistry) {
                 .then(
                     argument("effect", effect_argument()).runs(registry, |context, exec| {
                         let targets = targets(context, exec)?;
-                        for effect in effect_ref(context)? {
-                            clear_one(exec, &targets, &effect)?;
-                        }
-                        Ok(1.into())
+                        clear_one(exec, &targets, &effect_ref(context)?)
                     }),
                 ),
         );
@@ -220,6 +218,10 @@ fn count(n: usize) -> i32 {
 }
 
 /// `giveEffect(source, targets, effect, seconds, amplifier, showParticles)`.
+#[allow(
+    clippy::too_many_lines,
+    reason = "one command with its 26.3 and 26.4 response forms"
+)]
 fn give(
     context: &Context,
     exec: &mut Exec<'_>,
@@ -229,57 +231,114 @@ fn give(
 ) -> CommandOutcome {
     let targets = targets(context, exec)?;
     let effects = effect_ref(context)?;
+    let modern = plank_data::game_data::current().at_least(plank_data::GameVersion::V26_4);
+    if modern && effects.is_empty() {
+        return Err(command_error_key("commands.effect.no_effects", vec![]));
+    }
     let effect = effects
         .first()
         .cloned()
         .ok_or_else(|| command_error_key("commands.effect.give.failed", vec![]))?;
-    let instant = effects
-        .iter()
-        .any(|effect| effects::behaviour::is_instantaneous(effect.id));
-    let duration = match seconds {
-        Some(seconds) if instant || seconds == -1 => seconds,
-        Some(seconds) => seconds * 20,
-        None if instant => 1,
-        None => 600,
-    };
-    let instance = MobEffectInstance::with_flags(effect.id, duration, amplifier, false, visible);
     let mut applied = 0;
+    let mut non_zero_targets = 0;
+    let mut only_non_zero: Option<&PlayerView> = None;
     for target in &targets {
-        // An instant effect can kill: the death runs in the target's own level.
-        let added = with_level(exec, target.level, |exec| {
-            exec.state()
-                .with_living(target.connection, |state, ctx| {
-                    effects::add_effect(state, ctx, instance.clone())
-                })
-                .unwrap_or(false)
-        });
-        if added {
-            applied += 1;
+        let mut added = 0;
+        for effect in &effects {
+            // Each effect of a tag keeps its own duration rule.
+            let instant = effects::behaviour::is_instantaneous(effect.id);
+            let duration = match seconds {
+                Some(seconds) if instant || seconds == -1 => seconds,
+                Some(seconds) => seconds * 20,
+                None if instant => 1,
+                None => 600,
+            };
+            let instance =
+                MobEffectInstance::with_flags(effect.id, duration, amplifier, false, visible);
+            // An instant effect can kill: the death runs in the target's own level.
+            let added_one = with_level(exec, target.level, |exec| {
+                exec.state()
+                    .with_living(target.connection, |state, ctx| {
+                        effects::add_effect(state, ctx, instance.clone())
+                    })
+                    .unwrap_or(false)
+            });
+            if added_one {
+                added += 1;
+            }
+        }
+        applied += added;
+        if added != 0 {
+            non_zero_targets += 1;
+            only_non_zero = (non_zero_targets == 1).then_some(target);
         }
     }
     if applied == 0 {
-        return Err(command_error_key("commands.effect.give.failed", vec![]));
+        return Err(if !modern {
+            command_error_key("commands.effect.give.failed", vec![])
+        } else if let [only] = targets.as_slice() {
+            command_error_key_with(
+                "commands.effect.give.failed.single",
+                vec![
+                    TranslationArg::Int(count(effects.len())),
+                    only.display_name.clone().into(),
+                ],
+            )
+        } else {
+            command_error_key_with(
+                "commands.effect.give.failed.multiple",
+                vec![
+                    TranslationArg::Int(count(effects.len())),
+                    TranslationArg::Int(count(targets.len())),
+                ],
+            )
+        });
     }
-    // The third argument is the duration in whole seconds (`duration / 20`), which the
-    // translations do not show.
-    let seconds = TranslationArg::Int(duration / 20);
-    let message = match targets.as_slice() {
-        [only] => TextComponent::translatable_with(
+    let message = if !modern {
+        // 26.3: the effect's name and the duration in whole seconds (which the translations do
+        // not show).
+        let instant = effects::behaviour::is_instantaneous(effect.id);
+        let duration = match seconds {
+            Some(seconds) if instant || seconds == -1 => seconds,
+            Some(seconds) => seconds * 20,
+            None if instant => 1,
+            None => 600,
+        };
+        let seconds = TranslationArg::Int(duration / 20);
+        match targets.as_slice() {
+            [only] => TextComponent::translatable_with(
+                "commands.effect.give.success.single",
+                vec![
+                    effect.name.into(),
+                    only.display_name.clone().into(),
+                    seconds,
+                ],
+            ),
+            _ => TextComponent::translatable_with(
+                "commands.effect.give.success.multiple",
+                vec![
+                    effect.name.into(),
+                    TranslationArg::Int(count(targets.len())),
+                    seconds,
+                ],
+            ),
+        }
+    } else if let Some(only) = only_non_zero {
+        TextComponent::translatable_with(
             "commands.effect.give.success.single",
             vec![
-                effect.name.into(),
+                TranslationArg::Int(count(effects.len())),
                 only.display_name.clone().into(),
-                seconds,
             ],
-        ),
-        _ => TextComponent::translatable_with(
+        )
+    } else {
+        TextComponent::translatable_with(
             "commands.effect.give.success.multiple",
             vec![
-                effect.name.into(),
-                TranslationArg::Int(count(targets.len())),
-                seconds,
+                TranslationArg::Int(count(effects.len())),
+                TranslationArg::Int(count(non_zero_targets)),
             ],
-        ),
+        )
     };
     exec.success(message, true);
     Ok(applied.into())
@@ -288,6 +347,8 @@ fn give(
 /// `clearEffects(source, targets)`.
 fn clear_all(exec: &mut Exec<'_>, targets: &[PlayerView]) -> CommandOutcome {
     let mut cleared = 0;
+    let mut non_zero_targets = 0;
+    let mut only_non_zero: Option<&PlayerView> = None;
     for target in targets {
         if exec
             .state()
@@ -295,6 +356,8 @@ fn clear_all(exec: &mut Exec<'_>, targets: &[PlayerView]) -> CommandOutcome {
             .unwrap_or(false)
         {
             cleared += 1;
+            non_zero_targets += 1;
+            only_non_zero = (non_zero_targets == 1).then_some(target);
         }
     }
     if cleared == 0 {
@@ -303,52 +366,107 @@ fn clear_all(exec: &mut Exec<'_>, targets: &[PlayerView]) -> CommandOutcome {
             vec![],
         ));
     }
-    let message = match targets {
-        [only] => TextComponent::translatable(
+    let modern = plank_data::game_data::current().at_least(plank_data::GameVersion::V26_4);
+    let message = if !modern {
+        match targets {
+            [only] => TextComponent::translatable(
+                "commands.effect.clear.everything.success.single",
+                vec![only.display_name.clone()],
+            ),
+            _ => TextComponent::translatable_with(
+                "commands.effect.clear.everything.success.multiple",
+                vec![TranslationArg::Int(count(targets.len()))],
+            ),
+        }
+    } else if let Some(only) = only_non_zero {
+        TextComponent::translatable(
             "commands.effect.clear.everything.success.single",
             vec![only.display_name.clone()],
-        ),
-        _ => TextComponent::translatable_with(
+        )
+    } else {
+        TextComponent::translatable_with(
             "commands.effect.clear.everything.success.multiple",
-            vec![TranslationArg::Int(count(targets.len()))],
-        ),
+            vec![TranslationArg::Int(count(non_zero_targets))],
+        )
     };
     exec.success(message, true);
     Ok(cleared.into())
 }
 
 /// `clearEffect(source, targets, effect)`.
-fn clear_one(exec: &mut Exec<'_>, targets: &[PlayerView], effect: &Effect) -> CommandOutcome {
+fn clear_one(exec: &mut Exec<'_>, targets: &[PlayerView], effects: &[Effect]) -> CommandOutcome {
+    let modern = plank_data::game_data::current().at_least(plank_data::GameVersion::V26_4);
+    if modern && effects.is_empty() {
+        return Err(command_error_key("commands.effect.no_effects", vec![]));
+    }
     let mut cleared = 0;
+    let mut non_zero_targets = 0;
+    let mut only_non_zero: Option<&PlayerView> = None;
     for target in targets {
-        if exec
-            .state()
-            .with_living(target.connection, |state, ctx| {
-                effects::remove_effect(state, ctx, effect.id)
-            })
-            .unwrap_or(false)
-        {
-            cleared += 1;
+        let mut removed = 0;
+        for effect in effects {
+            if exec
+                .state()
+                .with_living(target.connection, |state, ctx| {
+                    effects::remove_effect(state, ctx, effect.id)
+                })
+                .unwrap_or(false)
+            {
+                removed += 1;
+            }
+        }
+        cleared += removed;
+        if removed != 0 {
+            non_zero_targets += 1;
+            only_non_zero = (non_zero_targets == 1).then_some(target);
         }
     }
     if cleared == 0 {
-        return Err(command_error_key(
-            "commands.effect.clear.specific.failed",
-            vec![],
-        ));
+        return Err(if !modern {
+            command_error_key("commands.effect.clear.specific.failed", vec![])
+        } else if let [only] = targets {
+            command_error_key(
+                "commands.effect.clear.specific.failed.single",
+                vec![only.display_name.clone()],
+            )
+        } else {
+            command_error_key_with(
+                "commands.effect.clear.specific.failed.multiple",
+                vec![TranslationArg::Int(count(targets.len()))],
+            )
+        });
     }
-    let message = match targets {
-        [only] => TextComponent::translatable(
+    let message = if !modern {
+        let effect = &effects[0];
+        match targets {
+            [only] => TextComponent::translatable(
+                "commands.effect.clear.specific.success.single",
+                vec![effect.name.clone(), only.display_name.clone()],
+            ),
+            _ => TextComponent::translatable_with(
+                "commands.effect.clear.specific.success.multiple",
+                vec![
+                    effect.name.clone().into(),
+                    TranslationArg::Int(count(targets.len())),
+                ],
+            ),
+        }
+    } else if let Some(only) = only_non_zero {
+        TextComponent::translatable_with(
             "commands.effect.clear.specific.success.single",
-            vec![effect.name.clone(), only.display_name.clone()],
-        ),
-        _ => TextComponent::translatable_with(
+            vec![
+                TranslationArg::Int(count(effects.len())),
+                only.display_name.clone().into(),
+            ],
+        )
+    } else {
+        TextComponent::translatable_with(
             "commands.effect.clear.specific.success.multiple",
             vec![
-                effect.name.clone().into(),
-                TranslationArg::Int(count(targets.len())),
+                TranslationArg::Int(count(effects.len())),
+                TranslationArg::Int(count(non_zero_targets)),
             ],
-        ),
+        )
     };
     exec.success(message, true);
     Ok(cleared.into())
