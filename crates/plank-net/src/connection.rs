@@ -926,10 +926,10 @@ async fn write_message<W: AsyncWrite + Unpin>(
     }
     // Write on explicit flushes (once per tick) or when the buffer grows large.
     let flush_now = result.is_ok() && (is_flush || buffer.len() >= WRITE_BUFFER_SOFT_LIMIT);
-    if flush_now && !buffer.is_empty() && flush_writer(writer, buffer, cipher).await.is_err() {
-        return false;
+    if !flush_now || buffer.is_empty() {
+        return true;
     }
-    true
+    flush_writer(writer, buffer, cipher).await.is_ok()
 }
 
 /// Encrypts and writes everything buffered, including the play writer's `Close` and tail paths.
