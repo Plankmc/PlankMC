@@ -3244,13 +3244,15 @@ complete; the view columns keep the first profile and the previous one.
 | pregen r32, 4 workers | 4,225 | 30.7 / 24.1 / 22.7 | 109.8 / 89.2 / 68.7 | 26.0 / 21.1 / 16.3 | 0.77 | 21,304 / 17,519 / 13,675 |
 | cold view r32, 1 worker | 3,725 | 87.6 / 71.7 / - | 101.1 / 83.8 / - | 27.1 / 22.5 / - | - | 19,527 / 16,230 / - |
 
-The new CPU is the sampler's own process-CPU count (samples at 199 Hz), not `/proc` ticks:
-the two agreed to about 1 % in the previous profile. 22 % less CPU per chunk at one worker
-and 23 % at four since the previous profile, 35 and 37 % since the first one. This is a
-profile window, not a matched A/B (different VMs, one run each); it is consistent in size with
-the product of the second batch's own A/Bs (features 3.1-5.5 %, surface 6.3-8.0 %, sections
-1.4-2.2 %, aquifer 2.1-2.7 %, biome 1.3-1.6 %, together roughly 15-20 %), whose noise bands
-were 0.1-3.8 %.
+Do not read the last ratio as a measured gain. The kernel's CPU counter was not recorded this
+time, so the new CPU is the number of samples divided by 199 Hz, while the two older columns
+come from `/proc`. The matched A/Bs are the numbers to trust, and they say less: the product
+of the second batch's own medians (features, surface, sections, aquifer, biome) is 0.82 for
+one worker and 0.85 for four, against 0.78 and 0.77 here. The four-worker cell is the
+weaker one: its wall time fell only 6 %, and the biome A/B measured 21.5 ms per chunk on
+nearly the same code under its 4-CPU budget, against 16.3 ms here. How much of that is the
+sampler missing samples and how much the different CPU budget was not separated. Use this
+profile for where the time goes, not for how much was saved.
 
 Thread split: pregen 1 worker 95.9 % in the single pregen thread and 4.0 % chunk IO; pregen 4
 workers 28.6 / 16.3 / 17.0 / 35.6 % over the four pregen threads and 2.4 % chunk IO (more
