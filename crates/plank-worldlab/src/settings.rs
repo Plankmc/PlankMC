@@ -230,6 +230,10 @@ pub struct DiffOptions {
     pub compare_light: bool,
     /// Compare block entities.
     pub compare_block_entities: bool,
+    /// Blocks that must appear on both sides of a disk comparison (a lab assertion).
+    pub expected_blocks: Vec<String>,
+    /// Biomes that must appear on both sides of a disk comparison (a lab assertion).
+    pub expected_biomes: Vec<String>,
 }
 
 impl Default for DiffOptions {
@@ -238,6 +242,8 @@ impl Default for DiffOptions {
             max_examples: 20,
             compare_light: true,
             compare_block_entities: true,
+            expected_blocks: Vec::new(),
+            expected_biomes: Vec::new(),
         }
     }
 }

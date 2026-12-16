@@ -429,6 +429,12 @@ impl PaperArgs {
 
 #[derive(Debug, Args)]
 struct DiffArgs {
+    /// Require this block (canonical id) on both sides of a disk comparison (repeatable).
+    #[arg(long = "expect-block")]
+    expect_blocks: Vec<String>,
+    /// Require this biome on both sides of a disk comparison (repeatable).
+    #[arg(long = "expect-biome")]
+    expect_biomes: Vec<String>,
     /// Examples kept per difference category.
     #[arg(long, default_value_t = 20)]
     max_examples: usize,
@@ -449,6 +455,8 @@ impl DiffArgs {
             max_examples: self.max_examples,
             compare_light: !self.no_light,
             compare_block_entities: !self.no_block_entities,
+            expected_blocks: self.expect_blocks.clone(),
+            expected_biomes: self.expect_biomes.clone(),
         }
     }
 

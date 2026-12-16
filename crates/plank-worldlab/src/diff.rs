@@ -1943,6 +1943,8 @@ mod tests {
 
         // Light compared only when asked.
         let options = DiffOptions {
+            expected_blocks: Vec::new(),
+            expected_biomes: Vec::new(),
             compare_light: false,
             ..DiffOptions::default()
         };
@@ -1992,6 +1994,8 @@ mod tests {
         assert_eq!(report.category(Category::BlockEntity).unwrap().count, 2);
         assert!(report.notes.iter().any(|n| n.contains("NBT not compared")));
         let options = DiffOptions {
+            expected_blocks: Vec::new(),
+            expected_biomes: Vec::new(),
             compare_block_entities: false,
             ..DiffOptions::default()
         };
@@ -2069,6 +2073,8 @@ mod tests {
             chunk.sections[0].blocks = Paletted::single("minecraft:stone");
         }
         let options = DiffOptions {
+            expected_blocks: Vec::new(),
+            expected_biomes: Vec::new(),
             max_examples: 3,
             ..DiffOptions::default()
         };
@@ -2080,6 +2086,8 @@ mod tests {
         // First found, in position order: chunk (-1, -1), indices 0, 1, 2.
         assert_eq!(blocks.examples[2].block, Some([-16 + 2, -64, -16]));
         let none = DiffOptions {
+            expected_blocks: Vec::new(),
+            expected_biomes: Vec::new(),
             max_examples: 0,
             ..DiffOptions::default()
         };
@@ -2407,6 +2415,8 @@ mod tests {
             report.notes
         );
         let options = DiffOptions {
+            expected_blocks: Vec::new(),
+            expected_biomes: Vec::new(),
             compare_light: false,
             ..DiffOptions::default()
         };
