@@ -1693,6 +1693,14 @@ fn an_older_chunk_is_never_overwritten() {
     } else {
         world.path().join("region/r.0.0.mca")
     };
+    // The world upgrade runs first (level.dat moves to 26.4) and keeps the old chunk.
+    let report = plank_anvil::upgrade::upgrade_world(
+        world.path(),
+        plank_data::GameVersion::V26_3,
+        plank_data::GameVersion::V26_4,
+    )
+    .unwrap();
+    assert_eq!(report.older_records, 1);
     let plank = start_plank_26_4_on(world);
     join_plank_26_4(&plank);
     let world = plank.shutdown();
