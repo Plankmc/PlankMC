@@ -1539,14 +1539,18 @@ fn compare_level_data(before: &Path, after: &Path) {
     };
     let old = read(before);
     let new = read(after);
-    for key in [
-        "LevelName",
-        "GameType",
-        "Time",
-        "DayTime",
-        "difficulty_settings",
-    ] {
+    for key in ["LevelName", "GameType", "difficulty_settings"] {
         assert_eq!(old.get(key), new.get(key), "level {key}");
+    }
+    // The game time advances while each server runs: the two oracle runs differ by a few
+    // ticks (the upgrade itself never resets it, which the closeness shows).
+    for key in ["Time", "DayTime"] {
+        let left = old.long(key).unwrap();
+        let right = new.long(key).unwrap();
+        assert!(
+            (left - right).abs() < 1000,
+            "level {key}: {left} vs {right}"
+        );
     }
     let rules = |data: &Compound| {
         data.compound("GameRules")
