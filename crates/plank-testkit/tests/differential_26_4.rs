@@ -945,7 +945,19 @@ const CONTENT_ALLOWED: AllowedDifferences = AllowedDifferences {
 /// The upgrade oracle (E): both sides are opened and saved by the same vanilla 26.4 server, so
 /// nothing about Plank's own runtime is allowed to differ. Only what a run really shows is
 /// added here, with the reason.
-const UPGRADE_ALLOWED: AllowedDifferences = AllowedDifferences::NONE;
+const UPGRADE_ALLOWED: AllowedDifferences = AllowedDifferences {
+    chunk: &[
+        (
+            "LastUpdate",
+            "the wall-clock time of each oracle run's save",
+        ),
+        (
+            "InhabitedTime",
+            "the chunk accumulates inhabited time while each server runs",
+        ),
+    ],
+    ..AllowedDifferences::NONE
+};
 
 /// The props of the 26.4 oracle, with both extra dimensions enabled (the official vanilla
 /// 26.4 server, from the versioned runtime helper).
