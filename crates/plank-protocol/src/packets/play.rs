@@ -79,9 +79,10 @@ pub use explosion::{Explode, ExplosionParticleInfo, WeightedExplosionParticle};
 pub use inventory::{
     BundleItemSelected, ChangedSlot, ClickType, ContainerButtonClick, ContainerClick,
     ContainerClose, ContainerSetContent, ContainerSetData, ContainerSetSlot,
-    ContainerSlotStateChanged, MerchantOffer, MerchantOffers, MountScreenOpen, OpenScreen,
-    PickItemFromBlock, PickItemFromEntity, RenameItem, SelectTrade, ServerboundContainerClose,
-    SetBeacon, SetCarriedItem, SetCreativeModeSlot, SetCursorItem, SetPlayerInventory,
+    ContainerSlotStateChanged, EditBook, MAX_BOOK_PAGE_CHARS, MAX_BOOK_PAGES, MAX_BOOK_TITLE_CHARS,
+    MerchantOffer, MerchantOffers, MountScreenOpen, OpenScreen, PickItemFromBlock,
+    PickItemFromEntity, RenameItem, SelectTrade, ServerboundContainerClose, SetBeacon,
+    SetCarriedItem, SetCreativeModeSlot, SetCursorItem, SetPlayerInventory,
 };
 pub use light::LightUpdate;
 pub use living::{
@@ -1046,6 +1047,7 @@ serverbound_enum! {
         ContainerSlotStateChanged(ContainerSlotStateChanged),
         CustomPayload(ServerboundCustomPayload),
         DebugSubscriptionRequest(DebugSubscriptionRequest),
+        EditBook(EditBook),
         Interact(Interact),
         KeepAlive(KeepAliveResponse),
         MovePlayerPos(MovePlayerPos),

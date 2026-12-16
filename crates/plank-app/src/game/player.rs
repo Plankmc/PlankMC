@@ -1242,6 +1242,7 @@ impl Player {
             | S::RecipeBookChangeSettings(_)
             | S::RecipeBookSeenRecipe(_)
             | S::SignUpdate(_)
+            | S::EditBook(_)
             | S::UseItem(_)
             | S::UseItemOn(_) => {
                 trace!("{}: packet handled by the game loop", self.profile.name);
