@@ -193,6 +193,17 @@ mod tests {
     use super::*;
     use crate::registry::{Holder, Ref, SoundEvents};
 
+    /// The first translated `(26.3, 26.4)` id pair of `registry`, shifted or not.
+    fn pair(registry: &str) -> (u32, u32) {
+        let table = plank_data::translation::registry(registry).expect("a translated registry");
+        for (old, new) in table.from_26_3.iter().enumerate() {
+            if let Some(new) = new {
+                return (u32::try_from(old).unwrap(), *new);
+            }
+        }
+        panic!("{registry} has no translated id");
+    }
+
     /// The first `(26.3, 26.4)` id pair of `registry` whose ids differ.
     fn shifted(registry: &str) -> (u32, u32) {
         let table = plank_data::translation::registry(registry).expect("a translated registry");
@@ -327,7 +338,8 @@ mod tests {
         use crate::components::potion::PotionContents;
         use crate::registry::Potions;
 
-        let (old, new) = shifted("minecraft:potion");
+        // The potion ids are not shifted between the two versions, so take any pair.
+        let (old, new) = pair("minecraft:potion");
         let item = ItemId::from_name("minecraft:potion").unwrap();
         let mut patch = ComponentPatch::new();
         patch.set(
