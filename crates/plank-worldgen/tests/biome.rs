@@ -349,13 +349,15 @@ fn vanilla_26_4_biome_selection_matches_the_probe() {
                         .filter(|(_, biome)| *biome == biome_id(name).unwrap())
                         .collect();
                     assert_eq!(points.len(), 1, "{name}");
+                    use std::fmt::Write as _;
+
                     let point = points[0].0;
                     let mut text = format!("point {name}");
                     for axis in point.axes() {
                         let (min, max) = axis.bounds();
-                        text.push_str(&format!(" {min} {max}"));
+                        write!(text, " {min} {max}").unwrap();
                     }
-                    text.push_str(&format!(" {}", point.offset()));
+                    write!(text, " {}", point.offset()).unwrap();
                     assert_eq!(text, line);
                 }
                 Some("target") => {
