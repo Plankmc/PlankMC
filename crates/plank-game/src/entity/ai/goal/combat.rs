@@ -312,7 +312,7 @@ impl MeleeAttackGoal {
             && within_melee_range(cx.mob, target)
             && cx.sensing.has_line_of_sight(cx.mob, target)
         {
-            self.ticks_until_attack = adjusted_tick_delay(true, 20);
+            self.ticks_until_attack = adjusted_tick_delay(true, self.attack_interval);
             crate::entity::mob::attack::do_hurt_target(cx.mob, target);
         }
     }

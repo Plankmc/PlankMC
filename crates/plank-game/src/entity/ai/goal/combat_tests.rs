@@ -338,3 +338,32 @@ fn ranged_zombie_swings_once_per_attack() {
         .count();
     assert_eq!(swings, 1);
 }
+
+/// Gates audit: a frostbite's melee hit restarts the cooldown at its own interval, 30 ticks
+/// (26.4 `MeleeAttackGoal.resetAttackCooldown`); a zombie's stays 20. The goals are the ones
+/// the mobs registered.
+#[test]
+fn gates_frostbite_melee_cooldown_is_thirty_ticks() {
+    plank_data::game_data::with_version(plank_data::GameVersion::V26_4, || {
+        for (name, expected) in [("zombie", 20), ("frostbite", 30)] {
+            let (mut h, target) = with_target(name, Vec3::new(1.5, 64.0, 0.5));
+            h.nav = RecordingNavigator::accepting();
+            let id = h.id;
+            let mut goal = mob(&h, id)
+                .ai
+                .as_deref()
+                .unwrap()
+                .goals
+                .goals
+                .iter()
+                .find_map(|wrapped| match &wrapped.goal {
+                    crate::entity::ai::goal::GoalKind::MeleeAttack(goal) => Some(goal.clone()),
+                    _ => None,
+                })
+                .unwrap();
+            assert!(h.mob(|mob| within_melee_range(mob, target)));
+            h.run(|cx| goal.tick(cx));
+            assert_eq!(goal.ticks_until_attack, expected, "{name}");
+        }
+    });
+}
