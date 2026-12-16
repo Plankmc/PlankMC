@@ -1266,6 +1266,34 @@ mod tests {
     }
 
     proptest! {
+        /// The column read the surface and heightmap passes use answers exactly the flags of
+        /// the block-by-block read, over containers that grew through every palette type.
+        #[test]
+        fn column_flags_equal_block_flags(
+            start in 0usize..TICK_STATES.len(),
+            writes in proptest::collection::vec((0u16..4096, 0u16..80), 0..600),
+            x in 0usize..16,
+            z in 0usize..16,
+        ) {
+            let mut states: Vec<u16> =
+                TICK_STATES.iter().map(|(n, p, _)| state_with(n, p)).collect();
+            states.extend(blocks::BLOCKS.iter().step_by(23).take(60).map(|b| b.first_state));
+            let mut section = Section::filled(states[start], 0);
+            for (index, s) in writes {
+                let (bx, by, bz) = coords(index);
+                section.set_block(bx, by, bz, states[usize::from(s) % states.len()]);
+            }
+            let mut flags = [0u8; 16];
+            section.column_flags(x, z, &mut flags);
+            for (y, &flag) in flags.iter().enumerate() {
+                prop_assert_eq!(
+                    flag,
+                    block_flags(section.block(x, y, z)),
+                    "{} {} {}", x, y, z
+                );
+            }
+        }
+
         /// Random write sequences against the per-block path, over containers that grow
         /// through linear, hash-map and global palettes.
         #[test]
