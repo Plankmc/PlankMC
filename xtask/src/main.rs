@@ -131,6 +131,16 @@ enum Command {
         #[arg(long, default_value = TARGET_VERSION)]
         version: String,
     },
+    /// Compile and run one of Plank's worldgen probes against the official server jar in
+    /// Docker (the bundler jar's own libraries) and print its output.
+    WorldgenProbe {
+        /// Minecraft version to probe.
+        #[arg(long, default_value = TARGET_VERSION)]
+        version: String,
+        /// Probe source, relative to the workspace root.
+        #[arg(long, default_value = "xtask/probe/BiomeCases.java")]
+        source: String,
+    },
     /// Run only the vanilla data generator (Java, in Docker where available) and cache its
     /// output tree for `extract-data`. On a machine without Docker the equivalent Java command
     /// is run elsewhere and its output copied into the cache directory.
@@ -254,6 +264,11 @@ fn main() -> anyhow::Result<()> {
             );
             let out = util::workspace_root().join("data").join(&version);
             probe::run(&dir, &version, &out, force)
+        }
+        Command::WorldgenProbe { version, source } => {
+            let path = probe::run_standalone(&version, &source, "probe.txt")?;
+            print!("{}", std::fs::read_to_string(path)?);
+            Ok(())
         }
         Command::Datagen { version, force } => {
             extract::run_datagen(&version, force)?;
