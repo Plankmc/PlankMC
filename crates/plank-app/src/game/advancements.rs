@@ -13,9 +13,10 @@
 //! the advancements that became visible (with their positions), the ones that became hidden,
 //! and the progress of the visible ones that changed.
 
-use std::collections::{BTreeSet, VecDeque};
+use std::collections::{BTreeSet, HashMap, VecDeque};
 use std::sync::{Arc, Mutex};
 
+use plank_game::advancement::listeners::{self, Table};
 use plank_game::advancement::{
     AdvancementIdx, AdvancementManager, BlockSource, DisplayInfo as GameDisplay, Frame,
     TriggerContext,
@@ -61,7 +62,18 @@ pub struct PlayerAdvancements {
     roots_to_update: BTreeSet<AdvancementIdx>,
     progress_changed: BTreeSet<AdvancementIdx>,
     first_packet: bool,
+    /// Vanilla's per-trigger listener maps, reduced to what their iteration order needs: the
+    /// table (capacity and size) of each trigger that has listeners
+    /// (see [`plank_game::advancement::listeners`]).
+    listeners: HashMap<String, Table>,
+    /// The insertion rank of a listener key put back after the load (a revoke): later than
+    /// every key of the load, which are ranked by the manager's order.
+    reinserted: HashMap<(AdvancementIdx, usize), u64>,
+    next_rank: u64,
 }
+
+/// The rank of the first key put back after the load: above every manager-order rank.
+const REINSERTED_RANK: u64 = 1 << 62;
 
 impl Default for PlayerAdvancements {
     fn default() -> Self {
@@ -80,16 +92,28 @@ impl PlayerAdvancements {
             roots_to_update: BTreeSet::new(),
             progress_changed: BTreeSet::new(),
             first_packet: true,
+            listeners: HashMap::new(),
+            reinserted: HashMap::new(),
+            next_rank: 0,
         };
+        state.load_progress(json);
+        state.rebuild_listeners();
+        state
+    }
+
+    /// The progress of a stored advancements file.
+    fn load_progress(&mut self, json: Option<&str>) {
+        let manager = AdvancementManager::vanilla();
+        let state = self;
         let Some(json) = json else {
-            return state;
+            return;
         };
         let Ok(value) = serde_json::from_str::<Value>(json) else {
             tracing::warn!("Ignoring an unreadable advancements file: it is not valid JSON");
-            return state;
+            return;
         };
         let Some(entries) = value.as_object() else {
-            return state;
+            return;
         };
         for (id, raw) in entries {
             if id == "DataVersion" {
@@ -122,7 +146,118 @@ impl PlayerAdvancements {
             state.progress_changed.insert(index);
             state.mark_for_visibility(index);
         }
-        state
+    }
+
+    /// `PlayerAdvancements.registerListeners` over the whole manager: every unfinished
+    /// criterion of every unfinished advancement is a key, inserted in the manager's order.
+    fn rebuild_listeners(&mut self) {
+        let manager = AdvancementManager::vanilla();
+        self.listeners.clear();
+        self.reinserted.clear();
+        self.next_rank = 0;
+        let mut tables = HashMap::new();
+        for trigger in manager.triggers() {
+            let table = listeners::simulate(
+                manager
+                    .trigger_criteria(trigger)
+                    .iter()
+                    .filter(|&&(a, c)| self.listening(a, c))
+                    .map(|&(a, c)| manager.key_hash(a, c)),
+            );
+            if table.size > 0 {
+                tables.insert(trigger.to_owned(), table);
+            }
+        }
+        self.listeners = tables;
+    }
+
+    /// Whether `(a, c)` is a key of its trigger's map: the criterion is not obtained and its
+    /// advancement is not done (`registerListeners` and `unregisterListeners`).
+    pub(crate) fn listening(&self, a: AdvancementIdx, c: usize) -> bool {
+        let Some(advancement) = AdvancementManager::vanilla().get(a) else {
+            return false;
+        };
+        match self.progress.get(a).and_then(Option::as_ref) {
+            None => true,
+            Some(progress) => {
+                progress.criteria.get(c).is_some_and(Option::is_none)
+                    && !progress_is_done(advancement, progress)
+            }
+        }
+    }
+
+    /// The rank of the key `(a, c)` in the insertion order of its map.
+    fn rank(&self, a: AdvancementIdx, c: usize) -> u64 {
+        self.reinserted
+            .get(&(a, c))
+            .copied()
+            .unwrap_or(((a as u64) << 24) | c as u64)
+    }
+
+    /// Puts `matched` (keys of `trigger`) in the order the trigger's map iterates them.
+    fn sort_in_listener_order(&self, trigger: &str, matched: &mut [(AdvancementIdx, usize)]) {
+        let manager = AdvancementManager::vanilla();
+        let capacity = self
+            .listeners
+            .get(trigger)
+            .map_or(listeners::INITIAL_CAPACITY, |table| table.capacity);
+        matched.sort_by_key(|&(a, c)| {
+            (
+                listeners::bucket(manager.key_hash(a, c), capacity),
+                self.rank(a, c),
+            )
+        });
+    }
+
+    /// `HashMap.remove` of the key `(a, c)`: the map is dropped when it empties.
+    fn remove_listener(&mut self, a: AdvancementIdx, c: usize) {
+        let Some(criterion) = AdvancementManager::vanilla().criterion(a, c) else {
+            return;
+        };
+        if let Some(table) = self.listeners.get_mut(&criterion.trigger)
+            && table.remove()
+        {
+            self.listeners.remove(&criterion.trigger);
+        }
+    }
+
+    /// `HashMap.put` of the keys `(a, c)` for each `c` of `slots`, in order, after the
+    /// criteria were already updated: each lands at the end of its bin.
+    fn insert_listeners(&mut self, a: AdvancementIdx, slots: &[usize]) {
+        let manager = AdvancementManager::vanilla();
+        for &c in slots {
+            self.reinserted
+                .insert((a, c), REINSERTED_RANK + self.next_rank);
+            self.next_rank += 1;
+        }
+        for &c in slots {
+            let Some(criterion) = manager.criterion(a, c) else {
+                continue;
+            };
+            let table = self
+                .listeners
+                .get(&criterion.trigger)
+                .copied()
+                .unwrap_or_default();
+            let hash = manager.key_hash(a, c);
+            let bin = listeners::bucket(hash, table.capacity);
+            let rank = self.rank(a, c);
+            // The keys of the map already in this bin: present ones inserted before this one.
+            let in_bin = manager
+                .trigger_criteria(&criterion.trigger)
+                .iter()
+                .filter(|&&(other_a, other_c)| {
+                    (other_a, other_c) != (a, c)
+                        && self.rank(other_a, other_c) < rank
+                        && self.listening(other_a, other_c)
+                        && listeners::bucket(manager.key_hash(other_a, other_c), table.capacity)
+                            == bin
+                })
+                .count();
+            let mut table = table;
+            table.insert(in_bin);
+            self.listeners.insert(criterion.trigger.clone(), table);
+        }
     }
 
     /// The file contents: every advancement with progress, its obtained criteria, whether it is
@@ -161,15 +296,6 @@ impl PlayerAdvancements {
         text
     }
 
-    /// Whether criterion `c` of `a` is obtained.
-    pub fn criterion_done(&self, a: AdvancementIdx, c: usize) -> bool {
-        self.progress
-            .get(a)
-            .and_then(Option::as_ref)
-            .and_then(|p| p.criteria.get(c))
-            .is_some_and(Option::is_some)
-    }
-
     /// Whether advancement `a` is done.
     pub fn is_done(&self, a: AdvancementIdx) -> bool {
         let Some(advancement) = AdvancementManager::vanilla().get(a) else {
@@ -200,8 +326,24 @@ impl PlayerAdvancements {
             return (false, false);
         }
         *slot = Some(now_ms);
+        // `unregisterListeners`: the obtained criterion leaves its map, and so does every
+        // other key of the advancement once it is done. A done advancement had no keys.
+        let leaving: Vec<usize> = if was_done {
+            Vec::new()
+        } else {
+            (0..progress.criteria.len())
+                .filter(|&slot| slot == c || progress.criteria[slot].is_none())
+                .collect()
+        };
         self.progress_changed.insert(a);
         let now_done = self.is_done(a);
+        if !was_done {
+            for slot in leaving {
+                if slot == c || now_done {
+                    self.remove_listener(a, slot);
+                }
+            }
+        }
         if now_done && !was_done {
             self.mark_for_visibility(a);
         }
@@ -221,7 +363,22 @@ impl PlayerAdvancements {
             return false;
         }
         self.progress_changed.insert(a);
-        if was_done && !self.is_done(a) {
+        let now_done = self.is_done(a);
+        // `registerListeners`: only an unfinished advancement registers, and every unobtained
+        // criterion of it that is not a key yet goes in, in criteria order.
+        if !now_done {
+            let entering: Vec<usize> = if was_done {
+                self.progress[a].as_ref().map_or_else(Vec::new, |progress| {
+                    (0..progress.criteria.len())
+                        .filter(|&slot| progress.criteria[slot].is_none())
+                        .collect()
+                })
+            } else {
+                vec![c]
+            };
+            self.insert_listeners(a, &entering);
+        }
+        if was_done && !now_done {
             self.mark_for_visibility(a);
         }
         true
@@ -294,6 +451,20 @@ impl PlayerAdvancements {
             show_advancements,
         })
     }
+}
+
+/// Whether `progress` satisfies every requirement of `advancement` (`Advancement.is_done`
+/// without building the flags).
+fn progress_is_done(
+    advancement: &plank_game::advancement::Advancement,
+    progress: &Progress,
+) -> bool {
+    let obtained = |slot: usize| progress.criteria.get(slot).is_some_and(Option::is_some);
+    !advancement.requirements.is_empty()
+        && advancement
+            .requirements
+            .iter()
+            .all(|set| set.iter().any(|&slot| obtained(slot)))
 }
 
 fn done_flags(progress: &Progress) -> Vec<bool> {
@@ -848,6 +1019,7 @@ impl ServerState {
                 killing_blow: Some(source.kind.clone()),
                 direct_entity_type: direct_entity_type.map(str::to_owned),
                 source_entity_type: source_entity_type.map(str::to_owned),
+                is_direct: source.causing == source.direct,
                 weapon: weapon.cloned(),
             },
         );
@@ -903,6 +1075,8 @@ pub enum TriggerEvent {
         direct_entity_type: Option<String>,
         /// The causing entity's type (the shooter or the attacker).
         source_entity_type: Option<String>,
+        /// Whether the causing entity is the direct entity (`DamageSource.isDirect`).
+        is_direct: bool,
         /// The weapon.
         weapon: Option<ItemStack>,
     },
@@ -1067,13 +1241,6 @@ fn trigger_ids(event: &TriggerEvent) -> Vec<&'static str> {
     }
 }
 
-/// Java's `String.hashCode`: the `HashMap` order of vanilla's advancement listener sets.
-fn java_string_hash(text: &str) -> u32 {
-    text.encode_utf16().fold(0_u32, |hash, unit| {
-        hash.wrapping_mul(31).wrapping_add(u32::from(unit))
-    })
-}
-
 /// Runs `event` for `player`: matches its criteria, grants them, applies the rewards and
 /// queues the announcements. `world` supplies block and biome reads when the predicate needs
 /// them; `announce` is the `announceAdvancements` game rule.
@@ -1087,9 +1254,9 @@ pub(crate) fn trigger(
     while let Some(event) = queue.pop_front() {
         let now = now_ms();
         let manager = AdvancementManager::vanilla();
-        let mut candidates: Vec<(AdvancementIdx, usize)> = Vec::new();
         let ids = trigger_ids(&event);
         for id in &ids {
+            let mut candidates: Vec<(AdvancementIdx, usize)> = Vec::new();
             if *id == "minecraft:inventory_changed" {
                 let item = match &event {
                     TriggerEvent::InventoryChanged(stack) => stack.as_ref().map(ItemStack::item),
@@ -1115,38 +1282,43 @@ pub(crate) fn trigger(
             } else {
                 candidates.extend(manager.trigger_criteria(id).iter().copied());
             }
-        }
-        candidates.sort_unstable();
-        candidates.dedup();
+            candidates.sort_unstable();
+            candidates.dedup();
 
-        let mut completed = Vec::new();
-        let inventory = player.advancement_inventory();
-        let dimension = player.level().name().unwrap_or("minecraft:overworld");
-        let position = player.pos();
-        let game_mode = player.game_mode();
-        for (a, c) in candidates {
-            if player.advancements().criterion_done(a, c) {
-                continue;
+            // `SimpleCriterionTrigger.trigger`: first every listener that matches is
+            // collected (the keys of the player's map for this trigger), in the map's order...
+            let mut matched = Vec::new();
+            let inventory = player.advancement_inventory();
+            let dimension = player.level().name().unwrap_or("minecraft:overworld");
+            let position = player.pos();
+            let game_mode = player.game_mode();
+            for (a, c) in candidates {
+                // Only a key of the map listens: not an obtained criterion, not a done
+                // advancement.
+                if !player.advancements().listening(a, c) {
+                    continue;
+                }
+                let Some(criterion) = manager.criterion(a, c) else {
+                    continue;
+                };
+                let context =
+                    context_for(&inventory, dimension, position, game_mode, world, &event);
+                if criterion.matches(&context) {
+                    matched.push((a, c));
+                }
             }
-            let Some(criterion) = manager.criterion(a, c) else {
-                continue;
-            };
-            let context = context_for(&inventory, dimension, position, game_mode, world, &event);
-            if !criterion.matches(&context) {
-                continue;
+            player
+                .advancements()
+                .sort_in_listener_order(id, &mut matched);
+            // ... then they are awarded one by one: each award grants its criterion and, when
+            // that completes the advancement, its rewards and announcement (and whatever
+            // those trigger) before the next award.
+            for (a, c) in matched {
+                let (changed, became_done) = player.advancements_mut().grant(a, c, now);
+                if changed && became_done {
+                    apply_rewards(player, announce, a);
+                }
             }
-            let (changed, became_done) = player.advancements_mut().grant(a, c, now);
-            if changed && became_done {
-                completed.push(a);
-            }
-        }
-        completed.sort_unstable_by_key(|&a| {
-            manager
-                .get(a)
-                .map_or(0, |advancement| java_string_hash(&advancement.id))
-        });
-        for a in completed {
-            apply_rewards(player, announce, a);
         }
     }
 }
@@ -1200,12 +1372,14 @@ fn context_for<'a>(
             killing_blow,
             direct_entity_type,
             source_entity_type,
+            is_direct,
             weapon,
         } => {
             context.entity_type = Some(entity_type);
             context.damage_type = killing_blow.as_deref();
             context.direct_entity_type = direct_entity_type.as_deref();
             context.source_entity_type = source_entity_type.as_deref();
+            context.damage_is_direct = Some(*is_direct);
             context.tool = weapon.as_ref();
         }
         TriggerEvent::KilledByEntity(entity_type)
@@ -1613,5 +1787,179 @@ mod tests {
         assert!(packet.added.iter().any(|a| a.id.as_str()
             == "minecraft:recipes/decorations/crafting_table"
             && a.advancement.display.is_none()));
+    }
+
+    // ----- The order of simultaneous completions (the listener maps) -----
+
+    const KILLED: &str = "minecraft:player_killed_entity";
+
+    fn key(id: &str, criterion: &str) -> (AdvancementIdx, usize) {
+        let manager = AdvancementManager::vanilla();
+        let a = manager.by_id(id).unwrap();
+        (a, manager.get(a).unwrap().criterion(criterion).unwrap())
+    }
+
+    /// The three keys a ghast kill matches.
+    fn ghast_keys() -> [(AdvancementIdx, usize); 3] {
+        [
+            key("minecraft:adventure/kill_all_mobs", "minecraft:ghast"),
+            key("minecraft:adventure/kill_a_mob", "minecraft:ghast"),
+            key("minecraft:nether/return_to_sender", "killed_ghast"),
+        ]
+    }
+
+    fn fire_order(state: &PlayerAdvancements) -> Vec<&'static str> {
+        let mut matched = ghast_keys().to_vec();
+        matched.reverse();
+        state.sort_in_listener_order(KILLED, &mut matched);
+        matched
+            .iter()
+            .map(|&(a, _)| {
+                let id = AdvancementManager::vanilla().get(a).unwrap().id.as_str();
+                id.rsplit('/').next().unwrap()
+            })
+            .collect()
+    }
+
+    /// A player whose saved progress obtained every `player_killed_entity` criterion it can
+    /// without finishing `kill_a_mob` (an any-of advancement: its 41 keys all stay), the
+    /// ghast's keys of `kill_all_mobs` and `return_to_sender` among them: the map holds 43
+    /// keys, a table of 64.
+    fn player_with_few_killed_listeners() -> PlayerAdvancements {
+        let manager = AdvancementManager::vanilla();
+        let kill_a_mob = manager.by_id("minecraft:adventure/kill_a_mob").unwrap();
+        let keep = [ghast_keys()[0], ghast_keys()[2]];
+        let mut obtained: std::collections::BTreeMap<usize, Vec<usize>> =
+            std::collections::BTreeMap::new();
+        for &(a, c) in manager.trigger_criteria(KILLED) {
+            if a != kill_a_mob && !keep.contains(&(a, c)) {
+                obtained.entry(a).or_default().push(c);
+            }
+        }
+        let mut root = Map::new();
+        for (a, slots) in obtained {
+            let advancement = manager.get(a).unwrap();
+            let mut criteria = Map::new();
+            for c in slots {
+                criteria.insert(
+                    advancement.criteria[c].name.clone(),
+                    Value::String("2026-01-01 00:00:00 +0000".to_owned()),
+                );
+            }
+            let mut entry = Map::new();
+            entry.insert("criteria".to_owned(), Value::Object(criteria));
+            root.insert(advancement.id.clone(), Value::Object(entry));
+        }
+        PlayerAdvancements::load(Some(&Value::Object(root).to_string()))
+    }
+
+    #[test]
+    fn a_new_player_fires_a_ghast_kill_in_the_order_of_a_table_of_128() {
+        let state = PlayerAdvancements::load(None);
+        let table = state.listeners[KILLED];
+        assert_eq!((table.size, table.capacity), (89, 128));
+        assert_eq!(
+            fire_order(&state),
+            ["kill_all_mobs", "kill_a_mob", "return_to_sender"]
+        );
+    }
+
+    #[test]
+    fn saved_progress_leaves_a_smaller_table_and_another_order() {
+        let state = player_with_few_killed_listeners();
+        let table = state.listeners[KILLED];
+        assert_eq!((table.size, table.capacity), (43, 64));
+        // The reference row for 64: return_to_sender before kill_a_mob.
+        assert_eq!(
+            fire_order(&state),
+            ["kill_all_mobs", "return_to_sender", "kill_a_mob"]
+        );
+    }
+
+    #[test]
+    fn obtaining_keys_never_shrinks_the_table_and_an_emptied_map_is_dropped() {
+        let manager = AdvancementManager::vanilla();
+        let mut state = PlayerAdvancements::load(None);
+        let all = manager.trigger_criteria(KILLED).to_vec();
+        for (n, &(a, c)) in all.iter().enumerate() {
+            state.grant(a, c, 0);
+            let Some(table) = state.listeners.get(KILLED) else {
+                assert_eq!(n, all.len() - 1);
+                continue;
+            };
+            // A done advancement takes the rest of its keys with it, so the size only falls.
+            assert_eq!(table.capacity, 128);
+            assert!(table.size < 89);
+        }
+        assert!(!state.listeners.contains_key(KILLED), "dropped when empty");
+        // A revoke starts a new map at 16.
+        let (a, c) = ghast_keys()[2];
+        assert!(state.revoke(a, c));
+        let table = state.listeners[KILLED];
+        assert_eq!((table.size, table.capacity), (1, 16));
+    }
+
+    #[test]
+    fn a_revoked_key_goes_to_the_end_of_its_bin() {
+        let manager = AdvancementManager::vanilla();
+        // Two single-criterion keys of one trigger that share a bucket of 16.
+        let all = manager.trigger_criteria(KILLED).to_vec();
+        let pair = all
+            .iter()
+            .enumerate()
+            .find_map(|(i, &x)| {
+                all[i + 1..].iter().find_map(|&y| {
+                    let same = listeners::bucket(manager.key_hash(x.0, x.1), 16)
+                        == listeners::bucket(manager.key_hash(y.0, y.1), 16);
+                    let single = |k: (usize, usize)| manager.get(k.0).unwrap().criteria.len() == 1;
+                    (same && single(x) && single(y)).then_some((x, y))
+                })
+            })
+            .expect("two single-criterion keys in one bucket");
+        for (first, second) in [(pair.0, pair.1), (pair.1, pair.0)] {
+            let mut state = PlayerAdvancements::load(None);
+            for &(a, c) in &all {
+                state.grant(a, c, 0);
+            }
+            assert!(state.revoke(first.0, first.1));
+            assert!(state.revoke(second.0, second.1));
+            let mut matched = vec![second, first];
+            state.sort_in_listener_order(KILLED, &mut matched);
+            assert_eq!(matched, [first, second], "insertion order within a bin");
+            assert_eq!(state.listeners[KILLED].size, 2);
+        }
+    }
+
+    #[test]
+    fn a_reload_rebuilds_the_maps_in_the_manager_order() {
+        let manager = AdvancementManager::vanilla();
+        let mut state = PlayerAdvancements::load(None);
+        let (a, c) = ghast_keys()[2];
+        state.grant(a, c, 0);
+        assert!(state.revoke(a, c));
+        assert!(state.reinserted.contains_key(&(a, c)));
+        // Saving and loading again gives the same keys, ranked by the manager again.
+        let reloaded = PlayerAdvancements::load(Some(&state.save()));
+        assert!(reloaded.reinserted.is_empty());
+        assert_eq!(
+            reloaded.listeners[KILLED].size as usize,
+            manager.trigger_criteria(KILLED).len()
+        );
+    }
+
+    #[test]
+    fn a_done_advancement_no_longer_listens() {
+        // An advancement completed by one of its criteria leaves the maps; an obtained
+        // criterion of another advancement does not take its siblings with it.
+        let mut state = PlayerAdvancements::load(None);
+        let (a, c) = ghast_keys()[2];
+        assert!(state.listening(a, c));
+        state.grant(a, c, 0);
+        assert!(!state.listening(a, c));
+        let (a, c) = ghast_keys()[0];
+        let other = key("minecraft:adventure/kill_all_mobs", "minecraft:zombie");
+        state.grant(other.0, other.1, 0);
+        assert!(state.listening(a, c), "the advancement is not done");
+        assert!(!state.listening(other.0, other.1));
     }
 }
