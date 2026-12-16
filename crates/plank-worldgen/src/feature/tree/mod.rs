@@ -603,7 +603,14 @@ impl Placer for Tree {
         ) else {
             return false;
         };
-        let shape = update_leaves(context.level, &bounds, &sets);
+        let mut shape = update_leaves(context.level, &bounds, &sets);
+        // 26.4 also fills the foliage positions into the shape after the distance pass.
+        for pos in sets.foliage.to_vec() {
+            let (x, y, z) = local(&bounds, pos);
+            if !shape.is_full(x, y, z) {
+                shape.fill(x, y, z);
+            }
+        }
         shape::update_shape_at_edge(context.level, &shape, &bounds);
         true
     }
@@ -688,6 +695,11 @@ fn local(bounds: &Bounds, pos: BlockPos) -> (usize, usize, usize) {
 }
 
 /// `TreeFeature.updateLeaves`: the leaf distance pass; returns the shape of the tree.
+///
+/// 26.4 walks the trunk blocks in breadth-first layers and only writes a leaf block that
+/// already has a distance property at least as large as the layer's, then queues it for the
+/// next layer while the distance stays below seven. Logs, roots, decorations and foliage are
+/// part of the shape from the start (foliage is filled by the caller).
 fn update_leaves(level: &mut FeatureLevel<'_>, bounds: &Bounds, sets: &TreeSets) -> Voxels {
     let mut shape = Voxels::new(bounds.size());
     for pos in sets
@@ -695,55 +707,53 @@ fn update_leaves(level: &mut FeatureLevel<'_>, bounds: &Bounds, sets: &TreeSets)
         .to_vec()
         .into_iter()
         .chain(sets.roots.to_vec())
+        .chain(sets.trunks.to_vec())
     {
         if bounds.inside(pos) {
             let (x, y, z) = local(bounds, pos);
             shape.fill(x, y, z);
         }
     }
-    let mut to_check: Vec<JavaHashSet> = (0..7).map(|_| JavaHashSet::new()).collect();
-    for pos in sets.trunks.to_vec() {
-        to_check[0].insert(pos);
-    }
-    let mut smallest = 0usize;
-    loop {
-        while smallest >= 7 || !to_check[smallest].is_empty() {
-            if smallest >= 7 {
-                return shape;
-            }
-            let Some(pos) = to_check[smallest].pop_first() else {
-                break;
-            };
-            if !bounds.inside(pos) {
+    let mut current: Vec<BlockPos> = sets.trunks.to_vec();
+    let mut next: Vec<BlockPos> = Vec::new();
+    let mut distance = 0i32;
+    while !current.is_empty() || !next.is_empty() {
+        if current.is_empty() {
+            current.append(&mut next);
+            distance += 1;
+        }
+        let Some(pos) = current.pop() else {
+            break;
+        };
+        let neighbor_distance = distance + 1;
+        for direction in ALL {
+            let neighbor = rel(pos, direction, 1);
+            if !bounds.inside(neighbor) {
                 continue;
             }
-            if smallest != 0 {
-                let state = level.block(pos);
-                let distance = smallest.to_string();
-                level.set_block(pos, with_property(state, "distance", &distance), TREE_FLAGS);
+            let (nx, ny, nz) = local(bounds, neighbor);
+            if shape.is_full(nx, ny, nz) {
+                continue;
             }
-            let (x, y, z) = local(bounds, pos);
-            shape.fill(x, y, z);
-            for direction in ALL {
-                let neighbor = rel(pos, direction, 1);
-                if !bounds.inside(neighbor) {
-                    continue;
-                }
-                let (nx, ny, nz) = local(bounds, neighbor);
-                if shape.is_full(nx, ny, nz) {
-                    continue;
-                }
-                if let Some(distance) = optional_distance(level.block(neighbor)) {
-                    let next = usize::try_from(distance).unwrap_or(7).min(smallest + 1);
-                    if next < 7 {
-                        to_check[next].insert(neighbor);
-                        smallest = smallest.min(next);
-                    }
+            let state = level.block(neighbor);
+            let Some(existing) = optional_distance(state) else {
+                continue;
+            };
+            if existing >= neighbor_distance {
+                let text = neighbor_distance.to_string();
+                level.set_block(
+                    neighbor,
+                    with_property(state, "distance", &text),
+                    TREE_FLAGS,
+                );
+                shape.fill(nx, ny, nz);
+                if neighbor_distance + 1 < 7 {
+                    next.push(neighbor);
                 }
             }
         }
-        smallest += 1;
     }
+    shape
 }
 
 // --- The fallen tree feature --------------------------------------------------------------
