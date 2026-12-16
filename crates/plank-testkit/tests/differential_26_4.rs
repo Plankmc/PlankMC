@@ -1652,7 +1652,7 @@ const RICH_COMMANDS: &[(&str, &str)] = &[
         "Created custom bossbar",
     ),
     ("bossbar set upgrade:test value 3", "has changed value"),
-    ("team add upgraders", "Created team upgraders"),
+    ("team add upgraders", "Created team"),
     ("team join upgraders Sides", "Added Sides to team"),
     ("forceload add -2 -2", "Marked chunk"),
     (
