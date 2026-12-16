@@ -3285,3 +3285,90 @@ to ore placement and re-reading a section after each write raised the hit rate t
 (the ore scan writes a block at most tested positions, so each write had dropped the
 section), but its branch measured no faster either: the plain chunk lookup is cheaper than
 a cached read plus the per-write invalidate/refresh.
+
+## 2026-12-16 - Tick A/B: tracking walks and packet batching
+
+Code under test: `perf/tracking` from `integ/perf` at `e6990fd8`, release build, every setting
+at its default. Machine: a 6-vCPU Linux cloud VM, the server pinned to a 4-logical-CPU budget
+and the bench client to the remaining core.
+
+Method: four variants per block on separate fresh VMs - the baseline, the baseline again
+(A/A), the tracking half (three commits) and everything - rotated per block, three blocks.
+Two workloads: `mobs-2200` (canonical fixture, 120 s warm-up, 36 windows) and the 50-bot
+exploration (explore plan on that fixture's terrain, warm-up 0, 12 windows). Ratios are paired
+inside a block and reported as median [min-max] over the three blocks; the noise band is the
+largest `|duplicate / baseline - 1|`. The `all / track` ratio (the queue change alone) is the
+ratio of the two variants' CPU per tick in the same block.
+
+### The candidates
+
+- Sent-chunk bit mask: `ChunkTracker::is_sent` (Paper's `isChunkSent`, the chunk condition of
+  entity tracking, run for every entity x player pair of a tick) was an `FxHashSet<ChunkPos>`
+  lookup, and the profile put `eq<ChunkPos>` at 2.6 % of the mobs window. The tracker kept a
+  bit per chunk of the view window next to the set instead.
+- One viewer lookup per burst: the change pass looked a viewer's `Player` up once per
+  (viewer, packet) instead of once per burst.
+- Allocation-free viewer walk: `EntityTracker::update_viewers` collected every player id and
+  sorted it for every entity every tick; it walked the seen ids first and the others after,
+  with the additions sorted so the pairing order stays the connection-id order.
+- One queue item per flush: every packet was its own message on the connection's bounded
+  flume queue (a send, atomics and often a futex wake of the writer per packet). The sink now
+  buffers the messages of a flush and hands them over as one item (or every 512 messages
+  inside a burst), and the writer walks them one by one with the same per-message rules, so
+  packet order and flush boundaries are unchanged; encoding and compression start at the
+  flush instead of during the tick. The bound stays 16,384 messages (unflushed plus queued;
+  the writer subtracts a batch when it takes it), and a send after the writer is gone fails
+  at once.
+
+### Results
+
+`all` is everything, `track` the three tracking commits, `dup` the baseline rerun.
+
+| Workload | Metric | all / base | track / base | dup / base (A/A) | Noise band |
+|---|---|---:|---:|---:|---:|
+| mobs | CPU ms/tick | 0.837 [0.834-0.871] | 0.995 [0.942-1.008] | 1.010 [0.999-1.019] | 1.9 % |
+| mobs | MSPT mean | 0.929 [0.912-0.952] | 0.996 [0.933-1.016] | 1.016 [0.997-1.023] | 2.3 % |
+| mobs | MSPT p95 | 0.940 [0.909-0.953] | 1.012 [0.937-1.020] | 1.021 [1.013-1.022] | 2.2 % |
+| mobs | MSPT p99 | 0.909 [0.907-0.914] | 0.999 [0.961-1.003] | 1.004 [0.993-1.004] | 0.7 % |
+| mobs | KiB/s per bot | 0.997 [0.992-1.009] | 1.001 [0.986-1.008] | 1.000 [0.995-1.017] | 1.7 % |
+| mobs | Peak RSS | 1.000 [1.000-1.004] | 1.000 [0.999-1.002] | 1.000 [0.998-1.001] | 0.2 % |
+| explore | CPU ms/tick | 0.960 [0.956-0.973] | 0.995 [0.990-0.998] | 1.006 [0.997-1.006] | 0.6 % |
+| explore | MSPT mean | 0.968 [0.960-0.991] | 0.993 [0.992-0.993] | 1.017 [0.990-1.019] | 1.9 % |
+| explore | MSPT p95 | 0.966 [0.954-0.971] | 0.974 [0.969-0.975] | 0.996 [0.964-1.015] | 3.6 % |
+| explore | MSPT p99 | 1.045 [1.024-1.047] | 1.003 [1.000-1.058] | 1.010 [1.004-1.039] | 3.9 % |
+| explore | KiB/s per bot | 0.998 [0.996-1.001] | 0.998 [0.996-0.999] | 0.998 [0.993-0.999] | 0.7 % |
+| explore | Peak RSS | 1.001 [1.000-1.003] | 0.999 [0.998-1.003] | 1.002 [0.999-1.002] | 0.2 % |
+
+The queue change alone (`all / track`, CPU per tick): **0.864 [0.839-0.888]** in `mobs-2200`
+and **0.969 [0.961-0.975]** in the exploration, both far beyond the 1.9 % / 0.6 % bands.
+
+### Kept: one queue item per flush (`93226ca0`)
+
+CPU per tick falls 16.3 % in `mobs-2200` and 3.1 % in the exploration against the tracking
+half, and MSPT mean follows (0.929 and 0.968 against the baseline). The workload is
+unchanged: same chunk counts (8,550 in mobs), KiB/s within its band in both workloads, TPS 20,
+and peak RSS flat. In the exploration MSPT p99 is the one regression: 1.045 [1.024-1.047]
+against a 3.9 % band, while mean and p95 improve; the bytes sent and the chunks delivered do
+not change. It is recorded as a tail cost of bunching the writer's encoding at the flush, not
+a delivery change.
+
+### Dropped: the three tracking commits (`3b341312`, `6267a874`, `cf7fc5d6`)
+
+Their sum is 0.5 % CPU per tick in both workloads (0.995 median), which is not strictly
+beyond the noise band in either (1.9 % in mobs, 0.6 % in explore), and no other metric beats
+its band: MSPT mean 0.996 / 0.993, p95 1.012 / 0.974, p99 0.999 / 1.003, RSS flat. A win
+equal to its band is not a win, so the branch keeps only the queue change; the profile's
+tracking shares were already smaller than they looked, and the per-pair test and the walk
+were not where the tick time went once the queue was fixed.
+
+### Exactness
+
+The queue change moves no byte: the writer receives the same message sequence, in the same
+order, split into items only; every flush boundary is the same `Flush` message at the same
+place. The workspace suite passes on the final tree, the sink tests cover the message bound
+(one batch, across batches, a 40,000-message burst with and without a draining writer, the
+511/512/513 boundaries, close at the bound, writer gone, count back to zero) and the writer
+test `a_client_that_stops_reading_is_bounded_then_released` runs the real write loop against a
+pipe nobody reads and checks the held messages stay within the 16,384-message bound plus one
+batch and the blocked buffer, that the sink fails at the bound, and that everything drains
+afterwards. No golden changed.
