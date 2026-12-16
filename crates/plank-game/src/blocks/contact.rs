@@ -164,7 +164,9 @@ fn powder_snow(
 ) {
     let body = collector.body_mut();
     let feet = BlockPos::new(floor(body.pos.x), floor(body.pos.y), floor(body.pos.z));
-    if !body.living || name(world.state(feet)) == name(state) {
+    // 26.4: `Frostbite.makeStuckInBlock` ignores powder snow.
+    let frostbite = crate::entity::types::type_name(body.type_id) == Some("minecraft:frostbite");
+    if (!body.living || name(world.state(feet)) == name(state)) && !frostbite {
         body.make_stuck(Vec3::new(f64::from(0.9_f32), 1.5, f64::from(0.9_f32)));
     }
     collector.run_before(InsideEffect::Extinguish, ContactAction::MeltPowderSnow(pos));

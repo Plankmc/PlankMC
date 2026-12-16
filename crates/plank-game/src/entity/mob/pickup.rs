@@ -403,6 +403,7 @@ fn can_replace(cx: &MobCtx<'_>, new: &ItemStack, current: &ItemStack, slot: Equi
     let preferred = match type_name {
         Some("minecraft:skeleton") => Some("minecraft:skeleton_preferred_weapons"),
         Some("minecraft:drowned") => Some("minecraft:drowned_preferred_weapons"),
+        Some("minecraft:frostbite") => Some("minecraft:frostbite_preferred_weapons"),
         Some("minecraft:pillager") => Some("minecraft:pillager_preferred_weapons"),
         _ => None,
     };

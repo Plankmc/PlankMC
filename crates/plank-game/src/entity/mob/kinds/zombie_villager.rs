@@ -74,7 +74,7 @@ impl ZombieVillagerData {
 
     /// `readAdditionalSaveData`: the zombie's keys, then the villager's.
     pub fn load(&mut self, nbt: &Compound) {
-        super::zombie::load_data(&mut self.zombie, nbt);
+        super::zombie::load_data_with(&mut self.zombie, nbt, false, false);
         let data = nbt.compound("VillagerData");
         if nbt.boolean("VillagerDataFinalized").unwrap_or(false) || data.is_some() {
             self.finalized = true;
@@ -90,7 +90,7 @@ impl ZombieVillagerData {
 
     /// `addAdditionalSaveData`: the zombie's keys, then the villager's.
     pub fn save(&self, out: &mut Compound) {
-        super::zombie::save_data(&self.zombie, out);
+        super::zombie::save_data_with(&self.zombie, out, false, false);
         out.insert("VillagerData", Tag::Compound(self.villager.write()));
         out.insert("VillagerDataFinalized", self.finalized);
         if let Some(offers) = &self.offers {

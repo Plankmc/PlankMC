@@ -204,11 +204,25 @@ pub fn register_base_goals(ai: &mut MobAi) {
 
 /// `Zombie.readAdditionalSaveData` (Paper's `Paper.ShouldBurnInDay` included) into `data`.
 pub fn load_data(data: &mut ZombieData, nbt: &plank_nbt::Compound) {
+    load_data_with(data, nbt, true, true);
+}
+
+/// `Zombie.readAdditionalSaveData` with the trackers a species has: `drowning` when it
+/// `convertsInWater`, `freezing` when it `convertsWhenFreezing` (26.4 saves each only then;
+/// 26.3 always saved the drowning tracker).
+pub fn load_data_with(
+    data: &mut ZombieData,
+    nbt: &plank_nbt::Compound,
+    drowning: bool,
+    freezing: bool,
+) {
     data.baby = nbt.boolean("IsBaby").unwrap_or(false);
     data.can_break_doors = nbt.boolean("CanBreakDoors").unwrap_or(false);
-    data.drowning
-        .load(nbt, "InWaterTime", "DrownedConversionTime");
-    if plank_data::game_data::current() == plank_data::GameVersion::V26_4 {
+    if drowning || plank_data::game_data::current() == plank_data::GameVersion::V26_3 {
+        data.drowning
+            .load(nbt, "InWaterTime", "DrownedConversionTime");
+    }
+    if freezing && plank_data::game_data::current() == plank_data::GameVersion::V26_4 {
         data.freezing
             .load(nbt, "FreezingTime", "FrostbiteConversionTime");
     }
@@ -217,11 +231,23 @@ pub fn load_data(data: &mut ZombieData, nbt: &plank_nbt::Compound) {
 
 /// `Zombie.addAdditionalSaveData` (Paper's `Paper.ShouldBurnInDay` included) of `data`.
 pub fn save_data(data: &ZombieData, out: &mut plank_nbt::Compound) {
+    save_data_with(data, out, true, true);
+}
+
+/// `Zombie.addAdditionalSaveData` with the trackers a species has; see [`load_data_with`].
+pub fn save_data_with(
+    data: &ZombieData,
+    out: &mut plank_nbt::Compound,
+    drowning: bool,
+    freezing: bool,
+) {
     out.insert("IsBaby", data.baby);
     out.insert("CanBreakDoors", data.can_break_doors);
-    data.drowning
-        .save(out, "InWaterTime", "DrownedConversionTime");
-    if plank_data::game_data::current() == plank_data::GameVersion::V26_4 {
+    if drowning || plank_data::game_data::current() == plank_data::GameVersion::V26_3 {
+        data.drowning
+            .save(out, "InWaterTime", "DrownedConversionTime");
+    }
+    if freezing && plank_data::game_data::current() == plank_data::GameVersion::V26_4 {
         data.freezing
             .save(out, "FreezingTime", "FrostbiteConversionTime");
     }

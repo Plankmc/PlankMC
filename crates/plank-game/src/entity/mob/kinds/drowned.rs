@@ -80,12 +80,12 @@ pub struct DrownedData {
 impl DrownedData {
     /// `readAdditionalSaveData`: the zombie's.
     pub fn load(&mut self, nbt: &Compound) {
-        super::zombie::load_data(&mut self.zombie, nbt);
+        super::zombie::load_data_with(&mut self.zombie, nbt, false, true);
     }
 
     /// `addAdditionalSaveData`: the zombie's.
     pub fn save(&self, out: &mut Compound) {
-        super::zombie::save_data(&self.zombie, out);
+        super::zombie::save_data_with(&self.zombie, out, false, true);
     }
 }
 
