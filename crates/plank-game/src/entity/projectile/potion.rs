@@ -310,8 +310,9 @@ fn affect_entities_around(
     let extinguishes = is_tagged(contents, EXTINGUISHES_ENTITIES);
     let hurts = is_tagged(contents, HURTS_WATER_SENSITIVE_ENTITIES);
     let rehydrates = is_tagged(contents, REHYDRATES_AXOLOTLS);
-    // Paper collects the entities first: a map of the ones to hurt, sets of the ones to put
-    // out and to rehydrate, all hashed by UUID (see `potion_targets`).
+    // Paper collects the entities first: a map of the ones to hurt (copied into an unordered
+    // set for the event, so no order of Paper's is known there), sets of the ones to put out
+    // and to rehydrate, all hashed by UUID (see `potion_targets`).
     let mut to_hurt = Vec::new();
     let mut to_extinguish = Vec::new();
     let mut to_rehydrate = Vec::new();

@@ -4,7 +4,10 @@
 //!
 //! A splash potion keeps its targets in a `HashMap` keyed by the entity's `hashCode`, which is
 //! its UUID's, so Paper applies them in that map's iteration order, not in the order of the
-//! query: [`java_hash_order`] reproduces it. A cloud collects its victims in a list and keeps
+//! query: [`java_hash_order`] reproduces it. The same holds for the entities a water bottle
+//! puts out or rehydrates (hash sets); the ones it hurts are copied by Paper into an
+//! unmodifiable set whose order differs from one JVM start to the next, so no order is
+//! Paper's there and Plank uses the same hash order. A cloud collects its victims in a list and keeps
 //! the query order.
 
 use plank_types::Vec3;
@@ -129,7 +132,14 @@ pub fn water_candidate_mobs(world: &dyn BlockWorld, area: &[f64; 6]) -> Vec<Wate
                     | "minecraft:snow_golem"
             );
             let axolotl = name == "minecraft:axolotl";
-            let on_fire = entity.base.remaining_fire_ticks > 0;
+            // `Entity.isOnFire`: never for a fire-immune type; the blaze answers its charged flag.
+            let fire_immune =
+                super::types::info(entity.base.type_id).is_some_and(|i| i.fire_immune);
+            let on_fire = if name == "minecraft:blaze" {
+                super::mob::kinds::blaze::is_charged(entity)
+            } else {
+                !fire_immune && entity.base.remaining_fire_ticks > 0
+            };
             if sensitive || on_fire || axolotl {
                 out.push(WaterCandidate {
                     entity: facts.entity,

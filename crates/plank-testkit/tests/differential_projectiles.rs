@@ -3540,7 +3540,7 @@ fn mob_potions(server: &TickServer) -> Pin<Box<dyn Future<Output = Result<Report
     })
 }
 
-/// Splash and lingering poison and regeneration on a cow, harming on a zombie.
+/// Splash and lingering poison and regeneration on a cow, healing on a zombie (it hurts the undead).
 #[test]
 #[ignore = "differential: needs Docker (throwaway Paper)"]
 fn projectiles_potions_on_mobs() {

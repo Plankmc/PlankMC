@@ -174,3 +174,38 @@ fn a_put_out_mob_stops_burning_and_an_axolotl_takes_air() {
         1900
     );
 }
+
+#[test]
+fn only_what_is_on_fire_in_the_source_is_put_out() {
+    let mut world = world();
+    let burning_zombie = add_mob(&mut world, "zombie");
+    let strider = add_mob(&mut world, "strider");
+    let wither_skeleton = add_mob(&mut world, "wither_skeleton");
+    let blaze = add_mob(&mut world, "blaze");
+    let charged_blaze = add_mob(&mut world, "blaze");
+    for id in [
+        burning_zombie,
+        strider,
+        wither_skeleton,
+        blaze,
+        charged_blaze,
+    ] {
+        set_fire(&mut world, id, 100);
+    }
+    crate::entity::mob::kinds::blaze::set_charged(&mut world, charged_blaze, true);
+    let found = water_candidate_mobs(&world, &AREA);
+    let on_fire = |id: i32| {
+        found
+            .iter()
+            .find(|c| c.entity.id() == id)
+            .map(|c| c.on_fire)
+    };
+    assert_eq!(on_fire(burning_zombie), Some(true));
+    // Fire-immune types never answer `isOnFire` (the strider is water-sensitive, so it is a
+    // candidate to hurt; the wither skeleton is neither and is not collected).
+    assert_eq!(on_fire(strider), Some(false));
+    assert_eq!(on_fire(wither_skeleton), None);
+    // The blaze answers its charged flag, not its fire ticks.
+    assert_eq!(on_fire(blaze), Some(false));
+    assert_eq!(on_fire(charged_blaze), Some(true));
+}
