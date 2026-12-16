@@ -45,7 +45,7 @@ use tracing::warn;
 use uuid::Uuid;
 
 use crate::error::{NbtFileError, OpenError};
-use crate::gate::DATA_VERSION;
+use crate::gate;
 use crate::layout::{DataScope, WorldPaths};
 use crate::nbt_file;
 
@@ -191,7 +191,7 @@ impl CommandStorageDocuments {
                         saved: false,
                     });
             if let Some(data) = &mut document.document {
-                data.insert("DataVersion", DATA_VERSION);
+                data.insert("DataVersion", gate::current_data_version());
                 data.compound_entry("data")
                     .insert("contents", contents.clone());
                 document.saved = true;
@@ -265,7 +265,7 @@ impl GlobalDocument {
     /// Merges a save's compound, when it carries one.
     fn apply_save(&mut self, data: Option<&Compound>) {
         if let (Some(data), Some(document)) = (data, &mut self.document) {
-            document.insert("DataVersion", DATA_VERSION);
+            document.insert("DataVersion", gate::current_data_version());
             document.insert("data", data.clone());
             self.saved = true;
         }
@@ -320,7 +320,7 @@ impl RaidsDocument {
     /// Merges the save's raids, when it carries them.
     fn apply_save(&mut self, save: &LevelSave) {
         if let (Some(raids), Some(document)) = (&save.raids, &mut self.document) {
-            document.insert("DataVersion", DATA_VERSION);
+            document.insert("DataVersion", gate::current_data_version());
             document.insert("data", (**raids).clone());
             self.saved = true;
         }
@@ -368,7 +368,7 @@ impl BorderDocument {
         if let (Some(border), Some(document)) = (save.border, &mut self.document)
             && border != self.stored
         {
-            document.insert("DataVersion", DATA_VERSION);
+            document.insert("DataVersion", gate::current_data_version());
             saved_data::write_border(document.compound_entry("data"), &border);
             self.stored = border;
             self.saved = true;
@@ -512,7 +512,7 @@ impl MapsDocument {
                 .entry(*id)
                 .or_insert_with(|| Some(saved_data::wrap(Compound::new())));
             if let Some(document) = document {
-                document.insert("DataVersion", DATA_VERSION);
+                document.insert("DataVersion", gate::current_data_version());
                 document.insert("data", data.clone());
                 self.saved.insert(*id);
             }
@@ -521,7 +521,7 @@ impl MapsDocument {
             let mut data = document.compound("data").cloned().unwrap_or_default();
             if data.int("map") != Some(last) {
                 data.insert("map", Tag::Int(last));
-                document.insert("DataVersion", DATA_VERSION);
+                document.insert("DataVersion", gate::current_data_version());
                 document.insert("data", data);
                 self.last_id_saved = true;
             }
@@ -599,7 +599,7 @@ impl TicketsDocument {
             saved_data::write_forced_chunks(document.compound_entry("data"), forced);
         }
         if *document.compound_entry("data") != before {
-            document.insert("DataVersion", DATA_VERSION);
+            document.insert("DataVersion", gate::current_data_version());
             self.saved = true;
         }
     }
@@ -722,7 +722,7 @@ impl LevelDocuments {
             }
         }
         if let Some(clocks) = &mut self.world_clocks {
-            clocks.insert("DataVersion", DATA_VERSION);
+            clocks.insert("DataVersion", gate::current_data_version());
             saved_data::write_clocks(clocks.compound_entry("data"), &save.clocks);
         }
         let empty = Compound::new();
@@ -733,7 +733,7 @@ impl LevelDocuments {
             self.level_dat.compound("Data").unwrap_or(&empty),
         );
         if let Some(overrides) = &mut self.level_overrides {
-            overrides.insert("DataVersion", DATA_VERSION);
+            overrides.insert("DataVersion", gate::current_data_version());
             let data = overrides.compound_entry("data");
             data.insert("game_time", save.game_time);
             if let Some(setting) = save.difficulty {
@@ -760,12 +760,12 @@ impl LevelDocuments {
             level_dat::set_spawn_dimension(self.level_dat.compound_entry("Data"), name);
         }
         if let (Some(rules), Some(document)) = (&save.game_rules, &mut self.game_rules) {
-            document.insert("DataVersion", DATA_VERSION);
+            document.insert("DataVersion", gate::current_data_version());
             saved_data::write_game_rules(document.compound_entry("data"), rules);
             self.game_rules_saved = true;
         }
         if let (Some(weather), Some(document)) = (&save.weather, &mut self.weather) {
-            document.insert("DataVersion", DATA_VERSION);
+            document.insert("DataVersion", gate::current_data_version());
             saved_data::write_weather(document.compound_entry("data"), weather);
             self.weather_saved = true;
         }
@@ -931,7 +931,7 @@ impl OtherLevelDocuments {
     fn set_spawn(&mut self, spawn: SpawnPoint) {
         self.saved = true;
         if let Some(overrides) = &mut self.level_overrides {
-            overrides.insert("DataVersion", DATA_VERSION);
+            overrides.insert("DataVersion", gate::current_data_version());
             overrides
                 .compound_entry("data")
                 .insert("spawn", saved_data::spawn_compound(spawn));
@@ -949,7 +949,7 @@ impl OtherLevelDocuments {
         if let (Some(state), Some(fight)) = (&save.end_fight, &mut self.end_fight)
             && let Some(document) = &mut fight.document
         {
-            document.insert("DataVersion", DATA_VERSION);
+            document.insert("DataVersion", gate::current_data_version());
             saved_data::write_end_fight(document.compound_entry("data"), state);
             fight.saved = true;
         }
@@ -957,7 +957,7 @@ impl OtherLevelDocuments {
             return;
         };
         let stored_difficulty = difficulty(overrides.compound("data"), level_data);
-        overrides.insert("DataVersion", DATA_VERSION);
+        overrides.insert("DataVersion", gate::current_data_version());
         let data = overrides.compound_entry("data");
         data.insert("game_time", save.game_time);
         if let Some(setting) = save.difficulty {
@@ -1206,11 +1206,13 @@ fn read_world_gen_settings(
                 searched,
             })
         }
-        SavedDoc::Refused(Some(found)) if found > DATA_VERSION => Err(OpenError::TooNew {
-            level: level_name.to_owned(),
-            file: path,
-            found,
-        }),
+        SavedDoc::Refused(Some(found)) if found > gate::current_data_version() => {
+            Err(OpenError::TooNew {
+                level: level_name.to_owned(),
+                file: path,
+                found,
+            })
+        }
         SavedDoc::Refused(found) => Err(OpenError::TooOld {
             level: level_name.to_owned(),
             file: path,

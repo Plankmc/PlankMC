@@ -60,8 +60,9 @@ const LIGHT_STATUS: &str = "minecraft:light";
 const SPAWN_STATUS: &str = "minecraft:spawn";
 
 /// Root keys the codec owns (R18): it reads them into the domain chunk and writes them from
-/// it. Every other root key is carried verbatim.
-const OWNED_ROOT_KEYS: [&str; 12] = [
+/// it. Every other root key is carried verbatim. Both spellings of the status key are owned:
+/// 26.3 writes `Status` and 26.4 writes `status`.
+const OWNED_ROOT_KEYS: [&str; 13] = [
     "DataVersion",
     "xPos",
     "yPos",
@@ -69,6 +70,7 @@ const OWNED_ROOT_KEYS: [&str; 12] = [
     "LastUpdate",
     "InhabitedTime",
     "Status",
+    "status",
     sections::SECTIONS,
     light::IS_LIGHT_ON,
     light::LIGHT_VERSION,

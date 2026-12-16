@@ -1913,3 +1913,77 @@ fn post_processing_marks_are_written_and_read_back() {
 fn decode_as_at(root: Compound, pos: ChunkPos) -> ChunkLoadResult {
     decode_chunk(root, pos, &ctx(overworld()))
 }
+
+// --- 26.4 mode: the same chunk in the 26.4 stored form ---------------------------------------
+
+/// The 26.4 stored form of the flat fixture: `status` instead of `Status`, DataVersion 5136.
+fn flat_root_26_4() -> Compound {
+    let mut root = flat_root();
+    root.remove("Status");
+    root.insert("status", Tag::from("minecraft:full"));
+    root.insert("DataVersion", 5136i32);
+    root
+}
+
+#[test]
+fn version_26_4_reads_and_writes_the_26_4_chunk_form() {
+    use plank_data::GameVersion;
+    use plank_data::game_data::with_version;
+
+    with_version(GameVersion::V26_4, || {
+        let mut root = flat_root_26_4();
+        root.insert(
+            "retrogen",
+            Compound::new().with("target_status", "minecraft:full"),
+        );
+        section_with_y_mut(&mut root, -4).insert(
+            "noise_biomes",
+            Compound::new().with("palette", Tag::List(vec![Tag::from("minecraft:plains")])),
+        );
+        let chunk = loaded(decode_flat(root));
+        let encoded = encode(&chunk, 1, overworld());
+        assert_eq!(encoded.int("DataVersion"), Some(5136));
+        assert_eq!(encoded.string("status"), Some("minecraft:full"));
+        assert!(!encoded.contains_key("Status"));
+        assert_eq!(
+            encoded
+                .compound("retrogen")
+                .and_then(|c| c.string("target_status")),
+            Some("minecraft:full")
+        );
+        assert!(section_with_y(&encoded, -4).contains_key("noise_biomes"));
+        // The noise-biome status is a proto status in 26.4.
+        let carry = not_full(decode_flat(
+            flat_root_26_4().with("status", "minecraft:noise_biomes"),
+        ));
+        assert_eq!(carry.status, "minecraft:noise_biomes");
+    });
+}
+
+#[test]
+fn version_26_4_gate_and_status_key() {
+    use plank_data::GameVersion;
+    use plank_data::game_data::with_version;
+
+    with_version(GameVersion::V26_4, || {
+        // Only the 26.4 release is read; a 26.3 chunk must be upgraded first.
+        assert_eq!(
+            decode_flat(flat_root_26_4().with("DataVersion", 5023)),
+            ChunkLoadResult::Refused {
+                data_version: Some(5023)
+            }
+        );
+        // The 26.3 key is never silently read as empty in 26.4 mode.
+        let mut root = flat_root_26_4();
+        root.remove("status");
+        root.insert("Status", Tag::from("minecraft:full"));
+        corrupt(decode_flat(root));
+        // 26.3 mode keeps the 26.3 key and the 26.3 version.
+        with_version(GameVersion::V26_3, || {
+            let encoded = encode(&loaded(decode_flat(flat_root())), 1, overworld());
+            assert_eq!(encoded.int("DataVersion"), Some(5023));
+            assert_eq!(encoded.string("Status"), Some("minecraft:full"));
+            assert!(!encoded.contains_key("status"));
+        });
+    });
+}

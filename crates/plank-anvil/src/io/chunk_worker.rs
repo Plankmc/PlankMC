@@ -57,7 +57,7 @@ use crate::codec::{self, CodecContext};
 use crate::compression::RegionCompression;
 use crate::error::{EncodeError, RegionError};
 use crate::fault::{self, FaultPoint};
-use crate::gate::{self, DATA_VERSION, DataKind, Gate, MIN_DATA_VERSION};
+use crate::gate::{self, DataKind, Gate};
 use crate::layout::WorldPaths;
 use crate::region::{MAX_DECOMPRESSED_BYTES, RawRecord, RegionFile, SlotState, region_file_name};
 use crate::{entities, poi};
@@ -615,11 +615,13 @@ impl ChunkWorker {
         match &result {
             EntityLoadResult::Refused { data_version } => error!(
                 "The entities of chunk [{}, {}] have DataVersion {} (supported \
-                 {MIN_DATA_VERSION}-{DATA_VERSION}); kept on disk untouched and not loaded until \
+                 {min}-{max}); kept on disk untouched and not loaded until \
                  restart",
                 key.pos.x,
                 key.pos.z,
-                data_version.map_or_else(|| "none".to_owned(), |v| v.to_string())
+                data_version.map_or_else(|| "none".to_owned(), |v| v.to_string()),
+                min = gate::supported_range(DataKind::Chunk).0,
+                max = gate::supported_range(DataKind::Chunk).1
             ),
             EntityLoadResult::Corrupt { reason } => log_corrupt_entities(key, &path, reason),
             EntityLoadResult::Missing | EntityLoadResult::Loaded(_) => {}
@@ -856,7 +858,7 @@ impl ChunkWorker {
         let region = match self.cache.for_read(path) {
             Ok(None) if !saving => return Ok(()),
             Ok(None) => {
-                let mut root = Compound::new().with("DataVersion", DATA_VERSION);
+                let mut root = Compound::new().with("DataVersion", gate::current_data_version());
                 Self::store_poi_sections(&mut root, work);
                 return self.write_root(WHAT, pos, &root, path);
             }
@@ -866,7 +868,7 @@ impl ChunkWorker {
         let mut root = match read_root(region, pos) {
             RootRead::Missing if !saving => return Ok(()),
             RootRead::Missing => {
-                let mut root = Compound::new().with("DataVersion", DATA_VERSION);
+                let mut root = Compound::new().with("DataVersion", gate::current_data_version());
                 Self::store_poi_sections(&mut root, work);
                 return self.write_root(WHAT, pos, &root, path);
             }
@@ -1469,11 +1471,13 @@ fn encode_record(
 fn log_unusable(key: ChunkKey, path: &Path, result: &ChunkLoadResult) {
     match result {
         ChunkLoadResult::Refused { data_version } => error!(
-            "Chunk [{}, {}] has DataVersion {} (supported {MIN_DATA_VERSION}-{DATA_VERSION}); \
+            "Chunk [{}, {}] has DataVersion {} (supported {min}-{max}); \
              kept on disk untouched and served from the generator until restart",
             key.pos.x,
             key.pos.z,
-            data_version.map_or_else(|| "none".to_owned(), |v| v.to_string())
+            data_version.map_or_else(|| "none".to_owned(), |v| v.to_string()),
+            min = gate::supported_range(DataKind::Chunk).0,
+            max = gate::supported_range(DataKind::Chunk).1
         ),
         ChunkLoadResult::Corrupt { reason } => log_corrupt(key, path, reason),
         ChunkLoadResult::Loaded(_) | ChunkLoadResult::Missing | ChunkLoadResult::NotFull(_) => {}

@@ -9,7 +9,7 @@ use std::path::{Path, PathBuf};
 
 use plank_nbt::NbtError;
 
-use crate::gate::{DATA_VERSION, MIN_DATA_VERSION};
+use crate::gate::{self, DataKind};
 
 /// Why a world could not be opened. Every variant stops the server before it accepts players.
 #[derive(Debug, thiserror::Error)]
@@ -20,11 +20,12 @@ pub enum OpenError {
     /// A file of the world is older than the versions Plank reads (or has no `DataVersion`).
     #[error(
         "Refusing to open world '{level}': {} has DataVersion {found}, but Plank reads only \
-         Minecraft 26.3 worlds (DataVersion {min}-{max}). Open the world once in Paper 26.3 and \
-         stop it cleanly to upgrade it.",
+         Minecraft {version} worlds (DataVersion {min}-{max}). Open the world once in Paper \
+         {version} and stop it cleanly to upgrade it.",
         file.display(),
-        min = MIN_DATA_VERSION,
-        max = DATA_VERSION
+        version = plank_data::game_data::current().name(),
+        min = gate::supported_range(DataKind::LevelDat).0,
+        max = gate::supported_range(DataKind::LevelDat).1
     )]
     TooOld {
         /// The world's name.
@@ -39,7 +40,7 @@ pub enum OpenError {
         "Refusing to open world '{level}': {} was saved by a newer Minecraft version \
          (DataVersion {found}); Plank supports up to {max} and never downgrades.",
         file.display(),
-        max = DATA_VERSION
+        max = gate::supported_range(DataKind::LevelDat).1
     )]
     TooNew {
         /// The world's name.
