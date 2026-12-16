@@ -370,6 +370,7 @@ pub(crate) mod testkit {
             world,
             cache: &mut cache,
             mob_pos,
+            cells: Default::default(),
         };
         f(&mut cx)
     }

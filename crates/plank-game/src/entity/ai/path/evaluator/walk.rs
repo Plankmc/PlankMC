@@ -307,9 +307,30 @@ impl WalkNodeEvaluator {
         }
         let amphibious = self.amphibious;
         let t = self.box_type(cx, mob, x, y, z, &mut |cx, x, y, z| {
-            Self::cell_type(cx, amphibious, x, y, z)
+            Self::cell_type_cached(cx, amphibious, x, y, z)
         });
         self.mob_types.insert(key, t);
+        t
+    }
+
+    /// [`WalkNodeEvaluator::cell_type`] memoised for one search in
+    /// [`PathfindingContext::cells`]: the box of one node overlaps the boxes of its
+    /// neighbours, so the same cell is typed several times per search. The level cannot
+    /// change inside a search, and the evaluator's `prepare` clears the map, so an answer is
+    /// never kept across one.
+    fn cell_type_cached(
+        cx: &mut PathfindingContext<'_>,
+        amphibious: bool,
+        x: i32,
+        y: i32,
+        z: i32,
+    ) -> PathType {
+        let key = BlockPos::new(x, y, z).pack();
+        if let Some(&t) = cx.cells.get(&key) {
+            return t;
+        }
+        let t = Self::cell_type(cx, amphibious, x, y, z);
+        cx.cells.insert(key, t);
         t
     }
 
@@ -809,8 +830,8 @@ impl NodeEvaluator for WalkNodeEvaluator {
         mob: &mut PathMob,
         arena: &mut NodeArena,
     ) {
-        let _ = cx;
         arena.clear();
+        cx.cells.clear();
         self.mob_types.clear();
         self.collisions.clear();
         self.sides = [None; 4];
@@ -955,6 +976,7 @@ mod tests {
             world,
             cache: &mut cache,
             mob_pos: mob.block_pos,
+            cells: Default::default(),
         };
         eval.prepare(&mut cx, &mut mob, &mut arena);
         f(&mut eval, &mut cx, &mut mob, &mut arena);
@@ -1005,6 +1027,81 @@ mod tests {
                 assert_eq!(t, PathType::WalkableDoor);
             }),
         );
+    }
+
+    #[test]
+    fn memoised_cell_types_match_the_direct_type() {
+        use crate::entity::ai::path::cache::PathTypeCache;
+
+        let mut world = MemoryWorld::new();
+        let mut seed = 0x1234_5678_u64;
+        let mut next = move || {
+            seed = seed
+                .wrapping_mul(6_364_136_223_846_793_005)
+                .wrapping_add(1_442_695_040_888_963_407);
+            (seed >> 33) as u32
+        };
+        // Rough terrain with hazards, a chunk border and an unloaded chunk.
+        for x in -6..=6 {
+            for z in -6..=6 {
+                let top = 58 + (next() % 6) as i32;
+                for y in 54..=top {
+                    world.put(BlockPos::new(x, y, z), fixture::state("stone"));
+                }
+                match next() % 8 {
+                    0 => {
+                        world.put(BlockPos::new(x, top + 1, z), fixture::state("water"));
+                    }
+                    1 => {
+                        world.put(BlockPos::new(x, top + 1, z), fixture::state("cactus"));
+                    }
+                    2 => {
+                        world.put(
+                            BlockPos::new(x, top + 1, z),
+                            fixture::state(
+                                "oak_fence[east=false,north=false,south=false,waterlogged=false,west=false]",
+                            ),
+                        );
+                    }
+                    _ => {}
+                }
+            }
+        }
+        world.unload(plank_types::ChunkPos::new(10, 10));
+        let min_y = world.min_y();
+        let max_y = min_y + world.height() - 1;
+        let mut cache = PathTypeCache::default();
+        let mut cx = PathfindingContext {
+            world: &world,
+            cache: &mut cache,
+            mob_pos: BlockPos::new(0, 64, 0),
+            cells: Default::default(),
+        };
+        for round in 0..4000 {
+            let x = (next() % 13) as i32 - 6;
+            let z = (next() % 13) as i32 - 6;
+            let y = match next() % 10 {
+                0 => min_y,
+                1 => min_y + 1,
+                2 => max_y,
+                3 => 64,
+                _ => 54 + (next() % 12) as i32,
+            };
+            // Also probe the unloaded chunk and the world edges.
+            let (x, z) = if round % 97 == 0 {
+                (160 + (next() % 16) as i32, 160)
+            } else {
+                (x, z)
+            };
+            let amphibious = next() % 2 == 0;
+            let expected = WalkNodeEvaluator::cell_type(&mut cx, amphibious, x, y, z);
+            // The direct type is the oracle: empty the memo before asking again.
+            cx.cells.clear();
+            let cached = WalkNodeEvaluator::cell_type_cached(&mut cx, amphibious, x, y, z);
+            assert_eq!(cached, expected, "({x}, {y}, {z}) amphibious {amphibious}");
+            let hit = WalkNodeEvaluator::cell_type_cached(&mut cx, amphibious, x, y, z);
+            assert_eq!(hit, expected, "({x}, {y}, {z}) on the second ask");
+        }
     }
 
     #[test]

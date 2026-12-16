@@ -131,6 +131,7 @@ pub fn static_path_type(world: &mut dyn BlockWorld, mob_pos: BlockPos, pos: Bloc
             world: world.as_dyn(),
             cache: &mut cache,
             mob_pos,
+            cells: Default::default(),
         };
         WalkNodeEvaluator::static_path_type(&mut cx, pos.x, pos.y, pos.z)
     };

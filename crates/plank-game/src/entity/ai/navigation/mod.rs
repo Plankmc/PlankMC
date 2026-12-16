@@ -1287,6 +1287,7 @@ impl Navigator for PathNavigation {
             world: mob.world.as_dyn(),
             cache: &mut cache,
             mob_pos: path_mob.block_pos,
+            cells: Default::default(),
         };
         self.evaluator.path_type(&mut cx, &path_mob, x, y, z) == PathType::Walkable
     }

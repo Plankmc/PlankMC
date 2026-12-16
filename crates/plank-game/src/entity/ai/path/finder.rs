@@ -98,6 +98,7 @@ impl PathFinder {
             world,
             cache,
             mob_pos: mob.block_pos,
+            cells: Default::default(),
         };
         eval.prepare(&mut cx, mob, arena);
         let start = eval.start(&mut cx, mob, arena, e)?;
