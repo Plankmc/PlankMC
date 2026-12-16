@@ -949,6 +949,7 @@ mod version_tests {
     use crate::feature::level::ProtoChunk;
     use plank_data::{GameVersion, game_data};
     use plank_types::ChunkPos;
+    use plank_world::Chunk;
     use rustc_hash::FxHashMap;
 
     /// A leaf already at distance 0 beside the trunk: the 26.3 bucket walk queues it at
