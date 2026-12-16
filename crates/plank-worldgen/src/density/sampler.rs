@@ -114,6 +114,21 @@ impl DensityVolume {
         self.min_z
     }
 
+    /// Block step along X.
+    pub(crate) const fn step_x(&self) -> i32 {
+        self.step_x
+    }
+
+    /// Block step along Y.
+    pub(crate) const fn step_y(&self) -> i32 {
+        self.step_y
+    }
+
+    /// Block step along Z.
+    pub(crate) const fn step_z(&self) -> i32 {
+        self.step_z
+    }
+
     /// Total sample count.
     #[allow(clippy::cast_sign_loss, reason = "sizes are positive")]
     pub const fn size(&self) -> usize {
