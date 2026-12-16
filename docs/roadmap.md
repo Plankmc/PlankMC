@@ -79,7 +79,7 @@ Items marked v1.x there are the post-v1.0 backlog; the main ones are listed here
 
 - Survival gaps a player notices: a trial spawner's display entity constructor draws are not
   made and an explicitly given default stays in its saved data;
-  exploration maps need structure locating; dispensers do not equip mobs or
+  dispensers do not equip mobs or
   players; projectiles do not handle sleeping owners. Sleeping and the night skip
   (with the full stand-up search and the villager kicked out of a taken bed), name
   tags on living entities, armor stand poses and equipment attributes through
@@ -102,9 +102,7 @@ Items marked v1.x there are the post-v1.0 backlog; the main ones are listed here
   that uses them and can start on a cleaned numbered copy instead, leaving the original
   untouched.
 - Multi-version (ADR 0030): 26.4 clients log in and play, and the 26.3 mode stays the
-  regression oracle, but two 26.4 synchronized registries (`block_sound_set`,
-  `dispense_behavior`) are not sent yet (see known differences), and joining with a real
-  26.4 launcher client is still a manual playtest.
+  regression oracle; joining with a real 26.4 launcher client is still a manual playtest.
 - Worlds: old chunks are not blended; the per-player spawn finder and
   `random_sequences.dat` are not used or kept.
 - Lighting, ticks, fluids, redstone, items, recipes, maps, levels, mobs,

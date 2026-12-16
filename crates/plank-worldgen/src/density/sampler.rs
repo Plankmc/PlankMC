@@ -652,6 +652,9 @@ pub(crate) enum Sampler {
     Cache {
         id: usize,
         input: SamplerRef,
+        /// The input is Y-independent, so the cell is keyed at `y = 0`: one value serves a
+        /// whole column instead of a new key at every Y ([`Sampler::independent_of_y`]).
+        flat_y: bool,
     },
 }
 
@@ -860,15 +863,28 @@ impl<'a> SamplerContext<'a> {
     /// `(x, z)`: computed once per column with [`SamplerContext::by_column`], otherwise every
     /// time.
     fn sliced_y(&self, slice: &Sampler, input: &Sampler, x: i32, slice_y: i32, z: i32) -> f32 {
+        self.column_cached(slice, x, z, || input.value(self, x, slice_y, z))
+    }
+
+    /// The value of a Y-independent computation at column `(x, z)`, computed once per column
+    /// with [`SamplerContext::by_column`], otherwise every time. `sampler` identifies the
+    /// computation in the column cache (see [`Sampler::independent_of_y`] for what may use it).
+    fn column_cached(
+        &self,
+        sampler: &Sampler,
+        x: i32,
+        z: i32,
+        compute: impl FnOnce() -> f32,
+    ) -> f32 {
         let Some(columns) = &self.columns else {
-            return input.value(self, x, slice_y, z);
+            return compute();
         };
-        let key = (std::ptr::from_ref(slice).addr(), x, z);
+        let key = (std::ptr::from_ref(sampler).addr(), x, z);
         let known = columns.borrow().get(&key).copied();
         if let Some(value) = known {
             return value;
         }
-        let value = input.value(self, x, slice_y, z);
+        let value = compute();
         columns.borrow_mut().insert(key, value);
         value
     }
@@ -1006,11 +1022,21 @@ impl Sampler {
                 noise,
                 xz_scale,
                 y_scale,
-            } => noise.get(
-                f64::from(x) * xz_scale,
-                f64::from(y) * y_scale,
-                f64::from(z) * xz_scale,
-            ),
+            } => {
+                if *y_scale == 0.0 {
+                    // The Y term is `y * 0.0`, so the value is the same at every Y: with a
+                    // column context, sample it once per column.
+                    cx.column_cached(self, x, z, || {
+                        noise.get(f64::from(x) * xz_scale, 0.0, f64::from(z) * xz_scale)
+                    })
+                } else {
+                    noise.get(
+                        f64::from(x) * xz_scale,
+                        f64::from(y) * y_scale,
+                        f64::from(z) * xz_scale,
+                    )
+                }
+            }
             Self::ShiftedXz {
                 shift_x,
                 shift_z,
@@ -1018,10 +1044,18 @@ impl Sampler {
                 xz_scale,
                 y_scale,
             } => {
-                let noise_x = f64::from(x) * xz_scale + f64::from(shift_x.value(cx, x, y, z));
-                let noise_y = f64::from(y) * y_scale;
-                let noise_z = f64::from(z) * xz_scale + f64::from(shift_z.value(cx, x, y, z));
-                noise.get(noise_x, noise_y, noise_z)
+                let sample = || {
+                    let noise_x = f64::from(x) * xz_scale + f64::from(shift_x.value(cx, x, y, z));
+                    let noise_y = f64::from(y) * y_scale;
+                    let noise_z = f64::from(z) * xz_scale + f64::from(shift_z.value(cx, x, y, z));
+                    noise.get(noise_x, noise_y, noise_z)
+                };
+                if *y_scale == 0.0 {
+                    // Same as `Noise`: the shifted sample ignores Y, so one value per column.
+                    cx.column_cached(self, x, z, sample)
+                } else {
+                    sample()
+                }
             }
             Self::ShiftB(noise) => noise.get(f64::from(z) * 0.25, f64::from(x) * 0.25, 0.0) * 4.0,
             Self::RangeChoiceConst {
@@ -1188,7 +1222,91 @@ impl Sampler {
             Self::Beardifier => cx
                 .beardifier
                 .map_or(0.0, |beardifier| beardifier.sample(x, y, z)),
-            Self::Cache { id, input } => cx.value_cached(*id, input, x, y, z),
+            Self::Cache { id, input, flat_y } => {
+                let y = if *flat_y { 0 } else { y };
+                cx.value_cached(*id, input, x, y, z)
+            }
+        }
+    }
+
+    /// Whether this sampler's value is the same at every Y of a block column: it never reads
+    /// the Y coordinate (a noise scaled to zero in Y, a fixed-Y slice, a shift that only
+    /// rearranges X and Z, ...). The climate samplers use it to key a `Cache` cell by column
+    /// instead of by exact position; anything not proven here is reported as dependent.
+    fn independent_of_y(&self) -> bool {
+        match self {
+            Self::Constant(_) | Self::ShiftB(_) | Self::EndIslands(_) | Self::SliceY(..) => true,
+            Self::Noise { y_scale, .. } => *y_scale == 0.0,
+            Self::ShiftedXz {
+                shift_x,
+                shift_z,
+                y_scale,
+                ..
+            } => *y_scale == 0.0 && shift_x.independent_of_y() && shift_z.independent_of_y(),
+            Self::Gradient { axis, .. } => matches!(axis, Axis::X | Axis::Z),
+            Self::Abs(input)
+            | Self::Square(input)
+            | Self::Cube(input)
+            | Self::LeakyRelu(input, _)
+            | Self::Negate(input)
+            | Self::Squeeze(input)
+            | Self::ConstAdd(input, _)
+            | Self::ConstMul(input, _)
+            | Self::Clamp(input, _, _)
+            | Self::ConstMin(input, _)
+            | Self::ConstMax(input, _)
+            | Self::ConstSub(_, input)
+            | Self::ConstDiv(_, input)
+            | Self::SliceX(input, _)
+            | Self::SliceZ(input, _)
+            | Self::SliceXz(input, _, _)
+            | Self::RangeChoiceConst { input, .. }
+            | Self::Cache { input, .. } => input.independent_of_y(),
+            Self::Add(left, right)
+            | Self::Sub(left, right)
+            | Self::Mul(left, right)
+            | Self::Div(left, right)
+            | Self::Min(left, right, _)
+            | Self::Max(left, right, _) => left.independent_of_y() && right.independent_of_y(),
+            Self::RangeChoice {
+                input,
+                inside,
+                outside,
+                ..
+            } => {
+                input.independent_of_y() && inside.independent_of_y() && outside.independent_of_y()
+            }
+            Self::LerpConstFirst { alpha, second, .. } => {
+                alpha.independent_of_y() && second.independent_of_y()
+            }
+            Self::LerpConstSecond { alpha, first, .. } => {
+                alpha.independent_of_y() && first.independent_of_y()
+            }
+            Self::Lerp {
+                alpha,
+                first,
+                second,
+            } => alpha.independent_of_y() && first.independent_of_y() && second.independent_of_y(),
+            Self::IntervalSelect {
+                input, functions, ..
+            } => {
+                input.independent_of_y()
+                    && functions.iter().all(|function| function.independent_of_y())
+            }
+            Self::SingleThreshold {
+                input,
+                below,
+                above,
+                ..
+            } => input.independent_of_y() && below.independent_of_y() && above.independent_of_y(),
+            Self::Spline(spline) => spline
+                .coordinates
+                .iter()
+                .all(|coordinate| coordinate.independent_of_y()),
+            Self::Interpolated { .. }
+            | Self::Distance { .. }
+            | Self::FindTopSurface { .. }
+            | Self::Beardifier => false,
         }
     }
 
@@ -1580,7 +1698,7 @@ impl Sampler {
                     }
                 }
             }
-            Self::Cache { id, input } => cx.volume_cached(*id, input, out, volume),
+            Self::Cache { id, input, .. } => cx.volume_cached(*id, input, out, volume),
         }
     }
 
@@ -2496,7 +2614,8 @@ impl SamplerCompiler {
         let id = self.next_cache;
         self.next_cache += 1;
         let input = self.rewrite(input, AXIS_ALL).0;
-        let sampler = Arc::new(Sampler::Cache { id, input });
+        let flat_y = input.independent_of_y();
+        let sampler = Arc::new(Sampler::Cache { id, input, flat_y });
         self.caches.insert(key.to_owned(), Arc::clone(&sampler));
         sampler
     }

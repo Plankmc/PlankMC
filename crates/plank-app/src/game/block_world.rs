@@ -28,6 +28,9 @@
 //! with a container menu open ([`super::containers::viewer_snapshot`], D17) and the players in
 //! the level (M9b D4) are snapshots taken when [`ServerState::level_blocks`] builds the view.
 
+use std::cell::OnceCell;
+use std::sync::Arc;
+
 use indexmap::IndexMap;
 use plank_data::dimension::DimensionType;
 use plank_data::shapes::Aabb;
@@ -160,14 +163,23 @@ pub(crate) struct LevelBlocks<'a> {
     chunks: &'a mut ChunkManager,
     changes: &'a mut BlockChanges,
     game_time: i64,
-    /// Bounding boxes of the players that block building.
+    /// Bounding boxes of the players that block building (and any other boxes the caller
+    /// already has).
     obstacles: Vec<Aabb>,
+    /// The building entities' boxes: built from the store the first time they are needed,
+    /// and kept (see [`LevelBlocks::building_boxes`]).
+    entity_boxes: OnceCell<Vec<Aabb>>,
+    /// Whether the store's building entities block building too.
+    building_entities: bool,
     /// The players with a container menu open (D17).
     viewers: Vec<ContainerViewer>,
     /// The players in the level (M9b D4).
     players: Vec<PlayerFacts>,
     /// The level's raids (M11e RV), when the view was built with them.
     raids: Option<&'a mut super::village::RaidsLevel>,
+    /// The exploration-map seam (the structure search and the map store), when the view was
+    /// built with it.
+    maps: Option<super::map::MapSeam<'a>>,
     behaviour: &'static dyn BlockBehaviour,
 }
 
@@ -187,11 +199,33 @@ impl<'a> LevelBlocks<'a> {
             changes,
             game_time,
             obstacles,
+            entity_boxes: OnceCell::new(),
+            building_entities: false,
             viewers: Vec::new(),
             players: Vec::new(),
             raids: None,
+            maps: None,
             behaviour: blocks::vanilla(),
         }
+    }
+
+    /// The same view, blocking building with the boxes of the store's entities too (mobs,
+    /// vehicles, primed TNT, ...): the boxes are built only when [`BlockWorld::obstructing`]
+    /// first asks for them, not for every view.
+    #[must_use]
+    pub fn with_building_entities(mut self) -> Self {
+        self.building_entities = true;
+        self
+    }
+
+    /// The building entities' boxes, built once: the store cannot change behind the view
+    /// before this is first read (see [`LevelBlocks::context`]).
+    fn building_boxes(&self) -> &[Aabb] {
+        if !self.building_entities {
+            return &[];
+        }
+        self.entity_boxes
+            .get_or_init(|| building_entity_boxes(&self.changes.context.entities))
     }
 
     /// The same view with the players who have a container menu open.
@@ -212,6 +246,13 @@ impl<'a> LevelBlocks<'a> {
     #[must_use]
     pub fn with_raids(mut self, raids: &'a mut super::village::RaidsLevel) -> Self {
         self.raids = Some(raids);
+        self
+    }
+
+    /// The same view with the exploration-map seam (an `exploration_map` loot function).
+    #[must_use]
+    pub fn with_maps(mut self, maps: super::map::MapSeam<'a>) -> Self {
+        self.maps = Some(maps);
         self
     }
 
@@ -510,6 +551,7 @@ impl BlockWorld for LevelBlocks<'_> {
     fn obstructing(&self, aabb: &Aabb) -> bool {
         self.obstacles
             .iter()
+            .chain(self.building_boxes())
             .any(|o| (0..3).all(|axis| o[axis] < aabb[axis + 3] && aabb[axis] < o[axis + 3]))
     }
 
@@ -526,11 +568,20 @@ impl BlockWorld for LevelBlocks<'_> {
     }
 
     fn context(&mut self) -> &mut WorldContext {
+        // The store can change through the context: pin the building boxes first, so they
+        // stay the snapshot the view was built with (what the eager list used to be).
+        let _ = self.building_boxes();
         &mut self.changes.context
     }
 
     fn context_ref(&self) -> &WorldContext {
         &self.changes.context
+    }
+
+    fn exploration_maps(&self) -> Option<&dyn plank_game::exploration::ExplorationMaps> {
+        self.maps
+            .as_ref()
+            .map(|maps| maps as &dyn plank_game::exploration::ExplorationMaps)
     }
 
     fn behaviour(&self) -> &'static dyn BlockBehaviour {
@@ -571,15 +622,25 @@ impl ServerState {
     /// refreshed.
     pub(crate) fn level_blocks(&mut self) -> LevelBlocks<'_> {
         let inputs = self.level_inputs();
+        let generator = Arc::clone(&self.world.generator);
+        let dimension = super::map::dimension_name(self.world.level);
+        let maps = super::map::MapSeam::new(
+            generator,
+            &mut self.world.maps,
+            &mut self.map_index,
+            dimension,
+        );
         LevelBlocks::new(
             &mut self.world.chunks,
             &mut self.block_changes,
             inputs.game_time,
             inputs.obstacles,
         )
+        .with_building_entities()
         .with_viewers(inputs.viewers)
         .with_players(inputs.players)
         .with_raids(&mut self.world.raids)
+        .with_maps(maps)
     }
 
     /// The players' facts alone: like [`ServerState::level_blocks`] it refreshes the rules and
@@ -612,7 +673,7 @@ impl ServerState {
             level,
             &self.block_changes.context.teams,
         );
-        let mut obstacles: Vec<Aabb> = self
+        let obstacles: Vec<Aabb> = self
             .players
             .values()
             .filter(|p| p.level() == level && !p.is_spectator())
@@ -628,7 +689,6 @@ impl ServerState {
                 ]
             })
             .collect();
-        obstacles.extend(building_entity_boxes(&self.block_changes.context.entities));
         LevelInputs {
             game_time: self.game_time(),
             obstacles,
@@ -641,34 +701,39 @@ impl ServerState {
 /// The boxes of the entities with `blocksBuilding` (alive): mobs, boats and minecarts,
 /// armor stands, end crystals, primed TNT and falling blocks. Items, experience orbs,
 /// projectiles, frames, paintings and clouds do not block building.
+///
+/// The box order is not the entity id order: only [`BlockWorld::obstructing`] reads the list
+/// (an `any` over the boxes), so it is not observable.
 pub(crate) fn building_entity_boxes(store: &plank_game::entity::store::EntityStore) -> Vec<Aabb> {
     use plank_game::entity::EntityKind;
     use plank_game::entity::static_entity::StaticKind;
-    store
-        .iter()
-        .filter(|e| {
-            e.base.is_alive()
-                && match &e.kind {
-                    EntityKind::Mob(_)
-                    | EntityKind::Vehicle(_)
-                    | EntityKind::PrimedTnt(_)
-                    | EntityKind::FallingBlock(_) => true,
-                    EntityKind::Static(stored) => matches!(
-                        stored.kind(),
-                        Some(StaticKind::ArmorStand | StaticKind::EndCrystal)
-                    ),
-                    _ => false,
-                }
-        })
-        .map(plank_game::entity::Entity::bounding_box)
-        .collect()
+    let mut boxes = Vec::new();
+    for e in store.values() {
+        let building = e.base.is_alive()
+            && match &e.kind {
+                EntityKind::Mob(_)
+                | EntityKind::Vehicle(_)
+                | EntityKind::PrimedTnt(_)
+                | EntityKind::FallingBlock(_) => true,
+                EntityKind::Static(stored) => matches!(
+                    stored.kind(),
+                    Some(StaticKind::ArmorStand | StaticKind::EndCrystal)
+                ),
+                _ => false,
+            };
+        if building {
+            boxes.push(e.bounding_box());
+        }
+    }
+    boxes
 }
 
 /// The snapshots a [`LevelBlocks`] of the level is built from ([`ServerState::level_inputs`]).
 pub(crate) struct LevelInputs {
     /// The level's game time.
     pub(crate) game_time: i64,
-    /// The boxes of the players that block building.
+    /// The boxes of the players that block building (the store's entities are added by the
+    /// view, [`LevelBlocks::with_building_entities`], when something asks for them).
     pub(crate) obstacles: Vec<Aabb>,
     /// The players with a container menu open.
     pub(crate) viewers: Vec<ContainerViewer>,
@@ -753,6 +818,211 @@ fn player_snapshot(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The eager list the view used to build for every caller, kept as the test oracle: the
+    /// store's records in id order, alive building entities only, boxed.
+    fn eager_obstacles(store: &plank_game::entity::store::EntityStore) -> Vec<Aabb> {
+        use plank_game::entity::EntityKind;
+        use plank_game::entity::static_entity::StaticKind;
+        store
+            .iter()
+            .filter(|e| {
+                e.base.is_alive()
+                    && match &e.kind {
+                        EntityKind::Mob(_)
+                        | EntityKind::Vehicle(_)
+                        | EntityKind::PrimedTnt(_)
+                        | EntityKind::FallingBlock(_) => true,
+                        EntityKind::Static(stored) => matches!(
+                            stored.kind(),
+                            Some(StaticKind::ArmorStand | StaticKind::EndCrystal)
+                        ),
+                        _ => false,
+                    }
+            })
+            .map(plank_game::entity::Entity::bounding_box)
+            .collect()
+    }
+
+    fn overlaps(a: &Aabb, b: &Aabb) -> bool {
+        (0..3).all(|axis| a[axis] < b[axis + 3] && b[axis] < a[axis + 3])
+    }
+
+    /// The lazily built entity boxes answer exactly like the eager list, through random
+    /// adds, removals, moves and teleports, and a mutation made through the view's own
+    /// `context()` does not change its answers (the boxes are pinned first, as the eager
+    /// snapshot was taken at construction).
+    #[test]
+    #[allow(
+        clippy::too_many_lines,
+        clippy::cast_precision_loss,
+        clippy::cast_possible_truncation,
+        reason = "one randomized scenario; the casts only pick random test positions and ids"
+    )]
+    fn lazy_building_entity_boxes_match_the_eager_snapshot() {
+        use plank_data::dimension::dimension_type;
+        use plank_game::entity::orb;
+        use plank_game::entity::tnt::PrimedTnt;
+        use plank_game::entity::{Entity, EntityBase, EntityKind};
+        use plank_ports::LevelId;
+        use plank_types::Vec3;
+
+        use crate::StorageTuning;
+
+        fn record(id: i32, pos: Vec3, building: bool) -> Entity {
+            let mut entity = if building {
+                let state = plank_data::blocks::default_state("minecraft:tnt").unwrap();
+                let type_id = plank_game::entity::types::type_id("minecraft:tnt").unwrap();
+                Entity {
+                    base: EntityBase::new(
+                        id,
+                        u128::from(id.unsigned_abs()),
+                        type_id,
+                        pos,
+                        0.98,
+                        0.98,
+                    ),
+                    kind: EntityKind::PrimedTnt(PrimedTnt::new(state, None)),
+                }
+            } else {
+                orb::new_entity(
+                    id,
+                    u128::from(id.unsigned_abs()),
+                    pos,
+                    1,
+                    Vec3::new(0.0, 0.0, 0.0),
+                    0.0,
+                )
+            };
+            // Passengers and vehicles are records like any other: their boxes still count.
+            if id % 5 == 0 {
+                entity.base.passenger_ids = vec![id + 1];
+            }
+            if id % 7 == 0 {
+                entity.base.vehicle = Some(id - 1);
+            }
+            entity
+        }
+
+        let overworld = dimension_type("minecraft:overworld").unwrap();
+        let mut chunks =
+            ChunkManager::new(LevelId::OVERWORLD, overworld, 2, &StorageTuning::default());
+        let mut changes = BlockChanges::default();
+        let mut next = 0x2545_F491_4F6C_DD1Du64;
+        let mut random = move || {
+            next ^= next << 13;
+            next ^= next >> 7;
+            next ^= next << 17;
+            next
+        };
+        let pos = |random: &mut dyn FnMut() -> u64| {
+            let f = |bits: u64| (bits % 10_000) as f64 / 20.0 - 250.0;
+            Vec3::new(f(random()), f(random()), f(random()))
+        };
+        let mut next_id = 1;
+        for round in 0..40 {
+            for _ in 0..(random() % 5) {
+                let alive: Vec<i32> = changes
+                    .context
+                    .entities
+                    .iter()
+                    .filter(|e| e.base.is_alive())
+                    .map(plank_game::entity::Entity::id)
+                    .collect();
+                match random() % 5 {
+                    // A new building record, a new non-building record.
+                    0 | 1 => {
+                        let at = pos(&mut random);
+                        let e = record(next_id, at, random() % 2 == 0);
+                        changes.context.entities.add(e);
+                        next_id += 1;
+                    }
+                    // A removal (kept in the store, not alive).
+                    2 => {
+                        if let Some(&id) = alive.get((random() as usize) % alive.len().max(1)) {
+                            changes
+                                .context
+                                .entities
+                                .remove(id, plank_game::entity::RemovalReason::Killed);
+                        }
+                    }
+                    // A short move and a teleport.
+                    3 | 4 => {
+                        if let Some(&id) = alive.get((random() as usize) % alive.len().max(1)) {
+                            let at = if random() % 2 == 0 {
+                                let old = changes.context.entities.get(id).unwrap().base.pos;
+                                Vec3::new(old.x + 1.5, old.y, old.z - 0.5)
+                            } else {
+                                pos(&mut random)
+                            };
+                            changes.context.entities.get_mut(id).unwrap().base.pos = at;
+                            changes.context.entities.moved(id);
+                        }
+                    }
+                    _ => unreachable!(),
+                }
+            }
+            let oracle = eager_obstacles(&changes.context.entities);
+            let mut world =
+                LevelBlocks::new(&mut chunks, &mut changes, 0, Vec::new()).with_building_entities();
+            // A mutation through the view: the boxes stay the pre-view snapshot (the context
+            // pins them before handing out the store).
+            world
+                .context()
+                .entities
+                .add(record(10_000 + round, Vec3::new(0.0, 0.0, 0.0), true));
+            // The added entity's own box would block here if the snapshot were not pinned.
+            let targeted = [-1.0, -1.0, -1.0, 1.0, 3.0, 1.0];
+            assert_eq!(
+                world.obstructing(&targeted),
+                oracle.iter().any(|o| overlaps(o, &targeted)),
+                "the pin of round {round}"
+            );
+            for _ in 0..200 {
+                let at = pos(&mut random);
+                let aabb = [
+                    at.x - 3.0,
+                    at.y - 2.0,
+                    at.z - 3.0,
+                    at.x + 3.0,
+                    at.y + 4.0,
+                    at.z + 3.0,
+                ];
+                let expected = oracle.iter().any(|o| overlaps(o, &aabb));
+                assert_eq!(world.obstructing(&aabb), expected, "round {round}");
+            }
+        }
+
+        // A second dimension has its own store and view: its records never leak into the
+        // overworld's answers.
+        let nether = dimension_type("minecraft:the_nether").unwrap();
+        let mut chunks = ChunkManager::new(LevelId::NETHER, nether, 2, &StorageTuning::default());
+        let mut changes = BlockChanges::default();
+        changes
+            .context
+            .entities
+            .add(record(1, Vec3::new(0.0, 64.0, 0.0), true));
+        changes
+            .context
+            .entities
+            .add(record(2, Vec3::new(8.0, 64.0, 0.0), false));
+        let oracle = eager_obstacles(&changes.context.entities);
+        let world =
+            LevelBlocks::new(&mut chunks, &mut changes, 0, Vec::new()).with_building_entities();
+        for _ in 0..100 {
+            let at = pos(&mut random);
+            let aabb = [
+                at.x - 3.0,
+                at.y - 2.0,
+                at.z - 3.0,
+                at.x + 3.0,
+                at.y + 4.0,
+                at.z + 3.0,
+            ];
+            let expected = oracle.iter().any(|o| overlaps(o, &aabb));
+            assert_eq!(world.obstructing(&aabb), expected, "the nether");
+        }
+    }
 
     #[test]
     fn acks_keep_the_highest_sequence_and_refuse_negative_ones() {

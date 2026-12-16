@@ -45,6 +45,13 @@ mod tags_26_3;
 mod tags_26_4;
 
 pub use generated::NETWORK_TAGS;
+pub use generated::STRUCTURE_TAGS;
+
+/// Looks up a structure tag (`STRUCTURE_TAGS`), e.g. `minecraft:on_treasure_maps`: the
+/// exploration-map destinations. Structure tags are not sent to clients.
+pub fn structure_tag(tag: &str) -> Option<&'static Tag> {
+    STRUCTURE_TAGS.iter().find(|known| known.name == tag)
+}
 
 /// The tags of `version`, with ids in that version's registry space.
 pub fn network_tags(version: crate::GameVersion) -> &'static [RegistryTags] {
