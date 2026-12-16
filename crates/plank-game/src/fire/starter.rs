@@ -111,14 +111,14 @@ pub fn use_on(
         } else {
             SoundSource::Blocks
         };
-        play_sound(
-            world,
-            pos,
-            FLINT_AND_STEEL_SOUND,
-            pitch,
-            Some(placer.entity_id),
-            source,
-        );
+        // 26.4 plays it for everyone, the user included (the client no longer plays it);
+        // 26.3 excludes the user, whose client plays it.
+        let except = if plank_data::game_data::current() == plank_data::GameVersion::V26_4 {
+            None
+        } else {
+            Some(placer.entity_id)
+        };
+        play_sound(world, pos, FLINT_AND_STEEL_SOUND, pitch, except, source);
     } else {
         let random = &mut *context.random;
         let pitch = (random.next_float() - random.next_float()) * 0.2 + 1.0;

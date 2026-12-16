@@ -1398,6 +1398,11 @@ fn mv_b2_flint_and_steel_sound_source_in_26_4() {
         source(&world),
         Some(crate::world::events::SoundSource::Blocks)
     );
+    assert_eq!(
+        sounds(&world)[0].3,
+        Some(7),
+        "26.3 excludes the user, whose client plays it"
+    );
     game_data::with_version(GameVersion::V26_4, || {
         let mut world = fire_world();
         world.put(F, s("stone"));
@@ -1407,5 +1412,12 @@ fn mv_b2_flint_and_steel_sound_source_in_26_4() {
             source(&world),
             Some(crate::world::events::SoundSource::Players)
         );
+        assert_eq!(sounds(&world)[0].3, None, "26.4 plays it for the user too");
+        // Lighting an unlit campfire goes through the same call.
+        let mut world = fire_world();
+        world.put(F, with_bool(s("campfire"), "lit", false));
+        let mut stack = item_stack("flint_and_steel", 1);
+        use_on(&mut world, &survival(), &mut stack, top(F)).unwrap();
+        assert_eq!(sounds(&world)[0].3, None);
     });
 }
