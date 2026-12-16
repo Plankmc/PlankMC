@@ -350,3 +350,62 @@ fn soul_speed_item_damage_wears_the_boots() {
     assert_eq!(events.len(), 1);
     assert_eq!(events[0].event, 52);
 }
+/// A player's tick can change another player (a spear charge, a hurt drained from the
+/// entity events, a command block running `tp`, `gamemode`, `clear` or `effect`), and the
+/// facts a later player's tick reads are the ones taken before that change - exactly what
+/// the old build-and-override path gave it (the caller's list replaced the fresh one).
+#[test]
+fn facts_taken_before_another_player_changed_stay_the_old_ones() {
+    use plank_game::world::BlockWorld;
+    use plank_types::Vec3;
+
+    let (mut state, storage, channel) = state_with(2, |_| {}, world());
+    for connection in 1..=3u64 {
+        let recorder = Recorder::default();
+        state.handle(
+            Inbound::Join(JoinRequest {
+                connection,
+                profile: GameProfile::offline(&format!("Bot{connection}")),
+                client_info: None,
+                address: None,
+                sink: Box::new(recorder),
+            }),
+            Instant::now(),
+        );
+        pump(&mut state, &storage, &channel);
+    }
+    let b = state.players[&2].entity_id();
+    let facts = state.player_facts();
+    let b_before = facts.iter().find(|f| f.entity_id == b).copied().unwrap();
+    // A's tick changes B, as a spear, a drained hurt or a command block can.
+    let moved = Vec3::new(
+        b_before.feet.x + 8.0,
+        b_before.feet.y + 1.0,
+        b_before.feet.z - 3.0,
+    );
+    state.players.get_mut(&2).unwrap().pos = moved;
+    assert_ne!(
+        state
+            .player_facts()
+            .iter()
+            .find(|f| f.entity_id == b)
+            .unwrap()
+            .feet,
+        b_before.feet
+    );
+    // C's tick reads B: the list is the one from before the change, like the old path's.
+    let seen = state
+        .with_player_living(3, &facts, |_, _, ctx| ctx.world().players().to_vec())
+        .unwrap()
+        .0;
+    let old = state
+        .level_blocks()
+        .with_players(facts.clone())
+        .players()
+        .to_vec();
+    assert_eq!(seen, old);
+    assert_eq!(
+        seen.iter().find(|f| f.entity_id == b).unwrap().feet,
+        b_before.feet
+    );
+}
