@@ -148,6 +148,7 @@ fn effect_argument() -> ResourceOrTagArgument {
     ResourceOrTagArgument::new(
         Identifier::minecraft("mob_effect").unwrap_or_else(|_| unreachable!("a valid registry id")),
     )
+    .element_only_in_26_3()
 }
 
 fn targets(context: &Context, exec: &mut Exec<'_>) -> Result<Vec<PlayerView>, CommandSyntaxError> {
