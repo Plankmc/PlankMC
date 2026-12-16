@@ -86,14 +86,14 @@ public class WorldUpgradeProbe {
   static void level(Path file, Path out) throws IOException {
     CompoundTag tag = NbtIo.readCompressed(file, NbtAccounter.unlimitedHeap());
     int version = NbtUtils.getDataVersion(tag);
-    CompoundTag fixed = DataFixTypes.LEVEL.update(FIXER, tag, version, TARGET);
+    CompoundTag fixed = DataFixTypes.LEVEL.updateToCurrentVersion(FIXER, tag, version);
     write(fixed, out);
   }
 
   static void player(Path file, Path out) throws IOException {
     CompoundTag tag = NbtIo.readCompressed(file, NbtAccounter.unlimitedHeap());
     int version = NbtUtils.getDataVersion(tag);
-    CompoundTag fixed = DataFixTypes.PLAYER.update(FIXER, tag, version, TARGET);
+    CompoundTag fixed = DataFixTypes.PLAYER.updateToCurrentVersion(FIXER, tag, version);
     write(fixed, out);
   }
 
@@ -173,6 +173,7 @@ public class WorldUpgradeProbe {
           tag.put("__context", context.copy());
           CompoundTag fixed = type.update(FIXER, tag, version, TARGET);
           fixed.remove("__context");
+          NbtUtils.addDataVersion(fixed, TARGET);
           try (DataOutputStream stream = outRegion.getChunkDataOutputStream(pos)) {
             NbtIo.write(fixed, stream);
           }
