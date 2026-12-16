@@ -95,27 +95,6 @@ const GRADIENT: [[i32; 3]; 16] = [
     [0, -1, -1],
 ];
 
-/// [`GRADIENT`] as floats: its components are -1, 0 or 1, so the conversion is exact. A unit
-/// test keeps the two tables in step.
-const GRADIENT_F32: [[f32; 3]; 16] = [
-    [1.0, 1.0, 0.0],
-    [-1.0, 1.0, 0.0],
-    [1.0, -1.0, 0.0],
-    [-1.0, -1.0, 0.0],
-    [1.0, 0.0, 1.0],
-    [-1.0, 0.0, 1.0],
-    [1.0, 0.0, -1.0],
-    [-1.0, 0.0, -1.0],
-    [0.0, 1.0, 1.0],
-    [0.0, -1.0, 1.0],
-    [0.0, 1.0, -1.0],
-    [0.0, -1.0, -1.0],
-    [1.0, 1.0, 0.0],
-    [0.0, -1.0, 1.0],
-    [-1.0, 1.0, 0.0],
-    [0.0, -1.0, -1.0],
-];
-
 /// `GradientNoise.ROUND_OFF`: 2^25, the wrap period.
 const ROUND_OFF: f64 = 33_554_432.0;
 /// `GradientNoise.HALF_ROUND_OFF`: `Math.nextDown(2^24)`, the half period below which a
@@ -280,19 +259,6 @@ impl GradientNoise {
         let xy01 = self.permute(x0 + floor_y + 1);
         let xy10 = self.permute(x1 + floor_y);
         let xy11 = self.permute(x1 + floor_y + 1);
-        self.cell_gradients_from_xy([xy00, xy10, xy01, xy11], floor_z, rx, rz)
-    }
-
-    /// [`GradientNoise::cell_gradients`] from the four X/Y lattice permutations `[xy00,
-    /// xy10, xy01, xy11]`, which the dominant-shape loop computes once per run of equal
-    /// lattice Y and shares across the Z columns.
-    fn cell_gradients_from_xy(
-        &self,
-        [xy00, xy10, xy01, xy11]: [i32; 4],
-        floor_z: i32,
-        rx: f32,
-        rz: f32,
-    ) -> CellGradients {
         let corners = [
             (xy00 + floor_z, rx, rz),
             (xy10 + floor_z, rx - 1.0, rz),
@@ -388,171 +354,6 @@ impl GradientNoise {
     }
 }
 
-/// The dominant noise volume shape in real chunk generation: the interpolation-cell grid of a
-/// 16x384x16 chunk at cell sizes 4/8/4, 5x49x5 samples at block steps 4/8/4. It carries 95.3 %
-/// of the sampled noise points.
-const DOMINANT_SIZE: [i32; 3] = [5, 49, 5];
-/// Its block steps.
-const DOMINANT_STEP: [i32; 3] = [4, 8, 4];
-
-impl GradientNoise {
-    /// Whether `volume` is the dominant real-generation shape, [`DOMINANT_SIZE`] at
-    /// [`DOMINANT_STEP`].
-    fn is_dominant(volume: &DensityVolume) -> bool {
-        volume.size_x() == DOMINANT_SIZE[0]
-            && volume.size_y() == DOMINANT_SIZE[1]
-            && volume.size_z() == DOMINANT_SIZE[2]
-            && volume.step_x() == DOMINANT_STEP[0]
-            && volume.step_y() == DOMINANT_STEP[1]
-            && volume.step_z() == DOMINANT_STEP[2]
-    }
-
-    /// [`GradientNoise::add_to_volume_with`] specialized for [`Self::is_dominant`]'s shape:
-    /// constant extents and steps, so the columns are fixed 49-sample chunks of the buffer
-    /// (no per-sample bounds check), and the per-X, per-Y and per-Z lattice inputs are
-    /// computed once per volume instead of once per column. The arithmetic is the general
-    /// loop's, operation for operation: the same lattice inputs, the same `last_floor_y` cell
-    /// cache, the same eight corner gradients, the same `lerp3` tree and the same amplitude
-    /// multiply-add into the buffer. Only where loop-invariant values are computed changes.
-    ///
-    /// The four X/Y lattice permutations of a run are computed once and shared across the Z
-    /// columns, and the corner gradients are read from [`GRADIENT_F32`].
-    ///
-    /// Returns `false` without writing anything when the volume is not the dominant shape or
-    /// its first lattice Y is `i32::MIN` (where the general loop's per-column cache starts);
-    /// the caller then runs the general loop.
-    #[allow(clippy::too_many_arguments)]
-    fn add_to_volume_dominant(
-        &self,
-        buffer: &mut [f32],
-        volume: &DensityVolume,
-        xz_scale: f64,
-        y_scale: f64,
-        amplitude: f32,
-        fudge: &impl Fn(f64, f64) -> f32,
-    ) -> bool {
-        if !Self::is_dominant(volume) {
-            return false;
-        }
-        // The per-Y lattice inputs, the general loop's expressions in the same order.
-        let mut ys = [(0i32, 0.0f32, 0.0f32); 49];
-        for (index_y, slot) in ys.iter_mut().enumerate() {
-            #[allow(clippy::cast_possible_truncation, reason = "sizes are small")]
-            let index_y = index_y as i32;
-            let original_y = f64::from(volume.block_y(index_y)) * y_scale;
-            let y = wrap(original_y) + self.offset_y;
-            let floor_y = floor(y);
-            let relative_y = y - f64::from(floor_y);
-            #[allow(clippy::cast_possible_truncation, reason = "Java's (float) narrowing")]
-            let alpha_y = smoothstep(relative_y as f32);
-            *slot = (floor_y, alpha_y, fudge(original_y, relative_y));
-        }
-        // The general loop starts its per-column cache at i32::MIN, so a first lattice Y of
-        // i32::MIN would use the zero gradients; `wrap` keeps Y far from it, but stay exact.
-        if ys[0].0 == i32::MIN {
-            return false;
-        }
-        let Some(buffer) = buffer.get_mut(..49 * 5 * 5) else {
-            return false;
-        };
-        // The per-X and per-Z lattice inputs, once each like the per-Y ones.
-        let mut xs = [(0i32, 0i32, 0.0f32, 0.0f32); 5];
-        for (index_x, slot) in xs.iter_mut().enumerate() {
-            #[allow(clippy::cast_possible_truncation, reason = "sizes are small")]
-            let block_x = volume.block_x(index_x as i32);
-            let x = wrap(f64::from(block_x) * xz_scale) + self.offset_x;
-            let floor_x = floor(x);
-            #[allow(clippy::cast_possible_truncation, reason = "Java's (float) narrowing")]
-            let rx = (x - f64::from(floor_x)) as f32;
-            *slot = (
-                self.permute(floor_x),
-                self.permute(floor_x + 1),
-                rx,
-                smoothstep(rx),
-            );
-        }
-        let mut zs = [(0i32, 0.0f32, 0.0f32); 5];
-        for (index_z, slot) in zs.iter_mut().enumerate() {
-            #[allow(clippy::cast_possible_truncation, reason = "sizes are small")]
-            let index_z = index_z as i32;
-            let z = wrap(f64::from(volume.block_z(index_z)) * xz_scale) + self.offset_z;
-            let floor_z = floor(z);
-            #[allow(clippy::cast_possible_truncation, reason = "Java's (float) narrowing")]
-            let rz = (z - f64::from(floor_z)) as f32;
-            *slot = (floor_z, rz, smoothstep(rz));
-        }
-        let mut xy_table = [[[0i32; 4]; 49]; 5];
-        for (index_x, &(x0, x1, _, _)) in xs.iter().enumerate() {
-            let mut run = 0;
-            let mut last_floor_y = i32::MIN;
-            for &(floor_y, _, _) in &ys {
-                if last_floor_y != floor_y {
-                    xy_table[index_x][run] = [
-                        self.permute(x0 + floor_y),
-                        self.permute(x1 + floor_y),
-                        self.permute(x0 + floor_y + 1),
-                        self.permute(x1 + floor_y + 1),
-                    ];
-                    run += 1;
-                    last_floor_y = floor_y;
-                }
-            }
-        }
-        let mut gradients = CellGradients::default();
-        let mut columns = buffer.chunks_exact_mut(49);
-        for &(floor_z, rz, alpha_z) in &zs {
-            for (index_x, &(x0, x1, rx, alpha_x)) in xs.iter().enumerate() {
-                let Some(column) = columns.next() else {
-                    return false;
-                };
-                let mut last_floor_y = i32::MIN;
-                let mut run = 0;
-                for (slot, &(floor_y, alpha_y, ry)) in column.iter_mut().zip(&ys) {
-                    if last_floor_y != floor_y {
-                        let [xy00, xy10, xy01, xy11] = xy_table[index_x][run];
-                        let hashes = [
-                            xy00 + floor_z,
-                            xy10 + floor_z,
-                            xy01 + floor_z,
-                            xy11 + floor_z,
-                            xy00 + floor_z + 1,
-                            xy10 + floor_z + 1,
-                            xy01 + floor_z + 1,
-                            xy11 + floor_z + 1,
-                        ];
-                        for (corner, &hash) in hashes.iter().enumerate() {
-                            let [gx, gy, gz] = GRADIENT_F32[(self.permute(hash) & 15) as usize];
-                            let dx = if corner % 2 == 0 { rx } else { rx - 1.0 };
-                            let dz = if corner < 4 { rz } else { rz - 1.0 };
-                            gradients.xz[corner] = gx * dx + gz * dz;
-                            gradients.y[corner] = gy;
-                        }
-                        last_floor_y = floor_y;
-                        run += 1;
-                    }
-                    let g = &gradients;
-                    let ry1 = ry - 1.0;
-                    *slot += amplitude
-                        * lerp3(
-                            alpha_x,
-                            alpha_y,
-                            alpha_z,
-                            g.xz[0] + g.y[0] * ry,
-                            g.xz[1] + g.y[1] * ry,
-                            g.xz[2] + g.y[2] * ry1,
-                            g.xz[3] + g.y[3] * ry1,
-                            g.xz[4] + g.y[4] * ry,
-                            g.xz[5] + g.y[5] * ry,
-                            g.xz[6] + g.y[6] * ry1,
-                            g.xz[7] + g.y[7] * ry1,
-                        );
-                }
-            }
-        }
-        true
-    }
-}
-
 /// `PerlinNoise`: gradient noise with a farlands wrap on each coordinate.
 #[derive(Debug, Clone)]
 pub struct PerlinNoise {
@@ -600,19 +401,15 @@ impl Noise for PerlinNoise {
         y_scale: f64,
         amplitude: f32,
     ) {
-        let fudge = |_: f64, relative_y: f64| {
-            #[allow(clippy::cast_possible_truncation, reason = "Java's (float) narrowing")]
-            let ry = relative_y as f32;
-            ry
-        };
-        if self
-            .gradient
-            .add_to_volume_dominant(buffer, volume, xz_scale, y_scale, amplitude, &fudge)
-        {
-            return;
-        }
-        self.gradient
-            .add_to_volume_with(buffer, volume, xz_scale, y_scale, amplitude, fudge);
+        #[allow(clippy::cast_possible_truncation, reason = "Java's (float) narrowing")]
+        self.gradient.add_to_volume_with(
+            buffer,
+            volume,
+            xz_scale,
+            y_scale,
+            amplitude,
+            |_, relative_y| relative_y as f32,
+        );
     }
 }
 
@@ -685,19 +482,17 @@ impl Noise for SmearedPerlinNoise {
         y_scale: f64,
         amplitude: f32,
     ) {
-        let fudge = |original_y: f64, relative_y: f64| {
-            #[allow(clippy::cast_possible_truncation, reason = "Java's (float) narrowing")]
-            let fudged = (relative_y - self.compute_fudge_y(original_y, relative_y)) as f32;
-            fudged
-        };
-        if self
-            .gradient
-            .add_to_volume_dominant(buffer, volume, xz_scale, y_scale, amplitude, &fudge)
-        {
-            return;
-        }
-        self.gradient
-            .add_to_volume_with(buffer, volume, xz_scale, y_scale, amplitude, fudge);
+        #[allow(clippy::cast_possible_truncation, reason = "Java's (float) narrowing")]
+        self.gradient.add_to_volume_with(
+            buffer,
+            volume,
+            xz_scale,
+            y_scale,
+            amplitude,
+            |original_y, relative_y| {
+                (relative_y - self.compute_fudge_y(original_y, relative_y)) as f32
+            },
+        );
     }
 }
 
@@ -1318,210 +1113,5 @@ mod tests {
         let mut random = Random::xoroshiro(1_234_567);
         let sampler = blended.compile(&mut random);
         let _ = sampler.sample(0, 0, 0);
-    }
-
-    #[test]
-    fn gradient_f32_matches_gradient() {
-        for (index, (ints, floats)) in GRADIENT.iter().zip(&GRADIENT_F32).enumerate() {
-            for axis in 0..3 {
-                #[allow(clippy::cast_precision_loss, reason = "the components are -1, 0 or 1")]
-                let expected = ints[axis] as f32;
-                assert_eq!(expected, floats[axis], "gradient {index} axis {axis}");
-            }
-        }
-    }
-
-    /// Block coordinates around the wrap boundaries, negatives and the farlands.
-    const ADVERSARIAL_BLOCKS: [i32; 18] = [
-        -67_108_864,
-        -33_554_432,
-        -33_554_431,
-        -30_000_000,
-        -16_777_217,
-        -16_777_216,
-        -1,
-        0,
-        1,
-        16_777_215,
-        16_777_216,
-        16_777_217,
-        30_000_000,
-        33_554_431,
-        33_554_432,
-        67_108_864,
-        -1_000_000,
-        1_000_000,
-    ];
-
-    /// A scale from the settings' magnitudes, exact powers of two, zero, negatives and
-    /// extremes.
-    fn random_scale(random: &mut Random) -> f64 {
-        const SCALES: [f64; 12] = [
-            0.0, -0.0, 0.125, 0.25, 0.5, 1.0, -1.0, 3.5, -0.75, 1e-30, 1e30, 1e-8,
-        ];
-        if random.next_int_bounded(2) == 0 {
-            SCALES[random.next_int_bounded(12) as usize]
-        } else {
-            random.next_double() * 2.0f64.powi(random.next_int_bounded(40) - 20)
-        }
-    }
-
-    /// An amplitude: zero, signs, subnormals and large magnitudes.
-    fn random_amplitude(random: &mut Random) -> f32 {
-        const AMPLITUDES: [f32; 8] = [0.0, -0.0, 1.0, -1.0, f32::MIN_POSITIVE, 1e30, -1e30, 0.25];
-        if random.next_int_bounded(2) == 0 {
-            AMPLITUDES[random.next_int_bounded(8) as usize]
-        } else {
-            random.next_float() * 2.0f32.powi(random.next_int_bounded(40) - 20)
-        }
-    }
-
-    /// A finite `f32` for the buffer's starting values.
-    fn finite_f32(random: &mut Random) -> f32 {
-        const SPECIAL: [f32; 8] = [
-            0.0,
-            -0.0,
-            1.0,
-            -1.0,
-            f32::MIN_POSITIVE,
-            -f32::MIN_POSITIVE,
-            1e30,
-            -1e30,
-        ];
-        if random.next_int_bounded(4) == 0 {
-            SPECIAL[random.next_int_bounded(8) as usize]
-        } else {
-            (random.next_float() - 0.5) * 2.0f32.powi(random.next_int_bounded(60) - 30)
-        }
-    }
-
-    /// Compares the dominant-shape loop with the general loop on one volume, bit for bit.
-    fn assert_dominant_matches_general(
-        gradient: &GradientNoise,
-        volume: &DensityVolume,
-        xz_scale: f64,
-        y_scale: f64,
-        amplitude: f32,
-        fudge: &impl Fn(f64, f64) -> f32,
-        seed: &[f32],
-        case: usize,
-    ) {
-        let mut general = seed.to_vec();
-        gradient.add_to_volume_with(&mut general, volume, xz_scale, y_scale, amplitude, fudge);
-        let mut dominant = seed.to_vec();
-        assert!(
-            gradient.add_to_volume_dominant(
-                &mut dominant,
-                volume,
-                xz_scale,
-                y_scale,
-                amplitude,
-                fudge,
-            ),
-            "case {case}: the dominant shape was not taken"
-        );
-        for (index, (oracle, specialized)) in general.iter().zip(&dominant).enumerate() {
-            assert_eq!(
-                oracle.to_bits(),
-                specialized.to_bits(),
-                "case {case}: sample {index} differs: {oracle:?} != {specialized:?}"
-            );
-        }
-    }
-
-    /// Thousands of random and adversarial dominant-shape volumes (plain and smeared) against
-    /// the general loop: random permutation tables and offsets, farlands and wrap-boundary
-    /// block coordinates, extreme scales and amplitudes, non-zero starting buffers.
-    #[test]
-    fn dominant_volume_matches_general_bit_for_bit() {
-        plank_mojang::testing::install_templates().expect("official server jar");
-        let mut outer = Random::xoroshiro(0x5EED_1A2B_3C4D);
-        for case in 0..2000 {
-            let mut random = Random::xoroshiro(outer.next_long());
-            let (gradient, fudge): (GradientNoise, Box<dyn Fn(f64, f64) -> f32>) =
-                if random.next_boolean() {
-                    (
-                        PerlinNoise::new(&mut random).gradient,
-                        Box::new(|_, relative_y| relative_y as f32),
-                    )
-                } else {
-                    let smear = random.next_double().abs() * 8.0 + 0.001;
-                    let noise = SmearedPerlinNoise::new(&mut random, smear);
-                    let gradient = noise.gradient.clone();
-                    (
-                        gradient,
-                        Box::new(move |original_y, relative_y| {
-                            (relative_y - noise.compute_fudge_y(original_y, relative_y)) as f32
-                        }),
-                    )
-                };
-            let min = [
-                ADVERSARIAL_BLOCKS[random.next_int_bounded(18) as usize],
-                ADVERSARIAL_BLOCKS[random.next_int_bounded(18) as usize],
-                ADVERSARIAL_BLOCKS[random.next_int_bounded(18) as usize],
-            ];
-            let volume = DensityVolume::with_steps([5, 49, 5], min, [4, 8, 4]);
-            let xz_scale = random_scale(&mut random);
-            let y_scale = random_scale(&mut random);
-            let amplitude = random_amplitude(&mut random);
-            let seed: Vec<f32> = (0..volume.size())
-                .map(|_| finite_f32(&mut random))
-                .collect();
-            assert_dominant_matches_general(
-                &gradient, &volume, xz_scale, y_scale, amplitude, &fudge, &seed, case,
-            );
-        }
-    }
-
-    /// The specialization takes exactly the 5x49x5 volume at steps 4/8/4 and leaves the
-    /// buffer alone for any other shape (the general loop keeps those).
-    #[test]
-    fn dominant_shape_is_exact() {
-        plank_mojang::testing::install_templates().expect("official server jar");
-        let mut random = Random::xoroshiro(42);
-        let gradient = PerlinNoise::new(&mut random).gradient;
-        let fudge = |_: f64, relative_y: f64| relative_y as f32;
-        let dominant = DensityVolume::with_steps([5, 49, 5], [-32, -64, 48], [4, 8, 4]);
-        assert!(GradientNoise::is_dominant(&dominant));
-        for (size, step) in [
-            ([4, 49, 5], [4, 8, 4]),
-            ([5, 48, 5], [4, 8, 4]),
-            ([5, 49, 4], [4, 8, 4]),
-            ([5, 49, 5], [4, 4, 4]),
-            ([5, 49, 5], [4, 8, 8]),
-            ([5, 49, 5], [8, 8, 4]),
-            ([16, 384, 16], [1, 1, 1]),
-        ] {
-            let volume = DensityVolume::with_steps(size, [-32, -64, 48], step);
-            assert!(!GradientNoise::is_dominant(&volume));
-            let mut buffer = vec![1.5f32; volume.size()];
-            assert!(!gradient.add_to_volume_dominant(&mut buffer, &volume, 0.5, 0.25, 1.0, &fudge));
-            assert!(buffer.iter().all(|&value| value == 1.5));
-        }
-    }
-
-    /// The production wrapper dispatches the dominant shape to the specialization: its
-    /// output is the general loop's, bit for bit, for the real chunk cell volume.
-    #[test]
-    fn dominant_wrapper_matches_the_general_loop() {
-        plank_mojang::testing::install_templates().expect("official server jar");
-        let mut random = Random::xoroshiro(7);
-        let noise = SmearedPerlinNoise::new(&mut random, 3.0);
-        let volume = DensityVolume::with_steps([5, 49, 5], [-16, -64, 32], [4, 8, 4]);
-        let seed: Vec<f32> = (0..volume.size())
-            .map(|_| finite_f32(&mut random))
-            .collect();
-        let fudge = |original_y: f64, relative_y: f64| {
-            (relative_y - noise.compute_fudge_y(original_y, relative_y)) as f32
-        };
-        let mut oracle = seed.clone();
-        noise
-            .gradient
-            .add_to_volume_with(&mut oracle, &volume, 0.75, 0.5, 2.0, &fudge);
-        let mut dispatched = seed;
-        Noise::add_to_volume(&noise, &mut dispatched, &volume, 0.75, 0.5, 2.0);
-        let oracle: Vec<u32> = oracle.iter().map(|value| value.to_bits()).collect();
-        let dispatched: Vec<u32> = dispatched.iter().map(|value| value.to_bits()).collect();
-        assert_eq!(oracle, dispatched);
     }
 }
