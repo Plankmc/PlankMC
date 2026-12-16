@@ -424,7 +424,11 @@ pub fn pre_ai_step(cx: &mut MobCtx<'_>) {
 /// The species part of `aiStep` (`Zombie.tick`'s tail): no drowning conversion, the living
 /// flags.
 pub fn ai_step(cx: &mut MobCtx<'_>) {
-    super::skeleton::sync_living_flags(cx);
+    // The drowned does not convert in water, only when freezing (into a zombie).
+    super::zombie::tick_freezing(cx);
+    if cx.entity().is_some() {
+        super::skeleton::sync_living_flags(cx);
+    }
 }
 
 /// The species part of `tick` before the living tick: `true` when the mob left the level.
@@ -732,6 +736,7 @@ const ATTACK: MeleeAttackGoal = MeleeAttackGoal {
     ticks_until_attack: 0,
     last_can_use_check: 0,
     raise_arm_ticks: 0,
+    attack_interval: 20,
 };
 
 /// `DrownedTridentAttackGoal`'s ranged attack (speed 1, interval 40, radius 10).
@@ -743,6 +748,12 @@ const TRIDENT_ATTACK: RangedAttackGoal = RangedAttackGoal {
     target: None,
     attack_time: -1,
     see_time: 0,
+    weapon_gate: None,
+    max_range: f32::MAX,
+    ranged_threshold: None,
+    is_ranged: false,
+    stop_when_in_range: false,
+    difficulty_intervals: false,
 };
 
 /// `DrownedGoToWaterGoal`'s state.

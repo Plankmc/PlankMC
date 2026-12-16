@@ -140,6 +140,8 @@ pub fn check_type_rule(
 ) -> bool {
     let species = Species::for_type(type_id);
     match species {
+        // 26.4: `Monster.checkColdVariantSpawnRules` (SpawnPlacements of frostbite).
+        Species::Frostbite(_) => cold_variant_rule(world, type_id, reason, pos, l),
         Species::Zombie(_)
         | Species::Husk(_)
         | Species::Skeleton(_)
@@ -356,6 +358,41 @@ const fn is_spawner(reason: SpawnReason) -> bool {
 /// `EntitySpawnReason.ignoresLightRequirements`: only trial spawners ignore light.
 const fn ignores_light(reason: SpawnReason) -> bool {
     matches!(reason, SpawnReason::TrialSpawner)
+}
+
+/// `Monster.checkColdVariantSpawnRules`: the monster rule, then (not for a spawner) true in a
+/// `#spawns_cold_variants_underground` biome or under the open sky counted above any powder
+/// snow.
+fn cold_variant_rule(
+    world: &dyn BlockWorld,
+    type_id: i32,
+    reason: SpawnReason,
+    pos: BlockPos,
+    l: &mut dyn RandomSource,
+) -> bool {
+    let can_spawn = monster_rule(world, type_id, reason, pos, l);
+    let biome = crate::environment::biome_zoom::biome_at(world, pos);
+    if plank_data::tags::registry_tag(
+        "minecraft:worldgen/biome",
+        "minecraft:spawns_cold_variants_underground",
+    )
+    .is_some_and(|tag| tag.contains(biome))
+    {
+        return can_spawn;
+    }
+    let mut sky = pos;
+    loop {
+        sky = BlockPos::new(sky.x, sky.y + 1, sky.z);
+        if crate::blocks::families::state::name(world.state(sky)) != "minecraft:powder_snow" {
+            break;
+        }
+    }
+    can_spawn
+        && (is_spawner(reason)
+            || crate::entity::ai::goal::movement::can_see_sky(
+                world,
+                BlockPos::new(sky.x, sky.y - 1, sky.z),
+            ))
 }
 
 pub(crate) fn monster_rule(

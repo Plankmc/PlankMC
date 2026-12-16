@@ -8,7 +8,8 @@
 //! the distance over the radius; after an attack it is `floor(d × (max − min) + min)` with `d`
 //! that ratio as a float. No random draws.
 
-use super::target::dist_sqr;
+use super::combat::within_melee_range;
+use super::target::{block_of, dist_sqr};
 use super::{Flags, LOOK, MOVE};
 use crate::entity::EntityRef;
 use crate::entity::ai::AiCx;
@@ -30,6 +31,19 @@ pub struct RangedAttackGoal {
     pub attack_time: i32,
     /// `seeTime`.
     pub see_time: i32,
+    /// `RangedZombie`: the item the main hand must hold for the goal to run (`None` for the
+    /// plain goal).
+    pub weapon_gate: Option<plank_items::ItemId>,
+    /// `RangedZombie.getMaxRangedAttackDistance` (16 for frostbite; unused without a gate).
+    pub max_range: f32,
+    /// `RangedZombie`'s range threshold: `isRanged ? 9 : 25` (`None` without a gate).
+    pub ranged_threshold: Option<f32>,
+    /// `RangedZombie.isRanged`, set while the goal runs.
+    pub is_ranged: bool,
+    /// `RangedZombieRangedAttackGoal.stopWhenInRange` (false for frostbite).
+    pub stop_when_in_range: bool,
+    /// The attack interval depends on the difficulty (`RangedZombie`'s suppliers).
+    pub difficulty_intervals: bool,
 }
 
 impl RangedAttackGoal {
@@ -48,7 +62,68 @@ impl RangedAttackGoal {
             target: None,
             attack_time: -1,
             see_time: 0,
+            weapon_gate: None,
+            max_range: f32::MAX,
+            ranged_threshold: None,
+            is_ranged: false,
+            stop_when_in_range: false,
+            difficulty_intervals: false,
         }
+    }
+
+    /// The `RangedZombie` goal: gated on `weapon` in the main hand, with the melee/ranged
+    /// distance thresholds and difficulty-scaled intervals.
+    pub fn ranged_zombie(weapon: plank_items::ItemId) -> Self {
+        Self {
+            weapon_gate: Some(weapon),
+            max_range: 16.0,
+            ranged_threshold: Some(25.0),
+            difficulty_intervals: true,
+            ..Self::with_intervals(1.0, 20, 40, 16.0)
+        }
+    }
+
+    /// `RangedZombie.shouldDoRangedAttack`: the weapon in hand, a live target within
+    /// [`Self::max_range`], the distance thresholds, and a path that ends at the target but
+    /// cannot reach it.
+    fn should_do_ranged_attack(&mut self, cx: &mut AiCx<'_, '_>, target: EntityRef) -> bool {
+        let Some(weapon) = self.weapon_gate else {
+            return true;
+        };
+        if cx
+            .mob
+            .mob()
+            .mob
+            .equipment
+            .get(plank_items::components::equippable::EquipmentSlot::Mainhand)
+            .item()
+            != weapon
+        {
+            return false;
+        }
+        let Some(facts) = cx.mob.living(target) else {
+            return false;
+        };
+        let dist_sqr = dist_sqr(cx.mob.base().pos, facts.pos);
+        if dist_sqr > f64::from(self.max_range * self.max_range) {
+            return false;
+        }
+        let threshold = self.ranged_threshold.unwrap_or(0.0);
+        let threshold = if self.is_ranged { 9.0 } else { threshold };
+        if dist_sqr >= f64::from(threshold * threshold) {
+            return true;
+        }
+        if within_melee_range(cx.mob, target) {
+            return false;
+        }
+        let path = match cx.nav.path() {
+            Some(path) => Some(path.clone()),
+            None => cx.nav.create_path_to_entity(cx.mob, target, 0),
+        };
+        let Some(path) = path else {
+            return false;
+        };
+        path.target == block_of(facts.pos) && !path.reached
     }
 
     /// The goal's flags.
@@ -67,6 +142,9 @@ impl RangedAttackGoal {
             return false;
         };
         if !cx.mob.living(target).is_some_and(|facts| facts.alive) {
+            return false;
+        }
+        if !self.should_do_ranged_attack(cx, target) {
             return false;
         }
         self.target = Some(target);
@@ -90,14 +168,19 @@ impl RangedAttackGoal {
         true
     }
 
-    /// `start`.
-    pub fn start(&mut self, _cx: &mut AiCx<'_, '_>) {}
+    /// `start`: marks the zombie as ranged while the goal runs.
+    pub fn start(&mut self, _cx: &mut AiCx<'_, '_>) {
+        if self.weapon_gate.is_some() {
+            self.is_ranged = true;
+        }
+    }
 
     /// `stop`: the target, the sight counter and the attack time reset.
     pub fn stop(&mut self, _cx: &mut AiCx<'_, '_>) {
         self.target = None;
         self.see_time = 0;
         self.attack_time = -1;
+        self.is_ranged = false;
     }
 
     /// `tick`: see the module documentation.
@@ -131,22 +214,34 @@ impl RangedAttackGoal {
             let dist = dist_sqr.sqrt() as f32 / self.attack_radius;
             let power = dist.clamp(0.1, 1.0);
             crate::entity::mob::kinds::perform_ranged_attack(cx, target, power);
+            let (min, max) = self.intervals(cx);
             #[allow(clippy::cast_precision_loss, reason = "small intervals as floats")]
-            let span = (self.attack_interval_max - self.attack_interval_min) as f32;
+            let span = (max - min) as f32;
             #[allow(clippy::cast_precision_loss, reason = "small intervals as floats")]
-            let next = dist * span + self.attack_interval_min as f32;
+            let next = dist * span + min as f32;
             #[allow(clippy::cast_possible_truncation, reason = "Mth.floor")]
             let next = next.floor() as i32;
             self.attack_time = next;
         } else if self.attack_time < 0 {
             let ratio = dist_sqr.sqrt() / f64::from(self.attack_radius);
-            let (min, max) = (
-                f64::from(self.attack_interval_min),
-                f64::from(self.attack_interval_max),
-            );
+            let (min, max) = self.intervals(cx);
+            let (min, max) = (f64::from(min), f64::from(max));
             #[allow(clippy::cast_possible_truncation, reason = "Mth.floor")]
             let next = (min + ratio * (max - min)).floor() as i32;
             self.attack_time = next;
+        }
+    }
+
+    /// The attack interval: the fields, or the difficulty-scaled pair of `RangedZombie`
+    /// (`20 × 1/2` at peaceful and normal, `20 × 3` at easy, `20 × 0.75/1.5` at hard).
+    fn intervals(&self, cx: &AiCx<'_, '_>) -> (i32, i32) {
+        if !self.difficulty_intervals {
+            return (self.attack_interval_min, self.attack_interval_max);
+        }
+        match cx.mob.environment().difficulty {
+            1 => (60, 60),
+            3 => (15, 30),
+            _ => (20, 40),
         }
     }
 

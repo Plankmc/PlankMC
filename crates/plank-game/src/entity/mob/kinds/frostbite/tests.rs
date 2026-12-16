@@ -1,0 +1,133 @@
+//! Tests of the frostbite (26.4, MV-B).
+
+#![allow(clippy::unwrap_used, reason = "test data")]
+
+use plank_types::{BlockPos, Vec3};
+
+use super::*;
+use crate::entity::EntityKind;
+use crate::entity::mob::spawn;
+use crate::entity::mob::species::Species;
+use crate::entity::players::NoPlayers;
+use crate::entity::types;
+use crate::hooks::SpawnReason;
+use crate::world::memory::MemoryWorld;
+
+fn ty(name: &str) -> i32 {
+    types::type_id(&format!("minecraft:{name}")).unwrap()
+}
+
+fn s(name: &str) -> u16 {
+    plank_data::blocks::default_state(&format!("minecraft:{name}")).unwrap()
+}
+
+const P: Vec3 = Vec3::new(8.5, 64.0, 8.5);
+
+/// A world with `mob` at [`P`] in a box of stone, and its entity id.
+fn world_with(mob: &str) -> (MemoryWorld, i32) {
+    let mut world = MemoryWorld::new();
+    for x in 7..=9 {
+        for z in 7..=9 {
+            world.put(BlockPos::new(x, 63, z), s("stone"));
+        }
+    }
+    let mut entity = spawn::create(&mut world, ty(mob), P);
+    spawn::sync_data(&mut entity);
+    let id = spawn::add_mob(&mut world, entity, SpawnReason::Command).unwrap();
+    (world, id)
+}
+
+fn with_cx<R>(world: &mut MemoryWorld, id: i32, f: impl FnOnce(&mut MobCtx<'_>) -> R) -> R {
+    let mut players = NoPlayers;
+    let mut cx = MobCtx {
+        world,
+        players: &mut players,
+        id,
+    };
+    f(&mut cx)
+}
+
+fn mob(world: &MemoryWorld, id: i32) -> &crate::entity::mob::Mob {
+    match &world.context_ref().entities.get(id).unwrap().kind {
+        EntityKind::Mob(mob) => mob,
+        _ => panic!("not a mob"),
+    }
+}
+
+/// The frostbite entity type is registered as a simulated monster with its own data.
+#[test]
+fn frostbite_is_registered() {
+    let species = Species::for_type(ty("frostbite"));
+    assert!(matches!(species, Species::Frostbite(_)));
+    assert!(species.has_runtime_codec());
+    assert!(species.is_monster());
+    assert!(species.zombie().is_some());
+}
+
+/// A zombie in powder snow freezes: 140 ticks of affliction, then 300 ticks of conversion,
+/// and it becomes a frostbite.
+#[test]
+fn a_zombie_in_powder_snow_becomes_a_frostbite() {
+    plank_data::game_data::with_version(plank_data::GameVersion::V26_4, || {
+        let (mut world, id) = world_with("zombie");
+        world.put(BlockPos::new(8, 64, 8), s("powder_snow"));
+        for _ in 0..140 {
+            with_cx(&mut world, id, |cx| super::zombie::tick_freezing(cx));
+        }
+        assert!(
+            mob(&world, id)
+                .species
+                .zombie()
+                .unwrap()
+                .freezing
+                .converting
+        );
+        for _ in 0..301 {
+            with_cx(&mut world, id, |cx| super::zombie::tick_freezing(cx));
+        }
+        assert!(world.context_ref().entities.get(id).is_none());
+        assert!(world.context_ref().entities.iter().any(|entity| matches!(
+            &entity.kind,
+            EntityKind::Mob(mob) if matches!(mob.species, Species::Frostbite(_))
+        )));
+    });
+}
+
+/// A frostbite in powder snow freezes back into a zombie after the same timers.
+#[test]
+fn a_frostbite_in_powder_snow_becomes_a_zombie() {
+    plank_data::game_data::with_version(plank_data::GameVersion::V26_4, || {
+        let (mut world, id) = world_with("frostbite");
+        world.put(BlockPos::new(8, 64, 8), s("powder_snow"));
+        for _ in 0..441 {
+            with_cx(&mut world, id, |cx| super::zombie::tick_freezing(cx));
+        }
+        assert!(world.context_ref().entities.iter().any(|entity| matches!(
+            &entity.kind,
+            EntityKind::Mob(mob) if matches!(mob.species, Species::Zombie(_))
+        )));
+    });
+}
+
+/// Freeze-immune wearables stop the affliction (the leather armour tag).
+#[test]
+fn freeze_immune_wearables_stop_the_conversion() {
+    plank_data::game_data::with_version(plank_data::GameVersion::V26_4, || {
+        let (mut world, id) = world_with("zombie");
+        world.put(BlockPos::new(8, 64, 8), s("powder_snow"));
+        let helmet = plank_items::ItemId::from_name("minecraft:leather_helmet").unwrap();
+        match &mut world.context().entities.get_mut(id).unwrap().kind {
+            EntityKind::Mob(mob) => {
+                mob.mob.equipment.set(
+                    plank_items::components::equippable::EquipmentSlot::Head,
+                    plank_items::ItemStack::of(helmet, 1),
+                );
+            }
+            _ => panic!("not a mob"),
+        }
+        for _ in 0..441 {
+            with_cx(&mut world, id, |cx| super::zombie::tick_freezing(cx));
+        }
+        assert!(matches!(mob(&world, id).species, Species::Zombie(_)));
+    });
+}

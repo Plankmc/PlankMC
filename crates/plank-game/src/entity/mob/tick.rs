@@ -1185,7 +1185,7 @@ pub fn can_freeze(type_id: i32, mob: &super::Mob) -> bool {
 }
 
 /// Wears an item of `#minecraft:freeze_immune_wearables` (leather armour).
-fn freeze_immune_wearer(mob: &super::Mob) -> bool {
+pub(crate) fn freeze_immune_wearer(mob: &super::Mob) -> bool {
     let Some(tag) =
         plank_data::tags::static_tag("minecraft:item", "minecraft:freeze_immune_wearables")
     else {

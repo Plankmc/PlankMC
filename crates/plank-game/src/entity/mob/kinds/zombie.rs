@@ -71,14 +71,54 @@ const CALLEE_CHARGE: &str = "minecraft:reinforcement_callee_charge";
 /// Paper's `door-breaking-difficulty` for zombies (hard), as a difficulty bit set.
 const DOOR_DIFFICULTIES: u8 = 1 << 3;
 
-/// The zombie's drowning tracker: 600 ticks with the eyes in water, then 300, into a drowned
-/// (not simulated yet: the conversion draws and spawns nothing, design D11).
+/// The zombie's drowning tracker: 600 ticks with the eyes in water, then 300, into a drowned.
 pub const DROWNING: TrackerSpec = TrackerSpec {
     data_slot: "DATA_DROWNED_CONVERSION_ID",
     total_affliction: 600,
     total_conversion: 300,
     to_type: "minecraft:drowned",
     reason: TransformReason::Drowned,
+    sound: None,
+};
+
+/// The zombie's freezing tracker: 140 ticks in powder snow, then 300, into a frostbite.
+pub const FREEZING_TO_FROSTBITE: TrackerSpec = TrackerSpec {
+    data_slot: "DATA_FROSTBITE_CONVERSION_ID",
+    total_affliction: 140,
+    total_conversion: 300,
+    to_type: "minecraft:frostbite",
+    reason: TransformReason::Frozen,
+    sound: Some(1056),
+};
+
+/// The husk's freezing tracker: into a zombie (sound 1041).
+pub const HUSK_FREEZING: TrackerSpec = TrackerSpec {
+    data_slot: "DATA_FROSTBITE_CONVERSION_ID",
+    total_affliction: 140,
+    total_conversion: 300,
+    to_type: "minecraft:zombie",
+    reason: TransformReason::Frozen,
+    sound: Some(1041),
+};
+
+/// The drowned's freezing tracker: into a zombie (sound 1058).
+pub const DROWNED_FREEZING: TrackerSpec = TrackerSpec {
+    data_slot: "DATA_FROSTBITE_CONVERSION_ID",
+    total_affliction: 140,
+    total_conversion: 300,
+    to_type: "minecraft:zombie",
+    reason: TransformReason::Frozen,
+    sound: Some(1058),
+};
+
+/// The frostbite's freezing tracker: into a zombie (sound 1057).
+pub const FROSTBITE_FREEZING: TrackerSpec = TrackerSpec {
+    data_slot: "DATA_FROSTBITE_CONVERSION_ID",
+    total_affliction: 140,
+    total_conversion: 300,
+    to_type: "minecraft:zombie",
+    reason: TransformReason::Frozen,
+    sound: Some(1057),
 };
 
 /// `registerGoals` of a zombie (also the husk's and the zombie villager's): see the module
@@ -168,6 +208,10 @@ pub fn load_data(data: &mut ZombieData, nbt: &plank_nbt::Compound) {
     data.can_break_doors = nbt.boolean("CanBreakDoors").unwrap_or(false);
     data.drowning
         .load(nbt, "InWaterTime", "DrownedConversionTime");
+    if plank_data::game_data::current() == plank_data::GameVersion::V26_4 {
+        data.freezing
+            .load(nbt, "FreezingTime", "FrostbiteConversionTime");
+    }
     data.should_burn_in_day = nbt.boolean("Paper.ShouldBurnInDay").unwrap_or(true);
 }
 
@@ -177,6 +221,10 @@ pub fn save_data(data: &ZombieData, out: &mut plank_nbt::Compound) {
     out.insert("CanBreakDoors", data.can_break_doors);
     data.drowning
         .save(out, "InWaterTime", "DrownedConversionTime");
+    if plank_data::game_data::current() == plank_data::GameVersion::V26_4 {
+        data.freezing
+            .save(out, "FreezingTime", "FrostbiteConversionTime");
+    }
     out.insert("Paper.ShouldBurnInDay", data.should_burn_in_day);
 }
 
@@ -263,6 +311,32 @@ pub fn set_baby(entity: &mut Entity, baby: bool) {
 /// living flags' synched value (a spear in use).
 pub fn ai_step(cx: &mut MobCtx<'_>) {
     tick_drowning(cx, &DROWNING);
+    if cx.entity().is_some() {
+        tick_freezing(cx);
+    }
+}
+
+/// The freezing tracker of the species (zombie to frostbite, frostbite/husk/drowned to
+/// zombie): 140 ticks in powder snow without freeze-immune wearables, then the conversion.
+pub fn tick_freezing(cx: &mut MobCtx<'_>) {
+    if plank_data::game_data::current() != plank_data::GameVersion::V26_4 {
+        return;
+    }
+    let spec = match &cx.mob().species {
+        Species::Zombie(_) => FREEZING_TO_FROSTBITE,
+        Species::Husk(_) => HUSK_FREEZING,
+        Species::Drowned(_) => DROWNED_FREEZING,
+        Species::Frostbite(_) => FROSTBITE_FREEZING,
+        _ => return,
+    };
+    let feet = cx.base().block_pos();
+    let in_powder_snow =
+        crate::blocks::families::state::name(cx.world.state(feet)) == "minecraft:powder_snow";
+    let immune = crate::entity::mob::tick::freeze_immune_wearer(cx.mob());
+    convert::tick_tracker(cx, &spec, in_powder_snow && !immune);
+    if cx.entity().is_some() {
+        super::skeleton::sync_living_flags(cx);
+    }
 }
 
 /// The drowning tracker with `spec` (the eyes in water), then the living flags.

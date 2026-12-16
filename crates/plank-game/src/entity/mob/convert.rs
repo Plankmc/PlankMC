@@ -61,6 +61,9 @@ fn conversion_event(from: &str, to: &str) -> Option<i32> {
         ("minecraft:zombie", "minecraft:drowned") => Some(1040),
         ("minecraft:husk", "minecraft:zombie") => Some(1041),
         ("minecraft:skeleton", "minecraft:stray") => Some(1048),
+        ("minecraft:zombie", "minecraft:frostbite") => Some(1056),
+        ("minecraft:frostbite", "minecraft:zombie") => Some(1057),
+        ("minecraft:drowned", "minecraft:zombie") => Some(1058),
         _ => None,
     }
 }
@@ -75,6 +78,7 @@ fn is_zombie_kind(name: &str) -> bool {
             | "minecraft:drowned"
             | "minecraft:zombie_villager"
             | "minecraft:zombified_piglin"
+            | "minecraft:frostbite"
     )
 }
 
@@ -98,6 +102,9 @@ pub struct ConversionParams {
     pub keep_equipment: bool,
     /// `preserveCanPickUpLoot`: the new mob takes the old one's `CanPickUpLoot`.
     pub preserve_can_pick_up_loot: bool,
+    /// A conversion sound that overrides the one derived from the type pair (the freezing
+    /// trackers play a different sound for the same pair than the drowning ones).
+    pub sound_override: Option<i32>,
 }
 
 impl ConversionParams {
@@ -106,7 +113,14 @@ impl ConversionParams {
         Self {
             keep_equipment,
             preserve_can_pick_up_loot,
+            sound_override: None,
         }
+    }
+
+    /// The params with a conversion sound override.
+    pub const fn with_sound(mut self, sound: Option<i32>) -> Self {
+        self.sound_override = sound;
+        self
     }
 }
 
@@ -181,7 +195,9 @@ pub fn convert_to_gated(
         spawn::handle_attributes(cx.world, &mut converted, spawn_reason(reason));
     }
     if !converted.base.silent
-        && let Some(event) = conversion_event(from_name, to_name)
+        && let Some(event) = params
+            .sound_override
+            .or_else(|| conversion_event(from_name, to_name))
     {
         let at = converted.base.block_pos();
         cx.world.context().events.push(WorldEvent::LevelEvent {
@@ -335,6 +351,8 @@ pub struct TrackerSpec {
     pub to_type: &'static str,
     /// The transform reason.
     pub reason: TransformReason,
+    /// The conversion sound, when it differs from the one derived from the type pair.
+    pub sound: Option<i32>,
 }
 
 /// The tracker of `species`, if it has the one `spec` names.
@@ -342,12 +360,22 @@ fn tracker_mut<'a>(
     species: &'a mut Species,
     spec: &TrackerSpec,
 ) -> Option<&'a mut ConversionTracker> {
+    let drowning = spec.data_slot == "DATA_DROWNED_CONVERSION_ID";
+    let freezing = spec.data_slot == "DATA_FROSTBITE_CONVERSION_ID";
     match species {
-        Species::Zombie(data) | Species::Husk(data)
-            if spec.data_slot == "DATA_DROWNED_CONVERSION_ID" =>
-        {
-            Some(&mut data.drowning)
+        Species::Zombie(data) | Species::Husk(data) => {
+            if drowning {
+                Some(&mut data.drowning)
+            } else if freezing {
+                Some(&mut data.freezing)
+            } else {
+                None
+            }
         }
+        Species::Frostbite(data) => freezing.then_some(&mut data.zombie.freezing),
+        Species::Drowned(data) => freezing.then_some(&mut data.zombie.freezing),
+        Species::ZombieVillager(data) => freezing.then_some(&mut data.zombie.freezing),
+        Species::ZombifiedPiglin(data) => freezing.then_some(&mut data.zombie.freezing),
         Species::Skeleton(data) if spec.data_slot == "DATA_STRAY_CONVERSION_ID" => {
             Some(&mut data.freezing)
         }
@@ -387,7 +415,8 @@ pub fn tick_tracker(cx: &mut MobCtx<'_>, spec: &TrackerSpec, afflicted: bool) {
             let Some(to_type) = crate::entity::types::type_id(spec.to_type) else {
                 return;
             };
-            if convert_to(cx, to_type, spec.reason).is_none()
+            let params = ConversionParams::single(true, true).with_sound(spec.sound);
+            if convert_to_with(cx, to_type, spec.reason, params, |_, _| {}).is_none()
                 && cx.entity().is_some()
                 && let Some(tracker) = tracker_mut(&mut cx.mob_mut().species, spec)
             {

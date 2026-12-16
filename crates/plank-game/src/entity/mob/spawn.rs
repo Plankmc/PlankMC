@@ -416,6 +416,7 @@ fn finalize_inner<'r>(
             fin.mob_part();
         }
         Species::Zombie(_) => fin.zombie(group, pos, yaw),
+        Species::Frostbite(_) => fin.zombie(group, pos, yaw),
         Species::Husk(_) => {
             fin.zombie(group, pos, yaw);
             fin.husk(group, block, pos, yaw);
@@ -715,6 +716,12 @@ impl Finalize<'_, '_> {
                 // ZF: the drowned's and the zombified piglin's own
                 // `populateDefaultEquipmentSlots` (no armour).
                 Species::Drowned(_) => super::kinds::drowned::populate_equipment(self),
+                Species::Frostbite(_) => {
+                    // `Frostbite.populateDefaultEquipmentSlots`: only the ice ball, 25%.
+                    if self.l().next_float() > 0.75 {
+                        self.equip(EquipmentSlot::Mainhand, "minecraft:ice_ball");
+                    }
+                }
                 Species::ZombifiedPiglin(_) => {
                     super::kinds::zombified_piglin::populate_equipment(self);
                 }

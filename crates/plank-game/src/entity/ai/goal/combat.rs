@@ -131,6 +131,8 @@ pub struct MeleeAttackGoal {
     pub last_can_use_check: i64,
     /// `ZombieAttackGoal.raiseArmTicks`.
     pub raise_arm_ticks: i32,
+    /// `ZombieAttackGoal.attackInterval` (20 unless a subclass passes another).
+    pub attack_interval: i32,
 }
 
 impl MeleeAttackGoal {
@@ -140,8 +142,15 @@ impl MeleeAttackGoal {
             kind,
             speed,
             follow_unseen,
+            attack_interval: 20,
             ..Self::default()
         }
+    }
+
+    /// The goal with another attack interval (`ZombieAttackGoal`'s new constructor).
+    pub const fn with_attack_interval(mut self, attack_interval: i32) -> Self {
+        self.attack_interval = attack_interval;
+        self
     }
 
     /// The goal's flags.
@@ -256,7 +265,7 @@ impl MeleeAttackGoal {
         }
         if self.kind == MeleeKind::Zombie {
             self.raise_arm_ticks += 1;
-            let interval = adjusted_tick_delay(true, 20);
+            let interval = adjusted_tick_delay(true, self.attack_interval);
             let raise = self.raise_arm_ticks >= 5 && self.ticks_until_attack < interval / 2;
             set_aggressive(cx.mob, raise);
         }
