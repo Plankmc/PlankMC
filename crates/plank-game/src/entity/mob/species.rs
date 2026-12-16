@@ -961,6 +961,7 @@ impl Species {
                     PIG_SOUND_VARIANTS,
                     &mut data.sound_variant,
                 );
+                crate::entity::mob::steer::load(&mut data.boost, nbt);
             }
             Self::Sheep(data) => {
                 data.sheared = nbt.boolean("Sheared").unwrap_or(false);
@@ -1126,6 +1127,7 @@ impl Species {
             Self::Pig(data) => {
                 out.insert("variant", data.variant);
                 out.insert("sound_variant", data.sound_variant);
+                crate::entity::mob::steer::save(&data.boost, out);
             }
             Self::Sheep(data) => {
                 out.insert("Sheared", data.sheared);
