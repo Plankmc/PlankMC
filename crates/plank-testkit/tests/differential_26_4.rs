@@ -1612,14 +1612,14 @@ const RICH_COMMANDS: &[(&str, &str)] = &[
     ),
     (
         r#"summon minecraft:item_frame 4 -60 4 {Facing:1b,NoGravity:1b,Item:{id:"minecraft:leather_boots",count:1,components:{"minecraft:equippable":{slot:"head"}}}}"#,
-        (
-            r#"summon minecraft:item_frame 14 -60 14 {Facing:1b,NoGravity:1b,Item:{id:"minecraft:bread",count:1,components:{"minecraft:consumable":{consume_seconds:1.0}}}}"#,
-            "Summoned new Item Frame",
-        ),
         "Summoned new Item Frame",
     ),
     (
-        r#"summon minecraft:item_frame 13 -60 13 {Facing:1b,NoGravity:1b,Item:{id:"minecraft:bread",count:1,components:{"minecraft:consumable":{consume_seconds:1.0}}}}"#,
+        r#"summon minecraft:item_frame 14 -60 14 {Facing:1b,NoGravity:1b,Item:{id:"minecraft:bread",count:1,components:{"minecraft:consumable":{consume_seconds:1.0}}}}"#,
+        "Summoned new Item Frame",
+    ),
+    (
+        r#"summon minecraft:item_frame 13 -60 13 {Facing:1b,NoGravity:1b,Item:{id:"minecraft:filled_map",count:1,components:{"minecraft:map_id":0}}}"#,
         "Summoned new Item Frame",
     ),
     (
