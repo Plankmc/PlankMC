@@ -1093,6 +1093,7 @@ dependencies = [
  "proptest",
  "serde_json",
  "thiserror",
+ "tracing",
 ]
 
 [[package]]

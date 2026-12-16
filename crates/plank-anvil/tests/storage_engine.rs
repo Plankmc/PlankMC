@@ -27,6 +27,7 @@ use plank_anvil::{
     inspect, nbt_file, open_world,
 };
 use plank_data::dimension::{DimensionType, dimension_type};
+use plank_data::registry::static_registry;
 use plank_nbt::{Compound, Tag};
 use plank_ports::{
     ChunkKey, ChunkLoadResult, ChunkSave, EntitySave, FlatSettings, IoCompletion, IoCompletionSink,
@@ -800,11 +801,14 @@ fn unencodable_saves_are_reported_and_not_retried() {
     let engine = Engine::new(1);
     let a = key(0, 0);
     let mut unencodable = chunk(a, 1);
-    // NBT strings hold at most 65535 bytes.
-    let nbt = Compound::new().with("CustomName", "x".repeat(70_000));
+    // A block entity type the registry does not know has no name to store.
+    let unknown = BlockEntity {
+        kind: u32::MAX,
+        nbt: Compound::new(),
+    };
     unencodable
         .block_entities_mut()
-        .insert(LocalPos { y: 0, z: 0, x: 0 }, BlockEntity { kind: 0, nbt });
+        .insert(LocalPos { y: 0, z: 0, x: 0 }, unknown);
     engine.storage.save_chunk(
         a,
         ChunkSave {
@@ -818,6 +822,70 @@ fn unencodable_saves_are_reported_and_not_retried() {
     let report = engine.storage.shutdown();
     assert_eq!(report.failures, 0, "not retried");
     assert_eq!(report.chunks_written, 0);
+}
+
+/// One byte more than a stored string can hold, in 3-byte characters.
+fn too_long_text() -> String {
+    format!("{}x", "\u{20AC}".repeat(21_845))
+}
+
+/// A command longer than a stored string can hold is written empty; the chunk around it, with a
+/// newer block and another block entity, is saved.
+#[test]
+fn a_chunk_with_a_too_long_command_is_saved_without_the_command() {
+    let engine = Engine::new(1);
+    let a = key(5, 5);
+    engine.storage.save_chunk(a, save(a, 1, SaveIntent::Update));
+    engine.flush(1);
+
+    let mut edited = chunk(a, 2);
+    let y = edited.min_y();
+    for (x, id, block, nbt) in [
+        (
+            1u8,
+            "minecraft:command_block",
+            "minecraft:command_block",
+            Compound::new()
+                .with("Command", too_long_text())
+                .with("SuccessCount", 3i32),
+        ),
+        (
+            2,
+            "minecraft:chest",
+            "minecraft:chest",
+            Compound::new().with("CustomName", "loot"),
+        ),
+    ] {
+        let state = plank_data::blocks::default_state(block).unwrap();
+        edited.set_block(usize::from(x), y, 0, state);
+        let kind = static_registry("minecraft:block_entity_type")
+            .and_then(|types| types.id_of(id))
+            .unwrap();
+        edited
+            .block_entities_mut()
+            .insert(LocalPos { y, z: 0, x }, BlockEntity { kind, nbt });
+    }
+    engine.storage.save_chunk(
+        a,
+        ChunkSave {
+            chunk: Box::new(edited),
+            game_time: 8,
+            intent: SaveIntent::Update,
+        },
+    );
+    engine.flush(2);
+    engine.assert_no_failures();
+
+    let result = engine.load(a);
+    assert_eq!(marker(&result), 2, "the newer block is stored");
+    let ChunkLoadResult::Loaded(stored) = result else {
+        panic!("the chunk loads");
+    };
+    let entity = |x: u8| &stored.block_entities().live()[&LocalPos { y, z: 0, x }].nbt;
+    assert_eq!(entity(1).string("Command"), Some(""));
+    assert_eq!(entity(1).int("SuccessCount"), Some(3));
+    assert_eq!(entity(2).string("CustomName"), Some("loot"));
+    assert_eq!(engine.storage.shutdown().failures, 0);
 }
 
 #[test]
