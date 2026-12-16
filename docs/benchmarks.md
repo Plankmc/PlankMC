@@ -4376,10 +4376,12 @@ deviation of the metric.
   strictly beyond it, so dropped. (MSPT mean was 0.954 [0.954-0.965] against a 2.2 % band,
   but CPU per tick is the criterion.) `mobs-2200`: CPU per tick 1.005 [1.004-1.017] inside
   its 4.3 % band.
-- `7339423c` **Damage sources once per tick: kept.** Each player's living context rebuilt
-  the source list of all players (display names, parsed entity type); the living tick now
-  builds it once and refreshes the entry of the player it ticked. The 50-bot exploration:
-  CPU per tick 0.958 [0.945-0.965] against a 1.4 % band, MSPT mean 0.868 [0.846-0.872],
-  p95 0.918 [0.871-0.939], p99 0.943 [0.925-0.947], KiB/s per bot 0.998
-  [0.993-1.006], peak RSS 0.999 [0.995-1.000]. `mobs-2200`: CPU per tick 0.979
-  [0.964-1.018] against a 2.8 % band (not a win there; nothing regressed beyond its band).
+- `7339423c` **Damage sources once per tick: dropped (stale).** Each player's living
+  context rebuilt the source list of all players (display names, parsed entity type); the
+  living tick built it once and refreshed the entry of the player it ticked. But one
+  player's tick can change another (a kinetic charge, an entity event, a command block that
+  moves, clears, hurts or kills): the next context read the old entry. The 50-bot
+  exploration measured CPU per tick 0.958 [0.945-0.965] against a 1.4 % band, MSPT mean
+  0.868 [0.846-0.872], p95 0.918 [0.871-0.939], p99 0.943 [0.925-0.947], KiB/s per bot
+  0.998 [0.993-1.006] and peak RSS 0.999 [0.995-1.000]; `mobs-2200` CPU per tick 0.979
+  [0.964-1.018] against a 2.8 % band. The numbers were good, the design was not.
