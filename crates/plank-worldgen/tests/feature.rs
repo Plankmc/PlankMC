@@ -469,6 +469,84 @@ fn ore_family_matches_the_fixed_origin_26_3_golden_across_chunk_edges() {
     assert_eq!(hash.cast_signed(), -2_142_249_203_429_739_490);
 }
 
+/// The state hash and changed count over the probed box, as the goldens above compute them.
+fn region_hash(region: &FxHashMap<ChunkPos, ProtoChunk>, base: u16) -> (usize, i64) {
+    let mut hash = 0xcbf2_9ce4_8422_2325_u64;
+    let mut changed = 0;
+    for y in -16..=16 {
+        for z in -17..=15 {
+            for x in -17..=15 {
+                let state = block_at(region, x, y, z);
+                changed += usize::from(state != base);
+                hash ^= u64::from(oracle_state(state).cast_unsigned());
+                hash = hash.wrapping_mul(0x0100_0000_01b3);
+            }
+        }
+    }
+    (changed, hash.cast_signed())
+}
+
+/// Runs a configured ore feature on a fresh filled region in `version` and answers whether it
+/// placed anything, the random tail and the region hash.
+fn run_ore(
+    version: plank_data::GameVersion,
+    feature_id: &str,
+    fill: &str,
+    seed: i64,
+) -> (bool, i64, usize, i64) {
+    plank_data::game_data::with_version(version, || {
+        let features = FeatureCompiler::overworld().unwrap();
+        let feature = features.configured(feature_id).unwrap();
+        let mut region = filled_region(default_state(fill).unwrap());
+        let mut random = Random::legacy(seed);
+        let placed = place_configured(&mut region, feature, &mut random);
+        let (changed, hash) = region_hash(&region, default_state(fill).unwrap());
+        (placed, random.next_long(), changed, hash)
+    })
+}
+
+/// The 26.3 ore algorithm stays exactly the pinned golden, and 26.4 runs its own: the same
+/// feature and seed give a different result because the vein culling, the per-column Y range
+/// and the target loop changed. The 26.4 numbers are locked from this branch; the official
+/// 26.4 oracle has not produced an exact ore golden yet (docs/research/26.4-worldgen.md).
+#[test]
+fn ore_placement_uses_the_26_4_algorithm_only_in_26_4() {
+    use plank_data::GameVersion;
+
+    plank_mojang::testing::install_templates().expect("official server jar");
+    let old = run_ore(
+        GameVersion::V26_3,
+        "minecraft:ore_blackstone",
+        "minecraft:netherrack",
+        12_345,
+    );
+    assert_eq!(
+        old,
+        (
+            true,
+            2_793_202_081_520_123_400,
+            114,
+            -2_142_249_203_429_739_490
+        )
+    );
+    let new = run_ore(
+        GameVersion::V26_4,
+        "minecraft:ore_blackstone",
+        "minecraft:netherrack",
+        12_345,
+    );
+    assert_eq!(
+        new,
+        (
+            true,
+            2_793_202_081_520_123_400,
+            114,
+            5_433_765_427_451_702_095
+        ),
+        "pin the 26.4 algorithm"
+    );
+}
+
 #[test]
 fn scattered_ore_matches_the_fixed_origin_26_3_golden() {
     plank_mojang::testing::install_templates().expect("official server jar");
