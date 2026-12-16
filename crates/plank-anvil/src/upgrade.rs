@@ -1546,6 +1546,44 @@ mod version_tests {
     }
 
     #[test]
+    fn a_newer_record_is_seen_by_the_survey_and_refused_by_the_upgrade() {
+        let dir = tempfile::tempdir().unwrap();
+        let region_dir = dir.path().join("region");
+        fs::create_dir_all(&region_dir).unwrap();
+        let file = region_dir.join("r.0.0.mca");
+        let root = Compound::new().with("DataVersion", 5200i32);
+        let raw = plank_nbt::to_file_bytes("", &root).unwrap();
+        let compressed = RegionCompression::Zlib.compress(&raw).unwrap();
+        {
+            let mut region = RegionFile::open(&file, OpenMode::ReadWrite)
+                .unwrap()
+                .unwrap();
+            region
+                .write(ChunkPos::new(0, 0), RegionCompression::Zlib, &compressed, 1)
+                .unwrap();
+            region.sync().unwrap();
+        }
+        let survey = survey_world(dir.path()).unwrap();
+        assert_eq!(survey.chunks.newer, 1);
+        assert!(survey.has_newer());
+        let mut report = UpgradeReport::default();
+        let error = upgrade_region_dir(
+            &region_dir,
+            RecordKind::Chunk,
+            "minecraft:overworld",
+            &mut report,
+        )
+        .unwrap_err();
+        assert!(matches!(
+            error,
+            UpgradeError::StoredVersion {
+                found: Some(5200),
+                ..
+            }
+        ));
+    }
+
+    #[test]
     fn the_player_and_saved_data_version_limits() {
         for version in VERSIONS {
             // A player file.
