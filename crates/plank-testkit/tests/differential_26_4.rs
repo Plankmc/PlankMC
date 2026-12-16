@@ -1611,7 +1611,11 @@ const RICH_COMMANDS: &[(&str, &str)] = &[
         "Summoned new Wolf",
     ),
     (
-        r#"summon minecraft:item_frame 4 -60 4 {Facing:1b,NoGravity:1b,Item:{id:"minecraft:gold_ingot",count:1}}"#,
+        r#"summon minecraft:item_frame 4 -60 4 {Facing:1b,NoGravity:1b,Item:{id:"minecraft:leather_boots",count:1,components:{"minecraft:equippable":{slot:"head"}}}}"#,
+        (
+            r#"summon minecraft:item_frame 14 -60 14 {Facing:1b,NoGravity:1b,Item:{id:"minecraft:bread",count:1,components:{"minecraft:consumable":{consume_seconds:1.0}}}}"#,
+            "Summoned new Item Frame",
+        ),
         "Summoned new Item Frame",
     ),
     (
@@ -1700,6 +1704,10 @@ fn rich_26_3_world(dest: &Path) {
             ),
             (
                 r#"item replace entity @e[type=minecraft:armor_stand,limit=1] armor.head with minecraft:leather_boots[minecraft:equippable={slot:"head"}]"#,
+                "Replaced",
+            ),
+            (
+                r#"item replace entity @e[type=minecraft:armor_stand,limit=1] weapon.offhand with minecraft:bread[minecraft:consumable={consume_seconds:1.0}]"#,
                 "Replaced",
             ),
             ("give Oracle minecraft:map", "Gave"),
