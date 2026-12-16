@@ -13,9 +13,10 @@ import java.nio.file.Path;
 public final class DecorationProbe {
   public static void main(final String[] args) throws Exception {
     Files.writeString(Path.of("eula.txt"), "eula=true\n");
+    long seed = Long.parseLong(System.getProperty("seed", "0"));
     Files.writeString(
         Path.of("server.properties"),
-        "level-seed=0\n"
+        "level-seed=" + seed + "\n"
             + "generate-structures=false\n"
             + "online-mode=false\n"
             + "server-port=0\n"

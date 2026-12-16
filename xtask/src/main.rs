@@ -140,6 +140,9 @@ enum Command {
         /// Probe source, relative to the workspace root.
         #[arg(long, default_value = "xtask/probe/BiomeCases.java")]
         source: String,
+        /// A Java system property for the probe, `name=value` (repeatable).
+        #[arg(long = "property")]
+        properties: Vec<String>,
     },
     /// Run only the vanilla data generator (Java, in Docker where available) and cache its
     /// output tree for `extract-data`. On a machine without Docker the equivalent Java command
@@ -265,8 +268,12 @@ fn main() -> anyhow::Result<()> {
             let out = util::workspace_root().join("data").join(&version);
             probe::run(&dir, &version, &out, force)
         }
-        Command::WorldgenProbe { version, source } => {
-            let path = probe::run_standalone(&version, &source, "probe.txt")?;
+        Command::WorldgenProbe {
+            version,
+            source,
+            properties,
+        } => {
+            let path = probe::run_standalone(&version, &source, "probe.txt", &properties)?;
             print!("{}", std::fs::read_to_string(path)?);
             Ok(())
         }

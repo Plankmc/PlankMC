@@ -201,14 +201,19 @@ fn run_java(
         return Ok(raw);
     }
 
-    run_java_uncached(dir, version, &source, &probe_dir, output)?;
+    run_java_uncached(dir, version, &source, &probe_dir, output, &[])?;
     fs::write(&stamp, &source_hash)?;
     Ok(raw)
 }
 
 /// Runs one of Plank's probes against a cached server jar without the data probe or a cache
 /// stamp: the caller supplies the output folder.
-pub fn run_standalone(version: &str, source: &str, output: &str) -> Result<PathBuf> {
+pub fn run_standalone(
+    version: &str,
+    source: &str,
+    output: &str,
+    properties: &[String],
+) -> Result<PathBuf> {
     let dir = crate::extract::ensure_server_jar(version)?;
     extract_libraries(&dir.join("server.jar"), &dir.join("libraries"))?;
     let source = workspace_root().join(source);
@@ -217,7 +222,7 @@ pub fn run_standalone(version: &str, source: &str, output: &str) -> Result<PathB
         fs::remove_dir_all(&probe_dir)?;
     }
     fs::create_dir_all(&probe_dir)?;
-    run_java_uncached(&dir, version, &source, &probe_dir, output)
+    run_java_uncached(&dir, version, &source, &probe_dir, output, properties)
 }
 
 /// Writes the bundler jar's `META-INF/libraries` entries under `dest` (the data generator
@@ -263,6 +268,7 @@ fn run_java_uncached(
     source: &Path,
     probe_dir: &Path,
     output: &str,
+    properties: &[String],
 ) -> Result<PathBuf> {
     let raw = probe_dir.join(output);
     let inner = crate::extract::extract_inner_jar(dir, version)?;
@@ -308,6 +314,10 @@ fn run_java_uncached(
         docker
             .arg("--user")
             .arg(format!("{}:{}", uid.trim(), gid.trim()));
+    }
+    let mut docker = docker;
+    for property in properties {
+        docker.arg(format!("-D{property}"));
     }
     util::run(
         docker

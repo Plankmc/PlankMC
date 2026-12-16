@@ -194,10 +194,19 @@ public final class DecorationGolden {
         return ChunkPyramid.GENERATION_PYRAMID.getStepTo(status);
     }
 
+    void noiseBiomes(int x, int z) {
+        ProtoChunk chunk = holder(x, z).chunk;
+        if (chunk.getPersistedStatus().isOrAfter(ChunkStatus.NOISE_BIOMES)) return;
+        ChunkStatusTasks.generateNoiseBiomes(context, step(ChunkStatus.NOISE_BIOMES), cache(x, z), chunk).join();
+        chunk.setPersistedStatus(ChunkStatus.NOISE_BIOMES);
+    }
+
     void biomes(int x, int z) {
         ProtoChunk chunk = holder(x, z).chunk;
         if (chunk.getPersistedStatus().isOrAfter(ChunkStatus.BIOMES)) return;
-        ChunkStatusTasks.generateBiomes(context, step(ChunkStatus.BIOMES), cache(x, z), chunk).join();
+        // 26.4 splits the noise biomes (4x4x4) from the block-resolution upscale.
+        for (int dz = -1; dz <= 1; dz++) for (int dx = -1; dx <= 1; dx++) noiseBiomes(x + dx, z + dz);
+        ChunkStatusTasks.upscaleBiomes(context, step(ChunkStatus.BIOMES), cache(x, z), chunk).join();
         chunk.setPersistedStatus(ChunkStatus.BIOMES);
     }
 
@@ -321,7 +330,7 @@ public final class DecorationGolden {
             for (int dx = -startRadius; dx <= startRadius; dx++) {
                 ProtoChunk chunk = holder(cx + dx, cz + dz).chunk;
                 generator.createStructures(level.registryAccess(), state, manager, chunk,
-                    context.structureManager(), level.dimension());
+                    context.structureManager(), level.dimension()).join();
             }
         }
         for (int dz = -refRadius; dz <= refRadius; dz++) {
@@ -493,47 +502,7 @@ public final class DecorationGolden {
             }
             golden.holders.clear();
         }
-        String carveTrace = System.getProperty("carve_trace", "");
-        if (!carveTrace.isEmpty()) {
-            String[] parts = carveTrace.split(",");
-            int cx = Integer.parseInt(parts[0]);
-            int cz = Integer.parseInt(parts[1]);
-            int y0 = Integer.parseInt(parts[2]);
-            int y1 = Integer.parseInt(parts[3]);
-            var ctx = new net.minecraft.world.level.levelgen.WorldGenerationContext(golden.generator, golden.level);
-            int minY = ctx.getMinGenY() + 1;
-            int maxY = ctx.getMinGenY() + ctx.getGenDepth() - 1 - 7;
-            var carverLookup = golden.level.registryAccess().lookupOrThrow(net.minecraft.core.registries.Registries.CARVER);
-            String[] names = {"cave", "cave_extra_underground", "canyon"};
-            var random = new net.minecraft.world.level.levelgen.WorldgenRandom(new net.minecraft.world.level.levelgen.LegacyRandomSource(0L));
-            java.util.BitSet seen = new java.util.BitSet();
-            ChunkPos target = new ChunkPos(cx, cz);
-            for (int dx = -8; dx <= 8; dx++) {
-                for (int dz = -8; dz <= 8; dz++) {
-                    ChunkPos source = new ChunkPos(cx + dx, cz + dz);
-                    for (int index = 0; index < names.length; index++) {
-                        var carver = carverLookup.getOrThrow(net.minecraft.resources.ResourceKey.create(
-                            net.minecraft.core.registries.Registries.CARVER,
-                            net.minecraft.resources.Identifier.withDefaultNamespace(names[index]))).value();
-                        random.setLargeFeatureSeed(golden.level.getSeed() + index, source.x(), source.z());
-                        if (carver.isStartChunk(random)) {
-                            final int fi = index;
-                            carver.carve(ctx, random, target, source, new net.minecraft.world.level.chunk.CarverOutput() {
-                                public void carve(int x, int y, int z) {
-                                    if (y < y0 || y > y1) return;
-                                    int key = ((x * 16 + z) * 512) + (y + 64);
-                                    if (seen.get(key)) return;
-                                    seen.set(key);
-                                    out.println("CV " + fi + " " + source.x() + " " + source.z() + " " + (cx * 16 + x) + " " + y + " " + (cz * 16 + z));
-                                }
-                                public int minY() { return minY; }
-                                public int maxY() { return maxY; }
-                            });
-                        }
-                    }
-                }
-            }
-        }
+
         String terrainPost = System.getProperty("terrain_post", "");
         if (!terrainPost.isEmpty()) {
             String[] parts = terrainPost.split(",");
