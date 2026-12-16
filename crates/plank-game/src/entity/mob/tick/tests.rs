@@ -417,3 +417,34 @@ fn gates_mobs_refuse_the_effects_they_are_immune_to() {
     }
     assert!(wrong.is_empty(), "{wrong:#?}");
 }
+
+/// Gates audit: the frozen slowdown needs a block under the mob in 26.3 only; 26.4 applies it
+/// in the air too (`LivingEntity.updateFrozenEffectMovementSpeedPenalty`).
+#[test]
+fn gates_a_frozen_mob_in_the_air_is_slowed_in_26_4() {
+    use plank_data::{GameVersion, game_data};
+
+    let slowed = [GameVersion::V26_3, GameVersion::V26_4].map(|version| {
+        game_data::with_version(version, || {
+            let mut world = MemoryWorld::new();
+            let id = add(&mut world, "cow", Vec3::new(0.5, 80.0, 0.5), |_| {});
+            let speed = |world: &MemoryWorld| {
+                mob(world, id)
+                    .living
+                    .attributes
+                    .value("minecraft:movement_speed")
+            };
+            let before = speed(&world);
+            world
+                .context()
+                .entities
+                .get_mut(id)
+                .unwrap()
+                .base
+                .ticks_frozen = 100;
+            freezing(&mut world, id);
+            speed(&world) < before
+        })
+    });
+    assert_eq!(slowed, [false, true], "slowed in the air (26.3, 26.4)");
+}

@@ -1158,7 +1158,10 @@ fn frost(world: &mut dyn BlockWorld, id: i32) {
     let attributes = &mut mob.living.attributes;
     attributes.touch(MOVEMENT_SPEED);
     attributes.remove_modifier(MOVEMENT_SPEED, POWDER_SNOW_SLOW);
-    if !on_air && frozen > 0 {
+    // 26.4 `updateFrozenEffectMovementSpeedPenalty` needs no supporting block; 26.3's
+    // `tryAddFrost` only above a non-air block.
+    let needs_support = plank_data::game_data::current() == plank_data::GameVersion::V26_3;
+    if (!on_air || !needs_support) && frozen > 0 {
         #[allow(clippy::cast_precision_loss, reason = "vanilla's float division")]
         let percent = frozen.min(TICKS_REQUIRED_TO_FREEZE) as f32 / TICKS_REQUIRED_TO_FREEZE as f32;
         let modifier = crate::attribute::AttributeModifier::new(
