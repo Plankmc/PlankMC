@@ -1873,4 +1873,41 @@ mod tests {
         );
         server.stop();
     }
+
+    /// Paper calls a client older than the server outdated (SPIGOT-7546); 26.4 has no Paper
+    /// build yet, so it follows vanilla's fixed protocol 754.
+    async fn older_client_kick(settings: NetSettings, key: &str) {
+        let server = TestServer::start(
+            settings,
+            TestLogin::new(false, false),
+            TestAuth::new(authenticated_profile(1_000)),
+            Arc::new(TestForwarding::default()),
+        )
+        .await;
+        let mut client = TestClient::connect(server.address).await;
+        client
+            .send(&Intention {
+                protocol_version: VarInt(GameVersion::V26_3.protocol() - 1),
+                host: BoundedString::from("localhost"),
+                port: 25565,
+                intent: Intent::Login,
+            })
+            .await;
+        client.expect_disconnect_containing(key).await;
+        server.stop();
+    }
+
+    #[tokio::test]
+    async fn an_older_client_is_outdated_on_26_3() {
+        older_client_kick(settings(TIMEOUT), "multiplayer.disconnect.outdated_client").await;
+    }
+
+    #[tokio::test]
+    async fn an_older_client_is_incompatible_on_26_4() {
+        older_client_kick(
+            settings_26_4(TIMEOUT),
+            "multiplayer.disconnect.incompatible",
+        )
+        .await;
+    }
 }
