@@ -252,23 +252,24 @@ fn move_to_possible_spawn_position(
 /// air or a liquid block, and the block below is solid (or powder snow).
 fn legacy_iron_golem_can_spawn_on(below: u16, above: u16) -> bool {
     let name = state::name(below);
-    let forbidden = matches!(
-        name,
-        "minecraft:cobweb"
-            | "minecraft:cactus"
-            | "minecraft:glass_pane"
-            | "minecraft:conduit"
-            | "minecraft:ice"
-            | "minecraft:tnt"
-            | "minecraft:glowstone"
-            | "minecraft:beacon"
-            | "minecraft:sea_lantern"
-            | "minecraft:frosted_ice"
-            | "minecraft:tinted_glass"
-            | "minecraft:glass"
-    ) || name.ends_with("_stained_glass")
-        || name.ends_with("_stained_glass_pane")
-        || name.ends_with("_leaves");
+    let ice = plank_data::physics::block_of_state(below)
+        .is_some_and(|b| crate::blocks::classes::is_ice_block(b.class));
+    let forbidden =
+        ice || matches!(
+            name,
+            "minecraft:cobweb"
+                | "minecraft:cactus"
+                | "minecraft:glass_pane"
+                | "minecraft:conduit"
+                | "minecraft:tnt"
+                | "minecraft:glowstone"
+                | "minecraft:beacon"
+                | "minecraft:sea_lantern"
+                | "minecraft:tinted_glass"
+                | "minecraft:glass"
+        ) || name.ends_with("_stained_glass")
+            || name.ends_with("_stained_glass_pane")
+            || name.ends_with("_leaves");
     if forbidden {
         return false;
     }
