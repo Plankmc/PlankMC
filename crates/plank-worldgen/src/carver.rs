@@ -99,7 +99,7 @@ struct HeightProvider {
 }
 
 #[derive(Debug)]
-struct CarvingMask {
+pub(crate) struct CarvingMask {
     min_y: i32,
     max_y: i32,
     height: usize,
@@ -226,14 +226,29 @@ impl CarverSet {
         noise: &ChunkNoise<'_>,
         carver_biome: Option<&dyn Fn(i32, i32, i32) -> u32>,
     ) {
-        if self.carvers.is_empty() {
+        let Some(mask) = self.carving_mask(seed, settings, chunk.pos(), carver_biome) else {
             return;
+        };
+        apply_mask(settings, surface, chunk, &mask, noise);
+    }
+
+    /// The blocks of `target` that the carvers of the 17×17 source chunks around it carve, or
+    /// `None` when the set has no carver. 26.4 reads the mask while it builds the surface
+    /// ([`SurfaceGenerator::build_terrain_26_4`]); 26.3 applies it afterwards.
+    pub(crate) fn carving_mask(
+        &self,
+        seed: i64,
+        settings: &CompiledNoiseSettings,
+        target: ChunkPos,
+        carver_biome: Option<&dyn Fn(i32, i32, i32) -> u32>,
+    ) -> Option<CarvingMask> {
+        if self.carvers.is_empty() {
+            return None;
         }
         let mut mask = CarvingMask::new(
             settings.min_y() + 1,
             settings.min_y() + settings.height() - 8,
         );
-        let target = chunk.pos();
         for dx in -8..=8 {
             for dz in -8..=8 {
                 let source = ChunkPos::new(target.x + dx, target.z + dz);
@@ -248,7 +263,7 @@ impl CarverSet {
                 }
             }
         }
-        apply_mask(settings, surface, chunk, &mask, noise);
+        Some(mask)
     }
 }
 
@@ -594,6 +609,11 @@ impl CarvingMask {
             let index = usize::try_from(y - self.min_y).unwrap_or(0) + (z + (x << 4)) * self.height;
             self.bits[index] = true;
         }
+    }
+
+    /// Whether the block is carved; `false` outside the mask's height range.
+    pub(crate) fn is_carved(&self, x: usize, y: i32, z: usize) -> bool {
+        y >= self.min_y && y <= self.max_y && self.get(x, y, z)
     }
 
     fn get(&self, x: usize, y: i32, z: usize) -> bool {

@@ -35,6 +35,7 @@ use std::ops::Deref;
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 
 use plank_data::dimension::DimensionType;
+use plank_data::{GameVersion, game_data};
 use plank_ports::{ChunkGenerator, GenerationFacts, PlaceLevel, PlaceOutcome, RegionRandomSeed};
 use plank_types::{BlockPos, ChunkPos, Identifier};
 use plank_world::{Chunk, HeightmapKind};
@@ -898,16 +899,23 @@ impl NoiseChunkGenerator {
             let noise = ChunkNoise::new(self.settings, volume, context);
             let mut chunk = self.noise.fill(&noise, pos, dimension);
             self.biomes.fill_chunk(self.settings.router(), &mut chunk);
-            surface.apply_with(&mut chunk, &noise);
             let carver_biome = |x: i32, y: i32, z: i32| self.noise_biome(x, y, z);
-            self.carvers.carve_in_biomes(
-                self.seed,
-                self.settings,
-                &surface,
-                &mut chunk,
-                &noise,
-                Some(&carver_biome),
-            );
+            if game_data::current() == GameVersion::V26_4 {
+                let mask =
+                    self.carvers
+                        .carving_mask(self.seed, self.settings, pos, Some(&carver_biome));
+                surface.build_terrain_26_4(&mut chunk, &noise, mask.as_ref());
+            } else {
+                surface.apply_with(&mut chunk, &noise);
+                self.carvers.carve_in_biomes(
+                    self.seed,
+                    self.settings,
+                    &surface,
+                    &mut chunk,
+                    &noise,
+                    Some(&carver_biome),
+                );
+            }
             chunk
         } else {
             let mut chunk = self.noise.generate_in(pos, dimension, context);
