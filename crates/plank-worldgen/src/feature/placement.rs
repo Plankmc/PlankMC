@@ -206,7 +206,15 @@ fn cuboid_positions(
             length - 1,
         )
     } else {
-        (0..=height, 0..=width, 0..=length, height, width, length)
+        // 0..=size as an exclusive range.
+        (
+            0..height + 1,
+            0..width + 1,
+            0..length + 1,
+            height,
+            width,
+            length,
+        )
     };
     let mut output = Vec::new();
     for x in width_range {
