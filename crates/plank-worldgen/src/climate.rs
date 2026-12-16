@@ -84,8 +84,14 @@ impl Parameter {
         self.max
     }
 
-    const fn min(self) -> i64 {
+    /// Quantized lower endpoint.
+    pub const fn min(self) -> i64 {
         self.min
+    }
+
+    /// Both quantized endpoints, `(min, max)`.
+    pub const fn bounds(self) -> (i64, i64) {
+        (self.min, self.max)
     }
 
     const fn span_with(self, other: Self) -> Self {
@@ -111,6 +117,11 @@ pub struct TargetPoint {
 }
 
 impl TargetPoint {
+    /// A target already in quantized climate units (a golden read back).
+    pub const fn from_quantized(values: [i64; 6]) -> Self {
+        Self { values }
+    }
+
     /// Quantizes temperature, humidity, continentalness, erosion, depth and weirdness.
     pub fn from_floats(
         temperature: f32,
@@ -190,6 +201,16 @@ impl ParameterPoint {
             .map(|distance| distance * distance)
             .sum::<i64>();
         axes + self.offset * self.offset
+    }
+
+    /// The six climate axes, in search order.
+    pub fn axes(self) -> [Parameter; 6] {
+        self.parameters
+    }
+
+    /// The point's fixed offset, quantized.
+    pub const fn offset(self) -> i64 {
+        self.offset
     }
 
     fn parameter_space(self) -> [Parameter; 7] {

@@ -300,3 +300,60 @@ fn ice_caves_is_really_generated_at_the_26_4_reference_position() {
         });
     });
 }
+
+#[test]
+fn vanilla_26_4_biome_selection_matches_the_probe() {
+    use plank_data::GameVersion;
+    use plank_data::game_data;
+
+    plank_mojang::testing::install_templates().expect("official server jar");
+    // Printed by xtask/probe/BiomeCases.java against the official 26.4 server jar.
+    let golden = include_str!("../../../tests/fixtures/26.4/worldgen/biome_cases.txt");
+    game_data::with_version(GameVersion::V26_4, || {
+        let source = MultiNoiseBiomeSource::from_preset("minecraft:overworld").unwrap();
+        let mut targets = 0;
+        for line in golden.lines() {
+            if line.starts_with('#') {
+                continue;
+            }
+            let mut parts = line.split_whitespace();
+            match parts.next() {
+                Some("count") => assert_eq!(
+                    parts.next().unwrap().parse::<usize>().unwrap(),
+                    source.parameter_count()
+                ),
+                Some("point") => {
+                    let name = parts.next().unwrap();
+                    let points: Vec<_> = source
+                        .parameters()
+                        .values()
+                        .iter()
+                        .filter(|(_, biome)| *biome == biome_id(name).unwrap())
+                        .collect();
+                    assert_eq!(points.len(), 1, "{name}");
+                    let point = points[0].0;
+                    let mut text = format!("point {name}");
+                    for axis in point.axes() {
+                        let (min, max) = axis.bounds();
+                        text.push_str(&format!(" {min} {max}"));
+                    }
+                    text.push_str(&format!(" {}", point.offset()));
+                    assert_eq!(text, line);
+                }
+                Some("target") => {
+                    let values: Vec<i64> = (0..6)
+                        .map(|_| parts.next().unwrap().parse().unwrap())
+                        .collect();
+                    let name = parts.next().unwrap();
+                    let target = TargetPoint::from_quantized([
+                        values[0], values[1], values[2], values[3], values[4], values[5],
+                    ]);
+                    assert_eq!(source.find(&target), biome_id(name).unwrap(), "{line}");
+                    targets += 1;
+                }
+                other => panic!("unexpected golden line {other:?}: {line}"),
+            }
+        }
+        assert!(targets >= 90, "only {targets} targets");
+    });
+}
