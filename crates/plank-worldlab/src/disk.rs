@@ -220,11 +220,7 @@ fn normalize_section(section: &Compound, y: i32) -> Result<NormalizedSection> {
         Some(Tag::Compound(c)) => block_container(c).context("block_states")?,
         Some(other) => bail!("block_states is a {:?}", other.tag_type()),
     };
-    let biomes = match section.get("biomes") {
-        None => Paletted::single(DEFAULT_BIOME),
-        Some(Tag::Compound(c)) => biome_container(c).context("biomes")?,
-        Some(other) => bail!("biomes is a {:?}", other.tag_type()),
-    };
+    let biomes = section_biomes(section)?;
     Ok(NormalizedSection {
         y,
         blocks,
@@ -300,7 +296,7 @@ fn block_container(container: &Compound) -> Result<(Paletted, u16, u16)> {
     Ok((blocks, u16::try_from(non_air)?, u16::try_from(fluids)?))
 }
 
-fn biome_container(container: &Compound) -> Result<Paletted> {
+fn biome_container(container: &Compound, entries: usize) -> Result<Paletted> {
     let palette = palette_list(container)?;
     let names: Vec<String> = palette
         .iter()
@@ -314,8 +310,56 @@ fn biome_container(container: &Compound) -> Result<Paletted> {
         return Ok(Paletted::single(names[0].clone()));
     }
     let bits = ceil_log2(u32::try_from(n)?);
-    let indices = container_indices(container, n, bits, SECTION_BIOMES)?;
+    let indices = container_indices(container, n, bits, entries)?;
     Paletted::from_palette_indices(&names, &indices).context("palette index out of range")
+}
+
+/// The 4x4x4 biome cells of a section: 26.4 keeps them in `noise_biomes`, and its `biomes`
+/// container is per block (16x16x16), sampled down here when a chunk has no `noise_biomes`.
+fn section_biomes(section: &Compound) -> Result<Paletted> {
+    match section.get("noise_biomes") {
+        Some(Tag::Compound(container)) => {
+            biome_container(container, SECTION_BIOMES).context("noise_biomes")
+        }
+        Some(other) => bail!("noise_biomes is a {:?}", other.tag_type()),
+        None => match section.get("biomes") {
+            None => Ok(Paletted::single(DEFAULT_BIOME)),
+            Some(Tag::Compound(container)) => match biome_container(container, SECTION_BIOMES) {
+                Ok(cells) => Ok(cells),
+                Err(_) => downsample_biomes(container),
+            },
+            Some(other) => bail!("biomes is a {:?}", other.tag_type()),
+        },
+    }
+}
+
+/// Reads a 26.4 per-block biome container (4096 entries) and keeps one value per 4x4x4 cell.
+fn downsample_biomes(container: &Compound) -> Result<Paletted> {
+    const BLOCKS: usize = 4096;
+    let palette = palette_list(container)?;
+    let names: Vec<String> = palette
+        .iter()
+        .map(|entry| match unwrap_element(entry) {
+            Tag::String(name) => full_identifier(name),
+            other => format!("?{}", canonical_nbt(other)),
+        })
+        .collect();
+    let n = names.len();
+    if n == 1 {
+        return Ok(Paletted::single(names[0].clone()));
+    }
+    let bits = ceil_log2(u32::try_from(n)?);
+    let indices = container_indices(container, n, bits, BLOCKS)?;
+    let mut cells = Vec::with_capacity(SECTION_BIOMES);
+    for cy in 0..4 {
+        for cz in 0..4 {
+            for cx in 0..4 {
+                let index = ((cy * 4) << 4 | (cz * 4)) << 4 | (cx * 4);
+                cells.push(indices[index]);
+            }
+        }
+    }
+    Paletted::from_palette_indices(&names, &cells).context("palette index out of range")
 }
 
 /// The canonical name and state id of a block-state palette entry.
