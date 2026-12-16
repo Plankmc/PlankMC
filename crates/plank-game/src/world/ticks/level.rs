@@ -351,7 +351,7 @@ mod tests {
     use crate::world::memory::MemoryWorld;
     use crate::world::memory::script::{Call, Scripted};
     use crate::world::ticks::{
-        TickPriority, has_scheduled_tick, schedule_tick, will_tick_this_tick,
+        TickPriority, has_scheduled_tick, schedule_tick, schedule_tick_inner, will_tick_this_tick,
     };
 
     fn state(name: &str) -> u16 {
@@ -614,6 +614,31 @@ mod tests {
             stone,
             1,
             TickPriority::Normal
+        ));
+    }
+
+    #[test]
+    fn a_flowing_water_tick_on_a_source_does_not_run() {
+        let (mut world, scripted) = silent();
+        let w = at(0, 0);
+        world.put(w, state("water"));
+        // A tick that says it is for flowing water, on a water source: consumed, not run.
+        assert!(schedule_tick_inner(
+            &mut world,
+            TickKind::Fluid,
+            w,
+            fluids::WATER,
+            1,
+            TickPriority::Normal,
+            true,
+        ));
+        world.step(1);
+        assert!(ran(scripted.take()).is_empty());
+        assert!(!has_scheduled_tick(
+            &world,
+            TickKind::Fluid,
+            w,
+            fluids::WATER
         ));
     }
 

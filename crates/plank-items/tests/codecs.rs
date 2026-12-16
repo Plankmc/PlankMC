@@ -51,6 +51,9 @@ fn defaults_decode_and_round_trip_json() {
             let registry =
                 plank_data::registry::static_registry_for(version, "minecraft:item").unwrap();
             assert_eq!(raw.len(), registry.len(), "{version}");
+            if version == plank_data::GameVersion::V26_3 {
+                assert_eq!(raw.len(), 1658, "the 26.3 item defaults");
+            }
             let mut checked = 0;
             for (name, components) in &raw {
                 let id = item(name);
@@ -65,16 +68,22 @@ fn defaults_decode_and_round_trip_json() {
                     let encoded = encoded.unwrap_or_else(|e| {
                         panic!("{version} {name} {key}: encoding: {e}");
                     });
-                    // Default-valued fields may be omitted on encode, so compare the decoded
-                    // value of the encoded JSON: it must be the same component value.
-                    let round_tripped = ComponentValue::decode(ty, &JsonOps, &encoded)
-                        .unwrap_or_else(|e| {
-                            panic!("{version} {name} {key}: decoding {encoded}: {e}");
-                        });
-                    assert_eq!(
-                        &round_tripped, value,
-                        "{version} {name} {key}: {encoded} (from {json})"
-                    );
+                    if version == plank_data::GameVersion::V26_3 {
+                        // 26.3: the re-encoded defaults are the file's JSON exactly.
+                        assert_eq!(Some(&encoded), Some(json), "{version} {name} {key}");
+                    } else {
+                        // Default-valued fields may be omitted on encode, so compare the
+                        // decoded value of the encoded JSON: it must be the same component
+                        // value.
+                        let round_tripped = ComponentValue::decode(ty, &JsonOps, &encoded)
+                            .unwrap_or_else(|e| {
+                                panic!("{version} {name} {key}: decoding {encoded}: {e}");
+                            });
+                        assert_eq!(
+                            &round_tripped, value,
+                            "{version} {name} {key}: {encoded} (from {json})"
+                        );
+                    }
                     // Only the types of wave W2-E may be kept raw.
                     assert_eq!(
                         matches!(value, ComponentValue::Raw(_)),
