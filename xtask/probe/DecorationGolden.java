@@ -444,27 +444,7 @@ public final class DecorationGolden {
         out.flush();
     }
 
-    int[] locate(String biome, int y) {
-        int quartY = Math.floorDiv(y, 4);
-        for (int radius = 0; radius <= 250; radius++) {
-            for (int x = -radius; x <= radius; x++) {
-                for (int z = -radius; z <= radius; z++) {
-                    if (Math.max(Math.abs(x), Math.abs(z)) != radius) continue;
-                    boolean all = true;
-                    for (int dz = -1; dz <= 1 && all; dz++) {
-                        for (int dx = -1; dx <= 1 && all; dx++) {
-                            String name = level.getUncachedNoiseBiome(
-                                Math.floorDiv((x + dx) * 16 + 8, 4), quartY, Math.floorDiv((z + dz) * 16 + 8, 4)
-                            ).unwrapKey().orElseThrow().identifier().toString();
-                            all = name.equals(biome);
-                        }
-                    }
-                    if (all) return new int[] {x, z};
-                }
-            }
-        }
-        return null;
-    }
+
 
     public static void main(String[] args) throws Exception {
         net.minecraft.server.Main.main(new String[] {"--nogui"});
@@ -522,16 +502,8 @@ public final class DecorationGolden {
         int index = 0;
         for (String arg : args) {
             int[] pos;
-            if (arg.startsWith("biome:")) {
-                String[] parts = arg.split(":");
-                String biome = parts[1] + ":" + parts[2];
-                pos = golden.locate(biome, Integer.parseInt(parts[3]));
-                out.println("L " + index + " " + biome + " " + (pos == null ? "none" : pos[0] + " " + pos[1]));
-                if (pos == null) { index++; continue; }
-            } else {
-                String[] parts = arg.split(",");
-                pos = new int[] {Integer.parseInt(parts[0]), Integer.parseInt(parts[1])};
-            }
+            String[] parts = arg.split(",");
+            pos = new int[] {Integer.parseInt(parts[0]), Integer.parseInt(parts[1])};
             try {
                 golden.runCase(index, pos[0], pos[1]);
             } catch (Throwable error) {
