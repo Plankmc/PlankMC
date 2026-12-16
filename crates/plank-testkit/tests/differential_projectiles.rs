@@ -3401,3 +3401,203 @@ fn projectiles_fireworks_players() {
         fireworks_players,
     );
 }
+
+// =============================================================================================
+// Potions on mobs: splash, lingering and water bottles reach every living entity
+// =============================================================================================
+//
+// Mobs are summoned without AI at night (a zombie burns in daylight), eight blocks apart so no
+// potion reaches the next mob, and a potion is thrown at each. The effects, health, fire and air
+// of every mob are compared from the saved entities, and `check:` rows hold that each potion was
+// really thrown and gone, and what each mob took.
+
+/// One mob and the potion thrown at it.
+struct MobCase {
+    tag: &'static str,
+    mob: &'static str,
+    /// Extra SNBT of the mob (`,Key:value`).
+    nbt: &'static str,
+    /// `splash_potion` or `lingering_potion`.
+    thrown: &'static str,
+    potion: &'static str,
+    /// The effect (`minecraft:` id) the mob must have afterwards on both servers, if any, and
+    /// whether it must be there.
+    effect: Option<(&'static str, bool)>,
+}
+
+const MOB_KEYS: &[&str] = &["active_effects", "Health", "Fire", "Air"];
+
+#[allow(clippy::cast_precision_loss, reason = "small slot numbers")]
+async fn mob_potions_script(server: &TickServer, cases: &[MobCase], ticks: u32) -> Result<Report> {
+    let mut s = start(
+        server,
+        &[("Alpha", "creative", "0.5 -60 0.5 0 0")],
+        EntityRender::PROJECTILES,
+    )
+    .await?;
+    build(&mut s, &["time set midnight".to_owned()]).await?;
+    let slot = |i: usize| -24.5 + 8.0 * i as f64;
+    for (i, case) in cases.iter().enumerate() {
+        let nbt = format!(",NoAI:1b,Silent:1b,PersistenceRequired:1b{}", case.nbt);
+        summon(&mut s, case.tag, case.mob, [slot(i), -60.0, 8.5], &nbt).await?;
+    }
+    s.wait(Duration::from_millis(500)).await?;
+    let mut thrown = Vec::new();
+    for (i, case) in cases.iter().enumerate() {
+        let tag = format!("{}_potion", case.tag);
+        let seen = summon(
+            &mut s,
+            &tag,
+            case.thrown,
+            [slot(i), -58.5, 8.5],
+            &format!(
+                "{},Item:{}",
+                motion([0.0, -0.5, 0.0]),
+                stack(case.thrown, 1, &potion(case.potion))
+            ),
+        )
+        .await?;
+        thrown.push((tag, seen != "unseen"));
+    }
+    s.steps("throw", ticks).await?;
+    let chunks = chunks_between(p(-32, -60, -16), p(31, -60, 31));
+    let entities = s.saved_entity_list(&chunks).await?;
+    for (case, (potion_tag, seen)) in cases.iter().zip(&thrown) {
+        let mob = entities.iter().find(|e| tag_of(e) == case.tag);
+        let text = mob.map_or_else(|| "-".to_owned(), |e| entity_text(e, MOB_KEYS));
+        s.put(
+            format!("mob {} after {}", case.tag, case.potion),
+            text.clone(),
+        );
+        s.put(
+            format!("{CHECK}{} was thrown", case.potion_label(potion_tag)),
+            seen.to_string(),
+        );
+        if case.thrown == "splash_potion" {
+            let gone = !entities.iter().any(|e| tag_of(e) == *potion_tag);
+            s.put(
+                format!("{CHECK}{} landed", case.potion_label(potion_tag)),
+                gone.to_string(),
+            );
+        }
+        if let Some((effect, present)) = case.effect {
+            s.put(
+                format!(
+                    "{CHECK}{} {} {effect}",
+                    case.tag,
+                    if present { "has" } else { "lacks" }
+                ),
+                (text.contains(effect) == present).to_string(),
+            );
+        }
+    }
+    finish(s, &|_: &str| None).await
+}
+
+impl MobCase {
+    fn potion_label(&self, tag: &str) -> String {
+        format!("{} {} ({tag})", self.thrown, self.potion)
+    }
+}
+
+fn mob_potions(server: &TickServer) -> Pin<Box<dyn Future<Output = Result<Report>> + '_>> {
+    Box::pin(async move {
+        let cases = [
+            MobCase {
+                tag: "cow_poison",
+                mob: "cow",
+                nbt: "",
+                thrown: "splash_potion",
+                potion: "poison",
+                effect: Some(("minecraft:poison", true)),
+            },
+            MobCase {
+                tag: "cow_regen",
+                mob: "cow",
+                nbt: "",
+                thrown: "splash_potion",
+                potion: "regeneration",
+                effect: Some(("minecraft:regeneration", true)),
+            },
+            MobCase {
+                tag: "zombie_healing",
+                mob: "zombie",
+                nbt: ",Health:20f",
+                thrown: "splash_potion",
+                potion: "healing",
+                effect: None,
+            },
+            MobCase {
+                tag: "cow_cloud",
+                mob: "cow",
+                nbt: "",
+                thrown: "lingering_potion",
+                potion: "poison",
+                effect: Some(("minecraft:poison", true)),
+            },
+        ];
+        mob_potions_script(server, &cases, 60).await
+    })
+}
+
+/// Splash and lingering poison and regeneration on a cow, harming on a zombie.
+#[test]
+#[ignore = "differential: needs Docker (throwaway Paper)"]
+fn projectiles_potions_on_mobs() {
+    differential(
+        "projectiles_potions_on_mobs",
+        &TickSetup::default(),
+        mob_potions,
+    );
+}
+
+fn water_bottles(server: &TickServer) -> Pin<Box<dyn Future<Output = Result<Report>> + '_>> {
+    Box::pin(async move {
+        let cases = [
+            MobCase {
+                tag: "burning_pig",
+                mob: "pig",
+                nbt: ",Fire:400s",
+                thrown: "splash_potion",
+                potion: "water",
+                effect: None,
+            },
+            MobCase {
+                tag: "enderman",
+                mob: "enderman",
+                nbt: "",
+                thrown: "splash_potion",
+                potion: "water",
+                effect: None,
+            },
+            MobCase {
+                tag: "blaze",
+                mob: "blaze",
+                nbt: "",
+                thrown: "splash_potion",
+                potion: "water",
+                effect: None,
+            },
+            MobCase {
+                tag: "axolotl",
+                mob: "axolotl",
+                nbt: ",Air:100",
+                thrown: "splash_potion",
+                potion: "water",
+                effect: None,
+            },
+        ];
+        mob_potions_script(server, &cases, 12).await
+    })
+}
+
+/// A water bottle on a burning pig, an enderman, a blaze and a dry axolotl.
+#[test]
+#[ignore = "differential: needs Docker (throwaway Paper)"]
+fn projectiles_water_on_mobs() {
+    differential(
+        "projectiles_water_on_mobs",
+        &TickSetup::default(),
+        water_bottles,
+    );
+}
