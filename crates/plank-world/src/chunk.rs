@@ -199,6 +199,31 @@ impl Section {
         u16::try_from(raw).unwrap_or_default()
     }
 
+    /// Fills `out` (bottom first) with the flags ([`block_flags`]) of the 16 blocks of column
+    /// `(x, z)`: the surface and heightmap passes walk whole columns and only ask for flags,
+    /// so they read a section once instead of resolving one block at a time.
+    pub fn column_flags(&self, x: usize, z: usize, out: &mut [u8; 16]) {
+        let kind = ContainerKind::BlockStates;
+        match self.blocks.palette() {
+            Palette::Single(value) => out.fill(flags_of(*value)),
+            Palette::Indirect(ids) => {
+                let mut index = kind.index(x, 0, z);
+                for flags in out.iter_mut() {
+                    let raw = self.blocks.storage().get(index);
+                    *flags = ids.get(raw as usize).map_or(0, |&id| flags_of(id));
+                    index += 256;
+                }
+            }
+            Palette::Global => {
+                let mut index = kind.index(x, 0, z);
+                for flags in out.iter_mut() {
+                    *flags = flags_of(self.blocks.storage().get(index));
+                    index += 256;
+                }
+            }
+        }
+    }
+
     /// Sets the block state at local coordinates. Returns the previous state.
     ///
     /// The counts and the random-tick list follow the write.
@@ -1241,6 +1266,34 @@ mod tests {
     }
 
     proptest! {
+        /// The column read the surface and heightmap passes use answers exactly the flags of
+        /// the block-by-block read, over containers that grew through every palette type.
+        #[test]
+        fn column_flags_equal_block_flags(
+            start in 0usize..TICK_STATES.len(),
+            writes in proptest::collection::vec((0u16..4096, 0u16..80), 0..600),
+            x in 0usize..16,
+            z in 0usize..16,
+        ) {
+            let mut states: Vec<u16> =
+                TICK_STATES.iter().map(|(n, p, _)| state_with(n, p)).collect();
+            states.extend(blocks::BLOCKS.iter().step_by(23).take(60).map(|b| b.first_state));
+            let mut section = Section::filled(states[start], 0);
+            for (index, s) in writes {
+                let (bx, by, bz) = coords(index);
+                section.set_block(bx, by, bz, states[usize::from(s) % states.len()]);
+            }
+            let mut flags = [0u8; 16];
+            section.column_flags(x, z, &mut flags);
+            for (y, &flag) in flags.iter().enumerate() {
+                prop_assert_eq!(
+                    flag,
+                    block_flags(section.block(x, y, z)),
+                    "{} {} {}", x, y, z
+                );
+            }
+        }
+
         /// Random write sequences against the per-block path, over containers that grow
         /// through linear, hash-map and global palettes.
         #[test]
