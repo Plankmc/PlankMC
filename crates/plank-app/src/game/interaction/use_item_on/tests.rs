@@ -410,6 +410,12 @@ fn build_limit_sends_two_overlays() {
         i32::from(plank_data::blocks::default_state("minecraft:void_air").unwrap()),
         "void air above the world"
     );
+    // 26.3's literal state id.
+    assert_eq!(
+        plank_data::translation::BLOCK_STATES.to_26_3(u32::try_from(updates[1].state.0).unwrap()),
+        Some(18_649),
+        "void air above the world in 26.3"
+    );
     clear(&recorder);
     state.tick(Instant::now());
     assert_eq!(block_ids(&recorder), [ids::BLOCK_CHANGED_ACK]);
@@ -468,6 +474,12 @@ fn a_bottom_face_click_at_the_bottom_limit_sends_too_low_before_the_resyncs() {
         updates[1].state.0,
         i32::from(plank_data::blocks::default_state("minecraft:void_air").unwrap()),
         "void air below the world"
+    );
+    // 26.3's literal state id.
+    assert_eq!(
+        plank_data::translation::BLOCK_STATES.to_26_3(u32::try_from(updates[1].state.0).unwrap()),
+        Some(18_649),
+        "void air below the world in 26.3"
     );
 }
 

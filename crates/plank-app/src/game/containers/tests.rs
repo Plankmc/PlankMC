@@ -576,6 +576,13 @@ fn shulker_box_keeps_its_contents_and_refuses_shulker_boxes() {
         .unwrap()
         .id_of("minecraft:shulker_box")
         .unwrap();
+    // 26.3's menu ids, from the 26.3 registry.
+    assert_eq!(
+        plank_data::registry::static_registry_for(plank_data::GameVersion::V26_3, "minecraft:menu")
+            .unwrap()
+            .id_of("minecraft:shulker_box"),
+        Some(20)
+    );
     assert_eq!(
         decode::<OpenScreen>(&sent, cb::OPEN_SCREEN)[0].menu_type,
         VarInt(i32::try_from(shulker).unwrap())
@@ -1211,6 +1218,22 @@ fn menus_open_for_furnaces_and_brewing() {
     assert_eq!(nbt.get("cooking_total_time"), Some(&Tag::Int(200)));
     game.ticks(1);
     assert!(data_updates(&game.take(ALEX)).is_empty());
+}
+
+#[test]
+fn the_26_3_menu_ids_are_unchanged() {
+    let menu_26_3 =
+        plank_data::registry::static_registry_for(plank_data::GameVersion::V26_3, "minecraft:menu")
+            .unwrap();
+    for (name, id) in [
+        ("minecraft:furnace", 14),
+        ("minecraft:smoker", 22),
+        ("minecraft:blast_furnace", 10),
+        ("minecraft:brewing_stand", 11),
+        ("minecraft:shulker_box", 20),
+    ] {
+        assert_eq!(menu_26_3.id_of(name), Some(id), "{name}");
+    }
 }
 
 #[test]

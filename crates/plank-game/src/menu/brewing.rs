@@ -408,6 +408,13 @@ mod tests {
             menu.logic.menu_type(),
             crate::menu::chest::menu_type_id("minecraft:brewing_stand")
         );
+        // 26.3's menu ids, from the 26.3 registry.
+        let menu_26_3 = plank_data::registry::static_registry_for(
+            plank_data::GameVersion::V26_3,
+            "minecraft:menu",
+        )
+        .unwrap();
+        assert_eq!(menu_26_3.id_of("minecraft:brewing_stand"), Some(11));
         assert_eq!(menu.core.slots.len(), 41);
         assert_eq!(menu.logic.data_slots(), vec![400, 19, 400, 20]);
         data.set(&[399, 19, 400, 20]);

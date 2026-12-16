@@ -1150,6 +1150,16 @@ mod tests {
             Some(ComponentType::MAX_STACK_SIZE)
         );
         assert_eq!(ComponentType::CUSHION_COLOR.raw(), 122);
+        // 26.3's literal id, from the 26.3 registry.
+        assert_eq!(
+            plank_data::registry::static_registry_for(
+                plank_data::GameVersion::V26_3,
+                "minecraft:data_component_type"
+            )
+            .unwrap()
+            .id_of("minecraft:cushion/color"),
+            Some(121)
+        );
     }
 
     #[test]

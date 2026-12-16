@@ -254,6 +254,18 @@ fn entity_type(name: &str) -> i32 {
     i32::try_from(id).unwrap()
 }
 
+/// The 26.3 network id of entity type `name`.
+fn entity_type_26_3(name: &str) -> i32 {
+    let id = plank_data::registry::static_registry_for(
+        plank_data::GameVersion::V26_3,
+        "minecraft:entity_type",
+    )
+    .unwrap()
+    .id_of(name)
+    .unwrap();
+    i32::try_from(id).unwrap()
+}
+
 fn position(pos: Vec3) -> Vec<u8> {
     [pos.x, pos.y, pos.z]
         .iter()
@@ -385,6 +397,8 @@ fn the_expected_layouts_reproduce_the_capture() {
     let uuid = Uuid::parse_str("2c529f98-76bc-3d80-aef8-9634b44aee4b").unwrap();
     let (tick, attributes) = fresh_pairing(0x10, uuid, Vec3::new(8.5, -60.0, -8.5));
     let bodies: Vec<Vec<u8>> = tick.into_iter().map(|(_, body)| body).collect();
+    // 26.3's player entity type id, the old literal `9f01` on the wire.
+    assert_eq!(entity_type_26_3("minecraft:player"), 159);
     let capture = [
         "",
         "102c529f9876bc3d80aef89634b44aee4ba1014021000000000000c04e000000000000c0210000000000000000000000",
