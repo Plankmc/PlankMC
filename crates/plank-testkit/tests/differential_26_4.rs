@@ -916,14 +916,19 @@ fn full_26_4_session_matches_paper() {
 fn reference_26_4_props() -> PaperProps {
     let jar = vanilla_26_4_jar();
     if jar.is_file() {
-        PaperProps::flat(4).with_dimensions().with_vanilla(
-            jar.parent().unwrap(),
-            jar.file_name().unwrap().to_str().unwrap(),
-        )
+        PaperProps::flat(4)
+            .with_dimensions()
+            .with("region-file-compression", "deflate")
+            .with_vanilla(
+                jar.parent().unwrap(),
+                jar.file_name().unwrap().to_str().unwrap(),
+            )
     } else {
         println!("no cached vanilla 26.4 jar; the oracle is the Paper 26.4 reference");
         ensure_paper_26_4().expect("start the Paper 26.4 reference");
-        paper_26_4_props(4).with_dimensions()
+        paper_26_4_props(4)
+            .with_dimensions()
+            .with("region-file-compression", "deflate")
     }
 }
 
@@ -1001,8 +1006,18 @@ fn describe_world(world: &Path) {
 
 /// The overworld region folder: the 26.4 dimensions layout, else the legacy root.
 fn overworld_region(world: &Path) -> PathBuf {
+    fn has_mca(dir: &Path) -> bool {
+        std::fs::read_dir(dir).is_ok_and(|entries| {
+            entries.flatten().any(|entry| {
+                entry
+                    .path()
+                    .extension()
+                    .is_some_and(|extension| extension == "mca")
+            })
+        })
+    }
     let dimension = world.join("dimensions/minecraft/overworld/region");
-    if dimension.is_dir() {
+    if has_mca(&dimension) {
         dimension
     } else {
         world.join("region")
@@ -1029,6 +1044,15 @@ fn player_files(world: &Path) -> Vec<PathBuf> {
     walk(&world.join("playerdata"), &mut out);
     out.sort();
     out
+}
+
+/// Every decodable chunk of a region folder, whatever its status.
+fn all_chunks(region_dir: &Path) -> BTreeMap<ChunkPos, Compound> {
+    world_scan::chunk_records(region_dir)
+        .unwrap()
+        .into_iter()
+        .filter_map(|(pos, record)| record.nbt().map(|nbt| (pos, nbt.clone())))
+        .collect()
 }
 
 /// Every FULL chunk of a region folder: position -> root NBT.
@@ -1214,4 +1238,76 @@ fn reference_26_4_opens_a_plank_26_4_world() {
     let plank = start_plank_26_4_on(world);
     join_plank_26_4(&plank);
     drop(plank.shutdown());
+}
+
+/// The upgrade oracle: a Paper 26.3 world upgraded by Plank is accepted by the 26.4 oracle
+/// (no error, no chunk regenerated) and keeps every chunk's block, block-entity and entity
+/// types; the fixture itself is never touched.
+#[test]
+fn a_plank_upgrade_is_accepted_by_the_26_4_oracle() {
+    // A real 26.3 world, made by the 26.3 Paper reference (the vanilla 26.3 jar is not
+    // available here either): spawn chunks, both extra dimensions, and a player.
+    let empty = TempWorld::empty().unwrap();
+    let paper_26_3 = PaperProps::flat(4)
+        .with_dimensions()
+        .with("region-file-compression", "deflate");
+    let server = ThrowawayPaper::start(empty.path(), &paper_26_3).expect("start Paper 26.3");
+    server.rcon("forceload add -2 -2").unwrap();
+    server
+        .rcon("execute in minecraft:the_nether run forceload add 0 0")
+        .unwrap();
+    server
+        .rcon("execute in minecraft:the_end run forceload add 0 0")
+        .unwrap();
+    std::thread::sleep(Duration::from_secs(3));
+    server.save_all().unwrap();
+    let saved = tempfile::tempdir().unwrap();
+    let saved_world = saved.path().join("world");
+    server.stop_and_copy_world(&saved_world).unwrap();
+    let source = TempWorld::copy_from(&saved_world).unwrap();
+    let fixture_before = world_scan::snapshot(source.path()).unwrap();
+    let copy = TempWorld::copy_from(source.path()).unwrap();
+    let report = plank_anvil::upgrade::upgrade_world(
+        copy.path(),
+        plank_data::GameVersion::V26_3,
+        plank_data::GameVersion::V26_4,
+    )
+    .expect("the 26.3 fixture upgrades");
+    println!("upgrade report: {report:?}");
+    assert!(report.chunks > 0, "chunks were upgraded");
+
+    let props = reference_26_4_props();
+    let server = ThrowawayPaper::start(copy.path(), &props).expect("start the 26.4 oracle");
+    assert_clean_vanilla_log(&server);
+    server.save_all().unwrap();
+    let out = tempfile::tempdir().unwrap();
+    let oracle = out.path().join("world");
+    server.stop_and_copy_world(&oracle).unwrap();
+
+    println!(
+        "overworld region: {}",
+        overworld_region(copy.path()).display()
+    );
+    describe_world(copy.path());
+    let before = all_chunks(&overworld_region(copy.path()));
+    let after = all_chunks(&overworld_region(&oracle));
+    println!("{} chunks before, {} after", before.len(), after.len());
+    assert!(!before.is_empty());
+    for (pos, chunk) in &before {
+        let other = after
+            .get(pos)
+            .unwrap_or_else(|| panic!("chunk {pos:?} was lost"));
+        assert_eq!(block_names(chunk), block_names(other), "blocks of {pos:?}");
+        assert_eq!(
+            block_entity_keys(chunk),
+            block_entity_keys(other),
+            "block entities of {pos:?}"
+        );
+        assert_eq!(
+            entity_keys(chunk),
+            entity_keys(other),
+            "entities of {pos:?}"
+        );
+    }
+    assert_eq!(world_scan::snapshot(source.path()).unwrap(), fixture_before);
 }
