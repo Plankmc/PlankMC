@@ -716,8 +716,9 @@ impl TestClient {
     /// Connects to `addr`.
     pub async fn connect(addr: SocketAddr) -> Result<Self> {
         // Stack components in session packets need the component length measure to decode
-        // before they can be translated to the canonical wire.
+        // before they can be translated to the canonical wire, and the translator itself.
         crate::stacks::install();
+        plank_app::install_protocol_hooks();
         let stream = tokio::time::timeout(TIMEOUT, TcpStream::connect(addr))
             .await
             .context("connect timed out")??;

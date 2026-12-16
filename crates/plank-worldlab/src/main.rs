@@ -746,6 +746,9 @@ struct MobsArgs {
     /// Lockstep: only compare `lockstep/paper.txt` and `lockstep/plank.txt` already in `--out`.
     #[arg(long, requires = "lockstep")]
     compare_only: bool,
+    /// Lockstep: compare Plank's dump with this Plank dump (another build's) instead of Paper's.
+    #[arg(long, requires = "lockstep", value_name = "DUMP")]
+    against: Option<PathBuf>,
     /// Lockstep, debugging: print the reference's draws of the level and entity randoms by caller.
     #[arg(long, requires = "lockstep")]
     count_draws: bool,
@@ -1142,6 +1145,7 @@ fn run_mobs(args: MobsArgs) -> Result<ExitCode> {
             out,
             servers: args.select.server,
             compare_only: args.compare_only,
+            against: args.against,
             count_draws: args.count_draws,
         })?;
         return Ok(if identical {

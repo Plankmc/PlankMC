@@ -117,14 +117,14 @@ pub fn transform(version: &str) -> Result<()> {
     // Entry data of every synchronized registry, for clients that do not confirm the core
     // pack (vanilla then sends every entry with its data).
     let mut registry_data: IndexMap<&str, IndexMap<String, Value>> = IndexMap::new();
-    for name in crate::SYNCED_REGISTRIES {
+    for name in crate::synced_registries(version) {
         let registry = dynamic
-            .get(*name)
+            .get(name)
             .with_context(|| format!("synchronized registry {name} missing from generated data"))?;
         let mut entries = IndexMap::new();
         for (id, path) in &registry.files {
             let mut value = read_json(path)?;
-            if *name == "minecraft:worldgen/biome"
+            if name == "minecraft:worldgen/biome"
                 && let Value::Object(map) = &mut value
             {
                 map.retain(|k, _| crate::BIOME_NETWORK_FIELDS.contains(&k.as_str()));

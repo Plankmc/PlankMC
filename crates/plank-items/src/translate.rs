@@ -321,6 +321,45 @@ mod tests {
         );
     }
 
+    /// A potion-contents component translates its potion id.
+    #[test]
+    fn potion_contents_component_is_translated() {
+        use crate::components::potion::PotionContents;
+        use crate::registry::Potions;
+
+        let (old, new) = shifted("minecraft:potion");
+        let item = ItemId::from_name("minecraft:potion").unwrap();
+        let mut patch = ComponentPatch::new();
+        patch.set(
+            ComponentType::POTION_CONTENTS,
+            ComponentValue::PotionContents(Arc::new(PotionContents {
+                potion: Some(Ref::<Potions>::from_id(new).unwrap()),
+                ..PotionContents::default()
+            })),
+        );
+        let bytes = stack_26_3(item, &patch);
+        let translated = optional_stack(&bytes, GameVersion::V26_3, GameVersion::V26_4)
+            .expect("a potion-contents stack translates");
+
+        let mut r = Reader::new(&translated);
+        assert_eq!(r.var_int().unwrap(), 1);
+        let _ = ItemId::read_wire(&mut r).unwrap();
+        let decoded = ComponentPatch::read_wire(&mut r).unwrap();
+        assert!(r.is_empty());
+        let Some(Some(ComponentValue::PotionContents(contents))) =
+            decoded.entry(ComponentType::POTION_CONTENTS)
+        else {
+            panic!("the potion contents did not survive the translation");
+        };
+        assert_eq!(contents.potion, Some(Ref::<Potions>::from_id(new).unwrap()));
+        assert_eq!(
+            IdTranslation::new(GameVersion::V26_3, GameVersion::V26_4)
+                .map("minecraft:potion", old)
+                .unwrap(),
+            new
+        );
+    }
+
     /// A component with the generic registry-reference codec (`Spec::Ref`) translates too.
     #[test]
     fn ref_component_is_translated() {

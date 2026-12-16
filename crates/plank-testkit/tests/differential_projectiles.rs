@@ -101,7 +101,7 @@ use std::pin::Pin;
 use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, bail};
-use plank_protocol::ids::play::clientbound as cb;
+use plank_protocol::ids_26_3::play::clientbound as cb;
 use plank_protocol::packets::play::{
     AddEntity, ClickType, ClientTickEnd, InteractionHand, MovePlayerPos, MovePlayerRot,
     PlayerActionKind, PlayerCommand, move_flags, player_command_action,

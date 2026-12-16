@@ -202,7 +202,11 @@ mod tests {
 
     #[test]
     fn all_synced_registries_are_present() {
-        assert_eq!(SYNCED_REGISTRIES.len(), 32);
+        assert_eq!(SYNCED_REGISTRIES.len(), 34);
         assert_eq!(SYNCED_REGISTRIES[0].name, "minecraft:worldgen/biome");
+        assert_eq!(
+            SYNCED_REGISTRIES[33].name, "minecraft:dispense_behavior",
+            "26.4 appends block_sound_set and dispense_behavior in vanilla's order"
+        );
     }
 }
