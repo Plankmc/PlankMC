@@ -409,3 +409,126 @@ fn facts_taken_before_another_player_changed_stay_the_old_ones() {
         b_before.feet
     );
 }
+/// The cheap build of the players' facts answers exactly like the stack-building path it
+/// replaces, over randomized player state: presence, connection order, position, ground,
+/// game mode, flying, effects, equipment and level. The old path is the oracle.
+#[test]
+#[allow(
+    clippy::cast_precision_loss,
+    clippy::cast_possible_truncation,
+    clippy::unwrap_used,
+    reason = "one randomized scenario; the casts only pick random test positions"
+)]
+fn player_snapshot_matches_the_stack_building_path() {
+    use crate::game::block_world::player_snapshot_full;
+    use plank_game::living::effects::{MobEffectInstance, effect_id};
+    use plank_game::scoreboard::{Scoreboard, Team, TeamRules};
+    use plank_items::{ItemId, ItemStack};
+    use plank_ports::LevelId;
+    use plank_types::{GameMode, Vec3};
+
+    let (mut state, storage, channel) = state_with(2, |_| {}, world());
+    for connection in 1..=3u64 {
+        let recorder = Recorder::default();
+        state.handle(
+            Inbound::Join(JoinRequest {
+                connection,
+                profile: GameProfile::offline(&format!("Bot{connection}")),
+                client_info: None,
+                address: None,
+                sink: Box::new(recorder),
+            }),
+            Instant::now(),
+        );
+        pump(&mut state, &storage, &channel);
+        assert!(state.players.contains_key(&connection));
+    }
+    let mut board = Scoreboard::new();
+    let mut team = Team::new("red");
+    team.players.insert("Bot2".to_owned());
+    board.add_team(team);
+    state.block_changes.context.teams = TeamRules::from_scoreboard(&board);
+    let mut next = 0x9E37_79B9_7F4A_7C15_u64;
+    let mut random = move || {
+        next ^= next << 13;
+        next ^= next >> 7;
+        next ^= next << 17;
+        next
+    };
+    let stone = ItemId::from_name("minecraft:stone").unwrap();
+    let sword = ItemId::from_name("minecraft:iron_sword").unwrap();
+    let invisibility = effect_id("minecraft:invisibility");
+    let bad_omen = effect_id("minecraft:bad_omen");
+    let trial_omen = effect_id("minecraft:trial_omen");
+    let overworld = state.world.level;
+    let mut parked: Vec<(u64, _)> = Vec::new();
+    for round in 0..128_u32 {
+        for connection in 1..=3u64 {
+            let present = state.players.contains_key(&connection);
+            if present && random() % 8 == 0 {
+                if let Some(player) = state.players.remove(&connection) {
+                    parked.push((connection, player));
+                }
+                continue;
+            }
+            if !present {
+                if let Some(index) = parked.iter().position(|(id, _)| *id == connection) {
+                    let (_, player) = parked.swap_remove(index);
+                    state.players.insert(connection, player);
+                }
+            }
+            let Some(player) = state.players.get_mut(&connection) else {
+                continue;
+            };
+            player.pos = Vec3::new(
+                (random() % 64) as f64 - 32.0,
+                (random() % 200) as f64 - 60.0,
+                (random() % 64) as f64 - 32.0,
+            );
+            player.on_ground = random() % 2 == 0;
+            player.game_mode = match round % 4 {
+                0 => GameMode::Spectator,
+                1 => GameMode::Creative,
+                _ => GameMode::Survival,
+            };
+            player.abilities.flying = random() % 2 == 0;
+            player.level = if round % 5 == 0 {
+                LevelId::NETHER
+            } else {
+                overworld
+            };
+            player.living.effects.active.clear();
+            for effect in [invisibility, bad_omen, trial_omen] {
+                if random() % 3 != 0 {
+                    player.living.effects.active.insert(
+                        effect,
+                        MobEffectInstance::new(
+                            effect,
+                            1 + (random() % 200) as i32,
+                            (random() % 3) as i32,
+                        ),
+                    );
+                }
+            }
+            let items = &mut player.inventory_mut().items;
+            items.set_stack(0, ItemStack::of(stone, 1));
+            items.set_stack(36, ItemStack::of(sword, 1));
+            items.set_stack(
+                40,
+                if random() % 2 == 0 {
+                    ItemStack::of(stone, 1)
+                } else {
+                    ItemStack::EMPTY
+                },
+            );
+        }
+        let old = player_snapshot_full(
+            &state.players,
+            &state.tracking,
+            state.world.level,
+            &state.block_changes.context.teams,
+        );
+        let new = state.player_facts();
+        assert_eq!(old, new, "round {round}");
+    }
+}
