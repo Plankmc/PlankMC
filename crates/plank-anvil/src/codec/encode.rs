@@ -5,12 +5,15 @@ use super::decode::status_key;
 use super::heightmaps::{self, HEIGHTMAPS};
 use super::light::{IS_LIGHT_ON, LIGHT_VERSION, STARLIGHT_LIGHT_VERSION};
 use super::sections::{self, SECTIONS};
-use super::{BELOW_ZERO_RETROGEN, CodecContext, FULL_STATUS, LIGHT_STATUS, OWNED_ROOT_KEYS};
+use super::{
+    BELOW_ZERO_RETROGEN, CodecContext, FULL_STATUS, LIGHT_STATUS, OWNED_ROOT_KEYS, UPGRADE_DATA,
+};
 use crate::error::EncodeError;
 use crate::gate;
 use plank_nbt::{Compound, Tag};
 use plank_world::{Chunk, LightOrigin};
 
+<<<<<<< HEAD
 /// Carried keys written right after the status, where vanilla writes them (R20 item 3).
 /// 26.4 renamed `below_zero_retrogen` to `retrogen`.
 fn early_carried_keys(version: plank_data::GameVersion) -> &'static [&'static str] {
@@ -19,6 +22,10 @@ fn early_carried_keys(version: plank_data::GameVersion) -> &'static [&'static st
         plank_data::GameVersion::V26_4 => &["blending_data", "retrogen", "UpgradeData"],
     }
 }
+=======
+/// Carried keys written right after `Status`, where vanilla writes them (R20 item 3).
+const EARLY_CARRIED_KEYS: [&str; 3] = ["blending_data", BELOW_ZERO_RETROGEN, UPGRADE_DATA];
+>>>>>>> ffedbab5
 
 /// See [`super::encode_chunk`].
 ///

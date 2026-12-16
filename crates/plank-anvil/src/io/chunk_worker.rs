@@ -13,8 +13,8 @@
 //! * `refused`, `not_full`, `replace_granted`: chunks whose stored data could not be read or
 //!   accepted (never overwritten this session, G7), chunks stored as protos (overwritten only
 //!   by a `ReplaceProto`, R25) and chunks a `ReplaceProto` was accepted for;
-//! * `pending_upgrade`: chunks with a pending below-zero retrogen; none of their three slots is
-//!   ever written;
+//! * `pending_upgrade`: chunks whose upgrade is not finished; none of their three slots is ever
+//!   read into the game or written;
 //! * the open regions ([`RegionCache`]) and the flush barriers.
 //!
 //! The worker also owns the chunks' other two slots, in the `entities` and `poi` region
@@ -43,8 +43,8 @@ use std::sync::mpsc::{Receiver, TryRecvError};
 use plank_nbt::Compound;
 use plank_ports::{
     ChunkKey, ChunkLoadResult, ChunkSave, EntityLoadResult, EntitySave, IoCompletion,
-    PoiInvalidation, PoiLoadResult, PoiRecordSave, PoiSave, PoiSectionSave, SaveIntent,
-    StorageError, StorageErrorKind,
+    PendingUpgrade, PoiInvalidation, PoiLoadResult, PoiRecordSave, PoiSave, PoiSectionSave,
+    SaveIntent, StorageError, StorageErrorKind,
 };
 use plank_types::{BlockPos, ChunkPos};
 use plank_world::{ScheduledTicks, TickList};
@@ -161,8 +161,8 @@ pub(crate) struct ChunkWorker {
     /// Chunks whose entity slot could not be read or was refused: never written.
     refused_entities: HashSet<ChunkKey>,
     refused: HashSet<ChunkKey>,
-    /// Chunks with a pending below-zero retrogen (also in `refused` and `refused_entities`):
-    /// their POI record is never written either.
+    /// Chunks whose upgrade is not finished (also in `refused` and `refused_entities`): their
+    /// POI and entity records are not used either.
     pending_upgrade: HashSet<ChunkKey>,
     not_full: HashSet<ChunkKey>,
     replace_granted: HashSet<ChunkKey>,
@@ -683,7 +683,7 @@ impl ChunkWorker {
             ChunkLoadResult::Refused { .. } | ChunkLoadResult::Corrupt { .. } => {
                 self.refused.insert(key);
             }
-            ChunkLoadResult::PendingUpgrade => {
+            ChunkLoadResult::PendingUpgrade(_) => {
                 self.refused.insert(key);
                 self.refused_entities.insert(key);
                 self.pending_upgrade.insert(key);
@@ -877,7 +877,8 @@ impl ChunkWorker {
     ) -> Result<(), StorageError> {
         const WHAT: &str = "POI";
         let pos = key.pos;
-        if dimension_of(key.level).is_none() || self.pending_upgrade.contains(&key) {
+        // The points of a chunk that is not used are not those of the terrain shown instead.
+        if dimension_of(key.level).is_none() || self.refused.contains(&key) {
             return Ok(());
         }
         let saving = work.save.is_some();
@@ -1494,10 +1495,8 @@ fn encode_record(
         .map_err(|e| EncodeError::Invalid(format!("compression failed: {e}")))
 }
 
-/// Why a [`ChunkLoadResult::PendingUpgrade`] chunk is not used.
-const PENDING_UPGRADE: &str = "waits for an upgrade step Plank does not run (the below-zero \
-                                retrogen of a 1.17 world, the 26.4 biome step, or a 26.4 biome \
-                                container Plank cannot read yet)";
+/// Why the POI and entity records of a [`ChunkLoadResult::PendingUpgrade`] chunk are not used.
+const PENDING_UPGRADE: &str = "the upgrade of its chunk is not finished";
 
 /// Logs a load that found unusable data (the codec does not log, amendment 11).
 fn log_unusable(key: ChunkKey, path: &Path, result: &ChunkLoadResult) {
@@ -1511,14 +1510,19 @@ fn log_unusable(key: ChunkKey, path: &Path, result: &ChunkLoadResult) {
             min = gate::supported_range(DataKind::Chunk).0,
             max = gate::supported_range(DataKind::Chunk).1
         ),
-        ChunkLoadResult::PendingUpgrade => error!(
-            "Chunk [{}, {}] in {} {PENDING_UPGRADE}; the chunk, its POI data and its entities \
-             are kept on disk untouched, and generated terrain that is not saved is shown \
-             instead. Load the chunk once with the vanilla or Paper version that wrote it to \
-             finish the upgrade",
+        ChunkLoadResult::PendingUpgrade(step) => error!(
+            "Chunk [{}, {}] in {} {}, which Plank does not run; the chunk, its POI data and its \
+             entities are kept on disk untouched, and generated terrain that is not saved is \
+             shown instead. Load the chunk once with vanilla or Paper 26.3 to finish the upgrade",
             key.pos.x,
             key.pos.z,
-            path.display()
+            path.display(),
+            match step {
+                PendingUpgrade::BelowZeroRetrogen =>
+                    "waits for the below-zero retrogen of its upgrade from 1.17",
+                PendingUpgrade::UpgradeData =>
+                    "is from before 1.13 and waits for the rest of its generation (UpgradeData)",
+            }
         ),
         ChunkLoadResult::Corrupt { reason } => log_corrupt(key, path, reason),
         ChunkLoadResult::Loaded(_) | ChunkLoadResult::Missing | ChunkLoadResult::NotFull(_) => {}

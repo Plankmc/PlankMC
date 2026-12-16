@@ -232,6 +232,17 @@ impl ChunkHolder {
         }
     }
 
+    /// Whether the holder is `Ready` and its chunk is saved (not `Volatile`).
+    pub fn is_persistent(&self) -> bool {
+        matches!(
+            self.state,
+            HolderState::Ready {
+                persistence: Persistence::Persistent,
+                ..
+            }
+        )
+    }
+
     /// Whether the holder is `Ready`.
     pub fn is_ready(&self) -> bool {
         matches!(self.state, HolderState::Ready { .. })

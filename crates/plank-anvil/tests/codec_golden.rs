@@ -961,6 +961,26 @@ fn light_and_spawn_chunks_load_complete() {
     assert!(!chunk.creature_pass_pending());
 }
 
+/// Vanilla skips the creature pass of a chunk that is still upgrading from 1.17. The chunk stops
+/// upgrading when it reaches the target status, and a record vanilla cannot read does not count.
+#[test]
+fn a_light_chunk_still_upgrading_owes_no_creature_pass() {
+    let light = |record: Tag| {
+        let mut root = flat_root().with("Status", "minecraft:light");
+        root.insert("below_zero_retrogen", record);
+        loaded(decode_flat(root)).creature_pass_pending()
+    };
+    let target = |status: &str| Tag::Compound(Compound::new().with("target_status", status));
+    assert!(!light(target("minecraft:spawn")));
+    assert!(!light(target("spawn")));
+    assert!(!light(target("minecraft:full")));
+    assert!(light(target("minecraft:light")));
+    assert!(light(target("minecraft:features")));
+    assert!(light(target("minecraft:heightmaps")));
+    assert!(light(Tag::Compound(Compound::new())));
+    assert!(light(Tag::Int(7)));
+}
+
 #[test]
 fn chunks_in_the_wrong_slot_are_relocated() {
     let root = flat_root().with("xPos", 5i32).with("zPos", -9i32);

@@ -11,7 +11,7 @@ use plank_data::dimension::{DimensionType, dimension_type};
 use plank_nbt::{Compound, Tag};
 use plank_ports::testing::CollectingSink;
 use plank_ports::{ChunkGenerator, FlatSettings, IoCompletion, IoCompletionSink, WorldStorage};
-use plank_types::{ChunkPos, Difficulty, GameMode};
+use plank_types::{BlockPos, ChunkPos, Difficulty, GameMode};
 use plank_world::Chunk;
 
 use super::*;
@@ -133,6 +133,25 @@ fn run_until(
 
 #[test]
 fn a_chunk_waiting_for_its_below_zero_retrogen_survives_autosave_and_stop() {
+    survives_autosave_and_stop(upgraded_chunk);
+}
+
+/// The POI record of a corrupt chunk is readable, so its points are in the index while the
+/// generated stand-in is shown; what happens to them there must not reach the disk.
+#[test]
+fn a_corrupt_chunk_and_its_poi_record_survive_autosave_and_stop() {
+    survives_autosave_and_stop(|pos| {
+        let mut root = upgraded_chunk(pos);
+        root.remove("below_zero_retrogen");
+        root.insert("Status", "minecraft:no_such_status");
+        root
+    });
+}
+
+/// Stores the chunk `root` makes with the POI record of [`upgraded_poi`], shows it to a player
+/// who changes the terrain and its points of interest, autosaves, unloads, loads and stops,
+/// and checks that both records are unchanged.
+fn survives_autosave_and_stop(root: impl FnOnce(ChunkPos) -> Compound) {
     let pos = ChunkPos::new(0, 0);
     let temp = tempfile::tempdir().unwrap();
     let dir = temp.path().join("world");
@@ -153,7 +172,7 @@ fn a_chunk_waiting_for_its_below_zero_retrogen_survives_autosave_and_stop() {
     let opened = plank_anvil::open_world(options).unwrap();
     let region = WorldPaths::new(&dir).region_dir(LevelId::OVERWORLD);
     let poi = region.parent().unwrap().join("poi");
-    for (folder, root) in [(&region, upgraded_chunk(pos)), (&poi, upgraded_poi(pos))] {
+    for (folder, root) in [(&region, root(pos)), (&poi, upgraded_poi(pos))] {
         std::fs::create_dir_all(folder).unwrap();
         inspect::write_raw_chunk_nbt(folder, pos, RegionCompression::Zlib, &root).unwrap();
     }
@@ -191,6 +210,17 @@ fn a_chunk_waiting_for_its_below_zero_retrogen_survives_autosave_and_stop() {
         {
             chunk.mark_unsaved();
         }
+        // The stored bed goes and a new one is placed above it.
+        let state = |name| plank_data::blocks::default_state(name).unwrap();
+        let bed = plank_data::blocks::block_of_state(state("minecraft:red_bed"))
+            .unwrap()
+            .state_with(&[("part", "head")])
+            .unwrap();
+        let air = state("minecraft:air");
+        let at = |y| BlockPos::new(pos.x * 16 + 2, y, pos.z * 16);
+        chunks.poi.on_block_changed(at(-64), bed, air);
+        chunks.poi.on_block_changed(at(-63), air, bed);
+        chunks.poi.on_block_changed(at(0), air, bed);
     };
     edit(&mut chunks);
     let until = now + 50;
@@ -198,7 +228,8 @@ fn a_chunk_waiting_for_its_below_zero_retrogen_survives_autosave_and_stop() {
         now >= until
     });
 
-    // It unloads and loads again.
+    // It unloads, changed again, and loads again.
+    edit(&mut chunks);
     chunks.remove_player(1, now);
     run_until(&mut chunks, &storage, &sink, &mut now, |chunks, _| {
         chunks.loaded_count() == 0
