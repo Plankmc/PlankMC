@@ -2952,6 +2952,13 @@ Kept and dropped:
   cell regresses beyond its band in CPU, wall time or peak RSS.
 - Dropped: `e4b42d1c` (the per-write form), within noise in every cell, so it was reverted
   whatever its profile share suggested.
+- Fixed after review (`861f3ca3`): a column solid to the chunk's top block made the walk
+  read one section past its cache (the walk starts at `height`, one above the chunk when the
+  top block is solid); an offset outside the chunk now answers air without loading, and the
+  starting section is clamped. A regression test compares the cached walk with a
+  block-by-block oracle over the real surface pass on such a chunk (some columns full, some
+  not, one with air and fluid pockets); `prime` and `column_height` are bounded and were
+  checked for the same edge too.
 - Not measured: caching `column_height` across the pass. A material rule can write
   `minecraft:air` over the top block of a column (the overworld surface rule has such a
   branch), so a cached height would need invalidation to stay exact; it was left out.

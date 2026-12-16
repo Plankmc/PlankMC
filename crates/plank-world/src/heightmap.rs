@@ -299,7 +299,8 @@ mod tests {
     #[test]
     fn prime_reads_a_chunk_solid_to_its_top() {
         let stone = plank_data::blocks::default_state("minecraft:stone").unwrap();
-        let sections = vec![Arc::new(Section::filled(stone, 0)); 4];
+        let section = Arc::new(Section::filled(stone, 0));
+        let sections = vec![section; 4];
         let maps = prime(&sections, &HeightmapKind::FINAL);
         for (kind, map) in HeightmapKind::FINAL.iter().zip(maps) {
             for column in 0..256 {

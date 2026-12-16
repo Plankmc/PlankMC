@@ -359,8 +359,8 @@ thread_local! {
     static ORE_EXTENT_OFF: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
-/// Test-only: read the surface walk through [`Chunk::block`] instead of the per-column
-/// section cache, as the walk did before the cache, so a test can compare the two.
+// Test-only: read the surface walk through `Chunk::block` instead of the per-column
+// section cache, as the walk did before the cache, so a test can compare the two.
 #[cfg(test)]
 thread_local! {
     static BLOCK_WALK: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
