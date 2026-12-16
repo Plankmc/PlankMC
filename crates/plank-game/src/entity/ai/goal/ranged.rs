@@ -53,7 +53,8 @@ impl RangedAttackGoal {
     }
 
     /// `new RangedAttackGoal(mob, speed, min, max, attackRadius)`.
-    pub fn with_intervals(speed: f64, min: i32, max: i32, attack_radius: f32) -> Self {
+    #[must_use]
+    pub const fn with_intervals(speed: f64, min: i32, max: i32, attack_radius: f32) -> Self {
         Self {
             speed,
             attack_interval_min: min,
