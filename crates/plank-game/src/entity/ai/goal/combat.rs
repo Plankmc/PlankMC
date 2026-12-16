@@ -148,6 +148,7 @@ impl MeleeAttackGoal {
     }
 
     /// The goal with another attack interval (`ZombieAttackGoal`'s new constructor).
+    #[must_use]
     pub const fn with_attack_interval(mut self, attack_interval: i32) -> Self {
         self.attack_interval = attack_interval;
         self

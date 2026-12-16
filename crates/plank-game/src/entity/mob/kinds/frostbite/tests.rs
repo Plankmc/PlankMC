@@ -11,6 +11,7 @@ use crate::entity::mob::species::Species;
 use crate::entity::players::NoPlayers;
 use crate::entity::types;
 use crate::hooks::SpawnReason;
+use crate::world::BlockWorld;
 use crate::world::memory::MemoryWorld;
 
 fn ty(name: &str) -> i32 {
@@ -72,7 +73,7 @@ fn a_zombie_in_powder_snow_becomes_a_frostbite() {
         let (mut world, id) = world_with("zombie");
         world.put(BlockPos::new(8, 64, 8), s("powder_snow"));
         for _ in 0..140 {
-            with_cx(&mut world, id, |cx| super::zombie::tick_freezing(cx));
+            with_cx(&mut world, id, super::zombie::tick_freezing);
         }
         assert!(
             mob(&world, id)
@@ -83,7 +84,7 @@ fn a_zombie_in_powder_snow_becomes_a_frostbite() {
                 .converting
         );
         for _ in 0..301 {
-            with_cx(&mut world, id, |cx| super::zombie::tick_freezing(cx));
+            with_cx(&mut world, id, super::zombie::tick_freezing);
         }
         assert!(world.context_ref().entities.get(id).is_none());
         assert!(world.context_ref().entities.iter().any(|entity| matches!(
@@ -100,7 +101,7 @@ fn a_frostbite_in_powder_snow_becomes_a_zombie() {
         let (mut world, id) = world_with("frostbite");
         world.put(BlockPos::new(8, 64, 8), s("powder_snow"));
         for _ in 0..441 {
-            with_cx(&mut world, id, |cx| super::zombie::tick_freezing(cx));
+            with_cx(&mut world, id, super::zombie::tick_freezing);
         }
         assert!(world.context_ref().entities.iter().any(|entity| matches!(
             &entity.kind,
@@ -126,7 +127,7 @@ fn freeze_immune_wearables_stop_the_conversion() {
             _ => panic!("not a mob"),
         }
         for _ in 0..441 {
-            with_cx(&mut world, id, |cx| super::zombie::tick_freezing(cx));
+            with_cx(&mut world, id, super::zombie::tick_freezing);
         }
         assert!(matches!(mob(&world, id).species, Species::Zombie(_)));
     });
@@ -141,7 +142,7 @@ fn a_frostbite_with_its_eyes_in_water_becomes_a_zombie() {
             world.put(BlockPos::new(8, y, 8), s("water"));
         }
         for _ in 0..901 {
-            with_cx(&mut world, id, |cx| super::ai_step(cx));
+            with_cx(&mut world, id, super::ai_step);
         }
         assert!(world.context_ref().entities.get(id).is_none());
         assert!(world.context_ref().entities.iter().any(|entity| matches!(

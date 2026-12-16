@@ -754,8 +754,8 @@ impl Species {
     pub const fn zombie(&self) -> Option<&ZombieData> {
         match self {
             Self::Zombie(data) | Self::Husk(data) => Some(data),
-            Self::Frostbite(FrostbiteData { zombie, .. }) => Some(zombie),
-            Self::Drowned(DrownedData { zombie, .. })
+            Self::Frostbite(FrostbiteData { zombie, .. })
+            | Self::Drowned(DrownedData { zombie, .. })
             | Self::ZombieVillager(ZombieVillagerData { zombie, .. })
             | Self::ZombifiedPiglin(ZombifiedPiglinData { zombie, .. }) => Some(zombie),
             _ => None,
@@ -766,8 +766,8 @@ impl Species {
     pub const fn zombie_mut(&mut self) -> Option<&mut ZombieData> {
         match self {
             Self::Zombie(data) | Self::Husk(data) => Some(data),
-            Self::Frostbite(FrostbiteData { zombie, .. }) => Some(zombie),
-            Self::Drowned(DrownedData { zombie, .. })
+            Self::Frostbite(FrostbiteData { zombie, .. })
+            | Self::Drowned(DrownedData { zombie, .. })
             | Self::ZombieVillager(ZombieVillagerData { zombie, .. })
             | Self::ZombifiedPiglin(ZombifiedPiglinData { zombie, .. }) => Some(zombie),
             _ => None,

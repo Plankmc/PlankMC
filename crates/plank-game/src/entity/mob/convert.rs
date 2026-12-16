@@ -118,6 +118,7 @@ impl ConversionParams {
     }
 
     /// The params with a conversion sound override.
+    #[must_use]
     pub const fn with_sound(mut self, sound: Option<i32>) -> Self {
         self.sound_override = sound;
         self

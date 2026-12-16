@@ -37,6 +37,7 @@ use crate::entity::ai::goal::ranged::RangedAttackGoal;
 use crate::entity::ai::goal::target::{
     EntityClass, HurtByTargetGoal, NearestAttackableTargetGoal, TargetSelector,
 };
+use crate::entity::ai::path::types::PathType;
 use crate::entity::ai::{AiCx, MobAi};
 use crate::entity::players::PlayerChange;
 use crate::entity::{EntityKind, EntityRef};
@@ -44,7 +45,6 @@ use crate::hooks::TransformReason;
 use crate::living::damage::{DamageSource, HurtOutcome};
 use crate::living::effects::MobEffectInstance;
 use crate::util::java_random::JavaRandom;
-use crate::world::BlockWorld;
 
 /// The frostbite's own fields: the zombie fields plus the ranged-attack state.
 #[derive(Debug, Clone, PartialEq)]
@@ -161,7 +161,6 @@ pub fn register_goals(ai: &mut MobAi, type_id: i32) {
 /// malus of powder snow (0, walkable).
 pub fn constructor_draws(ai: &mut MobAi, e: &mut JavaRandom) {
     let _ = e;
-    use crate::entity::ai::path::types::PathType;
     ai.navigation.set_malus(PathType::PowderSnow, 0.0);
     ai.navigation.set_malus(PathType::OnTopOfPowderSnow, 0.0);
 }
@@ -224,7 +223,7 @@ pub fn perform_ranged_attack(cx: &mut AiCx<'_, '_>, target: EntityRef, power: f3
     let dz = target_pos.z - pos.z;
     let distance = (dx * dx + dz * dz).sqrt();
     // `Projectile.getTrajectoryCorrectionFactor`: gravity × 4 (0.03 × 4 for a throwable).
-    let correction = f64::from(crate::entity::projectile::motion::THROWABLE_GRAVITY * 4.0);
+    let correction = crate::entity::projectile::motion::THROWABLE_GRAVITY * 4.0;
     let direction = Vec3::new(dx, dy + distance * correction, dz);
     let uncertainty = match data(cx.mob.mob()) {
         Some(data) if data.ranged_attack_uncertainty >= 0.0 => data.ranged_attack_uncertainty,

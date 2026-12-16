@@ -415,8 +415,7 @@ fn finalize_inner<'r>(
             fin.ageable(group);
             fin.mob_part();
         }
-        Species::Zombie(_) => fin.zombie(group, pos, yaw),
-        Species::Frostbite(_) => fin.zombie(group, pos, yaw),
+        Species::Zombie(_) | Species::Frostbite(_) => fin.zombie(group, pos, yaw),
         Species::Husk(_) => {
             fin.zombie(group, pos, yaw);
             fin.husk(group, block, pos, yaw);
