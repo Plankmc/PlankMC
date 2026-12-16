@@ -192,12 +192,12 @@ impl ParameterPoint {
     }
 
     /// Squared interval distance over all axes plus the point's fixed offset.
-    pub fn fitness(self, target: &TargetPoint) -> i64 {
+    pub fn fitness(self, target: &TargetPoint, plus_one: bool) -> i64 {
         let axes = self
             .parameters
             .iter()
             .zip(target.values)
-            .map(|(parameter, target)| parameter.distance(target, false))
+            .map(|(parameter, target)| parameter.distance(target, plus_one))
             .map(|distance| distance * distance)
             .sum::<i64>();
         axes + self.offset * self.offset
@@ -677,11 +677,13 @@ mod tests {
         order: &[usize],
         target: &TargetPoint,
         candidate: Option<usize>,
+        plus_one: bool,
     ) -> usize {
         let mut best = candidate;
-        let mut minimum = candidate.map_or(i64::MAX, |index| values[index].0.fitness(target));
+        let mut minimum =
+            candidate.map_or(i64::MAX, |index| values[index].0.fitness(target, plus_one));
         for &index in order {
-            let fitness = values[index].0.fitness(target);
+            let fitness = values[index].0.fitness(target, plus_one);
             if minimum > fitness {
                 minimum = fitness;
                 best = Some(index);
@@ -701,12 +703,17 @@ mod tests {
         assert_eq!(order.len(), values.len());
         let mut candidate = None;
         for (step, target) in targets.iter().enumerate() {
-            let expected = exhaustive(values, &order, target, candidate);
-            let actual = tree.search(target.parameter_array(), candidate, false);
-            assert_eq!(actual, expected, "{label} step {step} hint {candidate:?}");
+            for plus_one in [false, true] {
+                let expected = exhaustive(values, &order, target, candidate, plus_one);
+                let actual = tree.search(target.parameter_array(), candidate, plus_one);
+                assert_eq!(
+                    actual, expected,
+                    "{label} step {step} hint {candidate:?} plus_one {plus_one}"
+                );
+            }
             // Every leaf must also be a valid hint, not only the previous result.
             for hint in [None, Some(order[step % order.len()])] {
-                let expected = exhaustive(values, &order, target, hint);
+                let expected = exhaustive(values, &order, target, hint, false);
                 assert_eq!(
                     tree.search(target.parameter_array(), hint, false),
                     expected,

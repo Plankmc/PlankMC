@@ -347,11 +347,14 @@ impl Crevasse {
             if !should_fill && self.would_expose_side_liquid(level, carve_pos) {
                 break;
             }
-            let placement_block = fill
+            // Above the fill level the column is air, not the provider's block: the fill
+            // block (water) would otherwise reach the surface and stop the next columns.
+            let placed = if should_fill { fill } else { None };
+            let placement_block = placed
                 .and_then(plank_data::blocks::block_index)
                 .and_then(|index| u32::try_from(index).ok());
             self.seal_external_sides(level, columns, column, carve_pos, placement_block);
-            level.set_block(carve_pos, fill.unwrap_or(air), 2);
+            level.set_block(carve_pos, placed.unwrap_or(air), 2);
             if should_fill && carve_pos.y == carve_min_y {
                 self.seal_filled_bottom(level, column, carve_pos, placement_block);
             }
@@ -407,5 +410,71 @@ impl Placer for Crevasse {
             self.carve_column(level, &columns, column, fill_level, random);
         }
         true
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::feature::level::ProtoChunk;
+    use crate::random::Random;
+    use plank_data::{GameVersion, game_data};
+    use plank_types::ChunkPos;
+    use plank_world::Chunk;
+    use rustc_hash::FxHashMap;
+
+    /// The 26.4 ice crevasse fills only at and below the fill level: air above it, water at
+    /// and below it. The old code wrote water from the surface down, which this test catches
+    /// at the first block above the fill level.
+    #[test]
+    fn ice_crevasse_fills_only_below_the_fill_level() {
+        plank_mojang::testing::install_templates().expect("official server jar");
+        game_data::with_version(GameVersion::V26_4, || {
+            let dimension = plank_data::dimension::dimension_type("minecraft:overworld").unwrap();
+            let pos = ChunkPos::new(0, 0);
+            let mut chunks = FxHashMap::default();
+            chunks.insert(pos, ProtoChunk::new(Chunk::empty(pos, dimension, 0)));
+            let fallback = |_: i32, _: i32, _: i32| 0;
+            let mut level = FeatureLevel::new(&mut chunks, pos, 1, 63, &fallback);
+            let stone = plank_data::blocks::default_state("minecraft:stone").unwrap();
+            for y in 0..=10 {
+                level.set_block(BlockPos::new(8, y, 8), stone, 2);
+            }
+
+            let source = plank_data::worldgen::feature("minecraft:ice_crevasse").unwrap();
+            let value: serde_json::Value = serde_json::from_str(source).unwrap();
+            let crevasse = Crevasse::decode(value.as_object().unwrap()).unwrap();
+
+            let column = CarveColumn {
+                surface: BlockPos::new(8, 10, 8),
+                original_surface: stone,
+                depth: 5,
+            };
+            let columns = HashMap::from([(ChunkPos::new(8, 8).pack(), column)]);
+            let mut random = Random::legacy(7);
+            crevasse.carve_column(&mut level, &columns, column, 5, &mut random);
+
+            let water = known().water_state;
+            let brittle = self::known().air;
+            let _ = brittle;
+            assert_eq!(
+                level.block(BlockPos::new(8, 10, 8)),
+                plank_data::blocks::default_state("minecraft:brittle_ice").unwrap(),
+                "surface restored"
+            );
+            for y in 6..=9 {
+                assert!(
+                    is_air(level.block(BlockPos::new(8, y, 8))),
+                    "y {y} above the fill level must be air"
+                );
+            }
+            for y in 5..=5 {
+                assert_eq!(
+                    level.block(BlockPos::new(8, y, 8)),
+                    water,
+                    "y {y} at the fill level is water"
+                );
+            }
+        });
     }
 }

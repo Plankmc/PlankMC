@@ -47,6 +47,18 @@ public final class BiomeCases {
     return biome.unwrapKey().orElseThrow().identifier().toString();
   }
 
+  static String targetLine(final Climate.ParameterList<Holder<Biome>> list, final long[] target) {
+    Climate.TargetPoint point =
+        new Climate.TargetPoint(
+            target[0], target[1], target[2], target[3], target[4], target[5]);
+    StringBuilder line = new StringBuilder("target");
+    for (long value : target) {
+      line.append(' ').append(value);
+    }
+    line.append(' ').append(name(list.findValue(point)));
+    return line.toString();
+  }
+
   public static void main(final String[] args) throws Exception {
     if (args.length != 1) {
       System.err.println("usage: BiomeCases <out.txt>");
@@ -87,8 +99,8 @@ public final class BiomeCases {
       }
       targets.add(target);
     }
-    // On and just outside every border of the underground points (depth below a surface
-    // point), the axes not being moved at their midpoint.
+    // On and just outside every border of the underground points, the axes not being moved
+    // at their midpoint.
     for (Pair<Climate.ParameterPoint, Holder<Biome>> pair : parameters.values()) {
       Climate.Parameter[] pointAxes = axes(pair.getFirst());
       if (pointAxes[4].min() < 2_000) {
@@ -108,40 +120,46 @@ public final class BiomeCases {
           targets.add(target);
         }
       }
-      if (name(pair.getSecond()).equals("minecraft:ice_caves")) {
-        // The exact centre of the ice caves point.
-        long[] centre = new long[6];
-        for (int axis = 0; axis < 6; axis++) {
-          centre[axis] = (pointAxes[axis].min() + pointAxes[axis].max()) / 2;
-        }
-        targets.add(centre);
-      }
     }
 
-    // Keep the golden small enough to come back through one log tail, spread over the set.
-    if (targets.size() > 96) {
-      List<long[]> spread = new ArrayList<>(96);
-      int stride = targets.size() / 96;
-      for (int i = 0; i < targets.size(); i += stride) {
-        spread.add(targets.get(i));
-        if (spread.size() == 96) {
-          break;
-        }
-      }
-      targets = spread;
-    }
-
+    // Every target's answer, then a subset that keeps every cave biome and stays inside a
+    // few hundred lines.
+    List<String> lines = new ArrayList<>();
     for (long[] target : targets) {
-      Climate.TargetPoint point =
-          new Climate.TargetPoint(
-              target[0], target[1], target[2], target[3], target[4], target[5]);
-      // findValue is the game's own search, previous-result cache included.
-      Holder<Biome> selected = parameters.findValue(point);
-      out.append("target");
-      for (long value : target) {
-        out.append(' ').append(value);
+      lines.add(targetLine(parameters, target));
+    }
+    List<String> required = List.of(
+        "minecraft:ice_caves", "minecraft:sulfur_caves", "minecraft:dripstone_caves",
+        "minecraft:deep_dark", "minecraft:lush_caves");
+    List<String> kept = new ArrayList<>();
+    java.util.Map<String, Integer> perBiome = new java.util.HashMap<>();
+    for (String line : lines) {
+      String biome = line.substring(line.lastIndexOf(' ') + 1);
+      if (required.contains(biome) && perBiome.getOrDefault(biome, 0) < 25) {
+        kept.add(line);
+        perBiome.merge(biome, 1, Integer::sum);
       }
-      out.append(' ').append(name(selected)).append('\n');
+    }
+    int stride = Math.max(1, lines.size() / Math.max(1, 230 - kept.size()));
+    for (int i = 0; i < lines.size() && kept.size() < 230; i += stride) {
+      if (!kept.contains(lines.get(i))) {
+        kept.add(lines.get(i));
+      }
+    }
+    // Replay the kept targets in printed order on a fresh list: the game's previous-result
+    // cache makes the answers order-dependent.
+    Climate.ParameterList<Holder<Biome>> replay =
+        new MultiNoiseBiomeSourceParameterList(
+                MultiNoiseBiomeSourceParameterList.Preset.OVERWORLD,
+                lookup.lookupOrThrow(Registries.BIOME))
+            .parameters();
+    for (String line : kept) {
+      String[] parts = line.split(" ");
+      long[] target = new long[6];
+      for (int axis = 0; axis < 6; axis++) {
+        target[axis] = Long.parseLong(parts[axis + 1]);
+      }
+      out.append(targetLine(replay, target)).append('\n');
     }
 
     Files.writeString(Path.of(args[0]), out.toString(), StandardCharsets.UTF_8);

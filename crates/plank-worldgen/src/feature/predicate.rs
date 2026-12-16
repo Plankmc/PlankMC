@@ -139,11 +139,15 @@ impl BlockPredicate {
                 max: anchor(field(object, "max_inclusive")?)?,
                 offset: offset()?,
             }),
-            "minecraft:below_heightmap" => Ok(Self::BelowHeightmap {
-                heightmap: plank_world::HeightmapKind::from_nbt_name(string(object, "heightmap")?)
-                    .unwrap_or(plank_world::HeightmapKind::MotionBlocking),
-                offset: offset()?,
-            }),
+            "minecraft:below_heightmap" => {
+                let name = string(object, "heightmap")?;
+                let heightmap = plank_world::HeightmapKind::from_nbt_name(name)
+                    .ok_or_else(|| provider_error(format!("unknown heightmap '{name}'")))?;
+                Ok(Self::BelowHeightmap {
+                    heightmap,
+                    offset: offset()?,
+                })
+            }
             "minecraft:volume_match" => Ok(Self::VolumeMatch {
                 min: offset_field(object, "min", Offset { x: 0, y: 0, z: 0 })?,
                 max: offset_field(object, "max", Offset { x: 0, y: 0, z: 0 })?,
