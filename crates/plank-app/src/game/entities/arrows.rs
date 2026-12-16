@@ -91,6 +91,7 @@ impl ServerState {
             inputs.game_time,
             inputs.obstacles,
         )
+        .with_building_entities()
         .with_viewers(inputs.viewers)
         .with_players(inputs.players);
         let owner_present = |uuid: u128| present.contains(&uuid);

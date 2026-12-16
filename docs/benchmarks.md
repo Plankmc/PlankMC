@@ -2711,6 +2711,26 @@ explain the gap between the two (SMT sharing of the four server CPUs, code layou
 per-lane hash cost under the real octave mix) before adding more lanes. The work stays on
 `wip/perf/simd`, not on this branch.
 
+### Follow-up (2026-12-16): why the kernel won alone and lost in the server
+
+Bulk cells only, three fresh VMs, one run per variant and block, process CPU per chunk,
+median [min-max] against the base build. "Not taken" is the candidate binary with only its
+two dispatch conditions patched, so the AVX2 kernel is present but never runs:
+
+| Cell | Kernel not taken / base | Kernel taken / base | A/A band |
+|---|---:|---:|---:|
+| bulk r32, 1 worker | 1.029 [1.027-1.029] | 1.010 [1.009-1.010] | 0.53 % |
+| bulk r32, 4 workers | 1.035 [1.032-1.041] | 1.007 [1.005-1.010] | 0.47 % |
+
+The build that carries the kernel makes the scalar path about 3 % slower, and running the
+kernel wins back only part of that. In that build the scalar corner loop is no longer
+inlined into its volume wrappers; how much of the loss is inlining and how much is code
+layout was not separated. The view cells were not tested this way. The volume wrappers the
+kernel can reach are 3.8-6.8 % of server CPU, not the 23-28 % of the whole
+`NoiseGenerator::fill`, and 95.3 % of the sampled points come from one shape, 5x49x5 at
+steps 4/8/4. Noise SIMD is closed on this evidence. For any later kernel, the reference is
+the scalar path of the base build, never the scalar compiled next to the kernel.
+
 ## 2026-12-15 - Tick A/B: shared compressed frames (dropped), player facts (kept)
 
 Two candidates from the tick and network profile above, each measured against the same
@@ -3218,3 +3238,141 @@ commit is reverted; no flat-cell read is kept.
   a distinct (parent cell, fraction) key, so there is nothing to share across columns; the
   row hashing is already memoized. A corner prune (skip the Y term when the X/Z terms alone
   exceed the best) is estimated below the noise band and was not tried.
+
+## 2026-12-15 - Features and structures, second pass
+
+Second pass over decoration and structure starts/references after the re-profile above
+(rank 4: features 7.6-13.0 % of chunk CPU, structure starts/references 3.8-4.6 %). Code
+under test: `perf/features2` on `integ/perf` `31ecf130`, which already holds the first
+features pass (the section above), release build, seed 1234567, structures on. The folded
+stacks still put ore placement first in decoration (`do_place_ore` 3.8 % and `place_ore`
+1.9 % self at one worker, 14 % inclusive) with the per-block section lookups, the rule
+matching, the sphere bounds and the heightmap probe behind it, then the tree shape pass and
+the start/reference walk. The changes tried below remove per-block lookups and repeated
+queries; none touches a random draw or a write.
+
+Nothing is kept. Measured alone, then dropped:
+
+| Commit | Change |
+|---|---|
+| `4f98d6cf` | `BitStorage::locate` finds a value's word with a magic multiply (Granlund-Montgomery: `n / d == (n * magic) >> 38` for every `n` below `2^32`) instead of two hardware divisions. Block palettes of 5-7 bits, biome containers and heightmaps all have a non-power-of-two values-per-word count and took the dividing path; widths where `64 / bits` is a power of two keep their shift path. A unit test checks the multiply against the divider for every width 1-32 and indices up to `2^20`. |
+
+Measurement with the shared A/B kit (`--dup rerun --blocks 3 --no-paper`, 3 matched blocks,
+one fresh 6-vCPU cloud VM per block, 4-logical-CPU server budget, fresh world): `cand / base`
+CPU per chunk, median [min-max] over the blocks.
+
+| Cell | Base ms/chunk | Candidate ms/chunk | Candidate / base | Noise band |
+|---|---:|---:|---:|---:|
+| view r32, 1 worker | 16.62 | 16.60 | 0.999 [0.996-1.004] | 0.5 % |
+| view r32, 4 workers | 25.53 | 25.41 | 0.997 [0.994-0.997] | 0.3 % |
+| bulk r32, 1 worker | 15.02 | 15.06 | 1.002 [1.000-1.004] | 0.4 % |
+| bulk r32, 4 workers | 20.82 | 20.90 | 1.004 [1.001-1.011] | 1.0 % |
+
+No cell is beyond its band: the view at four workers reads 0.3 % less CPU against a 0.3 %
+band, and the bulk cells read 1.002 and 1.004, so there is no win to keep and the commit is
+reverted. The division was not as large a part of a block access as its sample share
+suggested. Peak RSS
+ratios are 0.996-1.002 against bands of 0.3-0.7 %. Exactness: the whole workspace suite
+passes (7,382 tests, 16 skipped) and no golden was regenerated.
+
+Also dropped: one branch of seven changes, measured as a whole against `integ/perf`:
+
+| Commit | Change |
+|---|---|
+| `fadf6304` | Ore rule tests get the block index resolved once per block instead of once per target. |
+| `e5508c3d` | `StartCache::references` scans the 17x17 start cells under one map lock instead of one lock and two reference-count changes per chunk. |
+| `4484a6d4` | `possible_biomes_around` collects into one vector and sorts it instead of inserting into a `BTreeSet`. |
+| `69d20e74` | The ore scan's axis slots are counted with plain loops instead of range iterators. |
+| `16851e47` | `PlacedFeature::place_checked` places the last modifier's positions directly instead of pushing and popping them. |
+| `b03a431f` | `Decorator` sorts the step's feature indices instead of inserting them into a `BTreeSet`. |
+| `cc11e7a5` | The ore scan caches resolved sections (vanilla's `BulkSectionAccess`), re-reading a section after a write. |
+
+| Cell | Candidate / base | Noise band |
+|---|---:|---:|
+| view r32, 1 worker | 1.003 [0.996-1.010] | 1.6 % |
+| view r32, 4 workers | 1.003 [1.002-1.008] | 0.2 % |
+| bulk r32, 1 worker | 1.002 [0.992-1.007] | 1.6 % |
+| bulk r32, 4 workers | 1.007 [1.005-1.010] | 0.6 % |
+
+No cell wins; the two four-worker cells are beyond their band in the wrong direction, so
+the branch is dropped.
+
+Two earlier forms of cached block access were dropped on their own evidence before that
+branch. A general section cache in `FeatureLevel` hit only 58 % of reads with eight entries
+and 60 % with 64: most reads are one-use streaming scans (a column scan walks a whole
+height at a time) that evict the hot sections and pay the insert on top. Scoping the cache
+to ore placement and re-reading a section after each write raised the hit rate to 99.3 %
+(the ore scan writes a block at most tested positions, so each write had dropped the
+section), but its branch measured no faster either: the plain chunk lookup is cheaper than
+a cached read plus the per-write invalidate/refresh.
+
+## 2026-12-16 - Tick A/B: entity obstacle boxes on demand
+
+Code under test: `perf/boxes` from `integ/perf` at `e6990fd8`, release build, every setting
+at its default. Kept commits `aca49fa8` and `4f1c6f82`. Machine: a 6-vCPU Linux cloud VM,
+the server pinned to a 4-logical-CPU budget and the bench client to the remaining core.
+
+Where it went: the 2026-12-15 tick and network profile ranked level inputs second for
+`mobs-2200` (15.6 % of the window, `building_entity_boxes` 14.2 % inclusive): every
+`level_blocks()` view filtered and boxed all loaded entities, and the move packet path
+builds three views per accepted move (food exhaustion, fluid state, fall damage) that never
+ask an obstacle question. The player-facts half was fixed earlier (`c225708f`); this is the
+rest.
+
+### What changed
+
+| Commit | Change |
+|---|---|
+| `aca49fa8` | `building_entity_boxes` walks the store's record map directly (`EntityStore::values`) instead of the id `BTreeSet` plus one hash lookup per id. The box order is no longer the id order; only `obstructing` reads the list and it is an `any` over the boxes, so the order is not observable. |
+| `4f1c6f82` | `LevelBlocks` keeps only the players' boxes and builds the store's entity boxes on the first `obstructing` call (`with_building_entities`). `context()` pins that snapshot before handing out a mutable world, so the boxes are exactly the construction-time snapshot the eager list was, even if a rule adds, removes or moves an entity through the same view. |
+
+### Exactness
+
+- The old eager list stays as the test oracle (`eager_obstacles`): a randomized test
+  (`lazy_building_entity_boxes_match_the_eager_snapshot`) compares `obstructing` over 40
+  rounds of random adds of building (primed TNT) and non-building (experience orb) records,
+  removals, short moves and teleports, with 200 random boxes per round. It also mutates the
+  store through the view's own `context()` and checks the answers stay the construction
+  snapshot (the pin).
+- `values_are_the_same_records_as_iter` checks the unordered walk yields the same record set
+  as the id-ordered one.
+- The whole workspace suite passes and no golden was regenerated.
+
+### Tick A/B
+
+The tick kit's protocol: three matched blocks on separate fresh 6-vCPU VMs, the server on a
+4-logical-CPU budget and the bench client on its own core, baseline, duplicate baseline
+(the same binary rerun) and candidate in a per-block rotated order. `mobs-2200` (canonical
+fixture, 120 s warm-up, 36 windows) and the 50-bot exploration (explore plan on that
+fixture's terrain, warm-up 0, 12 windows). Ratios are paired inside a block, median
+[min-max] over the blocks; the noise band is the largest `|duplicate / baseline - 1|`.
+
+| Workload | Metric | Candidate / baseline | Duplicate / baseline (A/A) | Noise band |
+|---|---|---:|---:|---:|
+| mobs | CPU ms/tick | 0.886 [0.884-0.890] | 1.001 [0.985-1.002] | 1.5 % |
+| mobs | MSPT mean | 0.919 [0.915-0.922] | 1.001 [0.980-1.003] | 2.0 % |
+| mobs | MSPT p95 | 0.919 [0.912-0.938] | 1.009 [0.986-1.011] | 1.4 % |
+| mobs | MSPT p99 | 0.928 [0.925-0.945] | 1.029 [1.015-1.038] | 3.8 % |
+| mobs | KiB/s per bot | 0.992 [0.989-1.005] | 1.005 [0.996-1.007] | 0.7 % |
+| mobs | Peak RSS | 0.999 [0.995-1.005] | 1.000 [0.997-1.005] | 0.5 % |
+| explore | CPU ms/tick | 0.990 [0.981-0.998] | 1.008 [0.995-1.008] | 0.8 % |
+| explore | MSPT mean | 0.981 [0.971-0.982] | 0.994 [0.992-1.006] | 0.8 % |
+| explore | MSPT p95 | 0.986 [0.969-0.989] | 1.001 [0.998-1.002] | 0.2 % |
+| explore | MSPT p99 | 1.013 [0.993-1.016] | 0.984 [0.978-1.003] | 2.2 % |
+| explore | KiB/s per bot | 1.001 [0.998-1.003] | 1.001 [0.999-1.003] | 0.3 % |
+| explore | Peak RSS | 0.998 [0.997-1.001] | 1.000 [1.000-1.001] | 0.1 % |
+
+### Decision
+
+Kept both. In `mobs-2200` CPU per tick falls 11.4 % (band 1.5 %) in every block, and MSPT
+mean and p95 fall 8.1 % (bands 2.0 and 1.4 %), with peak RSS, KiB/s and the chunk count flat.
+In the 50-bot exploration CPU per tick reads 0.990 [0.981-0.998] against a 0.8 % band: the
+same direction in every block and just past the band, MSPT mean and p95 are 1.9 % and 1.4 %
+lower against 0.8 % and 0.2 % bands, and p99 (1.013) stays inside its 2.2 % band. Nothing
+regressed beyond noise.
+
+The store's per-candidate slot lookup was the other half of the profile's entity store row:
+the id-ordered record walk that `aca49fa8` removes is most of it, but the spatial queries
+still hash a record per candidate that passes their chunk filter. Filing the box or the slot
+in the index entry would remove that too, but the filed box would have to be invalidated on
+every move and pose change, and it was left out.
