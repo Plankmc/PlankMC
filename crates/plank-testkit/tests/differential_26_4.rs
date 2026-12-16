@@ -743,12 +743,6 @@ async fn play_session(who: &str, addr: SocketAddr, rcon: &mut Rcon) -> (Facts, L
     )
 }
 
-/// The 26.4 registries Paper synchronizes that Plank does not send yet. `data/26.4` has their
-/// entries, but the codegen's synchronized list is shared with 26.3 and their entry data is not
-/// in `registry_data.json` (that needs a data generator run on the official jar). A documented
-/// known difference (docs/known-differences.md); anything else missing is a failure.
-const KNOWN_REGISTRY_GAPS: [&str; 2] = ["minecraft:block_sound_set", "minecraft:dispense_behavior"];
-
 /// One line per differing synchronized registry, naming its first differing entry.
 fn registry_differences(
     paper: &BTreeMap<String, Vec<String>>,
@@ -756,10 +750,6 @@ fn registry_differences(
     differences: &mut Vec<String>,
 ) {
     for name in paper.keys().chain(plank.keys()).collect::<BTreeSet<_>>() {
-        if KNOWN_REGISTRY_GAPS.contains(&name.as_str()) && !plank.contains_key(name) {
-            println!("known 26.4 registry gap: {name} is not synchronized yet");
-            continue;
-        }
         match (paper.get(name), plank.get(name)) {
             (Some(a), Some(b)) if a == b => {}
             (Some(a), Some(b)) => {
@@ -791,9 +781,6 @@ fn tag_differences(
     differences: &mut Vec<String>,
 ) {
     for name in paper.keys().chain(plank.keys()).collect::<BTreeSet<_>>() {
-        if KNOWN_REGISTRY_GAPS.contains(&name.as_str()) && !plank.contains_key(name) {
-            continue;
-        }
         match (paper.get(name), plank.get(name)) {
             (Some(a), Some(b)) if a == b => {}
             (Some(a), Some(b)) => {

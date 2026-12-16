@@ -60,9 +60,8 @@ palettes, a corrected movement, `/list`, creative block place and break, a windo
 click, a chest click, and death and respawn. Every compared value comes from a packet the
 server sent (a missing event fails the step), and every difference is reported at once. Paper
 26.4 only lets operators run `/list` (see [known differences](known-differences.md)), so the
-scripted player is an operator on both. Two 26.4 registries Paper sends (`block_sound_set`,
-`dispense_behavior`) are still missing from Plank's synchronized list and are skipped
-explicitly (the same known-differences row); everything else must match exactly.
+scripted player is an operator on both. Every registry Paper sends is compared, including
+`block_sound_set` and `dispense_behavior`.
 
 `plank_e2e::wrong_version_clients_get_the_vanilla_disconnect` checks the two wrong-version
 paths without Docker: a 26.3 client on a 26.4 server and a 26.4 client on a 26.3 server get

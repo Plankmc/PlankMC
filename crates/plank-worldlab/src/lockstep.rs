@@ -23,6 +23,11 @@
 //! first divergence (tick, entity, field) and the records around it. `--server paper|plank` runs
 //! one side only (one unit for a shard); when the other side's dump is already in the output
 //! folder the comparison runs too. `--compare-only` compares two dumps already there.
+//!
+//! `--against <dump>` needs no Paper: Plank's dump (of this run, or the one already in `--out`
+//! with `--compare-only`) is compared with another Plank dump, for example the last good
+//! build's. That comparison is strict: every field counts, the UUIDs included, and both dumps
+//! must hold all `T + 1` records.
 
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
@@ -66,6 +71,8 @@ pub struct LockstepOptions {
     pub servers: ServerSel,
     /// Only compare the two dumps already in the folder.
     pub compare_only: bool,
+    /// Compare Plank's dump with this Plank dump instead of with Paper's.
+    pub against: Option<PathBuf>,
     /// Debugging aid: the seed plugin counts the level and entity randoms' draws by caller,
     /// printed after the run.
     pub count_draws: bool,
@@ -249,6 +256,10 @@ pub fn run(options: &LockstepOptions) -> Result<bool> {
     let dir = std::path::absolute(&options.out)?.join("lockstep");
     std::fs::create_dir_all(&dir).with_context(|| format!("creating {}", dir.display()))?;
     options.scenario.check(6)?;
+    ensure!(
+        options.against.is_none() || options.compare_only || options.servers == ServerSel::Plank,
+        "--against compares two Plank dumps: add --server plank or --compare-only"
+    );
     if !options.compare_only {
         for kind in [Kind::Paper, Kind::Plank] {
             let label = side_label(kind);
@@ -271,6 +282,21 @@ pub fn run(options: &LockstepOptions) -> Result<bool> {
             }
             std::fs::write(dir.join(format!("{label}.txt")), text)?;
         }
+    }
+    if let Some(base) = &options.against {
+        let read = |path: &Path| {
+            std::fs::read_to_string(path).with_context(|| format!("reading {}", path.display()))
+        };
+        let report = compare_builds(
+            &read(base)?,
+            &read(&dir.join("plank.txt"))?,
+            &options.scenario.name,
+            options.seed,
+            options.ticks,
+        )?;
+        std::fs::write(dir.join("report.md"), &report.text)?;
+        println!("{}", report.text);
+        return Ok(report.identical);
     }
     let (paper, plank) = (dir.join("paper.txt"), dir.join("plank.txt"));
     if !(paper.is_file() && plank.is_file()) {
@@ -306,7 +332,7 @@ struct Dump {
     records: BTreeMap<usize, BTreeMap<String, BTreeMap<String, String>>>,
 }
 
-fn parse(text: &str) -> Dump {
+fn parse(text: &str, skipped: &[&str]) -> Dump {
     let mut dump = Dump::default();
     for line in text.lines() {
         if line.starts_with('#') {
@@ -329,7 +355,7 @@ fn parse(text: &str) -> Dump {
         }
         for part in parts {
             if let Some((k, v)) = part.split_once('=')
-                && !SKIPPED.contains(&k)
+                && !skipped.contains(&k)
             {
                 fields.insert(k.to_owned(), v.to_owned());
             }
@@ -345,6 +371,7 @@ fn parse(text: &str) -> Dump {
 fn differing(
     left: Option<&BTreeMap<String, String>>,
     right: Option<&BTreeMap<String, String>>,
+    sides: [&str; 2],
 ) -> Vec<String> {
     match (left, right) {
         (Some(x), Some(y)) => x
@@ -355,8 +382,8 @@ fn differing(
             .collect::<std::collections::BTreeSet<_>>()
             .into_iter()
             .collect(),
-        (Some(_), None) => vec!["only in paper".to_owned()],
-        (None, Some(_)) => vec!["only in plank".to_owned()],
+        (Some(_), None) => vec![format!("only in {}", sides[0])],
+        (None, Some(_)) => vec![format!("only in {}", sides[1])],
         (None, None) => Vec::new(),
     }
 }
@@ -387,9 +414,51 @@ pub struct Comparison {
 /// Compares two dumps (Paper's, Plank's).
 #[must_use]
 pub fn compare(paper: &str, plank: &str, name: &str, seed: i64, ticks: u32) -> Comparison {
-    let (a, b) = (parse(paper), parse(plank));
+    let dumps = (parse(paper, &SKIPPED), parse(plank, &SKIPPED));
+    compare_dumps(&dumps.0, &dumps.1, ["paper", "plank"], name, seed, ticks)
+}
+
+/// Compares the dumps of two Plank builds, every field included.
+///
+/// # Errors
+///
+/// A dump without all `ticks + 1` records or without entities: it would prove nothing.
+pub fn compare_builds(
+    base: &str,
+    candidate: &str,
+    name: &str,
+    seed: i64,
+    ticks: u32,
+) -> Result<Comparison> {
+    let sides = ["base", "candidate"];
+    let dumps = [parse(base, &[]), parse(candidate, &[])];
+    for (dump, side) in dumps.iter().zip(sides) {
+        let records = dump.records.len();
+        ensure!(
+            u32::try_from(records).is_ok_and(|n| n == ticks.saturating_add(1)),
+            "the {side} dump holds {records} records, not {ticks} + 1"
+        );
+        ensure!(
+            dump.records.get(&0).is_some_and(|r| r.len() > 1),
+            "the {side} dump holds no entity at record 0"
+        );
+    }
+    Ok(compare_dumps(
+        &dumps[0], &dumps[1], sides, name, seed, ticks,
+    ))
+}
+
+fn compare_dumps(
+    a: &Dump,
+    b: &Dump,
+    sides: [&str; 2],
+    name: &str,
+    seed: i64,
+    ticks: u32,
+) -> Comparison {
+    let [left_side, right_side] = sides;
     let mut text = format!(
-        "# Lockstep: {name}\n\nseed {seed}, {ticks} ticks; records: paper {}, plank {}.\n\n",
+        "# Lockstep: {name}\n\nseed {seed}, {ticks} ticks; records: {left_side} {}, {right_side} {}.\n\n",
         a.records.len(),
         b.records.len()
     );
@@ -399,7 +468,10 @@ pub fn compare(paper: &str, plank: &str, name: &str, seed: i64, ticks: u32) -> C
         let Some(right) = b.records.get(tick) else {
             first.get_or_insert((
                 *tick,
-                vec![("(record)".to_owned(), vec!["missing in plank".to_owned()])],
+                vec![(
+                    "(record)".to_owned(),
+                    vec![format!("missing in {right_side}")],
+                )],
             ));
             bad_records += 1;
             continue;
@@ -409,7 +481,7 @@ pub fn compare(paper: &str, plank: &str, name: &str, seed: i64, ticks: u32) -> C
         labels.dedup();
         let mut found = Vec::new();
         for label in labels {
-            let keys = differing(left.get(label), right.get(label));
+            let keys = differing(left.get(label), right.get(label), sides);
             if !keys.is_empty() {
                 found.push((label.clone(), keys));
             }
@@ -432,7 +504,7 @@ pub fn compare(paper: &str, plank: &str, name: &str, seed: i64, ticks: u32) -> C
         .count();
     let _ = writeln!(
         text,
-        "{entities} entities at record 0; {moving} of {} records differ from record 0 on Paper (the scenario moves).\n",
+        "{entities} entities at record 0; {moving} of {} records differ from record 0 on {left_side} (the scenario moves).\n",
         a.records.len()
     );
     if identical {
@@ -456,12 +528,12 @@ pub fn compare(paper: &str, plank: &str, name: &str, seed: i64, ticks: u32) -> C
         for t in tick.saturating_sub(3)..=tick + 3 {
             let _ = writeln!(
                 text,
-                "t{t} paper {}",
+                "t{t} {left_side} {}",
                 line(a.records.get(&t).and_then(|r| r.get(label)))
             );
             let _ = writeln!(
                 text,
-                "t{t} plank {}",
+                "t{t} {right_side} {}",
                 line(b.records.get(&t).and_then(|r| r.get(label)))
             );
         }
@@ -488,5 +560,28 @@ mod tests {
             result.text
         );
         assert!(result.text.contains("`E1`: pos"), "{}", result.text);
+    }
+
+    #[test]
+    fn two_builds_are_compared_strictly() {
+        let one = "t0 #streams E=1 L=2 n=1\nt0 E1 cow uuid=a pos=1,2,3\nt1 #streams E=1 L=2 n=1\nt1 E1 cow uuid=a pos=1,2,3\n";
+        assert!(compare_builds(one, one, "x", 1, 1).unwrap().identical);
+        // A UUID is a draw of the entity random: between two builds it must match too.
+        let other_uuid = one.replace("uuid=a", "uuid=b");
+        let result = compare_builds(one, &other_uuid, "x", 1, 1).unwrap();
+        assert!(!result.identical);
+        assert!(result.text.contains("`E1`: uuid"), "{}", result.text);
+        assert!(result.text.contains("t0 candidate "), "{}", result.text);
+        let other_stream = one.replace("t1 #streams E=1", "t1 #streams E=3");
+        assert!(
+            !compare_builds(one, &other_stream, "x", 1, 1)
+                .unwrap()
+                .identical
+        );
+        // Dumps that cannot prove anything are refused.
+        assert!(compare_builds("", "", "x", 1, 1).is_err());
+        assert!(compare_builds(one, one, "x", 1, 2).is_err());
+        let empty = "t0 #streams E=1 L=2 n=0\nt1 #streams E=1 L=2 n=0\n";
+        assert!(compare_builds(empty, empty, "x", 1, 1).is_err());
     }
 }

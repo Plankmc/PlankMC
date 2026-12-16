@@ -313,6 +313,7 @@ impl ServerState {
             inputs.game_time,
             inputs.obstacles,
         )
+        .with_building_entities()
         .with_players(inputs.players)
         .with_viewers(inputs.viewers);
         wake_up_player(
