@@ -225,8 +225,16 @@ pub(crate) fn prime(sections: &[Arc<Section>], kinds: &[HeightmapKind]) -> Vec<B
             for x in 0..16 {
                 let column = x + z * 16;
                 let mut remaining = all;
+                // One section read per 16 offsets, instead of one block resolve each.
+                let mut cached_section = usize::MAX;
+                let mut flags_column = [0u8; 16];
                 for offset in (0..start).rev() {
-                    let flags = block_flags(block_at(sections, x, offset, z));
+                    let section_index = offset / 16;
+                    if section_index != cached_section {
+                        cached_section = section_index;
+                        sections[section_index].column_flags(x, z, &mut flags_column);
+                    }
+                    let flags = flags_column[offset % 16];
                     if flags & PLAIN_AIR != 0 {
                         continue;
                     }
@@ -287,6 +295,19 @@ pub(crate) fn update(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn prime_reads_a_chunk_solid_to_its_top() {
+        let stone = plank_data::blocks::default_state("minecraft:stone").unwrap();
+        let section = Arc::new(Section::filled(stone, 0));
+        let sections = vec![section; 4];
+        let maps = prime(&sections, &HeightmapKind::FINAL);
+        for (kind, map) in HeightmapKind::FINAL.iter().zip(maps) {
+            for column in 0..256 {
+                assert_eq!(map.get(column), 64, "{kind:?} {column}");
+            }
+        }
+    }
 
     #[test]
     fn kinds_match_vanilla_ids_and_names() {

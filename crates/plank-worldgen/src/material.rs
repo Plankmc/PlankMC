@@ -11,7 +11,7 @@ use plank_game::environment::{
     climate,
 };
 use plank_types::BlockPos;
-use plank_world::block_flags::{FLUID, NOT_AIR, block_flags};
+use plank_world::block_flags::{FLUID, NOT_AIR};
 use plank_world::{Chunk, ContainerKind, HeightmapKind};
 use serde_json::{Map, Value};
 
@@ -357,6 +357,13 @@ impl OreVeinSamples {
 #[cfg(test)]
 thread_local! {
     static ORE_EXTENT_OFF: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+// Test-only: read the surface walk through `Chunk::block` instead of the per-column
+// section cache, as the walk did before the cache, so a test can compare the two.
+#[cfg(test)]
+thread_local! {
+    static BLOCK_WALK: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
 /// The inclusive y interval of the rows of `density` (over `volume`, one block per step)
@@ -1010,6 +1017,9 @@ impl<'a> SurfaceGenerator<'a> {
 
         let mut column = ColumnConditions::new(self.program.conditions.len());
         let mut zoom_cache = ZoomCache::new();
+        // The flags of the column being walked, section by section: the main walk and its
+        // lookahead read the same column and only ever descend, so each section is read once.
+        let mut column_flags = vec![0u8; chunk.height()];
         for x in 0..16 {
             for z in 0..16 {
                 column.reset();
@@ -1047,10 +1057,16 @@ impl<'a> SurfaceGenerator<'a> {
                 let mut stone_depth_above = 0;
                 let mut water_height = i32::MIN;
                 let mut next_ceiling_stone_y = i32::MAX;
+                // The walk descends one column: each section is read once for its 16 blocks
+                // (a single-valued one costs one lookup), instead of resolving every block.
+                // Sections above the first visited one are never read; `height` can be one
+                // above the chunk's top block, which is not a section.
+                let mut lowest_loaded =
+                    (usize::try_from((height - chunk.min_y()) / 16).unwrap_or(0) + 1)
+                        .min(chunk.sections().len());
                 for y in (min_y..=height).rev() {
-                    let old = chunk.block(x, y, z);
-                    // One table read answers both questions of the two below.
-                    let old_flags = block_flags(old);
+                    let old_flags =
+                        column_flags_at(chunk, x, z, y, &mut column_flags, &mut lowest_loaded);
                     if old_flags & NOT_AIR == 0 {
                         stone_depth_above = 0;
                         water_height = i32::MIN;
@@ -1066,12 +1082,18 @@ impl<'a> SurfaceGenerator<'a> {
                     if next_ceiling_stone_y >= y {
                         next_ceiling_stone_y = i32::MIN / 2;
                         for lookahead_y in ((min_y - 1)..y).rev() {
-                            let next = if lookahead_y < min_y {
+                            let next_flags = if lookahead_y < min_y {
                                 0
                             } else {
-                                chunk.block(x, lookahead_y, z)
+                                column_flags_at(
+                                    chunk,
+                                    x,
+                                    z,
+                                    lookahead_y,
+                                    &mut column_flags,
+                                    &mut lowest_loaded,
+                                )
                             };
-                            let next_flags = block_flags(next);
                             if next_flags & NOT_AIR == 0 || next_flags & FLUID != 0 {
                                 next_ceiling_stone_y = lookahead_y + 1;
                                 break;
@@ -1820,26 +1842,68 @@ fn collect_condition_random_names(condition: &MaterialCondition, names: &mut Has
     }
 }
 
+/// The flags of the block at `y` in column `(x, z)`, reading its section into `flags` the
+/// first time: `lowest_loaded` is the lowest section index read so far, and the walk only
+/// ever descends, so the loaded sections are a suffix and each is read once per column.
+fn column_flags_at(
+    chunk: &Chunk,
+    x: usize,
+    z: usize,
+    y: i32,
+    flags: &mut [u8],
+    lowest_loaded: &mut usize,
+) -> u8 {
+    #[cfg(test)]
+    if BLOCK_WALK.with(std::cell::Cell::get) {
+        return plank_world::block_flags::block_flags(chunk.block(x, y, z));
+    }
+    // Outside the chunk (the walk starts one above the top block when the top one is
+    // solid) the answer is air, like `Chunk::block`, and nothing is loaded.
+    let Ok(offset) = usize::try_from(y - chunk.min_y()) else {
+        return 0;
+    };
+    if offset >= flags.len() {
+        return 0;
+    }
+    let section = offset / 16;
+    while *lowest_loaded > section {
+        *lowest_loaded -= 1;
+        let index = *lowest_loaded;
+        let mut loaded = [0u8; 16];
+        if let Some(section) = chunk.sections().get(index) {
+            section.column_flags(x, z, &mut loaded);
+        }
+        flags[index * 16..index * 16 + 16].copy_from_slice(&loaded);
+    }
+    flags[offset]
+}
+
 fn column_height(chunk: &Chunk, x: usize, z: usize, min_y: i32, max_y: i32) -> i32 {
     // Downwards from the top, stepping over sections with only air (no block of theirs can
-    // be the first non-air one).
+    // be the first non-air one) and reading the rest a column at a time.
     let min_section_y = chunk.min_section_y();
     let mut y = max_y - 1;
     while y >= min_y {
         let section_y = y.div_euclid(16);
         let section_bottom = section_y * 16;
-        let empty = usize::try_from(section_y - min_section_y)
+        let section = usize::try_from(section_y - min_section_y)
             .ok()
-            .and_then(|index| chunk.sections().get(index))
-            .is_some_and(|section| section.is_empty());
-        if empty {
+            .and_then(|index| chunk.sections().get(index));
+        let Some(section) = section.filter(|section| !section.is_empty()) else {
             y = section_bottom - 1;
             continue;
+        };
+        let mut flags = [0u8; 16];
+        section.column_flags(x, z, &mut flags);
+        let top = usize::try_from(y - section_bottom).unwrap_or(15).min(15);
+        // The scan never goes below `min_y`, like the block-by-block walk it replaces.
+        let bottom = usize::try_from((min_y - section_bottom).max(0)).unwrap_or(0);
+        for local in (bottom..=top).rev() {
+            if flags[local] & NOT_AIR != 0 {
+                return section_bottom + i32::try_from(local).unwrap_or(0) + 1;
+            }
         }
-        if block_flags(chunk.block(x, y, z)) & NOT_AIR != 0 {
-            return y + 1;
-        }
-        y -= 1;
+        y = section_bottom - 1;
     }
     min_y
 }
@@ -2278,5 +2342,68 @@ mod column_biome_tests {
         });
         assert_eq!(value, expected);
         assert_eq!(calls, 80 * 4 + 1);
+    }
+}
+
+#[cfg(test)]
+mod column_walk_tests {
+    use plank_data::dimension::dimension_type;
+    use plank_types::ChunkPos;
+
+    use super::*;
+    use crate::density::NoiseGenerator;
+
+    /// A chunk whose columns are solid to the very top block for some columns and lower for
+    /// others, with air and fluid pockets in the top section of one column.
+    fn tall_chunk() -> Chunk {
+        let dimension = dimension_type("minecraft:overworld").unwrap();
+        let mut chunk = Chunk::empty(ChunkPos::new(0, 0), dimension, 0);
+        let top = chunk.min_y() + i32::try_from(chunk.height()).unwrap();
+        let stone = plank_data::blocks::default_state("minecraft:stone").unwrap();
+        let water = plank_data::blocks::default_state("minecraft:water").unwrap();
+        for z in 0..16 {
+            for x in 0..16 {
+                let solid_top = match (x + z) % 3 {
+                    0 => top,
+                    1 => top - 17,
+                    _ => top - 64,
+                };
+                for y in chunk.min_y()..solid_top {
+                    chunk.set_block_unmapped(x, y, z, stone);
+                }
+            }
+        }
+        for (y, state) in [
+            (top - 1, water),
+            (top - 3, 0),
+            (top - 5, water),
+            (top - 6, 0),
+        ] {
+            chunk.set_block_unmapped(5, y, 5, state);
+        }
+        chunk.prime_heightmaps(&plank_world::HeightmapKind::FINAL);
+        chunk
+    }
+
+    /// The walk reads a column through a section cache; the oracle reads every block
+    /// through [`Chunk::block`], as the walk did before. Both runs must leave the chunk
+    /// (sections, counts, random-tick lists, heightmaps, post-processing) equal, including
+    /// columns that are solid up to the chunk's last block.
+    #[test]
+    fn the_cached_walk_reads_what_the_block_by_block_walk_reads() {
+        plank_mojang::testing::install_templates().expect("official server jar");
+        let generator = NoiseGenerator::new(1_234_567, "minecraft:overworld").unwrap();
+        let settings = generator.settings();
+        let surface = SurfaceGenerator::new(1_234_567, "minecraft:overworld", settings).unwrap();
+        let mut cached = tall_chunk();
+        let mut oracle = cached.clone();
+        BLOCK_WALK.with(|flag| flag.set(true));
+        surface.apply(&mut oracle);
+        BLOCK_WALK.with(|flag| flag.set(false));
+        surface.apply(&mut cached);
+        assert_eq!(cached, oracle);
+        for (a, b) in cached.sections().iter().zip(oracle.sections()) {
+            assert_eq!(a.random_ticks(), b.random_ticks(), "random-tick order");
+        }
     }
 }

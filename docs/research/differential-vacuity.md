@@ -53,14 +53,14 @@ spawner/omen worker on `feat/v1-gaps-m3`).
 
 ## Docker runs
 
-Groups run on cloud with `PROFILE=standard-x86-docker`: the 9 groups of the files where assertions
+Groups run in cloud sandboxes with Docker: the 9 groups of the files where assertions
 were added (53 tests), then the remaining 11 changed groups (58 tests), with failing tests re-run
 alone. Two timing flakes were fixed by waiting for the observed event instead of a window or a
 step label: `cart_loop` no longer carries the record a motion packet came in, and
 `projectiles_throws` waits for the thrown projectile's spawn bundle before the throw record
 ends. `snow_trail` also passes.
 
-The full gate passed on cloud (`CARGO_EXIT=0`): fmt check, clippy `--workspace --all-targets`
+The full gate passed in a cloud sandbox (`CARGO_EXIT=0`): fmt check, clippy `--workspace --all-targets`
 with and without `plank-testkit/docker`, and `nextest run --workspace --no-fail-fast`
 (7375 passed, 16 skipped).
 
