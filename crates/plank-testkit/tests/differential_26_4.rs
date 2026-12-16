@@ -1847,7 +1847,7 @@ fn compare_worlds(name: &str, before: &Path, after: &Path, allowed: &AllowedDiff
             }
             compare_blocks(
                 name,
-                dimension,
+                &dimension,
                 *pos,
                 &chunk.blocks,
                 &other.blocks,
