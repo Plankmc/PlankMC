@@ -590,7 +590,10 @@ fn destroy_blocks(cx: &mut AiCx<'_, '_>) {
             }
         }
     }
-    if destroyed {
+    // 26.4 skips the destroy sound for a silent wither; 26.3 always sends it.
+    let silent =
+        cx.mob.base().silent && plank_data::game_data::current() == plank_data::GameVersion::V26_4;
+    if destroyed && !silent {
         let pos = cx.mob.base().block_pos();
         cx.mob
             .world
