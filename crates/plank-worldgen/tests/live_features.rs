@@ -11,7 +11,7 @@ use plank_data::blocks::{block, default_state};
 use plank_game::blocks::families::state::name;
 use plank_game::interaction::bone_meal::dispense;
 use plank_game::world::BlockWorld;
-use plank_game::world::features::FeaturePlacer;
+use plank_game::world::features::{FeaturePlacer, FeatureRandom};
 use plank_game::world::memory::MemoryWorld;
 use plank_game::world::random::SimpleRandom;
 use plank_items::{ItemId, ItemStack};
@@ -279,4 +279,44 @@ fn bone_meal_flowers_follow_the_biome() {
             .map(|id| id.as_str().unwrap())
             .collect();
     assert_eq!(listed, CAN_SPAWN_FROM_BONE_MEAL);
+}
+
+/// A multiface block grown into water is waterlogged by a source only, in both versions.
+fn glow_lichen_in_water(version: plank_data::GameVersion) {
+    plank_mojang::testing::install_templates().expect("official server jar");
+    plank_data::game_data::with_version(version, || {
+        for (level, waterlogged) in [("0", "true"), ("1", "false")] {
+            let mut world = world_on("stone");
+            let water = block("minecraft:water")
+                .unwrap()
+                .state_with(&[("level", level)])
+                .unwrap();
+            world.put(C, water);
+            // It grows on walls and ceilings only.
+            world.put(BlockPos::new(C.x, C.y + 1, C.z), s("stone"));
+            assert!(live().place_configured(
+                &mut world,
+                "minecraft:glow_lichen",
+                C,
+                FeatureRandom::Level
+            ));
+            let placed = world.state(C);
+            assert_eq!(name(placed), "minecraft:glow_lichen", "{version} {level}");
+            assert_eq!(
+                plank_game::blocks::families::state::get(placed, "waterlogged"),
+                Some(waterlogged),
+                "{version}: water level {level}"
+            );
+        }
+    });
+}
+
+#[test]
+fn glow_lichen_is_dry_in_flowing_water_in_26_3() {
+    glow_lichen_in_water(plank_data::GameVersion::V26_3);
+}
+
+#[test]
+fn glow_lichen_is_dry_in_flowing_water_in_26_4() {
+    glow_lichen_in_water(plank_data::GameVersion::V26_4);
 }
