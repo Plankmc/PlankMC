@@ -1579,7 +1579,6 @@ fn gen_map_colors(colors: &Value, state_count: u64) -> Result<String> {
 
 #[allow(
     clippy::too_many_lines,
-    clippy::too_many_arguments,
     reason = "one table per section, written in order"
 )]
 #[allow(
