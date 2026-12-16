@@ -1631,7 +1631,7 @@ const RICH_COMMANDS: &[(&str, &str)] = &[
         "Summoned new Oak Boat",
     ),
     (
-        r#"setblock 11 -60 11 oak_sign{front_text:{messages:["{"text":"Line one"}","{"text":"Line two"}","",""],color:"black",has_glowing_text:0b}}"#,
+        r#"setblock 11 -60 11 oak_sign{front_text:{messages:["Line one","Line two","",""],color:"black",has_glowing_text:0b}}"#,
         "Changed the block",
     ),
     ("setblock 12 -60 12 white_banner", "Changed the block"),
