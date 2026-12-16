@@ -231,8 +231,40 @@ fn missing_session_stacks(report: &Path) -> Vec<String> {
 /// The log line of a server that refuses to translate a packet (`plank-net`'s writer).
 const DROPPED: &str = "dropping a play packet ";
 
-/// The source of that log line.
-const DROPPED_SOURCE: &str = "crates/plank-net/src/connection.rs";
+/// The packets a server's log says it dropped: the packet's id and name with the reason, counted.
+fn logged_drops(log: &str) -> BTreeMap<String, u64> {
+    let mut drops = BTreeMap::new();
+    for line in log.lines() {
+        if let Some((_, drop)) = line.split_once(DROPPED) {
+            *drops.entry(drop.to_owned()).or_default() += 1;
+        }
+    }
+    drops
+}
+
+/// Proves that [`logged_drops`] sees a dropped packet: `dropped-packet` makes the real writer drop
+/// one `block_update` and prints the server's log. Not part of the counts.
+fn drop_control(root: &Path) -> Result<()> {
+    let log = util::output(Command::new("cargo").current_dir(root).args([
+        "run",
+        "-p",
+        "plank-testkit",
+        "--example",
+        "dropped-packet",
+    ]))?;
+    let drops = logged_drops(&log);
+    let found = drops.len() == 1
+        && drops
+            .iter()
+            .all(|(drop, count)| *count == 1 && drop.contains("(minecraft:block_update)"));
+    ensure!(
+        found,
+        "the search for dropped packets does not work: it must find one dropped block_update in \
+         this log, and found {drops:?}\n{log}"
+    );
+    println!("control: the search finds a packet the server drops ({drops:?})");
+    Ok(())
+}
 
 /// Checks everything Plank sends to a client of `version` with that version's official codecs:
 /// the packet corpus and real sessions (`packet-session`) against the server binary, which runs in
@@ -241,11 +273,7 @@ const DROPPED_SOURCE: &str = "crates/plank-net/src/connection.rs";
 /// dropped by the server, and when a session does not get through.
 pub fn check(frames: &Path, version: &str) -> Result<()> {
     let root = util::workspace_root();
-    // With another text in the log every dropped packet of a session would go unseen.
-    ensure!(
-        fs::read_to_string(root.join(DROPPED_SOURCE))?.contains(&format!("warn!(\"{DROPPED}")),
-        "{DROPPED_SOURCE} no longer logs \"{DROPPED}\": update DROPPED in xtask"
-    );
+    drop_control(&root)?;
     let frames = root.join(frames).join(version);
     if frames.exists() {
         fs::remove_dir_all(&frames)?;
@@ -309,12 +337,7 @@ pub fn check(frames: &Path, version: &str) -> Result<()> {
         )?;
     }
     // The rest of the log line: the packet's id and name, and the reason.
-    let mut reasons: BTreeMap<String, u64> = BTreeMap::new();
-    for line in fs::read_to_string(&log).unwrap_or_default().lines() {
-        if let Some((_, reason)) = line.split_once(DROPPED) {
-            *reasons.entry(reason.to_owned()).or_default() += 1;
-        }
-    }
+    let reasons = logged_drops(&fs::read_to_string(&log).unwrap_or_default());
     for (reason, count) in &reasons {
         dropped += count;
         writeln!(out, "  DROPPED (session) x{count}: {reason}")?;

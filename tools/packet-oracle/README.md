@@ -32,7 +32,9 @@ It prints the frames per packet and ends with an error when a packet
 or when a session does not get through, does not receive a packet of its `REQUIRED` list, or the
 official codec did not read in it each of the stacks with components of `SESSION_STACKS` (worn,
 lying on the ground, traded, in a container, as an advancement icon). Packets
-about entries that 26.3 does not have are counted apart. Files go to `target/packet-check/<version>`:
+about entries that 26.3 does not have are counted apart. Before each version a control
+(`dropped-packet`) lets the real connection writer drop one packet; the check fails unless its search
+of the log finds exactly that one, so it cannot miss dropped packets in silence. Files go to `target/packet-check/<version>`:
 `report/report.jsonl`, `report/problems.txt` (every bad frame), `report/nested.tsv` (how often each
 nested type was read; 0 is a gap of the check) and `server.log`.
 
