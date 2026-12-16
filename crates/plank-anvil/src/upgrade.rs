@@ -26,6 +26,20 @@ use crate::region::{OpenMode, RegionFile, SlotState};
 /// The marker file an in-progress upgrade leaves in the copy.
 pub const MARKER: &str = ".plank-upgrade";
 
+/// The oldest data version with exactly the 26.3 stored format (26.3 snapshot 1); 26.3 mode
+/// opens it, so the upgrader treats it as 26.3 source data.
+pub const OLDEST_26_3: i32 = 5016;
+
+/// The game version whose stored format `data_version` has for a world that can be upgraded:
+/// 5016..=5023 is 26.3, 5136 is 26.4.
+pub fn source_version(data_version: i32) -> Option<GameVersion> {
+    match data_version {
+        OLDEST_26_3..=5023 => Some(GameVersion::V26_3),
+        5136 => Some(GameVersion::V26_4),
+        _ => None,
+    }
+}
+
 /// The marker contents of a world whose upgrade did not finish, if any.
 pub fn interrupted(world: &Path) -> Option<String> {
     fs::read_to_string(world.join(MARKER)).ok()
@@ -91,6 +105,8 @@ pub struct UpgradeReport {
     pub saved_data_files: usize,
     /// Records older than 26.3, kept untouched: only the adjacent upgrade is supported.
     pub older_records: usize,
+    /// Records with no `DataVersion`, kept untouched: damage, not age.
+    pub missing_version_records: usize,
 }
 
 /// Upgrades `world` in place from `from` to `to`. Only 26.3 -> 26.4 is supported.
@@ -130,6 +146,12 @@ pub fn upgrade_world(
             "{} chunk, entity or POI records are older than 26.3 and were kept untouched; \
              open the world once in the Minecraft version that wrote them to upgrade them",
             report.older_records
+        );
+    }
+    if report.missing_version_records > 0 {
+        tracing::warn!(
+            "{} chunk, entity or POI records had no DataVersion and were kept untouched",
+            report.missing_version_records
         );
     }
     info!(
@@ -365,13 +387,26 @@ fn upgrade_region(
             }
         };
         match root.int("DataVersion") {
-            Some(version) if version == GameVersion::V26_3.data_version() => {}
+            // 5016-5023 all have exactly the 26.3 stored format (gate.rs).
+            Some(version) if (OLDEST_26_3..=5023).contains(&version) => {}
             Some(version) if version == GameVersion::V26_4.data_version() => continue,
             // A chunk nobody visited since an earlier update: vanilla would run the whole
             // datafixer chain, Plank only knows the adjacent step. Keep it byte for byte
             // (it is never overwritten) and report it, instead of refusing the whole world.
-            found if found.is_none_or(|version| version < GameVersion::V26_3.data_version()) => {
+            Some(version) if version < OLDEST_26_3 => {
                 report.older_records += 1;
+                continue;
+            }
+            // No version is damage, not age: report it apart, with where it is.
+            None => {
+                report.missing_version_records += 1;
+                tracing::warn!(
+                    "Chunk [{}, {}] in {} has no DataVersion; kept untouched, it is damage \
+                     rather than an older version",
+                    pos.x,
+                    pos.z,
+                    file.display()
+                );
                 continue;
             }
             found => {
@@ -419,7 +454,9 @@ fn upgrade_region(
 /// Whether `root` is at the source version. `Ok(false)` means it is already upgraded.
 fn version_is_source(root: &Compound, file: &Path) -> Result<bool, UpgradeError> {
     match root.int("DataVersion") {
-        Some(version) if version == GameVersion::V26_3.data_version() => Ok(true),
+        // Every 26.3 snapshot format is source data; the fixes are registered from 5023 on,
+        // and no fix exists between 5016 and 5023 (gate.rs).
+        Some(version) if (OLDEST_26_3..=5023).contains(&version) => Ok(true),
         Some(version) if version == GameVersion::V26_4.data_version() => Ok(false),
         found => Err(UpgradeError::StoredVersion {
             file: file.to_path_buf(),

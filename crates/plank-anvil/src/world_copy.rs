@@ -402,12 +402,12 @@ fn clean_copy(world: &Path, reason: &Incompatibility) -> Result<(), WorldCopyErr
                 source,
             })?;
             strip_level_dat_packs(world)?;
-            let from = plank_data::GameVersion::from_data_version(version.stored).ok_or(
+            let from = crate::upgrade::source_version(version.stored).ok_or(
                 WorldCopyError::UnknownVersion {
                     found: version.stored,
                 },
             )?;
-            let to = plank_data::GameVersion::from_data_version(version.supported).ok_or(
+            let to = crate::upgrade::source_version(version.supported).ok_or(
                 WorldCopyError::UnknownVersion {
                     found: version.supported,
                 },

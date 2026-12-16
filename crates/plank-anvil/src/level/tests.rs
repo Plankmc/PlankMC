@@ -2303,3 +2303,23 @@ fn custom_boss_events_are_written_as_root_saved_data() {
     let (_, info) = world.read();
     assert_eq!(info.custom_boss_events, Some(boss_events_data()));
 }
+
+#[test]
+fn level_overrides_defaults_are_26_4_only() {
+    use plank_data::GameVersion;
+    use plank_data::game_data::with_version;
+
+    let level_data = Compound::new()
+        .with("GameType", 1i32)
+        .with("spawn", Compound::new().with("pos", vec![1i32, 2, 3]));
+    for (version, expected) in [(GameVersion::V26_3, false), (GameVersion::V26_4, true)] {
+        with_version(version, || {
+            let mut data = Compound::new().with("game_time", 5i64);
+            OtherLevelDocuments::complete_level_overrides(&mut data, &level_data);
+            assert_eq!(data.contains_key("game_type"), expected, "{version:?}");
+            assert_eq!(data.contains_key("initialized"), expected, "{version:?}");
+            assert_eq!(data.contains_key("spawn"), expected, "{version:?}");
+            assert_eq!(data.long("game_time"), Some(5), "{version:?}");
+        });
+    }
+}

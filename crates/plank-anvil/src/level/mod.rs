@@ -961,17 +961,8 @@ impl OtherLevelDocuments {
         let data = overrides.compound_entry("data");
         // Paper 26.4 reads these fields as required; a document that lost them (for
         // example one created by a merge into an absent file) is completed from level.dat.
-        if !data.contains_key("game_type") {
-            data.insert("game_type", level_data.int("GameType").unwrap_or(0));
-        }
-        if !data.contains_key("initialized") {
-            data.insert("initialized", true);
-        }
-        if !data.contains_key("spawn")
-            && let Some(spawn) = level_data.compound("spawn")
-        {
-            data.insert("spawn", spawn.clone());
-        }
+        // 26.3 mode keeps its old output byte for byte (see the helper).
+        Self::complete_level_overrides(data, level_data);
         data.insert("game_time", save.game_time);
         if let Some(setting) = save.difficulty {
             let settings = DifficultySettings {
@@ -983,6 +974,26 @@ impl OtherLevelDocuments {
         }
         if let Some(spawn) = save.spawn {
             data.insert("spawn", saved_data::spawn_compound(spawn));
+        }
+    }
+
+    /// Fills the fields Paper 26.4 requires in `paper/level_overrides` when the document
+    /// does not have them yet, from `level.dat`.
+    fn complete_level_overrides(data: &mut Compound, level_data: &Compound) {
+        // 26.3 mode keeps its output byte for byte: Paper 26.3 does not require these.
+        if plank_data::game_data::current() != plank_data::GameVersion::V26_4 {
+            return;
+        }
+        if !data.contains_key("game_type") {
+            data.insert("game_type", level_data.int("GameType").unwrap_or(0));
+        }
+        if !data.contains_key("initialized") {
+            data.insert("initialized", true);
+        }
+        if !data.contains_key("spawn")
+            && let Some(spawn) = level_data.compound("spawn")
+        {
+            data.insert("spawn", spawn.clone());
         }
     }
 
