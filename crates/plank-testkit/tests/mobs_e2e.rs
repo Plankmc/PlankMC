@@ -209,7 +209,13 @@ fn summon_with_nbt_keeps_its_fields() {
         .block_on(async {
             let mut script = TickScript::start(&server, &[ALPHA]).await?;
             script
-                .commands(&["gamemode creative Alpha", "tp Alpha 0.5 -60 0.5 0 0"])
+                .commands(&[
+                    // Night: by day the zombie may catch fire in the first tick (a random draw)
+                    // and lose health in the second.
+                    "time set 18000",
+                    "gamemode creative Alpha",
+                    "tp Alpha 0.5 -60 0.5 0 0",
+                ])
                 .await?;
             script
                 .summon(
