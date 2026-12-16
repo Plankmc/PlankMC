@@ -1,0 +1,117 @@
+//! Splash potions and clouds on mobs: Java's `HashMap` order, the poison of a lingering cloud
+//! on a cow, the undead hurt by healing.
+
+#![allow(clippy::unwrap_used, reason = "test data")]
+
+use std::sync::Arc;
+
+use plank_items::components::potion::PotionContents;
+use plank_items::registry::Ref;
+use plank_items::{ComponentType, ComponentValue, ItemId, ItemStack};
+use plank_types::{BlockPos, Vec3};
+
+use super::*;
+use crate::entity::mob::spawn;
+use crate::entity::players::NoPlayers;
+use crate::entity::{EntityKind, add_fresh_entity, cloud};
+use crate::world::memory::MemoryWorld;
+
+fn lingering(potion: &str) -> ItemStack {
+    let mut stack = ItemStack::of(ItemId::from_name("minecraft:lingering_potion").unwrap(), 1);
+    stack.set(
+        ComponentType::POTION_CONTENTS,
+        ComponentValue::PotionContents(Arc::new(PotionContents {
+            potion: Some(Ref::from_name(potion).unwrap()),
+            ..PotionContents::default()
+        })),
+    );
+    stack
+}
+
+fn world() -> MemoryWorld {
+    let mut world = MemoryWorld::new();
+    let stone = plank_data::blocks::default_state("minecraft:stone").unwrap();
+    for x in -4..=4 {
+        for z in -4..=4 {
+            world.put(BlockPos::new(x, 63, z), stone);
+        }
+    }
+    let (min_y, height) = (world.min_y(), world.height());
+    world.context().entities.set_height(min_y, height);
+    world
+}
+
+fn add_mob(world: &mut MemoryWorld, name: &str) -> i32 {
+    let type_id = crate::entity::types::type_id(&format!("minecraft:{name}")).unwrap();
+    let mut entity = spawn::create(world, type_id, Vec3::new(0.5, 64.0, 0.5));
+    spawn::sync_data(&mut entity);
+    add_fresh_entity(world, entity)
+}
+
+fn health(world: &MemoryWorld, id: i32) -> f32 {
+    match &world.context_ref().entities.get(id).unwrap().kind {
+        EntityKind::Mob(mob) => mob.living.health,
+        _ => unreachable!(),
+    }
+}
+
+fn has_effect(world: &MemoryWorld, id: i32, name: &str) -> bool {
+    let effect = u32::from(plank_data::effects::mob_effect_id(name).unwrap());
+    match &world.context_ref().entities.get(id).unwrap().kind {
+        EntityKind::Mob(mob) => mob.living.effects.has(effect),
+        _ => unreachable!(),
+    }
+}
+
+/// Runs a lingering cloud of `potion` over the mob for `ticks` ticks and returns the cloud id.
+fn run_cloud(world: &mut MemoryWorld, potion: &str, ticks: usize) -> i32 {
+    let id = cloud::spawn_from_potion(world, Vec3::new(0.5, 64.0, 0.5), None, &lingering(potion))
+        .unwrap();
+    for _ in 0..ticks {
+        let server_tick = world.context_ref().entities.activation.server_tick() + 1;
+        world
+            .context()
+            .entities
+            .activation
+            .set_server_tick(server_tick);
+        crate::entity::tick_entities(world, &mut NoPlayers);
+    }
+    id
+}
+
+#[test]
+fn java_hash_map_order_is_by_bucket_then_insertion() {
+    // Hash of a UUID with a zero high half is the low half's two words xored.
+    let ordered = java_hash_order(vec![(5, 'a'), (3, 'b'), (19, 'c'), (0x1_0000_0002, 'd')]);
+    // Buckets in a table of 16: a 5, b 3, c 3, d (1 ^ 2 = 3, spread 3) 3.
+    assert_eq!(ordered, ['b', 'c', 'd', 'a']);
+    // Thirteen entries grow the table to 32: 17 now sorts after 5.
+    let mut many: Vec<(u128, u128)> = (0..12).map(|n| (n + 100, n + 100)).collect();
+    many.push((17, 17));
+    many.push((5, 5));
+    let ordered = java_hash_order(many);
+    let position = |value: u128| ordered.iter().position(|&v| v == value).unwrap();
+    assert!(position(5) < position(17));
+}
+
+#[test]
+fn a_lingering_cloud_poisons_a_cow() {
+    let mut world = world();
+    let cow = add_mob(&mut world, "cow");
+    let id = run_cloud(&mut world, "minecraft:poison", 12);
+    assert!(has_effect(&world, cow, "minecraft:poison"));
+    let victims = match &world.context_ref().entities.get(id).unwrap().kind {
+        EntityKind::AreaEffectCloud(cloud) => cloud.victims.clone(),
+        _ => unreachable!(),
+    };
+    assert!(victims.iter().any(|&(victim, _)| victim == cow));
+}
+
+#[test]
+fn healing_hurts_a_zombie() {
+    let mut world = world();
+    let zombie = add_mob(&mut world, "zombie");
+    let before = health(&world, zombie);
+    run_cloud(&mut world, "minecraft:healing", 40);
+    assert!(health(&world, zombie) < before);
+}

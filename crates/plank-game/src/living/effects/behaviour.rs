@@ -22,6 +22,7 @@ use crate::attribute::{AttributeModifier, Operation};
 use crate::entity::EntityRef;
 use crate::living::damage::{self, DamageSource};
 use crate::living::{LivingCtx, LivingEvent, LivingState};
+use crate::world::BlockWorld;
 use crate::world::events::WorldEvent;
 use crate::world::explosion::{self, BlockInteraction, ExplosionParams};
 use crate::world::flags::UpdateFlags;
@@ -291,6 +292,38 @@ pub fn apply_instant(
         }
     };
     run(state, ctx, action);
+}
+
+/// [`apply_instant`] for the stored mob `id`: harm goes through the full hurt of a stored mob
+/// (`source` names the potion or cloud and its owner, so the owner gets the kill), healing and
+/// the other instant effects through its living state.
+pub fn apply_instant_stored(
+    world: &mut dyn BlockWorld,
+    id: i32,
+    effect: u32,
+    amplifier: i32,
+    health_multiplier: f64,
+    source: &DamageSource,
+) {
+    use crate::entity::mob::living::{hurt_stored, with_living};
+    let name = effect_name(effect);
+    if name != names_of::INSTANT_HEALTH && name != names_of::INSTANT_DAMAGE {
+        with_living(world, id, |state, ctx| {
+            apply_instant(state, ctx, effect, amplifier, health_multiplier);
+        });
+        return;
+    }
+    let Some(inverted) = with_living(world, id, |_, ctx| is_inverted_heal_and_harm(&*ctx)) else {
+        return;
+    };
+    let amp = (amplifier & 31).cast_unsigned();
+    if (name == names_of::INSTANT_DAMAGE) == inverted {
+        with_living(world, id, |state, ctx| {
+            damage::heal(state, ctx, scaled_amount(4, amp, health_multiplier));
+        });
+    } else {
+        hurt_stored(world, id, source, scaled_amount(6, amp, health_multiplier));
+    }
 }
 
 /// `MobEffect.onEffectStarted`: absorption raises the absorption to `4 × (amplifier + 1)`

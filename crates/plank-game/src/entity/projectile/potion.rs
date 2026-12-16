@@ -17,10 +17,10 @@
 //!    collected burning entity is extinguished (`entity.generic.extinguish_fire` at it, then
 //!    its fire cleared).
 //! 2. The potion (`onHitAsPotion`, which Paper always runs): a splash potion applies its
-//!    effects to the living entities (no spectators) in the same box around the hit point, each
+//!    effects to the living entities (players and mobs, no spectators, none dead) in the same box around the hit point, each
 //!    by the squared distance `d²` between the potion's box and the entity's box inflated by
 //!    the tick-count margin: below 16, `scale = 1 − √d² / 4`; instant effects apply with that
-//!    scale ([`PlayerChange::InstantEffect`]), the others last `(int)(scale × duration ×
+//!    scale ([`instant_effect`]), the others last `(int)(scale × duration ×
 //!    potion_duration_scale + 0.5)` ticks and are skipped when that is 20 or less. A lingering
 //!    potion prepares its cloud ([`crate::entity::cloud::spawn_from_potion`]); Paper makes none
 //!    for a potion without effects.
@@ -43,6 +43,7 @@ use super::{ProjectileKind, get, owner};
 use crate::blocks::families::state::{get as property, in_tag, with_bool};
 use crate::entity::events::EntityEvent;
 use crate::entity::players::{PlayerChange, PlayerPort};
+use crate::entity::potion_targets::{add_effect, instant_effect, java_hash_order, targets_in};
 use crate::entity::{EntityRef, RemovalReason, remove_entity};
 use crate::interaction::clip::ColliderHit;
 use crate::living::effects::MobEffectInstance;
@@ -411,40 +412,35 @@ fn apply_splash(
     let effects = all_effects(contents);
     let duration_scale = f64::from(duration_scale_of(&splash.stack));
     let area = inflate(&splash.bounding_box, 4.0, 2.0, 4.0);
-    let targets: Vec<i32> = world
-        .context_ref()
-        .entities
-        .players_in(&area)
-        .into_iter()
-        .filter(|&player| players.living(player).is_some_and(|l| !l.spectator))
-        .collect();
-    if targets.is_empty() {
+    let margin = splash.margin;
+    // Every living entity in reach, by its UUID's `HashMap` order (Paper keeps them in one).
+    let mut reached = Vec::new();
+    for target in targets_in(&*world, &*players, &area) {
+        let target_box = inflate(&target.bounding_box, margin, margin, margin);
+        let d = box_distance_sqr(&splash.bounding_box, &target_box);
+        if d < SPLASH_RANGE_SQR {
+            reached.push((target.uuid, (target, 1.0 - d.sqrt() / 4.0)));
+        }
+    }
+    let reached = java_hash_order(reached);
+    if reached.is_empty() {
         return;
     }
-    let effect_source = owner(world.as_dyn(), players, id).unwrap_or(EntityRef::Stored(id));
-    for player in targets {
-        let Some(living) = players.living(player) else {
-            continue;
-        };
-        if !living.alive {
-            continue;
-        }
-        let m = splash.margin;
-        let target_box = inflate(&living.bounding_box, m, m, m);
-        let d = box_distance_sqr(&splash.bounding_box, &target_box);
-        if d >= SPLASH_RANGE_SQR {
-            continue;
-        }
-        let scale = 1.0 - d.sqrt() / 4.0;
+    let owner = owner(world.as_dyn(), players, id);
+    let effect_source = owner.unwrap_or(EntityRef::Stored(id));
+    for (target, scale) in reached {
         for effect in &effects {
             if is_instantaneous(effect.effect) {
-                let change = PlayerChange::InstantEffect {
-                    effect: effect.effect,
-                    amplifier: effect.amplifier,
+                instant_effect(
+                    world,
+                    players,
+                    &target,
+                    effect.effect,
+                    effect.amplifier,
                     scale,
-                    source: Some(EntityRef::Stored(id)),
-                };
-                players.apply(world, player, change);
+                    EntityRef::Stored(id),
+                    owner,
+                );
             } else {
                 let duration = splash_duration(effect.duration, scale, duration_scale);
                 let applied = MobEffectInstance {
@@ -454,11 +450,7 @@ fn apply_splash(
                     ..MobEffectInstance::new(effect.effect, duration, effect.amplifier)
                 };
                 if !ends_within(&applied, MIN_SPLASH_DURATION) {
-                    let change = PlayerChange::AddEffect {
-                        effect: applied,
-                        source: Some(effect_source),
-                    };
-                    players.apply(world, player, change);
+                    add_effect(world, players, &target, applied, effect_source);
                 }
             }
         }

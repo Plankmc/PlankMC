@@ -1,0 +1,183 @@
+//! The living entities a splash potion or an area effect cloud reaches (`getEntitiesOfClass`
+//! of `LivingEntity`, then `isAffectedByPotions`): players and stored mobs alike. Armor stands
+//! are never reached (they are not mobs here) and neither are spectators or dead ones.
+//!
+//! A splash potion keeps its targets in a `HashMap` keyed by the entity's `hashCode`, which is
+//! its UUID's, so Paper applies them in that map's iteration order, not in the order of the
+//! query: [`java_hash_order`] reproduces it. A cloud collects its victims in a list and keeps
+//! the query order.
+
+use plank_types::Vec3;
+
+use super::index::IndexEntry;
+use super::mob::mob_facts;
+use super::players::{PlayerChange, PlayerPort};
+use super::{EntityRef, projectile};
+use crate::living::damage::DamageSource;
+use crate::living::effects::{self, MobEffectInstance};
+use crate::world::BlockWorld;
+
+/// A living entity a potion may reach.
+#[derive(Debug, Clone, Copy)]
+pub struct PotionTarget {
+    /// The entity.
+    pub entity: EntityRef,
+    /// Its UUID (the `HashMap` key's hash).
+    pub uuid: u128,
+    /// Its box.
+    pub bounding_box: [f64; 6],
+    /// Its feet.
+    pub feet: Vec3,
+    /// Its `minecraft:entity_type` key.
+    pub entity_type: &'static str,
+}
+
+/// The living entities (players and mobs, no spectators, none dead) whose box meets `area`,
+/// in query order.
+pub fn targets_in(
+    world: &dyn BlockWorld,
+    players: &dyn PlayerPort,
+    area: &[f64; 6],
+) -> Vec<PotionTarget> {
+    let mut out = Vec::new();
+    world.context_ref().entities.query_each_of(
+        area,
+        |_, _| true,
+        |entry, record| match (entry, record) {
+            (IndexEntry::Player(id), _) => {
+                if let Some(living) = players.living(id)
+                    && living.alive
+                    && !living.spectator
+                {
+                    out.push(PotionTarget {
+                        entity: EntityRef::Player(id),
+                        uuid: living.uuid,
+                        bounding_box: living.bounding_box,
+                        feet: living.feet,
+                        entity_type: "minecraft:player",
+                    });
+                }
+            }
+            (IndexEntry::Entity(_), Some(entity)) => {
+                if let Some(facts) = mob_facts(entity)
+                    && facts.alive
+                    && let Some(name) = super::types::type_name(facts.type_id)
+                {
+                    out.push(PotionTarget {
+                        entity: facts.entity,
+                        uuid: entity.base.uuid,
+                        bounding_box: facts.bounding_box,
+                        feet: facts.pos,
+                        entity_type: name,
+                    });
+                }
+            }
+            _ => {}
+        },
+    );
+    out
+}
+
+/// The order a `java.util.HashMap` iterates items keyed by entities with these UUIDs, inserted
+/// in the order given: by bucket (`hash ^ (hash >>> 16)` modulo the table size, which starts
+/// at 16 and doubles while the load passes 0.75), insertion order inside a bucket.
+pub fn java_hash_order<T>(mut items: Vec<(u128, T)>) -> Vec<T> {
+    let mut capacity = 16usize;
+    while items.len() * 4 > capacity * 3 {
+        capacity *= 2;
+    }
+    let bucket = |uuid: u128| {
+        // `UUID.hashCode`: the two halves xored, then the two words of that xored.
+        let hilo = (uuid >> 64) ^ (uuid & u128::from(u64::MAX));
+        let hash = u32::try_from((hilo >> 32) & u128::from(u32::MAX)).unwrap_or(0)
+            ^ u32::try_from(hilo & u128::from(u32::MAX)).unwrap_or(0);
+        let spread = hash ^ (hash >> 16);
+        spread as usize & (capacity - 1)
+    };
+    items.sort_by_key(|(uuid, _)| bucket(*uuid));
+    items.into_iter().map(|(_, item)| item).collect()
+}
+
+/// `LivingEntity.canBeAffected` for a target.
+pub fn can_be_affected(target: &PotionTarget, effect: u32) -> bool {
+    plank_data::entities::entity_type_id(target.entity_type)
+        .is_none_or(|entity| effects::can_be_affected(u32::from(entity), effect))
+}
+
+/// `indirectMagic(direct, owner)`.
+pub fn indirect_magic(direct: EntityRef, owner: Option<EntityRef>) -> DamageSource {
+    DamageSource {
+        kind: "minecraft:indirect_magic".to_owned(),
+        direct: Some(direct),
+        causing: owner,
+        position: None,
+    }
+}
+
+/// `target.addEffect(effect, source)`.
+pub fn add_effect(
+    world: &mut dyn BlockWorld,
+    players: &mut dyn PlayerPort,
+    target: &PotionTarget,
+    effect: MobEffectInstance,
+    source: EntityRef,
+) {
+    match target.entity {
+        EntityRef::Player(id) => {
+            let change = PlayerChange::AddEffect {
+                effect,
+                source: Some(source),
+            };
+            players.apply(world, id, change);
+        }
+        EntityRef::Stored(id) => {
+            super::mob::living::with_living(world, id, |state, ctx| {
+                effects::add_effect(state, ctx, effect);
+            });
+        }
+    }
+}
+
+/// `MobEffect.applyInstantaneousEffect(level, direct, owner, target, amplifier, scale)`.
+/// Players keep the plain `magic` damage of M10b; a mob is hurt by `indirect_magic` from the
+/// potion or cloud with the owner as the cause (so the owner gets the kill), healed, or, for
+/// the undead, the other way round.
+#[allow(clippy::too_many_arguments, reason = "vanilla's signature")]
+pub fn instant_effect(
+    world: &mut dyn BlockWorld,
+    players: &mut dyn PlayerPort,
+    target: &PotionTarget,
+    effect: u32,
+    amplifier: i32,
+    scale: f64,
+    direct: EntityRef,
+    owner: Option<EntityRef>,
+) {
+    match target.entity {
+        EntityRef::Player(id) => {
+            let change = PlayerChange::InstantEffect {
+                effect,
+                amplifier,
+                scale,
+                source: Some(direct),
+            };
+            players.apply(world, id, change);
+        }
+        EntityRef::Stored(id) => {
+            let source = indirect_magic(direct, owner);
+            effects::behaviour::apply_instant_stored(world, id, effect, amplifier, scale, &source);
+        }
+    }
+}
+
+/// The owner of the potion or cloud entity `id`, from the owner UUID it stored.
+pub fn resolve_owner(
+    world: &dyn BlockWorld,
+    players: &dyn PlayerPort,
+    uuid: Option<u128>,
+) -> Option<EntityRef> {
+    projectile::resolve_uuid(world, players, uuid?)
+}
+
+#[cfg(test)]
+mod tests;
