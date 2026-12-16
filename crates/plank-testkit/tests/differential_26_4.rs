@@ -2848,5 +2848,5 @@ fn the_official_data_fixer_and_the_plank_upgrade_agree() {
     )
     .expect("the official fixer runs");
 
-    compare_with_official(&rich, &official, plank.path(), &AllowedDifferences::NONE);
+    compare_with_official(&rich, &official, plank.path(), &EXACT_ALLOWED);
 }
