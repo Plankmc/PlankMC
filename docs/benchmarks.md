@@ -4361,3 +4361,25 @@ What the table says:
   rebuilds its view map and rescans its link map per move packet (5.5 %).
 - `player_snapshot` (14.3 %) is rebuilt for every `level_blocks` call; it belongs to the
   block-world input work, not to this task.
+
+### What was tried
+
+Both changes measured against `ebdf778e` (`integ/perf`) with the tick A/B method of
+`perf-tracking`: one isolated 6-vCPU cloud VM per block, base and a duplicate of base plus
+the candidate, rotated order, three blocks; `mobs-2200` and the 50-bot exploration. Ratios
+are candidate/base, below 1 is better; the noise band is the largest paired duplicate-base
+deviation of the metric.
+
+- `e9280d4d` **Random-tick section scan, dropped (reverted).** The random-tick pass skipped
+  empty sections under one chunk borrow instead of re-reading the chunk for each section.
+  The 50-bot exploration: CPU per tick 0.991 [0.988-0.992] against a 1.1 % noise band - not
+  strictly beyond it, so dropped. (MSPT mean was 0.954 [0.954-0.965] against a 2.2 % band,
+  but CPU per tick is the criterion.) `mobs-2200`: CPU per tick 1.005 [1.004-1.017] inside
+  its 4.3 % band.
+- `7339423c` **Damage sources once per tick: kept.** Each player's living context rebuilt
+  the source list of all players (display names, parsed entity type); the living tick now
+  builds it once and refreshes the entry of the player it ticked. The 50-bot exploration:
+  CPU per tick 0.958 [0.945-0.965] against a 1.4 % band, MSPT mean 0.868 [0.846-0.872],
+  p95 0.918 [0.871-0.939], p99 0.943 [0.925-0.947], KiB/s per bot 0.998
+  [0.993-1.006], peak RSS 0.999 [0.995-1.000]. `mobs-2200`: CPU per tick 0.979
+  [0.964-1.018] against a 2.8 % band (not a win there; nothing regressed beyond its band).
