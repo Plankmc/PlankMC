@@ -896,7 +896,8 @@ fn transfer_sends_the_packet_and_reports_single_or_multiple() {
         transfers(&boss),
         [Transfer {
             host: "example.org".into(),
-            port: VarInt(25565)
+            port: VarInt(25565),
+            properties: std::collections::BTreeMap::new(),
         }]
     );
     assert_eq!(
@@ -916,7 +917,8 @@ fn transfer_sends_the_packet_and_reports_single_or_multiple() {
         transfers(&alex),
         [Transfer {
             host: "hub host".into(),
-            port: VarInt(25570)
+            port: VarInt(25570),
+            properties: std::collections::BTreeMap::new(),
         }]
     );
     assert_eq!(

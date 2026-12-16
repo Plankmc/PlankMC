@@ -193,6 +193,17 @@ mod tests {
     use super::*;
     use crate::registry::{Holder, Ref, SoundEvents};
 
+    /// The first translated `(26.3, 26.4)` id pair of `registry`, shifted or not.
+    fn pair(registry: &str) -> (u32, u32) {
+        let table = plank_data::translation::registry(registry).expect("a translated registry");
+        for (old, new) in table.from_26_3.iter().enumerate() {
+            if let Some(new) = new {
+                return (u32::try_from(old).unwrap(), *new);
+            }
+        }
+        panic!("{registry} has no translated id");
+    }
+
     /// The first `(26.3, 26.4)` id pair of `registry` whose ids differ.
     fn shifted(registry: &str) -> (u32, u32) {
         let table = plank_data::translation::registry(registry).expect("a translated registry");
@@ -316,6 +327,46 @@ mod tests {
         assert_eq!(
             IdTranslation::new(GameVersion::V26_3, GameVersion::V26_4)
                 .map("minecraft:sound_event", old)
+                .unwrap(),
+            new
+        );
+    }
+
+    /// A potion-contents component translates its potion id.
+    #[test]
+    fn potion_contents_component_is_translated() {
+        use crate::components::potion::PotionContents;
+        use crate::registry::Potions;
+
+        // The potion ids are not shifted between the two versions, so take any pair.
+        let (old, new) = pair("minecraft:potion");
+        let item = ItemId::from_name("minecraft:potion").unwrap();
+        let mut patch = ComponentPatch::new();
+        patch.set(
+            ComponentType::POTION_CONTENTS,
+            ComponentValue::PotionContents(Arc::new(PotionContents {
+                potion: Some(Ref::<Potions>::from_id(new).unwrap()),
+                ..PotionContents::default()
+            })),
+        );
+        let bytes = stack_26_3(item, &patch);
+        let translated = optional_stack(&bytes, GameVersion::V26_3, GameVersion::V26_4)
+            .expect("a potion-contents stack translates");
+
+        let mut r = Reader::new(&translated);
+        assert_eq!(r.var_int().unwrap(), 1);
+        let _ = ItemId::read_wire(&mut r).unwrap();
+        let decoded = ComponentPatch::read_wire(&mut r).unwrap();
+        assert!(r.is_empty());
+        let Some(Some(ComponentValue::PotionContents(contents))) =
+            decoded.entry(ComponentType::POTION_CONTENTS)
+        else {
+            panic!("the potion contents did not survive the translation");
+        };
+        assert_eq!(contents.potion, Some(Ref::<Potions>::from_id(new).unwrap()));
+        assert_eq!(
+            IdTranslation::new(GameVersion::V26_3, GameVersion::V26_4)
+                .map("minecraft:potion", old)
                 .unwrap(),
             new
         );

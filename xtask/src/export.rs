@@ -1,9 +1,9 @@
 //! `cargo xtask export`: print the working-tree diff (or named files) gzip-compressed and
 //! base64-encoded between markers, with the SHA-256 of the plain bytes.
 //!
-//! A run in a sandbox whose only output is the log (the cloud gate) can produce files but not
-//! return them; this makes the produced diff small enough to travel in the log and be checked
-//! after decoding.
+//! A run in a sandbox whose only output is the log can produce files but not return them;
+//! this makes the produced diff small enough to travel in the log and be checked after
+//! decoding.
 
 use std::fs;
 use std::io::Write;
