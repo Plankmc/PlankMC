@@ -243,7 +243,8 @@ pub fn default_source_entity(
                     crate::entity::EntityKind::Mob(mob) => {
                         mob.mob.equipment.get(EquipmentSlot::Mainhand).clone()
                     }
-                    _ => ItemStack::EMPTY,
+                    // 26.4: a ThrowableBallProjectile's weapon is its item (empty in 26.3).
+                    _ => crate::entity::projectile::weapon_of(stored),
                 },
                 hurt_knockback: crate::entity::projectile::hurt_knockback(stored),
                 using_other_item: false,

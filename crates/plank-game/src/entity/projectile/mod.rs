@@ -430,6 +430,22 @@ impl Projectile {
     }
 }
 
+/// `Entity.getWeaponItem` of a stored entity in 26.4: a `ThrowableBallProjectile` (the
+/// snowball and the ice ball) returns its item; every other entity has none. Empty in 26.3,
+/// where the ball projectiles inherit `Entity`'s null.
+pub fn weapon_of(entity: &Entity) -> ItemStack {
+    if plank_data::game_data::current() != plank_data::GameVersion::V26_4 {
+        return ItemStack::EMPTY;
+    }
+    let EntityKind::Projectile(projectile) = &entity.kind else {
+        return ItemStack::EMPTY;
+    };
+    match &projectile.kind {
+        ProjectileKind::Snowball(item) | ProjectileKind::IceBall(item) => item.stack.clone(),
+        _ => ItemStack::EMPTY,
+    }
+}
+
 /// The projectile of record `id`, if it is one.
 pub fn get(world: &dyn BlockWorld, id: i32) -> Option<&Projectile> {
     match &world.context_ref().entities.get(id)?.kind {

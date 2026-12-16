@@ -303,7 +303,7 @@ impl SourceEntities {
 }
 
 /// Whether `item` is in the `minecraft:item` tag `tag`.
-fn item_tagged(item: plank_items::ItemId, tag: &'static str) -> bool {
+pub(crate) fn item_tagged(item: plank_items::ItemId, tag: &'static str) -> bool {
     plank_data::tags::static_tag("minecraft:item", tag)
         .is_some_and(|tag| tag.contains(u32::from(item.raw())))
 }
@@ -352,7 +352,15 @@ pub fn hurt(
         .position
         .or_else(|| entities.direct.as_ref().map(|d| d.position));
     let item_in_use = state.use_state.item.clone();
-    let blocked = shield::blocked_damage(state, ctx, source, source_position, raw) > 0.0;
+    let blocked = shield::blocked_damage(
+        state,
+        ctx,
+        source,
+        source_position,
+        raw,
+        entities.direct.as_ref().map(|d| &d.weapon),
+    )
+    .is_some();
     if source.is_tagged(tags::IS_FREEZING)
         && entity_type_tagged(ctx.entity_type(), "minecraft:freeze_hurts_extra_types")
     {
@@ -500,7 +508,15 @@ fn deal(
         crate::hooks::Decision::Cancel => return None,
         crate::hooks::Decision::Modify(changed) => (previous + changed, changed),
     };
-    let shield_share = shield::blocked_damage(state, ctx, source, hit.source_position, reduced);
+    let shield_share = shield::blocked_damage(
+        state,
+        ctx,
+        source,
+        hit.source_position,
+        reduced,
+        entities.direct.as_ref().map(|d| &d.weapon),
+    )
+    .unwrap_or(0.0);
     let helmet_damage = hit
         .helmet
         .then_some(hit.before_helmet - previous - shield_share);
