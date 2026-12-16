@@ -11,6 +11,10 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 
 public final class DecorationProbe {
+  static long mix(long hash, int value) {
+    return (hash ^ value) * 0x100000001b3L;
+  }
+
   public static void main(final String[] args) throws Exception {
     Files.writeString(Path.of("eula.txt"), "eula=true\n");
     long seed = Long.parseLong(System.getProperty("seed", "0"));
@@ -28,11 +32,15 @@ public final class DecorationProbe {
     DecorationGolden.main(cases.split(" "));
     Path trace = Path.of(args[0]);
     StringBuilder kept = new StringBuilder();
-    java.util.Map<String, Long> totals = new java.util.TreeMap<>();
+    java.util.Map<String, long[]> totals = new java.util.TreeMap<>();
     for (String line : Files.readAllLines(trace)) {
       if (line.startsWith("T ")) {
         String[] parts = line.split(" ");
-        totals.merge(parts[2], Long.parseLong(parts[3]), Long::sum);
+        long writes = Long.parseLong(parts[3]);
+        long hash = Long.parseLong(parts[4]);
+        long[] total = totals.computeIfAbsent(parts[2], key -> new long[] {0, 0xcbf29ce484222325L});
+        total[0] += writes;
+        total[1] = mix(mix(mix(total[1], (int) writes), (int) hash), (int) (hash >>> 32));
       }
     }
     java.util.List<String> terrain = new java.util.ArrayList<>();
@@ -52,7 +60,9 @@ public final class DecorationProbe {
     }
     // Last, so the log tail keeps them: the per-feature totals and the terrain hashes.
     for (var entry : totals.entrySet()) {
-      if (entry.getValue() > 0) kept.append("F ").append(entry.getKey()).append(' ').append(entry.getValue()).append('\n');
+      if (entry.getValue()[0] > 0) {
+        kept.append("F ").append(entry.getKey()).append(' ').append(entry.getValue()[0]).append(' ').append(entry.getValue()[1]).append('\n');
+      }
     }
     for (String line : terrain) kept.append(line).append('\n');
     Files.writeString(trace, kept.toString());
