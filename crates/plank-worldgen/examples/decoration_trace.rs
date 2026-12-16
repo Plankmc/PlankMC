@@ -320,7 +320,7 @@ fn state_name(state: u16) -> String {
         return format!("?{state}");
     };
     let mut text = block.name.to_owned();
-    if let Some(values) = plank_data::blocks::property_values(state) {
+    if let Some(values) = block.property_values(state) {
         if !values.is_empty() {
             text.push('[');
             for (index, (name, value)) in values.iter().enumerate() {
