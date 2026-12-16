@@ -894,6 +894,10 @@ const ALLOWED_ENTITY_KEYS: &[(&str, &str)] = &[
         "attribute defaults are materialized when an entity is saved; the values are the entity type's",
     ),
     (
+        "OnGround",
+        "the entity settles onto the ground during the session; its Pos is compared",
+    ),
+    (
         "Bukkit.Aware",
         "Plank stores Paper's activation state; it is session metadata, not entity content",
     ),
@@ -1285,10 +1289,14 @@ fn plank_26_4_opens_a_reference_26_4_world() {
     server
         .rcon("setblock 0 -60 1 chest{Items:[{Slot:0b,id:\"minecraft:diamond_sword\",count:1}]}")
         .unwrap();
-    server.rcon("summon minecraft:villager 1 -60 1").unwrap();
-    server.rcon("summon minecraft:armor_stand 2 -60 2").unwrap();
     server
-        .rcon("execute in minecraft:the_nether run summon minecraft:pig 0 64 0")
+        .rcon("summon minecraft:villager 1 -60 1 {NoAI:1b,NoGravity:1b,Silent:1b}")
+        .unwrap();
+    server
+        .rcon("summon minecraft:armor_stand 2 -60 2 {NoGravity:1b}")
+        .unwrap();
+    server
+        .rcon("execute in minecraft:the_nether run summon minecraft:pig 0 64 0 {NoAI:1b,NoGravity:1b}")
         .unwrap();
     server.rcon("forceload add -1 -1").unwrap();
     server
@@ -1354,10 +1362,14 @@ fn a_plank_upgrade_keeps_the_26_3_world_and_is_accepted_by_the_26_4_oracle() {
     server
         .rcon("setblock 0 -60 1 chest{Items:[{Slot:0b,id:\"minecraft:diamond_sword\",count:1}]}")
         .unwrap();
-    server.rcon("summon minecraft:villager 1 -60 1").unwrap();
-    server.rcon("summon minecraft:armor_stand 2 -60 2").unwrap();
     server
-        .rcon("execute in minecraft:the_nether run summon minecraft:pig 0 64 0")
+        .rcon("summon minecraft:villager 1 -60 1 {NoAI:1b,NoGravity:1b,Silent:1b}")
+        .unwrap();
+    server
+        .rcon("summon minecraft:armor_stand 2 -60 2 {NoGravity:1b}")
+        .unwrap();
+    server
+        .rcon("execute in minecraft:the_nether run summon minecraft:pig 0 64 0 {NoAI:1b,NoGravity:1b}")
         .unwrap();
     server.rcon("forceload add -2 -2").unwrap();
     server
