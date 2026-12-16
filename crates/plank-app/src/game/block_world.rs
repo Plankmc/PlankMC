@@ -853,6 +853,12 @@ mod tests {
     /// `context()` does not change its answers (the boxes are pinned first, as the eager
     /// snapshot was taken at construction).
     #[test]
+    #[allow(
+        clippy::too_many_lines,
+        clippy::cast_precision_loss,
+        clippy::cast_possible_truncation,
+        reason = "one randomized scenario; the casts only pick random test positions and ids"
+    )]
     fn lazy_building_entity_boxes_match_the_eager_snapshot() {
         use plank_data::dimension::dimension_type;
         use plank_game::entity::orb;
