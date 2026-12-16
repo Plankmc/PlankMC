@@ -643,6 +643,38 @@ impl ServerState {
         .with_maps(maps)
     }
 
+    /// [`ServerState::level_blocks`] next to the player map: the living tick resolves its
+    /// damage sources from the map while the world view is borrowed.
+    pub(crate) fn level_blocks_with_players(
+        &mut self,
+        facts: Vec<PlayerFacts>,
+    ) -> (
+        LevelBlocks<'_>,
+        &rustc_hash::FxHashMap<plank_ports::ConnectionId, super::player::Player>,
+    ) {
+        let inputs = self.level_inputs();
+        let generator = Arc::clone(&self.world.generator);
+        let dimension = super::map::dimension_name(self.world.level);
+        let maps = super::map::MapSeam::new(
+            generator,
+            &mut self.world.maps,
+            &mut self.map_index,
+            dimension,
+        );
+        let world = LevelBlocks::new(
+            &mut self.world.chunks,
+            &mut self.block_changes,
+            inputs.game_time,
+            inputs.obstacles,
+        )
+        .with_building_entities()
+        .with_viewers(inputs.viewers)
+        .with_players(facts)
+        .with_raids(&mut self.world.raids)
+        .with_maps(maps);
+        (world, &self.players)
+    }
+
     /// The players' facts alone: like [`ServerState::level_blocks`] it refreshes the rules and
     /// the difficulty, but it builds no world snapshot (for the paths that only read the
     /// facts).

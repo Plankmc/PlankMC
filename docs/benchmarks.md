@@ -4575,3 +4575,94 @@ Peak memory is at most 1.002 of the base in the median. The exploration's third 
 exception at 1.014 (583.2 MiB against 575.3); the other two are 1.001 and 1.002, and three
 blocks cannot say whether that one is chance. The 1.006 seen in the view at 1 worker after the
 third chunk batch did not repeat here.
+
+## 2026-12-16 - Tick thread by caller: chunk ticking and player/entity scans
+
+The starting table for the chunk-ticking and scan work: the tick thread's folded stacks split
+by caller. Source: the `Server_thread` stacks of tree A of the 2026-12-16 tick and network
+profile above (the 50-bot exploration), both blocks merged: 9,204 samples, 5,085 in block 1
+and 4,119 in block 2. A row counts the samples whose stack contains the frame (inclusive), so
+a row contains the rows nested under it; shares are of the merged tick thread unless the row
+says otherwise. 75.3 % of the tick thread is the level tick (`tick_level`); the rest is packet
+handling and the manager work around it.
+
+The phases the level tick calls (direct callee of `tick_level`):
+
+| Phase | Samples | Share |
+|---|---:|---:|
+| `tick_random` (random ticks) | 1,810 | 19.7 % |
+| `tick_players_living` (living tick of every player) | 1,582 | 17.2 % |
+| `ChunkManager::tick` (unloads, loads, generation, light) | 896 | 9.7 % |
+| `tick_scheduled` (block and fluid ticks) | 511 | 5.6 % |
+| `players_server_travel` | 363 | 3.9 % |
+| `tick_entity_phase` | 361 | 3.9 % |
+| `tick_entity_trackers` | 361 | 3.9 % |
+| `light::pass` | 279 | 3.0 % |
+| `update_ticking_levels` | 213 | 2.3 % |
+| `send_chunks` | 177 | 1.9 % |
+| `tick_block_entities` | 128 | 1.4 % |
+| `tick_advancements` | 82 | 0.9 % |
+
+The repeated groups, with their caller chain (innermost frame first) and the share in each
+block:
+
+| Group | Caller chain | Block 1 | Block 2 | Merged |
+|---|---|---:|---:|---:|
+| Random-tick section list read | `as_slice<u16>` <- `deref<u16>` <- `Section::random_ticks` <- `ticking_list` <- `tick_section` <- `tick_chunk_with` <- `tick_chunk` <- `level::random_ticks` <- `tick_random` <- `tick_level` | 17.9 % | 16.6 % | 17.3 % |
+| Random ticks, whole phase | `tick_random` | 20.1 % | 19.2 % | 19.7 % |
+| The block ticks the draws hit | `random_tick` (behaviour) <- `tick_section` | 1.0 % | 1.3 % | 1.1 % |
+| Precipitation trigger | `tick_column` <- `tick_chunk_with` | 0.4 % | 0.4 % | 0.4 % |
+| Damage sources of a player living tick | `damage_sources` <- `with_player_living` <- `tick_player_living` <- `tick_players_living` | 9.8 % | 11.2 % | 10.4 % |
+| A source's display name | `display_name` <- `source_of` <- closure <- `damage_sources` | 6.7 % | 7.3 % | 7.0 % |
+| The entity-type identifier in it | `player_type` <- `display_name` | 2.7 % | 2.4 % | 2.6 % |
+| Locator-bar waypoint work | any `waypoint` frame (`update_waypoint`, `update_player`, `waypoint_views`, `send_waypoints`) | 6.2 % | 4.7 % | 5.5 % |
+| Player snapshot for the block world | `player_snapshot` <- `level_inputs` / `player_facts` | 13.9 % | 14.9 % | 14.3 % |
+| Block world inputs | `level_blocks` | 12.6 % | 14.2 % | 13.3 % |
+| Living context of one player | `with_player_living` | 21.3 % | 22.3 % | 21.8 % |
+| Scheduled block and fluid ticks | `tick_scheduled` | 4.5 % | 6.9 % | 5.6 % |
+| Ticking-level update | `update_ticking_levels` | 2.5 % | 2.1 % | 2.3 % |
+
+What the table says:
+
+- Random ticks are 19.7 % of the tick thread, and 17.3 points of that is one read: the
+  conversion of a section's `Vec<u16>` random-tick list to a slice, for every section of every
+  entity-ticking chunk, every tick. The ticks the draws actually hit are 1.1 %. The list is
+  empty in most sections, but every section is still visited and its list read.
+- The scans are the second group: `with_player_living` is 21.8 %, and each of the 50 players'
+  living ticks rebuilds the damage-source list of all 50 players, display names included
+  (10.4 %, 7.0 % of it text, 2.6 % the parsed `minecraft:player` identifier). The locator bar
+  rebuilds its view map and rescans its link map per move packet (5.5 %).
+- `player_snapshot` (14.3 %) is rebuilt for every `level_blocks` call; it belongs to the
+  block-world input work, not to this task.
+
+### What was tried
+
+Both changes measured against `ebdf778e` (`integ/perf`) with the tick A/B method of
+`perf-tracking`: one isolated 6-vCPU cloud VM per block, base and a duplicate of base plus
+the candidate, rotated order, three blocks; `mobs-2200` and the 50-bot exploration. Ratios
+are candidate/base, below 1 is better; the noise band is the largest paired duplicate-base
+deviation of the metric.
+
+- `e9280d4d` **Random-tick section scan, dropped (reverted).** The random-tick pass skipped
+  empty sections under one chunk borrow instead of re-reading the chunk for each section.
+  The 50-bot exploration: CPU per tick 0.991 [0.988-0.992] against a 1.1 % noise band - not
+  strictly beyond it, so dropped. (MSPT mean was 0.954 [0.954-0.965] against a 2.2 % band,
+  but CPU per tick is the criterion.) `mobs-2200`: CPU per tick 1.005 [1.004-1.017] inside
+  its 4.3 % band.
+- `7339423c` **Damage sources once per tick: dropped (stale).** Each player's living
+  context rebuilt the source list of all players (display names, parsed entity type); the
+  living tick built it once and refreshed the entry of the player it ticked. But one
+  player's tick can change another (a kinetic charge, an entity event, a command block that
+  moves, clears, hurts or kills): the next context read the old entry. The 50-bot
+  exploration measured CPU per tick 0.958 [0.945-0.965] against a 1.4 % band, MSPT mean
+  0.868 [0.846-0.872], p95 0.918 [0.871-0.939], p99 0.943 [0.925-0.947], KiB/s per bot
+  0.998 [0.993-1.006] and peak RSS 0.999 [0.995-1.000]; `mobs-2200` CPU per tick 0.979
+  [0.964-1.018] against a 2.8 % band. The numbers were good, the design was not.
+- `1d7e1fc4` **Damage sources on demand: kept.** Each living context answers a player source
+  when the pipeline asks for it: its own player from a snapshot taken before the body, every
+  other player from the player map at the call (the world view does not hold the map, so no
+  player changes behind it). The 50-bot exploration: CPU per tick 0.925 [0.923-0.927]
+  against a 2.3 % band, MSPT mean 0.858 [0.857-0.871], p95 0.898 [0.893-0.902], p99 0.936
+  [0.918-0.943], KiB/s per bot 0.999 [0.993-1.003], peak RSS 1.000 [0.999-1.002].
+  `mobs-2200`: CPU per tick 0.981 [0.979-0.992] against a 1.2 % band, MSPT mean 0.988
+  [0.985-0.990]. Measured at `acecb507`, a test-only import move on top.
