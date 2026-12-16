@@ -1233,7 +1233,7 @@ impl Sampler {
     /// the Y coordinate (a noise scaled to zero in Y, a fixed-Y slice, a shift that only
     /// rearranges X and Z, ...). The climate samplers use it to key a `Cache` cell by column
     /// instead of by exact position; anything not proven here is reported as dependent.
-    fn independent_of_y(&self) -> bool {
+    pub(crate) fn independent_of_y(&self) -> bool {
         match self {
             Self::Constant(_) | Self::ShiftB(_) | Self::EndIslands(_) | Self::SliceY(..) => true,
             Self::Noise { y_scale, .. } => *y_scale == 0.0,
@@ -2701,69 +2701,68 @@ mod beardifier_tests {
         }
 
         fn range(&mut self, min: i32, max: i32) -> i32 {
-            let span = (max - min + 1) as u32;
-            min + (self.next() % span) as i32
+            let span = (max - min + 1).cast_unsigned();
+            min + (self.next() % span).cast_signed()
         }
     }
 
     fn random_beardifier(rng: &mut Lcg) -> Beardifier {
-        match rng.next() % 3 {
-            0 => Beardifier::EMPTY,
-            _ => {
-                let rigids = (0..rng.next() % 3)
-                    .map(|_| {
-                        let x = rng.range(-40, 40);
-                        let y = rng.range(-80, 120);
-                        let z = rng.range(-40, 40);
-                        let bbox = BoundingBox::new(
-                            x,
-                            y,
-                            z,
-                            x + rng.range(-8, 8),
-                            y + rng.range(0, 16),
-                            z + rng.range(-8, 8),
-                        );
-                        let adaptation = match rng.next() % 5 {
-                            0 => TerrainAdaptation::Bury,
-                            1 => TerrainAdaptation::BeardThin,
-                            2 => TerrainAdaptation::BeardBox,
-                            3 => TerrainAdaptation::Encapsulate,
-                            _ => TerrainAdaptation::None,
-                        };
-                        Rigid {
-                            bbox,
-                            adaptation,
-                            ground_level_delta: rng.range(-2, 2),
-                        }
-                    })
-                    .collect();
-                let junctions = (0..rng.next() % 3)
-                    .map(|_| JigsawJunction {
-                        source_x: rng.range(-40, 40),
-                        source_ground_y: rng.range(-80, 120),
-                        source_z: rng.range(-40, 40),
-                        delta_y: rng.range(-4, 4),
-                        dest_projection: if rng.next() % 2 == 0 {
-                            Projection::Rigid
-                        } else {
-                            Projection::TerrainMatching
-                        },
-                    })
-                    .collect();
-                let a = rng.next() % 4;
-                let affected = match a {
-                    0 => None,
-                    _ => Some(BoundingBox::new(
-                        rng.range(-64, 0),
-                        rng.range(-100, 40),
-                        rng.range(-64, 0),
-                        rng.range(0, 64),
-                        rng.range(40, 160),
-                        rng.range(0, 64),
-                    )),
-                };
-                Beardifier::new(rigids, junctions, affected)
-            }
+        if rng.next().is_multiple_of(3) {
+            Beardifier::EMPTY
+        } else {
+            let rigids = (0..rng.next() % 3)
+                .map(|_| {
+                    let x = rng.range(-40, 40);
+                    let y = rng.range(-80, 120);
+                    let z = rng.range(-40, 40);
+                    let bbox = BoundingBox::new(
+                        x,
+                        y,
+                        z,
+                        x + rng.range(-8, 8),
+                        y + rng.range(0, 16),
+                        z + rng.range(-8, 8),
+                    );
+                    let adaptation = match rng.next() % 5 {
+                        0 => TerrainAdaptation::Bury,
+                        1 => TerrainAdaptation::BeardThin,
+                        2 => TerrainAdaptation::BeardBox,
+                        3 => TerrainAdaptation::Encapsulate,
+                        _ => TerrainAdaptation::None,
+                    };
+                    Rigid {
+                        bbox,
+                        adaptation,
+                        ground_level_delta: rng.range(-2, 2),
+                    }
+                })
+                .collect();
+            let junctions = (0..rng.next() % 3)
+                .map(|_| JigsawJunction {
+                    source_x: rng.range(-40, 40),
+                    source_ground_y: rng.range(-80, 120),
+                    source_z: rng.range(-40, 40),
+                    delta_y: rng.range(-4, 4),
+                    dest_projection: if rng.next().is_multiple_of(2) {
+                        Projection::Rigid
+                    } else {
+                        Projection::TerrainMatching
+                    },
+                })
+                .collect();
+            let a = rng.next() % 4;
+            let affected = match a {
+                0 => None,
+                _ => Some(BoundingBox::new(
+                    rng.range(-64, 0),
+                    rng.range(-100, 40),
+                    rng.range(-64, 0),
+                    rng.range(0, 64),
+                    rng.range(40, 160),
+                    rng.range(0, 64),
+                )),
+            };
+            Beardifier::new(rigids, junctions, affected)
         }
     }
 
@@ -2776,17 +2775,17 @@ mod beardifier_tests {
         for _ in 0..400 {
             let beardifier = random_beardifier(&mut rng);
             let size = [
-                if rng.next() % 3 == 0 {
+                if rng.next().is_multiple_of(3) {
                     1
                 } else {
                     rng.range(2, 9)
                 },
-                if rng.next() % 3 == 0 {
+                if rng.next().is_multiple_of(3) {
                     1
                 } else {
                     rng.range(2, 13)
                 },
-                if rng.next() % 3 == 0 {
+                if rng.next().is_multiple_of(3) {
                     1
                 } else {
                     rng.range(2, 9)
