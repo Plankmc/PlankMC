@@ -47,7 +47,7 @@ pub use advancement::{
 };
 pub use block::{
     BlockChangedAck, BlockDestruction, BlockEntityData, BlockEvent, BlockUpdate, InteractionHand,
-    LevelEvent, OpenSignEditor, PlayerAction, PlayerActionKind, SectionBlockChange,
+    LevelEvent, OpenBook, OpenSignEditor, PlayerAction, PlayerActionKind, SectionBlockChange,
     SectionBlocksUpdate, SignSide, SignUpdate, Sound, SoundEventRef, StopSound, UseItem, UseItemOn,
 };
 
@@ -1095,6 +1095,22 @@ mod tests {
         let incoming = decode_exact::<ServerboundCustomPayload>(&bytes[1..]).unwrap();
         assert_eq!(incoming.channel, packet.channel);
         assert_eq!(incoming.data, packet.data);
+    }
+
+    #[test]
+    fn open_book_round_trips_both_hands() {
+        let main = OpenBook {
+            hand: InteractionHand::MainHand,
+        };
+        let off = OpenBook {
+            hand: InteractionHand::OffHand,
+        };
+        let main_bytes = encode_packet(&main).unwrap();
+        let off_bytes = encode_packet(&off).unwrap();
+        assert_eq!(main_bytes, [59, 0]);
+        assert_eq!(off_bytes, [59, 1]);
+        assert_eq!(decode_exact::<OpenBook>(&main_bytes[1..]).unwrap(), main);
+        assert_eq!(decode_exact::<OpenBook>(&off_bytes[1..]).unwrap(), off);
     }
 
     #[test]
