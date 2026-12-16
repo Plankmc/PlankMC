@@ -4302,3 +4302,56 @@ exploration CPU per tick), and the queue change `93226ca0` (B here, on hold: 21.
 exploration CPU per tick in its confirmation A/B, with 0.4 % more peak RSS in mobs).
 
 Out of scope for this profile, not proposed: tick threading, snapshots and SIMD.
+
+## 2026-12-16 - Tick profile split: block-read chunk and section lookups by caller
+
+The folded stacks of the 2026-12-16 tick and network profile (tree A, `mobs-2200`, both
+blocks, `*.Server_thread.folded`; block 2 covers 94.5 % of its CPU, the rest 96.8-100.4 %)
+split by caller, before any code change. Every count is the samples of one leaf summed over
+the stacks that carry it, so a line counts once per sample. Shares are of the tick thread's
+samples, 38,323 for the two blocks together (21,019 and 17,304). The entity index, chunk
+ticking/random ticks, tracking and scans rows belong to the other workers on this batch and
+are listed only to show the split.
+
+### `eq<ChunkPos, ChunkPos>` (the chunk-position comparison), by caller
+
+| Caller | Block 1 | Block 2 | Merged | Merged % | Scope |
+|---|---:|---:|---:|---:|---|
+| Block reads, `for_each_chunk_state` (collision gather 795, fluid scan 285 of the chunk-holder lookups) | 4 | 791 | 795 | 2.07 % | this task |
+| `ChunkTracker::is_sent` (chunk set membership) | 28 | 609 | 637 | 1.66 % | other worker |
+| Random ticks, `chunk_at` | 217 | 6 | 223 | 0.58 % | other worker |
+| Entity index (`ChunkSlices`) | 201 | 0 | 201 | 0.52 % | other worker |
+| Fluid, `touching_unloaded_chunk` | 57 | 4 | 61 | 0.16 % | this task |
+| AI freezing | 0 | 35 | 35 | 0.09 % | - |
+| Movement: climbable | 26 | 0 | 26 | 0.07 % | this task |
+| Collision gather, `collect_colliders` | 24 | 0 | 24 | 0.06 % | this task |
+| Movement: in wall | 0 | 22 | 22 | 0.06 % | this task |
+| Movement: step effects | 8 | 9 | 17 | 0.04 % | this task |
+| Movement: travel | 4 | 7 | 11 | 0.03 % | this task |
+| Neighbour updates, `check_neighbour_blocks` | 3 | 0 | 3 | 0.01 % | this task |
+| Movement: `state_if_loaded` | 0 | 2 | 2 | 0.01 % | this task |
+| Chunk holder, other | 3 | 2 | 5 | 0.01 % | - |
+| `is_loaded` | 1 | 0 | 1 | 0.00 % | this task |
+| Total | 576 | 1,481 | 2,057 | 5.37 % | |
+
+The two blocks split the leaf differently (LTO inlining moves it between `eq<ChunkPos>`,
+`spec_eq` and the surrounding `get`), so the merged column is the one to read for ranking:
+the block-read path is the largest in-scope caller either way, and in block 2 it is the
+largest caller of all.
+
+### The section read behind it
+
+`locate` (`BitStorage::locate`, the per-block section read) is 984 samples (2.57 %): 644
+under `find_supporting_block`, 99 under `travel`, 63 under the `physics::inside` walk, 36
+under `check_neighbour_blocks`, 4 under `collect_colliders` and 138 elsewhere. The palette
+`get` leaf under `block` is another 1,643 samples (4.29 %). Both are paid once per block,
+while the section itself is selected once per X run (already done, `d019cb64`).
+
+### What the split says
+
+Inside one physics query the chunk is resolved once per (Y row, Z row, X run) and the
+section once per X run: a standing mob's collision box spans about five Y rows, so the same
+chunk and the same section are looked up again and again for one query. A query's chunk
+depends only on X and Z, so a lookup cache spanning the rows of one `for_each_chunk_state`
+call removes the repeats; the section depends only on the chunk and the Y row, so it can
+be held across the Z rows and X runs of that row. Both are repeated work this table shows.
