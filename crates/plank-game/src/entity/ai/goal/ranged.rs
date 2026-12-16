@@ -169,9 +169,14 @@ impl RangedAttackGoal {
         if !base {
             return false;
         }
-        match self.target {
+        if self.weapon_gate.is_none() {
+            return true;
+        }
+        // `RangedZombie.shouldDoRangedAttack` reads the mob's own target, not the goal's
+        // kept one: a mob that lost its target ends the goal.
+        match cx.mob.target() {
             Some(target) => self.should_do_ranged_attack(cx, target),
-            None => true,
+            None => false,
         }
     }
 

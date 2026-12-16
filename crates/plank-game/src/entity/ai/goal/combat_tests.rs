@@ -367,3 +367,21 @@ fn gates_frostbite_melee_cooldown_is_thirty_ticks() {
         }
     });
 }
+
+/// Gates audit: 26.4 `RangedZombie.shouldDoRangedAttack` reads the mob's own target, so the
+/// ranged goal ends when the mob lost it, even with the old target alive and a path running.
+#[test]
+fn gates_ranged_zombie_goal_ends_without_a_target() {
+    plank_data::game_data::with_version(plank_data::GameVersion::V26_4, || {
+        let (mut h, _) = with_target("frostbite", Vec3::new(8.5, 64.0, 0.5));
+        equip_ice_ball(&mut h);
+        h.nav = RecordingNavigator::accepting();
+        let mut goal = zombie_ranged();
+        assert!(h.run(|cx| goal.can_use(cx)));
+        h.run(|cx| goal.start(cx));
+        h.run(|cx| goal.tick(cx));
+        assert!(h.run(|cx| goal.can_continue(cx)), "with its target");
+        set_target(&mut h, None);
+        assert!(!h.run(|cx| goal.can_continue(cx)), "without a target");
+    });
+}
