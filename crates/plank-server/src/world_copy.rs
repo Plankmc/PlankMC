@@ -265,12 +265,15 @@ fn upgrade_proposal(copy_name: &str, survey: &plank_anvil::upgrade::Survey) -> S
          The original world is left untouched."
     );
     if !survey.is_clean() {
-        text.push_str(&format!(
+        use std::fmt::Write as _;
+
+        let _ = write!(
+            text,
             " {} chunk records are older than 26.3 and {} have no DataVersion: they stay on \
              disk but are not shown in 26.4 until the Minecraft version that wrote them \
              upgrades them.",
             survey.older_records, survey.missing_version_records
-        ));
+        );
     }
     text.push_str(" [Y/N]");
     text
