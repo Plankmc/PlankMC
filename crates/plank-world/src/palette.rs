@@ -413,6 +413,27 @@ impl PalettedContainer {
             };
             let id = if let Some(id) = write {
                 id
+            } else if bits == 0 {
+                // A single-valued palette's one growth: every flat entry is still the
+                // single value's index 0, so the palette becomes [single, value] and no
+                // entry has to be re-encoded. (The batch knows its values: this is the
+                // terrain fill's section, whose storage is sized once here.)
+                let single = match &self.palette {
+                    Palette::Single(single) => *single,
+                    Palette::Indirect(_) | Palette::Global => {
+                        unreachable!("a zero-width storage has a single-valued palette")
+                    }
+                };
+                let (palette_type, new_bits) = self.kind.configuration(2);
+                debug_assert!(matches!(
+                    palette_type,
+                    PaletteType::Linear | PaletteType::HashMap
+                ));
+                bits = new_bits;
+                grew = true;
+                last = (u32::MAX, u32::MAX);
+                self.palette = Palette::Indirect(vec![single, value]);
+                1
             } else {
                 grew = true;
                 last = (u32::MAX, u32::MAX);

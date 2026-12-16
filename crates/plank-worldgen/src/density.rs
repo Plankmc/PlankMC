@@ -776,8 +776,10 @@ impl NoiseRouter {
             ] => Some([temperature, vegetation, continents, erosion, depth, ridges]),
             _ => None,
         };
+        let independent = fields.map(|fields| fields.map(|field| field.independent_of_y()));
         ClimateSampler {
             fields,
+            independent: independent.unwrap_or([false; 6]),
             context: SamplerContext::by_column(DensityContext::EMPTY),
         }
     }
@@ -803,7 +805,21 @@ pub struct ClimateSampler<'r> {
     /// Temperature, vegetation, continents, erosion, depth and ridges; `None` when the router
     /// lacks one of them.
     fields: Option<[&'r SamplerRef; 6]>,
+    /// For each output, whether it ignores Y (see the sampler's `independent_of_y`).
+    independent: [bool; 6],
     context: SamplerContext<'static>,
+}
+
+/// The Y-independent part of one quart column's climate: every output that ignores Y, sampled
+/// once ([`ClimateSampler::column`]).
+#[derive(Debug, Clone, Copy)]
+pub struct ClimateColumn {
+    /// One slot per climate output; `Some` when the output ignores Y.
+    values: [Option<f32>; 6],
+    /// The column's block x.
+    x: i32,
+    /// The column's block z.
+    z: i32,
 }
 
 impl ClimateSampler<'_> {
@@ -820,6 +836,39 @@ impl ClimateSampler<'_> {
             erosion.value(cx, x, y, z),
             depth.value(cx, x, y, z),
             ridges.value(cx, x, y, z),
+        ))
+    }
+
+    /// Samples the outputs that ignore Y once for one quart column, so that
+    /// [`Self::target_in_column`] does not sample them again at any quart Y of the column.
+    pub fn column(&self, quart_x: i32, quart_z: i32) -> Option<ClimateColumn> {
+        let fields = self.fields?;
+        let (x, z) = (quart_x * 4, quart_z * 4);
+        let mut values = [None; 6];
+        for ((slot, field), independent) in values.iter_mut().zip(fields).zip(self.independent) {
+            if independent {
+                *slot = Some(field.value(&self.context, x, 0, z));
+            }
+        }
+        Some(ClimateColumn { values, x, z })
+    }
+
+    /// The six outputs at one quart Y of a column from [`Self::column`]: bit for bit the same
+    /// as [`Self::target`] at the same quart coordinates.
+    pub fn target_in_column(&self, column: &ClimateColumn, quart_y: i32) -> Option<TargetPoint> {
+        let fields = self.fields?;
+        let y = quart_y * 4;
+        let at = |index: usize| {
+            column.values[index]
+                .unwrap_or_else(|| fields[index].value(&self.context, column.x, y, column.z))
+        };
+        Some(TargetPoint::from_floats(
+            at(0),
+            at(1),
+            at(2),
+            at(3),
+            at(4),
+            at(5),
         ))
     }
 }
