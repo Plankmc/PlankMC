@@ -4551,9 +4551,9 @@ Kept. In the exploration CPU per tick falls 3.5 % (band 1.5 %), in every block b
 MSPT mean down 4.7 % and p95 down 5.5 %; p99 (0.970) stays inside its 3.2 % band and KiB/s
 and peak RSS are unchanged beyond noise. In `mobs-2200` every metric is inside its noise
 band (the duplicate itself spread 4.2 % on CPU there), so nothing regresses beyond noise.
-Peak RSS: explore 577.4 / 576.9 / 577.3 MiB (block 1 base / cand / dup), 577.1 / 576.9 /
-577.5 (block 2), 577.8 / 577.0 / 577.5 (block 3); mobs 491.6 / 490.9 / 491.9 MiB (block 1),
-492.2 / 491.9 / 492.9 (block 2), 491.5 / 490.3 / 490.8 (block 3).
+Peak RSS: explore 577.79 / 576.97 / 577.41 MiB (block 1 base / cand / dup), 576.36 /
+575.73 / 578.32 (block 2), 578.46 / 577.57 / 576.29 (block 3); mobs 490.89 / 491.80 /
+491.75 MiB (block 1), 492.21 / 490.73 / 491.73 (block 2), 492.57 / 489.64 / 491.55 (block 3).
 
 The exploration is the workload the split ranks: player facts are 14.3 % of its tick thread
 against 1.8 % in `mobs-2200`, so the same relative win inside the build moves far less of
