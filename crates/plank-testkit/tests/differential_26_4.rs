@@ -974,6 +974,26 @@ const UPGRADE_ALLOWED: AllowedDifferences = AllowedDifferences {
             "InhabitedTime",
             "the chunk accumulates inhabited time while each server runs",
         ),
+        (
+            "Heightmaps",
+            "they are recomputed from the blocks, which are compared position by position",
+        ),
+        (
+            "block_ticks",
+            "pending ticks fire at different times in two runs; the source comparison checks that the upgrade keeps them",
+        ),
+        (
+            "fluid_ticks",
+            "pending ticks fire at different times in two runs; the source comparison checks that the upgrade keeps them and renames the fluid",
+        ),
+        (
+            "sections",
+            "the light arrays are recomputed while each server runs; the block states are compared decoded",
+        ),
+        (
+            "isLightOn",
+            "trusted light is recomputed while each server runs",
+        ),
     ],
     saved_data_skips: &[
         (
