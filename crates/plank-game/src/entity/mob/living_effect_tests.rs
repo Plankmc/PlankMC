@@ -4,10 +4,11 @@
 
 use plank_types::{BlockPos, Vec3};
 
-use super::living::{clear_all_effects, clear_effect, give_effect};
+use super::{clear_all_effects, clear_effect, give_effect};
 use crate::entity::mob::spawn;
 use crate::entity::{EntityKind, add_fresh_entity};
 use crate::living::effects::MobEffectInstance;
+use crate::world::BlockWorld;
 use crate::world::memory::MemoryWorld;
 
 fn world() -> MemoryWorld {
