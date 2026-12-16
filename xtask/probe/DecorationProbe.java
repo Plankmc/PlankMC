@@ -34,19 +34,24 @@ public final class DecorationProbe {
         totals.merge(parts[2], Long.parseLong(parts[3]), Long::sum);
       }
     }
-    for (var entry : totals.entrySet()) {
-      if (entry.getValue() > 0) kept.append("F ").append(entry.getKey()).append(' ').append(entry.getValue()).append('\n');
-    }
+    java.util.List<String> terrain = new java.util.ArrayList<>();
     int frames = 0;
     for (String line : Files.readAllLines(trace)) {
-      if (line.startsWith("C ") || line.startsWith("P ") || line.startsWith("R ") || line.startsWith("FAIL ")) {
+      if (line.startsWith("C ") || line.startsWith("P ") || line.startsWith("FAIL ")) {
         kept.append(line).append('\n');
         frames = line.startsWith("FAIL ") ? 12 : 0;
+      } else if (line.startsWith("R ")) {
+        terrain.add(line);
       } else if (frames > 0 && line.startsWith("\tat ")) {
         kept.append(line).append('\n');
         frames--;
       }
     }
+    // Last, so the log tail keeps them: the per-feature totals and the terrain hashes.
+    for (var entry : totals.entrySet()) {
+      if (entry.getValue() > 0) kept.append("F ").append(entry.getKey()).append(' ').append(entry.getValue()).append('\n');
+    }
+    for (String line : terrain) kept.append(line).append('\n');
     Files.writeString(trace, kept.toString());
   }
 }
