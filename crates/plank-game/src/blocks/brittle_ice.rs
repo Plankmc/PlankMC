@@ -15,8 +15,8 @@
 //! * The scheduled tick itself does nothing (vanilla inherits the empty `tick`): it only
 //!   keeps the cooldown above.
 //!
-//! The spawn-protection check of the player branch is not modelled (no block behaviour in
-//! Plank has the spawn protection yet); it is recorded in `docs/known-differences.md`.
+//! The player branch also reads the spawn protection of the player's facts, so a player
+//! inside it neither cracks the ice nor starts the cooldown.
 
 use plank_types::BlockPos;
 
