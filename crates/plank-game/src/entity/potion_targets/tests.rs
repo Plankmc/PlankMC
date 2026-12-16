@@ -115,3 +115,62 @@ fn healing_hurts_a_zombie() {
     run_cloud(&mut world, "minecraft:healing", 40);
     assert!(health(&world, zombie) < before);
 }
+
+const AREA: [f64; 6] = [-4.0, 60.0, -4.0, 4.0, 70.0, 4.0];
+
+fn set_fire(world: &mut MemoryWorld, id: i32, ticks: i32) {
+    world
+        .context()
+        .entities
+        .get_mut(id)
+        .unwrap()
+        .base
+        .remaining_fire_ticks = ticks;
+}
+
+#[test]
+fn water_reaches_the_sensitive_the_burning_and_the_axolotls_only() {
+    let mut world = world();
+    let enderman = add_mob(&mut world, "enderman");
+    let cow = add_mob(&mut world, "cow");
+    let burning_pig = add_mob(&mut world, "pig");
+    let axolotl = add_mob(&mut world, "axolotl");
+    set_fire(&mut world, burning_pig, 100);
+    let found = water_candidate_mobs(&world, &AREA);
+    let ids: Vec<i32> = found.iter().map(|c| c.entity.id()).collect();
+    assert!(ids.contains(&enderman) && ids.contains(&burning_pig) && ids.contains(&axolotl));
+    assert!(!ids.contains(&cow));
+    let of = |id: i32| found.iter().find(|c| c.entity.id() == id).unwrap();
+    assert!(of(enderman).sensitive && !of(enderman).on_fire);
+    assert!(of(burning_pig).on_fire && !of(burning_pig).sensitive);
+    assert!(of(axolotl).axolotl);
+}
+
+#[test]
+fn a_put_out_mob_stops_burning_and_an_axolotl_takes_air() {
+    let mut world = world();
+    let pig = add_mob(&mut world, "pig");
+    set_fire(&mut world, pig, 100);
+    let candidate = *water_candidate_mobs(&world, &AREA)
+        .iter()
+        .find(|c| c.entity.id() == pig)
+        .unwrap();
+    extinguish_stored(&mut world, &candidate);
+    assert!(
+        world
+            .context_ref()
+            .entities
+            .get(pig)
+            .unwrap()
+            .base
+            .remaining_fire_ticks
+            <= 0
+    );
+    let axolotl = add_mob(&mut world, "axolotl");
+    world.context().entities.get_mut(axolotl).unwrap().base.air = 100;
+    rehydrate(&mut world, axolotl);
+    assert_eq!(
+        world.context_ref().entities.get(axolotl).unwrap().base.air,
+        1900
+    );
+}

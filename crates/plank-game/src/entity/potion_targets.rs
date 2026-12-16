@@ -9,13 +9,15 @@
 
 use plank_types::Vec3;
 
+use super::events::EntityEvent;
 use super::index::IndexEntry;
 use super::mob::mob_facts;
 use super::players::{PlayerChange, PlayerPort};
-use super::{EntityRef, projectile};
+use super::{EntityKind, EntityRef, projectile};
 use crate::living::damage::DamageSource;
 use crate::living::effects::{self, MobEffectInstance};
 use crate::world::BlockWorld;
+use crate::world::events::SoundSource;
 
 /// A living entity a potion may reach.
 #[derive(Debug, Clone, Copy)]
@@ -76,6 +78,109 @@ pub fn targets_in(
         },
     );
     out
+}
+
+/// A living entity a water bottle may reach: burning (to put out), water-sensitive (to hurt)
+/// or an axolotl (to rehydrate): `WATER_SENSITIVE_OR_ON_FIRE` plus the axolotls.
+#[derive(Debug, Clone, Copy)]
+#[allow(
+    clippy::struct_excessive_bools,
+    reason = "independent facts the predicate reads"
+)]
+pub struct WaterCandidate {
+    /// The entity.
+    pub entity: EntityRef,
+    /// Its UUID (the hash key).
+    pub uuid: u128,
+    /// Its feet.
+    pub feet: Vec3,
+    /// Burning (`isOnFire`).
+    pub on_fire: bool,
+    /// `isAlive`.
+    pub alive: bool,
+    /// `isSensitiveToWater`: the enderman, the blaze, the strider and the snow golem.
+    pub sensitive: bool,
+    /// An axolotl.
+    pub axolotl: bool,
+    /// The sound category of the entity (`getSoundSource`).
+    pub source: SoundSource,
+}
+
+/// The mobs (players are the caller's) in `area` that are burning, water-sensitive or
+/// axolotls, in query order.
+pub fn water_candidate_mobs(world: &dyn BlockWorld, area: &[f64; 6]) -> Vec<WaterCandidate> {
+    let mut out = Vec::new();
+    world.context_ref().entities.query_each_of(
+        area,
+        |_, player| !player,
+        |_, record| {
+            let Some(entity) = record else {
+                return;
+            };
+            let (Some(facts), EntityKind::Mob(mob)) = (mob_facts(entity), &entity.kind) else {
+                return;
+            };
+            let name = super::types::type_name(facts.type_id).unwrap_or_default();
+            let sensitive = matches!(
+                name,
+                "minecraft:enderman"
+                    | "minecraft:blaze"
+                    | "minecraft:strider"
+                    | "minecraft:snow_golem"
+            );
+            let axolotl = name == "minecraft:axolotl";
+            let on_fire = entity.base.remaining_fire_ticks > 0;
+            if sensitive || on_fire || axolotl {
+                out.push(WaterCandidate {
+                    entity: facts.entity,
+                    uuid: entity.base.uuid,
+                    feet: facts.pos,
+                    on_fire,
+                    alive: facts.alive,
+                    sensitive,
+                    axolotl,
+                    source: mob.sound_source(),
+                });
+            }
+        },
+    );
+    out
+}
+
+/// `Entity.extinguishFire` of a stored mob: the burning sound when it burns (`volume 0.7`,
+/// pitch `1.6 + (r1 − r2) × 0.4`), then `clearFire`.
+pub fn extinguish_stored(world: &mut dyn BlockWorld, candidate: &WaterCandidate) {
+    let EntityRef::Stored(id) = candidate.entity else {
+        return;
+    };
+    if candidate.on_fire {
+        let random = &mut world.context().entity_random;
+        let first = random.next_float();
+        let second = random.next_float();
+        let pitch = 1.6 + (first - second) * 0.4;
+        if let Some(sound) =
+            crate::blocks::sign::sound_id("minecraft:entity.generic.extinguish_fire")
+        {
+            world.context().events.entities.push(EntityEvent::Sound {
+                sound,
+                source: candidate.source,
+                pos: candidate.feet,
+                volume: 0.7,
+                pitch,
+                except: None,
+            });
+        }
+    }
+    if let Some(entity) = world.context().entities.get_mut(id) {
+        entity.base.remaining_fire_ticks = entity.base.remaining_fire_ticks.min(0);
+    }
+}
+
+/// `Axolotl.rehydrate`: 1800 ticks of air, up to the maximum.
+pub fn rehydrate(world: &mut dyn BlockWorld, id: i32) {
+    if let Some(entity) = world.context().entities.get_mut(id) {
+        entity.base.air = (entity.base.air + 1800).min(super::mob::kinds::axolotl::MAX_AIR);
+    }
 }
 
 /// The order a `java.util.HashMap` iterates items keyed by entities with these UUIDs, inserted

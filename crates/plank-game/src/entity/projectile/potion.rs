@@ -43,7 +43,10 @@ use super::{ProjectileKind, get, owner};
 use crate::blocks::families::state::{get as property, in_tag, with_bool};
 use crate::entity::events::EntityEvent;
 use crate::entity::players::{PlayerChange, PlayerPort};
-use crate::entity::potion_targets::{add_effect, instant_effect, java_hash_order, targets_in};
+use crate::entity::potion_targets::{
+    WaterCandidate, add_effect, extinguish_stored, indirect_magic, instant_effect, java_hash_order,
+    rehydrate, targets_in, water_candidate_mobs,
+};
 use crate::entity::{EntityRef, RemovalReason, remove_entity};
 use crate::interaction::clip::ColliderHit;
 use crate::living::effects::MobEffectInstance;
@@ -225,6 +228,8 @@ pub fn color(contents: &PotionContents) -> i32 {
 
 /// What the splash reads about the potion before it leaves.
 struct Splash {
+    id: i32,
+    owner: Option<EntityRef>,
     stack: ItemStack,
     lingering: bool,
     pos: Vec3,
@@ -249,6 +254,8 @@ fn splash(world: &mut dyn BlockWorld, players: &mut dyn PlayerPort, id: i32, hit
         _ => return,
     };
     let splash = Splash {
+        id,
+        owner: owner(world.as_dyn(), &*players, id),
         stack,
         lingering,
         pos: entity.base.pos,
@@ -301,26 +308,48 @@ fn affect_entities_around(
     hit: &MoveHit,
 ) {
     let extinguishes = is_tagged(contents, EXTINGUISHES_ENTITIES);
-    let watery = extinguishes
-        || is_tagged(contents, HURTS_WATER_SENSITIVE_ENTITIES)
-        || is_tagged(contents, REHYDRATES_AXOLOTLS);
-    let mut burning = Vec::new();
-    if watery {
+    let hurts = is_tagged(contents, HURTS_WATER_SENSITIVE_ENTITIES);
+    let rehydrates = is_tagged(contents, REHYDRATES_AXOLOTLS);
+    // Paper collects the entities first: a map of the ones to hurt, sets of the ones to put
+    // out and to rehydrate, all hashed by UUID (see `potion_targets`).
+    let mut to_hurt = Vec::new();
+    let mut to_extinguish = Vec::new();
+    let mut to_rehydrate = Vec::new();
+    if extinguishes || hurts || rehydrates {
         let area = inflate(&splash.bounding_box, 4.0, 2.0, 4.0);
+        let mut candidates = Vec::new();
+        // Players are never water-sensitive: only the burning ones are candidates.
         for player in world.context_ref().entities.players_in(&area) {
-            // Players are never water-sensitive: only the burning ones are collected.
             let Some(living) = players.living(player) else {
                 continue;
             };
-            let on_fire = living.fire_ticks > 0;
-            let d = living.feet;
+            if living.fire_ticks > 0 {
+                candidates.push(WaterCandidate {
+                    entity: EntityRef::Player(player),
+                    uuid: living.uuid,
+                    feet: living.feet,
+                    on_fire: true,
+                    alive: living.alive,
+                    sensitive: false,
+                    axolotl: false,
+                    source: SoundSource::Players,
+                });
+            }
+        }
+        candidates.extend(water_candidate_mobs(&*world, &area));
+        for candidate in candidates {
+            let d = candidate.feet;
             let (dx, dy, dz) = (d.x - splash.pos.x, d.y - splash.pos.y, d.z - splash.pos.z);
-            if on_fire
-                && dx * dx + dy * dy + dz * dz < SPLASH_RANGE_SQR
-                && extinguishes
-                && living.alive
-            {
-                burning.push((player, living.feet));
+            if rehydrates && candidate.axolotl {
+                to_rehydrate.push((candidate.uuid, candidate));
+            }
+            if dx * dx + dy * dy + dz * dz < SPLASH_RANGE_SQR {
+                if hurts && candidate.sensitive {
+                    to_hurt.push((candidate.uuid, candidate));
+                }
+                if extinguishes && candidate.on_fire && candidate.alive {
+                    to_extinguish.push((candidate.uuid, candidate));
+                }
             }
         }
     }
@@ -329,22 +358,39 @@ fn affect_entities_around(
     {
         douse_fires(world, block);
     }
-    for (player, feet) in burning {
-        let random = &mut world.context().entity_random;
-        let first = random.next_float();
-        let second = random.next_float();
-        let pitch = 1.6 + (first - second) * 0.4;
-        if let Some(sound) = crate::blocks::sign::sound_id(EXTINGUISH_SOUND) {
-            world.context().events.entities.push(EntityEvent::Sound {
-                sound,
-                source: SoundSource::Players,
-                pos: feet,
-                volume: 0.7,
-                pitch,
-                except: None,
-            });
+    let potion = EntityRef::Stored(splash.id);
+    for candidate in java_hash_order(to_hurt) {
+        if let EntityRef::Stored(id) = candidate.entity {
+            let source = indirect_magic(potion, splash.owner);
+            crate::entity::mob::living::hurt_stored(world, id, &source, 1.0);
         }
-        players.apply(world, player, PlayerChange::Extinguish);
+    }
+    for candidate in java_hash_order(to_extinguish) {
+        match candidate.entity {
+            EntityRef::Player(player) => {
+                let random = &mut world.context().entity_random;
+                let first = random.next_float();
+                let second = random.next_float();
+                let pitch = 1.6 + (first - second) * 0.4;
+                if let Some(sound) = crate::blocks::sign::sound_id(EXTINGUISH_SOUND) {
+                    world.context().events.entities.push(EntityEvent::Sound {
+                        sound,
+                        source: SoundSource::Players,
+                        pos: candidate.feet,
+                        volume: 0.7,
+                        pitch,
+                        except: None,
+                    });
+                }
+                players.apply(world, player, PlayerChange::Extinguish);
+            }
+            EntityRef::Stored(_) => extinguish_stored(world, &candidate),
+        }
+    }
+    for candidate in java_hash_order(to_rehydrate) {
+        if let EntityRef::Stored(id) = candidate.entity {
+            rehydrate(world, id);
+        }
     }
 }
 
