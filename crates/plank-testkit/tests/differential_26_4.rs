@@ -1012,15 +1012,15 @@ fn block_state_name(entry: &plank_nbt::Tag) -> String {
         plank_nbt::Tag::String(name) => name.clone(),
         plank_nbt::Tag::Compound(compound) => {
             let name = compound.string("Name").unwrap_or("minecraft:air");
-            let mut properties: Vec<String> = compound
-                .compound("Properties")
-                .map(|properties| {
-                    properties
-                        .iter()
-                        .map(|(key, value)| format!("{key}={}", value.as_str().unwrap_or("")))
-                        .collect()
-                })
-                .unwrap_or_default();
+            let mut properties: Vec<String> =
+                compound
+                    .compound("Properties")
+                    .map_or_else(Vec::new, |properties| {
+                        properties
+                            .iter()
+                            .map(|(key, value)| format!("{key}={}", value.as_str().unwrap_or("")))
+                            .collect()
+                    });
             properties.sort();
             if properties.is_empty() {
                 name.to_owned()
@@ -1045,7 +1045,7 @@ fn section_block_states(section: &Compound) -> Vec<String> {
     if names.len() == 1 {
         return vec![names[0].clone(); 4096];
     }
-    let bits = usize::try_from((names.len() - 1).ilog2().max(0) + 1)
+    let bits = usize::try_from((names.len() - 1).ilog2() + 1)
         .unwrap()
         .max(4);
     let Some(data) = states.long_array("data") else {
@@ -1055,7 +1055,7 @@ fn section_block_states(section: &Compound) -> Vec<String> {
     let mask = (1u64 << bits) - 1;
     (0..4096)
         .map(|index| {
-            let long = data[index / per_long] as u64;
+            let long = u64::from_ne_bytes(data[index / per_long].to_ne_bytes());
             let value = usize::try_from((long >> ((index % per_long) * bits)) & mask).unwrap();
             names.get(value).cloned().unwrap_or_else(|| AIR.to_owned())
         })
@@ -1122,7 +1122,8 @@ fn decode_world(world: &Path, dimension: &Path) -> (BTreeMap<ChunkPos, DecodedCh
                     let y = i64::from(section.byte("Y").unwrap_or(0));
                     for (index, state) in section_block_states(section).into_iter().enumerate() {
                         if state != "minecraft:air" {
-                            chunk.blocks.insert((y << 12) | index as i64, state);
+                            let index = i64::try_from(index).expect("index < 4096");
+                            chunk.blocks.insert((y << 12) | index, state);
                         }
                     }
                 }
@@ -1488,7 +1489,7 @@ fn rich_26_3_world(dest: &Path) {
         .with("difficulty", "peaceful");
     let server = ThrowawayPaper::start(empty.path(), &props).expect("start the 26.3 server");
     // The player joins first: its chunks must be loaded before blocks are placed in them.
-    let mut session = runtime()
+    let session = runtime()
         .block_on(Session::join(server.addr(), "Oracle"))
         .unwrap();
     rcon_all(&server, RICH_COMMANDS);

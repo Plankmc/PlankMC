@@ -5,6 +5,9 @@
 //! downloaded from Mojang's version manifest, SHA-1 verified, into `target/plank-vanilla/`
 //! (`target/` is ignored, so it is never committed).
 
+// Test-support code: a failure to fetch or read the runtime is a test failure.
+#![allow(clippy::unwrap_used, clippy::expect_used)]
+
 use std::path::{Path, PathBuf};
 
 use plank_data::GameVersion;
