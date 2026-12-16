@@ -486,6 +486,10 @@ public final class DecorationGolden {
      */
     void upscaleCases(String arg) {
         String[] parts = arg.split(":");
+        if (parts.length > 5) {
+            upscaleFinished(parts);
+            return;
+        }
         int found = 0, range = Integer.parseInt(parts[3]);
         for (int i = 0; i < range * range && found < Integer.parseInt(parts[4]); i++) {
             int cx = Integer.parseInt(parts[1]) + i % range, cz = Integer.parseInt(parts[2]) + i / range;
@@ -514,6 +518,45 @@ public final class DecorationGolden {
             if (!edges || most < 3) continue;
             found++;
             out.println("XU " + level.getSeed() + " " + cx + " " + cz + " " + inside[0] + " " + inside[sections.length - 1] + " " + most + hashes);
+        }
+        holders.clear();
+    }
+
+    /**
+     * upscale:<chunk x>:<chunk z>:<range>:<count>:finished: the same for a chunk whose eight
+     * neighbours are past the biomes step and have dropped their noise biomes. Only chunks where it
+     * matters that such a neighbour answers above the world with its highest block, not with the
+     * lowest block of its last cell: the number of blocks that decides, then the section hashes.
+     */
+    void upscaleFinished(String[] parts) {
+        int found = 0, range = Integer.parseInt(parts[3]);
+        for (int i = 0; i < range * range && found < Integer.parseInt(parts[4]); i++) {
+            holders.clear();
+            int cx = Integer.parseInt(parts[1]) + i % range, cz = Integer.parseInt(parts[2]) + i / range;
+            for (int dz = -1; dz <= 1; dz++) for (int dx = -1; dx <= 1; dx++) if (dx != 0 || dz != 0) biomes(cx + dx, cz + dz);
+            for (int dz = -1; dz <= 1; dz++) for (int dx = -1; dx <= 1; dx++) if (dx != 0 || dz != 0) holder(cx + dx, cz + dz).chunk.setNoiseBiomeChunk(null);
+            biomes(cx, cz);
+            ProtoChunk middle = holder(cx, cz).chunk;
+            var own = middle.getNoiseBiomeChunk();
+            int top = level.getMaxY(), differ = 0;
+            var cellFirst = new net.minecraft.world.level.biome.CachedChunkBiomeResolver(
+                middle,
+                (x, y, z) -> x >> 2 == cx && z >> 2 == cz
+                    ? own.getNoiseBiome(x, y, z)
+                    : holder(x >> 2, z >> 2).chunk.getBiome(x * 4, Math.min(y, top >> 2) * 4, z * 4),
+                net.minecraft.world.level.biome.BiomeManager.obfuscateSeed(level.getSeed())
+            );
+            for (int y = top - 3; y <= top; y++) for (int x = cx * 16; x < cx * 16 + 16; x++) for (int z = cz * 16; z < cz * 16 + 16; z++)
+                if (!cellFirst.getBiome(x, y, z).equals(middle.getBiome(x, y, z))) differ++;
+            if (differ == 0) continue;
+            StringBuilder hashes = new StringBuilder();
+            for (var section : holder(cx, cz).chunk.getSections()) {
+                long hash = 0xcbf29ce484222325L;
+                for (int at = 0; at < 4096; at++) hash = text(hash, section.getBiome(at & 15, at >> 8, at >> 4 & 15).unwrapKey().orElseThrow().identifier().toString());
+                hashes.append(' ').append(hash);
+            }
+            found++;
+            out.println("XF " + level.getSeed() + " " + cx + " " + cz + " " + differ + hashes);
         }
         holders.clear();
     }

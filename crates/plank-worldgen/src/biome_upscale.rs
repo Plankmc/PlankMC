@@ -7,7 +7,7 @@
 use std::ops::Range;
 
 use plank_game::environment::biome_zoom::{cell_fiddles, hashed_seed};
-use plank_types::ChunkPos;
+use plank_types::{BlockPos, ChunkPos};
 use plank_world::ContainerKind;
 
 /// Quart cells of the chunk along x and z, with one cell of margin on each side.
@@ -29,14 +29,17 @@ impl Cells {
 /// The biome of every block of `chunk`, for each section of `sections` from the lowest up: 4096
 /// ids per section in the container's index order (Y, then Z, then X).
 ///
-/// `noise_biome` gives the noise biome at quart coordinates (a block's, divided by four). It is
-/// asked for the chunk and for one cell around it, so it must answer for the eight neighbours.
-/// Vanilla drops the noise biomes of a chunk before its features: a neighbour that no longer has
-/// them answers with its block biome at the cell's lowest corner (the coordinates times four).
+/// `noise_biome` is asked for the cells (a block's coordinates divided by four) of the chunk and
+/// of one cell around it. The margin reaches one cell below and above `sections`, and that height
+/// is passed on as it is, because each kind of chunk limits it in its own way:
 ///
-/// `sections` is the chunk's whole range of section coordinates: a height outside it reads the
-/// lowest or highest cell, so a part of the range would give other values at its ends. `seed` is
-/// the world seed, not its hash.
+/// - a chunk that still has its noise biomes answers with the cell at [`clamp_cell`];
+/// - a finished chunk has dropped them before its features and answers with its block biome at
+///   [`cell_block`]. Above the overworld that is block 319, not the lowest block of the last
+///   cell (316), and the two can have different biomes.
+///
+/// `sections` is the chunk's whole range of section coordinates. `seed` is the world seed, not
+/// its hash.
 pub fn upscale_biomes(
     noise_biome: impl Fn(i32, i32, i32) -> u32,
     seed: i64,
@@ -58,8 +61,7 @@ pub fn upscale_biomes(
     for x in chunk.x * 4 - 1..chunk.x * 4 + 5 {
         for z in chunk.z * 4 - 1..chunk.z * 4 + 5 {
             for y in low - 1..=high + 1 {
-                // The margin below and above repeats the end cell, with its own jitter.
-                cells.biomes.push(noise_biome(x, y.clamp(low, high), z));
+                cells.biomes.push(noise_biome(x, y, z));
                 cells.fiddles.push(cell_fiddles(zoom_seed, (x, y, z)));
             }
         }
@@ -67,6 +69,19 @@ pub fn upscale_biomes(
     (0..count)
         .map(|section| upscale_section(&cells, section * 4))
         .collect()
+}
+
+/// The height of the cell that answers for `cell_y` in a chunk with noise biomes: the lowest or
+/// highest cell for a height outside `sections`.
+pub fn clamp_cell(cell_y: i32, sections: &Range<i32>) -> i32 {
+    cell_y.clamp(sections.start * 4, sections.end * 4 - 1)
+}
+
+/// The block that answers for a cell in a finished chunk: the cell's lowest corner, with the
+/// height limited to the blocks of `sections` afterwards.
+pub fn cell_block((x, y, z): (i32, i32, i32), sections: &Range<i32>) -> BlockPos {
+    let y = (y * 4).clamp(sections.start * 16, sections.end * 16 - 1);
+    BlockPos::new(x * 4, y, z * 4)
 }
 
 /// One section; `bottom` is the cell row below it in `cells`.

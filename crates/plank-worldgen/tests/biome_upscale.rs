@@ -3,11 +3,13 @@
 #![allow(missing_docs)]
 #![allow(clippy::unwrap_used)]
 
+use std::collections::HashMap;
+
 use plank_data::{GameVersion, game_data};
 use plank_game::environment::biome_zoom::{hashed_seed, zoomed_cell};
-use plank_types::ChunkPos;
+use plank_types::{BlockPos, ChunkPos};
 use plank_world::ContainerKind;
-use plank_worldgen::biome_upscale::upscale_biomes;
+use plank_worldgen::biome_upscale::{cell_block, clamp_cell, upscale_biomes};
 use plank_worldgen::pipeline::{GeneratorSpec, NoiseChunkGenerator};
 
 /// `(dimension, line)`; a line is what the `upscale:` case of `xtask/probe/DecorationGolden.java`
@@ -53,6 +55,36 @@ const OFFICIAL: &[(&str, &str)] = &[
     ),
 ];
 
+/// The same, for a chunk whose eight neighbours are finished and have dropped their noise biomes
+/// (`upscale:...:finished`). After the seed and the chunk comes the number of blocks whose biome
+/// depends on block 319, not 316, answering for a neighbour above the world; then the hashes.
+const OFFICIAL_FINISHED: &[(&str, &str)] = &[
+    (
+        "overworld",
+        "1234567890 -24 -30 1 -918007000915078663 -3802186288448570883 4967198380316697926 -2006109752072799961 1668087842127966266 -8553197897406084944 9174249260537554824 -4174866799419613553 6085581873307944689 -1594898162041284256 -2598578849674364657 272888492811134990 6092924534636067537 -5578126776665391620 5982968591468768171 2213663429553417536 -6747637915835316149 3783930747527263481 -6978627446093786179 -7292556319610707714 -6202467991766835567 538792928190683584 -6248844440522933862 893243985466545512",
+    ),
+    (
+        "overworld",
+        "1234567890 -23 -29 8 207209559569622723 3175517275024368648 9007237785450638513 4760150763307096214 -8192491148418455961 -7044912482266614091 -7128902496703152732 -2940078851543280048 -5854942879682410672 741852620859211968 730369305464379029 661659424538836104 853247089831491278 -1376752714903784797 1199518351020554504 6355277790711347272 5499832696776428285 6542386063626068210 6960922432866999142 -2736163314446440878 6067612364339919200 -1949960791862748506 -648403826079925511 -5830983963912151377",
+    ),
+    (
+        "overworld",
+        "-77 15 -30 1 9010109400800482494 -3213976821357079854 1657650410920275694 6462287802468398543 -7442180789169462871 -3949921910699697616 4489145768782048146 -8771371219855078590 7982797019572632201 -6407535898858480980 1582664916934674937 6839447635175458554 3584753562360088087 -953928727442690969 -1516239626112761280 -8282133897867451394 -6021050091521633993 -7637888028581258584 7855082178262032219 -5962963224365349385 2349995863024578320 -4873348941491504864 4068740417744391957 -4934399650981435127",
+    ),
+    (
+        "overworld",
+        "-77 -29 -29 3 4069758213281968839 8877478098439287807 2870782804633858877 -3068229351196451583 3845512512246632929 -3843864258458577217 8539998426895500127 -8561322443959655387 -2476126483638399551 2033946199525812739 -8424233534002689919 6320630926786481099 7989910272781532903 1803644310604723453 -8077412684490128637 486169647205781055 -8699821873103997329 -7354103038146776627 -5528106287242847383 -3224802486747113875 -6221275878917020953 1343724168469478125 6919761324916828299 -6928280524902780765",
+    ),
+    (
+        "overworld",
+        "42 -29 -30 1 -7339564719506562695 -6178999302150946535 -7861555526019824647 4571127853525951742 5915314703544177480 6976205886207782263 2464294529964805713 -8852690293774630231 -4878109659473983131 -6157005862480935323 6768460877865820929 -5805268018194058055 9087008849578414573 -7417795524793612611 6552891699441535285 7659095662538790289 2665840275826424405 4786848283606916629 -6860094386476639967 -2101508645118251295 -255756722349112315 -8582849211661742943 5222768103615421173 4112239924738698461",
+    ),
+    (
+        "overworld",
+        "42 -28 -30 2 8277931364979773257 -16143855160068499 861390021845043073 -4481407104760787707 3678799739116741509 9104007178102432513 -8015242432083537991 103093827986876849 -1818680586173490791 -212943538363526183 -8914267550937633567 7801871677860358661 70541229040934437 8499226853756149097 2487385629962381921 8206065305491459101 -482141159826446631 8021583240238938677 3264149743857842309 4387706726241101565 -8670332771288349675 -2300568713259955095 -6423538931754181979 -1189502261604695547",
+    ),
+];
+
 fn name_hash(biomes: &[u32]) -> i64 {
     let names = plank_data::registry::synced_registry("minecraft:worldgen/biome").unwrap();
     let mut hash = 0xcbf2_9ce4_8422_2325_u64;
@@ -82,7 +114,9 @@ fn block_biomes_match_the_official_26_4_server() {
             let kind = generator.dimension();
             let low = kind.min_y.div_euclid(16);
             let sections = low..low + i32::try_from(kind.section_count()).unwrap();
-            let noise = |x: i32, y: i32, z: i32| generator.stored_noise_biome(x, y, z, kind);
+            let noise = |x: i32, y: i32, z: i32| {
+                generator.stored_noise_biome(x, clamp_cell(y, &sections), z, kind)
+            };
 
             let blocks = upscale_biomes(noise, seed, pos, sections.clone());
 
@@ -94,7 +128,6 @@ fn block_biomes_match_the_official_26_4_server() {
                     let (world_x, world_z) = (pos.x * 16 + x, pos.z * 16 + z);
                     let (cell_x, cell_y, cell_z) =
                         zoomed_cell(hashed_seed(seed), world_x, section * 16 + y, world_z);
-                    let cell_y = cell_y.clamp(sections.start * 4, sections.end * 4 - 1);
                     let local = |v: i32| usize::try_from(v).unwrap();
                     let index = ContainerKind::BlockStates.index(local(x), local(y), local(z));
                     assert_eq!(blocks[index], noise(cell_x, cell_y, cell_z));
@@ -104,13 +137,100 @@ fn block_biomes_match_the_official_26_4_server() {
     });
 }
 
-/// A range of one section reads the same cells below and above it, and no section gives none.
 #[test]
-fn the_ends_of_the_range_repeat_the_last_cell() {
-    let by_height = |_: i32, y: i32, _: i32| u32::try_from(y).unwrap();
+fn finished_neighbours_answer_with_their_block_biomes() {
+    game_data::with_version(GameVersion::V26_4, || {
+        plank_mojang::testing::install_templates().unwrap();
+        assert!(!OFFICIAL_FINISHED.is_empty());
+        for (_, line) in OFFICIAL_FINISHED {
+            let values: Vec<i64> = line.split(' ').map(|v| v.parse().unwrap()).collect();
+            let seed = values[0];
+            let at = |index: usize| i32::try_from(values[index]).unwrap();
+            let pos = ChunkPos::new(at(1), at(2));
+            let generator =
+                NoiseChunkGenerator::new(seed, GeneratorSpec::overworld().unwrap()).unwrap();
+            let kind = generator.dimension();
+            let low = kind.min_y.div_euclid(16);
+            let sections = low..low + i32::try_from(kind.section_count()).unwrap();
+            let noise = |x: i32, y: i32, z: i32| {
+                generator.stored_noise_biome(x, clamp_cell(y, &sections), z, kind)
+            };
+            let finished: HashMap<ChunkPos, Vec<Vec<u32>>> = (-1..=1)
+                .flat_map(|dx| (-1..=1).map(move |dz| ChunkPos::new(pos.x + dx, pos.z + dz)))
+                .filter(|neighbour| *neighbour != pos)
+                .map(|at| (at, upscale_biomes(noise, seed, at, sections.clone())))
+                .collect();
+            let block_biome = |block: BlockPos| {
+                let chunk = &finished[&ChunkPos::new(block.x >> 4, block.z >> 4)];
+                let local = |v: i32| usize::try_from(v & 15).unwrap();
+                let section = usize::try_from((block.y >> 4) - sections.start).unwrap();
+                chunk[section][ContainerKind::BlockStates.index(
+                    local(block.x),
+                    local(block.y),
+                    local(block.z),
+                )]
+            };
+            let is_own = |x: i32, z: i32| ChunkPos::new(x >> 2, z >> 2) == pos;
+            let hashes = |biome_of: &dyn Fn(i32, i32, i32) -> u32| -> Vec<i64> {
+                let blocks = upscale_biomes(biome_of, seed, pos, sections.clone());
+                blocks.iter().map(|section| name_hash(section)).collect()
+            };
+
+            let actual = hashes(&|x, y, z| {
+                if is_own(x, z) {
+                    noise(x, y, z)
+                } else {
+                    block_biome(cell_block((x, y, z), &sections))
+                }
+            });
+            assert_eq!(actual, values[4..], "{seed} {pos:?}");
+            // Limiting the cell first asks for block 316 in place of 319.
+            let cell_first = hashes(&|x, y, z| {
+                if is_own(x, z) {
+                    noise(x, y, z)
+                } else {
+                    let y = clamp_cell(y, &sections);
+                    block_biome(cell_block((x, y, z), &sections))
+                }
+            });
+            assert_ne!(cell_first, actual, "{seed} {pos:?}");
+        }
+    });
+}
+
+/// Each kind of chunk limits a height outside the world in its own way.
+#[test]
+fn the_two_lookups_limit_the_height_differently() {
+    let overworld = -4..20;
+    assert_eq!(clamp_cell(-17, &overworld), -16);
+    assert_eq!(clamp_cell(80, &overworld), 79);
+    assert_eq!(
+        cell_block((-1, -17, 2), &overworld),
+        BlockPos::new(-4, -64, 8)
+    );
+    assert_eq!(
+        cell_block((3, 79, 0), &overworld),
+        BlockPos::new(12, 316, 0)
+    );
+    assert_eq!(
+        cell_block((3, 80, 0), &overworld),
+        BlockPos::new(12, 319, 0)
+    );
+}
+
+/// The cells one below and one above the range are asked for as they are.
+#[test]
+fn the_margin_is_passed_on_unchanged() {
+    let asked = std::cell::RefCell::new(std::collections::BTreeSet::new());
+    let by_height = |_: i32, y: i32, _: i32| {
+        asked.borrow_mut().insert(y);
+        7
+    };
     let sections = upscale_biomes(by_height, 7, ChunkPos::new(-3, 5), 0..1);
-    assert_eq!(sections.len(), 1);
-    assert_eq!(sections[0].len(), 4096);
-    assert!(sections[0].iter().all(|&biome| biome < 4));
-    assert!(upscale_biomes(by_height, 7, ChunkPos::new(0, 0), 2..2).is_empty());
+    assert_eq!(sections, [vec![7; 4096]]);
+    assert_eq!(
+        asked.into_inner().into_iter().collect::<Vec<_>>(),
+        [-1, 0, 1, 2, 3, 4]
+    );
+    assert!(upscale_biomes(|_, _, _| 7, 7, ChunkPos::new(0, 0), 2..2).is_empty());
 }
