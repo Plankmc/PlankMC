@@ -56,7 +56,7 @@ pub fn can_light(state: u16) -> bool {
 }
 
 /// `level.playSound(except, pos, sound, BLOCKS, 1, pitch)` at the block's centre.
-fn play_sound(
+pub(crate) fn play_sound(
     world: &mut dyn BlockWorld,
     pos: BlockPos,
     sound: &str,
