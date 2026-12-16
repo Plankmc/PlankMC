@@ -16,7 +16,6 @@ use std::time::Duration;
 use plank_anvil::SessionLock;
 use plank_anvil::nbt_file::read_gzip_nbt;
 use plank_app::ServerSettings;
-use plank_data::version;
 use plank_nbt::{Compound, Tag};
 use plank_server::WorldConfig;
 use plank_testkit::client::{JoinTrace, Session, SystemMessage};
@@ -880,6 +879,7 @@ const VERSION_MANIFEST: &str = "https://piston-meta.mojang.com/mc/game/version_m
 /// version manifest (SHA-1 verified) into `target/plank-vanilla/`, once per host: `target/` is
 /// ignored, so it is never committed.
 fn vanilla_runtime() -> (PathBuf, String) {
+    let version = plank_data::GameVersion::V26_3.name();
     if let Some(path) = std::env::var_os("PLANK_VANILLA_JAR").filter(|value| !value.is_empty()) {
         let path = PathBuf::from(path);
         let name = path
@@ -894,7 +894,7 @@ fn vanilla_runtime() -> (PathBuf, String) {
     }
     let dir = target_dir().join("plank-vanilla");
     std::fs::create_dir_all(&dir).unwrap();
-    let jar_name = format!("vanilla-{}.jar", version::NAME);
+    let jar_name = format!("vanilla-{version}.jar");
     let jar = dir.join(&jar_name);
     let sha_file = dir.join(format!("{jar_name}.sha1"));
     // The cached copy is only trusted against its recorded digest.
@@ -909,8 +909,8 @@ fn vanilla_runtime() -> (PathBuf, String) {
         .as_array()
         .into_iter()
         .flatten()
-        .find(|candidate| candidate["id"].as_str() == Some(version::NAME))
-        .unwrap_or_else(|| panic!("Mojang's manifest lists no version {}", version::NAME));
+        .find(|candidate| candidate["id"].as_str() == Some(version))
+        .unwrap_or_else(|| panic!("Mojang's manifest lists no version {version}"));
     let details = get_json(entry["url"].as_str().expect("a version url"));
     let server = &details["downloads"]["server"];
     let url = server["url"].as_str().expect("a server download");
