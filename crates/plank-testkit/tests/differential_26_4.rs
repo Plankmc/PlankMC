@@ -1544,9 +1544,11 @@ fn compare_level_data(before: &Path, after: &Path) {
     }
     // The game time advances while each server runs: the two oracle runs differ by a few
     // ticks (the upgrade itself never resets it, which the closeness shows).
+    assert!(old.long("Time").is_some(), "the level has a game time");
     for key in ["Time", "DayTime"] {
-        let left = old.long(key).unwrap();
-        let right = new.long(key).unwrap();
+        // DayTime is not stored separately in every version.
+        let left = old.long(key).unwrap_or(0);
+        let right = new.long(key).unwrap_or(0);
         assert!(
             (left - right).abs() < 1000,
             "level {key}: {left} vs {right}"
