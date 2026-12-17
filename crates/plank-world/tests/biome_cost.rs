@@ -2,6 +2,9 @@
 //! blocks). Run with `cargo nextest run -p plank-world --test biome_cost --run-ignored all`
 //! (or `cargo test -p plank-world --test biome_cost -- --ignored --nocapture`).
 
+#![allow(clippy::unwrap_used)]
+#![allow(clippy::print_stdout)]
+
 use std::hint::black_box;
 use std::time::{Duration, Instant};
 
@@ -24,7 +27,7 @@ fn storage_bytes(chunk: &Chunk) -> usize {
                 Palette::Indirect(ids) => ids.capacity() * size_of::<u32>(),
                 Palette::Single(_) | Palette::Global => 0,
             };
-            container.storage().words().len() * size_of::<u64>() + palette
+            size_of_val(container.storage().words()) + palette
         })
         .sum()
 }

@@ -698,6 +698,7 @@ mod tests {
     /// Measurement only: the cost of the one biome read, 26.3 path.
     #[test]
     #[ignore = "measurement: run with --ignored --nocapture"]
+    #[allow(clippy::print_stdout)]
     fn measure_26_3_biome_reads() {
         use std::hint::black_box;
         use std::time::Instant;
