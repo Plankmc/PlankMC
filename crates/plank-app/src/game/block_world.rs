@@ -864,6 +864,7 @@ fn player_snapshot(
                         && player.is_flying(),
                     spectator: player.is_spectator(),
                     on_ground: player.on_ground(),
+                    vehicle: player.vehicle(),
                     // M11a: what the mobs' AI reads of a player.
                     sprinting: tracking.is_sprinting(connection),
                     invisible: player.living().effects.has(invisibility),
