@@ -1138,6 +1138,9 @@ mod tests {
                 plank_data::blocks::property_of(state, "playlist_mode"),
                 Some("false")
             );
+            // A block 26.4 added is unknown to a 26.3 session (structure palettes read
+            // through here too).
+            assert_eq!(block_state(&json!({"id": "minecraft:brittle_ice"})), None);
         });
     }
 }

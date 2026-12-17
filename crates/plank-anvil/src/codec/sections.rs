@@ -257,10 +257,12 @@ fn block_entry(entry: &Tag) -> Result<u16, String> {
     }
 }
 
-/// The block named `name` (default namespace `minecraft`).
+/// The block named `name` (default namespace `minecraft`) in the running version: vanilla
+/// 26.3 resolves a palette name in its own registry and fails the chunk on an unknown one,
+/// so a block 26.4 added is an error for a 26.3 session.
 fn block_named(name: &str) -> Result<&'static Block, String> {
     parse_identifier(name)
-        .and_then(|id| blocks::block(&id))
+        .and_then(|id| blocks::block_in_version(&id))
         .ok_or_else(|| format!("unknown block '{name}'"))
 }
 
@@ -541,6 +543,23 @@ mod tests {
         assert_eq!(block_entry(&Tag::Compound(entry)), Ok(chest));
         assert_eq!(block_tag(u32::from(u16::MAX)), None);
         assert_eq!(block_tag(1 << 20), None);
+    }
+
+    /// A palette block follows the running version: vanilla 26.3 resolves the name in its
+    /// own registry and fails the chunk on an unknown block, so 26.4's brittle_ice is an
+    /// error for a 26.3 session and a normal entry for 26.4.
+    #[test]
+    fn palette_blocks_follow_the_running_version() {
+        let entry = Tag::String("minecraft:brittle_ice".into());
+        plank_data::game_data::with_version(plank_data::GameVersion::V26_4, || {
+            assert!(block_entry(&entry).is_ok());
+        });
+        plank_data::game_data::with_version(plank_data::GameVersion::V26_3, || {
+            assert_eq!(
+                block_entry(&entry).unwrap_err(),
+                "unknown block 'minecraft:brittle_ice'"
+            );
+        });
     }
 
     /// A palette property 26.4 added reads leniently (ignored) in a 26.3 session and is
