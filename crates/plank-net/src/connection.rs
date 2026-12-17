@@ -249,7 +249,6 @@ impl Conn {
     }
 }
 
-/// Runs a connection to completion.
 /// The query of a handshake host (`ServerConnectionDetails.fromIntentPacket`,
 /// `QueryProperties`): the `(key, value)` pairs after the first `?`, split at `&` and each at
 /// its first `=` (a pair without one has an empty value), both sides URL-decoded. `None` when
@@ -318,6 +317,7 @@ fn connection_allowed(host: &str, allowed: &str) -> Option<bool> {
     }))
 }
 
+/// Runs a connection to completion.
 pub(crate) async fn handle(
     id: ConnectionId,
     stream: TcpStream,
