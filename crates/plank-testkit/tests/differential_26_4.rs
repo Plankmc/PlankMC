@@ -936,9 +936,9 @@ impl AllowedDifferences {
         records: true,
         fluids_may_flow: true,
         strip_component_sounds: false,
-        normalize_tick_delays: true,
-        normalize_light: true,
-        normalize_counters: true,
+        normalize_tick_delays: false,
+        normalize_light: false,
+        normalize_counters: false,
         allow_missing: false,
     };
 }
@@ -971,6 +971,9 @@ const RUNTIME_CHUNK_DIFFERENCES: &[(&str, &str)] = &[
 /// A world opened and saved again by the same server version: only what ticking changes.
 const OPEN_ALLOWED: AllowedDifferences = AllowedDifferences {
     chunk: RUNTIME_CHUNK_DIFFERENCES,
+    normalize_tick_delays: true,
+    normalize_light: true,
+    normalize_counters: true,
     entity: &[
         (
             "Motion",
@@ -1027,6 +1030,9 @@ const EXACT_ALLOWED: AllowedDifferences = AllowedDifferences {
 const UPGRADE_ALLOWED: AllowedDifferences = AllowedDifferences {
     allow_missing: true,
     chunk: RUNTIME_CHUNK_DIFFERENCES,
+    normalize_tick_delays: true,
+    normalize_light: true,
+    normalize_counters: true,
     saved_data_skips: &[(
         "maps/0.dat",
         "the map paints the blocks around the player, whose exact position differs between runs; the document's existence and its item are compared",
@@ -1310,22 +1316,36 @@ fn in_range_sections(root: &Compound, dimension_id: &str) -> (Compound, usize) {
 /// Removes the light arrays and light state keys: light is recomputed while each server runs,
 /// and the block states and biomes are compared exactly.
 fn normalize_light(root: &mut Compound) {
-    root.remove("isLightOn");
-    root.remove("starlight.light_version");
-    if let Some(Tag::List(sections)) = root.get_mut("sections") {
-        for section in sections.iter_mut() {
-            let Tag::Compound(section) = section else {
+    fn remove(compound: &mut Compound) {
+        for key in ["SkyLight", "BlockLight", "isLightOn", "light_version"] {
+            compound.remove(key);
+        }
+        let keys: Vec<String> = compound.iter().map(|(key, _)| key.to_owned()).collect();
+        for key in keys {
+            let Some(mut value) = compound.remove(&key) else {
                 continue;
             };
-            for key in ["SkyLight", "BlockLight"] {
-                section.remove(key);
+            match &mut value {
+                Tag::Compound(child) => {
+                    if key == "starlight" {
+                        child.remove("blocklight_state");
+                        child.remove("skylight_state");
+                    }
+                    remove(child);
+                }
+                Tag::List(items) => {
+                    for item in items {
+                        if let Tag::Compound(child) = item {
+                            remove(child);
+                        }
+                    }
+                }
+                _ => {}
             }
-            if let Some(Tag::Compound(starlight)) = section.get_mut("starlight") {
-                starlight.remove("blocklight_state");
-                starlight.remove("skylight_state");
-            }
+            compound.insert(key, value);
         }
     }
+    remove(root);
 }
 
 /// Sets the run counters that differ between two server runs to fixed values, keeping the
