@@ -1548,6 +1548,22 @@ fn compare_worlds(name: &str, before: &Path, after: &Path, allowed: &AllowedDiff
     let mut source_totals = Counts::default();
     let mut result_totals = Counts::default();
     let mut sections_dropped = 0;
+    // Player files and saved-data documents are world-wide and small: compared once.
+    {
+        let mut source = Counts::default();
+        let mut result = Counts::default();
+        compare_documents(
+            name,
+            "world",
+            before,
+            after,
+            allowed,
+            &mut source,
+            &mut result,
+        );
+        add_counts(&mut source_totals, source);
+        add_counts(&mut result_totals, result);
+    }
     for (dimension, before_dir) in dimensions(before) {
         let after_dir = after.join(before_dir.strip_prefix(before).unwrap_or(Path::new("")));
         println!(
@@ -1577,15 +1593,6 @@ fn compare_worlds(name: &str, before: &Path, after: &Path, allowed: &AllowedDiff
                 &mut sections_dropped,
             );
         }
-        compare_documents(
-            name,
-            &dimension,
-            before,
-            after,
-            allowed,
-            &mut source,
-            &mut result,
-        );
         println!(
             "{name} ({dimension}): resident {} KiB after",
             resident_kib().unwrap_or(0)
@@ -1594,6 +1601,10 @@ fn compare_worlds(name: &str, before: &Path, after: &Path, allowed: &AllowedDiff
             "{name} ({dimension}): {records_compared} records compared, {positions_skipped} \
              positions skipped; source {source:?}, result {result:?}"
         );
+        if records_compared == 0 && source.blocks == 0 && positions_skipped == 0 {
+            // A folder with no chunk data (the world root next to the dimension folders).
+            continue;
+        }
         assert!(
             records_compared > 0 || source.blocks > 0,
             "{name} ({dimension}): neither records nor blocks were compared"
