@@ -214,6 +214,10 @@ pub(crate) mod view {
         fn players(&self) -> &[PlayerFacts] {
             self.inner.players()
         }
+
+        fn meeting_point_near(&self, center: BlockPos, radius: i32) -> Option<BlockPos> {
+            self.inner.meeting_point_near(center, radius)
+        }
     }
 }
 
