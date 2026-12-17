@@ -29,7 +29,7 @@ use serde_json::Value;
 use plank_game::fluids::state::fluid_state;
 use plank_game::loot::random::RandomSource;
 use plank_game::world::Direction;
-use plank_nbt::{Compound, Tag};
+use plank_nbt::Compound;
 use plank_types::BlockPos;
 
 use crate::feature::blockset::block_index;
@@ -443,7 +443,7 @@ pub(crate) fn place_in_world(
         if let Some(nbt) = info.nbt
             && let Some(entity) = level.block_entity_mut(pos)
         {
-            load_block_entity(&mut entity.nbt, nbt, random);
+            load_block_entity(entity, nbt, random);
         }
         if let Some(previous_fluid) = previous_fluid {
             if fluid_state(state).is_source() {
@@ -590,33 +590,27 @@ const RANDOMIZABLE: [&str; 9] = [
 ];
 
 /// Loads template NBT into a placed block entity (`loadWithComponents`), after drawing the
-/// `LootTableSeed` of a randomizable container from the placement random. The saved form keeps
-/// the entity's own `id` and position and takes every other template key; a randomizable
-/// container with a loot table saves the table (and a non-zero seed) instead of its items,
-/// one without a table ignores the seed.
-fn load_block_entity(entity: &mut Compound, mut nbt: Compound, random: &mut Random) {
+/// `LootTableSeed` of a randomizable container from the placement random, and saves the
+/// entity's own state: the type's `loadAdditional` defaults plus its `saveAdditional` keys and
+/// types, with the template's `components` (empty when absent).
+fn load_block_entity(
+    entity: &mut plank_world::BlockEntity,
+    mut nbt: Compound,
+    random: &mut Random,
+) {
     let randomizable = entity
+        .nbt
         .string("id")
         .is_some_and(|id| RANDOMIZABLE.contains(&id));
     if randomizable {
         nbt.insert("LootTableSeed", random.next_long());
     }
-    for (key, value) in nbt.iter() {
-        if !matches!(key, "id" | "x" | "y" | "z") {
-            entity.insert(key, value.clone());
-        }
-    }
-    if randomizable {
-        if matches!(entity.get("LootTable"), Some(Tag::String(_))) {
-            entity.remove("Items");
-            if entity.long("LootTableSeed") == Some(0) {
-                entity.remove("LootTableSeed");
-            }
-        } else {
-            entity.remove("LootTable");
-            entity.remove("LootTableSeed");
-        }
-    }
+    let pos = BlockPos::new(
+        entity.nbt.int("x").unwrap_or_default(),
+        entity.nbt.int("y").unwrap_or_default(),
+        entity.nbt.int("z").unwrap_or_default(),
+    );
+    entity.nbt = plank_game::block_entity::template::saved_template_entity(entity.kind, &nbt, pos);
 }
 
 /// The data markers among `blocks` (structure blocks whose NBT `mode` is `DATA`): each
@@ -876,6 +870,7 @@ mod tests {
     use rustc_hash::FxHashMap;
 
     use plank_data::dimension::dimension_type;
+    use plank_nbt::Tag;
     use plank_types::ChunkPos;
     use plank_world::Chunk;
 
@@ -1192,5 +1187,95 @@ mod tests {
                 .iter()
                 .all(|jigsaw| jigsaw.pool.starts_with("minecraft:"))
         );
+    }
+
+    fn check_template_block_entities(version: plank_data::GameVersion, fixture: &str) {
+        plank_mojang::testing::install_templates().expect("official server jar");
+        let expected: BTreeMap<String, (usize, u64)> = fixture
+            .lines()
+            .filter_map(|line| {
+                let parts: Vec<&str> = line.split_whitespace().collect();
+                (parts.len() == 4 && parts[0] == "K").then(|| {
+                    (
+                        parts[1].to_owned(),
+                        (parts[2].parse().unwrap(), parts[3].parse().unwrap()),
+                    )
+                })
+            })
+            .collect();
+        let mut ids: Vec<&str> = plank_data::worldgen::structure_template_ids().collect();
+        ids.sort_unstable();
+        let mut by_kind: BTreeMap<String, Vec<String>> = BTreeMap::new();
+        for id in ids {
+            let decoded = template(id).unwrap();
+            let Some(palette) = decoded.palettes.first() else {
+                continue;
+            };
+            for block in palette {
+                let Some(nbt) = &block.nbt else {
+                    continue;
+                };
+                let kind_name = nbt.string("id").expect("template block entity id");
+                let kind = plank_data::registry::static_registry("minecraft:block_entity_type")
+                    .and_then(|registry| registry.id_of(kind_name))
+                    .expect("a block entity type");
+                let mut saved =
+                    plank_game::block_entity::template::saved_template_entity(kind, nbt, block.pos);
+                saved.remove("x");
+                saved.remove("y");
+                saved.remove("z");
+                let text = format!(
+                    "{id} {} {} {} {}",
+                    block.pos.x,
+                    block.pos.y,
+                    block.pos.z,
+                    crate::structure::nbt::canonical_snbt(&Tag::Compound(saved))
+                );
+                by_kind.entry(kind_name.to_owned()).or_default().push(text);
+            }
+        }
+        let actual: BTreeMap<String, (usize, u64)> = by_kind
+            .into_iter()
+            .map(|(kind, mut lines)| {
+                lines.sort_unstable();
+                (
+                    kind,
+                    (
+                        lines.len(),
+                        crate::structure::nbt::fnv1a_64(lines.join("\n").as_bytes()),
+                    ),
+                )
+            })
+            .collect();
+        assert_eq!(
+            actual,
+            expected,
+            "{} template block entity kinds differ from the official probe",
+            version.name()
+        );
+    }
+
+    #[test]
+    fn template_block_entities_match_the_26_3_probe() {
+        plank_data::game_data::with_version(plank_data::GameVersion::V26_3, || {
+            check_template_block_entities(
+                plank_data::GameVersion::V26_3,
+                include_str!(
+                    "../../../../../tests/fixtures/26.3/worldgen/template_block_entities.txt"
+                ),
+            );
+        });
+    }
+
+    #[test]
+    fn template_block_entities_match_the_26_4_probe() {
+        plank_data::game_data::with_version(plank_data::GameVersion::V26_4, || {
+            check_template_block_entities(
+                plank_data::GameVersion::V26_4,
+                include_str!(
+                    "../../../../../tests/fixtures/26.4/worldgen/template_block_entities.txt"
+                ),
+            );
+        });
     }
 }
