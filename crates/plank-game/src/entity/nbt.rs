@@ -141,7 +141,7 @@ pub fn load_document(stored: &Compound, name: &str) -> LoadOutcome {
 }
 
 /// The bounds `Entity.load` clamps a stored position to.
-const LOAD_MAX_HORIZONTAL: f64 = 3.0000512E7;
+const LOAD_MAX_HORIZONTAL: f64 = 3.000_051_2E7;
 const LOAD_MAX_VERTICAL: f64 = 2.0E7;
 
 /// Makes the document ready for the command load: `Pos` missing or unreadable becomes the
