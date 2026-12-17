@@ -82,9 +82,6 @@ pub fn current() -> GameVersion {
         .unwrap_or_default()
 }
 
-/// Runs `f` with `version`'s data selected on this thread, restoring the previous selection
-/// afterwards. Parallel tests are independent; a cached table built inside `f` keeps its
-/// version because each version has its own cache.
 /// A value cached once per served version: one slot per [`GameVersion`]. A table built from
 /// version-selected data must use this and not a single `OnceLock`, since one process can
 /// serve both versions (a test switches with [`with_version`]).
@@ -124,6 +121,9 @@ impl<T> Default for PerVersion<T> {
     }
 }
 
+/// Runs `f` with `version`'s data selected on this thread, restoring the previous selection
+/// afterwards. Parallel tests are independent; a cached table built inside `f` keeps its
+/// version because each version has its own cache.
 pub fn with_version<R>(version: GameVersion, f: impl FnOnce() -> R) -> R {
     struct Restore(Option<GameVersion>);
     impl Drop for Restore {
