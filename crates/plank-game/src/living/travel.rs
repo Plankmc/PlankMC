@@ -682,8 +682,15 @@ fn travel_in_fluid(body: &mut dyn TravelBody, input: &TravelInput, state: &mut T
         }
         result
     };
-    // `jumpOutOfFluid`: against a wall with room 0.6 higher, the motion climbs out.
-    if result.horizontal {
+    // `jumpOutOfFluid`: against a wall with room 0.6 higher, the motion climbs out. 26.4
+    // requires jumping, swimming or a controlling passenger; the swimming pose's travel is
+    // not modelled here, so only the jump and the ridden case reach this path. 26.3 always
+    // climbs.
+    let climbs = plank_data::game_data::current() != plank_data::GameVersion::V26_4
+        || input
+            .drive
+            .is_some_and(|drive| drive.jumping || drive.player_ridden);
+    if result.horizontal && climbs {
         let probe = body.out_of_fluid_probe(start_pos, &start_box, &result, state.motion);
         let world = body.world();
         if no_collision(world, &probe, &body.context()) && !contains_any_liquid(world, &probe) {

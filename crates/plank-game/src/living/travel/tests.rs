@@ -256,3 +256,40 @@ fn living_move_facts() {
     assert!(facts.living);
     assert!(!facts.suppresses_bounce);
 }
+
+/// Gates audit: a mob pushed against a wall in a fluid climbs out in 26.3; in 26.4 only while
+/// it jumps, swims or has a controlling passenger (`LivingEntity.jumpOutOfFluid`).
+#[test]
+fn gates_only_a_jumping_mob_climbs_out_of_water_in_26_4() {
+    use plank_data::{GameVersion, game_data};
+
+    let climbs = |version, jumping| {
+        game_data::with_version(version, || {
+            let (mut world, id) = zombie_on_floor();
+            let stone = plank_data::blocks::default_state("minecraft:stone").unwrap();
+            world.put(BlockPos::new(68, 64, 67), stone);
+            let entity = world.context().entities.get_mut(id).unwrap();
+            entity.base.pos = Vec3::new(67.5, 64.6, 67.5);
+            entity.base.motion = Vec3::new(0.4, 0.0, 0.0);
+            let fluids = FluidHeights {
+                in_water: true,
+                water: 0.4,
+                ..FluidHeights::default()
+            };
+            let drive = Drive {
+                jumping,
+                ..Drive::default()
+            };
+            let input = TravelInput::for_mob(entity, fluids, drive);
+            let travel = travel_stored(&mut world, id, &input).unwrap();
+            travel.state.motion.y == f64::from(0.3_f32)
+        })
+    };
+    let seen = [GameVersion::V26_3, GameVersion::V26_4]
+        .map(|version| (climbs(version, false), climbs(version, true)));
+    assert_eq!(
+        seen,
+        [(true, true), (false, true)],
+        "climbs (without, with jumping) in 26.3 and 26.4"
+    );
+}
