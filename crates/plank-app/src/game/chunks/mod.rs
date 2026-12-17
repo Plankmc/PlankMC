@@ -1052,8 +1052,9 @@ impl ChunkManager {
         Ok(answers)
     }
 
-    /// Writes a ran step into its holder: the chunk keeps its noise and record while a
-    /// neighbour still owes the step, else it drops them and saves as full.
+    /// Writes a ran step into its holder in the official kept form, then runs the same
+    /// neighbour check as every ready retrogen chunk: the noise and record stay while a
+    /// neighbour still owes its step, and go when all eight are done.
     fn complete_retrogen(
         &mut self,
         pos: ChunkPos,
@@ -1065,27 +1066,11 @@ impl ChunkManager {
         if let Some(stored) = self.retrogen_noise.get_mut(&pos) {
             stored.stepped = true;
         }
-        let mut owing = Vec::new();
-        for dz in -1..=1 {
-            for dx in -1..=1 {
-                let at = ChunkPos::new(pos.x + dx, pos.z + dz);
-                if at != pos && self.retrogen_noise.get(&at).is_some_and(|n| !n.stepped) {
-                    owing.push(at);
-                }
-            }
-        }
-        if owing.is_empty() {
-            retrogen::finish(&mut chunk);
-            self.retrogen_noise.remove(&pos);
-            self.retrogen_resolved.insert(pos);
-        } else {
-            retrogen::step_done(&mut chunk);
-            for at in owing {
-                self.wait_for_retrogen(pos, at);
-            }
-        }
+        retrogen::step_done(&mut chunk);
         chunk.mark_unsaved();
         self.finish_generation(pos, persistence, intent, None, chunk, now, false);
+        self.retrogen_checks.push_back(pos);
+        self.run_retrogen_checks();
     }
 
     /// A worker finished the 26.4 biomes step of the stored chunk at `pos`: its values are

@@ -2091,3 +2091,120 @@ fn a_late_retrogen_result_does_not_replace_a_reloaded_chunk() {
         "the edit is saved"
     );
 }
+
+/// R2: a neighbour that unloads while the other chunk's step is on a worker still owes its
+/// step on disk: the finished chunk keeps its noise and the later load reads it.
+#[test]
+fn a_retrogen_neighbour_that_unloads_during_the_step_still_answers_its_noise() {
+    plank_data::game_data::install(plank_data::GameVersion::V26_4);
+    let (entered_tx, entered_rx) = flume::bounded(1);
+    let (release_tx, release_rx) = flume::bounded(1);
+    let generator = Arc::new(GatedStep {
+        entered: entered_tx,
+        release: release_rx,
+        armed: std::sync::atomic::AtomicBool::new(true),
+        west: true,
+        step_threads: std::sync::Mutex::new(Vec::new()),
+    });
+    let mut h = Harness::new(
+        0,
+        StorageTuning {
+            max_generations_per_tick: 1,
+            chunk_unload_delay_ticks: 1,
+            ..unthrottled()
+        },
+    );
+    let a = ChunkPos::new(0, 0);
+    let b = ChunkPos::new(1, 0);
+    let plains = biome_id("minecraft:plains");
+    for (pos, noise) in [(a, "minecraft:plains"), (b, "minecraft:savanna")] {
+        h.storage.script_chunk(
+            key(pos),
+            ChunkLoadResult::Loaded(Box::new(retrogen_chunk(
+                pos,
+                "minecraft:noise_biomes",
+                noise,
+                "minecraft:badlands",
+            ))),
+        );
+    }
+    install_pool(&mut h, &generator);
+    h.chunks.add_player(1, a, h.now);
+    h.tick();
+    h.complete_all();
+    h.tick();
+    wait_entered(&entered_rx);
+    assert!(matches!(
+        h.chunks.state(a),
+        Some(HolderState::GenerationPending {
+            retrogen: Some(_),
+            ..
+        })
+    ));
+
+    // Unload B only (the view moves two chunks west: A stays at its east edge).
+    h.chunks.tuning.max_generations_per_tick = 0;
+    h.chunks.move_player(1, ChunkPos::new(-2, 0), h.now);
+    for _ in 0..40 {
+        h.tick();
+        h.complete_all();
+        if h.chunks.state(b).is_none() {
+            break;
+        }
+    }
+    assert!(h.chunks.state(b).is_none(), "B unloaded");
+    release_tx.send(()).unwrap();
+    let mut delivered = false;
+    for _ in 0..2000 {
+        std::thread::sleep(std::time::Duration::from_millis(1));
+        let completions = h.sink.drain();
+        if completions.is_empty() {
+            continue;
+        }
+        for completion in completions {
+            if matches!(
+                &completion,
+                IoCompletion::RetrogenUpscaled { key: k, .. } if k.pos == a
+            ) {
+                delivered = true;
+            }
+            h.deliver_one(completion);
+        }
+        if delivered {
+            break;
+        }
+    }
+    assert!(delivered, "A's step finished");
+    // Let the check read B's stored form back if it asks.
+    for _ in 0..20 {
+        h.tick();
+        h.complete_all();
+        std::thread::sleep(std::time::Duration::from_millis(1));
+    }
+
+    h.chunks.tuning.max_generations_per_tick = 10_000;
+    h.chunks.move_player(1, a, h.now);
+    for _ in 0..1000 {
+        h.tick();
+        h.complete_all();
+        std::thread::sleep(std::time::Duration::from_millis(1));
+        if h.chunks.is_ready(a)
+            && h.chunks.is_ready(b)
+            && !h.chunks.retrogen_noise.contains_key(&a)
+            && !h.chunks.retrogen_noise.contains_key(&b)
+        {
+            break;
+        }
+    }
+    let uniform = |biome| vec![vec![biome; 4096]; overworld().section_count()];
+    assert_eq!(
+        block_biomes(h.chunks.get(a).expect("A is ready")),
+        uniform(source_biome()),
+        "A's biomes"
+    );
+    assert_eq!(
+        block_biomes(h.chunks.get(b).expect("B is ready")),
+        uniform(plains),
+        "B still read A's noise"
+    );
+}
