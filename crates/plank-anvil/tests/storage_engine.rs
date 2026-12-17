@@ -1428,16 +1428,11 @@ fn overlapping_slots_are_never_relocated_or_written() {
 
 // --- chunks that still wait for their below-zero retrogen ------------------------------------
 
-/// A block no generated or empty chunk has at the place the tests look at.
-fn built() -> u16 {
-    plank_data::blocks::default_state("minecraft:diamond_block").unwrap()
-}
-
 /// A chunk as the upgrade of an old world leaves it: the blocks a player built (a diamond
 /// block and a chest holding three diamonds), an unfinished `status` and `record` under the
 /// key `name`.
 fn upgraded_chunk(key: ChunkKey, status: &str, name: &str, record: Tag) -> Compound {
-    let mut content = chunk(key, built());
+    let mut content = chunk(key, pending_diamond_block());
     let y = content.min_y();
     let chest = plank_data::blocks::default_state("minecraft:chest").unwrap();
     content.set_block(1, y, 0, chest);
@@ -1500,6 +1495,106 @@ fn upgraded_entities(key: ChunkKey) -> Compound {
         .with("DataVersion", 5023i32)
         .with("Position", Tag::IntArray(vec![key.pos.x, key.pos.z]))
         .with("Entities", Tag::List(vec![Tag::Compound(stand)]))
+}
+
+/// A chunk whose 26.4 upgrade is pending (a `retrogen` record, readable or not, or a biome
+/// container with one entry per block) is never written: its chunk, POI and entity records
+/// keep their bytes whatever the game asks storage to save. Runs in 26.4 mode, so this test
+/// binary relies on nextest's per-test process for `game_data::install`.
+#[test]
+fn a_chunk_waiting_for_its_26_4_upgrade_is_never_written() {
+    plank_data::game_data::install(plank_data::GameVersion::V26_4);
+    let engine = Engine::with(1, |region| {
+        let world = region.parent().unwrap();
+        for folder in ["region", "poi", "entities"] {
+            fs::create_dir_all(world.join(folder)).unwrap();
+        }
+        for (index, (key, status, record)) in [
+            (key(2, 3), "minecraft:empty", Tag::Compound(Compound::new())),
+            // A record that is there but unreadable protects the chunk too.
+            (key(3, 3), "minecraft:terrain", Tag::Int(7)),
+            (
+                key(4, 3),
+                "minecraft:noise_biomes",
+                Tag::Compound(Compound::new().with("target_status", "minecraft:full")),
+            ),
+            // A FULL chunk with the 4096 biome container and no retrogen: the biome rule
+            // alone protects it.
+            (key(5, 3), "minecraft:full", Tag::Compound(Compound::new())),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let mut root = upgraded_chunk(key, status, "retrogen", record);
+            // The running version's status key.
+            root.remove("Status");
+            root.insert("status", status);
+            if index != 3
+                && let Some(record) = root.remove("below_zero_retrogen")
+            {
+                root.insert("retrogen", record);
+            }
+            if index == 2 || index == 3 {
+                // A 26.4 biome container: two entries, 4096 of them (64 longs at one bit).
+                if let Some(Tag::List(sections)) = root.get_mut("sections")
+                    && let Some(Tag::Compound(section)) = sections
+                        .iter_mut()
+                        .find(|s| matches!(s, Tag::Compound(c) if c.byte("Y") == Some(-4)))
+                {
+                    section.insert(
+                        "biomes",
+                        Compound::new()
+                            .with(
+                                "palette",
+                                Tag::List(vec![
+                                    Tag::from("minecraft:plains"),
+                                    Tag::from("minecraft:desert"),
+                                ]),
+                            )
+                            .with("data", Tag::LongArray(vec![0i64; 64])),
+                    );
+                }
+            }
+            plant(region, key.pos, &root);
+            plant(&world.join("poi"), key.pos, &upgraded_poi(key));
+            plant(&world.join("entities"), key.pos, &upgraded_entities(key));
+        }
+    });
+    let world = engine.region_dir().parent().unwrap().to_path_buf();
+    let stored = || ["region", "poi", "entities"].map(|folder| snapshot(&world.join(folder)));
+    let before = stored();
+
+    for key in [key(2, 3), key(3, 3), key(4, 3), key(5, 3)] {
+        let intent = match engine.load(key) {
+            ChunkLoadResult::NotFull(_) => SaveIntent::ReplaceProto,
+            _ => SaveIntent::Update,
+        };
+        engine.storage.save_chunk(key, save(key, 1, intent));
+        engine.storage.save_entities(key, EntitySave::clear());
+        engine.storage.invalidate_poi(
+            key,
+            PoiInvalidation {
+                changed: vec![BlockPos::new(key.pos.x * 16 + 2, -64, key.pos.z * 16)],
+            },
+        );
+        engine.storage.save_poi(
+            key,
+            PoiSave {
+                sections: vec![PoiSectionSave {
+                    y: -4,
+                    valid: true,
+                    records: Vec::new(),
+                }],
+            },
+        );
+    }
+    engine.flush(1);
+    let report = engine.storage.shutdown();
+    assert_eq!(report.chunks_written, 0);
+    assert!(
+        stored() == before,
+        "the region, POI and entity files are unchanged"
+    );
 }
 
 /// The `below_zero_retrogen` the data fixer writes for a finished chunk.
@@ -1678,5 +1773,179 @@ fn stays_untouched(name: &str, cases: &[(ChunkKey, &str, Tag)]) {
     assert!(
         stored() == before,
         "the region, POI and entity files are unchanged"
+    );
+}
+
+// --- gates audit: chunks with a pending retrogen (26.4) --------------------------------------
+
+/// A block no generated or empty chunk has at the place the tests look at.
+fn pending_diamond_block() -> u16 {
+    plank_data::blocks::default_state("minecraft:diamond_block").unwrap()
+}
+
+/// A finished chunk as the running version stores it: a diamond block at the bottom and a
+/// chest holding three diamonds beside it.
+fn built_chunk(key: ChunkKey) -> Compound {
+    let mut content = chunk(key, pending_diamond_block());
+    let y = content.min_y();
+    let chest = plank_data::blocks::default_state("minecraft:chest").unwrap();
+    content.set_block(1, y, 0, chest);
+    let ctx = CodecContext {
+        dimension: overworld(),
+        source: Path::new("built"),
+    };
+    let mut root = codec::encode_chunk(&content, 7, &ctx).unwrap();
+    let diamonds = Compound::new()
+        .with("Slot", 0i8)
+        .with("id", "minecraft:diamond")
+        .with("count", 3i32);
+    root.insert(
+        "block_entities",
+        Tag::List(vec![Tag::Compound(
+            Compound::new()
+                .with("id", "minecraft:chest")
+                .with("x", key.pos.x * 16 + 1)
+                .with("y", y)
+                .with("z", key.pos.z * 16)
+                .with("Items", Tag::List(vec![Tag::Compound(diamonds)])),
+        )]),
+    );
+    root
+}
+
+/// The POI record of that chunk.
+fn built_poi(key: ChunkKey, data_version: i32) -> Compound {
+    let home = Compound::new()
+        .with(
+            "pos",
+            Tag::IntArray(vec![key.pos.x * 16 + 2, -64, key.pos.z * 16]),
+        )
+        .with("type", "minecraft:home")
+        .with("free_tickets", 1i32);
+    let section = Compound::new()
+        .with("Valid", 1i8)
+        .with("Records", Tag::List(vec![Tag::Compound(home)]));
+    Compound::new()
+        .with("DataVersion", data_version)
+        .with("Sections", Compound::new().with("-4", section))
+}
+
+/// Loads `key`, saves it the way the game does (a chunk storage calls unfinished is generated
+/// anew and replaces the record), loads it again and tells what is left of the build:
+/// `(the diamond block, the items in the chest, the POI record)`.
+fn left_after_load_and_save(engine: &Engine, key: ChunkKey) -> (bool, usize, bool) {
+    let save = match engine.load(key) {
+        ChunkLoadResult::Loaded(chunk) => ChunkSave {
+            chunk,
+            game_time: 8,
+            intent: SaveIntent::Update,
+        },
+        ChunkLoadResult::NotFull(_) => save(key, 1, SaveIntent::ReplaceProto),
+        other => panic!("the record is valid 26.4 data: {other:?}"),
+    };
+    engine.storage.save_chunk(key, save);
+    engine.flush(1);
+    engine.assert_no_failures();
+    let ChunkLoadResult::Loaded(chunk) = engine.load(key) else {
+        panic!("the saved chunk loads");
+    };
+    let items = chunk
+        .block_entities()
+        .live()
+        .values()
+        .filter_map(|entity| entity.nbt.list("Items"))
+        .map(<[Tag]>::len)
+        .sum();
+    let poi_dir = engine.region_dir().parent().unwrap().join("poi");
+    let poi = inspect::read_chunk_nbt(&poi_dir, key.pos).unwrap();
+    (
+        chunk.block(0, chunk.min_y(), 0) == pending_diamond_block(),
+        items,
+        poi.is_some(),
+    )
+}
+
+/// Gates audit, world damage: the upgrade gives a finished 26.3 chunk the status
+/// `noise_biomes` and a pending retrogen that only redoes the biomes, as the official fixer
+/// does. The server must keep what was built there.
+#[test]
+#[ignore = "step 2, waits for the 26.4 biome container"]
+fn gates_an_upgraded_chunk_keeps_its_blocks_chest_and_poi() {
+    use plank_anvil::world_copy::{self, Incompatibility};
+    use plank_data::GameVersion;
+    use plank_data::game_data::{install, with_version};
+
+    install(GameVersion::V26_4);
+    let a = key(2, 2);
+    let temp = tempfile::tempdir().unwrap();
+    let old = temp.path().join("world");
+    with_version(GameVersion::V26_3, || {
+        let options = AnvilOptions::new(old.clone(), "world".into(), new_world_options());
+        drop(open_world(options).unwrap());
+        let region = region_dir(&old);
+        let poi = region.parent().unwrap().join("poi");
+        fs::create_dir_all(&region).unwrap();
+        fs::create_dir_all(&poi).unwrap();
+        plant(&region, a.pos, &built_chunk(a));
+        plant(&poi, a.pos, &built_poi(a, 5023));
+    });
+    let upgraded = temp.path().join("world_v2");
+    let reason = Incompatibility::GameVersion(world_copy::GameVersion {
+        stored: 5023,
+        supported: 5136,
+    });
+    world_copy::copy_world(&old, &upgraded, &reason).unwrap();
+
+    let engine = Engine::open(temp, upgraded, 1, |_| {});
+    assert_eq!(
+        left_after_load_and_save(&engine, a),
+        (true, 1, true),
+        "(block, chest items, POI record) after one load and save in 26.4 mode"
+    );
+}
+
+/// Gates audit, world damage: the same record in a world Plank did not upgrade. Vanilla 26.4
+/// stores it when it upgrades a world ahead of time or saves a chunk before its retrogen ends.
+/// This world is opened in place, so there is no copy to go back to.
+#[test]
+#[ignore = "step 2, waits for the 26.4 biome container"]
+fn gates_a_26_4_chunk_with_a_pending_retrogen_keeps_its_blocks_chest_and_poi() {
+    use plank_data::GameVersion;
+    use plank_data::game_data::install;
+
+    install(GameVersion::V26_4);
+    let a = key(2, 2);
+    let engine = Engine::with(1, |region| {
+        let mut root = built_chunk(a);
+        root.insert("status", "minecraft:noise_biomes");
+        root.insert(
+            "retrogen",
+            Compound::new()
+                .with(
+                    "statuses_to_rerun",
+                    Tag::List(vec![Tag::from("minecraft:biomes")]),
+                )
+                .with("target_status", "minecraft:full"),
+        );
+        let Some(Tag::List(sections)) = root.get_mut("sections") else {
+            panic!("the chunk has sections");
+        };
+        for section in sections.iter_mut() {
+            if let Tag::Compound(section) = section
+                && let Some(biomes) = section.remove("biomes")
+            {
+                section.insert("noise_biomes", biomes);
+            }
+        }
+        let poi = region.parent().unwrap().join("poi");
+        fs::create_dir_all(region).unwrap();
+        fs::create_dir_all(&poi).unwrap();
+        plant(region, a.pos, &root);
+        plant(&poi, a.pos, &built_poi(a, 5136));
+    });
+    assert_eq!(
+        left_after_load_and_save(&engine, a),
+        (true, 1, true),
+        "(block, chest items, POI record) after one load and save in 26.4 mode"
     );
 }

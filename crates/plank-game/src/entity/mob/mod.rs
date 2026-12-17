@@ -393,6 +393,7 @@ pub fn mob_facts(entity: &Entity) -> Option<LivingFacts> {
         invulnerable: base.invulnerable,
         is_player: false,
         baby: mob.is_baby(),
+        in_water: base.physics.in_water,
         sprinting: false,
         invisible,
         sneaking: false,
@@ -420,6 +421,8 @@ pub fn player_facts(player: &PlayerFacts) -> LivingFacts {
         invulnerable: false,
         is_player: true,
         baby: false,
+        // PlayerFacts carries no water state; the turtle goals only target mobs.
+        in_water: false,
         sprinting: player.sprinting,
         invisible: player.invisible,
         sneaking: player.sneaking,

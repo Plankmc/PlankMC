@@ -122,6 +122,10 @@ pub enum PendingUpgrade {
     /// The light and the rest of the generation of a chunk from before 1.13 (`UpgradeData`
     /// without a retrogen: the nether and the end).
     UpgradeData,
+    /// The 26.4 `retrogen` record: the 26.4 biome step.
+    Retrogen,
+    /// A 26.4 biome container with 4096 entries (one per block), which Plank cannot read yet.
+    BiomesByBlock,
 }
 
 /// The outcome of loading one chunk.

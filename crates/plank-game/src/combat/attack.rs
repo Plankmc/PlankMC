@@ -157,8 +157,9 @@ pub enum AttackEffect {
         /// The victim.
         target: EntityRef,
     },
-    /// The sweep's victims (`doSweepAttack`, after its sound): every player found by
-    /// [`super::sweep::victims`] around `target_box` is hurt with `source` for the enchanted
+    /// The sweep's victims (`doSweepAttack`, after its sound): every victim found by
+    /// [`super::sweep::victims`] around `target_box` (players, mobs and normal armor stands;
+    /// never an ally) is hurt with `source` for the enchanted
     /// `1 + sweeping_damage_ratio × base` times `strength` and, when hurt, knocked back 0.4
     /// along `(x, z)` and given the post-attack effects.
     Sweep {

@@ -188,8 +188,8 @@ fn eat_cadence_after_7_every_4() {
 }
 
 /// D30, S15: the completion tick: entity event 9 to the eater, the last use-tick sound, the
-/// neutral consume sound (volume 1), the burp (volume 0.5, everyone), Paper's immediate
-/// `set_health`; +5 food and 6 saturation; one bread less; the using flag cleared.
+/// neutral consume sound (volume 1), Paper's immediate `set_health` from the eating, the burp
+/// (volume 0.5, everyone); +5 food and 6 saturation; one bread less; the using flag cleared.
 #[test]
 fn eat_completion_order() {
     let mut bread = Eating::new(hungry(), stack("bread", 4));
@@ -236,8 +236,8 @@ fn eat_completion_order() {
         shape[2..],
         [
             "eat Neutral 1".to_owned(),
-            "burp players 0.5 others_only=false".to_owned(),
             "set_health".to_owned(),
+            "burp players 0.5 others_only=false".to_owned(),
         ]
     );
     assert_eq!(
@@ -313,7 +313,7 @@ fn golden_apple_effects() {
     assert!(apple.main.is_empty());
 }
 
-/// D30, S15: chorus fruit leaves its teleport and its 20-tick cooldown for the tick after;
+/// D30: chorus fruit leaves its teleport and the packet of its 20-tick cooldown, which runs;
 /// the search lands within 8 blocks sideways on the first floor below, never in a wall.
 #[test]
 fn chorus_teleport_search() {

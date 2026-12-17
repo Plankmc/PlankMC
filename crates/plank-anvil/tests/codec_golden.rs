@@ -1933,3 +1933,392 @@ fn post_processing_marks_are_written_and_read_back() {
 fn decode_as_at(root: Compound, pos: ChunkPos) -> ChunkLoadResult {
     decode_chunk(root, pos, &ctx(overworld()))
 }
+
+// --- 26.4 mode: the same chunk in the 26.4 stored form ---------------------------------------
+
+/// The 26.4 stored form of the flat fixture: `status` instead of `Status`, `DataVersion` 5136.
+fn flat_root_26_4() -> Compound {
+    let mut root = flat_root();
+    root.remove("Status");
+    root.insert("status", Tag::from("minecraft:full"));
+    root.insert("DataVersion", 5136i32);
+    root
+}
+
+#[test]
+fn version_26_4_reads_and_writes_the_26_4_chunk_form() {
+    use plank_data::GameVersion;
+    use plank_data::game_data::with_version;
+
+    with_version(GameVersion::V26_4, || {
+        let mut root = flat_root_26_4();
+        root.insert(
+            "retrogen",
+            Compound::new().with("target_status", "minecraft:full"),
+        );
+        section_with_y_mut(&mut root, -4).insert(
+            "noise_biomes",
+            Compound::new().with("palette", Tag::List(vec![Tag::from("minecraft:plains")])),
+        );
+        let chunk = loaded(decode_flat(root));
+        let encoded = encode(&chunk, 1, overworld());
+        assert_eq!(encoded.int("DataVersion"), Some(5136));
+        assert_eq!(encoded.string("status"), Some("minecraft:full"));
+        assert!(!encoded.contains_key("Status"));
+        assert_eq!(
+            encoded
+                .compound("retrogen")
+                .and_then(|c| c.string("target_status")),
+            Some("minecraft:full")
+        );
+        assert!(section_with_y(&encoded, -4).contains_key("noise_biomes"));
+        // The noise-biome status is a proto status in 26.4.
+        let carry = not_full(decode_flat(
+            flat_root_26_4().with("status", "minecraft:noise_biomes"),
+        ));
+        assert_eq!(carry.status, "minecraft:noise_biomes");
+    });
+}
+
+#[test]
+fn version_26_4_gate_and_status_key() {
+    use plank_data::GameVersion;
+    use plank_data::game_data::with_version;
+
+    with_version(GameVersion::V26_4, || {
+        // Only the 26.4 release is read; a 26.3 chunk must be upgraded first.
+        assert_eq!(
+            decode_flat(flat_root_26_4().with("DataVersion", 5023)),
+            ChunkLoadResult::Refused {
+                data_version: Some(5023)
+            }
+        );
+        // The 26.3 key is never silently read as empty in 26.4 mode.
+        let mut root = flat_root_26_4();
+        root.remove("status");
+        root.insert("Status", Tag::from("minecraft:full"));
+        corrupt(decode_flat(root));
+        // 26.3 mode keeps the 26.3 key and the 26.3 version.
+        with_version(GameVersion::V26_3, || {
+            let encoded = encode(&loaded(decode_flat(flat_root())), 1, overworld());
+            assert_eq!(encoded.int("DataVersion"), Some(5023));
+            assert_eq!(encoded.string("Status"), Some("minecraft:full"));
+            assert!(!encoded.contains_key("status"));
+        });
+    });
+}
+
+#[test]
+fn a_retrogen_chunk_is_never_loaded_as_content() {
+    use plank_data::GameVersion;
+    use plank_data::game_data::with_version;
+
+    with_version(GameVersion::V26_4, || {
+        for status in [
+            "minecraft:empty",
+            "minecraft:structure_starts",
+            "minecraft:noise_biomes",
+            "minecraft:terrain",
+        ] {
+            let mut root = flat_root_26_4();
+            root.insert("status", status);
+            root.insert(
+                "retrogen",
+                Compound::new().with("target_status", "minecraft:full"),
+            );
+            assert_eq!(
+                decode_flat(root),
+                ChunkLoadResult::PendingUpgrade(plank_ports::PendingUpgrade::Retrogen),
+                "{status}"
+            );
+        }
+        // The record is there but unreadable: still protected.
+        let mut root = flat_root_26_4();
+        root.insert("status", "minecraft:terrain");
+        root.insert("retrogen", 7i32);
+        assert_eq!(
+            decode_flat(root),
+            ChunkLoadResult::PendingUpgrade(plank_ports::PendingUpgrade::Retrogen)
+        );
+        // A complete chunk is read: a leftover record on a FULL chunk is not pending work.
+        let mut root = flat_root_26_4();
+        root.insert("retrogen", Compound::new());
+        loaded(decode_flat(root));
+    });
+}
+
+#[test]
+fn a_4096_entry_biome_container_is_a_pending_upgrade() {
+    use plank_data::GameVersion;
+    use plank_data::game_data::with_version;
+
+    with_version(GameVersion::V26_4, || {
+        let mut root = flat_root_26_4();
+        section_with_y_mut(&mut root, -4).insert(
+            "biomes",
+            Compound::new()
+                .with(
+                    "palette",
+                    Tag::List(vec![
+                        Tag::from("minecraft:plains"),
+                        Tag::from("minecraft:desert"),
+                    ]),
+                )
+                // 4096 entries at 1 bit: one per block, as 26.4's `biomes` stores them.
+                .with("data", Tag::LongArray(vec![0i64; 64])),
+        );
+        assert_eq!(
+            decode_flat(root),
+            ChunkLoadResult::PendingUpgrade(plank_ports::PendingUpgrade::BiomesByBlock)
+        );
+    });
+}
+
+#[test]
+fn a_single_biome_section_with_leftover_data_still_loads_in_26_3() {
+    // One palette entry is valid with a data array beside it: `from_disk` ignores the data.
+    let mut root = flat_root();
+    section_with_y_mut(&mut root, -4).insert(
+        "biomes",
+        Compound::new()
+            .with("palette", Tag::List(vec![Tag::from("minecraft:plains")]))
+            .with("data", Tag::LongArray(vec![0i64; 64])),
+    );
+    loaded(decode_flat(root));
+}
+
+#[test]
+fn a_damaged_26_3_biome_container_is_corrupt_not_pending() {
+    // A 4096-entry-shaped container is not a 26.3 pending upgrade: it is damage.
+    let mut root = flat_root();
+    section_with_y_mut(&mut root, -4).insert(
+        "biomes",
+        Compound::new()
+            .with(
+                "palette",
+                Tag::List(vec![
+                    Tag::from("minecraft:plains"),
+                    Tag::from("minecraft:desert"),
+                ]),
+            )
+            .with("data", Tag::LongArray(vec![0i64; 64])),
+    );
+    corrupt(decode_flat(root));
+}
+
+#[test]
+fn a_4096_entry_biome_container_is_recognized_for_every_palette_width() {
+    use plank_data::GameVersion;
+    use plank_data::game_data::with_version;
+
+    with_version(GameVersion::V26_4, || {
+        let registry = plank_data::registry::synced_registry("minecraft:worldgen/biome").unwrap();
+        // (palette entries, longs of 4096 entries): an entry never crosses two longs, so the
+        // count is ceil(4096 / floor(64 / bits)), not 4096 * bits / 64.
+        for (entries, longs) in [
+            (2, 64),
+            (3, 128),
+            (5, 196),
+            (9, 256),
+            (17, 342),
+            (33, 410),
+            (65, 456),
+        ] {
+            let palette = Tag::List(
+                (0..entries)
+                    .map(|index| Tag::from(registry.entry(index).unwrap()))
+                    .collect(),
+            );
+            let mut root = flat_root_26_4();
+            section_with_y_mut(&mut root, -4).insert(
+                "biomes",
+                Compound::new()
+                    .with("palette", palette)
+                    .with("data", Tag::LongArray(vec![0i64; longs])),
+            );
+            assert_eq!(
+                decode_flat(root),
+                ChunkLoadResult::PendingUpgrade(plank_ports::PendingUpgrade::BiomesByBlock),
+                "{entries} palette entries"
+            );
+        }
+    });
+}
+
+#[test]
+fn a_wrong_length_in_26_4_is_left_to_from_disk() {
+    use plank_data::GameVersion;
+    use plank_data::game_data::with_version;
+
+    with_version(GameVersion::V26_4, || {
+        let mut root = flat_root_26_4();
+        section_with_y_mut(&mut root, -4).insert(
+            "biomes",
+            Compound::new()
+                .with(
+                    "palette",
+                    Tag::List(vec![
+                        Tag::from("minecraft:plains"),
+                        Tag::from("minecraft:desert"),
+                    ]),
+                )
+                // Neither the 64-entry nor the 4096-entry length: from_disk decides.
+                .with("data", Tag::LongArray(vec![0i64; 5])),
+        );
+        corrupt(decode_flat(root));
+    });
+}
+
+#[test]
+#[allow(
+    clippy::too_many_lines,
+    reason = "one line per readability case, in a table"
+)]
+fn the_creature_pass_follows_a_readable_retrogen() {
+    use plank_data::GameVersion;
+    use plank_data::game_data::with_version;
+
+    let record = |keys: &[(&str, Tag)]| {
+        let mut compound = Compound::new();
+        for (key, value) in keys {
+            compound.insert(*key, value.clone());
+        }
+        Tag::Compound(compound)
+    };
+    let full = Tag::from("minecraft:full");
+    let cases: Vec<(Tag, bool)> = vec![
+        // Readable: the pass does not run.
+        (
+            record(&[
+                ("target_status", full.clone()),
+                (
+                    "statuses_to_rerun",
+                    Tag::List(vec![Tag::from("minecraft:biomes")]),
+                ),
+            ]),
+            false,
+        ),
+        // `missing_bedrock` is read leniently: still readable.
+        (
+            record(&[
+                ("target_status", full.clone()),
+                ("statuses_to_rerun", Tag::List(vec![])),
+                ("missing_bedrock", Tag::Int(5)),
+            ]),
+            false,
+        ),
+        // Unreadable: the pass runs.
+        (record(&[]), true),
+        (
+            record(&[("target_status", Tag::from("minecraft:empty"))]),
+            true,
+        ),
+        (
+            record(&[("target_status", Tag::from("minecraft:nope"))]),
+            true,
+        ),
+        (record(&[("target_status", full.clone())]), true),
+        (
+            record(&[
+                ("target_status", full.clone()),
+                ("statuses_to_rerun", Tag::Int(5)),
+            ]),
+            true,
+        ),
+        (
+            record(&[
+                ("target_status", full.clone()),
+                (
+                    "statuses_to_rerun",
+                    Tag::List(vec![Tag::from("minecraft:empty")]),
+                ),
+            ]),
+            true,
+        ),
+        (
+            record(&[
+                ("target_status", full.clone()),
+                (
+                    "statuses_to_rerun",
+                    Tag::List(vec![Tag::from("minecraft:nope")]),
+                ),
+            ]),
+            true,
+        ),
+        // NbtOps reads a boolean from any number.
+        (
+            record(&[
+                ("target_status", full.clone()),
+                ("statuses_to_rerun", Tag::List(vec![])),
+                ("has_below_zero_retrogen", Tag::Int(5)),
+            ]),
+            false,
+        ),
+        (
+            record(&[
+                ("target_status", full.clone()),
+                ("statuses_to_rerun", Tag::List(vec![])),
+                ("has_below_zero_retrogen", Tag::from("yes")),
+            ]),
+            true,
+        ),
+    ];
+    with_version(GameVersion::V26_4, || {
+        for (retrogen, pass) in &cases {
+            let mut root = flat_root_26_4();
+            root.insert("status", "minecraft:light");
+            root.insert("retrogen", retrogen.clone());
+            assert_eq!(
+                loaded(decode_flat(root)).creature_pass_pending(),
+                *pass,
+                "{retrogen:?}"
+            );
+        }
+        // 26.4 looks only at `retrogen`: a 26.3 record is ignored.
+        let mut root = flat_root_26_4();
+        root.insert("status", "minecraft:light");
+        root.insert(
+            BELOW_ZERO_KEY,
+            record(&[
+                ("target_status", full.clone()),
+                (
+                    "statuses_to_rerun",
+                    Tag::List(vec![Tag::from("minecraft:biomes")]),
+                ),
+            ]),
+        );
+        assert!(loaded(decode_flat(root)).creature_pass_pending());
+    });
+    with_version(GameVersion::V26_3, || {
+        // 26.3 looks only at `below_zero_retrogen`.
+        let mut root = flat_root();
+        root.insert("Status", "minecraft:light");
+        root.insert(
+            "below_zero_retrogen",
+            record(&[
+                ("target_status", full.clone()),
+                (
+                    "statuses_to_rerun",
+                    Tag::List(vec![Tag::from("minecraft:biomes")]),
+                ),
+            ]),
+        );
+        assert!(!loaded(decode_flat(root)).creature_pass_pending());
+        let mut root = flat_root();
+        root.insert("Status", "minecraft:light");
+        root.insert(
+            "retrogen",
+            record(&[
+                ("target_status", full),
+                (
+                    "statuses_to_rerun",
+                    Tag::List(vec![Tag::from("minecraft:biomes")]),
+                ),
+            ]),
+        );
+        assert!(loaded(decode_flat(root)).creature_pass_pending());
+    });
+}
+
+/// The 26.3 retrogen key.
+const BELOW_ZERO_KEY: &str = "below_zero_retrogen";

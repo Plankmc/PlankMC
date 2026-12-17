@@ -16,7 +16,10 @@
 //! length on both servers and agree within two ticks plus 10 % (the scripted client's arrival
 //! jitter and the script's RCON round trips between two events of a kind). Cases that
 //! a wall-clock stretch cuts (a player standing in fire for two seconds) keep only their first
-//! events of the named packets, which no jitter can change.
+//! events of the named packets, which no jitter can change. Rows named `(server ticks) …`
+//! ([`food_and_eating`], [`death_and_respawn`]) carry real server ticks instead, read from a
+//! clock in the packet stream ([`LivingCrew::start_clock`]), and must be equal; there every
+//! step of the client or the script starts a part of its own.
 //!
 //! * [`damage_and_armor`]: `/damage` and its cooldown branch (5, 5, 7 at once and 150 ms apart),
 //!   difficulty scaling of a mob source (an armor stand) at easy, normal, hard and peaceful (the
@@ -66,12 +69,13 @@ use std::future::Future;
 use std::pin::Pin;
 use std::time::Duration;
 
-use anyhow::{Result, bail};
+use anyhow::{Context, Result, bail};
 use plank_protocol::packets::play::{InteractionHand, input_flags};
 use plank_testkit::inventory_cases::Expect::{Between, Has, Is, OneOf};
 use plank_testkit::inventory_cases::{Expect, Known, Report, clip, compare, rows, side_by_side};
 use plank_testkit::living_cases::{
-    LivingCrew, LivingLine, LoadedPolicy, Marks, RespawnPolicy, tick_offsets, ticks_close,
+    LivingCrew, LivingLine, LoadedPolicy, Marks, RespawnPolicy, server_tick_row,
+    server_ticks_close, tick_offsets, ticks_close,
 };
 use plank_testkit::tick_cases::{Kind, TickServer, TickSetup};
 use plank_types::BlockPos;
@@ -142,9 +146,9 @@ const KNOWN_LIVING: &[(&str, Known)] = &[
     ),
     pin(
         "death_and_respawn",
-        "(ticks) respawn set_health @Alpha (immediate)",
-        Has("0"),
-        Has("0"),
+        "(server ticks) respawn set_health @Alpha (immediate)",
+        OneOf(&["?", "0 ?"]),
+        OneOf(&["?", "0 ?"]),
         IMMEDIATE_RACE,
     ),
     pin(
@@ -214,10 +218,17 @@ const KNOWN_LIVING: &[(&str, Known)] = &[
     ),
     pin(
         "food_and_eating",
-        "(ticks) eat player_position @Alpha (chorus_fruit)",
+        "(server ticks) eat player_position @Alpha (chorus_fruit)",
         Has("0"),
         Has("0"),
         "the optional second position packet (see the row above)",
+    ),
+    pin(
+        "death_and_respawn",
+        "(server ticks) death update_attributes/max_health @Alpha (full_inventory)",
+        Is("0 0"),
+        Is("0 1"),
+        TRACKER_ORDER,
     ),
 ];
 
@@ -240,6 +251,7 @@ const fn pin(
     )
 }
 
+const TRACKER_ORDER: &str = "reported: the second value goes out with the dying player's tracker in the next tick on both servers, but at another place in it. The tick clock is an entity with a tracker too: Paper runs all trackers in the order the entities were added (the player before the clock), Plank the players' after all others, so there the clock has stepped already";
 const IMMEDIATE_RACE: &str = "not a difference: with immediate_respawn the client's respawn races the dead player's first tick on both servers (a respawn before it: no set_health 0, no health data 0, the zero motion of the reset; after it: set_health 0 and the restored motion first); Paper showed both across runs, so either outcome is accepted on both sides";
 const WEAVING_REMOVAL: &str = "not a difference: the body removal after a weaving death arrived 19 to 24 ticks after event 3 on both servers across runs (the other deaths: 19 or 20), so only the order of events 3 and 60 is compared there";
 const ORB_MERGE_RACE: &str = "varies between runs on both servers: they merge equal orbs at random as they spawn (D15) and the value an orb shows when first seen depends on how many merged into it later in real time, so the observed total was 62 to 70 on Paper and 63 to 70 on Plank; Plank merges the same way (it showed 63 once), and neither can exceed the 70 of level 10";
@@ -257,6 +269,19 @@ const TICKS: &str = "(ticks) ";
 
 /// The ticks two servers' timelines may differ by (plus 10 %).
 const TICK_SLACK: i64 = 2;
+
+/// Rows starting with this hold server ticks read from the tick clock
+/// ([`LivingCrew::start_clock`]), compared with [`server_ticks_close`]; a `?` is a value
+/// without a known server tick ([`Living::count_server_ticks`]), whose time is not compared.
+const SERVER_TICKS: &str = "(server ticks) ";
+
+/// The server ticks two servers' timelines may differ by.
+const SERVER_TICK_SLACK: i64 = 0;
+
+/// Where the tick clock hangs: 16 blocks above the ground, over everyone's head (the highest
+/// place a player stands or falls through below it is -50; the fall from -35 is 12 blocks
+/// east), and without any effect.
+const CLOCK: [f64; 3] = [3.5, -44.0, 3.5];
 
 /// Rows carrying information only, printed but not compared.
 const INFO: &str = "(info) ";
@@ -316,6 +341,12 @@ fn problems(test: &str, paper: &Report, plank: &Report) -> Vec<String> {
         if row.label.starts_with(TICKS)
             && row.paper != row.plank
             && ticks_close(&row.paper, &row.plank, TICK_SLACK)
+        {
+            row.plank.clone_from(&row.paper);
+        }
+        if row.label.starts_with(SERVER_TICKS)
+            && row.paper != row.plank
+            && server_ticks_close(&row.paper, &row.plank, SERVER_TICK_SLACK)
         {
             row.plank.clone_from(&row.paper);
         }
@@ -500,12 +531,49 @@ fn orb_value(text: &str) -> Option<u32> {
 }
 
 /// A death's lines without the random parts: the drops' motion, the orbs (Paper merges equal
-/// orbs at random as they spawn, D15: only their total is compared) and the removal of
-/// dropped entities from the dead player's client.
+/// orbs at random as they spawn, D15: only their total is compared), the removal of dropped
+/// entities from the dead player's client and the open chest's sounds ([`chest_rows`]).
 fn death_line(line: &LivingLine) -> bool {
-    no_drop_motion(line)
-        && !is_orb(line)
-        && !(line.packet == "remove_entities" && line.text.starts_with("remove_entities [E"))
+    let removed_drop =
+        line.packet == "remove_entities" && line.text.starts_with("remove_entities [E");
+    let random = is_orb(line) || is_chest_sound(line) || removed_drop;
+    no_drop_motion(line) && !random
+}
+
+/// The lid of the chest a player dies at: [`chest_rows`] compares it.
+fn is_chest_sound(line: &LivingLine) -> bool {
+    line.packet == "sound" && line.text.contains("block.chest.")
+}
+
+/// The sounds of the chest that was open at a death. It closes in the check of its viewers
+/// every 5 ticks from its opening, a client step before the death: so the content is compared,
+/// the ticks from the opening to the closing modulo 5, and that it closed at the first check
+/// after the death.
+fn chest_rows(l: &mut Living, opened: &Marks, death: &Marks, names: &[&str]) -> Result<()> {
+    for name in names {
+        let chest = |marks: &Marks| -> Result<Vec<LivingLine>> {
+            let mut lines = l.crew.lines(marks, name)?;
+            lines.retain(is_chest_sound);
+            Ok(lines)
+        };
+        let (all, closing) = (chest(opened)?, chest(death)?);
+        let lines = l.crew.lines(death, name)?;
+        let died = lines.iter().find(|line| line.text.contains("3:death"));
+        let died = died.and_then(|line| line.tick);
+        let texts: Vec<&str> = all.iter().map(|line| line.text.as_str()).collect();
+        let content = texts.join(" | ");
+        let ticks = |from: Option<i64>, to: Option<&LivingLine>| Some(to?.tick? - from?);
+        let opening = ticks(all.first().and_then(|o| o.tick), closing.first());
+        let phase = opening.map_or_else(|| "?".to_owned(), |t| t.rem_euclid(5).to_string());
+        let first = ticks(died, closing.first()).is_some_and(|t| (0..=5).contains(&t));
+        l.put(format!("death chest @{name}"), content);
+        l.put(format!("death chest @{name} ticks open, modulo 5"), phase);
+        l.put(
+            format!("{CHECK}death chest @{name} closed at the first check"),
+            first.to_string(),
+        );
+    }
+    Ok(())
 }
 
 impl View {
@@ -571,6 +639,8 @@ const DAMAGE: &[&str] = &["damage_event"];
 struct Living {
     crew: LivingCrew,
     report: Report,
+    /// Whether the tick rows count server ticks ([`Living::count_server_ticks`]).
+    server_ticks: bool,
 }
 
 impl Living {
@@ -591,7 +661,18 @@ impl Living {
         Ok(Self {
             crew,
             report: Report::default(),
+            server_ticks: false,
         })
+    }
+
+    /// Starts the tick clock and counts server ticks in the tick rows from here on, not arrival
+    /// times. A client loses the clock with its own respawn until it is sent the entities
+    /// again: in the rows of that player the values in between show `?` for their tick. Their
+    /// content, number and order are compared like all others, their time is **not**.
+    async fn count_server_ticks(&mut self) -> Result<()> {
+        self.crew.start_clock(CLOCK[0], CLOCK[1], CLOCK[2]).await?;
+        self.server_ticks = true;
+        Ok(())
     }
 
     fn marks(&self) -> Marks {
@@ -648,6 +729,11 @@ impl Living {
         if case.starts_with("respawn:") {
             rows.push((label(case, name, "sync"), sync_summary(&mut lines)));
         }
+        let own_respawn = self
+            .crew
+            .values(marks, name)?
+            .iter()
+            .any(|l| l.packet == "respawn");
         let mut kinds: Vec<&str> = Vec::new();
         for line in &lines {
             if !kinds.contains(&line.packet.as_str()) {
@@ -658,15 +744,19 @@ impl Living {
             let of_kind: Vec<LivingLine> =
                 lines.iter().filter(|l| l.packet == kind).cloned().collect();
             let texts: Vec<&str> = of_kind.iter().map(|l| l.text.as_str()).collect();
-            let ticks: Vec<String> = tick_offsets(&of_kind)
-                .iter()
-                .map(ToString::to_string)
-                .collect();
+            let (prefix, ticks) = if self.server_ticks {
+                let ticks = server_tick_row(&of_kind, own_respawn);
+                (
+                    SERVER_TICKS,
+                    ticks.with_context(|| label(case, name, kind))?,
+                )
+            } else {
+                let ticks = tick_offsets(&of_kind);
+                let ticks: Vec<String> = ticks.iter().map(ToString::to_string).collect();
+                (TICKS, ticks.join(" "))
+            };
             rows.push((label(case, name, kind), texts.join(" | ")));
-            rows.push((
-                format!("{TICKS}{}", label(case, name, kind)),
-                ticks.join(" "),
-            ));
+            rows.push((format!("{prefix}{}", label(case, name, kind)), ticks));
         }
         if rows.is_empty() {
             rows.push((label(case, name, "-"), "-".to_owned()));
@@ -684,7 +774,7 @@ impl Living {
         let mut order: Vec<String> = Vec::new();
         for line in self.kept(marks, name, View::ALL)? {
             let kind = line.packet.split('/').next().unwrap_or(&line.packet);
-            if !landmarks.contains(&kind) {
+            if !landmarks.contains(&kind) || is_chest_sound(&line) {
                 continue;
             }
             let item = if kind == "entity_event" {
@@ -801,7 +891,55 @@ impl Living {
         self.crew.finish();
         self.report
     }
+
+    /// The marks once every step so far has reached every client: a recorded part starts here,
+    /// so its first packet is the server's answer to the next step and not a late one of the
+    /// step before.
+    async fn settled(&mut self) -> Result<Marks> {
+        self.crew.wait_server_ticks(SETTLE_TICKS).await?;
+        Ok(self.marks())
+    }
+
+    /// [`Living::finish`] after a check that the tick clock missed no tick.
+    async fn finish_clocked(mut self) -> Result<Report> {
+        self.crew.check_clock().await?;
+        Ok(self.finish())
+    }
+
+    /// Gives `name` two effects of one kind with no tick in between, which the tick clock
+    /// proves: the commands go out back to back, and when a tick fell between them all the
+    /// same, the effects are cleared and given again. Returns the marks before the pair.
+    async fn give_in_one_tick(&mut self, name: &str, pair: [&str; 2]) -> Result<Marks> {
+        for _ in 0..PAIR_TRIES {
+            let marks = self.marks();
+            self.crew.rcon_burst(&pair).await?;
+            self.pump(0.2).await?;
+            let given: Vec<Option<i64>> = self
+                .crew
+                .lines(&marks, name)?
+                .iter()
+                .filter(|l| l.packet == "update_mob_effect")
+                .map(|l| l.tick)
+                .collect();
+            if let [Some(first), Some(second)] = given[..]
+                && first == second
+            {
+                return Ok(marks);
+            }
+            println!("{pair:?} fell into the ticks {given:?}, given again");
+            self.rcon(&format!("effect clear {name}")).await?;
+            self.pump(0.5).await?;
+        }
+        bail!("{pair:?} never fell into one tick in {PAIR_TRIES} tries")
+    }
 }
+
+/// The server ticks [`Living::settled`] waits: a step's packet reaches the server, its effect
+/// the tracking of the next tick, and that the clients.
+const SETTLE_TICKS: i64 = 5;
+
+/// How often [`Living::give_in_one_tick`] tries.
+const PAIR_TRIES: u32 = 10;
 
 /// A row label: `<case> @<name> <kind>`, or `<group> <kind> @<name> (<case>)` for a case
 /// named `<group>:<case>` (deaths and respawns), so one pin can cover a kind in every case of
@@ -1377,6 +1515,71 @@ fn food_and_eating() {
     differential("food_and_eating", |server| Box::pin(food_script(server)));
 }
 
+/// The tick clock ([`LivingCrew::start_clock`]) changes nothing a client sees: on each server
+/// the same quiet scene (a bite of bread and a hit) gives both players the same values of every
+/// kind, in the same order, before and after the clock was started.
+#[test]
+#[ignore = "Docker: a throwaway Paper beside an in-process Plank"]
+fn the_tick_clock_changes_nothing() {
+    let (paper, plank) = both(|server| Box::pin(clock_script(server)));
+    for (side, report) in [("Paper", &paper), ("Plank", &plank)] {
+        for row in rows(report, report) {
+            println!("{side} {}: {}", row.label, clip(&row.paper, 3000));
+            assert_eq!(row.paper, "true", "{side}: {}", row.label);
+        }
+    }
+}
+
+async fn clock_script(server: &TickServer) -> Result<Report> {
+    let mut l = Living::start(server, &["Alpha", "Bravo"]).await?;
+    // The first bite also brings the advancements.
+    let mut seen = Vec::new();
+    for scene in ["first", "without", "with"] {
+        if scene == "with" {
+            l.crew.start_clock(CLOCK[0], CLOCK[1], CLOCK[2]).await?;
+        }
+        l.fresh("Alpha").await?;
+        l.rcons(&[
+            "give Alpha minecraft:bread 4",
+            "effect give Alpha minecraft:hunger 3 255",
+        ])
+        .await?;
+        l.pump(4.0).await?;
+        let m = l.marks();
+        l.crew
+            .player("Alpha")?
+            .use_item(InteractionHand::MainHand)
+            .await?;
+        l.pump(2.3).await?;
+        l.rcon("damage Alpha 5 minecraft:generic").await?;
+        l.pump(1.0).await?;
+        let mut kinds: BTreeMap<String, Vec<String>> = BTreeMap::new();
+        for name in ["Alpha", "Bravo"] {
+            for line in l.kept(&m, name, View::ALL)? {
+                kinds
+                    .entry(format!("@{name} {}", line.packet))
+                    .or_default()
+                    .push(line.text);
+            }
+        }
+        seen.push(kinds);
+    }
+    let [_, without, with] = &seen[..] else {
+        bail!("three scenes expected");
+    };
+    anyhow::ensure!(!without.is_empty(), "the quiet scene shows nothing");
+    for kind in without.keys().chain(with.keys()) {
+        let (a, b) = (without.get(kind), with.get(kind));
+        let same = if a == b {
+            "true".to_owned()
+        } else {
+            format!("without the clock {a:?}, with it {b:?}")
+        };
+        l.put(format!("{kind} the same"), same);
+    }
+    l.finish_clocked().await
+}
+
 /// Chorus fruit teleports at random: positions are left out.
 fn without_positions(text: &str) -> String {
     if text.starts_with("player_position") || text.starts_with("teleport_entity") {
@@ -1395,21 +1598,92 @@ fn without_positions(text: &str) -> String {
     text.to_owned()
 }
 
-/// Eats the item in hotbar slot `slot` (selects it, uses it, waits `seconds`).
-async fn eat(l: &mut Living, slot: i16, seconds: f64) -> Result<()> {
+/// Selects hotbar slot `slot` and records it as `select:<case>`: a client step, so a part of
+/// its own.
+async fn select(l: &mut Living, case: &str, slot: i16) -> Result<()> {
+    let m = l.settled().await?;
     l.crew.player("Alpha")?.select(slot).await?;
-    l.pump(0.3).await?;
+    l.crew.wait_server_ticks(SETTLE_TICKS).await?;
+    l.case(&format!("select:{case}"), &m, &["Alpha", "Bravo"])
+}
+
+/// The landmarks of a completed use's order.
+const USE_ORDER: &[&str] = &[
+    "entity_event",
+    "player_position",
+    "sound",
+    "level_event",
+    "set_health",
+    "update_mob_effect",
+    "cooldown",
+    "set_equipment",
+    "container_set_slot",
+];
+
+/// The other starts of a cooldown, each before the living tick: a click (an ender pearl) and
+/// a shield disabled by an axe. Both show how many ticks the cooldown runs.
+async fn cooldown_starts(l: &mut Living) -> Result<()> {
+    let cooldowns = View::only(&["cooldown"]);
+    l.rcons(&[
+        "item replace entity Alpha hotbar.4 with minecraft:ender_pearl 2",
+        "item replace entity Alpha hotbar.5 with minecraft:shield",
+        "item replace entity Bravo weapon.mainhand with minecraft:iron_axe",
+    ])
+    .await?;
+    select(l, "pearl", 4).await?;
+    let m = l.settled().await?;
     l.crew
         .player("Alpha")?
         .use_item(InteractionHand::MainHand)
         .await?;
-    l.pump(seconds).await
+    l.crew.wait_server_ticks(2).await?;
+    l.rcon("kill @e[type=minecraft:ender_pearl]").await?;
+    l.crew.wait_server_ticks(25).await?;
+    l.record("cooldown:pearl", &m, "Alpha", cooldowns)?;
+
+    // Alpha faces Bravo, three blocks to the east.
+    select(l, "shield", 5).await?;
+    let alpha = l.crew.player("Alpha")?;
+    alpha.set_look(-90.0, 0.0);
+    alpha.use_item(InteractionHand::MainHand).await?;
+    l.crew.wait_server_ticks(10).await?;
+    let m = l.settled().await?;
+    l.rcon("damage Alpha 1 minecraft:player_attack by Bravo")
+        .await?;
+    l.crew.wait_server_ticks(110).await?;
+    l.record("cooldown:shield", &m, "Alpha", cooldowns)?;
+    let started = l.count(&m, "Alpha", "cooldown")?;
+    l.put(
+        format!("{CHECK}cooldown:shield started and ended"),
+        (started == 2).to_string(),
+    );
+    l.rcon("item replace entity Bravo weapon.mainhand with minecraft:air")
+        .await?;
+    l.crew.player("Alpha")?.set_look(0.0, 0.0);
+    Ok(())
+}
+
+/// The longest wait for the first sound of a meal, in server ticks (it comes after 8).
+const FIRST_BITE: usize = 30;
+
+/// Selects the item in hotbar slot `slot` ([`select`]), then uses it and waits `ticks` server
+/// ticks. Returns the marks before the use.
+async fn eat(l: &mut Living, case: &str, slot: i16, ticks: i64) -> Result<Marks> {
+    select(l, case, slot).await?;
+    let m = l.settled().await?;
+    l.crew
+        .player("Alpha")?
+        .use_item(InteractionHand::MainHand)
+        .await?;
+    l.crew.wait_server_ticks(ticks).await?;
+    Ok(m)
 }
 
 async fn food_script(server: &TickServer) -> Result<Report> {
     let mut l = Living::start(server, &["Alpha", "Bravo"]).await?;
     let a = "Alpha";
     let both = ["Alpha", "Bravo"];
+    l.count_server_ticks().await?;
     l.fresh(a).await?;
 
     // Hunger 50 for 10 s: 50 exhaustion in 4.0 chunks (saturation 5 → 0, then food).
@@ -1463,25 +1737,25 @@ async fn food_script(server: &TickServer) -> Result<Report> {
     .await?;
     l.crew.build(&["setblock 2 -60 2 minecraft:cake"]).await?;
     l.pump(0.5).await?;
-    let m = l.marks();
-    eat(&mut l, 0, 2.3).await?;
+    let m = eat(&mut l, "bread", 0, 46).await?;
     l.case("eat:bread", &m, &both)?;
-    let m = l.marks();
-    eat(&mut l, 1, 2.3).await?;
+    for name in both {
+        l.order("eat:bread", &m, name, USE_ORDER)?;
+    }
+    let m = eat(&mut l, "golden_apple", 1, 46).await?;
     l.case("eat:golden_apple", &m, &both)?;
-    let m = l.marks();
-    l.crew.player(a)?.select(3).await?;
-    l.pump(0.3).await?;
+    for name in both {
+        l.order("eat:golden_apple", &m, name, USE_ORDER)?;
+    }
+    select(&mut l, "cake_slice", 3).await?;
+    let m = l.settled().await?;
     l.crew
         .player(a)?
         .use_item_on(InteractionHand::MainHand, BlockPos::new(2, -60, 2))
         .await?;
-    l.pump(1.0).await?;
+    l.crew.wait_server_ticks(20).await?;
     l.case("eat:cake_slice", &m, &both)?;
-    let m = l.marks();
-    // The golden apple's regeneration expires 100 ticks after it was eaten, inside this
-    // stretch: wait past it on both servers instead of at its boundary.
-    eat(&mut l, 2, 4.0).await?;
+    let m = eat(&mut l, "honey_bottle", 2, 56).await?;
     l.case("eat:honey_bottle", &m, &both)?;
 
     // A release after 10 ticks: nothing consumed.
@@ -1496,24 +1770,30 @@ async fn food_script(server: &TickServer) -> Result<Report> {
     ])
     .await?;
     l.pump(0.5).await?;
-    let m = l.marks();
-    l.crew.player(a)?.select(0).await?;
-    l.pump(0.3).await?;
-    l.crew
-        .player(a)?
-        .use_item(InteractionHand::MainHand)
-        .await?;
-    l.crew.ticks(10).await?;
-    l.crew.player(a)?.release_use().await?;
-    l.pump(1.0).await?;
+    // (The release follows the first bite's sound, 4 ticks before the next one; it is a client
+    // step, so what follows it is a part of its own.)
+    let m = eat(&mut l, "bread_released", 0, 1).await?;
+    for _ in 0..FIRST_BITE {
+        if l.count(&m, "Bravo", "sound")? > 0 {
+            break;
+        }
+        l.crew.wait_server_ticks(1).await?;
+    }
     l.case("eat:bread_released", &m, &both)?;
     let m = l.marks();
-    eat(&mut l, 1, 2.3).await?;
+    l.crew.player(a)?.release_use().await?;
+    l.crew.wait_server_ticks(20).await?;
+    l.case("release:bread_released", &m, &both)?;
+    let m = eat(&mut l, "suspicious_stew", 1, 46).await?;
     l.case("eat:suspicious_stew", &m, &both)?;
 
     // Chorus fruit: the random teleport (positions left out) and the 20-tick cooldown.
-    let m = l.marks();
-    eat(&mut l, 2, 3.0).await?;
+    // Bravo watches from above: two players that touch push each other, Alpha lands up to 8
+    // blocks away to each side and never on the block at -51 (the search for the ground starts
+    // at -52 at most), and every landing is within hearing (16).
+    l.crew.build(&["setblock 0 -51 0 minecraft:stone"]).await?;
+    l.crew.teleport("Bravo", 0.5, -50.0, 0.5).await?;
+    let m = eat(&mut l, "chorus_fruit", 2, 60).await?;
     // Paper resends the blocks around the destination.
     let view = View {
         packets: &[],
@@ -1524,6 +1804,7 @@ async fn food_script(server: &TickServer) -> Result<Report> {
     };
     for name in both {
         l.record("eat:chorus_fruit", &m, name, view)?;
+        l.order("eat:chorus_fruit", &m, name, USE_ORDER)?;
     }
     let landed = l.crew.get(a)?.position().unwrap_or([0.0; 3]);
     let within = (landed[0] - 0.5).abs() <= 8.5 && (landed[2] - 0.5).abs() <= 8.5;
@@ -1535,11 +1816,15 @@ async fn food_script(server: &TickServer) -> Result<Report> {
         format!("{INFO}chorus_fruit @Alpha landed"),
         format!("{landed:?}"),
     );
+    l.crew.teleport("Bravo", 3.5, -60.0, 0.5).await?;
+    // The block is above the world spawn: a later respawn would land on it.
+    l.crew.build(&["setblock 0 -51 0 minecraft:air"]).await?;
     l.crew.teleport(a, 0.5, -60.0, 0.5).await?;
 
+    cooldown_starts(&mut l).await?;
+
     // Milk clears the night vision.
-    let m = l.marks();
-    eat(&mut l, 3, 2.3).await?;
+    let m = eat(&mut l, "milk", 3, 46).await?;
     l.case("eat:milk", &m, &both)?;
 
     // The ominous bottle: bad omen of the component's amplifier, 120000 ticks, no particles
@@ -1550,15 +1835,14 @@ async fn food_script(server: &TickServer) -> Result<Report> {
     )
     .await?;
     l.pump(0.5).await?;
-    let m = l.marks();
-    eat(&mut l, 0, 2.3).await?;
+    let m = eat(&mut l, "ominous_bottle", 0, 46).await?;
     let effects = l.rcon("data get entity Alpha active_effects").await?;
     anyhow::ensure!(
         effects.contains("bad_omen"),
         "the ominous bottle gave no bad omen: {effects}"
     );
     l.case("eat:ominous_bottle", &m, &both)?;
-    Ok(l.finish())
+    l.finish_clocked().await
 }
 
 // =============================================================================================
@@ -1608,16 +1892,18 @@ async fn effects_script(server: &TickServer) -> Result<Report> {
     l.case("clear_all", &m, &both)?;
 
     // The hidden chain: strength II for 5 s over strength I for 40 s.
-    // Frozen, so no tick falls between the two commands on a slow host (the hidden effect's
-    // remaining duration, 698 or 699, depends on it).
-    let m = l.marks();
-    l.rcon("tick freeze").await?;
-    l.rcons(&[
-        "effect give Alpha minecraft:strength 40 0",
-        "effect give Alpha minecraft:strength 5 1",
-    ])
-    .await?;
-    l.rcon("tick unfreeze").await?;
+    // Both in one tick: the hidden effect's remaining duration depends on the ticks between
+    // them (a freeze would not help, players keep ticking).
+    l.crew.start_clock(CLOCK[0], CLOCK[1], CLOCK[2]).await?;
+    let m = l
+        .give_in_one_tick(
+            a,
+            [
+                "effect give Alpha minecraft:strength 40 0",
+                "effect give Alpha minecraft:strength 5 1",
+            ],
+        )
+        .await?;
     l.pump(6.0).await?;
     l.record(
         "hidden_chain",
@@ -1640,11 +1926,14 @@ async fn effects_script(server: &TickServer) -> Result<Report> {
     l.rcon("effect clear Alpha").await?;
     l.pump(0.5).await?;
 
-    // Absorption removed in the tick it reaches zero.
-    let m = l.marks();
+    // Absorption removed in the tick it reaches zero. The two commands are parts of their own:
+    // the time between them is the client's.
+    let m = l.settled().await?;
     l.rcon("effect give Alpha minecraft:absorption 60 0")
         .await?;
     l.pump(1.0).await?;
+    l.case("absorption_given", &m, &both)?;
+    let m = l.settled().await?;
     l.rcon("damage Alpha 5 minecraft:generic").await?;
     l.pump(1.2).await?;
     l.case("absorption_removed_at_zero", &m, &both)?;
@@ -1663,14 +1952,16 @@ async fn effects_script(server: &TickServer) -> Result<Report> {
     l.pump(0.5).await?;
 
     // Instant health at full health (snapshot, no set_health), then instant damage.
-    let m = l.marks();
+    let m = l.settled().await?;
     l.rcon("effect give Alpha minecraft:instant_health 1 0")
         .await?;
     l.pump(1.0).await?;
+    l.case("instant:full_health", &m, &both)?;
+    let m = l.settled().await?;
     l.rcon("effect give Alpha minecraft:instant_damage 1 0")
         .await?;
     l.pump(1.0).await?;
-    l.case("instant:full_health_then_damage", &m, &both)?;
+    l.case("instant:damage", &m, &both)?;
     l.heal(a).await?;
     l.pump(0.5).await?;
 
@@ -1713,7 +2004,7 @@ async fn effects_script(server: &TickServer) -> Result<Report> {
         format!("{CHECK}death:weaving @Bravo cobwebs placed"),
         (webs > 0).to_string(),
     );
-    Ok(l.finish())
+    l.finish_clocked().await
 }
 
 // =============================================================================================
@@ -1727,11 +2018,65 @@ fn death_and_respawn() {
     differential("death_and_respawn", |server| Box::pin(death_script(server)));
 }
 
+/// The `max_health` sync of a death: with the instance's creation only, so once per player
+/// and never after something else created it, with or without armour, seen by the player and
+/// by its viewers.
+#[test]
+#[ignore = "Docker: a throwaway Paper beside an in-process Plank"]
+fn max_health_is_synced_when_a_death_creates_it() {
+    differential("max_health_is_synced_when_a_death_creates_it", |server| {
+        Box::pin(max_health_script(server))
+    });
+}
+
+async fn max_health_script(server: &TickServer) -> Result<Report> {
+    let names = ["Alpha", "Bravo", "Carol"];
+    let mut l = Living::start(server, &names).await?;
+    let max_health = View {
+        keep: |line| line.packet == "update_attributes/max_health",
+        ..View::ALL
+    };
+    l.rcon("attribute Carol minecraft:max_health base set 20")
+        .await?;
+    for (case, victim, armour, created) in [
+        ("first death, armour", "Alpha", true, true),
+        ("second death, armour", "Alpha", true, false),
+        ("first death, bare", "Bravo", false, true),
+        ("second death, armour", "Bravo", true, false),
+        ("first death after /attribute", "Carol", true, false),
+    ] {
+        if armour {
+            l.rcon(&format!(
+                "item replace entity {victim} armor.chest with minecraft:iron_chestplate"
+            ))
+            .await?;
+        }
+        l.pump(1.0).await?;
+        let m = l.marks();
+        l.rcon(&format!("kill {victim}")).await?;
+        l.pump(0.6).await?;
+        for name in names {
+            l.record(&format!("{victim} {case}"), &m, name, max_health)?;
+        }
+        // The player always gets the hurt's own value; the viewers only a new instance.
+        let viewer = if victim == "Bravo" { "Alpha" } else { "Bravo" };
+        let lines = l.crew.values(&m, viewer)?;
+        let seen = lines.iter().any(max_health.keep);
+        l.put(
+            format!("{CHECK}{victim} {case} seen by {viewer} only when created"),
+            (seen == created).to_string(),
+        );
+        l.rcon("kill @e[type=minecraft:item]").await?;
+        l.crew.respawn_and_load(victim).await?;
+    }
+    Ok(l.finish())
+}
+
 /// Kills `name` with RCON and records the death (3 s: the body removal included).
 async fn kill_case(l: &mut Living, case: &str, names: &[&str]) -> Result<()> {
-    let m = l.marks();
+    let m = l.settled().await?;
     l.rcon("kill Alpha").await?;
-    l.pump(3.0).await?;
+    l.crew.wait_server_ticks(60).await?;
     let view = View {
         keep: death_line,
         ..View::ALL
@@ -1797,6 +2142,7 @@ async fn death_script(server: &TickServer) -> Result<Report> {
     let both = ["Alpha", "Bravo"];
     // Out of the orbs' reach (8 blocks), within hearing (16).
     l.crew.teleport("Bravo", 10.5, -60.0, 0.5).await?;
+    l.count_server_ticks().await?;
     l.crew
         .build(&[
             "setblock 2 -60 2 minecraft:chest",
@@ -1828,13 +2174,15 @@ async fn death_script(server: &TickServer) -> Result<Report> {
         "xp add Alpha 10 levels",
     ])
     .await?;
-    l.pump(0.5).await?;
+    let opened = l.settled().await?;
     l.crew
         .player("Alpha")?
         .use_item_on(InteractionHand::MainHand, BlockPos::new(2, -60, 2))
         .await?;
     l.pump(0.8).await?;
+    let death = l.marks();
     kill_case(&mut l, "death:full_inventory", &both).await?;
+    chest_rows(&mut l, &opened, &death, &both)?;
     respawn_case(&mut l, "respawn:world_spawn", &both).await?;
 
     // keep_inventory: no drops, the kept inventory and experience sent with the respawn.
@@ -1897,16 +2245,21 @@ async fn death_script(server: &TickServer) -> Result<Report> {
 
     // immediate_respawn: game event 11, the respawn at once, no body left behind.
     l.crew.player("Alpha")?.respawn = RespawnPolicy::Immediate;
-    let m = l.marks();
+    // Each command is a part of its own.
+    let m = l.settled().await?;
     l.rcon("gamerule immediate_respawn true").await?;
-    l.pump(0.5).await?;
+    l.crew.wait_server_ticks(SETTLE_TICKS).await?;
+    l.case("gamerule:immediate_on", &m, &both)?;
+    let m = l.settled().await?;
     l.rcon("kill Alpha").await?;
-    l.pump(2.5).await?;
-    l.rcon("gamerule immediate_respawn false").await?;
-    l.pump(0.5).await?;
+    l.crew.wait_server_ticks(50).await?;
     for name in both {
         l.record("respawn:immediate", &m, name, RESPAWN_VIEW)?;
     }
+    let m = l.settled().await?;
+    l.rcon("gamerule immediate_respawn false").await?;
+    l.crew.wait_server_ticks(SETTLE_TICKS).await?;
+    l.case("gamerule:immediate_off", &m, &both)?;
     l.crew.player("Alpha")?.respawn = RespawnPolicy::Manual;
 
     // The load window: damage refused until player_loaded or 60 ticks.
@@ -1936,5 +2289,5 @@ async fn death_script(server: &TickServer) -> Result<Report> {
     l.crew.player("Alpha")?.select(0).await?;
     l.pump(0.3).await?;
     kill_case(&mut l, "death:kill_through_totem", &both).await?;
-    Ok(l.finish())
+    l.finish_clocked().await
 }

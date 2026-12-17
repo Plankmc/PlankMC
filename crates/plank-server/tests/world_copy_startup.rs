@@ -138,3 +138,191 @@ fn a_world_with_data_packs_starts_on_a_copy_when_accepted() {
     let props = fs::read_to_string(dir.path().join("server.properties")).unwrap();
     assert!(props.contains("level-name=world_v2"), "{props}");
 }
+
+/// Rewrites `level.dat`'s `Data.DataVersion`.
+fn set_data_version(world: &Path, version: i32) {
+    let path = world.join("level.dat");
+    let mut root = plank_anvil::nbt_file::read_gzip_nbt(&path)
+        .unwrap()
+        .unwrap();
+    root.compound_entry("Data").insert("DataVersion", version);
+    let bytes = plank_anvil::nbt_file::encode_gzip_nbt(&root).unwrap();
+    plank_anvil::nbt_file::write_atomic(&path, &bytes).unwrap();
+}
+
+fn stored_data_version(world: &Path) -> Option<i32> {
+    plank_anvil::nbt_file::read_gzip_nbt(&world.join("level.dat"))
+        .unwrap()
+        .unwrap()
+        .compound("Data")
+        .and_then(|data| data.int("DataVersion"))
+}
+
+#[test]
+fn a_26_4_world_is_refused_in_26_3_mode() {
+    let dir = server_dir();
+    create_world(dir.path());
+    set_data_version(&dir.path().join("world"), 5136);
+    let before = snapshot(&dir.path().join("world"));
+
+    let output = run(
+        dir.path(),
+        &["--game-version", "26.3", "--world-copy=no"],
+        false,
+    );
+    assert!(!output.status.success(), "the server must not start");
+    let text = format!(
+        "{}{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert!(text.contains("never downgrades"), "{text}");
+    // The original is untouched and no copy was made.
+    assert_eq!(snapshot(&dir.path().join("world")), before);
+    assert!(!dir.path().join("world_v2").exists());
+}
+
+#[test]
+fn a_26_3_world_upgrades_on_a_copy_in_26_4_mode() {
+    let dir = server_dir();
+    create_world(dir.path());
+    let before = snapshot(&dir.path().join("world"));
+
+    let output = run(
+        dir.path(),
+        &["--game-version", "26.4", "--world-copy=yes", "--port", "0"],
+        true,
+    );
+    assert!(output.status.success(), "{output:?}");
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(stdout.contains("Preparing level \"world_v2\""), "{stdout}");
+
+    // The original keeps its 26.3 data, the copy is 26.4.
+    assert_eq!(snapshot(&dir.path().join("world")), before);
+    assert_eq!(stored_data_version(&dir.path().join("world")), Some(5023));
+    assert_eq!(
+        stored_data_version(&dir.path().join("world_v2")),
+        Some(5136)
+    );
+    assert!(!dir.path().join("world_v2/.plank-upgrade").exists());
+    let props = fs::read_to_string(dir.path().join("server.properties")).unwrap();
+    assert!(props.contains("level-name=world_v2"), "{props}");
+}
+
+#[test]
+fn an_interrupted_upgrade_is_refused() {
+    let dir = server_dir();
+    create_world(dir.path());
+    fs::write(
+        dir.path().join("world/.plank-upgrade"),
+        "upgrade in progress\n",
+    )
+    .unwrap();
+    let before = snapshot(&dir.path().join("world"));
+
+    let output = run(
+        dir.path(),
+        &["--game-version", "26.4", "--world-copy=yes"],
+        false,
+    );
+    assert!(!output.status.success(), "the server must not start");
+    let text = format!(
+        "{}{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert!(text.contains("interrupted"), "{text}");
+    assert_eq!(snapshot(&dir.path().join("world")), before);
+    assert!(!dir.path().join("world_v2").exists());
+}
+
+/// The output of a run, both streams.
+fn text_of(output: &Output) -> String {
+    format!(
+        "{}{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    )
+}
+
+/// Gates audit WF3: the 26.3 snapshots and release candidates (`DataVersion` 5016 to 5022)
+/// store what the release stores. 26.3 mode opens such a world in place.
+#[test]
+fn gates_a_26_3_snapshot_world_opens_in_26_3_mode() {
+    let dir = server_dir();
+    create_world(dir.path());
+    set_data_version(&dir.path().join("world"), 5020);
+
+    let args = ["--game-version", "26.3", "--world-copy=no", "--port", "0"];
+    let output = run(dir.path(), &args, true);
+    assert!(output.status.success(), "{}", text_of(&output));
+    assert!(!dir.path().join("world_v2").exists());
+}
+
+/// Gates audit WF3: 26.4 mode upgrades such a world on a copy, as `source_version` says.
+#[test]
+fn gates_a_26_3_snapshot_world_upgrades_on_a_copy_in_26_4_mode() {
+    let dir = server_dir();
+    create_world(dir.path());
+    set_data_version(&dir.path().join("world"), 5020);
+
+    let args = ["--game-version", "26.4", "--world-copy=yes", "--port", "0"];
+    let output = run(dir.path(), &args, true);
+    assert!(output.status.success(), "{}", text_of(&output));
+    assert_eq!(
+        stored_data_version(&dir.path().join("world_v2")),
+        Some(5136)
+    );
+}
+
+/// Gates audit WF5: a player who has not joined since an older Minecraft version leaves an old
+/// file. Today it stops the whole upgrade. Whether it goes on or stops, it names the file and
+/// leaves no half copy behind.
+#[test]
+fn gates_an_old_player_file_does_not_leave_a_broken_copy() {
+    let dir = server_dir();
+    create_world(dir.path());
+    let name = "00000000-0000-0000-0000-00000000002a.dat";
+    let file = dir.path().join("world/players/data").join(name);
+    fs::create_dir_all(file.parent().unwrap()).unwrap();
+    // Any document will do: only its version is read.
+    let level = dir.path().join("world/level.dat");
+    let mut player = plank_anvil::nbt_file::read_gzip_nbt(&level)
+        .unwrap()
+        .unwrap();
+    player.insert("DataVersion", 4440i32);
+    let bytes = plank_anvil::nbt_file::encode_gzip_nbt(&player).unwrap();
+    plank_anvil::nbt_file::write_atomic(&file, &bytes).unwrap();
+
+    let args = ["--game-version", "26.4", "--world-copy=yes", "--port", "0"];
+    let output = run(dir.path(), &args, true);
+    let text = text_of(&output);
+    assert!(text.contains(name), "{text}");
+    assert!(
+        output.status.success() || !dir.path().join("world_v2").exists(),
+        "a refused upgrade left its copy: {text}"
+    );
+    let left: Vec<String> = fs::read_dir(dir.path())
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
+        .filter(|name| name.contains("copying"))
+        .collect();
+    assert!(left.is_empty(), "{left:?}");
+}
+
+/// Gates audit WF8: the upgraded copy has no data packs, and the operator is told which ones
+/// are missing.
+#[test]
+fn gates_the_upgrade_names_the_data_packs_it_leaves_out() {
+    let dir = server_dir();
+    create_world(dir.path());
+    add_pack(dir.path());
+
+    let args = ["--game-version", "26.4", "--world-copy=yes", "--port", "0"];
+    let output = run(dir.path(), &args, true);
+    let text = text_of(&output);
+    assert!(output.status.success(), "{text}");
+    let packs = fs::read_dir(dir.path().join("world_v2/datapacks")).unwrap();
+    assert_eq!(packs.count(), 0);
+    assert!(text.contains("MyPack"), "{text}");
+}

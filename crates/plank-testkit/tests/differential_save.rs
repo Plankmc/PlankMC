@@ -20,7 +20,7 @@ use plank_nbt::{Compound, Tag};
 use plank_server::WorldConfig;
 use plank_testkit::client::{JoinTrace, Session, SystemMessage};
 use plank_testkit::compare::{self, OVERWORLD_SECTIONS};
-use plank_testkit::fixtures::{copy_tree, target_dir};
+use plank_testkit::fixtures::copy_tree;
 use plank_testkit::harness::{
     PlankUnderTest, TempWorld, reference_settings, reference_world, start_plank_in,
 };
@@ -28,7 +28,6 @@ use plank_testkit::paper::{PaperProps, ThrowawayExtras, ThrowawayPaper};
 use plank_testkit::world_scan;
 use plank_types::{ChunkPos, GameMode, offline_uuid};
 use serde_json::Value;
-use sha1::{Digest, Sha1};
 
 use crate::local_services::with_local_services;
 use crate::paper_log::assert_no_line_with;
@@ -876,91 +875,6 @@ fn assert_preserved(before: &WorldFacts, after: &WorldFacts) {
     }
 }
 
-/// Mojang's version manifest (every released server and client version).
-const VERSION_MANIFEST: &str = "https://piston-meta.mojang.com/mc/game/version_manifest_v2.json";
-
-/// The folder and jar name of the official vanilla server runtime.
-///
-/// `PLANK_VANILLA_JAR` wins when set. Otherwise the 26.3 server jar is downloaded from Mojang's
-/// version manifest (SHA-1 verified) into `target/plank-vanilla/`, once per host: `target/` is
-/// ignored, so it is never committed.
-fn vanilla_runtime() -> (PathBuf, String) {
-    let version = plank_data::GameVersion::V26_3.name();
-    if let Some(path) = std::env::var_os("PLANK_VANILLA_JAR").filter(|value| !value.is_empty()) {
-        let path = PathBuf::from(path);
-        let name = path
-            .file_name()
-            .expect("PLANK_VANILLA_JAR names a file")
-            .to_string_lossy()
-            .into_owned();
-        let dir = path
-            .parent()
-            .map_or_else(|| PathBuf::from("."), Path::to_path_buf);
-        return (dir, name);
-    }
-    let dir = target_dir().join("plank-vanilla");
-    std::fs::create_dir_all(&dir).unwrap();
-    let jar_name = format!("vanilla-{version}.jar");
-    let jar = dir.join(&jar_name);
-    let sha_file = dir.join(format!("{jar_name}.sha1"));
-    // The cached copy is only trusted against its recorded digest.
-    if jar.is_file()
-        && let Ok(expected) = std::fs::read_to_string(&sha_file)
-        && sha1_hex(&std::fs::read(&jar).unwrap()) == expected.trim().to_ascii_lowercase()
-    {
-        return (dir, jar_name);
-    }
-    let manifest = get_json(VERSION_MANIFEST);
-    let entry = manifest["versions"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .find(|candidate| candidate["id"].as_str() == Some(version))
-        .unwrap_or_else(|| panic!("Mojang's manifest lists no version {version}"));
-    let details = get_json(entry["url"].as_str().expect("a version url"));
-    let server = &details["downloads"]["server"];
-    let url = server["url"].as_str().expect("a server download");
-    let expected = server["sha1"]
-        .as_str()
-        .expect("the server download's SHA-1")
-        .to_ascii_lowercase();
-    let mut response = ureq::get(url)
-        .call()
-        .unwrap_or_else(|error| panic!("GET {url}: {error}"));
-    // The server jar is tens of megabytes: ureq's default body limit is 10 MiB.
-    let bytes = response
-        .body_mut()
-        .with_config()
-        .limit(256 * 1024 * 1024)
-        .read_to_vec()
-        .expect("the vanilla server body");
-    let actual = sha1_hex(&bytes);
-    assert_eq!(actual, expected, "the vanilla server jar's SHA-1");
-    let temp = dir.join(format!("{jar_name}.tmp"));
-    std::fs::write(&temp, &bytes).unwrap();
-    std::fs::rename(&temp, &jar).unwrap();
-    std::fs::write(&sha_file, &expected).unwrap();
-    (dir, jar_name)
-}
-
-fn get_json(url: &str) -> Value {
-    let mut response = ureq::get(url)
-        .call()
-        .unwrap_or_else(|error| panic!("GET {url}: {error}"));
-    let text = response.body_mut().read_to_string().expect("a JSON body");
-    serde_json::from_str(&text).unwrap()
-}
-
-fn sha1_hex(bytes: &[u8]) -> String {
-    use std::fmt::Write as _;
-    Sha1::digest(bytes)
-        .iter()
-        .fold(String::new(), |mut out, byte| {
-            let _ = write!(out, "{byte:02x}");
-            out
-        })
-}
-
 /// A world played on Paper, opened and played on Plank, saved back, then opened again on Paper
 /// (and on vanilla when its jar is available): nothing the sessions wrote is lost.
 #[test]
@@ -1011,7 +925,8 @@ fn a_played_world_round_trips_between_paper_and_plank() {
     assert_preserved(&after_plank, &after_paper);
 
     // Vanilla opens Plank's world and plays it too.
-    let (vanilla_dir, vanilla_jar) = vanilla_runtime();
+    let (vanilla_dir, vanilla_jar) =
+        plank_testkit::vanilla::runtime(plank_data::GameVersion::V26_3);
     let third = scratch.path().join("vanilla");
     let vanilla_props = props.with_vanilla(&vanilla_dir, &vanilla_jar);
     play_on_java(plank_world.path(), &third, &vanilla_props, VANILLA_COMMANDS);

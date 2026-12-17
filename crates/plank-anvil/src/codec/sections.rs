@@ -15,6 +15,22 @@ use super::light::{BLOCK_LIGHT, BLOCK_STATE, LightReader, SKY_LIGHT, SKY_STATE};
 use super::parse_identifier;
 use crate::error::EncodeError;
 
+/// An error reading a section.
+#[derive(Debug, PartialEq, Eq)]
+pub(super) enum SectionError {
+    /// The stored container is damaged; the chunk is corrupt.
+    Corrupt(String),
+    /// A 26.4 biome container with 4096 entries (one per block), which Plank's 64-entry
+    /// container cannot hold yet; the chunk is valid and must never be written.
+    PendingBiomes,
+}
+
+impl From<String> for SectionError {
+    fn from(reason: String) -> Self {
+        Self::Corrupt(reason)
+    }
+}
+
 /// The root key of the section list.
 pub(super) const SECTIONS: &str = "sections";
 /// A section's Y (Byte).
@@ -80,7 +96,7 @@ pub(super) fn read(
     pos: ChunkPos,
     ctx: &CodecContext<'_>,
     trusted: bool,
-) -> Result<DecodedSections, String> {
+) -> Result<DecodedSections, SectionError> {
     let dimension = ctx.dimension;
     let count = dimension.section_count();
     let min = dimension.min_section_y();
@@ -153,7 +169,7 @@ fn read_containers(
     y: i32,
     plains: u32,
     ctx: &CodecContext<'_>,
-) -> Result<(Section, bool), String> {
+) -> Result<(Section, bool), SectionError> {
     let blocks = match section.compound(BLOCK_STATES) {
         Some(container) => read_container(container, ContainerKind::BlockStates, pos, y, ctx)?.0,
         None => PalettedContainer::filled(ContainerKind::BlockStates, 0),
@@ -182,7 +198,7 @@ fn read_container(
     pos: ChunkPos,
     y: i32,
     ctx: &CodecContext<'_>,
-) -> Result<(PalettedContainer, bool), String> {
+) -> Result<(PalettedContainer, bool), SectionError> {
     let label = match kind {
         ContainerKind::BlockStates => BLOCK_STATES,
         // The disk form of a 26.4 section (4096 block biomes) is not supported yet: a block
@@ -220,12 +236,29 @@ fn read_container(
             problems.join("; ")
         );
     }
-    let data = container
+    let data: Option<Vec<u64>> = container
         .long_array(DATA)
         .map(|longs| longs.iter().map(|v| v.cast_unsigned()).collect());
+    // 26.4 stores 4096 biome entries per section (one per block); Plank's container is 64
+    // (4x4x4). Only a container with two or more palette entries and exactly the length 4096
+    // entries need is the pending case; every other length is left to `from_disk` (26.3's
+    // behaviour included), which decides whether it is damaged.
+    if kind == ContainerKind::Biomes
+        && palette.len() >= 2
+        && plank_data::game_data::current() == plank_data::GameVersion::V26_4
+        && let Some(longs) = &data
+    {
+        // An entry never crosses two longs: 4096 entries need
+        // ceil(4096 / floor(64 / bits)) longs, the same count vanilla's storage uses.
+        let bits = kind.disk_bits(palette.len());
+        let expected_4096 = BitStorage::word_count(bits, 4096);
+        if longs.len() == expected_4096 {
+            return Err(SectionError::PendingBiomes);
+        }
+    }
     PalettedContainer::from_disk(kind, palette, data)
         .map(|decoded| (decoded, !problems.is_empty()))
-        .map_err(|e| format!("section {y}: {label}: {e}"))
+        .map_err(|e| SectionError::Corrupt(format!("section {y}: {label}: {e}")))
 }
 
 /// A block palette entry (V `BlockState.java:10-12`, `StateHolder.java:152-159`): a String is
