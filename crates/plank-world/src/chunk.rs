@@ -203,26 +203,12 @@ impl Section {
     }
 
     /// Replaces a noise biome container with the 26.4 block one, every 4×4×4 cell written to
-    /// the 64 blocks it covers. This is the upscale of a biome field that is uniform around
-    /// the chunk (the flat, empty and debug generators' one biome). A block container is left
+    /// the 64 blocks it covers ([`PalettedContainer::to_block_biomes`]). This is the upscale
+    /// of a biome field that is uniform around the chunk (the flat, empty and debug
+    /// generators' one biome, and a 26.3 chunk saved as 26.4). A block container is left
     /// unchanged.
     pub fn expand_biomes(&mut self) {
-        if self.biomes.kind() != ContainerKind::Biomes {
-            return;
-        }
-        let mut values = Vec::with_capacity(4096);
-        for y in 0..16 {
-            for z in 0..16 {
-                for x in 0..16 {
-                    values.push(self.biomes.get(ContainerKind::Biomes.index(
-                        x >> 2,
-                        y >> 2,
-                        z >> 2,
-                    )));
-                }
-            }
-        }
-        self.set_block_biomes(values);
+        self.biomes = self.biomes.to_block_biomes();
     }
 
     /// Replaces the biome container with a 26.4 block-grid one holding `biomes`, one id per

@@ -35,7 +35,7 @@ use tracing::{error, warn};
 use uuid::Uuid;
 
 use crate::error::NbtFileError;
-use crate::gate::{self, DATA_VERSION, DataKind, Gate};
+use crate::gate::{self, DataKind, Gate};
 use crate::layout::WorldPaths;
 use crate::nbt_file;
 
@@ -223,7 +223,7 @@ pub fn merge_player(save: &PlayerSave, uuid: Uuid, now_ms: i64) -> Compound {
             }
         }
     }
-    doc.insert("DataVersion", DATA_VERSION);
+    doc.insert("DataVersion", gate::current_data_version());
     if let Some(items) = &fields.items {
         doc.insert(INVENTORY, compound_list(&items.inventory));
     }

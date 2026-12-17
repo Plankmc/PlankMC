@@ -122,6 +122,12 @@ pub enum PendingUpgrade {
     /// The light and the rest of the generation of a chunk from before 1.13 (`UpgradeData`
     /// without a retrogen: the nether and the end).
     UpgradeData,
+    /// The 26.4 `retrogen` record: the 26.4 biome step.
+    Retrogen,
+    /// A 26.4 section stored with the 64 noise biomes of a pre-26.4 save: the 26.4 biomes
+    /// step that turns them into one biome per block still has to run (it reads the
+    /// neighbouring chunks).
+    NoiseBiomes,
 }
 
 /// The outcome of loading one chunk.

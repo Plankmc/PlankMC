@@ -110,11 +110,26 @@ pub fn guard_before_start(
     flag: Option<WorldCopyFlag>,
     prompt: &mut dyn WorldCopyPrompt,
 ) -> Result<()> {
-    let Some(reason) = world_copy::inspect(&config.world.dir)
-        .with_context(|| format!("checking {} for data packs", config.world.dir.display()))?
+    // A copy whose upgrade did not finish carries a marker: it is incomplete and must never
+    // be opened as if it were.
+    if let Some(marker) = plank_anvil::upgrade::interrupted(&config.world.dir) {
+        return Err(anyhow!(
+            "refusing to open the world \"{}\": {} is present, so an upgrade was interrupted \
+             and this copy may be incomplete. Delete the copy and copy the original again.\n\
+             {marker}",
+            config.world.level_name,
+            plank_anvil::upgrade::MARKER
+        ));
+    }
+    let Some(reason) =
+        world_copy::inspect_version(&config.world.dir, config.plank.world.game_version)
+            .with_context(|| format!("checking {} for an upgrade", config.world.dir.display()))?
     else {
         return Ok(());
     };
+    if let Incompatibility::GameVersion(version) = &reason {
+        return guard_game_version(config, flag, prompt, *version);
+    }
     let packs = reason.packs().unwrap_or_default().join(", ");
     warn!(
         "The world \"{}\" uses data packs: {packs}",
@@ -155,6 +170,155 @@ pub fn guard_before_start(
     config.world.level_name = new_level_name;
     config.world.dir = target;
     Ok(())
+}
+
+/// Handles a world stored by another Minecraft version: refuse a downgrade or a non-adjacent
+/// jump, and upgrade an adjacent older world only on a numbered copy.
+fn guard_game_version(
+    config: &mut LaunchConfig,
+    flag: Option<WorldCopyFlag>,
+    prompt: &mut dyn WorldCopyPrompt,
+    version: world_copy::GameVersion,
+) -> Result<()> {
+    use plank_data::GameVersion;
+
+    let stored = plank_anvil::upgrade::source_version(version.stored);
+    let supported = plank_anvil::upgrade::source_version(version.supported);
+    match (stored, supported) {
+        (Some(from), Some(to)) if from == GameVersion::V26_3 && to == GameVersion::V26_4 => {}
+        (Some(from), Some(to)) if from > to => {
+            return Err(anyhow!(
+                "refusing to open the world \"{}\": it was saved by Minecraft {} (DataVersion \
+                 {}) but this server runs Minecraft {}; Plank never downgrades, and the world \
+                 was not modified",
+                config.world.level_name,
+                from.name(),
+                version.stored,
+                to.name()
+            ));
+        }
+        _ => {
+            return Err(anyhow!(
+                "refusing to open the world \"{}\": it is stored at DataVersion {}, and this \
+                 server runs DataVersion {}; Plank upgrades only a 26.3 world to 26.4, and the \
+                 world was not modified. Open it once in the vanilla or Paper server of the \
+                 target version first",
+                config.world.level_name,
+                version.stored,
+                version.supported
+            ));
+        }
+    }
+    warn!(
+        "The world \"{}\" was saved by Minecraft 26.3; this server runs 26.4",
+        config.world.level_name
+    );
+    // Count what stays behind before asking: the operator must know it before accepting.
+    info!(
+        "Counting the region records of \"{}\" before the upgrade...",
+        config.world.level_name
+    );
+    let survey = plank_anvil::upgrade::survey_world(&config.world.dir)
+        .with_context(|| format!("counting the records of {}", config.world.dir.display()))?;
+    info!(
+        "Read {} region files: {} chunks, {} entity records and {} POI records can be \
+         upgraded",
+        survey.region_files,
+        survey.chunks.upgradable,
+        survey.entity_records.upgradable,
+        survey.poi_records.upgradable
+    );
+    if survey.has_newer() {
+        return Err(anyhow!(
+            "refusing to open the world \"{}\": it holds region records newer than 26.3 \
+             that are not 26.4 (chunks {}, entity records {}, POI records {}); Plank upgrades \
+             only a 26.3 world to 26.4, and the world was not modified",
+            config.world.level_name,
+            survey.chunks.newer,
+            survey.entity_records.newer,
+            survey.poi_records.newer
+        ));
+    }
+    if !survey.is_clean() {
+        let (older_chunks, older_entities, older_poi) = survey.stays_behind();
+        warn!(
+            "The world \"{}\" has records that stay behind: chunks {}, entity records {}, \
+             POI records {} (older than 26.3 or without a DataVersion). They stay on disk but \
+             are not shown in 26.4 until the Minecraft version that wrote them upgrades them",
+            config.world.level_name, older_chunks, older_entities, older_poi
+        );
+    }
+    let (target, copy_name) = copy_target(&config.world.dir);
+    let new_level_name = renamed_level_name(&config.world.level_name, &copy_name);
+    let accepted = match policy(flag, config.plank.world_copy_on_incompatible) {
+        WorldCopyPolicy::Yes => true,
+        WorldCopyPolicy::No => false,
+        WorldCopyPolicy::Ask => match prompt.ask(&upgrade_proposal(&copy_name, &survey)) {
+            PromptAnswer::Line(answer) if is_yes(&answer) => true,
+            PromptAnswer::Line(_) => false,
+            PromptAnswer::NoInput => return Err(upgrade_stopping(config, true)),
+        },
+    };
+    if !accepted {
+        return Err(upgrade_stopping(config, false));
+    }
+    world_copy::copy_world(
+        &config.world.dir,
+        &target,
+        &Incompatibility::GameVersion(version),
+    )
+    .with_context(|| format!("copying and upgrading the world to {}", target.display()))?;
+    if let Some(server_dir) = server_dir(config) {
+        let properties = server_dir.join("server.properties");
+        set_property(&properties, "level-name", &new_level_name)
+            .with_context(|| format!("updating {}", properties.display()))?;
+    }
+    info!(
+        "Starting on the upgraded copy \"{copy_name}\"; the original world \"{}\" is untouched",
+        config.world.level_name
+    );
+    config.world.level_name = new_level_name;
+    config.world.dir = target;
+    Ok(())
+}
+
+/// The upgrade question the operator answers, naming what stays behind.
+fn upgrade_proposal(copy_name: &str, survey: &plank_anvil::upgrade::Survey) -> String {
+    let mut text = format!(
+        "Create a copy named {copy_name}, upgrade it from Minecraft 26.3 to 26.4 and start it? \
+         The original world is left untouched."
+    );
+    if !survey.is_clean() {
+        use std::fmt::Write as _;
+
+        let (chunks, entities, poi) = survey.stays_behind();
+        let _ = write!(
+            text,
+            " Records that stay behind: chunks {chunks}, entity records {entities}, POI \
+             records {poi} (older than 26.3, damaged or without a DataVersion), and {} player \
+             or saved-data files. They stay on disk but are not shown in 26.4 until the \
+             Minecraft version that wrote them upgrades them.",
+            survey.older_documents
+        );
+    }
+    text.push_str(" [Y/N]");
+    text
+}
+
+/// The error that stops the server when an upgrade is declined.
+fn upgrade_stopping(config: &LaunchConfig, no_input: bool) -> anyhow::Error {
+    let mut text = format!(
+        "stopping the server: the world \"{}\" was saved by Minecraft 26.3 and this server runs \
+         Minecraft 26.4, so it is upgraded only on a copy; the world was not modified",
+        config.world.level_name
+    );
+    if no_input {
+        text.push_str(
+            " There was no answer to read. Accept without a terminal with --world-copy=yes, or \
+             set world-copy-on-incompatible = \"yes\" in plank.toml",
+        );
+    }
+    anyhow!(text)
 }
 
 /// The question the operator answers.
@@ -436,5 +600,46 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         fs::create_dir_all(dir.path().join("world_v2")).unwrap();
         assert_eq!(copy_target(&dir.path().join("world_v2")).1, "world_v3");
+    }
+}
+
+#[cfg(test)]
+mod upgrade_prompt_tests {
+    use super::*;
+    use plank_anvil::upgrade::Survey;
+
+    #[test]
+    fn upgrade_proposal_names_what_stays() {
+        let clean = Survey {
+            chunks: plank_anvil::upgrade::RecordSurvey {
+                upgradable: 10,
+                ..plank_anvil::upgrade::RecordSurvey::default()
+            },
+            region_files: 1,
+            ..Survey::default()
+        };
+        let text = upgrade_proposal("world_v2", &clean);
+        assert!(text.contains("world_v2"), "{text}");
+        assert!(!text.contains("stay behind"), "{text}");
+        assert!(text.ends_with("[Y/N]"), "{text}");
+
+        let mixed = Survey {
+            chunks: plank_anvil::upgrade::RecordSurvey {
+                upgradable: 10,
+                older: 3,
+                ..plank_anvil::upgrade::RecordSurvey::default()
+            },
+            entity_records: plank_anvil::upgrade::RecordSurvey {
+                missing_version: 1,
+                ..plank_anvil::upgrade::RecordSurvey::default()
+            },
+            poi_records: plank_anvil::upgrade::RecordSurvey::default(),
+            region_files: 2,
+            ..Survey::default()
+        };
+        let text = upgrade_proposal("world_v2", &mixed);
+        assert!(text.contains("chunks 3"), "{text}");
+        assert!(text.contains("entity records 1"), "{text}");
+        assert!(text.contains("POI records 0"), "{text}");
     }
 }

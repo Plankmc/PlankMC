@@ -16,7 +16,10 @@ use serde_json::{Map, Value};
 use super::player::Player;
 
 /// The data version written into the file (`data/26.3/version.json`).
-pub const DATA_VERSION: i32 = 5023;
+/// The data version of the running server, stored in the JSON files.
+pub fn data_version() -> i32 {
+    plank_data::game_data::current().data_version()
+}
 
 /// One player's statistics.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -83,7 +86,7 @@ impl PlayerStats {
             .collect();
         let mut root = Map::new();
         root.insert("stats".to_owned(), Value::Object(stats));
-        root.insert("DataVersion".to_owned(), Value::from(DATA_VERSION));
+        root.insert("DataVersion".to_owned(), Value::from(data_version()));
         let mut text =
             serde_json::to_string_pretty(&Value::Object(root)).unwrap_or_else(|_| "{}".to_owned());
         text.push('\n');
@@ -179,6 +182,32 @@ mod tests {
         stats.set(key.clone(), i32::MAX);
         stats.award(key.clone(), 10);
         assert_eq!(stats.get(&key), i32::MAX);
+    }
+
+    /// Gates audit WF6: the statistics and the advancements file carry the running version's
+    /// `DataVersion`.
+    #[test]
+    fn gates_stats_and_advancements_store_the_running_data_version() {
+        use plank_data::{GameVersion, game_data};
+
+        let stored = [GameVersion::V26_3, GameVersion::V26_4].map(|version| {
+            game_data::with_version(version, || {
+                [
+                    PlayerStats::default().save(),
+                    crate::game::advancements::PlayerAdvancements::load(None).save(),
+                ]
+                .map(|text| {
+                    serde_json::from_str::<Value>(&text).unwrap()["DataVersion"]
+                        .as_i64()
+                        .unwrap()
+                })
+            })
+        });
+        assert_eq!(
+            stored,
+            [[5023, 5023], [5136, 5136]],
+            "(statistics, advancements) in 26.3 and 26.4"
+        );
     }
 
     #[test]

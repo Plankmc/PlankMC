@@ -23,7 +23,7 @@ use plank_ports::{EntityLoadResult, EntitySave, StoredEntities};
 use plank_types::ChunkPos;
 use tracing::error;
 
-use crate::gate::{self, DATA_VERSION, DataKind, Gate};
+use crate::gate::{self, DataKind, Gate};
 
 /// The root key of the entity list.
 pub const ENTITIES: &str = "Entities";
@@ -78,7 +78,7 @@ pub fn decode(mut root: Compound, slot: ChunkPos, source: &Path) -> EntityLoadRe
 /// `DataVersion`, `Entities` and `Position` written; every other key is kept in place.
 pub fn encode(save: &EntitySave, pos: ChunkPos) -> Compound {
     let mut root = save.raw.as_deref().cloned().unwrap_or_default();
-    root.insert("DataVersion", DATA_VERSION);
+    root.insert("DataVersion", gate::current_data_version());
     root.insert(
         ENTITIES,
         Tag::List(save.entities.iter().cloned().map(Tag::Compound).collect()),
@@ -96,7 +96,7 @@ pub fn loaded_from_save(save: &EntitySave) -> EntityLoadResult {
     let raw = save.raw.clone().unwrap_or_else(|| {
         Arc::new(
             Compound::new()
-                .with("DataVersion", DATA_VERSION)
+                .with("DataVersion", gate::current_data_version())
                 .with(ENTITIES, Tag::List(Vec::new())),
         )
     });
@@ -135,7 +135,7 @@ mod tests {
             .with("Paper.Marker", 1i8)
             .with(ENTITIES, Tag::List(entities))
             .with(POSITION, Tag::IntArray(vec![2, -3]))
-            .with("DataVersion", DATA_VERSION)
+            .with("DataVersion", gate::current_data_version())
     }
 
     fn loaded(result: EntityLoadResult) -> StoredEntities {
@@ -199,7 +199,7 @@ mod tests {
         let misplaced = record(vec![Tag::Compound(item(3))]);
         let stored = loaded(decode(misplaced, ChunkPos::new(9, 9), Path::new("t")));
         assert_eq!(stored.entities, [item(3)]);
-        let no_list = Compound::new().with("DataVersion", DATA_VERSION);
+        let no_list = Compound::new().with("DataVersion", gate::current_data_version());
         let stored = loaded(decode(no_list, ChunkPos::new(0, 0), Path::new("t")));
         assert!(stored.entities.is_empty());
         assert!(
