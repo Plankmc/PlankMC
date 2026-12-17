@@ -107,6 +107,10 @@ pub struct TravelMoveFacts {
 
 /// A mob's drive: its inputs, speed, jump and float.
 #[derive(Debug, Clone, Copy, Default, PartialEq)]
+#[allow(
+    clippy::struct_excessive_bools,
+    reason = "independent facts of the entity, like TravelInput"
+)]
 pub struct Drive {
     /// `xxa`.
     pub xxa: f32,
