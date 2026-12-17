@@ -628,8 +628,8 @@ impl ServerState {
                 IndexEntry::Entity(id) => {
                     let Some((facts, _)) = self.mob_facts(id) else {
                         // A normal armor stand: a static record, hurt through the stored
-                        // hurt path.
-                        self.sweep_static(id, &weapon, source, damage, strength);
+                        // hurt path, then pushed like the source's living victim.
+                        self.sweep_static(id, &weapon, source, damage, strength, (x, z));
                         continue;
                     };
                     let enchanted = {
@@ -685,6 +685,7 @@ impl ServerState {
         source: &DamageSource,
         damage: f32,
         strength: f32,
+        (x, z): (f64, f64),
     ) {
         let Some(pos) = self
             .block_changes
@@ -709,12 +710,43 @@ impl ServerState {
         };
         let facts = self.player_facts();
         let mut world = self.level_blocks().with_players(facts);
-        plank_game::entity::physics::inside::hurt_stored(
+        let hurt = plank_game::entity::physics::inside::hurt_stored(
             &mut world,
             id,
             source,
             enchanted * strength,
         );
+        if !hurt {
+            drop(world);
+            self.drain_entity_events();
+            return;
+        }
+        // `nearby.knockback(0.4F, sin(yaw), -cos(yaw), ...)` after the hurt: a stand is a
+        // living entity in the source, and Plank's stand carries a motion its tick moves and
+        // its tracker sends (a stand's knockback resistance is 0). The post-attack effects of
+        // a stand are not simulated (a mob's are, a static record has no living state).
+        let (motion, on_ground) = world
+            .context_ref()
+            .entities
+            .get(id)
+            .map_or((Vec3::ZERO, false), |entity| {
+                (entity.base.motion, entity.base.on_ground)
+            });
+        let pushed = plank_game::living::knockback::knockback(
+            motion,
+            on_ground,
+            SWEEP_KNOCKBACK,
+            x,
+            z,
+            0.0,
+            &mut world.context().entity_random,
+        );
+        if pushed != motion
+            && let Some(entity) = world.context().entities.get_mut(id)
+        {
+            entity.base.motion = pushed;
+            entity.base.sync_velocity = true;
+        }
         drop(world);
         self.drain_entity_events();
     }

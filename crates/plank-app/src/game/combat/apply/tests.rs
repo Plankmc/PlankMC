@@ -959,3 +959,38 @@ fn hit_sequence_matches_s16() {
     assert_eq!(motions(&observer, sweeper_id).len(), 2);
     assert_eq!(motions(&arena.take(SWEEPER), sweeper_id).len(), 1);
 }
+
+/// A normal armor stand hit by the sweep is pushed like the source's living victim: the
+/// knockback changes its motion away from the attacker and marks it for its viewers.
+#[test]
+fn the_sweep_pushes_a_normal_armor_stand() {
+    let mut arena = Arena::new(Some(stack("diamond_sword")), false);
+    let stand = arena
+        .state
+        .summon_entity("minecraft:armor_stand", Vec3::new(2.5, -60.0, 1.2), None)
+        .unwrap();
+    let before = arena
+        .state
+        .block_changes
+        .context
+        .entities
+        .get(stand)
+        .unwrap()
+        .base
+        .motion;
+    arena.take_all();
+    arena.hit(VICTIM);
+    let entity = arena
+        .state
+        .block_changes
+        .context
+        .entities
+        .get(stand)
+        .unwrap();
+    assert!(
+        (entity.base.motion.x - before.x - 0.4).abs() < 1e-4,
+        "{:?} from {before:?}",
+        entity.base.motion
+    );
+    assert!(entity.base.sync_velocity, "the motion goes to its viewers");
+}
