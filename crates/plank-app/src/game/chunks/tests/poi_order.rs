@@ -303,6 +303,23 @@ fn a_place_in_a_chunk_that_is_loading_is_given_back_when_it_is_there() {
     assert_eq!(h.loads().iter().filter(|pos| **pos == CHUNK).count(), 1);
 }
 
+/// `/save-all` stores a ticket taken in a chunk whose blocks did not change: who copies the
+/// world after it gets the ticket too.
+#[test]
+fn save_all_command_stores_the_tickets_of_an_unchanged_chunk() {
+    let mut h = harness(1);
+    first_moment(&mut h);
+    tick(&mut h);
+    // Whatever the load left to save is stored before the claim.
+    h.save_dirty_at(1);
+    h.storage.complete_all();
+    assert!(claim(&mut h, 1));
+    let saved = h.save_dirty_at(1);
+    h.storage.complete_all();
+    assert!(!saved.contains(&CHUNK), "the chunk itself is unchanged");
+    assert_eq!(stored_tickets(&h), Some(0));
+}
+
 /// Between the answer of the one read and the next tick somebody asks for the chunk (a
 /// teleport, a portal): the load sees the place free.
 #[test]

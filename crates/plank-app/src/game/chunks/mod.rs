@@ -739,14 +739,18 @@ impl ChunkManager {
     }
 
     /// Hands every dirty persistent chunk to storage, keeping it loaded (`/save-all`, which
-    /// saves even while autosave is off), and the entities that may have changed. Returns how
-    /// many chunks were saved.
+    /// saves even while autosave is off), and the entities and points of interest that may have
+    /// changed. Returns how many chunks were saved.
     pub fn save_dirty(&mut self, ctx: &ChunkCtx<'_>) -> usize {
         self.poi.write_released(ctx.storage);
         let mut all: Vec<ChunkPos> = self.holders.keys().copied().collect();
         all.sort_unstable();
         for pos in all {
             self.save_entities(pos, ctx);
+            // The chunk itself may be unchanged while a ticket was taken or given back.
+            if self.is_persistent(pos) {
+                self.poi.save_poi(ctx.storage, self.key(pos));
+            }
         }
         let level = self.level;
         let mut dirty: Vec<ChunkPos> = self
@@ -769,8 +773,6 @@ impl ChunkManager {
                         intent: *intent,
                     },
                 );
-                // M11e BR: the chunk's dirty POI sections are stored with it.
-                self.poi.save_poi(ctx.storage, key);
                 chunk.mark_saved_at(ctx.game_time);
             }
         }
