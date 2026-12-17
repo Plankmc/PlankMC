@@ -255,7 +255,7 @@ fn window(
 // =============================================================================================
 
 /// Joins both players, sets the flat world up and settles the chunks.
-async fn start<'a>(server: &'a TickServer) -> Result<TickScript<'a>> {
+async fn start(server: &TickServer) -> Result<TickScript<'_>> {
     let mut s = TickScript::start(server, &[ALPHA, BRAVO]).await?;
     s.settle_chunks(CHUNK_QUIET).await?;
     s.commands(&[
@@ -527,7 +527,7 @@ async fn too_large_script(server: &TickServer) -> Result<Report> {
     Ok(report)
 }
 
-/// A second edit less than 20 ticks after the first kicks, with CraftBukkit's text.
+/// A second edit less than 20 ticks after the first kicks, with `CraftBukkit`'s text.
 async fn too_quickly_script(server: &TickServer) -> Result<Report> {
     let mut s = start(server).await?;
     let mut report = Report::default();
