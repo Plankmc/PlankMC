@@ -57,6 +57,7 @@ use crate::entity::data::DataValue;
 use crate::entity::events::EntityEvent;
 use crate::entity::physics::fluid::{self, FluidHeights};
 use crate::entity::physics::inside::{self, ContactBody, WorldHost};
+use crate::entity::physics::movement::Landing;
 use crate::entity::players::{NoPlayers, PlayerPort};
 use crate::entity::{EntityKind, EntityRef};
 use crate::hooks::{Decision, EntityCombust, EntityJump};
@@ -658,12 +659,16 @@ fn ai_step(
         return;
     }
     jump(world, id, fluids, can_float, ai.as_deref_mut());
+    let mut landing = None;
     if !no_ai {
-        travel_mob(world, &mut *players, id, fluids, can_float);
+        landing = travel_mob(world, &mut *players, id, fluids, can_float);
         // CU: the sulfur cube's buoyancy (`travelInFluid`).
         super::kinds::sulfur_cube::buoyancy(world, id, fluids);
     }
-    inside::apply_recorded_effects(world, id);
+    // The 26.4 fall step runs at the end of the block effects pass, so its landing is
+    // applied after it; in 26.3 the move already made the landing.
+    let effects_landing = inside::apply_recorded_effects(world, id);
+    apply_landing(world, id, landing.or(effects_landing));
     freezing(world, id);
     if mob_of(world.as_dyn(), id).is_none() {
         return;
@@ -916,7 +921,8 @@ fn narrow(value: f64) -> f32 {
 
 /// The travel of `aiStep` for a mob with AI: slow falling or levitation reset the fall
 /// distance, then TR's travel with the mob's drive (from a player controller's input through
-/// the riding hooks when one controls it); a landing with a fall hurts.
+/// the riding hooks when one controls it); returns the landing with a fall of the 26.3 move
+/// (26.4 runs it from the block effects pass).
 #[allow(
     clippy::too_many_lines,
     reason = "the travel's whole pipeline in vanilla order"
@@ -927,7 +933,7 @@ fn travel_mob(
     id: i32,
     fluids: FluidHeights,
     can_float: bool,
-) {
+) -> Option<Landing> {
     let threshold = fluid_jump_threshold(world.as_dyn(), id);
     // M11c1 MR: `Camel.travel`: on the ground while it refuses to move, only the vertical
     // motion and input are kept.
@@ -969,10 +975,10 @@ fn travel_mob(
         None
     };
     let Some(entity) = world.context_ref().entities.get(id) else {
-        return;
+        return None;
     };
     let EntityKind::Mob(mob) = &entity.kind else {
-        return;
+        return None;
     };
     let body = mob.mob.body;
     let own_travel = super::kinds::overrides_travel(mob);
@@ -1053,27 +1059,32 @@ fn travel_mob(
         super::kinds::travel(world, id)
     } else {
         let Some(outcome) = travel::travel_stored(world, id, &input) else {
-            return;
+            return None;
         };
         outcome.landing
     };
     // M11c1 NF: `Strider.checkFallDamage` resets the fall in lava instead of hurting.
     // M11d PR: the parrot's `checkFallDamage` is a no-op.
-    let landing = landing.filter(|_| {
+    landing.filter(|_| {
         !super::kinds::strider::voids_landing(world, id)
             && !super::kinds::ignores_fall_damage(world.as_dyn(), id)
-    });
-    if let Some(landing) = landing {
-        fall_damage(world, id, &landing.damage);
-        super::kinds::on_fall(
-            &mut MobCtx {
-                world,
-                players: &mut NoPlayers,
-                id,
-            },
-            landing.damage.distance,
-        );
-    }
+    })
+}
+
+/// The landing's damage and the species' fall part (the creeper's swell, the breeze's wind).
+fn apply_landing(world: &mut dyn BlockWorld, id: i32, landing: Option<Landing>) {
+    let Some(landing) = landing else {
+        return;
+    };
+    fall_damage(world, id, &landing.damage);
+    super::kinds::on_fall(
+        &mut MobCtx {
+            world,
+            players: &mut NoPlayers,
+            id,
+        },
+        landing.damage.distance,
+    );
 }
 
 /// `causeFallDamage` of a landing: nothing for `#fall_damage_immune` types (design D10);

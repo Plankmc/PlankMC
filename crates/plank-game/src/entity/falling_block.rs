@@ -302,7 +302,13 @@ fn move_and_touch(world: &mut dyn BlockWorld, id: i32) {
         .into_iter()
         .map(|m| (m.from, m.to))
         .collect();
-    inside::apply_effects_from_blocks(world, EntityRef::Stored(id), &movements);
+    // 26.4 runs the fall step in the block effects pass, so the landing's damage comes
+    // after them; 26.3's move already made the landing.
+    if let Some(landing) =
+        inside::apply_effects_from_blocks(world, EntityRef::Stored(id), &movements)
+    {
+        cause_fall_damage(world, id, landing.damage.distance);
+    }
 }
 
 /// Whether `state` is a concrete powder (`ConcretePowderBlock`).

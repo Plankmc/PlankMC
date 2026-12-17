@@ -494,6 +494,7 @@ fn ai_step(
         },
         &mut contact,
         &movements,
+        true,
     );
     read_back(state, body, &contact);
     report.portals.append(&mut contact.portals);

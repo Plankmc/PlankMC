@@ -110,7 +110,7 @@ fn still(body: &ContactBody) -> [Movement; 1] {
 /// One pass of `body` standing still.
 fn tick(host: &mut Host, body: &mut ContactBody) {
     let movements = still(body);
-    apply_effects_to_body(host, body, &movements);
+    apply_effects_to_body(host, body, &movements, true);
 }
 
 /// A stored entity of type `minecraft:item` (an orb record: health 5) at `pos`.
@@ -177,7 +177,7 @@ fn visit_cap_16_and_dedup() {
         to: fall.to,
         delta: None,
     };
-    apply_effects_to_body(&mut host, &mut body, &[fall, rest]);
+    apply_effects_to_body(&mut host, &mut body, &[fall, rest], true);
     assert_eq!(host.hurts.len(), 17);
     assert!(host.kinds().iter().all(|k| *k == "minecraft:cactus"));
 
@@ -265,7 +265,7 @@ fn effect_order_per_step() {
         to: body.pos,
         delta: None,
     };
-    apply_effects_to_body(&mut host, &mut body, &[fall]);
+    apply_effects_to_body(&mut host, &mut body, &[fall], true);
     // Lava ignited (300) and hurt; the water then extinguished.
     assert_eq!(host.hurts, [("minecraft:lava".to_owned(), 4.0, 300)]);
     assert_eq!(body.remaining_fire_ticks, 0);

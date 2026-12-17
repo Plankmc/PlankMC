@@ -47,7 +47,10 @@ use plank_data::shapes::Aabb;
 use plank_types::{BlockPos, Vec3};
 
 use super::collide::floor;
-use super::movement::Movement;
+use super::fluid::FluidHeights;
+use super::movement::{
+    FallContext, FallKind, Landing, MoveFacts, Movement, MovementEmissionFacts, fall_step,
+};
 use super::support::{self, LEGACY_OFFSET};
 use crate::blocks::families::state::{get_int, is_air, name};
 use crate::entity::events::EntityEvent;
@@ -152,8 +155,14 @@ pub struct ContactBody {
     pub support: Option<BlockPos>,
     /// `fallDistance`.
     pub fall_distance: f64,
-    /// A water fluid touched while moving (`EntityFluidInteraction` mark, 26.4).
+    /// A water fluid touched while moving (`EntityFluidInteraction` mark, 26.4). The fluid
+    /// pass clears it; the inside pass sets it.
     pub touched_water: bool,
+    /// The heights of the last fluid update (26.4's fall multiplier reads them).
+    pub fluid_heights: FluidHeights,
+    /// The landing with a fall of this pass's fall step (26.4; the caller applies the
+    /// damage).
+    pub landing: Option<Landing>,
     /// `remainingFireTicks`.
     pub remaining_fire_ticks: i32,
     /// `TicksFrozen`.
@@ -168,6 +177,10 @@ pub struct ContactBody {
     pub alive: bool,
     /// `noPhysics` this tick (not affected by blocks).
     pub no_physics: bool,
+    /// The `checkFallDamage` variant (the boat has its own).
+    pub fall_kind: FallKind,
+    /// `isPassenger` (the boat's fall rule).
+    pub is_passenger: bool,
     /// A living entity.
     pub living: bool,
     /// `fireImmune`.
@@ -212,6 +225,8 @@ impl Default for ContactBody {
             support: None,
             fall_distance: 0.0,
             touched_water: false,
+            fluid_heights: FluidHeights::default(),
+            landing: None,
             remaining_fire_ticks: 0,
             ticks_frozen: 0,
             in_powder_snow: false,
@@ -219,6 +234,8 @@ impl Default for ContactBody {
             in_water: false,
             alive: true,
             no_physics: false,
+            fall_kind: FallKind::Entity,
+            is_passenger: false,
             living: false,
             fire_immune: false,
             can_freeze: true,
@@ -255,12 +272,19 @@ impl ContactBody {
             on_ground: base.on_ground,
             support: base.physics.support.block,
             fall_distance: base.fall_distance,
+            touched_water: base.physics.touched_water,
+            fluid_heights: base.physics.fluid_heights,
             remaining_fire_ticks: base.remaining_fire_ticks,
             ticks_frozen: base.ticks_frozen,
             stuck_speed_multiplier: base.physics.stuck_speed_multiplier,
             in_water: base.physics.in_water,
             alive: base.is_alive(),
             living: facts.is_some_and(plank_data::entities::EntityType::is_living),
+            fall_kind: match &entity.kind {
+                EntityKind::Vehicle(vehicle) if vehicle.boat().is_some() => FallKind::Boat,
+                _ => FallKind::Entity,
+            },
+            is_passenger: base.vehicle.is_some(),
             // `ItemEntity.fireImmune`: the stack's `damage_resistant` counts too (netherite
             // in lava is never set on fire).
             fire_immune: match &entity.kind {
@@ -673,12 +697,13 @@ fn stored_alive(world: &dyn BlockWorld, id: i32) -> bool {
 /// `applyEffectsFromBlocks` for `entity` over explicit `from`, `to` pairs (each replayed
 /// whole, with no original delta). Stored entities are changed in the store; a player is read
 /// from [`BlockWorld::players`] and its hurts go to the entity outbox (its fire and frozen
-/// state is PL's: see [`apply_effects_to_body`]).
+/// state is PL's: see [`apply_effects_to_body`]). Returns the stored entity's landing with a
+/// fall of the 26.4 fall step.
 pub fn apply_effects_from_blocks(
     world: &mut dyn BlockWorld,
     entity: EntityRef,
     movements: &[(Vec3, Vec3)],
-) {
+) -> Option<Landing> {
     let movements: Vec<Movement> = movements
         .iter()
         .map(|&(from, to)| Movement {
@@ -687,45 +712,82 @@ pub fn apply_effects_from_blocks(
             delta: None,
         })
         .collect();
-    apply_effects_from_movements(world, entity, &movements);
+    apply_effects_from_movements(world, entity, &movements, true)
 }
 
 /// `applyEffectsFromBlocks` for `entity` over `movements` (with their original deltas, for
-/// the per-axis replay); see [`apply_effects_from_blocks`].
+/// the per-axis replay); see [`apply_effects_from_blocks`]. `accumulate_fall` is the
+/// official's flag (false for the boat's second call); it only matters in 26.4.
 pub fn apply_effects_from_movements(
     world: &mut dyn BlockWorld,
     entity: EntityRef,
     movements: &[Movement],
-) {
+    accumulate_fall: bool,
+) -> Option<Landing> {
     match entity {
         EntityRef::Stored(id) => {
             let Some(mut body) = ContactBody::of_stored(world, id) else {
-                return;
+                return None;
             };
             let before = body.clone();
-            apply_effects_to_body(&mut WorldHost(world), &mut body, movements);
+            apply_effects_to_body(&mut WorldHost(world), &mut body, movements, accumulate_fall);
+            let landing = body.landing.take();
             write_back(world, &before, &body);
+            landing
         }
         EntityRef::Player(id) => {
             let Some(facts) = world.players().iter().find(|p| p.entity_id == id).copied() else {
-                return;
+                return None;
             };
             let mut body = ContactBody::of_player(&facts);
-            apply_effects_to_body(&mut WorldHost(world), &mut body, movements);
+            apply_effects_to_body(&mut WorldHost(world), &mut body, movements, accumulate_fall);
+            None
         }
     }
 }
 
 /// `applyEffectsFromBlocks` for the stored entity `id` over the moves it recorded this tick
 /// ([`super::movement::MoveState::take_movements`]: the record is cleared; with no move, one
-/// from the old to the current position).
-pub fn apply_recorded_effects(world: &mut dyn BlockWorld, id: i32) {
-    let Some(base) = world.context().entities.get_mut(id).map(|e| &mut e.base) else {
-        return;
-    };
+/// from the old to the current position). Returns the landing with a fall (26.4).
+pub fn apply_recorded_effects(world: &mut dyn BlockWorld, id: i32) -> Option<Landing> {
+    let base = world.context().entities.get_mut(id).map(|e| &mut e.base)?;
     let (old, pos) = (base.old_pos, base.pos);
     let movements = base.physics.take_movements(old, pos);
-    apply_effects_from_movements(world, EntityRef::Stored(id), &movements);
+    apply_effects_from_movements(world, EntityRef::Stored(id), &movements, true)
+}
+
+/// `Entity.updateFallDistanceAndCheckFallDamage` for the stored entity `id` over `delta_y`
+/// (the minecart's own call after its move, `AbstractMinecart.move`): the fall step with the
+/// entity's effect position and state. Returns the landing with a fall.
+pub fn update_fall_distance(world: &mut dyn BlockWorld, id: i32, delta_y: f64) -> Option<Landing> {
+    let Some(mut body) = ContactBody::of_stored(world, id) else {
+        return None;
+    };
+    let before = body.clone();
+    let effect_pos = support::on_pos(world.as_dyn(), body.pos, body.support, LEGACY_OFFSET);
+    let effect_state = world.state(effect_pos);
+    let multiplier = fall_multiplier(body.touched_water, body.fluid_heights);
+    let context = FallContext {
+        pos: body.pos,
+        on_ground: body.on_ground,
+        effect_pos,
+        effect_state,
+        support: body.support,
+        emission: fall_emission(world, body.entity),
+        kind: body.fall_kind,
+        is_passenger: body.is_passenger,
+    };
+    let landing = fall_step(
+        world,
+        body.entity,
+        &mut body.fall_distance,
+        delta_y,
+        &context,
+        body.in_water,
+        multiplier,
+    );
+    write_back(world, &before, &body);
+    landing
 }
 
 /// Writes the fields a pass may change back into the stored entity (`before`: the body as
@@ -743,6 +805,8 @@ pub fn write_back(world: &mut dyn BlockWorld, before: &ContactBody, body: &Conta
     }
     base.motion = body.motion;
     base.fall_distance = body.fall_distance;
+    base.physics.touched_water = body.touched_water;
+    base.physics.fluid_heights = body.fluid_heights;
     base.remaining_fire_ticks = body.remaining_fire_ticks;
     base.physics.stuck_speed_multiplier = body.stuck_speed_multiplier;
     base.physics.in_water = body.in_water;
@@ -771,15 +835,23 @@ pub fn write_back(world: &mut dyn BlockWorld, before: &ContactBody, body: &Conta
 }
 
 /// `applyEffectsFromBlocks` on `body` (see the module documentation), with `host` for the
-/// world and the hurts. The caller reads the body back.
+/// world and the hurts. The caller reads the body back. `accumulate_fall` is the official's
+/// flag for the 26.4 fall step (false for the boat's second call); players never run it
+/// (`isLocalInstanceAuthoritative` is false for them: their fall is checked with their move
+/// packets).
 pub fn apply_effects_to_body(
     host: &mut dyn ContactHost,
     body: &mut ContactBody,
     movements: &[Movement],
+    accumulate_fall: bool,
 ) {
     if !body.alive || body.no_physics {
         return;
     }
+    // 26.4 reads the effect position and state at the start, before `stepOn` and the inside
+    // pass (the fall step uses them at the end).
+    let effect_pos = support::on_pos(host.world(), body.pos, body.support, LEGACY_OFFSET);
+    let effect_state = host.world().state(effect_pos);
     if body.on_ground {
         step_on(host, body);
     }
@@ -803,6 +875,34 @@ pub fn apply_effects_to_body(
     if !body.alive {
         return;
     }
+    // 26.4 `applyEffectsFromBlocks`: after the collected effects and before the rain, the
+    // fall step, over the sum of the movements' y.
+    if accumulate_fall
+        && !body.entity.is_player()
+        && plank_data::game_data::current() == plank_data::GameVersion::V26_4
+    {
+        let delta_y: f64 = movements.iter().map(|m| m.to.y - m.from.y).sum();
+        let multiplier = fall_multiplier(body.touched_water, body.fluid_heights);
+        let context = FallContext {
+            pos: body.pos,
+            on_ground: body.on_ground,
+            effect_pos,
+            effect_state,
+            support: body.support,
+            emission: fall_emission(host.world(), body.entity),
+            kind: body.fall_kind,
+            is_passenger: body.is_passenger,
+        };
+        body.landing = fall_step(
+            host.world(),
+            body.entity,
+            &mut body.fall_distance,
+            delta_y,
+            &context,
+            body.in_water,
+            multiplier,
+        );
+    }
     if is_in_rain(host.world(), body) {
         body.clear_fire();
     }
@@ -817,6 +917,35 @@ pub fn apply_effects_to_body(
     let ignited = body.remaining_fire_ticks > fire_before;
     if !body.is_on_fire() && !ignited {
         body.remaining_fire_ticks = -body.fire_immune_ticks();
+    }
+}
+
+/// `EntityFluidInteraction.getFallDistanceMultiplier`: 0 when a fluid whose multiplier is 0
+/// (water) was touched while moving, else the minimum multiplier of the fluids whose height
+/// over the box bottom is positive (water 0, lava 0.5, any other 1).
+pub fn fall_multiplier(touched_water: bool, heights: FluidHeights) -> f64 {
+    if touched_water {
+        return 0.0;
+    }
+    let mut multiplier = 1.0_f64;
+    if heights.water > 0.0 {
+        multiplier = multiplier.min(0.0);
+    }
+    if heights.lava > 0.0 {
+        multiplier = multiplier.min(0.5);
+    }
+    multiplier
+}
+
+/// The movement emission facts of the entity (the `hit_ground` event's context).
+fn fall_emission(world: &dyn BlockWorld, entity: EntityRef) -> MovementEmissionFacts {
+    match entity {
+        EntityRef::Stored(id) => world
+            .context_ref()
+            .entities
+            .get(id)
+            .map_or(MovementEmissionFacts::NONE, |e| MoveFacts::of(e).emission),
+        EntityRef::Player(_) => MovementEmissionFacts::NONE,
     }
 }
 

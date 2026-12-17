@@ -155,6 +155,9 @@ pub fn update_body(
     if in_26_4 {
         apply_impulse(body, impulse);
     }
+    // The heights stay on the body for the 26.4 fall multiplier (the next update replaces
+    // them).
+    body.fluid_heights = heights;
     heights
 }
 

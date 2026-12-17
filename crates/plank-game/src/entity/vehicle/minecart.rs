@@ -776,6 +776,7 @@ fn move_minecart(world: &mut dyn BlockWorld, id: i32, delta: Vec3) {
             ..MovementEmissionFacts::default()
         },
     };
+    let old = position(world, id);
     let mut state = world
         .context()
         .entities
@@ -786,6 +787,12 @@ fn move_minecart(world: &mut dyn BlockWorld, id: i32, delta: Vec3) {
         entity.base.physics = state;
     }
     apply_effects_from_blocks(world, id);
+    // `AbstractMinecart.move` then runs its own `updateFallDistanceAndCheckFallDamage`
+    // with the real move (26.3's move already did it).
+    if plank_data::game_data::current() == plank_data::GameVersion::V26_4 {
+        let new = position(world, id);
+        inside::update_fall_distance(world, id, new.y - old.y);
+    }
 }
 
 /// `AbstractMinecart.applyEffectsFromBlocks` for the classic behaviour: the contact pass at
