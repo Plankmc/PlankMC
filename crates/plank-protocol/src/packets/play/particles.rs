@@ -223,8 +223,7 @@ impl ParticleOptions {
             Self::Vibration(_) => particle_type::VIBRATION,
             Self::EntityEffect(_) => particle_type::ENTITY_EFFECT,
             Self::Block(_) => particle_type::BLOCK,
-            Self::Power(id, _) => *id,
-            Self::Simple(id) => *id,
+            Self::Power(id, _) | Self::Simple(id) => *id,
         }
     }
 }

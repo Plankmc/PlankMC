@@ -438,11 +438,20 @@ pub fn dragon_breath_particle() -> Tag {
     )
 }
 
+/// The instant damage effect of a dragon breath cloud: its amplifier and duration before the
+/// 0.25 duration scale.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct BreathEffect {
+    /// The effect amplifier (0 for the flaming phase, 1 for the dragon fireball).
+    pub amplifier: i32,
+    /// The effect duration (0 for the flaming phase, 1 for the dragon fireball).
+    pub duration: i32,
+}
+
 /// A dragon's breath cloud (the dragon fireball's hit or the sitting flaming phase): at `pos`,
 /// owned by `owner`, radius `radius` growing by `radius_per_tick` each tick, lasting
-/// `duration` ticks, with the instant damage effect at `amplifier` and `effect_duration`
-/// (scaled by 0.25) and the dragon breath particle. `None` when the effect cannot be written.
-/// Returns the cloud's entity id.
+/// `duration` ticks, with the instant damage `effect` (scaled by 0.25) and the dragon breath
+/// particle. `None` when the effect cannot be written. Returns the cloud's entity id.
 pub fn spawn_dragon_breath(
     world: &mut dyn BlockWorld,
     pos: Vec3,
@@ -450,8 +459,7 @@ pub fn spawn_dragon_breath(
     radius: f32,
     duration: i32,
     radius_per_tick: f32,
-    amplifier: i32,
-    effect_duration: i32,
+    effect: BreathEffect,
 ) -> Option<i32> {
     let instant_damage =
         plank_items::registry::Ref::<plank_items::registry::MobEffects>::from_name(
@@ -461,8 +469,8 @@ pub fn spawn_dragon_breath(
         custom_effects: vec![plank_items::components::potion::MobEffectInstance {
             effect: instant_damage,
             details: plank_items::components::potion::EffectDetails {
-                amplifier,
-                duration: effect_duration,
+                amplifier: effect.amplifier,
+                duration: effect.duration,
                 ..plank_items::components::potion::EffectDetails::default()
             },
         }],

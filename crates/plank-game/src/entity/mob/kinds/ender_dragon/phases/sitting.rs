@@ -105,8 +105,10 @@ impl FlamingPhase {
                 5.0,
                 200,
                 0.0,
-                0,
-                0,
+                crate::entity::cloud::BreathEffect {
+                    amplifier: 0,
+                    duration: 0,
+                },
             );
         }
         PhaseOutcome::NONE

@@ -135,8 +135,11 @@ fn breath_cloud(world: &dyn BlockWorld, player: i32) -> Option<i32> {
         .iter()
         .find(|facts| facts.entity_id == player)?;
     let mut area = facts.bounding_box;
-    for extent in 0..6 {
-        area[extent] += if extent < 3 { -2.0 } else { 2.0 };
+    for extent in &mut area[..3] {
+        *extent -= 2.0;
+    }
+    for extent in &mut area[3..] {
+        *extent += 2.0;
     }
     let dragons: Vec<u128> = world
         .context_ref()
@@ -308,8 +311,10 @@ mod tests {
             3.0,
             600,
             0.0,
-            0,
-            0,
+            crate::entity::cloud::BreathEffect {
+                amplifier: 0,
+                duration: 0,
+            },
         )
         .unwrap();
         world.add_player(crate::world::PlayerFacts::standing(
@@ -341,8 +346,10 @@ mod tests {
             3.0,
             600,
             0.0,
-            0,
-            0,
+            crate::entity::cloud::BreathEffect {
+                amplifier: 0,
+                duration: 0,
+            },
         )
         .unwrap();
         world.add_player(crate::world::PlayerFacts::standing(
@@ -383,8 +390,10 @@ mod tests {
                 3.0,
                 600,
                 0.0,
-                0,
-                0,
+                crate::entity::cloud::BreathEffect {
+                    amplifier: 0,
+                    duration: 0,
+                },
             )
             .unwrap();
         }

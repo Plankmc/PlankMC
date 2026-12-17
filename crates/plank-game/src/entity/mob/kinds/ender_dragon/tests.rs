@@ -760,7 +760,7 @@ fn m11c2_de_flaming_spawns_and_discards_the_breath_cloud() {
     let mut h = PhaseHarness::new(Vec3::new(0.5, 70.0, 0.5));
     h.world
         .put(BlockPos::new(0, 60, 0), fixture::state("stone"));
-    fn clouds(h: &PhaseHarness) -> Vec<i32> {
+    let clouds = |h: &PhaseHarness| -> Vec<i32> {
         h.world
             .context_ref()
             .entities
@@ -771,7 +771,7 @@ fn m11c2_de_flaming_spawns_and_discards_the_breath_cloud() {
             })
             .map(|entity| entity.base.id)
             .collect()
-    }
+    };
     h.set_phase(phases::DragonPhase::SittingFlaming);
     for _ in 0..9 {
         h.tick();

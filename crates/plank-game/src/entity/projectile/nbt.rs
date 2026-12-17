@@ -168,8 +168,7 @@ fn kind_keys(kind: &ProjectileKind) -> impl Iterator<Item = &'static &'static st
         | ProjectileKind::LingeringPotion(_) => (ITEM_KEYS, &[]),
         ProjectileKind::SmallFireball(_) => (FIREBALL_KEYS, &[]),
         ProjectileKind::LargeFireball(_) => (LARGE_FIREBALL_KEYS, &[]),
-        ProjectileKind::WindCharge(_) => (HURTING_KEYS, &[]),
-        ProjectileKind::DragonFireball(_) => (HURTING_KEYS, &[]),
+        ProjectileKind::WindCharge(_) | ProjectileKind::DragonFireball(_) => (HURTING_KEYS, &[]),
         ProjectileKind::FireworkRocket(_) => (FIREWORK_KEYS, &[]),
         ProjectileKind::ShulkerBullet(_) => (super::shulker_bullet::KEYS, &[]),
         ProjectileKind::LlamaSpit | ProjectileKind::FishingHook(_) => (&[], &[]),
@@ -220,10 +219,8 @@ fn decode_kind(stored: &Compound, kind: &mut ProjectileKind) {
         }
         ProjectileKind::WindCharge(HurtingState {
             acceleration_power, ..
-        }) => {
-            *acceleration_power = read_acceleration(stored);
-        }
-        ProjectileKind::DragonFireball(DragonFireballState { acceleration_power }) => {
+        })
+        | ProjectileKind::DragonFireball(DragonFireballState { acceleration_power }) => {
             *acceleration_power = read_acceleration(stored);
         }
         ProjectileKind::FireworkRocket(FireworkState {
