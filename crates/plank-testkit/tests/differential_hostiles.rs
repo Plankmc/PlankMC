@@ -34,7 +34,8 @@ use anyhow::{Context, Result};
 use plank_types::BlockPos;
 
 use crate::differential_mobs::{
-    ALPHA, Lab, Style, clear_victims, differential, hit_line, pinned, preamble, shape_only, victim,
+    ALPHA, Lab, Style, clear_victims, differential, hit_line, no_graze_floor, pinned, preamble,
+    shape_only, victim,
 };
 
 /// The new kinds that are plain mobs (summoned without AI in a grid). Left out: the shulker
@@ -155,6 +156,10 @@ async fn summons_body(lab: &mut Lab<'_>) -> Result<()> {
         "fill 3 -60 12 11 -57 13 minecraft:water",
     ])
     .await?;
+    // The horse family gets a floor that cannot be grazed, before the compared window.
+    for (i, kind) in KINDS.iter().enumerate() {
+        no_graze_floor(lab, kind, cell(i, 0.5)).await?;
+    }
     lab.steps("pool", 5).await?;
     let from = lab.s.records().len();
     let nbt = "{Tags:[\"m\"],Rotation:[90f,0f],PersistenceRequired:1b,NoAI:1b}";
