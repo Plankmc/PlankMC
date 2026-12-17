@@ -727,70 +727,43 @@ pub fn move_with(
         support::LEGACY_OFFSET,
     );
     let effect_state = world.state(effect_pos);
-    // 26.4 `updateFallDistanceAndCheckFallDamage` subtracts the movement as a double, with
-    // no water condition (the fluid multiplier does that work); 26.3 casts to float first
-    // and skips the subtraction in water.
-    if plank_data::game_data::current() == plank_data::GameVersion::V26_4 {
-        if movement.y < 0.0 {
-            fall_distance -= movement.y;
-        }
-    } else if !state.in_water && movement.y < 0.0 {
-        #[allow(
-            clippy::cast_possible_truncation,
-            reason = "vanilla subtracts the movement as a float"
-        )]
-        let fallen = movement.y as f32;
-        fall_distance -= f64::from(fallen);
-    }
     // 26.4 `EntityFluidInteraction.getFallDistanceMultiplier`: a fluid touched while
     // moving whose multiplier is 0 (water) zeroes the fall, even when the entity is not in
     // it at the end of the move; lava while inside halves it.
-    if plank_data::game_data::current() == plank_data::GameVersion::V26_4 {
+    let multiplier = if plank_data::game_data::current() == plank_data::GameVersion::V26_4 {
         let from_box = moved_box(start.width, start.height, start.pos);
         let to_box = moved_box(start.width, start.height, pos);
         let touched_water =
             inside::touched_zero_fall_fluid(world.as_dyn(), start.pos, pos, &from_box, &to_box);
         let feet = crate::living::tick::block_containing(pos);
         let in_lava = fluid_state(world.state(feet)).is_lava();
-        let multiplier: f64 = if touched_water {
+        if touched_water {
             0.0
         } else if in_lava {
             0.5
         } else {
             1.0
-        };
-        fall_distance *= multiplier;
-    }
-    if on_ground {
-        if fall_distance > 0.0 {
-            if let Some(base) = base_mut(world, id) {
-                base.fall_distance = fall_distance;
-            }
-            let behaviour = world.behaviour();
-            let damage = behaviour.fall_on(
-                world,
-                effect_state,
-                effect_pos,
-                EntityRef::Stored(id),
-                fall_distance,
-            );
-            // `Entity.checkFallDamage` after the block's `fallOn`: `hit_ground` at the
-            // entity's position, with the supporting block's state (or the on-state).
-            let hit_state = state.support.block.map_or(effect_state, |p| world.state(p));
-            let context = emission_context(facts.emission, EntityRef::Stored(id), Some(hit_state));
-            world.post_game_event(
-                crate::world::game_event::GameEvent::HIT_GROUND,
-                pos,
-                &context,
-            );
-            outcome.landing = Some(Landing {
-                pos: effect_pos,
-                state: effect_state,
-                damage,
-            });
         }
-        fall_distance = 0.0;
-    }
+    } else {
+        1.0
+    };
+    let context = FallContext {
+        pos,
+        on_ground,
+        effect_pos,
+        effect_state,
+        support: state.support.block,
+        emission: facts.emission,
+    };
+    outcome.landing = fall_step(
+        world,
+        EntityRef::Stored(id),
+        &mut fall_distance,
+        movement.y,
+        &context,
+        state.in_water,
+        multiplier,
+    );
     {
         let Some(base) = base_mut(world, id) else {
             return outcome;
@@ -851,6 +824,92 @@ pub fn move_with(
         );
     }
     outcome
+}
+
+/// What the fall step reads of the landing besides the fall distance itself.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct FallContext {
+    /// The entity's position after the move (the `hit_ground` event's origin).
+    pub pos: Vec3,
+    /// `onGround` after the move.
+    pub on_ground: bool,
+    /// The legacy on-position: the block the landing runs on.
+    pub effect_pos: BlockPos,
+    /// Its state.
+    pub effect_state: u16,
+    /// The supporting block (its state is the `hit_ground` context when set).
+    pub support: Option<BlockPos>,
+    /// The movement emission facts (the `hit_ground` context flags).
+    pub emission: MovementEmissionFacts,
+}
+
+/// The fall step (`Entity.checkFallDamage`): the downward move subtracted from `fall`, the
+/// fluid multiplier, then the landing (the block's `fall_on`, the `hit_ground` game event,
+/// `causeFallDamage`, the reset). Returns the landing when the entity landed with a fall.
+///
+/// 26.3 (called from [`move_with`]) subtracts the move as a float and skips it in water;
+/// 26.4 (called from the block effects pass, [`super::inside`]) subtracts it as a double and
+/// multiplies by `multiplier` (the last fluid update's fall multiplier). `in_water` is the
+/// last fluid update's mark.
+pub fn fall_step(
+    world: &mut dyn BlockWorld,
+    entity: EntityRef,
+    fall: &mut f64,
+    delta_y: f64,
+    context: &FallContext,
+    in_water: bool,
+    multiplier: f64,
+) -> Option<Landing> {
+    if plank_data::game_data::current() == plank_data::GameVersion::V26_4 {
+        if delta_y < 0.0 {
+            *fall -= delta_y;
+        }
+        *fall *= multiplier;
+    } else if !in_water && delta_y < 0.0 {
+        #[allow(
+            clippy::cast_possible_truncation,
+            reason = "vanilla subtracts the movement as a float"
+        )]
+        let fallen = delta_y as f32;
+        *fall -= f64::from(fallen);
+    }
+    let mut landing = None;
+    if context.on_ground {
+        if *fall > 0.0 {
+            // The entity's own fall distance before `fallOn` (it reads the entity).
+            if let EntityRef::Stored(id) = entity
+                && let Some(base) = base_mut(world, id)
+            {
+                base.fall_distance = *fall;
+            }
+            let behaviour = world.behaviour();
+            let damage = behaviour.fall_on(
+                world,
+                context.effect_state,
+                context.effect_pos,
+                entity,
+                *fall,
+            );
+            // `Entity.checkFallDamage` after the block's `fallOn`: `hit_ground` at the
+            // entity's position, with the supporting block's state (or the on-state).
+            let hit_state = context
+                .support
+                .map_or(context.effect_state, |p| world.state(p));
+            let emission = emission_context(context.emission, entity, Some(hit_state));
+            world.post_game_event(
+                crate::world::game_event::GameEvent::HIT_GROUND,
+                context.pos,
+                &emission,
+            );
+            landing = Some(Landing {
+                pos: context.effect_pos,
+                state: context.effect_state,
+                damage,
+            });
+        }
+        *fall = 0.0;
+    }
+    landing
 }
 
 /// `Entity.applyMovementEmissionAndPlaySound` for the stored entity `id` after its move of
