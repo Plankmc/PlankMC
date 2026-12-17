@@ -1010,6 +1010,7 @@ mod corpus {
                 position,
                 yaw: 1.0,
                 pitch: 2.0,
+                head_yaw: 3.0,
                 on_ground: true,
             })?;
         }
