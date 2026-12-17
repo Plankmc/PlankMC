@@ -2018,6 +2018,60 @@ fn death_and_respawn() {
     differential("death_and_respawn", |server| Box::pin(death_script(server)));
 }
 
+/// The `max_health` sync of a death: with the instance's creation only, so once per player
+/// and never after something else created it, with or without armour, seen by the player and
+/// by its viewers.
+#[test]
+#[ignore = "Docker: a throwaway Paper beside an in-process Plank"]
+fn max_health_is_synced_when_a_death_creates_it() {
+    differential("max_health_is_synced_when_a_death_creates_it", |server| {
+        Box::pin(max_health_script(server))
+    });
+}
+
+async fn max_health_script(server: &TickServer) -> Result<Report> {
+    let names = ["Alpha", "Bravo", "Carol"];
+    let mut l = Living::start(server, &names).await?;
+    let max_health = View {
+        keep: |line| line.packet == "update_attributes/max_health",
+        ..View::ALL
+    };
+    l.rcon("attribute Carol minecraft:max_health base set 20")
+        .await?;
+    for (case, victim, armour, created) in [
+        ("first death, armour", "Alpha", true, true),
+        ("second death, armour", "Alpha", true, false),
+        ("first death, bare", "Bravo", false, true),
+        ("second death, armour", "Bravo", true, false),
+        ("first death after /attribute", "Carol", true, false),
+    ] {
+        if armour {
+            l.rcon(&format!(
+                "item replace entity {victim} armor.chest with minecraft:iron_chestplate"
+            ))
+            .await?;
+        }
+        l.pump(1.0).await?;
+        let m = l.marks();
+        l.rcon(&format!("kill {victim}")).await?;
+        l.pump(0.6).await?;
+        for name in names {
+            l.record(&format!("{victim} {case}"), &m, name, max_health)?;
+        }
+        // The player always gets the hurt's own value; the viewers only a new instance.
+        let viewer = if victim == "Bravo" { "Alpha" } else { "Bravo" };
+        let lines = l.crew.values(&m, viewer)?;
+        let seen = lines.iter().any(max_health.keep);
+        l.put(
+            format!("{CHECK}{victim} {case} seen by {viewer} only when created"),
+            (seen == created).to_string(),
+        );
+        l.rcon("kill @e[type=minecraft:item]").await?;
+        l.crew.respawn_and_load(victim).await?;
+    }
+    Ok(l.finish())
+}
+
 /// Kills `name` with RCON and records the death (3 s: the body removal included).
 async fn kill_case(l: &mut Living, case: &str, names: &[&str]) -> Result<()> {
     let m = l.settled().await?;
