@@ -656,7 +656,12 @@ impl VersionTranslate for ParticleOptions {
             Self::Block(state) => state.0 = ids.block_state(state.0)?,
             // The particle type id is decoded/encoded by the version the payload is read from
             // or written to; the option's shape (colour, trail, vibration) carries no id.
-            Self::Simple(_) | Self::Trail(_) | Self::Vibration(_) | Self::EntityEffect(_) => {}
+            Self::Simple(_)
+            | Self::Trail(_)
+            | Self::Vibration(_)
+            | Self::EntityEffect(_)
+            | Self::CurrentDown(_)
+            | Self::BubbleColumnUp(_) => {}
         }
         Ok(())
     }
