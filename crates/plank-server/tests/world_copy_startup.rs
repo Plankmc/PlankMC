@@ -274,3 +274,38 @@ fn gates_a_26_3_snapshot_world_upgrades_on_a_copy_in_26_4_mode() {
         Some(5136)
     );
 }
+
+/// Gates audit WF5: a player who has not joined since an older Minecraft version leaves an old
+/// file. Today it stops the whole upgrade. Whether it goes on or stops, it names the file and
+/// leaves no half copy behind.
+#[test]
+fn gates_an_old_player_file_does_not_leave_a_broken_copy() {
+    let dir = server_dir();
+    create_world(dir.path());
+    let name = "00000000-0000-0000-0000-00000000002a.dat";
+    let file = dir.path().join("world/players/data").join(name);
+    fs::create_dir_all(file.parent().unwrap()).unwrap();
+    // Any document will do: only its version is read.
+    let level = dir.path().join("world/level.dat");
+    let mut player = plank_anvil::nbt_file::read_gzip_nbt(&level)
+        .unwrap()
+        .unwrap();
+    player.insert("DataVersion", 4440i32);
+    let bytes = plank_anvil::nbt_file::encode_gzip_nbt(&player).unwrap();
+    plank_anvil::nbt_file::write_atomic(&file, &bytes).unwrap();
+
+    let args = ["--game-version", "26.4", "--world-copy=yes", "--port", "0"];
+    let output = run(dir.path(), &args, true);
+    let text = text_of(&output);
+    assert!(text.contains(name), "{text}");
+    assert!(
+        output.status.success() || !dir.path().join("world_v2").exists(),
+        "a refused upgrade left its copy: {text}"
+    );
+    let left: Vec<String> = fs::read_dir(dir.path())
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
+        .filter(|name| name.contains("copying"))
+        .collect();
+    assert!(left.is_empty(), "{left:?}");
+}
