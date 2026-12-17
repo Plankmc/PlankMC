@@ -748,8 +748,9 @@ pub fn tick(world: &mut dyn BlockWorld, id: i32) {
     }
 }
 
-/// `hurtServer` of a static entity: frames, paintings and armor stands apply their rules; any
-/// other kind refuses (an end crystal is handled by [`end_crystal::destroy`]).
+/// `hurtServer` of a static entity: frames, paintings and armor stands apply their rules, an
+/// end crystal its own ([`end_crystal::hurt`], which also tells the end fight), any other kind
+/// refuses.
 pub fn hurt(
     world: &mut dyn BlockWorld,
     id: i32,
@@ -764,6 +765,7 @@ pub fn hurt(
             hanging::hurt(world, id, source)
         }
         Some(StaticKind::ArmorStand) => armor_stand::hurt(world, id, source),
+        Some(StaticKind::EndCrystal) => end_crystal::hurt(world, id, source),
         _ => false,
     }
 }

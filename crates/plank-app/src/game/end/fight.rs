@@ -33,7 +33,7 @@ use plank_game::entity::mob::kinds::ender_dragon::{self, record};
 use plank_game::entity::mob::spawn::{self as mob_spawn};
 use plank_game::entity::mob::species::Species;
 use plank_game::entity::static_entity::end_crystal;
-use plank_game::entity::{EntityKind, RemovalReason};
+use plank_game::entity::{EntityKind, EntityRef, RemovalReason};
 use plank_game::hooks::SpawnReason;
 use plank_game::loot::random::RandomSource;
 use plank_game::world::explosion::{self, ExplosionDamage, ExplosionParams, ExplosionVisuals};
@@ -198,12 +198,24 @@ impl ServerState {
         }
 
         // The dragon's death from the entity rules (the dragon is removed after its 200-tick
-        // animation; the event says which one).
+        // animation; the event says which one), and the crystals the entity rules destroyed
+        // (an explosion): the fight reacts as `onDestroyedBy` does.
         let events = std::mem::take(&mut self.block_changes.context.end_fight_events);
         for event in events {
-            let EndFightEvent::DragonKilled { uuid, .. } = event;
-            if fight.state.dragon_uuid == Some(Uuid::from_u128(uuid)) {
-                self.set_dragon_killed(fight);
+            match event {
+                EndFightEvent::DragonKilled { uuid, .. } => {
+                    if fight.state.dragon_uuid == Some(Uuid::from_u128(uuid)) {
+                        self.set_dragon_killed(fight);
+                    }
+                }
+                EndFightEvent::CrystalDestroyed {
+                    id,
+                    uuid,
+                    pos,
+                    player,
+                } => {
+                    self.crystal_destroyed(fight, id, pos, Uuid::from_u128(uuid), player);
+                }
             }
         }
 
@@ -742,16 +754,29 @@ impl ServerState {
         let Some(mut fight) = self.world.end_fight.take() else {
             return;
         };
+        self.crystal_destroyed(&mut fight, id, pos, uuid, player);
+        self.world.end_fight = Some(fight);
+    }
+
+    /// The fight's reaction to a destroyed crystal, shared by the direct call and the queued
+    /// [`EndFightEvent::CrystalDestroyed`] of the entity rules (an explosion).
+    fn crystal_destroyed(
+        &mut self,
+        fight: &mut EndFight,
+        id: i32,
+        pos: Vec3,
+        uuid: Uuid,
+        player: Option<i32>,
+    ) {
         if fight.state.respawn_stage.is_some() && fight.state.respawn_crystals.contains(&uuid) {
-            self.abort_respawn(&mut fight);
+            self.abort_respawn(fight);
         } else {
-            self.update_crystal_count(&mut fight);
+            self.update_crystal_count(fight);
             if let Some(dragon) = self.dragon_by_uuid(fight.state.dragon_uuid) {
                 let mut world = self.level_blocks();
                 ender_dragon::on_crystal_destroyed(&mut world, dragon, id, pos, player);
             }
         }
-        self.world.end_fight = Some(fight);
     }
 
     /// `EndCrystal.hurtServer` of the crystal `id` from a player attack: the crystal explodes
@@ -760,9 +785,12 @@ impl ServerState {
         let Some(uuid) = self.entity_uuid(id) else {
             return false;
         };
+        let mut source = plank_game::living::damage::DamageSource::of("minecraft:player_attack");
+        source.direct = player.map(EntityRef::Player);
+        source.causing = player.map(EntityRef::Player);
         let destroyed = {
             let mut world = self.level_blocks();
-            end_crystal::destroy(&mut world, id)
+            end_crystal::destroy(&mut world, id, &source)
         };
         if let Some(pos) = destroyed {
             self.on_end_crystal_destroyed(id, pos, Uuid::from_u128(uuid), player);

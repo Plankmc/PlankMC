@@ -616,6 +616,21 @@ fn projectile(world: &MemoryWorld, id: i32) -> &crate::entity::projectile::Proje
     }
 }
 
+/// A stored end crystal at `pos`, added fresh.
+fn end_crystal(world: &mut MemoryWorld, pos: Vec3, uuid: u128) -> i32 {
+    let type_id = crate::entity::types::type_id("minecraft:end_crystal").unwrap();
+    let info = crate::entity::types::info(type_id).unwrap();
+    let id = world.context().entity_ids.next();
+    let base = crate::entity::EntityBase::new(id, uuid, type_id, pos, info.width, info.height);
+    let entity = crate::entity::Entity {
+        base,
+        kind: EntityKind::Static(crate::entity::static_entity::StaticEntity {
+            raw: plank_nbt::Compound::new().with("id", "minecraft:end_crystal"),
+        }),
+    };
+    crate::entity::add_fresh_entity(world, entity)
+}
+
 fn set_owner(world: &mut MemoryWorld, id: i32, owner: Option<u128>) {
     if let Some(crate::entity::Entity {
         kind: EntityKind::Projectile(p),
@@ -920,4 +935,48 @@ fn positions_are_real_blocks_in_discovery_order() {
     // block found lies on the centre's low x side.
     let first = positions[0];
     assert!(f64::from(first.x) <= C.x, "{first:?}");
+}
+
+/// An end crystal is a victim of every explosion (it has no `ignoreExplosion` override), even
+/// one that does not touch block-like entities; its destruction is reported to the end fight.
+#[test]
+fn end_crystals_are_explosion_victims() {
+    let mut world = seeded(3);
+    world.context().environment.dimension = "minecraft:the_end";
+    let crystal = end_crystal(&mut world, C, 11);
+    explode(&mut world, params(C, 4.0, BlockInteraction::Keep));
+    assert!(world.context_ref().entities.get(crystal).is_none());
+    let events = &world.context_ref().end_fight_events;
+    assert!(
+        matches!(events.as_slice(), [crate::world::EndFightEvent::CrystalDestroyed { id, .. }] if *id == crystal),
+        "{events:?}"
+    );
+}
+
+/// A crystal destroyed by a player explodes and that explosion destroys the crystals around
+/// it (each is only removed: an explosion never starts a second explosion); the fight hears
+/// of each, the neighbour first (during the first's explosion) and then the first.
+#[test]
+fn a_crystal_hurt_by_a_player_explodes_and_hurts_its_neighbours() {
+    let mut world = seeded(3);
+    world.context().environment.dimension = "minecraft:the_end";
+    let first = end_crystal(&mut world, C, 11);
+    let second = end_crystal(&mut world, Vec3::new(C.x + 3.0, C.y, C.z), 12);
+    let mut source = crate::living::damage::DamageSource::of("minecraft:player_attack");
+    source.causing = Some(EntityRef::Player(900));
+    assert!(crate::entity::static_entity::hurt(
+        &mut world, first, &source
+    ));
+    assert!(world.context_ref().entities.get(first).is_none());
+    assert!(world.context_ref().entities.get(second).is_none());
+    let ids: Vec<i32> = world
+        .context_ref()
+        .end_fight_events
+        .iter()
+        .filter_map(|event| match event {
+            crate::world::EndFightEvent::CrystalDestroyed { id, .. } => Some(*id),
+            crate::world::EndFightEvent::DragonKilled { .. } => None,
+        })
+        .collect();
+    assert_eq!(ids, vec![second, first]);
 }
