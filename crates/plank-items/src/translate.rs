@@ -188,10 +188,21 @@ pub fn delimited_stack(bytes: &[u8], from: GameVersion, to: GameVersion) -> Resu
 
 #[cfg(test)]
 mod tests {
+    use std::collections::BTreeMap;
     use std::sync::Arc;
 
     use super::*;
-    use crate::registry::{Holder, Ref, SoundEvents};
+    use crate::components::container::ContainerContents;
+    use crate::components::deep::BannerLayer;
+    use crate::components::potion::{EffectDetails, MobEffectInstance, PotionContents};
+    use crate::components::records::Enchantments;
+    use crate::components::scalar::DyeColor;
+    use crate::ops::Ops;
+    use crate::registry::{
+        BannerPatterns, Enchantments as EnchantmentRegistry, Holder, Instruments, MobEffects, Ref,
+        SoundEvents,
+    };
+    use crate::stack::{ItemStack, ItemStackTemplate};
 
     /// The first translated `(26.3, 26.4)` id pair of `registry`, shifted or not.
     fn pair(registry: &str) -> (u32, u32) {
@@ -433,5 +444,389 @@ mod tests {
             IdTranslation::new(GameVersion::V26_4, GameVersion::V26_3),
         );
         assert_eq!(ComponentType::read(&mut r).unwrap(), ty);
+    }
+
+    /// Writes a canonical stack as a 26.3 delimited stack (the creative form), every id
+    /// translated.
+    fn delimited_26_3(item: ItemId, patch: &ComponentPatch) -> Vec<u8> {
+        let added: Vec<_> = patch.added().collect();
+        let removed: Vec<_> = patch.removed().collect();
+        let mut bytes = Vec::new();
+        let mut w = Writer::with_translation(
+            &mut bytes,
+            IdTranslation::new(GameVersion::V26_4, GameVersion::V26_3),
+        );
+        w.var_int(1);
+        item.write(&mut w).unwrap();
+        w.length(added.len()).unwrap();
+        w.length(removed.len()).unwrap();
+        for (ty, value) in added {
+            ty.write(&mut w).unwrap();
+            let mut encoded = Vec::new();
+            {
+                let mut nested = Writer::with_translation(
+                    &mut encoded,
+                    IdTranslation::new(GameVersion::V26_4, GameVersion::V26_3),
+                );
+                value.write_wire(ty, &mut nested).unwrap();
+            }
+            w.length(encoded.len()).unwrap();
+            w.bytes(&encoded);
+        }
+        for ty in removed {
+            ty.write(&mut w).unwrap();
+        }
+        bytes
+    }
+
+    /// A 26.3 delimited stack written from raw 26.3 ids (for entries only 26.3 has, which no
+    /// canonical value maps to).
+    fn delimited_raw_26_3(item: u32, added: &[(u32, &[u8])]) -> Vec<u8> {
+        let mut bytes = Vec::new();
+        let mut w = Writer::new(&mut bytes);
+        w.var_int(1);
+        w.var_int(i32::try_from(item).unwrap());
+        w.length(added.len()).unwrap();
+        w.length(0).unwrap();
+        for (ty, value) in added {
+            w.var_int(i32::try_from(*ty).unwrap());
+            w.length(value.len()).unwrap();
+            w.bytes(value);
+        }
+        bytes
+    }
+
+    /// Reads a canonical delimited stack.
+    fn read_delimited(bytes: &[u8]) -> (ItemId, ComponentPatch) {
+        let mut r = Reader::new(bytes);
+        assert_eq!(r.var_int().unwrap(), 1);
+        let item = ItemId::read_wire(&mut r).unwrap();
+        let added = r.length().unwrap();
+        let removed = r.length().unwrap();
+        let mut patch = ComponentPatch::new();
+        for _ in 0..added {
+            let ty = ComponentType::read(&mut r).unwrap();
+            let len = r.length().unwrap();
+            let raw = r.bytes(len).unwrap();
+            let mut nested = Reader::new(raw);
+            let value = nested.nested(|r| ComponentValue::read_wire(ty, r)).unwrap();
+            assert!(nested.is_empty());
+            patch.set(ty, value);
+        }
+        for _ in 0..removed {
+            patch.remove(ComponentType::read(&mut r).unwrap());
+        }
+        assert!(r.is_empty());
+        (item, patch)
+    }
+
+    fn template(item: &str, patch: ComponentPatch) -> ItemStackTemplate {
+        ItemStackTemplate {
+            item: ItemId::from_name(item).unwrap(),
+            count: 1,
+            patch,
+        }
+    }
+
+    fn container(items: Vec<Option<ItemStackTemplate>>) -> ComponentValue {
+        ComponentValue::Container(Arc::new(ContainerContents { items }))
+    }
+
+    /// The canonical names of the first `n` items whose 26.3 id differs from the canonical one.
+    fn shifted_items(n: usize) -> Vec<&'static str> {
+        let table = plank_data::translation::registry("minecraft:item").unwrap();
+        let mut names = Vec::new();
+        for (old, new) in table.from_26_3.iter().enumerate() {
+            let Some(new) = new else { continue };
+            if usize::try_from(*new).unwrap() == old {
+                continue;
+            }
+            names.push(crate::registry::entry_of("minecraft:item", *new).unwrap());
+            if names.len() == n {
+                break;
+            }
+        }
+        assert_eq!(names.len(), n);
+        names
+    }
+
+    #[test]
+    fn nested_container_components_round_trip() {
+        let items = shifted_items(3);
+        let (_, enchantment) = pair("minecraft:enchantment");
+        let mut sword_patch = ComponentPatch::new();
+        sword_patch.set(
+            ComponentType::ENCHANTMENTS,
+            ComponentValue::Enchantments(Arc::new(Enchantments {
+                levels: BTreeMap::from([(
+                    Ref::<EnchantmentRegistry>::from_id(enchantment).unwrap(),
+                    3,
+                )]),
+            })),
+        );
+        let sword = template(items[0], sword_patch);
+
+        let mut bundle_patch = ComponentPatch::new();
+        bundle_patch.set(
+            ComponentType::BUNDLE_CONTENTS,
+            ComponentValue::BundleContents(Arc::new(vec![sword])),
+        );
+        let bundle = template(items[1], bundle_patch);
+
+        let mut shulker_patch = ComponentPatch::new();
+        shulker_patch.set(ComponentType::CONTAINER, container(vec![Some(bundle)]));
+        let shulker = ItemStack::new(ItemId::from_name(items[2]).unwrap(), 1, shulker_patch);
+
+        let bytes = delimited_26_3(shulker.item(), shulker.patch());
+        let translated = delimited_stack(&bytes, GameVersion::V26_3, GameVersion::V26_4).unwrap();
+        assert_ne!(translated, bytes);
+
+        // Item, component type and enchantment id are canonical at all three depths.
+        let (item, patch) = read_delimited(&translated);
+        assert_eq!(item, shulker.item());
+        let Some(Some(ComponentValue::Container(contents))) = patch.entry(ComponentType::CONTAINER)
+        else {
+            panic!("the container was lost");
+        };
+        let Some(bundle_stack) = contents.items[0].as_ref() else {
+            panic!("the bundle slot is empty");
+        };
+        assert_eq!(bundle_stack.item, ItemId::from_name(items[1]).unwrap());
+        let Some(Some(ComponentValue::BundleContents(bundled))) =
+            bundle_stack.patch.entry(ComponentType::BUNDLE_CONTENTS)
+        else {
+            panic!("the bundle contents were lost");
+        };
+        let sword_stack = &bundled[0];
+        assert_eq!(sword_stack.item, ItemId::from_name(items[0]).unwrap());
+        let Some(Some(ComponentValue::Enchantments(levels))) =
+            sword_stack.patch.entry(ComponentType::ENCHANTMENTS)
+        else {
+            panic!("the enchantments were lost");
+        };
+        assert_eq!(levels.levels.keys().next().unwrap().id(), enchantment);
+
+        let back = delimited_stack(&translated, GameVersion::V26_4, GameVersion::V26_3).unwrap();
+        assert_eq!(back, bytes);
+
+        // The client's hash of this stack matches: the value hash is over the persistent
+        // form (names), which is the same in both versions for every shared entry.
+        let mut cache = crate::hash::HashCache::new();
+        assert!(crate::hash::matches_hashed(
+            &shulker,
+            &crate::hash::hash_stack(&shulker).unwrap(),
+            &mut cache
+        ));
+    }
+
+    #[test]
+    fn holder_components_inside_a_container_round_trip() {
+        let (_, song) = pair("minecraft:jukebox_song");
+        let mut jukebox_patch = ComponentPatch::new();
+        jukebox_patch.set(ComponentType::JUKEBOX_PLAYABLE, ComponentValue::Ref(song));
+
+        let (_, instrument) = pair("minecraft:instrument");
+        let mut instrument_patch = ComponentPatch::new();
+        instrument_patch.set(
+            ComponentType::INSTRUMENT,
+            ComponentValue::Instrument(Arc::new(Holder::Reference(
+                Ref::<Instruments>::from_id(instrument).unwrap(),
+            ))),
+        );
+
+        let (_, effect) = pair("minecraft:mob_effect");
+        let mut potion_patch = ComponentPatch::new();
+        potion_patch.set(
+            ComponentType::POTION_CONTENTS,
+            ComponentValue::PotionContents(Arc::new(PotionContents {
+                custom_effects: vec![MobEffectInstance {
+                    effect: Ref::<MobEffects>::from_id(effect).unwrap(),
+                    details: EffectDetails {
+                        amplifier: 1,
+                        duration: 200,
+                        ..EffectDetails::default()
+                    },
+                }],
+                ..PotionContents::default()
+            })),
+        );
+
+        let (_, pattern) = pair("minecraft:banner_pattern");
+        let mut shield_patch = ComponentPatch::new();
+        shield_patch.set(
+            ComponentType::BANNER_PATTERNS,
+            ComponentValue::BannerPatterns(Arc::new(vec![BannerLayer {
+                pattern: Holder::Reference(Ref::<BannerPatterns>::from_id(pattern).unwrap()),
+                color: DyeColor::Red,
+            }])),
+        );
+
+        let mut shulker_patch = ComponentPatch::new();
+        shulker_patch.set(
+            ComponentType::CONTAINER,
+            container(vec![
+                Some(template("minecraft:jukebox", jukebox_patch)),
+                Some(template("minecraft:goat_horn", instrument_patch)),
+                Some(template("minecraft:potion", potion_patch)),
+                Some(template("minecraft:shield", shield_patch)),
+            ]),
+        );
+        let shulker = ItemStack::new(
+            ItemId::from_name("minecraft:shulker_box").unwrap(),
+            1,
+            shulker_patch,
+        );
+
+        let bytes = delimited_26_3(shulker.item(), shulker.patch());
+        let translated = delimited_stack(&bytes, GameVersion::V26_3, GameVersion::V26_4).unwrap();
+        assert_ne!(translated, bytes);
+
+        let (_, patch) = read_delimited(&translated);
+        let Some(Some(ComponentValue::Container(contents))) = patch.entry(ComponentType::CONTAINER)
+        else {
+            panic!("the container was lost");
+        };
+        let stacks: Vec<&ItemStackTemplate> = contents.items.iter().flatten().collect();
+        assert_eq!(stacks.len(), 4);
+        assert!(matches!(
+            stacks[0].patch.entry(ComponentType::JUKEBOX_PLAYABLE),
+            Some(Some(ComponentValue::Ref(id))) if *id == song
+        ));
+        let Some(Some(ComponentValue::Instrument(instrument_holder))) =
+            stacks[1].patch.entry(ComponentType::INSTRUMENT)
+        else {
+            panic!("the instrument was lost");
+        };
+        assert_eq!(
+            **instrument_holder,
+            Holder::Reference(Ref::<Instruments>::from_id(instrument).unwrap())
+        );
+        let Some(Some(ComponentValue::PotionContents(potion))) =
+            stacks[2].patch.entry(ComponentType::POTION_CONTENTS)
+        else {
+            panic!("the potion was lost");
+        };
+        assert_eq!(potion.custom_effects[0].effect.id(), effect);
+        let Some(Some(ComponentValue::BannerPatterns(layers))) =
+            stacks[3].patch.entry(ComponentType::BANNER_PATTERNS)
+        else {
+            panic!("the banner patterns were lost");
+        };
+        assert_eq!(
+            layers[0].pattern,
+            Holder::Reference(Ref::<BannerPatterns>::from_id(pattern).unwrap())
+        );
+
+        let back = delimited_stack(&translated, GameVersion::V26_4, GameVersion::V26_3).unwrap();
+        assert_eq!(back, bytes);
+
+        let mut cache = crate::hash::HashCache::new();
+        assert!(crate::hash::matches_hashed(
+            &shulker,
+            &crate::hash::hash_stack(&shulker).unwrap(),
+            &mut cache
+        ));
+    }
+
+    /// The 26.3 id of `minecraft:intentionally_empty` and of a component in 26.3 space.
+    fn silence_26_3() -> (u32, u32) {
+        let sounds =
+            plank_data::registry::static_registry_for(GameVersion::V26_3, "minecraft:sound_event")
+                .unwrap();
+        let types = plank_data::registry::static_registry_for(
+            GameVersion::V26_3,
+            "minecraft:data_component_type",
+        )
+        .unwrap();
+        (
+            sounds.id_of("minecraft:intentionally_empty").unwrap(),
+            types.id_of("minecraft:break_sound").unwrap(),
+        )
+    }
+
+    #[test]
+    fn a_26_3_only_sound_round_trips_as_a_direct_holder() {
+        let item = ItemId::from_name("minecraft:shulker_box").unwrap();
+        let item_26_3 =
+            plank_data::registry::static_registry_for(GameVersion::V26_3, "minecraft:item")
+                .unwrap()
+                .id_of(item.name())
+                .unwrap();
+        let (silence, break_sound) = silence_26_3();
+        let mut value = Vec::new();
+        Writer::new(&mut value).var_int(i32::try_from(silence).unwrap() + 1);
+        let bytes = delimited_raw_26_3(item_26_3, &[(break_sound, &value)]);
+
+        let translated = delimited_stack(&bytes, GameVersion::V26_3, GameVersion::V26_4).unwrap();
+        let (item, patch) = read_delimited(&translated);
+        let holder = {
+            let Some(Some(ComponentValue::Sound(holder))) = patch.entry(ComponentType::BREAK_SOUND)
+            else {
+                panic!("the sound was lost");
+            };
+            holder.clone()
+        };
+        let Holder::Direct(direct) = &*holder else {
+            panic!("the silence is not a direct holder");
+        };
+        assert_eq!(
+            direct.sound_id.as_str(),
+            plank_data::translation::SILENT_SOUND
+        );
+        assert_eq!(direct.range, None);
+
+        // 26.4 keeps it direct; back in 26.3 it is the registry id again.
+        let back = delimited_stack(&translated, GameVersion::V26_4, GameVersion::V26_3).unwrap();
+        assert_eq!(back, bytes);
+
+        // The 26.3 client holds the registry reference, whose persistent form is the name
+        // string, so its hash differs from the direct form's map hash; the match accepts both.
+        let canonical = ItemStack::new(item, 1, patch);
+        let canonical_hash =
+            crate::hash::component_hash(ComponentType::BREAK_SOUND, &ComponentValue::Sound(holder))
+                .unwrap();
+        let client_hash = crate::hash::HashOps
+            .create_string(plank_data::translation::SILENT_SOUND)
+            .cast_signed();
+        assert_ne!(canonical_hash, client_hash);
+        let mut client = crate::hash::hash_stack(&canonical).unwrap();
+        client.added = std::borrow::Cow::Owned(
+            client
+                .added
+                .iter()
+                .map(|&(ty, hash)| {
+                    if ty == i32::from(ComponentType::BREAK_SOUND.raw()) {
+                        (ty, client_hash)
+                    } else {
+                        (ty, hash)
+                    }
+                })
+                .collect(),
+        );
+        let mut cache = crate::hash::HashCache::new();
+        assert!(crate::hash::matches_hashed(&canonical, &client, &mut cache));
+    }
+
+    #[test]
+    fn a_wrong_component_length_prefix_is_an_error() {
+        let (_, break_sound) = silence_26_3();
+        let item_26_3 = 1;
+        let value = [1u8];
+        for (length, trailing) in [(0usize, &[][..]), (2, &[0xFF][..])] {
+            let mut bytes = Vec::new();
+            let mut w = Writer::new(&mut bytes);
+            w.var_int(1);
+            w.var_int(item_26_3);
+            w.length(1).unwrap();
+            w.length(0).unwrap();
+            w.var_int(i32::try_from(break_sound).unwrap());
+            w.length(length).unwrap();
+            w.bytes(&value);
+            w.bytes(trailing);
+            assert!(
+                delimited_stack(&bytes, GameVersion::V26_3, GameVersion::V26_4).is_err(),
+                "length {length} was accepted"
+            );
+        }
     }
 }

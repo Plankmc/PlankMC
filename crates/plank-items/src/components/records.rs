@@ -16,8 +16,8 @@ use crate::components::text::Text;
 use crate::ops::Ops;
 use crate::record;
 use crate::registry::{
-    DamageTypes, Enchantments as EnchantmentRegistry, EntityTypes, Holder, HolderSet, Items, Ref,
-    SoundEvents,
+    DamageTypes, Enchantments as EnchantmentRegistry, EntityTypes, Holder, HolderSet, Items,
+    LegacyDirect, Ref, SoundEvents,
 };
 use crate::stack::ItemStackTemplate;
 use crate::wire::{Bool, Float, List, Opt, Reader, Same, Str, VarInt, Wire, Writer};
@@ -623,6 +623,23 @@ impl Codec for SoundEventDirect {
 }
 wire_record!(SoundEventDirect { sound_id: Str, range: Opt<Float> });
 
+impl LegacyDirect for SoundEventDirect {
+    fn from_legacy(entry: &str) -> Option<Self> {
+        if entry != plank_data::translation::SILENT_SOUND {
+            return None;
+        }
+        Identifier::parse(entry).ok().map(|sound_id| Self {
+            sound_id,
+            range: None,
+        })
+    }
+
+    fn legacy_entry(&self) -> Option<&'static str> {
+        (self.sound_id.as_str() == plank_data::translation::SILENT_SOUND && self.range.is_none())
+            .then_some(plank_data::translation::SILENT_SOUND)
+    }
+}
+
 /// A sound event holder (`break_sound`, instrument sounds).
 pub type SoundHolder = Holder<SoundEvents, SoundEventDirect>;
 
@@ -656,6 +673,8 @@ wire_record!(InstrumentDirect {
     description: Same,
 });
 
+impl LegacyDirect for InstrumentDirect {}
+
 record! {
     /// An inline trim material (vanilla `TrimMaterial` direct form).
     pub struct TrimMaterialDirect {
@@ -669,6 +688,8 @@ wire_record!(TrimMaterialDirect {
     palette_id: Str,
     description: Same
 });
+
+impl LegacyDirect for TrimMaterialDirect {}
 
 // =============================================================================================
 // Signs, pots, sulfur cubes

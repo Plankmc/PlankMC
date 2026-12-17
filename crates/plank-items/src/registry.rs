@@ -313,6 +313,28 @@ impl<R: RegistryKind> Wire for Ref<R> {
 // Holders that may be inline
 // =============================================================================================
 
+/// A holder that may be inline, whose direct form can stand for an entry only the other
+/// version has (see [`Holder`]'s stream codec).
+///
+/// The only such entry today is 26.3's `minecraft:intentionally_empty` sound event, which 26.4
+/// dropped: a 26.3 session writes it as a registry id, while the canonical engine represents
+/// it as the direct sound event [`SoundEventDirect`](crate::components::records::SoundEventDirect).
+/// Every other direct form keeps the default (no legacy entry).
+pub trait LegacyDirect: Sized {
+    /// The direct value standing for `entry` of the holder's registry, if this direct form is
+    /// how the other version represents it.
+    fn from_legacy(_entry: &str) -> Option<Self> {
+        None
+    }
+
+    /// The registry entry this direct value stands for, if any.
+    fn legacy_entry(&self) -> Option<&'static str> {
+        None
+    }
+}
+
+impl LegacyDirect for NoDirect {}
+
 /// A holder that is either a registry reference or an inline value (vanilla
 /// `RegistryFileCodec` persistent form: an identifier string or the direct value; `holder`
 /// stream form: `VarInt id + 1`, or `0` followed by the direct value).
@@ -341,7 +363,7 @@ impl<R: RegistryKind, D: Codec> Codec for Holder<R, D> {
     }
 }
 
-impl<R: RegistryKind, D: Wire> Wire for Holder<R, D> {
+impl<R: RegistryKind, D: Wire + LegacyDirect> Wire for Holder<R, D> {
     fn write(&self, w: &mut Writer<'_>) -> Result<()> {
         match self {
             Self::Reference(r) => {
@@ -352,6 +374,18 @@ impl<R: RegistryKind, D: Wire> Wire for Holder<R, D> {
                 w.var_int(id.cast_signed() + 1);
             }
             Self::Direct(d) => {
+                // A direct form standing for an entry only the target version has is written
+                // as that entry's id, so the client gets the bytes it knows. To 26.4 the
+                // silence stays direct: 26.4 has no entry for it.
+                if let Some(translation) = w.translation()
+                    && let Some(entry) = d.legacy_entry()
+                    && let Some(id) =
+                        plank_data::translation::entry_id(R::NAME, translation.to(), entry)
+                    && let Ok(id) = u32::try_from(id)
+                {
+                    w.var_int(id.cast_signed() + 1);
+                    return Ok(());
+                }
                 w.var_int(0);
                 d.write(w)?;
             }
@@ -367,13 +401,31 @@ impl<R: RegistryKind, D: Wire> Wire for Holder<R, D> {
         let id = u32::try_from(id - 1)
             .map_err(|_| Error::invalid(format!("negative id of {}", R::NAME)))?;
         let id = match r.translation() {
-            Some(translation) => translation.map(R::NAME, id)?,
+            Some(translation) => match translation.map(R::NAME, id) {
+                Ok(mapped) => mapped,
+                Err(error) => {
+                    // An entry only the source version has: a direct form may stand for it.
+                    return legacy_direct::<R, D>(translation, id)
+                        .map(|direct| Self::Direct(Box::new(direct)))
+                        .ok_or(error);
+                }
+            },
             None => id,
         };
         Ref::from_id(id)
             .map(Self::Reference)
             .ok_or_else(|| Error::invalid(format!("unknown id {id} of {}", R::NAME)))
     }
+}
+
+/// The direct form of the source version's entry `id`, if it has one.
+fn legacy_direct<R: RegistryKind, D: LegacyDirect>(
+    translation: IdTranslation,
+    id: u32,
+) -> Option<D> {
+    let id = i32::try_from(id).ok()?;
+    let entry = plank_data::translation::entry_name(R::NAME, translation.from(), id)?;
+    D::from_legacy(entry)
 }
 
 /// A registry whose stream codec allows inline values but whose persistent codec does not

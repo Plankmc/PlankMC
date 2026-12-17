@@ -24,6 +24,7 @@ use std::borrow::Cow;
 
 use crate::components::{ComponentType, ComponentValue};
 use crate::ops::{Number, Ops, View};
+use crate::registry::{Holder, LegacyDirect};
 use crate::stack::ItemStack;
 
 // =============================================================================================
@@ -276,11 +277,32 @@ pub fn component_hash(ty: ComponentType, value: &ComponentValue) -> Option<i32> 
     value.encode(ty, &HashOps).ok().map(u32::cast_signed)
 }
 
+/// Every hash an equal component value may report from a client: the canonical form's first,
+/// then the forms a client of another version holds it in.
+///
+/// A hash is calculated over the value's *persistent* codec, so registry references hash as
+/// their name string, not their id. Values shared by both versions therefore hash the same;
+/// the one exception is the canonical direct silence, which a 26.3 client still knows as the
+/// `minecraft:intentionally_empty` registry entry and hashes as that identifier.
+pub fn component_hashes(ty: ComponentType, value: &ComponentValue) -> Vec<i32> {
+    let mut hashes = Vec::new();
+    if let Some(hash) = component_hash(ty, value) {
+        hashes.push(hash);
+    }
+    if let ComponentValue::Sound(holder) = value
+        && let Holder::Direct(direct) = &**holder
+        && let Some(entry) = direct.legacy_entry()
+    {
+        hashes.push(HashOps.create_string(entry).cast_signed());
+    }
+    hashes
+}
+
 /// A small per-holder cache of component hashes, like vanilla's per-player 256-entry cache.
 /// Keys compare by value, so equal components share an entry.
 #[derive(Debug, Default)]
 pub struct HashCache {
-    entries: Vec<(ComponentType, ComponentValue, Option<i32>)>,
+    entries: Vec<(ComponentType, ComponentValue, Vec<i32>)>,
 }
 
 impl HashCache {
@@ -292,17 +314,21 @@ impl HashCache {
         Self::default()
     }
 
-    /// The hash of `value` (see [`component_hash`]), cached.
-    pub fn hash(&mut self, ty: ComponentType, value: &ComponentValue) -> Option<i32> {
-        if let Some((_, _, hash)) = self.entries.iter().find(|(t, v, _)| *t == ty && v == value) {
-            return *hash;
+    /// The hashes of `value` (see [`component_hashes`]), cached: the canonical form's first.
+    pub fn hashes(&mut self, ty: ComponentType, value: &ComponentValue) -> &[i32] {
+        if let Some(index) = self
+            .entries
+            .iter()
+            .position(|(t, v, _)| *t == ty && v == value)
+        {
+            return &self.entries[index].2;
         }
-        let hash = component_hash(ty, value);
+        let hashes = component_hashes(ty, value);
         if self.entries.len() == Self::CAPACITY {
             self.entries.remove(0);
         }
-        self.entries.push((ty, value.clone(), hash));
-        hash
+        self.entries.push((ty, value.clone(), hashes));
+        &self.entries[self.entries.len() - 1].2
     }
 }
 
@@ -348,13 +374,14 @@ pub fn matches_hashed(
         return false;
     }
     added.into_iter().all(|(ty, value)| {
-        let Some(hash) = cache.hash(ty, value) else {
+        let hashes = cache.hashes(ty, value);
+        if hashes.is_empty() {
             return false;
-        };
+        }
         hashed
             .added
             .iter()
-            .any(|&(id, h)| id == i32::from(ty.raw()) && h == hash)
+            .any(|&(id, h)| id == i32::from(ty.raw()) && hashes.contains(&h))
     })
 }
 

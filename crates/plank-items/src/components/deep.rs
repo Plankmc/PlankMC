@@ -11,7 +11,8 @@ use crate::components::scalar::DyeColor;
 use crate::components::text::Text;
 use crate::record;
 use crate::registry::{
-    BannerPatterns, DamageTypes, Holder, HolderSet, Ref, SoundEvents, TrimMaterials, TrimPatterns,
+    BannerPatterns, DamageTypes, Holder, HolderSet, LegacyDirect, Ref, SoundEvents, TrimMaterials,
+    TrimPatterns,
 };
 use crate::wire::{Bool, Float, List, Opt, Same, Str, VarInt};
 use crate::wire_record;
@@ -326,6 +327,8 @@ wire_record!(TrimPatternDirect {
     decal: Bool,
 });
 
+impl LegacyDirect for TrimPatternDirect {}
+
 record! {
     /// `trim`: an armor trim.
     pub struct ArmorTrim {
@@ -357,6 +360,8 @@ wire_record!(BannerPatternDirect {
     asset_id: Str,
     translation_key: Str,
 });
+
+impl LegacyDirect for BannerPatternDirect {}
 
 record! {
     /// One layer of `banner_patterns`.
