@@ -36,6 +36,8 @@ use plank_testkit::rcon::RconTarget;
 use plank_testkit::world_scan::{self, SettleOptions};
 use plank_types::{ChunkPos, offline_uuid};
 
+use crate::local_services::with_local_services;
+
 const OVERWORLD: &str = "dimensions/minecraft/overworld";
 const WAIT: Duration = Duration::from_secs(180);
 /// Paths a Plank run must leave alone. Since M12 the nether's and the end's `data/paper/`
@@ -572,7 +574,8 @@ fn terrain_world_parity() {
     .unwrap();
     println!("A2: {report:?}");
     assert!(report.rewritten > 0);
-    let mut t3 = ThrowawayPaper::start(rewritten.path(), &PaperProps::normal(6)).unwrap();
+    let (props, _services) = with_local_services(PaperProps::normal(6));
+    let mut t3 = ThrowawayPaper::start(rewritten.path(), &props).unwrap();
     t3.freeze().unwrap();
     let rewritten_trace = runtime().block_on(capture(t3.addr(), "DiffAnvil", 150));
     let log = t3.log().unwrap();

@@ -59,6 +59,7 @@ mod differential_villages;
 mod differential_weather;
 mod differential_workstations;
 mod differential_worlds;
+mod local_services;
 mod paper_smoke;
 
 // One-off staging and research runs: `#[ignore]`, outside the `docker` profile's default set.
