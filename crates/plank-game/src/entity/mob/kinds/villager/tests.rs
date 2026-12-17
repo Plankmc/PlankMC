@@ -776,6 +776,29 @@ fn a_dying_villager_asks_for_its_places_of_another_level() {
     assert_eq!(asked, wanted);
 }
 
+/// A hit by a player is gossip of the villager that was hit: it goes through the damage
+/// pipeline, which runs without the player port.
+#[test]
+fn a_villager_hit_by_a_player_gossips_about_it() {
+    use crate::entity::EntityRef;
+    use crate::village::gossip::GossipType;
+
+    let mut world = MemoryWorld::new();
+    let mut player = crate::world::PlayerFacts::standing(9000, Vec3::new(1.5, 64.0, 2.5));
+    player.uuid = 0xabc;
+    world.set_players(vec![player]);
+    let id = world.add_mob("minecraft:villager", Vec3::new(0.5, 64.0, 0.5));
+    let source = crate::living::damage::DamageSource {
+        causing: Some(EntityRef::Player(9000)),
+        direct: Some(EntityRef::Player(9000)),
+        ..crate::living::damage::DamageSource::of("minecraft:player_attack")
+    };
+    let outcome = crate::entity::mob::living::hurt_stored(&mut world, id, &source, 1.0);
+    assert!(outcome.hurt);
+    let gossips = &state_of(&world, id).gossips;
+    assert_eq!(gossips.value(0xabc, GossipType::MinorNegative), Some(25));
+}
+
 /// A villager dies by `causing` next to another one in plain sight and one behind a wall;
 /// what each of them then says about `murderer`.
 fn gossip_after_a_murder(

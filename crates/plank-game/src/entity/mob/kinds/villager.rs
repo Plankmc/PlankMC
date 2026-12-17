@@ -897,10 +897,7 @@ pub fn on_hurt(cx: &mut MobCtx<'_>, source: &DamageSource, outcome: &HurtOutcome
         return;
     }
     if let Some(by) = source.causing
-        && let Some(uuid) = match by {
-            EntityRef::Player(player) => player_uuid(cx, player),
-            EntityRef::Stored(_) => entity_uuid(cx.world.as_dyn(), by),
-        }
+        && let Some(uuid) = entity_uuid(cx.world.as_dyn(), by)
         && let Some(state) = state_mut(cx.mob_mut())
     {
         state
@@ -912,7 +909,8 @@ pub fn on_hurt(cx: &mut MobCtx<'_>, source: &DamageSource, outcome: &HurtOutcome
     }
 }
 
-/// The UUID of a stored entity or player (the reputation events' source), from the level.
+/// The UUID of a stored entity or player (the reputation events' source). The level answers,
+/// not the player port: a hurt runs without the port.
 fn entity_uuid(world: &dyn BlockWorld, entity: EntityRef) -> Option<u128> {
     match entity {
         EntityRef::Player(id) => world
