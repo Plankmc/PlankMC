@@ -2208,3 +2208,97 @@ fn a_retrogen_neighbour_that_unloads_during_the_step_still_answers_its_noise() {
         "B still read A's noise"
     );
 }
+
+/// R3: a neighbour whose load is in flight and is then doomed still wakes the chunk waiting
+/// for it; the waiting chunk asks again and becomes ready.
+#[test]
+fn a_doomed_neighbour_load_wakes_the_retrogen_waiting_for_it() {
+    plank_data::game_data::install(plank_data::GameVersion::V26_4);
+    let (entered_tx, _entered_rx) = flume::unbounded();
+    let (_release_tx, release_rx) = flume::unbounded();
+    let generator = GatedStep {
+        entered: entered_tx,
+        release: release_rx,
+        armed: std::sync::atomic::AtomicBool::new(false),
+        west: false,
+        step_threads: std::sync::Mutex::new(Vec::new()),
+    };
+    let mut h = Harness::new(
+        0,
+        StorageTuning {
+            chunk_unload_delay_ticks: 1,
+            ..unthrottled()
+        },
+    );
+    let a = ChunkPos::new(0, 0);
+    let b = ChunkPos::new(1, 0);
+    let savanna = biome_id("minecraft:savanna");
+    for (pos, noise) in [(a, "minecraft:plains"), (b, "minecraft:savanna")] {
+        h.storage.script_chunk(
+            key(pos),
+            ChunkLoadResult::Loaded(Box::new(retrogen_chunk(
+                pos,
+                "minecraft:noise_biomes",
+                noise,
+                "minecraft:badlands",
+            ))),
+        );
+    }
+    h.chunks.add_player(1, a, h.now);
+    tick_with(&mut h, &generator);
+    h.storage.complete_all();
+    let mut b_load = None;
+    for completion in h.sink.drain() {
+        if matches!(&completion, IoCompletion::ChunkLoaded { key: k, .. } if k.pos == b) {
+            b_load = Some(completion);
+        } else {
+            h.deliver_one(completion);
+        }
+    }
+    let b_load = b_load.expect("B's load completed");
+    // A asks for B, which is still loading.
+    tick_with(&mut h, &generator);
+    assert!(matches!(
+        h.chunks.state(a),
+        Some(HolderState::Generating {
+            retrogen: Some(_),
+            ..
+        })
+    ));
+    // Unload B while its load is in flight, then let the doomed load complete.
+    h.chunks.move_player(1, ChunkPos::new(-2, 0), h.now);
+    for _ in 0..40 {
+        tick_with(&mut h, &generator);
+        h.complete_all();
+        if matches!(
+            h.chunks.state(b),
+            Some(HolderState::Loading { doomed: true })
+        ) {
+            break;
+        }
+    }
+    assert!(matches!(
+        h.chunks.state(b),
+        Some(HolderState::Loading { doomed: true })
+    ));
+    h.deliver_one(b_load);
+    assert!(h.chunks.state(b).is_none(), "the doomed holder left");
+    for _ in 0..200 {
+        tick_with(&mut h, &generator);
+        h.complete_all();
+        if h.chunks.is_ready(a) {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(1));
+    }
+    assert!(
+        h.chunks.is_ready(a),
+        "A was woken by the doomed completion: {:?}",
+        h.chunks.state(a)
+    );
+    assert_eq!(
+        block_biomes(h.chunks.get(a).unwrap()),
+        vec![vec![savanna; 4096]; overworld().section_count()],
+        "A's step read B's stored noise"
+    );
+}

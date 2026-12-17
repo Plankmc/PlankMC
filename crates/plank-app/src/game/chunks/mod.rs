@@ -497,6 +497,8 @@ impl ChunkManager {
         if doomed {
             self.poi.release_stored(key, poi);
             self.holders.remove(&pos);
+            // A retrogen chunk waiting for this position asks again from the file.
+            self.wake_retrogen(pos);
             return;
         }
         // M12 Q2: a probe nobody else wants is read and dropped; nothing is generated.
