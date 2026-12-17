@@ -63,14 +63,22 @@ fn recipe_argument(context: &Context) -> Result<RecipeIdx, CommandSyntaxError> {
 }
 
 fn branch(registry: &mut CommandRegistry, action: Action) -> Builder {
-    let one = argument("recipe", ResourceKeyArgument::new(recipe_id())).runs(
-        registry,
-        move |context, exec| {
+    let one = argument("recipe", ResourceKeyArgument::new(recipe_id()))
+        // `SUGGEST_LEARNABLE_RECIPE` (`SuggestionProviders.serverOnly`, announced as
+        // `ask_server`): every recipe that is not special.
+        .suggests(|_, mut builder| {
+            for recipe in manager().learnable() {
+                if let Some(entry) = manager().get(*recipe) {
+                    builder.suggest(entry.id.clone());
+                }
+            }
+            Ok(builder.build())
+        })
+        .runs(registry, move |context, exec| {
             let targets = players(context, exec, "targets")?;
             let recipe = recipe_argument(context)?;
             run(exec, &targets, &[recipe], action)
-        },
-    );
+        });
     let all = literal("*").runs(registry, move |context, exec| {
         let targets = players(context, exec, "targets")?;
         run(exec, &targets, manager().learnable(), action)

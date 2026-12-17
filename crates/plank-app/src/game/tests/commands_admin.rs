@@ -358,6 +358,9 @@ fn levels_order_parsers_and_suggestion_providers() {
     assert_eq!(suggestions(&["transfer", "hostname", "port"]).1, port);
     // `kick` and `transfer` take several players.
     assert_eq!(suggestions(&["kick", "targets"]).1, vec![0x02]);
+    // `/recipe`'s recipe argument is server-suggested (`SUGGEST_LEARNABLE_RECIPE`).
+    assert_eq!(suggestions(&["recipe", "give", "targets", "recipe"]).0, ask);
+    assert_eq!(suggestions(&["recipe", "take", "targets", "recipe"]).0, ask);
 }
 
 #[test]
