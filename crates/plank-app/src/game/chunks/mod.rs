@@ -497,8 +497,11 @@ impl ChunkManager {
         if doomed {
             self.poi.release_stored(key, poi);
             self.holders.remove(&pos);
+            self.retrogen_noise.remove(&pos);
+            self.retrogen_resolved.remove(&pos);
             // A retrogen chunk waiting for this position asks again from the file.
             self.wake_retrogen(pos);
+            self.prune_retrogen();
             return;
         }
         // M12 Q2: a probe nobody else wants is read and dropped; nothing is generated.
@@ -528,18 +531,23 @@ impl ChunkManager {
                             );
                         }
                         None => {
-                            self.retrogen_resolved.insert(pos);
+                            if self.retrogen_waiting.contains_key(&pos) {
+                                self.retrogen_resolved.insert(pos);
+                            }
                         }
                     }
                 }
                 _ => {
                     self.portals.mark_scanned(pos);
-                    self.retrogen_resolved.insert(pos);
+                    if self.retrogen_waiting.contains_key(&pos) {
+                        self.retrogen_resolved.insert(pos);
+                    }
                 }
             }
             self.poi.release_stored(key, poi);
             self.holders.remove(&pos);
             self.wake_retrogen(pos);
+            self.prune_retrogen();
             return;
         }
         self.poi.on_poi_loaded(key, poi);
@@ -561,6 +569,7 @@ impl ChunkManager {
                     // A stored 26.4 chunk that only owes the biomes step: its content waits
                     // in `Generating` until the step runs from its stored noise biomes. The
                     // noise stays for the neighbours' steps, in any load order.
+                    self.retrogen_resolved.remove(&pos);
                     let noise_biomes = std::sync::Arc::new(noise_biomes);
                     self.retrogen_noise.insert(
                         pos,
@@ -583,6 +592,7 @@ impl ChunkManager {
                 Some(retrogen::Stored::Stepped(noise_biomes)) => {
                     // The step ran before; the noise still answers the neighbours that owe
                     // theirs. The content is usable as it is.
+                    self.retrogen_resolved.remove(&pos);
                     self.retrogen_noise.insert(
                         pos,
                         RetrogenNoise {
@@ -603,7 +613,10 @@ impl ChunkManager {
                     }
                 }
                 None => {
-                    self.retrogen_resolved.insert(pos);
+                    // A loaded chunk answers from its holder; no retrogen bookkeeping is kept
+                    // for it here (a probe of an unloaded position remembers it instead).
+                    self.retrogen_noise.remove(&pos);
+                    self.retrogen_resolved.remove(&pos);
                     HolderState::Ready {
                         chunk: {
                             chunk.set_debug_blocks(self.debug);
@@ -617,9 +630,8 @@ impl ChunkManager {
                 }
             },
             ChunkLoadResult::Missing => {
-                // Not in the file: a neighbour's retrogen answers from the source, it does
-                // not wait for this chunk to be generated.
-                self.retrogen_resolved.insert(pos);
+                // Not in the file: a neighbour's retrogen answers from the source (its holder
+                // is right here while it generates), it does not wait for this chunk.
                 generating(Persistence::Persistent, SaveIntent::Update, None)
             }
             ChunkLoadResult::NotFull(carry) => generating(
@@ -657,6 +669,7 @@ impl ChunkManager {
         // N1: this position is resolved (or its noise arrived): retrogen chunks waiting for
         // it may run or drop now.
         self.wake_retrogen(pos);
+        self.prune_retrogen();
     }
 
     /// Moves the loaded records of a chunk that became `Ready` into the item store, where they
@@ -946,6 +959,61 @@ impl ChunkManager {
         }
         self.retrogen_noise.remove(&pos);
         self.retrogen_resolved.insert(pos);
+        self.prune_retrogen();
+    }
+
+    /// Whether a position has retrogen work that may still ask its neighbours for an answer.
+    fn retrogen_active(&self, pos: ChunkPos) -> bool {
+        match self.holders.get(&pos).map(|holder| &holder.state) {
+            Some(
+                HolderState::Generating {
+                    retrogen: Some(_), ..
+                }
+                | HolderState::GenerationPending {
+                    retrogen: Some(_), ..
+                },
+            ) => true,
+            Some(HolderState::Ready { .. }) => self
+                .retrogen_noise
+                .get(&pos)
+                .is_some_and(|noise| noise.stepped),
+            _ => false,
+        }
+    }
+
+    /// Releases retrogen bookkeeping no loaded or waiting chunk can ask any more: the noise
+    /// and remembered source answers of positions outside every active chunk's 3 x 3, and
+    /// waiting entries of chunks that no longer wait. With no active retrogen chunk (every
+    /// 26.3 world and most 26.4 chunks) nothing at all is kept.
+    fn prune_retrogen(&mut self) {
+        let active: Vec<ChunkPos> = self
+            .holders
+            .keys()
+            .copied()
+            .filter(|pos| self.retrogen_active(*pos))
+            .collect();
+        self.retrogen_waiting_for
+            .retain(|waiter, _| active.contains(waiter));
+        let mut needed = rustc_hash::FxHashSet::default();
+        for pos in &active {
+            for dz in -1..=1 {
+                for dx in -1..=1 {
+                    needed.insert(ChunkPos::new(pos.x + dx, pos.z + dz));
+                }
+            }
+        }
+        self.retrogen_noise.retain(|pos, _| needed.contains(pos));
+        self.retrogen_resolved.retain(|pos| needed.contains(pos));
+        if self.retrogen_waiting_for.is_empty() {
+            self.retrogen_waiting.clear();
+        } else {
+            let mut waiting: FxHashMap<ChunkPos, Vec<ChunkPos>> = FxHashMap::default();
+            for (waiter, target) in &self.retrogen_waiting_for {
+                waiting.entry(*target).or_default().push(*waiter);
+            }
+            self.retrogen_waiting = waiting;
+        }
+        self.retrogen_checks.retain(|pos| active.contains(pos));
     }
 
     /// Runs the 26.4 biomes step of a pending retrogen: from the stored noise biomes of the

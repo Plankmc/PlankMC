@@ -2302,3 +2302,69 @@ fn a_doomed_neighbour_load_wakes_the_retrogen_waiting_for_it() {
         "A's step read B's stored noise"
     );
 }
+
+/// R4: retrogen bookkeeping is released with the chunks: 26.3 keeps nothing at all, and a
+/// probe's noise goes when the last chunk that could ask for it unloads.
+#[test]
+fn retrogen_state_is_released_when_chunks_unload() {
+    plank_data::game_data::with_version(plank_data::GameVersion::V26_3, || {
+        let mut h = Harness::new(1, unthrottled());
+        h.chunks.add_player(1, ChunkPos::new(0, 0), h.now);
+        h.settle();
+        assert!(h.chunks.retrogen_noise.is_empty());
+        assert!(h.chunks.retrogen_resolved.is_empty());
+        assert!(h.chunks.retrogen_waiting.is_empty());
+        assert!(h.chunks.retrogen_waiting_for.is_empty());
+        h.chunks.remove_player(1, h.now);
+        for _ in 0..200 {
+            h.tick();
+            h.complete_all();
+            if h.chunks.loaded_count() == 0 {
+                break;
+            }
+        }
+        assert_eq!(h.chunks.loaded_count(), 0);
+        assert!(h.chunks.retrogen_noise.is_empty());
+        assert!(h.chunks.retrogen_resolved.is_empty());
+        assert!(h.chunks.retrogen_waiting.is_empty());
+        assert!(h.chunks.retrogen_waiting_for.is_empty());
+    });
+
+    plank_data::game_data::install(plank_data::GameVersion::V26_4);
+    let generator = CellGenerator::default();
+    let mut h = Harness::new(0, unthrottled());
+    // A is at the east edge of the view of (0, 0); B is outside it and read as a probe.
+    let a = ChunkPos::new(2, 0);
+    let b = ChunkPos::new(3, 0);
+    for (pos, noise) in [(a, "minecraft:plains"), (b, "minecraft:savanna")] {
+        h.storage.script_chunk(
+            key(pos),
+            ChunkLoadResult::Loaded(Box::new(retrogen_chunk(
+                pos,
+                "minecraft:noise_biomes",
+                noise,
+                "minecraft:badlands",
+            ))),
+        );
+    }
+    h.chunks.add_player(1, ChunkPos::new(0, 0), h.now);
+    settle_with(&mut h, &generator);
+    assert!(h.chunks.is_ready(a));
+    assert!(h.chunks.state(b).is_none(), "B was only read as a probe");
+    assert!(h.chunks.retrogen_noise.contains_key(&b));
+    h.chunks.remove_player(1, h.now);
+    for _ in 0..200 {
+        tick_with(&mut h, &generator);
+        h.complete_all();
+        if h.chunks.loaded_count() == 0 {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(1));
+    }
+    assert_eq!(h.chunks.loaded_count(), 0);
+    assert!(h.chunks.retrogen_noise.is_empty());
+    assert!(h.chunks.retrogen_resolved.is_empty());
+    assert!(h.chunks.retrogen_waiting.is_empty());
+    assert!(h.chunks.retrogen_waiting_for.is_empty());
+    assert!(h.chunks.retrogen_checks.is_empty());
+}

@@ -81,8 +81,10 @@ impl ChunkManager {
         // the one this holder waited for keeps a stale entry that the wake skips. Each unload
         // touches one waiter list, not all of them.
         self.retrogen_noise.remove(&pos);
+        self.retrogen_resolved.remove(&pos);
         self.retrogen_waiting_for.remove(&pos);
         self.wake_retrogen(pos);
+        self.prune_retrogen();
         if let HolderState::GenerationPending { cancel, .. } = &holder.state {
             cancel.cancel();
         }
