@@ -104,22 +104,30 @@ impl Harness {
     /// ticks.
     fn deliver(&mut self) {
         for completion in self.sink.drain() {
-            match completion {
-                IoCompletion::ChunkLoaded {
-                    key, result, poi, ..
-                } => {
-                    let entities = plank_ports::EntityLoadResult::Missing;
-                    self.chunks
-                        .on_loaded_with_records(key.pos, result, entities, poi, self.now);
-                }
-                IoCompletion::ChunkSaveFailed { key, error } => {
-                    self.chunks.on_save_failed(key.pos, &error);
-                }
-                IoCompletion::ChunkGenerated { key, chunk } => {
-                    self.chunks.on_generated(key.pos, chunk, self.now);
-                }
-                _ => {}
+            self.deliver_one(completion);
+        }
+    }
+
+    /// Delivers one completion, like the game loop does between ticks.
+    fn deliver_one(&mut self, completion: IoCompletion) {
+        match completion {
+            IoCompletion::ChunkLoaded {
+                key, result, poi, ..
+            } => {
+                let entities = plank_ports::EntityLoadResult::Missing;
+                self.chunks
+                    .on_loaded_with_records(key.pos, result, entities, poi, self.now);
             }
+            IoCompletion::ChunkSaveFailed { key, error } => {
+                self.chunks.on_save_failed(key.pos, &error);
+            }
+            IoCompletion::ChunkGenerated { key, chunk } => {
+                self.chunks.on_generated(key.pos, chunk, self.now);
+            }
+            IoCompletion::RetrogenUpscaled { key, values } => {
+                self.chunks.on_retrogen_upscaled(key.pos, values, self.now);
+            }
+            _ => {}
         }
     }
 
@@ -146,7 +154,29 @@ impl Harness {
                 return;
             }
         }
-        panic!("the lifecycle did not settle");
+        let stuck: Vec<(ChunkPos, String)> = self
+            .chunks
+            .holders
+            .iter()
+            .filter(|(_, holder)| !matches!(holder.state, HolderState::Ready { .. }))
+            .map(|(pos, holder)| {
+                let name = match &holder.state {
+                    HolderState::Queued => "queued",
+                    HolderState::Loading { .. } => "loading",
+                    HolderState::Generating {
+                        retrogen: Some(_), ..
+                    } => "generating retrogen",
+                    HolderState::Generating { .. } => "generating",
+                    HolderState::GenerationPending {
+                        retrogen: Some(_), ..
+                    } => "pending retrogen",
+                    HolderState::GenerationPending { .. } => "pending",
+                    HolderState::Ready { .. } => "ready",
+                };
+                (*pos, name.to_owned())
+            })
+            .collect();
+        panic!("the lifecycle did not settle: {stuck:?}");
     }
 
     fn loads(&self) -> Vec<ChunkPos> {
@@ -181,6 +211,40 @@ impl Harness {
             other => panic!("{pos} is not ready: {other:?}"),
         }
     }
+}
+
+/// Ticks the harness with `generator` instead of its own: the retrogen tests need a
+/// generator whose biomes step reads the stored noise.
+fn tick_with(h: &mut Harness, generator: &dyn ChunkGenerator) {
+    h.now += 1;
+    let now = h.now;
+    let ctx = ChunkCtx {
+        storage: &h.storage,
+        generator,
+        game_time: i64::try_from(now).unwrap(),
+        entities: None,
+    };
+    h.chunks.tick(now, &ctx);
+}
+
+/// [`Harness::settle`] with another generator.
+fn settle_with(h: &mut Harness, generator: &dyn ChunkGenerator) {
+    for _ in 0..1000 {
+        tick_with(h, generator);
+        h.complete_all();
+        // The generation workers run in their own threads.
+        std::thread::sleep(std::time::Duration::from_millis(1));
+        let busy = h.chunks.holders.values().any(|holder| {
+            matches!(
+                holder.state,
+                HolderState::Queued | HolderState::Loading { .. } | HolderState::Generating { .. }
+            )
+        });
+        if !busy {
+            return;
+        }
+    }
+    panic!("the lifecycle did not settle");
 }
 
 fn square(center: ChunkPos, radius: i32) -> Vec<ChunkPos> {
@@ -1347,5 +1411,478 @@ fn m11e_br_bed_ticket_survives_save_and_reload() {
         reload.chunks.poi.free_tickets(bed),
         Some(0),
         "the taken ticket survived the region round trip"
+    );
+}
+
+// ---------------------------------------------------------------------------------------------
+// N1-N3: the 26.4 retrogen must not depend on the load order
+// ---------------------------------------------------------------------------------------------
+
+/// The id of a synced biome.
+fn biome_id(name: &str) -> u32 {
+    plank_data::registry::synced_registry("minecraft:worldgen/biome")
+        .unwrap()
+        .id_of(name)
+        .unwrap()
+}
+
+/// The biome a chunk without stored noise answers from the generator's source.
+fn source_biome() -> u32 {
+    biome_id("minecraft:swamp")
+}
+
+/// A stored chunk with a 26.4 `retrogen` record: `block` everywhere in its block biomes and
+/// `noise` everywhere in its 64-cell noise biomes.
+fn retrogen_chunk(pos: ChunkPos, status: &str, noise: &str, block: &str) -> Chunk {
+    let mut chunk = Chunk::empty_for(
+        plank_data::GameVersion::V26_4,
+        pos,
+        overworld(),
+        biome_id(block),
+    );
+    for index in 0..chunk.sections().len() {
+        chunk
+            .section_mut(index)
+            .unwrap()
+            .fill_biome(biome_id(block));
+    }
+    let low = chunk.min_section_y();
+    let count = i32::try_from(chunk.sections().len()).unwrap();
+    chunk.carried_mut().insert_root("status", status);
+    chunk.carried_mut().insert_root(
+        "retrogen",
+        Compound::new()
+            .with("target_status", "minecraft:full")
+            .with(
+                "statuses_to_rerun",
+                Tag::List(vec![Tag::from("minecraft:biomes")]),
+            ),
+    );
+    let root = chunk.carried().root().clone();
+    let sections = (low..low + count)
+        .map(|y| {
+            (
+                y,
+                Compound::new().with(
+                    "noise_biomes",
+                    Compound::new().with("palette", Tag::List(vec![Tag::from(noise)])),
+                ),
+            )
+        })
+        .collect();
+    *chunk.carried_mut() = plank_world::CarriedData::new(root, sections);
+    chunk
+}
+
+/// The 26.4 biomes step as a pure function of the noise cells: each block takes the noise
+/// biome of its cell, or the source where that neighbour has no noise. No interpolation, so
+/// the stored block biomes show exactly which noise every block read. Records the thread of
+/// every step, to show that a generation pool runs it off the tick thread.
+#[derive(Default)]
+struct CellGenerator {
+    step_threads: std::sync::Mutex<Vec<std::thread::ThreadId>>,
+}
+
+impl ChunkGenerator for CellGenerator {
+    fn generate(&self, pos: ChunkPos, dimension: &'static DimensionType) -> Chunk {
+        Chunk::empty_for(
+            plank_data::GameVersion::V26_4,
+            pos,
+            dimension,
+            source_biome(),
+        )
+    }
+
+    fn spawn_height(&self, _dimension: &'static DimensionType) -> i32 {
+        0
+    }
+
+    fn persistent(&self) -> bool {
+        true
+    }
+
+    #[allow(clippy::needless_lifetimes, reason = "the trait method's lifetime")]
+    fn upscale_retrogen_biomes<'a>(
+        &self,
+        pos: ChunkPos,
+        _dimension: &'static DimensionType,
+        sections: std::ops::Range<i32>,
+        stored_noise: &dyn Fn(i32, i32, i32) -> Option<u32>,
+        _finished: &dyn Fn(i32, i32) -> Option<&'a Chunk>,
+    ) -> Option<Vec<Vec<u32>>> {
+        self.step_threads
+            .lock()
+            .unwrap()
+            .push(std::thread::current().id());
+        let (low, high) = (sections.start * 4, sections.end * 4 - 1);
+        let source = source_biome();
+        Some(
+            sections
+                .map(|section_y| {
+                    let mut blocks = vec![0u32; plank_world::ContainerKind::BlockBiomes.size()];
+                    for y in 0..16i32 {
+                        for z in 0..16i32 {
+                            for x in 0..16i32 {
+                                let cell = (
+                                    pos.x * 4 + (x >> 2),
+                                    (section_y * 4 + (y >> 2)).clamp(low, high),
+                                    pos.z * 4 + (z >> 2),
+                                );
+                                let biome = stored_noise(cell.0, cell.1, cell.2).unwrap_or(source);
+                                blocks[plank_world::ContainerKind::BlockBiomes.index(
+                                    usize::try_from(x).unwrap(),
+                                    usize::try_from(y).unwrap(),
+                                    usize::try_from(z).unwrap(),
+                                )] = biome;
+                            }
+                        }
+                    }
+                    blocks
+                })
+                .collect(),
+        )
+    }
+}
+
+/// The block biomes of every section of `chunk`, bottom first.
+fn block_biomes(chunk: &Chunk) -> Vec<Vec<u32>> {
+    chunk
+        .sections()
+        .iter()
+        .map(|section| {
+            assert_eq!(
+                section.biomes().kind(),
+                plank_world::ContainerKind::BlockBiomes,
+                "the step wrote one biome per block"
+            );
+            (0..plank_world::ContainerKind::BlockBiomes.size())
+                .map(|at| section.biomes().get(at))
+                .collect()
+        })
+        .collect()
+}
+
+/// The block biomes [`CellGenerator`] makes for `pos`, given the noise biome of each chunk in
+/// `noise`; any other chunk answers the source.
+fn cell_biomes(pos: ChunkPos, noise: &[(ChunkPos, u32)]) -> Vec<Vec<u32>> {
+    let sections = overworld().min_section_y()
+        ..overworld().min_section_y() + i32::try_from(overworld().section_count()).unwrap();
+    let source = source_biome();
+    sections
+        .map(|_section_y| {
+            let mut blocks = vec![0u32; plank_world::ContainerKind::BlockBiomes.size()];
+            for y in 0..16i32 {
+                for z in 0..16i32 {
+                    for x in 0..16i32 {
+                        let qx = pos.x * 4 + (x >> 2);
+                        let qz = pos.z * 4 + (z >> 2);
+                        let at = ChunkPos::new(qx >> 2, qz >> 2);
+                        let biome = noise
+                            .iter()
+                            .find(|(chunk, _)| *chunk == at)
+                            .map_or(source, |(_, biome)| *biome);
+                        blocks[plank_world::ContainerKind::BlockBiomes.index(
+                            usize::try_from(x).unwrap(),
+                            usize::try_from(y).unwrap(),
+                            usize::try_from(z).unwrap(),
+                        )] = biome;
+                    }
+                }
+            }
+            blocks
+        })
+        .collect()
+}
+
+/// N1: a chunk that owes the biomes step and asked while its neighbour was still loading is
+/// woken by that neighbour's load, and reads the neighbour's stored noise.
+#[test]
+fn a_retrogen_waiting_chunk_is_woken_by_the_load_of_its_neighbour() {
+    let generator = CellGenerator::default();
+    plank_data::game_data::install(plank_data::GameVersion::V26_4);
+    let mut h = Harness::new(0, unthrottled());
+    let a = ChunkPos::new(0, 0);
+    let b = ChunkPos::new(1, 0);
+    let plains = biome_id("minecraft:plains");
+    let desert = biome_id("minecraft:desert");
+    h.storage.script_chunk(
+        key(a),
+        ChunkLoadResult::Loaded(Box::new(retrogen_chunk(
+            a,
+            "minecraft:noise_biomes",
+            "minecraft:plains",
+            "minecraft:badlands",
+        ))),
+    );
+    // The neighbour already ran its step: it becomes ready at once, keeping its noise.
+    h.storage.script_chunk(
+        key(b),
+        ChunkLoadResult::Loaded(Box::new(retrogen_chunk(
+            b,
+            "minecraft:biomes",
+            "minecraft:desert",
+            "minecraft:badlands",
+        ))),
+    );
+    h.chunks.add_player(1, a, h.now);
+    tick_with(&mut h, &generator);
+    h.storage.complete_all();
+    let mut completions = h.sink.drain();
+    let b_at = completions
+        .iter()
+        .position(
+            |completion| matches!(completion, IoCompletion::ChunkLoaded { key: k, .. } if k.pos == b),
+        )
+        .expect("B was loaded");
+    let b_load = completions.remove(b_at);
+    // Every other chunk arrives first; A waits for B after each of them.
+    for completion in completions {
+        h.deliver_one(completion);
+        tick_with(&mut h, &generator);
+    }
+    assert!(
+        matches!(
+            h.chunks.state(a),
+            Some(HolderState::Generating {
+                retrogen: Some(_),
+                ..
+            })
+        ),
+        "A waits for B: {:?}",
+        h.chunks.state(a)
+    );
+    h.deliver_one(b_load);
+    tick_with(&mut h, &generator);
+    assert_eq!(
+        block_biomes(h.chunks.get(a).expect("A was woken and became ready")),
+        cell_biomes(a, &[(a, plains), (b, desert)]),
+        "A read B's stored noise"
+    );
+}
+
+/// N2: a neighbour outside the view but present in the file is read once for its answer;
+/// the chunk does not wait for a holder that never comes.
+#[test]
+fn a_retrogen_reads_an_out_of_view_neighbour_from_the_file() {
+    let generator = CellGenerator::default();
+    plank_data::game_data::install(plank_data::GameVersion::V26_4);
+    let mut h = Harness::new(0, unthrottled());
+    // The view of (0, 0) is 5 x 5: B at x = 3 has no holder.
+    let a = ChunkPos::new(2, 0);
+    let b = ChunkPos::new(3, 0);
+    let plains = biome_id("minecraft:plains");
+    let desert = biome_id("minecraft:desert");
+    for (pos, noise) in [(a, "minecraft:plains"), (b, "minecraft:desert")] {
+        h.storage.script_chunk(
+            key(pos),
+            ChunkLoadResult::Loaded(Box::new(retrogen_chunk(
+                pos,
+                "minecraft:noise_biomes",
+                noise,
+                "minecraft:badlands",
+            ))),
+        );
+    }
+    h.chunks.add_player(1, ChunkPos::new(0, 0), h.now);
+    settle_with(&mut h, &generator);
+    assert_eq!(
+        block_biomes(h.chunks.get(a).expect("A became ready")),
+        cell_biomes(a, &[(a, plains), (b, desert)]),
+        "A read B's stored noise from the file"
+    );
+    assert!(h.chunks.state(b).is_none(), "the read left no holder");
+}
+
+/// How a load-order test schedules the loads of the 5 x 5 group.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Schedule {
+    /// Every chunk at once, in the nearest-first order.
+    Straight,
+    /// A few steps, then everything unloads and loads again.
+    Unloads,
+    /// A few steps, then the world stops and a new manager reads the files.
+    Restart,
+}
+
+/// One distinct noise biome per chunk of the 5 x 5 group, so every neighbour's answer is
+/// visible in the stored biomes. Index `(x + 2) * 5 + (z + 2)`.
+const GROUP_BIOMES: [&str; 25] = [
+    "minecraft:plains",
+    "minecraft:desert",
+    "minecraft:swamp",
+    "minecraft:jungle",
+    "minecraft:forest",
+    "minecraft:taiga",
+    "minecraft:savanna",
+    "minecraft:badlands",
+    "minecraft:beach",
+    "minecraft:ocean",
+    "minecraft:river",
+    "minecraft:birch_forest",
+    "minecraft:dark_forest",
+    "minecraft:cherry_grove",
+    "minecraft:mangrove_swamp",
+    "minecraft:snowy_plains",
+    "minecraft:ice_spikes",
+    "minecraft:mushroom_fields",
+    "minecraft:windswept_hills",
+    "minecraft:sunflower_plains",
+    "minecraft:flower_forest",
+    "minecraft:old_growth_pine_taiga",
+    "minecraft:stony_shore",
+    "minecraft:dripstone_caves",
+    "minecraft:lush_caves",
+];
+
+/// The 25 positions of the group, in [`GROUP_BIOMES`] order.
+fn group() -> Vec<ChunkPos> {
+    (-2..=2)
+        .flat_map(|x| (-2..=2).map(move |z| ChunkPos::new(x, z)))
+        .collect()
+}
+
+/// The stored noise biome of a group chunk.
+fn group_biome(pos: ChunkPos) -> &'static str {
+    GROUP_BIOMES[usize::try_from((pos.x + 2) * 5 + (pos.z + 2)).unwrap()]
+}
+
+/// Few generations per tick, so a schedule can interrupt the group halfway.
+fn few_generations() -> StorageTuning {
+    StorageTuning {
+        max_generations_per_tick: 2,
+        ..unthrottled()
+    }
+}
+
+/// Loads the 5 x 5 group (one chunk missing in the file) under `schedule`, stores every
+/// chunk and returns the block biomes of the 25 saved chunks.
+fn run_group(schedule: Schedule) -> Vec<Vec<Vec<u32>>> {
+    let generator = CellGenerator::default();
+    let group = group();
+    let hole = ChunkPos::new(2, 2);
+    let mut h = Harness::new(0, few_generations());
+    for pos in &group {
+        if *pos == hole {
+            continue;
+        }
+        h.storage.script_chunk(
+            key(*pos),
+            ChunkLoadResult::Loaded(Box::new(retrogen_chunk(
+                *pos,
+                "minecraft:noise_biomes",
+                group_biome(*pos),
+                "minecraft:badlands",
+            ))),
+        );
+    }
+    h.chunks.add_player(1, ChunkPos::new(0, 0), h.now);
+    match schedule {
+        Schedule::Straight => settle_with(&mut h, &generator),
+        Schedule::Unloads => {
+            for _ in 0..4 {
+                tick_with(&mut h, &generator);
+                h.complete_all();
+            }
+            h.chunks.remove_player(1, h.now);
+            for _ in 0..200 {
+                if h.chunks.loaded_count() == 0 {
+                    break;
+                }
+                tick_with(&mut h, &generator);
+                h.complete_all();
+            }
+            assert_eq!(h.chunks.loaded_count(), 0, "everything unloaded");
+            h.chunks.add_player(1, ChunkPos::new(0, 0), h.now);
+            settle_with(&mut h, &generator);
+        }
+        Schedule::Restart => {
+            for _ in 0..4 {
+                tick_with(&mut h, &generator);
+                h.complete_all();
+            }
+            h.save_all();
+            h.complete_all();
+            h.chunks = ChunkManager::new(LevelId::OVERWORLD, overworld(), 0, &few_generations());
+            h.chunks.add_player(1, ChunkPos::new(0, 0), h.now);
+            settle_with(&mut h, &generator);
+        }
+    }
+    assert!(
+        group.iter().all(|pos| h.chunks.is_ready(*pos)),
+        "{schedule:?}: every chunk of the view is ready"
+    );
+    h.save_all();
+    h.complete_all();
+    group
+        .iter()
+        .map(|pos| block_biomes(&h.storage.chunk(key(*pos)).expect("the chunk was stored")))
+        .collect()
+}
+
+/// The block biomes the group must end with: every neighbour answers its stored noise, the
+/// missing chunk and everything outside the group answer the source.
+fn expected_group() -> Vec<Vec<Vec<u32>>> {
+    let group = group();
+    let hole = ChunkPos::new(2, 2);
+    let noise: Vec<(ChunkPos, u32)> = group
+        .iter()
+        .filter(|pos| **pos != hole)
+        .map(|pos| (*pos, biome_id(group_biome(*pos))))
+        .collect();
+    group.iter().map(|pos| cell_biomes(*pos, &noise)).collect()
+}
+
+/// N3: the stored biomes of the group are a function of the files and the seed only: the
+/// same after a straight load, after unloads in between and after a stop and restart.
+#[test]
+fn a_retrogen_group_stores_the_same_biomes_in_every_order() {
+    plank_data::game_data::install(plank_data::GameVersion::V26_4);
+    let expected = expected_group();
+    let straight = run_group(Schedule::Straight);
+    assert_eq!(straight, expected, "the plain order");
+    assert_eq!(
+        run_group(Schedule::Unloads),
+        straight,
+        "unloads in between change nothing"
+    );
+    assert_eq!(
+        run_group(Schedule::Restart),
+        straight,
+        "a stop and restart change nothing"
+    );
+}
+
+/// T6: with a generation pool the 26.4 biomes step runs on a worker thread, not on the tick
+/// thread, and the stored biomes are the same.
+#[test]
+fn the_retrogen_step_runs_on_a_generation_worker() {
+    plank_data::game_data::install(plank_data::GameVersion::V26_4);
+    let generator = Arc::new(CellGenerator::default());
+    let dynamic: Arc<dyn ChunkGenerator> = generator.clone();
+    let mut h = Harness::new(0, few_generations());
+    let a = ChunkPos::new(0, 0);
+    let b = ChunkPos::new(1, 0);
+    for (pos, noise) in [(a, "minecraft:plains"), (b, "minecraft:desert")] {
+        h.storage.script_chunk(
+            key(pos),
+            ChunkLoadResult::Loaded(Box::new(retrogen_chunk(
+                pos,
+                "minecraft:noise_biomes",
+                noise,
+                "minecraft:badlands",
+            ))),
+        );
+    }
+    let sink: Arc<dyn plank_ports::IoCompletionSink> = h.sink.clone();
+    let pool = super::GenerationPool::new(&sink, 2);
+    h.chunks.offload_generation(pool.queue(&dynamic));
+    h.chunks.add_player(1, ChunkPos::new(0, 0), h.now);
+    settle_with(&mut h, &*dynamic);
+    let threads = generator.step_threads.lock().unwrap();
+    assert!(!threads.is_empty(), "the step ran");
+    let main = std::thread::current().id();
+    assert!(
+        threads.iter().all(|id| *id != main),
+        "every step ran off the tick thread: {threads:?}"
     );
 }

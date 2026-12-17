@@ -19,12 +19,16 @@
 
 use std::any::Any;
 use std::collections::BTreeMap;
+use std::ops::Range;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 
 use plank_data::dimension::DimensionType;
 use plank_ports::{ChunkGenerator, ChunkKey, IoCompletion, IoCompletionSink};
+use plank_types::ChunkPos;
+use plank_world::ContainerKind;
+use rustc_hash::FxHashMap;
 use tracing::error;
 
 /// Set when the holder that asked for a generation is gone, so the worker skips the work.
@@ -101,6 +105,23 @@ struct Job {
     turn: Arc<Turn>,
     ticket: u64,
     cancel: CancelFlag,
+    work: Work,
+}
+
+/// What a job makes: a new chunk, or the 26.4 biomes step of a stored one.
+enum Work {
+    Generate,
+    /// The step of a stored chunk that owes it: it reads the stored noise of its neighbours.
+    Retrogen(RetrogenWork),
+}
+
+/// The neighbours of one retrogen step, as the tick thread classified them.
+pub(crate) struct RetrogenWork {
+    /// The chunk's whole section range.
+    pub sections: Range<i32>,
+    /// Per neighbour position, its stored noise biomes; `None` answers the generator's
+    /// source (a finished or generated neighbour).
+    pub answers: FxHashMap<ChunkPos, Option<Arc<Vec<Vec<u32>>>>>,
 }
 
 /// The worker threads and their queue, shared by every level. Once the pool and every
@@ -168,6 +189,31 @@ impl GenerationQueue {
     /// Queues the generation of `key`; the result arrives as [`IoCompletion::ChunkGenerated`]
     /// unless the returned flag is cancelled first.
     pub fn submit(&mut self, key: ChunkKey, dimension: &'static DimensionType) -> CancelFlag {
+        self.enqueue(key, dimension, Work::Generate)
+    }
+
+    /// Queues the 26.4 biomes step of the stored chunk at `key`; the result arrives as
+    /// [`IoCompletion::RetrogenUpscaled`] unless the returned flag is cancelled first.
+    pub fn submit_retrogen(
+        &mut self,
+        key: ChunkKey,
+        dimension: &'static DimensionType,
+        sections: Range<i32>,
+        answers: FxHashMap<ChunkPos, Option<Arc<Vec<Vec<u32>>>>>,
+    ) -> CancelFlag {
+        self.enqueue(
+            key,
+            dimension,
+            Work::Retrogen(RetrogenWork { sections, answers }),
+        )
+    }
+
+    fn enqueue(
+        &mut self,
+        key: ChunkKey,
+        dimension: &'static DimensionType,
+        work: Work,
+    ) -> CancelFlag {
         let cancel = CancelFlag::default();
         let job = Job {
             key,
@@ -176,6 +222,7 @@ impl GenerationQueue {
             turn: Arc::clone(&self.turn),
             ticket: self.next_ticket,
             cancel: cancel.clone(),
+            work,
         };
         self.next_ticket += 1;
         // Only fails when every worker is gone; the holder then waits for a chunk that never
@@ -188,39 +235,91 @@ impl GenerationQueue {
 /// One request on a worker: its preparation, then its hand-over to the level's turn order.
 fn run(sink: &dyn IoCompletionSink, job: Job) {
     let generator = job.generator.as_ref();
-    let prepared = job.cancel.is_cancelled()
-        || catch_unwind(AssertUnwindSafe(|| {
-            generator.prepare(job.key.pos, job.dimension);
-        }))
-        .is_ok();
+    let prepared = match &job.work {
+        // The biomes step reads only the stored answers; nothing is prepared in parallel.
+        Work::Retrogen(_) => true,
+        Work::Generate => {
+            job.cancel.is_cancelled()
+                || catch_unwind(AssertUnwindSafe(|| {
+                    generator.prepare(job.key.pos, job.dimension);
+                }))
+                .is_ok()
+        }
+    };
     let turn = Arc::clone(&job.turn);
     turn.hand_over(sink, job, prepared);
 }
 
-/// The ordered part of one request, on its turn: its generation, reported to `sink`.
+/// The ordered part of one request, on its turn: its generation or its biomes step,
+/// reported to `sink`.
 fn run_ordered(sink: &dyn IoCompletionSink, job: &Job, prepared: bool) {
     let pos = job.key.pos;
     let generator = job.generator.as_ref();
-    let result: Option<Result<_, Box<dyn Any + Send>>> = if job.cancel.is_cancelled() {
-        None
-    } else if prepared {
-        Some(catch_unwind(AssertUnwindSafe(|| {
-            generator.generate(pos, job.dimension)
-        })))
-    } else {
-        Some(Err(Box::new("the preparation failed")))
-    };
-    match result {
-        None => {}
-        Some(Ok(chunk)) => sink.complete(IoCompletion::ChunkGenerated {
-            key: job.key,
-            chunk: Some(Box::new(chunk)),
-        }),
-        Some(Err(_)) => {
-            error!("Generating chunk [{}, {}] failed", pos.x, pos.z);
-            sink.complete(IoCompletion::ChunkGenerated {
+    if job.cancel.is_cancelled() {
+        return;
+    }
+    match &job.work {
+        Work::Generate => {
+            let result: Option<Result<_, Box<dyn Any + Send>>> = if prepared {
+                Some(catch_unwind(AssertUnwindSafe(|| {
+                    generator.generate(pos, job.dimension)
+                })))
+            } else {
+                Some(Err(Box::new("the preparation failed")))
+            };
+            match result {
+                None => {}
+                Some(Ok(chunk)) => sink.complete(IoCompletion::ChunkGenerated {
+                    key: job.key,
+                    chunk: Some(Box::new(chunk)),
+                }),
+                Some(Err(_)) => {
+                    error!("Generating chunk [{}, {}] failed", pos.x, pos.z);
+                    sink.complete(IoCompletion::ChunkGenerated {
+                        key: job.key,
+                        chunk: None,
+                    });
+                }
+            }
+        }
+        Work::Retrogen(work) => {
+            let low = work.sections.start;
+            let stored_noise = |x: i32, y: i32, z: i32| {
+                let at = ChunkPos::new(x >> 2, z >> 2);
+                let cells = work.answers.get(&at)?.as_ref()?;
+                let index = usize::try_from(y - low * 4).ok()?;
+                let section = cells.get(index >> 2)?;
+                let cell = ContainerKind::Biomes.index(
+                    usize::try_from(x & 3).ok()?,
+                    usize::try_from(y & 3).ok()?,
+                    usize::try_from(z & 3).ok()?,
+                );
+                section.get(cell).copied()
+            };
+            // A neighbour without stored noise answers from the generator's source.
+            let finished = |_: i32, _: i32| None;
+            let values = catch_unwind(AssertUnwindSafe(|| {
+                generator.upscale_retrogen_biomes(
+                    pos,
+                    job.dimension,
+                    work.sections.clone(),
+                    &stored_noise,
+                    &finished,
+                )
+            }));
+            let values = match values {
+                Ok(values) => values,
+                Err(_) => {
+                    error!(
+                        "The 26.4 biomes step of chunk [{}, {}] failed",
+                        pos.x, pos.z
+                    );
+                    None
+                }
+            };
+            sink.complete(IoCompletion::RetrogenUpscaled {
                 key: job.key,
-                chunk: None,
+                values,
             });
         }
     }

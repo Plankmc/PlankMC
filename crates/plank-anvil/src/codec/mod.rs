@@ -53,6 +53,9 @@ use crate::error::EncodeError;
 
 /// The `Status` of a FULL chunk (R25).
 const FULL_STATUS: &str = "minecraft:full";
+/// The `Status` of a chunk whose biomes step ran while its noise is still kept for its
+/// neighbours (the 26.4 retrogen's intermediate form): written back as it was read.
+const BIOMES_STATUS: &str = "minecraft:biomes";
 /// The `Status` of a complete chunk whose creature pass has not run (`SPAWN` is next): the
 /// only other status Plank writes, for a chunk generated at runtime and saved before its
 /// neighbours let the pass run, as vanilla and Paper store it (R25's exception, M11b).

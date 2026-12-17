@@ -291,6 +291,15 @@ pub enum IoCompletion {
         /// The chunk.
         chunk: Option<Box<Chunk>>,
     },
+    /// A stored chunk's 26.4 biomes step made by a worker thread; exactly one per submitted
+    /// step, unless the request was cancelled. `values` is `None` when the generator has no
+    /// 26.4 biomes step.
+    RetrogenUpscaled {
+        /// The chunk whose step ran.
+        key: ChunkKey,
+        /// The 4096 block biomes of every section, bottom first; `None` without a step.
+        values: Option<Vec<Vec<u32>>>,
+    },
     /// A chunk save failed. Successful saves complete nothing.
     ChunkSaveFailed {
         /// The chunk whose save failed.

@@ -65,8 +65,9 @@ pub(crate) fn stored(chunk: &Chunk) -> Option<Stored> {
 /// Marks the chunk as having run its biomes step while keeping its noise and record for the
 /// neighbours (the official stored form of that state).
 pub(crate) fn step_done(chunk: &mut Chunk) {
-    let root = chunk.carried_mut().root_mut();
-    root.insert("status", "minecraft:biomes");
+    chunk
+        .carried_mut()
+        .insert_root("status", "minecraft:biomes");
     chunk.mark_unsaved();
 }
 

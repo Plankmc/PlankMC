@@ -892,6 +892,11 @@ impl ServerState {
                     world.chunks.on_generated(key.pos, chunk, now_tick);
                 }
             }
+            IoCompletion::RetrogenUpscaled { key, values } => {
+                if let Some(world) = self.level_world_mut(key.level) {
+                    world.chunks.on_retrogen_upscaled(key.pos, values, now_tick);
+                }
+            }
             IoCompletion::EntitySaveFailed { key, error } => {
                 if let Some(world) = self.level_world_mut(key.level) {
                     world.chunks.on_entity_save_failed(key.pos, &error);

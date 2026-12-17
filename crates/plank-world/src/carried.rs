@@ -106,6 +106,15 @@ impl CarriedData {
         Arc::make_mut(&mut self.root).remove(key)
     }
 
+    /// Inserts or replaces one carried root key, unsharing on first write (the 26.4 retrogen
+    /// rewrites the stored status when its biomes step ran). Returns the old value.
+    pub fn insert_root(&mut self, key: &str, value: impl Into<Tag>) -> Option<Tag> {
+        let root = Arc::make_mut(&mut self.root);
+        let old = root.get(key).cloned();
+        root.insert(key, value);
+        old
+    }
+
     /// The carried keys of section `y`, mutable: an empty compound is dropped.
     pub fn section_mut(&mut self, y: i32) -> Option<&mut Compound> {
         let sections = Arc::make_mut(&mut self.sections);
