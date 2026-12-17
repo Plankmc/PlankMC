@@ -257,6 +257,8 @@ pub enum ProjectileKind {
     Trident(TridentState),
     /// `minecraft:snowball`.
     Snowball(ItemProjectile),
+    /// `minecraft:ice_ball` (26.4).
+    IceBall(ItemProjectile),
     /// `minecraft:egg`.
     Egg(ItemProjectile),
     /// `minecraft:ender_pearl`.
@@ -286,11 +288,12 @@ pub enum ProjectileKind {
 }
 
 /// The `minecraft:entity_type` keys of the 14 projectile kinds, in [`ProjectileKind`] order.
-pub const PROJECTILE_TYPES: [&str; 14] = [
+pub const PROJECTILE_TYPES: [&str; 15] = [
     "minecraft:arrow",
     "minecraft:spectral_arrow",
     "minecraft:trident",
     "minecraft:snowball",
+    "minecraft:ice_ball",
     "minecraft:egg",
     "minecraft:ender_pearl",
     "minecraft:experience_bottle",
@@ -334,6 +337,7 @@ impl ProjectileKind {
                 foil_from_item: false,
             }),
             "minecraft:snowball" => Self::Snowball(thrown("minecraft:snowball")),
+            "minecraft:ice_ball" => Self::IceBall(thrown("minecraft:ice_ball")),
             "minecraft:egg" => Self::Egg(thrown("minecraft:egg")),
             "minecraft:ender_pearl" => Self::EnderPearl(thrown("minecraft:ender_pearl")),
             "minecraft:experience_bottle" => {
@@ -424,6 +428,22 @@ impl Projectile {
             common: ProjectileCommon::default(),
             kind: ProjectileKind::for_type(name)?,
         })
+    }
+}
+
+/// `Entity.getWeaponItem` of a stored entity in 26.4: a `ThrowableBallProjectile` (the
+/// snowball and the ice ball) returns its item; every other entity has none. Empty in 26.3,
+/// where the ball projectiles inherit `Entity`'s null.
+pub fn weapon_of(entity: &Entity) -> ItemStack {
+    if plank_data::game_data::current() != plank_data::GameVersion::V26_4 {
+        return ItemStack::EMPTY;
+    }
+    let EntityKind::Projectile(projectile) = &entity.kind else {
+        return ItemStack::EMPTY;
+    };
+    match &projectile.kind {
+        ProjectileKind::Snowball(item) | ProjectileKind::IceBall(item) => item.stack.clone(),
+        _ => ItemStack::EMPTY,
     }
 }
 
@@ -698,6 +718,28 @@ pub fn may_break(
         return false;
     }
     let owner = owner(world, players, id);
+    let predicate_matches = projectile
+        .common
+        .can_break
+        .as_ref()
+        .and_then(|tag| AdventurePredicate::decode(&NbtOps, tag).ok())
+        .is_some_and(|predicate| adventure_matches(&predicate, world, pos));
+    if plank_data::game_data::current() == plank_data::GameVersion::V26_4 {
+        // `ownerCanBreakBlock`: the stored predicate first, then the owner's rule (a mob
+        // obeys `mob_griefing`).
+        if predicate_matches {
+            return true;
+        }
+        return match owner {
+            None => default_game_mode != GameMode::Adventure,
+            Some(EntityRef::Player(player)) => world
+                .players()
+                .iter()
+                .find(|facts| facts.entity_id == player)
+                .is_none_or(|facts| facts.game_mode != GameMode::Adventure),
+            Some(EntityRef::Stored(_)) => world.context_ref().rules.mob_griefing,
+        };
+    }
     let checks_predicate = match owner {
         None => default_game_mode == GameMode::Adventure,
         Some(EntityRef::Player(player)) => world
@@ -710,12 +752,7 @@ pub fn may_break(
     if !checks_predicate {
         return true;
     }
-    projectile
-        .common
-        .can_break
-        .as_ref()
-        .and_then(|tag| AdventurePredicate::decode(&NbtOps, tag).ok())
-        .is_some_and(|predicate| adventure_matches(&predicate, world, pos))
+    predicate_matches
 }
 
 /// A block's `onProjectileHit` for a projectile of the entity phase. Paper sends what the
@@ -779,6 +816,7 @@ pub fn tick(world: &mut dyn BlockWorld, players: &mut dyn PlayerPort, id: i32) {
             ProjectileKind::Arrow(_) | ProjectileKind::SpectralArrow(_) => Family::Arrow,
             ProjectileKind::Trident(_) => Family::Trident,
             ProjectileKind::Snowball(_)
+            | ProjectileKind::IceBall(_)
             | ProjectileKind::Egg(_)
             | ProjectileKind::ExperienceBottle(_) => Family::Throwable,
             ProjectileKind::EnderPearl(_) => Family::Pearl,

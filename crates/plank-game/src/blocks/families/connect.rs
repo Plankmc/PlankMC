@@ -182,7 +182,16 @@ fn wall_shape(world: &dyn BlockWorld, state: u16, pos: BlockPos, sides: [bool; 4
 
 /// `WallBlock.updateShape(level, state, abovePos, aboveState, n, e, s, w)`.
 fn wall_shape_with_above(state: u16, above: u16, sides: [bool; 4]) -> u16 {
-    let face = bottom_face(crate::blocks::support::collision_shape(above));
+    // 26.4 reads a `#wall_side_shape_override` block above (the honey block) through its
+    // outline shape; 26.3 always reads the collision shape.
+    let shape = if plank_data::game_data::current() == plank_data::GameVersion::V26_4
+        && in_tag(above, "minecraft:wall_side_shape_override")
+    {
+        crate::blocks::support::outline_shape(above)
+    } else {
+        crate::blocks::support::collision_shape(above)
+    };
+    let face = bottom_face(shape);
     let tests = [NORTH_TEST, EAST_TEST, SOUTH_TEST, WEST_TEST];
     let mut out = state;
     for ((side, connected), test) in SIDES.iter().zip(sides).zip(tests) {

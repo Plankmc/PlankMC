@@ -481,7 +481,7 @@ impl LivingCtx for PlayerCtx<'_> {
                     creative: false,
                     name: TextComponent::text(""),
                     held_item_name: None,
-                    weapon: ItemStack::EMPTY,
+                    weapon: plank_game::entity::projectile::weapon_of(stored),
                     hurt_knockback,
                     using_other_item: false,
                 })

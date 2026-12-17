@@ -562,3 +562,54 @@ fn stand_falls_to_the_ground() {
     let e = w.context_ref().entities.get(id).unwrap();
     assert!((e.base.pos.y - 61.0).abs() < 1e-6, "{:?}", e.base.pos);
 }
+
+/// MV-B2: a down-facing frame drops its items 0.25 lower in 26.4; 26.3 drops them at the
+/// frame's position. Another facing keeps the position in both.
+#[test]
+fn mv_b2_down_facing_frame_drops_items_lower_in_26_4() {
+    use plank_data::{GameVersion, game_data};
+
+    let dropped_ys = |world: &MemoryWorld| -> Vec<f64> {
+        world
+            .context_ref()
+            .entities
+            .iter()
+            .filter_map(|e| match &e.kind {
+                EntityKind::Item(_) => Some(e.base.pos.y),
+                _ => None,
+            })
+            .collect()
+    };
+    let run = |version: Option<GameVersion>, direction: i32| -> (f64, Vec<f64>) {
+        let mut w = world();
+        let id = frame(&mut w, BlockPos::new(0, 64, 0), direction);
+        hanging::set_item(&mut w, id, &item("minecraft:apple", 1));
+        let snapshot = w.context_ref().entities.get(id).unwrap().clone();
+        match version {
+            Some(version) => {
+                game_data::with_version(version, || hanging::drop_item(&mut w, &snapshot, None));
+            }
+            None => hanging::drop_item(&mut w, &snapshot, None),
+        }
+        (snapshot.base.pos.y, dropped_ys(&w))
+    };
+
+    let (frame_y, ys) = run(None, 0);
+    assert!(!ys.is_empty());
+    assert!(
+        ys.iter().all(|y| (*y - frame_y).abs() < 1e-9),
+        "26.3: {ys:?}"
+    );
+    let (frame_y, ys) = run(Some(GameVersion::V26_4), 0);
+    assert!(!ys.is_empty());
+    assert!(
+        ys.iter().all(|y| (*y - (frame_y - 0.25)).abs() < 1e-9),
+        "26.4: {ys:?} from {frame_y}"
+    );
+    let (frame_y, ys) = run(Some(GameVersion::V26_4), 3);
+    assert!(!ys.is_empty());
+    assert!(
+        ys.iter().all(|y| (*y - frame_y).abs() < 1e-9),
+        "26.4, south: {ys:?}"
+    );
+}

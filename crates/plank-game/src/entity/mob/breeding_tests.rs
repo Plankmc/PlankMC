@@ -409,3 +409,42 @@ fn custom_server_ai_step_ends_love_for_a_baby() {
     h.run(custom_server_ai_step);
     assert_eq!(ageable(&h, id).in_love, 0);
 }
+
+/// MV-B2: a silent mob's golden dandelion toggle plays no sound in 26.4; 26.3 plays it.
+#[test]
+fn mv_b2_golden_dandelion_sound_in_26_4() {
+    use plank_data::{GameVersion, game_data};
+
+    let run = |silent: bool| -> bool {
+        let mut h = harness("cow", Vec3::new(0.5, 64.0, 0.5));
+        let id = h.id;
+        edit(&mut h, id, |a| a.age = -100);
+        h.world.context().entities.get_mut(id).unwrap().base.silent = silent;
+        add_player(
+            &mut h,
+            100,
+            Vec3::new(2.5, 64.0, 0.5),
+            item("golden_dandelion"),
+        );
+        let mut players = std::mem::take(h.world.memory_players_mut());
+        let mut cx = MobCtx {
+            world: &mut h.world,
+            players: &mut players,
+            id,
+        };
+        let golden =
+            crate::combat::attack::sound_id("minecraft:item.golden_dandelion.use").unwrap();
+        assert!(interact(&mut cx, 100, Hand::Main).consumes_action());
+        cx.world
+            .context_ref()
+            .events
+            .events()
+            .iter()
+            .any(|event| matches!(event, WorldEvent::Sound { sound, .. } if *sound == golden))
+    };
+    assert!(run(true), "26.3 plays it for a silent mob");
+    game_data::with_version(GameVersion::V26_4, || {
+        assert!(!run(true), "26.4 skips it");
+        assert!(run(false), "a loud mob still hears it");
+    });
+}

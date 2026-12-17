@@ -653,8 +653,8 @@ fn player_destroy(
 /// `IceBlock.playerDestroy`: without an enchantment from `#prevents_ice_melting`, ice above a
 /// block of `#ice_melts_when_destroyed_above` or a liquid becomes water.
 fn melt_ice(world: &mut dyn BlockWorld, pos: BlockPos, state: u16, tool: &ItemStack) {
-    let is_ice =
-        plank_data::blocks::block_of_state(state).is_some_and(|b| b.name == "minecraft:ice");
+    let is_ice = plank_data::physics::block_of_state(state)
+        .is_some_and(|b| crate::blocks::classes::is_ice_block(b.class));
     if !is_ice {
         return;
     }

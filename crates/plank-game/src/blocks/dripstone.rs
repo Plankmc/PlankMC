@@ -45,10 +45,10 @@ use crate::blocks::families::state::{
     is_water_source, name, same_block, sturdy, with, with_bool, with_dir,
 };
 use crate::world::events::WorldEvent;
-use crate::world::flags::UpdateFlags;
+use crate::world::flags::{UPDATE_LIMIT, UpdateFlags};
 use crate::world::random::SimpleRandom;
 use crate::world::ticks::schedule_block_tick;
-use crate::world::{BlockWorld, Direction, relative};
+use crate::world::{BlockWorld, Direction, destroy_block, relative};
 
 /// The first float's limit for a water drip (`WATER_TRANSFER_PROBABILITY_PER_RANDOM_TICK`).
 pub const WATER_TRANSFER_CHANCE: f32 = 0.175_781_25;
@@ -62,6 +62,10 @@ pub const DRIP_SEARCH_LENGTH: i32 = 11;
 pub const DRIPSTONE_GROWTH_LENGTH: i32 = 7;
 /// The growth search length of sulfur spikes (`SulfurSpikeBlock.MAX_GROWING_LENGTH`).
 pub const SULFUR_SPIKE_GROWTH_LENGTH: i32 = 2;
+/// The growth search length of icicles (`IcicleBlock.MAX_GROWING_LENGTH`).
+pub const ICICLE_GROWTH_LENGTH: i32 = 4;
+/// The block light above which an icicle melts (`IcicleBlock.BREAKS_IF_ABOVE_LIGHT_LEVEL`).
+pub const ICICLE_MAX_LIGHT: i32 = 4;
 /// How far below a tip a stalagmite may start (`MAX_STALAGMITE_SEARCH_RANGE_WHEN_GROWING`).
 pub const STALAGMITE_SEARCH_RANGE: i32 = 10;
 /// The cauldron tick's delay before the fall distance is added.
@@ -73,6 +77,10 @@ pub const LEVEL_EVENT_DRIP: i32 = 1504;
 const SPELEOTHEMS: &str = "minecraft:speleothems";
 const POINTED_DRIPSTONE: &str = "minecraft:pointed_dripstone";
 const SULFUR_SPIKE: &str = "minecraft:sulfur_spike";
+const ICICLE: &str = "minecraft:icicle";
+const PACKED_ICE: &str = "minecraft:packed_ice";
+/// The blocks that melt an icicle one or two blocks above them (`#melts_icicle_above`).
+const MELTS_ICICLE_ABOVE: &str = "minecraft:melts_icicle_above";
 const MUD: &str = "minecraft:mud";
 /// The tip direction property.
 const TIP_DIRECTION: &str = "vertical_direction";
@@ -118,6 +126,10 @@ pub fn random_tick(
     pos: BlockPos,
     random: &mut SimpleRandom,
 ) {
+    if name(state) == ICICLE {
+        icicle_random_tick(world, state, pos, random);
+        return;
+    }
     if name(state) == POINTED_DRIPSTONE {
         maybe_transfer_fluid(world, state, pos, random.next_float());
     }
@@ -163,6 +175,94 @@ pub fn maybe_transfer_fluid(world: &mut dyn BlockWorld, state: u16, pos: BlockPo
         let cauldron_state = world.state(cauldron_pos);
         schedule_block_tick(world, cauldron_pos, cauldron_state, delay);
     }
+}
+
+/// `IcicleBlock.randomTick`: a non-start icicle that would melt falls (a free-hanging tip or
+/// a non-tip) or is destroyed with drops (a stalagmite, or a tip resting on a block); every
+/// other icicle runs the speleothem growth, which only grows downward.
+fn icicle_random_tick(
+    world: &mut dyn BlockWorld,
+    state: u16,
+    pos: BlockPos,
+    random: &mut SimpleRandom,
+) {
+    if !is_icicle_start(world.as_dyn(), state, pos) && would_melt(world.as_dyn(), pos) {
+        if !is_stalagmite(state)
+            && (!is_tip(state, true) || is_air(world.state(relative(pos, Direction::Down))))
+        {
+            crate::blocks::falling::spawn_falling_stalactite(world, state, pos);
+        } else {
+            destroy_block(world, pos, true, None, UPDATE_LIMIT);
+        }
+        return;
+    }
+    // `SpeleothemBlock.randomTick`.
+    if random.next_float() < GROWTH_CHANCE && is_stalactite_start(world.as_dyn(), state, pos) {
+        icicle_grow_if_possible(world, state, pos, random);
+    }
+}
+
+/// `IcicleBlock.canGrow`: packed ice above, not melting, and a stalactite.
+fn icicle_can_grow(world: &dyn BlockWorld, state: u16, pos: BlockPos) -> bool {
+    name(world.state(relative(pos, Direction::Up))) == PACKED_ICE
+        && !would_melt(world, pos)
+        && is_stalactite(state)
+}
+
+/// `IcicleBlock.wouldMelt`: where water evaporates, in block light above 4, or with a
+/// `#melts_icicle_above` block one or two below.
+fn would_melt(world: &dyn BlockWorld, pos: BlockPos) -> bool {
+    world.context_ref().environment.water_evaporates
+        || crate::world::light::block_light(world, pos) > ICICLE_MAX_LIGHT
+        || in_tag(
+            world.state(relative(pos, Direction::Down)),
+            MELTS_ICICLE_ABOVE,
+        )
+        || in_tag(
+            world.state(relative(relative(pos, Direction::Down), Direction::Down)),
+            MELTS_ICICLE_ABOVE,
+        )
+}
+
+/// `growStalactiteOrStalagmiteIfPossible` for an icicle: the natural growth list has only
+/// down, so the size draw (`nextInt(1)`, which still advances the random) is followed by one
+/// downward growth and never a stalagmite.
+fn icicle_grow_if_possible(
+    world: &mut dyn BlockWorld,
+    state: u16,
+    pos: BlockPos,
+    random: &mut SimpleRandom,
+) {
+    if !icicle_can_grow(world.as_dyn(), state, pos) {
+        return;
+    }
+    let Some(tip) = find_tip(world.as_dyn(), state, pos, ICICLE_GROWTH_LENGTH, false) else {
+        return;
+    };
+    let tip_state = world.state(tip);
+    if !is_free_hanging_stalactite(tip_state)
+        || !can_tip_grow(world.as_dyn(), state, tip_state, tip)
+    {
+        return;
+    }
+    let _ = random.next_int_bounded(1);
+    // `shouldMergeTips` is false: an opposite tip in front is not merged, only air or water
+    // takes the new tip.
+    let target = relative(tip, Direction::Down);
+    let existing = world.state(target);
+    if is_air(existing) || name(existing) == "minecraft:water" {
+        create_speleothem(world, state, target, Direction::Down, TIP);
+    }
+}
+
+/// `isStalagmiteStartPos`: a stalagmite whose block below is not the same block.
+fn is_stalagmite_start(world: &dyn BlockWorld, state: u16, pos: BlockPos) -> bool {
+    is_stalagmite(state) && !same_block(world.state(relative(pos, Direction::Down)), state)
+}
+
+/// `isStartPos`: a stalactite start or a stalagmite start.
+fn is_icicle_start(world: &dyn BlockWorld, state: u16, pos: BlockPos) -> bool {
+    is_stalactite_start(world, state, pos) || is_stalagmite_start(world, state, pos)
 }
 
 /// `getFluidAboveStalactite`: for a stalactite `state` at `pos`, the block above its root
@@ -350,6 +450,11 @@ fn points(state: u16, tip: Direction) -> bool {
 /// `isStalactite`: a speleothem pointing down.
 pub fn is_stalactite(state: u16) -> bool {
     points(state, Direction::Down)
+}
+
+/// `isStalagmite`: a speleothem pointing up.
+fn is_stalagmite(state: u16) -> bool {
+    points(state, Direction::Up)
 }
 
 /// `isStalactiteStartPos`: a stalactite whose block above is not the same block.
@@ -1007,5 +1112,88 @@ mod tests {
             find_block_vertical(&world, p(71), Direction::Down, |_, s| is_air(s), target, 11),
             None
         );
+    }
+
+    /// A packed-ice ceiling at 72, a stone floor at 60 and an icicle column of `len` from 71.
+    fn icicle_cave(len: i32) -> (MemoryWorld, BlockPos) {
+        let mut world = MemoryWorld::new();
+        world.context().rules.random_tick_speed = 0;
+        world.put(p(72), s("packed_ice"));
+        world.put(p(60), s("stone"));
+        let tip = hang(&mut world, "icicle", 71, len);
+        (world, tip)
+    }
+
+    /// A random-tick random whose first float passes the growth roll.
+    fn icicle_grow_script() -> SimpleRandom {
+        (0..10_000_000)
+            .map(SimpleRandom::new)
+            .find(|random| {
+                let mut copy = random.clone();
+                copy.next_float() < GROWTH_CHANCE
+            })
+            .unwrap()
+    }
+
+    #[test]
+    fn icicle_grows_only_down_and_only_to_five() {
+        plank_data::game_data::with_version(plank_data::GameVersion::V26_4, || {
+            let (mut world, tip) = icicle_cave(1);
+            let mut random = icicle_grow_script();
+            let mut expected = random.clone();
+            expected.next_float();
+            expected.next_int_bounded(1);
+            random_tick_at(&mut world, tip, &mut random);
+            assert_eq!(world.state(p(70)), piece("icicle", "down", TIP));
+            assert_eq!(
+                random, expected,
+                "the one-direction size draw still advances the random"
+            );
+            // The longest column that still grows is 4 long (it becomes 5); 5 stays.
+            let (mut world, _) = icicle_cave(4);
+            random_tick_at(&mut world, p(71), &mut icicle_grow_script());
+            assert_eq!(world.state(p(67)), piece("icicle", "down", TIP));
+            let (mut world, _) = icicle_cave(5);
+            random_tick_at(&mut world, p(71), &mut icicle_grow_script());
+            assert!(is_air(world.state(p(66))));
+            // It needs packed ice above (not dripstone_block).
+            let (mut world, tip) = icicle_cave(1);
+            world.put(p(72), s("dripstone_block"));
+            random_tick_at(&mut world, tip, &mut icicle_grow_script());
+            assert!(is_air(world.state(p(70))));
+        });
+    }
+
+    #[test]
+    fn icicle_melts_in_bright_light_or_over_magma() {
+        plank_data::game_data::with_version(plank_data::GameVersion::V26_4, || {
+            // Block light 5 at a non-start tip: it falls.
+            let (mut world, _) = icicle_cave(3);
+            world.set_block_light(p(69), 5);
+            random_tick_at(&mut world, p(69), &mut SimpleRandom::new(1));
+            assert!(is_air(world.state(p(69))), "the melting tip left");
+            // Light 4 keeps it.
+            let (mut world, _) = icicle_cave(3);
+            world.set_block_light(p(69), 4);
+            random_tick_at(&mut world, p(69), &mut SimpleRandom::new(1));
+            assert_eq!(world.state(p(69)), piece("icicle", "down", TIP));
+            // A tip resting on a block and a magma block two below: destroyed with drops.
+            let (mut world, _) = icicle_cave(3);
+            world.put(p(68), s("stone"));
+            world.put(p(67), s("magma_block"));
+            random_tick_at(&mut world, p(69), &mut SimpleRandom::new(1));
+            assert!(is_air(world.state(p(69))));
+            assert!(
+                world
+                    .context_ref()
+                    .events
+                    .events()
+                    .iter()
+                    .any(|event| matches!(
+                        event,
+                        WorldEvent::DropResources { pos, .. } if *pos == p(69)
+                    ))
+            );
+        });
     }
 }

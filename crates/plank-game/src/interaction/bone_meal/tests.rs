@@ -1635,3 +1635,31 @@ fn popped_items_respect_block_drops() {
         );
     }
 }
+
+/// MV-B2: 26.4 refuses bone meal on a small dripleaf half whose other half is missing (and
+/// grows nothing); 26.3 accepts it.
+#[test]
+fn mv_b2_small_dripleaf_bone_meal_needs_the_other_half_in_26_4() {
+    use plank_data::{GameVersion, game_data};
+
+    let lone = || {
+        let mut world = on_soil("clay");
+        world.put(
+            C,
+            sw("small_dripleaf", &[("half", "lower"), ("facing", "east")]),
+        );
+        world
+    };
+    let mut world = lone();
+    let mut stack = bone_meal(5);
+    assert!(meal(&mut world, &mut stack, C, Direction::Up).is_some());
+    game_data::with_version(GameVersion::V26_4, || {
+        let mut world = lone();
+        let before = world.state(C);
+        let mut stack = bone_meal(5);
+        assert!(meal(&mut world, &mut stack, C, Direction::Up).is_none());
+        assert_eq!(stack.count(), 5, "the meal is kept");
+        assert_eq!(world.state(C), before);
+        assert_eq!(name(world.state(up(C))), "minecraft:air");
+    });
+}

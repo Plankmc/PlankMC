@@ -74,7 +74,7 @@ impl ZombieVillagerData {
 
     /// `readAdditionalSaveData`: the zombie's keys, then the villager's.
     pub fn load(&mut self, nbt: &Compound) {
-        super::zombie::load_data(&mut self.zombie, nbt);
+        super::zombie::load_data_with(&mut self.zombie, nbt, false, false);
         let data = nbt.compound("VillagerData");
         if nbt.boolean("VillagerDataFinalized").unwrap_or(false) || data.is_some() {
             self.finalized = true;
@@ -90,7 +90,7 @@ impl ZombieVillagerData {
 
     /// `addAdditionalSaveData`: the zombie's keys, then the villager's.
     pub fn save(&self, out: &mut Compound) {
-        super::zombie::save_data(&self.zombie, out);
+        super::zombie::save_data_with(&self.zombie, out, false, false);
         out.insert("VillagerData", Tag::Compound(self.villager.write()));
         out.insert("VillagerDataFinalized", self.finalized);
         if let Some(offers) = &self.offers {
@@ -131,6 +131,10 @@ pub fn type_for_biome(biome: &str) -> &'static str {
         "badlands" | "desert" | "eroded_badlands" | "wooded_badlands" => "minecraft:desert",
         "bamboo_jungle" | "jungle" | "sparse_jungle" => "minecraft:jungle",
         "savanna_plateau" | "savanna" | "windswept_savanna" => "minecraft:savanna",
+        // 26.4 adds the ice caves; the biome does not exist in 26.3 mode.
+        "ice_caves" if plank_data::game_data::current() == plank_data::GameVersion::V26_4 => {
+            "minecraft:snow"
+        }
         "deep_frozen_ocean" | "frozen_ocean" | "frozen_river" | "ice_spikes" | "snowy_beach"
         | "snowy_taiga" | "snowy_plains" | "grove" | "snowy_slopes" | "frozen_peaks"
         | "jagged_peaks" => "minecraft:snow",

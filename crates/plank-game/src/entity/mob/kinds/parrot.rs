@@ -574,6 +574,10 @@ pub fn imitated_sound(type_name: &str) -> Option<&'static str> {
             "minecraft:entity.parrot.imitate.guardian",
         ),
         ("minecraft:hoglin", "minecraft:entity.parrot.imitate.hoglin"),
+        (
+            "minecraft:frostbite",
+            "minecraft:entity.parrot.imitate.frostbite",
+        ),
         ("minecraft:husk", "minecraft:entity.parrot.imitate.husk"),
         (
             "minecraft:illusioner",

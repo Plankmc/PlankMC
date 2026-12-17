@@ -905,6 +905,23 @@ impl GamePlayers<'_> {
                         .send_to_entity_viewers(id, &packet, self.players);
                 }
             }
+            EntityEvent::SwingAnimation {
+                id,
+                hand,
+                kind,
+                duration,
+            } => {
+                let packet = plank_protocol::packets::play::SwingAnimation {
+                    entity_id: plank_protocol::types::VarInt(id),
+                    hand: plank_protocol::types::VarInt(hand),
+                    kind: plank_protocol::types::VarInt(kind),
+                    duration: plank_protocol::types::VarInt(duration),
+                };
+                if let Some(packet) = encode(&packet) {
+                    self.tracking
+                        .send_to_entity_viewers(id, &packet, self.players);
+                }
+            }
             EntityEvent::EntityEvent { id, event } => {
                 let packet = plank_protocol::packets::play::EntityEvent::new(id, event);
                 if let Some(packet) = encode(&packet) {
@@ -1056,6 +1073,7 @@ fn can_send(world: &dyn BlockWorld, event: &EntityEvent) -> bool {
         | EntityEvent::PositionSync { .. }
         | EntityEvent::TakeItem { .. }
         | EntityEvent::EntityEvent { .. }
+        | EntityEvent::SwingAnimation { .. }
         | EntityEvent::DamageEvent { .. }
         | EntityEvent::Sound { .. }
         | EntityEvent::LevelEvent { .. }

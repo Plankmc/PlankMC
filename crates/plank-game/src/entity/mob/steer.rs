@@ -24,9 +24,12 @@ use crate::world::BlockWorld;
 
 /// `ItemBasedSteering.MIN_BOOST_TIME`.
 pub const MIN_BOOST_TIME: i32 = 140;
-/// `ItemBasedSteering.MAX_BOOST_TIME` is declared but the draw uses its own bound: `nextInt`
-/// of 841, so the total is 140 to 980.
+/// `ItemBasedSteering.MAX_BOOST_TIME`.
+pub const MAX_BOOST_TIME: i32 = 700;
+/// The 26.3 draw bound: `nextInt` of 841, so the total is 140 to 980.
 pub const BOOST_DRAW_BOUND: i32 = 841;
+/// The 26.4 draw: `nextIntBetweenInclusive(140, 700)` is `nextInt(561) + 140`.
+pub const BOOST_DRAW_RANGE_26_4: i32 = MAX_BOOST_TIME - MIN_BOOST_TIME + 1;
 /// `FoodOnAStickItem`'s durability per boost.
 pub const BOOST_USE_DAMAGE: i32 = 7;
 /// The pig's steering item.
@@ -48,14 +51,20 @@ pub struct BoostState {
 
 impl BoostState {
     /// `ItemBasedSteering.boost(random)`: refused while a boost runs; otherwise starts one
-    /// with `random.nextInt(841) + 140` and returns true.
+    /// with `random.nextInt(841) + 140` in 26.3 or `nextIntBetweenInclusive(140, 700)` in 26.4,
+    /// and returns true.
     pub fn boost(&mut self, random: &mut JavaRandom) -> bool {
         if self.boosting {
             return false;
         }
         self.boosting = true;
         self.boost_time = 0;
-        self.boost_time_total = random.next_int(BOOST_DRAW_BOUND) + MIN_BOOST_TIME;
+        let bound = if plank_data::game_data::current() == plank_data::GameVersion::V26_4 {
+            BOOST_DRAW_RANGE_26_4
+        } else {
+            BOOST_DRAW_BOUND
+        };
+        self.boost_time_total = random.next_int(bound) + MIN_BOOST_TIME;
         true
     }
 
@@ -67,6 +76,10 @@ impl BoostState {
             self.boost_time += 1;
             if previous > self.boost_time_total {
                 self.boosting = false;
+                // 26.4 clears the synched total (`setBoostTimeTotal(0)`).
+                if plank_data::game_data::current() == plank_data::GameVersion::V26_4 {
+                    self.boost_time_total = 0;
+                }
             }
         }
     }
@@ -82,6 +95,36 @@ impl BoostState {
         let angle = ratio * std::f32::consts::PI;
         1.0 + 1.15 * crate::interaction::place_context::mth_sin(f64::from(angle))
     }
+}
+
+/// `ItemBasedSteering.save`: the `item_based_steering` child (26.4; 26.3 saves nothing).
+pub fn save(state: &BoostState, out: &mut plank_nbt::Compound) {
+    if plank_data::game_data::current() != plank_data::GameVersion::V26_4 {
+        return;
+    }
+    let child = out.compound_entry("item_based_steering");
+    child.insert("boosting", state.boosting);
+    child.insert("boost_time", state.boost_time);
+    child.insert("boost_time_total", state.boost_time_total);
+}
+
+/// `ItemBasedSteering.load`: reads the `item_based_steering` child (26.4); a non-boosting
+/// state keeps a zero total, as vanilla does.
+pub fn load(state: &mut BoostState, nbt: &plank_nbt::Compound) {
+    if plank_data::game_data::current() != plank_data::GameVersion::V26_4 {
+        return;
+    }
+    let child = nbt
+        .compound("item_based_steering")
+        .cloned()
+        .unwrap_or_default();
+    state.boosting = child.boolean("boosting").unwrap_or(false);
+    state.boost_time = child.int("boost_time").unwrap_or(0);
+    state.boost_time_total = if state.boosting {
+        child.int("boost_time_total").unwrap_or(0)
+    } else {
+        0
+    };
 }
 
 /// The boost state of `mob` when its species is steered by an on-a-stick item (the pig and

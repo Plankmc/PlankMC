@@ -328,6 +328,54 @@ fn dyeing() {
     assert_eq!(interact(&mut h), InteractionResult::Pass, "sheared");
 }
 
+/// 26.4 moved the dye into `Sheep.mobInteract`: the item tag decides, the same colour
+/// answers CONSUME, a sheared sheep falls through to the breeding path, and the hook still
+/// runs.
+#[test]
+fn mv_b2_dyeing_in_26_4_is_the_mob_interaction() {
+    use plank_data::{GameVersion, game_data};
+
+    game_data::with_version(GameVersion::V26_4, || {
+        let mut h = harness();
+        let hooks = hooked(&mut h);
+        give(&mut h, "minecraft:red_dye");
+        assert_eq!(
+            interact(&mut h),
+            InteractionResult::Success(SwingSource::Client)
+        );
+        assert_eq!(sheep(&mut h).color, 14);
+        let dye = sound("minecraft:item.dye.use");
+        let events = h.world.context_ref().events.entities.events().to_vec();
+        assert!(events.iter().any(|e| matches!(e,
+            EntityEvent::Sound { sound, except: Some(PLAYER), .. } if *sound == dye)));
+        // Already red: 26.4 answers CONSUME where 26.3 answers PASS.
+        assert_eq!(interact(&mut h), InteractionResult::Consume);
+
+        give(&mut h, "minecraft:blue_dye");
+        hooks.answer(HookId::SheepDyeWool, Answer::Dye(4));
+        assert_eq!(
+            interact(&mut h),
+            InteractionResult::Success(SwingSource::Client)
+        );
+        assert_eq!(sheep(&mut h).color, 4, "the hook picked yellow");
+        hooks.answer(HookId::SheepDyeWool, Answer::Cancel);
+        assert_eq!(interact(&mut h), InteractionResult::Pass);
+        assert_eq!(sheep(&mut h).color, 4);
+        hooks.allow(HookId::SheepDyeWool);
+        set_sheep(
+            &mut h,
+            SheepData {
+                color: 4,
+                sheared: true,
+            },
+        );
+        assert_eq!(interact(&mut h), InteractionResult::Pass, "sheared");
+        // An item outside the tag is not the sheep's business.
+        give(&mut h, "minecraft:stick");
+        assert_eq!(interact(&mut h), InteractionResult::Pass);
+    });
+}
+
 /// `ate`: the wool grows back and a lamb grows 60 seconds; a cancelled hook skips both.
 #[test]
 fn eating_regrows_wool() {

@@ -1066,3 +1066,15 @@ fn zombie_handle_attributes_use_the_entity_random() {
         .base("minecraft:spawn_reinforcements");
     assert_eq!(base.to_bits(), reinforcement.to_bits());
 }
+
+/// MV-B2: 26.4 gives a new mob a yaw in degrees (`nextFloat × 360`); 26.3 stores a radians
+/// number in the degrees field (`nextFloat × 2π`).
+#[test]
+fn mv_b2_mob_constructor_yaw_is_degrees_in_26_4() {
+    use plank_data::{GameVersion, game_data};
+
+    assert!((spawn::spawn_yaw(0.25) - std::f32::consts::TAU * 0.25).abs() < 1.0e-6);
+    game_data::with_version(GameVersion::V26_4, || {
+        assert_eq!(spawn::spawn_yaw(0.25), 90.0);
+    });
+}

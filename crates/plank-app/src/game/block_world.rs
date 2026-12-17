@@ -678,12 +678,40 @@ impl ServerState {
         self.refresh_rules();
         self.refresh_difficulty();
         let level = self.world.level;
+        let protections = self.spawn_protections();
         player_snapshot(
             &self.players,
             &self.tracking,
             level,
             &self.block_changes.context.teams,
+            &protections,
         )
+    }
+
+    /// Spawn protection per connection, as the block rules see it.
+    pub(crate) fn spawn_protections(
+        &self,
+    ) -> rustc_hash::FxHashMap<
+        plank_ports::ConnectionId,
+        plank_game::interaction::rules::SpawnProtection,
+    > {
+        let spawn = self.world.level_state.spawn();
+        let any_ops = self.admin.snapshot().ops().next().is_some();
+        self.players
+            .iter()
+            .map(|(connection, player)| {
+                (
+                    *connection,
+                    plank_game::interaction::rules::SpawnProtection {
+                        spawn: spawn.pos,
+                        radius: self.settings.spawn_protection,
+                        any_ops,
+                        is_op: self.is_op(player.uuid()),
+                        in_spawn_dimension: player.level() == spawn.level,
+                    },
+                )
+            })
+            .collect()
     }
 
     /// What [`ServerState::level_blocks`] builds its world from, with the rules and the
@@ -695,11 +723,13 @@ impl ServerState {
         // M12: only the players in this level (the others may be parked already).
         let level = self.world.level;
         let viewers = super::containers::viewer_snapshot(&self.containers, &self.players, level);
+        let protections = self.spawn_protections();
         let players = player_snapshot(
             &self.players,
             &self.tracking,
             level,
             &self.block_changes.context.teams,
+            &protections,
         );
         let obstacles: Vec<Aabb> = self
             .players
@@ -776,6 +806,10 @@ fn player_snapshot(
     tracking: &super::tracking::Tracking,
     level: plank_ports::LevelId,
     teams: &plank_game::scoreboard::TeamRules,
+    protections: &rustc_hash::FxHashMap<
+        plank_ports::ConnectionId,
+        plank_game::interaction::rules::SpawnProtection,
+    >,
 ) -> Vec<PlayerFacts> {
     let mut connections: Vec<_> = players.keys().copied().collect();
     connections.sort_unstable();
@@ -837,6 +871,7 @@ fn player_snapshot(
                     warden_tracker: player.warden_tracker(),
                     bad_omen: effects.get(&bad_omen).map(|instance| instance.amplifier),
                     trial_omen: effects.get(&trial_omen).map(|instance| instance.duration),
+                    spawn_protection: protections.get(&connection).copied(),
                 }
             }),
     );
@@ -851,6 +886,10 @@ pub(crate) fn player_snapshot_full(
     tracking: &super::tracking::Tracking,
     level: plank_ports::LevelId,
     teams: &plank_game::scoreboard::TeamRules,
+    protections: &rustc_hash::FxHashMap<
+        plank_ports::ConnectionId,
+        plank_game::interaction::rules::SpawnProtection,
+    >,
 ) -> Vec<PlayerFacts> {
     let mut connections: Vec<_> = players.keys().copied().collect();
     connections.sort_unstable();
@@ -913,6 +952,7 @@ pub(crate) fn player_snapshot_full(
                 warden_tracker: player.warden_tracker(),
                 bad_omen: omen("minecraft:bad_omen").map(|instance| instance.amplifier),
                 trial_omen: omen("minecraft:trial_omen").map(|instance| instance.duration),
+                spawn_protection: protections.get(&connection).copied(),
             }
         })
         .collect()

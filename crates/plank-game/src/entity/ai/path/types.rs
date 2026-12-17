@@ -706,7 +706,7 @@ fn profile_row(name: &str) -> Option<ProfileRow> {
             &[(PathType::Water, 0.0), (PathType::DoorIronClosed, -1.0),
               (PathType::DoorWoodClosed, -1.0), (PathType::DoorOpen, -1.0)]),
         "minecraft:bat" | "minecraft:bogged" | "minecraft:ender_dragon" | "minecraft:ghast"
-        | "minecraft:giant" | "minecraft:husk" | "minecraft:iron_golem" | "minecraft:parched"
+        | "minecraft:giant" | "minecraft:frostbite" | "minecraft:husk" | "minecraft:iron_golem" | "minecraft:parched"
         | "minecraft:phantom" | "minecraft:shulker" | "minecraft:skeleton"
         | "minecraft:snow_golem" | "minecraft:stray" | "minecraft:zoglin" | "minecraft:zombie"
         | "minecraft:zombie_villager" =>

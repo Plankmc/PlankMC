@@ -590,7 +590,10 @@ fn destroy_blocks(cx: &mut AiCx<'_, '_>) {
             }
         }
     }
-    if destroyed {
+    // 26.4 skips the destroy sound for a silent wither; 26.3 always sends it.
+    let silent =
+        cx.mob.base().silent && plank_data::game_data::current() == plank_data::GameVersion::V26_4;
+    if destroyed && !silent {
         let pos = cx.mob.base().block_pos();
         cx.mob
             .world
@@ -940,7 +943,8 @@ fn source_direct_is_arrow_or_wind_charge(world: &dyn BlockWorld, source: &Damage
     };
     world.context_ref().entities.get(id).is_some_and(|entity| {
         matches!(&entity.kind, crate::entity::EntityKind::Projectile(projectile)
-            if projectile.kind.is_arrow() || matches!(projectile.kind, ProjectileKind::WindCharge(_)))
+            if projectile.kind.is_arrow()
+                || matches!(projectile.kind, ProjectileKind::WindCharge(_) | ProjectileKind::IceBall(_)))
     })
 }
 

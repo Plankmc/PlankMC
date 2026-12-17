@@ -18,7 +18,8 @@ use plank_items::{ComponentType, ComponentValue, ItemId, ItemStack};
 use plank_types::{BlockPos, ChunkPos, Vec3};
 
 use super::super::potion::{self, box_distance_sqr, splash_duration};
-use super::super::{Projectile, ProjectileKind, get_mut};
+use super::super::{Projectile, ProjectileKind, get_mut, weapon_of};
+use super::{ice_ball_hit, thrown_amount};
 use crate::blocks::families::state::{get_bool, with_bool};
 use crate::entity::events::EntityEvent;
 use crate::entity::players::{HitKnockback, PlayerChange, PlayerHit, PlayerLiving, PlayerPort};
@@ -268,10 +269,35 @@ fn snowball_egg_event_3_then_remove() {
     );
     assert!(matches!(hit.knockback, HitKnockback::Direction { .. }));
     assert_eq!(port.inner.get(5).unwrap().state.health, 20.0);
+    assert_eq!(
+        port.inner.get(5).unwrap().motion,
+        Vec3::ZERO,
+        "26.3 refuses the zero-damage hit"
+    );
     assert!(matches!(
         events[0],
         EntityEvent::EntityEvent { event: 3, .. }
     ));
+
+    // 26.4: the snowball is a ThrowableBallProjectile whose weapon is its item, so the
+    // zero-damage hit passes Player.hurtServer and knocks the victim back (no damage).
+    plank_data::game_data::with_version(plank_data::GameVersion::V26_4, || {
+        let mut world = new_world();
+        add_player(&mut world, 5, v(0.5, 64.0, 0.5));
+        add_player(&mut world, 6, v(0.5, 64.0, 20.5));
+        let id = throw(
+            &mut world,
+            "minecraft:snowball",
+            v(0.5, 65.0, 3.5),
+            v(0.0, 0.0, -1.0),
+            Some(6),
+        );
+        let mut port = recording(&world);
+        let _ = run_until_gone(&mut world, &mut port, id, 10);
+        let victim = port.inner.get(5).unwrap();
+        assert_ne!(victim.motion, Vec3::ZERO, "the knockback ran");
+        assert_eq!(victim.state.health, 20.0, "still no damage");
+    });
 }
 
 /// B20 (Paper): an egg's hit draws `nextInt(8)` and always `nextInt(32)` from the entity
@@ -1029,4 +1055,113 @@ fn effectless_lingering_no_cloud() {
             .any(|e| matches!(e, EntityEvent::Spawned { .. }))
     );
     assert!(world.context_ref().entities.is_empty());
+}
+
+// =============================================================================================
+// Ice ball (26.4)
+// =============================================================================================
+
+/// Its damage is `ceil(clamp(|motion| × 1.3, 0, i32::MAX))`: 1 at speed 0.5, 2 at speed 1.
+#[test]
+fn ice_ball_damage_follows_its_speed() {
+    let mut world = MemoryWorld::new();
+    let id = throw(
+        &mut world,
+        "minecraft:ice_ball",
+        Vec3::ZERO,
+        Vec3::new(0.5, 0.0, 0.0),
+        None,
+    );
+    let target = crate::entity::EntityRef::Stored(999);
+    assert_eq!(thrown_amount(&world, id, target), 1.0);
+    world.context().entities.get_mut(id).unwrap().base.motion = Vec3::new(1.0, 0.0, 0.0);
+    assert_eq!(thrown_amount(&world, id, target), 2.0);
+    world.context().entities.get_mut(id).unwrap().base.motion = Vec3::ZERO;
+    assert_eq!(thrown_amount(&world, id, target), 0.0);
+}
+
+/// The hit broadcasts entity event 3 and discards the ball.
+#[test]
+fn ice_ball_breaks_and_discards() {
+    let mut world = MemoryWorld::new();
+    let id = throw(
+        &mut world,
+        "minecraft:ice_ball",
+        Vec3::ZERO,
+        Vec3::new(0.5, 0.0, 0.0),
+        None,
+    );
+    ice_ball_hit(&mut world, id);
+    assert!(!alive(&world, id));
+    let events = world.context().events.entities.take();
+    assert!(events.iter().any(|event| matches!(
+        event,
+        EntityEvent::EntityEvent { id: event_id, event: 3 } if *event_id == id
+    )));
+}
+
+/// A snowball on a blaze deals 3 in both versions, but it carries its weapon only in 26.4
+/// (the post-attack effects of a ball projectile are 26.4-only).
+#[test]
+fn snowball_on_blaze_carries_its_weapon_only_in_26_4() {
+    for version in [
+        plank_data::GameVersion::V26_3,
+        plank_data::GameVersion::V26_4,
+    ] {
+        plank_data::game_data::with_version(version, || {
+            let mut world = MemoryWorld::new();
+            let id = throw(
+                &mut world,
+                "minecraft:snowball",
+                Vec3::ZERO,
+                Vec3::new(0.5, 0.0, 0.0),
+                None,
+            );
+            let blaze = world.add_mob("minecraft:blaze", Vec3::new(2.0, 0.0, 0.0));
+            assert_eq!(
+                thrown_amount(&world, id, crate::entity::EntityRef::Stored(blaze)),
+                3.0
+            );
+            let weapon = weapon_of(world.context_ref().entities.get(id).unwrap());
+            assert_eq!(weapon.is_empty(), version == plank_data::GameVersion::V26_3);
+        });
+    }
+}
+
+/// 26.4: a splash potion of freezing skips an immune mob (a zombie) and affects a cow.
+#[test]
+fn splash_freezing_skips_immune_mobs_in_26_4() {
+    plank_data::game_data::with_version(plank_data::GameVersion::V26_4, || {
+        let mut world = new_world();
+        floor(&mut world, 63);
+        let zombie = world.add_mob("minecraft:zombie", v(0.5, 64.0, 0.5));
+        let cow = world.add_mob("minecraft:cow", v(1.5, 64.0, 0.5));
+        let id = throw(
+            &mut world,
+            "minecraft:splash_potion",
+            v(0.5, 65.0, 0.5),
+            v(0.0, -0.5, 0.0),
+            None,
+        );
+        set_stack(
+            &mut world,
+            id,
+            potion_stack("minecraft:splash_potion", "minecraft:freezing"),
+        );
+        let mut port = recording(&world);
+        run_until_gone(&mut world, &mut port, id, 20);
+        let freezing = effect_id("minecraft:freezing");
+        let has = |world: &MemoryWorld, id: i32| match &world
+            .context_ref()
+            .entities
+            .get(id)
+            .unwrap()
+            .kind
+        {
+            EntityKind::Mob(mob) => mob.living.effects.has(freezing),
+            _ => panic!("not a mob"),
+        };
+        assert!(!has(&world, zombie), "a zombie is immune to freezing");
+        assert!(has(&world, cow), "a cow takes it");
+    });
 }

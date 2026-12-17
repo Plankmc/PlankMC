@@ -895,3 +895,73 @@ fn summon_pattern_never_spawns_on_peaceful() {
             .any(|entity| entity.base.type_id == ty("wither"))
     );
 }
+
+/// MV-B2: a silent wither still sends the 1022 destroy sound in 26.3 but not in 26.4 (the
+/// blocks are destroyed either way).
+#[test]
+fn mv_b2_silent_wither_sends_no_destroy_sound_in_26_4() {
+    use plank_data::{GameVersion, game_data};
+
+    let run = || {
+        let mut h = Harness::new("minecraft:wither", Vec3::new(0.5, 64.0, 0.5));
+        for x in -2..3 {
+            for y in 63..68 {
+                for z in -2..3 {
+                    h.world.put(BlockPos::new(x, y, z), state("stone"));
+                }
+            }
+        }
+        base_mut(&mut h.world, h.id).silent = true;
+        hurt(&mut h, &DamageSource::of("minecraft:magic"), 4.0);
+        base_mut(&mut h.world, h.id).tick_count = 0;
+        for _ in 0..DESTROY_BLOCKS_DELAY {
+            h.run(|cx| custom_server_ai_step(cx, None));
+        }
+        let destroyed = plank_data::blocks::is_air(h.world.state(BlockPos::new(1, 64, 1)));
+        let sounded = h
+            .world
+            .context_ref()
+            .events
+            .entities
+            .events()
+            .iter()
+            .any(|event| {
+                matches!(
+                    event,
+                    crate::entity::events::EntityEvent::LevelEvent { event: 1022, .. }
+                )
+            });
+        (destroyed, sounded)
+    };
+    assert_eq!(run(), (true, true), "26.3");
+    game_data::with_version(GameVersion::V26_4, || {
+        assert_eq!(run(), (true, false), "26.4");
+    });
+}
+
+/// Gates audit: a powered wither refuses ice balls like arrows and wind charges (26.4
+/// `WitherBoss.hurtServer`); above half health one hurts.
+#[test]
+fn gates_a_powered_wither_refuses_ice_balls() {
+    plank_data::game_data::with_version(plank_data::GameVersion::V26_4, || {
+        let mut h = Harness::new("minecraft:wither", Vec3::new(0.5, 64.0, 0.5));
+        let ball = crate::interaction::shoot::fresh_projectile(
+            &mut h.world,
+            "minecraft:ice_ball",
+            Vec3::new(4.5, 64.0, 0.5),
+            0,
+        )
+        .unwrap();
+        let ball = crate::entity::add_fresh_entity(&mut h.world, ball);
+        let source = DamageSource {
+            kind: "minecraft:thrown".to_owned(),
+            direct: Some(crate::entity::EntityRef::Stored(ball)),
+            causing: None,
+            position: None,
+        };
+        assert!(hurt(&mut h, &source, 4.0), "above half health");
+        mob_mut(&mut h.world, h.id).living.health = 150.0;
+        assert!(is_powered(mob(&h.world, h.id)));
+        assert!(!hurt(&mut h, &source, 10.0), "powered: no ice ball");
+    });
+}

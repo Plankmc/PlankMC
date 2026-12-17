@@ -81,7 +81,7 @@ use plank_ports::LevelId;
 use plank_protocol::packets::play::block::sound_coord;
 use plank_protocol::packets::play::{
     EntityDataItem, EntityDataValue, LevelEvent, SetEntityLink, Sound, SoundEventRef,
-    TakeItemEntity,
+    SwingAnimation, TakeItemEntity,
 };
 use plank_protocol::types::VarInt;
 use plank_protocol::{Decode, Encode, Packet, encode_packet};
@@ -1392,6 +1392,22 @@ impl ServerState {
                 }) {
                     self.tracking
                         .send_to_entity_viewers(*item, &packet, &mut self.players);
+                }
+            }
+            EntityEvent::SwingAnimation {
+                id,
+                hand,
+                kind,
+                duration,
+            } => {
+                let packet = SwingAnimation {
+                    entity_id: VarInt(*id),
+                    hand: VarInt(*hand),
+                    kind: VarInt(*kind),
+                    duration: VarInt(*duration),
+                };
+                if let Some(packet) = encode(&packet) {
+                    self.send_to_viewers_and_self(*id, &packet);
                 }
             }
             EntityEvent::EntityEvent { id, event } => {

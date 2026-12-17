@@ -821,6 +821,16 @@ pub fn post_tick(cx: &mut MobCtx<'_>) {
     if update_peek_amount(cx) {
         on_peek_amount_change(cx);
     }
+    // 26.4: a shulker attached to the bottom face cracks the brittle ice below it (its
+    // position is snapped, so the ordinary step-on pass never sees it).
+    if face == Direction::Down {
+        let below = relative(block, Direction::Down);
+        let state = cx.world.state(below);
+        if crate::blocks::families::state::name(state) == "minecraft:brittle_ice" {
+            let behaviour = cx.world.behaviour();
+            behaviour.step_on(cx.world, state, below, EntityRef::Stored(cx.id));
+        }
+    }
 }
 
 /// `updatePeekAmount()`: whether the eased peek moved.

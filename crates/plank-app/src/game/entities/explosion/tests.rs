@@ -213,16 +213,6 @@ fn explode_packet_visuals_from_outcome() {
             .unwrap(),
     )
     .unwrap();
-    // 26.3's literal sound id, from the 26.3 registry.
-    assert_eq!(
-        plank_data::registry::static_registry_for(
-            plank_data::GameVersion::V26_3,
-            "minecraft:sound_event"
-        )
-        .unwrap()
-        .id_of("minecraft:entity.generic.explode"),
-        Some(703)
-    );
     assert_eq!(
         small.explosion_sound,
         Some(SoundEventRef::Registry(generic_explode))

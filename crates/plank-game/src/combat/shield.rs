@@ -144,7 +144,7 @@ pub fn resolve_blocked_damage(
     source: &DamageSource,
     damage: f32,
     angle: f64,
-) -> f32 {
+) -> Option<f32> {
     #[allow(clippy::cast_possible_truncation, reason = "vanilla's float factor")]
     const RADIANS: f32 = (std::f64::consts::PI / 180.0) as f32;
     let mut blocked = 0.0_f32;
@@ -161,7 +161,8 @@ pub fn resolve_blocked_damage(
         }
         blocked += java_clamp(reduction.base + reduction.factor * damage, 0.0, damage);
     }
-    java_clamp(blocked, 0.0, damage)
+    let blocked = java_clamp(blocked, 0.0, damage);
+    (blocked > 0.0).then_some(blocked.min(damage))
 }
 
 /// `Mth.clamp` for floats.
@@ -194,24 +195,35 @@ pub fn blocked_damage(
     source: &DamageSource,
     source_position: Option<Vec3>,
     amount: f32,
-) -> f32 {
-    if amount <= 0.0 {
-        return 0.0;
-    }
-    let Some(component) = blocking_item(state).and_then(blocks_attacks) else {
-        return 0.0;
-    };
+    weapon: Option<&ItemStack>,
+) -> Option<f32> {
+    let component = blocking_item(state).and_then(blocks_attacks)?;
     if component
         .bypassed_by
         .as_ref()
         .is_some_and(|set| source_in(set, source))
     {
-        return 0.0;
+        return None;
     }
     if piercing_arrow(ctx, source) {
-        return 0.0;
+        return None;
     }
     let angle = blocking_angle(ctx, source_position);
+    if amount <= 0.0 {
+        // 26.4: a zero-damage hit is still blocked (for 0) when the weapon is in
+        // `#knocks_back_players_even_with_zero_damage`; 26.3 never blocks a non-positive hit.
+        if plank_data::game_data::current() != plank_data::GameVersion::V26_4
+            || !weapon.is_some_and(|weapon| {
+                crate::living::damage::item_tagged(
+                    weapon.item(),
+                    "minecraft:knocks_back_players_even_with_zero_damage",
+                )
+            })
+        {
+            return None;
+        }
+        return resolve_blocked_damage(component, source, 1.0, angle).map(|_| 0.0);
+    }
     resolve_blocked_damage(component, source, amount, angle)
 }
 
@@ -471,16 +483,17 @@ pub fn apply_item_blocking(
     ctx: &mut dyn LivingCtx,
     source: &DamageSource,
     amount: f32,
-) -> f32 {
+) -> Option<f32> {
     let direct = source.direct.and_then(|entity| ctx.source_entity(entity));
     let position = source
         .position
         .or_else(|| direct.as_ref().map(|d| d.position));
-    let blocked = blocked_damage(state, ctx, source, position, amount);
+    let weapon = direct.as_ref().map(|d| &d.weapon);
+    let blocked = blocked_damage(state, ctx, source, position, amount, weapon)?;
     if blocked > 0.0 {
         blocking_item_effects(state, ctx, source, direct.as_ref(), amount, blocked);
     }
-    blocked
+    Some(blocked)
 }
 
 #[cfg(test)]

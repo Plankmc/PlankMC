@@ -343,3 +343,75 @@ fn m11d_placement_pre_codec_d1_is_refused_by_the_standard_spawner() {
     assert!(has_type_rule(&Species::for_type(ty("zombie_nautilus"))));
     assert!(has_type_rule(&Species::for_type(ty("cow"))));
 }
+
+/// MV-B2: 26.4 gives the stray `Monster.checkColdVariantSpawnRules`, so the cold-variant
+/// underground biome accepts it without the open-sky check; 26.3 keeps the sky-only rule.
+#[test]
+fn mv_b2_stray_reads_the_cold_variant_biome_only_in_26_4() {
+    use plank_data::{GameVersion, game_data};
+
+    let mut world = floor_world();
+    let mut environment = world.context_ref().environment;
+    environment.difficulty = 2;
+    environment.day_time = 18_000;
+    environment.sky_darken = 11;
+    world.set_environment(environment);
+    // A roof: the column over the spawn has no open sky.
+    for x in 0..16 {
+        for z in 0..16 {
+            world.put(BlockPos::new(x, 5, z), state("stone"));
+        }
+    }
+    let ice_caves = plank_data::registry::synced_registry("minecraft:worldgen/biome")
+        .unwrap()
+        .id_of("minecraft:ice_caves")
+        .unwrap();
+    world.fill_biome(ice_caves);
+    // A lit chunk with no sky light: the column is covered.
+    let chunk_pos = plank_types::ChunkPos::new(0, 0);
+    let count = world.chunk(chunk_pos).unwrap().light().len();
+    let dark = vec![plank_world::LightNibble::Init(plank_world::LightLayer::filled(0)); count];
+    world.set_chunk_light(
+        chunk_pos,
+        plank_world::ChunkLight::new(plank_world::LightOrigin::Computed, dark.clone(), dark),
+    );
+    let at = BlockPos::new(8, 0, 8);
+    let mut seed = LegacyRandom::new(0);
+    assert!(!check_type_rule(
+        &world,
+        ty("stray"),
+        SpawnReason::Natural,
+        at,
+        &mut seed
+    ));
+    game_data::with_version(GameVersion::V26_4, || {
+        let mut seed = LegacyRandom::new(0);
+        assert!(check_type_rule(
+            &world,
+            ty("stray"),
+            SpawnReason::Natural,
+            at,
+            &mut seed
+        ));
+    });
+}
+
+/// Gates audit: brittle ice (26.4) accepts only polar bears as a spawn floor, like ice and
+/// frosted ice; packed ice accepts monsters.
+#[test]
+fn gates_monsters_do_not_spawn_on_brittle_ice() {
+    plank_data::game_data::with_version(plank_data::GameVersion::V26_4, || {
+        let at = BlockPos::new(8, 64, 8);
+        for (floor, expected) in [("packed_ice", true), ("ice", false), ("brittle_ice", false)] {
+            let mut world = MemoryWorld::new();
+            world.put(BlockPos::new(8, 63, 8), state(floor));
+            for name in ["zombie", "frostbite"] {
+                assert_eq!(
+                    check_position(&world, ty(name), placement_for(ty(name)), at),
+                    expected,
+                    "{name} on {floor}"
+                );
+            }
+        }
+    });
+}

@@ -303,6 +303,12 @@ impl SourceEntities {
     }
 }
 
+/// Whether `item` is in the `minecraft:item` tag `tag`.
+pub(crate) fn item_tagged(item: plank_items::ItemId, tag: &'static str) -> bool {
+    plank_data::tags::static_tag("minecraft:item", tag)
+        .is_some_and(|tag| tag.contains(u32::from(item.raw())))
+}
+
 /// `LivingEntity.hurtServer(level, source, amount)` (and `ServerPlayer`'s and `Player`'s
 /// stages) in Paper's form; see the module documentation for the events.
 #[allow(clippy::too_many_lines)] // vanilla's hurt order in one place
@@ -347,7 +353,15 @@ pub fn hurt(
         .position
         .or_else(|| entities.direct.as_ref().map(|d| d.position));
     let item_in_use = state.use_state.item.clone();
-    let blocked = shield::blocked_damage(state, ctx, source, source_position, raw) > 0.0;
+    let blocked = shield::blocked_damage(
+        state,
+        ctx,
+        source,
+        source_position,
+        raw,
+        entities.direct.as_ref().map(|d| &d.weapon),
+    )
+    .is_some();
     if source.is_tagged(tags::IS_FREEZING)
         && entity_type_tagged(ctx.entity_type(), "minecraft:freeze_hurts_extra_types")
     {
@@ -510,7 +524,15 @@ fn deal(
         crate::hooks::Decision::Cancel => return None,
         crate::hooks::Decision::Modify(changed) => (previous + changed, changed),
     };
-    let shield_share = shield::blocked_damage(state, ctx, source, hit.source_position, reduced);
+    let shield_share = shield::blocked_damage(
+        state,
+        ctx,
+        source,
+        hit.source_position,
+        reduced,
+        entities.direct.as_ref().map(|d| &d.weapon),
+    )
+    .unwrap_or(0.0);
     let helmet_damage = hit
         .helmet
         .then_some(hit.before_helmet - previous - shield_share);
@@ -598,7 +620,22 @@ fn player_stage(
     } else {
         amount
     };
-    (amount != 0.0).then_some(amount)
+    // `Player.hurtServer`: a zero-damage hit is refused unless the weapon is in
+    // `#knocks_back_players_even_with_zero_damage` (26.4; a snowball still knocks back).
+    // 26.3 refuses every zero-damage hit.
+    if amount == 0.0 {
+        let knocks_back = plank_data::game_data::current() == plank_data::GameVersion::V26_4
+            && entities.direct.as_ref().is_some_and(|direct| {
+                item_tagged(
+                    direct.weapon.item(),
+                    "minecraft:knocks_back_players_even_with_zero_damage",
+                )
+            });
+        if !knocks_back {
+            return None;
+        }
+    }
+    Some(amount)
 }
 
 /// The tail of a full hurt: `damage_event` (a blocked hit: the item's block sound instead),
@@ -1368,6 +1405,34 @@ mod tests {
             "a refusal leaves no trace"
         );
         nothing
+    }
+
+    /// MV-B2: 26.4 lets a zero-damage hit through when the weapon is in
+    /// `#knocks_back_players_even_with_zero_damage` (the snowball), so the knockback still
+    /// runs; 26.3 refuses every zero-damage player hit.
+    #[test]
+    fn mv_b2_zero_damage_weapon_knockback_in_26_4() {
+        use plank_data::{GameVersion, game_data};
+
+        let source = melee();
+        let mut ctx = TestCtx::new();
+        ctx.sources[0].1.weapon = item("minecraft:snowball");
+        let (outcome, _, events) = fresh(&mut ctx, &source, 0.0);
+        assert!(!outcome.hurt, "26.3 refuses");
+        assert!(events.is_empty());
+
+        game_data::with_version(GameVersion::V26_4, || {
+            let mut ctx = TestCtx::new();
+            ctx.sources[0].1.weapon = item("minecraft:snowball");
+            let (outcome, _, _) = fresh(&mut ctx, &source, 0.0);
+            assert!(outcome.hurt, "26.4 knocks back");
+            // Any other weapon still refuses.
+            let mut ctx = TestCtx::new();
+            ctx.sources[0].1.weapon = item("minecraft:stick");
+            let (outcome, _, events) = fresh(&mut ctx, &source, 0.0);
+            assert!(!outcome.hurt);
+            assert!(events.is_empty());
+        });
     }
 
     /// A harming potion of another player is `indirect_magic` with that player as the cause:

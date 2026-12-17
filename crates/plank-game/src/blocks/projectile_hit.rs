@@ -78,7 +78,7 @@ fn reaction_of_class(class: &str) -> Option<Reaction> {
         "CandleCakeBlock" => Reaction::CandleCake,
         "ChorusFlowerBlock" => Reaction::ChorusFlower,
         "DecoratedPotBlock" => Reaction::DecoratedPot,
-        "PointedDripstoneBlock" | "SulfurSpikeBlock" => Reaction::Speleothem,
+        "PointedDripstoneBlock" | "SulfurSpikeBlock" | "IcicleBlock" => Reaction::Speleothem,
         "BellBlock" => Reaction::Bell,
         "AmethystBlock" | "BuddingAmethystBlock" | "AmethystClusterBlock" => Reaction::Amethyst,
         "BigDripleafBlock" => Reaction::BigDripleaf,

@@ -31,6 +31,7 @@ use crate::blocks::sign::sound_id;
 use crate::entity::EntityRef;
 use crate::interaction::place_context::{Hand, Hit};
 use crate::interaction::use_on::{InteractionResult, SwingSource, UseContext, UseOutcome};
+use crate::loot::random::RandomSource;
 use crate::world::events::{SoundSource, WorldEvent};
 use crate::world::flags::UpdateFlags;
 use crate::world::game_event::{GameEvent, GameEventContext, block_center};
@@ -55,17 +56,18 @@ pub fn can_light(state: u16) -> bool {
 }
 
 /// `level.playSound(except, pos, sound, BLOCKS, 1, pitch)` at the block's centre.
-fn play_sound(
+pub(crate) fn play_sound(
     world: &mut dyn BlockWorld,
     pos: BlockPos,
     sound: &str,
     pitch: f32,
     except: Option<i32>,
+    source: SoundSource,
 ) {
     if let Some(sound) = sound_id(sound) {
         world.context().events.push(WorldEvent::Sound {
             sound,
-            source: SoundSource::Blocks,
+            source,
             pos: [
                 f64::from(pos.x) + 0.5,
                 f64::from(pos.y) + 0.5,
@@ -76,6 +78,12 @@ fn play_sound(
             except,
         });
     }
+}
+
+/// Whether the flint and steel sound plays before the block write: always in 26.3, and in
+/// 26.4 only when lighting a campfire or candle (placing fire plays it after the game event).
+pub(crate) fn sound_before_block(lights: bool) -> bool {
+    lights || plank_data::game_data::current() != plank_data::GameVersion::V26_4
 }
 
 /// `FlintAndSteelItem.useOn` and `FireChargeItem.useOn` (the use dispatch asks only for those
@@ -101,19 +109,33 @@ pub fn use_on(
         }
         target
     };
+    let in_26_4 = plank_data::game_data::current() == plank_data::GameVersion::V26_4;
+    // The flint and steel sound: 26.4 plays the player's own source for everyone (the client
+    // no longer plays it); 26.3 plays blocks except to the user, whose client plays it.
+    let play_flint = |world: &mut dyn BlockWorld, pos, random: &mut dyn RandomSource| {
+        let pitch = random.next_float() * 0.4 + 0.8;
+        let (source, except) = if in_26_4 {
+            (SoundSource::Players, None)
+        } else {
+            (SoundSource::Blocks, Some(placer.entity_id))
+        };
+        play_sound(world, pos, FLINT_AND_STEEL_SOUND, pitch, except, source);
+    };
     if flint_and_steel {
-        let pitch = context.random.next_float() * 0.4 + 0.8;
-        play_sound(
-            world,
-            pos,
-            FLINT_AND_STEEL_SOUND,
-            pitch,
-            Some(placer.entity_id),
-        );
+        if sound_before_block(lights) {
+            play_flint(world, pos, context.random);
+        }
     } else {
         let random = &mut *context.random;
         let pitch = (random.next_float() - random.next_float()) * 0.2 + 1.0;
-        play_sound(world, pos, FIRE_CHARGE_SOUND, pitch, None);
+        play_sound(
+            world,
+            pos,
+            FIRE_CHARGE_SOUND,
+            pitch,
+            None,
+            SoundSource::Blocks,
+        );
     }
     // The fire's state is computed after the sound, like vanilla's.
     let new_state = if lights {
@@ -144,6 +166,9 @@ pub fn use_on(
         block_center(event_pos),
         &GameEventContext::of(EntityRef::Player(placer.entity_id)),
     );
+    if flint_and_steel && !sound_before_block(lights) {
+        play_flint(world, pos, context.random);
+    }
     let mut replies = Vec::new();
     if flint_and_steel {
         hurt_held_item(stack, 1, placer, hand, context.random, &mut replies);

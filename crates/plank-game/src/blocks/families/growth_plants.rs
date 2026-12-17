@@ -83,7 +83,7 @@ const PROPAGULE_PLACED_AGE: i32 = 4;
 /// The age an attached stem's stem gets back (`StemBlock.MAX_AGE`).
 const STEM_MAX_AGE: i32 = 7;
 /// Mushrooms need raw light below this (unless their soil overrides it).
-const MUSHROOM_MAX_LIGHT: i32 = 13;
+pub(crate) const MUSHROOM_MAX_LIGHT: i32 = 13;
 
 const BAMBOO: &str = "minecraft:bamboo";
 const BAMBOO_SAPLING: &str = "minecraft:bamboo_sapling";
@@ -185,8 +185,20 @@ pub fn can_survive(world: &dyn BlockWorld, state: u16, pos: BlockPos) -> bool {
         Family::ShelfMushroom => get_dir(state, "facing")
             .is_some_and(|facing| sturdy(world.state(relative(pos, facing.opposite())), facing)),
         Family::Mushroom => {
-            in_tag(below, "minecraft:overrides_mushroom_light_requirement")
-                || (raw_brightness(world, pos, 0) < MUSHROOM_MAX_LIGHT && is_solid_render(below))
+            if plank_data::game_data::current() == plank_data::GameVersion::V26_4 {
+                // `MushroomBlock.canSurvive`: only the support (`canSupportCenter`, a
+                // CENTER-sturdy up face). The light and the override tag moved to the spread
+                // target (`canSpreadTo`, see `growth::mushroom`).
+                state::supports_center(
+                    world,
+                    relative(pos, Direction::Down),
+                    plank_data::shapes::Face::Up,
+                )
+            } else {
+                in_tag(below, "minecraft:overrides_mushroom_light_requirement")
+                    || (raw_brightness(world, pos, 0) < MUSHROOM_MAX_LIGHT
+                        && is_solid_render(below))
+            }
         }
         _ => true,
     }

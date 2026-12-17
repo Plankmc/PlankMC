@@ -160,6 +160,7 @@ pub(super) fn kind_values(entity: &Entity) -> Vec<(EntityDataItem, bool)> {
                 values
             }
             ProjectileKind::Snowball(thrown)
+            | ProjectileKind::IceBall(thrown)
             | ProjectileKind::Egg(thrown)
             | ProjectileKind::EnderPearl(thrown)
             | ProjectileKind::ExperienceBottle(thrown)
