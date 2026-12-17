@@ -995,6 +995,10 @@ const OPEN_ALLOWED: AllowedDifferences = AllowedDifferences {
             "Bukkit.Aware",
             "Plank stores Paper's activation state; it is session metadata, not entity content",
         ),
+        (
+            "VillagerDataFinalized",
+            "a villager finalizes its data on its first tick; the two runs tick for different times (VillagerData is compared)",
+        ),
     ],
     ..AllowedDifferences::NONE
 };
