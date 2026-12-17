@@ -77,11 +77,7 @@
 //! (write-through, comparator updates). A block entity decoded again in between (replaced) is
 //! left alone.
 
-use std::sync::Arc;
-
 use plank_items::components::equippable::EquipmentSlot;
-use plank_items::components::potion::PotionContents;
-use plank_items::registry::Ref;
 use plank_items::{ComponentType, ComponentValue, ItemId, ItemSlot, ItemStack};
 use plank_types::{BlockPos, GameMode, Vec3};
 
@@ -96,6 +92,7 @@ use crate::container::insert::{self, insert_into, receiver_at, set_quietly};
 use crate::entity::EntityKind;
 use crate::fire;
 use crate::fluids;
+use crate::interaction::bottle::{is_water_bottle, water_bottle};
 use crate::interaction::place::{PLACE_FLAGS, block_of_item, placement_state};
 use crate::interaction::place_context::{Hand, Hit, PlaceContext, Placer};
 use crate::interaction::{bone_meal, bucket};
@@ -964,28 +961,6 @@ fn equip_harness_in_front(world: &mut dyn BlockWorld, pos: BlockPos, stack: &Ite
 /// `new ItemStack(item)`.
 fn item_of(id: ItemId) -> ItemStack {
     ItemStack::of(id, 1)
-}
-
-/// `PotionContents.createItemStack(POTION, WATER)`.
-fn water_bottle() -> ItemStack {
-    let mut bottle = item("potion");
-    bottle.set(
-        ComponentType::POTION_CONTENTS,
-        ComponentValue::PotionContents(Arc::new(PotionContents {
-            potion: Ref::from_name("minecraft:water"),
-            ..PotionContents::default()
-        })),
-    );
-    bottle
-}
-
-/// Whether a potion's contents are plain water (`PotionContents.is(WATER)`).
-fn is_water_bottle(stack: &ItemStack) -> bool {
-    matches!(
-        stack.get(ComponentType::POTION_CONTENTS),
-        Some(ComponentValue::PotionContents(contents))
-            if contents.potion.is_some_and(|p| p.name() == "minecraft:water")
-    )
 }
 
 /// `consumeWithRemainder`: one item used; the remainder replaces an emptied stack, or goes back

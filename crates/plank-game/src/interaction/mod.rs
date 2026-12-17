@@ -3,6 +3,7 @@
 
 pub mod boat;
 pub mod bone_meal;
+pub mod bottle;
 pub mod bucket;
 pub mod clip;
 pub mod consume;

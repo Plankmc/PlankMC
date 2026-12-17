@@ -14,6 +14,11 @@
 //!   creaking, then the heart is broken and the creaking tears down.
 //! * [`dragon_fight_start`]: Alpha enters the end (the nether and the end are loaded for this
 //!   suite): the dragon fight's boss bar and the dragon's spawn packets.
+//! * [`crystal_ticks`]: a crystal in the end puts fire in its own block.
+//! * [`sitting_knockback`]: a hit on a sitting dragon does not push it.
+//! * [`dragon_breath_flame`]: a sitting flaming dragon breathes its cloud.
+//! * [`crystal_hurts_dragon`]: a killed crystal hurts the head of the dragon it heals.
+//! * [`bottle_dragon_breath`]: a glass bottle drains the flaming dragon's breath cloud.
 //! * [`dragon_fireball_breath`]: summoned dragon fireballs hit Alpha and a zombie and leave
 //!   their breath clouds at the victims' feet.
 //!
@@ -33,6 +38,7 @@
 )]
 
 use anyhow::Result;
+use plank_protocol::packets::play::InteractionHand;
 use plank_testkit::tick_cases::TickSetup;
 use plank_types::BlockPos;
 
@@ -420,6 +426,260 @@ async fn dragon_fireball_body(lab: &mut Lab<'_>) -> Result<()> {
     lab.steps("flight", 14).await?;
     lab.window("dragon fireball breath", from, Style::QUIET, &|l| {
         (l != "~tick~").then(|| l.to_owned())
+    });
+    Ok(())
+}
+
+// =============================================================================================
+// The end fight:
+#[test]
+#[ignore = "Docker: a throwaway Paper beside an in-process Plank"]
+fn crystal_ticks() {
+    differential_with(&end_setup(), "bosses_crystal_ticks", |lab| {
+        Box::pin(crystal_body(lab))
+    });
+}
+
+/// A summoned crystal in the end: its pairing data (beam target, bottom flag) and the fire it
+/// puts in its own block.
+async fn crystal_body(lab: &mut Lab<'_>) -> Result<()> {
+    preamble(lab).await?;
+    lab.cmds(&[
+        "execute in minecraft:the_end run gamerule mob_griefing false",
+        "execute in minecraft:the_end run fill 90 77 0 110 77 10 minecraft:stone",
+        "execute in minecraft:the_end run fill 90 78 0 110 81 10 minecraft:air",
+        "execute in minecraft:the_end run tp Alpha 105.5 78 5.5 0 0",
+    ])
+    .await?;
+    lab.steps("settle", 5).await?;
+    let from = lab.s.records().len();
+    lab.cmd(
+        "execute in minecraft:the_end run summon minecraft:end_crystal 100.5 78 5.5 \
+         {ShowBottom:0b,beam_target:[0,128,0]}",
+    )
+    .await?;
+    lab.steps("crystal", 3).await?;
+    lab.window("crystal", from, Style::QUIET, &|l| {
+        let kept = l.starts_with("add_entity ")
+            || l.starts_with("entity_data ")
+            || l.starts_with("block_update ")
+            || l.starts_with("section_update ")
+            || l.starts_with("level_event ");
+        kept.then(|| l.to_owned())
+    });
+    Ok(())
+}
+
+#[test]
+#[ignore = "Docker: a throwaway Paper beside an in-process Plank"]
+fn sitting_knockback() {
+    differential("bosses_sitting_knockback", |lab| {
+        Box::pin(sitting_knockback_body(lab))
+    });
+}
+
+/// Alpha hits a sitting (hovering) dragon: it takes the hit but its motion stays, so no motion
+/// line appears. A non-sitting dragon's push is a unit test (its flight motion is random).
+async fn sitting_knockback_body(lab: &mut Lab<'_>) -> Result<()> {
+    preamble(lab).await?;
+    lab.cmds(&[
+        "gamemode survival Alpha",
+        "give Alpha minecraft:diamond_sword",
+    ])
+    .await?;
+    let dragon = lab
+        .summon(
+            "m",
+            "minecraft:ender_dragon",
+            [0.5, -60.0, 2.5],
+            "{Tags:[\"m\"],PersistenceRequired:1b,DragonPhase:10}",
+        )
+        .await?;
+    lab.steps("settle", 3).await?;
+    let from = lab.s.records().len();
+    lab.attack("hit", &dragon).await?;
+    lab.steps("after", 5).await?;
+    lab.window("sitting knockback", from, Style::FULL, &|l| {
+        if l.starts_with("motion ") {
+            return Some(l.to_owned());
+        }
+        if l.starts_with("sound ") {
+            return l
+                .contains("ender_dragon.hurt")
+                .then(|| sound_shape(l))
+                .flatten();
+        }
+        if l.starts_with("entity_data ") || l.starts_with("entity_event ") {
+            let head = if l.starts_with("entity_data ") {
+                "entity_data "
+            } else {
+                "entity_event "
+            };
+            return Some(mask(l, head, " "));
+        }
+        None
+    });
+    Ok(())
+}
+
+#[test]
+#[ignore = "Docker: a throwaway Paper beside an in-process Plank"]
+fn dragon_breath_flame() {
+    differential_with(&end_setup(), "bosses_dragon_breath_flame", |lab| {
+        Box::pin(dragon_flame_body(lab))
+    });
+}
+
+/// A sitting flaming dragon above Alpha's platform breathes its cloud where Alpha stands:
+/// the cloud's spawn (position, radius 5, 200 ticks, the dragon breath particle, its instant
+/// damage at the 0.25 scale). The dragon's flight motion is not compared, only the cloud.
+async fn dragon_flame_body(lab: &mut Lab<'_>) -> Result<()> {
+    preamble(lab).await?;
+    lab.cmds(&[
+        "execute in minecraft:the_end run gamerule spawn_monsters false",
+        "execute in minecraft:the_end run gamerule spawn_mobs false",
+        "execute in minecraft:the_end run gamerule mob_drops false",
+        "execute in minecraft:the_end run gamerule mob_griefing false",
+        "execute in minecraft:the_end run fill 90 78 0 110 78 10 minecraft:stone",
+        "execute in minecraft:the_end run tp Alpha 100.5 79 5.5 0 0",
+        "gamemode survival Alpha",
+    ])
+    .await?;
+    lab.steps("settle", 5).await?;
+    let from = lab.s.records().len();
+    // The head hangs 6.5 blocks in front (yaw 0 is -Z) and the cloud goes 2.5 further: the
+    // dragon at z 14.5 breathes at z 5.5, where Alpha stands.
+    lab.cmd(
+        "execute in minecraft:the_end run summon minecraft:ender_dragon 100.5 90 14.5 \
+         {Tags:[\"m\"],DragonPhase:5,PersistenceRequired:1b,Rotation:[0f,0f]}",
+    )
+    .await?;
+    lab.steps("flame", 14).await?;
+    lab.window("dragon breath flame", from, Style::QUIET, &|l| {
+        ((l.starts_with("add_entity ") || l.starts_with("entity_data "))
+            && l.contains("area_effect_cloud"))
+        .then(|| l.to_owned())
+    });
+    Ok(())
+}
+
+#[test]
+#[ignore = "Docker: a throwaway Paper beside an in-process Plank"]
+fn crystal_hurts_dragon() {
+    differential_with(&end_setup(), "bosses_crystal_hurts_dragon", |lab| {
+        Box::pin(crystal_hurt_body(lab))
+    });
+}
+
+/// The fight's dragon is brought to Alpha and held hovering, a crystal is summoned beside it
+/// and killed: the head takes 10 explosion damage with the hurt sound. The dragon's
+/// nearest-crystal refresh draws from its own random (hence the long wait); the sorted window
+/// hides the tick of the hurt.
+async fn crystal_hurt_body(lab: &mut Lab<'_>) -> Result<()> {
+    preamble(lab).await?;
+    lab.cmds(&[
+        "execute in minecraft:the_end run gamerule spawn_monsters false",
+        "execute in minecraft:the_end run gamerule spawn_mobs false",
+        "execute in minecraft:the_end run gamerule mob_griefing false",
+        "execute in minecraft:the_end run tp Alpha 10.5 80.0 10.5 0 0",
+        "gamemode survival Alpha",
+    ])
+    .await?;
+    lab.steps("arrival", 20).await?;
+    // The dragon comes to Alpha, then stays: the hover phase does not move it.
+    lab.cmd("execute in minecraft:the_end run tp @e[type=ender_dragon,limit=1] 10.5 80 10.5")
+        .await?;
+    lab.cmd("execute in minecraft:the_end run data merge entity @e[type=ender_dragon,limit=1] {DragonPhase:10}")
+        .await?;
+    lab.cmd(
+        "execute in minecraft:the_end run summon minecraft:end_crystal 11.5 80 10.5 {Tags:[\"c\"]}",
+    )
+    .await?;
+    lab.s.run_ticks("wait", 200).await?;
+    let from = lab.s.records().len();
+    // A command step, not a bare command: the packets it sends (the hurt) are recorded.
+    lab.s
+        .command_step("kill", "execute in minecraft:the_end run kill @e[tag=c]")
+        .await?;
+    lab.steps("after", 10).await?;
+    lab.require_lines(from, "the dragon was hurt", |l| {
+        l.starts_with("sound ") && l.contains("ender_dragon.hurt")
+    })?;
+    lab.window("crystal hurt", from, Style::QUIET, &|l| {
+        if l.starts_with("sound ") {
+            return l
+                .contains("ender_dragon.hurt")
+                .then(|| sound_shape(l))
+                .flatten();
+        }
+        if l.starts_with("entity_data ") || l.starts_with("entity_event ") {
+            let head = if l.starts_with("entity_data ") {
+                "entity_data "
+            } else {
+                "entity_event "
+            };
+            return Some(mask(l, head, " "));
+        }
+        None
+    });
+    Ok(())
+}
+
+#[test]
+#[ignore = "Docker: a throwaway Paper beside an in-process Plank"]
+fn bottle_dragon_breath() {
+    differential_with(&end_setup(), "bosses_bottle_dragon_breath", |lab| {
+        Box::pin(bottle_breath_body(lab))
+    });
+}
+
+/// Alpha's glass bottle drains the flaming dragon's breath cloud around it: the cloud's
+/// radius drops from 5 by 0.5 (its synched data) and the dragon breath sound plays. The
+/// dragon's flight motion is not compared.
+async fn bottle_breath_body(lab: &mut Lab<'_>) -> Result<()> {
+    preamble(lab).await?;
+    lab.cmds(&[
+        "execute in minecraft:the_end run gamerule spawn_monsters false",
+        "execute in minecraft:the_end run gamerule spawn_mobs false",
+        "execute in minecraft:the_end run gamerule mob_drops false",
+        "execute in minecraft:the_end run gamerule mob_griefing false",
+        "execute in minecraft:the_end run fill 90 78 0 110 78 10 minecraft:stone",
+        "execute in minecraft:the_end run tp Alpha 100.5 79 5.5 0 90",
+    ])
+    .await?;
+    lab.steps("settle", 5).await?;
+    lab.cmd(
+        "execute in minecraft:the_end run summon minecraft:ender_dragon 100.5 90 14.5 \
+         {Tags:[\"m\"],DragonPhase:5,PersistenceRequired:1b,Rotation:[0f,0f]}",
+    )
+    .await?;
+    lab.steps("flame", 12).await?;
+    // Alpha goes to the flame cloud (the one nearest the dragon).
+    lab.cmd(
+        "execute in minecraft:the_end at @e[type=ender_dragon,limit=1] run tp Alpha @e[type=area_effect_cloud,sort=nearest,limit=1]",
+    )
+    .await?;
+    lab.cmd("give Alpha minecraft:glass_bottle").await?;
+    lab.steps("hold", 3).await?;
+    let from = lab.s.records().len();
+    let marks = lab.s.begin();
+    lab.s
+        .session(ALPHA)?
+        .use_item(InteractionHand::MainHand, 0.0, 90.0)
+        .await?;
+    lab.s.end("bottle", &marks).await?;
+    lab.steps("after", 2).await?;
+    lab.require_lines(from, "the bottle drained the cloud", |l| {
+        l.starts_with("sound ") && l.contains("bottle.fill_dragonbreath")
+    })?;
+    lab.window("bottle", from, Style::QUIET, &|l| {
+        if l.starts_with("sound ") {
+            return l.contains("bottle.fill").then(|| sound_shape(l)).flatten();
+        }
+        if l.starts_with("entity_data ") {
+            return Some(mask(l, "entity_data ", " "));
+        }
+        None
     });
     Ok(())
 }
