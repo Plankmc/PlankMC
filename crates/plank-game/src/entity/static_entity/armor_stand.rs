@@ -312,17 +312,19 @@ pub fn set_slot(
     let equippable = crate::menu::slot::equippable(stack).filter(|e| e.slot == slot);
     if !silent
         && let Some(equippable) = equippable
-        && let Some(sound) = equippable.equip_sound.as_ref().and_then(equip_sound_id)
+        && let Some(holder) = equippable.equip_sound.as_ref()
     {
         let _seed = world.context().entity_random.next_long();
-        world.context().events.entities.push(EntityEvent::Sound {
-            sound,
-            source: SoundSource::Neutral,
-            pos,
-            volume: 1.0,
-            pitch: 1.0,
-            except: None,
-        });
+        if let Some(sound) = equip_sound_id(holder) {
+            world.context().events.entities.push(EntityEvent::Sound {
+                sound,
+                source: SoundSource::Neutral,
+                pos,
+                volume: 1.0,
+                pitch: 1.0,
+                except: None,
+            });
+        }
     }
     let event = if crate::menu::slot::equippable(stack).is_some() {
         GameEvent::EQUIP

@@ -228,3 +228,69 @@ fn replaced_item_drops() {
     });
     assert!(dropped);
 }
+
+/// A missing equip sound draws no seed; a present one draws exactly one.
+#[test]
+fn a_missing_equip_sound_draws_no_seed() {
+    use plank_items::components::ComponentValue;
+    use plank_items::components::equippable::Equippable;
+
+    use crate::util::java_random::JavaRandom;
+
+    let mut world = MemoryWorld::new();
+    let zombie = looter(&mut world, "minecraft:zombie");
+    world.context().entity_random = JavaRandom::new(5);
+
+    let mut quiet = item("minecraft:diamond_boots", 1);
+    let Some(ComponentValue::Equippable(equippable)) =
+        quiet.get(ComponentType::EQUIPPABLE).cloned()
+    else {
+        panic!("boots are equippable")
+    };
+    let quiet_equippable = Equippable {
+        equip_sound: None,
+        ..(*equippable).clone()
+    };
+    quiet.set(
+        ComponentType::EQUIPPABLE,
+        ComponentValue::Equippable(Arc::new(quiet_equippable)),
+    );
+
+    let before = world.context_ref().entity_random.state();
+    {
+        let mut players = NoPlayers;
+        let mut cx = MobCtx {
+            world: &mut world,
+            players: &mut players,
+            id: zombie,
+        };
+        set_item_slot(
+            &mut cx,
+            EquipmentSlot::Feet,
+            &ItemStack::EMPTY,
+            quiet.clone(),
+        );
+    }
+    assert_eq!(
+        world.context_ref().entity_random.state(),
+        before,
+        "no sound, no seed"
+    );
+
+    let loud = item("minecraft:diamond_boots", 1);
+    let before = world.context_ref().entity_random.state();
+    {
+        let mut players = NoPlayers;
+        let mut cx = MobCtx {
+            world: &mut world,
+            players: &mut players,
+            id: zombie,
+        };
+        set_item_slot(&mut cx, EquipmentSlot::Feet, &quiet, loud);
+    }
+    assert_ne!(
+        world.context_ref().entity_random.state(),
+        before,
+        "a present sound draws its seed"
+    );
+}
