@@ -2121,9 +2121,11 @@ fn compare_documents(
     let documents = |world: &Path| -> BTreeMap<String, Compound> {
         let mut out = BTreeMap::new();
         for file in saved_data_files(world) {
-            let Ok(Some(root)) = plank_anvil::nbt_file::read_gzip_nbt(&file) else {
+            let Ok(Some(mut root)) = plank_anvil::nbt_file::read_gzip_nbt(&file) else {
                 continue;
             };
+            // The stored DataVersion is a stamp the server writes on save, not content.
+            root.remove("DataVersion");
             let relative = file
                 .strip_prefix(world)
                 .unwrap_or(&file)
