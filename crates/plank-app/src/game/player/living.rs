@@ -12,7 +12,7 @@
 //!
 //! The pushes between players move their server-side motion (D42); they run after the
 //! server-side travel, from the moved box (M10b FX2, `player/movement.rs`). The item use
-//! after the tick (flags, remainders, the deferred chorus teleport and cooldown) is FO's
+//! after the tick (flags, remainders, the chorus teleport and the cooldown) is FO's
 //! `player/using.rs`; a death (`LivingEvent::Died`) and the body's removal go to
 //! `player/death.rs` (D31).
 //!
@@ -30,6 +30,7 @@ use bytes::Bytes;
 use plank_data::registry::static_registry;
 use plank_game::enchant::EQUIPMENT_ORDER;
 use plank_game::entity::EntityRef;
+use plank_game::inventory::use_state::AfterUse;
 use plank_game::living::damage::DamageSource;
 use plank_game::living::tick::{self, HealthSync, PlayerBody, TickInput};
 use plank_game::living::{
@@ -647,17 +648,23 @@ impl ServerState {
             }
             // `Player.tick`'s sleep counter and bed checks, or the rest stat while awake.
             self.tick_player_sleep(connection);
-            // A crossbow that finished loading in this tick's use update shows its
-            // `charged_projectiles` to the viewers right after its own loading sound: vanilla's
-            // entity tick detects the equipment after the use update, player by player.
-            let loading = self.players.get(&connection).is_some_and(|player| {
-                player.living.use_state.is_using()
-                    && player.living.use_state.item.item().name() == "minecraft:crossbow"
+            // Vanilla's entity tick detects the equipment right after the use update, player
+            // by player: a crossbow that finished loading shows its `charged_projectiles`
+            // after its own loading sound, and a use that ended in this tick its new stack
+            // (the shrunk food, the empty bottle).
+            let (using, loading) = self.players.get(&connection).map_or((false, false), |p| {
+                let (state, crossbow) = (&p.living.use_state, "minecraft:crossbow");
+                let using = state.is_using();
+                (using, using && state.item.item().name() == crossbow)
             });
             self.tick_player_living(connection, &facts);
             // M11d PR: `ServerPlayer.handleShoulderEntities` after the player's tick.
             self.handle_player_shoulders(connection);
-            if loading {
+            let ended = self
+                .players
+                .get(&connection)
+                .is_some_and(|player| !player.living.use_state.is_using());
+            if loading || (using && ended) {
                 self.detect_equipment_updates(connection);
             }
             self.send_health(connection);
@@ -843,7 +850,14 @@ impl ServerState {
         self.kinetic_charge(connection);
         // M10b (B31): `updateFallFlying` (gliding's flag and the elytra's wear).
         self.update_fall_flying(connection);
-        // FO (D29, D30): the use flags, remainders, the deferred teleport and cooldown.
+        // FO (D29, D30): the use flags, remainders, the teleport and the cooldown; what the
+        // use itself played goes out before a teleport.
+        if self.players.get(&connection).is_some_and(|player| {
+            let after = &player.living.use_state.after_use;
+            after.iter().any(|w| matches!(w, AfterUse::Teleport { .. }))
+        }) {
+            self.drain_phase_outbox(mark);
+        }
         self.after_item_use(connection);
         // D31: the death time reached 20: the body is removed (DR).
         if report.body_removal_due {

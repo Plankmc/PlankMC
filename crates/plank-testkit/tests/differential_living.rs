@@ -224,83 +224,6 @@ const KNOWN_LIVING: &[(&str, Known)] = &[
         "the optional second position packet (see the row above)",
     ),
     pin(
-        "food_and_eating",
-        "(server ticks) eat set_equipment @Bravo (bread)",
-        Is("0 32 32"),
-        Is("0 32 33"),
-        EQUIPMENT_TICK,
-    ),
-    pin(
-        "food_and_eating",
-        "(server ticks) eat set_equipment @Bravo (golden_apple)",
-        Is("0 32 32"),
-        Is("0 32 33"),
-        EQUIPMENT_TICK,
-    ),
-    pin(
-        "food_and_eating",
-        "(server ticks) eat set_equipment @Bravo (honey_bottle)",
-        Is("0 40 40"),
-        Is("0 40 41"),
-        EQUIPMENT_TICK,
-    ),
-    pin(
-        "food_and_eating",
-        "(server ticks) eat set_equipment @Bravo (suspicious_stew)",
-        Is("0 32 32"),
-        Is("0 32 33"),
-        EQUIPMENT_TICK,
-    ),
-    pin(
-        "food_and_eating",
-        "(server ticks) eat set_equipment @Bravo (chorus_fruit)",
-        Is("0 32 32"),
-        Is("0 32 33"),
-        EQUIPMENT_TICK,
-    ),
-    pin(
-        "food_and_eating",
-        "(server ticks) eat set_equipment @Bravo (milk)",
-        Is("0 32 32"),
-        Is("0 32 33"),
-        EQUIPMENT_TICK,
-    ),
-    pin(
-        "food_and_eating",
-        "(server ticks) eat set_equipment @Bravo (ominous_bottle)",
-        Is("0 32 32"),
-        Is("0 32 33"),
-        EQUIPMENT_TICK,
-    ),
-    pin(
-        "food_and_eating",
-        "(server ticks) eat entity_event @Alpha (chorus_fruit)",
-        Is("0 0"),
-        Is("0 1"),
-        CHORUS_TICK,
-    ),
-    pin(
-        "food_and_eating",
-        "(server ticks) eat sound @Alpha (chorus_fruit)",
-        Is("0 0 0"),
-        Is("0 0 1"),
-        CHORUS_TICK,
-    ),
-    pin(
-        "food_and_eating",
-        "(server ticks) eat cooldown @Alpha (chorus_fruit)",
-        Is("0 19"),
-        Is("0 20"),
-        CHORUS_TICK,
-    ),
-    pin(
-        "food_and_eating",
-        "(server ticks) eat sound @Bravo (chorus_fruit)",
-        Is("0 4 8 12 16 20 23 23 23 23"),
-        Is("0 4 8 12 16 20 23 23 23 24"),
-        CHORUS_TICK,
-    ),
-    pin(
         "death_and_respawn",
         "(server ticks) death update_attributes/max_health @Alpha (full_inventory)",
         Is("0 0"),
@@ -328,8 +251,6 @@ const fn pin(
     )
 }
 
-const EQUIPMENT_TICK: &str = "reported: Paper sends the viewers the shrunk stack in the tick the item is used up (the equipment check at the end of the living tick), Plank in the next one (its equipment step runs before the living ticks)";
-const CHORUS_TICK: &str = "reported: Paper teleports the eater and starts the cooldown in the tick the fruit is eaten, Plank in the next one (`after_item_use` defers both), and its 20-tick cooldown ends 20 ticks after its start, Paper's 19";
 const TRACKER_ORDER: &str = "reported: the second value goes out with the dying player's tracker in the next tick on both servers, but at another place in it. The tick clock is an entity with a tracker too: Paper runs all trackers in the order the entities were added (the player before the clock), Plank the players' after all others, so there the clock has stepped already";
 const IMMEDIATE_RACE: &str = "not a difference: with immediate_respawn the client's respawn races the dead player's first tick on both servers (a respawn before it: no set_health 0, no health data 0, the zero motion of the reset; after it: set_health 0 and the restored motion first); Paper showed both across runs, so either outcome is accepted on both sides";
 const WEAVING_REMOVAL: &str = "not a difference: the body removal after a weaving death arrived 19 to 24 ticks after event 3 on both servers across runs (the other deaths: 19 or 20), so only the order of events 3 and 60 is compared there";
@@ -1686,6 +1607,62 @@ async fn select(l: &mut Living, case: &str, slot: i16) -> Result<()> {
     l.case(&format!("select:{case}"), &m, &["Alpha", "Bravo"])
 }
 
+/// The landmarks of a completed use's order.
+const USE_ORDER: &[&str] = &[
+    "entity_event",
+    "player_position",
+    "sound",
+    "level_event",
+    "set_health",
+    "update_mob_effect",
+    "cooldown",
+    "set_equipment",
+    "container_set_slot",
+];
+
+/// The other starts of a cooldown, each before the living tick: a click (an ender pearl) and
+/// a shield disabled by an axe. Both show how many ticks the cooldown runs.
+async fn cooldown_starts(l: &mut Living) -> Result<()> {
+    let cooldowns = View::only(&["cooldown"]);
+    l.rcons(&[
+        "item replace entity Alpha hotbar.4 with minecraft:ender_pearl 2",
+        "item replace entity Alpha hotbar.5 with minecraft:shield",
+        "item replace entity Bravo weapon.mainhand with minecraft:iron_axe",
+    ])
+    .await?;
+    select(l, "pearl", 4).await?;
+    let m = l.settled().await?;
+    l.crew
+        .player("Alpha")?
+        .use_item(InteractionHand::MainHand)
+        .await?;
+    l.crew.wait_server_ticks(2).await?;
+    l.rcon("kill @e[type=minecraft:ender_pearl]").await?;
+    l.crew.wait_server_ticks(25).await?;
+    l.record("cooldown:pearl", &m, "Alpha", cooldowns)?;
+
+    // Alpha faces Bravo, three blocks to the east.
+    select(l, "shield", 5).await?;
+    let alpha = l.crew.player("Alpha")?;
+    alpha.set_look(-90.0, 0.0);
+    alpha.use_item(InteractionHand::MainHand).await?;
+    l.crew.wait_server_ticks(10).await?;
+    let m = l.settled().await?;
+    l.rcon("damage Alpha 1 minecraft:player_attack by Bravo")
+        .await?;
+    l.crew.wait_server_ticks(110).await?;
+    l.record("cooldown:shield", &m, "Alpha", cooldowns)?;
+    let started = l.count(&m, "Alpha", "cooldown")?;
+    l.put(
+        format!("{CHECK}cooldown:shield started and ended"),
+        (started == 2).to_string(),
+    );
+    l.rcon("item replace entity Bravo weapon.mainhand with minecraft:air")
+        .await?;
+    l.crew.player("Alpha")?.set_look(0.0, 0.0);
+    Ok(())
+}
+
 /// The longest wait for the first sound of a meal, in server ticks (it comes after 8).
 const FIRST_BITE: usize = 30;
 
@@ -1762,8 +1739,14 @@ async fn food_script(server: &TickServer) -> Result<Report> {
     l.pump(0.5).await?;
     let m = eat(&mut l, "bread", 0, 46).await?;
     l.case("eat:bread", &m, &both)?;
+    for name in both {
+        l.order("eat:bread", &m, name, USE_ORDER)?;
+    }
     let m = eat(&mut l, "golden_apple", 1, 46).await?;
     l.case("eat:golden_apple", &m, &both)?;
+    for name in both {
+        l.order("eat:golden_apple", &m, name, USE_ORDER)?;
+    }
     select(&mut l, "cake_slice", 3).await?;
     let m = l.settled().await?;
     l.crew
@@ -1821,6 +1804,7 @@ async fn food_script(server: &TickServer) -> Result<Report> {
     };
     for name in both {
         l.record("eat:chorus_fruit", &m, name, view)?;
+        l.order("eat:chorus_fruit", &m, name, USE_ORDER)?;
     }
     let landed = l.crew.get(a)?.position().unwrap_or([0.0; 3]);
     let within = (landed[0] - 0.5).abs() <= 8.5 && (landed[2] - 0.5).abs() <= 8.5;
@@ -1836,6 +1820,8 @@ async fn food_script(server: &TickServer) -> Result<Report> {
     // The block is above the world spawn: a later respawn would land on it.
     l.crew.build(&["setblock 0 -51 0 minecraft:air"]).await?;
     l.crew.teleport(a, 0.5, -60.0, 0.5).await?;
+
+    cooldown_starts(&mut l).await?;
 
     // Milk clears the night vision.
     let m = eat(&mut l, "milk", 3, 46).await?;
@@ -2030,6 +2016,60 @@ async fn effects_script(server: &TickServer) -> Result<Report> {
 #[ignore = "Docker: a throwaway Paper beside an in-process Plank"]
 fn death_and_respawn() {
     differential("death_and_respawn", |server| Box::pin(death_script(server)));
+}
+
+/// The `max_health` sync of a death: with the instance's creation only, so once per player
+/// and never after something else created it, with or without armour, seen by the player and
+/// by its viewers.
+#[test]
+#[ignore = "Docker: a throwaway Paper beside an in-process Plank"]
+fn max_health_is_synced_when_a_death_creates_it() {
+    differential("max_health_is_synced_when_a_death_creates_it", |server| {
+        Box::pin(max_health_script(server))
+    });
+}
+
+async fn max_health_script(server: &TickServer) -> Result<Report> {
+    let names = ["Alpha", "Bravo", "Carol"];
+    let mut l = Living::start(server, &names).await?;
+    let max_health = View {
+        keep: |line| line.packet == "update_attributes/max_health",
+        ..View::ALL
+    };
+    l.rcon("attribute Carol minecraft:max_health base set 20")
+        .await?;
+    for (case, victim, armour, created) in [
+        ("first death, armour", "Alpha", true, true),
+        ("second death, armour", "Alpha", true, false),
+        ("first death, bare", "Bravo", false, true),
+        ("second death, armour", "Bravo", true, false),
+        ("first death after /attribute", "Carol", true, false),
+    ] {
+        if armour {
+            l.rcon(&format!(
+                "item replace entity {victim} armor.chest with minecraft:iron_chestplate"
+            ))
+            .await?;
+        }
+        l.pump(1.0).await?;
+        let m = l.marks();
+        l.rcon(&format!("kill {victim}")).await?;
+        l.pump(0.6).await?;
+        for name in names {
+            l.record(&format!("{victim} {case}"), &m, name, max_health)?;
+        }
+        // The player always gets the hurt's own value; the viewers only a new instance.
+        let viewer = if victim == "Bravo" { "Alpha" } else { "Bravo" };
+        let lines = l.crew.values(&m, viewer)?;
+        let seen = lines.iter().any(max_health.keep);
+        l.put(
+            format!("{CHECK}{victim} {case} seen by {viewer} only when created"),
+            (seen == created).to_string(),
+        );
+        l.rcon("kill @e[type=minecraft:item]").await?;
+        l.crew.respawn_and_load(victim).await?;
+    }
+    Ok(l.finish())
 }
 
 /// Kills `name` with RCON and records the death (3 s: the body removal included).

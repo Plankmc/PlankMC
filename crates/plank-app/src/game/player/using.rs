@@ -11,9 +11,9 @@
 //! - the living flags (synched index 8) reach the trackers and the player with the next
 //!   tracker pass after each start, stop and living tick ([`ServerState::sync_use_flags`]);
 //! - after each living tick ([`ServerState::after_item_use`]): a remainder beyond the hand goes
-//!   into the inventory (or is thrown); chorus fruit's teleport and the item's cooldown run the
-//!   tick after the completion (S15: `player_position`, entity event 46, the teleport sound at
-//!   the destination, level event 2017 at the origin, then `cooldown <group> <ticks>`);
+//!   into the inventory (or is thrown); chorus fruit teleports (`player_position`, entity
+//!   event 46, the teleport sound at the destination, level event 2017 at the origin) and the
+//!   `cooldown <group> <ticks>` follows, all in the tick of the completion;
 //! - the cake slices a block use ate are fed to the player ([`ServerState::feed_cake_slices`]):
 //!   Paper's immediate `set_health`, the tick's follows.
 //!
@@ -251,27 +251,19 @@ impl ServerState {
     }
 
     /// After a living tick (or an instant consume): the flags, the remainders beyond the hand,
-    /// and the teleports and cooldowns a completion left the tick before.
+    /// the teleports and the packets of the cooldowns, in the order the completion left them.
     pub(in crate::game) fn after_item_use(&mut self, connection: ConnectionId) {
         self.sync_use_flags(connection);
         let Some(player) = self.players.get_mut(&connection) else {
             return;
         };
-        let state = &mut player.living.use_state;
-        let due = std::mem::take(&mut state.deferred);
-        let mut now = Vec::new();
-        for work in std::mem::take(&mut state.after_use) {
-            match work {
-                AfterUse::Give(_) => now.push(work),
-                AfterUse::Teleport { .. } | AfterUse::Cooldown { .. } => state.deferred.push(work),
-            }
-        }
-        for work in due.into_iter().chain(now) {
+        for work in std::mem::take(&mut player.living.use_state.after_use) {
             match work {
                 AfterUse::Give(stack) => self.give_remainder(connection, stack),
                 AfterUse::Teleport { diameter } => self.teleport_randomly(connection, diameter),
+                // It runs since the completion, before this tick's countdown.
                 AfterUse::Cooldown { group, ticks } => {
-                    self.start_cooldown(connection, &group, ticks);
+                    self.send_cooldown(connection, &group, ticks);
                 }
             }
         }
@@ -299,7 +291,14 @@ impl ServerState {
             return;
         };
         player.living.cooldowns.add(group, ticks);
-        if let Ok(group) = Identifier::parse(group) {
+        self.send_cooldown(connection, group, ticks);
+    }
+
+    /// The `cooldown` packet of a cooldown that already runs.
+    fn send_cooldown(&mut self, connection: ConnectionId, group: &str, ticks: i32) {
+        if let Some(player) = self.players.get_mut(&connection)
+            && let Ok(group) = Identifier::parse(group)
+        {
             player.send(&Cooldown {
                 group,
                 duration: VarInt(ticks),
@@ -345,6 +344,8 @@ impl ServerState {
                 1.0,
             );
         }
+        // At once: the cooldown's packet follows it.
+        let mark = self.outbox_len();
         self.block_changes
             .context
             .events
@@ -355,6 +356,7 @@ impl ServerState {
                 global: false,
                 except: None,
             });
+        self.drain_phase_outbox(mark);
     }
 
     /// The cake eater of a block use by `connection` (lent in the level's context).

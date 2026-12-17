@@ -816,8 +816,6 @@ pub(crate) fn without_data_entry(l: &str, index: &str) -> String {
 /// dropped from both sides (or rewritten), so a scenario keeps checking everything else. A pin
 /// that is closed by a later package shows as a difference of its own once removed.
 ///
-/// * Paper's dying mob has its attributes resent in the kill action (`max_health`, the dirty
-///   snapshot of its last tick); Plank sends no attributes there (TK).
 /// * An entity-data flag that never left its default (`16=false`, the baby flag of an adult) is
 ///   not sent by Paper; Plank resends it with the first tracker update (TK).
 /// * Attribute values that never left their default are not resent by Paper after the spawn
@@ -1023,10 +1021,6 @@ pub(crate) fn hit_line(
         return None;
     }
     if is_pickup(l) && !l.contains(&format!("remove [{victim}]")) {
-        return None;
-    }
-    // Paper resends the dying mob's attributes in the kill action; Plank does not (see `pinned`).
-    if l.starts_with("attributes ") && l.contains("[max_health=") {
         return None;
     }
     let mut l = norm_labels(l, victim);
