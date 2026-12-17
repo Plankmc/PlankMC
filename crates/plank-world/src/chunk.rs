@@ -219,11 +219,14 @@ impl Section {
         let Some(first) = values.next() else {
             return;
         };
+        // A section of one biome stays a single-valued container (no storage at all):
+        // only a value other than the first has to be written.
         let mut container = PalettedContainer::filled(ContainerKind::BlockBiomes, first);
         for (index, biome) in values.enumerate() {
-            container.set(index + 1, biome);
+            if biome != first {
+                container.set(index + 1, biome);
+            }
         }
-        debug_assert_eq!(container.kind().size(), 4096);
         self.biomes = container;
     }
 
@@ -535,6 +538,40 @@ impl Chunk {
     /// [`ContainerKind::Biomes`], finished 26.4 chunks [`ContainerKind::BlockBiomes`].
     pub fn biome_kind(&self) -> Option<ContainerKind> {
         self.sections.first().map(|section| section.biome_kind())
+    }
+
+    /// Replaces the biome container of section `index` with 26.4 block biomes, one per block
+    /// in the container's index order. Biomes touch neither the heightmaps nor the light; the
+    /// chunk becomes unsaved. Returns whether the section exists.
+    pub fn set_section_block_biomes(
+        &mut self,
+        index: usize,
+        biomes: impl IntoIterator<Item = u32>,
+    ) -> bool {
+        let Some(section) = self.sections.get_mut(index) else {
+            return false;
+        };
+        Arc::make_mut(section).set_block_biomes(biomes);
+        self.unsaved = true;
+        true
+    }
+
+    /// Gives every section 26.4's block biome container, each 4×4×4 cell expanded to the
+    /// blocks it covers ([`Section::expand_biomes`]). Like [`Chunk::set_section_block_biomes`]
+    /// it touches neither the heightmaps nor the light: biomes do not change blocks. A chunk
+    /// that is already on the block grid is left as it is.
+    pub fn expand_biomes(&mut self) {
+        if self
+            .sections
+            .iter()
+            .all(|section| section.has_block_biomes())
+        {
+            return;
+        }
+        for section in &mut self.sections {
+            Arc::make_mut(section).expand_biomes();
+        }
+        self.unsaved = true;
     }
 
     /// Whether the sections hold one biome per block (26.4) rather than one per 4×4×4 cell.
@@ -1112,6 +1149,12 @@ impl Chunk {
     /// NBT kept verbatim for the next save.
     pub fn carried(&self) -> &CarriedData {
         &self.carried
+    }
+
+    /// The carried root and section keys, mutable: a pending upgrade that ran drops the keys
+    /// it finished.
+    pub fn carried_mut(&mut self) -> &mut CarriedData {
+        &mut self.carried
     }
 
     /// The chunk's `structures` compound (starts and `References`), if it has one. It lives

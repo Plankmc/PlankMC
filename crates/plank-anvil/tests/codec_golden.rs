@@ -2081,6 +2081,8 @@ fn a_4096_entry_biome_container_loads_in_26_4() {
                 .with("data", Tag::LongArray(words)),
         );
         let chunk = loaded(decode_flat(root));
+        // Reading biomes never makes the heightmaps stale.
+        assert!(!chunk.heightmaps_stale());
         let section = &chunk.sections()[0];
         assert_eq!(section.biome_kind(), ContainerKind::BlockBiomes);
         for y in 0..16 {

@@ -114,7 +114,19 @@ fn run_until(
     now: &mut u64,
     done: impl FnMut(&ChunkManager, u64) -> bool,
 ) {
-    run_with_entities(chunks, storage, sink, now, None, done);
+    run_with(chunks, storage, sink, now, &EmptyGenerator, None, done);
+}
+
+/// [`run_until`] with another generator.
+fn run_until_with_generator(
+    chunks: &mut ChunkManager,
+    storage: &dyn WorldStorage,
+    sink: &CollectingSink,
+    now: &mut u64,
+    generator: &dyn ChunkGenerator,
+    done: impl FnMut(&ChunkManager, u64) -> bool,
+) {
+    run_with(chunks, storage, sink, now, generator, None, done);
 }
 
 /// [`run_until`] with the level's entity store, whose records are saved with their chunks.
@@ -123,6 +135,19 @@ fn run_with_entities(
     storage: &dyn WorldStorage,
     sink: &CollectingSink,
     now: &mut u64,
+    entities: Option<&EntityStore>,
+    done: impl FnMut(&ChunkManager, u64) -> bool,
+) {
+    run_with(chunks, storage, sink, now, &EmptyGenerator, entities, done);
+}
+
+/// Ticks the manager with `generator` until `done` holds.
+fn run_with(
+    chunks: &mut ChunkManager,
+    storage: &dyn WorldStorage,
+    sink: &CollectingSink,
+    now: &mut u64,
+    generator: &dyn ChunkGenerator,
     entities: Option<&EntityStore>,
     mut done: impl FnMut(&ChunkManager, u64) -> bool,
 ) {
@@ -137,7 +162,7 @@ fn run_with_entities(
             *now,
             &ChunkCtx {
                 storage,
-                generator: &EmptyGenerator,
+                generator,
                 game_time: i64::try_from(*now).unwrap(),
                 entities,
             },
@@ -224,6 +249,21 @@ fn a_corrupt_chunk_and_its_poi_record_survive_autosave_and_stop() {
 /// A chunk of a newer Minecraft version is refused; its POI record stays too.
 #[test]
 fn a_refused_chunk_and_its_poi_record_survive_autosave_and_stop() {
+    survives_autosave_and_stop(
+        |pos| {
+            let mut root = upgraded_chunk(pos);
+            root.remove("below_zero_retrogen");
+            root.insert("Status", "minecraft:full");
+            root.insert("DataVersion", 99_999i32);
+            root
+        },
+        upgraded_poi,
+    );
+}
+
+/// The same in 26.4: a chunk of a newer Minecraft version is refused with its POI record.
+#[test]
+fn a_refused_26_4_chunk_and_its_poi_record_survive_autosave_and_stop() {
     plank_data::game_data::install(plank_data::GameVersion::V26_4);
     survives_autosave_and_stop(
         |pos| {
@@ -306,6 +346,16 @@ fn survives_autosave_and_stop(
     root: impl FnOnce(ChunkPos) -> Compound,
     poi_root: impl FnOnce(ChunkPos) -> Compound,
 ) {
+    survives_autosave_and_stop_edited(root, poi_root, false);
+}
+
+/// [`survives_autosave_and_stop`]; with `edit_is_saved` the chunk loads, so the player's POI
+/// edit must reach the save instead of the records staying untouched.
+fn survives_autosave_and_stop_edited(
+    root: impl FnOnce(ChunkPos) -> Compound,
+    poi_root: impl FnOnce(ChunkPos) -> Compound,
+    edit_is_saved: bool,
+) {
     let pos = ChunkPos::new(0, 0);
     let temp = tempfile::tempdir().unwrap();
     let dir = temp.path().join("world");
@@ -382,10 +432,19 @@ fn survives_autosave_and_stop(
     });
     let report = storage.shutdown();
     assert!(report.chunks_written > 0, "the neighbours were saved");
-    assert!(
-        stored() == before,
-        "the chunk record and the POI record are unchanged"
-    );
+    if edit_is_saved {
+        let after = stored();
+        assert!(after[0].is_some(), "the chunk was saved");
+        assert!(
+            after[1] != before[1],
+            "the player's POI edit was saved, not lost"
+        );
+    } else {
+        assert!(
+            stored() == before,
+            "the chunk record and the POI record are unchanged"
+        );
+    }
 }
 
 #[test]
@@ -432,11 +491,45 @@ fn full_chunk_4096_biomes(pos: ChunkPos) -> Compound {
     root
 }
 
-/// The 4096-entry biome container alone (a FULL chunk, no retrogen) is protected too.
+/// A FULL 26.4 chunk whose section still holds the 64 cells of a pre-26.4 save: the biomes
+/// step would have to run, which needs the neighbours.
+fn full_chunk_64_cell_biomes(pos: ChunkPos) -> Compound {
+    let mut root = full_chunk_4096_biomes(pos);
+    if let Some(Tag::List(sections)) = root.get_mut("sections")
+        && let Some(Tag::Compound(section)) = sections
+            .iter_mut()
+            .find(|section| matches!(section, Tag::Compound(c) if c.byte("Y") == Some(-4)))
+    {
+        section.insert(
+            "biomes",
+            Compound::new()
+                .with(
+                    "palette",
+                    Tag::List(vec![
+                        Tag::from("minecraft:plains"),
+                        Tag::from("minecraft:desert"),
+                    ]),
+                )
+                .with("data", Tag::LongArray(vec![0i64; 1])),
+        );
+    }
+    root
+}
+
+/// A FULL 26.4 chunk with a 4096-entry biome container loads now: autosave, unload, reload
+/// and stop keep it and save the player's edit.
 #[test]
-fn a_full_chunk_with_4096_biomes_survives_autosave_and_stop() {
+fn a_full_chunk_with_4096_biomes_is_kept_and_its_edit_saved() {
     plank_data::game_data::install(plank_data::GameVersion::V26_4);
-    survives_autosave_and_stop(full_chunk_4096_biomes, upgraded_poi_26_4);
+    survives_autosave_and_stop_edited(full_chunk_4096_biomes, upgraded_poi_26_4, true);
+}
+
+/// A FULL 26.4 chunk that still holds 64-cell noise biomes waits for the biomes step:
+/// nothing of it or of its POI record may be written.
+#[test]
+fn a_full_chunk_with_64_cell_biomes_survives_autosave_and_stop() {
+    plank_data::game_data::install(plank_data::GameVersion::V26_4);
+    survives_autosave_and_stop(full_chunk_64_cell_biomes, upgraded_poi_26_4);
 }
 
 /// The POI record of that chunk, at the 26.4 data version.
@@ -811,4 +904,208 @@ fn entities_of_a_chunk_whose_disk_failed_are_stored_once() {
         outcome.tries = 0;
         assert_eq!(outcome, stands_right(true, 0), "{leaves:?}");
     }
+}
+
+// --- the 26.4 retrogen step through the chunk manager ---------------------------------------
+
+/// A generator with the 26.4 biomes step: every section becomes plains.
+struct UpscaleGenerator;
+
+impl ChunkGenerator for UpscaleGenerator {
+    fn generate(&self, pos: ChunkPos, dimension: &'static DimensionType) -> Chunk {
+        Chunk::empty(pos, dimension, 0)
+    }
+
+    fn spawn_height(&self, _dimension: &'static DimensionType) -> i32 {
+        0
+    }
+
+    fn persistent(&self) -> bool {
+        true
+    }
+
+    fn upscale_retrogen_biomes<'a>(
+        &self,
+        _pos: ChunkPos,
+        _dimension: &'static DimensionType,
+        sections: std::ops::Range<i32>,
+        _stored_noise: &dyn Fn(i32, i32, i32) -> Option<u32>,
+        _finished: &dyn Fn(i32, i32) -> Option<&'a Chunk>,
+    ) -> Option<Vec<Vec<u32>>> {
+        let count = usize::try_from(sections.end - sections.start).unwrap_or(0);
+        // Two biomes per section (lower half plains, upper half desert): a palette of two.
+        let section = (0..4096).map(|at| u32::from((at >> 8) >= 8)).collect();
+        Some(vec![section; count])
+    }
+}
+
+/// A stored 26.4 chunk that only owes the biomes step: status `noise_biomes`, a `retrogen`
+/// for `full` with `biomes` to rerun, block biomes in the sections and 64-cell noise biomes
+/// beside them.
+fn retrogen_ready_chunk(pos: ChunkPos) -> Compound {
+    use plank_data::GameVersion;
+    let plains = plank_data::registry::synced_registry("minecraft:worldgen/biome")
+        .unwrap()
+        .id_of("minecraft:plains")
+        .unwrap();
+    let desert = plank_data::registry::synced_registry("minecraft:worldgen/biome")
+        .unwrap()
+        .id_of("minecraft:desert")
+        .unwrap();
+    let mut chunk = Chunk::empty_for(GameVersion::V26_4, pos, overworld(), plains);
+    for index in 0..chunk.sections().len() {
+        let section = chunk.section_mut(index).unwrap();
+        for y in 0..16 {
+            for z in 0..16 {
+                for x in 0..16 {
+                    // A biome border at the middle of every section.
+                    section.set_biome(x, y, z, if y < 8 { plains } else { desert });
+                }
+            }
+        }
+    }
+    let ctx = CodecContext {
+        dimension: overworld(),
+        source: Path::new("retrogen"),
+    };
+    let mut root = codec::encode_chunk(&chunk, 7, &ctx).unwrap();
+    root.insert("status", "minecraft:noise_biomes");
+    root.insert(
+        "retrogen",
+        Compound::new()
+            .with("target_status", "minecraft:full")
+            .with(
+                "statuses_to_rerun",
+                Tag::List(vec![Tag::from("minecraft:biomes")]),
+            ),
+    );
+    if let Some(Tag::List(sections)) = root.get_mut("sections") {
+        for section in sections.iter_mut() {
+            if let Tag::Compound(section) = section {
+                section.insert(
+                    "noise_biomes",
+                    Compound::new()
+                        .with(
+                            "palette",
+                            Tag::List(vec![
+                                Tag::from("minecraft:plains"),
+                                Tag::from("minecraft:desert"),
+                            ]),
+                        )
+                        .with("data", Tag::LongArray(vec![0i64; 1])),
+                );
+            }
+        }
+    }
+    root
+}
+
+/// The section with `Y` in a stored chunk record.
+fn section_y<'a>(root: &'a Compound, y: i8) -> &'a Compound {
+    let Some(Tag::List(sections)) = root.get("sections") else {
+        panic!("no sections");
+    };
+    sections
+        .iter()
+        .find_map(|section| match section {
+            Tag::Compound(section) if section.byte("Y") == Some(y) => Some(section),
+            _ => None,
+        })
+        .unwrap_or_else(|| panic!("no section {y}"))
+}
+
+/// A stored 26.4 chunk with a supported retrogen goes through the chunk manager: the biomes
+/// step runs, the record goes and the chunk saves as a full one with 4096 block biomes.
+#[test]
+fn a_26_4_retrogen_runs_the_biomes_step_and_saves_full() {
+    plank_data::game_data::install(plank_data::GameVersion::V26_4);
+    let pos = ChunkPos::new(0, 0);
+    let temp = tempfile::tempdir().unwrap();
+    let dir = temp.path().join("world");
+    let opened = open(&dir);
+    let region = WorldPaths::new(&dir).region_dir(LevelId::OVERWORLD);
+    std::fs::create_dir_all(&region).unwrap();
+    inspect::write_raw_chunk_nbt(
+        &region,
+        pos,
+        RegionCompression::Zlib,
+        &retrogen_ready_chunk(pos),
+    )
+    .unwrap();
+
+    let sink = CollectingSink::new();
+    let storage = opened.start(Arc::clone(&sink) as Arc<dyn IoCompletionSink>);
+    let mut chunks = manager();
+    let mut now = 0;
+    chunks.add_player(1, pos, now);
+    run_until_with_generator(
+        &mut chunks,
+        &storage,
+        &sink,
+        &mut now,
+        &UpscaleGenerator,
+        |chunks, _| chunks.holders.values().all(ChunkHolder::is_ready),
+    );
+    // The step ran: the holder is full and carries no retrogen any more.
+    let chunk = chunks.get(pos).unwrap();
+    assert!(chunk.has_block_biomes());
+    assert!(chunk.carried().root().get("retrogen").is_none());
+    // Writing biomes never makes a loaded chunk's heightmaps stale.
+    assert!(!chunk.heightmaps_stale());
+    chunks.save_all(&ChunkCtx {
+        storage: &storage,
+        generator: &UpscaleGenerator,
+        game_time: i64::try_from(now).unwrap(),
+        entities: None,
+    });
+    storage.shutdown();
+
+    let saved = inspect::read_chunk_nbt(&region, pos).unwrap().unwrap();
+    assert_eq!(saved.string("status"), Some("minecraft:full"));
+    assert!(!saved.contains_key("retrogen"));
+    let section = section_y(&saved, -4);
+    assert!(!section.contains_key("noise_biomes"));
+    let biomes = section.compound("biomes").unwrap();
+    assert_eq!(biomes.long_array("data").map(<[_]>::len), Some(64));
+}
+
+/// The same chunk beside a generator that cannot run the step: it waits, autosaves and the
+/// server stops, and the stored record is unchanged (no half done chunk).
+#[test]
+fn a_26_4_retrogen_that_cannot_run_is_never_written() {
+    plank_data::game_data::install(plank_data::GameVersion::V26_4);
+    let pos = ChunkPos::new(0, 0);
+    let temp = tempfile::tempdir().unwrap();
+    let dir = temp.path().join("world");
+    let opened = open(&dir);
+    let region = WorldPaths::new(&dir).region_dir(LevelId::OVERWORLD);
+    std::fs::create_dir_all(&region).unwrap();
+    inspect::write_raw_chunk_nbt(
+        &region,
+        pos,
+        RegionCompression::Zlib,
+        &retrogen_ready_chunk(pos),
+    )
+    .unwrap();
+    let stored = || format!("{:?}", inspect::read_raw_record(&region, pos).unwrap());
+    let before = stored();
+
+    let sink = CollectingSink::new();
+    let storage = opened.start(Arc::clone(&sink) as Arc<dyn IoCompletionSink>);
+    let mut chunks = manager();
+    let mut now = 0;
+    chunks.add_player(1, pos, now);
+    // EmptyGenerator has no biomes step: the retrogen waits.
+    let until = now + 60;
+    run_until(&mut chunks, &storage, &sink, &mut now, |_, now| {
+        now >= until
+    });
+    chunks.save_all(&ChunkCtx {
+        storage: &storage,
+        generator: &EmptyGenerator,
+        game_time: i64::try_from(now).unwrap(),
+        entities: None,
+    });
+    storage.shutdown();
+    assert_eq!(stored(), before, "the record is unchanged");
 }

@@ -118,8 +118,15 @@ pub(super) fn decode(
     // Vanilla goes on from the stored blocks of such a chunk (the fixer sets an upgraded 1.17
     // chunk back to `empty`); Plank cannot, and generating it anew would lose what was built.
     // Each version knows only its own key: 26.3 `below_zero_retrogen`, 26.4 `retrogen`.
-    // Readable or not, a chunk that still has one is protected on purpose.
-    if !full && root.contains_key(retrogen_key(version)) {
+    // Readable or not, a chunk that still has one is protected on purpose, except
+    // 26.4's biomes-only record, which the app finishes from the stored noise biomes.
+    let retrogen_key = retrogen_key(version);
+    let finishes_biomes = version == GameVersion::V26_4
+        && !full
+        && status == "minecraft:noise_biomes"
+        && root.compound(retrogen_key).is_some_and(supported_retrogen);
+    // Present but unreadable protects the chunk too.
+    if !full && root.contains_key(retrogen_key) && !finishes_biomes {
         return ChunkLoadResult::PendingUpgrade(match version {
             GameVersion::V26_3 => PendingUpgrade::BelowZeroRetrogen,
             GameVersion::V26_4 => PendingUpgrade::Retrogen,
@@ -146,7 +153,7 @@ pub(super) fn decode(
     }
     let inhabited_time = root.long("InhabitedTime").unwrap_or(0);
 
-    if !full {
+    if !full && !finishes_biomes {
         // R19: only what a replacement adopts survives; the rest is terrain Plank replaces.
         let keep = split_off(&mut root, |key| PROTO_KEEP_KEYS.contains(&key));
         return ChunkLoadResult::NotFull(Box::new(ProtoCarry {
@@ -257,6 +264,53 @@ fn retrogen_is_readable(retrogen: &Compound, version: GameVersion) -> bool {
             }
         }
     }
+}
+
+/// Whether a readable 26.4 `retrogen` record only reruns the biomes step, which the app
+/// finishes from the stored noise biomes: target `full`, `biomes` the only status to rerun,
+/// no below-zero retrogen and no bedrock holes. Every other record stays protected.
+fn supported_retrogen(record: &Compound) -> bool {
+    if !retrogen_is_readable(record, GameVersion::V26_4) {
+        return false;
+    }
+    let target = record.string("target_status").and_then(parse_identifier);
+    if target.as_deref() != Some(FULL_STATUS) {
+        return false;
+    }
+    let Some(Tag::List(rerun)) = record.get("statuses_to_rerun") else {
+        return false;
+    };
+    let rerun: Vec<&str> = rerun.iter().filter_map(Tag::as_str).collect();
+    if rerun != ["minecraft:biomes"] {
+        return false;
+    }
+    // NbtOps reads a boolean from any number: non-zero is true.
+    if record
+        .get("has_below_zero_retrogen")
+        .and_then(nbt_bool)
+        .unwrap_or(false)
+    {
+        return false;
+    }
+    // `missing_bedrock` is a lenient optional bitset; a readable non-empty one has holes.
+    !record.get("missing_bedrock").is_some_and(|tag| match tag {
+        Tag::LongArray(values) => !values.is_empty(),
+        Tag::List(values) => !values.is_empty(),
+        _ => false,
+    })
+}
+
+/// An NBT boolean as the official ops read it: any number, non-zero is true.
+fn nbt_bool(tag: &Tag) -> Option<bool> {
+    Some(match tag {
+        Tag::Byte(value) => *value != 0,
+        Tag::Short(value) => *value != 0,
+        Tag::Int(value) => *value != 0,
+        Tag::Long(value) => *value != 0,
+        Tag::Float(value) => *value != 0.0,
+        Tag::Double(value) => *value != 0.0,
+        _ => return None,
+    })
 }
 
 /// The `PostProcessing` lists of a chunk root when they hold at least one position and have

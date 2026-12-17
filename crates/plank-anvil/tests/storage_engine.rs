@@ -1869,7 +1869,6 @@ fn left_after_load_and_save(engine: &Engine, key: ChunkKey) -> (bool, usize, boo
 /// `noise_biomes` and a pending retrogen that only redoes the biomes, as the official fixer
 /// does. The server must keep what was built there.
 #[test]
-#[ignore = "step 2, waits for the 26.4 biome container"]
 fn gates_an_upgraded_chunk_keeps_its_blocks_chest_and_poi() {
     use plank_anvil::world_copy::{self, Incompatibility};
     use plank_data::GameVersion;
@@ -1908,7 +1907,6 @@ fn gates_an_upgraded_chunk_keeps_its_blocks_chest_and_poi() {
 /// stores it when it upgrades a world ahead of time or saves a chunk before its retrogen ends.
 /// This world is opened in place, so there is no copy to go back to.
 #[test]
-#[ignore = "step 2, waits for the 26.4 biome container"]
 fn gates_a_26_4_chunk_with_a_pending_retrogen_keeps_its_blocks_chest_and_poi() {
     use plank_data::GameVersion;
     use plank_data::game_data::install;

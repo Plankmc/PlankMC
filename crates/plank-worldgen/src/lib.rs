@@ -87,11 +87,7 @@ pub(crate) fn expand_biomes_if_26_4(chunk: &mut Chunk) {
     if plank_data::game_data::current() != plank_data::GameVersion::V26_4 {
         return;
     }
-    for index in 0..chunk.sections().len() {
-        if let Some(section) = chunk.section_mut(index) {
-            section.expand_biomes();
-        }
-    }
+    chunk.expand_biomes();
 }
 
 /// The network id of a biome in the synced biome registry, by identifier (`plains` and
@@ -515,6 +511,18 @@ impl ChunkGenerator for FlatGenerator {
     /// settings, so its chunks may be saved.
     fn persistent(&self) -> bool {
         true
+    }
+
+    fn upscale_retrogen_biomes<'a>(
+        &self,
+        _pos: ChunkPos,
+        _dimension: &'static DimensionType,
+        sections: std::ops::Range<i32>,
+        _stored_noise: &dyn Fn(i32, i32, i32) -> Option<u32>,
+        _finished: &dyn Fn(i32, i32) -> Option<&'a Chunk>,
+    ) -> Option<Vec<Vec<u32>>> {
+        let count = usize::try_from(sections.end - sections.start).unwrap_or(0);
+        Some(vec![vec![self.biome; 4096]; count])
     }
 
     fn set_generation_facts(&self, facts: plank_ports::GenerationFacts) {
