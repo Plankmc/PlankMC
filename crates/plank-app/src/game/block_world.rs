@@ -695,6 +695,10 @@ impl ServerState {
         plank_ports::ConnectionId,
         plank_game::interaction::rules::SpawnProtection,
     > {
+        // Only 26.4 content (brittle ice) reads it.
+        if plank_data::game_data::current() != plank_data::GameVersion::V26_4 {
+            return rustc_hash::FxHashMap::default();
+        }
         let spawn = self.world.level_state.spawn();
         let any_ops = self.admin.snapshot().ops().next().is_some();
         self.players

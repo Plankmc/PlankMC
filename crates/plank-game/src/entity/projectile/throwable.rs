@@ -90,7 +90,7 @@ pub fn tick(world: &mut dyn BlockWorld, players: &mut dyn PlayerPort, id: i32) {
     }
     match kind {
         Thrown::Snowball => break_and_discard(world, id),
-        Thrown::IceBall => ice_ball_hit(world, id),
+        Thrown::IceBall => ice_ball_hit(world, id, &hit),
         Thrown::Egg => {
             egg_hatch(world, players, id);
             break_and_discard(world, id);
@@ -504,11 +504,12 @@ fn break_and_discard(world: &mut dyn BlockWorld, id: i32) {
 
 /// `ThrowableBallProjectile.onHit` for an ice ball (26.4): the break particles, the hit
 /// sound (when not silent) and the discard.
-fn ice_ball_hit(world: &mut dyn BlockWorld, id: i32) {
-    let (pos, silent) = match world.context_ref().entities.get(id) {
-        Some(entity) => (entity.base.pos, entity.base.silent),
-        None => return,
+fn ice_ball_hit(world: &mut dyn BlockWorld, id: i32, hit: &MoveHit) {
+    let Some(entity) = world.context_ref().entities.get(id) else {
+        return;
     };
+    // `ThrowableBallProjectile.onHit`: the sound is at `hitResult.getLocation()`.
+    let (pos, silent) = (hit.location(), entity.base.silent);
     world
         .context()
         .events

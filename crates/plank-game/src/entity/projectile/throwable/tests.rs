@@ -1165,3 +1165,35 @@ fn splash_freezing_skips_immune_mobs_in_26_4() {
         assert!(has(&world, cow), "a cow takes it");
     });
 }
+
+/// The ice ball's break sound is at the hit location, not at the entity.
+#[test]
+fn ice_ball_break_sound_is_at_the_hit_location() {
+    use super::super::hit::{EntityHit, MoveHit};
+
+    let mut world = MemoryWorld::new();
+    let id = throw(
+        &mut world,
+        "minecraft:ice_ball",
+        Vec3::ZERO,
+        Vec3::new(0.5, 0.0, 0.0),
+        None,
+    );
+    let hit = MoveHit::Entity(EntityHit {
+        entity: crate::entity::EntityRef::Stored(999),
+        location: Vec3::new(1.5, 2.5, 3.5),
+    });
+    ice_ball_hit(&mut world, id, &hit);
+    let sound = world
+        .context_ref()
+        .events
+        .entities
+        .events()
+        .iter()
+        .find_map(|event| match event {
+            EntityEvent::Sound { pos, .. } => Some(*pos),
+            _ => None,
+        })
+        .expect("the break sound");
+    assert_eq!(sound, [1.5, 2.5, 3.5]);
+}
