@@ -16,7 +16,6 @@ use plank_items::components::records::Enchantments;
 use plank_items::registry::{Enchantments as EnchantmentRegistry, Ref};
 use plank_items::{ComponentType, ItemStack};
 
-use super::registry::enchantments;
 use crate::loot::random::RandomSource;
 
 /// One decoded provider entry.
@@ -32,8 +31,8 @@ pub enum Provider {
     /// `minecraft:by_cost_with_difficulty`: the enchantments of a holder set (a tag or
     /// names), a minimum cost and the span the difficulty multiplier opens.
     ByCostWithDifficulty {
-        /// The enchantments' holder set JSON, e.g. `#minecraft:on_mob_spawn_equipment`.
-        enchantments: String,
+        /// The enchantments' holder set, e.g. `#minecraft:on_mob_spawn_equipment`.
+        enchantments: HolderNames,
         /// `min_cost`.
         min_cost: i32,
         /// `max_cost_span`.
@@ -54,7 +53,7 @@ pub fn decode(json: &str) -> Option<Provider> {
             level: i32::try_from(object.get("level")?.as_i64()?).ok()?,
         },
         "minecraft:by_cost_with_difficulty" => Provider::ByCostWithDifficulty {
-            enchantments: holder_set(object.get("enchantments")?)?,
+            enchantments: HolderNames::decode(object.get("enchantments")?)?,
             min_cost: i32::try_from(object.get("min_cost")?.as_i64()?).ok()?,
             max_cost_span: i32::try_from(object.get("max_cost_span")?.as_i64()?).ok()?,
         },
@@ -62,19 +61,43 @@ pub fn decode(json: &str) -> Option<Provider> {
     })
 }
 
-/// A holder set as its JSON writes it: a tag string or a list of names, kept as one string
-/// (`#tag` or the names joined by `,`).
-fn holder_set(value: &serde_json::Value) -> Option<String> {
-    match value {
-        serde_json::Value::String(tag) => Some(tag.clone()),
-        serde_json::Value::Array(names) => Some(
-            names
-                .iter()
-                .filter_map(serde_json::Value::as_str)
-                .collect::<Vec<_>>()
-                .join(","),
-        ),
-        _ => None,
+/// A holder set as its JSON writes it: a tag (`#minecraft:...`) or a list of entry names,
+/// kept as the JSON so it reaches `TagSet::decode` unchanged.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum HolderNames {
+    /// A tag, with its leading `#`.
+    Tag(String),
+    /// Direct entry names.
+    Names(Vec<String>),
+}
+
+impl HolderNames {
+    /// Decodes a holder set JSON value.
+    fn decode(value: &serde_json::Value) -> Option<Self> {
+        match value {
+            serde_json::Value::String(tag) => Some(Self::Tag(tag.clone())),
+            serde_json::Value::Array(names) => Some(Self::Names(
+                names
+                    .iter()
+                    .filter_map(serde_json::Value::as_str)
+                    .map(str::to_owned)
+                    .collect(),
+            )),
+            _ => None,
+        }
+    }
+
+    /// The JSON value `TagSet::decode` reads.
+    fn to_json(&self) -> serde_json::Value {
+        match self {
+            Self::Tag(tag) => serde_json::Value::String(tag.clone()),
+            Self::Names(names) => serde_json::Value::Array(
+                names
+                    .iter()
+                    .map(|name| serde_json::Value::String(name.clone()))
+                    .collect(),
+            ),
+        }
     }
 }
 
@@ -112,10 +135,21 @@ pub fn apply_with_difficulty(
         inner: random,
         draws: 0,
     };
+    apply_provider(stack, &provider, &mut counted, special_multiplier);
+    counted.draws
+}
+
+/// [`apply_provider`]'s draws happen inside; the caller counts them.
+fn apply_provider(
+    stack: &mut ItemStack,
+    provider: &Provider,
+    counted: &mut dyn RandomSource,
+    special_multiplier: f32,
+) {
     match provider {
         Provider::Single { enchantment, level } => {
-            if let Some(enchantment) = Ref::<EnchantmentRegistry>::from_name(&enchantment) {
-                upgrade(stack, enchantment, level);
+            if let Some(enchantment) = Ref::<EnchantmentRegistry>::from_name(enchantment) {
+                upgrade(stack, enchantment, *level);
             }
         }
         Provider::ByCostWithDifficulty {
@@ -127,19 +161,34 @@ pub fn apply_with_difficulty(
             // difficulty-opened span, then the selection.
             #[allow(clippy::cast_precision_loss, reason = "the source's int-to-float cast")]
             #[allow(clippy::cast_possible_truncation, reason = "vanilla's (int) cast")]
-            let span = max_cost_span.max(0) as f32 * special_multiplier;
+            let span = (*max_cost_span).max(0) as f32 * special_multiplier;
             #[allow(clippy::cast_possible_truncation, reason = "vanilla's (int) cast")]
-            let max_cost = min_cost + span as i32;
-            let cost = min_cost + counted.next_int_bounded(max_cost - min_cost + 1);
-            for (enchantment, level) in select_enchantment(&mut counted, stack, cost, &set) {
-                if let Some(enchantment) = Ref::from_id(enchantment) {
-                    upgrade(stack, enchantment, level);
+            let max_cost = *min_cost + span as i32;
+            let cost = *min_cost + counted.next_int_bounded(max_cost - *min_cost + 1);
+            // The enchanting table's selection, the same function the trades use
+            // (`EnchantmentHelper.selectEnchantment`).
+            let options = crate::village::trade_tables::data::TagSet::decode(
+                &set.to_json(),
+                crate::village::trade_tables::data::TagRegistry::Enchantment,
+            );
+            if let (Ok(options), Some(enchantable)) = (options, enchantable_value(stack)) {
+                for (enchantment, level) in
+                    crate::village::trade_tables::enchant::select_enchantment(
+                        counted,
+                        stack.item().name(),
+                        enchantable,
+                        cost,
+                        Some(&options),
+                    )
+                {
+                    if let Some(enchantment) = Ref::from_id(enchantment) {
+                        upgrade(stack, enchantment, level);
+                    }
                 }
             }
         }
         Provider::Unsupported(_) => {}
     }
-    counted.draws
 }
 
 /// Counts the draws a provider takes.
@@ -180,110 +229,6 @@ impl RandomSource for CountingRandom<'_> {
     }
 }
 
-/// `EnchantmentHelper.selectEnchantment`: the enchantable jitter (four draws), the weighted
-/// pick and the compatibility loop. Returns the chosen `(enchantment id, level)` in order.
-fn select_enchantment(
-    random: &mut dyn RandomSource,
-    stack: &ItemStack,
-    cost: i32,
-    set: &str,
-) -> Vec<(u32, i32)> {
-    let mut results = Vec::new();
-    let Some(enchantable) = enchantable_value(stack) else {
-        return results;
-    };
-    let mut cost = cost;
-    cost += 1
-        + random.next_int_bounded(enchantable / 4 + 1)
-        + random.next_int_bounded(enchantable / 4 + 1);
-    #[allow(clippy::cast_precision_loss, reason = "the source's float cost")]
-    let span = (random.next_float() + random.next_float() - 1.0) * 0.15;
-    #[allow(clippy::cast_precision_loss, reason = "the source's float cost")]
-    let jittered = (cost as f32 + cost as f32 * span).round();
-    #[allow(clippy::cast_possible_truncation, reason = "vanilla's Math.round")]
-    let mut cost = (jittered as i32).clamp(1, i32::MAX);
-    let mut available = available_enchantments(cost, stack, set);
-    if !available.is_empty() {
-        if let Some(pick) = weighted_pick(random, &available) {
-            results.push(pick);
-        }
-        while random.next_int_bounded(50) <= cost {
-            if let Some(last) = results.last() {
-                let last = *last;
-                available.retain(|(id, level, _)| compatible(last, (*id, *level)));
-            }
-            if available.is_empty() {
-                break;
-            }
-            if let Some(pick) = weighted_pick(random, &available) {
-                results.push(pick);
-            }
-            cost /= 2;
-        }
-    }
-    results
-}
-
-/// `EnchantmentHelper.getAvailableEnchantmentResults`: every level of every enchantment of
-/// the set that `item` supports, whose cost range holds `value`, as
-/// `(enchantment id, level, weight)`.
-fn available_enchantments(value: i32, item: &ItemStack, set: &str) -> Vec<(u32, i32, i32)> {
-    let mut results = Vec::new();
-    for enchantment in holder_set_entries(set) {
-        let Some(enchantment) = enchantments().get(enchantment) else {
-            continue;
-        };
-        if !enchantment.is_primary_item(item) {
-            continue;
-        }
-        for level in (1..=enchantment.max_level).rev() {
-            if value >= enchantment.min_cost.calculate(level)
-                && value <= enchantment.max_cost.calculate(level)
-            {
-                results.push((enchantment.id, level, enchantment.weight));
-            }
-        }
-    }
-    results
-}
-
-/// The enchantment ids of a holder set string (`#tag` or names joined by `,`), in the tag's
-/// order.
-fn holder_set_entries(set: &str) -> Vec<u32> {
-    if let Some(tag) = set.strip_prefix('#') {
-        return plank_data::tags::registry_tag("minecraft:enchantment", tag)
-            .map_or_else(Vec::new, |tag| tag.ids.to_vec());
-    }
-    set.split(',')
-        .filter_map(|name| enchantments().by_key(name).map(|e| e.id))
-        .collect()
-}
-
-/// `WeightedRandom.getRandomItem(random, items, weight)`: one bounded draw over the total
-/// weight, then the walk (`None` without a draw when the total is 0).
-fn weighted_pick(random: &mut dyn RandomSource, items: &[(u32, i32, i32)]) -> Option<(u32, i32)> {
-    let total: i32 = items.iter().map(|(_, _, weight)| *weight).sum();
-    if total <= 0 {
-        return None;
-    }
-    let mut index = random.next_int_bounded(total);
-    for (id, level, weight) in items {
-        index -= weight;
-        if index < 0 {
-            return Some((*id, *level));
-        }
-    }
-    None
-}
-
-/// `Enchantment.areCompatible` of two chosen enchantment levels.
-fn compatible(first: (u32, i32), second: (u32, i32)) -> bool {
-    match (enchantments().get(first.0), enchantments().get(second.0)) {
-        (Some(first), Some(second)) => first.compatible_with(second),
-        _ => false,
-    }
-}
-
 /// `ItemStack.set` after `itemEnchantments.upgrade(enchantment, level)`: the higher level
 /// stays.
 fn upgrade(stack: &mut ItemStack, enchantment: Ref<EnchantmentRegistry>, level: i32) {
@@ -312,6 +257,7 @@ fn enchantable_value(stack: &ItemStack) -> Option<i32> {
 mod tests {
     use super::*;
     use crate::loot::random::LegacyRandom;
+    use plank_items::ItemId;
 
     /// A call recorded by [`Recording`].
     #[derive(Debug, PartialEq)]
@@ -366,50 +312,119 @@ mod tests {
         }
     }
 
-    /// The mob spawn equipment provider draws the official selection order: the cost over
-    /// the difficulty-opened span, the two enchantable jitters, the two floats, then the
-    /// weighted pick and the compatibility loop; the hit enchants the item.
-    #[test]
-    fn mob_spawn_equipment_draws_and_enchants() {
-        let mut sword = ItemStack::of(
-            plank_items::ItemId::from_name("minecraft:diamond_sword").unwrap(),
-            1,
-        );
-        let enchantable = enchantable_value(&sword).unwrap();
-        let quarter = enchantable / 4 + 1;
-        let mut random = Recording::new(7);
-        let draws = apply_with_difficulty(
-            &mut sword,
-            "minecraft:mob_spawn_equipment",
-            &mut random,
+    /// The enchantments the stack carries, as `(registry id, level)` in id order.
+    fn levels(stack: &ItemStack) -> Vec<(u32, i32)> {
+        match stack.get(ComponentType::ENCHANTMENTS) {
+            Some(ComponentValue::Enchantments(enchanted)) => enchanted
+                .levels
+                .iter()
+                .map(|(enchantment, level)| (enchantment.id(), *level))
+                .collect(),
+            _ => Vec::new(),
+        }
+    }
+
+    /// The mob spawn equipment selection, pinned from the trade oracle
+    /// (`trade_tables::enchant::select_enchantment`, the source's
+    /// `EnchantmentHelper.selectEnchantment`) with the items' real enchantable values:
+    /// `(item, seed, multiplier)` gives the enchantments in id order and the draws. The cost
+    /// is `min_cost + nextInt((int)(17 x multiplier) + 1)`.
+    /// One pinned case: item, seed, multiplier, the enchantments in id order, the draws.
+    type Case = (&'static str, i64, f32, &'static [(u32, i32)], i32);
+
+    const CASES: [Case; 27] = [
+        ("minecraft:diamond_sword", 1, 0.0, &[(33, 1)], 7),
+        ("minecraft:diamond_sword", 1, 0.5, &[(17, 1)], 7),
+        ("minecraft:diamond_sword", 1, 1.0, &[(33, 2)], 7),
+        ("minecraft:diamond_sword", 7, 0.0, &[(1, 1)], 7),
+        ("minecraft:diamond_sword", 7, 0.5, &[(10, 1)], 7),
+        (
+            "minecraft:diamond_sword",
+            7,
             1.0,
-        );
-        assert_eq!(draws, i32::try_from(random.calls.len()).unwrap());
-        // min_cost 5, max_cost_span 17, multiplier 1.0: nextInt(18); then two jitters and
-        // two floats (EnchantmentHelper.selectEnchantment 558-559).
-        assert_eq!(
-            &random.calls[..5],
-            [
-                Call::Bounded(18),
-                Call::Bounded(quarter),
-                Call::Bounded(quarter),
-                Call::Float,
-                Call::Float,
-            ]
-        );
-        let levels = match sword.get(ComponentType::ENCHANTMENTS) {
-            Some(ComponentValue::Enchantments(enchanted)) => enchanted.levels.len(),
-            _ => 0,
-        };
-        assert!(levels > 0, "the hit enchanted the sword");
-        // The difficulty opens the cost span.
-        let mut harder = Recording::new(7);
-        apply_with_difficulty(
-            &mut sword,
-            "minecraft:mob_spawn_equipment",
-            &mut harder,
-            1.5,
-        );
-        assert_eq!(harder.calls[0], Call::Bounded(26));
+            &[(10, 1), (35, 3), (37, 2), (40, 3)],
+            13,
+        ),
+        ("minecraft:diamond_sword", 42, 0.0, &[(17, 1), (40, 1)], 9),
+        ("minecraft:diamond_sword", 42, 0.5, &[(33, 2), (40, 2)], 9),
+        ("minecraft:diamond_sword", 42, 1.0, &[(33, 2), (40, 2)], 9),
+        ("minecraft:diamond_chestplate", 1, 0.0, &[(28, 1)], 7),
+        ("minecraft:diamond_chestplate", 1, 0.5, &[(27, 2)], 7),
+        ("minecraft:diamond_chestplate", 1, 1.0, &[(27, 4)], 7),
+        ("minecraft:diamond_chestplate", 7, 0.0, &[(28, 1)], 7),
+        ("minecraft:diamond_chestplate", 7, 0.5, &[(28, 2)], 7),
+        (
+            "minecraft:diamond_chestplate",
+            7,
+            1.0,
+            &[(28, 2), (39, 1), (40, 3)],
+            11,
+        ),
+        (
+            "minecraft:diamond_chestplate",
+            42,
+            0.0,
+            &[(27, 1), (40, 1)],
+            9,
+        ),
+        (
+            "minecraft:diamond_chestplate",
+            42,
+            0.5,
+            &[(27, 2), (40, 2)],
+            9,
+        ),
+        (
+            "minecraft:diamond_chestplate",
+            42,
+            1.0,
+            &[(27, 2), (40, 2)],
+            9,
+        ),
+        ("minecraft:bow", 1, 0.0, &[(40, 1)], 7),
+        ("minecraft:bow", 1, 0.5, &[(40, 1)], 7),
+        ("minecraft:bow", 1, 1.0, &[(40, 2)], 7),
+        ("minecraft:bow", 7, 0.0, &[(40, 1)], 7),
+        ("minecraft:bow", 7, 0.5, &[(26, 2)], 7),
+        (
+            "minecraft:bow",
+            7,
+            1.0,
+            &[(12, 1), (16, 1), (26, 2), (29, 1)],
+            13,
+        ),
+        ("minecraft:bow", 42, 0.0, &[(26, 1), (40, 1)], 9),
+        ("minecraft:bow", 42, 0.5, &[(26, 2), (40, 2)], 9),
+        ("minecraft:bow", 42, 1.0, &[(26, 2), (40, 2)], 9),
+    ];
+
+    /// A provider whose enchantments are a list of names still enchants: the holder set
+    /// reaches `TagSet::decode` as its JSON, not as one joined string.
+    #[test]
+    fn a_list_holder_set_enchants() {
+        let provider = decode(
+            r#"{"type":"minecraft:by_cost_with_difficulty","enchantments":["minecraft:sharpness","minecraft:unbreaking"],"min_cost":5,"max_cost_span":17}"#,
+        )
+        .unwrap();
+        let mut stack = ItemStack::of(ItemId::from_name("minecraft:diamond_sword").unwrap(), 1);
+        let mut random = Recording::new(7);
+        apply_provider(&mut stack, &provider, &mut random, 1.0);
+        assert!(!levels(&stack).is_empty(), "a list holder set enchants");
+    }
+
+    #[test]
+    fn spawn_equipment_selection_pins_the_official_choices() {
+        for (item, seed, multiplier, expected, expected_draws) in CASES {
+            let mut stack = ItemStack::of(ItemId::from_name(item).unwrap(), 1);
+            let mut random = Recording::new(seed);
+            let draws = apply_with_difficulty(
+                &mut stack,
+                "minecraft:mob_spawn_equipment",
+                &mut random,
+                multiplier,
+            );
+            assert_eq!(levels(&stack), expected, "{item} {seed} {multiplier}");
+            assert_eq!(draws, expected_draws, "{item} {seed} {multiplier}");
+        }
     }
 }
