@@ -224,7 +224,7 @@ record! {
         /// The use animation.
         pub animation: ItemUseAnimation => def "animation" = ItemUseAnimation::Eat,
         /// The sound played while consuming.
-        pub sound: SoundHolder => def "sound" = sound("entity.generic.eat"),
+        pub sound: Option<SoundHolder> => vdef "sound" = sound("entity.generic.eat"),
         /// Whether item particles are shown.
         pub has_consume_particles: bool => def "has_consume_particles" = true,
         /// Effects applied when consumed.
@@ -232,10 +232,23 @@ record! {
     }
     check = check_consumable;
 }
+/// The consume sound: optional on 26.4's wire, a bare holder on 26.3's.
+struct ConsumeSound;
+
+impl WireAs<Option<SoundHolder>> for ConsumeSound {
+    fn write(value: &Option<SoundHolder>, w: &mut Writer<'_>) -> Result<()> {
+        super::write_optional_sound(value.as_ref(), &sound("entity.generic.eat"), w)
+    }
+
+    fn read(r: &mut Reader<'_>) -> Result<Option<SoundHolder>> {
+        super::read_optional_sound(r)
+    }
+}
+
 wire_record!(Consumable {
     consume_seconds: Float,
     animation: Same,
-    sound: Same,
+    sound: ConsumeSound,
     has_consume_particles: Bool,
     on_consume_effects: List<Same>,
 });
@@ -286,5 +299,108 @@ mod tests {
             )
             .is_err()
         );
+    }
+
+    fn sample_consumable() -> Consumable {
+        Consumable {
+            consume_seconds: 0.0,
+            animation: ItemUseAnimation::Eat,
+            sound: Some(sound("entity.generic.eat")),
+            has_consume_particles: false,
+            on_consume_effects: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn consume_sound_is_optional_in_26_4() {
+        use crate::wire::{Opt, Reader, Wire, WireAs, Writer};
+
+        let value = sample_consumable();
+        let mut animation = Vec::new();
+        Same::write(&value.animation, &mut Writer::new(&mut animation)).unwrap();
+        let mut eaten = Vec::new();
+        Opt::<Same>::write(&value.sound, &mut Writer::new(&mut eaten)).unwrap();
+        // seconds, animation, optional sound (presence then holder), particles, effect count.
+        let mut expected = vec![0, 0, 0, 0];
+        expected.extend(&animation);
+        expected.extend(&eaten);
+        expected.extend([0, 0]);
+
+        let mut reader = Reader::new(&expected);
+        let read = Consumable::read(&mut reader).unwrap();
+        assert!(reader.is_empty(), "{read:?} leaves bytes over");
+        assert_eq!(read, value);
+        let mut out = Vec::new();
+        read.write(&mut Writer::new(&mut out)).unwrap();
+        assert_eq!(out, expected);
+
+        // Absent stays absent: a false presence byte, not a default sound.
+        let absent = Consumable {
+            sound: None,
+            ..sample_consumable()
+        };
+        let mut out = Vec::new();
+        assert!(absent.sound.is_none(), "the field is empty");
+        absent.write(&mut Writer::new(&mut out)).unwrap();
+        let mut expected = vec![0, 0, 0, 0];
+        expected.extend(&animation);
+        expected.extend([0, 0, 0]); // presence false, particles, effect count
+        assert_eq!(out, expected, "absent stays absent");
+        let mut reader = Reader::new(&out);
+        assert_eq!(Consumable::read(&mut reader).unwrap(), absent);
+    }
+
+    #[test]
+    fn consume_sound_is_bare_in_26_3() {
+        use plank_data::GameVersion;
+
+        use crate::registry::IdTranslation;
+        use crate::wire::{Reader, Wire, WireAs, Writer};
+
+        let value = sample_consumable();
+        let translation = IdTranslation::new(GameVersion::V26_4, GameVersion::V26_3);
+        let mut animation = Vec::new();
+        Same::write(&value.animation, &mut Writer::new(&mut animation)).unwrap();
+        let mut eaten = Vec::new();
+        Same::write(
+            value.sound.as_ref().unwrap(),
+            &mut Writer::with_translation(&mut eaten, translation),
+        )
+        .unwrap();
+        // 26.3: the sound is a bare holder.
+        let mut expected = vec![0, 0, 0, 0];
+        expected.extend(&animation);
+        expected.extend(&eaten);
+        expected.extend([0, 0]);
+
+        let canonical = IdTranslation::new(GameVersion::V26_3, GameVersion::V26_4);
+        let mut reader = Reader::with_translation(&expected, canonical);
+        let read = Consumable::read(&mut reader).unwrap();
+        assert!(reader.is_empty(), "{read:?} leaves bytes over");
+        assert_eq!(read, value);
+        let mut out = Vec::new();
+        read.write(&mut Writer::with_translation(&mut out, translation))
+            .unwrap();
+        assert_eq!(out, expected, "26.3 bytes must not change");
+    }
+
+    #[test]
+    fn consume_data_defaults_follow_the_version() {
+        use plank_data::GameVersion;
+
+        let absent = json!({});
+        let present = json!({"sound": "minecraft:entity.generic.eat"});
+        plank_data::game_data::with_version(GameVersion::V26_3, || {
+            let value = Consumable::decode(&JsonOps, &absent).unwrap();
+            assert!(value.sound.is_some(), "26.3 fills the default");
+            let value = Consumable::decode(&JsonOps, &present).unwrap();
+            assert!(value.sound.is_some());
+        });
+        plank_data::game_data::with_version(GameVersion::V26_4, || {
+            let value = Consumable::decode(&JsonOps, &absent).unwrap();
+            assert_eq!(value.sound, None, "26.4 leaves it empty");
+            let value = Consumable::decode(&JsonOps, &present).unwrap();
+            assert!(value.sound.is_some());
+        });
     }
 }

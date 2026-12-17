@@ -312,7 +312,7 @@ pub fn set_slot(
     let equippable = crate::menu::slot::equippable(stack).filter(|e| e.slot == slot);
     if !silent
         && let Some(equippable) = equippable
-        && let Some(sound) = equip_sound_id(&equippable.equip_sound)
+        && let Some(sound) = equippable.equip_sound.as_ref().and_then(equip_sound_id)
     {
         let _seed = world.context().entity_random.next_long();
         world.context().events.entities.push(EntityEvent::Sound {

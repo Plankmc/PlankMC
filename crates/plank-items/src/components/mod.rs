@@ -638,6 +638,36 @@ fn not_modelled(ty: ComponentType) -> Error {
     Error::unsupported(format!("component type {ty} is not modelled yet"))
 }
 
+/// Writes a sound field that 26.4 made optional: 26.4 writes the optional holder, 26.3 the
+/// bare holder. A 26.3 session only exists with a 26.3 world, where the sound is never empty;
+/// if it is empty all the same, 26.3's default is sent instead of panicking.
+pub(crate) fn write_optional_sound(
+    value: Option<&SoundHolder>,
+    default_26_3: &SoundHolder,
+    w: &mut Writer<'_>,
+) -> Result<()> {
+    if w.translation()
+        .is_none_or(|translation| translation.to() == plank_data::GameVersion::V26_4)
+    {
+        let value = value.cloned();
+        crate::wire::Opt::<Same>::write(&value, w)
+    } else {
+        let value = value.cloned().unwrap_or_else(|| default_26_3.clone());
+        Same::write(&value, w)
+    }
+}
+
+/// Reads a sound field that 26.4 made optional (see [`write_optional_sound`]).
+pub(crate) fn read_optional_sound(r: &mut Reader<'_>) -> Result<Option<SoundHolder>> {
+    if r.translation()
+        .is_none_or(|translation| translation.from() == plank_data::GameVersion::V26_4)
+    {
+        crate::wire::Opt::<Same>::read(r)
+    } else {
+        Same::read(r).map(Some)
+    }
+}
+
 /// `fixedSizeList`-free `list(256)` of texts (`lore`).
 type LoreWire = List<Same, 256>;
 

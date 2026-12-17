@@ -460,6 +460,26 @@ impl<'a, 'o, O: Ops> MapReader<'a, 'o, O> {
     }
 }
 
+/// The 26.3 default of a versioned optional field (`vdef`): `Some(default)` in 26.3 (the
+/// field's `optionalFieldOf(key, default)`) and `None` in 26.4 (`optionalFieldOf(key)`).
+pub fn versioned_default<T>(default_26_3: T) -> Option<T> {
+    (plank_data::game_data::current() == plank_data::GameVersion::V26_3).then_some(default_26_3)
+}
+
+/// What `vdef` writes: absent stays absent, and 26.3 also omits a value equal to its default.
+pub fn versioned_default_write<T: Clone + PartialEq>(value: &Option<T>, default: &T) -> Option<T> {
+    match value {
+        None => None,
+        Some(value)
+            if plank_data::game_data::current() == plank_data::GameVersion::V26_3
+                && value == default =>
+        {
+            None
+        }
+        Some(value) => Some(value.clone()),
+    }
+}
+
 /// Declares a record type with a persistent [`Codec`] built from its fields (vanilla
 /// `RecordCodecBuilder`).
 ///
@@ -469,6 +489,9 @@ impl<'a, 'o, O: Ops> MapReader<'a, 'o, O> {
 /// * `opt` — the field type is `Option<T>`, absent when `None` (`optionalFieldOf(key)`);
 /// * `def` followed by `= default` — omitted when equal to the default
 ///   (`optionalFieldOf(key, default)`);
+/// * `vdef` followed by `= default` — like `def` in 26.3 but `opt` in 26.4: the field type is
+///   `Option<T>`, a missing field is the default in 26.3 and `None` in 26.4, and 26.3 omits a
+///   value equal to the default;
 /// * `always` followed by `= default` — read with a default, always written
 ///   (`optionalAlwaysPresentFieldOf`).
 ///
@@ -523,12 +546,18 @@ macro_rules! record {
     (@write $w:ident, $value:expr, def, $key:literal, $default:expr) => {
         $w.def($key, &$value, &$default)?
     };
+    (@write $w:ident, $value:expr, vdef, $key:literal, $default:expr) => {
+        $w.opt($key, &$crate::codec::versioned_default_write(&$value, &$default))?
+    };
     (@write $w:ident, $value:expr, always, $key:literal, $default:expr) => {
         $w.always($key, &$value)?
     };
     (@read $r:ident, req, $key:literal) => { $r.req($key)? };
     (@read $r:ident, opt, $key:literal) => { $r.opt($key)? };
     (@read $r:ident, def, $key:literal, $default:expr) => { $r.def($key, $default)? };
+    (@read $r:ident, vdef, $key:literal, $default:expr) => {
+        $r.opt($key)?.or_else(|| $crate::codec::versioned_default($default))
+    };
     (@read $r:ident, always, $key:literal, $default:expr) => { $r.def($key, $default)? };
 }
 
