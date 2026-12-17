@@ -2002,6 +2002,7 @@ fn compare_sections(
             "block_states",
             &blocks_left,
             &blocks_right,
+            allowed.fluids_may_flow,
         );
         source.blocks += 4096;
         result.blocks += 4096;
