@@ -16,6 +16,7 @@
 
 use plank_data::game_version::GameVersion;
 use plank_data::translation;
+use plank_types::Identifier;
 
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
@@ -23,6 +24,7 @@ use std::sync::{Arc, Mutex};
 use crate::packets::play::advancement::{
     AdvancementUpdate, AwardStats, DisplayInfo, UpdateAdvancements,
 };
+use crate::packets::play::command;
 use crate::packets::play::entity::{EquipmentEntry, SetEquipment, entity_data_serializer};
 use crate::packets::play::inventory::{
     ContainerClick, ContainerSetContent, ContainerSetSlot, MerchantOffer, MerchantOffers,
@@ -866,9 +868,13 @@ impl VersionTranslate for BlockEvent {
 
 impl VersionTranslate for LevelEvent {
     fn translate(&mut self, ids: &IdTranslator) -> Result<(), TranslateError> {
-        // 2001 is the destroy-block particles/sound event: its data is the broken state's id.
-        if self.event == 2001 {
-            self.data = ids.block_state(self.data)?;
+        match self.event {
+            // The destroy-block particles/sound, the block particles and the brush-complete
+            // event carry a block state id in their data.
+            2001 | 2014 | 3008 => self.data = ids.block_state(self.data)?,
+            // The jukebox plays a song by its `minecraft:jukebox_song` registry id.
+            1010 => self.data = ids.registry("minecraft:jukebox_song", self.data)?,
+            _ => {}
         }
         Ok(())
     }
@@ -1044,6 +1050,21 @@ fn translate_command_parser(
             version: source.name(),
         },
     )?;
+    // A resource argument names its registry in its properties. 26.4 merged the parsers that
+    // 26.3 picks per argument, so the registry is what tells them apart on the way back.
+    let named_registry = if matches!(
+        name,
+        "minecraft:resource"
+            | "minecraft:resource_or_tag"
+            | "minecraft:resource_key"
+            | "minecraft:resource_or_tag_key"
+            | "minecraft:resource_selector"
+    ) {
+        let mut input = parser.properties.as_slice();
+        Identifier::decode(&mut input).ok().map(|id| id.to_string())
+    } else {
+        None
+    };
     // The string argument changed shape: 26.3 has one parser with a kind, 26.4 has one parser
     // per kind and no properties.
     let (target_name, properties) = match name {
@@ -1075,19 +1096,32 @@ fn translate_command_parser(
             VarInt(kind).encode(&mut properties)?;
             ("brigadier:string", properties)
         }
-        other => (other, parser.properties.clone()),
+        other => {
+            let mut input = parser.properties.as_slice();
+            let properties =
+                command::Props::read(command::property_layout(source, other), &mut input)?;
+            if !input.is_empty() {
+                return Err(DecodeError::TrailingBytes(input.len()).into());
+            }
+            let mut encoded = Vec::new();
+            properties.write(command::property_layout(target, other), &mut encoded)?;
+            (other, encoded)
+        }
     };
     // A parser renamed or merged between the releases resolves through the LEGACY decisions
     // when the direct name is absent from the target version.
     let target_name = if target == GameVersion::V26_3 {
-        // The 26.3 LEGACY decisions win over a direct name when a canonical parser merged two
-        // 26.3 ones (`resource`/`resource_key`, `resource_or_tag`/`resource_or_tag_key`).
-        translation::LEGACY
-            .iter()
-            .find(|entry| {
-                entry.registry == ARGUMENT_TYPE_REGISTRY && entry.canonical.contains(&target_name)
-            })
-            .map_or(target_name, |entry| entry.entry)
+        // The registry decides which of the merged 26.3 parsers this argument had; without
+        // one, the LEGACY decision is the fallback.
+        legacy_parser(name, named_registry.as_deref()).unwrap_or_else(|| {
+            translation::LEGACY
+                .iter()
+                .find(|entry| {
+                    entry.registry == ARGUMENT_TYPE_REGISTRY
+                        && entry.canonical.contains(&target_name)
+                })
+                .map_or(target_name, |entry| entry.entry)
+        })
     } else if registry_id(ARGUMENT_TYPE_REGISTRY, target, target_name).is_some() {
         target_name
     } else {
@@ -1107,6 +1141,31 @@ fn translate_command_parser(
     parser.id = target_id;
     parser.properties = properties;
     Ok(())
+}
+
+/// The 26.3 parser of a canonical resource argument, by the registry it names: 26.4 merged
+/// `resource`/`resource_key` and `resource_or_tag`/`resource_or_tag_key`, which 26.3 picks per
+/// argument (26.3 also has no tag form for the effect argument).
+fn legacy_parser(name: &str, registry: Option<&str>) -> Option<&'static str> {
+    match (name, registry?) {
+        (
+            "minecraft:resource",
+            "minecraft:worldgen/structure"
+            | "minecraft:advancement"
+            | "minecraft:recipe"
+            | "minecraft:worldgen/template_pool",
+        ) => Some("minecraft:resource_key"),
+        ("minecraft:resource_or_tag", "minecraft:worldgen/structure") => {
+            Some("minecraft:resource_or_tag_key")
+        }
+        // 26.3's effect argument took a bare effect, and the other merged pairs keep the
+        // base form 26.3 also has.
+        ("minecraft:resource_or_tag", "minecraft:mob_effect") | ("minecraft:resource", _) => {
+            Some("minecraft:resource")
+        }
+        ("minecraft:resource_or_tag", _) => Some("minecraft:resource_or_tag"),
+        _ => None,
+    }
 }
 
 impl VersionTranslate for Commands {
@@ -1695,6 +1754,55 @@ mod tests {
         let adapter = VersionAdapter::explicit(GameVersion::V26_3, GameVersion::V26_3);
         assert_eq!(adapter.clientbound(State::Play, &bytes).unwrap(), bytes);
         assert_eq!(adapter.serverbound(State::Play, &bytes).unwrap(), bytes);
+    }
+
+    #[test]
+    fn level_event_data_is_translated() {
+        let adapter = VersionAdapter::new(GameVersion::V26_3);
+        let translate = |event: LevelEvent| {
+            let canonical = encode_packet(&event).unwrap();
+            let sent = adapter.clientbound(State::Play, &canonical).unwrap();
+            let (_, body) = crate::frame::split_packet_id(&sent).unwrap();
+            decode_exact::<LevelEvent>(body).unwrap()
+        };
+        // 1010: the jukebox song id.
+        let (old, new) = first_shifted_registry("minecraft:jukebox_song");
+        assert_eq!(
+            translate(LevelEvent {
+                event: 1010,
+                pos: BlockPos::new(0, 0, 0),
+                data: new,
+                global: false
+            })
+            .data,
+            old
+        );
+        // 2014 and 3008: a block state id.
+        let (old, new) = first_shifted_state();
+        for event in [2014, 3008] {
+            assert_eq!(
+                translate(LevelEvent {
+                    event,
+                    pos: BlockPos::new(0, 0, 0),
+                    data: new,
+                    global: false
+                })
+                .data,
+                old,
+                "event {event}"
+            );
+        }
+        // Another event's data is not an id and stays as it is.
+        assert_eq!(
+            translate(LevelEvent {
+                event: 1011,
+                pos: BlockPos::new(0, 0, 0),
+                data: 7,
+                global: false
+            })
+            .data,
+            7
+        );
     }
 
     #[test]

@@ -36,7 +36,7 @@ data it did not parse.
 
 1. **The application** marks such chunks `Volatile`. A `Volatile` chunk is served (generated in
    memory for a flat world, empty otherwise) and never handed to `save_chunk`. Reasons:
-   `Refused`, `Corrupt` (including unreadable), `NotReproducible` (no generator can rebuild the
+   `Refused` (including a chunk whose upgrade is not finished, below), `Corrupt` (including unreadable), `NotReproducible` (no generator can rebuild the
    world's terrain), `SaveRefused`, `SaveFailed`.
 2. **The adapter** keeps its own refusal sets per worker (`refused`, `not_full`,
    `replace_granted`) and honours `SaveIntent`, so even an application bug cannot overwrite a
@@ -45,6 +45,10 @@ data it did not parse.
    - `CreateIfAbsent`: pregeneration; written only into an empty, unprotected slot.
    - `ReplaceProto`: a flat chunk replacing a non-FULL (proto) slot, carrying the proto's
      structure data (below).
+
+   The POI record of a refused, corrupt or pending chunk is never written either: the terrain
+   shown in its place has other points of interest. The application sends no POI save or
+   invalidation for a `Volatile` chunk, and the adapter drops one that comes anyway.
 
    Intents merge upward when saves coalesce, so a later `Update` of a chunk that replaced a proto
    is still allowed.
@@ -110,6 +114,22 @@ still read when the compression trailer after it is damaged (vanilla never reads
   and `ChunkBukkitValues`. A flat replacement adopts them (as vanilla's proto-to-level promotion
   does), so structure starts that neighbouring protos look up through their `References` survive.
   Everything else in a proto belongs to terrain Plank replaces.
+- The exception is a proto with a `below_zero_retrogen` key, readable or not. When vanilla or
+  Paper upgrades a finished 1.17 overworld chunk, it sets the status back to `empty`, keeps the
+  blocks, block entities and everything else that was built, and leaves this key so that the next
+  load adds the terrain below zero. A world upgraded ahead of time (`--forceUpgrade`) is full of
+  such chunks. Plank does not run that step and the blocks are not its own to replace, so the
+  codec returns `PendingUpgrade`: the chunk, its POI record and its entity record are never
+  written, none of the three is used, generated terrain is served from memory, and one error line
+  names the chunk. Loading the chunk once with vanilla or Paper 26.3 finishes the upgrade. A
+  `light` or `spawn` chunk with the key already has its terrain and loads as a full chunk; a
+  `light` one takes no creature pass when vanilla would skip it (the key is readable and its
+  target status comes after `light`).
+- The same holds for a proto at `terrain`, `features` or `initialize_light` with an `UpgradeData`
+  key, readable or not. The upgrade of a chunk from before 1.13 whose light was not finished
+  gives it such a status over the blocks players built (the old `carvers` is `terrain` today). In
+  the overworld it also gets the retrogen key; in the nether and the end `UpgradeData` is the
+  only sign, and no chunk generated since 1.13 has it.
 - Player files and `level.dat` are merged: Plank rewrites only the keys it owns and preserves
   everything else; a player's vehicle position follows the player.
 

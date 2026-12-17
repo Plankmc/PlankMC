@@ -27,7 +27,7 @@ use serde_json::Value;
 
 use super::resource::read_identifier;
 use super::suggest::suggest_strings;
-use super::{command_error, text_arg};
+use super::{command_error, context_key_set, text_arg};
 use crate::game::commands::CommandSource;
 
 /// The single-slot and range names of vanilla's `SlotRanges`, without the entries added per
@@ -163,7 +163,10 @@ impl ArgumentType<CommandSource> for SlotSourceArgument {
     }
 
     fn wire(&self) -> Option<ArgumentWire> {
-        Some(ArgumentWire::new("minecraft:slot_source"))
+        Some(ArgumentWire::with_properties(
+            "minecraft:slot_source",
+            context_key_set("minecraft:command_slot_source"),
+        ))
     }
 }
 
@@ -316,7 +319,10 @@ impl ArgumentType<CommandSource> for LootModifierArgument {
     }
 
     fn wire(&self) -> Option<ArgumentWire> {
-        Some(ArgumentWire::new("minecraft:loot_modifier"))
+        Some(ArgumentWire::with_properties(
+            "minecraft:loot_modifier",
+            context_key_set("minecraft:command_modifier"),
+        ))
     }
 }
 
@@ -365,7 +371,10 @@ impl ArgumentType<CommandSource> for LootPredicateArgument {
     }
 
     fn wire(&self) -> Option<ArgumentWire> {
-        Some(ArgumentWire::new("minecraft:loot_predicate"))
+        Some(ArgumentWire::with_properties(
+            "minecraft:loot_predicate",
+            context_key_set("minecraft:command_predicate"),
+        ))
     }
 }
 

@@ -384,16 +384,7 @@ pub fn tick(world: &mut dyn BlockWorld, id: i32) {
 /// `BlockAttachedEntity.kill`: the entity is removed (a frame's map aside) and tells the game
 /// it died, attributed to `by` or itself.
 pub fn kill(world: &mut dyn BlockWorld, id: i32, by: Option<EntityRef>) {
-    let Some(pos) = world.context_ref().entities.get(id).map(|e| e.base.pos) else {
-        return;
-    };
-    remove_entity(world, id, RemovalReason::Killed);
-    post_event(
-        world,
-        GameEvent::ENTITY_DIE,
-        pos,
-        by.or(Some(EntityRef::Stored(id))),
-    );
+    super::kill_entity(world, id, by);
 }
 
 /// `spawnAtLocation(stack)` of a hanging entity: an item entity at its centre, moved 0.15

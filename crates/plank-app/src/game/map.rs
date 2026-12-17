@@ -861,6 +861,13 @@ impl ExplorationMaps for MapSeam<'_> {
 /// `MapItem.renderBiomePreviewMap`: the watery biomes of the map's area outline it in orange,
 /// with a brown shore, at the map's scale around its centre. The colours are vanilla's packed
 /// `MapColor` ids (orange 15, brown 26, with a brightness).
+///
+/// The biome lookup is Paper's, not vanilla's: vanilla reads the level's zoomed biome at the
+/// block, while Paper 26.3 patches exactly this line ("Use seed based lookup for treasure
+/// maps") to the uncached noise biome at the quart position, which the generator's `biome_at`
+/// is. Plank follows Paper here and differs from vanilla (`docs/known-differences.md`); the
+/// saved colours of both exploration map scenarios are compared with Paper's pixel by pixel in
+/// `differential_exploration_maps`.
 fn paint_biome_preview(
     data: &mut MapData,
     runtime: &mut MapRuntime,

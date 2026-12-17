@@ -86,11 +86,17 @@ impl ChunkManager {
         let key = self.key(pos);
         save_holder_entities(&mut holder, &mut self.items, key, ctx);
         self.items.unload_chunk(pos);
+        let persistent = holder.is_persistent();
         if needs_save(&holder.state, ctx.game_time) {
             stats.saved_on_unload += 1;
             self.save_moved(pos, holder.state, ctx);
         }
-        // M11e BR: the chunk's POI sections leave the index; changed ones are saved.
-        self.poi.unload_poi(ctx.storage, key);
+        // M11e BR: the chunk's POI sections leave the index; changed ones are saved, unless the
+        // terrain they belong to is not.
+        if persistent {
+            self.poi.unload_poi(ctx.storage, key);
+        } else {
+            self.poi.on_chunk_unload(pos);
+        }
     }
 }

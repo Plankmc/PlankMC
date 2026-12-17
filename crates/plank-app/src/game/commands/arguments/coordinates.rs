@@ -442,7 +442,11 @@ impl ArgumentType<CommandSource> for Vec3Argument {
     }
 
     fn wire(&self) -> Option<ArgumentWire> {
-        Some(ArgumentWire::new("minecraft:vec3"))
+        // 26.4 carries the automatic-centring flag; 26.3 derives it from the argument class.
+        Some(ArgumentWire::with_properties(
+            "minecraft:vec3",
+            vec![u8::from(self.center_correct)],
+        ))
     }
 }
 
@@ -543,7 +547,11 @@ impl ArgumentType<CommandSource> for Vec2Argument {
     }
 
     fn wire(&self) -> Option<ArgumentWire> {
-        Some(ArgumentWire::new("minecraft:vec2"))
+        // 26.4 carries the automatic-centring flag; 26.3 derives it from the argument class.
+        Some(ArgumentWire::with_properties(
+            "minecraft:vec2",
+            vec![u8::from(self.center_correct)],
+        ))
     }
 }
 

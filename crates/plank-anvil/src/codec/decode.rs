@@ -1,7 +1,7 @@
 //! Reading a stored chunk root (R10-R19, R30; untrusted light is left unlit, M8 D34).
 
 use plank_nbt::{Compound, Tag};
-use plank_ports::ChunkLoadResult;
+use plank_ports::{ChunkLoadResult, PendingUpgrade};
 use plank_types::ChunkPos;
 use plank_world::{CarriedData, Chunk, ChunkLight, ChunkParts, PostProcessing, ProtoCarry};
 use tracing::{error, warn};
@@ -10,8 +10,8 @@ use super::block_entities::{self, BLOCK_ENTITIES};
 use super::heightmaps::{self, HEIGHTMAPS};
 use super::sections::{self, SECTIONS};
 use super::{
-    CodecContext, FULL_STATUS, LIGHT_STATUS, OWNED_ROOT_KEYS, PROTO_KEEP_KEYS, SPAWN_STATUS, light,
-    parse_identifier, split_off,
+    BELOW_ZERO_RETROGEN, CodecContext, FULL_STATUS, LIGHT_STATUS, OWNED_ROOT_KEYS, PROTO_KEEP_KEYS,
+    SPAWN_STATUS, UPGRADE_DATA, light, parse_identifier, split_off,
 };
 use crate::gate::{self, DataKind, Gate};
 
@@ -57,7 +57,7 @@ pub(super) fn decode(
     // creature pass.
     let (full, creature_pass) = match parse_identifier(&status) {
         Some(id) if id == FULL_STATUS || id == SPAWN_STATUS => (true, false),
-        Some(id) if id == LIGHT_STATUS => (true, true),
+        Some(id) if id == LIGHT_STATUS => (true, !still_upgrading(&root)),
         Some(id) if PROTO_STATUSES.contains(&id.as_str()) => (false, false),
         _ => {
             return ChunkLoadResult::Corrupt {
@@ -65,6 +65,21 @@ pub(super) fn decode(
             };
         }
     };
+
+    // Vanilla goes on from the stored blocks of such a chunk (the fixer sets an upgraded 1.17
+    // chunk back to `empty`); Plank cannot, and generating it anew would lose what was built.
+    if !full && root.contains_key(BELOW_ZERO_RETROGEN) {
+        return ChunkLoadResult::PendingUpgrade(PendingUpgrade::BelowZeroRetrogen);
+    }
+    // The same for a chunk from before 1.13 whose terrain was there but whose light was not
+    // finished. New chunks have no `UpgradeData`, and before `terrain` there are no blocks.
+    if matches!(
+        parse_identifier(&status).as_deref(),
+        Some("minecraft:terrain" | "minecraft:features" | "minecraft:initialize_light")
+    ) && root.contains_key(UPGRADE_DATA)
+    {
+        return ChunkLoadResult::PendingUpgrade(PendingUpgrade::UpgradeData);
+    }
 
     // R12: the slot decides the position; `yPos` is never read.
     let stored = ChunkPos::new(root.int("xPos").unwrap_or(0), root.int("zPos").unwrap_or(0));
@@ -110,6 +125,15 @@ pub(super) fn decode(
         }
         Err(reason) => ChunkLoadResult::Corrupt { reason },
     }
+}
+
+/// Whether vanilla takes a chunk at `light` as still upgrading from 1.17 (`isUpgrading`), and so
+/// skips its creature pass: the retrogen is readable and its target status comes after `light`.
+fn still_upgrading(root: &Compound) -> bool {
+    root.compound(BELOW_ZERO_RETROGEN)
+        .and_then(|retrogen| retrogen.string("target_status"))
+        .and_then(parse_identifier)
+        .is_some_and(|target| target == SPAWN_STATUS || target == FULL_STATUS)
 }
 
 /// The `PostProcessing` lists of a chunk root when they hold at least one position and have

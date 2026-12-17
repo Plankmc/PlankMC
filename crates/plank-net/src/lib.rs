@@ -21,6 +21,8 @@
 #![forbid(unsafe_code)]
 
 mod connection;
+
+pub use connection::{DROPPED_PACKET_LOG, dropped_packet_line};
 mod login;
 mod proxy;
 pub mod rcon;
