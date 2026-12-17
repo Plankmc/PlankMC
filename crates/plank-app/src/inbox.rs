@@ -69,6 +69,7 @@ mod tests {
             key,
             result: ChunkLoadResult::Missing,
             entities: plank_ports::EntityLoadResult::Missing,
+            poi: plank_ports::PoiLoadResult::Missing,
         });
         match inbox.rx.try_recv() {
             Ok(Inbound::Io(IoCompletion::ChunkLoaded { key: k, result, .. })) => {

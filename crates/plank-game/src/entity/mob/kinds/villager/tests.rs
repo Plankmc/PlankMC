@@ -4,15 +4,18 @@ use plank_items::components::records::VillagerFood;
 use plank_items::components::{ComponentType, ComponentValue};
 use plank_items::{ItemId, ItemStack};
 use plank_nbt::{Compound, Tag};
-use plank_types::Vec3;
+use plank_types::{BlockPos, Vec3};
 
 use super::VillagerState;
 use super::data::{self, PROFESSIONS, TYPES, VillagerData, VillagerInventory};
+use crate::entity::ai::brain::memory::{MemoryId, MemoryValue};
+use crate::entity::events::EntityEvent;
 use crate::entity::mob::MobCtx;
 use crate::entity::players::NoPlayers;
 use crate::entity::{EntityKind, mob::species::Species};
 use crate::util::java_random::JavaRandom;
 use crate::village::offers::MerchantOffers;
+use crate::village::poi::PoiKind;
 use crate::world::BlockWorld;
 use crate::world::memory::MemoryWorld;
 
@@ -630,6 +633,320 @@ fn m11e_vc_lightning_turns_a_villager_into_a_witch() {
     };
     assert_eq!(super::thunder_hit(&mut cx, 0), ThunderOutcome::Base);
     assert!(cx.world.context_ref().entities.get(id).is_some());
+}
+
+/// The four places of a villager, each with one ticket taken by it.
+const PLACES: [(MemoryId, PoiKind, BlockPos); 4] = [
+    (MemoryId::Home, PoiKind::Home, BlockPos::new(1, 64, 5)),
+    (MemoryId::JobSite, PoiKind::Farmer, BlockPos::new(2, 64, 5)),
+    (
+        MemoryId::PotentialJobSite,
+        PoiKind::Librarian,
+        BlockPos::new(3, 64, 5),
+    ),
+    (
+        MemoryId::MeetingPoint,
+        PoiKind::Meeting,
+        BlockPos::new(4, 64, 5),
+    ),
+];
+
+/// A farmer whose memories name [`PLACES`] in `dimension`; `kinds` stand there.
+fn villager_with_places(dimension: &str, kinds: [PoiKind; 4]) -> (MemoryWorld, i32) {
+    let mut world = MemoryWorld::new();
+    world.set_environment(crate::world::Environment {
+        difficulty: 3,
+        ..crate::world::Environment::default()
+    });
+    let id = world.add_mob("minecraft:villager", Vec3::new(0.5, 64.0, 0.5));
+    let state = state_of_mut(&mut world, id);
+    state.data = VillagerData::new(villager_type("plains"), profession("farmer"), 1);
+    state.set_trading_player(Some(9));
+    for ((memory, _, pos), kind) in PLACES.into_iter().zip(kinds) {
+        world.poi_mut().add(pos, kind);
+        world
+            .poi_mut()
+            .take(|k| k == kind, |_, at| at == pos, pos, 1, id)
+            .unwrap();
+        let brain = store_mob_mut(&mut world, id)
+            .ai
+            .as_mut()
+            .unwrap()
+            .brain
+            .as_deref_mut()
+            .unwrap();
+        brain.memories.set(
+            memory,
+            MemoryValue::GlobalPos {
+                dimension: dimension.to_owned(),
+                pos,
+            },
+        );
+    }
+    (world, id)
+}
+
+const FITTING: [PoiKind; 4] = [PLACES[0].1, PLACES[1].1, PLACES[2].1, PLACES[3].1];
+
+/// The tickets still taken at [`PLACES`].
+fn taken(world: &MemoryWorld) -> [i32; 4] {
+    PLACES.map(|(_, _, pos)| {
+        let pois = world.poi().unwrap();
+        pois.get_type(pos).unwrap().max_tickets() - pois.free_tickets(pos).unwrap()
+    })
+}
+
+fn customer(world: &MemoryWorld, id: i32) -> Option<bool> {
+    world.context_ref().entities.get(id)?;
+    Some(state_of(world, id).is_trading())
+}
+
+fn kill(world: &mut MemoryWorld, id: i32) {
+    let source = crate::living::damage::DamageSource::of("minecraft:generic_kill");
+    crate::entity::mob::death::die(world, id, &source);
+}
+
+/// `Villager.die`: the places are free and the customer is gone at the moment of death, while
+/// the body still lies there.
+#[test]
+fn a_dying_villager_gives_its_places_back_at_once() {
+    let (mut world, id) = villager_with_places("minecraft:overworld", FITTING);
+    assert_eq!(taken(&world), [1; 4]);
+    kill(&mut world, id);
+    assert_eq!(customer(&world, id), Some(false), "the body is still there");
+    assert_eq!(taken(&world), [0; 4]);
+    let brain = store_mob(&world, id).ai.as_ref().unwrap().brain.as_ref();
+    assert!(
+        PLACES
+            .iter()
+            .all(|(memory, ..)| brain.unwrap().memories.has(*memory)),
+        "the memories stay"
+    );
+    // Another villager takes the job.
+    let job = PLACES[1].2;
+    assert!(
+        world
+            .poi_mut()
+            .take(|k| k == PoiKind::Farmer, |_, _| true, job, 1, id + 1)
+            .is_some()
+    );
+    // The body's removal frees nothing a second time.
+    crate::entity::mob::remove_mob(&mut world, id, crate::entity::RemovalReason::Killed);
+    assert_eq!(taken(&world), [0, 1, 0, 0]);
+}
+
+/// The place must still be what the memory says, the job site one of the own profession.
+#[test]
+fn a_dying_villager_leaves_places_of_another_type_alone() {
+    let others = [
+        PoiKind::Meeting,
+        PoiKind::Librarian,
+        PoiKind::Home,
+        PoiKind::Farmer,
+    ];
+    let (mut world, id) = villager_with_places("minecraft:overworld", others);
+    kill(&mut world, id);
+    assert_eq!(taken(&world), [1; 4]);
+}
+
+/// A place of another level is not looked for here; the application gets it, in vanilla's
+/// order.
+#[test]
+fn a_dying_villager_asks_for_its_places_of_another_level() {
+    let (mut world, id) = villager_with_places("minecraft:the_nether", FITTING);
+    kill(&mut world, id);
+    assert_eq!(taken(&world), [1; 4]);
+    let asked: Vec<(String, MemoryId, BlockPos)> = world
+        .context()
+        .events
+        .entities
+        .events()
+        .iter()
+        .filter_map(|event| match event {
+            EntityEvent::ReleasePoi { dimension, claim } => {
+                Some((dimension.clone(), claim.memory, claim.pos))
+            }
+            _ => None,
+        })
+        .collect();
+    let wanted: Vec<_> = PLACES
+        .iter()
+        .map(|(memory, _, pos)| ("minecraft:the_nether".to_owned(), *memory, *pos))
+        .collect();
+    assert_eq!(asked, wanted);
+}
+
+/// A hit by a player is gossip of the villager that was hit: it goes through the damage
+/// pipeline, which runs without the player port.
+#[test]
+fn a_villager_hit_by_a_player_gossips_about_it() {
+    use crate::entity::EntityRef;
+    use crate::village::gossip::GossipType;
+
+    let mut world = MemoryWorld::new();
+    let mut player = crate::world::PlayerFacts::standing(9000, Vec3::new(1.5, 64.0, 2.5));
+    player.uuid = 0xabc;
+    world.set_players(vec![player]);
+    let id = world.add_mob("minecraft:villager", Vec3::new(0.5, 64.0, 0.5));
+    let source = crate::living::damage::DamageSource {
+        causing: Some(EntityRef::Player(9000)),
+        direct: Some(EntityRef::Player(9000)),
+        ..crate::living::damage::DamageSource::of("minecraft:player_attack")
+    };
+    let outcome = crate::entity::mob::living::hurt_stored(&mut world, id, &source, 1.0);
+    assert!(outcome.hurt);
+    let gossips = &state_of(&world, id).gossips;
+    assert_eq!(gossips.value(0xabc, GossipType::MinorNegative), Some(25));
+}
+
+/// A villager dies by `causing` next to another one in plain sight and one behind a wall;
+/// what each of them then says about `murderer`.
+fn gossip_after_a_murder(
+    world: &mut MemoryWorld,
+    causing: Option<crate::entity::EntityRef>,
+    murderer: u128,
+) -> [Option<i32>; 2] {
+    use crate::entity::EntityRef;
+    use crate::entity::ai::brain::memory::NearestVisible;
+    use crate::village::gossip::GossipType;
+
+    let victim = world.add_mob("minecraft:villager", Vec3::new(0.5, 64.0, 0.5));
+    let witness = world.add_mob("minecraft:villager", Vec3::new(4.5, 64.0, 0.5));
+    let hidden = world.add_mob("minecraft:villager", Vec3::new(-3.5, 64.0, 0.5));
+    let stone = plank_data::blocks::default_state("minecraft:stone").unwrap();
+    for y in 63..68 {
+        for z in -3..4 {
+            world.put(BlockPos::new(-2, y, z), stone);
+        }
+    }
+    let brain = store_mob_mut(world, victim)
+        .ai
+        .as_mut()
+        .unwrap()
+        .brain
+        .as_deref_mut()
+        .unwrap();
+    brain.memories.set(
+        MemoryId::NearestVisibleLivingEntities,
+        MemoryValue::Visible(NearestVisible::new(vec![
+            EntityRef::Stored(hidden),
+            EntityRef::Stored(witness),
+        ])),
+    );
+    let source = crate::living::damage::DamageSource {
+        causing,
+        direct: causing,
+        ..crate::living::damage::DamageSource::of("minecraft:mob_attack")
+    };
+    crate::entity::mob::death::die(world, victim, &source);
+    [witness, hidden].map(|id| {
+        state_of(world, id)
+            .gossips
+            .value(murderer, GossipType::MajorNegative)
+    })
+}
+
+#[test]
+fn a_villager_that_sees_a_murder_gossips_about_the_player() {
+    let mut world = MemoryWorld::new();
+    let mut player = crate::world::PlayerFacts::standing(9000, Vec3::new(1.5, 64.0, 2.5));
+    player.uuid = 0xabc;
+    world.set_players(vec![player]);
+    let gossip = gossip_after_a_murder(
+        &mut world,
+        Some(crate::entity::EntityRef::Player(9000)),
+        0xabc,
+    );
+    assert_eq!(gossip[0], Some(25));
+}
+
+#[test]
+fn only_a_villager_in_sight_gossips_about_a_murder() {
+    let mut world = MemoryWorld::new();
+    let zombie = world.add_mob("minecraft:zombie", Vec3::new(1.5, 64.0, 2.5));
+    let uuid = world.context().entities.get(zombie).unwrap().base.uuid;
+    let causing = Some(crate::entity::EntityRef::Stored(zombie));
+    assert_eq!(
+        gossip_after_a_murder(&mut world, causing, uuid),
+        [Some(25), None],
+        "in sight, behind the wall"
+    );
+}
+
+/// The murderer need not be a player: the gossip names the zombie too.
+#[test]
+fn a_murder_by_a_mob_is_gossip_too() {
+    let mut world = MemoryWorld::new();
+    let zombie = world.add_mob("minecraft:zombie", Vec3::new(1.5, 64.0, 2.5));
+    let uuid = world.context().entities.get(zombie).unwrap().base.uuid;
+    let causing = Some(crate::entity::EntityRef::Stored(zombie));
+    assert_eq!(
+        gossip_after_a_murder(&mut world, causing, uuid)[0],
+        Some(25)
+    );
+    let mut world = MemoryWorld::new();
+    assert_eq!(
+        gossip_after_a_murder(&mut world, None, uuid),
+        [None, None],
+        "an accident"
+    );
+}
+
+/// Only a death gives places back: a discarded villager keeps them, as in vanilla.
+#[test]
+fn a_discarded_villager_keeps_its_places() {
+    let (mut world, id) = villager_with_places("minecraft:overworld", FITTING);
+    crate::entity::mob::remove_mob(&mut world, id, crate::entity::RemovalReason::Discarded);
+    assert_eq!(taken(&world), [1; 4]);
+}
+
+#[test]
+fn a_villager_infected_by_a_zombie_gives_its_places_back() {
+    let (mut world, id) = villager_with_places("minecraft:overworld", FITTING);
+    let zombie = world.add_mob("minecraft:zombie", Vec3::new(1.5, 64.0, 0.5));
+    let source = crate::living::damage::DamageSource {
+        causing: Some(crate::entity::EntityRef::Stored(zombie)),
+        direct: Some(crate::entity::EntityRef::Stored(zombie)),
+        ..crate::living::damage::DamageSource::of("minecraft:mob_attack")
+    };
+    crate::entity::mob::death::die(&mut world, id, &source);
+    assert!(
+        find_species(&world, |s| matches!(s, Species::ZombieVillager(_))).is_some(),
+        "hard difficulty always infects"
+    );
+    assert_eq!(taken(&world), [0; 4]);
+}
+
+/// The witch conversion gives the places back only when it goes through.
+#[test]
+fn a_villager_struck_by_lightning_gives_its_places_back() {
+    #[derive(Debug)]
+    struct CancelZap;
+    impl crate::hooks::GameHooks for CancelZap {
+        fn entity_zap(
+            &self,
+            _scope: crate::hooks::Scope,
+            _event: &crate::hooks::EntityZap,
+        ) -> crate::hooks::Decision {
+            crate::hooks::Decision::Cancel
+        }
+    }
+
+    for (cancel, left) in [(false, [0; 4]), (true, [1; 4])] {
+        let (mut world, id) = villager_with_places("minecraft:overworld", FITTING);
+        if cancel {
+            world.context().hooks = std::sync::Arc::new(CancelZap);
+        }
+        let mut players = NoPlayers;
+        let mut cx = MobCtx {
+            world: &mut world,
+            players: &mut players,
+            id,
+        };
+        super::thunder_hit(&mut cx, 0);
+        assert_eq!(customer(&world, id).is_some(), cancel);
+        assert_eq!(taken(&world), left, "cancelled: {cancel}");
+    }
 }
 
 #[test]

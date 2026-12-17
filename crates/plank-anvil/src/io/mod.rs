@@ -259,33 +259,6 @@ impl WorldStorage for AnvilStorage {
         }
     }
 
-    fn load_poi(&self, key: ChunkKey) {
-        if self.is_shut_down() {
-            return;
-        }
-        let index = route::worker_for(key, self.chunk_senders.len());
-        let worker = &self.counters.workers[index];
-        let sent = self.counters.submit(index, || {
-            worker.reads.fetch_add(1, Ordering::SeqCst);
-            if self.chunk_senders[index]
-                .send(ChunkJob::LoadPoi(key))
-                .is_ok()
-            {
-                return true;
-            }
-            saturating_dec(&worker.reads);
-            false
-        });
-        if !sent {
-            self.sink.complete(IoCompletion::PoiLoaded {
-                key,
-                result: PoiLoadResult::Corrupt {
-                    reason: WORKER_STOPPED.to_owned(),
-                },
-            });
-        }
-    }
-
     fn save_poi(&self, key: ChunkKey, save: PoiSave) {
         if self.is_shut_down() {
             return;
@@ -457,7 +430,6 @@ pub(crate) enum ChunkJob {
     Save(ChunkKey, ChunkSave),
     SaveEntities(ChunkKey, EntitySave),
     InvalidatePoi(ChunkKey, PoiInvalidation),
-    LoadPoi(ChunkKey),
     SavePoi(ChunkKey, PoiSave),
     Flush(Arc<FlushBarrier>),
     Shutdown,
@@ -659,6 +631,9 @@ pub(crate) fn stopped_load(key: ChunkKey) -> IoCompletion {
             reason: WORKER_STOPPED.to_owned(),
         },
         entities: EntityLoadResult::Corrupt {
+            reason: WORKER_STOPPED.to_owned(),
+        },
+        poi: PoiLoadResult::Corrupt {
             reason: WORKER_STOPPED.to_owned(),
         },
     }

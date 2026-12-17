@@ -873,11 +873,12 @@ impl ServerState {
                 key,
                 result,
                 entities,
+                poi,
             } => {
                 if let Some(world) = self.level_world_mut(key.level) {
                     world
                         .chunks
-                        .on_loaded_with_entities(key.pos, result, entities, now_tick);
+                        .on_loaded_with_records(key.pos, result, entities, poi, now_tick);
                 }
             }
             IoCompletion::ChunkGenerated { key, chunk } => {
@@ -893,11 +894,6 @@ impl ServerState {
             IoCompletion::ChunkSaveFailed { key, error } => {
                 if let Some(world) = self.level_world_mut(key.level) {
                     world.chunks.on_save_failed(key.pos, &error);
-                }
-            }
-            IoCompletion::PoiLoaded { key, result } => {
-                if let Some(world) = self.level_world_mut(key.level) {
-                    world.chunks.on_poi_loaded(key.pos, result);
                 }
             }
             IoCompletion::PlayerLoaded {

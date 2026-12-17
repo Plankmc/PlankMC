@@ -146,8 +146,6 @@ pub enum Request {
     SaveEntities(ChunkKey, usize),
     /// [`WorldStorage::invalidate_poi`].
     InvalidatePoi(ChunkKey),
-    /// [`WorldStorage::load_poi`].
-    LoadPoi(ChunkKey),
     /// [`WorldStorage::save_poi`].
     SavePoi(ChunkKey),
     /// [`WorldStorage::load_player`].
@@ -237,7 +235,6 @@ enum Job {
     SaveChunk(ChunkKey, ChunkSave),
     SaveEntities(ChunkKey, EntitySave),
     InvalidatePoi(ChunkKey, PoiInvalidation),
-    LoadPoi(ChunkKey),
     SavePoi(ChunkKey, PoiSave),
     LoadPlayer(PlayerLoadRequest),
     SavePlayer(Uuid, Box<PlayerSave>),
@@ -247,10 +244,7 @@ enum Job {
 
 impl Job {
     const fn is_read(&self) -> bool {
-        matches!(
-            self,
-            Self::LoadChunk(_) | Self::LoadPoi(_) | Self::LoadPlayer(_)
-        )
+        matches!(self, Self::LoadChunk(_) | Self::LoadPlayer(_))
     }
 
     const fn is_write(&self) -> bool {
@@ -410,6 +404,7 @@ impl State {
                 key,
                 result: self.read_chunk(key),
                 entities: self.read_entities(key),
+                poi: self.read_poi(key),
             }),
             Job::SaveChunk(key, save) => self.write_chunk(key, save),
             Job::SaveEntities(key, save) => self.write_entities(key, save),
@@ -427,10 +422,6 @@ impl State {
                 self.poi.entry(key).or_default().extend(changed.changed);
                 None
             }
-            Job::LoadPoi(key) => Some(IoCompletion::PoiLoaded {
-                key,
-                result: self.read_poi(key),
-            }),
             Job::SavePoi(key, save) => self.write_poi(key, &save),
             Job::LoadPlayer(request) => Some(IoCompletion::PlayerLoaded {
                 uuid: request.uuid,
@@ -771,14 +762,6 @@ impl WorldStorage for MemoryStorage {
         state.requests.push(Request::InvalidatePoi(key));
         if !state.shut_down {
             state.absorb_poi(key, changed);
-        }
-    }
-
-    fn load_poi(&self, key: ChunkKey) {
-        let mut state = self.state();
-        state.requests.push(Request::LoadPoi(key));
-        if !state.shut_down {
-            state.jobs.push_back(Job::LoadPoi(key));
         }
     }
 
@@ -1280,6 +1263,7 @@ mod tests {
                 key: a,
                 result: ChunkLoadResult::Missing,
                 entities: EntityLoadResult::Missing,
+                poi: PoiLoadResult::Missing,
             }]
         );
         assert!(storage.complete_next()); // the save completes nothing

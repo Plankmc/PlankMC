@@ -959,13 +959,6 @@ pub trait BlockWorld {
         crate::village::poi::MAX_VILLAGE_DISTANCE + 1
     }
 
-    /// `PoiManager.release(pos, entity)`: returns a claimed ticket. The default has no POI
-    /// index.
-    fn poi_release(&mut self, pos: BlockPos, entity: i32) -> Option<bool> {
-        let _ = (pos, entity);
-        None
-    }
-
     /// The level's raids (M11e RV): the `minecraft:raids` saved data, for the raider goals.
     /// The default answers `None`; a level that owns a
     /// [`RaidLevel`](crate::village::raid_store::RaidLevel) answers it here. The transient
