@@ -269,6 +269,16 @@ impl<R: RegistryKind> Ref<R> {
         })
     }
 
+    /// The entry named `name` when the running version knows it
+    /// ([`plank_data::registry::id_in_version`]): a name only the other version has is
+    /// unknown, and a name only the other version has that a canonical entry stands for
+    /// resolves to that entry.
+    pub fn from_name_in_version(name: &str) -> Option<Self> {
+        let id = Identifier::parse(name).ok()?;
+        let id = plank_data::registry::id_in_version(R::NAME, id.as_str())?;
+        Self::from_id(id)
+    }
+
     /// The network id.
     pub const fn id(self) -> u32 {
         self.id
@@ -280,7 +290,7 @@ impl<R: RegistryKind> Ref<R> {
     }
 
     fn parse(name: &str) -> Result<Self> {
-        Self::from_name(name)
+        Self::from_name_in_version(name)
             .ok_or_else(|| Error::invalid(format!("unknown element {name} of {}", R::NAME)))
     }
 }
@@ -605,6 +615,29 @@ mod tests {
             assert_eq!(
                 direct.encode(&JsonOps).ok(),
                 Some(json!({"sound_id": SILENT_SOUND}))
+            );
+        });
+    }
+
+    #[test]
+    fn a_registry_name_only_the_other_version_has_is_unknown() {
+        use crate::components::records::SoundEventDirect;
+        use plank_data::GameVersion;
+
+        // 26.4 added this sound; 26.3's own registry does not have it.
+        let added = "minecraft:entity.chicken_picky.step";
+        let shared = "minecraft:entity.item.break";
+        plank_data::game_data::with_version(GameVersion::V26_3, || {
+            assert!(Ref::<SoundEvents>::from_name_in_version(added).is_none());
+            assert!(Ref::<SoundEvents>::from_name_in_version(shared).is_some());
+            assert!(
+                Holder::<SoundEvents, SoundEventDirect>::decode(&JsonOps, &json!(added)).is_err()
+            );
+        });
+        plank_data::game_data::with_version(GameVersion::V26_4, || {
+            assert!(Ref::<SoundEvents>::from_name_in_version(added).is_some());
+            assert!(
+                Holder::<SoundEvents, SoundEventDirect>::decode(&JsonOps, &json!(added)).is_ok()
             );
         });
     }

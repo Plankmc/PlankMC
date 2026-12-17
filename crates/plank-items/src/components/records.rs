@@ -510,7 +510,7 @@ impl Codec for Enchantments {
         let r = MapReader::new(ops, value)?;
         let mut levels = BTreeMap::new();
         for (key, value) in r.entries() {
-            let enchantment = Ref::<EnchantmentRegistry>::from_name(key)
+            let enchantment = Ref::<EnchantmentRegistry>::from_name_in_version(key)
                 .ok_or_else(|| Error::invalid(format!("unknown enchantment {key}")))?;
             let level = i32::decode(ops, value).map_err(|e| e.at(key))?;
             check_int(level, 1, 255).map_err(|e| e.at(key))?;

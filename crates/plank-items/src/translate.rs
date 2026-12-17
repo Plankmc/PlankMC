@@ -30,31 +30,41 @@ fn canonical() -> GameVersion {
 }
 
 /// Reads every remaining byte of `bytes` with a reader translating `from` to canonical.
+///
+/// The decoders run with `from`'s data selected: a persistent form is written by that
+/// version, so the content gate of a registry name must ask that version.
 fn read_canonical<T>(
     bytes: &[u8],
     from: GameVersion,
     read: impl FnOnce(&mut Reader<'_>) -> Result<T>,
 ) -> Result<T> {
-    let mut r = Reader::with_translation(bytes, IdTranslation::new(from, canonical()));
-    let value = read(&mut r)?;
-    if !r.is_empty() {
-        return Err(Error::invalid(format!(
-            "{} bytes left after the stack",
-            r.remaining().len()
-        )));
-    }
-    Ok(value)
+    plank_data::game_data::with_version(from, || {
+        let mut r = Reader::with_translation(bytes, IdTranslation::new(from, canonical()));
+        let value = read(&mut r)?;
+        if !r.is_empty() {
+            return Err(Error::invalid(format!(
+                "{} bytes left after the stack",
+                r.remaining().len()
+            )));
+        }
+        Ok(value)
+    })
 }
 
 /// Writes a stack with a writer translating canonical ids to `to`.
+///
+/// The encoders run with `to`'s data selected: the persistent form is the one that version
+/// reads, so a name only it has is written as a name.
 fn write_session(
     to: GameVersion,
     write: impl FnOnce(&mut Writer<'_>) -> Result<()>,
 ) -> Result<Vec<u8>> {
-    let mut out = Vec::new();
-    let mut w = Writer::with_translation(&mut out, IdTranslation::new(canonical(), to));
-    write(&mut w)?;
-    Ok(out)
+    plank_data::game_data::with_version(to, || {
+        let mut out = Vec::new();
+        let mut w = Writer::with_translation(&mut out, IdTranslation::new(canonical(), to));
+        write(&mut w)?;
+        Ok(out)
+    })
 }
 
 /// Translates an `OPTIONAL_STREAM_CODEC` stack (`EncodedStack`) from `from` ids to `to` ids.
@@ -128,11 +138,55 @@ pub fn item_cost(bytes: &[u8], from: GameVersion, to: GameVersion) -> Result<Vec
 /// Translates a delimited stack (`DelimitedStack`, the creative-mode stack): `VarInt count`,
 /// `VarInt item`, the counts, each added `(type, length-prefixed value)` and the removed types.
 pub fn delimited_stack(bytes: &[u8], from: GameVersion, to: GameVersion) -> Result<Vec<u8>> {
+    let (count, item, values, removed_types) =
+        plank_data::game_data::with_version(from, || read_delimited_stack(bytes, from))?;
+    if count <= 0 {
+        return Ok(vec![0]);
+    }
+    plank_data::game_data::with_version(to, || {
+        let target = IdTranslation::new(canonical(), to);
+        let mut out = Vec::new();
+        let mut w = Writer::with_translation(&mut out, target);
+        w.var_int(count);
+        item.write(&mut w)?;
+        w.length(values.len())?;
+        w.length(removed_types.len())?;
+        for (ty, value) in &values {
+            ty.write(&mut w)?;
+            let mut encoded = Vec::new();
+            {
+                let mut nested = Writer::with_translation(&mut encoded, target);
+                value.write_wire(*ty, &mut nested)?;
+            }
+            w.length(encoded.len())?;
+            w.bytes(&encoded);
+        }
+        for ty in &removed_types {
+            ty.write(&mut w)?;
+        }
+        Ok(out)
+    })
+}
+
+/// The parts of a delimited stack, read in `from`'s id space.
+#[allow(
+    clippy::type_complexity,
+    reason = "one private reader of the delimited form"
+)]
+fn read_delimited_stack(
+    bytes: &[u8],
+    from: GameVersion,
+) -> Result<(
+    i32,
+    ItemId,
+    Vec<(ComponentType, ComponentValue)>,
+    Vec<ComponentType>,
+)> {
     let source = IdTranslation::new(from, canonical());
     let mut r = Reader::with_translation(bytes, source);
     let count = r.var_int()?;
     if count <= 0 {
-        return Ok(vec![0]);
+        return Ok((count, ItemId::AIR, Vec::new(), Vec::new()));
     }
     let item = ItemId::read_wire(&mut r)?;
     let added = r.length()?;
@@ -162,28 +216,7 @@ pub fn delimited_stack(bytes: &[u8], from: GameVersion, to: GameVersion) -> Resu
             r.remaining().len()
         )));
     }
-
-    let target = IdTranslation::new(canonical(), to);
-    let mut out = Vec::new();
-    let mut w = Writer::with_translation(&mut out, target);
-    w.var_int(count);
-    item.write(&mut w)?;
-    w.length(values.len())?;
-    w.length(removed_types.len())?;
-    for (ty, value) in &values {
-        ty.write(&mut w)?;
-        let mut encoded = Vec::new();
-        {
-            let mut nested = Writer::with_translation(&mut encoded, target);
-            value.write_wire(*ty, &mut nested)?;
-        }
-        w.length(encoded.len())?;
-        w.bytes(&encoded);
-    }
-    for ty in &removed_types {
-        ty.write(&mut w)?;
-    }
-    Ok(out)
+    Ok((count, item, values, removed_types))
 }
 
 #[cfg(test)]

@@ -671,7 +671,9 @@ fn decode_click<O: Ops>(ops: &O, value: &O::Value) -> Result<ClickEvent> {
             ClickEvent::ShowDialog(match ops.get_string(dialog) {
                 Some(name) => {
                     let id = Identifier::parse(name).map_err(|e| Error::invalid(e.to_string()))?;
-                    if crate::registry::id_of("minecraft:dialog", id.as_str()).is_none() {
+                    if plank_data::registry::id_in_version("minecraft:dialog", id.as_str())
+                        .is_none()
+                    {
                         return Err(Error::invalid(format!(
                             "unknown element {id} of minecraft:dialog"
                         )));

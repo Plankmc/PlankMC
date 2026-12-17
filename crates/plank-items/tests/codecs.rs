@@ -533,6 +533,49 @@ fn a_26_3_client_hashes_the_silent_sound_inside_nested_components() {
     });
 }
 
+#[test]
+fn component_names_follow_the_running_version() {
+    use serde_json::json;
+
+    // Entries 26.4 added (26.3's own registries do not have them).
+    let item_added = "minecraft:ice_ball";
+    let sound_added = "minecraft:entity.chicken_picky.step";
+    let song_added = "minecraft:flurry";
+
+    plank_data::game_data::with_version(plank_data::GameVersion::V26_3, || {
+        assert!(ItemId::decode(&JsonOps, &json!(item_added)).is_err());
+        assert!(
+            ComponentValue::decode(ComponentType::BREAK_SOUND, &JsonOps, &json!(sound_added))
+                .is_err()
+        );
+        assert!(
+            ComponentValue::decode(
+                ComponentType::JUKEBOX_PLAYABLE,
+                &JsonOps,
+                &json!(song_added)
+            )
+            .is_err()
+        );
+        // A shared name is still known in both versions.
+        assert!(ItemId::decode(&JsonOps, &json!("minecraft:stone")).is_ok());
+    });
+    plank_data::game_data::with_version(plank_data::GameVersion::V26_4, || {
+        assert!(ItemId::decode(&JsonOps, &json!(item_added)).is_ok());
+        assert!(
+            ComponentValue::decode(ComponentType::BREAK_SOUND, &JsonOps, &json!(sound_added))
+                .is_ok()
+        );
+        assert!(
+            ComponentValue::decode(
+                ComponentType::JUKEBOX_PLAYABLE,
+                &JsonOps,
+                &json!(song_added)
+            )
+            .is_ok()
+        );
+    });
+}
+
 /// A sword with a name, lore, enchantments, damage, custom data and a removed component.
 fn sample_stack() -> ItemStack {
     let mut patch = ComponentPatch::new();

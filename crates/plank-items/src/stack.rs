@@ -109,8 +109,11 @@ impl Codec for ItemId {
         let name = ops
             .get_string(value)
             .ok_or_else(|| Error::invalid("expected an item id"))?;
+        // The content gate: an item only the other version has is unknown here.
+        let id = plank_data::registry::id_in_version("minecraft:item", name)
+            .ok_or_else(|| Error::invalid(format!("unknown item {name}")))?;
         let item =
-            Self::from_name(name).ok_or_else(|| Error::invalid(format!("unknown item {name}")))?;
+            Self::from_raw(id).ok_or_else(|| Error::invalid(format!("unknown item {name}")))?;
         if item.is_air() {
             return Err(Error::invalid("Item must not be minecraft:air"));
         }

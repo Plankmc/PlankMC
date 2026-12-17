@@ -1160,7 +1160,8 @@ fn enum_index(index: usize) -> Result<u8> {
 
 fn registry_id(registry: &str, name: &str) -> Result<u32> {
     let id = Identifier::parse(name).map_err(|e| Error::invalid(e.to_string()))?;
-    crate::registry::id_of(registry, id.as_str())
+    // The content gate: a name only the other version has is unknown here.
+    plank_data::registry::id_in_version(registry, id.as_str())
         .ok_or_else(|| Error::invalid(format!("unknown element {name} of {registry}")))
 }
 
