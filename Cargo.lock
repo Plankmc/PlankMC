@@ -956,6 +956,7 @@ dependencies = [
  "tempfile",
  "thiserror",
  "tracing",
+ "tracing-subscriber",
  "uuid",
  "xxhash-rust",
 ]
@@ -1093,6 +1094,7 @@ dependencies = [
  "proptest",
  "serde_json",
  "thiserror",
+ "tracing",
 ]
 
 [[package]]

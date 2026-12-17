@@ -21,7 +21,8 @@ M7), so that nothing written before then has to be revisited.
 
 - **Never write an entity chunk whose on-disk contents Plank has not read first.** A chunk's
   entity data is in one of four states: not loaded, loading (with entities waiting to be added),
-  loaded, or unwritable (read error, bad NBT, refused `DataVersion`). Only loaded chunks are
+  loaded, or unwritable (read error, bad NBT, refused `DataVersion`, or a terrain chunk that is
+  not used, [ADR 0009](0009-persistence-safety.md)). Only loaded chunks are
   written; unwritable ones never are. This follows vanilla, not Paper's lossy handling of failed
   loads.
 - **Read the entity slot in the same IO job as the terrain slot**, whether the terrain came from
