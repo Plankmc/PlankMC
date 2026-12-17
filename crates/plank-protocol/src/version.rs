@@ -2690,17 +2690,27 @@ mod tests {
     #[test]
     fn chunk_biome_container_is_walked_at_the_session_size() {
         let (old_biome, new_biome) = first_shifted_registry("minecraft:worldgen/biome");
-        // A 26.4 session: 4096 entries, 1 bit, 32 per long, 128 longs. A 64-entry walk would
-        // stop after 2 longs and misread the rest of the section.
+        // A 26.4 session: 4096 entries, 1 bit, 64 per long, 64 longs. A 64-entry walk would
+        // stop after 1 long and misread the rest of the section.
         let adapter_26_4 = VersionAdapter::explicit(GameVersion::V26_3, GameVersion::V26_4);
-        let packet = chunk_packet(section(single(0), indirect(&[0, old_biome], 1, 128)));
+        // Two sections with different biome containers: a walk that over- or under-reads the
+        // first one cannot land on the second section's start and reproduce both.
+        let noise_biomes = section(single(0), indirect(&[0, old_biome], 1, 64));
+        let hash_map_biomes = section(single(0), indirect(&[0, old_biome, old_biome], 2, 128));
+        let bytes: Vec<u8> = [noise_biomes, hash_map_biomes].concat();
+        let translated = translate_sections(&bytes, &adapter_26_4.ids_to_session()).unwrap();
         assert_eq!(
-            translated_chunk_with(&adapter_26_4, &packet)
-                .chunk
-                .sections
-                .0,
-            section(single(0), indirect(&[0, new_biome], 1, 128))
+            translated,
+            [
+                section(single(0), indirect(&[0, new_biome], 1, 64)),
+                section(single(0), indirect(&[0, new_biome, new_biome], 2, 128)),
+            ]
+            .concat()
         );
+        // The walk ends exactly at the last byte: one more byte is a truncated section.
+        let mut extra = bytes.clone();
+        extra.push(0);
+        assert!(translate_sections(&extra, &adapter_26_4.ids_to_session()).is_err());
 
         // A 26.3 session: 64 entries, 2 bits, 32 per long, 2 longs. The bytes carry the
         // canonical (26.4) palette id, which the adapter turns back into the 26.3 one.
