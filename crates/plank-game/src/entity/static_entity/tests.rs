@@ -168,6 +168,31 @@ fn frame_item_and_rotation() {
     assert!(values(&crystal).is_empty());
 }
 
+/// A frame's stored item follows the running version: a 26.4-only item is not decoded by a
+/// 26.3 session (the frame shows nothing, as official 26.3 does) while the stored compound
+/// still keeps the item; 26.4 shows it.
+#[test]
+fn item_frame_item_follows_the_running_version() {
+    let frame = stored("minecraft:item_frame")
+        .with("Facing", 3_i8)
+        .with("Item", item("minecraft:ice_ball", 1));
+    let ice_ball = ItemStack::of(ItemId::from_name("minecraft:ice_ball").unwrap(), 1);
+    plank_data::game_data::with_version(plank_data::GameVersion::V26_3, || {
+        let entity = record(&frame);
+        assert!(entity.frame_item().is_empty());
+        assert!(
+            values(&frame).is_empty(),
+            "no item is sent to a 26.3 client"
+        );
+        assert_eq!(entity.raw.get("Item"), frame.get("Item"));
+    });
+    plank_data::game_data::with_version(plank_data::GameVersion::V26_4, || {
+        let entity = record(&frame);
+        assert_eq!(entity.frame_item(), ice_ball);
+        assert_eq!(values(&frame), [(9, StaticValue::Item(ice_ball))]);
+    });
+}
+
 /// D41 (M10 W4 capture): an armor stand's client flags (small, arms, no base plate = 13),
 /// the poses that differ from the defaults, the health (the maximum when missing), the name
 /// and its visibility; its equipment in slot order and its attributes with the equipment's

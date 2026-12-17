@@ -406,6 +406,8 @@ fn slot_lists_keep_undecodable_entries() {
             encode_slot_list(&slots).unwrap_or_default(),
             vec![Tag::Compound(only_26_4.clone())]
         );
+        // A 26.3 client is not shown an item its version does not know.
+        assert_eq!(slots[0].client_view(), ItemStack::EMPTY);
     });
     plank_data::game_data::with_version(plank_data::GameVersion::V26_4, || {
         let (slots, locked) = decode_slot_list(&list, 1);

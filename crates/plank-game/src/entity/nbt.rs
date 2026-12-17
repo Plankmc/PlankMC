@@ -112,7 +112,13 @@ pub fn decode_with(stored: &Compound, e: &mut JavaRandom) -> Decoded {
 
 fn decode_record(stored: &Compound, e: &mut JavaRandom) -> Option<Box<Entity>> {
     let name = stored.string("id")?;
-    let type_id = types::type_id(name)?;
+    // The content gate: an entity type only the other version has is unknown here, so its
+    // stored compound stays opaque (and unchanged) in a session of this version.
+    let type_id = i32::try_from(plank_data::registry::id_in_version(
+        "minecraft:entity_type",
+        name,
+    )?)
+    .ok()?;
     // M11a: the simulated mobs (MB); anything else falls through as before.
     if let Some(mob) = super::mob::nbt::decode(stored, name, type_id, e) {
         return Some(mob);
@@ -769,6 +775,27 @@ fn read_uuid(stored: &Compound, key: &str) -> Option<u128> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// An entity type only 26.4 has is unknown to a 26.3 session: its stored compound stays
+    /// opaque and unchanged instead of becoming a live record, and 26.4 decodes it.
+    #[test]
+    fn entity_type_names_follow_the_running_version() {
+        let stored = Compound::new().with("id", "minecraft:frostbite").with(
+            "Pos",
+            Tag::List(vec![Tag::Double(0.5), Tag::Double(64.0), Tag::Double(0.5)]),
+        );
+        plank_data::game_data::with_version(plank_data::GameVersion::V26_3, || {
+            assert_eq!(decode(&stored), Decoded::Opaque(stored.clone()));
+        });
+        plank_data::game_data::with_version(plank_data::GameVersion::V26_4, || {
+            let id = types::type_id("minecraft:frostbite").unwrap();
+            let Decoded::Record(record) = decode(&stored) else {
+                panic!("expected a record");
+            };
+            assert_eq!(record.base.type_id, id);
+            assert!(matches!(record.kind, EntityKind::Mob(_)));
+        });
+    }
 
     /// A state's name follows the running version: 26.4's extra jukebox property is read
     /// leniently (ignored) and never written by a 26.3 session.
