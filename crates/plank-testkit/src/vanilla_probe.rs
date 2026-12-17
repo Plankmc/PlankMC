@@ -10,7 +10,7 @@ use std::io::Read as _;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-use anyhow::{Context, Result, ensure};
+use anyhow::{Context, Result, bail, ensure};
 use plank_data::GameVersion;
 
 use crate::fixtures::workspace_root;
@@ -18,6 +18,9 @@ use crate::vanilla;
 
 /// The JDK image the probes run in (the server targets Java 25).
 const JDK_IMAGE: &str = "eclipse-temurin:25-jdk";
+
+/// How long a probe may run before the test fails and names it.
+const PROBE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(300);
 
 /// The extracted official runtime: the inner server jar and its libraries.
 #[derive(Debug)]
@@ -105,7 +108,28 @@ pub fn run_probe(
     for arg in args {
         docker.arg(*arg);
     }
-    let output = docker.output().context("running the probe container")?;
+    // Never wait forever: a probe that does not finish is a red test naming its step.
+    let mut child = docker
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .context("starting the probe container")?;
+    let deadline = std::time::Instant::now() + PROBE_TIMEOUT;
+    loop {
+        if let Some(_status) = child.try_wait()? {
+            break;
+        }
+        if std::time::Instant::now() >= deadline {
+            let _ = child.kill();
+            let _ = child.wait();
+            bail!(
+                "the probe {source} did not finish within {PROBE_TIMEOUT:?}; it waited for the \
+                 JDK container to run it"
+            );
+        }
+        std::thread::sleep(std::time::Duration::from_millis(200));
+    }
+    let output = child.wait_with_output()?;
     ensure!(
         output.status.success(),
         "the probe failed ({}):\n{}\n{}",
