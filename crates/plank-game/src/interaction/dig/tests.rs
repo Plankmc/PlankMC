@@ -676,6 +676,24 @@ fn brittle_ice_melts_into_air() {
     }
 }
 
+/// Where water evaporates, `IceBlock.playerDestroy` only removes the block in both versions.
+#[test]
+fn ice_is_removed_where_water_evaporates() {
+    let pick = stack("minecraft:iron_pickaxe");
+    let d = digger(GameMode::Survival, &pick);
+    let mut s = Session::new("minecraft:ice");
+    s.world.put(
+        BlockPos::new(POS.x, POS.y - 1, POS.z),
+        state("minecraft:water"),
+    );
+    s.world.context().environment.water_evaporates = true;
+    s.act(&d, DigAction::Start);
+    s.tick(&d, START + 30);
+    let out = s.act(&d, DigAction::Stop);
+    assert!(out.broke);
+    assert_eq!(s.block(), 0);
+}
+
 /// ADR 0022: `block.break` asked where Paper fires `BlockBreakEvent`.
 mod hooks {
     use std::sync::Arc;

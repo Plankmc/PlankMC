@@ -672,6 +672,11 @@ fn melt_ice(world: &mut dyn BlockWorld, pos: BlockPos, state: u16, tool: &ItemSt
     if protected {
         return;
     }
+    // Where water evaporates (the Nether), vanilla only removes the block.
+    if world.context_ref().environment.water_evaporates {
+        crate::world::remove_block(world, pos, false);
+        return;
+    }
     let below = world.state(BlockPos::new(pos.x, pos.y - 1, pos.z));
     let melts_tag = plank_data::tags::registry_tag(
         "minecraft:block",
