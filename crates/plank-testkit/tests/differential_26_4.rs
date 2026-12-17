@@ -1800,8 +1800,16 @@ fn compare_one_record(
                 ] {
                     match (left.get(key), right.get(key)) {
                         (Some(left_value), Some(right_value)) => {
+                            // 5123 renames the flowing fluid names; the same rename on both
+                            // sides compares the ticks' kind, position and delay.
+                            let mut left_value = left_value.clone();
+                            let mut right_value = right_value.clone();
+                            if key.ends_with("ticks") {
+                                rename_flowing(&mut left_value);
+                                rename_flowing(&mut right_value);
+                            }
                             let mut differences = Vec::new();
-                            nbt_differences(left_value, right_value, key, &mut differences);
+                            nbt_differences(&left_value, &right_value, key, &mut differences);
                             assert!(
                                 differences.is_empty(),
                                 "{name} ({dimension}): {pos:?} {key}: {}",
@@ -1821,8 +1829,16 @@ fn compare_one_record(
                 for key in ["blending_data", "retrogen"] {
                     match (left.get(key), right.get(key)) {
                         (Some(left_value), Some(right_value)) => {
+                            // 5123 renames the flowing fluid names; the same rename on both
+                            // sides compares the ticks' kind, position and delay.
+                            let mut left_value = left_value.clone();
+                            let mut right_value = right_value.clone();
+                            if key.ends_with("ticks") {
+                                rename_flowing(&mut left_value);
+                                rename_flowing(&mut right_value);
+                            }
                             let mut differences = Vec::new();
-                            nbt_differences(left_value, right_value, key, &mut differences);
+                            nbt_differences(&left_value, &right_value, key, &mut differences);
                             assert!(
                                 differences.is_empty(),
                                 "{name} ({dimension}): {pos:?} {key}: {}",
@@ -2237,6 +2253,30 @@ fn compare_documents(
             differences.join("\n")
         );
         source.saved_data_compared += 1;
+    }
+}
+
+/// Renames the flowing fluid names of a tick list to their 26.4 names.
+fn rename_flowing(tag: &mut Tag) {
+    match tag {
+        Tag::List(items) => {
+            for item in items {
+                rename_flowing(item);
+            }
+        }
+        Tag::Compound(compound) => {
+            if let Some(Tag::String(fluid)) = compound.get_mut("i") {
+                let renamed = match fluid.as_str() {
+                    "minecraft:flowing_water" => Some("minecraft:water"),
+                    "minecraft:flowing_lava" => Some("minecraft:lava"),
+                    _ => None,
+                };
+                if let Some(renamed) = renamed {
+                    *fluid = renamed.to_owned();
+                }
+            }
+        }
+        _ => {}
     }
 }
 
