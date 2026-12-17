@@ -902,9 +902,6 @@ struct AllowedDifferences {
     /// Whether the 5125 default component sounds are stripped before comparing (a source
     /// world has them absent, an upgraded one has them).
     strip_component_sounds: bool,
-    /// Whether blocks are decoded position by position. The full chunk record already holds
-    /// them, so this is only for a comparison that does not compare records.
-    decode_blocks: bool,
     /// Whether a pending block/fluid tick's delay is normalized to 0 before comparing: it
     /// counts down with the ticks of each run, while the tick's kind, position and priority
     /// are compared.
@@ -931,7 +928,6 @@ impl AllowedDifferences {
         player: &[],
         saved_data: &[],
         level: &[],
-        decode_blocks: false,
         saved_data_skips: &[],
         records: true,
         fluids_may_flow: true,
@@ -1008,7 +1004,6 @@ const CONTENT_ALLOWED: AllowedDifferences = AllowedDifferences {
         "the upgrade stamps the player file's version",
     )],
     records: false,
-    decode_blocks: true,
     strip_component_sounds: true,
     ..AllowedDifferences::NONE
 };
@@ -1041,6 +1036,16 @@ const UPGRADE_ALLOWED: AllowedDifferences = AllowedDifferences {
         "maps/0.dat",
         "the map paints the blocks around the player, whose exact position differs between runs; the document's existence and its item are compared",
     )],
+    entity: &[
+        (
+            "Motion",
+            "the entity ticks before the oracle freezes the level, at a different phase in each run; every other key is compared",
+        ),
+        (
+            "OnGround",
+            "the entity settles onto the ground at a different tick; its Pos is compared",
+        ),
+    ],
     player: &[
         (
             "Motion",
@@ -1120,36 +1125,6 @@ fn assert_clean_oracle_log(server: &ThrowawayPaper, allow_datafix: bool) {
     );
 }
 
-/// Prints every villager's complete record of a world, for one comparison.
-fn print_villager(side: &str, world: &Path) {
-    for (dimension, dir) in dimensions(world) {
-        for folder in ["entities", "region"] {
-            let folder = dir.join(folder);
-            if !folder.is_dir() {
-                continue;
-            }
-            for file in mca_files(&folder) {
-                for (pos, root) in records_of(&folder.join(file)) {
-                    let entities: Vec<&Compound> = root
-                        .list("Entities")
-                        .unwrap_or_default()
-                        .iter()
-                        .filter_map(Tag::as_compound)
-                        .collect();
-                    for (index, entity) in entities.iter().enumerate() {
-                        if entity.string("id") == Some("minecraft:villager") {
-                            println!(
-                                "{side} villager ({dimension}) {pos:?} [{index}]:\n{}",
-                                canonical_value(&Tag::Compound((*entity).clone()))
-                            );
-                        }
-                    }
-                }
-            }
-        }
-    }
-}
-
 /// Every player `.dat` file under `players/data` or `playerdata`.
 fn player_files(world: &Path) -> Vec<PathBuf> {
     fn walk(dir: &Path, out: &mut Vec<PathBuf>) {
@@ -1203,40 +1178,81 @@ fn without_keys(mut root: Compound, allowed: &[(&str, &str)]) -> Compound {
     root
 }
 
+/// One NBT path where two tags differ, with the value of each side.
+#[derive(Debug)]
+struct NbtDifference {
+    path: String,
+    left: String,
+    right: String,
+}
+
 /// Lists the paths where two NBT tags differ, with short values, so a comparison reports the
 /// exact difference instead of two whole records.
 fn nbt_differences(
     left: &plank_nbt::Tag,
     right: &plank_nbt::Tag,
     path: &str,
-    out: &mut Vec<String>,
+    out: &mut Vec<NbtDifference>,
 ) {
     use plank_nbt::Tag;
+    let push = |out: &mut Vec<NbtDifference>, path: String, left: String, right: String| {
+        out.push(NbtDifference { path, left, right });
+    };
     match (left, right) {
         (Tag::Compound(left), Tag::Compound(right)) => {
             for (key, value) in left.iter() {
                 match right.get(key) {
                     Some(other) => nbt_differences(value, other, &format!("{path}.{key}"), out),
-                    None => out.push(format!("{path}.{key}: only on the left")),
+                    None => push(
+                        out,
+                        format!("{path}.{key}"),
+                        format!("{value:?}"),
+                        "absent".to_owned(),
+                    ),
                 }
             }
-            for (key, _) in right.iter() {
+            for (key, value) in right.iter() {
                 if !left.contains_key(key) {
-                    out.push(format!("{path}.{key}: only on the right"));
+                    push(
+                        out,
+                        format!("{path}.{key}"),
+                        "absent".to_owned(),
+                        format!("{value:?}"),
+                    );
                 }
             }
         }
         (Tag::List(left), Tag::List(right)) => {
             if left.len() != right.len() {
-                out.push(format!("{path}: list {} vs {}", left.len(), right.len()));
+                push(
+                    out,
+                    path.to_owned(),
+                    format!("a list of {}", left.len()),
+                    format!("a list of {}", right.len()),
+                );
             }
             for (index, (value, other)) in left.iter().zip(right).enumerate() {
                 nbt_differences(value, other, &format!("{path}[{index}]"), out);
             }
         }
-        _ if left != right => out.push(format!("{path}: {left:?} vs {right:?}")),
+        _ if left != right => push(
+            out,
+            path.to_owned(),
+            format!("{left:?}"),
+            format!("{right:?}"),
+        ),
         _ => {}
     }
+}
+
+/// The text of one NBT difference below `record`, with a readable key path.
+fn difference_text(record: &str, difference: &NbtDifference) -> String {
+    let key = difference.path.trim_start_matches('.');
+    let key = if key.is_empty() { "record" } else { key };
+    format!(
+        "{record} key {key}: left {} right {}",
+        difference.left, difference.right
+    )
 }
 
 /// One record's canonical form: its own top-level keys minus `allowed` (each with a reason),
@@ -1280,31 +1296,45 @@ fn block_state_name(entry: &plank_nbt::Tag) -> String {
     }
 }
 
-/// One section's 4096 entries of the paletted container `key` (`block_states`, `biomes` or
-/// `noise_biomes`), decoded from its palette and packed data; `None` when the container is
-/// absent. `min_bits` is 4 for block states and 1 for biome containers.
-fn section_container(section: &Compound, key: &str, min_bits: usize) -> Option<Vec<String>> {
-    let states = section.compound(key)?;
-    let palette = states.list("palette")?;
-    let names: Vec<String> = palette.iter().map(block_state_name).collect();
-    if names.len() == 1 {
-        return Some(vec![names[0].clone(); 4096]);
+/// One record's canonical form: its own top-level keys minus `allowed` (each with a reason),
+/// every nested value exact.
+fn canonical_record(tag: &plank_nbt::Tag, allowed: &[(&str, &str)]) -> String {
+    let plank_nbt::Tag::Compound(compound) = tag else {
+        return canonical_value(tag);
+    };
+    let mut items: Vec<String> = compound
+        .iter()
+        .filter(|(key, _)| !allowed.iter().any(|(skipped, _)| skipped == key))
+        .map(|(key, value)| format!("{key}={}", canonical_value(value)))
+        .collect();
+    items.sort();
+    format!("{{{}}}", items.join(","))
+}
+
+/// The canonical name and properties of a block-state palette entry.
+fn block_state_name(entry: &plank_nbt::Tag) -> String {
+    match entry {
+        plank_nbt::Tag::String(name) => name.clone(),
+        plank_nbt::Tag::Compound(compound) => {
+            let name = compound.string("Name").unwrap_or("minecraft:air");
+            let mut properties: Vec<String> =
+                compound
+                    .compound("Properties")
+                    .map_or_else(Vec::new, |properties| {
+                        properties
+                            .iter()
+                            .map(|(key, value)| format!("{key}={}", value.as_str().unwrap_or("")))
+                            .collect()
+                    });
+            properties.sort();
+            if properties.is_empty() {
+                name.to_owned()
+            } else {
+                format!("{name}[{}]", properties.join(","))
+            }
+        }
+        _ => "?".to_owned(),
     }
-    let bits = usize::try_from((names.len() - 1).ilog2() + 1)
-        .unwrap()
-        .max(min_bits);
-    let data = states.long_array("data")?;
-    let per_long = 64 / bits;
-    let mask = (1u64 << bits) - 1;
-    Some(
-        (0..4096)
-            .map(|index| {
-                let long = u64::from_ne_bytes(data[index / per_long].to_ne_bytes());
-                let value = usize::try_from((long >> ((index % per_long) * bits)) & mask).unwrap();
-                names.get(value).cloned().unwrap_or_default()
-            })
-            .collect(),
-    )
 }
 
 /// `root` with the differences a comparison declares as normalized removed.
@@ -1418,6 +1448,12 @@ fn normalize_counters(root: &mut Compound) {
             }
         }
     }
+    // An item's age counts the ticks of its run (it increments in ItemEntity.tick); the
+    // two runs freeze at different ticks. It is a counter like the ones below: set to a
+    // fixed value, the rest of the item stays compared.
+    if root.string("id") == Some("minecraft:item") && root.contains_key("Age") {
+        root.insert("Age", 0i16);
+    }
     let entity = root.string("id").map(ToOwned::to_owned);
     if let Some(Tag::List(attributes)) = root.get_mut("attributes") {
         // Only the entries that differ from the entity type's default are content.
@@ -1501,49 +1537,6 @@ fn fluid_difference_allowed(left: &str, right: &str) -> bool {
     is_fluid(left) && is_fluid(right) && base(left) == base(right)
 }
 
-/// Compares two decoded block maps: every non-fluid block must match exactly; a position
-/// where either side is a fluid is counted instead (fluids flow while the server runs, and
-/// the exact fixer comparison covers the stored state).
-fn compare_blocks(
-    name: &str,
-    dimension: &str,
-    pos: ChunkPos,
-    left: &BTreeMap<i64, String>,
-    right: &BTreeMap<i64, String>,
-    fluids_may_flow: bool,
-) {
-    let mut flowed = 0;
-    for (index, state) in left {
-        match right.get(index) {
-            Some(other) if other == state => {}
-            Some(_) if !fluids_may_flow => {
-                panic!(
-                    "{name} ({dimension}) {pos:?} block {index}: {state} vs {:?}",
-                    right.get(index)
-                )
-            }
-            Some(other) if fluids_may_flow && fluid_difference_allowed(state, other) => flowed += 1,
-            Some(other) => {
-                panic!("{name} ({dimension}) {pos:?} block {index}: {state} vs {other}")
-            }
-            None if fluids_may_flow && fluid_difference_allowed(state, "minecraft:air") => {
-                flowed += 1
-            }
-            None => panic!("{name} ({dimension}) {pos:?} block {index} lost: {state}"),
-        }
-    }
-    for (index, state) in right {
-        if !left.contains_key(index)
-            && !(fluids_may_flow && fluid_difference_allowed("minecraft:air", state))
-        {
-            panic!("{name} ({dimension}) {pos:?} block {index} appeared: {state}");
-        }
-    }
-    if flowed > 0 {
-        println!("{name} ({dimension}) {pos:?}: {flowed} fluid positions changed between runs");
-    }
-}
-
 /// The totals a comparison asserts on both sides before comparing.
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 struct Counts {
@@ -1623,6 +1616,55 @@ fn dimensions(world: &Path) -> Vec<(String, PathBuf)> {
     out
 }
 
+/// The differences one comparison found, in the order they were found: the first
+/// [`MAX_DIFFERENCE_LINES`] are kept as text, every one is counted per kind.
+#[derive(Debug, Default)]
+struct Differences {
+    lines: Vec<String>,
+    counts: BTreeMap<&'static str, usize>,
+}
+
+/// How many difference lines are kept; the counts still cover all of them.
+const MAX_DIFFERENCE_LINES: usize = 200;
+
+impl Differences {
+    fn is_empty(&self) -> bool {
+        self.counts.is_empty()
+    }
+
+    /// Records one difference of `kind`; `line` is only built while lines are kept.
+    fn add(&mut self, kind: &'static str, line: impl FnOnce() -> String) {
+        *self.counts.entry(kind).or_default() += 1;
+        if self.lines.len() < MAX_DIFFERENCE_LINES {
+            self.lines.push(format!("[{kind}] {}", line()));
+        }
+    }
+
+    /// Fails with every kept line and the count of each kind.
+    fn finish(&self, name: &str) {
+        if self.is_empty() {
+            return;
+        }
+        let total: usize = self.counts.values().sum();
+        let mut report = String::new();
+        for line in &self.lines {
+            report.push_str(line);
+            report.push('\n');
+        }
+        if total > self.lines.len() {
+            report.push_str(&format!(
+                "({} more lines not shown)\n",
+                total - self.lines.len()
+            ));
+        }
+        report.push_str("counts per kind:");
+        for (kind, count) in &self.counts {
+            report.push_str(&format!(" {kind}={count}"));
+        }
+        panic!("{name}: {total} differences:\n{report}");
+    }
+}
+
 /// Compares every dimension of two worlds: no chunk is lost, every block state, block
 /// entity and entity is equal, and every kind of content exists on both sides first.
 /// Compares every dimension of two worlds, region file by region file and chunk by chunk:
@@ -1631,9 +1673,11 @@ fn dimensions(world: &Path) -> Vec<(String, PathBuf)> {
 /// names where the palettes differ).
 #[allow(clippy::too_many_lines, reason = "one comparison step by step")]
 fn compare_worlds(name: &str, before: &Path, after: &Path, allowed: &AllowedDifferences) {
+    let mut differences = Differences::default();
     let mut source_totals = Counts::default();
     let mut result_totals = Counts::default();
     let mut sections_dropped = 0;
+    let mut light_total = LightCounts::default();
     // Player files and saved-data documents are world-wide and small: compared once.
     {
         let mut source = Counts::default();
@@ -1646,6 +1690,7 @@ fn compare_worlds(name: &str, before: &Path, after: &Path, allowed: &AllowedDiff
             allowed,
             &mut source,
             &mut result,
+            &mut differences,
         );
         add_counts(&mut source_totals, source);
         add_counts(&mut result_totals, result);
@@ -1679,6 +1724,7 @@ fn compare_worlds(name: &str, before: &Path, after: &Path, allowed: &AllowedDiff
                 &mut positions_skipped,
                 &mut sections_dropped,
                 &mut light,
+                &mut differences,
             );
         }
         println!(
@@ -1688,6 +1734,11 @@ fn compare_worlds(name: &str, before: &Path, after: &Path, allowed: &AllowedDiff
             light.compared,
             light.example
         );
+        light_total.compared += light.compared;
+        light_total.differing += light.differing;
+        if light_total.example.is_none() {
+            light_total.example = light.example;
+        }
         println!(
             "{name} ({dimension}): {records_compared} records compared, {positions_skipped} \
              positions skipped; source {source:?}, result {result:?}"
@@ -1696,14 +1747,19 @@ fn compare_worlds(name: &str, before: &Path, after: &Path, allowed: &AllowedDiff
             // A folder with no chunk data (the world root next to the dimension folders).
             continue;
         }
-        assert!(
-            records_compared > 0 || source.blocks > 0,
-            "{name} ({dimension}): neither records nor blocks were compared"
-        );
+        if records_compared == 0 && source.blocks == 0 {
+            differences.add("count", || {
+                format!("{dimension}: neither records nor blocks were compared")
+            });
+        }
         add_counts(&mut source_totals, source);
         add_counts(&mut result_totals, result);
     }
     println!("{name}: {sections_dropped} sections outside their dimension dropped");
+    println!(
+        "{name}: light total: {} of {} equal-block sections differ (example: {:?})",
+        light_total.differing, light_total.compared, light_total.example
+    );
     for (label, old, new) in [
         ("chunks", source_totals.chunks, result_totals.chunks),
         ("blocks", source_totals.blocks, result_totals.blocks),
@@ -1721,20 +1777,39 @@ fn compare_worlds(name: &str, before: &Path, after: &Path, allowed: &AllowedDiff
         ),
     ] {
         if old == 0 {
-            assert_eq!(new, 0, "{name}: {label} appeared from nowhere");
+            if new != 0 {
+                differences.add("count", || format!("{label} appeared from nowhere: {new}"));
+            }
             continue;
         }
-        assert!(new > 0, "{name}: no {label} in the result world");
+        if new == 0 {
+            differences.add("count", || format!("no {label} in the result world"));
+        }
     }
-    if source_totals.player_files > 0 {
-        assert!(result_totals.player_files > 0, "{name}: no player file");
+    if source_totals.player_files > 0 && result_totals.player_files == 0 {
+        differences.add("count", || "no player file in the result world".to_owned());
     }
     let level = plank_anvil::nbt_file::read_gzip_nbt(&after.join("level.dat"))
         .unwrap()
         .unwrap();
     let data = level.compound("Data").unwrap();
-    assert_eq!(data.int("DataVersion"), Some(5136));
-    assert_eq!(data.string("LevelName"), Some("world"));
+    if data.int("DataVersion") != Some(5136) {
+        differences.add("level", || {
+            format!(
+                "level.dat DataVersion is {:?}, not 5136",
+                data.int("DataVersion")
+            )
+        });
+    }
+    if data.string("LevelName") != Some("world") {
+        differences.add("level", || {
+            format!(
+                "level.dat LevelName is {:?}, not world",
+                data.string("LevelName")
+            )
+        });
+    }
+    differences.finish(name);
 }
 
 /// The kind of document stored in a region file.
@@ -1804,6 +1879,7 @@ fn compare_region_folder(
     positions_skipped: &mut usize,
     sections_dropped: &mut usize,
     light: &mut LightCounts,
+    differences: &mut Differences,
 ) {
     let mut files = mca_files(before_dir);
     files.extend(mca_files(after_dir));
@@ -1828,13 +1904,18 @@ fn compare_region_folder(
                     positions_skipped,
                     sections_dropped,
                     light,
+                    differences,
                 ),
                 (Some(_), None) => {
-                    assert!(
-                        kind != RecordKind::Chunk || allowed.allow_missing,
-                        "{name} ({dimension}): chunk {pos:?} of {file} was lost"
-                    );
-                    println!("{name} ({dimension}): {pos:?} of {file} is missing from the result");
+                    if kind != RecordKind::Chunk || !allowed.allow_missing {
+                        differences.add("record", || {
+                            format!("{dimension}: {kind:?} record {pos:?} of {file} was lost")
+                        });
+                    } else {
+                        println!(
+                            "{name} ({dimension}): {pos:?} of {file} is missing from the result"
+                        );
+                    }
                 }
                 (None, Some(_)) => {
                     println!("{name} ({dimension}): {pos:?} of {file} is only in the result");
@@ -1861,33 +1942,55 @@ fn compare_one_record(
     positions_skipped: &mut usize,
     sections_dropped: &mut usize,
     light: &mut LightCounts,
+    differences: &mut Differences,
 ) {
     let (left, dropped) = in_range_sections(left_root, dimension);
     *sections_dropped += dropped;
     let (right, dropped) = in_range_sections(right_root, dimension);
     *sections_dropped += dropped;
+    // Light is counted before the documented normalization removes it: the count says
+    // whether the stored light of equal-block sections really differs between the runs.
+    if kind == RecordKind::Chunk {
+        compare_light(dimension, pos, &left, &right, light);
+    }
     // The documented normalizations (light, run counters, tick delays) apply to the records
     // too; the exact comparison's list is empty, so nothing is normalized there.
     let left = normalized_record(&left, allowed);
     let right = normalized_record(&right, allowed);
-    if kind == RecordKind::Chunk {
-        compare_light(dimension, pos, &left, &right, light);
-    }
     match kind {
         RecordKind::Chunk => {
+            let record = format!(
+                "chunk {dimension} {pos:?} DataVersion {:?} vs {:?}",
+                left.int("DataVersion"),
+                right.int("DataVersion")
+            );
             let left_status = stored_status(&left);
             let right_status = stored_status(&right);
             let both_full = left_status == "minecraft:full" && right_status == "minecraft:full";
-            if allowed.records && both_full && left.int("DataVersion") == Some(5136) {
-                diff_record("chunk", pos, &left, &right, allowed.chunk);
+            let both_current =
+                left.int("DataVersion") == Some(5136) && right.int("DataVersion") == Some(5136);
+            if allowed.records && both_full && both_current {
+                diff_record(&record, &left, &right, allowed.chunk, differences);
                 *records_compared += 1;
             } else if allowed.records {
+                // A proto chunk is generation progress and a chunk the server never read is
+                // still in its stored old form on that side: neither can be compared.
                 *positions_skipped += 1;
                 println!(
                     "{name} ({dimension}): {pos:?} skipped ({left_status:?} vs \
-                     {right_status:?}, DataVersion {:?})",
-                    left.int("DataVersion")
+                     {right_status:?}, DataVersion {:?} vs {:?})",
+                    left.int("DataVersion"),
+                    right.int("DataVersion")
                 );
+                if !both_full {
+                    let entities = left.list("block_entities").unwrap_or_default().len();
+                    if entities > 0 {
+                        differences.add("chunk", || {
+                            format!("{record} has {entities} block entities but was not compared")
+                        });
+                    }
+                }
+                return;
             } else {
                 // No record comparison across versions: the keys the upgrade may not lose
                 // are compared on their own.
@@ -1909,62 +2012,74 @@ fn compare_one_record(
                                 rename_flowing(&mut left_value);
                                 rename_flowing(&mut right_value);
                             }
-                            let mut differences = Vec::new();
-                            nbt_differences(&left_value, &right_value, key, &mut differences);
-                            assert!(
-                                differences.is_empty(),
-                                "{name} ({dimension}): {pos:?} {key}: {}",
-                                differences.join(", ")
-                            );
+                            let mut entries = Vec::new();
+                            nbt_differences(&left_value, &right_value, key, &mut entries);
+                            for entry in &entries {
+                                differences.add("chunk", || difference_text(&record, entry));
+                            }
                         }
                         (None, None) => {}
-                        (left_value, right_value) => panic!(
-                            "{name} ({dimension}): {pos:?} {key} exists on one side only \
-                             ({} vs {})",
-                            left_value.is_some(),
-                            right_value.is_some()
-                        ),
+                        (left_value, right_value) => differences.add("chunk", || {
+                            format!(
+                                "{record} key {key} exists on one side only ({} vs {})",
+                                left_value.is_some(),
+                                right_value.is_some()
+                            )
+                        }),
                     }
                 }
                 // The fixer adds these; a key the source has may not be lost.
                 for key in ["blending_data", "retrogen"] {
                     match (left.get(key), right.get(key)) {
                         (Some(left_value), Some(right_value)) => {
-                            // 5123 renames the flowing fluid names; the same rename on both
-                            // sides compares the ticks' kind, position and delay.
-                            let mut left_value = left_value.clone();
-                            let mut right_value = right_value.clone();
-                            if key.ends_with("ticks") {
-                                rename_flowing(&mut left_value);
-                                rename_flowing(&mut right_value);
+                            let left_value = left_value.clone();
+                            let right_value = right_value.clone();
+                            let mut entries = Vec::new();
+                            nbt_differences(&left_value, &right_value, key, &mut entries);
+                            for entry in &entries {
+                                differences.add("chunk", || difference_text(&record, entry));
                             }
-                            let mut differences = Vec::new();
-                            nbt_differences(&left_value, &right_value, key, &mut differences);
-                            assert!(
-                                differences.is_empty(),
-                                "{name} ({dimension}): {pos:?} {key}: {}",
-                                differences.join(", ")
-                            );
                         }
                         (Some(_), None) => {
-                            panic!("{name} ({dimension}): {pos:?} {key} was lost")
+                            differences.add("chunk", || format!("{record} key {key} was lost"))
                         }
                         (None, _) => {}
                     }
                 }
             }
-            if allowed.records && !both_full {
-                // A proto chunk's content is generation progress, not stored content.
-                assert!(
-                    left.list("block_entities").is_none_or(<[Tag]>::is_empty),
-                    "{name} ({dimension}): content-bearing chunk {pos:?} was not compared"
+            compare_sections(
+                &record,
+                dimension,
+                pos,
+                &left,
+                &right,
+                allowed,
+                source,
+                result,
+                differences,
+            );
+            compare_block_entities(
+                dimension,
+                pos,
+                &left,
+                &right,
+                allowed,
+                source,
+                result,
+                differences,
+            );
+        }
+        RecordKind::Entities => {
+            let left_version = left.int("DataVersion");
+            let right_version = right.int("DataVersion");
+            if allowed.records && (left_version != Some(5136) || right_version != Some(5136)) {
+                *positions_skipped += 1;
+                println!(
+                    "{name} ({dimension}): entities {pos:?} skipped (DataVersion \
+                     {left_version:?} vs {right_version:?})"
                 );
                 return;
             }
-            compare_sections(name, dimension, pos, &left, &right, allowed, source, result);
-            compare_block_entities(name, dimension, pos, &left, &right, allowed, source, result);
-        }
-        RecordKind::Entities => {
             let one = |root: &Compound| -> Vec<Compound> {
                 root.list("Entities")
                     .unwrap_or_default()
@@ -1984,27 +2099,39 @@ fn compare_one_record(
             let right_entities = one(&right);
             source.entities += left_entities.len();
             result.entities += right_entities.len();
-            assert_eq!(
-                left_entities.len(),
-                right_entities.len(),
-                "{name} ({dimension}): entity count of {pos:?}"
-            );
+            if left_entities.len() != right_entities.len() {
+                differences.add("entity", || {
+                    format!(
+                        "{dimension} {pos:?}: {} entities on the left, {} on the right",
+                        left_entities.len(),
+                        right_entities.len()
+                    )
+                });
+            }
             for (index, entity) in left_entities.iter().enumerate() {
                 let mut items = 0;
                 count_items(&plank_nbt::Tag::Compound(entity.clone()), &mut items);
                 source.items += items;
-                let mut differences = Vec::new();
+                let Some(other) = right_entities.get(index) else {
+                    differences.add("entity", || {
+                        format!(
+                            "{dimension} {pos:?}: {} is only on the left",
+                            entity_label(entity)
+                        )
+                    });
+                    continue;
+                };
+                let label = entity_label(entity);
+                let mut entries = Vec::new();
                 nbt_differences(
                     &plank_nbt::Tag::Compound(entity.clone()),
-                    &plank_nbt::Tag::Compound(right_entities[index].clone()),
-                    &format!("entity[{index}]"),
-                    &mut differences,
+                    &plank_nbt::Tag::Compound(other.clone()),
+                    "",
+                    &mut entries,
                 );
-                assert!(
-                    differences.is_empty(),
-                    "{name} ({dimension}): entities of {pos:?}: {}",
-                    differences.join("\n")
-                );
+                for entry in &entries {
+                    differences.add("entity", || difference_text(&label, entry));
+                }
             }
             for entity in &right_entities {
                 let mut items = 0;
@@ -2017,26 +2144,55 @@ fn compare_one_record(
             let mut right = right.clone();
             left.remove("DataVersion");
             right.remove("DataVersion");
-            let mut differences = Vec::new();
+            let mut entries = Vec::new();
             nbt_differences(
                 &plank_nbt::Tag::Compound(left),
                 &plank_nbt::Tag::Compound(right),
-                "poi",
-                &mut differences,
+                "",
+                &mut entries,
             );
-            assert!(
-                differences.is_empty(),
-                "{name} ({dimension}): POI record {pos:?}: {}",
-                differences.join("\n")
-            );
+            for entry in &entries {
+                differences.add("poi", || {
+                    difference_text(&format!("poi {dimension} {pos:?}"), entry)
+                });
+            }
         }
     }
 }
 
+/// A short identity of an entity record: type, UUID and position.
+fn entity_label(entity: &Compound) -> String {
+    let kind = entity.string("id").unwrap_or("?");
+    let uuid = entity.int_array("UUID").map_or_else(
+        || "no UUID".to_owned(),
+        |uuid| {
+            uuid.iter()
+                .map(|part| part.to_string())
+                .collect::<Vec<_>>()
+                .join("-")
+        },
+    );
+    let pos = entity.list("Pos").map_or_else(
+        || "no Pos".to_owned(),
+        |pos| {
+            let parts: Vec<String> = pos
+                .iter()
+                .map(|part| match part {
+                    Tag::Double(value) => format!("{value}"),
+                    other => format!("{other:?}"),
+                })
+                .collect();
+            format!("[{}]", parts.join(", "))
+        },
+    );
+    format!("entity {kind} uuid {uuid} at {pos}")
+}
+
 /// Compares the block states, biomes and noise biomes of every section, counting the block
 /// positions looked at.
+#[allow(clippy::too_many_arguments, reason = "the counters of one comparison")]
 fn compare_sections(
-    name: &str,
+    record: &str,
     dimension: &str,
     pos: ChunkPos,
     left: &Compound,
@@ -2044,6 +2200,7 @@ fn compare_sections(
     allowed: &AllowedDifferences,
     source: &mut Counts,
     result: &mut Counts,
+    differences: &mut Differences,
 ) {
     let sections = |root: &Compound| -> BTreeMap<i32, Compound> {
         root.list("sections")
@@ -2064,7 +2221,7 @@ fn compare_sections(
         let blocks_left = Container::read(left_section, "block_states", 4);
         let blocks_right = Container::read(right_section, "block_states", 4);
         compare_container(
-            name,
+            record,
             dimension,
             pos,
             y,
@@ -2072,21 +2229,34 @@ fn compare_sections(
             &blocks_left,
             &blocks_right,
             allowed.fluids_may_flow,
+            differences,
         );
         source.blocks += 4096;
         result.blocks += 4096;
         if allowed.records {
-            for key in ["biomes", "noise_biomes"] {
-                let left = Container::read(left_section, key, 1);
-                let right = Container::read(right_section, key, 1);
-                compare_container(name, dimension, pos, y, key, &left, &right, false);
-            }
+            // `noise_biomes` is only stored for a proto chunk: a full chunk opened by the
+            // server writes none (`SerializableChunkData.write`, the noise biome chunk is
+            // null for a LevelChunk), so a server's save cannot be compared with a raw
+            // upgrade's output there. The exact probe compares it, record by record.
+            let left = Container::read(left_section, "biomes", 1);
+            let right = Container::read(right_section, "biomes", 1);
+            compare_container(
+                record,
+                dimension,
+                pos,
+                y,
+                "biomes",
+                &left,
+                &right,
+                false,
+                differences,
+            );
         } else {
             // The 5116 fix moves the stored biome container to `noise_biomes`.
             let left = Container::read(left_section, "biomes", 1);
             let right = Container::read(right_section, "noise_biomes", 1);
             compare_container(
-                name,
+                record,
                 dimension,
                 pos,
                 y,
@@ -2094,6 +2264,7 @@ fn compare_sections(
                 &left,
                 &right,
                 false,
+                differences,
             );
         }
     }
@@ -2106,6 +2277,10 @@ struct Container<'a> {
     data: Option<&'a [i64]>,
     bits: usize,
     per_long: usize,
+    /// 4096 entries for a block-state container, 64 for a biome container.
+    size: usize,
+    /// Whether the section stores this container at all (an absent one reads as air).
+    present: bool,
 }
 
 impl<'a> Container<'a> {
@@ -2135,7 +2310,13 @@ impl<'a> Container<'a> {
             data,
             bits,
             per_long: 64 / bits,
+            size: if min_bits >= 4 { 4096 } else { 64 },
+            present: states.is_some(),
         }
+    }
+
+    fn size(&self) -> usize {
+        self.size
     }
 
     /// The resolved name at `index`.
@@ -2159,7 +2340,7 @@ impl<'a> Container<'a> {
 /// Compares one section's container: the palettes and data exactly, or every resolved name
 /// when the palettes differ. No string per block is kept.
 fn compare_container(
-    name: &str,
+    record: &str,
     dimension: &str,
     pos: ChunkPos,
     y: i32,
@@ -2167,6 +2348,7 @@ fn compare_container(
     left: &Container<'_>,
     right: &Container<'_>,
     fluids: bool,
+    differences: &mut Differences,
 ) {
     if left.palette == right.palette && left.data == right.data {
         return;
@@ -2174,9 +2356,8 @@ fn compare_container(
     // The palettes or the packed data differ: compare every resolved name. A position where
     // either side is a fluid is run progress (fluids flow while a server runs); every other
     // difference is a finding.
-    let mut differences = Vec::new();
     let mut flowed = 0;
-    for index in 0..4096 {
+    for index in 0..left.size() {
         let (a, b) = (left.name(index), right.name(index));
         if a == b {
             continue;
@@ -2185,24 +2366,26 @@ fn compare_container(
             flowed += 1;
             continue;
         }
-        differences.push(format!("{index}: {a} vs {b}"));
-        if differences.len() == 10 {
-            break;
-        }
+        differences.add("block", || {
+            let x = pos.x * 16 + i32::try_from(index % 16).unwrap();
+            let z = pos.z * 16 + i32::try_from(index / 16 % 16).unwrap();
+            let block_y = y * 16 + i32::try_from(index / 256).unwrap();
+            let missing = |present: bool| if present { "" } else { " (no container)" };
+            format!(
+                "{record} section {y} {key} index {index} at [{x}, {block_y}, {z}]: left {a}{} right {b}{}",
+                missing(left.present),
+                missing(right.present)
+            )
+        });
     }
     if flowed > 0 {
-        println!("{name} ({dimension}): {flowed} fluid positions changed at {pos:?} section {y}");
+        println!("{dimension}: {flowed} fluid positions changed at {pos:?} section {y}");
     }
-    assert!(
-        differences.is_empty(),
-        "{name} ({dimension}): {key} at {pos:?} section {y}: {}",
-        differences.join(", ")
-    );
 }
 
 /// Compares the block-entity list of one chunk.
+#[allow(clippy::too_many_arguments, reason = "the counters of one comparison")]
 fn compare_block_entities(
-    name: &str,
     dimension: &str,
     pos: ChunkPos,
     left: &Compound,
@@ -2210,6 +2393,7 @@ fn compare_block_entities(
     allowed: &AllowedDifferences,
     source: &mut Counts,
     result: &mut Counts,
+    differences: &mut Differences,
 ) {
     let one = |root: &Compound| -> Vec<Compound> {
         root.list("block_entities")
@@ -2229,27 +2413,49 @@ fn compare_block_entities(
     let right_entities = one(right);
     source.block_entities += left_entities.len();
     result.block_entities += right_entities.len();
-    assert_eq!(
-        left_entities.len(),
-        right_entities.len(),
-        "{name} ({dimension}): block entity count of {pos:?}"
-    );
+    if left_entities.len() != right_entities.len() {
+        differences.add("block entity", || {
+            format!(
+                "{dimension} {pos:?}: {} block entities on the left, {} on the right",
+                left_entities.len(),
+                right_entities.len()
+            )
+        });
+    }
+    let label = |entity: &Compound| {
+        let kind = entity.string("id").unwrap_or("?");
+        let x = entity
+            .get("x")
+            .map_or_else(String::new, |x| format!("{x:?}"));
+        let y = entity
+            .get("y")
+            .map_or_else(String::new, |y| format!("{y:?}"));
+        let z = entity
+            .get("z")
+            .map_or_else(String::new, |z| format!("{z:?}"));
+        format!("block entity {kind} {dimension} {pos:?} at [{x}, {y}, {z}]")
+    };
     for (index, entity) in left_entities.iter().enumerate() {
         let mut items = 0;
         count_items(&plank_nbt::Tag::Compound(entity.clone()), &mut items);
         source.items += items;
-        let mut differences = Vec::new();
+        let Some(other) = right_entities.get(index) else {
+            differences.add("block entity", || {
+                format!("{} is only on the left", label(entity))
+            });
+            continue;
+        };
+        let record = label(entity);
+        let mut entries = Vec::new();
         nbt_differences(
             &plank_nbt::Tag::Compound(entity.clone()),
-            &plank_nbt::Tag::Compound(right_entities[index].clone()),
-            &format!("block_entity[{index}]"),
-            &mut differences,
+            &plank_nbt::Tag::Compound(other.clone()),
+            "",
+            &mut entries,
         );
-        assert!(
-            differences.is_empty(),
-            "{name} ({dimension}): block entities of {pos:?}: {}",
-            differences.join("\n")
-        );
+        for entry in &entries {
+            differences.add("block entity", || difference_text(&record, entry));
+        }
     }
     for entity in &right_entities {
         let mut items = 0;
@@ -2259,6 +2465,7 @@ fn compare_block_entities(
 }
 
 /// Compares the player files and saved-data documents of the world (small, whole).
+#[allow(clippy::too_many_arguments, reason = "the counters of one comparison")]
 fn compare_documents(
     name: &str,
     dimension: &str,
@@ -2267,6 +2474,7 @@ fn compare_documents(
     allowed: &AllowedDifferences,
     source: &mut Counts,
     result: &mut Counts,
+    differences: &mut Differences,
 ) {
     let players = |world: &Path| -> BTreeMap<String, Compound> {
         let mut out = BTreeMap::new();
@@ -2289,21 +2497,22 @@ fn compare_documents(
     source.player_files += old_players.len();
     result.player_files += new_players.len();
     for (file, player) in &old_players {
-        let other = new_players
-            .get(file)
-            .unwrap_or_else(|| panic!("{name} ({dimension}): player file {file} lost"));
-        let mut differences = Vec::new();
+        let Some(other) = new_players.get(file) else {
+            differences.add("player", || format!("player file {file} lost"));
+            continue;
+        };
+        let mut entries = Vec::new();
         nbt_differences(
             &plank_nbt::Tag::Compound(player.clone()),
             &plank_nbt::Tag::Compound(other.clone()),
-            "player",
-            &mut differences,
+            "",
+            &mut entries,
         );
-        assert!(
-            differences.is_empty(),
-            "{name} ({dimension}): player file {file}: {}",
-            differences.join("\n")
-        );
+        for entry in &entries {
+            differences.add("player", || {
+                difference_text(&format!("player {file}"), entry)
+            });
+        }
     }
     let documents = |world: &Path| -> BTreeMap<String, Compound> {
         let mut out = BTreeMap::new();
@@ -2375,21 +2584,22 @@ fn compare_documents(
         }
     }
     for (path, document) in &old_saved {
-        let other = new_saved
-            .get(path)
-            .unwrap_or_else(|| panic!("{name} ({dimension}): saved data {path} lost"));
-        let mut differences = Vec::new();
+        let Some(other) = new_saved.get(path) else {
+            differences.add("saved data", || format!("saved data {path} lost"));
+            continue;
+        };
+        let mut entries = Vec::new();
         nbt_differences(
             &plank_nbt::Tag::Compound(document.clone()),
             &plank_nbt::Tag::Compound(other.clone()),
-            "saved data",
-            &mut differences,
+            "",
+            &mut entries,
         );
-        assert!(
-            differences.is_empty(),
-            "{name} ({dimension}): saved data {path}: {}",
-            differences.join("\n")
-        );
+        for entry in &entries {
+            differences.add("saved data", || {
+                difference_text(&format!("saved data {path}"), entry)
+            });
+        }
         source.saved_data_compared += 1;
     }
 }
@@ -2468,26 +2678,24 @@ fn rename_flowing(tag: &mut Tag) {
 
 /// Compares two records and reports the paths that differ.
 fn diff_record(
-    what: &str,
-    pos: ChunkPos,
+    record: &str,
     left: &Compound,
     right: &Compound,
     allowed: &[(&str, &str)],
+    differences: &mut Differences,
 ) {
     let left = without_keys(left.clone(), allowed);
     let right = without_keys(right.clone(), allowed);
-    let mut differences = Vec::new();
+    let mut entries = Vec::new();
     nbt_differences(
         &plank_nbt::Tag::Compound(left),
         &plank_nbt::Tag::Compound(right),
-        what,
-        &mut differences,
+        "",
+        &mut entries,
     );
-    assert!(
-        differences.is_empty(),
-        "{what} {pos:?} differs:\n{}",
-        differences.join("\n")
-    );
+    for entry in &entries {
+        differences.add("chunk", || difference_text(record, entry));
+    }
 }
 
 /// (a) The 26.4 oracle generates and saves a world (all three dimensions); Plank 26.4 opens
@@ -2528,8 +2736,6 @@ fn plank_26_4_opens_a_reference_26_4_world() {
     let world = plank.shutdown();
 
     // `dest` is the oracle's folder, never opened by Plank; the other is after Plank.
-    print_villager("oracle", &dest);
-    print_villager("plank", world.path());
     compare_worlds("oracle to Plank", &dest, world.path(), &OPEN_ALLOWED);
 }
 
@@ -2640,7 +2846,7 @@ fn rcon_all(server: &ThrowawayPaper, commands: &[(&str, &str)]) {
         let reply = loop {
             match server.rcon(command) {
                 Ok(reply) => break reply,
-                Err(error) if attempt < 20 => {
+                Err(_error) if attempt < 20 => {
                     attempt += 1;
                     std::thread::sleep(Duration::from_millis(250));
                 }
