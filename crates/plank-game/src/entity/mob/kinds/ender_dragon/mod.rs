@@ -218,6 +218,12 @@ pub fn on_hurt(cx: &mut MobCtx<'_>, source: &DamageSource, outcome: &HurtOutcome
     }
 }
 
+/// `EnderDragon.knockback`'s override: a sitting dragon (the sitting phases and the hover)
+/// refuses the knockback, so the hurt keeps its motion.
+pub fn refuses_knockback(world: &dyn BlockWorld, id: i32) -> bool {
+    record::of(world, id).is_some_and(|data| data.phases.is_sitting())
+}
+
 /// The species part of `hurtServer` after the death sequence: nothing.
 pub fn after_hurt(cx: &mut MobCtx<'_>, source: &DamageSource, outcome: &HurtOutcome) {
     let _ = (cx, source, outcome);

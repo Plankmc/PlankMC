@@ -432,6 +432,44 @@ fn m11c2_de_part_damage_routing() {
     assert_eq!(mob(&world, id).living.health, before - 3.0);
 }
 
+/// `EnderDragon.knockback` does nothing while the dragon sits: the hurt lands but the motion
+/// stays; a flying dragon is pushed away from the source.
+#[test]
+fn m11c2_de_sitting_dragon_refuses_knockback() {
+    let (mut world, id, _ids) = world_with_dragon_parts();
+    let mut source = crate::living::damage::DamageSource::of("minecraft:player_attack");
+    source.causing = Some(EntityRef::Player(0));
+    source.position = Some(Vec3::new(20.5, 64.0, 0.5));
+    let motion = |world: &crate::world::memory::MemoryWorld| {
+        world.context_ref().entities.get(id).unwrap().base.motion
+    };
+    record::of_mut(&mut world, id)
+        .unwrap()
+        .set_phase(phases::DragonPhase::SittingFlaming);
+    let before = motion(&world);
+    let health = mob(&world, id).living.health;
+    crate::entity::mob::living::hurt_stored(&mut world, id, &source, 1.0);
+    assert_eq!(motion(&world), before, "a sitting dragon is not pushed");
+    // A direct hit takes the body rule: 1 / 4 + min(1, 1) = 1.25.
+    assert_eq!(
+        mob(&world, id).living.health,
+        health - 1.25,
+        "the hurt itself lands"
+    );
+    // Not sitting (the hover phase counts as sitting, the holding pattern does not): the same
+    // hit changes the horizontal motion.
+    record::of_mut(&mut world, id)
+        .unwrap()
+        .set_phase(phases::DragonPhase::HoldingPattern);
+    {
+        let dragon = mob_mut(&mut world, id);
+        dragon.living.damage_cooldown = 0;
+        dragon.living.invulnerable_time = 0;
+    }
+    crate::entity::mob::living::hurt_stored(&mut world, id, &source, 1.0);
+    assert_ne!(motion(&world), before, "a flying dragon is pushed");
+}
+
 /// `EnderDragon.hurtServer` always hurts `this.body`: a direct hit on the dragon takes the
 /// body part's rule (a quarter plus at most one), not the full amount.
 #[test]
