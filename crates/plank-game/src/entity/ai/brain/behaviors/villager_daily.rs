@@ -24,6 +24,7 @@ use super::{
 use crate::entity::EntityRef;
 use crate::entity::ai::AiCx;
 use crate::entity::ai::random_pos;
+use crate::entity::mob::kinds::villager;
 use crate::loot::random::RandomSource;
 use crate::util::java_random::JavaRandom;
 use crate::village::poi::{Occupancy, PoiKind};
@@ -909,9 +910,14 @@ fn global_pos(memories: &Memories, memory: MemoryId) -> Option<(String, BlockPos
 
 /// `body.releasePoi(memoryType); memory.erase(); cantReachSince.set(timestamp)`.
 fn release_poi(cx: &mut AiCx<'_, '_>, memories: &mut Memories, memory: MemoryId, time: i64) {
-    if let Some((_, pos)) = global_pos(memories, memory) {
-        let id = cx.mob.id;
-        cx.mob.world.poi_release(pos, id);
+    if let Some((dimension, pos)) = global_pos(memories, memory) {
+        let claim = villager::PoiClaim {
+            pos,
+            memory,
+            profession: villager::state(cx.mob.mob()).map_or(0, |state| state.data.profession),
+            villager: cx.mob.id,
+        };
+        villager::release_poi(&mut *cx.mob.world, &dimension, claim);
     }
     memories.erase(memory);
     memories.set(MemoryId::CantReachWalkTargetSince, MemoryValue::Long(time));
@@ -1019,7 +1025,6 @@ mod tests {
     use crate::entity::ai::brain::villager::{ADULT_SCHEDULE, BABY_SCHEDULE};
     use crate::entity::ai::brain::{Brain, BrainSpec};
     use crate::entity::ai::test_support::Harness;
-    use crate::entity::mob::kinds::villager;
     use crate::util::java_random::JavaRandom;
     use crate::world::BlockWorld;
 
@@ -1073,6 +1078,58 @@ mod tests {
             dimension: "minecraft:overworld".to_owned(),
             pos,
         }
+    }
+
+    /// `Villager.releasePoi` looks in the level of the memory and at the type of the place: a
+    /// villager that changed dimension, or whose bed became something else, frees nobody's
+    /// place here.
+    #[test]
+    fn an_unreachable_place_is_released_in_its_level_and_by_its_type() {
+        let place = BlockPos::new(3, 64, 0);
+        let mut left = Vec::new();
+        for (dimension, kind) in [
+            ("minecraft:overworld", PoiKind::Home),
+            ("minecraft:overworld", PoiKind::Farmer),
+            ("minecraft:the_nether", PoiKind::Home),
+        ] {
+            let mut h = harness();
+            h.world.poi_mut().add(place, kind);
+            h.world
+                .poi_mut()
+                .take(|k| k == kind, |_, _| true, place, 1, 7)
+                .unwrap();
+            let mut memories = memories(&[MemoryId::Home, MemoryId::CantReachWalkTargetSince]);
+            memories.set(
+                MemoryId::Home,
+                MemoryValue::GlobalPos {
+                    dimension: dimension.to_owned(),
+                    pos: place,
+                },
+            );
+            h.run(|cx| release_poi(cx, &mut memories, MemoryId::Home, 5));
+            let asked = h
+                .world
+                .context()
+                .events
+                .entities
+                .events()
+                .iter()
+                .filter(|event| {
+                    matches!(event, crate::entity::events::EntityEvent::ReleasePoi { .. })
+                })
+                .count();
+            left.push((
+                h.world.poi().unwrap().free_tickets(place).unwrap(),
+                asked,
+                memories.has(MemoryId::Home),
+            ));
+        }
+        assert_eq!(
+            left,
+            [(1, 0, false), (0, 0, false), (0, 1, false)],
+            "free tickets here, releases for another level, memory: a bed, another place, a bed \
+             of the nether"
+        );
     }
 
     #[test]

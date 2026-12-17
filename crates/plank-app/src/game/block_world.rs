@@ -491,10 +491,6 @@ impl BlockWorld for LevelBlocks<'_> {
         self.chunks.poi.manager().sections_to_village(pos)
     }
 
-    fn poi_release(&mut self, pos: BlockPos, entity: i32) -> Option<bool> {
-        self.chunks.poi.manager_mut().release(pos, entity)
-    }
-
     fn block_entity(&self, pos: BlockPos) -> Option<&BlockEntity> {
         self.chunk(pos)?.block_entities().get(local_pos(pos))
     }

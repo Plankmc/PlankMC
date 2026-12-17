@@ -1245,10 +1245,6 @@ impl BlockWorld for MemoryWorld {
             })
     }
 
-    fn poi_release(&mut self, pos: BlockPos, entity: i32) -> Option<bool> {
-        self.poi.as_mut()?.release(pos, entity)
-    }
-
     fn for_each_state(&self, min: BlockPos, max: BlockPos, visit: &mut dyn FnMut(BlockPos, u16)) {
         super::for_each_chunk_state(
             min,

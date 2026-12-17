@@ -1007,6 +1007,32 @@ fn m11e_bj_go_to_potential_job_site_walks_and_releases() {
     assert_eq!(h.world.poi().unwrap().free_tickets(job), Some(1));
 }
 
+/// The job site's chunk is not loaded when the villager gives up: the application is asked to
+/// free the ticket.
+#[test]
+fn giving_up_a_job_site_that_is_not_loaded_still_releases_it() {
+    let mut h = harness();
+    let _ = h.world.poi_mut();
+    let job = pos(40, 64, 2);
+    let mut memories = new_memories(&[MemoryId::PotentialJobSite]);
+    set_global(&mut memories, MemoryId::PotentialJobSite, job);
+    let mut kind = VillagerBehavior::GoToPotentialJobSite;
+    h.run(|cx| kind.stop(cx, &mut memories, 0));
+    assert!(!memories.has(MemoryId::PotentialJobSite));
+    let asked = h
+        .world
+        .context()
+        .events
+        .entities
+        .events()
+        .iter()
+        .any(|event| {
+            matches!(event, crate::entity::events::EntityEvent::ReleasePoi { claim, .. }
+            if claim.pos == job && claim.memory == MemoryId::PotentialJobSite)
+        });
+    assert!(asked);
+}
+
 // =============================================================================================
 // WorkAtPoi
 // =============================================================================================
