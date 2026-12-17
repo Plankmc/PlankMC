@@ -390,6 +390,31 @@ fn slot_lists_keep_undecodable_entries() {
     assert_eq!(encoded[1], Tag::Compound(unknown_item));
     assert_eq!(encoded[2], Tag::Compound(unmodelled));
     assert_eq!(encoded.len(), 3);
+
+    // An item 26.4 added is unknown to a 26.3 session: its slot stays locked and is written
+    // back, so a world opened in 26.3 mode loses nothing (the official server drops it).
+    let only_26_4 = Compound::new()
+        .with("Slot", Tag::Byte(0))
+        .with("id", "minecraft:ice_ball")
+        .with("count", Tag::Int(1));
+    let list = vec![Tag::Compound(only_26_4.clone())];
+    plank_data::game_data::with_version(plank_data::GameVersion::V26_3, || {
+        let (slots, locked) = decode_slot_list(&list, 1);
+        assert_eq!(locked, 1);
+        assert!(slots[0].is_locked());
+        assert_eq!(
+            encode_slot_list(&slots).unwrap_or_default(),
+            vec![Tag::Compound(only_26_4.clone())]
+        );
+    });
+    plank_data::game_data::with_version(plank_data::GameVersion::V26_4, || {
+        let (slots, locked) = decode_slot_list(&list, 1);
+        assert_eq!(locked, 0);
+        assert_eq!(
+            slots[0],
+            ItemSlot::Stack(ItemStack::of(item("ice_ball"), 1))
+        );
+    });
 }
 
 /// The NBT of a stack whose silent break sound sits at the top, inside a container and inside

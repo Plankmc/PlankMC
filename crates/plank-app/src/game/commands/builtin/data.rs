@@ -29,6 +29,7 @@ use crate::game::commands::arguments::{
     BlockPosArgument, CompoundTagArgument, EntityArgument, EntitySelector, NbtPath,
     NbtPathArgument, NbtTagArgument, StorageArgument, is_too_deep, to_pretty_component,
 };
+use crate::game::commands::level_change::target_level;
 use crate::game::commands::{
     Builder, BuilderExt, CommandOutcome, CommandRegistry, Context, Exec, command_error_key,
     command_error_key_with, world_impl::StateWorld,
@@ -537,7 +538,15 @@ impl Target {
                     .ok_or_else(|| command_error_key("commands.data.block.invalid", vec![]))
             }
             Self::Storage(id) => Ok(state.command_storage().get(id)),
-            Self::Entity(target) => entity_data(state, target),
+            Self::Entity(target) => {
+                // The target may live in another level: read it there.
+                let level = target_level(target);
+                state
+                    .in_level(level, false, |state| entity_data(state, target))
+                    .unwrap_or_else(|| {
+                        Err(command_error_key("commands.data.entity.invalid", vec![]))
+                    })
+            }
         }
     }
 
@@ -561,7 +570,17 @@ impl Target {
                 state.command_storage_mut().set(id, data);
                 Ok(())
             }
-            Self::Entity(target) => set_entity_data(state, target, data),
+            Self::Entity(target) => {
+                // The target may live in another level: write it there.
+                let level = target_level(target);
+                state
+                    .in_level(level, false, |state| {
+                        set_entity_data(state, target, data.clone())
+                    })
+                    .unwrap_or_else(|| {
+                        Err(command_error_key("commands.data.entity.invalid", vec![]))
+                    })
+            }
         }
     }
 
@@ -896,6 +915,56 @@ mod shape {
 mod tests {
     use super::super::setblock::test_support::{args, key, server};
     use plank_types::Identifier;
+
+    /// A target in another level is read and written there, not in the command's level: a
+    /// merge from the overworld changes the nether's pig (a merge reads the target first).
+    #[test]
+    fn an_entity_target_in_another_level_is_read_and_written_there() {
+        use plank_ports::{LevelId, NameAndId};
+        use plank_types::{GameProfile, Vec3};
+
+        use crate::game::commands::builtin::setblock::test_support::join;
+        use crate::game::tests::levels::{run, saved_in, state_with_levels, three_levels};
+        use plank_game::world::BlockWorld;
+
+        let (mut state, storage, channel) = state_with_levels(three_levels(), &[LevelId::NETHER]);
+        storage.script_player(GameProfile::offline("Alex").id, saved_in(1));
+        let _alex = join(&mut state, &storage, &channel, 1, "Alex");
+        state.admin.op(NameAndId::of(&GameProfile::offline("Alex")));
+        run(&mut state, &storage, &channel, 8);
+        // A pig in the nether; every command below runs in the overworld.
+        let pig = state
+            .in_level(LevelId::NETHER, false, |state| {
+                state.summon_entity("minecraft:pig", Vec3::new(0.5, 64.0, 0.5), None)
+            })
+            .unwrap()
+            .unwrap();
+        let health = |state: &mut crate::game::ServerState| {
+            state
+                .in_level(LevelId::NETHER, false, |state| {
+                    let world = state.level_blocks();
+                    let entity = world.context_ref().entities.get(pig)?;
+                    plank_game::entity::nbt::encode(entity).and_then(|data| data.float("Health"))
+                })
+                .flatten()
+        };
+        for version in [
+            plank_data::GameVersion::V26_3,
+            plank_data::GameVersion::V26_4,
+        ] {
+            plank_data::game_data::with_version(version, || {
+                state.player_command(
+                    1,
+                    "data merge entity @e[type=minecraft:pig,limit=1] {Health:3.0f}",
+                );
+                assert_eq!(health(&mut state), Some(3.0), "{version}");
+                state.player_command(
+                    1,
+                    "data merge entity @e[type=minecraft:pig,limit=1] {Health:10.0f}",
+                );
+            });
+        }
+    }
 
     #[test]
     fn storage_get_merge_and_modify() {

@@ -36,7 +36,7 @@ use plank_game::menu::{Menu, PlayerMenus, Storage};
 use plank_game::world::BlockWorld;
 use plank_items::components::equippable::EquipmentSlot;
 use plank_items::{ItemSlot, ItemStack};
-use plank_ports::ConnectionId;
+use plank_ports::{ConnectionId, LevelId};
 use plank_types::text::TranslationArg;
 use plank_types::{BlockPos, TextComponent};
 
@@ -92,12 +92,12 @@ impl Distributor {
     }
 }
 
-/// A resolved target of an operation.
+/// A resolved target of an operation: its kind and, for an entity, the level holding it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Target {
     Block(BlockPos),
     Player(ConnectionId),
-    Entity(i32),
+    Entity(i32, LevelId),
 }
 
 /// A target with its display name.
@@ -218,7 +218,7 @@ pub(crate) fn resolve_targets(
                 .map(|target| NamedTarget {
                     target: match &target {
                         SelectorTarget::Player(player) => Target::Player(player.connection),
-                        SelectorTarget::Entity(entity) => Target::Entity(entity.id),
+                        SelectorTarget::Entity(entity) => Target::Entity(entity.id, entity.level),
                     },
                     name: target.display_name().clone(),
                 })
@@ -429,17 +429,22 @@ pub(crate) fn read_slots(
                 .filter_map(|id| Some((*id, player_stack(player, *id)?)))
                 .collect())
         }
-        Target::Entity(entity) => {
-            let Some(entity) = state.block_changes.context.entities.get_mut(entity) else {
+        Target::Entity(entity, level) => {
+            // The entity lives in its own level; read its inventory there.
+            let Some(found) = state.in_level(level, false, |state| {
+                let Some(entity) = state.block_changes.context.entities.get_mut(entity) else {
+                    return Vec::new();
+                };
+                let EntityKind::Mob(mob) = &mut entity.kind else {
+                    return Vec::new();
+                };
+                ids.iter()
+                    .filter_map(|id| Some((*id, mob_stack(mob, *id)?)))
+                    .collect()
+            }) else {
                 return Ok(Vec::new());
             };
-            let EntityKind::Mob(mob) = &mut entity.kind else {
-                return Ok(Vec::new());
-            };
-            Ok(ids
-                .iter()
-                .filter_map(|id| Some((*id, mob_stack(mob, *id)?)))
-                .collect())
+            Ok(found)
         }
     }
 }
@@ -526,17 +531,23 @@ fn write_slots(
             }
             Ok(count)
         }
-        Target::Entity(entity) => {
-            let Some(entity) = state.block_changes.context.entities.get_mut(entity) else {
+        Target::Entity(entity, level) => {
+            // The entity lives in its own level; write its inventory there.
+            let Some(count) = state.in_level(level, false, |state| {
+                let Some(entity) = state.block_changes.context.entities.get_mut(entity) else {
+                    return 0;
+                };
+                let EntityKind::Mob(mob) = &mut entity.kind else {
+                    return 0;
+                };
+                writes
+                    .iter()
+                    .filter(|(id, stack)| set_mob_stack(mob, *id, stack.clone()))
+                    .count()
+            }) else {
                 return Ok(0);
             };
-            let EntityKind::Mob(mob) = &mut entity.kind else {
-                return Ok(0);
-            };
-            Ok(writes
-                .iter()
-                .filter(|(id, stack)| set_mob_stack(mob, *id, stack.clone()))
-                .count())
+            Ok(count)
         }
     }
 }
@@ -1097,6 +1108,56 @@ mod tests {
             contents.slots().first().and_then(ItemSlot::stack),
             Some(&stack("minecraft:stone", 7))
         );
+    }
+
+    /// A target in another level is read and written there, not in the command's level.
+    #[test]
+    fn an_entity_target_in_another_level_is_read_and_written_there() {
+        use plank_ports::LevelId;
+        use plank_types::Vec3;
+
+        use crate::game::commands::builtin::setblock::test_support::join;
+        use crate::game::tests::levels::{run, saved_in, state_with_levels, three_levels};
+
+        let (mut state, storage, channel) = state_with_levels(three_levels(), &[LevelId::NETHER]);
+        storage.script_player(plank_types::GameProfile::offline("Alex").id, saved_in(1));
+        let _alex = join(&mut state, &storage, &channel, 1, "Alex");
+        run(&mut state, &storage, &channel, 8);
+        // A pig in the nether; the command below runs in the overworld.
+        let pig = state
+            .in_level(LevelId::NETHER, false, |state| {
+                state.summon_entity("minecraft:pig", Vec3::new(0.5, 64.0, 0.5), None)
+            })
+            .unwrap()
+            .unwrap();
+        let held = |state: &mut crate::game::ServerState| {
+            state
+                .in_level(LevelId::NETHER, false, |state| {
+                    let world = state.level_blocks();
+                    let entity = world.context_ref().entities.get(pig)?;
+                    let EntityKind::Mob(mob) = &entity.kind else {
+                        return None;
+                    };
+                    Some(mob.mob.equipment.get(EquipmentSlot::Mainhand).clone())
+                })
+                .flatten()
+        };
+        let stone = plank_items::ItemId::from_name("minecraft:stone").unwrap();
+        for version in [
+            plank_data::GameVersion::V26_3,
+            plank_data::GameVersion::V26_4,
+        ] {
+            plank_data::game_data::with_version(version, || {
+                state.console_command(
+                    "item replace entity @e[type=minecraft:pig] weapon.mainhand with minecraft:stone",
+                );
+                assert_eq!(
+                    held(&mut state).map(|stack| stack.item()),
+                    Some(stone),
+                    "{version}"
+                );
+            });
+        }
     }
 
     #[test]
