@@ -55,7 +55,8 @@ Order (vanilla and Paper): `custom_payload` (brand) → `update_enabled_features
 - `login` (play) carries a new `online_mode` boolean before `enforces_secure_chat`.
 - `previous_game_mode` is `OPTIONAL_VAR_INT`: 0 = none, else id + 1.
 - `set_default_spawn_position` is now `RespawnData`: dimension, position, yaw, pitch.
-- `set_time` carries world clocks (`minecraft:world_clock` registry: overworld, the_end).
+- `set_time` carries world clocks (`minecraft:world_clock` registry: overworld, the_end). The
+  periodic one, every 20 server ticks, carries the game time alone.
 - Game event 13 (`LEVEL_CHUNKS_LOAD_START`) is required to leave the loading screen.
 - `accept_teleportation` echoes position and rotation (new in 26.x).
 - The server rejects two position packets in the same tick, and checks "moved too quickly"
