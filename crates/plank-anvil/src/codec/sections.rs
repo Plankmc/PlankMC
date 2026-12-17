@@ -350,6 +350,10 @@ pub(super) fn write(chunk: &Chunk, has_skylight: bool) -> Result<Tag, EncodeErro
 ///
 /// `None` when `raw` cannot be read back (the caller then writes the container as usual).
 fn write_biomes(current: &PalettedContainer, raw: &Compound) -> Option<Compound> {
+    // The raw palette is the 64-cell form; a 26.4 section is written as it is.
+    if current.kind() != ContainerKind::Biomes {
+        return None;
+    }
     let kind = ContainerKind::Biomes;
     let entries = raw.list(PALETTE)?;
     let cells: Vec<&Tag> = match entries {
