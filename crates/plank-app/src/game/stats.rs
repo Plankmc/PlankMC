@@ -16,7 +16,10 @@ use serde_json::{Map, Value};
 use super::player::Player;
 
 /// The data version written into the file (`data/26.3/version.json`).
-pub const DATA_VERSION: i32 = 5023;
+/// The data version of the running server, stored in the JSON files.
+pub fn data_version() -> i32 {
+    plank_data::game_data::current().data_version()
+}
 
 /// One player's statistics.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -83,7 +86,7 @@ impl PlayerStats {
             .collect();
         let mut root = Map::new();
         root.insert("stats".to_owned(), Value::Object(stats));
-        root.insert("DataVersion".to_owned(), Value::from(DATA_VERSION));
+        root.insert("DataVersion".to_owned(), Value::from(data_version()));
         let mut text =
             serde_json::to_string_pretty(&Value::Object(root)).unwrap_or_else(|_| "{}".to_owned());
         text.push('\n');
