@@ -2705,25 +2705,36 @@ fn plank_26_4_opens_a_reference_26_4_world() {
     let world = TempWorld::empty().unwrap();
     let (props, _services) = reference_26_4_props();
     let server = ThrowawayPaper::start(world.path(), &props).expect("start the 26.4 oracle");
-    server
-        .rcon("setblock 0 -60 1 chest{Items:[{Slot:0b,id:\"minecraft:diamond_sword\",count:1}]}")
-        .unwrap();
-    server
-        .rcon("summon minecraft:villager 1 -60 1 {NoAI:1b,NoGravity:1b,Silent:1b}")
-        .unwrap();
-    server
-        .rcon("summon minecraft:armor_stand 2 -60 2 {NoGravity:1b}")
-        .unwrap();
-    server
-        .rcon("execute in minecraft:the_nether run summon minecraft:pig 0 64 0 {NoAI:1b,NoGravity:1b}")
-        .unwrap();
-    server.rcon("forceload add -1 -1").unwrap();
-    server
-        .rcon("execute in minecraft:the_nether run forceload add 0 0")
-        .unwrap();
-    server
-        .rcon("execute in minecraft:the_end run forceload add 0 0")
-        .unwrap();
+    rcon_all(
+        &server,
+        &[
+            (
+                "setblock 0 -60 1 chest{Items:[{Slot:0b,id:\"minecraft:diamond_sword\",count:1}]}",
+                "Changed the block",
+            ),
+            (
+                "summon minecraft:villager 1 -60 1 {NoAI:1b,NoGravity:1b,Silent:1b}",
+                "Summoned new Villager",
+            ),
+            (
+                "summon minecraft:armor_stand 2 -60 2 {NoGravity:1b}",
+                "Summoned new Armor Stand",
+            ),
+            (
+                "execute in minecraft:the_nether run summon minecraft:pig 0 64 0 {NoAI:1b,NoGravity:1b}",
+                "Summoned new Pig",
+            ),
+            ("forceload add -1 -1", "Marked chunk"),
+            (
+                "execute in minecraft:the_nether run forceload add 0 0",
+                "Marked chunk",
+            ),
+            (
+                "execute in minecraft:the_end run forceload add 0 0",
+                "Marked chunk",
+            ),
+        ],
+    );
     std::thread::sleep(Duration::from_secs(3));
     server.save_all().unwrap();
     let saved = tempfile::tempdir().unwrap();
