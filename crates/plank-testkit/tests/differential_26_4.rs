@@ -2821,18 +2821,20 @@ fn a_plank_upgrade_keeps_the_26_3_world_and_is_accepted_by_the_26_4_oracle() {
 // --- the rich 26.3 world and the vanilla upgrade oracle (E) -----------------------------------
 
 /// Waits until the chunk of `pos` is loaded in `dimension`: a server right after its Done
-/// line is still loading its spawn chunks, and a command on an unloaded chunk is refused.
+/// line may still be loading chunks, and a command on an unloaded chunk is refused. The probe
+/// is `seed` because its reply ("Seed: [...]") comes back through RCON when the condition
+/// holds, and nothing is printed when it does not.
 fn wait_for_loaded_chunk(server: &ThrowawayPaper, dimension: &str, pos: ChunkPos) {
     let deadline = std::time::Instant::now() + Duration::from_secs(120);
     loop {
         let reply = server
             .rcon(&format!(
-                "execute in {dimension} if loaded {} 0 {} run say loaded",
+                "execute in {dimension} if loaded {} 0 {} run seed",
                 pos.x * 16,
                 pos.z * 16
             ))
             .unwrap();
-        if reply.contains("loaded") {
+        if reply.contains("Seed") {
             return;
         }
         assert!(
