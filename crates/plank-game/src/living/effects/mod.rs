@@ -451,21 +451,6 @@ pub fn can_be_affected(entity_type: &str, effect: u32) -> bool {
         return behaviour::can_be_affected(entity_type, effect);
     }
     let name = effect_name(effect);
-    if plank_data::game_data::current() == plank_data::GameVersion::V26_4 {
-        // `LivingEntity.canBeAffected` in 26.4: the per-effect immunity tags only (the
-        // class rules below are the 26.3 ones). mv/mechanics' 1e009a23 owns this branch; it
-        // is not in this tree yet, so it is written here once.
-        let refused = |tag: &str| behaviour::entity_type_tagged(entity_type, tag);
-        return !((name == behaviour::names_of::INFESTED
-            && refused("minecraft:immune_to_infested"))
-            || (name == behaviour::names_of::FREEZING && refused("minecraft:immune_to_freezing"))
-            || (name == behaviour::names_of::OOZING && refused("minecraft:immune_to_oozing"))
-            || (name == behaviour::names_of::REGENERATION
-                && refused("minecraft:immune_to_regeneration"))
-            || (name == behaviour::names_of::POISON && refused("minecraft:immune_to_poison"))
-            || (name == behaviour::names_of::WITHER && refused("minecraft:immune_to_wither"))
-            || (name == behaviour::names_of::WEAKNESS && refused("minecraft:immune_to_weakness")));
-    }
     if !crate::entity::mob::kinds::spider::can_be_affected(entity_type, effect)
         || !crate::entity::mob::kinds::skeleton::can_be_affected(entity_type, name)
         || (entity_type == "minecraft:wither" && name == behaviour::names_of::WITHER)
