@@ -352,3 +352,35 @@ fn a_controlling_mob_rider_and_no_ai() {
     }
     assert_eq!(controlling_passenger(&world, id), None, "NoAI");
 }
+
+/// The swimming flag is the drowned's only: a zombie with the same target in water is not
+/// swimming, so 26.4 does not let it climb out.
+#[test]
+fn only_a_drowned_swims() {
+    let mut world = MemoryWorld::new();
+    let water = plank_data::blocks::default_state("minecraft:water").unwrap();
+    for x in 0..4 {
+        for z in 0..4 {
+            for y in [64, 65] {
+                world.put(BlockPos::new(x, y, z), water);
+            }
+        }
+    }
+    let target = world.add_mob("minecraft:cow", Vec3::new(1.5, 64.0, 1.5));
+    // The fluid pass sets the target's in-water flag, as the server does.
+    crate::entity::physics::fluid::update_fluid_state(
+        &mut world,
+        crate::entity::EntityRef::Stored(target),
+    );
+    let drowned = world.add_mob("minecraft:drowned", Vec3::new(0.5, 64.0, 0.5));
+    let zombie = world.add_mob("minecraft:zombie", Vec3::new(2.5, 64.0, 0.5));
+    for id in [drowned, zombie] {
+        if let crate::entity::EntityKind::Mob(mob) =
+            &mut world.context().entities.get_mut(id).unwrap().kind
+        {
+            mob.mob.target = Some(crate::entity::EntityRef::Stored(target));
+        }
+    }
+    assert!(crate::entity::mob::kinds::drowned::swims(&world, drowned));
+    assert!(!crate::entity::mob::kinds::drowned::swims(&world, zombie));
+}
