@@ -12,6 +12,8 @@ use plank_types::Vec3;
 use super::*;
 use crate::combat::sweep;
 use crate::entity::index::IndexEntry;
+use crate::entity::mob::species::Species;
+use crate::entity::static_entity::{armor_stand, place};
 use crate::loot::tests::tool;
 use crate::world::memory::MemoryWorld;
 use crate::world::{BlockWorld, PlayerFacts};
@@ -294,6 +296,109 @@ fn sweep_reaches_mobs() {
     let target_box = victim().bounding_box;
     let found = sweep::victims(&world, 1, IndexEntry::Player(2), &target_box);
     assert_eq!(found, [IndexEntry::Entity(near)]);
+}
+
+/// V1: `TamableAnimal.considersEntityAsAlly` compares the other entity with the ROOT owner
+/// only, then asks that one: a wolf owned by a wolf owned by the player is not allied to the
+/// middle wolf (the player has no team), but is allied to the player.
+#[test]
+fn alliance_asks_only_the_root_owner() {
+    let mut world = MemoryWorld::new();
+    world.add_player(PlayerFacts::standing(1, Vec3::new(0.5, -60.0, 0.5)));
+    let middle = add_tamed_wolf(&mut world, 100, 1, Vec3::new(3.5, -60.0, 2.5));
+    let middle_uuid = world.context_ref().entities.get(middle).unwrap().base.uuid;
+    let outer = add_tamed_wolf(&mut world, 101, middle_uuid, Vec3::new(3.5, -60.0, 3.5));
+    assert!(
+        !sweep::is_allied_to(
+            &world,
+            IndexEntry::Entity(outer),
+            IndexEntry::Entity(middle)
+        ),
+        "the middle owner is not the root owner"
+    );
+    assert!(sweep::is_allied_to(
+        &world,
+        IndexEntry::Entity(outer),
+        IndexEntry::Player(1)
+    ));
+}
+
+/// Adds a wolf owned by `owner` at `at`, returning its entity id.
+fn add_tamed_wolf(world: &mut MemoryWorld, id: i32, owner: u128, at: Vec3) -> i32 {
+    let wolf_type = i32::from(plank_data::entities::entity_type_id("minecraft:wolf").unwrap());
+    let mut random = JavaRandom::new(i64::from(id));
+    let record = crate::entity::mob::spawn::construct(id, wolf_type, at, &mut random);
+    let id = world.context().entities.add(record);
+    let entity = world.context().entities.get_mut(id).unwrap();
+    let crate::entity::EntityKind::Mob(mob) = &mut entity.kind else {
+        panic!("a wolf is a mob");
+    };
+    let Species::Wolf(wolf) = &mut mob.species else {
+        panic!("a wolf species");
+    };
+    wolf.tame.set_owner(Some(owner));
+    id
+}
+
+/// V1: `isAlliedTo` spares allies in both directions: a team mate (whatever the team's
+/// friendly fire), the attacker's own wolf and a team mate's wolf, while a stranger's wolf,
+/// a stranger and a normal armor stand are victims; only a marker stand is skipped, and the
+/// 3-block radius still applies to stands.
+#[test]
+fn sweep_spares_allies_and_only_marker_stands() {
+    for friendly_fire in [false, true] {
+        let mut world = MemoryWorld::new();
+        let mut board = crate::scoreboard::Scoreboard::new();
+        let mut red = crate::scoreboard::Team::new("red");
+        red.friendly_fire = friendly_fire;
+        board.add_team(red);
+        board.join_team("Attacker", "red");
+        board.join_team("Mate", "red");
+        let teams = crate::scoreboard::TeamRules::from_scoreboard(&board);
+        let (attacker_team, mate_team) = (teams.member_id("Attacker"), teams.member_id("Mate"));
+        world.context().teams = teams;
+
+        let mut attacker = PlayerFacts::standing(1, Vec3::new(0.5, -60.0, 0.5));
+        attacker.team = attacker_team;
+        world.add_player(attacker);
+        world.add_player(PlayerFacts::standing(2, Vec3::new(2.5, -60.0, 0.5)));
+        let mut mate = PlayerFacts::standing(4, Vec3::new(2.5, -60.0, 1.9));
+        mate.team = mate_team;
+        world.add_player(mate);
+        world.add_player(PlayerFacts::standing(7, Vec3::new(2.5, -60.0, -0.9)));
+
+        // The attacker's own wolf, a team mate's wolf, a stranger's wolf.
+        let own_wolf = add_tamed_wolf(&mut world, 100, 1, Vec3::new(2.5, -60.0, 1.2));
+        let mate_wolf = add_tamed_wolf(&mut world, 101, 4, Vec3::new(2.5, -60.0, -0.5));
+        let foreign_wolf = add_tamed_wolf(&mut world, 102, 7, Vec3::new(2.0, -60.0, 1.5));
+
+        let stand = |world: &mut MemoryWorld, at: Vec3, marker: bool| {
+            let mut raw = armor_stand::new_raw(at, 0.0, None);
+            if marker {
+                raw.insert("Marker", true);
+            }
+            place::spawn(world, raw).unwrap()
+        };
+        let marker = stand(&mut world, Vec3::new(2.0, -60.0, 0.5), true);
+        let normal = stand(&mut world, Vec3::new(2.5, -60.0, 0.9), false);
+        // Its box reaches the area but its feet are 3 blocks or more away.
+        let far = stand(&mut world, Vec3::new(3.5, -60.0, 0.9), false);
+
+        let target_box = victim().bounding_box;
+        let found = sweep::victims(&world, 1, IndexEntry::Player(2), &target_box);
+        let has = |entry: IndexEntry| found.contains(&entry);
+        assert!(
+            !has(IndexEntry::Player(4)),
+            "team mate, friendly fire {friendly_fire}"
+        );
+        assert!(!has(IndexEntry::Entity(own_wolf)), "own wolf");
+        assert!(!has(IndexEntry::Entity(mate_wolf)), "team mate's wolf");
+        assert!(has(IndexEntry::Entity(foreign_wolf)), "stranger's wolf");
+        assert!(has(IndexEntry::Player(7)), "stranger");
+        assert!(!has(IndexEntry::Entity(marker)), "marker stand");
+        assert!(has(IndexEntry::Entity(normal)), "normal stand");
+        assert!(!has(IndexEntry::Entity(far)), "stand beyond 3 blocks");
+    }
 }
 
 /// S16: a sprinting full-strength hit plays `attack.knockback` before the hurt, knocks back

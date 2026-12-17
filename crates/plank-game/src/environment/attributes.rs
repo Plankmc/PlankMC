@@ -697,12 +697,12 @@ pub fn ambient_light(name: &str) -> f32 {
     dimension(name).map_or(0.0, |dimension| dimension.ambient_light)
 }
 
-/// `gameplay/increased_fire_burnout` at `pos` (a biome attribute in 26.3, read from the noise
-/// biome of the position's quart cell): fire burns out its neighbours faster (D20). No
-/// dimension type or timeline sets it (pinned by the tests), so the biome layer over the
-/// default is the whole value.
+/// `gameplay/increased_fire_burnout` at `pos` (a biome attribute): fire burns out its
+/// neighbours faster (D20). No dimension type or timeline sets it (pinned by the tests), so
+/// the biome layer over the default is the whole value. Not full resolution: 26.3 reads the
+/// noise cell of the position's quart, 26.4 the block.
 pub fn increased_fire_burnout(world: &dyn BlockWorld, pos: BlockPos) -> bool {
-    let biome = biome_zoom::noise_biome(world, pos.x >> 2, pos.y >> 2, pos.z >> 2);
+    let biome = biome_zoom::attribute_biome(world, pos, false);
     biome_increased_fire_burnout(biome)
 }
 
@@ -731,7 +731,7 @@ pub fn can_pillager_patrol_spawn(world: &dyn crate::world::BlockWorld, pos: Bloc
     if let Some((op, argument)) = dimension.and_then(|d| d.constant(definition.id)) {
         value = apply(op, value, argument);
     }
-    let biome = biome_zoom::noise_biome(world, pos.x >> 2, pos.y >> 2, pos.z >> 2);
+    let biome = biome_zoom::attribute_biome(world, pos, false);
     if let Some((op, argument)) = biome_entry(biome, definition.id) {
         value = apply(op, value, argument);
     }

@@ -41,6 +41,7 @@ use plank_types::{BlockPos, ChunkPos, Identifier};
 use plank_world::{Chunk, HeightmapKind};
 
 use crate::biome::BiomeSource;
+use crate::biome_upscale::{cell_block, clamp_cell};
 use crate::carver::CarverSet;
 use crate::density::{
     ChunkNoise, CompiledNoiseSettings, DensityCompiler, DensityContext, NoiseGenerator,
@@ -183,6 +184,10 @@ pub struct NoiseChunkGenerator {
     references: Mutex<FxHashMap<ChunkPos, Arc<ChunkReferences>>>,
     terrain: Mutex<TerrainCache>,
     biome_cells: Mutex<FxHashMap<ChunkPos, std::sync::Arc<Vec<u32>>>>,
+    /// Chunks explicitly given as stored ones ([`NoiseChunkGenerator::with_finished_chunks`]):
+    /// the 26.4 biomes step answers their cells with their block biomes. Kept apart from the
+    /// decoration cache so that a chunk this generator made never answers with its blocks.
+    stored_neighbours: FxHashMap<ChunkPos, Arc<Chunk>>,
     decoration: Decorations,
     /// The settings' random algorithm (`true`: legacy) when they spawn creatures in new chunks
     /// (no `disable_mob_generation`), `None` otherwise.
@@ -710,6 +715,7 @@ impl NoiseChunkGenerator {
             references: Mutex::new(FxHashMap::default()),
             terrain: Mutex::new(TerrainCache::with_capacity(MIN_TERRAIN_CACHE)),
             biome_cells: Mutex::new(FxHashMap::default()),
+            stored_neighbours: FxHashMap::default(),
             decoration: Decorations::default(),
             creature_pass,
             facts: GenerationFactsCell::default(),
@@ -763,6 +769,25 @@ impl NoiseChunkGenerator {
     #[must_use]
     pub fn with_terrain_cache(mut self, chunks: usize) -> Self {
         self.terrain = Mutex::new(TerrainCache::with_capacity(chunks));
+        self
+    }
+
+    /// Makes `chunks` the stored neighbours a world already has (chunks read from disk around
+    /// the generated area, or test setups). The 26.4 biome step answers their cells with their
+    /// block biomes at the cell's corner, as `CachedChunkBiomeResolver` does for a neighbour
+    /// that no longer has noise biomes. They are kept apart from the decoration cache: a chunk
+    /// this generator made always answers with its noise cells. Call it before generating
+    /// anything.
+    ///
+    /// Nothing in the server passes stored chunks today, so a neighbour that comes from disk
+    /// is answered with noise biomes where the official server reads its block (see
+    /// `docs/known-differences.md`).
+    #[must_use]
+    pub fn with_finished_chunks(mut self, chunks: impl IntoIterator<Item = ProtoChunk>) -> Self {
+        for proto in chunks {
+            let pos = proto.chunk.pos();
+            self.stored_neighbours.insert(pos, Arc::new(proto.chunk));
+        }
         self
     }
 
@@ -898,7 +923,9 @@ impl NoiseChunkGenerator {
             // One noise state through fill, surface and carvers, like vanilla's noise chunk.
             let noise = ChunkNoise::new(self.settings, volume, context);
             let mut chunk = self.noise.fill(&noise, pos, dimension);
-            self.biomes.fill_chunk(self.settings.router(), &mut chunk);
+            self.fill_biomes(&mut chunk, pos, dimension);
+            // Carvers read the noise biome on purpose, in 26.4 too
+            // (`ChunkGenerator.getBiomeGenerationSettingsForCarver`).
             let carver_biome = |x: i32, y: i32, z: i32| self.noise_biome(x, y, z);
             if game_data::current() == GameVersion::V26_4 {
                 let mask =
@@ -919,7 +946,7 @@ impl NoiseChunkGenerator {
             chunk
         } else {
             let mut chunk = self.noise.generate_in(pos, dimension, context);
-            self.biomes.fill_chunk(self.settings.router(), &mut chunk);
+            self.fill_biomes(&mut chunk, pos, dimension);
             chunk
         };
         // Chunks are not lit before decoration: vanilla's light engine has no data for them,
@@ -928,6 +955,59 @@ impl NoiseChunkGenerator {
         chunk.put_light(plank_world::ChunkLight::null(0));
         chunk.prime_heightmaps(&HeightmapKind::ALL);
         chunk
+    }
+
+    /// Fills the chunk's noise biomes, then in 26.4 replaces them with one biome per block
+    /// (the biomes step, `ChunkStatusTasks.upscaleBiomes`).
+    fn fill_biomes(&self, chunk: &mut Chunk, pos: ChunkPos, dimension: &'static DimensionType) {
+        self.biomes.fill_chunk(self.settings.router(), chunk);
+        if game_data::current() == GameVersion::V26_4 {
+            self.upscale_chunk_biomes(pos, dimension, chunk);
+        }
+    }
+
+    /// `ChunkGenerator.createBiomes` of 26.4: every section's 4096 block biomes from the noise
+    /// biomes of the chunk and its eight neighbours (`CachedChunkBiomeResolver`).
+    ///
+    /// A neighbour answers the cell, its height limited by [`clamp_cell`], from the noise
+    /// source; only a chunk explicitly given as stored ([`Self::with_finished_chunks`])
+    /// answers its block biome at the cell's corner, [`cell_block`]. The chunk itself still
+    /// has its noise biomes here and answers them. The seed is the world seed:
+    /// [`crate::biome_upscale::upscale_biomes`] hashes it itself.
+    fn upscale_chunk_biomes(
+        &self,
+        pos: ChunkPos,
+        dimension: &'static DimensionType,
+        chunk: &mut Chunk,
+    ) {
+        let low = dimension.min_section_y();
+        let count = i32::try_from(dimension.section_count()).unwrap_or(0);
+        let sections = low..low + count;
+        // The 3×3 neighbours resolved once, like the official StaticCache2D: a stored chunk
+        // is looked up once per neighbour, not once per border cell.
+        let mut neighbours: FxHashMap<ChunkPos, Option<&Chunk>> = FxHashMap::default();
+        for dz in -1..=1 {
+            for dx in -1..=1 {
+                let at = ChunkPos::new(pos.x + dx, pos.z + dz);
+                neighbours.insert(at, self.stored_neighbours.get(&at).map(Arc::as_ref));
+            }
+        }
+        let noise = |x: i32, y: i32, z: i32| {
+            let at = ChunkPos::new(x >> 2, z >> 2);
+            if at != pos
+                && let Some(Some(stored)) = neighbours.get(&at)
+            {
+                let block = cell_block((x, y, z), &sections);
+                return stored.biome_at(block.x, block.y, block.z);
+            }
+            self.stored_noise_biome(x, clamp_cell(y, &sections), z, dimension)
+        };
+        let blocks = crate::biome_upscale::upscale_biomes(noise, self.seed, pos, sections.clone());
+        for (index, values) in blocks.into_iter().enumerate() {
+            if let Some(section) = chunk.section_mut(index) {
+                section.set_block_biomes(values);
+            }
+        }
     }
 
     /// The Y a new world spawns at: the first free block above the generated terrain surface
@@ -2369,6 +2449,38 @@ impl ChunkSummary {
                 biome_hash = mix_text(biome_hash, name.unwrap_or("?"));
             }
         }
+        Self::with_biome_hash(proto, biome_hash.cast_signed())
+    }
+
+    /// The summary of a decorated chunk with its biome hash taken from `noise`, the 64 noise
+    /// biomes per section (`ProtoChunk.getNoiseBiomeChunk`). A 26.4 chunk stores one biome per
+    /// block, but the official summary hashes the noise biomes it was generated from; the
+    /// source's cells at [`NoiseChunkGenerator::stored_noise_biome`] are exactly those.
+    pub fn of_with_noise(proto: &ProtoChunk, noise: &dyn Fn(i32, i32, i32) -> u32) -> Self {
+        const START: u64 = 0xcbf2_9ce4_8422_2325;
+        let chunk = &proto.chunk;
+        let biomes = plank_data::registry::synced_registry(crate::BIOME_REGISTRY);
+        let mut biome_hash = START;
+        let min_quart_y = chunk.min_y() >> 2;
+        let max_quart_y = min_quart_y + i32::try_from(chunk.height() / 4).unwrap_or(0);
+        let (base_x, base_z) = (chunk.pos().x * 4, chunk.pos().z * 4);
+        // The official order: Y, then Z, then X, local to the chunk.
+        for y in min_quart_y..max_quart_y {
+            for z in 0..4 {
+                for x in 0..4 {
+                    let name =
+                        biomes.and_then(|biomes| biomes.entry(noise(base_x + x, y, base_z + z)));
+                    biome_hash = mix_text(biome_hash, name.unwrap_or("?"));
+                }
+            }
+        }
+        Self::with_biome_hash(proto, biome_hash.cast_signed())
+    }
+
+    /// The parts of a summary other than the biome hash.
+    fn with_biome_hash(proto: &ProtoChunk, biome_hash: i64) -> Self {
+        const START: u64 = 0xcbf2_9ce4_8422_2325;
+        let chunk = &proto.chunk;
         let mut tick_hash = START;
         for (registry, ticks) in [
             ("minecraft:fluid", &proto.fluid_ticks),
@@ -2386,7 +2498,7 @@ impl ChunkSummary {
         let entities = block_entity_lines(chunk);
         Self {
             blocks: chunk_block_hash(chunk),
-            biomes: biome_hash.cast_signed(),
+            biomes: biome_hash,
             heights: [
                 HeightmapKind::WorldSurfaceWg,
                 HeightmapKind::WorldSurface,

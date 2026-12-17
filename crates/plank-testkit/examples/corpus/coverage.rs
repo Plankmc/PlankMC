@@ -3,6 +3,7 @@
 //! prints what the client reads with registry names and compares.
 
 use anyhow::{Context, Result};
+use plank_data::GameVersion;
 use plank_protocol::packets::configuration;
 use plank_protocol::packets::play::advancement::{AwardStats, StatValue};
 use plank_protocol::packets::play::block::{
@@ -301,7 +302,14 @@ fn explosions(corpus: &mut Corpus) -> Result<()> {
             explode.play_sound = play_sound;
             corpus.push(&explode)?;
             corpus.meant("minecraft:explosion_emitter");
-            corpus.meant("minecraft:entity.generic.explode");
+            // `ServerLevel.explode`: 26.4 sends a silent source's explosion without a sound,
+            // 26.3 with the sound and the play flag off.
+            let silent = !play_sound && corpus.adapter.session().at_least(GameVersion::V26_4);
+            corpus.meant(if silent {
+                "explosionSound=none"
+            } else {
+                "minecraft:entity.generic.explode"
+            });
         }
     }
     let mut direct = Explode::new(center, 1.0, 0, None, ParticleOptions::EXPLOSION);

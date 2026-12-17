@@ -2,6 +2,7 @@
 
 use std::sync::Arc;
 
+use plank_data::GameVersion;
 use plank_data::dimension::DimensionType;
 use plank_types::ChunkPos;
 
@@ -121,11 +122,22 @@ fn random_tick_positions(blocks: &PalettedContainer) -> Vec<u16> {
 }
 
 impl Section {
-    /// A section filled with one block state and one biome.
+    /// A section filled with one block state and one biome, on the noise-biome grid (64
+    /// entries): what 26.3 stores and what 26.4 generation holds before its biomes step.
     pub fn filled(state: u16, biome: u32) -> Self {
         Self::from_containers(
             PalettedContainer::filled(ContainerKind::BlockStates, u32::from(state)),
-            PalettedContainer::filled(ContainerKind::Biomes, biome),
+            PalettedContainer::filled(ContainerKind::noise_biomes(), biome),
+        )
+    }
+
+    /// A section filled with one block state and one biome, with the biome container a
+    /// stored section of `version` has ([`ContainerKind::section_biomes`]): 64 entries for
+    /// 26.3, 4096 for 26.4.
+    pub fn filled_for(version: GameVersion, state: u16, biome: u32) -> Self {
+        Self::from_containers(
+            PalettedContainer::filled(ContainerKind::BlockStates, u32::from(state)),
+            PalettedContainer::filled(ContainerKind::section_biomes(version), biome),
         )
     }
 
@@ -155,6 +167,78 @@ impl Section {
     /// The biome container.
     pub fn biomes(&self) -> &PalettedContainer {
         &self.biomes
+    }
+
+    /// The kind of the biome container: [`ContainerKind::Biomes`] for the 4×4×4 grid (26.3
+    /// sections, 26.4 noise biomes) or [`ContainerKind::BlockBiomes`] for one biome per block
+    /// (26.4 sections). A section keeps this for its whole life, so readers follow it instead
+    /// of asking the running version again.
+    pub fn biome_kind(&self) -> ContainerKind {
+        self.biomes.kind()
+    }
+
+    /// Whether the biome container holds one entry per block (26.4).
+    pub fn has_block_biomes(&self) -> bool {
+        self.biomes.kind() == ContainerKind::BlockBiomes
+    }
+
+    /// Sets every biome entry of the container to `biome`, whatever its grid.
+    pub fn fill_biome(&mut self, biome: u32) {
+        let size = self.biomes.kind().size();
+        for index in 0..size {
+            self.biomes.set(index, biome);
+        }
+    }
+
+    /// The biome of the entry holding block-local `(x, y, z)` (each 0–15), read on the
+    /// container's own grid: the block itself for a 26.4 section, the 4×4×4 cell containing it
+    /// for a noise container. The cell is *not* the zoomed biome of 26.3; block reads of 26.3
+    /// go through the zoom instead.
+    pub fn biome_at(&self, x: usize, y: usize, z: usize) -> u32 {
+        let kind = self.biomes.kind();
+        let shift = 4 - kind.axis_bits();
+        #[allow(clippy::cast_possible_truncation)]
+        let (x, y, z) = ((x >> shift), (y >> shift), (z >> shift));
+        self.biomes.get(kind.index(x, y, z))
+    }
+
+    /// Replaces a noise biome container with the 26.4 block one, every 4×4×4 cell written to
+    /// the 64 blocks it covers. This is the upscale of a biome field that is uniform around
+    /// the chunk (the flat, empty and debug generators' one biome). A block container is left
+    /// unchanged.
+    pub fn expand_biomes(&mut self) {
+        if self.biomes.kind() != ContainerKind::Biomes {
+            return;
+        }
+        let mut values = Vec::with_capacity(4096);
+        for y in 0..16 {
+            for z in 0..16 {
+                for x in 0..16 {
+                    values.push(self.biomes.get(ContainerKind::Biomes.index(
+                        x >> 2,
+                        y >> 2,
+                        z >> 2,
+                    )));
+                }
+            }
+        }
+        self.set_block_biomes(values);
+    }
+
+    /// Replaces the biome container with a 26.4 block-grid one holding `biomes`, one id per
+    /// block in the container's index order (`(y << 8) | (z << 4) | x`). The palette ends up
+    /// in first-occurrence order, and an empty iterator leaves the section unchanged.
+    pub fn set_block_biomes(&mut self, biomes: impl IntoIterator<Item = u32>) {
+        let mut values = biomes.into_iter();
+        let Some(first) = values.next() else {
+            return;
+        };
+        let mut container = PalettedContainer::filled(ContainerKind::BlockBiomes, first);
+        for (index, biome) in values.enumerate() {
+            container.set(index + 1, biome);
+        }
+        debug_assert_eq!(container.kind().size(), 4096);
+        self.biomes = container;
     }
 
     /// Number of non-air blocks.
@@ -251,9 +335,12 @@ impl Section {
         old
     }
 
-    /// Sets the biome of a 4×4×4 cell (coordinates 0–3).
+    /// Sets the biome at container coordinates: a 4×4×4 cell (0–3) on the noise grid, a block
+    /// (0–15) on the 26.4 block grid. Out-of-range coordinates are a debug assertion, not a
+    /// silent wrong cell.
     pub fn set_biome(&mut self, x: usize, y: usize, z: usize, biome: u32) {
-        self.biomes.set(ContainerKind::Biomes.index(x, y, z), biome);
+        let index = self.biomes.kind().index(x, y, z);
+        self.biomes.set(index, biome);
     }
 
     /// Applies `(container index, block state)` writes in order, exactly like
@@ -440,6 +527,53 @@ impl Chunk {
             unsaved: true,
             debug_blocks: None,
         }
+    }
+
+    /// [`Chunk::empty`] with the section biome containers of a stored chunk of `version`
+    /// ([`ContainerKind::section_biomes`]): 64 entries for 26.3, 4096 for 26.4.
+    pub fn empty_for(
+        version: GameVersion,
+        pos: ChunkPos,
+        dimension: &DimensionType,
+        biome: u32,
+    ) -> Self {
+        let count = dimension.section_count();
+        let section = Arc::new(Section::filled_for(version, 0, biome));
+        let mut chunk = Self::empty(pos, dimension, biome);
+        chunk.sections = vec![section; count];
+        chunk
+    }
+
+    /// The kind of the section biome containers ([`Section::biome_kind`]); `None` for a chunk
+    /// without sections. 26.3 chunks and 26.4 chunks being generated hold
+    /// [`ContainerKind::Biomes`], finished 26.4 chunks [`ContainerKind::BlockBiomes`].
+    pub fn biome_kind(&self) -> Option<ContainerKind> {
+        self.sections.first().map(|section| section.biome_kind())
+    }
+
+    /// Whether the sections hold one biome per block (26.4) rather than one per 4×4×4 cell.
+    pub fn has_block_biomes(&self) -> bool {
+        self.sections
+            .first()
+            .is_some_and(|section| section.has_block_biomes())
+    }
+
+    /// The biome at world-local `x`/`z` and absolute `y`, with `y` clamped into the world like
+    /// `ChunkAccess.getBiome` (26.4): on a noise container it is the 4×4×4 cell holding the
+    /// block, on 26.4's block container the block itself. 0 for a chunk without sections.
+    pub fn biome_at(&self, x: i32, y: i32, z: i32) -> u32 {
+        let Some(last) = self.sections.len().checked_sub(1) else {
+            return 0;
+        };
+        let top = self
+            .min_y()
+            .saturating_add(i32::try_from(self.height()).unwrap_or(0))
+            .saturating_sub(1);
+        let y = y.clamp(self.min_y(), top);
+        let offset = usize::try_from(i64::from(y) - i64::from(self.min_y())).unwrap_or(0);
+        #[allow(clippy::cast_sign_loss, reason = "masked to 0..=15")]
+        let (x, z) = ((x & 15) as usize, (z & 15) as usize);
+        self.sections[(offset >> 4).min(last)].biome_at(x, offset & 15, z)
     }
 
     /// A chunk from stored parts (the chunk codec's output), unchanged. It matches its stored
@@ -2649,5 +2783,86 @@ mod tests {
             chunk.scheduled_ticks(),
             snapshot.scheduled_ticks()
         ));
+    }
+
+    #[test]
+    fn a_26_4_section_holds_one_biome_per_block() {
+        let mut section = Section::filled_for(GameVersion::V26_4, 0, 41);
+        assert_eq!(section.biome_kind(), ContainerKind::BlockBiomes);
+        assert!(section.has_block_biomes());
+        assert_eq!(section.biomes().storage().size(), 4096);
+        // Two biomes in one section, each block its own.
+        section.set_biome(0, 0, 0, 1);
+        section.set_biome(15, 15, 15, 2);
+        assert_eq!(section.biome_at(0, 0, 0), 1);
+        assert_eq!(section.biome_at(1, 0, 0), 41);
+        assert_eq!(section.biome_at(15, 15, 15), 2);
+        // A cell coordinate is a block coordinate here.
+        assert_eq!(section.biome_at(4, 4, 4), 41);
+        section.fill_biome(7);
+        for y in [0, 7, 15] {
+            for x in [0, 7, 15] {
+                for z in [0, 7, 15] {
+                    assert_eq!(section.biome_at(x, y, z), 7);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_26_3_section_keeps_the_noise_grid() {
+        let section = Section::filled_for(GameVersion::V26_3, 0, 41);
+        assert_eq!(section.biome_kind(), ContainerKind::Biomes);
+        assert!(!section.has_block_biomes());
+        assert_eq!(section.biomes().storage().size(), 64);
+        // The block maps to the cell that contains it.
+        assert_eq!(section.biome_at(15, 15, 15), 41);
+    }
+
+    #[test]
+    fn block_biomes_are_stored_in_index_order() {
+        let mut section = Section::filled_for(GameVersion::V26_4, 0, 0);
+        let values: Vec<u32> = (0..4096).map(|i| u32::try_from(i % 5).unwrap()).collect();
+        section.set_block_biomes(values.iter().copied());
+        for (index, &value) in values.iter().enumerate() {
+            assert_eq!(section.biomes().get(index), value, "index {index}");
+        }
+        // The palette is in first-occurrence order: 0, 1, 2, 3, 4.
+        assert_eq!(
+            section.biomes().palette(),
+            &Palette::Indirect(vec![0, 1, 2, 3, 4])
+        );
+    }
+
+    #[test]
+    fn expanding_noise_biomes_repeats_each_cell() {
+        let mut section = Section::filled_for(GameVersion::V26_3, 0, 5);
+        section.set_biome(1, 0, 0, 9);
+        section.expand_biomes();
+        assert_eq!(section.biome_kind(), ContainerKind::BlockBiomes);
+        for y in 0..16 {
+            for z in 0..16 {
+                for x in 0..16 {
+                    let expected = if (4..8).contains(&x) && y < 4 && z < 4 {
+                        9
+                    } else {
+                        5
+                    };
+                    assert_eq!(section.biome_at(x, y, z), expected, "{x} {y} {z}");
+                }
+            }
+        }
+        // A block container is left unchanged.
+        let before = section.clone();
+        section.expand_biomes();
+        assert_eq!(section, before);
+    }
+
+    #[test]
+    fn a_26_4_empty_chunk_has_block_biomes() {
+        let chunk = Chunk::empty_for(GameVersion::V26_4, ChunkPos::new(0, 0), overworld(), 41);
+        assert_eq!(chunk.biome_kind(), Some(ContainerKind::BlockBiomes));
+        let plain = Chunk::empty(ChunkPos::new(0, 0), overworld(), 41);
+        assert_eq!(plain.biome_kind(), Some(ContainerKind::Biomes));
     }
 }

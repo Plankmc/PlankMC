@@ -903,6 +903,14 @@ fn set_target_with(
     reason: TargetReason,
     living: &Living,
 ) -> bool {
+    // Creeper.setTarget ignores a goat, whatever sets the target.
+    if matches!(
+        cx.mob().species,
+        crate::entity::mob::species::Species::Creeper(_)
+    ) && crate::entity::mob::kinds::creeper::refuses_target(cx, target)
+    {
+        return false;
+    }
     let current = cx.mob().mob.target;
     if current == target {
         return false;

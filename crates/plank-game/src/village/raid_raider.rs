@@ -712,6 +712,18 @@ pub fn current_raid(world: &mut dyn BlockWorld, uuid: u128) -> Option<CurrentRai
     })
 }
 
+/// `Raider.hasActiveRaid`: the raider is a member of a raid whose stored record is active.
+/// Read-only, so a goal holding a shared level view can ask it.
+pub fn has_active_raid(world: &dyn BlockWorld, uuid: u128) -> bool {
+    let Some((id, _)) = world.context_ref().raids.raider_raid(uuid) else {
+        return false;
+    };
+    world
+        .raid_store()
+        .and_then(|store| store.get(id))
+        .is_some_and(|raid| raid.active)
+}
+
 /// The leader of `wave` of `raid`, when one was elected.
 pub fn wave_leader(world: &mut dyn BlockWorld, raid: i32, wave: i32) -> Option<u128> {
     world

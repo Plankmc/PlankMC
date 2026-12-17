@@ -654,3 +654,23 @@ pub fn mark_dropped_skulls(world: &mut dyn BlockWorld, killer: i32) {
         data.dropped_skulls = true;
     }
 }
+
+/// `Creeper.setTarget`'s filter: a goat is never accepted, whatever sets the target. The
+/// source tests `target instanceof Goat` on the raw argument, so a goat that left the level is
+/// still refused by its type.
+pub fn refuses_target(cx: &MobCtx<'_>, target: Option<EntityRef>) -> bool {
+    let Some(target) = target else {
+        return false;
+    };
+    let type_id = match target {
+        EntityRef::Player(_) => return false,
+        EntityRef::Stored(id) => cx
+            .world
+            .context_ref()
+            .entities
+            .get(id)
+            .map(|entity| entity.base.type_id),
+    };
+    type_id
+        .is_some_and(|type_id| crate::entity::types::type_name(type_id) == Some("minecraft:goat"))
+}

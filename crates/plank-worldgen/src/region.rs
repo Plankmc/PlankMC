@@ -126,7 +126,8 @@ impl GenerationRegion {
     }
 
     /// Biome id at world block coordinates. Y clamps to the dimension like vanilla's
-    /// `ChunkAccess.getNoiseBiome`.
+    /// `ChunkAccess.getBiome` (26.4) and `getNoiseBiome` (26.3). A 26.4 section answers the
+    /// block; a noise section the 4×4×4 cell holding it.
     pub fn biome(&self, x: i32, y: i32, z: i32) -> Result<u32, RegionError> {
         let (chunk, local_x, local_z) = self.owner(x, z)?;
         let max_y = chunk
@@ -136,7 +137,14 @@ impl GenerationRegion {
         let y = y.clamp(chunk.min_y(), max_y);
         let offset = usize::try_from(y - chunk.min_y()).unwrap_or_default();
         let section = &chunk.sections()[offset / 16];
-        let index = ContainerKind::Biomes.index(local_x / 4, (offset % 16) / 4, local_z / 4);
+        let index = match section.biome_kind() {
+            ContainerKind::BlockBiomes => {
+                ContainerKind::BlockBiomes.index(local_x, offset % 16, local_z)
+            }
+            ContainerKind::Biomes | ContainerKind::BlockStates => {
+                ContainerKind::Biomes.index(local_x / 4, (offset % 16) / 4, local_z / 4)
+            }
+        };
         Ok(section.biomes().get(index))
     }
 

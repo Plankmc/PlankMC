@@ -364,7 +364,15 @@ fn summary(generator: &NoiseChunkGenerator, seed: i64, arg: &str) {
     let Some(proto) = chunks.get(&center) else {
         return;
     };
-    println!("X {seed} {x} {z} {}", ChunkSummary::of(proto));
+    // The official summary hashes the noise biomes, which a 26.4 chunk no longer stores.
+    let summary = if proto.chunk.has_block_biomes() {
+        let dimension = generator.dimension();
+        let noise = |x, y, z| generator.stored_noise_biome(x, y, z, dimension);
+        ChunkSummary::of_with_noise(proto, &noise)
+    } else {
+        ChunkSummary::of(proto)
+    };
+    println!("X {seed} {x} {z} {summary}");
     let (marks, hash) = marks_hash(&terrain);
     println!("XT {x} {z} {} {marks} {hash}", chunk_block_hash(&terrain));
     if wanted("TICKS") {
