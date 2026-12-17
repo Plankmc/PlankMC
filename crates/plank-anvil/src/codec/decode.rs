@@ -243,8 +243,17 @@ fn retrogen_is_readable(retrogen: &Compound, version: GameVersion) -> bool {
             }
             match retrogen.get("has_below_zero_retrogen") {
                 None => true,
-                // NbtOps encodes a codec boolean as a byte 0 or 1.
-                Some(value) => matches!(value, Tag::Byte(0 | 1)),
+                // NbtOps reads a boolean from any number (non-zero is true); only a
+                // non-number makes the record unreadable.
+                Some(value) => matches!(
+                    value,
+                    Tag::Byte(_)
+                        | Tag::Short(_)
+                        | Tag::Int(_)
+                        | Tag::Long(_)
+                        | Tag::Float(_)
+                        | Tag::Double(_)
+                ),
             }
         }
     }

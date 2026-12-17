@@ -2245,11 +2245,20 @@ fn the_creature_pass_follows_a_readable_retrogen() {
             ]),
             true,
         ),
+        // NbtOps reads a boolean from any number.
         (
             record(&[
                 ("target_status", full.clone()),
                 ("statuses_to_rerun", Tag::List(vec![])),
                 ("has_below_zero_retrogen", Tag::Int(5)),
+            ]),
+            false,
+        ),
+        (
+            record(&[
+                ("target_status", full.clone()),
+                ("statuses_to_rerun", Tag::List(vec![])),
+                ("has_below_zero_retrogen", Tag::from("yes")),
             ]),
             true,
         ),
