@@ -26,11 +26,7 @@ pub fn same_block(a: u16, b: u16) -> bool {
 /// Position of property `name` in `block` and the stride of its value index in state ids.
 /// A property the running version does not have is no property here (26.3 lacks 26.4's).
 fn locate(block: &Block, name: &str) -> Option<(usize, usize)> {
-    let property = plank_data::blocks::property_in_version(block, name)?;
-    let position = block
-        .properties
-        .iter()
-        .position(|p| p.name == property.name)?;
+    let (position, _) = plank_data::blocks::property_index_in_version(block, name)?;
     let stride = block.properties[position + 1..]
         .iter()
         .map(|p| p.values.len())
@@ -369,6 +365,86 @@ mod tests {
             with_bool(stairs, "waterlogged", true),
             "waterlogged"
         ));
+    }
+
+    /// A measurement, not a check of a rule (run with `--run-ignored --no-capture`):
+    /// [`locate`], the one scan every `get`/`with` makes, costs what the two-scan shape of
+    /// the version rule before K3 cost on the same states.
+    #[test]
+    #[ignore = "measurement: run with --run-ignored --no-capture"]
+    fn state_access_is_one_scan() {
+        use std::hint::black_box;
+        use std::time::Instant;
+
+        use plank_data::blocks::BLOCKS;
+
+        let blocks: Vec<(&plank_data::blocks::Block, Vec<u16>)> = BLOCKS
+            .iter()
+            .map(|b| {
+                let count = u16::try_from(b.state_count()).unwrap_or(1);
+                (b, (b.first_state..b.first_state + count).collect())
+            })
+            .collect();
+        let names = [
+            "facing",
+            "half",
+            "waterlogged",
+            "type",
+            "axis",
+            "age",
+            "distance",
+        ];
+        let rounds = 100_u32;
+        let start = Instant::now();
+        for _ in 0..rounds {
+            for (block, states) in &blocks {
+                for &state in states {
+                    for name in names {
+                        black_box(locate(block, name).map(|(position, stride)| {
+                            let property = &block.properties[position];
+                            let index = usize::from(state - block.first_state) / stride
+                                % property.values.len();
+                            property.values[index]
+                        }));
+                    }
+                }
+            }
+        }
+        let one_scan = start.elapsed();
+        // The version rule first found the property by name, then searched the table again
+        // for its position.
+        let two_scans = |block: &plank_data::blocks::Block, name: &str| -> Option<(usize, usize)> {
+            let property = plank_data::blocks::property_in_version(block, name)?;
+            let position = block
+                .properties
+                .iter()
+                .position(|p| p.name == property.name)?;
+            let stride = block.properties[position + 1..]
+                .iter()
+                .map(|p| p.values.len())
+                .product();
+            Some((position, stride))
+        };
+        let start = Instant::now();
+        for _ in 0..rounds {
+            for (block, states) in &blocks {
+                for &state in states {
+                    for name in names {
+                        black_box(two_scans(block, name).map(|(position, stride)| {
+                            let property = &block.properties[position];
+                            let index = usize::from(state - block.first_state) / stride
+                                % property.values.len();
+                            property.values[index]
+                        }));
+                    }
+                }
+            }
+        }
+        let double = start.elapsed();
+        println!(
+            "one scan: {one_scan:?}, the old double scan: {double:?} ({rounds} rounds, {} states)",
+            blocks.iter().map(|(_, states)| states.len()).sum::<usize>()
+        );
     }
 
     #[test]

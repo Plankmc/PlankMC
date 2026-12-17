@@ -273,16 +273,27 @@ pub fn block_in_version(name: &str) -> Option<&'static Block> {
     translation.has_26_3(index).then_some(block)
 }
 
-/// The property `name` of `block` when the running version has it: a 26.3 session does not
-/// know the properties 26.4 added ([`PROPERTIES_ONLY_26_4`]).
-pub fn property_in_version(block: &Block, name: &str) -> Option<&'static Property> {
-    let property = block.properties.iter().find(|p| p.name == name)?;
+/// The index and property of `name` in `block` when the running version has it: one scan of
+/// the block's properties, and a 26.3 session does not know the properties 26.4 added
+/// ([`PROPERTIES_ONLY_26_4`]).
+pub fn property_index_in_version(block: &Block, name: &str) -> Option<(usize, &'static Property)> {
+    let (index, property) = block
+        .properties
+        .iter()
+        .enumerate()
+        .find(|(_, p)| p.name == name)?;
     if crate::game_data::current() == crate::GameVersion::V26_3
         && PROPERTIES_ONLY_26_4.contains(&(block.name, name))
     {
         return None;
     }
-    Some(property)
+    Some((index, property))
+}
+
+/// The property `name` of `block` when the running version has it (see
+/// [`property_index_in_version`]).
+pub fn property_in_version(block: &Block, name: &str) -> Option<&'static Property> {
+    property_index_in_version(block, name).map(|(_, property)| property)
 }
 
 /// The `(name, value)` properties of `state` as the running version writes them: in a 26.3
