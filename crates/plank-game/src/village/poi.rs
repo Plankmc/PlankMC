@@ -1088,6 +1088,20 @@ impl<H: PoiOccupancyHooks> PoiManager<H> {
             .map(|record| (record.kind, record.pos))
     }
 
+    /// `PoiManager.find` for a meeting point (`WanderingTraderSpawner` 88:
+    /// `find(p -> p.is(MEETING), p -> true, center, radius, Occupancy.ANY)`): the first
+    /// `minecraft:meeting` record in scan order within `radius` of `center`, any occupancy.
+    pub fn find_meeting_point(&self, center: BlockPos, radius: i32) -> Option<BlockPos> {
+        self.get_in_range(
+            |kind| kind == PoiKind::Meeting,
+            center,
+            radius,
+            Occupancy::Any,
+        )
+        .first()
+        .map(|record| record.pos)
+    }
+
     /// `PoiManager.findClosest(predicate, filter, ...)`.
     pub fn find_closest_filtered(
         &self,

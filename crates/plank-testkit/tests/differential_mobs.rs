@@ -851,6 +851,46 @@ pub(crate) async fn preamble(lab: &mut Lab<'_>) -> Result<()> {
     .await
 }
 
+/// The horse family: their `aiStep` may lower the head to graze when a grass block is below
+/// (`AbstractHorse`, one chance in 300 per tick, also without AI), a draw of their own random
+/// that the two servers cannot share.
+const HORSE_FAMILY: [&str; 9] = [
+    "horse",
+    "donkey",
+    "mule",
+    "skeleton_horse",
+    "zombie_horse",
+    "camel",
+    "camel_husk",
+    "llama",
+    "trader_llama",
+];
+
+/// Places a stone floor under a summon of `kind` at `pos` when it is of the horse family (3×3,
+/// so a bare one cannot step off it in the few ticks): no grass below, no grazing draw.
+pub(crate) async fn no_graze_floor(lab: &mut Lab<'_>, kind: &str, pos: [f64; 3]) -> Result<()> {
+    if !HORSE_FAMILY.contains(&kind) {
+        return Ok(());
+    }
+    #[allow(clippy::cast_possible_truncation, reason = "block coordinates")]
+    let (x, y, z) = (
+        pos[0].floor() as i32,
+        pos[1].floor() as i32 - 1,
+        pos[2].floor() as i32,
+    );
+    lab.cmd(&format!(
+        "fill {} {} {} {} {} {} minecraft:stone",
+        x - 1,
+        y,
+        z - 1,
+        x + 1,
+        y,
+        z + 1
+    ))
+    .await
+    .map(|_| ())
+}
+
 const SPECIES: [&str; 6] = ["zombie", "husk", "skeleton", "cow", "chicken", "armadillo"];
 
 // =============================================================================================

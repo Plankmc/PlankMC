@@ -35,8 +35,8 @@
 //! * attribute order: vanilla saves attributes in its hash map's order, which depends on
 //!   identity hashes; [`ATTRIBUTE_ORDER`] is the order observed on the official server and
 //!   holds for every type here except the zombie family;
-//! * a hit enchantment roll enchants nothing (the `minecraft:mob_spawn_equipment` provider has
-//!   no engine yet, as at runtime), so the provider's own draws are missing;
+//! * a hit enchantment roll enchants nothing on this path (it writes item NBT only), so the
+//!   `minecraft:mob_spawn_equipment` provider's own draws are missing;
 //! * a drowned's zombie nautilus mount is rolled but not spawned.
 //!
 //! A baby of the zombie family that rolls a new chicken jockey (one baby in 400: a generation
@@ -846,9 +846,10 @@ fn populate_armour(random: &mut Random, nbt: &mut Compound, multiplier: f32, har
 }
 
 /// `Mob.populateDefaultEquipmentEnchantments`: one roll per filled slot, the main hand at
-/// `0.25 × multiplier` then feet, legs, chest and head at `0.5 ×`. A hit enchants nothing:
-/// the `minecraft:mob_spawn_equipment` provider has no engine yet (as at runtime), so its
-/// own draws are missing.
+/// `0.25 × multiplier` then feet, legs, chest and head at `0.5 ×`. A hit enchants nothing on
+/// this path (it writes item NBT only): the runtime spawn path applies the
+/// `minecraft:mob_spawn_equipment` provider (`plank_game::entity::mob::spawn`), worldgen does
+/// not.
 fn enchantment_rolls(random: &mut Random, nbt: &Compound, multiplier: f32) {
     for (slot, chance) in [
         ("mainhand", 0.25),
