@@ -1377,6 +1377,31 @@ mod keep_tests {
         plank_nbt::from_file_prefix(&bytes).unwrap().1
     }
 
+    /// Gates audit WF7: a dimension id may hold slashes (`my:deep/cave`), so its folder lies
+    /// more than one level below the namespace.
+    #[test]
+    fn gates_a_dimension_with_a_slash_in_its_id_is_upgraded() {
+        let dir = tempfile::tempdir().unwrap();
+        let level = Compound::new().with("Data", Compound::new().with("DataVersion", 5023i32));
+        let bytes = nbt_file::encode_gzip_nbt(&level).unwrap();
+        fs::write(dir.path().join("level.dat"), bytes).unwrap();
+        let files = ["my/flat", "my/deep/cave"].map(|id| {
+            let region = dir.path().join("dimensions").join(id).join("region");
+            fs::create_dir_all(&region).unwrap();
+            let file = region.join("r.0.0.mca");
+            write_record(&file, &chunk_root());
+            file
+        });
+        let survey = survey_world(dir.path()).unwrap();
+        upgrade_world(dir.path(), GameVersion::V26_3, GameVersion::V26_4).unwrap();
+        let versions = files.map(|file| read_root(&file).int("DataVersion"));
+        assert_eq!(
+            (survey.chunks.upgradable, versions),
+            (2, [Some(5136), Some(5136)]),
+            "chunks seen by the survey, versions after the upgrade (flat, with a slash)"
+        );
+    }
+
     #[test]
     fn unknown_names_and_plugin_data_survive() {
         let dir = tempfile::tempdir().unwrap();
