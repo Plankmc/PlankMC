@@ -185,7 +185,10 @@ fn read_container(
 ) -> Result<(PalettedContainer, bool), String> {
     let label = match kind {
         ContainerKind::BlockStates => BLOCK_STATES,
-        ContainerKind::Biomes => BIOMES,
+        // The disk form of a 26.4 section (4096 block biomes) is not supported yet: a block
+        // biome container is read with the 64-entry rules and is refused when its data is
+        // longer than 64 entries need.
+        ContainerKind::Biomes | ContainerKind::BlockBiomes => BIOMES,
     };
     let entries = container
         .list(PALETTE)
@@ -197,13 +200,13 @@ fn read_container(
         .map(|entry| {
             let resolved = match kind {
                 ContainerKind::BlockStates => block_entry(entry).map(u32::from),
-                ContainerKind::Biomes => biome_entry(entry),
+                ContainerKind::Biomes | ContainerKind::BlockBiomes => biome_entry(entry),
             };
             resolved.unwrap_or_else(|problem| {
                 problems.push(problem);
                 match kind {
                     ContainerKind::BlockStates => 0,
-                    ContainerKind::Biomes => plains,
+                    ContainerKind::Biomes | ContainerKind::BlockBiomes => plains,
                 }
             })
         })
@@ -348,6 +351,10 @@ pub(super) fn write(chunk: &Chunk, has_skylight: bool) -> Result<Tag, EncodeErro
 ///
 /// `None` when `raw` cannot be read back (the caller then writes the container as usual).
 fn write_biomes(current: &PalettedContainer, raw: &Compound) -> Option<Compound> {
+    // The raw palette is the 64-cell form; a 26.4 section is written as it is.
+    if current.kind() != ContainerKind::Biomes {
+        return None;
+    }
     let kind = ContainerKind::Biomes;
     let entries = raw.list(PALETTE)?;
     let cells: Vec<&Tag> = match entries {
@@ -420,7 +427,7 @@ fn write_container(
         .iter()
         .map(|&id| match container.kind() {
             ContainerKind::BlockStates => block_tag(id),
-            ContainerKind::Biomes => biome_tag(id),
+            ContainerKind::Biomes | ContainerKind::BlockBiomes => biome_tag(id),
         })
         .collect::<Option<Vec<Tag>>>()
         .ok_or_else(|| {

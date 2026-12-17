@@ -5008,3 +5008,35 @@ The exploration is the workload the split ranks: player facts are 14.3 % of its 
 against 1.8 % in `mobs-2200`, so the same relative win inside the build moves far less of
 the mobs tick. Nothing else was changed: tick threading, snapshots, SIMD and the other
 workers' rows stay as they are.
+
+## 2026-12-17 - Section biome containers, 26.3 (64 cells) against 26.4 (4096 blocks)
+
+`crates/plank-world/tests/biome_cost.rs` (run with `nextest run --release -p plank-world
+--test biome_cost --run-ignored all`), on a boat sandbox: 24 sections of an overworld chunk,
+each filled with 16 distinct biomes, then every entry read back; 100 rounds. Heap is the
+packed longs plus the indirect palette's capacity. The 26.3 row is the same test at the base
+commit `de681a55` (before) and on this branch (after).
+
+| Version | Biome container | Heap per loaded chunk | Fill + read per chunk |
+|---|---|---:|---:|
+| 26.3 | 64 cells, 16 biomes (4-7 bits) | 1,536 B | 3.60 ms before, 3.39 ms after |
+| 26.4 | 4096 blocks, 16 biomes (4 bits) | 50,880 B | 5.13 ms |
+
+- A 26.4 section pays for 4096 entries: 33x the biome memory of a 26.3 chunk in this mixed
+  pattern (up to ~100 KiB per chunk at 8 bits), and about 1.5x the fill+read time.
+- 26.3 is unchanged: the two runs differ by less than the sandbox's run-to-run noise.
+- This is the container's own cost, not whole chunk generation: the 26.4 generation step that
+  fills the 4096 entries from the noise biomes is wired in `plank-worldgen`, and a full
+  generated-chunk timing follows once it is.
+
+## 2026-12-17 - The 26.4 biomes step (`biome_step_cost`)
+
+`crates/plank-worldgen/tests/biome_step_cost.rs`, debug test profile, nine overworld chunks around (0, 0), seed 1234567890, on a boat sandbox: the base commit `de681a55` (no upscale; sections keep the 64 noise biomes) against this branch (each section upscaled to 4096 block biomes).
+
+| Variant | Seconds for 9 chunks | Per chunk |
+|---|---:|---:|
+| base `de681a55` | 6.42 | 713 ms |
+| this branch, run 1 | 6.61 | 735 ms |
+| this branch, run 2 | 6.46 | 718 ms |
+
+The step costs at most a few ms per generated chunk, inside the sandbox's run-to-run noise; the 4096 containers themselves cost 50,880 bytes per mixed chunk (the section table above).

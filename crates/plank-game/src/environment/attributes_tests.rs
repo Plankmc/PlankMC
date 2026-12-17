@@ -500,6 +500,41 @@ fn fire_burnout_by_biome() {
     assert!(!increased_fire_burnout(&world, pos));
 }
 
+/// 26.4's `EnvironmentAttributeSystem.BiomeLayer` asks the block: one jungle block reads
+/// jungle even though the noise cell around it (its lowest block) is plains.
+#[test]
+fn fire_burnout_reads_the_block_in_26_4() {
+    use plank_data::GameVersion;
+    use plank_types::ChunkPos;
+    use plank_world::Chunk;
+
+    plank_data::game_data::with_version(GameVersion::V26_4, || {
+        let jungle = biome_id("minecraft:jungle").unwrap();
+        let plains = biome_id("minecraft:plains").unwrap();
+        // The block values differ, else the test proves nothing.
+        assert_ne!(
+            biome_increased_fire_burnout(jungle),
+            biome_increased_fire_burnout(plains)
+        );
+        let dimension = plank_data::dimension::dimension_type("minecraft:overworld").unwrap();
+        let mut world = MemoryWorld::new();
+        world.insert_chunk(Chunk::empty_for(
+            GameVersion::V26_4,
+            ChunkPos::new(0, 0),
+            dimension,
+            plains,
+        ));
+        // (9, 9, 9) is in the cell whose lowest block is (8, 8, 8), still plains.
+        let pos = BlockPos::new(9, 9, 9);
+        world.set_biome(pos, jungle);
+        assert!(increased_fire_burnout(&world, pos));
+        assert_eq!(
+            crate::environment::biome_zoom::noise_biome(&world, 2, 2, 2),
+            plains
+        );
+    });
+}
+
 /// The facts the snapshot relies on: among the attributes M9b reads, only
 /// `increased_fire_burnout` comes from biomes, and no dimension type or timeline sets it.
 #[test]

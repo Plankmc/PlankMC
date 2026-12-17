@@ -2021,8 +2021,10 @@ impl<'a> SurfaceGenerator<'a> {
         }
     }
 
-    /// The biome of the block at `y` of `zoom`'s column (`BiomeManager.getBiome`): the stored
-    /// biome of the cell the zoom picks, through the resolver when it lies in another chunk.
+    /// The biome of the block at `y` of `zoom`'s column. A 26.4 chunk stores one biome per
+    /// block, so it reads the block itself (`ChunkAccess.getBiome`); a 26.3 chunk reads
+    /// `BiomeManager.getBiome`: the stored biome of the cell the zoom picks, through the
+    /// resolver when it lies in another chunk.
     fn block_biome(
         &self,
         chunk: &Chunk,
@@ -2030,6 +2032,9 @@ impl<'a> SurfaceGenerator<'a> {
         biomes: &mut ColumnBiomes,
         y: i32,
     ) -> u32 {
+        if chunk.has_block_biomes() {
+            return chunk.biome_at(zoom.x(), y, zoom.z());
+        }
         let (quart_x, quart_y, quart_z) = zoom.cell(y);
         let min_quart_y = chunk.min_section_y() * 4;
         let max_quart_y = min_quart_y + i32::try_from(chunk.sections().len() * 4).unwrap_or(0) - 1;
