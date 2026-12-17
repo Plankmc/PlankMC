@@ -201,7 +201,7 @@ mod tests {
     use plank_items::components::text::Text;
     use plank_items::components::{ComponentType, ComponentValue};
     use plank_ports::testing::MemoryStorage;
-    use plank_ports::{JoinRequest, Outbound, SpawnPoint, WorldInfo};
+    use plank_ports::{ConnectionId, JoinRequest, Outbound, SpawnPoint, WorldInfo};
     use plank_protocol::Decode;
     use plank_protocol::ids::play::clientbound as ids;
     use plank_protocol::packets::play;
@@ -227,12 +227,18 @@ mod tests {
         )
     }
 
-    fn join(state: &mut ServerState, storage: &MemoryStorage, channel: &Channel) -> Recorder {
+    fn join(
+        state: &mut ServerState,
+        storage: &MemoryStorage,
+        channel: &Channel,
+        connection: ConnectionId,
+        name: &str,
+    ) -> Recorder {
         let recorder = Recorder::default();
         state.handle(
             Inbound::Join(JoinRequest {
-                connection: 1,
-                profile: GameProfile::offline("Writer"),
+                connection,
+                profile: GameProfile::offline(name),
                 client_info: None,
                 address: None,
                 sink: Box::new(recorder.clone()),
@@ -242,7 +248,7 @@ mod tests {
         pump(state, storage, channel);
         state.handle(
             Inbound::Packet {
-                connection: 1,
+                connection,
                 packet: play::Serverbound::PlayerLoaded(play::PlayerLoaded),
             },
             Instant::now(),
@@ -266,7 +272,7 @@ mod tests {
     fn setup_early(stack: ItemStack) -> (ServerState, Arc<MemoryStorage>, Channel, Recorder) {
         let (mut state, storage, channel) =
             state_full(1, |_| {}, world_info(), |_| {}, test_ports());
-        let recorder = join(&mut state, &storage, &channel);
+        let recorder = join(&mut state, &storage, &channel, 1, "Writer");
         state
             .players
             .get_mut(&1)
@@ -534,6 +540,23 @@ mod tests {
             stack.get(ComponentType::CUSTOM_NAME),
             Some(&ComponentValue::Text(Arc::new(Text::literal("Mine"))))
         );
+    }
+
+    #[test]
+    fn a_signed_book_survives_the_save_and_the_next_load() {
+        let (mut state, storage, channel, _recorder) =
+            setup(stack_of("minecraft:writable_book", 1));
+        edit_book(&mut state, 0, &["saved page"], Some("Saved Title"));
+        pump(&mut state, &storage, &channel);
+        let signed = slot_stack(&state, 0);
+        assert_eq!(signed.item().name(), "minecraft:written_book");
+
+        // Quitting saves through storage; the rejoin's load is served after that save.
+        state.handle(Inbound::Leave { connection: 1 }, Instant::now());
+        join(&mut state, &storage, &channel, 2, "Writer");
+
+        let loaded = state.players[&2].inventory().items.stack(0).unwrap();
+        assert_eq!(loaded, signed);
     }
 
     #[test]

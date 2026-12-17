@@ -289,6 +289,49 @@ fn special_recipes_repair_and_rockets() {
 }
 
 #[test]
+fn book_cloning_copies_a_signed_book() {
+    use std::sync::Arc;
+
+    use plank_items::components::book::{Filterable, WrittenBookContent};
+    use plank_items::components::text::Text;
+
+    let mut book = item("written_book", 1);
+    book.set(
+        ComponentType::WRITTEN_BOOK_CONTENT,
+        ComponentValue::WrittenBook(Arc::new(WrittenBookContent {
+            title: Filterable::pass_through("Title".to_owned()),
+            author: "Author".to_owned(),
+            generation: 0,
+            pages: vec![Filterable::pass_through(Text::literal("page"))],
+            resolved: true,
+        })),
+    );
+    let mut cells = grid(3, &[]);
+    cells[0] = book.clone();
+    cells[1] = item("writable_book", 1);
+    cells[2] = item("writable_book", 1);
+    let (found, out) = craft_stacks(3, &cells).unwrap();
+    assert_eq!(found, "minecraft:book_cloning");
+    assert_eq!(out.count(), 2);
+    let Some(ComponentValue::WrittenBook(content)) = out.get(ComponentType::WRITTEN_BOOK_CONTENT)
+    else {
+        panic!("no written content on the copy");
+    };
+    assert_eq!(content.generation, 1, "the copy is one generation on");
+    assert_eq!(
+        content.pages,
+        vec![Filterable::pass_through(Text::literal("page"))]
+    );
+    // The original is a remainder of the cloning recipe.
+    let input = CraftingInput::of_grid(3, 3, &cells);
+    let r = manager()
+        .get(manager().find_crafting(&input, None).unwrap())
+        .unwrap();
+    let remaining = matching::remaining(r, &input);
+    assert_eq!(remaining[0], book);
+}
+
+#[test]
 fn remainders_return_buckets() {
     let cake = [
         "milk_bucket",
