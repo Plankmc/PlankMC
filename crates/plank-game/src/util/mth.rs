@@ -48,9 +48,8 @@ fn index(scaled: f64) -> i32 {
 /// holds the raw libm values (only `at(32768)` differs: `1.2246469e-16`).
 fn at_26_4(index: i32) -> f32 {
     match index & 0xFFFF {
-        0 => 0.0,
+        0 | 32_768 => 0.0,
         16_384 => 1.0,
-        32_768 => 0.0,
         49_152 => -1.0,
         _ => at(index),
     }

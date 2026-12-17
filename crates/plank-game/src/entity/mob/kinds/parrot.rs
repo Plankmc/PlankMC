@@ -531,18 +531,6 @@ pub fn is_dancing(cx: &MobCtx<'_>) -> bool {
 /// The imitated sound of an entity type name (`MOB_SOUND_MAP`), `None` for a type outside it.
 #[allow(clippy::too_many_lines, reason = "one entry per imitated mob")]
 pub fn imitated_sound(type_name: &str) -> Option<&'static str> {
-    let in_26_4 = plank_data::game_data::current() == plank_data::GameVersion::V26_4;
-    match type_name {
-        // 26.3 maps the happy ghast to the empty sound; 26.4 dropped the entry.
-        "minecraft:happy_ghast" => {
-            return (!in_26_4).then_some("minecraft:intentionally_empty");
-        }
-        // 26.4 added frostbite.
-        "minecraft:frostbite" => {
-            return in_26_4.then_some("minecraft:entity.parrot.imitate.frostbite");
-        }
-        _ => {}
-    }
     const MAP: &[(&str, &str)] = &[
         ("minecraft:blaze", "minecraft:entity.parrot.imitate.blaze"),
         ("minecraft:bogged", "minecraft:entity.parrot.imitate.bogged"),
@@ -658,9 +646,17 @@ pub fn imitated_sound(type_name: &str) -> Option<&'static str> {
             "minecraft:entity.parrot.imitate.zombie_villager",
         ),
     ];
-    MAP.iter()
-        .find(|(name, _)| *name == type_name)
-        .map(|(_, sound)| *sound)
+    if let Some((_, sound)) = MAP.iter().find(|(name, _)| *name == type_name) {
+        return Some(*sound);
+    }
+    let in_26_4 = plank_data::game_data::current() == plank_data::GameVersion::V26_4;
+    match type_name {
+        // 26.3 maps the happy ghast to the empty sound; 26.4 dropped the entry.
+        "minecraft:happy_ghast" => (!in_26_4).then_some("minecraft:intentionally_empty"),
+        // 26.4 added frostbite.
+        "minecraft:frostbite" => in_26_4.then_some("minecraft:entity.parrot.imitate.frostbite"),
+        _ => None,
+    }
 }
 
 /// `PARROT_CAN_IMITATE_SOUND`: the mob has an imitated sound and, in 26.4, is not silent (26.3
