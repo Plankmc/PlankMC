@@ -313,7 +313,7 @@ fn fresh_pairing(entity_id: i32, uuid: Uuid, pos: Vec3) -> (Vec<(i32, Vec<u8>)>,
                 id.clone(),
                 hex("00"),
                 position(pos),
-                hex("000000000000000000"),
+                hex("00000000000000000000000000"),
             ]
             .concat(),
         ),
@@ -396,9 +396,31 @@ fn the_expected_layouts_reproduce_the_capture() {
     // Bravo in the capture: entity 0x10 at (8.5, -60, -8.5).
     let uuid = Uuid::parse_str("2c529f98-76bc-3d80-aef8-9634b44aee4b").unwrap();
     let (tick, attributes) = fresh_pairing(0x10, uuid, Vec3::new(8.5, -60.0, -8.5));
-    let bodies: Vec<Vec<u8>> = tick.into_iter().map(|(_, body)| body).collect();
     // 26.3's player entity type id, the old literal `9f01` on the wire.
     assert_eq!(entity_type_26_3("minecraft:player"), 159);
+    // The capture is a 26.3 session: the in-process (canonical) bodies go back through the
+    // adapter before they are compared with it.
+    let adapter = plank_protocol::version::VersionAdapter::new(plank_data::GameVersion::V26_3);
+    let bodies: Vec<Vec<u8>> = tick
+        .into_iter()
+        .map(|(id, body)| {
+            // Only the sync gained a field: the other bodies are byte-identical in both
+            // forms (a full adapter round trip is not byte-exact for every field).
+            if id != cb::ENTITY_POSITION_SYNC {
+                return body;
+            }
+            let mut full = Vec::new();
+            plank_protocol::types::VarInt(id).encode(&mut full).unwrap();
+            full.extend_from_slice(&body);
+            let sent = adapter
+                .clientbound(plank_protocol::State::Play, &full)
+                .unwrap();
+            plank_protocol::frame::split_packet_id(&sent)
+                .unwrap()
+                .1
+                .to_vec()
+        })
+        .collect();
     let capture = [
         "",
         "102c529f9876bc3d80aef89634b44aee4ba1014021000000000000c04e000000000000c0210000000000000000000000",
@@ -522,7 +544,7 @@ fn an_established_player_is_paired_with_its_attributes_and_a_stepped_sync() {
             hex("0101"),
             position(pos),
             vec![offset],
-            hex("000000000000000001")
+            hex("00000000000000000000000001")
         ]
         .concat()
     );
@@ -721,7 +743,7 @@ fn leaving_the_ground_forces_a_position_sync() {
                 hex("0101"),
                 position(Vec3::new(8.5, -59.5, -8.5)),
                 hex("02"),
-                hex("000000000000000000")
+                hex("00000000000000000000000000")
             ]
             .concat()
         )
@@ -791,6 +813,34 @@ fn rotation_is_relayed_and_the_head_follows_one_update_later() {
             (cb::ROTATE_HEAD, [id, hex("40")].concat()),
         ]
     );
+}
+
+/// The position sync carries the head yaw, so no rotate_head follows it.
+#[test]
+fn a_position_sync_carries_the_head_yaw() {
+    let (mut game, alpha, _bravo) = settled_pair();
+    // Turn the player: the head follows one update later.
+    game.send(
+        2,
+        Serverbound::MovePlayerRot(MovePlayerRot {
+            yaw: 90.0,
+            pitch: 0.0,
+            flags: move_flags::ON_GROUND,
+        }),
+    );
+    game.send(2, Serverbound::ClientTickEnd(ClientTickEnd));
+    game.ticks(2);
+    let mark = packets(&alpha).len();
+    // A large move forces a position sync.
+    game.walk(2, Vec3::new(8.5, -59.5, -8.5), false);
+    game.ticks(2);
+    let sync = about(&alpha, mark, game.entity_id(2))
+        .into_iter()
+        .find(|(id, _)| *id == cb::ENTITY_POSITION_SYNC)
+        .expect("a position sync")
+        .1;
+    let sync = plank_protocol::decode_exact::<EntityPositionSync>(&sync).unwrap();
+    assert_eq!(sync.head_yaw, 90.0);
 }
 
 // ---------------------------------------------------------------------------------------------

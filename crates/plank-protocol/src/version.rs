@@ -36,10 +36,10 @@ use crate::packets::play::recipe::{
 };
 use crate::packets::play::{
     AddEntity, AddTransientBlock, ArgumentParser, BlockEvent, BlockUpdate, CommandNodeKind,
-    Commands, EntityDataValue, Explode, LevelChunkWithLight, LevelEvent, LevelParticles, Login,
-    OpenScreen, ParticleOptions, PlayerAction, RemoveEntities, RemoveMobEffect, Respawn,
-    SectionBlockChange, SectionBlocksUpdate, SetEntityData, Sound, SoundEntity, SoundEventRef,
-    SpawnInfo, StopSound, Transfer, UpdateMobEffect,
+    Commands, EntityDataValue, EntityPositionSync, Explode, LevelChunkWithLight, LevelEvent,
+    LevelParticles, Login, OpenScreen, ParticleOptions, PlayerAction, RemoveEntities,
+    RemoveMobEffect, Respawn, SectionBlockChange, SectionBlocksUpdate, SetEntityData, Sound,
+    SoundEntity, SoundEventRef, SpawnInfo, StopSound, Transfer, UpdateMobEffect,
 };
 use crate::types::{
     DelimitedStack, EncodedItemCost, EncodedStack, EncodedStackTemplate, HashedStack, HolderSet,
@@ -605,6 +605,14 @@ impl VersionTranslate for AwardStats {
             });
         }
         self.stats = kept;
+        Ok(())
+    }
+}
+
+impl VersionTranslate for EntityPositionSync {
+    fn translate(&mut self, _ids: &IdTranslator) -> Result<(), TranslateError> {
+        // The head yaw is written by the packet's version context; the rest carries no
+        // registry id.
         Ok(())
     }
 }
@@ -1508,6 +1516,7 @@ fn translate_payload(
         "play", "clientbound", "minecraft:section_blocks_update" => SectionBlocksUpdate,
         "play", "clientbound", "minecraft:add_transient_block" => AddTransientBlock,
         "play", "clientbound", "minecraft:add_entity" => AddEntity,
+        "play", "clientbound", "minecraft:entity_position_sync" => EntityPositionSync,
         "play", "clientbound", "minecraft:remove_entities" => RemoveEntities,
         "play", "clientbound", "minecraft:sound" => Sound,
         "play", "clientbound", "minecraft:sound_entity" => SoundEntity,
