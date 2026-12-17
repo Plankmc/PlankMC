@@ -108,36 +108,49 @@ pub fn run_probe(
     for arg in args {
         docker.arg(*arg);
     }
-    // Never wait forever: a probe that does not finish is a red test naming its step.
+    // Never wait forever, and never block on an unread pipe: both streams go to files,
+    // which are read when the probe ends. The container has a name so a timeout can remove
+    // it (killing the docker client does not stop the container).
+    let name = format!("plank-probe-{}", std::process::id());
+    let log_dir = mounts
+        .iter()
+        .find(|(_, container, read_only)| !*read_only && *container == "/out")
+        .map(|(host, _, _)| host.to_path_buf())
+        .unwrap_or_else(std::env::temp_dir);
+    let stdout_path = log_dir.join("probe.stdout.log");
+    let stderr_path = log_dir.join("probe.stderr.log");
+    docker.args(["--name", &name, "--memory", "2g"]);
+    let stdout_file = std::fs::File::create(&stdout_path)?;
+    let stderr_file = std::fs::File::create(&stderr_path)?;
     let mut child = docker
-        .stdout(std::process::Stdio::piped())
-        .stderr(std::process::Stdio::piped())
+        .stdout(stdout_file)
+        .stderr(stderr_file)
         .spawn()
         .context("starting the probe container")?;
     let deadline = std::time::Instant::now() + PROBE_TIMEOUT;
     loop {
-        if let Some(_status) = child.try_wait()? {
+        if let Some(status) = child.try_wait()? {
+            ensure!(
+                status.success(),
+                "the probe failed ({status}):\n{}\n{}",
+                fs::read_to_string(&stdout_path).unwrap_or_default(),
+                fs::read_to_string(&stderr_path).unwrap_or_default()
+            );
             break;
         }
         if std::time::Instant::now() >= deadline {
             let _ = child.kill();
             let _ = child.wait();
+            let _ = Command::new("docker").args(["rm", "-f", &name]).status();
             bail!(
                 "the probe {source} did not finish within {PROBE_TIMEOUT:?}; it waited for the \
-                 JDK container to run it"
+                 JDK container {name} to run it (its log is in {})",
+                stdout_path.display()
             );
         }
         std::thread::sleep(std::time::Duration::from_millis(200));
     }
-    let output = child.wait_with_output()?;
-    ensure!(
-        output.status.success(),
-        "the probe failed ({}):\n{}\n{}",
-        output.status,
-        String::from_utf8_lossy(&output.stdout),
-        String::from_utf8_lossy(&output.stderr)
-    );
-    println!("{}", String::from_utf8_lossy(&output.stdout));
+    println!("{}", fs::read_to_string(&stdout_path).unwrap_or_default());
     Ok(())
 }
 

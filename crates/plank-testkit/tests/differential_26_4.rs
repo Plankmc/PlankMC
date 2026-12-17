@@ -902,6 +902,9 @@ struct AllowedDifferences {
     /// Whether the 5125 default component sounds are stripped before comparing (a source
     /// world has them absent, an upgraded one has them).
     strip_component_sounds: bool,
+    /// Whether blocks are decoded position by position. The full chunk record already holds
+    /// them, so this is only for a comparison that does not compare records.
+    decode_blocks: bool,
     /// Whether a pending block/fluid tick's delay is normalized to 0 before comparing: it
     /// counts down with the ticks of each run, while the tick's kind, position and priority
     /// are compared.
@@ -997,6 +1000,7 @@ const CONTENT_ALLOWED: AllowedDifferences = AllowedDifferences {
         "the upgrade stamps the player file's version",
     )],
     records: false,
+    decode_blocks: true,
     strip_component_sounds: true,
     ..AllowedDifferences::NONE
 };
@@ -1564,14 +1568,16 @@ fn decode_world(
                     if let Some(noise) = section_container(section, "noise_biomes", 1) {
                         chunk.noise_biomes.insert(y as i32, noise);
                     }
-                    for (index, state) in section_container(section, "block_states", 4)
-                        .unwrap_or_else(|| vec!["minecraft:air".to_owned(); 4096])
-                        .into_iter()
-                        .enumerate()
-                    {
-                        if state != "minecraft:air" {
-                            let index = i64::try_from(index).expect("index < 4096");
-                            chunk.blocks.insert((y << 12) | index, state);
+                    if allowed.decode_blocks {
+                        for (index, state) in section_container(section, "block_states", 4)
+                            .unwrap_or_else(|| vec!["minecraft:air".to_owned(); 4096])
+                            .into_iter()
+                            .enumerate()
+                        {
+                            if state != "minecraft:air" {
+                                let index = i64::try_from(index).expect("index < 4096");
+                                chunk.blocks.insert((y << 12) | index, state);
+                            }
                         }
                     }
                 }
@@ -1756,7 +1762,7 @@ fn compare_worlds(name: &str, before: &Path, after: &Path, allowed: &AllowedDiff
         );
         // D: a kind the source has must exist on both sides before it is compared; a kind
         // the source lacks must not appear in the result either.
-        for (label, old_count, new_count) in [
+        let mut kinds = vec![
             ("chunks", old.counts.chunks, new.counts.chunks),
             ("blocks", old.counts.blocks, new.counts.blocks),
             (
@@ -1767,7 +1773,11 @@ fn compare_worlds(name: &str, before: &Path, after: &Path, allowed: &AllowedDiff
             ("entities", old.counts.entities, new.counts.entities),
             ("items", old.counts.items, new.counts.items),
             ("saved data", old.counts.saved_data, new.counts.saved_data),
-        ] {
+        ];
+        if !allowed.decode_blocks {
+            kinds.retain(|(label, _, _)| *label != "blocks");
+        }
+        for (label, old_count, new_count) in kinds {
             if old_count == 0 {
                 assert_eq!(
                     new_count, 0,
@@ -3064,6 +3074,11 @@ fn compare_with_official(
                     canonical_record(&plank_nbt::Tag::Compound(other.clone()), allowed.chunk);
                 assert_eq!(expected, actual, "{path}: {pos:?}");
                 counts.chunks += 1;
+                counts.block_entities += root.list("block_entities").map_or(0, <[Tag]>::len);
+                counts.entities += root.list("Entities").map_or(0, <[Tag]>::len);
+                let mut items = 0;
+                count_items(&plank_nbt::Tag::Compound(root.clone()), &mut items);
+                counts.items += items;
             }
         } else if path.ends_with(".dat") {
             let read = |file: &Path| {
