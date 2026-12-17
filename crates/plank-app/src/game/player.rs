@@ -191,6 +191,9 @@ pub(crate) struct Player {
     advancement_messages: Vec<plank_types::TextComponent>,
     /// The last packets sent to this player, for a join-loop report (`game::join_guard`).
     recent_packets: super::join_guard::PacketRing,
+    /// Paper's `lastBookTick`: the tick of the last `edit_book` that passed the speed
+    /// check, starting at the tick the player joined in. Not saved.
+    book_tick: u64,
 }
 
 impl Player {
@@ -200,7 +203,13 @@ impl Player {
         clippy::too_many_lines,
         reason = "one field per line in the player's constructor"
     )]
-    pub fn new(request: JoinRequest, entity_id: i32, spawn: PlayerSpawn, now: Instant) -> Self {
+    pub fn new(
+        request: JoinRequest,
+        entity_id: i32,
+        spawn: PlayerSpawn,
+        now: Instant,
+        tick: u64,
+    ) -> Self {
         let pos = spawn.pos;
         let client_view_distance = request
             .client_info
@@ -328,6 +337,7 @@ impl Player {
             ),
             advancement_messages: Vec::new(),
             recent_packets: super::join_guard::PacketRing::default(),
+            book_tick: tick,
         };
         if player.sleeping.is_some() {
             // The pose the restored sleep has (`setSleepingPos` also sets the pose data).
@@ -339,6 +349,16 @@ impl Player {
     /// The last packets sent to this player, oldest first (`game::join_guard`).
     pub(super) fn recent_packets(&self) -> &super::join_guard::PacketRing {
         &self.recent_packets
+    }
+
+    /// Paper's `lastBookTick` (the last accepted `edit_book`, or the join tick).
+    pub(in crate::game) fn book_tick(&self) -> u64 {
+        self.book_tick
+    }
+
+    /// Sets Paper's `lastBookTick`.
+    pub(in crate::game) fn set_book_tick(&mut self, tick: u64) {
+        self.book_tick = tick;
     }
 
     /// When this session joined, in milliseconds since the Unix epoch (`Paper.LastLogin`).
@@ -1242,6 +1262,7 @@ impl Player {
             | S::RecipeBookChangeSettings(_)
             | S::RecipeBookSeenRecipe(_)
             | S::SignUpdate(_)
+            | S::EditBook(_)
             | S::UseItem(_)
             | S::UseItemOn(_) => {
                 trace!("{}: packet handled by the game loop", self.profile.name);

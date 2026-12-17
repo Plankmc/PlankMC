@@ -14,8 +14,10 @@
 //! firework while gliding go through `plank_game::interaction::shoot::use_item`, which reads
 //! the player's known movement, ground and gliding flags ([`ItemUse::shooter`]). A thrower's
 //! `use_cooldown` (ender pearl 20, wind charge 10) starts after the use's entity events and
-//! before the slot (X1 S2: `add_entity`, the throw sound, `cooldown`, the slot). Everything
-//! else passes.
+//! before the slot (X1 S2: `add_entity`, the throw sound, `cooldown`, the slot). A written
+//! book or a book and quill counts as "used" and succeeds with a client swing; a stack with
+//! written book content also receives `open_book`, and the content is not resolved (Paper's
+//! default).
 //!
 //! What the players see, in order (Paper's `useItem`):
 //!
@@ -46,10 +48,12 @@ use plank_game::interaction::use_on::{self, GiveItem, InteractionResult, ItemUse
 use plank_game::inventory::cooldowns;
 use plank_game::inventory::player::{CONTAINER_SIZE, PlayerInventory};
 use plank_game::menu::MenuOutput;
+use plank_game::stat::{StatKey, StatKind};
 use plank_items::ItemStack;
+use plank_items::components::ComponentType;
 use plank_ports::ConnectionId;
-use plank_protocol::packets::play::UseItem;
 use plank_protocol::packets::play::block::InteractionHand;
+use plank_protocol::packets::play::{OpenBook, UseItem};
 use plank_types::GameMode;
 
 use super::super::ServerState;
@@ -99,12 +103,7 @@ impl ServerState {
             return;
         }
         // `EmptyMapItem.use`: an empty map becomes a filled map of this level.
-        if placer.mode != GameMode::Spectator
-            && before.item().name() == "minecraft:map"
-            && self.use_empty_map(connection, hand)
-        {
-            self.sync_inventory_after_use(connection, &placer, hand, &before);
-            self.swing(connection, hand, SwingSource::Server);
+        if self.try_use_empty_map_in_air(connection, hand, &placer, &before) {
             return;
         }
         // ADR 0022: `player.interact` (`RIGHT_CLICK_AIR`). A cancel skips the use and sends
@@ -115,10 +114,20 @@ impl ServerState {
         }
         let mut stack = before.clone();
         if placer.mode != GameMode::Spectator {
-            // An item cooling down passes silently (M10 D29, S15); a consumable starts its use
-            // (D30): nothing goes out now, the living flags follow with the tracker pass.
-            if self.on_cooldown(connection, &before)
-                || self.start_consuming(connection, hand, &before)
+            // An item cooling down passes silently (M10 D29, S15).
+            if self.on_cooldown(connection, &before) {
+                return;
+            }
+            // A written book or a book and quill counts as "used" and succeeds with a client
+            // swing. A stack with written book content also opens the book screen; the item is
+            // never changed and the content is not resolved (Paper's default).
+            if self.try_use_book(connection, hand, &before) {
+                return;
+            }
+            // A consumable starts its use (D30): nothing goes out now, the living flags follow
+            // with the tracker pass. Books are handled above, so a consumable component on a
+            // book does nothing.
+            if self.start_consuming(connection, hand, &before)
                 || self.start_using(connection, hand, &before)
             {
                 return;
@@ -137,11 +146,12 @@ impl ServerState {
                 return;
             }
         }
-        let range = if placer.mode == GameMode::Creative {
-            DEFAULT_BLOCK_INTERACTION_RANGE + CREATIVE_RANGE_BONUS
-        } else {
-            DEFAULT_BLOCK_INTERACTION_RANGE
-        };
+        let range = DEFAULT_BLOCK_INTERACTION_RANGE
+            + if placer.mode == GameMode::Creative {
+                CREATIVE_RANGE_BONUS
+            } else {
+                0.0
+            };
         let mut item_use = ItemUse {
             protection: self.spawn_protection_of(connection),
             shooter: self.shooter_motion(connection),
@@ -178,6 +188,49 @@ impl ServerState {
         }
         // `success.shouldSwing()`: a predicted swing goes to the trackers only.
         self.swing(connection, hand, outcome.result.swing());
+    }
+
+    fn try_use_empty_map_in_air(
+        &mut self,
+        connection: ConnectionId,
+        hand: Hand,
+        placer: &Placer,
+        before: &ItemStack,
+    ) -> bool {
+        if placer.mode == GameMode::Spectator
+            || before.item().name() != "minecraft:map"
+            || !self.use_empty_map(connection, hand)
+        {
+            return false;
+        }
+        self.sync_inventory_after_use(connection, placer, hand, before);
+        self.swing(connection, hand, SwingSource::Server);
+        true
+    }
+
+    /// Books used in the air: award the "used" statistic and, when the stack carries
+    /// written book content, open the book screen. The content is not resolved (Paper's default).
+    fn try_use_book(&mut self, connection: ConnectionId, hand: Hand, stack: &ItemStack) -> bool {
+        let name = stack.item().name();
+        if name != "minecraft:written_book" && name != "minecraft:writable_book" {
+            return false;
+        }
+        if let Some(player) = self.players.get_mut(&connection) {
+            player
+                .stats_mut()
+                .award(StatKey::new(StatKind::Used, name), 1);
+        }
+        if stack.has(ComponentType::WRITTEN_BOOK_CONTENT)
+            && let Some(player) = self.players.get_mut(&connection)
+        {
+            let hand_packet = match hand {
+                Hand::Main => InteractionHand::MainHand,
+                Hand::Off => InteractionHand::OffHand,
+            };
+            player.send(&OpenBook { hand: hand_packet });
+        }
+        self.swing(connection, hand, SwingSource::Client);
+        true
     }
 
     /// M11b: `SpawnEggItem.use`: the ray over `range` stops at fluid sources; a miss passes;
