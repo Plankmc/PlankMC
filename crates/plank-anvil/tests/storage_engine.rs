@@ -27,6 +27,7 @@ use plank_anvil::{
     inspect, nbt_file, open_world,
 };
 use plank_data::dimension::{DimensionType, dimension_type};
+use plank_data::registry::static_registry;
 use plank_nbt::{Compound, Tag};
 use plank_ports::{
     ChunkKey, ChunkLoadResult, ChunkSave, EntitySave, FlatSettings, IoCompletion, IoCompletionSink,
@@ -800,11 +801,14 @@ fn unencodable_saves_are_reported_and_not_retried() {
     let engine = Engine::new(1);
     let a = key(0, 0);
     let mut unencodable = chunk(a, 1);
-    // NBT strings hold at most 65535 bytes.
-    let nbt = Compound::new().with("CustomName", "x".repeat(70_000));
+    // A block entity type the registry does not know has no name to store.
+    let unknown = BlockEntity {
+        kind: u32::MAX,
+        nbt: Compound::new(),
+    };
     unencodable
         .block_entities_mut()
-        .insert(LocalPos { y: 0, z: 0, x: 0 }, BlockEntity { kind: 0, nbt });
+        .insert(LocalPos { y: 0, z: 0, x: 0 }, unknown);
     engine.storage.save_chunk(
         a,
         ChunkSave {
@@ -818,6 +822,117 @@ fn unencodable_saves_are_reported_and_not_retried() {
     let report = engine.storage.shutdown();
     assert_eq!(report.failures, 0, "not retried");
     assert_eq!(report.chunks_written, 0);
+}
+
+/// The lines this process logs, on every thread.
+fn process_log() -> Arc<Mutex<Vec<u8>>> {
+    #[derive(Clone)]
+    struct Lines(Arc<Mutex<Vec<u8>>>);
+    impl std::io::Write for Lines {
+        fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+            self.0.lock().unwrap().extend_from_slice(bytes);
+            Ok(bytes.len())
+        }
+
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+    let lines = Lines(Arc::default());
+    let writer = lines.clone();
+    let subscriber = tracing_subscriber::fmt()
+        .with_ansi(false)
+        .with_writer(move || writer.clone())
+        .finish();
+    tracing::subscriber::set_global_default(subscriber).unwrap();
+    lines.0
+}
+
+/// A chunk that stays too large is reported at its first failure only.
+#[test]
+fn a_chunk_that_stays_too_large_is_logged_once() {
+    let log = process_log();
+    let engine = Engine::new(1);
+    let a = key(77, 78);
+    engine
+        .hook
+        .always(FaultPoint::ChunkSave(a), FaultAction::TooLarge);
+    for marker in 1..=3 {
+        engine
+            .storage
+            .save_chunk(a, save(a, marker, SaveIntent::Update));
+        assert_eq!(engine.sink.save_failed(a).kind, StorageErrorKind::TooLarge);
+    }
+    let text = String::from_utf8(log.lock().unwrap().clone()).unwrap();
+    let lines = text
+        .lines()
+        .filter(|line| line.contains("Chunk [77, 78] cannot be saved"))
+        .count();
+    assert_eq!(lines, 1, "{text}");
+}
+
+/// One byte more than a stored string can hold, in 3-byte characters.
+fn too_long_text() -> String {
+    format!("{}x", "\u{20AC}".repeat(21_845))
+}
+
+/// A command longer than a stored string can hold is written empty; the chunk around it, with a
+/// newer block and another block entity, is saved.
+#[test]
+fn a_chunk_with_a_too_long_command_is_saved_without_the_command() {
+    let engine = Engine::new(1);
+    let a = key(5, 5);
+    engine.storage.save_chunk(a, save(a, 1, SaveIntent::Update));
+    engine.flush(1);
+
+    let mut edited = chunk(a, 2);
+    let y = edited.min_y();
+    for (x, id, block, nbt) in [
+        (
+            1u8,
+            "minecraft:command_block",
+            "minecraft:command_block",
+            Compound::new()
+                .with("Command", too_long_text())
+                .with("SuccessCount", 3i32),
+        ),
+        (
+            2,
+            "minecraft:chest",
+            "minecraft:chest",
+            Compound::new().with("CustomName", "loot"),
+        ),
+    ] {
+        let state = plank_data::blocks::default_state(block).unwrap();
+        edited.set_block(usize::from(x), y, 0, state);
+        let kind = static_registry("minecraft:block_entity_type")
+            .and_then(|types| types.id_of(id))
+            .unwrap();
+        edited
+            .block_entities_mut()
+            .insert(LocalPos { y, z: 0, x }, BlockEntity { kind, nbt });
+    }
+    engine.storage.save_chunk(
+        a,
+        ChunkSave {
+            chunk: Box::new(edited),
+            game_time: 8,
+            intent: SaveIntent::Update,
+        },
+    );
+    engine.flush(2);
+    engine.assert_no_failures();
+
+    let result = engine.load(a);
+    assert_eq!(marker(&result), 2, "the newer block is stored");
+    let ChunkLoadResult::Loaded(stored) = result else {
+        panic!("the chunk loads");
+    };
+    let entity = |x: u8| &stored.block_entities().live()[&LocalPos { y, z: 0, x }].nbt;
+    assert_eq!(entity(1).string("Command"), Some(""));
+    assert_eq!(entity(1).int("SuccessCount"), Some(3));
+    assert_eq!(entity(2).string("CustomName"), Some("loot"));
+    assert_eq!(engine.storage.shutdown().failures, 0);
 }
 
 #[test]
@@ -1313,10 +1428,10 @@ fn built() -> u16 {
     plank_data::blocks::default_state("minecraft:diamond_block").unwrap()
 }
 
-/// A chunk as the upgrade of a 1.17 world leaves it: the blocks a player built (a diamond
-/// block and a chest holding three diamonds), an unfinished `status` and `record` under
-/// `below_zero_retrogen`.
-fn upgraded_chunk(key: ChunkKey, status: &str, record: Tag) -> Compound {
+/// A chunk as the upgrade of an old world leaves it: the blocks a player built (a diamond
+/// block and a chest holding three diamonds), an unfinished `status` and `record` under the
+/// key `name`.
+fn upgraded_chunk(key: ChunkKey, status: &str, name: &str, record: Tag) -> Compound {
     let mut content = chunk(key, built());
     let y = content.min_y();
     let chest = plank_data::blocks::default_state("minecraft:chest").unwrap();
@@ -1342,7 +1457,7 @@ fn upgraded_chunk(key: ChunkKey, status: &str, record: Tag) -> Compound {
         )]),
     );
     root.insert("Status", status);
-    root.insert("below_zero_retrogen", record);
+    root.insert(name, record);
     root
 }
 
@@ -1392,20 +1507,146 @@ fn retrogen_record() -> Tag {
 /// whatever the game asks it to save.
 #[test]
 fn a_chunk_waiting_for_its_below_zero_retrogen_is_never_written() {
-    let cases = [
-        (key(2, 2), "minecraft:empty", retrogen_record()),
-        (key(3, 2), "minecraft:features", retrogen_record()),
-        // A record that is there but unreadable protects the chunk too.
-        (key(4, 2), "minecraft:empty", Tag::Compound(Compound::new())),
-        (key(5, 2), "minecraft:empty", Tag::Int(7)),
-    ];
+    stays_untouched(
+        "below_zero_retrogen",
+        &[
+            (key(2, 2), "minecraft:empty", retrogen_record()),
+            (key(3, 2), "minecraft:features", retrogen_record()),
+            // A record that is there but unreadable protects the chunk too.
+            (key(4, 2), "minecraft:empty", Tag::Compound(Compound::new())),
+            (key(5, 2), "minecraft:empty", Tag::Int(7)),
+        ],
+    );
+}
+
+/// A chunk from before 1.13 whose light was not finished comes out of the upgrade as an
+/// unfinished chunk over the blocks players built. In the nether and the end it has no
+/// retrogen, only its `UpgradeData`, which no newly generated chunk has.
+#[test]
+fn an_unfinished_chunk_with_upgrade_data_is_never_written() {
+    let record = || {
+        Tag::Compound(
+            Compound::new()
+                .with("Sides", 0i8)
+                .with("Indices", Compound::new()),
+        )
+    };
+    stays_untouched(
+        "UpgradeData",
+        &[
+            (key(2, 2), "minecraft:terrain", record()),
+            (key(3, 2), "minecraft:features", record()),
+            (key(4, 2), "minecraft:initialize_light", record()),
+            (key(5, 2), "minecraft:terrain", Tag::Int(7)),
+            (
+                key(6, 2),
+                "minecraft:features",
+                Tag::Compound(Compound::new()),
+            ),
+        ],
+    );
+}
+
+/// A corrupt chunk keeps its POI record: the points of the terrain shown in its place must not
+/// replace those of the chunk, which may be readable again later.
+#[test]
+fn the_poi_record_of_a_corrupt_chunk_is_never_written() {
+    let a = key(2, 2);
+    let engine = Engine::with(1, |region| {
+        let poi = region.parent().unwrap().join("poi");
+        fs::create_dir_all(region).unwrap();
+        fs::create_dir_all(&poi).unwrap();
+        plant(
+            region,
+            a.pos,
+            &stored_root(a.pos, 5023, "minecraft:no_such_status"),
+        );
+        plant(&poi, a.pos, &upgraded_poi(a));
+    });
+    let poi = engine.region_dir().parent().unwrap().join("poi");
+    let before = snapshot(&poi);
+    assert!(matches!(engine.load(a), ChunkLoadResult::Corrupt { .. }));
+    change_poi(&engine, a);
+    engine.flush(1);
+    engine.storage.shutdown();
+    assert!(snapshot(&poi) == before, "the POI file is unchanged");
+}
+
+/// The entities of a chunk were saved while it was in use. If it cannot be read when it loads
+/// again, the save that still waits is written all the same.
+#[test]
+fn an_entity_save_made_before_its_chunk_became_unreadable_is_written() {
+    let a = key(2, 2);
+    let engine = Engine::new(1);
+    engine.storage.save_chunk(a, save(a, 1, SaveIntent::Update));
+    engine.flush(1);
+
+    engine
+        .hook
+        .once(FaultPoint::ChunkLoad(a), FaultAction::IoError);
+    engine.park();
+    let Some(Tag::List(stands)) = upgraded_entities(a).remove("Entities") else {
+        panic!("the record has entities");
+    };
+    let entities = stands
+        .into_iter()
+        .filter_map(|stand| match stand {
+            Tag::Compound(stand) => Some(stand),
+            _ => None,
+        })
+        .collect();
+    engine.storage.load_chunk(a);
+    engine.storage.save_entities(
+        a,
+        EntitySave {
+            entities,
+            raw: None,
+        },
+    );
+    engine.unpark();
+    assert!(matches!(
+        engine.sink.loaded(a),
+        ChunkLoadResult::Corrupt { .. }
+    ));
+    engine.flush(2);
+    engine.assert_no_failures();
+    engine.storage.shutdown();
+    let folder = engine.region_dir().parent().unwrap().join("entities");
+    let stored = inspect::read_chunk_nbt(&folder, a.pos).unwrap().unwrap();
+    assert_eq!(stored.list("Entities").map(<[Tag]>::len), Some(1));
+}
+
+/// Asks storage to invalidate and to replace the POI section of [`upgraded_poi`].
+fn change_poi(engine: &Engine, key: ChunkKey) {
+    engine.storage.invalidate_poi(
+        key,
+        PoiInvalidation {
+            changed: vec![BlockPos::new(key.pos.x * 16 + 2, -64, key.pos.z * 16)],
+        },
+    );
+    engine.storage.save_poi(
+        key,
+        PoiSave {
+            sections: vec![PoiSectionSave {
+                y: -4,
+                valid: true,
+                records: Vec::new(),
+            }],
+        },
+    );
+}
+
+/// Plants each case (its status and its record under the root key `name`) with a POI and an
+/// entity record, has the game's answer to the load and every other save stored, and checks
+/// that the three files are unchanged.
+fn stays_untouched(name: &str, cases: &[(ChunkKey, &str, Tag)]) {
     let engine = Engine::with(1, |region| {
         let world = region.parent().unwrap();
         for folder in ["region", "poi", "entities"] {
             fs::create_dir_all(world.join(folder)).unwrap();
         }
-        for (key, status, record) in &cases {
-            let root = upgraded_chunk(*key, status, record.clone());
+        for (key, status, record) in cases {
+            let root = upgraded_chunk(*key, status, name, record.clone());
             plant(region, key.pos, &root);
             plant(&world.join("poi"), key.pos, &upgraded_poi(*key));
             plant(&world.join("entities"), key.pos, &upgraded_entities(*key));
@@ -1415,7 +1656,7 @@ fn a_chunk_waiting_for_its_below_zero_retrogen_is_never_written() {
     let stored = || ["region", "poi", "entities"].map(|folder| snapshot(&world.join(folder)));
     let before = stored();
 
-    for (key, ..) in &cases {
+    for (key, ..) in cases {
         // What the game does with the answer: an unfinished chunk is generated anew and
         // replaces the record.
         let intent = match engine.load(*key) {
@@ -1424,22 +1665,7 @@ fn a_chunk_waiting_for_its_below_zero_retrogen_is_never_written() {
         };
         engine.storage.save_chunk(*key, save(*key, 1, intent));
         engine.storage.save_entities(*key, EntitySave::clear());
-        engine.storage.invalidate_poi(
-            *key,
-            PoiInvalidation {
-                changed: vec![BlockPos::new(key.pos.x * 16 + 2, -64, key.pos.z * 16)],
-            },
-        );
-        engine.storage.save_poi(
-            *key,
-            PoiSave {
-                sections: vec![PoiSectionSave {
-                    y: -4,
-                    valid: true,
-                    records: Vec::new(),
-                }],
-            },
-        );
+        change_poi(&engine, *key);
     }
     engine.flush(1);
     let report = engine.storage.shutdown();

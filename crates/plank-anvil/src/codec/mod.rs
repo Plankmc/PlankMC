@@ -8,7 +8,7 @@
 //! 1. the `DataVersion` gate (R10): anything outside 5016-5023 is `Refused` and nothing else is
 //!    parsed, so the slot is never overwritten;
 //! 2. the `Status` (R11): FULL chunks are decoded, the nine proto statuses give `NotFull` with
-//!    what a replacement must adopt (R19) or, with a pending below-zero retrogen,
+//!    what a replacement must adopt (R19) or, with an upgrade still to finish,
 //!    `PendingUpgrade`, anything else is `Corrupt`;
 //! 3. the position (R12): a chunk stored in the wrong slot is relocated, as vanilla does;
 //! 4. sections, containers and counts (R13-R15), heightmaps (R16), block entities (R17,
@@ -85,6 +85,9 @@ const PROTO_KEEP_KEYS: [&str; 2] = ["structures", "ChunkBukkitValues"];
 /// `BelowZeroRetrogen`).
 const BELOW_ZERO_RETROGEN: &str = "below_zero_retrogen";
 
+/// The root key of what is left to do for a chunk from before 1.13 (vanilla's `UpgradeData`).
+const UPGRADE_DATA: &str = "UpgradeData";
+
 /// Whether light computed by Plank is written as nibble arrays (concern C4, D6).
 ///
 /// The arrays are never marked as trusted (no `isLightOn`, no `starlight.*` keys), so Paper and
@@ -108,8 +111,9 @@ pub struct CodecContext<'a> {
 ///   unreadable (R14). Vanilla would regenerate over such a chunk; Plank never overwrites it.
 /// * `NotFull` for a proto chunk, with its status, inhabited time and the `structures` and
 ///   `ChunkBukkitValues` keys a replacement adopts (R19).
-/// * `PendingUpgrade` for a proto chunk with a `below_zero_retrogen`, readable or not: the
-///   upgrade of a 1.17 world left it there over real blocks (R11).
+/// * `PendingUpgrade` for a proto chunk with a `below_zero_retrogen`, or with terrain and an
+///   `UpgradeData`, readable or not: the upgrade of an old world left it there over real
+///   blocks (R11).
 /// * `Loaded` for a FULL chunk. The chunk is saved (`is_unsaved()` is `false`): it matches its
 ///   stored copy, even after the fixes decoding applies (relocation, primed heightmaps), because
 ///   those are recomputed identically on every load. Untrusted light comes back unlit (M8 D34).
@@ -132,8 +136,8 @@ pub fn decode_chunk(mut root: Compound, slot: ChunkPos, ctx: &CodecContext<'_>) 
 /// R33, R36).
 ///
 /// Fails only when the chunk holds ids the static data does not know (a block state, biome or
-/// block-entity type), which a chunk built from decoded or generated data never does. NBT size
-/// limits (strings over 65535 bytes) are checked when the compound is turned into bytes.
+/// block-entity type), which a chunk built from decoded or generated data never does. A string
+/// over 65535 bytes is written empty when the compound is turned into bytes.
 ///
 /// Carried tags and block-entity compounds are cloned into the result. They came from disk and
 /// may nest up to 512 levels, and a deep clone recurses, so this runs on the storage workers'

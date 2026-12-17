@@ -36,8 +36,14 @@ data it did not parse.
 
 1. **The application** marks such chunks `Volatile`. A `Volatile` chunk is served (generated in
    memory for a flat world, empty otherwise) and never handed to `save_chunk`. Reasons:
-   `Refused` (including a chunk with a pending below-zero retrogen, below), `Corrupt` (including unreadable), `NotReproducible` (no generator can rebuild the
-   world's terrain), `SaveRefused`, `SaveFailed`.
+   `Refused` (including a chunk whose upgrade is not finished, below), `Corrupt` (including unreadable), `NotReproducible` (no generator can rebuild the
+   world's terrain), `SaveRefused`, `SaveTooLarge`, `SaveFailed`.
+
+   The last three are not terrain shown in place of a stored chunk: they are the stored chunk with
+   newer edits whose own save failed. Its entities are still saved, in their own record, so one
+   that walks out is not stored twice and one that walks in is not lost. The price: after a
+   restart the older blocks are back around them. A chunk that was too large is tried once more
+   when it unloads or the server stops, if it changed since; a refused one never is.
 2. **The adapter** keeps its own refusal sets per worker (`refused`, `not_full`,
    `replace_granted`) and honours `SaveIntent`, so even an application bug cannot overwrite a
    refused, corrupt or proto slot:
@@ -45,6 +51,14 @@ data it did not parse.
    - `CreateIfAbsent`: pregeneration; written only into an empty, unprotected slot.
    - `ReplaceProto`: a flat chunk replacing a non-FULL (proto) slot, carrying the proto's
      structure data (below).
+
+   The POI record of a refused, corrupt or pending chunk is never written either: the terrain
+   shown in its place has other points of interest. The application sends no POI save or
+   invalidation for a `Volatile` chunk, and the adapter drops one that comes anyway.
+
+   The entities of such a chunk are not loaded, even when their own record is readable: in the
+   terrain shown instead they could walk into the next chunk and be stored twice. The record
+   keeps its bytes. An entity save that was made while the chunk was still in use is written.
 
    Intents merge upward when saves coalesce, so a later `Update` of a chunk that replaced a proto
    is still allowed.
@@ -118,7 +132,14 @@ still read when the compression trailer after it is damaged (vanilla never reads
   codec returns `PendingUpgrade`: the chunk, its POI record and its entity record are never
   written, none of the three is used, generated terrain is served from memory, and one error line
   names the chunk. Loading the chunk once with vanilla or Paper 26.3 finishes the upgrade. A
-  `light` or `spawn` chunk with the key already has its terrain and loads as a full chunk.
+  `light` or `spawn` chunk with the key already has its terrain and loads as a full chunk; a
+  `light` one takes no creature pass when vanilla would skip it (the key is readable and its
+  target status comes after `light`).
+- The same holds for a proto at `terrain`, `features` or `initialize_light` with an `UpgradeData`
+  key, readable or not. The upgrade of a chunk from before 1.13 whose light was not finished
+  gives it such a status over the blocks players built (the old `carvers` is `terrain` today). In
+  the overworld it also gets the retrogen key; in the nether and the end `UpgradeData` is the
+  only sign, and no chunk generated since 1.13 has it.
 - Player files and `level.dat` are merged: Plank rewrites only the keys it owns and preserves
   everything else; a player's vehicle position follows the player.
 

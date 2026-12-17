@@ -493,11 +493,14 @@ mod tests {
     }
 
     #[test]
-    fn encoding_failures_are_reported() {
-        let long = Compound::new().with("name", "x".repeat(70_000));
+    fn a_too_long_string_is_stored_empty() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("level.dat");
+        let long = document().with("long", "x".repeat(70_000));
+        fs::write(&path, encode_gzip_nbt(&long).unwrap()).unwrap();
         assert_eq!(
-            encode_gzip_nbt(&long),
-            Err(EncodeError::Nbt(NbtError::StringTooLong(70_000)))
+            read_gzip_nbt(&path).unwrap(),
+            Some(document().with("long", ""))
         );
     }
 

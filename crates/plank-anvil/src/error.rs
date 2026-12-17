@@ -231,7 +231,7 @@ impl NbtFileError {
 /// Why data could not be encoded for storage.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum EncodeError {
-    /// The NBT encoder refused the document (for example a string over 65535 bytes).
+    /// The NBT encoder refused the document (for example a list too long for its length field).
     #[error("NBT encoding failed: {0}")]
     Nbt(#[from] NbtError),
     /// The data cannot be represented in the stored format.

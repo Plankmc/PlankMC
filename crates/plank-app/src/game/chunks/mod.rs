@@ -480,7 +480,7 @@ impl ChunkManager {
                 SaveIntent::ReplaceProto,
                 Some(carry),
             ),
-            ChunkLoadResult::PendingUpgrade | ChunkLoadResult::Refused { .. } => generating(
+            ChunkLoadResult::PendingUpgrade(_) | ChunkLoadResult::Refused { .. } => generating(
                 Persistence::Volatile(VolatileReason::Refused),
                 SaveIntent::Update,
                 None,
@@ -569,8 +569,14 @@ impl ChunkManager {
     /// * `Io`: storage keeps the save and serves it to later loads (G1); the held copy is
     ///   marked dirty again so a later autosave or unload writes it once more.
     /// * `Refused`: the slot must never be written; the chunk becomes `Volatile`.
-    /// * `Encode`, `TooLarge`: retrying the same content cannot succeed; never saved again.
+    /// * `TooLarge`: the chunk becomes `Volatile`; if it changes, it is tried once more when it
+    ///   unloads or the server stops.
+    /// * `Encode`: retrying cannot succeed; never saved again.
     /// * `Shutdown`: nothing to do.
+    ///
+    /// The entities in a chunk whose save failed are still saved
+    /// ([`ChunkHolder::saves_entities`]). A chunk that is `Volatile` already keeps its reason:
+    /// the failure is of a save made before it was loaded again.
     pub fn on_save_failed(&mut self, pos: ChunkPos, error: &StorageError) {
         let Some(HolderState::Ready {
             chunk, persistence, ..
@@ -578,16 +584,18 @@ impl ChunkManager {
         else {
             return;
         };
+        if *persistence != Persistence::Persistent {
+            return;
+        }
         match error.kind {
-            StorageErrorKind::Io => {
-                if *persistence == Persistence::Persistent {
-                    chunk.mark_unsaved();
-                }
-            }
+            StorageErrorKind::Io => chunk.mark_unsaved(),
             StorageErrorKind::Refused => {
                 *persistence = Persistence::Volatile(VolatileReason::SaveRefused);
             }
-            StorageErrorKind::Encode | StorageErrorKind::TooLarge => {
+            StorageErrorKind::TooLarge => {
+                *persistence = Persistence::Volatile(VolatileReason::SaveTooLarge);
+            }
+            StorageErrorKind::Encode => {
                 *persistence = Persistence::Volatile(VolatileReason::SaveFailed);
             }
             StorageErrorKind::Shutdown => {}
@@ -774,7 +782,9 @@ impl ChunkManager {
             // M11e BR: every chunk's dirty POI sections are flushed too (the chunk itself
             // may be clean while a bed ticket changed).
             let key = self.key(pos);
-            self.poi.save_poi(ctx.storage, key);
+            if self.is_persistent(pos) {
+                self.poi.save_poi(ctx.storage, key);
+            }
             if let Some(slot) = self.holders.get_mut(&pos).and_then(|h| h.entities.as_mut()) {
                 slot.writable = false;
             }
@@ -841,6 +851,14 @@ impl ChunkManager {
         issued
     }
 
+    /// Whether the chunk at `pos` is `Ready` and saved: what storage has for it (its points of
+    /// interest too) belongs to the chunk that is shown.
+    pub(in crate::game) fn is_persistent(&self, pos: ChunkPos) -> bool {
+        self.holders
+            .get(&pos)
+            .is_some_and(ChunkHolder::is_persistent)
+    }
+
     /// Whether the holder at `pos` is `Ready`.
     pub(in crate::game) fn is_ready(&self, pos: ChunkPos) -> bool {
         self.holders.get(&pos).is_some_and(ChunkHolder::is_ready)
@@ -905,7 +923,7 @@ impl ChunkManager {
 }
 
 /// Hands a holder's entities to storage if they may have changed: the holder is `Ready` and
-/// persistent, its slot writable, and it has simulated entities (items or store records) now
+/// [saves its entities](ChunkHolder::saves_entities), its slot writable, and it has simulated entities (items or store records) now
 /// or had some at the last save. An empty list is saved once (it clears the slot), then never
 /// again until something is stored. Returns whether a save was handed to storage.
 pub(super) fn save_holder_entities(
@@ -926,17 +944,11 @@ fn save_holder_entities_with(
     encode: impl FnOnce(ChunkPos) -> Vec<plank_nbt::Compound>,
 ) -> bool {
     let storage = ctx.storage;
-    let persistent = matches!(
-        holder.state,
-        HolderState::Ready {
-            persistence: Persistence::Persistent,
-            ..
-        }
-    );
+    let saves_entities = holder.saves_entities();
     let Some(slot) = holder.entities.as_mut() else {
         return false;
     };
-    if !persistent || !slot.writable {
+    if !saves_entities || !slot.writable {
         return false;
     }
     let simulated = encode(key.pos);
@@ -967,14 +979,16 @@ fn save_holder_entities_with(
     true
 }
 
-/// Whether a holder state is a dirty, persistent chunk that must be saved at game time
-/// `game_time` (its content changed or its tick lists are dirty: `Chunk::is_unsaved_at`).
+/// Whether a chunk that leaves the game at `game_time` must be saved: it is dirty (its content
+/// changed or its tick lists are dirty: `Chunk::is_unsaved_at`) and persistent, or was too large
+/// when it was last saved.
 fn needs_save(state: &HolderState, game_time: i64) -> bool {
     matches!(
         state,
         HolderState::Ready {
             chunk,
-            persistence: Persistence::Persistent,
+            persistence: Persistence::Persistent
+                | Persistence::Volatile(VolatileReason::SaveTooLarge),
             ..
         } if chunk.is_unsaved_at(game_time)
     )
