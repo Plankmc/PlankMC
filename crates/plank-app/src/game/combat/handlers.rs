@@ -560,6 +560,13 @@ impl ServerState {
         if !is_item_enabled(stack.item()) {
             return;
         }
+        // 26.4 `Player.interactOn`: an item on cooldown refuses the interaction (26.3 has no
+        // check here; `use_item` has one in both).
+        if plank_data::game_data::current() == plank_data::GameVersion::V26_4
+            && self.on_cooldown(connection, &stack)
+        {
+            return;
+        }
         if target.kind == TargetKind::Mob && !player.is_spectator() {
             self.interact_mob(connection, target.entity.id(), hand, &stack, sneaking);
             return;
