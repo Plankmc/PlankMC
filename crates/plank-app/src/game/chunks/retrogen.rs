@@ -51,19 +51,18 @@ pub(crate) fn stored_noise_biomes(chunk: &Chunk) -> Vec<Vec<u32>> {
 /// codec and is not loaded.
 pub(crate) fn stored(chunk: &Chunk) -> Option<Stored> {
     let root = chunk.carried().root();
-    if root.get("retrogen").is_none() {
-        return None;
-    }
+    root.get("retrogen")?;
     let status = root.string("status");
     let noise = stored_noise_biomes(chunk);
     match status {
         Some("minecraft:noise_biomes") => Some(Stored::Owed(noise)),
         // The kept form: the step ran (block biomes filled) but the noise still answers the
         // neighbours. `features` is the form Plank writes; `biomes` is the older form.
-        Some("minecraft:features" | "minecraft:biomes") if chunk.has_block_biomes() => {
-            Some(Stored::Stepped(noise))
-        }
-        Some("minecraft:features" | "minecraft:biomes") => Some(Stored::Owed(noise)),
+        Some("minecraft:features" | "minecraft:biomes") => Some(if chunk.has_block_biomes() {
+            Stored::Stepped(noise)
+        } else {
+            Stored::Owed(noise)
+        }),
         _ => None,
     }
 }

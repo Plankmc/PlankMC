@@ -1993,6 +1993,10 @@ fn wait_entered(entered: &flume::Receiver<()>) {
 /// R1: a late retrogen result from before an unload and reload must not count for the
 /// reloaded chunk: the player's edit is still there and is saved.
 #[test]
+#[allow(
+    clippy::too_many_lines,
+    reason = "one interleaving of an unload and a late retrogen result"
+)]
 fn a_late_retrogen_result_does_not_replace_a_reloaded_chunk() {
     plank_data::game_data::install(plank_data::GameVersion::V26_4);
     let (entered_tx, entered_rx) = flume::bounded(1);
@@ -2113,6 +2117,10 @@ fn a_late_retrogen_result_does_not_replace_a_reloaded_chunk() {
 /// R2: a neighbour that unloads while the other chunk's step is on a worker still owes its
 /// step on disk: the finished chunk keeps its noise and the later load reads it.
 #[test]
+#[allow(
+    clippy::too_many_lines,
+    reason = "one interleaving of a neighbour unload during the biomes step"
+)]
 fn a_retrogen_neighbour_that_unloads_during_the_step_still_answers_its_noise() {
     plank_data::game_data::install(plank_data::GameVersion::V26_4);
     let (entered_tx, entered_rx) = flume::bounded(1);

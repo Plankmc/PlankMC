@@ -99,6 +99,9 @@ enum RetrogenOutcome {
     Submitted(Box<RetrogenPending>, generation::CancelFlag),
 }
 
+/// The stored noise cells of every section, bottom first.
+type NoiseBiomes = std::sync::Arc<Vec<Vec<u32>>>;
+
 /// A position's stored noise biomes and whether its biomes step ran.
 #[derive(Debug, Clone)]
 struct RetrogenNoise {
@@ -512,42 +515,39 @@ impl ChunkManager {
         }
         // M12 Q2: a probe nobody else wants is read and dropped; nothing is generated.
         if holder.probe && holder.refs == 0 {
-            match &result {
-                ChunkLoadResult::Loaded(chunk) => {
-                    self.portals.scan(chunk);
-                    // A retrogen neighbour read only to answer: keep that one small answer,
-                    // not the chunk.
-                    match retrogen::stored(chunk) {
-                        Some(retrogen::Stored::Owed(noise)) => {
-                            self.retrogen_noise.insert(
-                                pos,
-                                RetrogenNoise {
-                                    noise: std::sync::Arc::new(noise),
-                                    stepped: false,
-                                },
-                            );
-                        }
-                        Some(retrogen::Stored::Stepped(noise)) => {
-                            self.retrogen_noise.insert(
-                                pos,
-                                RetrogenNoise {
-                                    noise: std::sync::Arc::new(noise),
-                                    stepped: true,
-                                },
-                            );
-                        }
-                        None => {
-                            if self.retrogen_waiting.contains_key(&pos) {
-                                self.retrogen_resolved.insert(pos);
-                            }
+            if let ChunkLoadResult::Loaded(chunk) = &result {
+                self.portals.scan(chunk);
+                // A retrogen neighbour read only to answer: keep that one small answer,
+                // not the chunk.
+                match retrogen::stored(chunk) {
+                    Some(retrogen::Stored::Owed(noise)) => {
+                        self.retrogen_noise.insert(
+                            pos,
+                            RetrogenNoise {
+                                noise: std::sync::Arc::new(noise),
+                                stepped: false,
+                            },
+                        );
+                    }
+                    Some(retrogen::Stored::Stepped(noise)) => {
+                        self.retrogen_noise.insert(
+                            pos,
+                            RetrogenNoise {
+                                noise: std::sync::Arc::new(noise),
+                                stepped: true,
+                            },
+                        );
+                    }
+                    None => {
+                        if self.retrogen_waiting.contains_key(&pos) {
+                            self.retrogen_resolved.insert(pos);
                         }
                     }
                 }
-                _ => {
-                    self.portals.mark_scanned(pos);
-                    if self.retrogen_waiting.contains_key(&pos) {
-                        self.retrogen_resolved.insert(pos);
-                    }
+            } else {
+                self.portals.mark_scanned(pos);
+                if self.retrogen_waiting.contains_key(&pos) {
+                    self.retrogen_resolved.insert(pos);
                 }
             }
             self.poi.release_stored(key, poi);
@@ -988,17 +988,19 @@ impl ChunkManager {
                 if self.retrogen_resolved.contains(&at) {
                     continue;
                 }
-                match self.holders.get(&at).map(|h| &h.state) {
-                    // Finished, or generated in this session: the source answers.
-                    Some(HolderState::Ready { .. })
-                    | Some(HolderState::Generating { retrogen: None, .. }) => {}
-                    _ => {
-                        if !self.holders.contains_key(&at) {
-                            read = Some(at);
-                        }
-                        wait = Some(at);
-                        break 'neighbours;
+                // Finished, or generated in this session: the source answers.
+                let source_answers = matches!(
+                    self.holders.get(&at).map(|h| &h.state),
+                    Some(
+                        HolderState::Ready { .. } | HolderState::Generating { retrogen: None, .. },
+                    )
+                );
+                if !source_answers {
+                    if !self.holders.contains_key(&at) {
+                        read = Some(at);
                     }
+                    wait = Some(at);
+                    break 'neighbours;
                 }
             }
         }
@@ -1193,7 +1195,7 @@ impl ChunkManager {
     fn plan_retrogen(
         &mut self,
         pos: ChunkPos,
-    ) -> Result<FxHashMap<ChunkPos, Option<std::sync::Arc<Vec<Vec<u32>>>>>, RetrogenWait> {
+    ) -> Result<FxHashMap<ChunkPos, Option<NoiseBiomes>>, RetrogenWait> {
         let mut answers = FxHashMap::default();
         for dz in -1..=1 {
             for dx in -1..=1 {
@@ -1203,18 +1205,22 @@ impl ChunkManager {
                 } else if self.retrogen_resolved.contains(&at) {
                     None
                 } else {
-                    match self.holders.get(&at).map(|h| &h.state) {
-                        Some(HolderState::Ready { .. })
-                        | Some(HolderState::Generating { retrogen: None, .. }) => None,
-                        _ => {
-                            // Nobody holds it: read it once, without keeping it, so its
-                            // stored noise (or absence) answers this step too.
-                            if !self.holders.contains_key(&at) {
-                                self.read_once(at);
-                            }
-                            return Err(RetrogenWait::Neighbour(at));
+                    let source_answers = matches!(
+                        self.holders.get(&at).map(|h| &h.state),
+                        Some(
+                            HolderState::Ready { .. }
+                                | HolderState::Generating { retrogen: None, .. },
+                        )
+                    );
+                    if !source_answers {
+                        // Nobody holds it: read it once, without keeping it, so its
+                        // stored noise (or absence) answers this step too.
+                        if !self.holders.contains_key(&at) {
+                            self.read_once(at);
                         }
+                        return Err(RetrogenWait::Neighbour(at));
                     }
+                    None
                 };
                 answers.insert(at, answer);
             }

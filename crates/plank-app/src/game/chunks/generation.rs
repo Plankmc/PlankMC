@@ -326,15 +326,14 @@ fn run_ordered(sink: &dyn IoCompletionSink, job: &Job, prepared: bool) {
                     &finished,
                 )
             }));
-            let values = match values {
-                Ok(values) => values,
-                Err(_) => {
-                    error!(
-                        "The 26.4 biomes step of chunk [{}, {}] failed",
-                        pos.x, pos.z
-                    );
-                    None
-                }
+            let values = if let Ok(values) = values {
+                values
+            } else {
+                error!(
+                    "The 26.4 biomes step of chunk [{}, {}] failed",
+                    pos.x, pos.z
+                );
+                None
             };
             sink.complete(IoCompletion::RetrogenUpscaled {
                 key: job.key,

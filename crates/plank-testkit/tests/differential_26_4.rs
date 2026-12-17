@@ -2475,7 +2475,7 @@ fn compare_heightmaps(
     };
     match (left.get("Heightmaps"), right.get("Heightmaps")) {
         (Some(left), Some(right)) => {
-            nbt_differences(&cleanup(left), &cleanup(right), "Heightmaps", &mut entries)
+            nbt_differences(&cleanup(left), &cleanup(right), "Heightmaps", &mut entries);
         }
         (None, None) => {}
         (left, right) => entries.push(NbtDifference {
@@ -2980,6 +2980,10 @@ fn reference_26_4_opens_a_plank_26_4_world() {
 /// upgraded copy), and the 26.4 oracle accepts the copy.
 #[test]
 fn a_plank_upgrade_keeps_the_26_3_world_and_is_accepted_by_the_26_4_oracle() {
+    const PROOF_ALLOWED: AllowedDifferences = AllowedDifferences {
+        must_compare_all: true,
+        ..OPEN_ALLOWED
+    };
     // A real 26.3 world, made by the 26.3 server: spawn chunks, both extra dimensions.
     let empty = TempWorld::empty().unwrap();
     let (paper_26_3, _services) = with_local_services(
@@ -3063,10 +3067,6 @@ fn a_plank_upgrade_keeps_the_26_3_world_and_is_accepted_by_the_26_4_oracle() {
 
     // Every stored record is compared, none skipped: blocks, biomes, block entities,
     // entities, ticks and POI of the two servers' saves.
-    const PROOF_ALLOWED: AllowedDifferences = AllowedDifferences {
-        must_compare_all: true,
-        ..OPEN_ALLOWED
-    };
     compare_worlds("oracle to Plank", &dest, plank_saved.path(), &PROOF_ALLOWED);
     // The original world was never modified.
     assert_eq!(world_scan::snapshot(source.path()).unwrap(), original);
