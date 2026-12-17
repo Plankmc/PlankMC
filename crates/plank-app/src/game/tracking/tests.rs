@@ -815,7 +815,7 @@ fn rotation_is_relayed_and_the_head_follows_one_update_later() {
     );
 }
 
-/// The position sync carries the head yaw, so no rotate_head follows it.
+/// The position sync carries the head yaw, so no `rotate_head` follows it.
 #[test]
 fn a_position_sync_carries_the_head_yaw() {
     let (mut game, alpha, _bravo) = settled_pair();

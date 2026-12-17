@@ -68,6 +68,7 @@ fn status(dir: &std::path::Path, version: plank_data::GameVersion) -> Result<()>
             description: TextComponent::text("A server"),
             favicon,
             enforces_secure_chat: secure,
+            contact: None,
         };
     let mut bytes = b"PKTF\x01".to_vec();
     let mut record = |packet: Vec<u8>| -> Result<()> {

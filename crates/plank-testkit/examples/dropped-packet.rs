@@ -47,6 +47,7 @@ impl StatusProvider for Control {
             description: TextComponent::text("control"),
             favicon: None,
             enforces_secure_chat: false,
+            contact: None,
         }
     }
 }
@@ -135,6 +136,7 @@ async fn main() -> Result<()> {
             proxy_protocol: false,
             login_timeout: DEFAULT_LOGIN_TIMEOUT,
             game_version: GameVersion::V26_3,
+            allowed_connection_ids: String::new(),
         },
         NetPorts {
             status: control.clone(),
