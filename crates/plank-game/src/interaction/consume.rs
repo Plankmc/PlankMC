@@ -15,8 +15,8 @@
 //!   `set_health` follows, so a golden apple's effects land between the two;
 //! - the stack shrinks by one (not for creative players), and `use_remainder` replaces an
 //!   emptied stack or is handed to the inventory ([`AfterUse::Give`]); chorus fruit's teleport
-//!   and the item's cooldown run the tick after ([`AfterUse::Teleport`],
-//!   [`AfterUse::Cooldown`]).
+//!   and the packet of the item's cooldown are the application's, in the same tick
+//!   ([`AfterUse::Teleport`], [`AfterUse::Cooldown`]).
 //!
 //! The eating particles are client-side (no packet, S15) and draw nothing here.
 
@@ -256,6 +256,7 @@ pub fn finish_consuming(
         }
     }
     if let Some((group, ticks)) = cooldowns::use_cooldown(&before) {
+        state.cooldowns.add(&group, ticks);
         state
             .use_state
             .after_use
@@ -286,6 +287,7 @@ fn eat_food(
         return;
     }
     state.food.add(food.nutrition, food.saturation);
+    food::flush_syncs(state, ctx);
     let pitch = ctx.world().context().entity_random.next_float() * 0.1 + 0.9;
     if let Some(sound) = named_sound(BURP) {
         ctx.events().push(LivingEvent::Sound {
@@ -295,7 +297,6 @@ fn eat_food(
             exclude_self: false,
         });
     }
-    food::flush_syncs(state, ctx);
 }
 
 /// `PotionContents.onConsume`: the potion's effects then the custom ones; instant effects
