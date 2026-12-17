@@ -1227,8 +1227,8 @@ pub fn on_fall(cx: &mut MobCtx<'_>, distance: f64) {
     }
 }
 
-/// Whether the species' `checkFallDamage` is a no-op, so a landing hurts nothing (the
-/// parrot).
+/// Whether the species' `checkFallDamage` is a no-op, so a landing hurts nothing: the
+/// parrot, the bat, the ghast, the happy ghast, the allay, the bee and the phantom.
 pub fn ignores_fall_damage(world: &dyn BlockWorld, id: i32) -> bool {
     let species = world
         .context_ref()
@@ -1238,7 +1238,18 @@ pub fn ignores_fall_damage(world: &dyn BlockWorld, id: i32) -> bool {
             crate::entity::EntityKind::Mob(mob) => Some(&mob.species),
             _ => None,
         });
-    matches!(species, Some(Species::Parrot(_)))
+    matches!(
+        species,
+        Some(
+            Species::Parrot(_)
+                | Species::Bat(_)
+                | Species::Ghast(_)
+                | Species::HappyGhast(_)
+                | Species::Allay(_)
+                | Species::Bee(_)
+                | Species::Phantom(_)
+        )
+    )
 }
 
 /// The constructor's species draws from `E` after the goals (a schooling fish's flock follow

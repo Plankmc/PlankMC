@@ -358,3 +358,51 @@ fn mobs_refuse_the_effects_they_are_immune_to_in_26_3() {
     }
     assert!(wrong.is_empty(), "{wrong:#?}");
 }
+
+/// The landing damage is the same in both versions: 26.3 applies it from the move, 26.4
+/// from the block effects pass.
+#[test]
+fn mv_b2_landing_damage_matches_in_26_4() {
+    use plank_data::{GameVersion, game_data};
+
+    let hurt = |version: GameVersion| {
+        game_data::with_version(version, || {
+            let mut world = floor_world();
+            let zombie = add(&mut world, "zombie", Vec3::new(0.5, 74.0, 0.5), |_| {});
+            world.step(40);
+            mob(&world, zombie).living.health
+        })
+    };
+    let old = hurt(GameVersion::V26_3);
+    let new = hurt(GameVersion::V26_4);
+    assert!(old < 20.0, "{old}");
+    assert!(new < 20.0, "{new}");
+    assert!((old - new).abs() <= 1.0, "26.3 {old}, 26.4 {new}");
+}
+
+/// A mob landing on farmland tramples it (a fall of more than 0.5 always draws under the
+/// threshold): the landing reaches the block in both versions.
+#[test]
+fn mv_b2_landing_tramples_farmland_in_both_versions() {
+    use plank_data::{GameVersion, game_data};
+
+    for version in [GameVersion::V26_3, GameVersion::V26_4] {
+        game_data::with_version(version, || {
+            let mut world = MemoryWorld::new();
+            let farmland = plank_data::blocks::default_state("minecraft:farmland").unwrap();
+            for x in -4..=4 {
+                for z in -4..=4 {
+                    world.put(BlockPos::new(x, 63, z), farmland);
+                }
+            }
+            add(&mut world, "zombie", Vec3::new(0.5, 70.0, 0.5), |_| {});
+            world.step(40);
+            let below = world.state(BlockPos::new(0, 63, 0));
+            assert_eq!(
+                crate::blocks::families::state::name(below),
+                "minecraft:dirt",
+                "{version:?}"
+            );
+        });
+    }
+}

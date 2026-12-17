@@ -18,7 +18,13 @@
 //!    effect itself, then its "after" actions; once the pass ends the flushed list runs in
 //!    order, stopping when the entity is no longer alive. Hurts a block makes directly (cactus,
 //!    campfire, sweet berry bush) run right after its `entity_inside`, before the collector.
-//! 4. Rain at the feet or the top of the box clears fire; the extinguish sound
+//! 4. In 26.4, after the collected effects and before the rain, the fall step for a stored
+//!    entity (`isLocalInstanceAuthoritative`: players never run it here): the sum of the
+//!    movements' y is subtracted as a double, the fall is multiplied by the last fluid
+//!    update's fall multiplier (0 for water touched while moving, else the minimum of the
+//!    fluids' multipliers over the positive heights), and a landing runs the block's
+//!    `fallOn`, the `hit_ground` event and the reset. 26.3 does this in its move instead.
+//! 5. Rain at the feet or the top of the box clears fire; the extinguish sound
 //!    (`entity.generic.extinguish_fire`, 0.7, 1.6 ± 0.4 from the entity random) plays when the
 //!    entity stopped burning or freezing during the pass; an entity that is not burning and was
 //!    not ignited during the pass gets `−fire_immune_ticks` fire ticks (0, players −20), the

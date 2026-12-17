@@ -15,9 +15,11 @@
 //! 6. the flags: a sideways collision when X or Z was clipped by more than 1e-5, a vertical
 //!    collision when Y was clipped at all, on ground when that was downwards, then the
 //!    supporting block ([`super::support`]);
-//! 7. `checkFallDamage`: out of water a fall adds to the fall distance (as a float); landing
-//!    with a fall runs the block's `fall_on` (at the legacy on-position, 0.2 below) and the
-//!    distance resets;
+//! 7. [`fall_step`] (`checkFallDamage`): out of water a fall adds to the fall distance (as a
+//! float in 26.3, a double with the fluid multiplier in 26.4); landing with a fall runs the
+//! block's `fall_on` (at the legacy on-position, 0.2 below) and the distance resets. 26.3
+//! calls it here, at the end of the move; 26.4 leaves the fall distance alone and runs it from
+//! the block effects pass ([`super::inside::apply_effects_to_body`]) after the block effects;
 //! 8. the bounce (`restituteMovementAfterCollisions`): a sideways collision reverses the
 //!    clipped axis by the entity's restitution (0 for every M10 kind); a vertical collision
 //!    from above faster than gravity on a block outside `#suppresses_bounce` takes the block's
@@ -740,6 +742,14 @@ pub fn move_with(
     // (`inside::apply_effects_to_body`) after the block effects, and `move` leaves the fall
     // distance alone.
     if plank_data::game_data::current() != plank_data::GameVersion::V26_4 {
+        if facts.living && !state.in_water {
+            // 26.3 `LivingEntity.checkFallDamage` updates the fluids first when not in
+            // water (26.4 does not).
+            fall_fluid_update(world, id, state);
+            if let Some(base) = base(world, id) {
+                fall_distance = base.fall_distance;
+            }
+        }
         let context = FallContext {
             pos,
             on_ground,
@@ -932,6 +942,22 @@ pub fn fall_step(
         *fall = 0.0;
     }
     landing
+}
+
+/// 26.3 `LivingEntity.checkFallDamage`'s first step (when not in water): the fluid update,
+/// with the marks of the move state (whose physics are out of the entity for the move).
+fn fall_fluid_update(world: &mut dyn BlockWorld, id: i32, state: &mut MoveState) {
+    let Some(mut body) = super::inside::ContactBody::of_stored(world.as_dyn(), id) else {
+        return;
+    };
+    body.in_water = state.in_water;
+    let first_tick = body.tick_count <= 1;
+    super::fluid::update_body(world, &mut body, first_tick);
+    state.in_water = body.in_water;
+    if let Some(base) = base_mut(world, id) {
+        base.motion = body.motion;
+        base.fall_distance = body.fall_distance;
+    }
 }
 
 /// `Entity.applyMovementEmissionAndPlaySound` for the stored entity `id` after its move of

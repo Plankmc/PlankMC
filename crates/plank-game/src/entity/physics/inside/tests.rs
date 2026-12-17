@@ -909,3 +909,39 @@ fn inside_effects_run_before_the_fall_landing() {
     // The cobweb reset the 3, then the 4.5 move: the landing is 4.5, not 7.5.
     assert_eq!(landing.unwrap().damage, FallDamage::plain(4.5));
 }
+
+/// Lava: 26.3 halves the fall in the base tick and does not multiply it in the move; 26.4
+/// drops the base tick's halving and the fall step multiplies by 0.5. After one and three
+/// ticks the exact distances differ (a half of the sum each tick against a half then add).
+#[test]
+fn lava_fall_after_one_and_three_ticks() {
+    use plank_data::{GameVersion, game_data};
+
+    let run = |version: GameVersion, ticks: usize| {
+        game_data::with_version(version, || {
+            let mut world = MemoryWorld::new();
+            world.put(BlockPos::new(0, 0, 0), st("minecraft:lava"));
+            let id = spawn_item(&mut world, Vec3::new(0.5, 0.5, 0.5));
+            {
+                let base = &mut world.context().entities.get_mut(id).unwrap().base;
+                base.fall_distance = 8.0;
+                base.on_ground = false;
+                base.physics.fluid_heights = FluidHeights {
+                    lava: 1.0,
+                    ..FluidHeights::default()
+                };
+            }
+            for _ in 0..ticks {
+                base_tick_stored(&mut world, id, true);
+                update_fall_distance(&mut world, id, -2.0);
+            }
+            base(&world, id).fall_distance
+        })
+    };
+    // 26.3: 8 × ½ + 2 = 6, 6 × ½ + 2 = 5, 5 × ½ + 2 = 4.5.
+    assert_eq!(run(GameVersion::V26_3, 1), 6.0);
+    assert_eq!(run(GameVersion::V26_3, 3), 4.5);
+    // 26.4: (8 + 2) × ½ = 5, (5 + 2) × ½ = 3.5, (3.5 + 2) × ½ = 2.75.
+    assert_eq!(run(GameVersion::V26_4, 1), 5.0);
+    assert_eq!(run(GameVersion::V26_4, 3), 2.75);
+}
