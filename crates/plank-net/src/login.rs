@@ -509,7 +509,7 @@ mod tests {
             proxy_protocol: false,
             login_timeout: timeout,
             game_version: plank_data::game_version::GameVersion::default(),
-            allowed_connection_ids: Vec::new(),
+            allowed_connection_ids: String::new(),
         }
     }
 
@@ -1924,7 +1924,7 @@ mod tests {
         for version in [GameVersion::V26_3, GameVersion::V26_4] {
             let mut settings = settings(TIMEOUT);
             settings.game_version = version;
-            settings.allowed_connection_ids = vec!["abc".to_owned()];
+            settings.allowed_connection_ids = "abc".to_owned();
             let server = TestServer::start(
                 settings,
                 TestLogin::new(false, false),

@@ -1261,7 +1261,7 @@ mod tests {
                 proxy_protocol: false,
                 login_timeout: DEFAULT_LOGIN_TIMEOUT,
                 game_version: plank_data::GameVersion::default(),
-                allowed_connection_ids: Vec::new(),
+                allowed_connection_ids: String::new(),
             },
             plank,
             world: WorldConfig {

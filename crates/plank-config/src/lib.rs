@@ -194,9 +194,10 @@ pub struct ServerProperties {
     /// `allow-nether`: whether the nether level is loaded at all (Paper's `enable-nether`).
     /// See [`ALLOW_NETHER_KEY`].
     pub allow_nether: bool,
-    /// `allowed-connection-ids`: the connection ids (`_id` in the handshake host's query)
-    /// that may connect; empty means everybody (26.4's `DedicatedServer.acceptsConnection`).
-    pub allowed_connection_ids: Vec<String>,
+    /// `allowed-connection-ids`: the raw comma list of connection ids (`_id` in the handshake
+    /// host's query) that may connect; empty means everybody (26.4's
+    /// `DedicatedServer.acceptsConnection`).
+    pub allowed_connection_ids: String,
     /// `status-contact-details`: contact text in the status answer; empty means no
     /// `contact` field (26.4's `ServerStatus`).
     pub status_contact_details: String,
@@ -392,11 +393,7 @@ impl ServerProperties {
             allow_nether: props
                 .get(ALLOW_NETHER_KEY)
                 .is_none_or(|value| value == "true"),
-            allowed_connection_ids: get("allowed-connection-ids")
-                .split(',')
-                .filter(|id| !id.is_empty())
-                .map(str::to_owned)
-                .collect(),
+            allowed_connection_ids: get("allowed-connection-ids"),
             status_contact_details: get("status-contact-details"),
         })
     }
@@ -452,7 +449,7 @@ mod tests {
         props.set("allowed-connection-ids", "abc,def,,ghi");
         props.set("status-contact-details", "admin@example.org");
         let parsed = ServerProperties::from_properties(&props).unwrap();
-        assert_eq!(parsed.allowed_connection_ids, ["abc", "def", "ghi"]);
+        assert_eq!(parsed.allowed_connection_ids, "abc,def,,ghi");
         assert_eq!(parsed.status_contact_details, "admin@example.org");
     }
 

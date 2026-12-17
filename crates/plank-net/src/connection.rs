@@ -250,20 +250,72 @@ impl Conn {
 }
 
 /// Runs a connection to completion.
-/// The connection id of a handshake host's query string (`_id`), if it has one
-/// (`ServerConnectionDetails.fromIntentPacket`).
-fn connection_id(host: &str) -> Option<&str> {
-    let (_, query) = host.split_once('?')?;
-    query.split('&').find_map(|pair| {
-        let (key, value) = pair.split_once('=')?;
-        (key == "_id").then_some(value)
-    })
+/// The query of a handshake host (`ServerConnectionDetails.fromIntentPacket`,
+/// `QueryProperties`): the `(key, value)` pairs after the first `?`, split at `&` and each at
+/// its first `=` (a pair without one has an empty value), both sides URL-decoded. `None` when
+/// a `%XX` is broken: the official code throws and the connection ends.
+fn query_properties(host: &str) -> Option<Vec<(String, String)>> {
+    let Some((_, query)) = host.split_once('?') else {
+        return Some(Vec::new());
+    };
+    if query.is_empty() {
+        return Some(Vec::new());
+    }
+    query
+        .split('&')
+        .map(|pair| {
+            let (key, value) = pair.split_once('=').unwrap_or((pair, ""));
+            Some((url_decode(key)?, url_decode(value)?))
+        })
+        .collect()
 }
 
-/// Whether a handshake host may connect: no allow-list, or its `_id` is listed
+/// `URLDecoder.decode`: `+` is a space and `%XX` one byte; `None` for a broken escape.
+fn url_decode(text: &str) -> Option<String> {
+    let bytes = text.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut index = 0;
+    while index < bytes.len() {
+        match bytes[index] {
+            b'+' => {
+                out.push(b' ');
+                index += 1;
+            }
+            b'%' => {
+                let hex = bytes.get(index + 1..index + 3)?;
+                out.push(u8::from_str_radix(std::str::from_utf8(hex).ok()?, 16).ok()?);
+                index += 3;
+            }
+            byte => {
+                out.push(byte);
+                index += 1;
+            }
+        }
+    }
+    Some(String::from_utf8_lossy(&out).into_owned())
+}
+
+/// Whether a handshake host may connect; `None` when its query cannot be decoded (the
+/// connection ends). `allowed` is the raw key: only an EMPTY text means everybody, otherwise
+/// its comma list, trimmed with empty names dropped, must contain the query's `_id`
 /// (`DedicatedServer.acceptsConnection`).
-fn connection_allowed(host: &str, allowed: &[String]) -> bool {
-    allowed.is_empty() || connection_id(host).is_some_and(|id| allowed.iter().any(|a| a == id))
+fn connection_allowed(host: &str, allowed: &str) -> Option<bool> {
+    let properties = query_properties(host)?;
+    if allowed.is_empty() {
+        return Some(true);
+    }
+    let id = properties
+        .iter()
+        .rev()
+        .find(|(key, _)| key == "_id")
+        .map(|(_, value)| value.as_str());
+    Some(id.is_some_and(|id| {
+        allowed
+            .split(',')
+            .map(str::trim)
+            .filter(|name| !name.is_empty())
+            .any(|name| name == id)
+    }))
 }
 
 pub(crate) async fn handle(
@@ -311,19 +363,19 @@ pub(crate) async fn handle(
         intention.host.0.len()
     );
 
-    // Vanilla 26.4 checks the handshake's connection id before it looks at the intent
-    // (`ServerHandshakePacketListenerImpl.handleIntention`, `DedicatedServer.acceptsConnection`);
-    // 26.3 has no such key and ignores it. A refusal sends nothing: `Connection.disconnect`
-    // only closes the channel in the handshake state (only the transfer case sends a packet
-    // first, further down).
-    if shared.settings.game_version == plank_data::GameVersion::V26_4
-        && !connection_allowed(&intention.host.0, &shared.settings.allowed_connection_ids)
-    {
-        info!(
-            "connection {id} ({peer}): refused, connection id {:?} is not in allowed-connection-ids",
-            connection_id(&intention.host.0)
-        );
-        return Ok(());
+    if shared.settings.game_version == plank_data::GameVersion::V26_4 {
+        match connection_allowed(&intention.host.0, &shared.settings.allowed_connection_ids) {
+            Some(true) => {}
+            allowed => {
+                let reason = if allowed.is_none() {
+                    "the connection query cannot be decoded"
+                } else {
+                    "the connection id is not in allowed-connection-ids"
+                };
+                info!("connection {id} ({peer}): refused, {reason}");
+                return Ok(());
+            }
+        }
     }
 
     match intention.intent {
@@ -1435,19 +1487,40 @@ mod tests {
 
     #[test]
     fn connection_ids_filter_the_handshake_host() {
-        let allowed = vec!["abc".to_owned(), "def".to_owned()];
-        // No allow-list: everybody.
-        assert!(connection_allowed("localhost", &[]));
-        // An allow-list needs the _id query entry.
-        assert!(!connection_allowed("localhost", &allowed));
-        assert!(!connection_allowed("localhost?_id=xyz", &allowed));
-        assert!(connection_allowed("localhost?_id=abc", &allowed));
-        assert!(connection_allowed(
-            "localhost?_id=abc&_o=1.2.3.4:5",
-            &allowed
-        ));
-        assert_eq!(connection_id("a?b=1&_id=z"), Some("z"));
-        assert_eq!(connection_id("a?b=1"), None);
+        // (host, allowed-connection-ids, verdict): None ends the connection.
+        let cases: &[(&str, &str, Option<bool>)] = &[
+            ("localhost", "", Some(true)),
+            ("localhost?_id=abc", "", Some(true)),
+            ("localhost", ",", Some(false)),
+            ("localhost?_id=abc", ",", Some(false)),
+            ("localhost", " ", Some(false)),
+            ("localhost", "abc,def", Some(false)),
+            ("localhost?_id=xyz", "abc,def", Some(false)),
+            ("localhost?_id=abc", "abc,def", Some(true)),
+            ("localhost?_id=def", "abc, def", Some(true)),
+            ("localhost?_id=abc&_o=1.2.3.4:5", "abc", Some(true)),
+            // The last duplicate _id wins.
+            ("localhost?_id=old&_id=abc", "abc", Some(true)),
+            ("localhost?_id=abc&_id=old", "abc", Some(false)),
+            // Key and value are URL-decoded; + is a space.
+            ("localhost?_%69d=abc", "abc", Some(true)),
+            ("localhost?_id=a%62c", "abc", Some(true)),
+            ("localhost?_id=a+b", "a b", Some(true)),
+            // An entry without = has an empty value.
+            ("localhost?_id", "abc", Some(false)),
+            ("localhost?_id=", "abc", Some(false)),
+            // A broken %XX throws in the official code: the connection ends, list or not.
+            ("localhost?_id=abc%", "", None),
+            ("localhost?_id=abc%2", "abc", None),
+            ("localhost?_%ZZ=1", "", None),
+        ];
+        for (host, allowed, expected) in cases {
+            assert_eq!(
+                connection_allowed(host, allowed),
+                *expected,
+                "{host} {allowed:?}"
+            );
+        }
     }
 
     async fn loopback_conn() -> (Conn, TcpStream) {

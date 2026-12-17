@@ -120,7 +120,7 @@ pub fn plank_server_gen(
             accepts_transfers: false,
             proxy_protocol: false,
             login_timeout: plank_net::DEFAULT_LOGIN_TIMEOUT,
-            allowed_connection_ids: Vec::new(),
+            allowed_connection_ids: String::new(),
         },
         plank: plank_config::PlankConfig {
             light: plank_config::LightConfig {

@@ -80,9 +80,9 @@ pub struct NetSettings {
     /// The Minecraft release this server speaks: its protocol is accepted in the handshake
     /// and advertised in the status.
     pub game_version: GameVersion,
-    /// `allowed-connection-ids`: connection ids (`_id` in the handshake host's query) that may
-    /// connect; empty means everybody.
-    pub allowed_connection_ids: Vec<String>,
+    /// `allowed-connection-ids`: the raw comma list of connection ids (`_id` in the handshake
+    /// host's query) that may connect; empty means everybody.
+    pub allowed_connection_ids: String,
 }
 
 /// The application ports the network adapter drives.
