@@ -651,6 +651,51 @@ public final class DecorationGolden {
         holders.clear();
     }
 
+
+    /** -Dspawn=true: light the decorated 3x3 and run the official chunk-generation creature pass. */
+    void spawnCase(int index, int cx, int cz) {
+        for (int dz = -1; dz <= 1; dz++) for (int dx = -1; dx <= 1; dx++) {
+            ProtoChunk chunk = holder(cx + dx, cz + dz).chunk;
+            ChunkStatusTasks.initializeLight(context, step(ChunkStatus.INITIALIZE_LIGHT), cache(cx + dx, cz + dz), chunk).join();
+            chunk.setPersistedStatus(ChunkStatus.INITIALIZE_LIGHT);
+        }
+        for (int dz = -1; dz <= 1; dz++) for (int dx = -1; dx <= 1; dx++) {
+            ProtoChunk chunk = holder(cx + dx, cz + dz).chunk;
+            ChunkStatusTasks.light(context, step(ChunkStatus.LIGHT), cache(cx + dx, cz + dz), chunk).join();
+            chunk.setPersistedStatus(ChunkStatus.LIGHT);
+        }
+        ProtoChunk center = holder(cx, cz).chunk;
+        WorldGenRegion region = new WorldGenRegion(level, cache(cx, cz), step(ChunkStatus.SPAWN), center);
+        int topY = center.getHeight(Heightmap.Types.MOTION_BLOCKING_NO_LEAVES, 8, 8);
+        BlockPos top = new BlockPos(cx * 16 + 8, topY, cz * 16 + 8);
+        out.println("SD " + index + " biome=" + region.getBiome(top) + " y=" + topY
+            + " below=" + region.getBlockState(top.below()) + " raw=" + region.getRawBrightness(top, 0));
+        int before = center.getEntities().size();
+        generator.spawnOriginalMobs(region);
+        List<CompoundTag> entities = center.getEntities();
+        out.println("S " + index + " " + (entities.size() - before));
+        for (int i = before; i < entities.size(); i++) {
+            CompoundTag tag = entities.get(i);
+            String kind = tag.getStringOr("id", "");
+            double x = 0, y = 0, z = 0;
+            var pos = tag.getList("Pos").orElse(null);
+            if (pos != null && pos.size() == 3) {
+                x = pos.getDouble(0).orElse(0.0);
+                y = pos.getDouble(1).orElse(0.0);
+                z = pos.getDouble(2).orElse(0.0);
+            }
+            float yaw = 0;
+            var rot = tag.getList("Rotation").orElse(null);
+            if (rot != null && rot.size() == 2) yaw = rot.getFloat(0).orElse(0.0f);
+            out.println("SE " + index + " " + kind + " "
+                + Long.toHexString(Double.doubleToLongBits(x)) + ","
+                + Long.toHexString(Double.doubleToLongBits(y)) + ","
+                + Long.toHexString(Double.doubleToLongBits(z)) + ","
+                + Integer.toHexString(Float.floatToIntBits(yaw)) + " "
+                + StructureGolden.canon(tag, true));
+        }
+    }
+
     void runCase(int index, int cx, int cz) {
         holders.clear();
         if (structures) structuresPrepare(cx, cz, 3);
@@ -671,6 +716,7 @@ public final class DecorationGolden {
                 decorate(index, cx + dx, cz + dz);
             }
         }
+        if (Boolean.getBoolean("spawn")) spawnCase(index, cx, cz);
         summary(cx, cz, terrain);
         ProtoChunk center = holder(cx, cz).chunk;
         if (Boolean.getBoolean("section_hash")) sectionHashes("RD", center);

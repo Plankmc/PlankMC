@@ -36,6 +36,7 @@ public final class DecorationProbe {
     if (Boolean.getBoolean("summary")) {
       for (String line : Files.readAllLines(trace)) {
         if (line.startsWith("X") || line.startsWith("K ") || line.startsWith("N ")
+            || line.startsWith("S") || line.startsWith("SD ")
             || Boolean.getBoolean("startDump") && line.startsWith("KD ")
             || line.startsWith("FAIL ") || line.startsWith("\tat ") || line.startsWith("Q ")
             || Boolean.getBoolean("features") && line.startsWith("T ")) {
