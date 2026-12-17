@@ -644,9 +644,14 @@ fn validate_nearby_poi(cx: &mut AiCx<'_, '_>, memories: &mut Memories, memory: M
         // No POI index is wired: keep the memory rather than erase a saved claim.
         return true;
     };
-    if !pois.exists(pos, |kind| poi_matches(memory, kind, profession)) {
-        memories.erase(memory);
-        return true;
+    match pois.exists(pos, |kind| poi_matches(memory, kind, profession)) {
+        Some(true) => {}
+        Some(false) => {
+            memories.erase(memory);
+            return true;
+        }
+        // Not loaded: nobody can tell, so the claim stays.
+        None => return true,
     }
     if !bed_is_occupied(cx, pos) {
         return true;
@@ -992,7 +997,7 @@ mod go_to_potential_job_site {
         {
             let entity = cx.mob.id;
             if let Some(pois) = cx.mob.world.poi_manager()
-                && pois.exists(pos, |_| true)
+                && pois.exists(pos, |_| true) == Some(true)
             {
                 let _ = pois.release(pos, entity);
             }

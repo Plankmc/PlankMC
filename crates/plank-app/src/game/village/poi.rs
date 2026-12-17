@@ -30,8 +30,6 @@ use rustc_hash::FxHashSet;
 #[derive(Debug, Default)]
 pub(crate) struct PoiLevel {
     manager: PoiManager,
-    /// The chunks whose sections are loaded.
-    chunks: FxHashSet<ChunkPos>,
     /// The chunks whose stored record was refused or unreadable: never written back.
     refused: FxHashSet<ChunkPos>,
     /// The chunks already asked from the chunk source for a POI search (vanilla's
@@ -69,12 +67,12 @@ impl PoiLevel {
 
     /// Whether the chunk at `pos` is loaded in the index.
     pub(crate) fn is_chunk_loaded(&self, pos: ChunkPos) -> bool {
-        self.chunks.contains(&pos)
+        self.manager.is_chunk_loaded(pos)
     }
 
     /// Puts one stored section of a chunk in the index (`SectionStorage.onSectionLoad`).
     pub(crate) fn load_section(&mut self, pos: ChunkPos, y: i32, data: PoiSectionData) {
-        self.chunks.insert(pos);
+        self.manager.mark_loaded(pos);
         self.manager
             .insert_section(SectionPos::new(pos.x, y, pos.z), PoiSection::unpack(data));
     }
@@ -87,7 +85,7 @@ impl PoiLevel {
     /// never walked.
     pub(crate) fn on_chunk_ready(&mut self, chunk: &Chunk) {
         let pos = chunk.pos();
-        self.chunks.insert(pos);
+        self.manager.mark_loaded(pos);
         let min_section = chunk.min_section_y();
         for (index, blocks) in chunk.sections().iter().enumerate() {
             let y = min_section + i32::try_from(index).unwrap_or(0);
@@ -114,7 +112,7 @@ impl PoiLevel {
     /// `updatePOIOnBlockStateChange`): the old point of interest is removed and the new one
     /// added.
     pub(crate) fn on_block_changed(&mut self, pos: BlockPos, old: u16, new: u16) {
-        if !self.chunks.contains(&pos.chunk()) {
+        if !self.manager.is_chunk_loaded(pos.chunk()) {
             return;
         }
         let old_kind = PoiKind::for_state(old);
@@ -189,7 +187,7 @@ impl PoiLevel {
     /// The chunk at `pos` unloads: its sections leave the index and the changed ones are
     /// handed back for its POI record, in section Y order.
     pub(crate) fn on_chunk_unload(&mut self, pos: ChunkPos) -> Vec<(i32, PoiSectionData)> {
-        self.chunks.remove(&pos);
+        self.manager.mark_unloaded(pos);
         let refused = self.refused.remove(&pos);
         let mut ys: Vec<i32> = self
             .manager
@@ -221,7 +219,7 @@ impl PoiLevel {
     pub(crate) fn on_poi_loaded(&mut self, key: ChunkKey, result: PoiLoadResult) {
         match result {
             PoiLoadResult::Loaded(sections) => {
-                self.chunks.insert(key.pos);
+                self.manager.mark_loaded(key.pos);
                 for section in sections {
                     let data = PoiSectionData {
                         valid: section.valid,
