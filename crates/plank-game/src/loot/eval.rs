@@ -1038,3 +1038,22 @@ fn supports(enchantment: u32, item: ItemId) -> bool {
         _ => false,
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use plank_data::{GameVersion, game_data};
+
+    use super::*;
+
+    #[test]
+    fn enchantment_support_follow_both_version_data_sets() {
+        let frost = plank_items::registry::id_of("minecraft:enchantment", "minecraft:frost_walker")
+            .unwrap();
+        let boot = ItemId::from_name("minecraft:diamond_boots").unwrap();
+        let stick = ItemId::from_name("minecraft:stick").unwrap();
+        let results = [GameVersion::V26_3, GameVersion::V26_4].map(|version| {
+            game_data::with_version(version, || (supports(frost, boot), supports(frost, stick)))
+        });
+        assert_eq!(results, [(true, false); 2]);
+    }
+}

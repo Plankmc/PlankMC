@@ -708,7 +708,8 @@ impl StaticEntity {
 
 /// The size in blocks of the painting variant with registry id `id`, `(1, 1)` when unknown.
 pub fn painting_variant_size(id: i32) -> (i32, i32) {
-    static SIZES: std::sync::OnceLock<Vec<(i32, i32)>> = std::sync::OnceLock::new();
+    static SIZES: plank_data::game_data::PerVersion<Vec<(i32, i32)>> =
+        plank_data::game_data::PerVersion::new();
     let sizes = SIZES.get_or_init(|| {
         plank_data::registry::registry_data("minecraft:painting_variant")
             .unwrap_or(&[])

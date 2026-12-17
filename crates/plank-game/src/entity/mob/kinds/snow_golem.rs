@@ -245,7 +245,8 @@ pub fn snow_golem_melts(world: &dyn BlockWorld, pos: plank_types::BlockPos) -> b
 
 /// Each biome's `snow_golem_melts` attribute, by network id (parsed once).
 fn melt_biomes() -> &'static [bool] {
-    static MELTS: std::sync::OnceLock<Vec<bool>> = std::sync::OnceLock::new();
+    static MELTS: plank_data::game_data::PerVersion<Vec<bool>> =
+        plank_data::game_data::PerVersion::new();
     MELTS.get_or_init(|| {
         const REGISTRY: &str = "minecraft:worldgen/biome";
         let data = plank_data::registry::registry_data(REGISTRY).unwrap_or_default();
@@ -387,5 +388,42 @@ pub fn shoot_snowball(cx: &mut MobCtx<'_>, target: EntityRef) {
     let pitch = 0.4 / (cx.e().next_float() * 0.4 + 0.8);
     if let Some(sound) = super::super::sounds::sound_id("minecraft:entity.snow_golem.shoot") {
         cx.sound(sound, 1.0, pitch);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::BTreeMap;
+
+    use plank_data::{GameVersion, game_data, registry};
+
+    use super::*;
+
+    /// The biome attribute is read from the running version's data: 26.4 inserts ice_caves at
+    /// registry index 27, so a cached 26.3 array would misread every later biome.
+    #[test]
+    fn melt_biomes_follow_both_version_data_sets() {
+        let melts = |version| {
+            game_data::with_version(version, || {
+                let entries = registry::synced_registry("minecraft:worldgen/biome").unwrap();
+                entries
+                    .entries
+                    .iter()
+                    .enumerate()
+                    .map(|(id, name)| {
+                        (
+                            (*name).to_owned(),
+                            melt_biomes().get(id).copied().unwrap_or(false),
+                        )
+                    })
+                    .collect::<BTreeMap<_, _>>()
+            })
+        };
+        let first = melts(GameVersion::V26_3);
+        let second = melts(GameVersion::V26_4);
+        for (name, value) in &first {
+            assert_eq!(second.get(name), Some(value), "{name}");
+        }
+        assert_eq!(second.get("minecraft:ice_caves"), Some(&false));
     }
 }

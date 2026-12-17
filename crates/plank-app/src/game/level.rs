@@ -791,6 +791,26 @@ mod tests {
     }
 
     #[test]
+    fn default_clock_follow_both_version_data_sets() {
+        use plank_data::{GameVersion, game_data};
+
+        let clocks = [GameVersion::V26_3, GameVersion::V26_4].map(|version| {
+            game_data::with_version(version, || {
+                [
+                    default_clock("minecraft:overworld"),
+                    default_clock("minecraft:overworld_caves"),
+                    default_clock("minecraft:the_end"),
+                    default_clock("minecraft:the_nether"),
+                ]
+            })
+        });
+        assert_eq!(clocks[0], clocks[1]);
+        assert_eq!(clocks[0][0].as_deref(), Some("minecraft:overworld"));
+        assert_eq!(clocks[0][2].as_deref(), Some("minecraft:the_end"));
+        assert_eq!(clocks[0][3], None);
+    }
+
+    #[test]
     fn java_floor_matches_mth_floor() {
         assert_eq!(java_floor(1.5), 1);
         assert_eq!(java_floor(-0.5), -1);

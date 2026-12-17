@@ -1116,7 +1116,27 @@ impl BlockStateProvider {
 mod tests {
     use serde_json::json;
 
-    use super::block_state;
+    use super::{BlockStateProvider, block_state};
+
+    #[test]
+    fn named_block_state_providers_follow_both_version_data_sets() {
+        use plank_data::{GameVersion, game_data};
+
+        let decoded = [GameVersion::V26_3, GameVersion::V26_4].map(|version| {
+            game_data::with_version(version, || {
+                plank_data::registry::registry_data("minecraft:worldgen/block_state_provider")
+                    .unwrap()
+                    .iter()
+                    .map(|(id, _)| {
+                        BlockStateProvider::decode(&serde_json::Value::String((*id).to_owned()))
+                            .is_ok()
+                    })
+                    .collect::<Vec<_>>()
+            })
+        });
+        assert_eq!(decoded[0], decoded[1]);
+        assert!(decoded[0].iter().any(|&ok| ok));
+    }
 
     /// A property 26.4 added is applied in 26.4 and ignored by a 26.3 session.
     #[test]

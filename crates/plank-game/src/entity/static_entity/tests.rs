@@ -427,3 +427,27 @@ fn static_saved_byte_for_byte() {
         (Vec3::new(3.25, -59.0, 1.0), None)
     );
 }
+
+#[test]
+fn painting_sizes_follow_both_version_data_sets() {
+    use plank_data::{GameVersion, game_data};
+
+    let count = game_data::with_version(GameVersion::V26_3, || {
+        plank_data::registry::registry_data("minecraft:painting_variant")
+            .unwrap()
+            .len()
+    });
+    let sizes = [GameVersion::V26_3, GameVersion::V26_4].map(|version| {
+        game_data::with_version(version, || {
+            (0..i32::try_from(count).unwrap())
+                .map(painting_variant_size)
+                .collect::<Vec<_>>()
+        })
+    });
+    assert_eq!(sizes[0], sizes[1]);
+    assert!(
+        sizes[0]
+            .iter()
+            .any(|&(width, height)| width > 1 || height > 1)
+    );
+}

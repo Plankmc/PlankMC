@@ -35,8 +35,8 @@
 //! `skip-vanilla-damage-tick-when-shield-blocked` false).
 
 use std::collections::HashMap;
-use std::sync::OnceLock;
 
+use plank_data::game_data::PerVersion;
 use plank_items::components::consume::ConsumeEffect;
 use plank_items::components::equippable::EquipmentSlot;
 use plank_items::components::potion::EffectDetails;
@@ -170,7 +170,7 @@ pub struct DamageType {
 
 /// The damage type `kind` from the registry data.
 pub fn damage_type(kind: &str) -> Option<&'static DamageType> {
-    static TYPES: OnceLock<HashMap<&'static str, DamageType>> = OnceLock::new();
+    static TYPES: PerVersion<HashMap<&'static str, DamageType>> = PerVersion::new();
     TYPES
         .get_or_init(|| {
             plank_data::registry::registry_data("minecraft:damage_type")
@@ -1405,6 +1405,23 @@ mod tests {
             "a refusal leaves no trace"
         );
         nothing
+    }
+
+    #[test]
+    fn damage_types_follow_both_version_data_sets() {
+        use plank_data::{GameVersion, game_data};
+
+        let all = |version| {
+            game_data::with_version(version, || {
+                plank_data::registry::registry_data("minecraft:damage_type")
+                    .unwrap()
+                    .iter()
+                    .map(|(name, _)| ((*name).to_owned(), damage_type(name).cloned()))
+                    .collect::<Vec<_>>()
+            })
+        };
+        assert_eq!(all(GameVersion::V26_3), all(GameVersion::V26_4));
+        assert!(damage_type("minecraft:generic").is_some());
     }
 
     /// MV-B2: 26.4 lets a zero-damage hit through when the weapon is in

@@ -729,8 +729,8 @@ struct SoundNames {
 /// The sound event names of a wolf sound variant (`adult_sounds` or `baby_sounds`), parsed
 /// once from the generated registry data.
 fn sound_names(variant: &str, baby: bool) -> SoundNames {
-    use std::sync::OnceLock;
-    static CACHE: OnceLock<Vec<(&'static str, SoundNames, SoundNames)>> = OnceLock::new();
+    use plank_data::game_data::PerVersion;
+    static CACHE: PerVersion<Vec<(&'static str, SoundNames, SoundNames)>> = PerVersion::new();
     let cache = CACHE.get_or_init(|| {
         plank_data::registry::registry_data("minecraft:wolf_sound_variant")
             .unwrap_or_default()
