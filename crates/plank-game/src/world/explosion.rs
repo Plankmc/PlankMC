@@ -332,6 +332,9 @@ pub struct ExplosionOutcome {
     /// Redirectable projectiles whose new owner is a player, as `(projectile, player)` entity
     /// ids: the application writes the player's UUID as the owner.
     pub redirected_to_players: Vec<(i32, i32)>,
+    /// The impulse 26.4 sends as `add_entity_motion`, `(pushed entity, controlling passenger or
+    /// itself, plain push)`: one per pushed entity, whatever the explode packet's range.
+    pub motions: Vec<(i32, i32, Vec3)>,
 }
 
 impl ExplosionOutcome {
@@ -785,6 +788,36 @@ fn victims(world: &dyn BlockWorld, params: &ExplosionParams) -> Vec<Victim> {
     out
 }
 
+/// Records the impulse 26.4 sends to a victim's controlling player (`add_entity_motion`):
+/// the pushed entity, the controlling passenger or itself, and the plain push. A passenger
+/// is not pushed (`isPushedByExplosions`).
+fn record_motion(
+    world: &dyn BlockWorld,
+    victim: &Victim,
+    push: Vec3,
+    out: &mut Vec<(i32, i32, Vec3)>,
+) {
+    let victim_id = match victim.entity {
+        EntityRef::Player(target) => target,
+        EntityRef::Stored(id) => id,
+    };
+    let riding = world
+        .context_ref()
+        .entities
+        .get(victim_id)
+        .is_some_and(|entity| entity.base.vehicle.is_some());
+    if riding {
+        return;
+    }
+    let controller = match victim.entity {
+        EntityRef::Player(target) => target,
+        EntityRef::Stored(id) => {
+            crate::entity::mount::controlling_passenger(world, id).unwrap_or(id)
+        }
+    };
+    out.push((victim_id, controller, push));
+}
+
 /// `ServerExplosion.hurtEntities` (step 2 of the module documentation).
 pub fn hurt_entities(
     world: &mut dyn BlockWorld,
@@ -858,6 +891,7 @@ pub fn hurt_entities(
             direction.y * strength,
             direction.z * strength,
         );
+        record_motion(world.as_dyn(), &victim, push, &mut outcome.motions);
         match victim.entity {
             EntityRef::Player(target) => {
                 world

@@ -64,6 +64,25 @@ impl ServerState {
     /// The packet work of an explosion (D20): `explode` per player within 64 blocks.
     pub(super) fn send_explosion(&mut self, outcome: &ExplosionOutcome) {
         self.explosion_hits(outcome);
+        // 26.4 sends the impulse of every pushed entity to its controlling player
+        // (`add_entity_motion`), whatever the explode packet's range; 26.3 keeps it in
+        // explode.
+        if plank_data::game_data::current().at_least(plank_data::GameVersion::V26_4) {
+            for &(victim, controller, push) in &outcome.motions {
+                let Some(connection) = self.player_by_entity_id(controller) else {
+                    continue;
+                };
+                let Some(pushed_to) = self.players.get_mut(&connection) else {
+                    continue;
+                };
+                if let Some(bytes) = encode(&AddEntityMotion {
+                    entity_id: VarInt(victim),
+                    impulse: LpVec3(push),
+                }) {
+                    pushed_to.send_bytes(&bytes);
+                }
+            }
+        }
         let particle = particle(&outcome.visuals, outcome.is_small());
         let sound = sound(&outcome.visuals);
         // M12: only the players of the level worked on (a movement packet does not set the
@@ -100,17 +119,6 @@ impl ServerState {
                         (v.z + motion.z) - v.z,
                     )
                 });
-            // 26.4 sends the impulse as `add_entity_motion` to the pushed player; 26.3 keeps
-            // it in the explode packet. (Only player victims are recorded so far.)
-            if plank_data::game_data::current().at_least(plank_data::GameVersion::V26_4)
-                && let Some(motion) = knockback
-                && let Some(bytes) = encode(&AddEntityMotion {
-                    entity_id: VarInt(entity_id),
-                    impulse: LpVec3(motion),
-                })
-            {
-                player.send_bytes(&bytes);
-            }
             let mut packet = Explode::new(
                 outcome.center,
                 outcome.radius,
