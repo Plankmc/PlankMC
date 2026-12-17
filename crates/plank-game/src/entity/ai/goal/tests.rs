@@ -49,6 +49,7 @@ fn facts(entity: EntityRef, type_name: &str) -> LivingFacts {
         invulnerable: false,
         is_player: matches!(entity, EntityRef::Player(_)),
         baby: false,
+        in_water: false,
         sprinting: false,
         invisible: false,
         sneaking: false,

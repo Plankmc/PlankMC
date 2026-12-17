@@ -164,8 +164,7 @@ pub enum TargetSelector {
     /// None.
     #[default]
     None,
-    /// `Turtle.BABY_ON_LAND_SELECTOR`: a baby (the "not in water" half needs a fact the AI
-    /// snapshot does not carry; turtles are not simulated yet).
+    /// `Turtle.BABY_ON_LAND_SELECTOR`: a baby AND not in water.
     TurtleBabyOnLand,
     /// ZF: `Drowned.okTarget` (at night or in water), tested with the mob.
     DrownedOkTarget,
@@ -209,7 +208,7 @@ impl TargetSelector {
             | Self::WithinHeight4
             | Self::MobNotBaby
             | Self::HealableRaider => None,
-            Self::TurtleBabyOnLand => Some(|facts: &LivingFacts| facts.baby),
+            Self::TurtleBabyOnLand => Some(|facts: &LivingFacts| facts.baby && !facts.in_water),
             Self::NotBaby => Some(|facts: &LivingFacts| !facts.baby),
             Self::Attackable => Some(|facts: &LivingFacts| {
                 crate::entity::types::type_name(facts.type_id) != Some("minecraft:armor_stand")
