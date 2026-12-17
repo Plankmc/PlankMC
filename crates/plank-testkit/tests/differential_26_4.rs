@@ -1789,15 +1789,23 @@ fn compare_one_record(
                     "blending_data",
                     "retrogen",
                 ] {
-                    let value = |root: &Compound| root.get(key).cloned().unwrap_or(Tag::End);
-                    if value(&left) != Tag::End || value(&right) != Tag::End {
-                        let mut differences = Vec::new();
-                        nbt_differences(&value(&left), &value(&right), key, &mut differences);
-                        assert!(
-                            differences.is_empty(),
-                            "{name} ({dimension}): {pos:?} {key}: {}",
-                            differences.join(", ")
-                        );
+                    match (left.get(key), right.get(key)) {
+                        (Some(left_value), Some(right_value)) => {
+                            let mut differences = Vec::new();
+                            nbt_differences(left_value, right_value, key, &mut differences);
+                            assert!(
+                                differences.is_empty(),
+                                "{name} ({dimension}): {pos:?} {key}: {}",
+                                differences.join(", ")
+                            );
+                        }
+                        (None, None) => {}
+                        (left_value, right_value) => panic!(
+                            "{name} ({dimension}): {pos:?} {key} exists on one side only \
+                             ({} vs {})",
+                            left_value.is_some(),
+                            right_value.is_some()
+                        ),
                     }
                 }
             }
