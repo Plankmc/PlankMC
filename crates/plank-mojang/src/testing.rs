@@ -57,10 +57,9 @@ pub fn install_templates() -> Result<()> {
 
 fn install_templates_once() -> Result<()> {
     for version in plank_data::game_version::ALL {
-        let assets = Assets::ensure(
-            game_version(version.name()).expect("a listed release"),
-            &cache_dir(),
-        )?;
+        let release = game_version(version.name())
+            .ok_or_else(|| anyhow!("{} is a listed release", version.name()))?;
+        let assets = Assets::ensure(release, &cache_dir())?;
         let tables = plank_data::worldgen::tables(version);
         let templates = assets.templates(&TemplateSelection {
             features: tables.features,
