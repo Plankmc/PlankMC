@@ -1347,8 +1347,12 @@ fn explode_text(e: &Explode) -> String {
         exact3(e.center.x, e.center.y, e.center.z),
         e.radius,
         e.block_count,
-        particle_name(&e.explosion_particle),
-        sound_name(&e.explosion_sound),
+        e.explosion_particle
+            .as_ref()
+            .map_or_else(|| "-".to_owned(), particle_name),
+        e.explosion_sound
+            .as_ref()
+            .map_or_else(|| "-".to_owned(), sound_name),
         if e.play_sound { "" } else { " silent" },
         particles.join(", ")
     )

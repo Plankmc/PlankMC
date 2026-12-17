@@ -108,7 +108,7 @@ impl ServerState {
             );
             packet.play_sound = !outcome.silent;
             if let Some(sound) = &sound {
-                packet.explosion_sound = sound.clone();
+                packet.explosion_sound = Some(sound.clone());
             }
             if !outcome.visuals.block_particles {
                 packet.block_particles.clear();

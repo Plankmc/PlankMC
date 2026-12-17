@@ -56,7 +56,7 @@ fn explode_packet_fields_and_order() {
     assert_eq!(packet.block_count, 0);
     assert_eq!(
         packet.explosion_particle,
-        ParticleOptions::EXPLOSION_EMITTER
+        Some(ParticleOptions::EXPLOSION_EMITTER),
     );
     // 12 blocks away: beyond 2r, no knockback recorded.
     assert_eq!(packet.player_knockback, None);
@@ -80,7 +80,7 @@ fn explode_packet_fields_and_order() {
     let packet = &explodes(&packets(&recorder))[0];
     assert_eq!(packet.player_knockback, Some(Vec3::ZERO));
     assert_eq!(packet.block_count, 1);
-    assert_eq!(packet.explosion_particle, ParticleOptions::EXPLOSION);
+    assert_eq!(packet.explosion_particle, Some(ParticleOptions::EXPLOSION));
     assert!(!packet.play_sound);
     // Out of range (64 blocks): nothing.
     recorder.0.lock().unwrap().clear();
@@ -112,7 +112,7 @@ fn explode_packet_visuals_from_outcome() {
     };
     // M10's packet, small and large.
     let small = send(&mut state, 1.5, ExplosionVisuals::DEFAULT);
-    assert_eq!(small.explosion_particle, ParticleOptions::EXPLOSION);
+    assert_eq!(small.explosion_particle, Some(ParticleOptions::EXPLOSION));
     let generic_explode = i32::try_from(
         plank_items::registry::id_of("minecraft:sound_event", "minecraft:entity.generic.explode")
             .unwrap(),
@@ -130,23 +130,26 @@ fn explode_packet_visuals_from_outcome() {
     );
     assert_eq!(
         small.explosion_sound,
-        SoundEventRef::Registry(generic_explode)
+        Some(SoundEventRef::Registry(generic_explode)),
     );
     assert_eq!(
         small.block_particles,
         Explode::default_block_particles().to_vec()
     );
     let large = send(&mut state, 4.0, ExplosionVisuals::DEFAULT);
-    assert_eq!(large.explosion_particle, ParticleOptions::EXPLOSION_EMITTER);
+    assert_eq!(
+        large.explosion_particle,
+        Some(ParticleOptions::EXPLOSION_EMITTER)
+    );
     let m10 = Explode::new(at, 4.0, 0, None, ParticleOptions::EXPLOSION_EMITTER);
     assert_eq!(large, m10);
     // A wind charge's burst (X1 S7): `gust_emitter_small`, `entity.wind_charge.wind_burst`, [].
     let wind = send(&mut state, 1.2, ExplosionVisuals::WIND);
     assert_eq!(
         wind.explosion_particle,
-        ParticleOptions::Simple(
+        Some(ParticleOptions::Simple(
             plank_protocol::packets::play::particles::particle_type::GUST_EMITTER_SMALL
-        )
+        ))
     );
     let wind_burst = plank_items::registry::id_of(
         "minecraft:sound_event",
@@ -155,16 +158,16 @@ fn explode_packet_visuals_from_outcome() {
     .unwrap();
     assert_eq!(
         wind.explosion_sound,
-        SoundEventRef::Registry(i32::try_from(wind_burst).unwrap())
+        Some(SoundEventRef::Registry(i32::try_from(wind_burst).unwrap())),
     );
     assert!(wind.block_particles.is_empty());
     // Wind Burst's radius 3.5: the large gust emitter.
     let burst = send(&mut state, 3.5, ExplosionVisuals::WIND);
     assert_eq!(
         burst.explosion_particle,
-        ParticleOptions::Simple(
+        Some(ParticleOptions::Simple(
             plank_protocol::packets::play::particles::particle_type::GUST_EMITTER_LARGE
-        )
+        ))
     );
     // The breeze visuals' sound.
     let breeze = send(&mut state, 4.0, ExplosionVisuals::BREEZE);
@@ -175,7 +178,9 @@ fn explode_packet_visuals_from_outcome() {
     .unwrap();
     assert_eq!(
         breeze.explosion_sound,
-        SoundEventRef::Registry(i32::try_from(breeze_burst).unwrap())
+        Some(SoundEventRef::Registry(
+            i32::try_from(breeze_burst).unwrap()
+        )),
     );
     // The packet bodies decode back (the gust particles are option-less).
     assert!(plank_protocol::encode_packet(&wind).is_ok());
