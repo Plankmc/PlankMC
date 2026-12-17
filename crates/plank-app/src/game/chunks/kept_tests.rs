@@ -215,6 +215,11 @@ fn open_with(dir: &Path, fault_hook: Option<Arc<dyn FaultHook>>) -> plank_anvil:
 
 /// A manager that autosaves and unloads within a few ticks.
 fn manager() -> ChunkManager {
+    manager_with_view_distance(2)
+}
+
+/// [`manager`] with another view distance (the load radius is `view_distance + 2`).
+fn manager_with_view_distance(view_distance: u8) -> ChunkManager {
     let tuning = StorageTuning {
         autosave_period_ticks: 10,
         max_autosave_chunks_per_tick: 1000,
@@ -223,7 +228,7 @@ fn manager() -> ChunkManager {
         chunk_unload_delay_ticks: 5,
         ..StorageTuning::default()
     };
-    ChunkManager::new(LevelId::OVERWORLD, overworld(), 2, &tuning)
+    ChunkManager::new(LevelId::OVERWORLD, overworld(), view_distance, &tuning)
 }
 
 #[test]
@@ -1109,4 +1114,120 @@ fn a_26_4_retrogen_that_cannot_run_is_never_written() {
     });
     storage.shutdown();
     assert_eq!(stored(), before, "the record is unchanged");
+}
+
+/// Every block biome of a chunk, section by section.
+fn all_block_biomes(chunk: &Chunk) -> Vec<u32> {
+    let mut all = Vec::new();
+    for section in chunk.sections() {
+        assert_eq!(
+            section.biomes().kind(),
+            plank_world::ContainerKind::BlockBiomes
+        );
+        for at in 0..plank_world::ContainerKind::BlockBiomes.size() {
+            all.push(section.biomes().get(at));
+        }
+    }
+    all
+}
+
+/// The kept form of the 26.4 retrogen: a chunk whose step ran while a neighbour still owes
+/// it is stored at status `biomes` with its noise and record, keeps the player's edit, and a
+/// restart loads it ready without running the step again.
+#[test]
+fn a_kept_26_4_retrogen_reloads_ready_without_running_its_step() {
+    plank_data::game_data::install(plank_data::GameVersion::V26_4);
+    let temp = tempfile::tempdir().unwrap();
+    let dir = temp.path().join("world");
+    let opened = open(&dir);
+    let region = WorldPaths::new(&dir).region_dir(LevelId::OVERWORLD);
+    std::fs::create_dir_all(&region).unwrap();
+    let a = ChunkPos::new(2, 0);
+    // Outside the 5 x 5 view of (0, 0): read once, never stepped, so A keeps its noise.
+    let b = ChunkPos::new(3, 0);
+    for pos in [a, b] {
+        inspect::write_raw_chunk_nbt(
+            &region,
+            pos,
+            RegionCompression::Zlib,
+            &retrogen_ready_chunk(pos),
+        )
+        .unwrap();
+    }
+    let sink = CollectingSink::new();
+    let storage = opened.start(Arc::clone(&sink) as Arc<dyn IoCompletionSink>);
+    let mut chunks = manager_with_view_distance(0);
+    let mut now = 0;
+    chunks.add_player(1, ChunkPos::new(0, 0), now);
+    run_until_with_generator(
+        &mut chunks,
+        &storage,
+        &sink,
+        &mut now,
+        &UpscaleGenerator,
+        |chunks, _| chunks.is_ready(a),
+    );
+    // The step ran but B still owes its own: A is kept in the official form.
+    assert_eq!(
+        chunks.get(a).unwrap().carried().root().string("status"),
+        Some("minecraft:biomes")
+    );
+    let biomes = all_block_biomes(chunks.get(a).unwrap());
+    let state = plank_data::blocks::default_state("minecraft:gold_block").unwrap();
+    chunks
+        .get_mut(a)
+        .unwrap()
+        .set_block(0, overworld().min_y, 0, state);
+    chunks.save_all(&ChunkCtx {
+        storage: &storage,
+        generator: &UpscaleGenerator,
+        game_time: i64::try_from(now).unwrap(),
+        entities: None,
+    });
+    storage.shutdown();
+
+    let saved = inspect::read_chunk_nbt(&region, a).unwrap().unwrap();
+    assert_eq!(
+        saved.string("status"),
+        Some("minecraft:biomes"),
+        "the official intermediate status"
+    );
+    assert!(saved.contains_key("retrogen"), "the record is kept");
+    assert!(
+        section_y(&saved, -4).contains_key("noise_biomes"),
+        "the noise is kept"
+    );
+
+    // A restart: the kept form loads ready, the step does not run again.
+    let sink = CollectingSink::new();
+    let storage = open(&dir).start(Arc::clone(&sink) as Arc<dyn IoCompletionSink>);
+    let mut chunks = manager_with_view_distance(0);
+    let mut now = 0;
+    chunks.add_player(1, ChunkPos::new(0, 0), now);
+    run_until_with_generator(
+        &mut chunks,
+        &storage,
+        &sink,
+        &mut now,
+        &UpscaleGenerator,
+        |chunks, _| chunks.is_ready(a),
+    );
+    let reloaded = chunks.get(a).unwrap();
+    assert_eq!(
+        all_block_biomes(reloaded),
+        biomes,
+        "the block biomes are kept"
+    );
+    assert_eq!(
+        reloaded.block(0, overworld().min_y, 0),
+        state,
+        "the player's edit is kept"
+    );
+    chunks.save_all(&ChunkCtx {
+        storage: &storage,
+        generator: &UpscaleGenerator,
+        game_time: i64::try_from(now).unwrap(),
+        entities: None,
+    });
+    storage.shutdown();
 }
