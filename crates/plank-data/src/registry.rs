@@ -136,6 +136,35 @@ pub fn registry_data(name: &str) -> Option<&'static [(&'static str, &'static str
         .map(|(_, entries)| *entries)
 }
 
+/// Whether the running version knows the canonical registry entry `id` of `registry`.
+///
+/// The canonical registries are 26.4's; a 26.3 session lacks the entries 26.4 added
+/// ([`crate::translation::RegistryTranslation::has_26_3`]). A registry with no translation
+/// table is the same in both versions.
+pub fn entry_in_version(registry: &str, id: u32) -> bool {
+    if crate::game_data::current() == crate::GameVersion::V26_4 {
+        return true;
+    }
+    crate::translation::REGISTRIES
+        .iter()
+        .find(|table| table.registry == registry)
+        .is_none_or(|table| table.has_26_3(id))
+}
+
+/// The canonical id of the registry entry `name` of `registry` when the running version
+/// knows it ([`entry_in_version`]): the one gate for names that come from outside.
+pub fn id_in_version(registry: &str, name: &str) -> Option<u32> {
+    let id = static_registry(registry)
+        .or_else(|| synced_registry(registry))?
+        .id_of(name)?;
+    entry_in_version(registry, id).then_some(id)
+}
+
+/// Whether the running version knows the registry entry `name` of `registry`.
+pub fn name_in_version(registry: &str, name: &str) -> bool {
+    id_in_version(registry, name).is_some()
+}
+
 /// Looks up a built-in (static) registry by name, e.g. `minecraft:block`.
 pub fn static_registry(name: &str) -> Option<&'static Registry> {
     STATIC_REGISTRIES
@@ -201,6 +230,63 @@ mod tests {
         let dims = synced_registry("minecraft:dimension_type").unwrap();
         assert_eq!(dims.id_of("minecraft:overworld"), Some(0));
         assert_eq!(dims.id_of("minecraft:the_nether"), Some(3));
+    }
+
+    /// The content gate over every registry, from the data tables (no typed list): a name
+    /// only one version has is known only there, a shared name in both. A registry added to
+    /// the data without a gate table fails here.
+    #[test]
+    fn every_registry_entry_follows_the_running_version() {
+        let both = [crate::GameVersion::V26_3, crate::GameVersion::V26_4];
+        for version in both {
+            crate::game_data::with_version(version, || {
+                for table in crate::translation::REGISTRIES {
+                    // Registries Plank does not keep (no static or synced table) cannot be
+                    // looked up by name in either version.
+                    if static_registry(table.registry).is_none()
+                        && synced_registry(table.registry).is_none()
+                    {
+                        continue;
+                    }
+                    for name in table.only_26_4 {
+                        assert_eq!(
+                            name_in_version(table.registry, name),
+                            version == crate::GameVersion::V26_4,
+                            "{} {name}",
+                            table.registry
+                        );
+                    }
+                    // A 26.3-only name (a renamed or removed entry) has no canonical id,
+                    // so the canonical lookup cannot answer it in either version; the
+                    // forward direction is what the gate guarantees.
+                    for name in table.only_26_3 {
+                        assert!(
+                            !name_in_version(table.registry, name),
+                            "{} {name} has no canonical entry",
+                            table.registry
+                        );
+                    }
+                    let Some(registry) =
+                        static_registry(table.registry).or_else(|| synced_registry(table.registry))
+                    else {
+                        continue;
+                    };
+                    for (canonical, counterpart) in table.to_26_3.iter().enumerate() {
+                        if counterpart.is_none() {
+                            continue;
+                        }
+                        let Some(name) = registry.entries.get(canonical) else {
+                            continue;
+                        };
+                        assert!(
+                            name_in_version(table.registry, name),
+                            "{} {name} is shared",
+                            table.registry
+                        );
+                    }
+                }
+            });
+        }
     }
 
     #[test]

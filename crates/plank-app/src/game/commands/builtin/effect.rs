@@ -1056,6 +1056,37 @@ mod tests {
         }
     }
 
+    /// The content gate: a name only 26.4 has is unknown to a 26.3 session in every command
+    /// argument (item, block, entity type, effect), with the official error, and works in
+    /// 26.4.
+    #[test]
+    fn a_name_only_in_26_4_is_refused_in_26_3() {
+        let mut server = server();
+        for (command, error) in [
+            ("give Alex ice_ball", "argument.item.id.invalid"),
+            ("setblock 0 -60 0 icicle", "argument.block.id.invalid"),
+            ("summon frostbite", "argument.resource.not_found"),
+            ("effect give Alex freezing", "argument.resource.not_found"),
+        ] {
+            server.run(command);
+            assert_eq!(server.only_key(), error, "{command}");
+            server.chats();
+        }
+        plank_data::game_data::with_version(plank_data::GameVersion::V26_4, || {
+            for (command, success) in [
+                ("give Alex ice_ball", "commands.give.success"),
+                ("setblock 0 -60 0 icicle", "commands.setblock.success"),
+                ("summon frostbite", "commands.summon.success"),
+                ("effect give Alex freezing", "commands.effect.give.success"),
+            ] {
+                server.run(command);
+                let chats = server.chats();
+                let first = chats.first().map(key).unwrap_or_default();
+                assert!(first.starts_with(success), "{command}: {first} ({chats:?})");
+            }
+        });
+    }
+
     #[test]
     fn effect_data_for_the_tracker_and_the_resend() {
         let mut server = server();

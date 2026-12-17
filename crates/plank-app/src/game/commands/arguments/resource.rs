@@ -150,11 +150,20 @@ pub struct ResourceRef {
     pub id: Identifier,
 }
 /// The elements of a registry Plank knows (built-in registries and the synchronized
-/// data-driven ones), from the generated tables.
-pub fn registry_entries(registry: &str) -> Option<&'static [&'static str]> {
-    plank_data::registry::static_registry(registry)
-        .or_else(|| plank_data::registry::synced_registry(registry))
-        .map(|registry| registry.entries)
+/// data-driven ones) that the running version has, from the generated tables: the content
+/// gate of every registry argument, its parser and its suggestions (`argument.resource.not_found`
+/// for a name only the other version has).
+pub fn registry_entries(registry: &str) -> Option<Vec<&'static str>> {
+    let entries = plank_data::registry::static_registry(registry)
+        .or_else(|| plank_data::registry::synced_registry(registry))?
+        .entries;
+    Some(
+        entries
+            .iter()
+            .copied()
+            .filter(|name| plank_data::registry::name_in_version(registry, name))
+            .collect(),
+    )
 }
 
 /// `resource(registry)` (`ResourceArgument`): an element that must exist in the registry

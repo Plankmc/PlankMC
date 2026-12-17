@@ -197,7 +197,11 @@ impl StackParser<'_> {
     fn read_item(&mut self) -> Result<(), CommandSyntaxError> {
         let start = self.reader.cursor();
         let id = read_id(self.reader)?;
-        if let Some(item) = ItemId::from_name(&id).filter(|item| item.name() == id) {
+        if let Some(item) = ItemId::from_name(&id)
+            .filter(|item| item.name() == id)
+            // The content gate: an item only the other version has is unknown here.
+            .filter(|_| plank_data::registry::name_in_version("minecraft:item", &id))
+        {
             self.item = item;
             Ok(())
         } else {
@@ -314,7 +318,9 @@ fn read_component_type(reader: &mut StringReader) -> Result<ComponentType, Comma
     let start = reader.cursor();
     let id = read_id(reader)?;
     match ComponentType::from_name(&id) {
-        Some(ty) if !ty.is_transient() && ty.name() == id => Ok(ty),
+        Some(ty) if !ty.is_transient() && ty.name() == id && component_type_in_version(ty) => {
+            Ok(ty)
+        }
         _ => {
             reader.set_cursor(start);
             Err(
@@ -352,17 +358,31 @@ fn item_names() -> &'static [&'static str] {
 }
 
 fn suggest_items(builder: &mut SuggestionsBuilder) {
-    suggest_resources(item_names().iter().copied(), builder);
+    suggest_resources(
+        item_names()
+            .iter()
+            .copied()
+            .filter(|name| plank_data::registry::name_in_version("minecraft:item", name)),
+        builder,
+    );
 }
 
 /// `filterResources` over the component types with a codec, each suggested with `suffix`.
 fn suggest_component_types(builder: &mut SuggestionsBuilder, suffix: &str) {
     let contents = builder.remaining_lower_case().to_owned();
-    for ty in ComponentType::all().filter(|ty| !ty.is_transient()) {
+    for ty in ComponentType::all()
+        .filter(|ty| !ty.is_transient())
+        .filter(|ty| component_type_in_version(*ty))
+    {
         if resource_matches(&contents, ty.name()) {
             builder.suggest(format!("{}{suffix}", ty.name()));
         }
     }
+}
+
+/// The content gate of a component type: a type only the other version has is unknown.
+fn component_type_in_version(ty: ComponentType) -> bool {
+    plank_data::registry::entry_in_version("minecraft:data_component_type", u32::from(ty.raw()))
 }
 
 fn resource_matches(contents: &str, id: &str) -> bool {
