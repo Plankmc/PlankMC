@@ -336,6 +336,7 @@ impl PalettedContainer {
 
     /// This container on 26.4's block grid: a noise container's 4×4×4 cells written to the 64
     /// blocks each covers (a uniform field's upscale), a block container cloned unchanged.
+    #[must_use]
     pub fn to_block_biomes(&self) -> Self {
         if self.kind != ContainerKind::Biomes {
             return self.clone();

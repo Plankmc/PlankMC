@@ -294,7 +294,6 @@ fn eat_food(
     food::flush_syncs(state, ctx);
     let pitch = ctx.world().context().entity_random.next_float() * 0.1 + 0.9;
     if let Some(sound) = named_sound(BURP) {
-        let pitch = ctx.world().context().entity_random.next_float() * 0.1 + 0.9;
         ctx.events().push(LivingEvent::Sound {
             sound,
             volume: 0.5,

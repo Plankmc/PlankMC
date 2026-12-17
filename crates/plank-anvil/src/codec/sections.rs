@@ -344,18 +344,18 @@ pub(super) fn write(chunk: &Chunk, has_skylight: bool) -> Result<Tag, EncodeErro
             let stored = &chunk.sections()[index];
             section.insert(BLOCK_STATES, write_container(stored.blocks(), pos, y)?);
             let raw = carried.section(y).and_then(|keys| keys.compound(BIOMES));
-            let biomes = match raw.and_then(|raw| write_biomes(stored.biomes(), raw)) {
-                Some(kept) => kept,
-                None => {
-                    // A 26.3 chunk saved as 26.4: the official form is one biome per
-                    // block, and the cells expand to the blocks they cover (the
-                    // upscale of a uniform field; the border needs neighbours).
-                    let mut container = stored.biomes().clone();
-                    if plank_data::game_data::current() == plank_data::GameVersion::V26_4 {
-                        container = container.to_block_biomes();
-                    }
-                    write_container(&container, pos, y)?
+            let biomes = if let Some(kept) = raw.and_then(|raw| write_biomes(stored.biomes(), raw))
+            {
+                kept
+            } else {
+                // A 26.3 chunk saved as 26.4: the official form is one biome per block,
+                // and the cells expand to the blocks they cover (the upscale of a
+                // uniform field; the border needs neighbours).
+                let mut container = stored.biomes().clone();
+                if plank_data::game_data::current() == plank_data::GameVersion::V26_4 {
+                    container = container.to_block_biomes();
                 }
+                write_container(&container, pos, y)?
             };
             section.insert(BIOMES, biomes);
         }
