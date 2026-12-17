@@ -2,7 +2,7 @@
 //! (M10 design D3, `WorldContext::entity_random`) and the item entities' draws.
 
 /// `java.util.Random` / vanilla's `LegacyRandomSource`: a 48-bit linear congruential generator.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct JavaRandom {
     seed: i64,
     /// The second value of the last Gaussian pair (`MarsagliaPolarGaussian`).
