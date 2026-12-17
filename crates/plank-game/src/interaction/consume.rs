@@ -158,11 +158,14 @@ pub fn on_use_tick(state: &mut LivingState, ctx: &mut dyn LivingCtx, stack: &Ite
 /// The sound of `emitParticlesAndSounds` (`entity.playSound`): player source, volume 0.5 or
 /// 1.0 at random, a random pitch, to the others only.
 fn emit_sound(ctx: &mut dyn LivingCtx, consumable: &Consumable) {
+    let Some(holder) = consumable.sound.as_ref() else {
+        return;
+    };
     let random = &mut ctx.world().context().entity_random;
     #[allow(clippy::cast_precision_loss, reason = "0 or 1")]
     let volume = 0.5 + 0.5 * random.next_int(2) as f32;
     let pitch = (random.next_float() - random.next_float()) * 0.2 + 1.0;
-    if let Some(sound) = consumable.sound.as_ref().and_then(sound_id) {
+    if let Some(sound) = sound_id(holder) {
         ctx.events().push(LivingEvent::Sound {
             sound,
             volume,
@@ -272,22 +275,23 @@ fn eat_food(
     consumable: &Consumable,
     food: &FoodProperties,
 ) {
-    let random = &mut ctx.world().context().entity_random;
-    let pitch = triangle(random, 1.0, 0.4);
-    if let Some(sound) = consumable.sound.as_ref().and_then(sound_id) {
-        ctx.events().push(LivingEvent::SourcedSound {
-            sound,
-            source: SoundSource::Neutral,
-            volume: 1.0,
-            pitch,
-        });
+    if let Some(holder) = consumable.sound.as_ref() {
+        let pitch = triangle(&mut ctx.world().context().entity_random, 1.0, 0.4);
+        if let Some(sound) = sound_id(holder) {
+            ctx.events().push(LivingEvent::SourcedSound {
+                sound,
+                source: SoundSource::Neutral,
+                volume: 1.0,
+                pitch,
+            });
+        }
     }
     if !ctx.is_player() {
         return;
     }
     state.food.add(food.nutrition, food.saturation);
-    let pitch = ctx.world().context().entity_random.next_float() * 0.1 + 0.9;
     if let Some(sound) = named_sound(BURP) {
+        let pitch = ctx.world().context().entity_random.next_float() * 0.1 + 0.9;
         ctx.events().push(LivingEvent::Sound {
             sound,
             volume: 0.5,

@@ -486,9 +486,10 @@ fn set_item_slot(cx: &mut MobCtx<'_>, slot: EquipmentSlot, old: &ItemStack, stac
     cx.mob_mut().mob.equipment.set(slot, stack);
     if let Some(equippable) = sound
         && !cx.base().silent
+        && let Some(holder) = equippable.equip_sound.as_ref()
     {
         let _seed = cx.e().next_long();
-        if let Some(id) = equippable.equip_sound.as_ref().and_then(sound_id) {
+        if let Some(id) = sound_id(holder) {
             cx.sound(id, 1.0, 1.0);
         }
     }

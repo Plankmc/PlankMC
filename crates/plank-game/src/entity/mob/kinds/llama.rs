@@ -503,11 +503,13 @@ fn equip_carpet(cx: &mut MobCtx<'_>, item: ItemId) {
     if cx.base().silent {
         return;
     }
-    let _seed = cx.e().next_long();
     if let Some(equippable) = crate::menu::slot::equippable(&stack)
-        && let Some(sound) = equippable.equip_sound.as_ref().and_then(equip_sound_id)
+        && let Some(holder) = equippable.equip_sound.as_ref()
     {
-        cx.sound(sound, 1.0, 1.0);
+        let _seed = cx.e().next_long();
+        if let Some(sound) = equip_sound_id(holder) {
+            cx.sound(sound, 1.0, 1.0);
+        }
     }
 }
 

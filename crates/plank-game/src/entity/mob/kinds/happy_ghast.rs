@@ -714,17 +714,16 @@ fn equip_harness(cx: &mut MobCtx<'_>, item: ItemId) {
     if cx.base().silent {
         return;
     }
-    let _seed = cx.e().next_long();
-    if let Some(equippable) = crate::menu::slot::equippable(&stack) {
-        let sound = equippable
-            .equip_sound
-            .as_ref()
-            .and_then(|holder| match holder {
-                plank_items::registry::Holder::Reference(sound) => Some(sound.id()),
-                plank_items::registry::Holder::Direct(direct) => {
-                    crate::interaction::consume::named_sound(&direct.sound_id.to_string())
-                }
-            });
+    if let Some(equippable) = crate::menu::slot::equippable(&stack)
+        && let Some(holder) = equippable.equip_sound.as_ref()
+    {
+        let _seed = cx.e().next_long();
+        let sound = match holder {
+            plank_items::registry::Holder::Reference(sound) => Some(sound.id()),
+            plank_items::registry::Holder::Direct(direct) => {
+                crate::interaction::consume::named_sound(&direct.sound_id.to_string())
+            }
+        };
         if let Some(sound) = sound {
             cx.sound(sound, 1.0, 1.0);
         }

@@ -321,17 +321,24 @@ pub(crate) fn deliver_to(player: &mut Player, events: &mut WorldEvents, out: Men
     }
     let pos = player.pos();
     for sound in equip_sounds {
-        // Direct (inline) sound events need the sound packet's inline form, which the outbox
-        // does not carry; vanilla items only use registry sounds.
-        if let Holder::Reference(sound) = sound.sound {
-            events.push(WorldEvent::Sound {
+        match sound.sound {
+            Holder::Reference(sound) => events.push(WorldEvent::Sound {
                 sound: sound.id(),
                 source: SoundSource::Players,
                 pos: [pos.x, pos.y, pos.z],
                 volume: 1.0,
                 pitch: 1.0,
                 except: None,
-            });
+            }),
+            // The outbox carries the inline form too; the event draws the seed either way.
+            Holder::Direct(direct) => events.push(WorldEvent::DirectSound {
+                location: direct.sound_id,
+                source: SoundSource::Players,
+                pos: [pos.x, pos.y, pos.z],
+                volume: 1.0,
+                pitch: 1.0,
+                except: None,
+            }),
         }
     }
 }
