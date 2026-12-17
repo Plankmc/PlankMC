@@ -404,11 +404,21 @@ fn clean_copy(world: &Path, reason: &Incompatibility) -> Result<(), WorldCopyErr
             strip_level_dat_packs(world)
         }
         Incompatibility::GameVersion(version) => {
+            // Name what leaves the copy, in one line.
+            let mut packs = BTreeSet::new();
+            packs_in_folder(world, &mut packs)?;
+            packs_in_level_dat(world, &mut packs)?;
             empty_datapacks(world).map_err(|source| WorldCopyError::Io {
                 path: world.join("datapacks"),
                 source,
             })?;
             strip_level_dat_packs(world)?;
+            if !packs.is_empty() {
+                tracing::warn!(
+                    "The upgraded copy leaves out the data packs: {}",
+                    packs.into_iter().collect::<Vec<_>>().join(", ")
+                );
+            }
             let from = crate::upgrade::source_version(version.stored).ok_or(
                 WorldCopyError::UnknownVersion {
                     found: version.stored,
