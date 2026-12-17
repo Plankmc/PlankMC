@@ -776,6 +776,99 @@ fn a_dying_villager_asks_for_its_places_of_another_level() {
     assert_eq!(asked, wanted);
 }
 
+/// A villager dies by `causing` next to another one in plain sight and one behind a wall;
+/// what each of them then says about `murderer`.
+fn gossip_after_a_murder(
+    world: &mut MemoryWorld,
+    causing: Option<crate::entity::EntityRef>,
+    murderer: u128,
+) -> [Option<i32>; 2] {
+    use crate::entity::EntityRef;
+    use crate::entity::ai::brain::memory::NearestVisible;
+    use crate::village::gossip::GossipType;
+
+    let victim = world.add_mob("minecraft:villager", Vec3::new(0.5, 64.0, 0.5));
+    let witness = world.add_mob("minecraft:villager", Vec3::new(4.5, 64.0, 0.5));
+    let hidden = world.add_mob("minecraft:villager", Vec3::new(-3.5, 64.0, 0.5));
+    let stone = plank_data::blocks::default_state("minecraft:stone").unwrap();
+    for y in 63..68 {
+        for z in -3..4 {
+            world.put(BlockPos::new(-2, y, z), stone);
+        }
+    }
+    let brain = store_mob_mut(world, victim)
+        .ai
+        .as_mut()
+        .unwrap()
+        .brain
+        .as_deref_mut()
+        .unwrap();
+    brain.memories.set(
+        MemoryId::NearestVisibleLivingEntities,
+        MemoryValue::Visible(NearestVisible::new(vec![
+            EntityRef::Stored(hidden),
+            EntityRef::Stored(witness),
+        ])),
+    );
+    let source = crate::living::damage::DamageSource {
+        causing,
+        direct: causing,
+        ..crate::living::damage::DamageSource::of("minecraft:mob_attack")
+    };
+    crate::entity::mob::death::die(world, victim, &source);
+    [witness, hidden].map(|id| {
+        state_of(world, id)
+            .gossips
+            .value(murderer, GossipType::MajorNegative)
+    })
+}
+
+#[test]
+fn a_villager_that_sees_a_murder_gossips_about_the_player() {
+    let mut world = MemoryWorld::new();
+    let mut player = crate::world::PlayerFacts::standing(9000, Vec3::new(1.5, 64.0, 2.5));
+    player.uuid = 0xabc;
+    world.set_players(vec![player]);
+    let gossip = gossip_after_a_murder(
+        &mut world,
+        Some(crate::entity::EntityRef::Player(9000)),
+        0xabc,
+    );
+    assert_eq!(gossip[0], Some(25));
+}
+
+#[test]
+fn only_a_villager_in_sight_gossips_about_a_murder() {
+    let mut world = MemoryWorld::new();
+    let zombie = world.add_mob("minecraft:zombie", Vec3::new(1.5, 64.0, 2.5));
+    let uuid = world.context().entities.get(zombie).unwrap().base.uuid;
+    let causing = Some(crate::entity::EntityRef::Stored(zombie));
+    assert_eq!(
+        gossip_after_a_murder(&mut world, causing, uuid),
+        [Some(25), None],
+        "in sight, behind the wall"
+    );
+}
+
+/// The murderer need not be a player: the gossip names the zombie too.
+#[test]
+fn a_murder_by_a_mob_is_gossip_too() {
+    let mut world = MemoryWorld::new();
+    let zombie = world.add_mob("minecraft:zombie", Vec3::new(1.5, 64.0, 2.5));
+    let uuid = world.context().entities.get(zombie).unwrap().base.uuid;
+    let causing = Some(crate::entity::EntityRef::Stored(zombie));
+    assert_eq!(
+        gossip_after_a_murder(&mut world, causing, uuid)[0],
+        Some(25)
+    );
+    let mut world = MemoryWorld::new();
+    assert_eq!(
+        gossip_after_a_murder(&mut world, None, uuid),
+        [None, None],
+        "an accident"
+    );
+}
+
 /// Only a death gives places back: a discarded villager keeps them, as in vanilla.
 #[test]
 fn a_discarded_villager_keeps_its_places() {

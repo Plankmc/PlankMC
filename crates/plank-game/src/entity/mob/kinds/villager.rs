@@ -795,6 +795,65 @@ pub fn release_poi(world: &mut dyn BlockWorld, dimension: &str, claim: PoiClaim)
         });
 }
 
+/// `Villager.tellWitnessesThatIWasMurdered`: every villager the dead one could see gets the
+/// `VILLAGER_KILLED` gossip about the entity behind the damage, be it a player or a mob.
+/// Nothing without such an entity, and nothing for another mob.
+pub fn tell_witnesses(world: &mut dyn BlockWorld, id: i32, source: &DamageSource) {
+    let Some(murderer) = source.causing else {
+        return;
+    };
+    let Some(uuid) = entity_uuid(world, murderer) else {
+        return;
+    };
+    let Some((type_id, mob)) = stored_mob(world, id) else {
+        return;
+    };
+    if state(mob).is_none() {
+        return;
+    }
+    let Some(mut ai) = mob.ai.take() else {
+        return;
+    };
+    let (_, _, brain, mut parts) = ai.split();
+    let mut players = crate::entity::players::NoPlayers;
+    let mut cx = MobCtx {
+        world: &mut *world,
+        players: &mut players,
+        id,
+    };
+    let witnesses = brain.map_or_else(Vec::new, |brain| {
+        brain
+            .memories
+            .find_all_visible(&mut parts.cx(&mut cx), &mut |facts| {
+                facts.type_id == type_id
+            })
+    });
+    if let Some((_, mob)) = stored_mob(world, id) {
+        mob.ai = Some(ai);
+    }
+    for witness in witnesses {
+        if let EntityRef::Stored(witness) = witness.entity
+            && let Some((_, mob)) = stored_mob(world, witness)
+            && let Some(state) = state_mut(mob)
+        {
+            state.gossips.on_reputation_event(
+                crate::village::gossip::ReputationEvent::VillagerKilled,
+                uuid,
+            );
+        }
+    }
+}
+
+/// The stored mob `id` with its type id.
+fn stored_mob(world: &mut dyn BlockWorld, id: i32) -> Option<(i32, &mut Mob)> {
+    let entity = world.context().entities.get_mut(id)?;
+    let type_id = entity.base.type_id;
+    match &mut entity.kind {
+        EntityKind::Mob(mob) => Some((type_id, mob)),
+        _ => None,
+    }
+}
+
 /// `Villager.releaseAllPois`: the `HOME`, `JOB_SITE`, `POTENTIAL_JOB_SITE` and
 /// `MEETING_POINT` tickets, in this order. The memories stay. Nothing for another mob.
 pub fn release_all_pois(world: &mut dyn BlockWorld, id: i32) {
@@ -838,7 +897,10 @@ pub fn on_hurt(cx: &mut MobCtx<'_>, source: &DamageSource, outcome: &HurtOutcome
         return;
     }
     if let Some(by) = source.causing
-        && let Some(uuid) = entity_uuid(cx, by)
+        && let Some(uuid) = match by {
+            EntityRef::Player(player) => player_uuid(cx, player),
+            EntityRef::Stored(_) => entity_uuid(cx.world.as_dyn(), by),
+        }
         && let Some(state) = state_mut(cx.mob_mut())
     {
         state
@@ -850,12 +912,15 @@ pub fn on_hurt(cx: &mut MobCtx<'_>, source: &DamageSource, outcome: &HurtOutcome
     }
 }
 
-/// The UUID of a stored mob or player entity (the reputation events' source).
-fn entity_uuid(cx: &MobCtx<'_>, entity: EntityRef) -> Option<u128> {
+/// The UUID of a stored entity or player (the reputation events' source), from the level.
+fn entity_uuid(world: &dyn BlockWorld, entity: EntityRef) -> Option<u128> {
     match entity {
-        EntityRef::Player(id) => cx.players.living(id).map(|living| living.uuid),
-        EntityRef::Stored(id) => cx
-            .world
+        EntityRef::Player(id) => world
+            .players()
+            .iter()
+            .find(|facts| facts.entity_id == id)
+            .map(|facts| facts.uuid),
+        EntityRef::Stored(id) => world
             .context_ref()
             .entities
             .get(id)

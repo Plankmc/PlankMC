@@ -68,13 +68,14 @@ fn facts(world: &dyn BlockWorld, id: i32) -> Option<Facts> {
     })
 }
 
-/// `die` of the stored mob `id`, killed by `source`. A villager gives its places back first
-/// (`Villager.die`), and a merchant loses its customer last (`AbstractVillager.die`), also when
+/// `die` of the stored mob `id`, killed by `source`. A villager first tells who saw it and gives
+/// its places back (`Villager.die`), and a merchant loses its customer last (`AbstractVillager.die`), also when
 /// a plugin cancels the death. A removed mob, or one already dead, is left alone.
 pub fn die(world: &mut dyn BlockWorld, id: i32, source: &DamageSource) {
     let Some(facts) = facts(world.as_dyn(), id) else {
         return;
     };
+    super::kinds::villager::tell_witnesses(world, id, source);
     super::kinds::villager::release_all_pois(world, id);
     die_as_living(world, id, source, &facts);
     super::kinds::villager::stop_trading_at_death(world, id);
