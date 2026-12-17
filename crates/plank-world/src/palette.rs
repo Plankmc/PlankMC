@@ -86,14 +86,25 @@ impl ContainerKind {
     /// values.
     fn configuration(self, palette_size: usize) -> (PaletteType, u32) {
         let requested = ceil_log2(u32::try_from(palette_size).unwrap_or(u32::MAX));
-        match (self, requested) {
-            (_, 0) => (PaletteType::Single, 0),
-            (Self::BlockStates, 1..=4) => (PaletteType::Linear, 4),
-            (Self::BlockStates, 5..=8) => (PaletteType::HashMap, requested),
-            (Self::Biomes, 1..=3) => (PaletteType::Linear, requested),
-            (Self::BlockBiomes, 1..=4) => (PaletteType::Linear, requested),
-            (Self::BlockBiomes, 5..=8) => (PaletteType::HashMap, requested),
-            _ => (PaletteType::Global, ceil_log2(self.global_size())),
+        if requested == 0 {
+            return (PaletteType::Single, 0);
+        }
+        let global = || (PaletteType::Global, ceil_log2(self.global_size()));
+        match self {
+            Self::BlockStates => match requested {
+                1..=4 => (PaletteType::Linear, 4),
+                5..=8 => (PaletteType::HashMap, requested),
+                _ => global(),
+            },
+            Self::Biomes => match requested {
+                1..=3 => (PaletteType::Linear, requested),
+                _ => global(),
+            },
+            Self::BlockBiomes => match requested {
+                1..=4 => (PaletteType::Linear, requested),
+                5..=8 => (PaletteType::HashMap, requested),
+                _ => global(),
+            },
         }
     }
 

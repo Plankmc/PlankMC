@@ -377,12 +377,11 @@ mod tests {
         let mut indices = Vec::with_capacity(values.len());
         for &value in values {
             let index = palette.iter().position(|&entry| entry == value);
-            indices.push(match index {
-                Some(index) => u32::try_from(index).unwrap(),
-                None => {
-                    palette.push(value);
-                    u32::try_from(palette.len() - 1).unwrap()
-                }
+            indices.push(if let Some(index) = index {
+                u32::try_from(index).unwrap()
+            } else {
+                palette.push(value);
+                u32::try_from(palette.len() - 1).unwrap()
             });
         }
         let bits = if palette.len() <= 1 {

@@ -70,7 +70,7 @@ pub fn noise_biome_in<'a>(
     let section = &sections[(offset >> 2).min(last)];
     if section.has_block_biomes() {
         // The cell's lowest block, as a block of the section.
-        let local_y = usize::try_from(offset & 3).unwrap_or(0).saturating_mul(4);
+        let local_y = (offset & 3).saturating_mul(4);
         return section.biome_at(x * 4, local_y, z * 4);
     }
     section
