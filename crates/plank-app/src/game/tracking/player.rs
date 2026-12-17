@@ -485,12 +485,11 @@ impl Tracking {
         // ([`Tracking::send_motion_after_travel`]).
         let impulse = body.sync_motion && body.marks_before_phase.1;
         let motion = body.motion;
-        // `Entity.needsSync`: the pass runs off the update interval, and 26.4 starts the
-        // first position step at once. 26.3's pass keeps today's gate (the official 26.3
-        // has `needsSync` there too, `ServerEntity.java` 131, but opening it one tick
-        // earlier changes the stepped tick offsets Plank's 26.3 packets are pinned with).
+        // `Entity.needsSync` as the entity phase found it (`marks_before_phase`'s rule):
+        // the pass runs off the update interval, and 26.4 starts the first position step
+        // at once.
         let modern = plank_data::game_data::current().at_least(plank_data::GameVersion::V26_4);
-        let needs_sync = body.needs_sync;
+        let needs_sync = body.needs_sync_before_phase;
 
         // `updateTracking`.
         tracked.ticks_since_last_step += 1;
@@ -501,7 +500,7 @@ impl Tracking {
             || tracked.attributes.initial_due
             || std::mem::take(&mut tracked.data_sent_early)
             || impulse
-            || (modern && needs_sync);
+            || needs_sync;
         let mut outgoing: Vec<Bytes> = Vec::new();
         let mut to_self: Vec<Bytes> = Vec::new();
         if gate {
@@ -615,9 +614,10 @@ impl Tracking {
                     tracked.last_pitch = pitch_packed;
                 }
             }
-            // `hasImpulse` (a knockback, M10 D37 amendment): the motion to the viewers only,
-            // when it moved away from the last one sent this way (or stopped).
-            if impulse {
+            // `hasImpulse` (a knockback, M10 D37 amendment) or `needsSync` (a bed's zero
+            // motion, a load): the motion to the viewers only, when it moved away from the
+            // last one sent this way (or stopped).
+            if impulse || needs_sync {
                 let last = tracked.last_motion;
                 let (dx, dy, dz) = (motion.x - last.x, motion.y - last.y, motion.z - last.z);
                 let length = |v: Vec3| v.x * v.x + v.y * v.y + v.z * v.z;
@@ -674,8 +674,9 @@ impl Tracking {
                 body.marks_after_travel.0 = true;
             }
             body.marks_before_phase = (false, false);
-            // `ServerEntity.sendChanges` clears `needsSync` at the end of the pass.
-            body.needs_sync = false;
+            // `ServerEntity.sendChanges` clears `needsSync` at the end of the pass; the
+            // latched copy is the one it read, the live mark may hold a newer one.
+            body.needs_sync_before_phase = false;
             if body.hurt_marked {
                 body.hurt_marked = false;
                 if let Some(bytes) = encode(&SetEntityMotion {

@@ -245,6 +245,23 @@ fn varint(value: i32) -> Vec<u8> {
     out
 }
 
+/// The delta of a `move_entity_pos` / `move_entity_pos_rot` packet.
+fn move_delta(packet: &(i32, Vec<u8>)) -> VecDelta {
+    match packet.0 {
+        cb::MOVE_ENTITY_POS => {
+            plank_protocol::decode_exact::<MoveEntityPos>(&packet.1)
+                .unwrap()
+                .delta
+        }
+        cb::MOVE_ENTITY_POS_ROT => {
+            plank_protocol::decode_exact::<MoveEntityPosRot>(&packet.1)
+                .unwrap()
+                .delta
+        }
+        other => panic!("unexpected packet {other}"),
+    }
+}
+
 /// The canonical network id of entity type `name`.
 fn entity_type(name: &str) -> i32 {
     let id = plank_data::registry::static_registry("minecraft:entity_type")
@@ -1640,13 +1657,12 @@ fn attribute_command_tree_matches_paper() {
     );
 }
 
-/// `Entity.needsSync` opens the update pass off the 2-tick interval (`UPDATE_INTERVAL`):
-/// 26.4 starts the first step at once (`SteppedInterpolationTracker.getPositionPath`) and
-/// drops the flag from the next pass. In 26.3 the mark opens nothing here: the official 26.3
-/// gate also has `needsSync` (`ServerEntity.java` 131) but Plank's 26.3 move packets are
-/// pinned as they are, so the pass waits for the interval.
+/// `Entity.needsSync` opens the update pass off the 2-tick interval (`UPDATE_INTERVAL`) in
+/// both versions (`ServerEntity.java` 131 in each); 26.4 also starts the first step at once
+/// (`SteppedInterpolationTracker.getPositionPath`) and drops the flag from the next pass,
+/// while 26.3's wire has no flag.
 #[test]
-fn a_needs_sync_mark_starts_the_26_4_step_at_once() {
+fn a_needs_sync_mark_opens_the_update_in_both_versions() {
     for version in [
         plank_data::GameVersion::V26_3,
         plank_data::GameVersion::V26_4,
@@ -1658,25 +1674,13 @@ fn a_needs_sync_mark_starts_the_26_4_step_at_once() {
             game.join(2, "Bravo", Some(stored_at([8.5, -60.0, -8.5], true)), 10);
             game.ticks(10);
             // An odd tick count: the 2-tick interval is not due at the next pass.
-            while game.state.tracking.tracked[&2].tick_count % 2 == 0 {
+            while game.state.tracking.tracked[&2]
+                .tick_count
+                .is_multiple_of(UPDATE_INTERVAL)
+            {
                 game.tick();
             }
             let entity = game.entity_id(2);
-            let delta = |packet: &(i32, Vec<u8>)| -> VecDelta {
-                match packet.0 {
-                    cb::MOVE_ENTITY_POS => {
-                        plank_protocol::decode_exact::<MoveEntityPos>(&packet.1)
-                            .unwrap()
-                            .delta
-                    }
-                    cb::MOVE_ENTITY_POS_ROT => {
-                        plank_protocol::decode_exact::<MoveEntityPosRot>(&packet.1)
-                            .unwrap()
-                            .delta
-                    }
-                    other => panic!("unexpected packet {other}"),
-                }
-            };
             game.walk(2, Vec3::new(8.5, -60.0, -7.5), true);
             game.state
                 .players
@@ -1688,42 +1692,215 @@ fn a_needs_sync_mark_starts_the_26_4_step_at_once() {
             let mark = packets(&alpha).len();
             game.tick();
             let sent = about(&alpha, mark, entity);
-            if modern {
-                let packet = sent
-                    .iter()
-                    .find(|(id, _)| [cb::MOVE_ENTITY_POS, cb::MOVE_ENTITY_POS_ROT].contains(id))
-                    .expect("the marked move");
-                let VecDelta::Stepped {
-                    steps,
-                    start_immediately,
-                } = delta(packet)
-                else {
-                    panic!("a stepped move");
-                };
-                assert_eq!(steps.len(), 1);
-                assert_eq!(steps[0].ticks, 1, "one tick since the last step");
-                assert!(start_immediately, "{version}");
-                // The mark is consumed: the next pass starts its step normally.
-                game.walk(2, Vec3::new(8.5, -60.0, -6.5), true);
-                let mark = packets(&alpha).len();
-                game.tick();
-                let sent = about(&alpha, mark, entity);
-                let packet = sent
-                    .iter()
-                    .find(|(id, _)| [cb::MOVE_ENTITY_POS, cb::MOVE_ENTITY_POS_ROT].contains(id))
-                    .expect("the next move");
-                let VecDelta::Stepped {
-                    start_immediately, ..
-                } = delta(packet)
-                else {
-                    panic!("a stepped move");
-                };
-                assert!(!start_immediately, "the flag was cleared");
-            } else {
-                assert!(sent.is_empty(), "26.3 unchanged: {sent:?}");
-            }
+            let packet = sent
+                .iter()
+                .find(|(id, _)| [cb::MOVE_ENTITY_POS, cb::MOVE_ENTITY_POS_ROT].contains(id))
+                .expect("the marked move");
+            let VecDelta::Stepped {
+                steps,
+                start_immediately,
+            } = move_delta(packet)
+            else {
+                panic!("a stepped move");
+            };
+            assert_eq!(steps.len(), 1);
+            assert_eq!(steps[0].ticks, 1, "one tick since the last step");
+            assert_eq!(start_immediately, modern, "{version}");
+            // The mark is consumed: the next pass starts its step normally.
+            game.walk(2, Vec3::new(8.5, -60.0, -6.5), true);
+            let mark = packets(&alpha).len();
+            game.tick();
+            let sent = about(&alpha, mark, entity);
+            let packet = sent
+                .iter()
+                .find(|(id, _)| [cb::MOVE_ENTITY_POS, cb::MOVE_ENTITY_POS_ROT].contains(id))
+                .expect("the next move");
+            let VecDelta::Stepped {
+                start_immediately, ..
+            } = move_delta(packet)
+            else {
+                panic!("a stepped move");
+            };
+            assert!(!start_immediately, "the flag was cleared");
         });
     }
+}
+
+/// A settled two-player game after an entity-phase mark: `players_common_tick` latched the
+/// marks, the mark was set as the entity phase does, and the pass of the same tick ran.
+/// Returns the game, Alpha's recorder, Bravo's entity id and what Alpha got since the pass.
+fn after_an_entity_phase_mark() -> (Game, Recorder, i32, Vec<(i32, Vec<u8>)>) {
+    let mut game = game(2);
+    let alpha = game.join(1, "Alpha", Some(stored_at([6.5, -60.0, 7.5], true)), 10);
+    game.join(2, "Bravo", Some(stored_at([8.5, -60.0, -8.5], true)), 10);
+    game.ticks(10);
+    // An odd tick count: the 2-tick interval is not due at the next pass.
+    while game.state.tracking.tracked[&2]
+        .tick_count
+        .is_multiple_of(UPDATE_INTERVAL)
+    {
+        game.tick();
+    }
+    game.walk(2, Vec3::new(8.5, -60.0, -7.5), true);
+    // The entity phase starts (latches) and a mark is set in it.
+    game.state.players_common_tick();
+    game.state
+        .players
+        .get_mut(&2)
+        .unwrap()
+        .vitals_mut()
+        .body
+        .needs_sync = true;
+    let entity = game.entity_id(2);
+    let mark = packets(&alpha).len();
+    let ServerState {
+        players,
+        tracking,
+        world,
+        ..
+    } = &mut game.state;
+    tracking.tick(players, &world.chunks);
+    let sent = packets(&alpha).into_iter().skip(mark).collect();
+    (game, alpha, entity, sent)
+}
+
+/// The mark is latched as the entity phase found it (`common_tick_body`): a mark set during
+/// the phase does not open that tick's pass, and survives it; both versions.
+#[test]
+fn a_mark_set_in_the_entity_phase_does_not_open_that_pass() {
+    for version in [
+        plank_data::GameVersion::V26_3,
+        plank_data::GameVersion::V26_4,
+    ] {
+        plank_data::game_data::with_version(version, || {
+            let (game, _alpha, _entity, sent) = after_an_entity_phase_mark();
+            assert!(
+                !sent
+                    .iter()
+                    .any(|(id, _)| { [cb::MOVE_ENTITY_POS, cb::MOVE_ENTITY_POS_ROT].contains(id) }),
+                "{version}: the pass does not read a mark set during the phase: {sent:?}"
+            );
+            assert!(game.state.players[&2].vitals().body.needs_sync);
+        });
+    }
+}
+
+/// Then it opens the next pass, exactly once: the 26.4 step starts at once, the following
+/// due pass carries no flag; both versions.
+#[test]
+fn a_mark_set_in_the_entity_phase_opens_the_next_pass_once() {
+    for version in [
+        plank_data::GameVersion::V26_3,
+        plank_data::GameVersion::V26_4,
+    ] {
+        plank_data::game_data::with_version(version, || {
+            let modern = version == plank_data::GameVersion::V26_4;
+            let (mut game, alpha, entity, _) = after_an_entity_phase_mark();
+            game.walk(2, Vec3::new(8.5, -60.0, -6.5), true);
+            let mark = packets(&alpha).len();
+            game.tick();
+            let sent = about(&alpha, mark, entity);
+            let moves: Vec<&(i32, Vec<u8>)> = sent
+                .iter()
+                .filter(|(id, _)| [cb::MOVE_ENTITY_POS, cb::MOVE_ENTITY_POS_ROT].contains(id))
+                .collect();
+            assert_eq!(moves.len(), 1, "{version}: {sent:?}");
+            assert!(
+                matches!(
+                    move_delta(moves[0]),
+                    VecDelta::Stepped {
+                        start_immediately,
+                        ..
+                    } if start_immediately == modern
+                ),
+                "{version}: {:?}",
+                move_delta(moves[0])
+            );
+            // Exactly once: the following due pass carries no flag.
+            while !game.state.tracking.tracked[&2]
+                .tick_count
+                .is_multiple_of(UPDATE_INTERVAL)
+            {
+                game.tick();
+            }
+            game.walk(2, Vec3::new(8.5, -60.0, -5.5), true);
+            let mark = packets(&alpha).len();
+            game.tick();
+            let sent = about(&alpha, mark, entity);
+            let packet = sent
+                .iter()
+                .find(|(id, _)| [cb::MOVE_ENTITY_POS, cb::MOVE_ENTITY_POS_ROT].contains(id))
+                .expect("the next move");
+            assert!(
+                matches!(
+                    move_delta(packet),
+                    VecDelta::Stepped {
+                        start_immediately: false,
+                        ..
+                    }
+                ),
+                "{version}: the mark counted once"
+            );
+        });
+    }
+}
+
+/// Going to bed zeroes the motion with the mark: the viewers get that zero
+/// `set_entity_motion` (the official motion block runs on `needsSync` too).
+#[test]
+fn going_to_bed_sends_its_zero_motion() {
+    use plank_game::world::BlockWorld;
+
+    let mut game = game(2);
+    let alpha = game.join(1, "Alpha", Some(stored_at([6.5, -60.0, 7.5], true)), 10);
+    game.join(2, "Bravo", Some(stored_at([8.5, -60.0, -8.5], true)), 10);
+    game.ticks(10);
+    let rider = game.state.players[&2].entity_id();
+    // A push first, so the last motion sent to the viewers is not zero.
+    game.state.push_player(rider, Vec3::new(0.0, 0.5, 0.0));
+    game.tick();
+    let feet = game.state.players[&2].pos();
+    #[allow(clippy::cast_possible_truncation, reason = "test coordinates")]
+    let (x, y, z) = (
+        feet.x.floor() as i32,
+        feet.y.floor() as i32,
+        feet.z.floor() as i32,
+    );
+    let bed = plank_data::blocks::block("minecraft:red_bed").unwrap();
+    let foot = bed
+        .state_with(&[("facing", "south"), ("part", "foot")])
+        .unwrap();
+    let head = bed
+        .state_with(&[("facing", "south"), ("part", "head")])
+        .unwrap();
+    let foot_pos = BlockPos::new(x, y, z);
+    let head_pos = BlockPos::new(x, y, z + 1);
+    assert!(game.state.level_blocks().set_block_default(
+        foot_pos,
+        foot,
+        plank_game::world::flags::UpdateFlags::ALL
+    ));
+    assert!(game.state.level_blocks().set_block_default(
+        head_pos,
+        head,
+        plank_game::world::flags::UpdateFlags::ALL
+    ));
+    game.state.start_sleep(2, head_pos);
+    assert!(game.state.players[&2].vitals().body.needs_sync);
+    let mark = packets(&alpha).len();
+    game.tick();
+    let motions: Vec<SetEntityMotion> = packets(&alpha)
+        .into_iter()
+        .skip(mark)
+        .filter(|(id, _)| *id == cb::SET_ENTITY_MOTION)
+        .map(|(_, body)| plank_protocol::decode_exact::<SetEntityMotion>(&body).unwrap())
+        .collect();
+    assert!(
+        motions
+            .iter()
+            .any(|m| m.entity_id.0 == rider && m.velocity.0 == Vec3::ZERO),
+        "{motions:?}"
+    );
 }
 
 /// The official `needsSync` places that reach a player mark it: a load, a push and a

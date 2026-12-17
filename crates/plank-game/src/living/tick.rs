@@ -91,8 +91,13 @@ pub struct PlayerBody {
     pub marks_after_travel: (bool, bool),
     /// `Entity.needsSync`: the next tracker pass runs even off the update interval and
     /// starts the first position step at once (26.4's start-immediately flag). Set by a
-    /// push, a knockback, a jump, going to bed and a load; cleared at the end of the pass.
+    /// push, a knockback, a jump, going to bed and a load. Latched into
+    /// [`PlayerBody::needs_sync_before_phase`] at the start of the entity phase.
     pub needs_sync: bool,
+    /// `needs_sync` as the entity phase found it: Paper's tracker pass runs before the
+    /// phase and Plank's after it, so the pass reads this one (and clears it); a mark set
+    /// during the phase counts in the next pass.
+    pub needs_sync_before_phase: bool,
     /// The location-based enchantment memory (`activeLocationDependentEnchantments`).
     pub location: LocationEffectState,
     /// `lastPos` of `LivingEntity.baseTick`: the block of the last location-changed run.
@@ -120,6 +125,7 @@ impl PlayerBody {
             marks_before_phase: (false, false),
             marks_after_travel: (false, false),
             needs_sync: false,
+            needs_sync_before_phase: false,
             location: LocationEffectState::default(),
             last_block: None,
         }
@@ -160,6 +166,10 @@ pub fn common_tick(state: &mut LivingState) {
 pub fn common_tick_body(body: &mut PlayerBody) {
     body.tick_count = body.tick_count.wrapping_add(1);
     body.marks_before_phase = (body.hurt_marked, body.sync_motion);
+    // `needsSync` as the entity phase found it: the tracker pass reads this one and
+    // clears it, so a mark set later in the phase counts in the next pass.
+    body.needs_sync_before_phase = body.needs_sync;
+    body.needs_sync = false;
 }
 
 /// What the player tick reads about the player that neither the living state nor the body
