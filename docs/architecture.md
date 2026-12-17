@@ -215,7 +215,7 @@ and `/tick step` and sprints run whole ticks.
 
 | Step | What | Gate |
 |---|---|---|
-| 1–4 | Tick rate, game time + 1, clocks and weather; keep-alives and teleports; command throttles; disconnected players removed; expired joins | — |
+| 1–4 | Tick rate; every 20 server ticks the game time to every player (frozen ticks too); game time + 1, clocks and weather; keep-alives and teleports; command throttles; disconnected players removed; expired joins | — |
 | 4b | The rules' environment snapshot: weather levels, difficulty, sky darkening, sun angle, eyeblossom window, turtle hatch chance (M9b) | Always (frozen ticks too) |
 | 5 | Chunks: unloads (their tick lists packed with the current game time), loads, generation, the lighting step, autosave | — |
 | 5a | `handling_tick` set; scheduled block ticks, then scheduled fluid ticks | Runs |

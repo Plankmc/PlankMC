@@ -399,3 +399,65 @@ fn world_spawn_is_normalized_broadcast_and_saved() {
     let saved = storage.level().unwrap();
     assert_eq!(saved.spawn, Some(spawn));
 }
+
+/// The game times of the `set_time` packets without clocks (the periodic ones).
+fn synced_times(client: &Recorder) -> Vec<i64> {
+    sent::<SetTime>(client)
+        .iter()
+        .filter(|packet| packet.clocks.is_empty())
+        .map(|packet| packet.game_time)
+        .collect()
+}
+
+/// `forceGameTimeSynchronization`: every 20 server ticks every player, whatever its level,
+/// gets the game time the tick starts with, without clocks; a freeze stops the game time, not
+/// the packets, and a sprint changes nothing.
+#[test]
+fn the_game_time_is_sent_every_20_server_ticks() {
+    use super::levels::{run, state_with_levels, three_levels};
+    use crate::game::player::{LevelChange, LevelTransition};
+    use plank_ports::LevelId;
+
+    let (mut state, storage, rx) = state_with_levels(three_levels(), &[LevelId::NETHER]);
+    let alex = join(&mut state, &storage, &rx, 1, "Alex");
+    let bea = join(&mut state, &storage, &rx, 2, "Bea");
+    let nether = LevelTransition::new(
+        LevelId::NETHER,
+        plank_types::Vec3::new(8.5, 70.0, 8.5),
+        0.0,
+        0.0,
+    );
+    assert_eq!(state.change_level(2, nether), LevelChange::Moved);
+    let mut expected = Vec::new();
+    let mut ticks = |state: &mut ServerState, count: usize| {
+        for client in [&alex, &bea] {
+            client.0.lock().unwrap().clear();
+        }
+        expected.clear();
+        for _ in 0..count {
+            if (state.tick_count + 1).is_multiple_of(20) {
+                expected.push(state.game_time());
+            }
+            run(state, &storage, &rx, 1);
+        }
+        assert_eq!(synced_times(&alex), expected);
+        assert_eq!(synced_times(&bea), expected);
+        expected.clone()
+    };
+
+    let running = ticks(&mut state, 100);
+    assert_eq!(running.len(), 5);
+    assert!(running.windows(2).all(|w| w[1] - w[0] == 20), "{running:?}");
+    assert_eq!(state.player_level(2), Some(LevelId::NETHER));
+
+    state.tick_freeze(true);
+    let frozen = ticks(&mut state, 60);
+    assert_eq!(frozen, [state.game_time(); 3]);
+
+    state.tick_freeze(false);
+    state.console_command("tick sprint 40");
+    assert!(state.tick_rate().is_sprinting());
+    let sprinting = ticks(&mut state, 40);
+    assert_eq!(sprinting.len(), 2);
+    assert_eq!(sprinting[1] - sprinting[0], 20);
+}
