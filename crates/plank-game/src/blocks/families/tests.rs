@@ -1670,7 +1670,7 @@ fn mv_b2_leaves_update_shape_schedule_in_26_4() {
         assert!(!scheduled(2, leaf_one), "2/2: 26.4 no");
         assert!(scheduled(4, log), "4/1: 26.4 yes");
     });
-
+}
 #[test]
 fn a_sign_item_carries_its_text_into_the_placed_block_entity() {
     use plank_items::components::records::SignText;
