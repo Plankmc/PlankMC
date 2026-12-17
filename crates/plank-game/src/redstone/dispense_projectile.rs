@@ -192,7 +192,14 @@ impl Shot {
 /// The dispense configuration of `stack`'s item, `None` when it is not one of the 13
 /// projectile items.
 pub fn config(stack: &ItemStack) -> Option<DispenseConfig> {
-    Shot::of(stack.item().name()).map(Shot::config)
+    let mut config = Shot::of(stack.item().name()).map(Shot::config)?;
+    if plank_data::game_data::current() == plank_data::GameVersion::V26_4 {
+        // 26.4 removed the launch level events (1002, 1004, 1051 and the fire charge's
+        // 1018): the behaviour plays the projectile's sound instead. 0 sends nothing.
+        config.event = 0;
+        config.override_event = None;
+    }
+    Some(config)
 }
 
 /// The spawn position of a projectile dispensed from `pos` facing `facing` with `position`.
@@ -252,11 +259,13 @@ pub fn dispense(
     spawn_projectile(world, entity, None, Some(&single));
     stack.shrink(1);
     let outbox = &mut world.context().events.entities;
-    outbox.push(EntityEvent::LevelEvent {
-        event: config.event,
-        pos,
-        data: 0,
-    });
+    if config.event != 0 {
+        outbox.push(EntityEvent::LevelEvent {
+            event: config.event,
+            pos,
+            data: 0,
+        });
+    }
     outbox.push(EntityEvent::LevelEvent {
         event: SMOKE,
         pos,
