@@ -16,6 +16,8 @@ use plank_world::{Chunk, ProtoCarry};
 
 use super::*;
 
+mod poi_order;
+
 fn overworld() -> &'static DimensionType {
     dimension_type("minecraft:overworld").unwrap()
 }
