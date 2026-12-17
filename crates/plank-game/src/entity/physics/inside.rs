@@ -152,6 +152,8 @@ pub struct ContactBody {
     pub support: Option<BlockPos>,
     /// `fallDistance`.
     pub fall_distance: f64,
+    /// A water fluid touched while moving (`EntityFluidInteraction` mark, 26.4).
+    pub touched_water: bool,
     /// `remainingFireTicks`.
     pub remaining_fire_ticks: i32,
     /// `TicksFrozen`.
@@ -209,6 +211,7 @@ impl Default for ContactBody {
             on_ground: false,
             support: None,
             fall_distance: 0.0,
+            touched_water: false,
             remaining_fire_ticks: 0,
             ticks_frozen: 0,
             in_powder_snow: false,
@@ -949,7 +952,22 @@ fn check_between(
         }
         if in_fluid && collector.body.alive {
             collector.advance_step(step);
+            if fluid.is_water()
+                && plank_data::game_data::current() == plank_data::GameVersion::V26_4
+            {
+                // `visitedFluidDuringMovement`: water's fall multiplier is 0.
+                collector.body.touched_water = true;
+            }
             fluid_entity_inside(fluid.is_lava(), collector);
+        }
+        // 26.4 `Entity.onInsideBlock`: a `#fall_damage_resetting` block whose inside shape
+        // the position path enters resets the fall distance (26.3 does it with a clip ray
+        // inside `Entity.move`).
+        if plank_data::game_data::current() == plank_data::GameVersion::V26_4
+            && crate::blocks::families::state::in_tag(state, "minecraft:fall_damage_resetting")
+            && centre_enters(state, pos, from, to)
+        {
+            collector.body.fall_distance = 0.0;
         }
         true
     });
@@ -1111,7 +1129,8 @@ pub fn base_tick_stored(world: &mut dyn BlockWorld, id: i32, in_lava: bool) {
     if !body.alive {
         return;
     }
-    if in_lava {
+    // 26.4's fluid multiplier replaces this halving.
+    if in_lava && plank_data::game_data::current() != plank_data::GameVersion::V26_4 {
         body.fall_distance *= 0.5;
     }
     write_back(world, &before, &body);
@@ -1407,6 +1426,25 @@ pub fn collided_with_shape_moving_from(
             || contains(&inflated, centre)
             || clip(&inflated, centre, end).is_some()
     })
+}
+
+/// `state.getEntityInsideCollisionShape(...).clip(from, to, pos) != null`: the position path
+/// enters the block's inside shape (the full cube unless the block overrides it).
+pub fn centre_enters(state: u16, pos: BlockPos, from: Vec3, to: Vec3) -> bool {
+    let at = |b: &[f64; 6]| {
+        [
+            b[0] + f64::from(pos.x),
+            b[1] + f64::from(pos.y),
+            b[2] + f64::from(pos.z),
+            b[3] + f64::from(pos.x),
+            b[4] + f64::from(pos.y),
+            b[5] + f64::from(pos.z),
+        ]
+    };
+    match inside_shape(state) {
+        None => clip(&at(&[0.0, 0.0, 0.0, 1.0, 1.0, 1.0]), from, to).is_some(),
+        Some(boxes) => boxes.iter().any(|b| clip(&at(b), from, to).is_some()),
+    }
 }
 
 /// `AABB.contains(point)`: min inclusive, max exclusive.

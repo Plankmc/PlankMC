@@ -395,7 +395,9 @@ pub fn base_tick(world: &mut dyn BlockWorld, id: i32) -> Option<FluidHeights> {
     let mut body = ContactBody::of_stored(world.as_dyn(), id)?;
     let before = body.clone();
     inside::burn_tick(&mut WorldHost(world), &mut body, fluids.in_lava);
-    if fluids.in_lava {
+    // 26.4's fluid multiplier replaces this halving (the base tick no longer touches the
+    // fall distance).
+    if fluids.in_lava && plank_data::game_data::current() != plank_data::GameVersion::V26_4 {
         body.fall_distance *= 0.5;
     }
     inside::write_back(world, &before, &body);

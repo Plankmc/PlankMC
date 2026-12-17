@@ -80,20 +80,21 @@ impl ServerState {
     }
 
     /// 26.4's fluid fall multiplier of the move from `from` to `to`: 0 when the player's box
-    /// touches water on the way (even leaving it), else 1. Lava's 0.5 while inside is the
-    /// fluid-multiplier row, still open.
+    /// touches water on the way (even leaving it), else 1. The mark stays on the player
+    /// until the next fluid update (base tick), so a later packet of the tick still sees it.
     fn fall_fluid_multiplier(&mut self, connection: ConnectionId, from: Vec3, to: Vec3) -> f32 {
         let Some(player) = self.players.get(&connection) else {
             return 1.0;
         };
+        let already = player.living.touched_water;
         let box_from = player.pose_box(from);
         let box_to = player.pose_box(to);
         let world = self.level_blocks();
-        if inside::touched_zero_fall_fluid(&world, from, to, &box_from, &box_to) {
-            0.0
-        } else {
-            1.0
+        let touched = inside::touched_zero_fall_fluid(&world, from, to, &box_from, &box_to);
+        if touched && let Some(player) = self.players.get_mut(&connection) {
+            player.living_mut().touched_water = true;
         }
+        if already || touched { 0.0 } else { 1.0 }
     }
 
     /// 26.4 `ServerPlayer.fallDamageResettingHack`: walking the blocks the player's box
@@ -127,7 +128,7 @@ impl ServerState {
                 let resets = plank_game::blocks::families::state::in_tag(
                     state,
                     "minecraft:fall_damage_resetting",
-                ) && centre_enters(state, pos, from, to);
+                ) && inside::centre_enters(state, pos, from, to);
                 if portal || resets {
                     reset = true;
                     return false;
@@ -226,6 +227,10 @@ impl ServerState {
     /// in water, while flying and with slow falling or levitation, and a landing runs the
     /// supporting block's `fall_on` and `causeFallDamage`. `fall_multiplier` is 26.4's fluid
     /// multiplier of the move (0 when water was touched on the way).
+    #[allow(
+        clippy::too_many_lines,
+        reason = "the landing pipeline in vanilla order"
+    )]
     pub(in crate::game) fn check_fall_damage(
         &mut self,
         connection: ConnectionId,
@@ -398,27 +403,6 @@ impl ServerState {
                 sound_type.pitch * 0.75,
             );
         }
-    }
-}
-
-/// `state.getEntityInsideCollisionShape(...).clip(from, to, pos) != null`: the position path
-/// enters the block's inside shape (the full cube unless the block overrides it).
-fn centre_enters(state: u16, pos: BlockPos, from: Vec3, to: Vec3) -> bool {
-    let at = |b: &[f64; 6]| {
-        [
-            b[0] + f64::from(pos.x),
-            b[1] + f64::from(pos.y),
-            b[2] + f64::from(pos.z),
-            b[3] + f64::from(pos.x),
-            b[4] + f64::from(pos.y),
-            b[5] + f64::from(pos.z),
-        ]
-    };
-    match inside::inside_shape(state) {
-        None => inside::clip(&at(&[0.0, 0.0, 0.0, 1.0, 1.0, 1.0]), from, to).is_some(),
-        Some(boxes) => boxes
-            .iter()
-            .any(|b| inside::clip(&at(b), from, to).is_some()),
     }
 }
 

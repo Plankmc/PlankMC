@@ -34,6 +34,10 @@ pub const OWN_KEYS: [&str; 9] = [
 
 /// `LivingEntity`'s state (and `Player`'s parts of it); see the module documentation.
 #[derive(Debug, Clone, PartialEq)]
+#[allow(
+    clippy::struct_excessive_bools,
+    reason = "vanilla's independent entity flags"
+)]
 pub struct LivingState {
     /// `health` (synched index 9).
     pub health: f32,
@@ -52,6 +56,9 @@ pub struct LivingState {
     pub ticks_frozen: i32,
     /// `fallDistance` (`fall_distance`).
     pub fall_distance: f64,
+    /// 26.4 `EntityFluidInteraction`: a water fluid was touched while moving since the last
+    /// fluid update, so the fall distance is zeroed. Transient.
+    pub touched_water: bool,
     /// `lastClimbablePos`: the last climbable block the entity was in (the fall location of
     /// the death messages); not saved.
     pub last_climbable_pos: Option<BlockPos>,
@@ -131,6 +138,7 @@ impl LivingState {
             air: MAX_AIR,
             ticks_frozen: 0,
             fall_distance: 0.0,
+            touched_water: false,
             last_climbable_pos: None,
             last_hurt: 0.0,
             hurt_time: 0,

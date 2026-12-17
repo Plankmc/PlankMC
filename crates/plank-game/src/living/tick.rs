@@ -380,7 +380,8 @@ fn base_tick(
         &mut contact,
         input.in_lava,
     );
-    if input.in_lava {
+    // 26.4's fluid multiplier replaces this halving.
+    if input.in_lava && plank_data::game_data::current() != plank_data::GameVersion::V26_4 {
         contact.fall_distance *= 0.5;
     }
     read_back(state, body, &contact);
@@ -575,6 +576,7 @@ fn contact_body(
     contact.old_pos = input.feet;
     contact.motion = body.motion;
     contact.fall_distance = state.fall_distance;
+    contact.touched_water = state.touched_water;
     contact.remaining_fire_ticks = state.fire_ticks;
     contact.ticks_frozen = state.ticks_frozen;
     contact.in_powder_snow = body.is_in_powder_snow;
@@ -595,6 +597,7 @@ fn read_back(state: &mut LivingState, body: &mut PlayerBody, contact: &ContactBo
     state.fire_ticks = contact.remaining_fire_ticks;
     state.ticks_frozen = contact.ticks_frozen;
     state.fall_distance = contact.fall_distance;
+    state.touched_water = contact.touched_water;
     body.motion = contact.motion;
     body.is_in_powder_snow = contact.in_powder_snow;
     body.stuck_speed = contact.stuck_speed_multiplier;

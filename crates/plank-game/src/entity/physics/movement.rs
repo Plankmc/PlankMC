@@ -672,7 +672,9 @@ pub fn move_with(
     let mut fall_distance = start.fall_distance;
     let mut pos = start.pos;
     if moved_sqr > 1.0e-7 || length_sqr(delta) - moved_sqr < 1.0e-7 {
-        if fall_distance != 0.0
+        // 26.4 moved this clip ray into `Entity.onInsideBlock` (the inside pass).
+        if plank_data::game_data::current() != plank_data::GameVersion::V26_4
+            && fall_distance != 0.0
             && moved_sqr >= 1.0
             && fall_reset_ray_hits(world.as_dyn(), pos, movement)
         {
@@ -725,7 +727,14 @@ pub fn move_with(
         support::LEGACY_OFFSET,
     );
     let effect_state = world.state(effect_pos);
-    if !state.in_water && movement.y < 0.0 {
+    // 26.4 `updateFallDistanceAndCheckFallDamage` subtracts the movement as a double, with
+    // no water condition (the fluid multiplier does that work); 26.3 casts to float first
+    // and skips the subtraction in water.
+    if plank_data::game_data::current() == plank_data::GameVersion::V26_4 {
+        if movement.y < 0.0 {
+            fall_distance -= movement.y;
+        }
+    } else if !state.in_water && movement.y < 0.0 {
         #[allow(
             clippy::cast_possible_truncation,
             reason = "vanilla subtracts the movement as a float"
@@ -743,14 +752,14 @@ pub fn move_with(
             inside::touched_zero_fall_fluid(world.as_dyn(), start.pos, pos, &from_box, &to_box);
         let feet = crate::living::tick::block_containing(pos);
         let in_lava = fluid_state(world.state(feet)).is_lava();
-        let multiplier = if touched_water {
+        let multiplier: f64 = if touched_water {
             0.0
         } else if in_lava {
             0.5
         } else {
             1.0
         };
-        fall_distance *= f64::from(multiplier);
+        fall_distance *= multiplier;
     }
     if on_ground {
         if fall_distance > 0.0 {
@@ -1703,6 +1712,8 @@ mod tests {
     /// multiplier of 0 (water); lava halves it while inside. 26.3 keeps the fall.
     #[test]
     fn fall_through_water_zeroes_only_in_26_4() {
+        use plank_data::GameVersion;
+
         let fall = |name: &str| {
             let mut world = MemoryWorld::new();
             put(&mut world, 0, 1, 0, name);
@@ -1720,17 +1731,16 @@ mod tests {
             self_move(&mut world, id, &mut MoveState::default(), delta);
             base_of(&world, id).fall_distance
         };
-        let at = |name: &str, version: plank_data::GameVersion| {
+        let at = |name: &str, version: GameVersion| {
             plank_data::game_data::with_version(version, || fall(name))
         };
-        use plank_data::GameVersion;
         let kept = 5.0 + f64::from(0.9_f32);
         // Water zeroes in 26.4 only.
         assert_eq!(at("minecraft:water", GameVersion::V26_3), kept);
         assert_eq!(at("minecraft:water", GameVersion::V26_4), 0.0);
         // Lava's multiplier is 0.5: it halves instead of zeroing.
         assert_eq!(at("minecraft:lava", GameVersion::V26_3), kept);
-        assert_eq!(at("minecraft:lava", GameVersion::V26_4), kept * 0.5);
+        assert!((at("minecraft:lava", GameVersion::V26_4) - kept * 0.5).abs() < 1e-6);
     }
 
     #[test]

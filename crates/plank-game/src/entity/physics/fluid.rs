@@ -96,6 +96,10 @@ pub fn update_body(
     // 26.4 keeps one accumulator per fluid type and sums every impulse before the minimum
     // test; 26.3 applies each fluid's current on its own.
     let in_26_4 = plank_data::game_data::current() == plank_data::GameVersion::V26_4;
+    if in_26_4 {
+        // The fluid update resets the touched-fluid marks (`Tracker.reset`).
+        body.touched_water = false;
+    }
     let mut impulse = Vec3::ZERO;
     let water = if in_26_4 {
         push_impulse(world, body, true, WATER_PUSH).map(|(height, push)| {
