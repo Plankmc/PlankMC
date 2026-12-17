@@ -57,12 +57,16 @@ pub fn start_tag(start: &StructureStart) -> Compound {
         .iter()
         .map(|piece| Tag::Compound(piece_tag(piece.as_ref())))
         .collect();
-    Compound::new()
-        .with("id", structure.id.as_str())
+    let mut tag = Compound::new()
         .with("ChunkX", start.chunk.x)
         .with("ChunkZ", start.chunk.z)
         .with("references", start.references)
-        .with("Children", Tag::List(children))
+        .with("Children", Tag::List(children));
+    // 26.4 no longer writes the structure id: the chunk's `starts` map is keyed by it.
+    if plank_data::game_data::current() == plank_data::GameVersion::V26_3 {
+        tag.insert("id", structure.id.as_str());
+    }
+    tag
 }
 
 /// The chunk's `structures` compound. `starts` are keyed by structure id; `references` hold
@@ -309,6 +313,42 @@ mod tests {
         let stored = read_structures(&tag);
         assert_eq!(stored.starts["minecraft:village_plains"].id, None);
         assert_eq!(stored.references["minecraft:mineshaft"], chunks);
+    }
+
+    #[test]
+    fn a_26_4_start_saves_without_its_structure_id() {
+        plank_mojang::testing::install_templates().expect("official server jar");
+        let structure = std::sync::Arc::new(crate::structure::Structure {
+            id: "minecraft:test".to_owned(),
+            index: 0,
+            kind: crate::structure::StructureType::DesertPyramid,
+            biomes: crate::structure::types::BiomeSet::new(Vec::new()),
+            step: crate::structure::GenerationStep::SurfaceStructures,
+            terrain_adaptation: crate::structure::TerrainAdaptation::None,
+            config: serde_json::Value::Null,
+            generator: None,
+        });
+        let piece = Dummy(crate::structure::PieceHeader::new(
+            "minecraft:test",
+            7,
+            crate::structure::BoundingBox::new(0, 1, 2, 3, 4, 5),
+        ));
+        let start = StructureStart::new(structure, ChunkPos::new(1, 2), 0, vec![Box::new(piece)]);
+        for (version, has_id) in [
+            (plank_data::GameVersion::V26_3, true),
+            (plank_data::GameVersion::V26_4, false),
+        ] {
+            plank_data::game_data::with_version(version, || {
+                let tag = start_tag(&start);
+                assert_eq!(
+                    tag.string("id").is_some(),
+                    has_id,
+                    "{version}: the start's own id field"
+                );
+                assert_eq!(tag.int("ChunkX"), Some(1));
+                assert_eq!(tag.int("ChunkZ"), Some(2));
+            });
+        }
     }
 
     #[derive(Debug)]
