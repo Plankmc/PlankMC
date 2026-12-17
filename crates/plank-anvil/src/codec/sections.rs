@@ -546,7 +546,7 @@ mod tests {
     }
 
     /// A palette block follows the running version: vanilla 26.3 resolves the name in its
-    /// own registry and fails the chunk on an unknown block, so 26.4's brittle_ice is an
+    /// own registry and fails the chunk on an unknown block, so 26.4's `brittle_ice` is an
     /// error for a 26.3 session and a normal entry for 26.4.
     #[test]
     fn palette_blocks_follow_the_running_version() {
