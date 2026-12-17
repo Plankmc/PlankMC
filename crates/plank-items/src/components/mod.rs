@@ -249,6 +249,15 @@ impl ComponentType {
             .map(Self)
     }
 
+    /// The type named `name` when the running version knows it
+    /// ([`plank_data::registry::id_in_version`]): a type only the other version has is unknown.
+    pub fn from_name_in_version(name: &str) -> Option<Self> {
+        let id = Identifier::parse(name).ok()?;
+        let raw =
+            plank_data::registry::id_in_version("minecraft:data_component_type", id.as_str())?;
+        Self::from_raw(raw)
+    }
+
     /// Every type in network id order.
     pub fn all() -> impl Iterator<Item = Self> {
         (0..COMPONENT_TYPE_COUNT).filter_map(|i| u8::try_from(i).ok().map(Self))
@@ -318,7 +327,7 @@ impl Codec for ComponentType {
         let name = ops
             .get_string(value)
             .ok_or_else(|| Error::invalid("expected a component type"))?;
-        Self::from_name(name)
+        Self::from_name_in_version(name)
             .ok_or_else(|| Error::invalid(format!("no component with type {name}")))
     }
 }

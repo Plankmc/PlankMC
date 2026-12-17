@@ -77,7 +77,7 @@ fn decode_map(
 ) -> Result<Vec<(ComponentType, ComponentValue)>> {
     map.iter()
         .map(|(key, value)| {
-            let ty = ComponentType::from_name(key)
+            let ty = ComponentType::from_name_in_version(key)
                 .ok_or_else(|| Error::invalid(format!("unknown component type {key}")))?;
             let decoded = ComponentValue::decode(ty, &JsonOps, value).map_err(|e| e.at(ty))?;
             Ok((ty, decoded))

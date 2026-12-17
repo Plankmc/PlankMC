@@ -1161,6 +1161,28 @@ mod tests {
     }
 
     #[test]
+    fn item_modify_follows_the_running_version() {
+        let mut server = server();
+        server.run("item replace entity @s weapon.mainhand with minecraft:potion");
+        server.chats();
+        plank_data::game_data::with_version(plank_data::GameVersion::V26_3, || {
+            server.run(
+                "item modify entity @s weapon.mainhand {type:\"minecraft:set_potion\",id:\"minecraft:freezing\"}",
+            );
+            assert_eq!(server.only_key(), "argument.resource_or_id.failed_to_parse");
+        });
+        plank_data::game_data::with_version(plank_data::GameVersion::V26_4, || {
+            server.run(
+                "item modify entity @s weapon.mainhand {type:\"minecraft:set_potion\",id:\"minecraft:freezing\"}",
+            );
+            assert_eq!(
+                server.only_key(),
+                "commands.item.entity.modify.success.single"
+            );
+        });
+    }
+
+    #[test]
     fn errors_follow_vanilla() {
         let mut server = server();
         server.run("item replace entity @s mob.inventory.0 with minecraft:stone");

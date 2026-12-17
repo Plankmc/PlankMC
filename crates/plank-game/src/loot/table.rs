@@ -523,7 +523,7 @@ impl Decoder<'_> {
         let kind = match ty {
             "minecraft:item" => {
                 let name = string(object.get("name"), "item name")?;
-                EntryKind::Item(ItemId::from_name(name).ok_or_else(|| format!("no item {name}"))?)
+                EntryKind::Item(item_id(name).ok_or_else(|| format!("no item {name}"))?)
             }
             "minecraft:dynamic" => {
                 EntryKind::Dynamic(string(object.get("name"), "dynamic name")?.to_owned())
@@ -857,7 +857,7 @@ impl Decoder<'_> {
                                 .iter()
                                 .map(|t| {
                                     let name = string(Some(t), "component type")?;
-                                    ComponentType::from_name(name)
+                                    ComponentType::from_name_in_version(name)
                                         .ok_or_else(|| format!("no component type {name}"))
                                 })
                                 .collect()
@@ -1147,15 +1147,23 @@ fn float_provider(value: &Value) -> Result<FloatProvider> {
 }
 
 fn registry_id(registry: &str, name: &str) -> Result<u32> {
-    plank_items::registry::id_of(registry, name)
+    // The content gate: a name only the other version has is unknown here.
+    plank_data::registry::id_in_version(registry, name)
         .ok_or_else(|| format!("no {registry} entry {name}"))
+}
+
+/// The item named `name` when the running version knows it.
+fn item_id(name: &str) -> Option<ItemId> {
+    let id = plank_types::Identifier::parse(name).ok()?;
+    let raw = plank_data::registry::id_in_version("minecraft:item", id.as_str())?;
+    ItemId::from_raw(raw)
 }
 
 /// A holder set: `#tag`, one id, or a list of ids.
 fn id_set(value: &Value, registry: &str) -> Result<IdSet> {
     let lookup = |name: &str| -> Result<u32> {
         if registry == "minecraft:block" {
-            plank_data::blocks::block(name)
+            plank_data::blocks::block_in_version(name)
                 .and_then(|b| plank_data::blocks::block_index(b.default_state))
                 .and_then(|i| u32::try_from(i).ok())
                 .ok_or_else(|| format!("no block {name}"))

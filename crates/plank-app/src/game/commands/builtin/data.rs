@@ -750,6 +750,9 @@ fn set_entity_data(
         .get(view.id)
         .map(|entity| (entity.base.id, entity.base.uuid, entity.base.type_id))
         .ok_or_else(|| command_error_key("commands.data.entity.invalid", vec![]))?;
+    let Some(base) = store.get(id).and_then(entity_nbt::encode) else {
+        return Err(command_error_key("commands.data.entity.invalid", vec![]));
+    };
     let mut data = data;
     if let Some(name) = plank_game::entity::types::type_name(type_id) {
         data.insert("id", name);
@@ -767,7 +770,37 @@ fn set_entity_data(
             ]),
         );
     }
-    let Decoded::Record(record) = entity_nbt::decode(&data) else {
+    // `Entity.load` reads each field on its own through a problem reporter: a field whose
+    // codec fails is logged and skipped, and the entity still loads. Apply the desired
+    // document field by field so one unreadable value leaves the old field in place.
+    let keys: std::collections::BTreeSet<String> = base
+        .iter()
+        .chain(data.iter())
+        .map(|(key, _)| key.to_owned())
+        .collect();
+    let mut current = base;
+    for key in keys {
+        let before = current.get(&key).cloned();
+        let after = data.get(&key).cloned();
+        if before == after {
+            continue;
+        }
+        let mut candidate = current.clone();
+        match &after {
+            Some(value) => {
+                candidate.insert(&key, value.clone());
+            }
+            None => {
+                candidate.remove(&key);
+            }
+        }
+        if matches!(entity_nbt::decode(&candidate), Decoded::Record(_)) {
+            current = candidate;
+        } else {
+            tracing::warn!("Failed to decode field '{key}' of entity {id}; the field is dropped");
+        }
+    }
+    let Decoded::Record(record) = entity_nbt::decode(&current) else {
         return Err(command_error_key("commands.data.entity.invalid", vec![]));
     };
     let Some(entity) = store.get_mut(id) else {
@@ -1073,6 +1106,140 @@ mod tests {
         let chats = server.chats();
         assert_eq!(key(&chats[0]), "commands.data.entity.query");
         assert_eq!(args(&chats[0]).last().unwrap(), "[10.0f, 20.0f, 30.0f]");
+    }
+
+    /// A field an entity codec cannot read is logged and dropped, as vanilla's `Entity.load`
+    /// does: the command succeeds and the other fields apply. A name only 26.4 has is such a
+    /// field for the item stack in a 26.3 session and decodes in 26.4.
+    #[test]
+    fn entity_data_drops_a_field_the_version_cannot_read() {
+        use plank_game::entity::EntityKind;
+        use plank_game::world::BlockWorld;
+
+        let mut server = server();
+        server.run("summon minecraft:item 0 -60 0 {Item:{id:\"minecraft:stone\",count:1},Age:0s}");
+        assert_eq!(server.only_key(), "commands.summon.success");
+        let item_name = |state: &mut crate::game::ServerState| -> Option<String> {
+            let world = state.level_blocks();
+            world.context_ref().entities.iter().find_map(|entity| {
+                let EntityKind::Item(item) = &entity.kind else {
+                    return None;
+                };
+                Some(item.stack().item().name().to_owned())
+            })
+        };
+        assert_eq!(
+            item_name(&mut server.state).as_deref(),
+            Some("minecraft:stone")
+        );
+        plank_data::game_data::with_version(plank_data::GameVersion::V26_3, || {
+            server.run(
+                "data merge entity @e[type=minecraft:item,limit=1] {Item:{id:\"minecraft:ice_ball\",count:1},Age:7s}",
+            );
+            assert_eq!(server.only_key(), "commands.data.entity.modified");
+            assert_eq!(
+                item_name(&mut server.state).as_deref(),
+                Some("minecraft:stone"),
+                "the unreadable Item field is dropped, the old stack stays"
+            );
+            server.run("data get entity @e[type=minecraft:item,limit=1] Age");
+            assert_eq!(args(&server.chats()[0]).last().unwrap(), "7s");
+            server.run(
+                "data modify entity @e[type=minecraft:item,limit=1] Item set value {id:\"minecraft:ice_ball\",count:1}",
+            );
+            assert_eq!(server.only_key(), "commands.data.entity.modified");
+            assert_eq!(
+                item_name(&mut server.state).as_deref(),
+                Some("minecraft:stone")
+            );
+        });
+        plank_data::game_data::with_version(plank_data::GameVersion::V26_4, || {
+            server.run(
+                "data modify entity @e[type=minecraft:item,limit=1] Item set value {id:\"minecraft:ice_ball\",count:1}",
+            );
+            assert_eq!(server.only_key(), "commands.data.entity.modified");
+            assert_eq!(
+                item_name(&mut server.state).as_deref(),
+                Some("minecraft:ice_ball")
+            );
+        });
+    }
+
+    /// `/data merge` and `/data modify` on a block entity keep the running version's gate:
+    /// a 26.3 container locks the 26.4-only stack (its client view is empty) and 26.4 reads
+    /// it; a storage value is plain NBT and keeps its name in both versions.
+    #[test]
+    fn block_and_storage_data_names_follow_the_running_version() {
+        use plank_game::container::block_entity::ContainerContents;
+        use plank_game::world::BlockWorld;
+
+        let mut server = server();
+        server.run("setblock 0 -60 0 chest");
+        server.chats();
+        server
+            .run("data merge block 0 -60 0 {Items:[{Slot:0b,id:\"minecraft:ice_ball\",count:1}]}");
+        assert_eq!(server.only_key(), "commands.data.block.modified");
+        let merged = {
+            let world = server.state.level_blocks();
+            world
+                .block_entity(plank_types::BlockPos::new(0, -60, 0))
+                .unwrap()
+                .nbt
+                .clone()
+        };
+        server.run("setblock 1 -60 0 chest");
+        server.chats();
+        server.run(
+            "data modify block 1 -60 0 Items set value [{Slot:0b,id:\"minecraft:ice_ball\",count:1}]",
+        );
+        assert_eq!(server.only_key(), "commands.data.block.modified");
+        let modified = {
+            let world = server.state.level_blocks();
+            world
+                .block_entity(plank_types::BlockPos::new(1, -60, 0))
+                .unwrap()
+                .nbt
+                .clone()
+        };
+        for nbt in [&merged, &modified] {
+            plank_data::game_data::with_version(plank_data::GameVersion::V26_3, || {
+                let (contents, locked) = ContainerContents::decode(nbt, 27);
+                assert_eq!(locked, 1);
+                assert!(contents.slots()[0].is_locked());
+                assert!(
+                    contents.slots()[0].client_view().is_empty(),
+                    "a 26.3 client is not shown a 26.4-only item"
+                );
+            });
+            plank_data::game_data::with_version(plank_data::GameVersion::V26_4, || {
+                let (contents, locked) = ContainerContents::decode(nbt, 27);
+                assert_eq!(locked, 0);
+                assert_eq!(
+                    contents.slots()[0].stack().map(|s| s.item().name()),
+                    Some("minecraft:ice_ball")
+                );
+            });
+        }
+        for (version, storage) in [
+            (plank_data::GameVersion::V26_3, "test:names3"),
+            (plank_data::GameVersion::V26_4, "test:names4"),
+        ] {
+            plank_data::game_data::with_version(version, || {
+                server.run(&format!(
+                    "data merge storage {storage} {{id:\"minecraft:ice_ball\"}}"
+                ));
+                assert_eq!(server.only_key(), "commands.data.storage.modified");
+                server.run(&format!(
+                    "data modify storage {storage} id set value \"minecraft:icicle\""
+                ));
+                assert_eq!(server.only_key(), "commands.data.storage.modified");
+                server.run(&format!("data get storage {storage} id"));
+                assert_eq!(
+                    args(&server.chats()[0]).last().unwrap(),
+                    "\"minecraft:icicle\""
+                );
+            });
+        }
     }
 
     #[test]

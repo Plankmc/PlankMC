@@ -320,7 +320,7 @@ fn count_matches(value: &Tag, count: i32) -> bool {
 
 fn components_match(components: &Compound, stack: &ItemStack) -> bool {
     components.iter().all(|(name, expected)| {
-        let Some(ty) = ComponentType::from_name(name) else {
+        let Some(ty) = ComponentType::from_name_in_version(name) else {
             return false;
         };
         let Ok(expected) = ComponentValue::decode(ty, &NbtOps, expected) else {

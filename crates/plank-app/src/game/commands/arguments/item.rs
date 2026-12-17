@@ -317,10 +317,8 @@ fn read_component_type(reader: &mut StringReader) -> Result<ComponentType, Comma
     }
     let start = reader.cursor();
     let id = read_id(reader)?;
-    match ComponentType::from_name(&id) {
-        Some(ty) if !ty.is_transient() && ty.name() == id && component_type_in_version(ty) => {
-            Ok(ty)
-        }
+    match ComponentType::from_name_in_version(&id) {
+        Some(ty) if !ty.is_transient() && ty.name() == id => Ok(ty),
         _ => {
             reader.set_cursor(start);
             Err(
@@ -862,7 +860,7 @@ impl PredicateParser {
             if id == COUNT {
                 return Ok(ComponentRef::Count);
             }
-            match ComponentType::from_name(id) {
+            match ComponentType::from_name_in_version(id) {
                 Some(ty) if !ty.is_transient() && ty.name() == id => Ok(ComponentRef::Type(ty)),
                 _ => Err(command_error(
                     "arguments.item.component.unknown",
@@ -883,7 +881,7 @@ impl PredicateParser {
             {
                 return Ok(PredicateRef::Registered(name));
             }
-            match ComponentType::from_name(id) {
+            match ComponentType::from_name_in_version(id) {
                 Some(ty) if ty.name() == id => Ok(PredicateRef::Exists(ty)),
                 _ => Err(command_error(
                     "arguments.item.predicate.unknown",
