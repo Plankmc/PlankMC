@@ -1120,6 +1120,35 @@ fn assert_clean_oracle_log(server: &ThrowawayPaper, allow_datafix: bool) {
     );
 }
 
+/// Prints every villager's complete record of a world, for one comparison.
+fn print_villager(side: &str, world: &Path) {
+    for (dimension, dir) in dimensions(world) {
+        let entities = dir.join("entities");
+        if !entities.is_dir() {
+            continue;
+        }
+        for (pos, record) in world_scan::chunk_records(&entities).unwrap() {
+            let Some(root) = record.nbt() else {
+                continue;
+            };
+            for (index, entity) in root
+                .list("Entities")
+                .unwrap_or_default()
+                .iter()
+                .filter_map(Tag::as_compound)
+                .enumerate()
+            {
+                if entity.string("id") == Some("minecraft:villager") {
+                    println!(
+                        "{side} villager ({dimension}) {pos:?} [{index}]:\n{}",
+                        canonical_value(&Tag::Compound(entity.clone()))
+                    );
+                }
+            }
+        }
+    }
+}
+
 /// Every player `.dat` file under `players/data` or `playerdata`.
 fn player_files(world: &Path) -> Vec<PathBuf> {
     fn walk(dir: &Path, out: &mut Vec<PathBuf>) {
@@ -2498,6 +2527,8 @@ fn plank_26_4_opens_a_reference_26_4_world() {
     let world = plank.shutdown();
 
     // `dest` is the oracle's folder, never opened by Plank; the other is after Plank.
+    print_villager("oracle", &dest);
+    print_villager("plank", world.path());
     compare_worlds("oracle to Plank", &dest, world.path(), &OPEN_ALLOWED);
 }
 
@@ -2639,7 +2670,7 @@ const RICH_COMMANDS: &[(&str, &str)] = &[
         "Modified block data",
     ),
     (
-        r#"summon minecraft:villager 1 -60 1 {NoAI:1b,NoGravity:1b,Silent:1b,VillagerDataFinalized:1b,VillagerData:{profession:"minecraft:cleric",level:1,type:"minecraft:plains"},Offers:{Recipes:[{buy:{id:"minecraft:emerald",count:1},sell:{id:"minecraft:bread",count:1},maxUses:8}]}}"#,
+        r#"summon minecraft:villager 1 -60 1 {NoAI:1b,NoGravity:1b,Silent:1b,VillagerData:{profession:"minecraft:cleric",level:1,type:"minecraft:plains"},Offers:{Recipes:[{buy:{id:"minecraft:emerald",count:1},sell:{id:"minecraft:bread",count:1},maxUses:8}]}}"#,
         "Summoned new Cleric",
     ),
     (
