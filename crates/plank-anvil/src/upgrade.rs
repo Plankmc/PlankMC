@@ -17,6 +17,7 @@ use std::path::{Path, PathBuf};
 
 use plank_data::GameVersion;
 use plank_nbt::{Compound, Tag};
+use plank_types::ChunkPos;
 use tracing::info;
 
 use crate::error::{EncodeError, NbtFileError, RegionError};
@@ -107,6 +108,12 @@ pub struct UpgradeReport {
     pub older_records: usize,
     /// Records with no `DataVersion`, kept untouched: damage, not age.
     pub missing_version_records: usize,
+    /// Player or saved-data files older than 26.3, carried unchanged.
+    pub older_documents: usize,
+    /// Records that cannot be decoded, carried unchanged.
+    pub damaged_records: usize,
+    /// How many carried records were named in the log (at most 20).
+    pub named_records: usize,
 }
 
 /// One kind of region record, counted before an upgrade asks.
@@ -138,6 +145,10 @@ pub struct Survey {
     pub entity_records: RecordSurvey,
     /// `poi/` records.
     pub poi_records: RecordSurvey,
+    /// Player or saved-data files older than 26.3: carried unchanged.
+    pub older_documents: usize,
+    /// Region records that cannot be decoded: carried unchanged.
+    pub damaged_records: usize,
     /// Region files read for the counts.
     pub region_files: usize,
 }
@@ -181,7 +192,29 @@ pub fn survey_world(world: &Path) -> Result<Survey, UpgradeError> {
             survey_region_dir(&dimension.join(folder), kind, &mut survey)?;
         }
     }
+    // Player and saved-data documents too: a file too old to fix is carried unchanged.
+    for file in document_files(world)? {
+        if let Ok(Some(root)) = nbt_file::read_gzip_nbt(&file)
+            && version_decision(&root) == VersionDecision::Carry
+        {
+            survey.older_documents += 1;
+        }
+    }
     Ok(survey)
+}
+
+/// The player and saved-data files of a world.
+fn document_files(world: &Path) -> Result<Vec<PathBuf>, UpgradeError> {
+    let mut files = Vec::new();
+    dat_files(&world.join("players").join("data"), &mut files)?;
+    dat_files(&world.join("playerdata"), &mut files)?;
+    dat_files(&world.join("data"), &mut files)?;
+    for dimension in dimensions(world) {
+        dat_files(&dimension.join("data"), &mut files)?;
+    }
+    files.sort();
+    files.dedup();
+    Ok(files)
 }
 
 /// [`survey_world`] over the region files of one folder.
@@ -296,6 +329,16 @@ pub fn upgrade_world(
             report.missing_version_records
         );
     }
+    let carried = report.older_records
+        + report.missing_version_records
+        + report.damaged_records
+        + report.older_documents;
+    if carried > report.named_records {
+        tracing::warn!(
+            "{} more records or documents were carried over unchanged",
+            carried - report.named_records
+        );
+    }
     info!(
         "Upgraded the world copy to Minecraft {}: {} chunks, {} entity records, {} POI \
          records, {} player files, {} saved-data files",
@@ -362,8 +405,18 @@ fn upgrade_level_dat(world: &Path) -> Result<(), UpgradeError> {
         return Ok(());
     };
     let data = root.compound_entry("Data");
-    if !version_is_source(data, &path)? {
-        return Ok(());
+    match version_decision(data) {
+        VersionDecision::Upgrade => {}
+        // Already 26.4: the copy is usable as it is.
+        VersionDecision::Upgraded => return Ok(()),
+        // The level file is the world's identity: an old or newer one cannot be carried
+        // into a copy that would open (the chunk files can, the level cannot).
+        VersionDecision::Carry | VersionDecision::Newer => {
+            return Err(UpgradeError::StoredVersion {
+                file: path,
+                found: data.int("DataVersion"),
+            });
+        }
     }
     data.insert("DataVersion", GameVersion::V26_4.data_version());
     data.insert("version", 19133);
@@ -408,8 +461,20 @@ fn upgrade_saved_data(world: &Path, report: &mut UpgradeReport) -> Result<(), Up
         let Some(mut root) = nbt_file::read_gzip_nbt(&file)? else {
             continue;
         };
-        if !version_is_source(&root, &file)? {
-            continue;
+        match version_decision(&root) {
+            VersionDecision::Upgrade => {}
+            VersionDecision::Upgraded => continue,
+            VersionDecision::Carry => {
+                report.older_documents += 1;
+                carry_document(report, &file);
+                continue;
+            }
+            VersionDecision::Newer => {
+                return Err(UpgradeError::StoredVersion {
+                    file,
+                    found: root.int("DataVersion"),
+                });
+            }
         }
         root.insert("DataVersion", GameVersion::V26_4.data_version());
         // Command storage is arbitrary NBT; the official fixer has no typed items there.
@@ -436,8 +501,21 @@ fn upgrade_players(world: &Path, report: &mut UpgradeReport) -> Result<(), Upgra
         let Some(mut root) = nbt_file::read_gzip_nbt(&file)? else {
             continue;
         };
-        if !version_is_source(&root, &file)? {
-            continue;
+        match version_decision(&root) {
+            VersionDecision::Upgrade => {}
+            VersionDecision::Upgraded => continue,
+            // Too old for the adjacent step: carried unchanged, and named.
+            VersionDecision::Carry => {
+                report.older_documents += 1;
+                carry_document(report, &file);
+                continue;
+            }
+            VersionDecision::Newer => {
+                return Err(UpgradeError::StoredVersion {
+                    file,
+                    found: root.int("DataVersion"),
+                });
+            }
         }
         root.insert("DataVersion", GameVersion::V26_4.data_version());
         fix_items_tree(&mut root);
@@ -510,6 +588,19 @@ fn upgrade_region_dir(
     Ok(())
 }
 
+/// Names one carried record in the log, at most 20 per world, and counts the rest.
+fn name_record(report: &mut UpgradeReport, what: &str, file: &Path, pos: ChunkPos) {
+    if report.named_records < 20 {
+        tracing::warn!(
+            "Chunk [{}, {}] in {} is {what}; it is carried over unchanged and never written",
+            pos.x,
+            pos.z,
+            file.display()
+        );
+        report.named_records += 1;
+    }
+}
+
 /// Rewrites the records of one region file. A record that cannot be read stops the upgrade:
 /// the copy is then refused at the next start, never opened half-upgraded.
 fn upgrade_region(
@@ -529,19 +620,14 @@ fn upgrade_region(
             continue;
         };
         let (bytes, error) = record.decompress_prefix(crate::region::MAX_DECOMPRESSED_BYTES);
-        if let Some(error) = error {
-            return Err(UpgradeError::Decode {
-                file: file.to_path_buf(),
-                reason: format!("chunk [{}, {}] does not decompress: {error}", pos.x, pos.z),
-            });
-        }
-        let mut root = match plank_nbt::from_file_prefix(&bytes) {
-            Ok((_, root, _)) => root,
-            Err(parse) => {
-                return Err(UpgradeError::Decode {
-                    file: file.to_path_buf(),
-                    reason: format!("chunk [{}, {}] is not NBT: {parse}", pos.x, pos.z),
-                });
+        let parsed = plank_nbt::from_file_prefix(&bytes);
+        let mut root = match parsed {
+            Ok((_, root, _)) if error.is_none() => root,
+            // A record that cannot be decoded is carried over byte for byte (never written).
+            _ => {
+                report.damaged_records += 1;
+                name_record(report, "damaged", file, pos);
+                continue;
             }
         };
         match root.int("DataVersion") {
@@ -553,18 +639,13 @@ fn upgrade_region(
             // (it is never overwritten) and report it, instead of refusing the whole world.
             Some(version) if version < OLDEST_26_3 => {
                 report.older_records += 1;
+                name_record(report, "older", file, pos);
                 continue;
             }
             // No version is damage, not age: report it apart, with where it is.
             None => {
                 report.missing_version_records += 1;
-                tracing::warn!(
-                    "Chunk [{}, {}] in {} has no DataVersion; kept untouched, it is damage \
-                     rather than an older version",
-                    pos.x,
-                    pos.z,
-                    file.display()
-                );
+                name_record(report, "without a DataVersion", file, pos);
                 continue;
             }
             found => {
@@ -609,17 +690,39 @@ fn upgrade_region(
 
 // --- the 5023 -> 5136 document fixes ---------------------------------------------------------
 
-/// Whether `root` is at the source version. `Ok(false)` means it is already upgraded.
-fn version_is_source(root: &Compound, file: &Path) -> Result<bool, UpgradeError> {
+/// What to do with a stored document, by its `DataVersion`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum VersionDecision {
+    /// Fix it and write it.
+    Upgrade,
+    /// Already at the running version: leave it.
+    Upgraded,
+    /// Older than the adjacent step: carry it unchanged.
+    Carry,
+    /// Newer than the running version: stop, the world is not ours to touch.
+    Newer,
+}
+
+/// The decision for one document.
+fn version_decision(root: &Compound) -> VersionDecision {
     match root.int("DataVersion") {
         // Every 26.3 snapshot format is source data; the fixes are registered from 5023 on,
         // and no fix exists between 5016 and 5023 (gate.rs).
-        Some(version) if (OLDEST_26_3..=5023).contains(&version) => Ok(true),
-        Some(version) if version == GameVersion::V26_4.data_version() => Ok(false),
-        found => Err(UpgradeError::StoredVersion {
-            file: file.to_path_buf(),
-            found,
-        }),
+        Some(version) if (OLDEST_26_3..=5023).contains(&version) => VersionDecision::Upgrade,
+        Some(version) if version == GameVersion::V26_4.data_version() => VersionDecision::Upgraded,
+        Some(version) if version < OLDEST_26_3 => VersionDecision::Carry,
+        _ => VersionDecision::Newer,
+    }
+}
+
+/// Names one carried document (at most 20 per world).
+fn carry_document(report: &mut UpgradeReport, file: &Path) {
+    if report.named_records < 20 {
+        tracing::warn!(
+            "{} is older than 26.3; it is carried over unchanged and never written",
+            file.display()
+        );
+        report.named_records += 1;
     }
 }
 
@@ -1652,10 +1755,13 @@ mod version_tests {
             let mut report2 = UpgradeReport::default();
             let result2 = upgrade_saved_data(dir2.path(), &mut report2);
             if version == 5015 {
-                assert!(result.is_err(), "{version}");
-                assert!(result2.is_err(), "{version}");
+                // Too old for the adjacent step: carried unchanged.
+                result.unwrap();
+                result2.unwrap();
                 assert_eq!(read_gzip(&player).int("DataVersion"), Some(5015));
                 assert_eq!(read_gzip(&saved).int("DataVersion"), Some(5015));
+                assert_eq!(report.older_documents, 1, "{version}");
+                assert_eq!(report2.older_documents, 1, "{version}");
                 continue;
             }
             result.unwrap();
