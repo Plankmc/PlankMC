@@ -3027,12 +3027,85 @@ fn rich_26_3_world(dest: &Path) {
             .unwrap();
         session.pump_for(Duration::from_secs(1)).await.unwrap();
     });
+    // Stop the random ticks first: from here only scheduled ticks (the placed fluids and the
+    // repeater) may change blocks.
+    let _ = server.rcon("gamerule randomTickSpeed 0");
+    // Let the world come to rest before it becomes the input of two runs: fluids that still
+    // flow break blocks and push entities, and the two runs would then differ by their tick
+    // counts. Two saves in a row with the same block states are the witness, not a fixed wait.
+    wait_for_block_states_to_rest(&server);
     // Freeze before the final save so the authored world is stored without ticking on.
     let _ = server.rcon("tick freeze");
-    let _ = server.rcon("gamerule randomTickSpeed 0");
     runtime.block_on(session.disconnect()).unwrap();
     server.save_all().unwrap();
     server.stop_and_copy_world(dest).unwrap();
+}
+
+/// Saves the running world again and again until two saves in a row hold the same block
+/// states, so the caller copies a world that is at rest.
+fn wait_for_block_states_to_rest(server: &ThrowawayPaper) {
+    let mut previous: Option<u64> = None;
+    for _ in 0..60 {
+        // Longer than the slowest fluid tick (lava, 30 ticks = 1.5 s): a pending tick fires
+        // between two saves instead of after them.
+        std::thread::sleep(Duration::from_secs(3));
+        server.save_all().unwrap();
+        let copy = tempfile::tempdir().unwrap();
+        let world = copy.path().join("world");
+        server.copy_out("/data/world", &world).unwrap();
+        let digest = block_state_digest(&world);
+        if previous == Some(digest) {
+            println!("the source world is at rest: the last two saves have the same blocks");
+            return;
+        }
+        previous = Some(digest);
+    }
+    panic!("the source world keeps changing its block states");
+}
+
+/// A digest of every stored block state of a world: each dimension's chunk sections' block-state
+/// palettes and packed data. Two saves with the same digest hold the same blocks; light,
+/// entities and pending ticks are not part of it.
+fn block_state_digest(world: &Path) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    for (dimension, dir) in dimensions(world) {
+        let region = dir.join("region");
+        if !region.is_dir() {
+            continue;
+        }
+        for (pos, record) in world_scan::chunk_records(&region).unwrap() {
+            let Some(root) = record.nbt() else {
+                continue;
+            };
+            dimension.hash(&mut hasher);
+            pos.x.hash(&mut hasher);
+            pos.z.hash(&mut hasher);
+            for section in root
+                .list("sections")
+                .unwrap_or_default()
+                .iter()
+                .filter_map(Tag::as_compound)
+            {
+                section.byte("Y").hash(&mut hasher);
+                for entry in section
+                    .compound("block_states")
+                    .and_then(|states| states.list("palette"))
+                    .unwrap_or_default()
+                {
+                    canonical_value(entry).hash(&mut hasher);
+                }
+                for value in section
+                    .compound("block_states")
+                    .and_then(|states| states.long_array("data"))
+                    .unwrap_or_default()
+                {
+                    value.hash(&mut hasher);
+                }
+            }
+        }
+    }
+    hasher.finish()
 }
 
 /// The oracle opens `world` (a copy), the same player joins so its file is upgraded too, and
@@ -3147,9 +3220,11 @@ fn the_vanilla_upgrade_and_the_plank_upgrade_agree() {
     let patched = ensure_26_3_inputs(&rich);
     let stripped = strip_item_sounds(&rich);
     println!("patched the 26.3 world: {patched:?}; stripped {stripped} default component sounds");
+    assert_summons_present("rich 26.3", &rich);
 
     let oracle = scratch.path().join("oracle");
     oracle_opens_and_saves(&rich, &oracle, true);
+    assert_summons_present("oracle", &oracle);
 
     let plank = TempWorld::copy_from(&rich).unwrap();
     let report = plank_anvil::upgrade::upgrade_world(
@@ -3168,8 +3243,10 @@ fn the_vanilla_upgrade_and_the_plank_upgrade_agree() {
         plank.path(),
         &CONTENT_ALLOWED,
     );
+    assert_summons_present("Plank upgrade", plank.path());
     let plank_normalized = scratch.path().join("plank-normalized");
     oracle_opens_and_saves(plank.path(), &plank_normalized, false);
+    assert_summons_present("oracle on the Plank upgrade", &plank_normalized);
 
     compare_worlds(
         "vanilla upgrade vs Plank upgrade",
@@ -3320,6 +3397,52 @@ fn stored_status(root: &Compound) -> String {
         .or_else(|| root.string("Status"))
         .unwrap_or("")
         .to_owned()
+}
+
+/// Every entity type the rich world summons, with how many the world must hold.
+const RICH_SUMMONS: [(&str, usize); 6] = [
+    ("minecraft:villager", 1),
+    ("minecraft:wolf", 1),
+    ("minecraft:item_frame", 3),
+    ("minecraft:armor_stand", 1),
+    ("minecraft:chest_minecart", 1),
+    ("minecraft:oak_boat", 1),
+];
+
+/// Counts the entities of a world's entity records and asserts every rich-world summon is
+/// still there: a comparison that silently lost them would compare nothing.
+fn assert_summons_present(name: &str, world: &Path) {
+    let mut counts: BTreeMap<String, usize> = BTreeMap::new();
+    for (_, dir) in dimensions(world) {
+        for folder in ["entities", "region"] {
+            let folder = dir.join(folder);
+            if !folder.is_dir() {
+                continue;
+            }
+            for file in mca_files(&folder) {
+                for (_, root) in records_of(&folder.join(file)) {
+                    for entity in root
+                        .list("Entities")
+                        .unwrap_or_default()
+                        .iter()
+                        .filter_map(Tag::as_compound)
+                    {
+                        *counts
+                            .entry(entity.string("id").unwrap_or("?").to_owned())
+                            .or_default() += 1;
+                    }
+                }
+            }
+        }
+    }
+    for (kind, expected) in RICH_SUMMONS {
+        let found = counts.get(kind).copied().unwrap_or(0);
+        assert!(
+            found >= expected,
+            "{name}: {found} of {expected} {kind}; entity types: {counts:?}"
+        );
+    }
+    println!("{name}: summons present: {counts:?}");
 }
 
 /// Whether any fluid tick of `root` is `fluid`.
