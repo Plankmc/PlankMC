@@ -96,6 +96,10 @@ impl ArgumentType<CommandSource> for TimeArgument {
                 command_error("argument.time.invalid_unit", Vec::new()).with_context(reader)
             );
         };
+        #[allow(
+            clippy::cast_precision_loss,
+            reason = "the unit factors are small exact integers"
+        )]
         let ticks = java_round_float(value * factor as f32);
         if ticks < self.minimum {
             return Err(command_error(

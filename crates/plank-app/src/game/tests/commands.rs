@@ -534,3 +534,60 @@ fn statistics_use_the_26_3_ids() {
 fn statistics_use_the_26_4_ids() {
     statistics_use_the_session_ids(plank_data::GameVersion::V26_4);
 }
+
+/// Runs `command` on the console and returns its answer.
+fn console(state: &mut ServerState, command: &str) -> String {
+    rcon(state, command).recv().unwrap_or_default()
+}
+
+/// Runs `command` with `execute store result` into the `effect` objective and returns the
+/// stored result and the command's answer.
+fn effect_result(state: &mut ServerState, command: &str) -> (i32, String) {
+    let answer = console(
+        state,
+        &format!("execute store result score #result effect run {command}"),
+    );
+    let result = state
+        .scoreboard
+        .board
+        .score("effect", "#result")
+        .map_or(i32::MIN, |score| score.value);
+    (result, answer)
+}
+
+/// The result number and the one message of `/effect give` and the clears, in both versions:
+/// the tracker counts what really changed, and the single message names the target that did.
+#[test]
+fn effect_results_and_messages_follow_the_tracker() {
+    for version in [
+        plank_data::GameVersion::V26_3,
+        plank_data::GameVersion::V26_4,
+    ] {
+        plank_data::game_data::with_version(version, || {
+            let (mut state, storage, rx) = state(2);
+            let _boss = join(&mut state, &storage, &rx, 1, "Boss");
+            let _alex = join(&mut state, &storage, &rx, 2, "Alex");
+            console(&mut state, "scoreboard objectives add effect dummy");
+
+            // One effect on one target.
+            console(&mut state, "effect give Boss minecraft:speed 60 0");
+            let (result, answer) = effect_result(&mut state, "effect clear Boss minecraft:speed");
+            assert_eq!(result, 1, "{version}: one cleared effect");
+            assert!(answer.contains("Boss"), "{version}: {answer}");
+
+            // Two targets, one has the effect: the single message names it.
+            console(&mut state, "effect give Boss minecraft:speed 60 0");
+            let (result, answer) = effect_result(&mut state, "effect clear @a minecraft:speed");
+            assert_eq!(result, 1, "{version}: one target changed");
+            assert!(answer.contains("Boss"), "{version}: {answer}");
+            assert!(!answer.contains("Alex"), "{version}: {answer}");
+
+            // Clear everything, one target changed.
+            console(&mut state, "effect give Boss minecraft:speed 60 0");
+            let (result, answer) = effect_result(&mut state, "effect clear @a");
+            assert_eq!(result, 1, "{version}: one target cleared");
+            assert!(answer.contains("Boss"), "{version}: {answer}");
+            assert!(!answer.contains("Alex"), "{version}: {answer}");
+        });
+    }
+}

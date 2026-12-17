@@ -62,8 +62,9 @@ pub use plugins::{ChannelHandler, ChannelMessage, NoPlugins, PluginHost};
 pub use proxy::{ForwardedPlayer, ForwardingError, ProxyForwarding};
 pub use storage::{
     ChunkKey, ChunkLoadResult, ChunkSave, IoCompletion, IoCompletionSink, LevelId, NullStorage,
-    PlayerLoadRequest, PoiInvalidation, PoiLoadResult, PoiRecordSave, PoiSave, PoiSectionSave,
-    SaveIntent, ShutdownReport, StorageBacklog, StorageError, StorageErrorKind, WorldStorage,
+    PendingUpgrade, PlayerLoadRequest, PoiInvalidation, PoiLoadResult, PoiRecordSave, PoiSave,
+    PoiSectionSave, SaveIntent, ShutdownReport, StorageBacklog, StorageError, StorageErrorKind,
+    WorldStorage,
 };
 pub use world_data::{
     BorderSettings, ClockSnapshot, DifficultySetting, DragonRespawnStage, EndFightState,

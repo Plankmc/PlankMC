@@ -480,7 +480,7 @@ impl ChunkManager {
                 SaveIntent::ReplaceProto,
                 Some(carry),
             ),
-            ChunkLoadResult::Refused { .. } => generating(
+            ChunkLoadResult::PendingUpgrade(_) | ChunkLoadResult::Refused { .. } => generating(
                 Persistence::Volatile(VolatileReason::Refused),
                 SaveIntent::Update,
                 None,
@@ -774,7 +774,9 @@ impl ChunkManager {
             // M11e BR: every chunk's dirty POI sections are flushed too (the chunk itself
             // may be clean while a bed ticket changed).
             let key = self.key(pos);
-            self.poi.save_poi(ctx.storage, key);
+            if self.is_persistent(pos) {
+                self.poi.save_poi(ctx.storage, key);
+            }
             if let Some(slot) = self.holders.get_mut(&pos).and_then(|h| h.entities.as_mut()) {
                 slot.writable = false;
             }
@@ -839,6 +841,14 @@ impl ChunkManager {
             }
         }
         issued
+    }
+
+    /// Whether the chunk at `pos` is `Ready` and saved: what storage has for it (its points of
+    /// interest too) belongs to the chunk that is shown.
+    pub(in crate::game) fn is_persistent(&self, pos: ChunkPos) -> bool {
+        self.holders
+            .get(&pos)
+            .is_some_and(ChunkHolder::is_persistent)
     }
 
     /// Whether the holder at `pos` is `Ready`.
@@ -980,5 +990,7 @@ fn needs_save(state: &HolderState, game_time: i64) -> bool {
     )
 }
 
+#[cfg(test)]
+mod kept_tests;
 #[cfg(test)]
 mod tests;

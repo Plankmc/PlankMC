@@ -12,7 +12,7 @@ use plank_protocol::Decode;
 use plank_protocol::ids::play::clientbound as ids;
 use plank_protocol::packets::play::{self, PlayerAction, PlayerActionKind};
 use plank_protocol::types::VarInt;
-use plank_types::{BlockPos, Difficulty, GameMode, GameProfile};
+use plank_types::{BlockPos, ChunkPos, Difficulty, GameMode, GameProfile};
 
 use super::super::tests::{Channel, Recorder, pump, state_full, test_ports};
 use super::super::{Inbound, ServerState};
@@ -139,6 +139,46 @@ fn set_mode(state: &mut ServerState, connection: ConnectionId, mode: GameMode) {
         .get_mut(&connection)
         .unwrap()
         .change_game_mode(mode);
+}
+
+/// The terrain shown in place of a corrupt chunk is not the stored chunk's: a change in it must
+/// not invalidate the stored points of interest.
+#[test]
+fn a_change_in_the_stand_in_of_a_corrupt_chunk_invalidates_no_poi() {
+    let (mut state, storage, channel) = state_full(2, |_| {}, world_info(), |_| {}, test_ports());
+    let chunk = ChunkPos::new(0, 0);
+    storage.script_chunk(
+        plank_ports::ChunkKey::overworld(chunk),
+        plank_ports::ChunkLoadResult::Corrupt {
+            reason: "test".to_owned(),
+        },
+    );
+    let _recorder = join(&mut state, &storage, &channel);
+    set_mode(&mut state, 1, GameMode::Creative);
+    let feet = state.players[&1].pos();
+    #[allow(clippy::cast_possible_truncation)]
+    let target = BlockPos::new(
+        feet.x.floor() as i32,
+        feet.y.floor() as i32,
+        feet.z.floor() as i32 + 2,
+    );
+    assert_eq!(target.chunk(), chunk);
+    let stone = plank_data::blocks::default_state("minecraft:stone").unwrap();
+    assert!(
+        state
+            .level_blocks()
+            .set_block_default(target, stone, UpdateFlags::ALL)
+    );
+    state.tick(Instant::now());
+    dig(&mut state, PlayerActionKind::StartDestroyBlock, target, 3);
+    assert_eq!(state.level_blocks().state(target), 0);
+    state.tick(Instant::now());
+    assert!(
+        !storage
+            .requests()
+            .iter()
+            .any(|r| matches!(r, Request::InvalidatePoi(key) if key.pos == chunk))
+    );
 }
 
 #[test]

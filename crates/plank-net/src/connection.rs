@@ -1373,8 +1373,6 @@ async fn write_loop<W: AsyncWrite + Unpin>(
     let _ = flush_writer(&mut writer, &mut buffer, &mut cipher).await;
 }
 
-/// Writes one queued message, flushing on an explicit flush or a large buffer; `false` when
-/// the writer is done (the connection closed or a write failed).
 /// The log line of a clientbound packet the version adapter could not translate: the fixed
 /// prefix the tests and the packet check tool match, then the packet's id, its name and the
 /// error.
@@ -1385,6 +1383,8 @@ pub fn dropped_packet_line(id: i32, name: &str, error: impl std::fmt::Display) -
     format!("{DROPPED_PACKET_LOG} {id} ({name}): {error}")
 }
 
+/// Writes one queued message, flushing on an explicit flush or a large buffer; `false` when
+/// the writer is done (the connection closed or a write failed).
 async fn write_message<W: AsyncWrite + Unpin>(
     message: Outbound,
     writer: &mut W,

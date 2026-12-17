@@ -311,12 +311,24 @@ fn read_tagged_identifier(
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ResourceOrTagArgument {
     registry: Identifier,
+    /// The 26.3 form of this argument is a plain resource (the effect argument).
+    element_only_in_26_3: bool,
 }
 
 impl ResourceOrTagArgument {
     /// An argument for elements and tags of `registry`.
     pub fn new(registry: Identifier) -> Self {
-        Self { registry }
+        Self {
+            registry,
+            element_only_in_26_3: false,
+        }
+    }
+
+    /// The 26.3 form takes an element only (no tag), as `ResourceArgument` does.
+    #[must_use]
+    pub fn element_only_in_26_3(mut self) -> Self {
+        self.element_only_in_26_3 = true;
+        self
     }
 
     /// The registry.
@@ -327,6 +339,22 @@ impl ResourceOrTagArgument {
 
 impl ArgumentType<CommandSource> for ResourceOrTagArgument {
     fn parse(&self, reader: &mut StringReader) -> Result<ArgumentValue, CommandSyntaxError> {
+        if self.element_only_in_26_3
+            && !plank_data::game_data::current().at_least(plank_data::GameVersion::V26_4)
+        {
+            // 26.3's argument is a plain resource: a tag fails in the parser, with its error,
+            // cursor and suggestions.
+            let value = ResourceArgument::new(self.registry.clone()).parse(reader)?;
+            let resource = value
+                .downcast_ref::<ResourceRef>()
+                .cloned()
+                .ok_or_else(|| command_error("argument.resource.not_found", Vec::new()))?;
+            return Ok(ArgumentValue::new(ResourceOrTagRef {
+                registry: resource.registry,
+                id: resource.id,
+                tag: false,
+            }));
+        }
         let (id, tag) = read_tagged_identifier(reader)?;
         let exists = if tag {
             plank_data::tags::registry_tag(self.registry.as_str(), id.as_str()).is_some()
@@ -358,9 +386,14 @@ impl ArgumentType<CommandSource> for ResourceOrTagArgument {
 
     fn list_suggestions(
         &self,
-        _context: &CommandContext<CommandSource>,
+        context: &CommandContext<CommandSource>,
         mut builder: SuggestionsBuilder,
     ) -> Result<Suggestions, CommandSyntaxError> {
+        if self.element_only_in_26_3
+            && !plank_data::game_data::current().at_least(plank_data::GameVersion::V26_4)
+        {
+            return ResourceArgument::new(self.registry.clone()).list_suggestions(context, builder);
+        }
         if let Some(entries) = registry_entries(self.registry.as_str()) {
             let remaining = builder.remaining().to_owned();
             if remaining.starts_with('#') {
@@ -640,6 +673,36 @@ mod tests {
             value::<ResourceRef, _>(&key, "anything").id,
             id("minecraft:anything")
         );
+    }
+
+    #[test]
+    fn the_effect_argument_takes_a_tag_only_in_26_4() {
+        use plank_data::GameVersion;
+
+        let effect = ResourceOrTagArgument::new(id("minecraft:mob_effect")).element_only_in_26_3();
+        // 26.4 reads the tag form (this tag does not exist, so the tag error proves the tag
+        // parser ran).
+        let (key, args, cursor) = plank_data::game_data::with_version(GameVersion::V26_4, || {
+            failure(&effect, "#minecraft:not_a_tag")
+        });
+        assert_eq!(key, "argument.resource_tag.not_found");
+        assert_eq!(args[1], "minecraft:mob_effect");
+        // 26.3 fails exactly as its plain resource argument does, cursor included.
+        let plain = ResourceArgument::new(id("minecraft:mob_effect"));
+        assert_eq!(
+            plank_data::game_data::with_version(GameVersion::V26_3, || failure(
+                &effect,
+                "#minecraft:not_a_tag"
+            )),
+            failure(&plain, "#minecraft:not_a_tag"),
+            "the 26.3 error, cursor and arguments are the resource argument's"
+        );
+        // A plain effect still parses in 26.3.
+        let parsed = plank_data::game_data::with_version(GameVersion::V26_3, || {
+            value::<ResourceOrTagRef, _>(&effect, "minecraft:speed")
+        });
+        assert!(!parsed.tag);
+        let _ = cursor;
     }
 
     #[test]

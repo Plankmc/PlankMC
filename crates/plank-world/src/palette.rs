@@ -71,6 +71,10 @@ impl ContainerKind {
     /// Index of `(x, y, z)` within the container: `(y << a | z) << a | x`.
     pub const fn index(self, x: usize, y: usize, z: usize) -> usize {
         let a = self.axis_bits();
+        debug_assert!(
+            x < (1 << a) && y < (1 << a) && z < (1 << a),
+            "container coordinates out of range"
+        );
         (((y << a) | z) << a) | x
     }
 }
