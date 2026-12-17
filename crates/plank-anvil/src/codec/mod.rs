@@ -8,7 +8,8 @@
 //! 1. the `DataVersion` gate (R10): anything outside 5016-5023 is `Refused` and nothing else is
 //!    parsed, so the slot is never overwritten;
 //! 2. the `Status` (R11): FULL chunks are decoded, the nine proto statuses give `NotFull` with
-//!    what a replacement must adopt (R19), anything else is `Corrupt`;
+//!    what a replacement must adopt (R19) or, with an upgrade still to finish,
+//!    `PendingUpgrade`, anything else is `Corrupt`;
 //! 3. the position (R12): a chunk stored in the wrong slot is relocated, as vanilla does;
 //! 4. sections, containers and counts (R13-R15), heightmaps (R16), block entities (R17,
 //!    validated against their blocks, M7 D15), light (R30-R31; untrusted light is not read and
@@ -80,6 +81,13 @@ const OWNED_ROOT_KEYS: [&str; 12] = [
 /// references neighbouring protos look up, and plugin data.
 const PROTO_KEEP_KEYS: [&str; 2] = ["structures", "ChunkBukkitValues"];
 
+/// The root key of a chunk whose upgrade from 1.17 is not finished (vanilla's
+/// `BelowZeroRetrogen`).
+const BELOW_ZERO_RETROGEN: &str = "below_zero_retrogen";
+
+/// The root key of what is left to do for a chunk from before 1.13 (vanilla's `UpgradeData`).
+const UPGRADE_DATA: &str = "UpgradeData";
+
 /// Whether light computed by Plank is written as nibble arrays (concern C4, D6).
 ///
 /// The arrays are never marked as trusted (no `isLightOn`, no `starlight.*` keys), so Paper and
@@ -103,6 +111,9 @@ pub struct CodecContext<'a> {
 ///   unreadable (R14). Vanilla would regenerate over such a chunk; Plank never overwrites it.
 /// * `NotFull` for a proto chunk, with its status, inhabited time and the `structures` and
 ///   `ChunkBukkitValues` keys a replacement adopts (R19).
+/// * `PendingUpgrade` for a proto chunk with a `below_zero_retrogen`, or with terrain and an
+///   `UpgradeData`, readable or not: the upgrade of an old world left it there over real
+///   blocks (R11).
 /// * `Loaded` for a FULL chunk. The chunk is saved (`is_unsaved()` is `false`): it matches its
 ///   stored copy, even after the fixes decoding applies (relocation, primed heightmaps), because
 ///   those are recomputed identically on every load. Untrusted light comes back unlit (M8 D34).

@@ -413,6 +413,10 @@ impl State {
             }),
             Job::SaveChunk(key, save) => self.write_chunk(key, save),
             Job::SaveEntities(key, save) => self.write_entities(key, save),
+            // The points of a refused chunk are not those of the terrain shown instead.
+            Job::InvalidatePoi(key, _) | Job::SavePoi(key, _) if self.refused.contains(&key) => {
+                None
+            }
             Job::InvalidatePoi(key, changed) => {
                 if let Some(kind) = self.fail_saves {
                     return Some(IoCompletion::PoiSaveFailed {
@@ -499,7 +503,9 @@ impl State {
             None => ChunkLoadResult::Missing,
         };
         match result {
-            ChunkLoadResult::Refused { .. } | ChunkLoadResult::Corrupt { .. } => {
+            ChunkLoadResult::PendingUpgrade(_)
+            | ChunkLoadResult::Refused { .. }
+            | ChunkLoadResult::Corrupt { .. } => {
                 self.refused.insert(key);
             }
             ChunkLoadResult::NotFull(_) => {

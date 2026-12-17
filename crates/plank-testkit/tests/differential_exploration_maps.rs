@@ -293,8 +293,8 @@ fn saved_maps(world: &Path) -> BTreeMap<i32, SavedMap> {
     out
 }
 
-/// One saved map document as the compared line: every stored field of the map (the colours
-/// are the rendered pixels, compared by their own test; the markers are lists).
+/// One saved map document as the compared line: every stored field of the map except the
+/// colours, which [`compare_colours`] compares pixel by pixel (the markers are lists).
 fn saved_map_line(map: &SavedMap) -> String {
     let data = &map.data;
     let flag = |key: &str| data.byte(key).map(|b| b != 0);
@@ -310,6 +310,56 @@ fn saved_map_line(map: &SavedMap) -> String {
         data.list("banners"),
         data.list("frames"),
     )
+}
+
+/// The saved colour bytes of both maps, pixel by pixel: the count of differing pixels and the
+/// first ones are in the failure text. Paper's map must not be blank (an all-transparent map
+/// would make two empty previews equal), and the size is the full 128 x 128.
+fn compare_colours(what: &str, paper: &SavedMap, plank: &SavedMap) {
+    let colours = |map: &SavedMap, server: &str| -> Vec<i8> {
+        map.data
+            .byte_array("colors")
+            .unwrap_or_else(|| panic!("{what}: {server}'s map has no colors array"))
+            .to_vec()
+    };
+    let paper_colours = colours(paper, "Paper");
+    let plank_colours = colours(plank, "Plank");
+    assert_eq!(
+        paper_colours.len(),
+        128 * 128,
+        "{what}: Paper's colour size"
+    );
+    assert_eq!(
+        plank_colours.len(),
+        128 * 128,
+        "{what}: Plank's colour size"
+    );
+    let painted = paper_colours.iter().filter(|&&c| c != 0).count();
+    println!("{what}: Paper's map paints {painted} of 16384 pixels");
+    assert!(painted > 0, "{what}: Paper's map is blank");
+    let differing: Vec<usize> = (0..paper_colours.len())
+        .filter(|&i| paper_colours[i] != plank_colours[i])
+        .collect();
+    let first: Vec<String> = differing
+        .iter()
+        .take(10)
+        .map(|&i| {
+            format!(
+                "pixel ({}, {}): Paper {} Plank {}",
+                i % 128,
+                i / 128,
+                paper_colours[i].cast_unsigned(),
+                plank_colours[i].cast_unsigned()
+            )
+        })
+        .collect();
+    println!("{what}: {} differing pixels", differing.len());
+    assert!(
+        differing.is_empty(),
+        "{what}: {} of 16384 map pixels differ, first:\n{}",
+        differing.len(),
+        first.join("\n")
+    );
 }
 
 /// The map items of the saved player: map id and decoration lines
@@ -488,6 +538,7 @@ fn differential_on_world(name: &str, base: &TempWorld, body: Body, expected: &st
         "saved map data differs:\n{}",
         fields.join("\n")
     );
+    compare_colours(name, paper_map, plank_map);
     assert_eq!(
         paper_decorations, plank_decorations,
         "the taken maps' decorations differ"

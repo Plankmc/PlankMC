@@ -265,6 +265,7 @@ impl ServerState {
                         killing_blow: Some(source.kind.clone()),
                         direct_entity_type,
                         source_entity_type,
+                        is_direct: source.causing == source.direct,
                         weapon: None,
                     },
                 );
