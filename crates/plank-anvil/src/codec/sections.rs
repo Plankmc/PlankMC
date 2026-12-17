@@ -249,7 +249,7 @@ fn read_container(
         // ceil(4096 / floor(64 / bits)) longs, the same count vanilla's storage uses.
         let bits = kind.disk_bits(palette.len());
         let expected_4096 = BitStorage::word_count(bits, 4096);
-        if false && longs.len() == expected_4096 {
+        if longs.len() == expected_4096 {
             return Err(SectionError::PendingBiomes);
         }
     }
