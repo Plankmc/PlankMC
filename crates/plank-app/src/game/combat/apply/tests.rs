@@ -684,6 +684,77 @@ fn thorns_wears_a_mobs_armour() {
     assert_eq!(chest.damage(), 3, "the hurt's wear and Thorns' 2");
 }
 
+/// `onEquippedItemBroken` (`LivingEntity` 3898): a mob's Thorns piece that breaks leaves the
+/// slot empty and its slot's break entity event (50 for the chest) goes to the viewers.
+#[test]
+fn a_broken_thorns_piece_sends_the_break_event() {
+    use plank_game::entity::EntityKind;
+    use plank_items::ComponentType;
+    use plank_items::components::equippable::EquipmentSlot;
+
+    let mut arena = Arena::new(Some(stack("diamond_sword")), false);
+    let zombie = arena
+        .state
+        .summon_entity("minecraft:zombie", Vec3::new(2.5, -60.0, 0.5), None)
+        .unwrap();
+    let chest = enchanted("diamond_chestplate", &[("thorns", 10)]);
+    let max = chest.max_damage().unwrap();
+    let mut worn = chest;
+    worn.set(ComponentType::DAMAGE, ComponentValue::Int(max - 2));
+    {
+        let entity = arena
+            .state
+            .block_changes
+            .context
+            .entities
+            .get_mut(zombie)
+            .unwrap();
+        let EntityKind::Mob(record) = &mut entity.kind else {
+            panic!("a zombie is a mob");
+        };
+        record.mob.equipment.set(EquipmentSlot::Chest, worn);
+        record.mob.applied_equipment = record.mob.equipment.clone();
+    }
+    let bounding_box = arena
+        .state
+        .block_changes
+        .context
+        .entities
+        .get(zombie)
+        .unwrap()
+        .base
+        .bounding_box();
+    arena.take_all();
+    let target = TargetSnapshot {
+        target: EntityRef::Stored(zombie),
+        bounding_box,
+        living: true,
+        attackable: true,
+        facts: None,
+    };
+    let effects = attack::attack(&arena.attacker(1.0), &target, &mut JavaRandom::new(5));
+    arena.state.apply_attack(ATTACKER, effects);
+    // The hurt wears 1, Thorns 2: the piece breaks.
+    let entity = arena
+        .state
+        .block_changes
+        .context
+        .entities
+        .get(zombie)
+        .unwrap();
+    let EntityKind::Mob(record) = &entity.kind else {
+        panic!("a zombie is a mob");
+    };
+    assert!(record.mob.equipment.get(EquipmentSlot::Chest).is_empty());
+    let events = decoded::<EntityEvent>(&arena.take(OBSERVER));
+    assert!(
+        events
+            .iter()
+            .any(|event| event.entity_id == zombie && event.event == 50),
+        "{events:?}"
+    );
+}
+
 /// Thorns plays its sound a second time, on top of the hurt or the death sound and in the
 /// players' category, and the hurt player hears that one too (`playSecondaryHurtSound`).
 #[test]

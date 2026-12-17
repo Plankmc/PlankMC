@@ -35,11 +35,13 @@ use plank_game::combat::{mace, sweep};
 use plank_game::enchant::condition::EntityFacts;
 use plank_game::enchant::effects::{PostAttackEffect, PostAttackTarget};
 use plank_game::enchant::value::SourceRandom;
+use plank_game::entity::events::EntityEvent;
 use plank_game::entity::index::IndexEntry;
 use plank_game::entity::mob::living::{hurt_stored, with_living};
 use plank_game::entity::{EntityKind, EntityRef};
 use plank_game::living::damage::{self, DamageSource, HurtOutcome};
 use plank_game::living::knockback::apply_knockback;
+use plank_game::world::BlockWorld;
 use plank_game::world::events::SoundSource;
 use plank_items::components::equippable::EquipmentSlot;
 use plank_ports::ConnectionId;
@@ -55,6 +57,7 @@ use plank_protocol::{Encode, Packet, encode_packet};
 use plank_types::{BlockPos, GameMode, Vec3};
 
 use super::super::ServerState;
+use super::super::player::living::break_event;
 use super::super::tracking::PacketInput;
 
 /// `ServerLevel.sendParticles` reaches the players within this distance of the particle.
@@ -625,8 +628,7 @@ impl ServerState {
                 IndexEntry::Entity(id) => {
                     let Some((facts, _)) = self.mob_facts(id) else {
                         // A normal armor stand: a static record, hurt through the stored
-                        // hurt path (its knockback and post-attack effects have no living
-                        // state to run on).
+                        // hurt path.
                         self.sweep_static(id, &weapon, source, damage, strength);
                         continue;
                     };
@@ -707,14 +709,22 @@ impl ServerState {
         };
         let facts = self.player_facts();
         let mut world = self.level_blocks().with_players(facts);
-        hurt_stored(&mut world, id, source, enchanted * strength);
+        plank_game::entity::physics::inside::hurt_stored(
+            &mut world,
+            id,
+            source,
+            enchanted * strength,
+        );
         drop(world);
         self.drain_entity_events();
     }
 
     /// `change_item_damage` on a stored mob's equipment: `ItemStack.hurtAndBreak` with the
     /// level random (a mob has no infinite materials; Unbreaking applies), the changed stack
-    /// written back to its slot (the equipment update follows in the entity phase).
+    /// written back to its slot (the equipment update follows in the entity phase). A stack
+    /// that breaks runs `onEquippedItemBroken` (`LivingEntity` 3898-3911): the slot's break
+    /// entity event goes out and the item's effects leave (its attribute modifiers at once;
+    /// a mob keeps no location-based enchantment state to stop).
     fn damage_mob_equipment(&mut self, id: i32, slot: EquipmentSlot, amount: i32) {
         if amount == 0 {
             return;
@@ -732,6 +742,7 @@ impl ServerState {
         if result == plank_game::inventory::durability::Durability::Unchanged {
             return;
         }
+        let broke = result == plank_game::inventory::durability::Durability::Broke;
         let Some(entity) = self.block_changes.context.entities.get_mut(id) else {
             return;
         };
@@ -739,6 +750,22 @@ impl ServerState {
             return;
         };
         mob.mob.equipment.set(slot, stack);
+        if !broke {
+            return;
+        }
+        // The item's attribute modifiers leave now instead of at the next tick's equipment
+        // check (`stopLocationBasedEffects`' attribute part).
+        plank_game::entity::mob::equipment::apply_attribute_changes(mob);
+        // `onEquippedItemBroken`: the slot's break entity event, sent at once.
+        self.block_changes
+            .context
+            .events
+            .entities
+            .push(EntityEvent::EntityEvent {
+                id,
+                event: break_event(slot),
+            });
+        self.drain_entity_events();
     }
 
     /// The sweep's `sweep_attack` particle beside the attacker at half its height.
