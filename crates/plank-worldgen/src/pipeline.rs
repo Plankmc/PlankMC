@@ -184,6 +184,10 @@ pub struct NoiseChunkGenerator {
     references: Mutex<FxHashMap<ChunkPos, Arc<ChunkReferences>>>,
     terrain: Mutex<TerrainCache>,
     biome_cells: Mutex<FxHashMap<ChunkPos, std::sync::Arc<Vec<u32>>>>,
+    /// Chunks explicitly given as stored ones ([`NoiseChunkGenerator::with_finished_chunks`]):
+    /// the 26.4 biomes step answers their cells with their block biomes. Kept apart from the
+    /// decoration cache so that a chunk this generator made never answers with its blocks.
+    stored_neighbours: FxHashMap<ChunkPos, Arc<Chunk>>,
     decoration: Decorations,
     /// The settings' random algorithm (`true`: legacy) when they spawn creatures in new chunks
     /// (no `disable_mob_generation`), `None` otherwise.
@@ -359,14 +363,6 @@ impl Decorations {
     /// The finished chunk at `pos` if it was handed out recently.
     pub(crate) fn cached(&self, pos: ChunkPos) -> Option<ProtoChunk> {
         self.state.lock().ok()?.finished.get(&pos).cloned()
-    }
-
-    /// Adds `proto` to the finished chunks, as if it had been handed out before.
-    pub(crate) fn seed(&self, proto: ProtoChunk) {
-        let pos = proto.chunk.pos();
-        let mut state = self.lock();
-        state.handed_out.insert(pos);
-        self.keep_finished(&mut state, pos, proto);
     }
 
     /// Locks the shared state (a poisoned lock is taken over).
@@ -719,6 +715,7 @@ impl NoiseChunkGenerator {
             references: Mutex::new(FxHashMap::default()),
             terrain: Mutex::new(TerrainCache::with_capacity(MIN_TERRAIN_CACHE)),
             biome_cells: Mutex::new(FxHashMap::default()),
+            stored_neighbours: FxHashMap::default(),
             decoration: Decorations::default(),
             creature_pass,
             facts: GenerationFactsCell::default(),
@@ -775,14 +772,21 @@ impl NoiseChunkGenerator {
         self
     }
 
-    /// Makes `chunks` the finished neighbours a world already has (stored chunks around the
-    /// generated area, or test setups). The 26.4 biome step answers their cells with their
-    /// block biomes, as `CachedChunkBiomeResolver` does for a neighbour without noise biomes.
-    /// Call it before generating anything.
+    /// Makes `chunks` the stored neighbours a world already has (chunks read from disk around
+    /// the generated area, or test setups). The 26.4 biome step answers their cells with their
+    /// block biomes at the cell's corner, as `CachedChunkBiomeResolver` does for a neighbour
+    /// that no longer has noise biomes. They are kept apart from the decoration cache: a chunk
+    /// this generator made always answers with its noise cells. Call it before generating
+    /// anything.
+    ///
+    /// Nothing in the server passes stored chunks today, so a neighbour that comes from disk
+    /// is answered with noise biomes where the official server reads its block (see
+    /// `docs/known-differences.md`).
     #[must_use]
-    pub fn with_finished_chunks(self, chunks: impl IntoIterator<Item = ProtoChunk>) -> Self {
+    pub fn with_finished_chunks(mut self, chunks: impl IntoIterator<Item = ProtoChunk>) -> Self {
         for proto in chunks {
-            self.decoration.seed(proto);
+            let pos = proto.chunk.pos();
+            self.stored_neighbours.insert(pos, Arc::new(proto.chunk));
         }
         self
     }
@@ -965,11 +969,11 @@ impl NoiseChunkGenerator {
     /// `ChunkGenerator.createBiomes` of 26.4: every section's 4096 block biomes from the noise
     /// biomes of the chunk and its eight neighbours (`CachedChunkBiomeResolver`).
     ///
-    /// A neighbour that still has its noise biomes answers the cell, its height limited by
-    /// [`clamp_cell`]; a finished neighbour (noise biomes dropped) answers its block biome at
-    /// the cell's corner, [`cell_block`]. The chunk itself still has its noise biomes here and
-    /// answers them. The seed is the world seed: [`crate::biome_upscale::upscale_biomes`]
-    /// hashes it itself.
+    /// A neighbour answers the cell, its height limited by [`clamp_cell`], from the noise
+    /// source; only a chunk explicitly given as stored ([`Self::with_finished_chunks`])
+    /// answers its block biome at the cell's corner, [`cell_block`]. The chunk itself still
+    /// has its noise biomes here and answers them. The seed is the world seed:
+    /// [`crate::biome_upscale::upscale_biomes`] hashes it itself.
     fn upscale_chunk_biomes(
         &self,
         pos: ChunkPos,
@@ -979,13 +983,22 @@ impl NoiseChunkGenerator {
         let low = dimension.min_section_y();
         let count = i32::try_from(dimension.section_count()).unwrap_or(0);
         let sections = low..low + count;
+        // The 3×3 neighbours resolved once, like the official StaticCache2D: a stored chunk
+        // is looked up once per neighbour, not once per border cell.
+        let mut neighbours: FxHashMap<ChunkPos, Option<&Chunk>> = FxHashMap::default();
+        for dz in -1..=1 {
+            for dx in -1..=1 {
+                let at = ChunkPos::new(pos.x + dx, pos.z + dz);
+                neighbours.insert(at, self.stored_neighbours.get(&at).map(Arc::as_ref));
+            }
+        }
         let noise = |x: i32, y: i32, z: i32| {
             let at = ChunkPos::new(x >> 2, z >> 2);
             if at != pos
-                && let Some(finished) = self.decoration.cached(at)
+                && let Some(Some(stored)) = neighbours.get(&at)
             {
                 let block = cell_block((x, y, z), &sections);
-                return finished.chunk.biome_at(block.x, block.y, block.z);
+                return stored.biome_at(block.x, block.y, block.z);
             }
             self.stored_noise_biome(x, clamp_cell(y, &sections), z, dimension)
         };
