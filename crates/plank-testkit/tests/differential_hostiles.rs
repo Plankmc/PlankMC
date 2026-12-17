@@ -528,12 +528,29 @@ async fn piglin_body(lab: &mut Lab<'_>) -> Result<()> {
         "{Tags:[\"m\"],PersistenceRequired:1b,IsBaby:0b}",
     )
     .await?;
-    lab.steps("settle", 5).await?;
+    // The angry line is the FIGHT activity change (`PiglinAi.updateActivity` 303-305). A
+    // piglin's ambient sound never is the angry one: `AbstractPiglin.playAmbientSound`
+    // (133-137) plays only while it is idle, and an idle piglin's activity sound is not the
+    // fight's. What decides the line is WHEN the change comes: the nearest-visible-entities
+    // sensor (every 20 ticks, a random first tick) must have seen Alpha for the chest to
+    // anger the piglin, and a piglin also attacks a player without gold on its own. So the
+    // guard settles 25 ticks (the sensor ran at least once) and Alpha wears gold: the chest
+    // is the only reason for the change.
+    lab.cmd("item replace entity Alpha armor.head with minecraft:golden_helmet")
+        .await?;
+    lab.steps("settle", 25).await?;
     let from = lab.s.records().len();
     lab.s
         .use_on_step("open chest", ALPHA, BlockPos::new(2, -60, 0), 1)
         .await?;
-    lab.steps("anger", 40).await?;
+    lab.steps("anger", 60).await?;
+    anyhow::ensure!(
+        lab.s.records()[from..]
+            .iter()
+            .flat_map(|record| record.lines(ALPHA))
+            .any(|line| line.contains("piglin.angry")),
+        "no piglin angry sound after opening the chest"
+    );
     lab.window("chest opened", from, Style::QUIET, &|l| {
         (l.starts_with("sound") && l.contains("piglin.angry")).then(|| without_position(l))
     });
