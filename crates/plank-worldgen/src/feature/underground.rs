@@ -861,7 +861,8 @@ pub(crate) fn mth_cos(value: f64) -> f32 {
     Sine::current().cos(value)
 }
 
-/// `Mth.sin` in 26.4: `i >= 0 ? SIN[(long)(i * S + 0.5)] : -SIN[(long)(-i * S + 0.5)]`.
+/// `Mth.sin` in 26.4: the index is rounded to the nearest entry, and a negative argument takes
+/// the entry of its positive twin with the sign turned.
 #[allow(clippy::cast_possible_truncation, reason = "Java's (long) cast")]
 fn mth_sin_26_4(value: f64) -> f32 {
     if value >= 0.0 {
@@ -871,8 +872,8 @@ fn mth_sin_26_4(value: f64) -> f32 {
     }
 }
 
-/// `Mth.cos` in 26.4: the same lookup a quarter turn later, without the sign mirror (cosine
-/// is even): `i >= 0 ? SIN[(long)(i * S + 16384 + 0.5)] : SIN[(long)(-i * S + 16384 + 0.5)]`.
+/// `Mth.cos` in 26.4: the same rounded lookup a quarter turn later. A negative argument takes the
+/// entry of its positive twin as it is, because cosine is even.
 #[allow(clippy::cast_possible_truncation, reason = "Java's (long) cast")]
 fn mth_cos_26_4(value: f64) -> f32 {
     if value >= 0.0 {
