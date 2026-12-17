@@ -86,6 +86,28 @@ pub fn controlling_player(
     }
     let first = *entity.base.passenger_ids.first()?;
     players.living(first)?;
+    player_controller(world, vehicle, first)
+}
+
+/// [`controlling_player`] over the level's player facts instead of a port: the same rule
+/// for callers that have only a [`BlockWorld`] (an explosion reads its victims' controller
+/// after their hurt). The vehicle's kind-specific gates read the rider's hands from
+/// [`BlockWorld::players`]; a rider that is not in the facts is no controller.
+pub fn controlling_player_in(world: &dyn BlockWorld, vehicle: i32) -> Option<i32> {
+    let entity = world.context_ref().entities.get(vehicle)?;
+    if !entity.base.is_alive() {
+        return None;
+    }
+    let first = *entity.base.passenger_ids.first()?;
+    super::mob::steer::player_facts(world, first)?;
+    player_controller(world, vehicle, first)
+}
+
+/// The player controller rule shared by [`controlling_player`] and
+/// [`controlling_player_in`]: the vehicle's `NoAI` gate and the kind's control gates (a
+/// saddle, an on-a-stick item, a harness) for the player `first`.
+fn player_controller(world: &dyn BlockWorld, vehicle: i32, first: i32) -> Option<i32> {
+    let entity = world.context_ref().entities.get(vehicle)?;
     if let EntityKind::Mob(mob) = &entity.kind
         && mob.mob.no_ai
     {

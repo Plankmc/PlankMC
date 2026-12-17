@@ -1491,6 +1491,7 @@ impl Player {
             creative_flying: self.game_mode == GameMode::Creative && self.abilities.flying,
             spectator: self.game_mode == GameMode::Spectator,
             on_ground: self.on_ground,
+            vehicle: self.vehicle(),
             // M11a: TK fills the real values.
             sprinting: false,
             invisible: false,
