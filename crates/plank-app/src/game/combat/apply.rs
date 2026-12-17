@@ -624,6 +624,10 @@ impl ServerState {
                 // M11a: a mob in the sweep.
                 IndexEntry::Entity(id) => {
                     let Some((facts, _)) = self.mob_facts(id) else {
+                        // A normal armor stand: a static record, hurt through the stored
+                        // hurt path (its knockback and post-attack effects have no living
+                        // state to run on).
+                        self.sweep_static(id, &weapon, source, damage, strength);
                         continue;
                     };
                     let enchanted = {
@@ -668,6 +672,44 @@ impl ServerState {
                 self.post_attack(connection, victim_ref, source);
             }
         }
+    }
+
+    /// A static sweep victim (a normal armor stand): `getEnchantedDamage` with its facts,
+    /// then its `hurtServer` through the stored hurt path, its entity events sent at once.
+    fn sweep_static(
+        &mut self,
+        id: i32,
+        weapon: &plank_items::ItemStack,
+        source: &DamageSource,
+        damage: f32,
+        strength: f32,
+    ) {
+        let Some(pos) = self
+            .block_changes
+            .context
+            .entities
+            .get(id)
+            .map(|entity| entity.base.pos)
+        else {
+            return;
+        };
+        let facts = EntityFacts::at(EntityRef::Stored(id), pos);
+        let enchanted = {
+            let mut random = SourceRandom(self.interaction.level_random());
+            plank_game::enchant::modify_damage_filtered(
+                "damage",
+                weapon,
+                Some(&facts),
+                source,
+                damage,
+                &mut random,
+            )
+        };
+        let facts = self.player_facts();
+        let mut world = self.level_blocks().with_players(facts);
+        hurt_stored(&mut world, id, source, enchanted * strength);
+        drop(world);
+        self.drain_entity_events();
     }
 
     /// The sweep's `sweep_attack` particle beside the attacker at half its height.

@@ -5,13 +5,19 @@
 //! match) and skips the attacker, the target, allies, marker armor stands and every entity
 //! whose squared distance from the attacker (feet to feet) is 9 or more: a player inside the
 //! box but farther than 3 blocks is spared (S16). M11a: stored mobs are victims too (feet to
-//! feet, like players); the armor stands of the box are not simulated as living victims yet
-//! (teams neither: nobody is an ally).
+//! feet, like players). V1: allies are spared in both directions of `Entity.isAlliedTo` (a
+//! player's team, a tamed animal's owner and its owner's team), and only marker armor stands
+//! are skipped: a normal stand in the box is a victim like any living entity.
+//!
+//! Known differences: a stored mob's own scoreboard team (a mob is a member by its UUID
+//! string, which the level's team rules do not index here) is not modelled; a tamed animal
+//! whose owner is not loaded has no team either.
 
 use plank_data::shapes::Aabb;
 
 use crate::entity::EntityKind;
 use crate::entity::index::IndexEntry;
+use crate::entity::static_entity::armor_stand;
 use crate::world::BlockWorld;
 
 /// The inflation of the target's box (x, y, z).
@@ -34,6 +40,95 @@ fn inflate(aabb: &Aabb, by: [f64; 3]) -> Aabb {
 /// Whether two boxes overlap (`AABB.intersects`: strict on every axis).
 fn intersects(a: &Aabb, b: &Aabb) -> bool {
     a[0] < b[3] && a[3] > b[0] && a[1] < b[4] && a[4] > b[1] && a[2] < b[5] && a[5] > b[2]
+}
+
+/// The team of an entry as `Entity.getTeam` reads it: a player's team id from its facts; a
+/// tamed animal's root owner's team (`TamableAnimal.getTeam`). A stored mob that is not
+/// tamed has no team here (see the module documentation).
+fn team_of(world: &dyn BlockWorld, entry: IndexEntry) -> Option<u16> {
+    match entry {
+        IndexEntry::Player(id) => player_team(world, id),
+        IndexEntry::Entity(_) => match root_owner(world, entry)? {
+            IndexEntry::Player(id) => player_team(world, id),
+            // A root owner that is itself a mob has no team modelled either.
+            IndexEntry::Entity(_) => None,
+        },
+    }
+}
+
+/// A player's team id, from the world's player facts.
+fn player_team(world: &dyn BlockWorld, id: i32) -> Option<u16> {
+    world
+        .players()
+        .iter()
+        .find(|facts| facts.entity_id == id)
+        .and_then(|facts| facts.team)
+}
+
+/// The owner of a tamed stored mob, one step (`TamableAnimal.getOwner`), the loaded player
+/// first, then a stored entity by UUID: `None` when it is not a tamed animal or its owner is
+/// not loaded.
+fn owner_of(world: &dyn BlockWorld, entry: IndexEntry) -> Option<IndexEntry> {
+    let IndexEntry::Entity(id) = entry else {
+        return None;
+    };
+    let entity = world.context_ref().entities.get(id)?;
+    let EntityKind::Mob(mob) = &entity.kind else {
+        return None;
+    };
+    let uuid = crate::entity::ai::goal::tame::tame_data(mob)?.owner?;
+    if let Some(player) = world.players().iter().find(|facts| facts.uuid == uuid) {
+        return Some(IndexEntry::Player(player.entity_id));
+    }
+    world
+        .context_ref()
+        .entities
+        .id_of_uuid(uuid)
+        .map(IndexEntry::Entity)
+}
+
+/// `OwnableEntity.getRootOwner`: the owner chain's end (bounded against a malformed cycle).
+fn root_owner(world: &dyn BlockWorld, entry: IndexEntry) -> Option<IndexEntry> {
+    let mut owner = owner_of(world, entry)?;
+    let mut seen = vec![entry, owner];
+    for _ in 0..16 {
+        match owner_of(world, owner) {
+            Some(next) => {
+                if seen.contains(&next) {
+                    break;
+                }
+                seen.push(next);
+                owner = next;
+            }
+            None => break,
+        }
+    }
+    Some(owner)
+}
+
+/// One direction of `Entity.isAlliedTo`: `considersEntityAsAlly` (`TamableAnimal`'s owner
+/// rule, then the team rule `Entity.considersEntityAsAlly`).
+fn considers(world: &dyn BlockWorld, first: IndexEntry, second: IndexEntry) -> bool {
+    let mut current = first;
+    for _ in 0..16 {
+        let Some(owner) = owner_of(world, current) else {
+            break;
+        };
+        if owner == second {
+            return true;
+        }
+        current = owner;
+    }
+    world
+        .context_ref()
+        .teams
+        .is_allied_ids(team_of(world, current), team_of(world, second))
+}
+
+/// `Entity.isAlliedTo`: itself, or either entity considering the other an ally (the source
+/// tests both directions).
+pub fn is_allied_to(world: &dyn BlockWorld, first: IndexEntry, second: IndexEntry) -> bool {
+    first == second || considers(world, first, second) || considers(world, second, first)
 }
 
 /// The sweep victims around a target with box `target_box`, for the attacker `attacker`.
@@ -59,6 +154,9 @@ pub fn victims(
         if entry == target || entry == IndexEntry::Player(attacker) {
             return false;
         }
+        if is_allied_to(world, IndexEntry::Player(attacker), entry) {
+            return false;
+        }
         match entry {
             IndexEntry::Player(id) => players.iter().any(|p| {
                 p.entity_id == id
@@ -66,8 +164,18 @@ pub fn victims(
                     && p.feet.distance_squared(from) < MAX_DISTANCE_SQR
             }),
             IndexEntry::Entity(id) => world.context_ref().entities.get(id).is_some_and(|e| {
-                matches!(e.kind, EntityKind::Mob(_))
-                    && e.base.pos.distance_squared(from) < MAX_DISTANCE_SQR
+                let near = e.base.pos.distance_squared(from) < MAX_DISTANCE_SQR;
+                match &e.kind {
+                    EntityKind::Mob(_) => near,
+                    // `nearby instanceof ArmorStand armorStand && armorStand.isMarker()` is
+                    // the only stand skipped: a normal stand is a living victim.
+                    EntityKind::Static(stored) => {
+                        armor_stand::is_armor_stand(e)
+                            && !armor_stand::is_marker(&stored.raw)
+                            && near
+                    }
+                    _ => false,
+                }
             }),
         }
     };
