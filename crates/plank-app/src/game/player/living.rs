@@ -53,6 +53,7 @@ use plank_protocol::types::LpVec3;
 use plank_protocol::types::VarInt;
 use plank_protocol::{Encode, Packet, encode_packet};
 use plank_types::{Identifier, TextComponent, Vec3};
+use rustc_hash::FxHashMap;
 use tracing::debug;
 
 use super::super::ServerState;
@@ -223,6 +224,45 @@ impl Player {
     }
 }
 
+/// The players behind damage sources, resolved on demand instead of as a list built before
+/// the body: the context's own player as it was before its body ran (it is out of the map
+/// and being changed), every other player as the map holds them at the call. Nothing changes
+/// the map while the body runs (the world view does not hold it), so the others answer the
+/// same at any point of the body.
+pub(in crate::game) struct PlayerSources<'a> {
+    /// The context's own player's entity id and its source before the body.
+    pub(in crate::game) own: (i32, SourceEntity),
+    /// The rest of the players, without the context's own (taken out).
+    pub(in crate::game) players: &'a FxHashMap<ConnectionId, Player>,
+    /// The list the old code built before the body, as the test oracle.
+    #[cfg(test)]
+    pub(in crate::game) oracle: &'a [(i32, SourceEntity)],
+}
+
+impl PlayerSources<'_> {
+    /// The source of player entity `id`, or `None` when no player has it.
+    fn get(&self, id: i32) -> Option<SourceEntity> {
+        let answer = if id == self.own.0 {
+            Some(self.own.1.clone())
+        } else {
+            self.players
+                .values()
+                .find(|player| player.entity_id() == id)
+                .map(source_of)
+        };
+        #[cfg(test)]
+        assert_eq!(
+            answer,
+            self.oracle
+                .iter()
+                .find(|(source, _)| *source == id)
+                .map(|(_, source)| source.clone()),
+            "the lazy player source differs from the old list (entity {id})"
+        );
+        answer
+    }
+}
+
 /// The [`LivingCtx`] of a player: the level, its equipment (a snapshot in
 /// [`EQUIPMENT_ORDER`]; changes are written back afterwards), its abilities, its position,
 /// motion and load state, the players as damage sources, and the outbox. The living tick and
@@ -247,7 +287,8 @@ pub(in crate::game) struct PlayerCtx<'a> {
     client_loaded: bool,
     motion: Vec3,
     motion_set: bool,
-    sources: Vec<(i32, SourceEntity)>,
+    /// The players behind damage sources, resolved on demand.
+    sources: PlayerSources<'a>,
     events: LivingEvents,
     // M10b (B11, B33): the shooter's facts and the inventory (slots 0-35, a snapshot whose
     // changes are written back afterwards).
@@ -269,7 +310,7 @@ impl<'a> PlayerCtx<'a> {
         world: &'a mut dyn BlockWorld,
         player: &Player,
         eyes: Vec3,
-        sources: Vec<(i32, SourceEntity)>,
+        sources: PlayerSources<'a>,
     ) -> Self {
         let vitals = &player.movement.vitals;
         Self {
@@ -345,7 +386,9 @@ impl<'a> PlayerCtx<'a> {
     }
 }
 
-/// The players as damage sources ([`source_of`]), in entity id order.
+/// The players as damage sources ([`source_of`]), in entity id order: the list the living
+/// context used to build before every body, kept as the lazy sources' test oracle.
+#[cfg(test)]
 pub(in crate::game) fn damage_sources<'p>(
     players: impl IntoIterator<Item = &'p Player>,
 ) -> Vec<(i32, SourceEntity)> {
@@ -421,11 +464,7 @@ impl LivingCtx for PlayerCtx<'_> {
 
     fn source_entity(&mut self, entity: EntityRef) -> Option<SourceEntity> {
         match entity {
-            EntityRef::Player(id) => self
-                .sources
-                .iter()
-                .find(|(source, _)| *source == id)
-                .map(|(_, source)| source.clone()),
+            EntityRef::Player(id) => self.sources.get(id),
             EntityRef::Stored(id) => {
                 let stored = self.world.context_ref().entities.get(id)?;
                 let hurt_knockback = self
@@ -909,9 +948,15 @@ impl ServerState {
         facts: &[PlayerFacts],
         body: impl FnOnce(&mut LivingState, &mut PlayerBody, &mut dyn LivingCtx) -> R,
     ) -> Option<(R, Vec<LivingEvent>)> {
-        let sources = damage_sources(self.players.values());
+        // The list the old code built here, with the player still in the map: the oracle
+        // the lazy sources are compared with in tests.
+        #[cfg(test)]
+        let oracle = damage_sources(self.players.values());
         let mut player = self.players.remove(&connection)?;
         let entity_id = player.entity_id();
+        // The player is out of the map and the body changes it: its source is the state
+        // before the body ran, as the old list had it.
+        let own = (entity_id, source_of(&player));
         let position = player.pos();
         let eyes = facts
             .iter()
@@ -920,7 +965,13 @@ impl ServerState {
                 f.eyes
             });
         let (result, events) = {
-            let mut world = self.level_blocks().with_players(facts.to_vec());
+            let (mut world, players) = self.level_blocks_with_players(facts.to_vec());
+            let sources = PlayerSources {
+                own,
+                players,
+                #[cfg(test)]
+                oracle: &oracle,
+            };
             let mut ctx = PlayerCtx::new(&mut world, &player, eyes, sources);
             let result = body(
                 &mut player.living,
@@ -1098,6 +1149,7 @@ impl ServerState {
                 | LivingEvent::ItemCooldown { .. }
                 | LivingEvent::StopUsingItem
                 | LivingEvent::OthersSound { .. }
+                | LivingEvent::LevelSound { .. }
                 | LivingEvent::MotionToTrackers(_) => {}
                 LivingEvent::MotionChanged => player.movement.vitals.body.hurt_marked = true,
                 // FO (D28, D30): Paper's immediate `set_health`, the neutral consume sound and
@@ -1150,6 +1202,13 @@ impl ServerState {
                 let except = except_self.then_some(connection);
                 self.send_sourced_sound_near(except, *sound, *source, *pos, *volume, *pitch);
             }
+            LivingEvent::LevelSound {
+                sound,
+                source,
+                pos,
+                volume,
+                pitch,
+            } => self.send_sourced_sound_near(None, *sound, *source, *pos, *volume, *pitch),
             LivingEvent::MotionToTrackers(motion) => {
                 let Some(entity_id) = self.players.get(&connection).map(Player::entity_id) else {
                     return true;

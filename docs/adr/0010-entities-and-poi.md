@@ -68,6 +68,22 @@ records it reads:
 - Ticket counts stay in `0..=max_tickets`: acquiring at zero and releasing at capacity fail.
 - The M7 invalidation above stays as the fallback for records Plank cannot read.
 
+### v1.0 amendment (records that are not loaded)
+
+Vanilla reads a missing POI section from disk at once, so it never answers "I do not know".
+Plank reads in worker threads:
+
+- A chunk's terrain, entities and POI record are read by one request and delivered together, the
+  POI record last. The game never sees the terrain without the stored tickets. A record that
+  cannot be read leaves the terrain usable and is not written.
+- A load sees a POI write that still waits or failed, as it does for entities.
+- "Not loaded" is an answer of its own (`PoiManager::exists` is `None`, `is_loaded` is false). A
+  villager keeps its memory then.
+- A villager that gives back a place (death, conversion, unreachable) whose records are not
+  loaded makes the chunk be read once; the ticket is freed and stored, and the chunk is not kept.
+  A release still waiting when the server stops is lost.
+- Searches look at loaded records only (see [`known-differences.md`](../known-differences.md)).
+
 ### M3
 
 M3 implements none of the above, because it needs none of it: Plank opens neither `entities/` nor

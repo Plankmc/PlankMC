@@ -1046,3 +1046,41 @@ fn trident_hurts_a_mob() {
     assert!(mob_health(&mut world, zombie) <= 14.0);
     let _ = id;
 }
+
+/// A rider shoots straight down: the arrow flies through the own mount into the floor; the same
+/// arrow of somebody who does not ride hits it.
+#[test]
+fn a_rider_shoots_down_through_the_own_mount() {
+    let floor = f64::from(FLOOR_Y + 1);
+    let hurt = [true, false].map(|rides| {
+        let mut world = world();
+        let cow = crate::entity::mob::spawn::create(
+            &mut world,
+            types::type_id("minecraft:cow").unwrap(),
+            v(0.5, floor, 0.5),
+        );
+        let cow = add_fresh_entity(&mut world, cow);
+        player(&mut world, 500, v(0.5, floor + 1.4, 0.5));
+        if rides {
+            world.memory_players_mut().set_vehicle(500, Some(cow));
+            let entity = world.context().entities.get_mut(cow).unwrap();
+            entity.base.passenger_ids.push(500);
+        }
+        let health =
+            |world: &MemoryWorld| match &world.context_ref().entities.get(cow).unwrap().kind {
+                EntityKind::Mob(mob) => mob.living.health,
+                _ => unreachable!(),
+            };
+        let full = health(&world);
+        spawn(
+            &mut world,
+            "minecraft:arrow",
+            v(0.5, floor + 2.9, 0.5),
+            v(0.0, -2.0, 0.0),
+            |_, projectile| projectile.common.owner = Some(500),
+        );
+        world.step(5);
+        health(&world) < full
+    });
+    assert_eq!(hurt, [false, true], "the cow is hit (own mount, other)");
+}

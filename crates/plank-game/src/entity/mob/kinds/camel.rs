@@ -352,11 +352,12 @@ fn dash_sound(mob: &Mob) -> &'static str {
     }
 }
 
-/// `makeSound(sound)`: the voice pitch (two entity random floats).
+/// `makeSound(sound)`: the mob's volume and voice pitch (two entity random floats).
 fn make_sound(cx: &mut MobCtx<'_>, name: &str) {
     let pitch = super::super::sounds::voice_pitch(cx);
     if let Some(sound) = super::super::sounds::sound_id(name) {
-        cx.sound(sound, 1.0, pitch);
+        let volume = super::super::living::sound_volume(cx.type_id());
+        cx.sound(sound, volume, pitch);
     }
 }
 
@@ -1031,9 +1032,7 @@ pub fn on_player_jump(cx: &mut MobCtx<'_>, power: i32) {
 
 /// `handleStartJump`: the dash sound, the entity-action game event and the dash flag.
 pub fn handle_start_jump(cx: &mut MobCtx<'_>, _scale: f32) {
-    if let Some(sound) = super::super::sounds::sound_id(dash_sound(cx.mob())) {
-        cx.sound(sound, 1.0, 1.0);
-    }
+    make_sound(cx, dash_sound(cx.mob()));
     if let Some(state) = state_mut(cx.mob_mut()) {
         state.dashing = true;
     }

@@ -1014,6 +1014,9 @@ fn a_dead_worker_completes_synchronously_and_counts_lost_writes() {
                 entities: plank_ports::EntityLoadResult::Corrupt {
                     reason: "storage worker stopped".to_owned()
                 },
+                poi: plank_ports::PoiLoadResult::Corrupt {
+                    reason: "storage worker stopped".to_owned()
+                },
             },
             IoCompletion::ChunkSaveFailed {
                 key: a,

@@ -1,6 +1,6 @@
 //! Player interaction with blocks: the `player_action` dispatch (digging here; drops, hand
 //! swaps and item release are other packages'), `use_item_on` and `use_item` (placement and block
-//! use, `use_item_on`, `use_item`) and `sign_update` (`sign`).
+//! use, `use_item_on`, `use_item`), `sign_update` (`sign`) and `edit_book` (`book`).
 //!
 //! The rules live in `plank_game::interaction`; this module adapts them to the server: it keeps
 //! each player's digging state and the drop random, builds the [`Digger`] view of a player,
@@ -12,6 +12,7 @@
 //! spawns, and the sections whose blocks changed are reported to storage for their points of
 //! interest (D11).
 
+mod book;
 mod dig;
 pub(crate) mod limits;
 mod sign;

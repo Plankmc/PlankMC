@@ -448,8 +448,6 @@ impl ChunkManager {
         self.in_flight += 1;
         let key = plank_ports::ChunkKey::new(self.level, pos);
         storage.load_chunk(key);
-        // M11e BR: the chunk's POI record loads with it.
-        crate::game::village::poi::PoiLevel::request_poi(storage, key);
         true
     }
 
@@ -597,6 +595,8 @@ impl ChunkManager {
     /// per-player cap and the global `max_in_flight_chunk_loads` (R73), then the loads the
     /// `ender_pearl` tickets wait for (B22). Returns how many loads were issued.
     pub(super) fn issue_loads(&mut self, storage: &dyn WorldStorage) -> u32 {
+        // Before any load goes out, between two ticks too: the load must see these records.
+        self.poi.write_released(storage);
         let issued = self.issue_player_loads(storage);
         issued + self.issue_pearl_loads(storage)
     }
@@ -641,8 +641,6 @@ impl ChunkManager {
                     self.in_flight += 1;
                     let key = plank_ports::ChunkKey::new(self.level, pos);
                     storage.load_chunk(key);
-                    // M11e BR: the chunk's POI record loads with it.
-                    crate::game::village::poi::PoiLevel::request_poi(storage, key);
                     issued += 1;
                     progressed = true;
                     break;

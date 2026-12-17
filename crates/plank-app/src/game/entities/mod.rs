@@ -1487,6 +1487,13 @@ impl ServerState {
             }
             // M10b (B22): an ender pearl's ticket (PP).
             EntityEvent::PearlTicket { owner, chunk } => self.pearl_ticket(*owner, *chunk),
+            EntityEvent::ReleasePoi { dimension, claim } => {
+                if let Some(world) =
+                    LevelId::from_name(dimension).and_then(|level| self.level_world_mut(level))
+                {
+                    world.chunks.release_poi(*claim);
+                }
+            }
             // M12 Q3: a pearl's owner in another level crosses into the pearl's level.
             EntityEvent::PearlOwnerTravel {
                 owner,
