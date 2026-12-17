@@ -1401,6 +1401,10 @@ fn normalize_light(root: &mut Compound) {
 /// Sets the run counters that differ between two server runs to fixed values, keeping the
 /// rest of each record: effect duration, warden warning timer, experience seed, and the
 /// hash-ordered recipe and attribute lists (sorted).
+#[allow(
+    clippy::float_cmp,
+    reason = "the exact stored default is what is removed; a margin would keep entries that only look equal"
+)]
 fn normalize_counters(root: &mut Compound) {
     if root.contains_key("XpSeed") {
         root.insert("XpSeed", 0i32);
@@ -1624,21 +1628,23 @@ impl Differences {
         if self.is_empty() {
             return;
         }
+        use std::fmt::Write as _;
+
         let total: usize = self.counts.values().sum();
         let mut report = String::new();
         for line in &self.lines {
-            report.push_str(line);
-            report.push('\n');
+            let _ = writeln!(report, "{line}");
         }
         if total > self.lines.len() {
-            report.push_str(&format!(
-                "({} more lines not shown)\n",
+            let _ = writeln!(
+                report,
+                "({} more lines not shown)",
                 total - self.lines.len()
-            ));
+            );
         }
         report.push_str("counts per kind:");
         for (kind, count) in &self.counts {
-            report.push_str(&format!(" {kind}={count}"));
+            let _ = write!(report, " {kind}={count}");
         }
         panic!("{name}: {total} differences:\n{report}");
     }
@@ -1906,7 +1912,11 @@ fn compare_region_folder(
 }
 
 /// Compares one stored record of each side.
-#[allow(clippy::too_many_arguments, reason = "the counters of one comparison")]
+#[allow(
+    clippy::too_many_arguments,
+    clippy::too_many_lines,
+    reason = "the counters and places of one record in turn"
+)]
 fn compare_one_record(
     name: &str,
     dimension: &str,
@@ -2029,7 +2039,7 @@ fn compare_one_record(
                             }
                         }
                         (Some(_), None) => {
-                            differences.add("chunk", || format!("{record} key {key} was lost"))
+                            differences.add("chunk", || format!("{record} key {key} was lost"));
                         }
                         (None, _) => {}
                     }
@@ -2376,21 +2386,21 @@ fn compare_container(
     // difference is a finding.
     let mut flowed = 0;
     for index in 0..left.size() {
-        let (a, b) = (left.name(index), right.name(index));
-        if a == b {
+        let (left_name, right_name) = (left.name(index), right.name(index));
+        if left_name == right_name {
             continue;
         }
-        if fluids && fluid_difference_allowed(a, b) {
+        if fluids && fluid_difference_allowed(left_name, right_name) {
             flowed += 1;
             continue;
         }
         differences.add("block", || {
-            let x = pos.x * 16 + i32::try_from(index % 16).unwrap();
-            let z = pos.z * 16 + i32::try_from(index / 16 % 16).unwrap();
+            let block_x = pos.x * 16 + i32::try_from(index % 16).unwrap();
+            let block_z = pos.z * 16 + i32::try_from(index / 16 % 16).unwrap();
             let block_y = y * 16 + i32::try_from(index / 256).unwrap();
             let missing = |present: bool| if present { "" } else { " (no container)" };
             format!(
-                "{record} section {y} {key} index {index} at [{x}, {block_y}, {z}]: left {a}{} right {b}{}",
+                "{record} section {y} {key} index {index} at [{block_x}, {block_y}, {block_z}]: left {left_name}{} right {right_name}{}",
                 missing(left.present),
                 missing(right.present)
             )
@@ -3074,7 +3084,7 @@ fn rich_26_3_world(dest: &Path) {
                 "Replaced",
             ),
             (
-                r#"item replace block 2 -60 2 container.5 with minecraft:bread[minecraft:consumable={consume_seconds:1.0}]"#,
+                r"item replace block 2 -60 2 container.5 with minecraft:bread[minecraft:consumable={consume_seconds:1.0}]",
                 "Replaced",
             ),
             (

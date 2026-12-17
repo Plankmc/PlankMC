@@ -1183,8 +1183,9 @@ mod tests {
         };
         let main_bytes = encode_packet(&main).unwrap();
         let off_bytes = encode_packet(&off).unwrap();
-        assert_eq!(main_bytes, [59, 0]);
-        assert_eq!(off_bytes, [59, 1]);
+        let id = u8::try_from(cb::OPEN_BOOK).unwrap();
+        assert_eq!(main_bytes, [id, 0]);
+        assert_eq!(off_bytes, [id, 1]);
         assert_eq!(decode_exact::<OpenBook>(&main_bytes[1..]).unwrap(), main);
         assert_eq!(decode_exact::<OpenBook>(&off_bytes[1..]).unwrap(), off);
     }
