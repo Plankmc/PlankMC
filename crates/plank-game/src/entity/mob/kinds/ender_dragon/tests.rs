@@ -561,6 +561,34 @@ fn m11c2_de_crystal_hurt_uses_the_nearest_player() {
     assert_eq!(data.phases.strafe_target, Some(EntityRef::Player(7)));
 }
 
+/// The nearest player is searched from the corner of the crystal's block
+/// (`crystal.blockPosition()`), not from its exact position: the two choices of player
+/// differ here, and both the hurt's cause and the holding pattern's reaction take the
+/// block's player.
+#[test]
+fn m11c2_de_crystal_nearest_player_uses_the_block_corner() {
+    let (mut world, id, _ids) = world_with_dragon_parts();
+    let crystal = static_crystal(&mut world, Vec3::new(5.5, 64.0, 0.5));
+    // Exact position: 5.7 is 0.2 away in x, 5.2 is 0.3. Block corner (5, 64, 0): 5.2 is 0.2
+    // away, 5.7 is 0.7.
+    world.add_player(crate::world::PlayerFacts::standing(
+        8,
+        Vec3::new(5.7, 64.0, 0.5),
+    ));
+    world.add_player(crate::world::PlayerFacts::standing(
+        7,
+        Vec3::new(5.2, 64.0, 0.5),
+    ));
+    record::of_mut(&mut world, id).unwrap().nearest_crystal = Some(crystal);
+    record::set_phase(&mut world, id, phases::DragonPhase::HoldingPattern);
+    on_crystal_destroyed(&mut world, id, crystal, Vec3::new(5.5, 64.0, 0.5), None);
+    let source = last_damage_source(&world, id).expect("a damage event");
+    assert_eq!(source.causing, Some(EntityRef::Player(7)));
+    let data = record::of(&world, id).unwrap();
+    assert_eq!(data.phases.current, phases::DragonPhase::StrafePlayer);
+    assert_eq!(data.phases.strafe_target, Some(EntityRef::Player(7)));
+}
+
 /// A hit that is neither from a player nor of a type in `#always_hurts_ender_dragons` is
 /// dropped: the health stays, whether the hit names a part or the dragon itself.
 #[test]

@@ -39,7 +39,7 @@ pub mod record;
 mod tests;
 
 use plank_nbt::Compound;
-use plank_types::Vec3;
+use plank_types::{BlockPos, Vec3};
 
 use super::super::sounds::MobSoundSet;
 use super::super::{Mob, MobCtx};
@@ -262,7 +262,12 @@ pub fn on_crystal_destroyed(
     crystal_pos: Vec3,
     player: Option<i32>,
 ) {
-    let player = player.or_else(|| nearest_player(world, crystal_pos));
+    // `crystal.blockPosition()`: the nearest player is searched from the corner of the
+    // crystal's block (`pos.getX()`, `getY()`, `getZ()`), not from its exact position. The
+    // phase reaction gets the same block position; the holding pattern reads only the
+    // player from it.
+    let crystal_block = block_of(crystal_pos);
+    let player = player.or_else(|| nearest_player(world, crystal_block));
     let healing = record::of(world, id).is_some_and(|data| data.nearest_crystal == Some(crystal));
     if healing && let Some(head) = parts::head_id(world, id) {
         let mut source = DamageSource::of("minecraft:explosion");
@@ -275,19 +280,30 @@ pub fn on_crystal_destroyed(
     crystal_phase_reaction(world, id, player);
 }
 
-/// `level.getNearestPlayer(CRYSTAL_DESTROY_TARGETING, x, y, z)` for the crystal at `pos`.
-fn nearest_player(world: &dyn BlockWorld, pos: Vec3) -> Option<i32> {
+/// `BlockPos.containing` of a position (`crystal.blockPosition()`).
+fn block_of(pos: Vec3) -> BlockPos {
+    BlockPos::new(
+        flight::mth_floor_double(pos.x),
+        flight::mth_floor_double(pos.y),
+        flight::mth_floor_double(pos.z),
+    )
+}
+
+/// `level.getNearestPlayer(CRYSTAL_DESTROY_TARGETING, x, y, z)` for the crystal in block
+/// `pos`: its corner as the search point.
+fn nearest_player(world: &dyn BlockWorld, pos: BlockPos) -> Option<i32> {
     if world.context_ref().environment.difficulty == 0 {
         return None;
     }
+    let at = Vec3::new(f64::from(pos.x), f64::from(pos.y), f64::from(pos.z));
     world
         .players()
         .iter()
         .filter(|p| p.alive && !p.spectator && p.game_mode != plank_types::GameMode::Creative)
         .min_by(|a, b| {
             a.feet
-                .distance_squared(pos)
-                .total_cmp(&b.feet.distance_squared(pos))
+                .distance_squared(at)
+                .total_cmp(&b.feet.distance_squared(at))
         })
         .map(|p| p.entity_id)
 }
