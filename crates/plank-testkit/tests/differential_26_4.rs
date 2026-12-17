@@ -2009,7 +2009,7 @@ fn compare_sections(
             for key in ["biomes", "noise_biomes"] {
                 let left = Container::read(left_section, key, 1);
                 let right = Container::read(right_section, key, 1);
-                compare_container(name, dimension, pos, y, key, &left, &right);
+                compare_container(name, dimension, pos, y, key, &left, &right, false);
             }
         } else {
             // The 5116 fix moves the stored biome container to `noise_biomes`.
@@ -2023,6 +2023,7 @@ fn compare_sections(
                 "biomes moved to noise_biomes",
                 &left,
                 &right,
+                false,
             );
         }
     }
@@ -2095,23 +2096,32 @@ fn compare_container(
     key: &str,
     left: &Container<'_>,
     right: &Container<'_>,
+    fluids: bool,
 ) {
-    if left.palette == right.palette {
-        assert_eq!(
-            left.data, right.data,
-            "{name} ({dimension}): {key} data at {pos:?} section {y}"
-        );
+    if left.palette == right.palette && left.data == right.data {
         return;
     }
+    // The palettes or the packed data differ: compare every resolved name. A position where
+    // either side is a fluid is run progress (fluids flow while a server runs); every other
+    // difference is a finding.
     let mut differences = Vec::new();
+    let mut flowed = 0;
     for index in 0..4096 {
         let (a, b) = (left.name(index), right.name(index));
-        if a != b {
-            differences.push(format!("{index}: {a} vs {b}"));
-            if differences.len() == 10 {
-                break;
-            }
+        if a == b {
+            continue;
         }
+        if fluids && (is_fluid(a) || is_fluid(b)) {
+            flowed += 1;
+            continue;
+        }
+        differences.push(format!("{index}: {a} vs {b}"));
+        if differences.len() == 10 {
+            break;
+        }
+    }
+    if flowed > 0 {
+        println!("{name} ({dimension}): {flowed} fluid positions changed at {pos:?} section {y}");
     }
     assert!(
         differences.is_empty(),
