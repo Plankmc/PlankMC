@@ -289,6 +289,33 @@ pub fn check_obstruction(world: &dyn BlockWorld, mob: &Entity) -> bool {
     !(liquid_test && contains_liquid(world, &aabb))
 }
 
+/// `Mob.checkSpawnObstruction` in a generation region (`WorldGenRegion`): such a region sees
+/// no entities, so `isUnobstructed` holds; the mob's own override and the default liquid test
+/// remain. Block collision was already checked before the mob was created.
+pub fn check_spawn_obstruction_in_generation(world: &dyn BlockWorld, mob: &Entity) -> bool {
+    let aabb = mob.base.bounding_box();
+    if crate::entity::types::type_name(mob.base.type_id) == Some("minecraft:ravager") {
+        return !contains_liquid(world, &aabb);
+    }
+    if matches!(
+        &mob.kind,
+        EntityKind::Mob(state) if matches!(state.species, Species::IronGolem(_))
+    ) {
+        return super::kinds::iron_golem::check_spawn_obstruction(world, mob);
+    }
+    let liquid_test = placement_for(mob.base.type_id) == Placement::OnGround
+        || matches!(
+            crate::entity::types::type_name(mob.base.type_id),
+            Some(
+                "minecraft:shulker"
+                    | "minecraft:vindicator"
+                    | "minecraft:phantom"
+                    | "minecraft:warden"
+            )
+        );
+    !(liquid_test && contains_liquid(world, &aabb))
+}
+
 /// The placement-adjusted top candidate for a column (`NaturalSpawner.getTopNonCollidingPos`):
 /// the first free block above the type's heightmap (`OCEAN_FLOOR` for the water placements,
 /// `MOTION_BLOCKING_NO_LEAVES` otherwise); under a ceiling, the floor of the first air pocket

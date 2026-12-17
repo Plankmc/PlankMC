@@ -1021,6 +1021,7 @@ dependencies = [
  "plank-protocol",
  "plank-types",
  "plank-world",
+ "plank-worldgen",
  "proptest",
  "rustc-hash",
  "serde_json",
