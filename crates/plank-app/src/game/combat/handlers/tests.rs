@@ -447,7 +447,8 @@ fn interact_mounts_an_empty_vehicle() {
 }
 
 /// 26.4 `Player.interactOn` refuses an entity interaction while the held item is on
-/// cooldown (26.3 has no check there).
+/// cooldown (26.3 has no check there) - but a spectator comes first in the official method:
+/// a spectator opens the menu of a container vehicle even with a cooling item in hand.
 #[test]
 fn an_item_on_cooldown_refuses_the_interaction_in_26_4() {
     for version in [
@@ -470,6 +471,29 @@ fn an_item_on_cooldown_refuses_the_interaction_in_26_4() {
             );
         });
     }
+}
+
+/// `Player.interactOn`'s spectator branch comes before the cooldown check: a spectator with
+/// a cooling item still opens a chest minecart's menu (both versions).
+#[test]
+fn a_spectator_opens_a_container_vehicle_with_a_cooling_item() {
+    let mut scene = Scene::new(2.5);
+    let chest = scene
+        .state
+        .summon_entity("minecraft:chest_minecart", Vec3::new(2.5, -60.0, 0.5), None)
+        .unwrap();
+    scene.console("gamemode spectator Alpha");
+    scene.hold(1, stack("minecraft:chorus_fruit"));
+    scene.state.start_cooldown(1, "minecraft:chorus_fruit", 20);
+    scene.interact(1, chest, false);
+    assert!(
+        scene.state.players[&1]
+            .inventory()
+            .menus
+            .open_menu()
+            .is_some(),
+        "the spectator's chest menu"
+    );
 }
 
 /// M11d MH: right-clicking a chest or hopper minecart opens its container menu (a sneaking

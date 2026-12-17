@@ -560,6 +560,19 @@ impl ServerState {
         if !is_item_enabled(stack.item()) {
             return;
         }
+        // `Player.interactOn` asks `isSpectator` first: a spectator opens a `MenuProvider`'s
+        // menu (the container vehicles) and returns, with no cooldown check.
+        let spectator = player.is_spectator();
+        if spectator {
+            if target.kind == TargetKind::Vehicle {
+                let _ = super::super::containers::open_entity_container(
+                    self,
+                    connection,
+                    target.entity.id(),
+                );
+            }
+            return;
+        }
         // 26.4 `Player.interactOn`: an item on cooldown refuses the interaction (26.3 has no
         // check here; `use_item` has one in both).
         if plank_data::game_data::current() == plank_data::GameVersion::V26_4
