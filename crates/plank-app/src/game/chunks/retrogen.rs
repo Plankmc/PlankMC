@@ -6,8 +6,12 @@
 //! run theirs too: the official server needs a neighbour's noise at the biomes step, and a
 //! chunk that dropped it first would answer with its upscaled blocks instead, making the
 //! result depend on the load order (a neighbour's step could read either one). The kept form
-//! is the official one: status `minecraft:biomes`, the block biomes in the sections, the
-//! `noise_biomes` beside them and the `retrogen` record still in the root.
+//! is stored at status `minecraft:features`: the block biomes are filled, the `noise_biomes`
+//! stay beside them and the `retrogen` record stays in the root. A `minecraft:biomes` chunk
+//! makes the official 26.4 server run its terrain step again on load, overwriting what was
+//! built there; at `features` the official loading pyramid only drops the noise and finishes
+//! the light and full steps, keeping the blocks and the build. The older `biomes` kept form
+//! is still read for compatibility.
 
 use plank_nbt::Compound;
 use plank_world::{BitStorage, Chunk, ContainerKind};
@@ -19,8 +23,8 @@ pub(crate) enum Stored {
     /// status is `minecraft:noise_biomes` (or the block biomes are not filled yet).
     Owed(Vec<Vec<u32>>),
     /// The step already ran and the chunk kept its noise for its neighbours: the block
-    /// biomes are stored, the status is `minecraft:biomes` and the record is still there.
-    /// Nothing runs again; the chunk is usable as it is.
+    /// biomes are stored, the status is `minecraft:features` (or the older `minecraft:biomes`)
+    /// and the record is still there. Nothing runs again; the chunk is usable as it is.
     Stepped(Vec<Vec<u32>>),
 }
 
@@ -54,20 +58,22 @@ pub(crate) fn stored(chunk: &Chunk) -> Option<Stored> {
     let noise = stored_noise_biomes(chunk);
     match status {
         Some("minecraft:noise_biomes") => Some(Stored::Owed(noise)),
-        // The kept form of the official server: the step ran (block biomes filled) but the
-        // noise still answers the neighbours.
-        Some("minecraft:biomes") if chunk.has_block_biomes() => Some(Stored::Stepped(noise)),
-        Some("minecraft:biomes") => Some(Stored::Owed(noise)),
+        // The kept form: the step ran (block biomes filled) but the noise still answers the
+        // neighbours. `features` is the form Plank writes; `biomes` is the older form.
+        Some("minecraft:features" | "minecraft:biomes") if chunk.has_block_biomes() => {
+            Some(Stored::Stepped(noise))
+        }
+        Some("minecraft:features" | "minecraft:biomes") => Some(Stored::Owed(noise)),
         _ => None,
     }
 }
 
 /// Marks the chunk as having run its biomes step while keeping its noise and record for the
-/// neighbours (the official stored form of that state).
+/// neighbours.
 pub(crate) fn step_done(chunk: &mut Chunk) {
     chunk
         .carried_mut()
-        .insert_root("status", "minecraft:biomes");
+        .insert_root("status", "minecraft:features");
     chunk.mark_unsaved();
 }
 

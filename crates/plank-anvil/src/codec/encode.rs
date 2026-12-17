@@ -6,8 +6,8 @@ use super::heightmaps::{self, HEIGHTMAPS};
 use super::light::{IS_LIGHT_ON, LIGHT_VERSION, STARLIGHT_LIGHT_VERSION};
 use super::sections::{self, SECTIONS};
 use super::{
-    BELOW_ZERO_RETROGEN, BIOMES_STATUS, CodecContext, FULL_STATUS, LIGHT_STATUS, OWNED_ROOT_KEYS,
-    UPGRADE_DATA,
+    BELOW_ZERO_RETROGEN, BIOMES_STATUS, CodecContext, FEATURES_STATUS, FULL_STATUS, LIGHT_STATUS,
+    OWNED_ROOT_KEYS, UPGRADE_DATA,
 };
 use crate::error::EncodeError;
 use crate::gate;
@@ -59,11 +59,12 @@ pub(super) fn encode(
     // vanilla and Paper store it, so any of them runs the pass on load (M11b).
     //
     // The one other status is the 26.4 retrogen's kept form: a chunk whose biomes step ran
-    // but whose noise still answers its neighbours is stored at `biomes`, the official
-    // intermediate form, so the official reader continues from it and keeps its noise.
-    // The carried status is the one it was read at; only `biomes` is written back.
+    // but whose noise still answers its neighbours is stored at `features` (or the older
+    // `biomes`), the form the official reader finishes without running the terrain step
+    // again. The carried status is the one it was read at; only these two are written back.
     let status = match carried.string("status") {
         Some(BIOMES_STATUS) => BIOMES_STATUS,
+        Some(FEATURES_STATUS) if carried.get("retrogen").is_some() => FEATURES_STATUS,
         _ if chunk.creature_pass_pending() => LIGHT_STATUS,
         _ => FULL_STATUS,
     };

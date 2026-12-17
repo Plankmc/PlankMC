@@ -1147,8 +1147,8 @@ fn all_block_biomes(chunk: &Chunk) -> Vec<u32> {
 }
 
 /// The kept form of the 26.4 retrogen: a chunk whose step ran while a neighbour still owes
-/// it is stored at status `biomes` with its noise and record, keeps the player's edit, and a
-/// restart loads it ready without running the step again.
+/// it is stored at status `features` with its noise and record, keeps the player's edit, and
+/// a restart loads it ready without running the step again.
 #[test]
 fn a_kept_26_4_retrogen_reloads_ready_without_running_its_step() {
     plank_data::game_data::install(plank_data::GameVersion::V26_4);
@@ -1185,7 +1185,7 @@ fn a_kept_26_4_retrogen_reloads_ready_without_running_its_step() {
     // The step ran but B still owes its own: A is kept in the official form.
     assert_eq!(
         chunks.get(a).unwrap().carried().root().string("status"),
-        Some("minecraft:biomes")
+        Some("minecraft:features")
     );
     let biomes = all_block_biomes(chunks.get(a).unwrap());
     let state = plank_data::blocks::default_state("minecraft:gold_block").unwrap();
@@ -1204,8 +1204,8 @@ fn a_kept_26_4_retrogen_reloads_ready_without_running_its_step() {
     let saved = inspect::read_chunk_nbt(&region, a).unwrap().unwrap();
     assert_eq!(
         saved.string("status"),
-        Some("minecraft:biomes"),
-        "the official intermediate status"
+        Some("minecraft:features"),
+        "the kept form status the official server finishes without rerunning terrain"
     );
     assert!(saved.contains_key("retrogen"), "the record is kept");
     assert!(
