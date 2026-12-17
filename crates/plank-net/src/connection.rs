@@ -3,7 +3,7 @@
 use std::cell::RefCell;
 use std::net::SocketAddr;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
 use bytes::Bytes;
@@ -1303,6 +1303,7 @@ async fn play_phase(
         address: Some(peer),
         sink: Box::new(QueueSink::new(tx, Arc::clone(&pending))),
     });
+    let dropped = Arc::clone(&shared.dropped_packets);
     let writer_task = tokio::spawn(write_loop(
         writer,
         encoder,
@@ -1310,6 +1311,7 @@ async fn play_phase(
         write_cipher,
         writer_adapter,
         pending,
+        dropped,
     ));
 
     let mut read_cipher = read_cipher;
@@ -1350,6 +1352,7 @@ async fn write_loop<W: AsyncWrite + Unpin>(
     mut cipher: Option<Cfb8>,
     adapter: VersionAdapter,
     pending: Arc<AtomicUsize>,
+    dropped: Arc<AtomicU64>,
 ) {
     let mut buffer = Vec::with_capacity(64 * 1024);
     'batches: while let Ok(batch) = rx.recv_async().await {
@@ -1363,6 +1366,7 @@ async fn write_loop<W: AsyncWrite + Unpin>(
                 &mut buffer,
                 &mut cipher,
                 &adapter,
+                &dropped,
             )
             .await
             {
@@ -1392,6 +1396,7 @@ async fn write_message<W: AsyncWrite + Unpin>(
     buffer: &mut Vec<u8>,
     cipher: &mut Option<Cfb8>,
     adapter: &VersionAdapter,
+    dropped: &AtomicU64,
 ) -> bool {
     // Every clientbound packet of the session passes through the adapter, which maps the
     // packet id and the ids inside the payload to the client's game version. A rejected
@@ -1414,6 +1419,7 @@ async fn write_message<W: AsyncWrite + Unpin>(
                     },
                 );
                 warn!("{}", dropped_packet_line(id, name, error));
+                dropped.fetch_add(1, Ordering::Relaxed);
                 return true;
             }
         },
@@ -1565,6 +1571,7 @@ mod tests {
         let adapter = VersionAdapter::new(GameVersion::V26_3);
         let mut bad = Vec::new();
         VarInt(9999).encode(&mut bad).unwrap();
+        let dropped = AtomicU64::new(0);
         let kept = write_message(
             Outbound::Packet(bad.into()),
             &mut writer,
@@ -1572,6 +1579,7 @@ mod tests {
             &mut buffer,
             &mut cipher,
             &adapter,
+            &dropped,
         )
         .await;
         assert!(kept, "the batch goes on");
@@ -1579,6 +1587,7 @@ mod tests {
             buffer.is_empty(),
             "nothing was written for the dropped packet"
         );
+        assert_eq!(dropped.load(Ordering::Relaxed), 1, "the drop was counted");
     }
 
     /// Records the connections the game is told to leave.
@@ -1642,7 +1651,7 @@ mod tests {
     }
 
     use std::sync::Arc;
-    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 
     use bytes::Bytes;
     use plank_ports::ClientSink;
@@ -1673,6 +1682,7 @@ mod tests {
             None,
             VersionAdapter::new(plank_data::GameVersion::V26_3),
             Arc::clone(&pending),
+            Arc::new(AtomicU64::new(0)),
         ));
         // Ticks of one batch of packets, each ending with the game's flush. Yielding lets
         // the writer run (and block) between sends, as it does on its own thread in play.

@@ -37,7 +37,7 @@ use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::num::NonZeroUsize;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
@@ -367,6 +367,7 @@ pub struct RunningServer {
     rcon_stop: Option<tokio::sync::oneshot::Sender<()>>,
     rcon_task: Option<tokio::task::JoinHandle<()>>,
     runtime: Option<tokio::runtime::Runtime>,
+    dropped_packets: Arc<AtomicU64>,
 }
 
 impl RunningServer {
@@ -385,11 +386,18 @@ impl RunningServer {
         self.rcon_addr
     }
 
+    /// Clientbound play packets the version adapter dropped because it could not translate them.
+    pub fn dropped_packets(&self) -> u64 {
+        self.dropped_packets.load(Ordering::Relaxed)
+    }
+
     /// Stops accepting connections, kicks every player, saves the world, stops the game loop
     /// and the network, and waits for all of it. When this returns, every accepted write is
-    /// on disk (or reported) and the world's `session.lock` is released.
-    pub fn shutdown(mut self) {
+    /// on disk (or reported) and the world's `session.lock` is released. Returns the number of
+    /// clientbound play packets the version adapter dropped.
+    pub fn shutdown(mut self) -> u64 {
         self.stop();
+        self.dropped_packets.load(Ordering::Relaxed)
     }
 
     /// The stop order of §5 (R77, G12):
@@ -643,6 +651,7 @@ pub fn launch_cancellable(
         .block_on(NetServer::bind(config.net.clone(), ports))
         .with_context(|| format!("starting the network on {}", config.net.bind))?;
     let addr = net.local_addr()?;
+    let dropped_packets = net.dropped_packets();
     let (net_stop, stopped) = tokio::sync::oneshot::channel::<()>();
     let net_task = runtime.spawn(net.run(async {
         let _ = stopped.await;
@@ -676,6 +685,7 @@ pub fn launch_cancellable(
         rcon_stop,
         rcon_task,
         runtime: Some(runtime),
+        dropped_packets,
     }))
 }
 
