@@ -298,6 +298,31 @@ fn sweep_reaches_mobs() {
     assert_eq!(found, [IndexEntry::Entity(near)]);
 }
 
+/// V1: `TamableAnimal.considersEntityAsAlly` compares the other entity with the ROOT owner
+/// only, then asks that one: a wolf owned by a wolf owned by the player is not allied to the
+/// middle wolf (the player has no team), but is allied to the player.
+#[test]
+fn alliance_asks_only_the_root_owner() {
+    let mut world = MemoryWorld::new();
+    world.add_player(PlayerFacts::standing(1, Vec3::new(0.5, -60.0, 0.5)));
+    let middle = add_tamed_wolf(&mut world, 100, 1, Vec3::new(3.5, -60.0, 2.5));
+    let middle_uuid = world.context_ref().entities.get(middle).unwrap().base.uuid;
+    let outer = add_tamed_wolf(&mut world, 101, middle_uuid, Vec3::new(3.5, -60.0, 3.5));
+    assert!(
+        !sweep::is_allied_to(
+            &world,
+            IndexEntry::Entity(outer),
+            IndexEntry::Entity(middle)
+        ),
+        "the middle owner is not the root owner"
+    );
+    assert!(sweep::is_allied_to(
+        &world,
+        IndexEntry::Entity(outer),
+        IndexEntry::Player(1)
+    ));
+}
+
 /// Adds a wolf owned by `owner` at `at`, returning its entity id.
 fn add_tamed_wolf(world: &mut MemoryWorld, id: i32, owner: u128, at: Vec3) -> i32 {
     let wolf_type = i32::from(plank_data::entities::entity_type_id("minecraft:wolf").unwrap());

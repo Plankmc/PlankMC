@@ -109,20 +109,28 @@ fn root_owner(world: &dyn BlockWorld, entry: IndexEntry) -> Option<IndexEntry> {
 /// One direction of `Entity.isAlliedTo`: `considersEntityAsAlly` (`TamableAnimal`'s owner
 /// rule, then the team rule `Entity.considersEntityAsAlly`).
 fn considers(world: &dyn BlockWorld, first: IndexEntry, second: IndexEntry) -> bool {
-    let mut current = first;
-    for _ in 0..16 {
-        let Some(owner) = owner_of(world, current) else {
-            break;
-        };
-        if owner == second {
-            return true;
-        }
-        current = owner;
+    considers_bounded(world, first, second, 16)
+}
+
+/// [`considers`] with a depth bound against a malformed owner cycle. `TamableAnimal`'s rule
+/// compares `other` with the ROOT owner only, then asks that one
+/// (`TamableAnimal.considersEntityAsAlly` 206-220).
+fn considers_bounded(
+    world: &dyn BlockWorld,
+    first: IndexEntry,
+    second: IndexEntry,
+    depth: u32,
+) -> bool {
+    if depth == 0 {
+        return false;
+    }
+    if let Some(owner) = root_owner(world, first) {
+        return owner == second || considers_bounded(world, owner, second, depth - 1);
     }
     world
         .context_ref()
         .teams
-        .is_allied_ids(team_of(world, current), team_of(world, second))
+        .is_allied_ids(team_of(world, first), team_of(world, second))
 }
 
 /// `Entity.isAlliedTo`: itself, or either entity considering the other an ally (the source
