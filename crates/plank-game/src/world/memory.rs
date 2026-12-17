@@ -850,8 +850,10 @@ impl PlayerPort for MemoryPlayers {
                 amplifier,
                 scale,
                 source,
+                owner,
             } => {
-                let _ = source;
+                let damage = source
+                    .map(|direct| crate::entity::potion_targets::indirect_magic(direct, owner));
                 let mut ctx = MemoryLivingCtx {
                     world,
                     id: player,
@@ -863,12 +865,13 @@ impl PlayerPort for MemoryPlayers {
                     knockback: HitKnockback::FromSource,
                     events: &mut target.events,
                 };
-                crate::living::effects::behaviour::apply_instant(
+                crate::living::effects::behaviour::apply_instant_from(
                     &mut target.state,
                     &mut ctx,
                     effect,
                     amplifier,
                     scale,
+                    damage.as_ref(),
                 );
             }
             PlayerChange::SetMotion(motion) => target.motion = motion,

@@ -12,7 +12,7 @@
 //! 4. the `entity.death` hook ([`crate::hooks::GameHooks::entity_death`]): a cancel revives the
 //!    mob (`dead` false, health back to the maximum, nothing queued); a change sets the
 //!    experience, which captured drops stay, and whether the sound plays;
-//! 5. the death sound (not for a silent mob), the killing blow (`dead`), the `EntityDied`
+//! 5. the death sound and the second sound of Thorns (not for a silent mob), the killing blow (`dead`), the `EntityDied`
 //!    post-event;
 //! 6. the killer's `killedEntity` (M11c1 design 3.5: the mob behind the source's causing
 //!    entity, [`super::kinds::killed_entity`]); when it says no, nothing is queued;
@@ -38,9 +38,10 @@ use crate::entity::item::{self, DEFAULT_PICKUP_DELAY, SpawnSpec};
 use crate::entity::players::NoPlayers;
 use crate::entity::{EntityKind, RemovalReason};
 use crate::hooks::{Decision, EntityDeath, ItemRef, Observed};
-use crate::living::damage::DamageSource;
+use crate::living::damage::{DamageSource, secondary_hurt_sound};
 use crate::util::uuid::insecure_uuid;
 use crate::world::BlockWorld;
+use crate::world::events::SoundSource;
 
 /// Entity event 3 (`EntityEvent.DEATH`).
 pub const DEATH_EVENT: i8 = 3;
@@ -68,9 +69,10 @@ fn facts(world: &dyn BlockWorld, id: i32) -> Option<Facts> {
     })
 }
 
-/// `die` of the stored mob `id`, killed by `source`. A villager first tells who saw it and gives
-/// its places back (`Villager.die`), and a merchant loses its customer last (`AbstractVillager.die`), also when
-/// a plugin cancels the death. A removed mob, or one already dead, is left alone.
+/// `die` of the stored mob `id`, killed by `source`. A villager first tells who saw it and
+/// gives its places back (`Villager.die`), and a merchant loses its customer last
+/// (`AbstractVillager.die`), also when a plugin cancels the death. A removed mob, or one
+/// already dead, is left alone.
 pub fn die(world: &mut dyn BlockWorld, id: i32, source: &DamageSource) {
     let Some(facts) = facts(world.as_dyn(), id) else {
         return;
@@ -150,6 +152,20 @@ fn die_as_living(world: &mut dyn BlockWorld, id: i32, source: &DamageSource, fac
     {
         let volume = super::living::mob_sound_volume(cx.mob(), facts.type_id);
         cx.sound(sound, volume, pitch);
+        // The second sound belongs to the death sound (Paper's `playDeathSound`).
+        if !cx.base().silent
+            && let Some(sound) = secondary_hurt_sound(source)
+        {
+            let pos = cx.base().pos;
+            cx.world.context().events.entities.push(EntityEvent::Sound {
+                sound,
+                source: SoundSource::Hostile,
+                pos,
+                volume: 1.0,
+                pitch: 1.0,
+                except: None,
+            });
+        }
     }
     // The species' own killing blow (the ender dragon keeps one health and starts dying).
     if !super::kinds::handle_killing_blow(&mut cx) {

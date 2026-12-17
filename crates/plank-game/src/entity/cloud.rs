@@ -11,12 +11,12 @@
 //!    view) and does nothing else.
 //! 3. The radius changes by `radius_per_tick`; below 0.5 the cloud is discarded.
 //! 4. Every 5 ticks of age: the reapplication map drops the entries whose time came; a cloud
-//!    without effects clears it; otherwise the living entities (players; no spectators)
-//!    whose box meets the cloud's box, that are not in the map, alive, and whose position is
+//!    without effects clears it; otherwise the living entities (players and mobs; no spectators, none dead)
+//!    whose box meets the cloud's box, that are not in the map, alive, that can take at least one of the effects (`canBeAffected`), and whose position is
 //!    within the radius sideways are collected first (Paper's apply event), then each one is
 //!    put in the map until `age + reapplication_delay` and gets every effect (the potion's and
 //!    the custom ones, durations × `potion_duration_scale` floored, at least 1): instant ones
-//!    at scale 0.5 ([`PlayerChange::InstantEffect`]), the others as they are; after each one the
+//!    at scale 0.5 ([`instant_effect`]), the others as they are; after each one the
 //!    radius changes by `radius_on_use` (below 0.5: discarded) and a finite duration by
 //!    `duration_on_use` (0 or less: discarded).
 //!
@@ -35,7 +35,10 @@ use plank_nbt::{Compound, Tag};
 use plank_types::Vec3;
 
 use super::physics::{fluid, inside};
-use super::players::{PlayerChange, PlayerPort};
+use super::players::PlayerPort;
+use super::potion_targets::{
+    PotionTarget, add_effect, can_be_affected, instant_effect, resolve_owner, targets_in,
+};
 use super::projectile::potion;
 use super::{Entity, EntityBase, EntityKind, EntityRef, RemovalReason, add_fresh_entity};
 use crate::entity::item::uuid_tag;
@@ -186,43 +189,54 @@ pub fn tick(world: &mut dyn BlockWorld, players: &mut dyn PlayerPort, id: i32) {
         return;
     }
     let effects = scaled_effects(&contents, cloud.potion_duration_scale);
-    let (centre, area) = (base.pos, base.bounding_box());
+    let (centre, area, owner_uuid) = (base.pos, base.bounding_box(), cloud.owner);
     let victims: Vec<i32> = cloud.victims.iter().map(|&(victim, _)| victim).collect();
-    let affected: Vec<i32> = world
-        .context_ref()
-        .entities
-        .players_in(&area)
+    // `getEntitiesOfClass(LivingEntity.class, box)`: players and mobs in query order; a
+    // victim must be unmarked, affected by potions, able to take at least one of the effects
+    // and within the radius sideways.
+    let affected: Vec<PotionTarget> = targets_in(&*world, &*players, &area)
         .into_iter()
-        .filter(|player| !victims.contains(player))
-        .filter(|&player| {
-            players.living(player).is_some_and(|living| {
-                let (dx, dz) = (living.feet.x - centre.x, living.feet.z - centre.z);
-                !living.spectator && living.alive && dx * dx + dz * dz <= f64::from(radius * radius)
-            })
+        .filter(|target| !victims.contains(&target.entity.id()))
+        .filter(|target| {
+            effects
+                .iter()
+                .any(|effect| can_be_affected(target, effect.effect))
+        })
+        .filter(|target| {
+            let (dx, dz) = (target.feet.x - centre.x, target.feet.z - centre.z);
+            dx * dx + dz * dz <= f64::from(radius * radius)
         })
         .collect();
-    for player in affected {
+    let owner = resolve_owner(world.as_dyn(), &*players, owner_uuid);
+    for target in affected {
         let Some((_, cloud)) = cloud_mut(world, id) else {
             return;
         };
-        cloud
-            .victims
-            .push((player, age.wrapping_add(cloud.reapplication_delay)));
+        cloud.victims.push((
+            target.entity.id(),
+            age.wrapping_add(cloud.reapplication_delay),
+        ));
         for effect in &effects {
-            let change = if is_instantaneous(effect.effect) {
-                PlayerChange::InstantEffect {
-                    effect: effect.effect,
-                    amplifier: effect.amplifier,
-                    scale: INSTANT_SCALE,
-                    source: Some(EntityRef::Stored(id)),
-                }
+            if is_instantaneous(effect.effect) {
+                instant_effect(
+                    world,
+                    players,
+                    &target,
+                    effect.effect,
+                    effect.amplifier,
+                    INSTANT_SCALE,
+                    EntityRef::Stored(id),
+                    owner,
+                );
             } else {
-                PlayerChange::AddEffect {
-                    effect: effect.clone(),
-                    source: Some(EntityRef::Stored(id)),
-                }
-            };
-            players.apply(world, player, change);
+                add_effect(
+                    world,
+                    players,
+                    &target,
+                    effect.clone(),
+                    EntityRef::Stored(id),
+                );
+            }
         }
         let Some((base, cloud)) = cloud_mut(world, id) else {
             return;

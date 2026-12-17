@@ -768,11 +768,10 @@ fn m11c2_wd_sound_volume() {
 /// warden is in none of them).
 #[test]
 fn m11c2_wd_no_extra_effect_immunity() {
-    let warden = u32::try_from(type_of("warden")).unwrap();
     for effect in ["minecraft:poison", "minecraft:darkness", "minecraft:wither"] {
         let effect = u32::from(plank_data::effects::mob_effect_id(effect).unwrap());
         assert!(
-            crate::living::effects::can_be_affected(warden, effect),
+            crate::living::effects::can_be_affected("minecraft:warden", effect),
             "{effect}"
         );
     }
