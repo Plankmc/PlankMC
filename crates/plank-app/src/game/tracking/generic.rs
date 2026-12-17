@@ -653,8 +653,10 @@ impl EntityTracker {
                 if has_position {
                     self.base = view.pos;
                 }
-                if sent_sync {
-                    // The position sync carries the head yaw: no `rotate_head` follows.
+                if sent_sync
+                    && plank_data::game_data::current().at_least(plank_data::GameVersion::V26_4)
+                {
+                    // Only 26.4's sync carries the head yaw: no `rotate_head` follows there.
                     self.last_head_yaw = pack_degrees(head_yaw);
                 }
                 if has_rotation {

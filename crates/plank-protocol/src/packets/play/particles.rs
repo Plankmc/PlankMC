@@ -69,6 +69,10 @@ pub mod particle_type {
     pub const RAID_OMEN: i32 = 123;
     /// `minecraft:trial_omen` (no option).
     pub const TRIAL_OMEN: i32 = 124;
+    /// `minecraft:current_down`: no option in 26.3, a radius in 26.4.
+    pub const CURRENT_DOWN: i32 = 83;
+    /// `minecraft:bubble_column_up`: no option in 26.3, a pop chance in 26.4.
+    pub const BUBBLE_COLUMN_UP: i32 = 84;
 
     /// The option-less (`SimpleParticleType`) ids above.
     pub const SIMPLE: [i32; 21] = [
@@ -199,6 +203,10 @@ pub enum ParticleOptions {
     /// A type without an option: only its id is written. The id must be one of
     /// [`particle_type::SIMPLE`]; encoding any other id is an error.
     Simple(i32),
+    /// `minecraft:current_down` (26.4): the water current's radius (no option in 26.3).
+    CurrentDown(f32),
+    /// `minecraft:bubble_column_up` (26.4): the bubble's pop chance (no option in 26.3).
+    BubbleColumnUp(f32),
 }
 
 impl ParticleOptions {
@@ -222,6 +230,8 @@ impl ParticleOptions {
             Self::Vibration(_) => particle_type::VIBRATION,
             Self::EntityEffect(_) => particle_type::ENTITY_EFFECT,
             Self::Block(_) => particle_type::BLOCK,
+            Self::CurrentDown(_) => particle_type::CURRENT_DOWN,
+            Self::BubbleColumnUp(_) => particle_type::BUBBLE_COLUMN_UP,
             Self::Simple(id) => *id,
         }
     }
@@ -229,6 +239,19 @@ impl ParticleOptions {
 
 fn is_simple(id: i32) -> bool {
     particle_type::SIMPLE.contains(&id)
+}
+
+/// Whether the particle being written carries its 26.4 option (26.3's wire has none for the
+/// types that gained one).
+fn writes_particle_option() -> bool {
+    crate::types::packet_encode_version()
+        .is_none_or(|version| version.at_least(plank_data::GameVersion::V26_4))
+}
+
+/// Whether the particle being read carries its 26.4 option.
+fn reads_particle_option() -> bool {
+    crate::types::stack_decode_version()
+        .is_none_or(|version| version.at_least(plank_data::GameVersion::V26_4))
 }
 
 /// Writes a particle type id, translated to the wire version when a payload is being encoded
@@ -270,6 +293,22 @@ impl Encode for ParticleOptions {
                 encode_particle_type(particle_type::BLOCK, out)?;
                 state.encode(out)
             }
+            Self::CurrentDown(radius) => {
+                encode_particle_type(particle_type::CURRENT_DOWN, out)?;
+                if writes_particle_option() {
+                    radius.encode(out)
+                } else {
+                    Ok(())
+                }
+            }
+            Self::BubbleColumnUp(pop_chance) => {
+                encode_particle_type(particle_type::BUBBLE_COLUMN_UP, out)?;
+                if writes_particle_option() {
+                    pop_chance.encode(out)
+                } else {
+                    Ok(())
+                }
+            }
             Self::Simple(id) if is_simple(*id) => encode_particle_type(*id, out),
             Self::Simple(_) => Err(EncodeError::InvalidValue(
                 "particle type without an option that Plank does not model",
@@ -303,6 +342,19 @@ impl Decode for ParticleOptions {
                 Ok(Self::EntityEffect(i32::decode(input)?.cast_unsigned()))
             }
             particle_type::BLOCK => Ok(Self::Block(VarInt::decode(input)?)),
+            particle_type::CURRENT_DOWN => Ok(Self::CurrentDown(if reads_particle_option() {
+                f32::decode(input)?
+            } else {
+                // 26.3's client has no option and uses its own constant.
+                0.5
+            })),
+            particle_type::BUBBLE_COLUMN_UP => {
+                Ok(Self::BubbleColumnUp(if reads_particle_option() {
+                    f32::decode(input)?
+                } else {
+                    0.0
+                }))
+            }
             id if is_simple(id) => Ok(Self::Simple(id)),
             other => Err(DecodeError::InvalidValue {
                 what: "particle type (not modelled)",
@@ -379,6 +431,51 @@ impl LevelParticles {
 mod tests {
     use super::*;
     use crate::{decode_exact, encode_packet};
+
+    #[test]
+    fn current_down_and_bubble_column_up_options_are_26_4_only() {
+        use plank_data::GameVersion;
+
+        use crate::types::{with_packet_encode_version, with_stack_decode_version};
+
+        for (particle, id, value) in [
+            (
+                ParticleOptions::CurrentDown(0.25),
+                particle_type::CURRENT_DOWN,
+                0.25f32,
+            ),
+            (
+                ParticleOptions::BubbleColumnUp(0.75),
+                particle_type::BUBBLE_COLUMN_UP,
+                0.75,
+            ),
+        ] {
+            // 26.4: the type id then the option.
+            let mut modern = Vec::new();
+            particle.encode(&mut modern).unwrap();
+            let mut expected = Vec::new();
+            VarInt(id).encode(&mut expected).unwrap();
+            value.encode(&mut expected).unwrap();
+            assert_eq!(modern, expected);
+            assert_eq!(
+                ParticleOptions::decode(&mut modern.as_slice()).unwrap(),
+                particle
+            );
+
+            // 26.3: the type id only; the option is not on the wire.
+            let mut older = Vec::new();
+            with_packet_encode_version(Some(GameVersion::V26_3), || particle.encode(&mut older))
+                .unwrap();
+            let mut expected = Vec::new();
+            VarInt(id).encode(&mut expected).unwrap();
+            assert_eq!(older, expected);
+            let decoded = with_stack_decode_version(Some(GameVersion::V26_3), || {
+                ParticleOptions::decode(&mut older.as_slice())
+            })
+            .unwrap();
+            assert_eq!(decoded.type_id(), id);
+        }
+    }
 
     fn trail() -> LevelParticles {
         LevelParticles::single(

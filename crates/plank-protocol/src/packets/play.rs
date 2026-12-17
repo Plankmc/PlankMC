@@ -67,13 +67,13 @@ pub use debug::{
     debug_subscription,
 };
 pub use entity::{
-    AddEntity, AddTransientBlock, Animate, AttributeModifier, AttributeSnapshot, BundleDelimiter,
-    DeltaStep, EntityDataItem, EntityDataValue, EntityEvent, EntityPositionSync, EquipmentEntry,
-    MoveEntityPos, MoveEntityPosRot, MoveEntityRot, PositionMoveRotation, PositionPath,
-    PositionStep, ProjectilePower, RemoveEntities, RotateHead, SetCamera, SetEntityData,
-    SetEntityLink, SetEntityMotion, SetEquipment, SetPassengers, SoundEntity, SwingAnimation,
-    TakeItemEntity, TeleportEntity, UpdateAttributes, VecDelta, entity_event, pack_degrees,
-    unpack_degrees,
+    AddEntity, AddEntityMotion, AddTransientBlock, Animate, AttributeModifier, AttributeSnapshot,
+    BundleDelimiter, DeltaStep, EntityDataItem, EntityDataValue, EntityEvent, EntityPositionSync,
+    EquipmentEntry, MoveEntityPos, MoveEntityPosRot, MoveEntityRot, PositionMoveRotation,
+    PositionPath, PositionStep, ProjectilePower, RemoveEntities, RotateHead, SetCamera,
+    SetEntityData, SetEntityLink, SetEntityMotion, SetEquipment, SetPassengers, SoundEntity,
+    SwingAnimation, TakeItemEntity, TeleportEntity, UpdateAttributes, VecDelta, entity_event,
+    pack_degrees, unpack_degrees,
 };
 pub use explosion::{Explode, ExplosionParticleInfo, WeightedExplosionParticle};
 pub use inventory::{

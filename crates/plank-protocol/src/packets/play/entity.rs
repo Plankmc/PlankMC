@@ -1114,6 +1114,17 @@ pub struct SetEntityMotion {
     pub velocity: LpVec3,
 }
 
+/// `minecraft:add_entity_motion` (26.4): the impulse a client-authoritative entity applies.
+/// 26.3 has no such packet (its explosion knockback rides in `explode`).
+#[derive(Debug, Clone, Copy, PartialEq, Encode, Decode, Packet)]
+#[packet(id = cb::ADD_ENTITY_MOTION)]
+pub struct AddEntityMotion {
+    /// Entity id.
+    pub entity_id: VarInt,
+    /// Impulse in blocks per tick (the low-precision vector).
+    pub impulse: LpVec3,
+}
+
 /// `minecraft:take_item_entity`: an entity picked up an item entity (the client plays the
 /// pickup animation; removal is a separate `remove_entities`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Encode, Decode, Packet)]
