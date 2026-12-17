@@ -49,6 +49,7 @@ fn facts(entity: EntityRef, type_name: &str) -> LivingFacts {
         invulnerable: false,
         is_player: matches!(entity, EntityRef::Player(_)),
         baby: false,
+        in_water: false,
         sprinting: false,
         invisible: false,
         sneaking: false,
@@ -218,4 +219,29 @@ fn as_valid_target_drops_unknown_entities() {
     let valid = w.h.mob(|mob| as_valid_target(mob, Some(PLAYER)));
     assert_eq!(valid, None);
     assert_eq!(w.h.mob(|mob| as_valid_target(mob, None)), None);
+}
+
+/// V1: `Creeper.setTarget` ignores a goat whatever sets the target; another living entity is
+/// accepted, and a goat never replaces an existing target.
+#[test]
+fn creeper_never_targets_a_goat() {
+    let mut h = Harness::new("minecraft:creeper", Vec3::new(0.5, 64.0, 0.5));
+    let goat = h.world.add_mob("minecraft:goat", Vec3::new(3.5, 64.0, 0.5));
+    let cow = h.world.add_mob("minecraft:cow", Vec3::new(3.5, 64.0, 1.5));
+    let set = |h: &mut Harness, target: EntityRef| {
+        h.mob(|mob| mob.set_target(Some(target), TargetReason::ClosestEntity))
+    };
+    assert!(!set(&mut h, EntityRef::Stored(goat)));
+    assert_eq!(h.mob(|mob| mob.mob().mob.target), None);
+    assert!(set(&mut h, EntityRef::Stored(cow)));
+    assert_eq!(
+        h.mob(|mob| mob.mob().mob.target),
+        Some(EntityRef::Stored(cow))
+    );
+    assert!(!set(&mut h, EntityRef::Stored(goat)));
+    assert_eq!(
+        h.mob(|mob| mob.mob().mob.target),
+        Some(EntityRef::Stored(cow)),
+        "the goat leaves the target alone"
+    );
 }

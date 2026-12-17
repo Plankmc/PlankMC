@@ -66,6 +66,8 @@ pub struct LivingFacts {
     pub is_player: bool,
     /// A baby.
     pub baby: bool,
+    /// In water (`Entity.isInWater`: was touching water last tick).
+    pub in_water: bool,
     /// Sprinting.
     pub sprinting: bool,
     /// Invisible.

@@ -549,17 +549,11 @@ fn using_other_item(player: &Player) -> bool {
     use_state.is_using() && use_state.slot() != EquipmentSlot::Mainhand
 }
 
-/// `LivingEntity.entityEventForEquipmentBreak`: the entity event of a broken item in `slot`.
-fn break_event(slot: EquipmentSlot) -> Option<i8> {
-    match slot {
-        EquipmentSlot::Mainhand => Some(47),
-        EquipmentSlot::Offhand => Some(48),
-        EquipmentSlot::Head => Some(49),
-        EquipmentSlot::Chest => Some(50),
-        EquipmentSlot::Legs => Some(51),
-        EquipmentSlot::Feet => Some(52),
-        EquipmentSlot::Body | EquipmentSlot::Saddle => None,
-    }
+/// `LivingEntity.entityEventForEquipmentBreak`: the entity event of a broken item in `slot`
+/// (the domain's mapping: 47 main hand, 48 off hand, 49 head, 50 chest, 51 legs, 52 feet,
+/// 65 body, 68 saddle; `LivingEntity` 3885-3896, the same in 26.4).
+pub(in crate::game) fn break_event(slot: EquipmentSlot) -> i8 {
+    plank_game::living::damage::break_event(slot)
 }
 
 /// Writes a changed equipment slot into the player's inventory.
@@ -926,10 +920,9 @@ impl ServerState {
         }
         write_equipment(player, slot, stack);
         if result == plank_game::inventory::durability::Durability::Broke
-            && let Some(event) = break_event(slot)
             && let Some(bytes) = encode(&EntityEvent {
                 entity_id: player.entity_id(),
-                event,
+                event: break_event(slot),
             })
         {
             self.tracking

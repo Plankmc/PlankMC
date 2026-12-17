@@ -636,6 +636,125 @@ fn fire_aspect_and_thorns() {
     assert_eq!(chest.damage(), 3);
 }
 
+/// D34/D37: a mob victim's Thorns armour wears when it strikes back: the same 2 from
+/// `change_item_damage` on top of the hurt's own wear, written back to its equipment.
+#[test]
+fn thorns_wears_a_mobs_armour() {
+    use plank_game::entity::EntityKind;
+    use plank_items::components::equippable::EquipmentSlot;
+
+    let mut arena = Arena::new(Some(stack("diamond_sword")), false);
+    let zombie = arena
+        .state
+        .summon_entity("minecraft:zombie", Vec3::new(2.5, -60.0, 0.5), None)
+        .unwrap();
+    let chest = enchanted("diamond_chestplate", &[("thorns", 10)]);
+    let entity = arena
+        .state
+        .block_changes
+        .context
+        .entities
+        .get_mut(zombie)
+        .unwrap();
+    let EntityKind::Mob(record) = &mut entity.kind else {
+        panic!("a zombie is a mob");
+    };
+    record.mob.equipment.set(EquipmentSlot::Chest, chest);
+    let bounding_box = entity.base.bounding_box();
+    let target = TargetSnapshot {
+        target: EntityRef::Stored(zombie),
+        bounding_box,
+        living: true,
+        attackable: true,
+        facts: None,
+    };
+    let effects = attack::attack(&arena.attacker(1.0), &target, &mut JavaRandom::new(5));
+    arena.state.apply_attack(ATTACKER, effects);
+    let entity = arena
+        .state
+        .block_changes
+        .context
+        .entities
+        .get(zombie)
+        .unwrap();
+    let EntityKind::Mob(record) = &entity.kind else {
+        panic!("a zombie is a mob");
+    };
+    let chest = record.mob.equipment.get(EquipmentSlot::Chest);
+    assert_eq!(chest.damage(), 3, "the hurt's wear and Thorns' 2");
+}
+
+/// `onEquippedItemBroken` (`LivingEntity` 3898): a mob's Thorns piece that breaks leaves the
+/// slot empty and its slot's break entity event (50 for the chest) goes to the viewers.
+#[test]
+fn a_broken_thorns_piece_sends_the_break_event() {
+    use plank_game::entity::EntityKind;
+    use plank_items::ComponentType;
+    use plank_items::components::equippable::EquipmentSlot;
+
+    let mut arena = Arena::new(Some(stack("diamond_sword")), false);
+    let zombie = arena
+        .state
+        .summon_entity("minecraft:zombie", Vec3::new(2.5, -60.0, 0.5), None)
+        .unwrap();
+    let chest = enchanted("diamond_chestplate", &[("thorns", 10)]);
+    let max = chest.max_damage().unwrap();
+    let mut worn = chest;
+    worn.set(ComponentType::DAMAGE, ComponentValue::Int(max - 2));
+    {
+        let entity = arena
+            .state
+            .block_changes
+            .context
+            .entities
+            .get_mut(zombie)
+            .unwrap();
+        let EntityKind::Mob(record) = &mut entity.kind else {
+            panic!("a zombie is a mob");
+        };
+        record.mob.equipment.set(EquipmentSlot::Chest, worn);
+        record.mob.applied_equipment = record.mob.equipment.clone();
+    }
+    let bounding_box = arena
+        .state
+        .block_changes
+        .context
+        .entities
+        .get(zombie)
+        .unwrap()
+        .base
+        .bounding_box();
+    arena.take_all();
+    let target = TargetSnapshot {
+        target: EntityRef::Stored(zombie),
+        bounding_box,
+        living: true,
+        attackable: true,
+        facts: None,
+    };
+    let effects = attack::attack(&arena.attacker(1.0), &target, &mut JavaRandom::new(5));
+    arena.state.apply_attack(ATTACKER, effects);
+    // The hurt wears 1, Thorns 2: the piece breaks.
+    let entity = arena
+        .state
+        .block_changes
+        .context
+        .entities
+        .get(zombie)
+        .unwrap();
+    let EntityKind::Mob(record) = &entity.kind else {
+        panic!("a zombie is a mob");
+    };
+    assert!(record.mob.equipment.get(EquipmentSlot::Chest).is_empty());
+    let events = decoded::<EntityEvent>(&arena.take(OBSERVER));
+    assert!(
+        events
+            .iter()
+            .any(|event| event.entity_id == zombie && event.event == 50),
+        "{events:?}"
+    );
+}
+
 /// Thorns plays its sound a second time, on top of the hurt or the death sound and in the
 /// players' category, and the hurt player hears that one too (`playSecondaryHurtSound`).
 #[test]
@@ -839,4 +958,39 @@ fn hit_sequence_matches_s16() {
     assert!(close(seen[0], restored), "{seen:?} vs {restored:?}");
     assert_eq!(motions(&observer, sweeper_id).len(), 2);
     assert_eq!(motions(&arena.take(SWEEPER), sweeper_id).len(), 1);
+}
+
+/// A normal armor stand hit by the sweep is pushed like the source's living victim: the
+/// knockback changes its motion away from the attacker and marks it for its viewers.
+#[test]
+fn the_sweep_pushes_a_normal_armor_stand() {
+    let mut arena = Arena::new(Some(stack("diamond_sword")), false);
+    let stand = arena
+        .state
+        .summon_entity("minecraft:armor_stand", Vec3::new(2.5, -60.0, 1.2), None)
+        .unwrap();
+    let before = arena
+        .state
+        .block_changes
+        .context
+        .entities
+        .get(stand)
+        .unwrap()
+        .base
+        .motion;
+    arena.take_all();
+    arena.hit(VICTIM);
+    let entity = arena
+        .state
+        .block_changes
+        .context
+        .entities
+        .get(stand)
+        .unwrap();
+    assert!(
+        (entity.base.motion.x - before.x - 0.4).abs() < 1e-4,
+        "{:?} from {before:?}",
+        entity.base.motion
+    );
+    assert!(entity.base.sync_velocity, "the motion goes to its viewers");
 }
