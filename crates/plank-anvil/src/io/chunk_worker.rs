@@ -1544,13 +1544,13 @@ fn log_unusable(key: ChunkKey, path: &Path, result: &ChunkLoadResult) {
                     "is from before 1.13 and waits for the rest of its generation (UpgradeData), which Plank does not run",
                 PendingUpgrade::Retrogen =>
                     "waits for the 26.4 biome step of its retrogen record, which Plank does not run yet",
-                PendingUpgrade::BiomesByBlock =>
-                    "holds a 26.4 biome container with one entry per block, which Plank cannot read yet",
+                PendingUpgrade::NoiseBiomes =>
+                    "still holds 64 noise biomes per section in the 26.4 form, so the 26.4 biomes step has not run",
             },
             match step {
                 PendingUpgrade::BelowZeroRetrogen | PendingUpgrade::UpgradeData =>
                     "Load the chunk once with vanilla or Paper 26.3 to finish the upgrade",
-                PendingUpgrade::Retrogen | PendingUpgrade::BiomesByBlock =>
+                PendingUpgrade::Retrogen | PendingUpgrade::NoiseBiomes =>
                     "Open the world with vanilla 26.4 to finish it (26.3 refuses this world)",
             }
         ),

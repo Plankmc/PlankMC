@@ -28,7 +28,8 @@ use plank_nbt::{Compound, Tag};
 use plank_ports::ChunkLoadResult;
 use plank_types::ChunkPos;
 use plank_world::{
-    Chunk, HeightmapKind, LightLayer, LightNibble, LightOrigin, LocalPos, Palette, ProtoCarry,
+    Chunk, ContainerKind, HeightmapKind, LightLayer, LightNibble, LightOrigin, LocalPos, Palette,
+    ProtoCarry,
 };
 
 // --- helpers -------------------------------------------------------------------------------
@@ -2048,12 +2049,25 @@ fn a_retrogen_chunk_is_never_loaded_as_content() {
 }
 
 #[test]
-fn a_4096_entry_biome_container_is_a_pending_upgrade() {
+fn a_4096_entry_biome_container_loads_in_26_4() {
     use plank_data::GameVersion;
     use plank_data::game_data::with_version;
 
     with_version(GameVersion::V26_4, || {
+        let plains = plank_data::registry::synced_registry("minecraft:worldgen/biome")
+            .unwrap()
+            .id_of("minecraft:plains")
+            .unwrap();
+        let desert = plank_data::registry::synced_registry("minecraft:worldgen/biome")
+            .unwrap()
+            .id_of("minecraft:desert")
+            .unwrap();
         let mut root = flat_root_26_4();
+        // 4096 entries at 1 bit: the lower half plains, the upper half desert.
+        let mut words = vec![0i64; 64];
+        for word in words.iter_mut().skip(32) {
+            *word = -1;
+        }
         section_with_y_mut(&mut root, -4).insert(
             "biomes",
             Compound::new()
@@ -2064,12 +2078,45 @@ fn a_4096_entry_biome_container_is_a_pending_upgrade() {
                         Tag::from("minecraft:desert"),
                     ]),
                 )
-                // 4096 entries at 1 bit: one per block, as 26.4's `biomes` stores them.
-                .with("data", Tag::LongArray(vec![0i64; 64])),
+                .with("data", Tag::LongArray(words)),
+        );
+        let chunk = loaded(decode_flat(root));
+        let section = &chunk.sections()[0];
+        assert_eq!(section.biome_kind(), ContainerKind::BlockBiomes);
+        for y in 0..16 {
+            for z in 0..16 {
+                for x in 0..16 {
+                    let expected = if y < 8 { plains } else { desert };
+                    assert_eq!(section.biome_at(x, y, z), expected, "{x} {y} {z}");
+                }
+            }
+        }
+    });
+}
+
+#[test]
+fn a_64_cell_biome_container_in_26_4_is_a_pending_upgrade() {
+    use plank_data::GameVersion;
+    use plank_data::game_data::with_version;
+
+    with_version(GameVersion::V26_4, || {
+        let mut root = flat_root_26_4();
+        // The pre-26.4 form: 64 cells at 1 bit, one long.
+        section_with_y_mut(&mut root, -4).insert(
+            "biomes",
+            Compound::new()
+                .with(
+                    "palette",
+                    Tag::List(vec![
+                        Tag::from("minecraft:plains"),
+                        Tag::from("minecraft:desert"),
+                    ]),
+                )
+                .with("data", Tag::LongArray(vec![0i64; 1])),
         );
         assert_eq!(
             decode_flat(root),
-            ChunkLoadResult::PendingUpgrade(plank_ports::PendingUpgrade::BiomesByBlock)
+            ChunkLoadResult::PendingUpgrade(plank_ports::PendingUpgrade::NoiseBiomes)
         );
     });
 }
@@ -2136,9 +2183,10 @@ fn a_4096_entry_biome_container_is_recognized_for_every_palette_width() {
                     .with("palette", palette)
                     .with("data", Tag::LongArray(vec![0i64; longs])),
             );
+            let chunk = loaded(decode_flat(root));
             assert_eq!(
-                decode_flat(root),
-                ChunkLoadResult::PendingUpgrade(plank_ports::PendingUpgrade::BiomesByBlock),
+                chunk.sections()[0].biome_kind(),
+                ContainerKind::BlockBiomes,
                 "{entries} palette entries"
             );
         }

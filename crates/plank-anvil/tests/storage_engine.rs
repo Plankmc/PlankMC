@@ -1518,8 +1518,8 @@ fn a_chunk_waiting_for_its_26_4_upgrade_is_never_written() {
                 "minecraft:noise_biomes",
                 Tag::Compound(Compound::new().with("target_status", "minecraft:full")),
             ),
-            // A FULL chunk with the 4096 biome container and no retrogen: the biome rule
-            // alone protects it.
+            // A FULL chunk still holding 64-cell noise biomes and no retrogen: the biome
+            // rule alone protects it (the 26.4 biomes step would need its neighbours).
             (key(5, 3), "minecraft:full", Tag::Compound(Compound::new())),
         ]
         .into_iter()
@@ -1535,7 +1535,7 @@ fn a_chunk_waiting_for_its_26_4_upgrade_is_never_written() {
                 root.insert("retrogen", record);
             }
             if index == 2 || index == 3 {
-                // A 26.4 biome container: two entries, 4096 of them (64 longs at one bit).
+                // A pre-26.4 biome container: two entries, 64 cells (one long at one bit).
                 if let Some(Tag::List(sections)) = root.get_mut("sections")
                     && let Some(Tag::Compound(section)) = sections
                         .iter_mut()
@@ -1551,7 +1551,7 @@ fn a_chunk_waiting_for_its_26_4_upgrade_is_never_written() {
                                     Tag::from("minecraft:desert"),
                                 ]),
                             )
-                            .with("data", Tag::LongArray(vec![0i64; 64])),
+                            .with("data", Tag::LongArray(vec![0i64; 1])),
                     );
                 }
             }
@@ -1947,5 +1947,116 @@ fn gates_a_26_4_chunk_with_a_pending_retrogen_keeps_its_blocks_chest_and_poi() {
         left_after_load_and_save(&engine, a),
         (true, 1, true),
         "(block, chest items, POI record) after one load and save in 26.4 mode"
+    );
+}
+
+// --- gates audit: the biome container of a 26.4 section --------------------------------------
+
+/// A biome container as vanilla stores it for `entries` cells: the lower half plains, the upper
+/// half desert (one bit per cell, 64 cells per long).
+fn two_biomes(entries: usize) -> Compound {
+    let longs = entries / 64;
+    let data = (0..longs)
+        .map(|index| match (longs, index) {
+            (1, _) => i64::from_ne_bytes(0xFFFF_FFFF_0000_0000u64.to_ne_bytes()),
+            (_, index) if index < longs / 2 => 0,
+            _ => -1,
+        })
+        .collect();
+    Compound::new()
+        .with(
+            "palette",
+            Tag::List(vec![
+                Tag::from("minecraft:plains"),
+                Tag::from("minecraft:desert"),
+            ]),
+        )
+        .with("data", Tag::LongArray(data))
+}
+
+/// The biome container of the lowest section of a stored chunk.
+fn lowest_biomes(root: &Compound) -> Compound {
+    let Some(Tag::List(sections)) = root.get("sections") else {
+        panic!("the chunk has sections");
+    };
+    sections
+        .iter()
+        .find_map(|section| match section {
+            Tag::Compound(section) if section.byte("Y") == Some(-4) => section.compound("biomes"),
+            _ => None,
+        })
+        .expect("the lowest section has biomes")
+        .clone()
+}
+
+/// A finished chunk of the running version whose lowest section holds `biomes`.
+fn chunk_with_biomes(key: ChunkKey, biomes: &Compound) -> Compound {
+    let mut root = built_chunk(key);
+    let Some(Tag::List(sections)) = root.get_mut("sections") else {
+        panic!("the chunk has sections");
+    };
+    for section in sections.iter_mut() {
+        if let Tag::Compound(section) = section
+            && section.byte("Y") == Some(-4)
+        {
+            section.insert("biomes", biomes.clone());
+        }
+    }
+    root
+}
+
+/// Gates audit: since 26.4 the `biomes` of a section hold one entry per block (4096); only
+/// `noise_biomes` keeps one per 4x4x4 cell. A chunk the official server saved at a biome border
+/// must load, and keep its biomes when it is saved again.
+#[test]
+fn gates_a_26_4_section_with_two_biomes_is_read_and_kept() {
+    use plank_data::GameVersion;
+    use plank_data::game_data::install;
+
+    install(GameVersion::V26_4);
+    let a = key(2, 2);
+    let ctx = CodecContext {
+        dimension: overworld(),
+        source: Path::new("official"),
+    };
+    let official = two_biomes(4096);
+    let chunk = match codec::decode_chunk(chunk_with_biomes(a, &official), a.pos, &ctx) {
+        ChunkLoadResult::Loaded(chunk) => chunk,
+        other => panic!("a chunk of the official 26.4 server does not load: {other:?}"),
+    };
+    let saved = codec::encode_chunk(&chunk, 8, &ctx).unwrap();
+    assert_eq!(lowest_biomes(&saved), official);
+}
+
+/// Gates audit: the other direction. The official 26.4 reader takes one bit per entry for two
+/// biomes and 4096 entries, so it wants 64 longs; any other length fails the whole chunk, which
+/// it then generates anew.
+#[test]
+fn gates_a_26_4_section_with_two_biomes_is_written_with_one_entry_per_block() {
+    use plank_data::GameVersion;
+    use plank_data::game_data::{install, with_version};
+
+    install(GameVersion::V26_4);
+    let a = key(2, 2);
+    let ctx = CodecContext {
+        dimension: overworld(),
+        source: Path::new("border"),
+    };
+    // A chunk at a biome border, as the game holds it in memory.
+    let chunk = with_version(GameVersion::V26_3, || {
+        match codec::decode_chunk(chunk_with_biomes(a, &two_biomes(64)), a.pos, &ctx) {
+            ChunkLoadResult::Loaded(chunk) => chunk,
+            other => panic!("a 26.3 chunk with two biomes loads: {other:?}"),
+        }
+    });
+    let saved = codec::encode_chunk(&chunk, 8, &ctx).unwrap();
+    let biomes = lowest_biomes(&saved);
+    let Some(Tag::LongArray(data)) = biomes.get("data") else {
+        panic!("two biomes need data: {biomes:?}");
+    };
+    assert_eq!(
+        data.len(),
+        64,
+        "longs of one bit for each of the 4096 blocks"
     );
 }

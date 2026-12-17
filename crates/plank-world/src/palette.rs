@@ -334,6 +334,27 @@ impl PalettedContainer {
         self.kind
     }
 
+    /// This container on 26.4's block grid: a noise container's 4×4×4 cells written to the 64
+    /// blocks each covers (a uniform field's upscale), a block container cloned unchanged.
+    pub fn to_block_biomes(&self) -> Self {
+        if self.kind != ContainerKind::Biomes {
+            return self.clone();
+        }
+        let mut values = Vec::with_capacity(4096);
+        for y in 0..16 {
+            for z in 0..16 {
+                for x in 0..16 {
+                    values.push(self.get(ContainerKind::Biomes.index(x >> 2, y >> 2, z >> 2)));
+                }
+            }
+        }
+        let mut block = Self::filled(ContainerKind::BlockBiomes, values[0]);
+        for (index, value) in values.into_iter().enumerate() {
+            block.set(index, value);
+        }
+        block
+    }
+
     /// The palette.
     pub fn palette(&self) -> &Palette {
         &self.palette

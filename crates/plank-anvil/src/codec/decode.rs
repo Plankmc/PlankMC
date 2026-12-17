@@ -179,8 +179,8 @@ pub(super) fn decode(
         }
         // A 26.4 biome container Plank cannot read yet is a pending upgrade, not damage:
         // the chunk is valid 26.4 data and must never be written over.
-        Err(sections::SectionError::PendingBiomes) => {
-            ChunkLoadResult::PendingUpgrade(PendingUpgrade::BiomesByBlock)
+        Err(sections::SectionError::NoiseBiomes) => {
+            ChunkLoadResult::PendingUpgrade(PendingUpgrade::NoiseBiomes)
         }
         Err(sections::SectionError::Corrupt(reason)) => ChunkLoadResult::Corrupt { reason },
     }

@@ -20,9 +20,11 @@ use crate::error::EncodeError;
 pub(super) enum SectionError {
     /// The stored container is damaged; the chunk is corrupt.
     Corrupt(String),
-    /// A 26.4 biome container with 4096 entries (one per block), which Plank's 64-entry
-    /// container cannot hold yet; the chunk is valid and must never be written.
-    PendingBiomes,
+    /// A 26.4 section whose biome container still has the 64-cell form of a pre-26.4 save.
+    /// The official upgrade moves it to `noise_biomes` and reruns the biomes step, which
+    /// reads the neighbouring chunks; that step is not run here. The chunk is valid and must
+    /// never be written.
+    NoiseBiomes,
 }
 
 impl From<String> for SectionError {
@@ -174,12 +176,13 @@ fn read_containers(
         Some(container) => read_container(container, ContainerKind::BlockStates, pos, y, ctx)?.0,
         None => PalettedContainer::filled(ContainerKind::BlockStates, 0),
     };
+    // The section's biome container is the one its version stores: 64 cells in 26.3, one
+    // per block in 26.4 (`Strategy.createForBiomes`). `ContainerKind::section_biomes` is the
+    // one place that decides.
+    let biome_kind = ContainerKind::section_biomes(plank_data::game_data::current());
     let (biomes, unresolved) = match section.compound(BIOMES) {
-        Some(container) => read_container(container, ContainerKind::Biomes, pos, y, ctx)?,
-        None => (
-            PalettedContainer::filled(ContainerKind::Biomes, plains),
-            false,
-        ),
+        Some(container) => read_container(container, biome_kind, pos, y, ctx)?,
+        None => (PalettedContainer::filled(biome_kind, plains), false),
     };
     Ok((Section::from_containers(blocks, biomes), unresolved))
 }
@@ -239,21 +242,20 @@ fn read_container(
     let data: Option<Vec<u64>> = container
         .long_array(DATA)
         .map(|longs| longs.iter().map(|v| v.cast_unsigned()).collect());
-    // 26.4 stores 4096 biome entries per section (one per block); Plank's container is 64
-    // (4x4x4). Only a container with two or more palette entries and exactly the length 4096
-    // entries need is the pending case; every other length is left to `from_disk` (26.3's
-    // behaviour included), which decides whether it is damaged.
-    if kind == ContainerKind::Biomes
+    // A 26.4 section stores 4096 block biomes. A container with two or more entries and the
+    // length of 64 entries is a section stored before 26.4: the official upgrade moves it to
+    // `noise_biomes` and reruns the biomes step, which reads the neighbouring chunks. That
+    // step is not run here, so the chunk is a pending upgrade, never damage. Every other
+    // length is left to `from_disk`, which decides whether it is damaged.
+    if kind == ContainerKind::BlockBiomes
         && palette.len() >= 2
-        && plank_data::game_data::current() == plank_data::GameVersion::V26_4
         && let Some(longs) = &data
     {
-        // An entry never crosses two longs: 4096 entries need
-        // ceil(4096 / floor(64 / bits)) longs, the same count vanilla's storage uses.
+        // An entry never crosses two longs: 64 entries need
+        // ceil(64 / floor(64 / bits)) longs, the same count vanilla's storage uses.
         let bits = kind.disk_bits(palette.len());
-        let expected_4096 = BitStorage::word_count(bits, 4096);
-        if longs.len() == expected_4096 {
-            return Err(SectionError::PendingBiomes);
+        if longs.len() == BitStorage::word_count(bits, 64) {
+            return Err(SectionError::NoiseBiomes);
         }
     }
     PalettedContainer::from_disk(kind, palette, data)
@@ -344,7 +346,16 @@ pub(super) fn write(chunk: &Chunk, has_skylight: bool) -> Result<Tag, EncodeErro
             let raw = carried.section(y).and_then(|keys| keys.compound(BIOMES));
             let biomes = match raw.and_then(|raw| write_biomes(stored.biomes(), raw)) {
                 Some(kept) => kept,
-                None => write_container(stored.biomes(), pos, y)?,
+                None => {
+                    // A 26.3 chunk saved as 26.4: the official form is one biome per
+                    // block, and the cells expand to the blocks they cover (the
+                    // upscale of a uniform field; the border needs neighbours).
+                    let mut container = stored.biomes().clone();
+                    if plank_data::game_data::current() == plank_data::GameVersion::V26_4 {
+                        container = container.to_block_biomes();
+                    }
+                    write_container(&container, pos, y)?
+                }
             };
             section.insert(BIOMES, biomes);
         }
@@ -384,11 +395,12 @@ pub(super) fn write(chunk: &Chunk, has_skylight: bool) -> Result<Tag, EncodeErro
 ///
 /// `None` when `raw` cannot be read back (the caller then writes the container as usual).
 fn write_biomes(current: &PalettedContainer, raw: &Compound) -> Option<Compound> {
-    // The raw palette is the 64-cell form; a 26.4 section is written as it is.
-    if current.kind() != ContainerKind::Biomes {
+    // The raw palette has the grid the section was read with; a chunk saved as another
+    // version's grid is written from the container instead.
+    let kind = current.kind();
+    if kind != ContainerKind::section_biomes(plank_data::game_data::current()) {
         return None;
     }
-    let kind = ContainerKind::Biomes;
     let entries = raw.list(PALETTE)?;
     let cells: Vec<&Tag> = match entries {
         [] => return None,
