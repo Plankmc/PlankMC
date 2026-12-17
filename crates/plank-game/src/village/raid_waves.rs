@@ -200,24 +200,6 @@ fn mth_floor(value: f32) -> i32 {
     value.floor() as i32
 }
 
-/// `Mth.cos`: `(float) Math.cos((double) value)`.
-#[allow(
-    clippy::cast_possible_truncation,
-    reason = "the source narrows the double cosine to a float"
-)]
-fn mth_cos(value: f32) -> f32 {
-    f64::from(value).cos() as f32
-}
-
-/// `Mth.sin`: `(float) Math.sin((double) value)`.
-#[allow(
-    clippy::cast_possible_truncation,
-    reason = "the source narrows the double sine to a float"
-)]
-fn mth_sin(value: f32) -> f32 {
-    f64::from(value).sin() as f32
-}
-
 /// The block checks of the wave spawn search beyond [`RaidWorld`]'s queries: the loaded chunk
 /// range, the ravager placement rule and the snow alternative.
 ///
@@ -277,10 +259,10 @@ pub fn find_random_spawn_pos(
         )]
         let angle = start_angle + std::f32::consts::PI * attempt as f32 / 8.0;
         let spawn_x = center.x
-            + mth_floor(mth_cos(angle) * 32.0 * how_far)
+            + mth_floor(crate::util::mth::cos(angle) * 32.0 * how_far)
             + random.next_int_bounded(3) * far_floor;
         let spawn_z = center.z
-            + mth_floor(mth_sin(angle) * 32.0 * how_far)
+            + mth_floor(crate::util::mth::sin(angle) * 32.0 * how_far)
             + random.next_int_bounded(3) * far_floor;
         let spawn_y = world.surface_height(spawn_x, spawn_z);
         if (spawn_y - center.y).abs() <= 96 {
