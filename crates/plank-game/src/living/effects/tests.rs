@@ -566,6 +566,16 @@ fn particles_and_ambience_data() {
             EffectParticle::Simple(particle("minecraft:item_cobweb"))
         ]
     );
+    // 26.3's literal particle id, from the 26.3 registry.
+    assert_eq!(
+        plank_data::registry::static_registry_for(
+            plank_data::GameVersion::V26_3,
+            "minecraft:particle_type"
+        )
+        .unwrap()
+        .id_of("minecraft:item_cobweb"),
+        Some(63)
+    );
     assert_eq!(changes.ambient, Some(false));
     // Every effect gone: an empty list, the ambience left as it was.
     remove_all_effects(&mut state, &mut ctx);
@@ -747,6 +757,16 @@ fn m11_effects_inert() {
         plank_data::registry::static_registry("minecraft:mob_effect")
             .unwrap()
             .len()
+    );
+    // 26.3's literal count, from the 26.3 registry.
+    assert_eq!(
+        plank_data::registry::static_registry_for(
+            plank_data::GameVersion::V26_3,
+            "minecraft:mob_effect"
+        )
+        .unwrap()
+        .len(),
+        40
     );
 }
 

@@ -30,9 +30,9 @@ use plank_testkit::compare::{
 };
 use plank_testkit::fixtures::workspace_root;
 use plank_testkit::harness::{
-    PlankUnderTest, TempWorld, ensure_paper_26_4, ensure_paper_26_4_online, launch_config_with,
-    paper_26_4_props, reference_settings, reference_world, start_plank_for_version,
-    start_plank_launch,
+    PlankUnderTest, TempWorld, ensure_paper, ensure_paper_26_4, ensure_paper_26_4_online,
+    launch_config_with, paper_26_4_props, reference_settings, reference_world,
+    start_plank_for_version, start_plank_launch,
 };
 use plank_testkit::interaction::Click;
 use plank_testkit::inventory_cases::{MAX, QUIET};
@@ -61,6 +61,98 @@ fn join_paper_26_4(addr: std::net::SocketAddr, name: &str, chunks: usize) -> Joi
         }
     }
     unreachable!("the retry returns or panics")
+}
+
+/// Writes a login handshake with `protocol` and returns the disconnect body Paper sends.
+fn wrong_protocol_disconnect(addr: SocketAddr, protocol: i32) -> String {
+    use std::io::{Read, Write};
+
+    use plank_protocol::Decode;
+    use plank_protocol::Encode;
+    use plank_protocol::types::VarInt;
+    let mut stream = std::net::TcpStream::connect(addr).expect("connect Paper");
+    stream
+        .set_read_timeout(Some(Duration::from_secs(30)))
+        .unwrap();
+    let mut body = Vec::new();
+    VarInt(0).encode(&mut body).unwrap();
+    VarInt(protocol).encode(&mut body).unwrap();
+    let host = b"localhost";
+    VarInt(i32::try_from(host.len()).unwrap())
+        .encode(&mut body)
+        .unwrap();
+    body.extend_from_slice(host);
+    body.extend_from_slice(&25565u16.to_be_bytes());
+    VarInt(2).encode(&mut body).unwrap(); // login
+    let mut frame = Vec::new();
+    VarInt(i32::try_from(body.len()).unwrap())
+        .encode(&mut frame)
+        .unwrap();
+    frame.extend_from_slice(&body);
+    stream.write_all(&frame).unwrap();
+
+    let mut read_varint = || {
+        let mut value = 0u32;
+        let mut shift = 0;
+        loop {
+            let mut byte = [0u8; 1];
+            stream.read_exact(&mut byte).unwrap();
+            value |= u32::from(byte[0] & 0x7f) << shift;
+            if byte[0] & 0x80 == 0 {
+                return i32::try_from(value).unwrap();
+            }
+            shift += 7;
+        }
+    };
+    let length = read_varint();
+    let mut data = vec![0u8; usize::try_from(length).unwrap()];
+    stream.read_exact(&mut data).unwrap();
+    let mut input = data.as_slice();
+    let id = VarInt::decode(&mut input).unwrap().0;
+    let text_len = VarInt::decode(&mut input).unwrap().0;
+    let text = std::str::from_utf8(&input[..usize::try_from(text_len).unwrap()]).unwrap();
+    format!("packet {id}: {text}")
+}
+
+/// Pins Paper's wrong-version disconnect bodies for both references (26.3 and 26.4): the
+/// 26.3 server sends its configured sentences, the 26.4 server the translation keys.
+#[test]
+fn paper_wrong_protocol_disconnect_texts() {
+    let paper_26_3 = ensure_paper().expect("Paper 26.3 reference server");
+    let paper_26_4 = ensure_paper_26_4().expect("Paper 26.4 reference server");
+    for (label, addr, protocol, expected) in [
+        (
+            "26.3 older",
+            paper_26_3,
+            776,
+            r#"packet 0: "Outdated client! Please use 26.3""#,
+        ),
+        (
+            "26.3 newer",
+            paper_26_3,
+            778,
+            r#"packet 0: "Outdated server! I'm still on 26.3""#,
+        ),
+        (
+            "26.4 older",
+            paper_26_4,
+            777,
+            r#"packet 0: {"translate":"multiplayer.disconnect.outdated_client","with":["26.4"]}"#,
+        ),
+        (
+            "26.4 newer",
+            paper_26_4,
+            779,
+            r#"packet 0: {"translate":"multiplayer.disconnect.outdated_server","with":["26.4"]}"#,
+        ),
+    ] {
+        assert_eq!(
+            wrong_protocol_disconnect(addr, protocol),
+            expected,
+            "Paper {label}"
+        );
+        std::thread::sleep(Duration::from_secs(4));
+    }
 }
 
 #[test]

@@ -285,6 +285,7 @@ impl ComponentType {
                 | Self::RECIPES
                 | Self::LOCK
                 | Self::CONTAINER_LOOT
+                | Self::DISPENSE_BEHAVIOR
         )
     }
 
@@ -1150,6 +1151,16 @@ mod tests {
             Some(ComponentType::MAX_STACK_SIZE)
         );
         assert_eq!(ComponentType::CUSHION_COLOR.raw(), 122);
+        // 26.3's literal id, from the 26.3 registry.
+        assert_eq!(
+            plank_data::registry::static_registry_for(
+                plank_data::GameVersion::V26_3,
+                "minecraft:data_component_type"
+            )
+            .unwrap()
+            .id_of("minecraft:cushion/color"),
+            Some(121)
+        );
     }
 
     #[test]
@@ -1159,6 +1170,7 @@ mod tests {
         let transient = ComponentType::all().filter(|t| t.is_transient()).count();
         assert_eq!(transient, 3);
         let nbt = ComponentType::all().filter(|t| t.is_nbt_on_wire()).count();
-        assert_eq!(nbt, 7);
+        // 8 in 26.4; 26.3 lacks dispense_behavior, so it has 7.
+        assert_eq!(nbt, 8);
     }
 }

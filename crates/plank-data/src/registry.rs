@@ -195,6 +195,9 @@ mod tests {
         let biomes = synced_registry("minecraft:worldgen/biome").unwrap();
         assert_eq!(biomes.id_of("minecraft:badlands"), Some(0));
         assert_eq!(biomes.id_of("minecraft:plains"), Some(42));
+        let biomes_26_3 =
+            synced_registry_for(crate::GameVersion::V26_3, "minecraft:worldgen/biome").unwrap();
+        assert_eq!(biomes_26_3.id_of("minecraft:plains"), Some(41));
         let dims = synced_registry("minecraft:dimension_type").unwrap();
         assert_eq!(dims.id_of("minecraft:overworld"), Some(0));
         assert_eq!(dims.id_of("minecraft:the_nether"), Some(3));
@@ -207,6 +210,11 @@ mod tests {
         assert_eq!(
             SYNCED_REGISTRIES[33].name, "minecraft:dispense_behavior",
             "26.4 appends block_sound_set and dispense_behavior in vanilla's order"
+        );
+        assert_eq!(
+            synced_registries(crate::GameVersion::V26_3).len(),
+            32,
+            "26.3 has two synchronized registries fewer"
         );
     }
 }

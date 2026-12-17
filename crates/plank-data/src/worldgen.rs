@@ -454,4 +454,138 @@ mod tests {
             assert_eq!(biome_generation_settings(biome), Some(*json));
         }
     }
+
+    /// Every 26.3 table with the number of entries the vanilla 26.3 data pack holds.
+    #[test]
+    fn the_26_3_tables_have_their_vanilla_sizes() {
+        let tables = tables(GameVersion::V26_3);
+        for (table, len) in [
+            (tables.noise_settings, 7),
+            (tables.density_functions, 55),
+            (tables.noises, 64),
+            (tables.multi_noise_biome_source_parameter_lists, 2),
+            (tables.material_rules, 42),
+            (tables.material_conditions, 8),
+            (tables.carvers, 4),
+            (tables.features, 240),
+            (tables.placed_features, 273),
+            (tables.structures, 52),
+            (tables.structure_sets, 21),
+            (tables.template_pools, 245),
+            (tables.processor_lists, 40),
+        ] {
+            assert_eq!(table.len(), len);
+        }
+    }
+
+    const OVERWORLD_CARVERS: &[&str] = &[
+        "minecraft:cave",
+        "minecraft:cave_extra_underground",
+        "minecraft:canyon",
+    ];
+    const BIOME_VEGETATION: &[(&str, &[&str])] = &[
+        (
+            "minecraft:plains",
+            &[
+                "minecraft:glow_lichen",
+                "minecraft:patch_tall_grass_2",
+                "minecraft:patch_bush",
+                "minecraft:trees_plains",
+                "minecraft:flower_plains",
+                "minecraft:patch_grass_plain",
+                "minecraft:brown_mushroom_normal",
+                "minecraft:red_mushroom_normal",
+                "minecraft:patch_pumpkin",
+                "minecraft:patch_sugar_cane",
+                "minecraft:patch_firefly_bush_near_water",
+            ],
+        ),
+        (
+            "minecraft:forest",
+            &[
+                "minecraft:glow_lichen",
+                "minecraft:forest_flowers",
+                "minecraft:trees_birch_and_oak_leaf_litter",
+                "minecraft:patch_bush",
+                "minecraft:flower_default",
+                "minecraft:patch_grass_forest",
+                "minecraft:brown_mushroom_normal",
+                "minecraft:red_mushroom_normal",
+                "minecraft:patch_pumpkin",
+                "minecraft:patch_sugar_cane",
+                "minecraft:patch_firefly_bush_near_water",
+            ],
+        ),
+        (
+            "minecraft:ocean",
+            &[
+                "minecraft:glow_lichen",
+                "minecraft:trees_water",
+                "minecraft:flower_default",
+                "minecraft:patch_grass_badlands",
+                "minecraft:brown_mushroom_normal",
+                "minecraft:red_mushroom_normal",
+                "minecraft:patch_pumpkin",
+                "minecraft:patch_sugar_cane",
+                "minecraft:patch_firefly_bush_near_water",
+                "minecraft:seagrass_normal",
+                "minecraft:kelp_cold",
+            ],
+        ),
+        (
+            "minecraft:deep_dark",
+            &[
+                "minecraft:glow_lichen",
+                "minecraft:patch_tall_grass_2",
+                "minecraft:trees_plains",
+                "minecraft:flower_plains",
+                "minecraft:patch_grass_plain",
+                "minecraft:brown_mushroom_normal",
+                "minecraft:red_mushroom_normal",
+                "minecraft:patch_pumpkin",
+            ],
+        ),
+        (
+            "minecraft:lush_caves",
+            &[
+                "minecraft:glow_lichen",
+                "minecraft:patch_tall_grass_2",
+                "minecraft:lush_caves_ceiling_vegetation",
+                "minecraft:cave_vines",
+                "minecraft:lush_caves_clay",
+                "minecraft:lush_caves_vegetation",
+                "minecraft:rooted_azalea_tree",
+                "minecraft:spore_blossom",
+                "minecraft:classic_vines_cave_feature",
+            ],
+        ),
+    ];
+
+    #[test]
+    fn overworld_biome_feature_order_matches_26_3() {
+        crate::game_data::with_version(GameVersion::V26_3, || {
+            for &(biome, vegetation) in BIOME_VEGETATION {
+                let settings: serde_json::Value =
+                    serde_json::from_str(biome_generation_settings(biome).unwrap()).unwrap();
+                assert_eq!(
+                    settings["carvers"]
+                        .as_array()
+                        .unwrap()
+                        .iter()
+                        .map(|value| value.as_str().unwrap())
+                        .collect::<Vec<_>>(),
+                    OVERWORLD_CARVERS
+                );
+                assert_eq!(
+                    settings["features"][9]
+                        .as_array()
+                        .unwrap()
+                        .iter()
+                        .map(|value| value.as_str().unwrap())
+                        .collect::<Vec<_>>(),
+                    vegetation
+                );
+            }
+        });
+    }
 }

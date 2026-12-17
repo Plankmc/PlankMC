@@ -1179,7 +1179,7 @@ fn id_set(value: &Value, registry: &str) -> Result<IdSet> {
     }
 }
 
-fn state_matchers(value: Option<&Value>) -> Result<BTreeMap<String, PropertyMatcher>> {
+pub(crate) fn state_matchers(value: Option<&Value>) -> Result<BTreeMap<String, PropertyMatcher>> {
     let Some(value) = value else {
         return Ok(BTreeMap::new());
     };

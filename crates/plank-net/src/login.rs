@@ -173,6 +173,7 @@ mod tests {
                 description: TextComponent::text("test"),
                 favicon: None,
                 enforces_secure_chat: false,
+                contact: None,
             }
         }
     }
@@ -508,6 +509,7 @@ mod tests {
             proxy_protocol: false,
             login_timeout: timeout,
             game_version: plank_data::game_version::GameVersion::default(),
+            allowed_connection_ids: String::new(),
         }
     }
 
@@ -1797,6 +1799,10 @@ mod tests {
             panic!("expected apply_options");
         };
         assert_eq!(apply.options, v26_4::Options(v26_4::Options::ENCRYPTION.0));
+        assert!(
+            login.attempts().is_empty(),
+            "26.4 checks the admin lists only after options_applied"
+        );
         // The acknowledgement goes out in the clear, then the cipher is installed.
         client
             .send_v26_4(&v26_4::Serverbound::OptionsApplied(v26_4::OptionsApplied))
@@ -1872,5 +1878,91 @@ mod tests {
             "a bad signature must not reach hasJoined"
         );
         server.stop();
+    }
+
+    /// Paper calls a client older than the server outdated (SPIGOT-7546). It sends its
+    /// configured sentences in 26.3 and the vanilla translation keys in 26.4 (measured).
+    async fn older_client_kick(settings: NetSettings, key: &str) {
+        let server = TestServer::start(
+            settings,
+            TestLogin::new(false, false),
+            TestAuth::new(authenticated_profile(1_000)),
+            Arc::new(TestForwarding::default()),
+        )
+        .await;
+        let mut client = TestClient::connect(server.address).await;
+        client
+            .send(&Intention {
+                protocol_version: VarInt(GameVersion::V26_3.protocol() - 1),
+                host: BoundedString::from("localhost"),
+                port: 25565,
+                intent: Intent::Login,
+            })
+            .await;
+        client.expect_disconnect_containing(key).await;
+        server.stop();
+    }
+
+    #[tokio::test]
+    async fn an_older_client_is_outdated_on_26_3() {
+        older_client_kick(settings(TIMEOUT), "Outdated client! Please use 26.3").await;
+    }
+
+    #[tokio::test]
+    async fn an_older_client_is_outdated_on_26_4() {
+        older_client_kick(
+            settings_26_4(TIMEOUT),
+            "multiplayer.disconnect.outdated_client",
+        )
+        .await;
+    }
+
+    /// A connection id outside `allowed-connection-ids` is refused in the handshake in 26.4
+    /// (the connection ends without a byte); 26.3 has no such key and ignores it.
+    #[tokio::test]
+    async fn a_connection_id_outside_the_allow_list_is_rejected_only_in_26_4() {
+        for version in [GameVersion::V26_3, GameVersion::V26_4] {
+            let mut settings = settings(TIMEOUT);
+            settings.game_version = version;
+            settings.allowed_connection_ids = "abc".to_owned();
+            let server = TestServer::start(
+                settings,
+                TestLogin::new(false, false),
+                TestAuth::new(authenticated_profile(1_000)),
+                Arc::new(TestForwarding::default()),
+            )
+            .await;
+            if version == GameVersion::V26_3 {
+                let mut client = TestClient::begin_version(
+                    server.address,
+                    Intent::Login,
+                    "localhost",
+                    "Alex",
+                    version,
+                )
+                .await;
+                assert!(
+                    matches!(
+                        client.read_login().await,
+                        login::Clientbound::LoginFinished(_)
+                    ),
+                    "26.3 ignores the key"
+                );
+            } else {
+                for intent in [Intent::Login, Intent::Status] {
+                    let mut client = TestClient::connect(server.address).await;
+                    client
+                        .send(&Intention {
+                            protocol_version: VarInt(version.protocol()),
+                            host: BoundedString::from("localhost"),
+                            port: 25565,
+                            intent,
+                        })
+                        .await;
+                    client.expect_eof().await;
+                }
+            }
+            server.stop();
+        }
     }
 }

@@ -353,6 +353,14 @@ mod tests {
         // `minecraft:warm_ocean`, so a shifted numbering would move every tag id after it.
         assert_eq!(id("minecraft:sulfur_caves"), 55);
         assert_eq!(id("minecraft:warm_ocean"), 61);
+        // The 26.3 numbers, from the 26.3 registry.
+        let biomes_26_3 = crate::registry::synced_registry_for(
+            crate::GameVersion::V26_3,
+            "minecraft:worldgen/biome",
+        )
+        .unwrap();
+        assert_eq!(biomes_26_3.id_of("minecraft:sulfur_caves"), Some(54));
+        assert_eq!(biomes_26_3.id_of("minecraft:warm_ocean"), Some(60));
     }
 
     #[test]

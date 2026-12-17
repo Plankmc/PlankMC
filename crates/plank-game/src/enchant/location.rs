@@ -21,7 +21,9 @@ use plank_items::{ComponentType, ItemStack};
 use plank_types::{BlockPos, Vec3};
 
 use super::condition::{EffectContext, EntityFacts, PlayerFactsPart, block_containing};
-use super::effects::{BlockTest, EntityEffect, LocationEffect, ReplaceDisk};
+use super::effects::{
+    BlockTest, EntityEffect, LocationEffect, ReplaceDisk, fluid_properties_match,
+};
 use super::equipment_enchantments;
 use super::value::{EffectRandom, float_to_int};
 use crate::attribute::AttributeModifier;
@@ -392,11 +394,23 @@ pub fn block_test(world: &dyn BlockWorld, test: &BlockTest, pos: BlockPos) -> bo
         BlockTest::MatchingBlocks { offset, blocks } => {
             index(world.state(shifted(offset))).is_some_and(|id| blocks.contains(id))
         }
-        BlockTest::MatchingFluids { offset, fluids } => {
-            let state = world.state(shifted(offset));
-            let fluid = plank_data::physics::state(state)
-                .map_or(plank_data::physics::Fluid::Empty, |p| p.fluid);
-            fluid_id(fluid).is_some_and(|id| fluids.contains(id))
+        BlockTest::MatchingFluids {
+            offset,
+            fluids,
+            state: properties,
+        } => {
+            let block_state = world.state(shifted(offset));
+            let fluid = crate::fluids::state::fluid_state(block_state);
+            let id_matches = if plank_data::game_data::current() == plank_data::GameVersion::V26_3 {
+                // 26.3's fluid types are separate (water, flowing water, ...): the old
+                // type-based match is kept for 26.3 sessions.
+                let kind = plank_data::physics::state(block_state)
+                    .map_or(plank_data::physics::Fluid::Empty, |p| p.fluid);
+                fluid_id(kind).is_some_and(|id| fluids.contains(id))
+            } else {
+                fluids.contains(fluid.fluid)
+            };
+            id_matches && fluid_properties_match(fluid, properties)
         }
         BlockTest::Unobstructed { offset } => {
             let at = shifted(offset);

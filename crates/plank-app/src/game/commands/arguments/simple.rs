@@ -545,6 +545,57 @@ mod tests {
     }
 
     #[test]
+    fn time_wire_always_writes_the_minimum() {
+        use plank_protocol::packets::play::command::{
+            ArgumentParser, CommandNode, CommandNodeKind, Commands,
+        };
+        use plank_protocol::types::VarInt;
+        use plank_protocol::version::VersionAdapter;
+        use plank_protocol::{State, encode_packet};
+
+        // The 26.3 wire of the node the argument writes: after the version boundary its
+        // parser is 43 and 26.3's single minimum is written (i32::MIN when there is none).
+        let wire_26_3 = |minimum: i32| -> (i32, Vec<u8>) {
+            let wire =
+                ArgumentType::<CommandSource>::wire(&TimeArgument::with_minimum(minimum)).unwrap();
+            let node = CommandNode {
+                kind: CommandNodeKind::Argument {
+                    name: "time".into(),
+                    parser: ArgumentParser {
+                        id: i32::try_from(parser_id(&wire.parser).unwrap()).unwrap(),
+                        properties: wire.properties.clone(),
+                    },
+                    suggestions: None,
+                },
+                executable: false,
+                restricted: false,
+                children: Vec::new(),
+                redirect: None,
+            };
+            let tree = Commands {
+                nodes: vec![node],
+                root_index: VarInt(0),
+            };
+            let bytes = encode_packet(&tree).unwrap();
+            let adapter = VersionAdapter::explicit(
+                plank_data::GameVersion::V26_4,
+                plank_data::GameVersion::V26_3,
+            );
+            let translated = adapter.clientbound(State::Play, &bytes).unwrap();
+            let (_, body) = plank_protocol::frame::split_packet_id(&translated).unwrap();
+            let mut input = body;
+            let decoded = Commands::decode_for(plank_data::GameVersion::V26_3, &mut input).unwrap();
+            assert!(input.is_empty());
+            let CommandNodeKind::Argument { parser, .. } = &decoded.nodes[0].kind else {
+                panic!("not an argument");
+            };
+            (parser.id, parser.properties.clone())
+        };
+        assert_eq!(wire_26_3(1), (43, vec![0, 0, 0, 1]));
+        assert_eq!(wire_26_3(i32::MIN), (43, vec![0x80, 0, 0, 0]));
+    }
+
+    #[test]
     fn game_modes_are_exact_names() {
         assert_eq!(
             value::<GameMode, _>(&GameModeArgument, "creative"),

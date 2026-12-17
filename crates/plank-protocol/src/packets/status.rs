@@ -27,6 +27,8 @@ pub struct ServerStatus {
     pub favicon: Option<String>,
     /// Whether the server enforces secure chat.
     pub enforces_secure_chat: bool,
+    /// Optional contact text shown by clients that support it (`status-contact-details`).
+    pub contact: Option<String>,
 }
 
 impl ServerStatus {
@@ -56,6 +58,9 @@ impl ServerStatus {
         }
         if self.enforces_secure_chat {
             root.insert("enforcesSecureChat".into(), Value::Bool(true));
+        }
+        if let Some(contact) = &self.contact {
+            root.insert("contact".into(), Value::String(contact.clone()));
         }
         Value::Object(root).to_string()
     }
@@ -118,5 +123,33 @@ impl Clientbound {
                 value: other.into(),
             }),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn status(contact: Option<&str>) -> ServerStatus {
+        ServerStatus {
+            version_name: "26.4".to_owned(),
+            protocol: 778,
+            max_players: 20,
+            online_players: 0,
+            sample: Vec::new(),
+            description: TextComponent::text("test"),
+            favicon: None,
+            enforces_secure_chat: false,
+            contact: contact.map(str::to_owned),
+        }
+    }
+
+    #[test]
+    fn contact_is_written_only_when_it_has_text() {
+        let json: Value = serde_json::from_str(&status(None).to_json()).unwrap();
+        assert!(json.get("contact").is_none(), "{json}");
+        let json: Value =
+            serde_json::from_str(&status(Some("admin@example.org")).to_json()).unwrap();
+        assert_eq!(json["contact"], "admin@example.org");
     }
 }
