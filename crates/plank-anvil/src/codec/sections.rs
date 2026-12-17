@@ -185,8 +185,9 @@ fn read_container(
 ) -> Result<(PalettedContainer, bool), String> {
     let label = match kind {
         ContainerKind::BlockStates => BLOCK_STATES,
-        // The disk form of a 26.4 section is the mv-d worker's; until then a block biome
-        // container is read with the 64-entry rules (and refused when its data is longer).
+        // The disk form of a 26.4 section (4096 block biomes) is not supported yet: a block
+        // biome container is read with the 64-entry rules and is refused when its data is
+        // longer than 64 entries need.
         ContainerKind::Biomes | ContainerKind::BlockBiomes => BIOMES,
     };
     let entries = container
