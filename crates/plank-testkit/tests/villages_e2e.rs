@@ -317,6 +317,35 @@ fn saved_poi_records(world: &std::path::Path) -> Vec<String> {
     poi_records(section)
 }
 
+/// The villager's brain memories as the `data get` command prints them.
+async fn brain_of(script: &mut TickScript<'_>) -> Result<String> {
+    script
+        .command("data get entity @e[type=minecraft:villager,tag=m,limit=1] Brain.memories")
+        .await
+}
+
+/// Runs ticks until the villager has claimed its bed, its job site (not only the potential
+/// one) and the bell, at most 1200: it looks for them at random times, so a fixed number of
+/// ticks is chance. Fails with the whole brain.
+async fn wait_for_places(script: &mut TickScript<'_>) -> Result<()> {
+    let mut brain = String::new();
+    for _ in 0..60 {
+        script.run_ticks("brain", 20).await?;
+        brain = brain_of(script).await?;
+        if [
+            "minecraft:home",
+            "minecraft:job_site",
+            "minecraft:meeting_point",
+        ]
+        .iter()
+        .all(|memory| brain.contains(memory))
+        {
+            return Ok(());
+        }
+    }
+    anyhow::bail!("the villager has not claimed its bed, job site and bell in 1200 ticks: {brain}")
+}
+
 #[test]
 fn poi_persistence() {
     let server = TickServer::start(Kind::Plank, &setup()).unwrap();
@@ -339,24 +368,7 @@ fn poi_persistence() {
             // Night: the rest activity claims a bed, and the work activity has the
             // composter. The bell is the meeting point.
             script.command("time set 18000").await?;
-            // The villager looks for its places at random times, so wait for the observed
-            // state (bed, composter and bell in its memories), at most 600 ticks, instead
-            // of a fixed number.
-            let mut found = false;
-            for _ in 0..30 {
-                script.run_ticks("brain", 20).await?;
-                let brain = script
-                    .command("data get entity @e[type=minecraft:villager,tag=m,limit=1] Brain.memories")
-                    .await?;
-                if ["minecraft:home", "minecraft:job_site", "minecraft:meeting_point"]
-                    .iter()
-                    .all(|memory| brain.contains(memory))
-                {
-                    found = true;
-                    break;
-                }
-            }
-            ensure!(found, "the villager has not found its bed, composter and bell in 600 ticks");
+            wait_for_places(&mut script).await?;
             script.finish().await?;
             anyhow::Ok(())
         })
@@ -401,9 +413,10 @@ fn poi_persistence() {
                 saved.len()
             );
             let job = field(&saved[0], &["Brain", "memories", "minecraft:job_site"]);
+            let brain = brain_of(&mut script).await?;
             ensure!(
                 job.as_deref().is_some_and(|job| job.contains("2, -60, 4")),
-                "job-site memory after the restart: {job:?}"
+                "job-site memory after the restart: {job:?}; brain: {brain}"
             );
             script.finish().await?;
             anyhow::Ok(())
@@ -450,7 +463,7 @@ fn raid() {
                 .await?;
             script.steps("settle", 5).await?;
             script.command("time set 18000").await?;
-            script.run_ticks("brain", 150).await?;
+            wait_for_places(&mut script).await?;
             // Bad omen inside the village: it is consumed into a raid omen.
             script
                 .command("effect give Alpha minecraft:bad_omen 1000000 0")
