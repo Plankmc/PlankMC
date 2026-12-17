@@ -22,6 +22,7 @@ fn facts(entity: EntityRef, type_name: &str, x: f64) -> LivingFacts {
         invulnerable: false,
         is_player: matches!(entity, EntityRef::Player(_)),
         baby: false,
+        in_water: false,
         sprinting: false,
         invisible: false,
         silent: false,
