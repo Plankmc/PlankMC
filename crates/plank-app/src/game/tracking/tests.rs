@@ -809,32 +809,48 @@ fn rotation_is_relayed_and_the_head_follows_one_update_later() {
     );
 }
 
-/// The position sync carries the head yaw, so no `rotate_head` follows it.
+/// The position sync carries the head yaw in 26.4, so no `rotate_head` follows it there; 26.3's
+/// sync has no head yaw and the head still goes out as its own packet.
 #[test]
 fn a_position_sync_carries_the_head_yaw() {
-    let (mut game, alpha, _bravo) = settled_pair();
-    // Turn the player: the head follows one update later.
-    game.send(
-        2,
-        Serverbound::MovePlayerRot(MovePlayerRot {
-            yaw: 90.0,
-            pitch: 0.0,
-            flags: move_flags::ON_GROUND,
-        }),
-    );
-    game.send(2, Serverbound::ClientTickEnd(ClientTickEnd));
-    game.ticks(2);
-    let mark = packets(&alpha).len();
-    // A large move forces a position sync.
-    game.walk(2, Vec3::new(8.5, -59.5, -8.5), false);
-    game.ticks(2);
-    let sync = about(&alpha, mark, game.entity_id(2))
-        .into_iter()
-        .find(|(id, _)| *id == cb::ENTITY_POSITION_SYNC)
-        .expect("a position sync")
-        .1;
-    let sync = plank_protocol::decode_exact::<EntityPositionSync>(&sync).unwrap();
-    assert_eq!(sync.head_yaw, 90.0);
+    for version in [
+        plank_data::GameVersion::V26_3,
+        plank_data::GameVersion::V26_4,
+    ] {
+        plank_data::game_data::with_version(version, || {
+            let (mut game, alpha, _bravo) = settled_pair();
+            // The head follows one tick later (the entity tick runs after the tracker).
+            game.send(
+                2,
+                Serverbound::MovePlayerRot(MovePlayerRot {
+                    yaw: 90.0,
+                    pitch: 0.0,
+                    flags: move_flags::ON_GROUND,
+                }),
+            );
+            game.send(2, Serverbound::ClientTickEnd(ClientTickEnd));
+            game.ticks(1);
+            let mark = packets(&alpha).len();
+            // A new viewer forces a full position sync while the head yaw is still unsent.
+            let _charlie = game.join(3, "Charlie", None, 10);
+            game.tick();
+            let sent = about(&alpha, mark, game.entity_id(2));
+            let sync = sent
+                .iter()
+                .find(|(id, _)| *id == cb::ENTITY_POSITION_SYNC)
+                .expect("a position sync")
+                .1
+                .clone();
+            let sync = plank_protocol::decode_exact::<EntityPositionSync>(&sync).unwrap();
+            assert_eq!(sync.head_yaw, 90.0, "{version}");
+            let rotates = sent.iter().filter(|(id, _)| *id == cb::ROTATE_HEAD).count();
+            if version == plank_data::GameVersion::V26_3 {
+                assert_eq!(rotates, 1, "26.3 sends the head separately");
+            } else {
+                assert_eq!(rotates, 0, "26.4's sync carries it");
+            }
+        });
+    }
 }
 
 // ---------------------------------------------------------------------------------------------
