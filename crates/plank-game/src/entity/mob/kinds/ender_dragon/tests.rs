@@ -875,6 +875,28 @@ fn m11c2_de_strafe_returns_to_holding() {
         phases::DragonPhase::StrafePlayer,
         "the strafe never ended"
     );
+    // The shot: one dragon fireball, owned by the dragon, with a finite aim vector.
+    let dragon_uuid = world.context_ref().entities.get(id).unwrap().base.uuid;
+    let fireballs: Vec<_> = world
+        .context_ref()
+        .entities
+        .iter()
+        .filter_map(|entity| match &entity.kind {
+            crate::entity::EntityKind::Projectile(projectile) => match &projectile.kind {
+                crate::entity::projectile::ProjectileKind::DragonFireball(_) => {
+                    Some((projectile.common.owner, entity.base.motion, entity.base.pos))
+                }
+                _ => None,
+            },
+            _ => None,
+        })
+        .collect();
+    assert_eq!(fireballs.len(), 1, "one dragon fireball per shot");
+    let (owner, motion, pos) = fireballs[0];
+    assert_eq!(owner, Some(dragon_uuid));
+    assert!(motion.y.is_finite() && motion.x.is_finite() && motion.z.is_finite());
+    // It starts at the head, above the world's floor.
+    assert!(pos.y > -60.0);
 }
 
 /// Paper: a hovering dragon does not fly at all (`EnderDragon.aiStep` skips the movement

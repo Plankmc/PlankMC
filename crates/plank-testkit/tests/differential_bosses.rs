@@ -14,6 +14,8 @@
 //!   creaking, then the heart is broken and the creaking tears down.
 //! * [`dragon_fight_start`]: Alpha enters the end (the nether and the end are loaded for this
 //!   suite): the dragon fight's boss bar and the dragon's spawn packets.
+//! * [`dragon_fireball_breath`]: summoned dragon fireballs hit Alpha and a zombie and leave
+//!   their breath clouds at the victims' feet.
 //!
 //! ```text
 //! cargo nextest run -p plank-testkit --features docker --test docker --profile docker \
@@ -386,5 +388,38 @@ async fn dragon_body(lab: &mut Lab<'_>) -> Result<()> {
     lab.steps("arrival", 20).await?;
     lab.s.run_ticks("fight", 60).await?;
     lab.window("dragon fight start", from, Style::QUIET, &dragon_line);
+    Ok(())
+}
+
+// =============================================================================================
+// Dragon fireball and breath cloud
+// =============================================================================================
+
+#[test]
+#[ignore = "Docker: a throwaway Paper beside an in-process Plank"]
+fn dragon_fireball_breath() {
+    differential("bosses_dragon_fireball_breath", |lab| {
+        Box::pin(dragon_fireball_body(lab))
+    });
+}
+
+/// A summoned dragon fireball shot down at a survival Alpha and one at a zombie: their
+/// flight, the burst level event, the breath clouds they leave (position, radius, waiting
+/// flag, dragon breath particle).
+async fn dragon_fireball_body(lab: &mut Lab<'_>) -> Result<()> {
+    preamble(lab).await?;
+    lab.cmd("gamemode survival Alpha").await?;
+    lab.steps("settle", 1).await?;
+    let from = lab.s.records().len();
+    lab.cmds(&[
+        "summon minecraft:zombie 10.5 -60 0.5 {Tags:[\"m\"],NoAI:1b,PersistenceRequired:1b}",
+        "summon minecraft:dragon_fireball 0.5 -54 0.5 {Motion:[0.0,-1.0,0.0]}",
+        "summon minecraft:dragon_fireball 10.5 -54 0.5 {Motion:[0.0,-1.0,0.0]}",
+    ])
+    .await?;
+    lab.steps("flight", 14).await?;
+    lab.window("dragon fireball breath", from, Style::QUIET, &|l| {
+        (l != "~tick~").then(|| l.to_owned())
+    });
     Ok(())
 }
