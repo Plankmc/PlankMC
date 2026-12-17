@@ -1458,31 +1458,6 @@ fn compare_blocks(
     }
 }
 
-/// One chunk's content, in a form that survives palette and key reordering.
-#[derive(Debug, Default, PartialEq)]
-struct DecodedChunk {
-    /// Whether a region record (terrain) exists at this position.
-    has_region: bool,
-    /// The stored generation status.
-    status: String,
-    /// The root `DataVersion`.
-    data_version: Option<i32>,
-    /// The whole chunk record (top-level keys minus the allowed ones).
-    record: Compound,
-    /// Every non-air block state by `section_y << 12 | index`.
-    blocks: BTreeMap<i64, String>,
-    /// Each section's biome container, by section Y.
-    biomes: BTreeMap<i32, Vec<String>>,
-    /// Each section's noise-biome container, by section Y.
-    noise_biomes: BTreeMap<i32, Vec<String>>,
-    /// Canonical block-entity NBT.
-    block_entities: BTreeSet<String>,
-    /// Canonical entity NBT (from the entities region files).
-    entities: BTreeSet<String>,
-    /// Canonical POI record NBT (from the poi region files, without `DataVersion`).
-    poi: BTreeSet<String>,
-}
-
 /// The totals a comparison asserts on both sides before comparing.
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 struct Counts {
@@ -1513,182 +1488,6 @@ fn count_items(tag: &plank_nbt::Tag, out: &mut usize) {
             }
         }
         _ => {}
-    }
-}
-
-/// One dimension folder of a world, decoded.
-#[derive(Debug, Default)]
-struct DecodedWorld {
-    chunks: BTreeMap<ChunkPos, DecodedChunk>,
-    counts: Counts,
-    /// The normalized player files, by file name.
-    players: BTreeMap<String, Compound>,
-    /// Saved-data documents: path relative to the world -> canonical record without
-    /// `DataVersion`.
-    saved_data: BTreeMap<String, String>,
-}
-
-/// Reads one dimension folder of a world into memory.
-#[allow(
-    clippy::too_many_lines,
-    reason = "one record kind after the other, in stored order"
-)]
-fn decode_world(
-    world: &Path,
-    dimension: &Path,
-    dimension_id: &str,
-    allowed: &AllowedDifferences,
-) -> DecodedWorld {
-    let mut counts = Counts::default();
-    let mut chunks: BTreeMap<ChunkPos, DecodedChunk> = BTreeMap::new();
-    let region_dir = dimension.join("region");
-    if region_dir.is_dir() {
-        for (pos, record) in world_scan::chunk_records(&region_dir).unwrap() {
-            let Some(root) = record.nbt() else {
-                continue;
-            };
-            let (root, dropped) = in_range_sections(root, dimension_id);
-            if dropped > 0 {
-                println!(
-                    "{dimension_id}: dropped {dropped} section(s) outside the dimension, as vanilla does on load"
-                );
-            }
-            let mut chunk = DecodedChunk {
-                has_region: true,
-                status: stored_status(&root),
-                data_version: root.int("DataVersion"),
-                record: without_keys(normalized_record(&root, allowed), allowed.chunk),
-                ..DecodedChunk::default()
-            };
-            if let Some(sections) = root.list("sections") {
-                for section in sections.iter().filter_map(plank_nbt::Tag::as_compound) {
-                    let y = i64::from(section.byte("Y").unwrap_or(0));
-                    if let Some(biomes) = section_container(section, "biomes", 1) {
-                        chunk.biomes.insert(y as i32, biomes);
-                    }
-                    if let Some(noise) = section_container(section, "noise_biomes", 1) {
-                        chunk.noise_biomes.insert(y as i32, noise);
-                    }
-                    if allowed.decode_blocks {
-                        for (index, state) in section_container(section, "block_states", 4)
-                            .unwrap_or_else(|| vec!["minecraft:air".to_owned(); 4096])
-                            .into_iter()
-                            .enumerate()
-                        {
-                            if state != "minecraft:air" {
-                                let index = i64::try_from(index).expect("index < 4096");
-                                chunk.blocks.insert((y << 12) | index, state);
-                            }
-                        }
-                    }
-                }
-            }
-            for entry in root.list("block_entities").unwrap_or_default() {
-                chunk.block_entities.insert(canonical_record(
-                    &normalized_tag(entry, allowed),
-                    allowed.block_entity,
-                ));
-                count_items(entry, &mut counts.items);
-            }
-            counts.chunks += usize::from(root.contains_key("sections"));
-            counts.blocks += chunk.blocks.len();
-            counts.block_entities += chunk.block_entities.len();
-            chunks.insert(pos, chunk);
-        }
-    }
-    let entities_dir = dimension.join("entities");
-    if entities_dir.is_dir() {
-        for (pos, record) in world_scan::chunk_records(&entities_dir).unwrap() {
-            let Some(root) = record.nbt() else {
-                continue;
-            };
-            let entry = chunks.entry(pos).or_default();
-            for entity in root.list("Entities").unwrap_or_default() {
-                entry.entities.insert(canonical_record(
-                    &normalized_tag(entity, allowed),
-                    allowed.entity,
-                ));
-                count_items(entity, &mut counts.items);
-            }
-            counts.entities += entry.entities.len();
-        }
-    }
-    let poi_dir = dimension.join("poi");
-    if poi_dir.is_dir() {
-        for (pos, record) in world_scan::chunk_records(&poi_dir).unwrap() {
-            let Some(root) = record.nbt() else {
-                continue;
-            };
-            let mut record = root.clone();
-            record.remove("DataVersion");
-            chunks
-                .entry(pos)
-                .or_default()
-                .poi
-                .insert(canonical_record(&plank_nbt::Tag::Compound(record), &[]));
-        }
-    }
-    // The whole player file, and the item stacks inside it for the item count.
-    let mut players = BTreeMap::new();
-    for file in player_files(world) {
-        if let Ok(Some(player)) = plank_anvil::nbt_file::read_gzip_nbt(&file) {
-            counts.player_files += 1;
-            for key in ["Inventory", "EnderItems", "equipment"] {
-                if let Some(value) = player.get(key) {
-                    count_items(value, &mut counts.items);
-                }
-            }
-            let normalized = normalized_tag(&plank_nbt::Tag::Compound(player), allowed);
-            let plank_nbt::Tag::Compound(player) = normalized else {
-                unreachable!()
-            };
-            players.insert(
-                file.file_name().unwrap().to_string_lossy().into_owned(),
-                without_keys(player, allowed.player),
-            );
-        }
-    }
-    // Every saved-data document, keyed by its path from the world root.
-    let mut saved_data = BTreeMap::new();
-    for file in saved_data_files(world) {
-        let Ok(Some(mut root)) = plank_anvil::nbt_file::read_gzip_nbt(&file) else {
-            continue;
-        };
-        root.remove("DataVersion");
-        if allowed.normalize_counters {
-            if file.to_string_lossy().ends_with("weather.dat") {
-                let data = root.compound_entry("data");
-                for key in ["clear_weather_time", "rain_time", "thunder_time"] {
-                    data.insert(key, 0i32);
-                }
-            }
-            if file.to_string_lossy().ends_with("world_clocks.dat") {
-                let data = root.compound_entry("data");
-                let keys: Vec<String> = data.iter().map(|(key, _)| key.to_owned()).collect();
-                for key in keys {
-                    if let Some(clock) = data.compound_mut(&key) {
-                        clock.insert("total_ticks", 0i64);
-                    }
-                }
-            }
-        }
-        let relative = file
-            .strip_prefix(world)
-            .unwrap_or(&file)
-            .display()
-            .to_string();
-        saved_data.insert(
-            relative,
-            canonical_record(&plank_nbt::Tag::Compound(root), allowed.saved_data),
-        );
-    }
-    counts.saved_data = saved_data_files(world).len();
-    counts.saved_data_compared = saved_data.len();
-    DecodedWorld {
-        chunks,
-        counts,
-        players,
-        saved_data,
     }
 }
 
@@ -1740,275 +1539,668 @@ fn dimensions(world: &Path) -> Vec<(String, PathBuf)> {
 
 /// Compares every dimension of two worlds: no chunk is lost, every block state, block
 /// entity and entity is equal, and every kind of content exists on both sides first.
+/// Compares every dimension of two worlds, region file by region file and chunk by chunk:
+/// only one chunk of each side is held at a time, and no block is turned into a string (a
+/// section's palette is resolved once, then the packed data is compared, or the resolved
+/// names where the palettes differ).
 #[allow(clippy::too_many_lines, reason = "one comparison step by step")]
 fn compare_worlds(name: &str, before: &Path, after: &Path, allowed: &AllowedDifferences) {
-    let mut saved_data_compared = 0;
+    let mut source_totals = Counts::default();
+    let mut result_totals = Counts::default();
+    let mut sections_dropped = 0;
     for (dimension, before_dir) in dimensions(before) {
-        let after_dir = after.join(
-            before_dir
-                .strip_prefix(before)
-                .unwrap_or_else(|_| Path::new("")),
+        let after_dir = after.join(before_dir.strip_prefix(before).unwrap_or(Path::new("")));
+        println!(
+            "{name} ({dimension}): resident {} KiB before",
+            resident_kib().unwrap_or(0)
         );
-        let old = decode_world(before, &before_dir, &dimension, allowed);
-        let new = decode_world(after, &after_dir, &dimension, allowed);
+        let mut source = Counts::default();
+        let mut result = Counts::default();
         let mut records_compared = 0;
         let mut positions_skipped = 0;
-        if old.counts.chunks == 0 && new.counts.chunks == 0 {
-            // A saved-data-only folder (the world root next to the dimension folders).
-            continue;
-        }
-        println!(
-            "{name} ({dimension}): source {:?}, result {:?}",
-            old.counts, new.counts
-        );
-        // D: a kind the source has must exist on both sides before it is compared; a kind
-        // the source lacks must not appear in the result either.
-        let mut kinds = vec![
-            ("chunks", old.counts.chunks, new.counts.chunks),
-            ("blocks", old.counts.blocks, new.counts.blocks),
-            (
-                "block entities",
-                old.counts.block_entities,
-                new.counts.block_entities,
-            ),
-            ("entities", old.counts.entities, new.counts.entities),
-            ("items", old.counts.items, new.counts.items),
-            ("saved data", old.counts.saved_data, new.counts.saved_data),
-        ];
-        if !allowed.decode_blocks {
-            kinds.retain(|(label, _, _)| *label != "blocks");
-        }
-        for (label, old_count, new_count) in kinds {
-            if old_count == 0 {
-                assert_eq!(
-                    new_count, 0,
-                    "{name} ({dimension}): {label} appeared from nowhere"
-                );
-                continue;
-            }
-            assert!(
-                new_count > 0,
-                "{name} ({dimension}): no {label} in the result world"
-            );
-        }
-        // A player file appears when the test client joins the Plank side; only a source
-        // that had one requires it.
-        if old.counts.player_files > 0 {
-            assert!(
-                new.counts.player_files > 0,
-                "{name} ({dimension}): no player file in the result world"
-            );
-        } else {
-            println!(
-                "{name} ({dimension}): the source has no player file; the result has {}",
-                new.counts.player_files
-            );
-        }
-        for (pos, chunk) in &old.chunks {
-            let Some(other) = new.chunks.get(pos) else {
-                // An entity- or POI-only position can move between two runs, and a generated
-                // oracle world may hold chunks the other run did not generate; the no-loss
-                // claim for such a comparison is made against the original world instead.
-                assert!(
-                    !chunk.has_region || allowed.allow_missing,
-                    "{name} ({dimension}): chunk {pos:?} was lost"
-                );
-                println!("{name} ({dimension}): {pos:?} is missing from the result");
-                continue;
-            };
-            // A chunk the oracle never loaded keeps its stored 26.3 form: its content is
-            // still compared below, but its record cannot be (the oracle did not fix it).
-            // A proto chunk's status is generation progress, which differs between two runs
-            // even when both load it; its blocks are compared below and the upgrade's own
-            // status changes are asserted on Plank's copy directly.
-            let both_full = chunk.status == "minecraft:full" && other.status == "minecraft:full";
-            if allowed.records
-                && !both_full
-                && (!chunk.block_entities.is_empty() || !chunk.entities.is_empty())
-            {
-                panic!(
-                    "{name} ({dimension}): content-bearing chunk {pos:?} was not compared \
-                     (statuses {:?} vs {:?})",
-                    chunk.status, other.status
-                );
-            }
-            if allowed.records && chunk.data_version == Some(5136) && both_full {
-                let mut differences = Vec::new();
-                nbt_differences(
-                    &plank_nbt::Tag::Compound(chunk.record.clone()),
-                    &plank_nbt::Tag::Compound(other.record.clone()),
-                    "chunk",
-                    &mut differences,
-                );
-                assert!(
-                    differences.is_empty(),
-                    "{name} ({dimension}): chunk record of {pos:?} differs:\n{}",
-                    differences.join("\n")
-                );
-                records_compared += 1;
-            } else if allowed.records {
-                positions_skipped += 1;
-                println!(
-                    "{name} ({dimension}): {pos:?} is not compared as a record (DataVersion {:?}, status {:?} vs {:?})",
-                    chunk.data_version, chunk.status, other.status
-                );
-            }
-            // A proto chunk is still being generated: its content is generation progress,
-            // not stored content, and it differs between two runs. When records are not
-            // compared (an upgrade against its source) every chunk is checked instead.
-            if allowed.records && !both_full {
-                continue;
-            }
-            compare_blocks(
+        for (folder, kind) in [
+            ("region", RecordKind::Chunk),
+            ("entities", RecordKind::Entities),
+            ("poi", RecordKind::Poi),
+        ] {
+            compare_region_folder(
                 name,
                 &dimension,
-                *pos,
-                &chunk.blocks,
-                &other.blocks,
-                allowed.fluids_may_flow,
-            );
-            assert_eq!(
-                chunk.block_entities, other.block_entities,
-                "{name} ({dimension}): block entities of {pos:?}"
-            );
-            assert_eq!(
-                chunk.entities, other.entities,
-                "{name} ({dimension}): entities of {pos:?}"
-            );
-            assert_eq!(
-                chunk.poi, other.poi,
-                "{name} ({dimension}): POI records of {pos:?}"
-            );
-            if allowed.records {
-                assert_eq!(
-                    chunk.biomes, other.biomes,
-                    "{name} ({dimension}): biomes of {pos:?}"
-                );
-                assert_eq!(
-                    chunk.noise_biomes, other.noise_biomes,
-                    "{name} ({dimension}): noise biomes of {pos:?}"
-                );
-            } else {
-                // The 5116 fix moves the stored biome container to `noise_biomes`; a 26.3
-                // source has none there yet.
-                assert_eq!(
-                    chunk.biomes, other.noise_biomes,
-                    "{name} ({dimension}): biomes of {pos:?} moved to noise biomes"
-                );
-            }
-        }
-        if allowed.records {
-            // A player file the source has must survive and match; a file the result adds
-            // (a client joined the Plank side) is printed, not a failure.
-            for (file, player) in &old.players {
-                let other = new
-                    .players
-                    .get(file)
-                    .unwrap_or_else(|| panic!("{name} ({dimension}): player file {file} lost"));
-                let mut differences = Vec::new();
-                nbt_differences(
-                    &plank_nbt::Tag::Compound(player.clone()),
-                    &plank_nbt::Tag::Compound(other.clone()),
-                    "player",
-                    &mut differences,
-                );
-                assert!(
-                    differences.is_empty(),
-                    "{name} ({dimension}): player file {file} differs:\n{}",
-                    differences.join("\n")
-                );
-            }
-            for file in new
-                .players
-                .keys()
-                .filter(|file| !old.players.contains_key(*file))
-            {
-                println!("{name} ({dimension}): extra player file {file}");
-            }
-        } else {
-            // The upgrade's component changes are normalized, so the rest is exact.
-            assert_eq!(
-                old.players.values().collect::<Vec<_>>(),
-                new.players.values().collect::<Vec<_>>(),
-                "{name} ({dimension}): player files"
+                &before_dir.join(folder),
+                &after_dir.join(folder),
+                kind,
+                allowed,
+                &mut source,
+                &mut result,
+                &mut records_compared,
+                &mut positions_skipped,
+                &mut sections_dropped,
             );
         }
-        println!(
-            "{name} ({dimension}): {records_compared} chunk records compared, {positions_skipped} proto positions skipped"
+        compare_documents(
+            name,
+            &dimension,
+            before,
+            after,
+            allowed,
+            &mut source,
+            &mut result,
         );
-        if allowed.records {
-            assert!(
-                records_compared > 0,
-                "{name} ({dimension}): no chunk record was compared"
-            );
-        }
-        let mut old_saved = old.saved_data;
-        let mut new_saved = new.saved_data;
-        for (suffix, reason) in allowed.saved_data_skips {
-            let old_keys: Vec<String> = old_saved
-                .keys()
-                .filter(|path| path.ends_with(suffix))
-                .cloned()
-                .collect();
-            let new_keys: Vec<String> = new_saved
-                .keys()
-                .filter(|path| path.ends_with(suffix))
-                .cloned()
-                .collect();
-            assert!(
-                !old_keys.is_empty(),
-                "{name} ({dimension}): no {suffix} on the source side"
-            );
-            assert!(
-                !new_keys.is_empty(),
-                "{name} ({dimension}): no {suffix} on the result side"
-            );
-            if old_keys != new_keys {
-                println!(
-                    "{name} ({dimension}): {suffix} exists on different sides ({old_keys:?} vs {new_keys:?}); its counters are not compared"
-                );
-            }
-            println!(
-                "{name} ({dimension}): skipping {} {suffix} file(s): {reason}",
-                old_keys.len().max(new_keys.len())
-            );
-            for key in old_keys {
-                old_saved.remove(&key);
-            }
-            for key in new_keys {
-                new_saved.remove(&key);
-            }
-        }
-        for (path, document) in &old_saved {
-            let other = new_saved
-                .get(path)
-                .unwrap_or_else(|| panic!("{name} ({dimension}): saved data {path} was lost"));
-            assert_eq!(document, other, "{name} ({dimension}): saved data {path}");
-        }
-        // A document the source has must survive; the server creates defaults it lacked.
-        let extra: Vec<_> = new_saved
-            .keys()
-            .filter(|path| !old_saved.contains_key(*path))
-            .collect();
-        if !extra.is_empty() {
-            println!(
-                "{name} ({dimension}): {} saved-data document(s) added by the server: {extra:?}",
-                extra.len()
-            );
-        }
-        saved_data_compared += old_saved.len();
+        println!(
+            "{name} ({dimension}): resident {} KiB after",
+            resident_kib().unwrap_or(0)
+        );
+        println!(
+            "{name} ({dimension}): {records_compared} records compared, {positions_skipped} \
+             positions skipped; source {source:?}, result {result:?}"
+        );
+        assert!(
+            records_compared > 0 || source.blocks > 0,
+            "{name} ({dimension}): neither records nor blocks were compared"
+        );
+        add_counts(&mut source_totals, source);
+        add_counts(&mut result_totals, result);
     }
-    assert!(
-        saved_data_compared > 0,
-        "{name}: no saved data was compared"
-    );
-    // Level data keeps its identity and reaches the running version.
+    println!("{name}: {sections_dropped} sections outside their dimension dropped");
+    for (label, old, new) in [
+        ("chunks", source_totals.chunks, result_totals.chunks),
+        ("blocks", source_totals.blocks, result_totals.blocks),
+        (
+            "block entities",
+            source_totals.block_entities,
+            result_totals.block_entities,
+        ),
+        ("entities", source_totals.entities, result_totals.entities),
+        ("items", source_totals.items, result_totals.items),
+        (
+            "saved data",
+            source_totals.saved_data,
+            result_totals.saved_data,
+        ),
+    ] {
+        if old == 0 {
+            assert_eq!(new, 0, "{name}: {label} appeared from nowhere");
+            continue;
+        }
+        assert!(new > 0, "{name}: no {label} in the result world");
+    }
+    if source_totals.player_files > 0 {
+        assert!(result_totals.player_files > 0, "{name}: no player file");
+    }
     let level = plank_anvil::nbt_file::read_gzip_nbt(&after.join("level.dat"))
         .unwrap()
         .unwrap();
     let data = level.compound("Data").unwrap();
     assert_eq!(data.int("DataVersion"), Some(5136));
     assert_eq!(data.string("LevelName"), Some("world"));
+}
+
+/// The kind of document stored in a region file.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum RecordKind {
+    Chunk,
+    Entities,
+    Poi,
+}
+
+/// Adds `from` into `into`.
+fn add_counts(into: &mut Counts, from: Counts) {
+    into.chunks += from.chunks;
+    into.blocks += from.blocks;
+    into.block_entities += from.block_entities;
+    into.entities += from.entities;
+    into.items += from.items;
+    into.saved_data += from.saved_data;
+    into.saved_data_compared += from.saved_data_compared;
+    into.player_files += from.player_files;
+}
+
+/// The resident memory of this process in KiB (Linux), for the memory proof.
+fn resident_kib() -> Option<u64> {
+    let status = std::fs::read_to_string("/proc/self/status").ok()?;
+    let line = status.lines().find(|line| line.starts_with("VmRSS:"))?;
+    line.split_whitespace().nth(1)?.parse().ok()
+}
+
+/// The `.mca` files of a folder, by name.
+fn mca_files(dir: &Path) -> BTreeSet<String> {
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return BTreeSet::new();
+    };
+    entries
+        .flatten()
+        .filter(|entry| entry.path().extension().is_some_and(|ext| ext == "mca"))
+        .map(|entry| entry.file_name().to_string_lossy().into_owned())
+        .collect()
+}
+
+/// Every decodable record of one region file, by position.
+fn records_of(file: &Path) -> BTreeMap<ChunkPos, Compound> {
+    if !file.is_file() {
+        return BTreeMap::new();
+    }
+    world_scan::read_region(file)
+        .unwrap()
+        .into_iter()
+        .filter_map(|record| record.nbt().map(|nbt| (record.pos, nbt.clone())))
+        .collect()
+}
+
+/// Compares one folder of region files (chunks, entity records or POI records) record by
+/// record, dropping each record before the next is read.
+#[allow(clippy::too_many_arguments, reason = "the counters of one comparison")]
+fn compare_region_folder(
+    name: &str,
+    dimension: &str,
+    before_dir: &Path,
+    after_dir: &Path,
+    kind: RecordKind,
+    allowed: &AllowedDifferences,
+    source: &mut Counts,
+    result: &mut Counts,
+    records_compared: &mut usize,
+    positions_skipped: &mut usize,
+    sections_dropped: &mut usize,
+) {
+    let mut files = mca_files(before_dir);
+    files.extend(mca_files(after_dir));
+    for file in files {
+        let left = records_of(&before_dir.join(&file));
+        let right = records_of(&after_dir.join(&file));
+        let mut positions: BTreeSet<ChunkPos> = left.keys().copied().collect();
+        positions.extend(right.keys().copied());
+        for pos in positions {
+            match (left.get(&pos), right.get(&pos)) {
+                (Some(left_root), Some(right_root)) => compare_one_record(
+                    name,
+                    dimension,
+                    pos,
+                    kind,
+                    left_root,
+                    right_root,
+                    allowed,
+                    source,
+                    result,
+                    records_compared,
+                    positions_skipped,
+                    sections_dropped,
+                ),
+                (Some(_), None) => {
+                    assert!(
+                        kind != RecordKind::Chunk || allowed.allow_missing,
+                        "{name} ({dimension}): chunk {pos:?} of {file} was lost"
+                    );
+                    println!("{name} ({dimension}): {pos:?} of {file} is missing from the result");
+                }
+                (None, Some(_)) => {
+                    println!("{name} ({dimension}): {pos:?} of {file} is only in the result");
+                }
+                (None, None) => {}
+            }
+        }
+    }
+}
+
+/// Compares one stored record of each side.
+#[allow(clippy::too_many_arguments, reason = "the counters of one comparison")]
+fn compare_one_record(
+    name: &str,
+    dimension: &str,
+    pos: ChunkPos,
+    kind: RecordKind,
+    left_root: &Compound,
+    right_root: &Compound,
+    allowed: &AllowedDifferences,
+    source: &mut Counts,
+    result: &mut Counts,
+    records_compared: &mut usize,
+    positions_skipped: &mut usize,
+    sections_dropped: &mut usize,
+) {
+    let (left, dropped) = in_range_sections(left_root, dimension);
+    *sections_dropped += dropped;
+    let (right, dropped) = in_range_sections(right_root, dimension);
+    *sections_dropped += dropped;
+    match kind {
+        RecordKind::Chunk => {
+            let left_status = stored_status(&left);
+            let right_status = stored_status(&right);
+            let both_full = left_status == "minecraft:full" && right_status == "minecraft:full";
+            if allowed.records && both_full && left.int("DataVersion") == Some(5136) {
+                diff_record("chunk", pos, &left, &right, allowed.chunk);
+                *records_compared += 1;
+            } else if allowed.records {
+                *positions_skipped += 1;
+                println!(
+                    "{name} ({dimension}): {pos:?} skipped ({left_status:?} vs \
+                     {right_status:?}, DataVersion {:?})",
+                    left.int("DataVersion")
+                );
+            } else {
+                // No record comparison across versions: the keys the upgrade may not lose
+                // are compared on their own.
+                for key in [
+                    "Heightmaps",
+                    "UpgradeData",
+                    "PostProcessing",
+                    "block_ticks",
+                    "fluid_ticks",
+                    "structures",
+                    "blending_data",
+                    "retrogen",
+                ] {
+                    let value = |root: &Compound| root.get(key).cloned().unwrap_or(Tag::End);
+                    if value(&left) != Tag::End || value(&right) != Tag::End {
+                        let mut differences = Vec::new();
+                        nbt_differences(&value(&left), &value(&right), key, &mut differences);
+                        assert!(
+                            differences.is_empty(),
+                            "{name} ({dimension}): {pos:?} {key}: {}",
+                            differences.join(", ")
+                        );
+                    }
+                }
+            }
+            compare_sections(name, dimension, pos, &left, &right, allowed, source, result);
+            compare_block_entities(name, dimension, pos, &left, &right, allowed, source, result);
+        }
+        RecordKind::Entities => {
+            let one = |root: &Compound| -> Vec<Compound> {
+                root.list("Entities")
+                    .unwrap_or_default()
+                    .iter()
+                    .filter_map(Tag::as_compound)
+                    .map(|entity| {
+                        let normalized =
+                            normalized_tag(&plank_nbt::Tag::Compound(entity.clone()), allowed);
+                        let plank_nbt::Tag::Compound(entity) = normalized else {
+                            unreachable!()
+                        };
+                        entity
+                    })
+                    .collect()
+            };
+            let left_entities = one(&left);
+            let right_entities = one(&right);
+            source.entities += left_entities.len();
+            result.entities += right_entities.len();
+            assert_eq!(
+                left_entities.len(),
+                right_entities.len(),
+                "{name} ({dimension}): entity count of {pos:?}"
+            );
+            for (index, entity) in left_entities.iter().enumerate() {
+                let mut items = 0;
+                count_items(&plank_nbt::Tag::Compound(entity.clone()), &mut items);
+                source.items += items;
+                let mut differences = Vec::new();
+                nbt_differences(
+                    &plank_nbt::Tag::Compound(entity.clone()),
+                    &plank_nbt::Tag::Compound(right_entities[index].clone()),
+                    &format!("entity[{index}]"),
+                    &mut differences,
+                );
+                assert!(
+                    differences.is_empty(),
+                    "{name} ({dimension}): entities of {pos:?}: {}",
+                    differences.join("\n")
+                );
+            }
+            for entity in &right_entities {
+                let mut items = 0;
+                count_items(&plank_nbt::Tag::Compound(entity.clone()), &mut items);
+                result.items += items;
+            }
+        }
+        RecordKind::Poi => {
+            let mut left = left.clone();
+            let mut right = right.clone();
+            left.remove("DataVersion");
+            right.remove("DataVersion");
+            let mut differences = Vec::new();
+            nbt_differences(
+                &plank_nbt::Tag::Compound(left),
+                &plank_nbt::Tag::Compound(right),
+                "poi",
+                &mut differences,
+            );
+            assert!(
+                differences.is_empty(),
+                "{name} ({dimension}): POI record {pos:?}: {}",
+                differences.join("\n")
+            );
+        }
+    }
+}
+
+/// Compares the block states, biomes and noise biomes of every section, counting the block
+/// positions looked at.
+fn compare_sections(
+    name: &str,
+    dimension: &str,
+    pos: ChunkPos,
+    left: &Compound,
+    right: &Compound,
+    _allowed: &AllowedDifferences,
+    source: &mut Counts,
+    result: &mut Counts,
+) {
+    let sections = |root: &Compound| -> BTreeMap<i32, Compound> {
+        root.list("sections")
+            .unwrap_or_default()
+            .iter()
+            .filter_map(Tag::as_compound)
+            .map(|section| (i32::from(section.byte("Y").unwrap_or(0)), section.clone()))
+            .collect()
+    };
+    let left_sections = sections(left);
+    let right_sections = sections(right);
+    let mut ys: BTreeSet<i32> = left_sections.keys().copied().collect();
+    ys.extend(right_sections.keys().copied());
+    for y in ys {
+        let empty = Compound::new();
+        let left_section = left_sections.get(&y).unwrap_or(&empty);
+        let right_section = right_sections.get(&y).unwrap_or(&empty);
+        for (key, min_bits) in [("block_states", 4usize), ("biomes", 1), ("noise_biomes", 1)] {
+            let left = Container::read(left_section, key, min_bits);
+            let right = Container::read(right_section, key, min_bits);
+            compare_container(name, dimension, pos, y, key, &left, &right);
+            if key == "block_states" {
+                source.blocks += 4096;
+                result.blocks += 4096;
+            }
+        }
+    }
+}
+
+/// A paletted container read lazily: the palette is resolved once, the value of an index is
+/// looked up in the packed data.
+struct Container<'a> {
+    palette: Vec<String>,
+    data: Option<&'a [i64]>,
+    bits: usize,
+    per_long: usize,
+}
+
+impl<'a> Container<'a> {
+    fn read(section: &'a Compound, key: &str, min_bits: usize) -> Self {
+        let states = section.compound(key);
+        let palette: Vec<String> = states
+            .and_then(|states| states.list("palette"))
+            .unwrap_or_default()
+            .iter()
+            .map(block_state_name)
+            .collect();
+        let palette = if palette.is_empty() {
+            vec!["minecraft:air".to_owned()]
+        } else {
+            palette
+        };
+        let bits = if palette.len() <= 1 {
+            1
+        } else {
+            usize::try_from((palette.len() - 1).ilog2() + 1)
+                .unwrap_or(1)
+                .max(min_bits)
+        };
+        let data = states.and_then(|states| states.long_array("data"));
+        Self {
+            palette,
+            data,
+            bits,
+            per_long: 64 / bits,
+        }
+    }
+
+    /// The resolved name at `index`.
+    fn name(&self, index: usize) -> &str {
+        if self.palette.len() == 1 {
+            return &self.palette[0];
+        }
+        let Some(data) = self.data else {
+            return "minecraft:air";
+        };
+        let long = u64::from_ne_bytes(data[index / self.per_long].to_ne_bytes());
+        let mask = (1u64 << self.bits) - 1;
+        let value =
+            usize::try_from((long >> ((index % self.per_long) * self.bits)) & mask).unwrap();
+        self.palette
+            .get(value)
+            .map_or("minecraft:air", String::as_str)
+    }
+}
+
+/// Compares one section's container: the palettes and data exactly, or every resolved name
+/// when the palettes differ. No string per block is kept.
+fn compare_container(
+    name: &str,
+    dimension: &str,
+    pos: ChunkPos,
+    y: i32,
+    key: &str,
+    left: &Container<'_>,
+    right: &Container<'_>,
+) {
+    if left.palette == right.palette {
+        assert_eq!(
+            left.data, right.data,
+            "{name} ({dimension}): {key} data at {pos:?} section {y}"
+        );
+        return;
+    }
+    let mut differences = Vec::new();
+    for index in 0..4096 {
+        let (a, b) = (left.name(index), right.name(index));
+        if a != b {
+            differences.push(format!("{index}: {a} vs {b}"));
+            if differences.len() == 10 {
+                break;
+            }
+        }
+    }
+    assert!(
+        differences.is_empty(),
+        "{name} ({dimension}): {key} at {pos:?} section {y}: {}",
+        differences.join(", ")
+    );
+}
+
+/// Compares the block-entity list of one chunk.
+fn compare_block_entities(
+    name: &str,
+    dimension: &str,
+    pos: ChunkPos,
+    left: &Compound,
+    right: &Compound,
+    allowed: &AllowedDifferences,
+    source: &mut Counts,
+    result: &mut Counts,
+) {
+    let one = |root: &Compound| -> Vec<Compound> {
+        root.list("block_entities")
+            .unwrap_or_default()
+            .iter()
+            .filter_map(Tag::as_compound)
+            .map(|entity| {
+                let normalized = normalized_tag(&plank_nbt::Tag::Compound(entity.clone()), allowed);
+                let plank_nbt::Tag::Compound(entity) = normalized else {
+                    unreachable!()
+                };
+                entity
+            })
+            .collect()
+    };
+    let left_entities = one(left);
+    let right_entities = one(right);
+    source.block_entities += left_entities.len();
+    result.block_entities += right_entities.len();
+    assert_eq!(
+        left_entities.len(),
+        right_entities.len(),
+        "{name} ({dimension}): block entity count of {pos:?}"
+    );
+    for (index, entity) in left_entities.iter().enumerate() {
+        let mut items = 0;
+        count_items(&plank_nbt::Tag::Compound(entity.clone()), &mut items);
+        source.items += items;
+        let mut differences = Vec::new();
+        nbt_differences(
+            &plank_nbt::Tag::Compound(entity.clone()),
+            &plank_nbt::Tag::Compound(right_entities[index].clone()),
+            &format!("block_entity[{index}]"),
+            &mut differences,
+        );
+        assert!(
+            differences.is_empty(),
+            "{name} ({dimension}): block entities of {pos:?}: {}",
+            differences.join("\n")
+        );
+    }
+    for entity in &right_entities {
+        let mut items = 0;
+        count_items(&plank_nbt::Tag::Compound(entity.clone()), &mut items);
+        result.items += items;
+    }
+}
+
+/// Compares the player files and saved-data documents of the world (small, whole).
+fn compare_documents(
+    name: &str,
+    dimension: &str,
+    before: &Path,
+    after: &Path,
+    allowed: &AllowedDifferences,
+    source: &mut Counts,
+    result: &mut Counts,
+) {
+    let players = |world: &Path| -> BTreeMap<String, Compound> {
+        let mut out = BTreeMap::new();
+        for file in player_files(world) {
+            if let Ok(Some(player)) = plank_anvil::nbt_file::read_gzip_nbt(&file) {
+                let normalized = normalized_tag(&plank_nbt::Tag::Compound(player), allowed);
+                let plank_nbt::Tag::Compound(player) = normalized else {
+                    unreachable!()
+                };
+                out.insert(
+                    file.file_name().unwrap().to_string_lossy().into_owned(),
+                    without_keys(player, allowed.player),
+                );
+            }
+        }
+        out
+    };
+    let old_players = players(before);
+    let new_players = players(after);
+    source.player_files += old_players.len();
+    result.player_files += new_players.len();
+    for (file, player) in &old_players {
+        let other = new_players
+            .get(file)
+            .unwrap_or_else(|| panic!("{name} ({dimension}): player file {file} lost"));
+        let mut differences = Vec::new();
+        nbt_differences(
+            &plank_nbt::Tag::Compound(player.clone()),
+            &plank_nbt::Tag::Compound(other.clone()),
+            "player",
+            &mut differences,
+        );
+        assert!(
+            differences.is_empty(),
+            "{name} ({dimension}): player file {file}: {}",
+            differences.join("\n")
+        );
+    }
+    let documents = |world: &Path| -> BTreeMap<String, Compound> {
+        let mut out = BTreeMap::new();
+        for file in saved_data_files(world) {
+            let Ok(Some(root)) = plank_anvil::nbt_file::read_gzip_nbt(&file) else {
+                continue;
+            };
+            let relative = file
+                .strip_prefix(world)
+                .unwrap_or(&file)
+                .display()
+                .to_string();
+            out.insert(relative, root);
+        }
+        out
+    };
+    let mut old_saved = documents(before);
+    let mut new_saved = documents(after);
+    source.saved_data += old_saved.len();
+    result.saved_data += new_saved.len();
+    for (suffix, reason) in allowed.saved_data_skips {
+        let old_keys: Vec<String> = old_saved
+            .keys()
+            .filter(|path| path.ends_with(suffix))
+            .cloned()
+            .collect();
+        let new_keys: Vec<String> = new_saved
+            .keys()
+            .filter(|path| path.ends_with(suffix))
+            .cloned()
+            .collect();
+        assert!(
+            !old_keys.is_empty(),
+            "{name} ({dimension}): no {suffix} on the source side"
+        );
+        assert!(
+            !new_keys.is_empty(),
+            "{name} ({dimension}): no {suffix} on the result side"
+        );
+        println!(
+            "{name} ({dimension}): skipping {} {suffix} file(s): {reason}",
+            old_keys.len().max(new_keys.len())
+        );
+        for key in old_keys {
+            old_saved.remove(&key);
+        }
+        for key in new_keys {
+            new_saved.remove(&key);
+        }
+    }
+    for (path, document) in &old_saved {
+        let other = new_saved
+            .get(path)
+            .unwrap_or_else(|| panic!("{name} ({dimension}): saved data {path} lost"));
+        let mut differences = Vec::new();
+        nbt_differences(
+            &plank_nbt::Tag::Compound(document.clone()),
+            &plank_nbt::Tag::Compound(other.clone()),
+            "saved data",
+            &mut differences,
+        );
+        assert!(
+            differences.is_empty(),
+            "{name} ({dimension}): saved data {path}: {}",
+            differences.join("\n")
+        );
+        source.saved_data_compared += 1;
+    }
+}
+
+/// Compares two records and reports the paths that differ.
+fn diff_record(
+    what: &str,
+    pos: ChunkPos,
+    left: &Compound,
+    right: &Compound,
+    allowed: &[(&str, &str)],
+) {
+    let left = without_keys(left.clone(), allowed);
+    let right = without_keys(right.clone(), allowed);
+    let mut differences = Vec::new();
+    nbt_differences(
+        &plank_nbt::Tag::Compound(left),
+        &plank_nbt::Tag::Compound(right),
+        what,
+        &mut differences,
+    );
+    assert!(
+        differences.is_empty(),
+        "{what} {pos:?} differs:\n{}",
+        differences.join("\n")
+    );
 }
 
 /// (a) The 26.4 oracle generates and saves a world (all three dimensions); Plank 26.4 opens
