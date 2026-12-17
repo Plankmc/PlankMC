@@ -32,6 +32,7 @@ use serde_json::Value;
 use sha1::{Digest, Sha1};
 
 use crate::local_services::with_local_services;
+use crate::paper_log::assert_no_line_with;
 
 const OVERWORLD: &str = "dimensions/minecraft/overworld";
 const NETHER: &str = "dimensions/minecraft/the_nether";
@@ -149,14 +150,7 @@ fn level_bytes_of(world: &Path) -> Vec<(String, Vec<u8>)> {
 }
 
 fn assert_clean_log(log: &str) {
-    for needle in FORBIDDEN {
-        let hits: Vec<&str> = log.lines().filter(|l| l.contains(needle)).collect();
-        assert!(
-            hits.is_empty(),
-            "Paper logged {needle:?}:\n{}",
-            hits.join("\n")
-        );
-    }
+    assert_no_line_with(log, FORBIDDEN);
 }
 
 fn chunk_set(trace: &JoinTrace) -> BTreeSet<ChunkPos> {

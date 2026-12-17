@@ -37,6 +37,7 @@ use plank_testkit::world_scan::{self, SettleOptions};
 use plank_types::{ChunkPos, offline_uuid};
 
 use crate::local_services::with_local_services;
+use crate::paper_log::assert_no_line_with;
 
 const OVERWORLD: &str = "dimensions/minecraft/overworld";
 const WAIT: Duration = Duration::from_secs(180);
@@ -580,14 +581,7 @@ fn terrain_world_parity() {
     let rewritten_trace = runtime().block_on(capture(t3.addr(), "DiffAnvil", 150));
     let log = t3.log().unwrap();
     drop(t3);
-    for needle in A2_FORBIDDEN {
-        let hits: Vec<&str> = log.lines().filter(|l| l.contains(needle)).collect();
-        assert!(
-            hits.is_empty(),
-            "Paper logged {needle:?}:\n{}",
-            hits.join("\n")
-        );
-    }
+    assert_no_line_with(&log, A2_FORBIDDEN);
     let rewritten_set: BTreeSet<_> = views(&rewritten_trace).into_keys().collect();
     let in_both: BTreeSet<ChunkPos> = compared_area
         .iter()
