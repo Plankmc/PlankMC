@@ -51,9 +51,14 @@ pub fn noise_biome_in<'a>(
     quart_y: i32,
     quart_z: i32,
 ) -> u32 {
-    let Some(chunk) = chunk_at(ChunkPos::new(quart_x >> 2, quart_z >> 2)) else {
-        return 0;
-    };
+    match chunk_at(ChunkPos::new(quart_x >> 2, quart_z >> 2)) {
+        Some(chunk) => noise_biome_of(chunk, quart_x, quart_y, quart_z),
+        None => 0,
+    }
+}
+
+/// [`noise_biome_in`] on an already found chunk.
+fn noise_biome_of(chunk: &Chunk, quart_x: i32, quart_y: i32, quart_z: i32) -> u32 {
     let sections = chunk.sections();
     let Some(last) = sections.len().checked_sub(1) else {
         return 0;
@@ -438,11 +443,17 @@ pub fn biome_in<'a>(
     seed: i64,
     pos: BlockPos,
 ) -> u32 {
-    if let Some(biome) = block_biome_in(chunk_at, pos) {
-        return biome;
-    }
     let (x, y, z) = zoomed_cell(seed, pos.x, pos.y, pos.z);
-    noise_biome_in(chunk_at, x, y, z)
+    // The chunk the zoom reads also tells how a stored biome is laid out; asking it once
+    // keeps the 26.3 path at one chunk lookup, as it was.
+    let Some(chunk) = chunk_at(ChunkPos::new(x >> 2, z >> 2)) else {
+        // The zoom's own chunk is not loaded: a finished 26.4 chunk can still answer.
+        return block_biome_in(chunk_at, pos).unwrap_or(0);
+    };
+    if chunk.biome_kind() == Some(ContainerKind::BlockBiomes) {
+        return block_biome_in(chunk_at, pos).unwrap_or(0);
+    }
+    noise_biome_of(chunk, x, y, z)
 }
 
 /// `ChunkAccess.getBiome` of 26.4: the block's own entry, with `y` clamped into the world
@@ -661,6 +672,27 @@ mod tests {
             None
         );
         assert!(loaded_biome_in(&chunk_at, seed, BlockPos::new(0, 64, 0)).is_some());
+    }
+
+    /// Measurement only: the cost of the one biome read, 26.3 path.
+    #[test]
+    #[ignore = "measurement: run with --ignored --nocapture"]
+    fn measure_26_3_biome_reads() {
+        use std::hint::black_box;
+        use std::time::Instant;
+        let mut world = MemoryWorld::new();
+        world.fill_biome(3);
+        world.context().environment.biome_zoom_seed = hashed_seed(7);
+        let start = Instant::now();
+        let mut sum = 0u32;
+        for i in 0..200_000 {
+            let x = (i % 200) - 100;
+            let z = ((i / 200) % 200) - 100;
+            let y = (i % 384) - 64;
+            sum ^= biome_at(&world, BlockPos::new(x, y, z));
+        }
+        black_box(sum);
+        println!("26.3 biome_at: {:?} for 200000 reads", start.elapsed());
     }
 
     #[test]
