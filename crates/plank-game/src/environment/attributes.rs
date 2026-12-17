@@ -21,7 +21,7 @@
 //! level ([`level_attributes`], `game::environment`, D4) into
 //! [`crate::world::Environment`]. Both facts are pinned by the tests.
 
-use std::sync::OnceLock;
+use plank_data::game_data::PerVersion;
 
 use plank_types::BlockPos;
 use serde_json::Value as Json;
@@ -464,7 +464,7 @@ impl Dimension {
 
 /// Every dimension type of the registry data.
 pub fn dimensions() -> &'static [Dimension] {
-    static DIMENSIONS: OnceLock<Vec<Dimension>> = OnceLock::new();
+    static DIMENSIONS: PerVersion<Vec<Dimension>> = PerVersion::new();
     DIMENSIONS.get_or_init(|| {
         plank_data::registry::registry_data("minecraft:dimension_type")
             .unwrap_or_default()
@@ -529,7 +529,7 @@ fn resolve_timelines(json: Option<&Json>) -> Vec<&'static Timeline> {
 
 /// Each biome's attribute-map entries for the attributes M9b reads, by biome network id.
 fn biome_maps() -> &'static [MapEntries] {
-    static MAPS: OnceLock<Vec<MapEntries>> = OnceLock::new();
+    static MAPS: PerVersion<Vec<MapEntries>> = PerVersion::new();
     MAPS.get_or_init(|| {
         let data =
             plank_data::registry::registry_data("minecraft:worldgen/biome").unwrap_or_default();

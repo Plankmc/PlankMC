@@ -11,6 +11,7 @@
 //! Chest minecarts are entities: after the rail shape and the loot seed are drawn, the
 //! minecart ([`chest_minecart_nbt`]) is stored in the chunk being decorated.
 
+use plank_data::game_data::PerVersion;
 use std::sync::{Arc, OnceLock};
 
 use plank_data::physics::{self, SupportType};
@@ -118,7 +119,7 @@ struct Known {
 }
 
 fn known() -> &'static Known {
-    static KNOWN: OnceLock<Known> = OnceLock::new();
+    static KNOWN: PerVersion<Known> = PerVersion::new();
     KNOWN.get_or_init(|| {
         let state = |name: &str| plank_data::blocks::default_state(name).unwrap_or(0);
         let block = |name: &str| block_named(name).unwrap_or(u32::MAX);

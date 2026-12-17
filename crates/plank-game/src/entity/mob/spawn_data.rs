@@ -3,8 +3,8 @@
 //! The generated registry JSON remains the single source of truth. This module decodes it once
 //! into the small runtime records natural and chunk-generation spawning consume.
 
+use plank_data::game_data::PerVersion;
 use std::collections::HashMap;
-use std::sync::OnceLock;
 
 use plank_data::entities::MobCategory;
 use plank_types::BlockPos;
@@ -120,7 +120,7 @@ fn entries(value: Option<&Value>) -> Vec<SpawnEntry> {
 }
 
 fn biomes() -> &'static [BiomeSpawnData] {
-    static BIOMES: OnceLock<Vec<BiomeSpawnData>> = OnceLock::new();
+    static BIOMES: PerVersion<Vec<BiomeSpawnData>> = PerVersion::new();
     BIOMES.get_or_init(|| {
         let data =
             plank_data::registry::registry_data("minecraft:worldgen/biome").unwrap_or_default();
@@ -215,7 +215,8 @@ pub fn creature_spawn_probability(biome: u32) -> f64 {
 }
 
 fn structure_overrides() -> &'static HashMap<String, [Option<StructureOverride>; 8]> {
-    static OVERRIDES: OnceLock<HashMap<String, [Option<StructureOverride>; 8]>> = OnceLock::new();
+    static OVERRIDES: PerVersion<HashMap<String, [Option<StructureOverride>; 8]>> =
+        PerVersion::new();
     OVERRIDES.get_or_init(|| {
         let mut result = HashMap::new();
         for (id, source) in plank_data::worldgen::current_tables().structures {

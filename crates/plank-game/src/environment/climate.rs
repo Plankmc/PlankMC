@@ -11,7 +11,7 @@
 //! It is warm enough to rain from 0.15. The per-biome cache of 1024 temperatures vanilla keeps
 //! changes no result and is omitted. Pinned bit for bit by the climate probe (D36).
 
-use std::sync::OnceLock;
+use plank_data::game_data::PerVersion;
 
 use plank_types::BlockPos;
 use serde_json::Value as Json;
@@ -67,7 +67,7 @@ pub fn biome_id(name: &str) -> Option<u32> {
 
 /// Every biome's climate, by network id.
 fn climates() -> &'static [Climate] {
-    static CLIMATES: OnceLock<Vec<Climate>> = OnceLock::new();
+    static CLIMATES: PerVersion<Vec<Climate>> = PerVersion::new();
     CLIMATES.get_or_init(|| {
         let data = plank_data::registry::registry_data(BIOME_REGISTRY).unwrap_or_default();
         let Some(registry) = plank_data::registry::synced_registry(BIOME_REGISTRY) else {
