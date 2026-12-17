@@ -74,6 +74,7 @@ fn a_26_4_explosion_sends_add_entity_motion() {
         center: at,
         radius: 1.5,
         knockback: vec![(me, Vec3::new(0.5, 0.25, 0.0))],
+        motions: vec![(me, me, Vec3::new(0.5, 0.25, 0.0))],
         interacts_with_blocks: true,
         ..ExplosionOutcome::default()
     };
