@@ -24,8 +24,13 @@ pub fn same_block(a: u16, b: u16) -> bool {
 }
 
 /// Position of property `name` in `block` and the stride of its value index in state ids.
+/// A property the running version does not have is no property here (26.3 lacks 26.4's).
 fn locate(block: &Block, name: &str) -> Option<(usize, usize)> {
-    let position = block.properties.iter().position(|p| p.name == name)?;
+    let property = plank_data::blocks::property_in_version(block, name)?;
+    let position = block
+        .properties
+        .iter()
+        .position(|p| p.name == property.name)?;
     let stride = block.properties[position + 1..]
         .iter()
         .map(|p| p.values.len())

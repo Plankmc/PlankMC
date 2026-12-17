@@ -271,6 +271,9 @@ impl BlockStateProvider {
                     .collect::<Vec<_>>();
                 let properties = properties
                     .iter()
+                    .filter(|(name, _)| {
+                        plank_data::blocks::property_in_version(block, name).is_some()
+                    })
                     .map(|(name, value)| (name.as_str(), value.as_str()))
                     .collect::<Vec<_>>();
                 block.state_with(&properties)
@@ -763,10 +766,11 @@ pub(crate) fn block_state(value: &Value) -> Option<u16> {
             object.get("properties").and_then(Value::as_object),
         )
     };
-    let block = plank_data::blocks::block(id)?;
+    let block = plank_data::blocks::block_in_version(id)?;
     let properties = properties
         .into_iter()
         .flat_map(|properties| properties.iter())
+        .filter(|(name, _)| plank_data::blocks::property_in_version(block, name.as_str()).is_some())
         .map(|(name, value)| Some((name.as_str(), value.as_str()?)))
         .collect::<Option<Vec<_>>>()?;
     block.state_with(&properties)
@@ -1105,5 +1109,35 @@ impl BlockStateProvider {
                 }
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use serde_json::json;
+
+    use super::block_state;
+
+    /// A property 26.4 added is applied in 26.4 and ignored by a 26.3 session.
+    #[test]
+    fn block_state_properties_follow_the_running_version() {
+        let value = json!({
+            "id": "minecraft:jukebox",
+            "properties": {"has_record": "true", "playlist_mode": "true"},
+        });
+        plank_data::game_data::with_version(plank_data::GameVersion::V26_4, || {
+            let state = block_state(&value).unwrap();
+            assert_eq!(
+                plank_data::blocks::property_of(state, "playlist_mode"),
+                Some("true")
+            );
+        });
+        plank_data::game_data::with_version(plank_data::GameVersion::V26_3, || {
+            let state = block_state(&value).unwrap();
+            assert_eq!(
+                plank_data::blocks::property_of(state, "playlist_mode"),
+                Some("false")
+            );
+        });
     }
 }

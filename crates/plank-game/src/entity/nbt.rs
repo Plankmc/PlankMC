@@ -29,7 +29,7 @@
 //! [`super::projectile::nbt`] and `minecraft:area_effect_cloud` through [`super::cloud`]; their
 //! codecs read the common keys with `decode_common`.
 
-use plank_data::blocks::{block, block_of_state, default_state};
+use plank_data::blocks::{block_of_state, default_state};
 use plank_items::ItemStack;
 use plank_nbt::{Compound, Tag};
 use plank_types::{BlockPos, Vec3};
@@ -633,7 +633,7 @@ pub fn state_tag(state: u16) -> Tag {
         return Tag::String(block.name.to_owned());
     }
     let mut properties = Compound::new();
-    for (name, value) in block.property_values(state).unwrap_or_default() {
+    for (name, value) in plank_data::blocks::property_values_in_version(state) {
         properties.insert(name, value);
     }
     Tag::Compound(
@@ -652,16 +652,19 @@ pub fn read_state_tag(tag: &Tag) -> Option<u16> {
         Tag::Compound(compound) => {
             let name = compound.string("id")?;
             let block = if name.contains(':') {
-                block(name)?
+                plank_data::blocks::block_in_version(name)?
             } else {
-                block(&format!("minecraft:{name}"))?
+                plank_data::blocks::block_in_version(&format!("minecraft:{name}"))?
             };
             let Some(properties) = compound.compound("properties") else {
                 return Some(block.default_state);
             };
-            let pairs = properties
-                .iter()
-                .filter_map(|(key, value)| Some((key, value.as_str()?)));
+            // A property the running version does not have is ignored, as the lenient
+            // codec does with an unknown one.
+            let pairs = properties.iter().filter_map(|(key, value)| {
+                let value = value.as_str()?;
+                plank_data::blocks::property_in_version(block, key).map(|_| (key, value))
+            });
             Some(block.state_with_lenient(pairs).state)
         }
         _ => None,
@@ -675,10 +678,8 @@ pub fn state_string(state: u16) -> String {
     let Some(block) = block_of_state(state) else {
         return "minecraft:air".to_owned();
     };
-    let defaults = block
-        .property_values(block.default_state)
-        .unwrap_or_default();
-    let values = block.property_values(state).unwrap_or_default();
+    let defaults = plank_data::blocks::property_values_in_version(block.default_state);
+    let values = plank_data::blocks::property_values_in_version(state);
     let changed: Vec<String> = values
         .iter()
         .zip(&defaults)
@@ -701,15 +702,16 @@ pub fn parse_state(text: &str) -> Option<u16> {
     };
     let name = name.trim();
     let block = if name.contains(':') {
-        block(name)?
+        plank_data::blocks::block_in_version(name)?
     } else {
-        block(&format!("minecraft:{name}"))?
+        plank_data::blocks::block_in_version(&format!("minecraft:{name}"))?
     };
     let pairs = properties
         .split(',')
         .filter(|p| !p.trim().is_empty())
         .filter_map(|p| p.split_once('='))
-        .map(|(k, v)| (k.trim(), v.trim()));
+        .map(|(k, v)| (k.trim(), v.trim()))
+        .filter(|(k, _)| plank_data::blocks::property_in_version(block, k).is_some());
     Some(block.state_with_lenient(pairs).state)
 }
 
@@ -761,5 +763,39 @@ fn read_uuid(stored: &Compound, key: &str) -> Option<u128> {
             (acc << 32) | u128::from(part.cast_unsigned())
         })),
         _ => None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A state's name follows the running version: 26.4's extra jukebox property is read
+    /// leniently (ignored) and never written by a 26.3 session.
+    #[test]
+    fn state_names_follow_the_running_version() {
+        let text = "minecraft:jukebox[has_record=true,playlist_mode=true]";
+        plank_data::game_data::with_version(plank_data::GameVersion::V26_4, || {
+            let state = parse_state(text).unwrap();
+            assert_eq!(
+                crate::blocks::families::state::get(state, "playlist_mode"),
+                Some("true")
+            );
+            assert!(state_string(state).contains("playlist_mode=true"));
+        });
+        plank_data::game_data::with_version(plank_data::GameVersion::V26_3, || {
+            let state = parse_state(text).unwrap();
+            assert_eq!(
+                crate::blocks::families::state::get(state, "has_record"),
+                Some("true")
+            );
+            assert_eq!(
+                crate::blocks::families::state::get(state, "playlist_mode"),
+                None
+            );
+            assert!(!state_string(state).contains("playlist_mode"));
+            // A block 26.4 added is unknown.
+            assert_eq!(parse_state("minecraft:brittle_ice"), None);
+        });
     }
 }

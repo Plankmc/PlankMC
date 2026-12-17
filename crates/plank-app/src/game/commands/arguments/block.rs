@@ -153,10 +153,7 @@ fn with_property(state: u16, name: &str, value: &str) -> u16 {
     let Some(slot) = values.iter_mut().find(|(n, _)| *n == name) else {
         return state;
     };
-    slot.1 = match block
-        .properties
-        .iter()
-        .find(|p| p.name == name)
+    slot.1 = match plank_data::blocks::property_in_version(block, name)
         .and_then(|p| p.values.iter().find(|v| **v == value))
     {
         Some(value) => value,
@@ -401,7 +398,8 @@ impl<'r> Parser<'r> {
     fn read_block(&mut self) -> Result<(), CommandSyntaxError> {
         let start = self.reader.cursor();
         self.id = read_id(self.reader)?;
-        let Some(block) = plank_data::blocks::block(&self.id) else {
+        // The running version's registry: a 26.3 session does not know 26.4's blocks.
+        let Some(block) = plank_data::blocks::block_in_version(&self.id) else {
             self.reader.set_cursor(start);
             return Err(command_error(
                 "argument.block.id.invalid",
@@ -445,7 +443,15 @@ impl<'r> Parser<'r> {
             self.reader.skip_whitespace();
             let key_start = self.reader.cursor();
             let key = self.reader.read_string()?;
-            let Some(index) = block.properties.iter().position(|p| p.name == key) else {
+            // A property 26.4 added is unknown to a 26.3 session.
+            let Some(index) =
+                plank_data::blocks::property_in_version(block, &key).and_then(|property| {
+                    block
+                        .properties
+                        .iter()
+                        .position(|p| p.name == property.name)
+                })
+            else {
                 self.reader.set_cursor(key_start);
                 return Err(command_error(
                     "argument.block.property.unknown",
@@ -593,6 +599,7 @@ impl<'r> Parser<'r> {
     }
 
     /// Fills `builder` with the suggestions of where the parser stopped.
+    #[allow(clippy::too_many_lines)] // one vanilla method, kept in its order
     fn suggest(&self, builder: &mut SuggestionsBuilder) {
         let empty = builder.remaining().is_empty();
         match &self.suggestions {
@@ -605,7 +612,11 @@ impl<'r> Parser<'r> {
             Suggest::Tag => suggest_tags(builder),
             Suggest::OpenPropertiesOrNbt => {
                 if empty {
-                    if self.block.is_some_and(|b| !b.properties.is_empty()) {
+                    if self.block.is_some_and(|b| {
+                        b.properties
+                            .iter()
+                            .any(|p| plank_data::blocks::property_in_version(b, p.name).is_some())
+                    }) {
                         builder.suggest("[");
                     }
                     if self.has_block_entity() {
@@ -615,7 +626,11 @@ impl<'r> Parser<'r> {
             }
             Suggest::OpenVaguePropertiesOrNbt => {
                 if empty && self.tag.is_some() {
-                    if self.tag_blocks().any(|b| !b.properties.is_empty()) {
+                    if self.tag_blocks().any(|b| {
+                        b.properties
+                            .iter()
+                            .any(|p| plank_data::blocks::property_in_version(b, p.name).is_some())
+                    }) {
                         builder.suggest("[");
                     }
                     if self.has_block_entity() {
@@ -648,21 +663,26 @@ impl<'r> Parser<'r> {
                 }
             }
             Suggest::PropertyValues(index) => {
-                if let Some(property) = self.block.and_then(|b| b.properties.get(*index)) {
+                if let Some(block) = self.block
+                    && let Some(property) = block.properties.get(*index)
+                    && plank_data::blocks::property_in_version(block, property.name).is_some()
+                {
                     suggest_values(builder, property);
                 }
             }
             Suggest::VaguePropertyValues(key) => {
                 let mut more = false;
                 for block in self.tag_blocks() {
-                    if let Some(property) = block.properties.iter().find(|p| p.name == key) {
+                    if let Some(property) = block.properties.iter().find(|p| p.name == key)
+                        && plank_data::blocks::property_in_version(block, property.name).is_some()
+                    {
                         suggest_values(builder, property);
                     }
                     if !more {
-                        more = block
-                            .properties
-                            .iter()
-                            .any(|p| !self.vague.iter().any(|(k, _)| k == p.name));
+                        more = block.properties.iter().any(|p| {
+                            !self.vague.iter().any(|(k, _)| k == p.name)
+                                && plank_data::blocks::property_in_version(block, p.name).is_some()
+                        });
                     }
                 }
                 if more {
@@ -673,7 +693,14 @@ impl<'r> Parser<'r> {
             Suggest::NextPropertyOrEnd => {
                 if empty {
                     builder.suggest("]");
-                    let count = self.block.map_or(0, |b| b.properties.len());
+                    let count = self.block.map_or(0, |b| {
+                        b.properties
+                            .iter()
+                            .filter(|p| {
+                                plank_data::blocks::property_in_version(b, p.name).is_some()
+                            })
+                            .count()
+                    });
                     if self.properties.len() < count {
                         builder.suggest(",");
                     }
@@ -688,7 +715,10 @@ impl<'r> Parser<'r> {
             return;
         };
         for (index, property) in block.properties.iter().enumerate() {
-            if !self.properties.contains(&index) && property.name.starts_with(&prefix) {
+            if !self.properties.contains(&index)
+                && plank_data::blocks::property_in_version(block, property.name).is_some()
+                && property.name.starts_with(&prefix)
+            {
                 builder.suggest(format!("{}=", property.name));
             }
         }
@@ -699,6 +729,7 @@ impl<'r> Parser<'r> {
         for block in self.tag_blocks() {
             for property in block.properties {
                 if !self.vague.iter().any(|(k, _)| k == property.name)
+                    && plank_data::blocks::property_in_version(block, property.name).is_some()
                     && property.name.starts_with(&prefix)
                 {
                     builder.suggest(format!("{}=", property.name));
@@ -747,7 +778,13 @@ fn is_identifier_unit(unit: u16) -> bool {
 }
 
 fn suggest_blocks(builder: &mut SuggestionsBuilder) {
-    suggest_resources(plank_data::blocks::BLOCKS.iter().map(|b| b.name), builder);
+    suggest_resources(
+        plank_data::blocks::BLOCKS
+            .iter()
+            .map(|b| b.name)
+            .filter(|name| plank_data::blocks::block_in_version(name).is_some()),
+        builder,
+    );
 }
 
 /// The names of the tags of `registry`.
@@ -1116,6 +1153,36 @@ mod tests {
         assert!(!nbt_contains(&parse("{a:[]}"), &parse("{a:[1]}")));
         assert!(nbt_contains(&parse("{a:[]}"), &parse("{a:[]}")));
         assert!(!nbt_contains(&parse("{a:1b}"), &parse("{a:1}")));
+    }
+
+    /// A property 26.4 added to a block 26.3 has is unknown to a 26.3 session, and a block
+    /// 26.4 added is not in its registry; 26.4 reads both.
+    #[test]
+    fn properties_of_the_other_version_are_unknown() {
+        plank_data::game_data::with_version(plank_data::GameVersion::V26_4, || {
+            let jukebox = input("jukebox[playlist_mode=false]");
+            assert_eq!(
+                plank_data::blocks::property_of(jukebox.state, "playlist_mode"),
+                Some("false")
+            );
+            assert!(input("brittle_ice").state > 0);
+        });
+        plank_data::game_data::with_version(plank_data::GameVersion::V26_3, || {
+            let (key, args, _) = failure(&BlockStateArgument, "jukebox[playlist_mode=false]");
+            assert_eq!(key, "argument.block.property.unknown");
+            assert_eq!(args, ["minecraft:jukebox", "playlist_mode"]);
+            let (key, args, _) = failure(&BlockStateArgument, "brittle_ice");
+            assert_eq!(key, "argument.block.id.invalid");
+            assert_eq!(args, ["minecraft:brittle_ice"]);
+            let suggestions = texts(
+                &BlockStateArgument::suggest(&SuggestionsBuilder::new("jukebox[", 0)),
+                "jukebox[",
+            );
+            assert!(
+                !suggestions.iter().any(|s| s.contains("playlist_mode")),
+                "{suggestions:?}"
+            );
+        });
     }
 
     #[test]

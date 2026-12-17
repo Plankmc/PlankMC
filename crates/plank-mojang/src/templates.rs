@@ -485,7 +485,14 @@ fn palette(entries: &[Tag]) -> Result<Vec<Value>> {
                         let Tag::String(value) = value else {
                             bail!("block properties must be strings");
                         };
-                        map.insert(name.to_owned(), Value::String(value.clone()));
+                        // The running version's state: a property 26.4 added is unknown to
+                        // a 26.3 session (and a block it lacks knows none of them).
+                        let known = plank_data::blocks::block_in_version(id).is_some_and(|block| {
+                            plank_data::blocks::property_in_version(block, name).is_some()
+                        });
+                        if known {
+                            map.insert(name.to_owned(), Value::String(value.clone()));
+                        }
                     }
                     json!({"id": id, "properties": map})
                 }
@@ -586,6 +593,46 @@ mod tests {
         assert_eq!(dense["palettes"], json!([["minecraft:stone"]]));
         // x varies fastest: the block at x = 1 is the second cell.
         assert_eq!(dense["grid"], json!(" !"));
+    }
+
+    /// A palette property 26.4 added is dropped for a 26.3 session (its block state does
+    /// not have it there).
+    #[test]
+    fn palette_properties_follow_the_running_version() {
+        let root = template(
+            [1, 1, 1],
+            vec![Tag::Compound(
+                Compound::new()
+                    .with("Name", Tag::String("minecraft:jukebox".into()))
+                    .with(
+                        "Properties",
+                        Tag::Compound(
+                            Compound::new()
+                                .with("has_record", Tag::String("true".into()))
+                                .with("playlist_mode", Tag::String("false".into())),
+                        ),
+                    ),
+            )],
+            vec![block([0, 0, 0], 0)],
+        );
+        plank_data::game_data::with_version(plank_data::GameVersion::V26_4, || {
+            let dense = dense_template(&root).unwrap();
+            assert_eq!(
+                dense["palettes"],
+                json!([[{"id": "minecraft:jukebox", "properties": {
+                    "has_record": "true", "playlist_mode": "false"
+                }}]])
+            );
+        });
+        plank_data::game_data::with_version(plank_data::GameVersion::V26_3, || {
+            let dense = dense_template(&root).unwrap();
+            assert_eq!(
+                dense["palettes"],
+                json!([[{"id": "minecraft:jukebox", "properties": {
+                    "has_record": "true"
+                }}]])
+            );
+        });
     }
 
     #[test]

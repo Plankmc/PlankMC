@@ -446,7 +446,7 @@ fn block_tag(id: u32) -> Option<Tag> {
         return Some(Tag::String(block.name.to_owned()));
     }
     let mut properties = Compound::new();
-    for (name, value) in block.property_values(state)? {
+    for (name, value) in plank_data::blocks::property_values_in_version(state) {
         properties.insert(name, value);
     }
     Some(Tag::Compound(
@@ -534,6 +534,43 @@ mod tests {
         assert_eq!(block_entry(&Tag::Compound(entry)), Ok(chest));
         assert_eq!(block_tag(u32::from(u16::MAX)), None);
         assert_eq!(block_tag(1 << 20), None);
+    }
+
+    /// A palette property 26.4 added reads leniently (ignored) in a 26.3 session and is
+    /// never written there.
+    #[test]
+    fn palette_properties_follow_the_running_version() {
+        let entry = Tag::Compound(
+            Compound::new().with("id", "minecraft:jukebox").with(
+                "properties",
+                Tag::Compound(
+                    Compound::new()
+                        .with("has_record", Tag::String("true".into()))
+                        .with("playlist_mode", Tag::String("true".into())),
+                ),
+            ),
+        );
+        plank_data::game_data::with_version(plank_data::GameVersion::V26_4, || {
+            let state = block_entry(&entry).unwrap();
+            assert_eq!(
+                plank_data::blocks::property_of(state, "playlist_mode"),
+                Some("true")
+            );
+        });
+        plank_data::game_data::with_version(plank_data::GameVersion::V26_3, || {
+            let state = block_entry(&entry).unwrap();
+            // Ignored: the canonical default stays.
+            assert_eq!(
+                plank_data::blocks::property_of(state, "playlist_mode"),
+                Some("false")
+            );
+            let Tag::Compound(written) = block_tag(u32::from(state)).unwrap() else {
+                panic!("a compound entry");
+            };
+            let properties = written.compound("properties").unwrap();
+            assert!(properties.get("playlist_mode").is_none());
+            assert_eq!(properties.string("has_record"), Some("true"));
+        });
     }
 
     #[test]
