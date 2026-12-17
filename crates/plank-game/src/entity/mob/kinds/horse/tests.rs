@@ -514,6 +514,82 @@ fn m11d_ha_jump_bar_hooks_charge_and_launch() {
     assert!(horse_of(cx.world, id).is_standing());
 }
 
+/// `playJumpSound` per kind (all at volume 0.4 and pitch 1.0): the horse's own for the
+/// horse and the zombie horse, the donkey's and the mule's own, and the skeleton
+/// horse's water sound only in water (its land sound is the horse's).
+#[test]
+fn m11d_ha_ridden_jump_sound_follows_the_kind() {
+    use crate::entity::events::EntityEvent;
+    let cases = [
+        ("minecraft:horse", false, "minecraft:entity.horse.jump"),
+        ("minecraft:donkey", false, "minecraft:entity.donkey.jump"),
+        ("minecraft:mule", false, "minecraft:entity.mule.jump"),
+        (
+            "minecraft:skeleton_horse",
+            false,
+            "minecraft:entity.horse.jump",
+        ),
+        (
+            "minecraft:skeleton_horse",
+            true,
+            "minecraft:entity.skeleton_horse.jump_water",
+        ),
+        (
+            "minecraft:zombie_horse",
+            false,
+            "minecraft:entity.horse.jump",
+        ),
+        (
+            "minecraft:zombie_horse",
+            true,
+            "minecraft:entity.horse.jump",
+        ),
+    ];
+    for (kind, in_water, expected) in cases {
+        let mut world = MemoryWorld::new();
+        let id = world.add_mob(kind, AT);
+        world
+            .context()
+            .entities
+            .get_mut(id)
+            .unwrap()
+            .base
+            .physics
+            .in_water = in_water;
+        let mut players = world.memory_players().clone();
+        let mut cx = MobCtx {
+            world: &mut world,
+            players: &mut players,
+            id,
+        };
+        crate::entity::mob::kinds::handle_start_jump(&mut cx, 1.0);
+        let played: Vec<(u32, f32, f32)> = cx
+            .world
+            .context_ref()
+            .events
+            .entities
+            .events()
+            .iter()
+            .filter_map(|event| match event {
+                EntityEvent::Sound {
+                    sound,
+                    volume,
+                    pitch,
+                    ..
+                } => Some((*sound, *volume, *pitch)),
+                _ => None,
+            })
+            .collect();
+        let expected_id = crate::entity::mob::sounds::sound_id(expected)
+            .unwrap_or_else(|| panic!("{expected} is a registered sound event"));
+        assert_eq!(
+            played,
+            [(expected_id, 0.4, 1.0)],
+            "{kind} in_water={in_water}"
+        );
+    }
+}
+
 /// The oracle's canonical form for the lists whose order is a JVM hash order: the entries of
 /// every `attributes:[...]` and `modifiers:[...]` list sorted (`d-digests.py`'s
 /// `sort_list_field`).

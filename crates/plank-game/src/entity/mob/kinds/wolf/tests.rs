@@ -351,6 +351,42 @@ fn m11d_wf_a_tamed_wolf_heals_from_meat() {
     assert!(mob_of(&world, id).living.health > 4.0);
 }
 
+/// Feeding a tame wolf (`TamableAnimal.feed`) heals it and plays nothing:
+/// `Animal.playEatingSound` is empty, `Wolf` does not override it, and neither the
+/// consumed item nor its use plays a sound there. No voice-pitch draws either.
+#[test]
+fn feeding_a_tamed_wolf_plays_no_eating_sound() {
+    let (mut world, id) = world_with(item("minecraft:beef"));
+    edit_wolf(&mut world, id, |wolf| {
+        wolf.tame
+            .set_owner(Some(u128::from(PLAYER.cast_unsigned())));
+        wolf.tame.tame = true;
+    });
+    if let EntityKind::Mob(mob) = &mut world.context().entities.get_mut(id).unwrap().kind {
+        mob.living.health = 4.0;
+    }
+    world.context().entity_random.set_seed(42);
+    let result = interact(&mut world, id, Hand::Main);
+    assert_eq!(result, InteractionResult::Success(SwingSource::Client));
+    assert!(
+        mob_of(&world, id).living.health > 4.0,
+        "the feeding still heals"
+    );
+    let events = world.context_ref().events.entities.events().to_vec();
+    assert!(
+        !events
+            .iter()
+            .any(|e| matches!(e, crate::entity::events::EntityEvent::Sound { .. })),
+        "no sound when a tame wolf is fed: {events:?}"
+    );
+    let mut reference = JavaRandom::new(42);
+    assert_eq!(
+        world.context().entity_random.next_int_unbounded(),
+        reference.next_int_unbounded(),
+        "feeding draws no voice pitch"
+    );
+}
+
 #[test]
 fn m11d_wf_can_attack_excludes_the_owner() {
     let (mut world, id) = world_with(ItemId::AIR);
