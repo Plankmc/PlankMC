@@ -871,6 +871,7 @@ fn player_snapshot(
                     warden_tracker: player.warden_tracker(),
                     bad_omen: effects.get(&bad_omen).map(|instance| instance.amplifier),
                     trial_omen: effects.get(&trial_omen).map(|instance| instance.duration),
+                    spawn_protection: protections.get(&connection).copied(),
                 }
             }),
     );
