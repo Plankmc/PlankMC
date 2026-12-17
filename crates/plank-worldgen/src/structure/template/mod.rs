@@ -662,18 +662,27 @@ fn is_liquid_container(state: u16) -> bool {
 
 /// `SimpleWaterloggedBlock.placeLiquid`: a dry block in a water source becomes waterlogged and
 /// schedules its water tick. 26.4 has one water fluid, so the state (a full, non-falling
-/// amount), not the id, tells a source from flowing water.
+/// amount), not the id, tells a source from flowing water. A double slab never takes water
+/// (`SlabBlock.placeLiquid` refuses it), and a lit candle or campfire is put out.
 fn place_liquid(
     level: &mut FeatureLevel<'_>,
     pos: BlockPos,
     state: u16,
     fluid: plank_game::fluids::state::FluidState,
 ) {
+    let double_slab = property(state, "type") == Some("double")
+        && plank_data::blocks::block_of_state(state)
+            .is_some_and(|block| block.name.ends_with("_slab"));
     if property(state, "waterlogged") == Some("false")
+        && !double_slab
         && fluid.is_source()
         && fluid.is_same(plank_game::fluids::WATER)
     {
-        level.set_block(pos, with_property(state, "waterlogged", "true"), 3);
+        let mut state = with_property(state, "waterlogged", "true");
+        if property(state, "lit") == Some("true") {
+            state = with_property(state, "lit", "false");
+        }
+        level.set_block(pos, state, 3);
         level.schedule_fluid_tick(pos, plank_game::fluids::WATER, WATER_DELAY);
     }
 }
@@ -1068,6 +1077,62 @@ mod tests {
                 property(level.block(position), "waterlogged"),
                 Some(expected)
             );
+        }
+    }
+
+    #[test]
+    fn a_double_slab_takes_no_water_and_a_lit_candle_goes_out() {
+        plank_mojang::testing::install_templates().expect("official server jar");
+        let water = state("minecraft:water");
+        for version in [
+            plank_data::GameVersion::V26_3,
+            plank_data::GameVersion::V26_4,
+        ] {
+            plank_data::game_data::with_version(version, || {
+                for (block, expected) in [
+                    (
+                        r#"{"id":"minecraft:oak_slab","properties":{"type":"double","waterlogged":"false"}}"#,
+                        ("false", None),
+                    ),
+                    (
+                        r#"{"id":"minecraft:candle","properties":{"candles":"1","lit":"true","waterlogged":"false"}}"#,
+                        ("true", Some("false")),
+                    ),
+                ] {
+                    let template = decode(&format!(
+                        r#"{{"size":[1,1,1],"palettes":[[{block}]],"grid":"!"}}"#
+                    ));
+                    let mut map = chunks();
+                    let fallback = |_: i32, _: i32, _: i32| 0;
+                    let mut level =
+                        FeatureLevel::new(&mut map, ChunkPos::new(0, 0), 1, 63, &fallback);
+                    let position = BlockPos::new(2, 60, 2);
+                    level.set_block(position, water, 2);
+                    let settings = PlaceSettings {
+                        known_shape: true,
+                        ..PlaceSettings::default()
+                    };
+                    let mut random = Random::legacy(1);
+                    place_in_world(
+                        &mut level,
+                        &template,
+                        position,
+                        position,
+                        &settings,
+                        &mut random,
+                        2,
+                    );
+                    let placed = level.block(position);
+                    assert_eq!(
+                        property(placed, "waterlogged"),
+                        Some(expected.0),
+                        "{version}: {block}"
+                    );
+                    if let Some(lit) = expected.1 {
+                        assert_eq!(property(placed, "lit"), Some(lit), "{version}: {block}");
+                    }
+                }
+            });
         }
     }
 
