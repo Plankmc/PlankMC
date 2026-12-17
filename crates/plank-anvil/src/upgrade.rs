@@ -318,13 +318,19 @@ fn dimensions(world: &Path) -> Vec<PathBuf> {
         return out;
     };
     for namespace in namespaces.flatten().filter(|e| e.path().is_dir()) {
-        let Ok(entries) = fs::read_dir(namespace.path()) else {
-            continue;
-        };
-        for entry in entries.flatten().filter(|e| e.path().is_dir()) {
-            out.push(entry.path());
+        // A dimension id may hold slashes (`my:deep/cave`), so its folders nest.
+        let mut stack = vec![namespace.path()];
+        while let Some(dir) = stack.pop() {
+            let Ok(entries) = fs::read_dir(&dir) else {
+                continue;
+            };
+            for entry in entries.flatten().filter(|e| e.path().is_dir()) {
+                stack.push(entry.path());
+                out.push(entry.path());
+            }
         }
     }
+    out.sort();
     out
 }
 
@@ -340,7 +346,8 @@ fn dimension_name(world: &Path, dir: &Path) -> String {
         .map(|c| c.as_os_str().to_string_lossy().into_owned())
         .collect();
     if parts.len() >= 2 {
-        format!("{}:{}", parts[0], parts[1])
+        // The whole path after the namespace is the dimension's path (`deep/cave`).
+        format!("{}:{}", parts[0], parts[1..].join("/"))
     } else {
         "minecraft:overworld".to_owned()
     }
