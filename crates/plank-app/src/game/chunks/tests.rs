@@ -2368,3 +2368,60 @@ fn retrogen_state_is_released_when_chunks_unload() {
     assert!(h.chunks.retrogen_waiting_for.is_empty());
     assert!(h.chunks.retrogen_checks.is_empty());
 }
+
+/// The cost of retrogen bookkeeping per load does not depend on how many chunks are loaded:
+/// nothing at all while the five collections are empty, and only the 3 x 3 around the
+/// position that changes otherwise.
+#[test]
+fn retrogen_pruning_work_does_not_grow_with_loaded_chunks() {
+    let load_steps = |version, extra: usize| -> u64 {
+        plank_data::game_data::install(version);
+        let mut h = Harness::new(0, unthrottled());
+        let active = ChunkPos::new(0, 0);
+        if version == plank_data::GameVersion::V26_4 {
+            let mut holder = ChunkHolder::queued(0);
+            holder.state = HolderState::Ready {
+                chunk: Box::new(Chunk::empty(active, overworld(), 0)),
+                persistence: Persistence::Persistent,
+                intent: SaveIntent::Update,
+            };
+            h.chunks.holders.insert(active, holder);
+            h.chunks.retrogen_noise.insert(
+                active,
+                RetrogenNoise {
+                    noise: std::sync::Arc::new(vec![vec![0; 64]; 24]),
+                    stepped: true,
+                },
+            );
+        }
+        for i in 0..extra {
+            let pos = ChunkPos::new(1000 + i32::try_from(i).unwrap(), 1000);
+            h.chunks.holders.insert(pos, ChunkHolder::queued(0));
+        }
+        // A normal chunk completes its load far from the active retrogen chunk.
+        let changed = ChunkPos::new(-100, -100);
+        let mut holder = ChunkHolder::queued(0);
+        holder.state = HolderState::Loading { doomed: false };
+        h.chunks.holders.insert(changed, holder);
+        h.chunks.retrogen_prune_steps = 0;
+        h.chunks.on_loaded(
+            changed,
+            ChunkLoadResult::Loaded(Box::new(Chunk::empty(changed, overworld(), 0))),
+            1,
+        );
+        if version == plank_data::GameVersion::V26_4 {
+            assert!(h.chunks.retrogen_noise.contains_key(&active));
+        }
+        h.chunks.retrogen_prune_steps
+    };
+    // 26.3 has no retrogen bookkeeping: no work at all.
+    assert_eq!(load_steps(plank_data::GameVersion::V26_3, 10_000), 0);
+    // With 100 and with 10 000 loaded chunks the per-load work is the same.
+    let small = load_steps(plank_data::GameVersion::V26_4, 100);
+    let large = load_steps(plank_data::GameVersion::V26_4, 10_000);
+    assert!(small > 0, "the retrogen neighbourhood is checked");
+    assert_eq!(
+        small, large,
+        "the work per load does not grow with loaded chunks"
+    );
+}

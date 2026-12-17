@@ -242,6 +242,10 @@ pub(crate) struct ChunkManager {
     retrogen_waiting_for: FxHashMap<ChunkPos, ChunkPos>,
     /// Chunks that became ready and may drop their kept noise now that a neighbour resolved.
     retrogen_checks: VecDeque<ChunkPos>,
+    /// Work steps taken by [`ChunkManager::prune_retrogen`] (tests: independent of the
+    /// number of loaded chunks when the bookkeeping stays local).
+    #[cfg(test)]
+    retrogen_prune_steps: u64,
 }
 
 impl ChunkManager {
@@ -287,6 +291,8 @@ impl ChunkManager {
             retrogen_waiting: FxHashMap::default(),
             retrogen_waiting_for: FxHashMap::default(),
             retrogen_checks: VecDeque::new(),
+            #[cfg(test)]
+            retrogen_prune_steps: 0,
         }
     }
 
@@ -501,7 +507,7 @@ impl ChunkManager {
             self.retrogen_resolved.remove(&pos);
             // A retrogen chunk waiting for this position asks again from the file.
             self.wake_retrogen(pos);
-            self.prune_retrogen();
+            self.prune_retrogen(pos);
             return;
         }
         // M12 Q2: a probe nobody else wants is read and dropped; nothing is generated.
@@ -547,7 +553,7 @@ impl ChunkManager {
             self.poi.release_stored(key, poi);
             self.holders.remove(&pos);
             self.wake_retrogen(pos);
-            self.prune_retrogen();
+            self.prune_retrogen(pos);
             return;
         }
         self.poi.on_poi_loaded(key, poi);
@@ -669,7 +675,7 @@ impl ChunkManager {
         // N1: this position is resolved (or its noise arrived): retrogen chunks waiting for
         // it may run or drop now.
         self.wake_retrogen(pos);
-        self.prune_retrogen();
+        self.prune_retrogen(pos);
     }
 
     /// Moves the loaded records of a chunk that became `Ready` into the item store, where they
@@ -959,7 +965,7 @@ impl ChunkManager {
         }
         self.retrogen_noise.remove(&pos);
         self.retrogen_resolved.insert(pos);
-        self.prune_retrogen();
+        self.prune_retrogen(pos);
     }
 
     /// Whether a position has retrogen work that may still ask its neighbours for an answer.
@@ -985,35 +991,76 @@ impl ChunkManager {
     /// and remembered source answers of positions outside every active chunk's 3 x 3, and
     /// waiting entries of chunks that no longer wait. With no active retrogen chunk (every
     /// 26.3 world and most 26.4 chunks) nothing at all is kept.
-    fn prune_retrogen(&mut self) {
-        let active: Vec<ChunkPos> = self
-            .holders
-            .keys()
-            .copied()
-            .filter(|pos| self.retrogen_active(*pos))
-            .collect();
-        self.retrogen_waiting_for
-            .retain(|waiter, _| active.contains(waiter));
-        let mut needed = rustc_hash::FxHashSet::default();
-        for pos in &active {
-            for dz in -1..=1 {
-                for dx in -1..=1 {
-                    needed.insert(ChunkPos::new(pos.x + dx, pos.z + dz));
+    fn retrogen_bookkeeping_empty(&self) -> bool {
+        self.retrogen_noise.is_empty()
+            && self.retrogen_resolved.is_empty()
+            && self.retrogen_waiting.is_empty()
+            && self.retrogen_waiting_for.is_empty()
+            && self.retrogen_checks.is_empty()
+    }
+
+    /// Whether the bookkeeping entry at `at` may still answer an active chunk: one of the
+    /// 3 x 3 around it is active (the radius of the biomes step's neighbour reads).
+    fn retrogen_needed(&mut self, at: ChunkPos) -> bool {
+        for dz in -1..=1 {
+            for dx in -1..=1 {
+                #[cfg(test)]
+                {
+                    self.retrogen_prune_steps += 1;
+                }
+                if self.retrogen_active(ChunkPos::new(at.x + dx, at.z + dz)) {
+                    return true;
                 }
             }
         }
-        self.retrogen_noise.retain(|pos, _| needed.contains(pos));
-        self.retrogen_resolved.retain(|pos| needed.contains(pos));
-        if self.retrogen_waiting_for.is_empty() {
-            self.retrogen_waiting.clear();
-        } else {
-            let mut waiting: FxHashMap<ChunkPos, Vec<ChunkPos>> = FxHashMap::default();
-            for (waiter, target) in &self.retrogen_waiting_for {
-                waiting.entry(*target).or_default().push(*waiter);
-            }
-            self.retrogen_waiting = waiting;
+        false
+    }
+
+    /// Drops a chunk's wait for a neighbour, from both the waiter map and its target's list.
+    fn forget_waiter(&mut self, waiter: ChunkPos) {
+        let Some(target) = self.retrogen_waiting_for.remove(&waiter) else {
+            return;
+        };
+        let empty = self
+            .retrogen_waiting
+            .get_mut(&target)
+            .is_some_and(|waiting| {
+                waiting.retain(|at| *at != waiter);
+                waiting.is_empty()
+            });
+        if empty {
+            self.retrogen_waiting.remove(&target);
         }
-        self.retrogen_checks.retain(|pos| active.contains(pos));
+    }
+
+    /// Releases retrogen bookkeeping that the change at `changed` left behind: with the five
+    /// collections empty nothing is walked at all (every 26.3 world and every finished 26.4
+    /// world); otherwise only the 3 x 3 around `changed` can have stopped being needed. The
+    /// cost per load and unload is therefore constant, however many chunks are loaded.
+    fn prune_retrogen(&mut self, changed: ChunkPos) {
+        if self.retrogen_bookkeeping_empty() {
+            return;
+        }
+        #[cfg(test)]
+        {
+            self.retrogen_prune_steps += 1;
+        }
+        for dz in -1..=1 {
+            for dx in -1..=1 {
+                #[cfg(test)]
+                {
+                    self.retrogen_prune_steps += 1;
+                }
+                let at = ChunkPos::new(changed.x + dx, changed.z + dz);
+                if !self.retrogen_needed(at) {
+                    self.retrogen_noise.remove(&at);
+                    self.retrogen_resolved.remove(&at);
+                }
+                if self.retrogen_waiting_for.contains_key(&at) && !self.retrogen_active(at) {
+                    self.forget_waiter(at);
+                }
+            }
+        }
     }
 
     /// Runs the 26.4 biomes step of a pending retrogen: from the stored noise biomes of the

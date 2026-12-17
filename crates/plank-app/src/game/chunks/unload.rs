@@ -82,9 +82,9 @@ impl ChunkManager {
         // touches one waiter list, not all of them.
         self.retrogen_noise.remove(&pos);
         self.retrogen_resolved.remove(&pos);
-        self.retrogen_waiting_for.remove(&pos);
+        self.forget_waiter(pos);
         self.wake_retrogen(pos);
-        self.prune_retrogen();
+        self.prune_retrogen(pos);
         if let HolderState::GenerationPending { cancel, .. } = &holder.state {
             cancel.cancel();
         }
