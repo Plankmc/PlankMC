@@ -53,6 +53,7 @@ use plank_items::ops::NbtOps;
 use plank_nbt::Tag;
 use plank_types::{BlockPos, GameMode};
 
+use super::mount::root_vehicle;
 use super::players::PlayerPort;
 use super::{Entity, EntityKind, EntityRef};
 use crate::interaction::rules::{SpawnProtection, adventure_matches};
@@ -567,7 +568,7 @@ pub fn can_be_hit_by_projectile(
 
 /// `canHitEntity` of projectile `id` towards `target` (B10): never itself; `target` can be
 /// hit by a projectile ([`can_be_hit_by_projectile`]); not the owner while the projectile has
-/// not left it (`isPassengerOfSameVehicle`: with no vehicles in M10b, the owner itself); arrows
+/// not left it, nor anything in the owner's vehicle stack (`isPassengerOfSameVehicle`); arrows
 /// and tridents also skip the entities they already pierced (teams always allow the hit,
 /// M10 D4).
 pub fn can_hit_entity(
@@ -587,13 +588,16 @@ pub fn can_hit_entity(
     {
         return false;
     }
-    projectile.common.left_owner || owner(world, players, id) != Some(target)
+    projectile.common.left_owner
+        || owner(world, players, id).is_none_or(|owner| {
+            root_vehicle(world, players, owner.id()) != root_vehicle(world, players, target.id())
+        })
 }
 
 /// `checkLeftOwner` of projectile `id` (B10; X1 B3): once per tick and until it latches,
-/// `left_owner` becomes true when no pickable entity of the owner's vehicle stack (the owner
-/// itself: no vehicles in M10b) intersects the projectile's box stretched by its motion and
-/// inflated by 1.0, or at once without a resolved owner.
+/// `left_owner` becomes true when no pickable entity of the owner's vehicle stack intersects the
+/// projectile's box stretched by its motion and inflated by 1.0, or at once without a resolved
+/// owner.
 pub fn check_left_owner(world: &mut dyn BlockWorld, players: &dyn PlayerPort, id: i32) {
     let Some(entity) = world.context_ref().entities.get(id) else {
         return;
@@ -608,14 +612,36 @@ pub fn check_left_owner(world: &mut dyn BlockWorld, players: &dyn PlayerPort, id
     let left = match owner(world.as_dyn(), players, id) {
         None => true,
         Some(owner) => {
-            !(is_pickable(world.as_dyn(), players, owner)
-                && entity_box(world.as_dyn(), owner).is_some_and(|b| intersects(&area, &b)))
+            let world = world.as_dyn();
+            let root = root_vehicle(world, players, owner.id());
+            !stack_touches(world, players, root, &area, 0)
         }
     };
     if let Some(projectile) = get_mut(world, id) {
         projectile.common.left_owner = left;
         projectile.common.left_owner_checked = true;
     }
+}
+
+/// Whether a pickable entity of the stack from `id` up (itself and whoever rides it, directly or
+/// not) intersects `area`. The depth is bounded against a stored loop, as in [`root_vehicle`].
+fn stack_touches(
+    world: &dyn BlockWorld,
+    players: &dyn PlayerPort,
+    id: i32,
+    area: &Aabb,
+    depth: u8,
+) -> bool {
+    let (entity, riders) = match world.context_ref().entities.get(id) {
+        Some(stored) => (EntityRef::Stored(id), stored.base.passenger_ids.as_slice()),
+        None => (EntityRef::Player(id), [].as_slice()),
+    };
+    (is_pickable(world, players, entity)
+        && entity_box(world, entity).is_some_and(|b| intersects(area, &b)))
+        || (depth < 64
+            && riders
+                .iter()
+                .any(|rider| stack_touches(world, players, *rider, area, depth + 1)))
 }
 
 /// The start of `Projectile.tick` for projectile `id`: `hasBeenShot` latches (the

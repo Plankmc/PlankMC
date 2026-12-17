@@ -1331,7 +1331,7 @@ pub fn play_ambient_sound(world: &mut dyn BlockWorld, id: i32) {
     } else {
         None
     };
-    let volume = super::living::sound_volume(type_id);
+    let volume = super::living::mob_sound_volume(mob, type_id);
     let baby = mob.is_baby();
     let random = &mut world.context().entity_random;
     let sound = if let Some(wolf) = wolf {

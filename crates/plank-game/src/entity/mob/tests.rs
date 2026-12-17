@@ -936,6 +936,93 @@ fn hurt_stored_on_a_cow() {
     assert!(!refused.hurt);
 }
 
+/// `getSoundVolume` of every entity type, from the classes that override it (equal in 26.3 and
+/// 26.4); every other type keeps `LivingEntity`'s 1. A cube's follows its size, a baby happy
+/// ghast is as loud as any other mob.
+#[test]
+#[allow(clippy::float_cmp, reason = "the table holds the same literals")]
+fn sound_volume_of_every_type() {
+    let expected = |name: &str| match name {
+        // AbstractHorse and its children.
+        "horse" | "donkey" | "mule" | "skeleton_horse" | "zombie_horse" | "llama"
+        | "trader_llama" | "camel" | "camel_husk" => 0.8,
+        // AbstractCow, Squid, Wolf, Bee, Allay; a cube of size 1.
+        "cow" | "mooshroom" | "squid" | "glow_squid" | "wolf" | "bee" | "allay" | "slime"
+        | "magma_cube" | "sulfur_cube" => 0.4,
+        "bat" => 0.1,
+        "happy_ghast" | "warden" => 4.0,
+        "ghast" | "ender_dragon" => 5.0,
+        _ => 1.0,
+    };
+    let mut world = MemoryWorld::new();
+    let mut wrong = Vec::new();
+    let mut seen = 0;
+    for id in 0.. {
+        let Some(info) = plank_data::entities::entity_type(id) else {
+            break;
+        };
+        let name = info.name.strip_prefix("minecraft:").unwrap();
+        let entity = spawn::create(&mut world, i32::from(id), Vec3::new(0.5, 64.0, 0.5));
+        let EntityKind::Mob(mut mob) = entity.kind else {
+            continue;
+        };
+        seen += 1;
+        if let Some(cube) = mob.species.cube_mut() {
+            cube.size = 1;
+        }
+        let volume = living::mob_sound_volume(&mob, i32::from(id));
+        if volume != expected(name) {
+            wrong.push((name, volume, expected(name)));
+        }
+        if let Some(cube) = mob.species.cube_mut() {
+            cube.size = 4;
+            assert_eq!(living::mob_sound_volume(&mob, i32::from(id)), 1.6, "{name}");
+        }
+        if name == "happy_ghast" {
+            mob.mob.ageable.as_mut().unwrap().age = -100;
+            assert!(mob.is_baby());
+            assert_eq!(living::mob_sound_volume(&mob, i32::from(id)), 1.0);
+        }
+    }
+    assert!(seen > 80, "{seen} mobs");
+    assert!(wrong.is_empty(), "(type, volume, vanilla's): {wrong:?}");
+}
+
+/// The sound of a rider's charged jump: a horse's has a volume of its own (`playJumpSound`,
+/// 0.4), a camel's dash the mob's volume and voice pitch (`makeSound`).
+#[test]
+fn volume_of_the_charged_jump() {
+    let mut world = MemoryWorld::new();
+    let heard = ["horse", "camel"].map(|name| {
+        let type_id = crate::entity::types::type_id(&format!("minecraft:{name}")).unwrap();
+        let mob = spawn::create(&mut world, type_id, Vec3::new(0.5, 64.0, 0.5));
+        let id = crate::entity::add_fresh_entity(&mut world, mob);
+        world.context().events.entities.take();
+        world.context().entity_random.set_seed(5);
+        let mut players = crate::entity::players::NoPlayers;
+        let mut cx = super::MobCtx {
+            world: &mut world,
+            players: &mut players,
+            id,
+        };
+        super::kinds::handle_start_jump(&mut cx, 1.0);
+        let sounds: Vec<(f32, f32)> = world
+            .context()
+            .events
+            .entities
+            .take()
+            .iter()
+            .filter_map(|event| match event {
+                EntityEvent::Sound { volume, pitch, .. } => Some((*volume, *pitch)),
+                _ => None,
+            })
+            .collect();
+        sounds
+    });
+    let pitch = living::voice_pitch(&mut JavaRandom::new(5), false);
+    assert_eq!(heard, [vec![(0.4, 1.0)], vec![(0.8, pitch)]]);
+}
+
 /// Rule 5: the base's fire ticks reach the pipeline and come back.
 #[test]
 fn living_mirrors_the_base() {

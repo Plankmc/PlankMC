@@ -10,6 +10,7 @@ use crate::entity::mob::spawn;
 use crate::hooks::recording::{Answer, RecordingHooks};
 use crate::hooks::{EntityDeathChange, HookId};
 use crate::util::java_random::JavaRandom;
+use crate::world::events::SoundSource;
 use crate::world::memory::MemoryWorld;
 
 fn cow(world: &mut MemoryWorld) -> i32 {
@@ -84,6 +85,66 @@ fn death_draws_the_pitch_and_queues_event_3() {
     let before = world.context_ref().events.entities.events().len();
     die(&mut world, id, &source());
     assert_eq!(world.context_ref().events.entities.events().len(), before);
+}
+
+/// A mob hurt or killed by Thorns plays the thorns sound right after its own sound, as a
+/// hostile sound at its position; a silent mob plays it too when it is hurt
+/// (`playSecondaryHurtSound`), but not when it dies (Paper's death event).
+#[test]
+fn thorns_plays_its_second_sound_on_a_mob() {
+    let thorns = crate::entity::mob::sounds::sound_id("minecraft:enchant.thorns.hit").unwrap();
+    let played = |kind: &str, silent, amount| -> Vec<bool> {
+        let mut world = MemoryWorld::new();
+        let id = cow(&mut world);
+        let entity = world.context().entities.get_mut(id).unwrap();
+        entity.base.silent = silent;
+        if let EntityKind::Mob(mob) = &mut entity.kind {
+            mob.living.health = 10.0;
+        }
+        let _ = world.context().events.entities.take();
+        let source = DamageSource::of(kind);
+        let outcome = crate::entity::mob::living::hurt_stored(&mut world, id, &source, amount);
+        assert!(outcome.hurt);
+        let events = world.context_ref().events.entities.events();
+        events
+            .iter()
+            .filter_map(|event| match event {
+                EntityEvent::Sound {
+                    sound,
+                    source,
+                    pos,
+                    volume,
+                    pitch,
+                    except,
+                } => Some(
+                    *sound == thorns
+                        && *source == SoundSource::Hostile
+                        && *pos == Vec3::new(0.5, 64.0, 0.5)
+                        && (*volume, *pitch, *except) == (1.0, 1.0, None),
+                ),
+                _ => None,
+            })
+            .collect()
+    };
+    // Each sound of the cow: is it the thorns sound?
+    let seen = [
+        played("minecraft:thorns", false, 1.0),
+        played("minecraft:thorns", false, 30.0),
+        played("minecraft:thorns", true, 1.0),
+        played("minecraft:thorns", true, 30.0),
+        played("minecraft:cactus", false, 1.0),
+    ];
+    assert_eq!(
+        seen,
+        [
+            vec![false, true],
+            vec![false, true],
+            vec![true],
+            vec![],
+            vec![false]
+        ],
+        "hurt, killed, hurt while silent, killed while silent, hurt by a cactus"
+    );
 }
 
 /// Design D7 step 6: the experience orb is queued before entity event 3 (and before the

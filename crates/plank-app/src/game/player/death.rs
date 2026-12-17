@@ -36,7 +36,7 @@ use plank_game::attribute::equipment;
 use plank_game::entity::item::player_drop;
 use plank_game::entity::orb;
 use plank_game::hooks::{self, Observed, PlayerRef};
-use plank_game::living::damage::DamageSource;
+use plank_game::living::damage::{DamageSource, secondary_hurt_sound};
 use plank_game::living::death_message::death_message;
 use plank_game::living::effects::{self, Body};
 use plank_game::stat::{StatKey, custom};
@@ -167,6 +167,9 @@ impl ServerState {
             let random = &mut self.block_changes.context.entity_random;
             let pitch = (random.next_float() - random.next_float()) * 0.2 + 1.0;
             self.send_sound_near(Some(connection), sound, pos, 1.0, pitch);
+            if let Some(sound) = secondary_hurt_sound(source) {
+                self.send_sound_near(None, sound, pos, 1.0, 1.0);
+            }
         }
         // 2. The inventory (`dropEquipment`).
         if drops {
@@ -265,6 +268,7 @@ impl ServerState {
                         killing_blow: Some(source.kind.clone()),
                         direct_entity_type,
                         source_entity_type,
+                        is_direct: source.causing == source.direct,
                         weapon: None,
                     },
                 );

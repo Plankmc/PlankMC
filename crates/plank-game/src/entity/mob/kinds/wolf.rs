@@ -904,9 +904,8 @@ fn play_eating_sound(cx: &mut MobCtx<'_>) {
     let Some(sound) = super::super::sounds::sound_id("minecraft:entity.generic.eat") else {
         return;
     };
-    let volume = super::super::living::sound_volume(cx.type_id());
     let pitch = super::super::sounds::voice_pitch(cx);
-    cx.sound(sound, volume, pitch);
+    cx.sound(sound, 1.0, pitch);
 }
 
 /// `Mth.floor` of a position: the block position of an entity.

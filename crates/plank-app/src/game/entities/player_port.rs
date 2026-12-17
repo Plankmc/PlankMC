@@ -360,13 +360,20 @@ impl PlayerPort for GamePlayers<'_> {
                 amplifier,
                 scale,
                 source,
+                owner,
             } => {
-                // Vanilla's instant harm names the potion or cloud as the direct entity;
-                // Plank's is plain `magic`.
-                let _ = source;
+                // Vanilla's instant harm is `indirectMagic(potion or cloud, owner)`.
+                let damage = source.map(|direct| {
+                    plank_game::entity::potion_targets::indirect_magic(direct, owner)
+                });
                 self.run_living(world, connection, Knockback::Default, |state, ctx| {
-                    plank_game::living::effects::behaviour::apply_instant(
-                        state, ctx, effect, amplifier, scale,
+                    plank_game::living::effects::behaviour::apply_instant_from(
+                        state,
+                        ctx,
+                        effect,
+                        amplifier,
+                        scale,
+                        damage.as_ref(),
                     );
                 });
             }
@@ -665,6 +672,13 @@ impl GamePlayers<'_> {
                     let except = except_self.then_some(entity_id);
                     send_sound(self.players, except, &sound(id, source, pos, volume, pitch));
                 }
+                LivingEvent::LevelSound {
+                    sound: id,
+                    source,
+                    pos,
+                    volume,
+                    pitch,
+                } => send_sound(self.players, None, &sound(id, source, pos, volume, pitch)),
                 LivingEvent::CombatEnter => player.send(&PlayerCombatEnter),
                 LivingEvent::CombatEnd { duration } => player.send(&PlayerCombatEnd {
                     duration: VarInt(duration),

@@ -626,6 +626,95 @@ fn left_owner_latch_first_tick() {
     assert!(get(&world, clear).unwrap().common.left_owner);
 }
 
+/// A cow at `feet` with the riders 500 and 501 on it, `up` blocks above its feet.
+fn ridden_cow(world: &mut MemoryWorld, feet: Vec3, up: f64) -> i32 {
+    let cow =
+        crate::entity::mob::spawn::create(world, types::type_id("minecraft:cow").unwrap(), feet);
+    let cow = add_fresh_entity(world, cow);
+    for rider in [500, 501] {
+        add_player(world, rider, v(feet.x, feet.y + up, feet.z));
+        world.memory_players_mut().set_vehicle(rider, Some(cow));
+        base_mut(world, cow).passenger_ids.push(rider);
+    }
+    cow
+}
+
+/// Until a projectile has left its owner it hits nothing that has the owner's root vehicle
+/// (`isPassengerOfSameVehicle`); it leaves the owner when it is clear of the whole stack
+/// (`isOutsideOwnerCollisionRange`), and may hit the mount from then on.
+#[test]
+fn a_rider_does_not_hit_the_own_mount() {
+    let mut world = world();
+    // The riders are out of the arrow's reach, the mount is not.
+    let cow = ridden_cow(&mut world, v(0.5, 64.0, 0.5), 6.0);
+    let arrow = projectile(&mut world, "minecraft:arrow", v(0.5, 65.5, 0.5), Vec3::ZERO);
+    set_owner(&mut world, arrow, Some(500));
+    let players = players(&world);
+    let hits = |world: &MemoryWorld| {
+        [EntityRef::Stored(cow), EntityRef::Player(501)]
+            .map(|target| can_hit_entity(world, &players, arrow, target))
+    };
+    let left = |world: &MemoryWorld| get(world, arrow).unwrap().common.left_owner;
+
+    let before = hits(&world);
+    begin_tick(&mut world, &players, arrow);
+    assert_eq!(
+        (before, left(&world)),
+        ([false, false], false),
+        "(hits the mount and the other rider, has left)"
+    );
+    end_tick(&mut world, arrow);
+    base_mut(&mut world, arrow).pos = v(10.5, 65.5, 0.5);
+    begin_tick(&mut world, &players, arrow);
+    assert_eq!((left(&world), hits(&world)), (true, [true, true]));
+
+    // An owner that does not ride protects only itself.
+    let other = projectile(&mut world, "minecraft:arrow", v(0.5, 65.5, 0.5), Vec3::ZERO);
+    add_player(&mut world, 502, v(0.5, 64.0, 0.5));
+    set_owner(&mut world, other, Some(502));
+    let players = world.memory_players().clone();
+    assert!(can_hit_entity(
+        &world,
+        &players,
+        other,
+        EntityRef::Stored(cow)
+    ));
+    assert!(!can_hit_entity(
+        &world,
+        &players,
+        other,
+        EntityRef::Player(502)
+    ));
+}
+
+/// The same for a stored owner, two vehicles up the stack.
+#[test]
+fn a_mob_rider_does_not_hit_the_own_stack() {
+    let mut world = world();
+    let [bottom, middle, top] = ["cow", "pig", "skeleton"].map(|name| {
+        let type_id = types::type_id(&format!("minecraft:{name}")).unwrap();
+        let mob = crate::entity::mob::spawn::create(&mut world, type_id, v(0.5, 64.0, 0.5));
+        add_fresh_entity(&mut world, mob)
+    });
+    for (rider, vehicle) in [(middle, bottom), (top, middle)] {
+        base_mut(&mut world, rider).vehicle = Some(vehicle);
+        base_mut(&mut world, vehicle).passenger_ids.push(rider);
+    }
+    base_mut(&mut world, middle).pos = v(0.5, 80.0, 0.5);
+    base_mut(&mut world, top).pos = v(0.5, 90.0, 0.5);
+    let arrow = projectile(&mut world, "minecraft:arrow", v(0.5, 65.5, 0.5), Vec3::ZERO);
+    let uuid = base(&world, top).uuid;
+    set_owner(&mut world, arrow, Some(uuid));
+    let players = players(&world);
+    for target in [bottom, middle, top] {
+        let hits = can_hit_entity(&world, &players, arrow, EntityRef::Stored(target));
+        assert!(!hits, "entity {target}");
+    }
+    // Only the bottom of the stack is near.
+    begin_tick(&mut world, &players, arrow);
+    assert!(!get(&world, arrow).unwrap().common.left_owner);
+}
+
 /// B10: pickable targets are players not spectating, primed TNT, falling blocks and
 /// redirectable projectiles (large fireballs, wind charges); never items, orbs, arrows,
 /// other projectiles, clouds, the projectile itself, an unleft owner or a pierced entity.

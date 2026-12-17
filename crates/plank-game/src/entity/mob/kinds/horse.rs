@@ -512,8 +512,7 @@ fn eating(cx: &mut MobCtx<'_>) {
     open_mouth(cx);
     let jitter = cx.e().next_float() - cx.e().next_float();
     if let Some(sound) = super::super::sounds::sound_id(eat_sound(cx.mob())) {
-        let volume = super::super::living::sound_volume(cx.type_id());
-        cx.sound(sound, volume, 1.0 + jitter * 0.2);
+        cx.sound(sound, 1.0, 1.0 + jitter * 0.2);
     }
 }
 
@@ -563,7 +562,7 @@ pub fn on_player_jump(cx: &mut MobCtx<'_>, power: i32) {
     }
 }
 
-/// `handleStartJump(jumpScale)`: rear and play the jump sound.
+/// `handleStartJump(jumpScale)`: rear and play the jump sound (`playJumpSound`: volume 0.4).
 pub fn handle_start_jump(cx: &mut MobCtx<'_>, scale: f32) {
     let _ = scale;
     if let Some(horse) = horse_of_mut(cx.mob_mut()) {
@@ -571,8 +570,7 @@ pub fn handle_start_jump(cx: &mut MobCtx<'_>, scale: f32) {
     }
     stand_if_possible(cx);
     if let Some(sound) = super::super::sounds::sound_id("minecraft:entity.horse.jump") {
-        let volume = super::super::living::sound_volume(cx.type_id());
-        cx.sound(sound, volume, 1.0);
+        cx.sound(sound, 0.4, 1.0);
     }
 }
 

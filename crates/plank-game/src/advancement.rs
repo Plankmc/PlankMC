@@ -16,6 +16,8 @@
 //! data, structures, light, player-specific state) make the criterion fail rather than pass,
 //! so an unsupported condition never awards an advancement by accident.
 
+pub mod listeners;
+
 use std::collections::HashMap;
 use std::sync::OnceLock;
 
@@ -172,6 +174,8 @@ pub struct AdvancementManager {
     inventory_slots: Vec<(AdvancementIdx, usize)>,
     /// `(advancement, criterion)` of each recipe trigger, by recipe id.
     by_recipe: HashMap<String, Vec<(AdvancementIdx, usize)>>,
+    /// The listener map key's hash of each criterion ([`listeners::key_hash`]).
+    key_hashes: Vec<Vec<i32>>,
 }
 
 impl AdvancementManager {
@@ -255,6 +259,7 @@ impl AdvancementManager {
             inventory_by_item: HashMap::new(),
             inventory_slots: Vec::new(),
             by_recipe: HashMap::new(),
+            key_hashes: Vec::new(),
         };
         manager.index();
         Ok(manager)
@@ -296,6 +301,17 @@ impl AdvancementManager {
                 }
             }
         }
+        self.key_hashes = self
+            .entries
+            .iter()
+            .map(|advancement| {
+                advancement
+                    .criteria
+                    .iter()
+                    .map(|criterion| listeners::key_hash(&advancement.id, &criterion.name))
+                    .collect()
+            })
+            .collect();
         self.by_trigger = by_trigger;
         self.by_recipe = by_recipe;
         self.inventory_by_item = inventory_by_item;
@@ -345,6 +361,20 @@ impl AdvancementManager {
             .iter()
             .copied()
             .chain(self.inventory_slots.iter().copied())
+    }
+
+    /// Every trigger id some criterion listens to.
+    pub fn triggers(&self) -> impl Iterator<Item = &str> {
+        self.by_trigger.keys().map(String::as_str)
+    }
+
+    /// The hash of the listener map key `(advancement, criterion)`.
+    pub fn key_hash(&self, a: AdvancementIdx, c: usize) -> i32 {
+        self.key_hashes
+            .get(a)
+            .and_then(|hashes| hashes.get(c))
+            .copied()
+            .unwrap_or(0)
     }
 
     /// The criteria of the `recipe_unlocked` and `recipe_crafted` triggers listening to
@@ -812,6 +842,28 @@ pub trait BlockSource {
     fn biome_at(&self, pos: BlockPos) -> Option<u32>;
 }
 
+/// A [`BlockSource`] over loaded chunks, the way the server reads a level for the triggers:
+/// blocks of the chunk, biomes through `Level.isLoaded` and the zoom.
+pub struct ChunkSource<'a> {
+    /// The loaded chunk at a position.
+    pub chunk_at: &'a dyn Fn(plank_types::ChunkPos) -> Option<&'a plank_world::Chunk>,
+    /// The level's hashed biome seed (`BiomeManager.biomeZoomSeed`).
+    pub zoom_seed: i64,
+}
+
+impl BlockSource for ChunkSource<'_> {
+    fn block_at(&self, pos: BlockPos) -> Option<u16> {
+        let chunk = (self.chunk_at)(pos.chunk())?;
+        let x = usize::try_from(pos.x.rem_euclid(16)).ok()?;
+        let z = usize::try_from(pos.z.rem_euclid(16)).ok()?;
+        Some(chunk.block(x, pos.y, z))
+    }
+
+    fn biome_at(&self, pos: BlockPos) -> Option<u32> {
+        crate::environment::biome_zoom::loaded_biome_in(self.chunk_at, self.zoom_seed, pos)
+    }
+}
+
 /// What a trigger saw: the facts a call site can supply. Fields a trigger does not use stay
 /// at their defaults.
 pub struct TriggerContext<'a> {
@@ -843,6 +895,9 @@ pub struct TriggerContext<'a> {
     pub direct_entity_type: Option<&'a str>,
     /// The causing entity type of a damage source (the shooter or the attacker).
     pub source_entity_type: Option<&'a str>,
+    /// Whether the damage source's causing entity is its direct entity, by identity (both
+    /// absent counts as direct): `DamageSource.isDirect`.
+    pub damage_is_direct: Option<bool>,
     /// The child of a breeding.
     pub child_type: Option<&'a str>,
     /// The parent of a breeding.
@@ -895,6 +950,7 @@ impl<'a> TriggerContext<'a> {
             entity_type: None,
             direct_entity_type: None,
             source_entity_type: None,
+            damage_is_direct: None,
             child_type: None,
             parent_type: None,
             partner_type: None,
@@ -1675,6 +1731,13 @@ fn match_damage_source(value: &Value, context: &TriggerContext<'_>) -> bool {
             }
             "direct_entity" => match_entity_of(Some(value), context, context.direct_entity_type),
             "source_entity" => match_entity_of(Some(value), context, context.source_entity_type),
+            // `isDirect`: the expected value against "the causing entity is the direct
+            // entity", which the event carries because the types alone cannot tell (two
+            // skeletons: the shooter is not the arrow).
+            "is_direct" => match (value.as_bool(), context.damage_is_direct) {
+                (Some(expected), Some(actual)) => expected == actual,
+                _ => false,
+            },
             _ => false,
         };
         if !ok {
@@ -1686,6 +1749,105 @@ fn match_damage_source(value: &Value, context: &TriggerContext<'_>) -> bool {
 
 #[cfg(test)]
 mod tests {
+
+    /// The location predicate on a level: a chunk whose biome cells alternate in a known
+    /// pattern, read at positions on both sides of the borders, above and below the world and
+    /// in a chunk that is not loaded.
+    mod biome_border {
+        use super::super::*;
+        use plank_types::ChunkPos;
+        use plank_world::Chunk;
+
+        const PLAINS: &str = "minecraft:plains";
+        const DESERT: &str = "minecraft:desert";
+
+        fn id(name: &str) -> u32 {
+            plank_data::registry::synced_registry("minecraft:worldgen/biome")
+                .unwrap()
+                .id_of(name)
+                .unwrap()
+        }
+
+        /// Cells with an even coordinate sum are plains, the others desert, in every section.
+        fn chunk() -> Chunk {
+            let dimension = plank_data::dimension::dimension_type("minecraft:overworld").unwrap();
+            let mut chunk = Chunk::empty(ChunkPos::new(0, 0), dimension, id(PLAINS));
+            for index in 0..chunk.sections().len() {
+                let section = chunk.section_mut(index).unwrap();
+                for x in 0..4 {
+                    for y in 0..4 {
+                        for z in 0..4 {
+                            let biome = if (x + y + z) % 2 == 0 { PLAINS } else { DESERT };
+                            section.set_biome(x, y, z, id(biome));
+                        }
+                    }
+                }
+            }
+            chunk
+        }
+
+        fn matches(source: &dyn BlockSource, pos: BlockPos, biome: &str) -> bool {
+            let mut context = TriggerContext::new("minecraft:overworld");
+            context.position = Vec3::new(
+                f64::from(pos.x) + 0.5,
+                f64::from(pos.y),
+                f64::from(pos.z) + 0.5,
+            );
+            context.blocks = Some(source);
+            match_biomes(&Value::String(biome.to_owned()), &context)
+        }
+
+        #[test]
+        fn the_location_predicate_reads_the_zoomed_biome_and_refuses_unloaded_places() {
+            let chunk = chunk();
+            let chunk_at = |pos: ChunkPos| (pos == ChunkPos::new(0, 0)).then_some(&chunk);
+            let seed = crate::environment::biome_zoom::hashed_seed(1234);
+            let source = ChunkSource {
+                chunk_at: &chunk_at,
+                zoom_seed: seed,
+            };
+            let (mut plains, mut desert) = (0, 0);
+            // Inside the chunk, every cell the zoom can pick lies in it.
+            for x in 4..12 {
+                for z in 4..12 {
+                    for y in (-60..300).step_by(7) {
+                        let (qx, qy, qz) =
+                            crate::environment::biome_zoom::zoomed_cell(seed, x, y, z);
+                        let expected = if ((qx & 3) + (qy & 3) + (qz & 3)) % 2 == 0 {
+                            PLAINS
+                        } else {
+                            DESERT
+                        };
+                        let other = if expected == PLAINS { DESERT } else { PLAINS };
+                        let pos = BlockPos::new(x, y, z);
+                        assert!(matches(&source, pos, expected), "{pos:?}");
+                        assert!(!matches(&source, pos, other), "{pos:?}");
+                        if expected == PLAINS {
+                            plains += 1;
+                        } else {
+                            desert += 1;
+                        }
+                    }
+                }
+            }
+            assert!(plains > 100 && desert > 100, "{plains} {desert}");
+            // Never a biome above or below the world, or in a chunk that is not loaded.
+            for (x, y, z) in [
+                (8, 320, 8),
+                (8, 330, 8),
+                (8, -65, 8),
+                (8, -200, 8),
+                (40, 64, 8),
+                (8, 64, -3),
+            ] {
+                let pos = BlockPos::new(x, y, z);
+                assert_eq!(source.biome_at(pos), None, "{pos:?}");
+                assert!(!matches(&source, pos, PLAINS) && !matches(&source, pos, DESERT));
+            }
+            assert!(source.biome_at(BlockPos::new(8, 319, 8)).is_some());
+            assert!(source.biome_at(BlockPos::new(8, -64, 8)).is_some());
+        }
+    }
     use super::*;
 
     #[test]
@@ -1733,6 +1895,32 @@ mod tests {
         assert!(criterion.matches(&context), "a returned fireball");
         context.direct_entity_type = Some("minecraft:arrow");
         assert!(!criterion.matches(&context), "another projectile");
+    }
+
+    #[test]
+    fn damage_source_is_direct_compares_the_fact_not_the_types() {
+        let mut context = TriggerContext::new("minecraft:overworld");
+        // Two skeletons: the shooter and the arrow differ whatever their types say.
+        context.direct_entity_type = Some("minecraft:skeleton");
+        context.source_entity_type = Some("minecraft:skeleton");
+        let expect_true = serde_json::json!({"is_direct": true});
+        let expect_false = serde_json::json!({"is_direct": false});
+        let none = serde_json::json!({});
+        // The event carries no fact: a stated expectation cannot hold, no expectation does.
+        context.damage_is_direct = None;
+        assert!(!match_damage_source(&expect_true, &context));
+        assert!(!match_damage_source(&expect_false, &context));
+        assert!(match_damage_source(&none, &context));
+        context.damage_is_direct = Some(false);
+        assert!(!match_damage_source(&expect_true, &context));
+        assert!(match_damage_source(&expect_false, &context));
+        assert!(match_damage_source(&none, &context));
+        context.damage_is_direct = Some(true);
+        assert!(match_damage_source(&expect_true, &context));
+        assert!(!match_damage_source(&expect_false, &context));
+        // The "tags" and entity keys still apply next to it.
+        let both = serde_json::json!({"is_direct": true, "direct_entity": {"minecraft:entity_type": "minecraft:skeleton"}});
+        assert!(match_damage_source(&both, &context));
     }
 
     #[test]

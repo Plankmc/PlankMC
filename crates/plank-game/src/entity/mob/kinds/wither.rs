@@ -1050,9 +1050,9 @@ fn set_no_gravity(world: &mut dyn BlockWorld, id: i32, no_gravity: bool) {
     }
 }
 
-/// `can_be_affected` of the wither: it takes no effect at all (`WitherBoss.addEffect` is
-/// overridden to return false, whatever the effect).
-pub fn can_be_affected(entity_type: &str) -> bool {
+/// Whether `addEffect` takes an effect: the wither takes none at all (`WitherBoss.addEffect` is
+/// overridden to return false, whatever the effect; its `canBeAffected` refuses only wither).
+pub fn accepts_add_effect(entity_type: &str) -> bool {
     entity_type != "minecraft:wither"
 }
 
