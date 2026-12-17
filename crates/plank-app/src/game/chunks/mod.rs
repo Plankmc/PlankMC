@@ -1091,10 +1091,26 @@ impl ChunkManager {
     /// A worker finished the 26.4 biomes step of the stored chunk at `pos`: its values are
     /// written into the waiting chunk (or the chunk stays protected when the generator has no
     /// step).
-    pub fn on_retrogen_upscaled(&mut self, pos: ChunkPos, values: Option<Vec<Vec<u32>>>, now: u64) {
+    pub fn on_retrogen_upscaled(
+        &mut self,
+        pos: ChunkPos,
+        request: u64,
+        values: Option<Vec<Vec<u32>>>,
+        now: u64,
+    ) {
         let Some(holder) = self.holders.get_mut(&pos) else {
             return;
         };
+        if !matches!(
+            &holder.state,
+            HolderState::GenerationPending {
+                retrogen: Some(_),
+                cancel,
+                ..
+            } if cancel.request() == request
+        ) {
+            return;
+        }
         let HolderState::GenerationPending {
             persistence,
             intent,
@@ -1130,11 +1146,24 @@ impl ChunkManager {
     /// A worker finished generating the chunk at `pos` (`None`: the generator failed and
     /// logged it). A holder that is not waiting for it (it unloaded, or was unloaded and
     /// re-created and already served) drops the result.
-    pub fn on_generated(&mut self, pos: ChunkPos, chunk: Option<Box<Chunk>>, now: u64) {
+    pub fn on_generated(
+        &mut self,
+        pos: ChunkPos,
+        request: u64,
+        chunk: Option<Box<Chunk>>,
+        now: u64,
+    ) {
         let Some(holder) = self.holders.get_mut(&pos) else {
             return;
         };
-        if !matches!(holder.state, HolderState::GenerationPending { .. }) {
+        if !matches!(
+            &holder.state,
+            HolderState::GenerationPending {
+                retrogen: None,
+                cancel,
+                ..
+            } if cancel.request() == request
+        ) {
             return;
         }
         let HolderState::GenerationPending {

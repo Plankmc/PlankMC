@@ -288,6 +288,9 @@ pub enum IoCompletion {
     ChunkGenerated {
         /// The generated chunk's position.
         key: ChunkKey,
+        /// Identifies the request this result belongs to, so a late result of an earlier
+        /// request for the same position is not taken for a newer one.
+        request: u64,
         /// The chunk.
         chunk: Option<Box<Chunk>>,
     },
@@ -297,6 +300,8 @@ pub enum IoCompletion {
     RetrogenUpscaled {
         /// The chunk whose step ran.
         key: ChunkKey,
+        /// Identifies the request this result belongs to, like [`IoCompletion::ChunkGenerated`].
+        request: u64,
         /// The 4096 block biomes of every section, bottom first; `None` without a step.
         values: Option<Vec<Vec<u32>>>,
     },

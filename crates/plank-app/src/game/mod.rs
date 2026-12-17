@@ -887,14 +887,24 @@ impl ServerState {
                         .on_loaded_with_records(key.pos, result, entities, poi, now_tick);
                 }
             }
-            IoCompletion::ChunkGenerated { key, chunk } => {
+            IoCompletion::ChunkGenerated {
+                key,
+                request,
+                chunk,
+            } => {
                 if let Some(world) = self.level_world_mut(key.level) {
-                    world.chunks.on_generated(key.pos, chunk, now_tick);
+                    world.chunks.on_generated(key.pos, request, chunk, now_tick);
                 }
             }
-            IoCompletion::RetrogenUpscaled { key, values } => {
+            IoCompletion::RetrogenUpscaled {
+                key,
+                request,
+                values,
+            } => {
                 if let Some(world) = self.level_world_mut(key.level) {
-                    world.chunks.on_retrogen_upscaled(key.pos, values, now_tick);
+                    world
+                        .chunks
+                        .on_retrogen_upscaled(key.pos, request, values, now_tick);
                 }
             }
             IoCompletion::EntitySaveFailed { key, error } => {

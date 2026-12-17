@@ -121,11 +121,20 @@ impl Harness {
             IoCompletion::ChunkSaveFailed { key, error } => {
                 self.chunks.on_save_failed(key.pos, &error);
             }
-            IoCompletion::ChunkGenerated { key, chunk } => {
-                self.chunks.on_generated(key.pos, chunk, self.now);
+            IoCompletion::ChunkGenerated {
+                key,
+                request,
+                chunk,
+            } => {
+                self.chunks.on_generated(key.pos, request, chunk, self.now);
             }
-            IoCompletion::RetrogenUpscaled { key, values } => {
-                self.chunks.on_retrogen_upscaled(key.pos, values, self.now);
+            IoCompletion::RetrogenUpscaled {
+                key,
+                request,
+                values,
+            } => {
+                self.chunks
+                    .on_retrogen_upscaled(key.pos, request, values, self.now);
             }
             _ => {}
         }
@@ -1884,5 +1893,201 @@ fn the_retrogen_step_runs_on_a_generation_worker() {
     assert!(
         threads.iter().all(|id| *id != main),
         "every step ran off the tick thread: {threads:?}"
+    );
+}
+
+/// A generation worker's retrogen step that can be held once: the first call signals
+/// `entered` and blocks until `release` receives a token. Later calls run at once.
+struct GatedStep {
+    entered: flume::Sender<()>,
+    release: flume::Receiver<()>,
+    armed: std::sync::atomic::AtomicBool,
+    /// Read the west neighbour's noise (else the east neighbour's) for every block.
+    west: bool,
+    step_threads: std::sync::Mutex<Vec<std::thread::ThreadId>>,
+}
+
+impl ChunkGenerator for GatedStep {
+    fn generate(&self, pos: ChunkPos, dimension: &'static DimensionType) -> Chunk {
+        Chunk::empty_for(
+            plank_data::GameVersion::V26_4,
+            pos,
+            dimension,
+            source_biome(),
+        )
+    }
+
+    fn spawn_height(&self, _dimension: &'static DimensionType) -> i32 {
+        0
+    }
+
+    fn persistent(&self) -> bool {
+        true
+    }
+
+    #[allow(clippy::needless_lifetimes, reason = "the trait method's lifetime")]
+    fn upscale_retrogen_biomes<'a>(
+        &self,
+        pos: ChunkPos,
+        _dimension: &'static DimensionType,
+        sections: std::ops::Range<i32>,
+        stored_noise: &dyn Fn(i32, i32, i32) -> Option<u32>,
+        _finished: &dyn Fn(i32, i32) -> Option<&'a Chunk>,
+    ) -> Option<Vec<Vec<u32>>> {
+        self.step_threads
+            .lock()
+            .unwrap()
+            .push(std::thread::current().id());
+        if self.armed.swap(false, std::sync::atomic::Ordering::SeqCst) {
+            let _ = self.entered.send(());
+            let _ = self.release.recv();
+        }
+        let source = source_biome();
+        let cell_x = pos.x * 4 + if self.west { -1 } else { 4 };
+        Some(
+            sections
+                .map(|section_y| {
+                    let biome = stored_noise(cell_x, section_y * 4, pos.z * 4).unwrap_or(source);
+                    vec![biome; plank_world::ContainerKind::BlockBiomes.size()]
+                })
+                .collect(),
+        )
+    }
+}
+
+fn install_pool(h: &mut Harness, generator: &Arc<GatedStep>) {
+    let dynamic: Arc<dyn ChunkGenerator> = generator.clone();
+    let sink: Arc<dyn plank_ports::IoCompletionSink> = h.sink.clone();
+    let pool = super::GenerationPool::new(&sink, 2);
+    h.chunks.offload_generation(pool.queue(&dynamic));
+}
+
+fn wait_entered(entered: &flume::Receiver<()>) {
+    for _ in 0..2000 {
+        if entered.try_recv().is_ok() {
+            return;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(1));
+    }
+    panic!("the retrogen step never reached the worker");
+}
+
+/// R1: a late retrogen result from before an unload and reload must not count for the
+/// reloaded chunk: the player's edit is still there and is saved.
+#[test]
+fn a_late_retrogen_result_does_not_replace_a_reloaded_chunk() {
+    plank_data::game_data::install(plank_data::GameVersion::V26_4);
+    let (entered_tx, entered_rx) = flume::bounded(1);
+    let (release_tx, release_rx) = flume::bounded(1);
+    let generator = Arc::new(GatedStep {
+        entered: entered_tx,
+        release: release_rx,
+        armed: std::sync::atomic::AtomicBool::new(true),
+        west: true,
+        step_threads: std::sync::Mutex::new(Vec::new()),
+    });
+    let mut h = Harness::new(
+        0,
+        StorageTuning {
+            chunk_unload_delay_ticks: 1,
+            ..unthrottled()
+        },
+    );
+    let a = ChunkPos::new(0, 0);
+    let y = overworld().min_y;
+    h.storage.script_chunk(
+        key(a),
+        ChunkLoadResult::Loaded(Box::new(retrogen_chunk(
+            a,
+            "minecraft:noise_biomes",
+            "minecraft:plains",
+            "minecraft:desert",
+        ))),
+    );
+    install_pool(&mut h, &generator);
+    h.chunks.add_player(1, a, h.now);
+    h.tick();
+    h.complete_all();
+    h.tick();
+    wait_entered(&entered_rx);
+    assert!(matches!(
+        h.chunks.state(a),
+        Some(HolderState::GenerationPending {
+            retrogen: Some(_),
+            ..
+        })
+    ));
+    // Unload while the step is on the worker, then make the stored form ready on reload.
+    h.storage.script_chunk(
+        key(a),
+        ChunkLoadResult::Loaded(Box::new(retrogen_chunk(
+            a,
+            "minecraft:biomes",
+            "minecraft:plains",
+            "minecraft:desert",
+        ))),
+    );
+    h.chunks.remove_player(1, h.now);
+    for _ in 0..40 {
+        h.tick();
+        h.complete_all();
+        if h.chunks.state(a).is_none() {
+            break;
+        }
+    }
+    assert!(h.chunks.state(a).is_none(), "the holder unloaded");
+    h.chunks.add_player(1, a, h.now);
+    for _ in 0..200 {
+        h.tick();
+        h.complete_all();
+        if h.chunks.is_ready(a) {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(1));
+    }
+    assert!(h.chunks.is_ready(a), "the reloaded chunk is ready");
+    let gold = plank_data::blocks::default_state("minecraft:gold_block").unwrap();
+    h.chunks.get_mut(a).unwrap().set_block(0, y, 0, gold);
+
+    release_tx.send(()).unwrap();
+    let mut delivered = false;
+    for _ in 0..2000 {
+        std::thread::sleep(std::time::Duration::from_millis(1));
+        let completions = h.sink.drain();
+        if completions.is_empty() {
+            continue;
+        }
+        for completion in completions {
+            if matches!(
+                &completion,
+                IoCompletion::RetrogenUpscaled { key: k, .. } if k.pos == a
+            ) {
+                delivered = true;
+            }
+            h.deliver_one(completion);
+        }
+        if delivered {
+            break;
+        }
+    }
+    assert!(delivered, "the late result arrived");
+    assert!(
+        h.chunks.is_ready(a),
+        "the late result left the reloaded holder {:?}",
+        h.chunks.state(a)
+    );
+    assert_eq!(h.chunks.get(a).unwrap().block(0, y, 0), gold);
+    let now = h.now;
+    h.chunks.save_all(&ChunkCtx {
+        storage: &h.storage,
+        generator: &*generator,
+        game_time: i64::try_from(now).unwrap(),
+        entities: None,
+    });
+    h.storage.complete_all();
+    assert_eq!(
+        h.storage.chunk(key(a)).unwrap().block(0, y, 0),
+        gold,
+        "the edit is saved"
     );
 }

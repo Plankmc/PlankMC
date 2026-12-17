@@ -32,23 +32,39 @@ use rustc_hash::FxHashMap;
 use tracing::error;
 
 /// Set when the holder that asked for a generation is gone, so the worker skips the work.
-#[derive(Debug, Clone, Default)]
-pub(crate) struct CancelFlag(Arc<AtomicBool>);
+/// Carries the request's number so a completion can be matched to the holder waiting for it.
+#[derive(Debug, Clone)]
+pub(crate) struct CancelFlag {
+    cancelled: Arc<AtomicBool>,
+    request: u64,
+}
 
 impl CancelFlag {
+    fn new(request: u64) -> Self {
+        Self {
+            cancelled: Arc::new(AtomicBool::new(false)),
+            request,
+        }
+    }
+
     /// Cancels the request.
     pub fn cancel(&self) {
-        self.0.store(true, Ordering::SeqCst);
+        self.cancelled.store(true, Ordering::SeqCst);
+    }
+
+    /// The number this request was given when it was queued.
+    pub fn request(&self) -> u64 {
+        self.request
     }
 
     fn is_cancelled(&self) -> bool {
-        self.0.load(Ordering::SeqCst)
+        self.cancelled.load(Ordering::SeqCst)
     }
 }
 
 impl PartialEq for CancelFlag {
     fn eq(&self, other: &Self) -> bool {
-        Arc::ptr_eq(&self.0, &other.0)
+        Arc::ptr_eq(&self.cancelled, &other.cancelled) && self.request == other.request
     }
 }
 
@@ -214,17 +230,18 @@ impl GenerationQueue {
         dimension: &'static DimensionType,
         work: Work,
     ) -> CancelFlag {
-        let cancel = CancelFlag::default();
+        let ticket = self.next_ticket;
+        self.next_ticket += 1;
+        let cancel = CancelFlag::new(ticket);
         let job = Job {
             key,
             dimension,
             generator: Arc::clone(&self.generator),
             turn: Arc::clone(&self.turn),
-            ticket: self.next_ticket,
+            ticket,
             cancel: cancel.clone(),
             work,
         };
-        self.next_ticket += 1;
         // Only fails when every worker is gone; the holder then waits for a chunk that never
         // comes, and the spawn failure was logged.
         let _ = self.jobs.send(job);
@@ -271,12 +288,14 @@ fn run_ordered(sink: &dyn IoCompletionSink, job: &Job, prepared: bool) {
                 None => {}
                 Some(Ok(chunk)) => sink.complete(IoCompletion::ChunkGenerated {
                     key: job.key,
+                    request: job.ticket,
                     chunk: Some(Box::new(chunk)),
                 }),
                 Some(Err(_)) => {
                     error!("Generating chunk [{}, {}] failed", pos.x, pos.z);
                     sink.complete(IoCompletion::ChunkGenerated {
                         key: job.key,
+                        request: job.ticket,
                         chunk: None,
                     });
                 }
@@ -319,6 +338,7 @@ fn run_ordered(sink: &dyn IoCompletionSink, job: &Job, prepared: bool) {
             };
             sink.complete(IoCompletion::RetrogenUpscaled {
                 key: job.key,
+                request: job.ticket,
                 values,
             });
         }
@@ -413,6 +433,7 @@ mod tests {
                 IoCompletion::ChunkGenerated {
                     key,
                     chunk: Some(chunk),
+                    ..
                 } => {
                     assert_eq!(chunk.pos(), key.pos);
                     key.pos.x
@@ -498,7 +519,11 @@ mod tests {
         assert_eq!(done.len(), 1);
         assert!(matches!(
             &done[0],
-            IoCompletion::ChunkGenerated { key, chunk: Some(_) } if key.pos.x == 1
+            IoCompletion::ChunkGenerated {
+                key,
+                chunk: Some(_),
+                ..
+            } if key.pos.x == 1
         ));
         assert_eq!(*generator.order.lock().unwrap(), [1]);
         std::thread::sleep(Duration::from_millis(50));
@@ -518,7 +543,9 @@ mod tests {
         let failed: Vec<i32> = done
             .iter()
             .filter_map(|completion| match completion {
-                IoCompletion::ChunkGenerated { key, chunk: None } => Some(key.pos.x),
+                IoCompletion::ChunkGenerated {
+                    key, chunk: None, ..
+                } => Some(key.pos.x),
                 _ => None,
             })
             .collect();
@@ -556,6 +583,7 @@ mod tests {
             let IoCompletion::ChunkGenerated {
                 key,
                 chunk: Some(chunk),
+                ..
             } = completion
             else {
                 panic!("unexpected {completion:?}");
