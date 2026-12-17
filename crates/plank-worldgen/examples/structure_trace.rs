@@ -246,7 +246,7 @@ fn run(args: Vec<String>) {
         let rest: Vec<String> = args.collect();
         match mode.as_str() {
             "starts" => starts(world, &rest),
-            "scan" => scan(world, &rest),
+            "scan" => scan(world, &rest, brief),
             "blocks" => blocks(world, seed, &rest, snbt, brief, layers),
             _ => println!("FAIL unknown flat mode {mode}"),
         }
@@ -266,7 +266,8 @@ fn run(args: Vec<String>) {
     let rest: Vec<String> = args.collect();
     match mode.as_str() {
         "starts" => starts(&generator, &rest),
-        "scan" => scan(&generator, &rest),
+        "scan" => scan(&generator, &rest, brief),
+        "hunt" => hunt(&generator, &rest),
         "beard" => beard(&generator, &rest),
         "blocks" => blocks(&generator, seed, &rest, snbt, brief, layers),
         "biomes" => biomes(&generator, seed, &rest),
@@ -365,7 +366,7 @@ fn dump_layers(chunk: &plank_world::Chunk, from: i32, to: i32) {
     }
 }
 
-fn scan(generator: &dyn Source, args: &[String]) {
+fn scan(generator: &dyn Source, args: &[String], brief: bool) {
     let radius: i32 = args
         .first()
         .and_then(|value| value.parse().ok())
@@ -423,7 +424,9 @@ fn scan(generator: &dyn Source, args: &[String]) {
             );
         }
         for (id, line) in lines {
-            println!("{line}");
+            if !brief {
+                println!("{line}");
+            }
             *counts.entry(id.clone()).or_default() += 1;
             first.entry(id).or_insert(chunk);
         }
@@ -433,6 +436,65 @@ fn scan(generator: &dyn Source, args: &[String]) {
     }
     for (id, count) in counts {
         println!("SUM {id} {count}");
+    }
+}
+
+/// `hunt <radius> <structure id>...`: the first start of each id inside the square, by
+/// walking the placement of its set (no scan of every other structure).
+fn hunt(generator: &dyn Source, args: &[String]) {
+    let radius: i32 = args
+        .first()
+        .and_then(|value| value.parse().ok())
+        .unwrap_or_default();
+    let env = generator.structure_env();
+    let cache = generator.structure_starts();
+    let placement = cache.placement(env);
+    for id in &args[1..] {
+        let Some(structure) = env.registry.structure(id) else {
+            println!("FAIL unknown structure {id}");
+            continue;
+        };
+        let mut found = false;
+        for &set_index in cache.possible_sets(&env) {
+            let set = &env.registry.sets()[set_index];
+            if !set
+                .structures
+                .iter()
+                .any(|entry| entry.structure.id == structure.id)
+            {
+                continue;
+            }
+            'search: for z in -radius..=radius {
+                for x in -radius..=radius {
+                    if !placement.is_structure_chunk(set, x, z) {
+                        continue;
+                    }
+                    if let Some(shared) = cache.start(&env, ChunkPos::new(x, z), structure.index) {
+                        let start = shared.lock().expect("start lock");
+                        if let Some(bbox) = start.bbox() {
+                            println!(
+                                "HUNT {id} {x} {z} {} {} {} {} {} {} {}",
+                                start.pieces.len(),
+                                bbox.min_x,
+                                bbox.min_y,
+                                bbox.min_z,
+                                bbox.max_x,
+                                bbox.max_y,
+                                bbox.max_z
+                            );
+                            found = true;
+                            break 'search;
+                        }
+                    }
+                }
+            }
+            if found {
+                break;
+            }
+        }
+        if !found {
+            println!("FAIL no start for {id} in {radius}");
+        }
     }
 }
 
