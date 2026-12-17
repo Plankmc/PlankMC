@@ -55,12 +55,32 @@ pub(crate) const SOURCES: [&str; 11] = [
     "voice", "ui",
 ];
 
+/// The sound `name` as the running version takes it: a canonical registry entry when it
+/// knows the name, or a 26.3-only sound (`intentionally_empty`) as an inline event a 26.3
+/// client knows (it plays nothing). A name only the other version has is unknown.
 fn sound_ref(name: &str) -> Option<SoundEventRef> {
     let registry = plank_data::registry::static_registry("minecraft:sound_event")?;
-    registry
-        .id_of(name)
-        .and_then(|id| i32::try_from(id).ok())
-        .map(SoundEventRef::Registry)
+    if let Some(id) = registry.id_of(name) {
+        if !plank_data::registry::entry_in_version("minecraft:sound_event", id) {
+            return None;
+        }
+        return i32::try_from(id).ok().map(SoundEventRef::Registry);
+    }
+    if plank_data::game_data::current() != plank_data::GameVersion::V26_3 {
+        return None;
+    }
+    let legacy = plank_data::translation::LEGACY
+        .iter()
+        .any(|entry| entry.registry == "minecraft:sound_event" && entry.entry == name);
+    if !legacy {
+        return None;
+    }
+    Identifier::parse(name)
+        .ok()
+        .map(|location| SoundEventRef::Direct {
+            location,
+            fixed_range: None,
+        })
 }
 
 /// `SuggestionProviders.AVAILABLE_SOUNDS`: the sound registry's entries.
@@ -367,4 +387,36 @@ fn source_name(id: i32) -> &'static str {
         .and_then(|index| SOURCES.get(index))
         .copied()
         .unwrap_or("master")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// `/playsound` takes every identifier in both versions: a canonical sound resolves to
+    /// its registry id in both, and `intentionally_empty` (26.3 only) is an inline event a
+    /// 26.3 client knows but unknown to 26.4.
+    #[test]
+    fn sound_names_follow_the_running_version() {
+        for version in [
+            plank_data::GameVersion::V26_3,
+            plank_data::GameVersion::V26_4,
+        ] {
+            plank_data::game_data::with_version(version, || {
+                assert!(matches!(
+                    sound_ref("minecraft:entity.generic.explode"),
+                    Some(SoundEventRef::Registry(_))
+                ));
+                let empty = sound_ref("minecraft:intentionally_empty");
+                if version == plank_data::GameVersion::V26_3 {
+                    assert!(
+                        matches!(empty, Some(SoundEventRef::Direct { .. })),
+                        "{empty:?}"
+                    );
+                } else {
+                    assert_eq!(empty, None);
+                }
+            });
+        }
+    }
 }
