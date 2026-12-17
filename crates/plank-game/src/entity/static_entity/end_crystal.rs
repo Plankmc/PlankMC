@@ -11,6 +11,10 @@
 //!   The explosion has no source entity left (the crystal is gone), so its damage is the
 //!   plain `minecraft:explosion`; vanilla names the crystal, then the player that hit it.
 //! * [`set_beam_target`] is `setBeamTarget`, which the fight uses for the respawn ritual.
+//! * [`tick`] is `EndCrystal.tick`'s server part: in the end (where the dragon fight is) the
+//!   crystal's block becomes fire while it is air. The crystal's `time` field (a random start
+//!   counted up, which only feeds the client's bottom-face animation) is not saved and not
+//!   modelled, and the base tick's block effects and portal are not run for static entities.
 
 use plank_types::{BlockPos, Vec3};
 
@@ -114,6 +118,24 @@ pub fn destroy(world: &mut dyn BlockWorld, id: i32) -> Option<Vec3> {
     Some(pos)
 }
 
+/// `EndCrystal.tick`'s server part: in the end (the dimension whose level has the dragon
+/// fight) the crystal's own block becomes fire when it is air, so the crystal stands in it
+/// (`setBlockAndUpdate`, the fire state for the position).
+pub fn tick(world: &mut dyn BlockWorld, id: i32) {
+    let Some(entity) = world.context_ref().entities.get(id) else {
+        return;
+    };
+    if world.context_ref().environment.dimension != "minecraft:the_end" {
+        return;
+    }
+    let pos = entity.base.block_pos();
+    if !plank_data::blocks::is_air(world.state(pos)) {
+        return;
+    }
+    let fire = crate::fire::place::get_state(world.as_dyn(), pos);
+    world.set_block_default(pos, fire, crate::world::flags::UpdateFlags::ALL);
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -204,5 +226,41 @@ mod tests {
             world.context_ref().entities.get(id).unwrap()
         ));
         assert_eq!(destroy(&mut world, id), None);
+    }
+
+    /// `EndCrystal.tick`: in the end the crystal's own block becomes fire while it is air;
+    /// in another dimension or over a non-air block nothing is placed.
+    #[test]
+    fn the_crystal_places_fire_below_it_in_the_end() {
+        let mut world = MemoryWorld::new();
+        world.context().environment.dimension = "minecraft:the_end";
+        // A floor under the crystal, as the obsidian of a spike or the bedrock of the portal.
+        world.put(
+            BlockPos::new(0, 63, 0),
+            crate::blocks::families::state::default_of("minecraft:obsidian").unwrap(),
+        );
+        let id = crystal(&mut world, Vec3::new(0.5, 64.0, 0.5), None);
+        crate::entity::static_entity::tick(&mut world, id);
+        assert_eq!(
+            crate::blocks::families::state::name(world.state(BlockPos::new(0, 64, 0))),
+            "minecraft:fire"
+        );
+        // A block there stays.
+        world.put(
+            BlockPos::new(0, 64, 0),
+            crate::blocks::families::state::default_of("minecraft:stone").unwrap(),
+        );
+        crate::entity::static_entity::tick(&mut world, id);
+        assert_eq!(
+            crate::blocks::families::state::name(world.state(BlockPos::new(0, 64, 0))),
+            "minecraft:stone"
+        );
+        // Outside the end the crystal places nothing.
+        let mut world = MemoryWorld::new();
+        let id = crystal(&mut world, Vec3::new(0.5, 64.0, 0.5), None);
+        crate::entity::static_entity::tick(&mut world, id);
+        assert!(plank_data::blocks::is_air(
+            world.state(BlockPos::new(0, 64, 0))
+        ));
     }
 }

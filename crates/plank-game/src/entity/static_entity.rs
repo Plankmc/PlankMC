@@ -732,7 +732,7 @@ pub fn painting_variant_size(id: i32) -> (i32, i32) {
 }
 
 /// The tick of a static entity: frames and paintings check their survival, armor stands burn
-/// and fall; the others never tick.
+/// and fall, an end crystal puts fire in its block in the end; the others never tick.
 pub fn tick(world: &mut dyn BlockWorld, id: i32) {
     let kind = match world.context_ref().entities.get(id).map(|e| &e.kind) {
         Some(super::EntityKind::Static(stored)) => stored.kind(),
@@ -743,6 +743,7 @@ pub fn tick(world: &mut dyn BlockWorld, id: i32) {
             hanging::tick(world, id);
         }
         Some(StaticKind::ArmorStand) => armor_stand::tick(world, id),
+        Some(StaticKind::EndCrystal) => end_crystal::tick(world, id),
         _ => {}
     }
 }
