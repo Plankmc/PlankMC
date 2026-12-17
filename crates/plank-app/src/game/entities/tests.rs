@@ -95,7 +95,11 @@ pub(super) fn decode<P: Decode>(body: &[u8]) -> P {
     // The recorded body is the in-process form (the adapter runs in the network layer).
     let mut input = body;
     P::decode(&mut input).unwrap_or_else(|error| {
-        let hex: String = body.iter().map(|byte| format!("{byte:02x}")).collect();
+        let hex: String = body.iter().fold(String::new(), |mut text, byte| {
+            use std::fmt::Write as _;
+            let _ = write!(text, "{byte:02x}");
+            text
+        });
         panic!("{error}: {hex}")
     })
 }

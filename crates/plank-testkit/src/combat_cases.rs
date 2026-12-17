@@ -1327,7 +1327,9 @@ pub fn render_packet_with(packet: &Captured, names: &Names, extra: &[i32]) -> Op
                 e.center.z,
                 e.radius,
                 e.block_count,
-                sound_name(&e.explosion_sound),
+                e.explosion_sound
+                    .as_ref()
+                    .map_or_else(|| "-".to_owned(), sound_name),
                 if e.play_sound { "" } else { " silent" }
             )
         }),
