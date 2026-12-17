@@ -715,6 +715,34 @@ fn a_mob_rider_does_not_hit_the_own_stack() {
     assert!(!get(&world, arrow).unwrap().common.left_owner);
 }
 
+/// Gates audit: 26.3 looks only at the pickable entities of the owner's stack to see whether a
+/// projectile has left it; 26.4 looks at all of them, a spectator too.
+#[test]
+fn gates_a_spectating_owner_is_not_left_in_26_4() {
+    use plank_data::{GameVersion, game_data};
+
+    let left = [GameVersion::V26_3, GameVersion::V26_4].map(|version| {
+        game_data::with_version(version, || {
+            let mut world = world();
+            let mut owner = PlayerFacts::standing(500, v(0.5, 64.0, 0.5));
+            owner.spectator = true;
+            owner.game_mode = GameMode::Spectator;
+            world.add_player(owner);
+            let players = players(&world);
+            let ball = projectile(
+                &mut world,
+                "minecraft:snowball",
+                v(0.5, 65.5, 0.5),
+                Vec3::ZERO,
+            );
+            set_owner(&mut world, ball, Some(500));
+            begin_tick(&mut world, &players, ball);
+            get(&world, ball).unwrap().common.left_owner
+        })
+    });
+    assert_eq!(left, [true, false], "has left the owner (26.3, 26.4)");
+}
+
 /// B10: pickable targets are players not spectating, primed TNT, falling blocks and
 /// redirectable projectiles (large fireballs, wind charges); never items, orbs, arrows,
 /// other projectiles, clouds, the projectile itself, an unleft owner or a pierced entity.
