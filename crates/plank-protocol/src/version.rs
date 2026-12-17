@@ -938,8 +938,25 @@ impl VersionTranslate for Explode {
 
 /// Entries of one block container (`PalettedContainer` of a section).
 const BLOCK_CONTAINER_ENTRIES: usize = 4096;
-/// Entries of one biome container.
-const BIOME_CONTAINER_ENTRIES: usize = 64;
+
+/// Entries of one biome container of `version`: 64 in 26.3 (4×4×4 cells, also 26.4's noise
+/// biomes) and 4096 in 26.4 (one per block, `Strategy.createForBiomes`). A session always runs
+/// with a world of its own version, so the session's version is the byte layout.
+const fn biome_container_entries(version: GameVersion) -> usize {
+    match version {
+        GameVersion::V26_3 => 64,
+        GameVersion::V26_4 => 4096,
+    }
+}
+
+/// The widest indirect biome palette of `version`: 26.3 goes to the global palette past 3
+/// bits, 26.4 past 8.
+const fn biome_indirect_bits(version: GameVersion) -> u8 {
+    match version {
+        GameVersion::V26_3 => 3,
+        GameVersion::V26_4 => 8,
+    }
+}
 
 /// Which registry a section's paletted container holds.
 #[derive(Clone, Copy)]
@@ -996,7 +1013,7 @@ fn translate_container(
 ) -> Result<(), TranslateError> {
     let entries = match kind {
         ContainerKind::Blocks => BLOCK_CONTAINER_ENTRIES,
-        ContainerKind::Biomes => BIOME_CONTAINER_ENTRIES,
+        ContainerKind::Biomes => biome_container_entries(ids.session()),
     };
     let translate = |id: i32| match kind {
         ContainerKind::Blocks => ids.block_state(id),
@@ -1012,11 +1029,11 @@ fn translate_container(
         return Ok(());
     }
 
-    // A wide palette (blocks above 8 bits, biomes above 3) is the direct global palette: the
-    // wire form has no palette length or entries.
+    // A wide palette (blocks above 8 bits, biomes above their version's indirect maximum) is
+    // the direct global palette: the wire form has no palette length or entries.
     let direct = match kind {
         ContainerKind::Blocks => bits > 8,
-        ContainerKind::Biomes => bits > 3,
+        ContainerKind::Biomes => bits > biome_indirect_bits(ids.session()),
     };
     let palette_len = if direct {
         0
@@ -2619,8 +2636,15 @@ mod tests {
     }
 
     fn translated_chunk(packet: &LevelChunkWithLight) -> LevelChunkWithLight {
-        let bytes = encode_in(adapter().canonical(), packet);
-        let translated = adapter().clientbound(State::Play, &bytes).unwrap();
+        translated_chunk_with(&adapter(), packet)
+    }
+
+    fn translated_chunk_with(
+        adapter: &VersionAdapter,
+        packet: &LevelChunkWithLight,
+    ) -> LevelChunkWithLight {
+        let bytes = encode_in(adapter.canonical(), packet);
+        let translated = adapter.clientbound(State::Play, &bytes).unwrap();
         let (_, body) = crate::frame::split_packet_id(&translated).unwrap();
         decode_exact::<LevelChunkWithLight>(body).unwrap()
     }
@@ -2660,6 +2684,34 @@ mod tests {
         assert_eq!(
             translated_chunk(&packet).chunk.sections.0,
             section(direct(15, &expected), single(0))
+        );
+    }
+
+    #[test]
+    fn chunk_biome_container_is_walked_at_the_session_size() {
+        let (old_biome, new_biome) = first_shifted_registry("minecraft:worldgen/biome");
+        // A 26.4 session: 4096 entries, 1 bit, 32 per long, 128 longs. A 64-entry walk would
+        // stop after 2 longs and misread the rest of the section.
+        let adapter_26_4 = VersionAdapter::explicit(GameVersion::V26_3, GameVersion::V26_4);
+        let packet = chunk_packet(section(single(0), indirect(&[0, old_biome], 1, 128)));
+        assert_eq!(
+            translated_chunk_with(&adapter_26_4, &packet)
+                .chunk
+                .sections
+                .0,
+            section(single(0), indirect(&[0, new_biome], 1, 128))
+        );
+
+        // A 26.3 session: 64 entries, 2 bits, 32 per long, 2 longs. The bytes carry the
+        // canonical (26.4) palette id, which the adapter turns back into the 26.3 one.
+        let adapter_26_3 = VersionAdapter::explicit(GameVersion::V26_4, GameVersion::V26_3);
+        let packet = chunk_packet(section(single(0), indirect(&[0, new_biome], 2, 2)));
+        assert_eq!(
+            translated_chunk_with(&adapter_26_3, &packet)
+                .chunk
+                .sections
+                .0,
+            section(single(0), indirect(&[0, old_biome], 2, 2))
         );
     }
 

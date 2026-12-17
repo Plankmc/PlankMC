@@ -40,8 +40,7 @@ use plank_items::components::equippable::EquipmentSlot;
 use plank_types::{BlockPos, ChunkPos, GameMode, SectionPos, Vec3};
 use plank_world::light::{AreaChunk, LightArea, LightChunks, LightEngine, VanillaLightTable};
 use plank_world::{
-    BlockEntity, BlockWrite, Chunk, ChunkLight, ContainerKind, LightLayer, LightNibble, LocalPos,
-    ScheduledTicks,
+    BlockEntity, BlockWrite, Chunk, ChunkLight, LightLayer, LightNibble, LocalPos, ScheduledTicks,
 };
 
 use super::be_tickers::{self, Ticker};
@@ -405,17 +404,16 @@ impl MemoryWorld {
         self.context.environment.sea_level = sea_level;
     }
 
-    /// Fills every biome cell of the created chunks with `biome` (a `minecraft:worldgen/biome`
-    /// id), and of the chunks created later.
+    /// Fills every biome entry of the created chunks with `biome` (a `minecraft:worldgen/biome`
+    /// id), and of the chunks created later: the 64 cells of a noise container or the 4096
+    /// blocks of a 26.4 section.
     pub fn fill_biome(&mut self, biome: u32) {
         self.biome = biome;
         for chunk in self.chunks.values_mut() {
             for index in 0..chunk.sections().len() {
                 // `section_mut` marks the heightmaps stale; they are primed again below.
                 if let Some(section) = chunk.section_mut(index) {
-                    for cell in 0..ContainerKind::Biomes.size() {
-                        section.set_biome(cell & 3, cell >> 4, (cell >> 2) & 3, biome);
-                    }
+                    section.fill_biome(biome);
                 }
             }
             chunk.prime_heightmaps(&plank_world::HeightmapKind::FINAL);
