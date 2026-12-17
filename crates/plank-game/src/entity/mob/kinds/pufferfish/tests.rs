@@ -148,8 +148,8 @@ fn stings_touching_mobs() {
     let mut world = MemoryWorld::new();
     world.put(BlockPos::new(0, -1, 0), 0);
     let fish = world.add_mob("minecraft:pufferfish", Vec3::new(0.5, 0.0, 0.5));
-    let zombie = world.add_mob("minecraft:zombie", Vec3::new(1.0, 0.0, 0.5));
-    let health = |world: &MemoryWorld| match &world.context_ref().entities.get(zombie).unwrap().kind
+    let victim = world.add_mob("minecraft:cow", Vec3::new(1.0, 0.0, 0.5));
+    let health = |world: &MemoryWorld| match &world.context_ref().entities.get(victim).unwrap().kind
     {
         EntityKind::Mob(mob) => mob.living.health,
         _ => unreachable!(),
@@ -171,7 +171,7 @@ fn stings_touching_mobs() {
     ai_step(&mut cx);
     assert!(health(&world) < before);
     let poison = plank_data::effects::mob_effect_id("minecraft:poison").unwrap();
-    match &world.context_ref().entities.get(zombie).unwrap().kind {
+    match &world.context_ref().entities.get(victim).unwrap().kind {
         EntityKind::Mob(mob) => assert!(mob.living.effects.has(u32::from(poison))),
         _ => unreachable!(),
     }

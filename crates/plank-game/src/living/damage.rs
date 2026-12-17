@@ -1366,28 +1366,23 @@ mod tests {
         ctx.world.context().rules.pvp = true;
         apply_instant_from(&mut state, &mut ctx, harm, 0, 1.0, Some(&source));
         assert_eq!(state.health, 14.0);
-        // The same team without friendly fire: refused even with pvp on, with the potion's
-        // owner as the cause (the gate asks the cause's name against the victim's).
-        let mut board = crate::scoreboard::Scoreboard::new();
-        let mut team = crate::scoreboard::Team::new("red");
-        team.friendly_fire = false;
-        board.add_team(team);
-        board.join_team("Bravo", "red");
-        board.join_team("Victim", "red");
-        ctx.world.context().teams = crate::scoreboard::TeamRules::from_scoreboard(&board);
+        // The same team, pvp on, each case on a fresh victim (a second hit inside the damage
+        // cooldown is refused whatever the gates say): refused without friendly fire,
+        // allowed with it.
+        ctx.world.context().rules.pvp = true;
         ctx.scoreboard_name = Some("Victim");
-        let before = state.health;
-        apply_instant_from(&mut state, &mut ctx, harm, 0, 1.0, Some(&source));
-        assert_eq!(state.health, before);
-        // Allowed again, the cause named in the death record.
-        let mut board = crate::scoreboard::Scoreboard::new();
-        board.add_team(crate::scoreboard::Team::new("red"));
-        board.join_team("Bravo", "red");
-        board.join_team("Victim", "red");
-        ctx.world.context().teams = crate::scoreboard::TeamRules::from_scoreboard(&board);
-        let mut fresh = LivingState::new_player();
-        apply_instant_from(&mut fresh, &mut ctx, harm, 0, 1.0, Some(&source));
-        assert_eq!(fresh.health, 14.0);
+        for (friendly_fire, health) in [(false, 20.0), (true, 14.0)] {
+            let mut board = crate::scoreboard::Scoreboard::new();
+            let mut team = crate::scoreboard::Team::new("red");
+            team.friendly_fire = friendly_fire;
+            board.add_team(team);
+            board.join_team("Bravo", "red");
+            board.join_team("Victim", "red");
+            ctx.world.context().teams = crate::scoreboard::TeamRules::from_scoreboard(&board);
+            let mut victim = LivingState::new_player();
+            apply_instant_from(&mut victim, &mut ctx, harm, 0, 1.0, Some(&source));
+            assert_eq!(victim.health, health, "friendly fire {friendly_fire}");
+        }
         ctx.scoreboard_name = None;
         // Without a source the harm stays plain `magic`, which no gate of the cause touches.
         let mut other = LivingState::new_player();
