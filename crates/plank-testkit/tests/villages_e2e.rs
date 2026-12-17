@@ -339,7 +339,24 @@ fn poi_persistence() {
             // Night: the rest activity claims a bed, and the work activity has the
             // composter. The bell is the meeting point.
             script.command("time set 18000").await?;
-            script.run_ticks("brain", 150).await?;
+            // The villager looks for its places at random times, so wait for the observed
+            // state (bed, composter and bell in its memories), at most 600 ticks, instead
+            // of a fixed number.
+            let mut found = false;
+            for _ in 0..30 {
+                script.run_ticks("brain", 20).await?;
+                let brain = script
+                    .command("data get entity @e[type=minecraft:villager,tag=m,limit=1] Brain.memories")
+                    .await?;
+                if ["minecraft:home", "minecraft:job_site", "minecraft:meeting_point"]
+                    .iter()
+                    .all(|memory| brain.contains(memory))
+                {
+                    found = true;
+                    break;
+                }
+            }
+            ensure!(found, "the villager has not found its bed, composter and bell in 600 ticks");
             script.finish().await?;
             anyhow::Ok(())
         })
