@@ -904,18 +904,18 @@ fn a_refused_save_makes_the_chunk_volatile() {
 }
 
 #[test]
-fn a_too_large_chunk_is_never_saved_again() {
+fn a_too_large_chunk_is_tried_again_only_when_it_leaves() {
     let mut h = autosaving_harness();
     h.storage.fail_saves(Some(StorageErrorKind::TooLarge));
     autosave_once(&mut h);
     let pos = ChunkPos::new(0, 0);
     assert_eq!(
         h.ready(pos).0,
-        Persistence::Volatile(VolatileReason::SaveFailed)
+        Persistence::Volatile(VolatileReason::SaveTooLarge)
     );
     h.storage.fail_saves(None);
     h.storage.clear_requests();
-    // Even after new edits (re-dirtied by hand here), autosave, unload and save_all skip it.
+    // Even after new edits (re-dirtied by hand here), autosave skips it.
     for holder in h.chunks.holders.values_mut() {
         if let HolderState::Ready { chunk, .. } = &mut holder.state {
             chunk.mark_unsaved();
@@ -924,13 +924,16 @@ fn a_too_large_chunk_is_never_saved_again() {
     for _ in 0..50 {
         h.tick();
     }
-    assert_eq!(h.save_all(), 0);
+    assert!(h.saves().is_empty(), "{:?}", h.saves());
+    // The unload tries once, and nothing is left to try again.
+    let loaded = h.chunks.loaded_count();
     h.chunks.remove_player(1, h.now);
     for _ in 0..=200 {
         h.tick();
     }
-    assert!(h.saves().is_empty(), "{:?}", h.saves());
+    assert_eq!(h.saves().len(), loaded, "{:?}", h.saves());
     assert_eq!(h.chunks.loaded_count(), 0);
+    assert_eq!(h.save_all(), 0);
 }
 
 #[test]

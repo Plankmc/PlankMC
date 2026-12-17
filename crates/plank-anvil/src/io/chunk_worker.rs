@@ -13,15 +13,16 @@
 //! * `refused`, `not_full`, `replace_granted`: chunks whose stored data could not be read or
 //!   accepted (never overwritten this session, G7), chunks stored as protos (overwritten only
 //!   by a `ReplaceProto`, R25) and chunks a `ReplaceProto` was accepted for;
-//! * `pending_upgrade`: chunks whose upgrade is not finished; none of their three slots is ever
-//!   read into the game or written;
+//! * `pending_upgrade`: the `refused` chunks whose upgrade is not finished; their POI record is
+//!   not read into the game either;
 //! * the open regions ([`RegionCache`]) and the flush barriers.
 //!
 //! The worker also owns the chunks' other two slots, in the `entities` and `poi` region
 //! folders of the same regions (ADR 0010):
 //!
 //! * a load reads the entity slot right after the terrain slot and delivers both in one
-//!   completion (D27), from a pending or failed entity save when there is one;
+//!   completion (D27), from a pending or failed entity save when there is one; the entities of
+//!   a `refused` chunk stay on disk and are not loaded;
 //! * entity saves (`entity_writes`, `failed_entities`) coalesce like chunk saves and share the
 //!   write queue's order; an empty save clears the slot once and never creates a region file;
 //!   a slot that could not be read (`refused_entities`) is never written;
@@ -161,10 +162,12 @@ pub(crate) struct ChunkWorker {
     /// Chunks whose entity slot could not be read or was refused: never written.
     refused_entities: HashSet<ChunkKey>,
     refused: HashSet<ChunkKey>,
-    /// Chunks whose upgrade is not finished (also in `refused` and `refused_entities`): their
-    /// POI and entity records are not used either.
+    /// Chunks whose upgrade is not finished (also in `refused`): their POI record is not used
+    /// either.
     pending_upgrade: HashSet<ChunkKey>,
     not_full: HashSet<ChunkKey>,
+    /// Chunks whose record was too large to store: logged once each.
+    too_large: HashSet<ChunkKey>,
     replace_granted: HashSet<ChunkKey>,
     /// Regions whose open failure was already logged (the chunk messages still follow).
     unreadable_regions: HashSet<PathBuf>,
@@ -201,6 +204,7 @@ impl ChunkWorker {
             refused: HashSet::new(),
             pending_upgrade: HashSet::new(),
             not_full: HashSet::new(),
+            too_large: HashSet::new(),
             replace_granted: HashSet::new(),
             unreadable_regions: HashSet::new(),
             barriers: Vec::new(),
@@ -561,13 +565,18 @@ impl ChunkWorker {
     }
 
     /// Loads a chunk's entity slot: from a pending or failed entity save (no disk access),
-    /// else from its entity region. A slot that cannot be read is never written afterwards.
+    /// else from its entity region. A slot that cannot be read is never written afterwards, nor
+    /// is that of a chunk that is not used.
     fn read_entities(&mut self, key: ChunkKey) -> EntityLoadResult {
         // The entities stay with their chunk: in the generated stand-in they could move to a
         // neighbour and be stored twice.
-        if self.pending_upgrade.contains(&key) {
+        if self.refused.contains(&key) {
+            // A save that still waits was made while the chunk was in use: it is written.
+            if !self.entity_writes.contains_key(&key) && !self.failed_entities.contains_key(&key) {
+                self.refused_entities.insert(key);
+            }
             return EntityLoadResult::Corrupt {
-                reason: PENDING_UPGRADE.to_owned(),
+                reason: "its chunk is not used".to_owned(),
             };
         }
         if let Some(save) = self
@@ -683,7 +692,6 @@ impl ChunkWorker {
             }
             ChunkLoadResult::PendingUpgrade(_) => {
                 self.refused.insert(key);
-                self.refused_entities.insert(key);
                 self.pending_upgrade.insert(key);
             }
             ChunkLoadResult::NotFull(_) => {
@@ -1227,7 +1235,20 @@ impl ChunkWorker {
                 Ok(Written::Stored)
             }
             Err(e @ RegionError::TooLarge { .. }) => {
-                Err(unencodable(pos, &e.to_string(), StorageErrorKind::TooLarge))
+                let reason = e.to_string();
+                if self.too_large.insert(key) {
+                    error!(
+                        "Chunk [{}, {}] cannot be saved ({reason}); the previous copy on disk is \
+                         kept. It is tried once more when it unloads or the server stops",
+                        pos.x, pos.z
+                    );
+                } else {
+                    debug!("Chunk [{}, {}] is still too large: {reason}", pos.x, pos.z);
+                }
+                Err(StorageError::new(
+                    StorageErrorKind::TooLarge,
+                    format!("chunk [{}, {}] cannot be saved: {reason}", pos.x, pos.z),
+                ))
             }
             Err(RegionError::ProtectedSlot { .. }) => Err(refused(
                 pos,
@@ -1493,7 +1514,7 @@ fn encode_record(
         .map_err(|e| EncodeError::Invalid(format!("compression failed: {e}")))
 }
 
-/// Why the POI and entity records of a [`ChunkLoadResult::PendingUpgrade`] chunk are not used.
+/// Why the POI record of a [`ChunkLoadResult::PendingUpgrade`] chunk is not used.
 const PENDING_UPGRADE: &str = "the upgrade of its chunk is not finished";
 
 /// Logs a load that found unusable data (the codec does not log, amendment 11).
@@ -1501,7 +1522,8 @@ fn log_unusable(key: ChunkKey, path: &Path, result: &ChunkLoadResult) {
     match result {
         ChunkLoadResult::Refused { data_version } => error!(
             "Chunk [{}, {}] has DataVersion {} (supported {MIN_DATA_VERSION}-{DATA_VERSION}); \
-             kept on disk untouched and served from the generator until restart",
+             kept on disk untouched and served from the generator until restart; its entities \
+             stay on disk too and are not shown",
             key.pos.x,
             key.pos.z,
             data_version.map_or_else(|| "none".to_owned(), |v| v.to_string())
@@ -1528,7 +1550,7 @@ fn log_unusable(key: ChunkKey, path: &Path, result: &ChunkLoadResult) {
 fn log_corrupt(key: ChunkKey, path: &Path, reason: &str) {
     error!(
         "Failed to read chunk [{}, {}] from {}: {reason}; kept on disk untouched and not saved \
-         this session",
+         this session; its entities stay on disk too and are not shown",
         key.pos.x,
         key.pos.z,
         path.display()
