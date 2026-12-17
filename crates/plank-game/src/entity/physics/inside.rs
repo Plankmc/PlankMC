@@ -187,6 +187,9 @@ pub struct ContactBody {
     pub fall_kind: FallKind,
     /// `isPassenger` (the boat's fall rule).
     pub is_passenger: bool,
+    /// `isClientAuthoritative`: a player controls it, so `isLocalInstanceAuthoritative` is
+    /// false and the fall step does not run in the pass (the move-vehicle packet does it).
+    pub client_authoritative: bool,
     /// A living entity.
     pub living: bool,
     /// `fireImmune`.
@@ -242,6 +245,7 @@ impl Default for ContactBody {
             no_physics: false,
             fall_kind: FallKind::Entity,
             is_passenger: false,
+            client_authoritative: false,
             living: false,
             fire_immune: false,
             can_freeze: true,
@@ -286,11 +290,14 @@ impl ContactBody {
             in_water: base.physics.in_water,
             alive: base.is_alive(),
             living: facts.is_some_and(plank_data::entities::EntityType::is_living),
-            fall_kind: match &entity.kind {
-                EntityKind::Vehicle(vehicle) if vehicle.boat().is_some() => FallKind::Boat,
-                _ => FallKind::Entity,
-            },
+            fall_kind: super::movement::fall_kind_of_entity(entity),
             is_passenger: base.vehicle.is_some(),
+            client_authoritative: base.passenger_ids.first().is_some_and(|first| {
+                world
+                    .players()
+                    .iter()
+                    .any(|player| player.entity_id == *first)
+            }),
             // `ItemEntity.fireImmune`: the stack's `damage_resistant` counts too (netherite
             // in lava is never set on fire).
             fire_immune: match &entity.kind {
@@ -732,9 +739,7 @@ pub fn apply_effects_from_movements(
 ) -> Option<Landing> {
     match entity {
         EntityRef::Stored(id) => {
-            let Some(mut body) = ContactBody::of_stored(world, id) else {
-                return None;
-            };
+            let mut body = ContactBody::of_stored(world, id)?;
             let before = body.clone();
             apply_effects_to_body(&mut WorldHost(world), &mut body, movements, accumulate_fall);
             let landing = body.landing.take();
@@ -742,9 +747,11 @@ pub fn apply_effects_from_movements(
             landing
         }
         EntityRef::Player(id) => {
-            let Some(facts) = world.players().iter().find(|p| p.entity_id == id).copied() else {
-                return None;
-            };
+            let facts = world
+                .players()
+                .iter()
+                .find(|p| p.entity_id == id)
+                .copied()?;
             let mut body = ContactBody::of_player(&facts);
             apply_effects_to_body(&mut WorldHost(world), &mut body, movements, accumulate_fall);
             None
@@ -766,9 +773,7 @@ pub fn apply_recorded_effects(world: &mut dyn BlockWorld, id: i32) -> Option<Lan
 /// (the minecart's own call after its move, `AbstractMinecart.move`): the fall step with the
 /// entity's effect position and state. Returns the landing with a fall.
 pub fn update_fall_distance(world: &mut dyn BlockWorld, id: i32, delta_y: f64) -> Option<Landing> {
-    let Some(mut body) = ContactBody::of_stored(world, id) else {
-        return None;
-    };
+    let mut body = ContactBody::of_stored(world, id)?;
     let before = body.clone();
     let effect_pos = support::on_pos(world.as_dyn(), body.pos, body.support, LEGACY_OFFSET);
     let effect_state = world.state(effect_pos);
@@ -842,9 +847,9 @@ pub fn write_back(world: &mut dyn BlockWorld, before: &ContactBody, body: &Conta
 
 /// `applyEffectsFromBlocks` on `body` (see the module documentation), with `host` for the
 /// world and the hurts. The caller reads the body back. `accumulate_fall` is the official's
-/// flag for the 26.4 fall step (false for the boat's second call); players never run it
-/// (`isLocalInstanceAuthoritative` is false for them: their fall is checked with their move
-/// packets).
+/// flag for the 26.4 fall step (false for the boat's second call); players and
+/// player-controlled entities never run it (`isLocalInstanceAuthoritative` is false for
+/// them: their fall is checked with their move packets).
 pub fn apply_effects_to_body(
     host: &mut dyn ContactHost,
     body: &mut ContactBody,
@@ -882,6 +887,7 @@ pub fn apply_effects_to_body(
     // fall step, over the sum of the movements' y (vanilla has no alive check here).
     if accumulate_fall
         && !body.entity.is_player()
+        && !body.client_authoritative
         && plank_data::game_data::current() == plank_data::GameVersion::V26_4
     {
         let delta_y: f64 = movements.iter().map(|m| m.to.y - m.from.y).sum();

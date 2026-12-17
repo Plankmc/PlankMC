@@ -406,3 +406,24 @@ fn mv_b2_landing_tramples_farmland_in_both_versions() {
         });
     }
 }
+
+/// A dying mob (health 0, not removed) is still affected by blocks: `isAffectedByBlocks` is
+/// about the removal, not the health, so its landing still tramples farmland.
+#[test]
+fn mv_b2_a_dying_mob_still_tramples_farmland() {
+    let mut world = MemoryWorld::new();
+    let farmland = plank_data::blocks::default_state("minecraft:farmland").unwrap();
+    for x in -4..=4 {
+        for z in -4..=4 {
+            world.put(BlockPos::new(x, 63, z), farmland);
+        }
+    }
+    add(&mut world, "zombie", Vec3::new(0.5, 66.0, 0.5), |m| {
+        m.living.health = 0.0;
+    });
+    world.step(15);
+    assert_eq!(
+        crate::blocks::families::state::name(world.state(BlockPos::new(0, 63, 0))),
+        "minecraft:dirt"
+    );
+}

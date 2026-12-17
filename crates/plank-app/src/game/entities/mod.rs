@@ -1236,6 +1236,9 @@ impl ServerState {
                     source,
                     amount,
                 } => self.hurt_player(target, &source, amount),
+                EntityEvent::PlayerFall { target, fall } => {
+                    crate::game::riding::hurt_rider_fall(self, target, &fall);
+                }
                 EntityEvent::PlayerPush { target, motion } => {
                     if let Some(before) = self.player_motion(target) {
                         self.entities.motion_before_push.insert(target, before);
@@ -1501,6 +1504,7 @@ impl ServerState {
             }
             EntityEvent::DataDirty { .. }
             | EntityEvent::PlayerHurt { .. }
+            | EntityEvent::PlayerFall { .. }
             | EntityEvent::PlayerPush { .. }
             | EntityEvent::PlayerIgnite { .. }
             | EntityEvent::PlayerDied { .. }

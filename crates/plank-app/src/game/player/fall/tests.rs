@@ -314,3 +314,89 @@ fn a_fall_path_through_a_resetting_block_resets_only_in_26_4() {
         });
     }
 }
+
+/// The health of the stored mob `id`.
+fn mob_health(state: &ServerState, id: i32) -> f32 {
+    match &state.block_changes.context.entities.get(id).unwrap().kind {
+        plank_game::entity::EntityKind::Mob(mob) => mob.living.health,
+        _ => panic!("not a mob"),
+    }
+}
+
+/// A ridden vehicle's fall runs once: 26.3 inside the packet move, 26.4 in
+/// `handleMoveVehicle` (the block effects pass skips a client-controlled entity). The horse
+/// takes its fall damage and the rider theirs (`causeFallDamage` propagates to passengers);
+/// a 5-block fall is 2 damage, a doubled step would be 4.
+#[test]
+#[allow(
+    clippy::cast_possible_truncation,
+    reason = "the spawn point is near the origin"
+)]
+fn a_ridden_vehicle_landing_hurts_the_horse_and_the_rider_once() {
+    use plank_data::{GameVersion, game_data};
+
+    for version in [GameVersion::V26_3, GameVersion::V26_4] {
+        game_data::with_version(version, || {
+            let (mut state, spawn) = joined();
+            // A stone floor under the horse (the spawn point need not have one).
+            state.handle(
+                Inbound::Console {
+                    line: format!(
+                        "setblock {} {} {} minecraft:stone",
+                        spawn.x.floor() as i32,
+                        spawn.y.floor() as i32 - 1,
+                        spawn.z.floor() as i32
+                    ),
+                },
+                Instant::now(),
+            );
+            // The horse 9 blocks above the ground under the player; the client moves it down
+            // onto it (a horse's safe fall distance is 6).
+            let at = Vec3::new(spawn.x, spawn.y + 9.0, spawn.z);
+            let horse = state.summon_entity("minecraft:horse", at, None).unwrap();
+            {
+                // Mount without the teleport side effects of the full mount path.
+                let player = state.players[&1].entity_id();
+                state
+                    .block_changes
+                    .context
+                    .entities
+                    .get_mut(horse)
+                    .unwrap()
+                    .base
+                    .passenger_ids
+                    .push(player);
+                state.players.get_mut(&1).unwrap().set_vehicle(Some(horse));
+            }
+            let horse_before = mob_health(&state, horse);
+            let player_before = state.players[&1].living().health;
+            send(
+                &mut state,
+                play::Serverbound::MoveVehicle(play::MoveVehicle {
+                    x: at.x,
+                    y: at.y - 9.0,
+                    z: at.z,
+                    yaw: 0.0,
+                    pitch: 0.0,
+                    on_ground: true,
+                }),
+            );
+            // 26.3's packet move ends exactly on the floor (no vertical collision): its tick
+            // lands it. 26.4 lands it on the packet (the pass skips the vehicle).
+            for _ in 0..3 {
+                state.tick(std::time::Instant::now());
+            }
+            let horse_after = mob_health(&state, horse);
+            let player_after = state.players[&1].living().health;
+            assert!(
+                horse_after < horse_before,
+                "{version:?}: {horse_before} -> {horse_after}"
+            );
+            assert!(
+                player_after < player_before,
+                "{version:?}: {player_before} -> {player_after}"
+            );
+            assert_eq!(player_before - player_after, 6.0, "{version:?}");
+        });
+    }
+}

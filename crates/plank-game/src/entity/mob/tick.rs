@@ -974,9 +974,7 @@ fn travel_mob(
     } else {
         None
     };
-    let Some(entity) = world.context_ref().entities.get(id) else {
-        return None;
-    };
+    let entity = world.context_ref().entities.get(id)?;
     let EntityKind::Mob(mob) = &entity.kind else {
         return None;
     };
@@ -1055,20 +1053,12 @@ fn travel_mob(
         base.fall_distance = 0.0;
     }
     // The squids' own `travel` (AQ): a move by the motion alone.
-    let landing = if own_travel {
+    if own_travel {
         super::kinds::travel(world, id)
     } else {
-        let Some(outcome) = travel::travel_stored(world, id, &input) else {
-            return None;
-        };
+        let outcome = travel::travel_stored(world, id, &input)?;
         outcome.landing
-    };
-    // M11c1 NF: `Strider.checkFallDamage` resets the fall in lava instead of hurting.
-    // M11d PR: the parrot's `checkFallDamage` is a no-op.
-    landing.filter(|_| {
-        !super::kinds::strider::voids_landing(world, id)
-            && !super::kinds::ignores_fall_damage(world.as_dyn(), id)
-    })
+    }
 }
 
 /// The landing's damage and the species' fall part (the creeper's swell, the breeze's wind).
@@ -1077,6 +1067,7 @@ fn apply_landing(world: &mut dyn BlockWorld, id: i32, landing: Option<Landing>) 
         return;
     };
     fall_damage(world, id, &landing.damage);
+    propagate_fall(world, id, &landing.damage);
     super::kinds::on_fall(
         &mut MobCtx {
             world,
@@ -1089,17 +1080,17 @@ fn apply_landing(world: &mut dyn BlockWorld, id: i32, landing: Option<Landing>) 
 
 /// `causeFallDamage` of a landing: nothing for `#fall_damage_immune` types (design D10);
 /// otherwise the damage over the safe fall distance through the pipeline, and when it hurt
-/// the mob's fall sound.
+/// the mob's fall sound. Returns the damage asked (0: none).
 fn fall_damage(
     world: &mut dyn BlockWorld,
     id: i32,
     fall: &crate::entity::physics::movement::FallDamage,
-) {
+) -> i32 {
     let Some((base, mob)) = mob_of(world.as_dyn(), id) else {
-        return;
+        return 0;
     };
     if type_tagged(base.type_id, "minecraft:fall_damage_immune") {
-        return;
+        return 0;
     }
     let attributes = &mob.living.attributes;
     let damage = crate::living::tick::fall_damage(
@@ -1108,7 +1099,7 @@ fn fall_damage(
         attributes.value("minecraft:fall_damage_multiplier"),
     );
     if damage <= 0 {
-        return;
+        return 0;
     }
     let sound = super::sounds::fall_sound(mob, damage);
     #[allow(clippy::cast_precision_loss, reason = "small damage values")]
@@ -1120,6 +1111,51 @@ fn fall_damage(
             id,
         }
         .sound(sound, 1.0, 1.0);
+    }
+    damage
+}
+
+/// `LivingEntity.causeFallDamage` of the landing `fall` on the stored entity `id` and its
+/// passengers (`Entity.propagateFallToPassengers`): a stored mob passenger by its own
+/// attributes, a player passenger through the outbox (the application computes its damage
+/// from the fall and runs its pipeline).
+pub fn cause_fall(
+    world: &mut dyn BlockWorld,
+    id: i32,
+    fall: &crate::entity::physics::movement::FallDamage,
+) {
+    fall_damage(world, id, fall);
+    propagate_fall(world, id, fall);
+}
+
+/// `Entity.propagateFallToPassengers`: every stored mob passenger takes its own fall damage;
+/// a player passenger gets a [`crate::entity::events::EntityEvent::PlayerFall`].
+fn propagate_fall(
+    world: &mut dyn BlockWorld,
+    id: i32,
+    fall: &crate::entity::physics::movement::FallDamage,
+) {
+    let riders = world
+        .context_ref()
+        .entities
+        .get(id)
+        .map_or_else(Vec::new, |entity| entity.base.passenger_ids.clone());
+    for rider in riders {
+        if world.players().iter().any(|p| p.entity_id == rider) {
+            world
+                .context()
+                .events
+                .entities
+                .push(crate::entity::events::EntityEvent::PlayerFall {
+                    target: rider,
+                    fall: fall.clone(),
+                });
+        } else if matches!(
+            world.context_ref().entities.get(rider).map(|e| &e.kind),
+            Some(EntityKind::Mob(_))
+        ) {
+            fall_damage(world, rider, fall);
+        }
     }
 }
 
