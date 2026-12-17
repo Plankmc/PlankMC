@@ -2668,6 +2668,7 @@ fn plank_26_4_opens_a_reference_26_4_world() {
         &server,
         &[
             ("forceload add -1 -1", "Marked chunk"),
+            ("forceload add 0 0", "Marked chunk"),
             (
                 "execute in minecraft:the_nether run forceload add 0 0",
                 "Marked chunk",
@@ -2826,17 +2827,17 @@ fn wait_for_loaded_chunk(server: &ThrowawayPaper, dimension: &str, pos: ChunkPos
     loop {
         let reply = server
             .rcon(&format!(
-                "execute in {dimension} if loaded {} 0 {} run time query gametime",
+                "execute in {dimension} if loaded {} 0 {} run say loaded",
                 pos.x * 16,
                 pos.z * 16
             ))
             .unwrap();
-        if reply.contains("time") {
+        if reply.contains("loaded") {
             return;
         }
         assert!(
             std::time::Instant::now() < deadline,
-            "{dimension} {pos:?} was not loaded in time"
+            "{dimension} {pos:?} was not loaded in time (last reply: {reply:?})"
         );
         std::thread::sleep(Duration::from_millis(250));
     }
