@@ -35,6 +35,9 @@ const REDUCED_DEBUG_INFO: i8 = 22;
 /// `EntityEvent.FULL_DEBUG_INFO`: when it turns off.
 const FULL_DEBUG_INFO: i8 = 23;
 
+/// The server ticks between two game time packets (`MinecraftServer.tickChildren`).
+const TIME_SYNC_INTERVAL: u64 = 20;
+
 /// Encodes `packet` once and queues it for every player.
 pub(crate) fn broadcast<P: Packet + Encode>(
     players: &mut FxHashMap<ConnectionId, Player>,
@@ -375,6 +378,21 @@ impl ServerState {
     }
 
     // --- the tick -----------------------------------------------------------------------------
+
+    /// `MinecraftServer.forceGameTimeSynchronization`: every [`TIME_SYNC_INTERVAL`] server
+    /// ticks every player gets the game time, without clocks. It follows the server's ticks,
+    /// not the game's, so it goes on while `/tick freeze` holds the game time and through a
+    /// sprint. Paper sends each level's own game time to the players in it; Plank's levels
+    /// share one, so one packet, encoded once, serves them all.
+    pub(super) fn sync_game_time(&mut self) {
+        if self.tick_count.is_multiple_of(TIME_SYNC_INTERVAL) {
+            let packet = play::SetTime {
+                game_time: self.world.level_state.game_time(),
+                clocks: Vec::new(),
+            };
+            broadcast(&mut self.players, &packet);
+        }
+    }
 
     /// The world part of a tick: game time, clocks and weather, only while the game runs
     /// normally (`/tick freeze` stops them); weather events go to every player in a level
