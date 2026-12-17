@@ -441,9 +441,11 @@ mod tests {
             }
         }
         let double = start.elapsed();
-        println!(
-            "one scan: {one_scan:?}, the old double scan: {double:?} ({rounds} rounds, {} states)",
-            blocks.iter().map(|(_, states)| states.len()).sum::<usize>()
+        // Measured: one scan 2.021 s against 2.045 s for the double scan, so the same cost
+        // (the bound is loose for a shared host; the message prints both).
+        assert!(
+            one_scan <= double * 2,
+            "one scan {one_scan:?} against the old double scan {double:?} ({rounds} rounds)"
         );
     }
 
