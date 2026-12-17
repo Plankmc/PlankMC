@@ -16,7 +16,13 @@
 //! The chosen stack goes to the behaviour of its item (`DispenseItemBehavior`), then the slot is
 //! set to what the behaviour returns (one `setChanged`). A behaviour's `dispense` runs its
 //! action, then level event 1000 (the click; 1001 for an optional behaviour that failed) and
-//! level event 2000 (the smoke, data = facing). In M9 the domain sees no entities, so:
+//! level event 2000 (the smoke, data = facing). In 26.4 (`DispenseBehavior.dispense`) the smoke
+//! goes first and the success sound after it: the click 1000 by default, but the flint and
+//! steel's use sound, the bottle fill sound or a projectile's launch sound where the behaviour
+//! has one; a failure is the failed click 1001. Some 26.4 behaviours also play a sound inside
+//! their action: the primed TNT, the chest equip, the bucket pickup, the beehive shear, the
+//! bottle empty of mud, the plant growth's 1505 and the armor stand place. In M9 the domain sees
+//! no entities, so:
 //!
 //! * lookups of an entity in front (equipping armour, heads, saddles, a chest on a llama,
 //!   shearing a sheep, brushing an armadillo, feeding a sulfur cube) find nothing and take
@@ -614,7 +620,9 @@ fn spawn_boat(world: &mut dyn BlockWorld, source: &Source, stack: &ItemStack) ->
 }
 
 /// `DefaultDispenseItemBehavior.dispense`: the behaviour's action, then the click (or the
-/// failed click) and the smoke.
+/// failed click) and the smoke. 26.4 (`DispenseBehavior.dispense`) plays the animation (smoke
+/// 2000) first and then the behaviour's success sound: the click 1000 by default, the flint
+/// and steel's use sound, the bottle fill's sound; a failure is 1001.
 fn dispense(
     world: &mut dyn BlockWorld,
     source: &mut Source,
@@ -623,9 +631,93 @@ fn dispense(
     behaviour: Behaviour,
 ) -> ItemStack {
     let (result, success) = execute(world, source, slot, stack, behaviour);
-    level_event(world, if success { CLICK } else { FAIL }, source.pos, 0);
-    level_event(world, SMOKE, source.pos, source.facing as i32);
+    if in_26_4() {
+        level_event(world, SMOKE, source.pos, source.facing as i32);
+        if !success {
+            // FillBottle's failure falls through to the drop, whose click is 1000; the
+            // other failures are the failed click 1001.
+            let event = if behaviour == Behaviour::GlassBottle {
+                CLICK
+            } else {
+                FAIL
+            };
+            level_event(world, event, source.pos, 0);
+        } else if behaviour == Behaviour::FlintAndSteel {
+            play_flint_sound(world, source.target());
+        } else if behaviour == Behaviour::GlassBottle {
+            play_face_sound(world, source, "minecraft:item.bottle.fill", 1.0, 1.0);
+        } else {
+            level_event(world, CLICK, source.pos, 0);
+        }
+    } else {
+        level_event(world, if success { CLICK } else { FAIL }, source.pos, 0);
+        level_event(world, SMOKE, source.pos, source.facing as i32);
+    }
     result
+}
+
+/// Whether the running version is 26.4.
+fn in_26_4() -> bool {
+    plank_data::game_data::current() == plank_data::GameVersion::V26_4
+}
+
+/// `level.playSound(null, pos, sound, BLOCKS, volume, pitch)` at the centre of `pos`.
+fn play_block_centre_sound(
+    world: &mut dyn BlockWorld,
+    pos: BlockPos,
+    sound: &str,
+    volume: f32,
+    pitch: f32,
+) {
+    let Some(sound) = crate::blocks::sign::sound_id(sound) else {
+        return;
+    };
+    world.context().events.push(WorldEvent::Sound {
+        sound,
+        source: SoundSource::Blocks,
+        pos: [
+            f64::from(pos.x) + 0.5,
+            f64::from(pos.y) + 0.5,
+            f64::from(pos.z) + 0.5,
+        ],
+        volume,
+        pitch,
+        except: None,
+    });
+}
+
+/// `FlintAndSteelItem.playSound` from a dispenser: `item.flintandsteel.use` at the centre of
+/// `pos` with pitch `0.8 + nextFloat × 0.4` from the level random.
+fn play_flint_sound(world: &mut dyn BlockWorld, pos: BlockPos) {
+    let pitch = world.context().random.next_float() * 0.4 + 0.8;
+    play_block_centre_sound(world, pos, "minecraft:item.flintandsteel.use", 1.0, pitch);
+}
+
+/// A sound at the dispenser block's centre moved 0.5 towards its facing (26.4's
+/// `source.center().relative(facing, 0.5)`).
+fn play_face_sound(
+    world: &mut dyn BlockWorld,
+    source: &Source,
+    sound: &str,
+    volume: f32,
+    pitch: f32,
+) {
+    let Some(sound) = crate::blocks::sign::sound_id(sound) else {
+        return;
+    };
+    let [sx, sy, sz] = step(source.facing).map(f64::from);
+    world.context().events.push(WorldEvent::Sound {
+        sound,
+        source: SoundSource::Blocks,
+        pos: [
+            f64::from(source.pos.x) + 0.5 + 0.5 * sx,
+            f64::from(source.pos.y) + 0.5 + 0.5 * sy,
+            f64::from(source.pos.z) + 0.5 + 0.5 * sz,
+        ],
+        volume,
+        pitch,
+        except: None,
+    });
 }
 
 /// `DefaultDispenseItemBehavior.execute`: one item dropped.
@@ -641,11 +733,17 @@ fn default_execute(world: &mut dyn BlockWorld, source: &Source, mut stack: ItemS
     stack
 }
 
-/// A whole `DefaultDispenseItemBehavior.dispense`: the drop, the click and the smoke.
+/// A whole `DefaultDispenseItemBehavior.dispense`: the drop, the click and the smoke (26.4:
+/// the smoke then the click).
 fn default_dispense(world: &mut dyn BlockWorld, source: &Source, stack: ItemStack) -> ItemStack {
     let result = default_execute(world, source, stack);
-    level_event(world, CLICK, source.pos, 0);
-    level_event(world, SMOKE, source.pos, source.facing as i32);
+    if in_26_4() {
+        level_event(world, SMOKE, source.pos, source.facing as i32);
+        level_event(world, CLICK, source.pos, 0);
+    } else {
+        level_event(world, CLICK, source.pos, 0);
+        level_event(world, SMOKE, source.pos, source.facing as i32);
+    }
     result
 }
 
@@ -663,7 +761,15 @@ fn execute(
         Behaviour::Default => (default_execute(world, source, stack), true),
         // The projectile behaviour runs before `dispense` (`dispense_from`).
         Behaviour::Inert | Behaviour::Projectile => (stack, true),
-        Behaviour::NestedDefault => (default_dispense(world, source, stack), true),
+        Behaviour::NestedDefault => {
+            // 26.4: the boat/minecart behaviour fails, so the drop runs at the top level
+            // (one smoke and click); 26.3 nested the default behaviour inside the outer one.
+            if in_26_4() {
+                (default_execute(world, source, stack), true)
+            } else {
+                (default_dispense(world, source, stack), true)
+            }
+        }
         Behaviour::Boat => {
             let spawned = spawn_boat(world, source, &stack);
             if spawned {
@@ -719,6 +825,27 @@ fn execute(
                 &stack,
             ) {
                 stack.shrink(1);
+                if in_26_4() {
+                    // `PlaceArmorStandDispenseBehavior` plays `ArmorStandItem.playSound`.
+                    let front = source.target();
+                    let pos = [
+                        f64::from(front.x) + 0.5,
+                        f64::from(front.y),
+                        f64::from(front.z) + 0.5,
+                    ];
+                    if let Some(sound) =
+                        crate::blocks::sign::sound_id("minecraft:entity.armor_stand.place")
+                    {
+                        world.context().events.push(WorldEvent::Sound {
+                            sound,
+                            source: SoundSource::Blocks,
+                            pos,
+                            volume: 0.75,
+                            pitch: 0.8,
+                            except: None,
+                        });
+                    }
+                }
             }
             (stack, true)
         }
@@ -745,20 +872,31 @@ fn execute(
                     consume_with_remainder(world, source, slot, stack, empty),
                     true,
                 )
+            } else if in_26_4() {
+                (default_execute(world, source, stack), true)
             } else {
                 (default_dispense(world, source, stack), true)
             }
         }
-        Behaviour::EmptyBucket => match pickup(world, source.target()) {
-            Some(filled) if !filled.is_empty() => {
-                let filled = item_of(filled.item());
-                (
-                    consume_with_remainder(world, source, slot, stack, filled),
-                    true,
-                )
+        Behaviour::EmptyBucket => {
+            let target = source.target();
+            let sound = in_26_4().then(|| pickup_sound(world, target));
+            match pickup(world, target) {
+                Some(filled) if !filled.is_empty() => {
+                    // 26.4's FillBucketDispenseBehavior plays the block's pickup sound at
+                    // the block; 26.3's default behaviour plays none.
+                    if let Some(sound) = sound {
+                        play_block_centre_sound(world, target, sound, 1.0, 1.0);
+                    }
+                    let filled = item_of(filled.item());
+                    (
+                        consume_with_remainder(world, source, slot, stack, filled),
+                        true,
+                    )
+                }
+                _ => (default_execute(world, source, stack), true),
             }
-            _ => (default_execute(world, source, stack), true),
-        },
+        }
         Behaviour::ShulkerBox => {
             let placed = place_shulker_box(world, source, &mut stack);
             (stack, placed)
@@ -1017,6 +1155,19 @@ fn consume_with_remainder(
     stack
 }
 
+/// `BucketPickup.getPickupSound` of the block at `pos`, before it is picked up: powder snow,
+/// lava or the water fill.
+fn pickup_sound(world: &dyn BlockWorld, pos: BlockPos) -> &'static str {
+    let target = world.state(pos);
+    if state::name(target) == "minecraft:powder_snow" {
+        "minecraft:item.bucket.fill_powder_snow"
+    } else if fluids::state::fluid_at(world, pos).is_lava() {
+        "minecraft:item.bucket.fill_lava"
+    } else {
+        "minecraft:item.bucket.fill"
+    }
+}
+
 /// `BucketPickup.pickupBlock` of the block at `pos` (no sound): a liquid source or a
 /// waterlogged block ([`fluids::block::pickup_block`]), a bubble column
 /// ([`fluids::bubble::pickup_block`]) or powder snow (removed with flags 11 and level event
@@ -1106,7 +1257,11 @@ fn potion(
 ) -> ItemStack {
     let target = source.target();
     if !is_water_bottle(&stack) || !in_tag(world.state(target), "minecraft:convertible_to_mud") {
-        return default_dispense(world, source, stack);
+        return if in_26_4() {
+            default_execute(world, source, stack)
+        } else {
+            default_dispense(world, source, stack)
+        };
     }
     // Five splash particles at random points above the dispenser: drawn, not sent.
     let random = &mut world.context().random;
@@ -2218,5 +2373,220 @@ mod tests {
             };
             mob
         }));
+    }
+
+    /// The `WorldEvent::Sound`s of the outbox: name, position, volume, pitch, source.
+    fn world_sounds(world: &MemoryWorld) -> Vec<(String, [f64; 3], f32, f32, SoundSource)> {
+        world
+            .context_ref()
+            .events
+            .events()
+            .iter()
+            .filter_map(|event| match event {
+                WorldEvent::Sound {
+                    sound,
+                    source,
+                    pos,
+                    volume,
+                    pitch,
+                    ..
+                } => Some((
+                    crate::redstone::interact::testing::sound_name(*sound),
+                    *pos,
+                    *volume,
+                    *pitch,
+                    *source,
+                )),
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// 26.4's `DispenseBehavior.dispense`: the smoke 2000 first, then the behaviour's success
+    /// sound (the click 1000 by default, the flint use or bottle fill sound where it has one)
+    /// or the failed click 1001; the sounds a behaviour plays inside execute keep their place
+    /// before the pair.
+    #[test]
+    #[allow(clippy::too_many_lines, reason = "one assertion block per behaviour")]
+    fn v26_4_dispense_sounds_and_order() {
+        use crate::entity::events::EntityEvent;
+        use plank_data::GameVersion;
+
+        plank_data::game_data::with_version(GameVersion::V26_4, || {
+            let front = BlockPos::new(0, 64, -1);
+            let centre = |pos: BlockPos| {
+                [
+                    f64::from(pos.x) + 0.5,
+                    f64::from(pos.y) + 0.5,
+                    f64::from(pos.z) + 0.5,
+                ]
+            };
+            let sound = |name: &str| name.to_owned();
+
+            // The default drop: smoke, click.
+            let mut world = MemoryWorld::new();
+            dispenser(&mut world, "north", &[(0, stack("dirt", 1))]);
+            fire(&mut world);
+            assert_eq!(level_events(&world), vec![(SMOKE, P, NORTH), (CLICK, P, 0)]);
+            assert!(world_sounds(&world).is_empty());
+
+            // TNT: the primed sound (entity outbox) at the TNT, then smoke, click.
+            let mut world = MemoryWorld::new();
+            dispenser(&mut world, "north", &[(0, stack("tnt", 1))]);
+            fire(&mut world);
+            assert_eq!(level_events(&world), vec![(SMOKE, P, NORTH), (CLICK, P, 0)]);
+            let primed = world
+                .context()
+                .events
+                .entities
+                .take()
+                .into_iter()
+                .find_map(|event| match event {
+                    EntityEvent::Sound {
+                        sound,
+                        source,
+                        pos,
+                        volume,
+                        pitch,
+                        ..
+                    } => Some((sound, source, pos, volume, pitch)),
+                    _ => None,
+                });
+            assert_eq!(
+                primed,
+                Some((
+                    crate::blocks::sign::sound_id("minecraft:entity.tnt.primed").unwrap(),
+                    SoundSource::Blocks,
+                    Vec3::new(0.5, 64.0, -0.5),
+                    1.0,
+                    1.0
+                ))
+            );
+
+            // Flint and steel: smoke, then the use sound at the target with a drawn pitch
+            // (the random draws are pinned by the projectile test; this checks the sound).
+            let mut world = MemoryWorld::new();
+            world.context().random = LegacyRandom::new(9);
+            world.put(BlockPos::new(0, 63, -1), sw("stone", &[]));
+            dispenser(&mut world, "north", &[(0, stack("flint_and_steel", 1))]);
+            fire(&mut world);
+            assert_eq!(level_events(&world), vec![(SMOKE, P, NORTH)]);
+            let heard = world_sounds(&world);
+            assert_eq!(heard.len(), 1);
+            assert_eq!(heard[0].0, "minecraft:item.flintandsteel.use");
+            assert_eq!(heard[0].1, centre(front));
+            assert_eq!(heard[0].2, 1.0);
+            assert!((0.8..1.2).contains(&heard[0].3), "{}", heard[0].3);
+            assert_eq!(heard[0].4, SoundSource::Blocks);
+
+            // Flint and steel failing (TNT that cannot explode): smoke, failed click.
+            let mut world = MemoryWorld::new();
+            world.context().rules.tnt_explodes = false;
+            world.put(front, sw("tnt", &[]));
+            dispenser(&mut world, "north", &[(0, stack("flint_and_steel", 1))]);
+            fire(&mut world);
+            assert_eq!(level_events(&world), vec![(SMOKE, P, NORTH), (FAIL, P, 0)]);
+            assert!(world_sounds(&world).is_empty());
+
+            // A glass bottle filled from water: smoke, bottle fill at the face.
+            let mut world = MemoryWorld::new();
+            world.put(front, sw("water", &[]));
+            dispenser(&mut world, "north", &[(0, stack("glass_bottle", 1))]);
+            fire(&mut world);
+            assert_eq!(level_events(&world), vec![(SMOKE, P, NORTH)]);
+            assert_eq!(
+                world_sounds(&world),
+                vec![(
+                    sound("minecraft:item.bottle.fill"),
+                    [0.5, 64.5, 0.0],
+                    1.0,
+                    1.0,
+                    SoundSource::Blocks
+                )]
+            );
+
+            // An empty bucket filling from water: the pickup sound at the block, then smoke,
+            // click.
+            let mut world = MemoryWorld::new();
+            world.put(front, sw("water", &[]));
+            dispenser(&mut world, "north", &[(0, stack("bucket", 1))]);
+            fire(&mut world);
+            assert_eq!(level_events(&world), vec![(SMOKE, P, NORTH), (CLICK, P, 0)]);
+            assert_eq!(
+                world_sounds(&world),
+                vec![(
+                    sound("minecraft:item.bucket.fill"),
+                    centre(front),
+                    1.0,
+                    1.0,
+                    SoundSource::Blocks
+                )]
+            );
+
+            // Bone meal: 1505 at the target, then smoke, click.
+            let mut world = MemoryWorld::new();
+            world.put(BlockPos::new(0, 63, -1), sw("farmland", &[]));
+            world.put(front, with_int(sw("wheat", &[]), "age", 0));
+            dispenser(&mut world, "north", &[(0, stack("bone_meal", 1))]);
+            fire(&mut world);
+            assert_eq!(
+                level_events(&world),
+                vec![
+                    (bone_meal::GROWTH_EVENT, front, bone_meal::GROWTH_EVENT_DATA),
+                    (SMOKE, P, NORTH),
+                    (CLICK, P, 0),
+                ]
+            );
+
+            // Shears on a full beehive: the shear sound at the hive, then smoke, click.
+            let mut world = MemoryWorld::new();
+            world.put(front, sw("beehive", &[("honey_level", "5")]));
+            dispenser(&mut world, "north", &[(0, stack("shears", 1))]);
+            fire(&mut world);
+            assert_eq!(level_events(&world), vec![(SMOKE, P, NORTH), (CLICK, P, 0)]);
+            assert_eq!(
+                world_sounds(&world),
+                vec![(
+                    sound("minecraft:block.beehive.shear"),
+                    centre(front),
+                    1.0,
+                    1.0,
+                    SoundSource::Blocks
+                )]
+            );
+
+            // A water bottle on dirt: the empty sound at the dispenser, then smoke, click.
+            let mut world = MemoryWorld::new();
+            world.put(front, sw("dirt", &[]));
+            dispenser(&mut world, "north", &[(0, water_bottle())]);
+            fire(&mut world);
+            assert_eq!(level_events(&world), vec![(SMOKE, P, NORTH), (CLICK, P, 0)]);
+            assert_eq!(
+                world_sounds(&world),
+                vec![(
+                    sound("minecraft:item.bottle.empty"),
+                    centre(P),
+                    1.0,
+                    1.0,
+                    SoundSource::Blocks
+                )]
+            );
+
+            // An armor stand: its place sound at the block in front, then smoke, click.
+            let mut world = MemoryWorld::new();
+            dispenser(&mut world, "north", &[(0, stack("armor_stand", 1))]);
+            fire(&mut world);
+            assert_eq!(level_events(&world), vec![(SMOKE, P, NORTH), (CLICK, P, 0)]);
+            assert_eq!(
+                world_sounds(&world),
+                vec![(
+                    sound("minecraft:entity.armor_stand.place"),
+                    [0.5, 64.0, -0.5],
+                    0.75,
+                    0.8,
+                    SoundSource::Blocks
+                )]
+            );
+        });
     }
 }
