@@ -20,7 +20,7 @@
 
 use plank_game::attribute::definitions::names::SAFE_FALL_DISTANCE;
 use plank_game::entity::EntityRef;
-use plank_game::entity::physics::{fluid, support};
+use plank_game::entity::physics::{fluid, inside, support};
 use plank_game::living::tick::{self, FallCheck, MoveKind};
 use plank_game::world::BlockWorld;
 use plank_ports::ConnectionId;
@@ -55,6 +55,11 @@ impl ServerState {
         }
         self.flush_player_game_events(connection);
         for (from, to, was_on_ground, on_ground, moved_upwards) in moves {
+            // 26.4 `ServerPlayer.fallDamageResettingHack`: a descending client move resets
+            // the fall distance on a portal or a clipping `#fall_damage_resetting` block.
+            if plank_data::game_data::current() == plank_data::GameVersion::V26_4 && to.y < from.y {
+                self.reset_fall_path(connection, from, to);
+            }
             self.move_exhaustion(connection, from, to, was_on_ground, on_ground);
             self.check_fall_damage(connection, to.y - from.y, on_ground);
             // `handleMovePlayer`: any upward move (a jump, a climb) resets the fall distance.
@@ -64,6 +69,51 @@ impl ServerState {
             if on_ground {
                 self.try_reset_impulse(connection);
             }
+        }
+    }
+
+    /// 26.4 `ServerPlayer.fallDamageResettingHack`: walking the blocks the player's box
+    /// overlaps between `from` and `to`, an end portal, an end gateway or a nether portal
+    /// (with `players_nether_portal_default_delay` 0), or a `#fall_damage_resetting` block
+    /// whose inside shape the position path enters, resets the fall distance.
+    fn reset_fall_path(&mut self, connection: ConnectionId, from: Vec3, to: Vec3) {
+        let facts = self.player_facts();
+        let Some(player) = self.players.get(&connection) else {
+            return;
+        };
+        let entity_id = player.entity_id();
+        let Some(own) = facts.iter().find(|f| f.entity_id == entity_id).copied() else {
+            return;
+        };
+        let area = own.bounding_box;
+        let portal_delay_zero = self
+            .world
+            .level_state
+            .rules()
+            .get_int("players_nether_portal_default_delay")
+            == Some(0);
+        let mut reset = false;
+        {
+            let world = self.level_blocks();
+            inside::for_each_block_intersected_between(from, to, &area, &mut |pos, _| {
+                let state = world.state(pos);
+                let name = plank_game::blocks::families::state::name(state);
+                let portal = name == "minecraft:end_portal"
+                    || name == "minecraft:end_gateway"
+                    || (name == "minecraft:nether_portal" && portal_delay_zero);
+                let resets = plank_game::blocks::families::state::in_tag(
+                    state,
+                    "minecraft:fall_damage_resetting",
+                ) && centre_enters(state, pos, from, to);
+                if portal || resets {
+                    reset = true;
+                    return false;
+                }
+                true
+            });
+        }
+        if reset && let Some(player) = self.players.get_mut(&connection) {
+            player.living_mut().fall_distance = 0.0;
         }
     }
 
@@ -309,6 +359,27 @@ impl ServerState {
                 sound_type.pitch * 0.75,
             );
         }
+    }
+}
+
+/// `state.getEntityInsideCollisionShape(...).clip(from, to, pos) != null`: the position path
+/// enters the block's inside shape (the full cube unless the block overrides it).
+fn centre_enters(state: u16, pos: BlockPos, from: Vec3, to: Vec3) -> bool {
+    let at = |b: &[f64; 6]| {
+        [
+            b[0] + f64::from(pos.x),
+            b[1] + f64::from(pos.y),
+            b[2] + f64::from(pos.z),
+            b[3] + f64::from(pos.x),
+            b[4] + f64::from(pos.y),
+            b[5] + f64::from(pos.z),
+        ]
+    };
+    match inside::inside_shape(state) {
+        None => inside::clip(&at(&[0.0, 0.0, 0.0, 1.0, 1.0, 1.0]), from, to).is_some(),
+        Some(boxes) => boxes
+            .iter()
+            .any(|b| inside::clip(&at(b), from, to).is_some()),
     }
 }
 

@@ -197,3 +197,43 @@ fn an_upward_move_resets_the_fall_distance() {
     }
     assert_eq!(state.players[&1].living().health, 17.0);
 }
+
+/// 26.4 `ServerPlayer.fallDamageResettingHack`: a descending client move whose path crosses a
+/// `#fall_damage_resetting` block resets the fall distance; 26.3 keeps the whole fall.
+#[test]
+fn a_fall_path_through_a_resetting_block_resets_only_in_26_4() {
+    use plank_data::GameVersion;
+
+    for version in [GameVersion::V26_3, GameVersion::V26_4] {
+        plank_data::game_data::with_version(version, || {
+            let (mut state, spawn) = joined();
+            state.handle(
+                Inbound::Console {
+                    line: "setblock 0 -58 0 minecraft:ladder".to_owned(),
+                },
+                Instant::now(),
+            );
+            for step in 1..=11 {
+                move_to(&mut state, spawn, spawn.y + f64::from(step) * 0.5, false);
+            }
+            // Falls from -54.5: the -56.5 -> -57.5 move enters the ladder's block (-58..-57).
+            let mut y = spawn.y + 5.5;
+            while y > spawn.y {
+                let next = (y - 1.0).max(spawn.y);
+                move_to(&mut state, spawn, next, next <= spawn.y);
+                y = next;
+            }
+            // 5.5 blocks of fall: 2 damage, none when the ladder reset it at -57.5.
+            let health = state.players[&1].living().health;
+            assert_eq!(
+                health,
+                if version == GameVersion::V26_4 {
+                    20.0
+                } else {
+                    18.0
+                },
+                "{version:?}"
+            );
+        });
+    }
+}
