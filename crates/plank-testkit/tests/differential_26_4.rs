@@ -1325,6 +1325,10 @@ fn normalize_light(root: &mut Compound) {
             "SkyLight",
             "BlockLight",
             "isLightOn",
+            // Flat dotted keys as Plank writes them, and the nested 26.4 form.
+            "starlight.light_version",
+            "starlight.blocklight_state",
+            "starlight.skylight_state",
             "light_version",
             "blocklight_state",
             "skylight_state",
@@ -1351,12 +1355,6 @@ fn normalize_light(root: &mut Compound) {
         }
     }
     remove(root);
-    if root.contains_key("starlight") {
-        println!(
-            "normalize_light left starlight: {:?}",
-            root.get("starlight")
-        );
-    }
 }
 
 /// Sets the run counters that differ between two server runs to fixed values, keeping the
