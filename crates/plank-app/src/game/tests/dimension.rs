@@ -7,7 +7,7 @@ use plank_ports::LevelId;
 use plank_protocol::ids::play::clientbound as cb;
 use plank_protocol::packets::play::{
     ClientCommand, ClientCommandAction, PlayerLoaded, PlayerPosition, RemoveEntities, Respawn,
-    Serverbound, SetDefaultSpawnPosition,
+    Serverbound, SetDefaultSpawnPosition, UpdateAttributes,
 };
 use plank_types::Vec3;
 
@@ -443,4 +443,37 @@ fn a_world_spawn_in_the_nether_moves_respawns_and_joins() {
     assert_eq!(state.player_level(3), Some(LevelId::NETHER));
     let spawn: SetDefaultSpawnPosition = first(&cara).unwrap();
     assert_eq!(spawn.dimension, nether_name());
+}
+
+/// The `max_health` instance goes to the viewers with the death that creates it (Paper's death
+/// event), not with the next death nor when something created it before.
+#[test]
+fn a_death_syncs_max_health_only_when_it_creates_the_instance() {
+    let (mut state, storage, rx) = state_with_levels(three_levels(), &[]);
+    let _alex = join(&mut state, &storage, &rx, 1, "Alex");
+    let bea = join(&mut state, &storage, &rx, 2, "Bea");
+    run(&mut state, &storage, &rx, 8);
+    let alex_id = state.players[&1].entity_id();
+    let max_health = plank_data::registry::static_registry("minecraft:attribute")
+        .and_then(|registry| registry.id_of("minecraft:max_health"))
+        .unwrap();
+    let mut deaths = Vec::new();
+    for _ in 0..2 {
+        send(&mut state, 1, Serverbound::PlayerLoaded(PlayerLoaded));
+        clear(&bea);
+        state.console_command("kill Alex");
+        run(&mut state, &storage, &rx, 3);
+        assert!(state.players[&1].is_dead());
+        deaths.push(
+            all::<UpdateAttributes>(&bea)
+                .iter()
+                .filter(|packet| packet.entity_id.0 == alex_id)
+                .flat_map(|packet| &packet.attributes)
+                .filter(|a| u32::try_from(a.attribute.0) == Ok(max_health))
+                .count(),
+        );
+        respawn(&mut state, 1);
+        run(&mut state, &storage, &rx, 12);
+    }
+    assert_eq!(deaths, [1, 0]);
 }

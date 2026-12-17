@@ -225,13 +225,6 @@ const KNOWN_COMBAT: &[KnownCombat] = &[
         fix: Fix::Unordered("entity_event #? 13"),
         why: MOB_HURT_ORDER,
     },
-    // combat_ghast_return
-    KnownCombat {
-        test: "combat_ghast_return",
-        label: "*",
-        fix: Fix::PaperOnlyContaining("attributes #? max_health base 10"),
-        why: "reported: Paper re-sends the dying ghast's attributes (its max health) to the viewers when it dies by a returned fireball; Plank sends none (cosmetic: the client already has them)",
-    },
     // combat_shield_sources (Q3)
     KnownCombat {
         test: "combat_shield_sources",

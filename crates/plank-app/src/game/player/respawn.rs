@@ -532,8 +532,6 @@ impl Player {
                 living.attributes.set_base(name, base);
             }
         }
-        // Paper's player always has its maximum-health instance.
-        living.attributes.touch(names::MAX_HEALTH);
         // Nothing is dirty after the rebuild: the respawn sends the whole list itself.
         living.attributes.take_dirty();
         living.attributes.take_changed();
@@ -671,24 +669,22 @@ impl Player {
 
     /// Paper's full `update_attributes` of a respawn: every created syncable instance with
     /// its modifiers, the maximum health replaced by its scaled snapshot (`base` = the
-    /// current maximum, no modifiers; `injectScaledMaxHealth` forced).
+    /// current maximum, no modifiers; `injectScaledMaxHealth` forced), which is there also
+    /// when the player has no such instance yet.
     pub(super) fn all_attributes(&self) -> Vec<AttributeSnapshot> {
         let attributes = &self.living.attributes;
-        let max_health = attributes.value(names::MAX_HEALTH);
-        attributes
+        let scaled = attribute_registry_id(names::MAX_HEALTH).map(|id| AttributeSnapshot {
+            attribute: VarInt(id),
+            base: attributes.value(names::MAX_HEALTH),
+            modifiers: Vec::new(),
+        });
+        let created = attributes
             .syncable_instances()
             .into_iter()
+            .filter(|(name, _)| *name != names::MAX_HEALTH)
             .filter_map(|(name, instance)| {
-                let attribute = VarInt(attribute_registry_id(name)?);
-                if name == names::MAX_HEALTH {
-                    return Some(AttributeSnapshot {
-                        attribute,
-                        base: max_health,
-                        modifiers: Vec::new(),
-                    });
-                }
                 Some(AttributeSnapshot {
-                    attribute,
+                    attribute: VarInt(attribute_registry_id(name)?),
                     base: instance.base,
                     modifiers: instance
                         .modifiers
@@ -702,8 +698,10 @@ impl Player {
                         })
                         .collect(),
                 })
-            })
-            .collect()
+            });
+        let mut all: Vec<AttributeSnapshot> = created.chain(scaled).collect();
+        all.sort_by_key(|snapshot| snapshot.attribute.0);
+        all
     }
 
     /// Paper's `refreshEntityData`: every synched data value of the respawned player

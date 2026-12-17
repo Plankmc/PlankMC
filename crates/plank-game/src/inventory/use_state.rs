@@ -42,12 +42,13 @@ pub enum AfterUse {
     /// A remainder beyond the hand (`handleExtraItemsCreatedOnUse`): into the inventory, or
     /// thrown when it does not fit. At once.
     Give(ItemStack),
-    /// `teleport_randomly` (chorus fruit), the tick after the completion (S15).
+    /// `teleport_randomly` (chorus fruit).
     Teleport {
         /// The search area's size.
         diameter: f32,
     },
-    /// The item's `use_cooldown`, the tick after the completion, after the teleport (S15).
+    /// The packet of the item's `use_cooldown`, which the completion itself started: the
+    /// countdown of the same tick counts already.
     Cooldown {
         /// The cooldown group.
         group: String,
@@ -71,9 +72,6 @@ pub struct UseState {
     sent_flags: u8,
     /// What completed uses left for the application, in order.
     pub after_use: Vec<AfterUse>,
-    /// The work the application holds for the next tick (S15: the teleport and the cooldown
-    /// of a completion run the tick after it).
-    pub deferred: Vec<AfterUse>,
 }
 
 impl UseState {

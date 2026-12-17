@@ -32,6 +32,7 @@ use plank_items::ItemStack;
 
 use super::spawn::SoundKind;
 use super::{MobCtx, remove_mob};
+use crate::attribute::definitions::names;
 use crate::entity::data::DataValue;
 use crate::entity::events::EntityEvent;
 use crate::entity::item::{self, DEFAULT_PICKUP_DELAY, SpawnSpec};
@@ -107,6 +108,13 @@ fn die_as_living(world: &mut dyn BlockWorld, id: i32, source: &DamageSource, fac
     // (3) The death sound's pitch, drawn whether it plays or not.
     let pitch = super::living::voice_pitch(&mut world.context().entity_random, facts.baby)
         * super::living::pitch_factor(facts.type_id);
+    // Paper's death event reads the maximum health through `getAttribute`, which creates the
+    // instance when the mob has none yet: new, it goes out with the next tracker pass.
+    if let Some(entity) = world.context().entities.get_mut(id)
+        && let EntityKind::Mob(mob) = &mut entity.kind
+    {
+        mob.living.attributes.touch(names::MAX_HEALTH);
+    }
     // (4) The hook.
     let entity_type = crate::entity::types::type_name(facts.type_id).unwrap_or("");
     let decision = {
