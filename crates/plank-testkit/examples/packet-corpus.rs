@@ -1405,6 +1405,7 @@ mod corpus {
             ChunkBlockEntity, ChunkData, LevelChunkWithLight, LightData,
         };
         use plank_world::{ContainerKind, Palette, PalettedContainer};
+        use plank_worldgen::pipeline::{GeneratorSpec, NoiseChunkGenerator};
 
         fn container(container: &PalettedContainer, out: &mut Vec<u8>) {
             let storage = container.storage();
@@ -1429,9 +1430,37 @@ mod corpus {
             }
         }
 
+        // A real generated 26.4 terrain chunk at a biome border (seed 1234567890, chunk
+        // 10,-20), so the official 26.4 reader reads real block biome containers, not only
+        // the synthetic ones below. Four of its sections replace the synthetic ones.
+        let generated = if corpus.is_26_4() {
+            // The generator's structure registry reads the template pools.
+            plank_mojang::testing::install_templates().expect("structure templates");
+            let generator = NoiseChunkGenerator::new(
+                1_234_567_890,
+                GeneratorSpec::overworld().expect("overworld spec"),
+            )
+            .expect("noise generator");
+            Some(
+                generator.terrain_chunk(plank_types::ChunkPos::new(10, -20), generator.dimension()),
+            )
+        } else {
+            None
+        };
         // 24 sections, cycling single, indirect and global palettes for blocks and biomes.
         let mut sections = Vec::new();
         for index in 0..24usize {
+            if let Some(chunk) = &generated
+                && let Some(section) = chunk.sections().get(index)
+                && !matches!(section.biomes().palette(), Palette::Single(_))
+            {
+                // A section with a real biome border: several block biomes in one palette.
+                section.non_air_count().encode(&mut sections)?;
+                section.fluid_count().encode(&mut sections)?;
+                container(section.blocks(), &mut sections);
+                container(section.biomes(), &mut sections);
+                continue;
+            }
             let blocks = match index % 4 {
                 0 => PalettedContainer::filled(ContainerKind::BlockStates, 0),
                 1 => {
