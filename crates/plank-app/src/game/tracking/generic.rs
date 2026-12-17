@@ -654,7 +654,7 @@ impl EntityTracker {
                     self.base = view.pos;
                 }
                 if sent_sync {
-                    // The position sync carries the head yaw: no rotate_head follows.
+                    // The position sync carries the head yaw: no `rotate_head` follows.
                     self.last_head_yaw = pack_degrees(head_yaw);
                 }
                 if has_rotation {

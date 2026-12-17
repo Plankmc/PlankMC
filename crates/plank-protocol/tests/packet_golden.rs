@@ -187,7 +187,7 @@ fn entity_position_sync_linear() {
 #[test]
 fn entity_position_sync_stepped() {
     let p: EntityPositionSync = golden_in(GameVersion::V26_3, "entity_position_sync.stepped.bin");
-    let PositionPath::Stepped(steps) = &p.position else {
+    let PositionPath::Stepped { steps, .. } = &p.position else {
         panic!("expected a stepped path: {p:?}");
     };
     assert_eq!(steps.len(), 1);
@@ -197,8 +197,8 @@ fn entity_position_sync_stepped() {
 
 #[test]
 fn move_entity_pos_player() {
-    let p: MoveEntityPos = golden("move_entity_pos.player.bin");
-    let VecDelta::Stepped(steps) = &p.delta else {
+    let p: MoveEntityPos = golden_in(GameVersion::V26_3, "move_entity_pos.player.bin");
+    let VecDelta::Stepped { steps, .. } = &p.delta else {
         panic!("expected a stepped delta: {p:?}");
     };
     assert_eq!(
@@ -210,7 +210,7 @@ fn move_entity_pos_player() {
 
 #[test]
 fn move_entity_pos_rot() {
-    let p: MoveEntityPosRot = golden("move_entity_pos_rot.bin");
+    let p: MoveEntityPosRot = golden_in(GameVersion::V26_3, "move_entity_pos_rot.bin");
     assert_eq!(p.delta.step_count(), 1);
 }
 
