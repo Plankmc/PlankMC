@@ -1192,15 +1192,16 @@ fn ice_ball_break_sound_is_at_the_hit_location() {
     });
     ice_ball_hit(&mut world, id, &hit);
     let sound = world
-        .context_ref()
+        .context()
         .events
-        .entities
-        .events()
-        .iter()
+        .drain()
         .find_map(|event| match event {
-            EntityEvent::Sound { pos, .. } => Some(*pos),
+            crate::world::events::WorldEvent::Sound { pos, .. } => Some(pos),
             _ => None,
         })
         .expect("the break sound");
-    assert_eq!(sound, Vec3::new(1.5, 2.5, 3.5));
+    assert_eq!(
+        sound,
+        [hit.location().x, hit.location().y, hit.location().z]
+    );
 }
