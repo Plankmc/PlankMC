@@ -249,8 +249,8 @@ fn is_turtle_or_bat(world: &dyn BlockWorld, entity: EntityRef) -> bool {
     )
 }
 
-/// `entity instanceof Zombie` (the husk, drowned and zombie villager included): never
-/// tramples eggs by falling.
+/// `entity instanceof Zombie` (the zombie, husk, drowned, zombie villager, zombified piglin
+/// and frostbite): never tramples eggs by falling.
 fn is_zombie(world: &dyn BlockWorld, entity: EntityRef) -> bool {
     entity_type_name(world, entity)
         .and_then(crate::entity::types::type_id)

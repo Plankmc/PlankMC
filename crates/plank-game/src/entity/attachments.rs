@@ -28,6 +28,7 @@ const PASSENGER: &[(&str, &[[f32; 3]])] = &[
     ("minecraft:evoker", &up(2.0)),
     ("minecraft:fox", &[[0.0, 0.6375, -0.25]]),
     ("minecraft:frog", &[[0.0, 0.375, -0.25]]),
+    ("minecraft:frostbite", &up(2.0125)),
     ("minecraft:furnace_minecart", &MINECART),
     ("minecraft:ghast", &up(4.0625)),
     ("minecraft:goat", &up(1.1125)),
@@ -44,7 +45,6 @@ const PASSENGER: &[(&str, &[[f32; 3]])] = &[
     ("minecraft:hoglin", &up(1.49375)),
     ("minecraft:hopper_minecart", &MINECART),
     ("minecraft:horse", &up(1.44375)),
-    ("minecraft:frostbite", &up(2.0125)),
     ("minecraft:husk", &up(2.075)),
     ("minecraft:illusioner", &up(2.0)),
     ("minecraft:llama", &[[0.0, 1.37, -0.3]]),
@@ -89,10 +89,10 @@ const VEHICLE: &[(&str, f32)] = &[
     ("minecraft:bogged", 0.7),
     ("minecraft:drowned", 0.7),
     ("minecraft:evoker", 0.6),
+    ("minecraft:frostbite", 0.7),
     ("minecraft:ghast", -0.5),
     ("minecraft:giant", 3.75),
     ("minecraft:happy_ghast", -0.5),
-    ("minecraft:frostbite", -0.7),
     ("minecraft:husk", 0.7),
     ("minecraft:illusioner", 0.6),
     ("minecraft:parched", 0.7),
@@ -159,5 +159,19 @@ mod tests {
         assert_eq!(vehicle_height("minecraft:player"), Some(0.6));
         assert_eq!(vehicle_height("minecraft:ghast"), Some(f64::from(-0.5_f32)));
         assert_eq!(vehicle_height("minecraft:pig"), None);
+    }
+
+    /// Both are `Zombie`s with `ridingOffset(-0.7F)`, so a frostbite sits as high as a husk
+    /// on the same vehicle. The table holds the negated offset.
+    #[test]
+    fn a_frostbite_sits_as_high_as_a_husk() {
+        assert_eq!(
+            vehicle_height("minecraft:frostbite"),
+            vehicle_height("minecraft:husk")
+        );
+        assert_eq!(
+            vehicle_height("minecraft:frostbite"),
+            Some(f64::from(0.7_f32))
+        );
     }
 }
