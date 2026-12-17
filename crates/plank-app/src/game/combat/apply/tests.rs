@@ -636,6 +636,54 @@ fn fire_aspect_and_thorns() {
     assert_eq!(chest.damage(), 3);
 }
 
+/// D34/D37: a mob victim's Thorns armour wears when it strikes back: the same 2 from
+/// `change_item_damage` on top of the hurt's own wear, written back to its equipment.
+#[test]
+fn thorns_wears_a_mobs_armour() {
+    use plank_game::entity::EntityKind;
+    use plank_items::components::equippable::EquipmentSlot;
+
+    let mut arena = Arena::new(Some(stack("diamond_sword")), false);
+    let zombie = arena
+        .state
+        .summon_entity("minecraft:zombie", Vec3::new(2.5, -60.0, 0.5), None)
+        .unwrap();
+    let chest = enchanted("diamond_chestplate", &[("thorns", 10)]);
+    let entity = arena
+        .state
+        .block_changes
+        .context
+        .entities
+        .get_mut(zombie)
+        .unwrap();
+    let EntityKind::Mob(record) = &mut entity.kind else {
+        panic!("a zombie is a mob");
+    };
+    record.mob.equipment.set(EquipmentSlot::Chest, chest);
+    let bounding_box = entity.base.bounding_box();
+    let target = TargetSnapshot {
+        target: EntityRef::Stored(zombie),
+        bounding_box,
+        living: true,
+        attackable: true,
+        facts: None,
+    };
+    let effects = attack::attack(&arena.attacker(1.0), &target, &mut JavaRandom::new(5));
+    arena.state.apply_attack(ATTACKER, effects);
+    let entity = arena
+        .state
+        .block_changes
+        .context
+        .entities
+        .get(zombie)
+        .unwrap();
+    let EntityKind::Mob(record) = &entity.kind else {
+        panic!("a zombie is a mob");
+    };
+    let chest = record.mob.equipment.get(EquipmentSlot::Chest);
+    assert_eq!(chest.damage(), 3, "the hurt's wear and Thorns' 2");
+}
+
 /// Thorns plays its sound a second time, on top of the hurt or the death sound and in the
 /// players' category, and the hurt player hears that one too (`playSecondaryHurtSound`).
 #[test]

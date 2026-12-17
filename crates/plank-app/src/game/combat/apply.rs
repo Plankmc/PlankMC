@@ -712,6 +712,35 @@ impl ServerState {
         self.drain_entity_events();
     }
 
+    /// `change_item_damage` on a stored mob's equipment: `ItemStack.hurtAndBreak` with the
+    /// level random (a mob has no infinite materials; Unbreaking applies), the changed stack
+    /// written back to its slot (the equipment update follows in the entity phase).
+    fn damage_mob_equipment(&mut self, id: i32, slot: EquipmentSlot, amount: i32) {
+        if amount == 0 {
+            return;
+        }
+        let Some(entity) = self.block_changes.context.entities.get(id) else {
+            return;
+        };
+        let EntityKind::Mob(mob) = &entity.kind else {
+            return;
+        };
+        let mut stack = mob.mob.equipment.get(slot).clone();
+        let random = self.interaction.level_random();
+        let result =
+            plank_game::inventory::durability::hurt_and_break(&mut stack, amount, false, random);
+        if result == plank_game::inventory::durability::Durability::Unchanged {
+            return;
+        }
+        let Some(entity) = self.block_changes.context.entities.get_mut(id) else {
+            return;
+        };
+        let EntityKind::Mob(mob) = &mut entity.kind else {
+            return;
+        };
+        mob.mob.equipment.set(slot, stack);
+    }
+
     /// The sweep's `sweep_attack` particle beside the attacker at half its height.
     fn sweep_particle(&mut self, connection: ConnectionId, dx: f64, dz: f64) {
         let Some(player) = self.players.get(&connection) else {
@@ -843,14 +872,15 @@ impl ServerState {
                     amount,
                     owner,
                     slot,
-                } => {
-                    // A mob's own armour wear is not simulated yet.
-                    if let EntityRef::Player(id) = entity_of(owner)
-                        && let Some(owner) = self.connection_of(id)
-                    {
-                        self.damage_equipment(owner, slot, amount);
+                } => match entity_of(owner) {
+                    EntityRef::Player(id) => {
+                        if let Some(owner) = self.connection_of(id) {
+                            self.damage_equipment(owner, slot, amount);
+                        }
                     }
-                }
+                    // A mob's own armour wears too (M11a: the victim's Thorns).
+                    EntityRef::Stored(id) => self.damage_mob_equipment(id, slot, amount),
+                },
                 // B44: Wind Burst's burst, run from the attacker's next living tick.
                 PostAttackEffect::Explode {
                     target: affected,
