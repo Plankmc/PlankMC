@@ -586,6 +586,10 @@ fn dolphin_travel_in_water(
 }
 
 /// `travelInFluid`: water (`travelInWater`) or lava (`travelInLava`), then `jumpOutOfFluid`.
+#[allow(
+    clippy::too_many_lines,
+    reason = "vanilla's travelInWater and travelInLava in one function"
+)]
 fn travel_in_fluid(body: &mut dyn TravelBody, input: &TravelInput, state: &mut TravelState) {
     let falling = state.motion.y <= 0.0;
     let gravity = input.effective_gravity(state.motion);
