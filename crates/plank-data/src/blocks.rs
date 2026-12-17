@@ -252,6 +252,20 @@ pub fn default_state(name: &str) -> Option<u16> {
     block(name).map(|b| b.default_state)
 }
 
+/// The block `name` when the running version has it: the canonical 26.4 registry without
+/// the blocks 26.4 added (the block registry translation's `only_26_4`) in a 26.3 session.
+pub fn block_in_version(name: &str) -> Option<&'static Block> {
+    let block = block(name)?;
+    if crate::game_data::current() != crate::GameVersion::V26_3 {
+        return Some(block);
+    }
+    let translation = crate::translation::REGISTRIES
+        .iter()
+        .find(|table| table.registry == "minecraft:block")?;
+    let index = u32::try_from(block_index(block.first_state)?).ok()?;
+    translation.has_26_3(index).then_some(block)
+}
+
 /// Whether a state is one of the air blocks (`air`, `cave_air`, `void_air`).
 pub fn is_air(state: u16) -> bool {
     air_flags()[usize::from(state)] != 0

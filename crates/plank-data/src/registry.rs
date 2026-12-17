@@ -136,6 +136,49 @@ pub fn registry_data(name: &str) -> Option<&'static [(&'static str, &'static str
         .map(|(_, entries)| *entries)
 }
 
+/// Whether the running version knows the canonical registry entry `id` of `registry`.
+///
+/// The canonical registries are 26.4's; a 26.3 session lacks the entries 26.4 added
+/// ([`crate::translation::RegistryTranslation::has_26_3`]). A registry with no translation
+/// table is the same in both versions.
+pub fn entry_in_version(registry: &str, id: u32) -> bool {
+    if crate::game_data::current() == crate::GameVersion::V26_4 {
+        return true;
+    }
+    crate::translation::REGISTRIES
+        .iter()
+        .find(|table| table.registry == registry)
+        .is_none_or(|table| table.has_26_3(id))
+}
+
+/// The canonical id of the registry entry `name` of `registry` when the running version
+/// knows it ([`entry_in_version`]): the one gate for names that come from outside.
+///
+/// A name only 26.3 has (a particle merged into another, a flowing fluid, a renamed argument
+/// type) has no canonical id of its own; a 26.3 session accepts it through the canonical
+/// entry the [`crate::translation::LEGACY`] decision names for it. A legacy entry with no
+/// canonical stand-in (the empty sound) stays unresolvable by name.
+pub fn id_in_version(registry: &str, name: &str) -> Option<u32> {
+    let entries = static_registry(registry).or_else(|| synced_registry(registry))?;
+    if let Some(id) = entries.id_of(name) {
+        return entry_in_version(registry, id).then_some(id);
+    }
+    if crate::game_data::current() != crate::GameVersion::V26_3 {
+        return None;
+    }
+    crate::translation::LEGACY
+        .iter()
+        .find(|legacy| legacy.registry == registry && legacy.entry == name)?
+        .canonical
+        .iter()
+        .find_map(|canonical| entries.id_of(canonical))
+}
+
+/// Whether the running version knows the registry entry `name` of `registry`.
+pub fn name_in_version(registry: &str, name: &str) -> bool {
+    id_in_version(registry, name).is_some()
+}
+
 /// Looks up a built-in (static) registry by name, e.g. `minecraft:block`.
 pub fn static_registry(name: &str) -> Option<&'static Registry> {
     STATIC_REGISTRIES

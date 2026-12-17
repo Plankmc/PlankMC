@@ -1439,6 +1439,40 @@ fn block_entities_are_relocated_validated_and_packed_ones_kept() {
     assert_eq!(written[3], &packed);
 }
 
+/// Block entity names resolve through the running version's registry: a known type loads
+/// in both versions and an unknown one is dropped in both, as vanilla does.
+#[test]
+fn block_entity_types_follow_the_running_version() {
+    use plank_data::GameVersion;
+    use plank_data::game_data::with_version;
+
+    for version in [GameVersion::V26_3, GameVersion::V26_4] {
+        with_version(version, || {
+            let mut chunk = classic_flat(ChunkPos::new(0, 0));
+            chunk.set_block(4, -60, 3, state("minecraft:chest"));
+            let list = vec![
+                Tag::Compound(
+                    Compound::new()
+                        .with("id", "minecraft:chest")
+                        .with("x", 4i32)
+                        .with("y", -60i32)
+                        .with("z", 3i32),
+                ),
+                Tag::Compound(
+                    Compound::new()
+                        .with("id", "plugin:thing")
+                        .with("x", 1i32)
+                        .with("y", -60i32)
+                        .with("z", 1i32),
+                ),
+            ];
+            let root = encode(&chunk, 0, overworld()).with("block_entities", Tag::List(list));
+            let chunk = loaded(decode_flat(root));
+            assert_eq!(chunk.block_entities().live().len(), 1, "{version:?}");
+        });
+    }
+}
+
 #[test]
 fn paper_block_entities_all_pass_validation() {
     // Every block entity Paper saved sits on a block that has one of its type.
@@ -2041,6 +2075,33 @@ fn version_26_4_gate_and_status_key() {
             assert_eq!(encoded.string("Status"), Some("minecraft:full"));
             assert!(!encoded.contains_key("status"));
         });
+    });
+}
+
+/// A biome only 26.4 has is unknown to a 26.3 session: the section loads as plains, the
+/// problem is logged by the section reader, and the stored container is kept as it was read.
+#[test]
+fn a_biome_only_26_4_has_is_unknown_in_26_3() {
+    use plank_data::GameVersion;
+    use plank_data::game_data::with_version;
+
+    let raw = Compound::new().with("palette", Tag::List(vec![Tag::from("minecraft:ice_caves")]));
+    with_version(GameVersion::V26_3, || {
+        let mut root = flat_root();
+        section_with_y_mut(&mut root, 0).insert("biomes", raw.clone());
+        let chunk = loaded(decode_flat(root));
+        assert_eq!(chunk.sections()[4].biomes().get(0), plains());
+        let encoded = encode(&chunk, 0, overworld());
+        assert_eq!(biomes_of(&encoded, 0), &raw);
+    });
+    with_version(GameVersion::V26_4, || {
+        let mut root = flat_root_26_4();
+        section_with_y_mut(&mut root, 0).insert("biomes", raw);
+        let chunk = loaded(decode_flat(root));
+        assert_eq!(
+            chunk.sections()[4].biomes().get(0),
+            biome_id("minecraft:ice_caves")
+        );
     });
 }
 
