@@ -439,9 +439,15 @@ async fn curse_body(lab: &mut Lab<'_>) -> Result<()> {
     lab.cmds(&[
         "gamemode survival Alpha",
         "effect give Alpha minecraft:resistance infinite 4 true",
+        // A closed pool holds the elder beside Alpha. On land it flops away from Alpha, and
+        // the curse needs Alpha within 50 blocks at the one tick it falls on (measured: the
+        // elder was 51 to 80 blocks away on some due ticks, and then the curse missed).
+        "fill 1 -60 -3 15 -57 3 minecraft:glass",
+        "fill 2 -60 -2 14 -57 2 minecraft:water",
     ])
     .await?;
-    lab.cmd("summon minecraft:elder_guardian 6.5 -60 0.5 {Tags:[\"m\"],PersistenceRequired:1b}")
+    lab.steps("pool", 5).await?;
+    lab.cmd("summon minecraft:elder_guardian 4.5 -59 0.5 {Tags:[\"m\"],PersistenceRequired:1b}")
         .await?;
     let from = lab.s.records().len();
     // The curse falls when `tickCount + id` is a multiple of 1200. Run in 100-tick blocks
