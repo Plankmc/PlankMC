@@ -2450,11 +2450,13 @@ impl ChunkSummary {
         let mut biome_hash = START;
         let min_quart_y = chunk.min_y() >> 2;
         let max_quart_y = min_quart_y + i32::try_from(chunk.height() / 4).unwrap_or(0);
-        // The official order: Y, then Z, then X.
+        let (base_x, base_z) = (chunk.pos().x * 4, chunk.pos().z * 4);
+        // The official order: Y, then Z, then X, local to the chunk.
         for y in min_quart_y..max_quart_y {
             for z in 0..4 {
                 for x in 0..4 {
-                    let name = biomes.and_then(|biomes| biomes.entry(noise(x, y, z)));
+                    let name =
+                        biomes.and_then(|biomes| biomes.entry(noise(base_x + x, y, base_z + z)));
                     biome_hash = mix_text(biome_hash, name.unwrap_or("?"));
                 }
             }

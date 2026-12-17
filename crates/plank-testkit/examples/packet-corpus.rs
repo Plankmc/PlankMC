@@ -1450,18 +1450,29 @@ mod corpus {
                 }
                 _ => PalettedContainer::filled(ContainerKind::BlockStates, 100),
             };
+            // The session's own biome layout: 64 cells in 26.3, 4096 blocks in 26.4. The
+            // adapter translates palette ids, not the layout, so the corpus writes what the
+            // session reads.
+            let biome_kind = ContainerKind::section_biomes(corpus.adapter.session());
             let biomes = match index % 3 {
-                0 => PalettedContainer::filled(ContainerKind::Biomes, 41),
+                0 => PalettedContainer::filled(biome_kind, 41),
                 1 => {
-                    let mut c = PalettedContainer::filled(ContainerKind::Biomes, 41);
+                    let mut c = PalettedContainer::filled(biome_kind, 41);
                     c.set(0, 1);
                     c.set(1, 2);
                     c
                 }
                 _ => {
-                    let mut c = PalettedContainer::filled(ContainerKind::Biomes, 41);
-                    for i in 0..64u32 {
-                        c.set(usize::try_from(i).expect("index"), i);
+                    let mut c = PalettedContainer::filled(biome_kind, 41);
+                    // 26.3 reaches the global palette with 64 distinct values; 26.4's
+                    // registry is too small to leave the hash-map palette, so it repeats 64.
+                    for i in 0..biome_kind.size() {
+                        let value = if corpus.is_26_4() {
+                            u32::try_from(i % 64).expect("biome")
+                        } else {
+                            u32::try_from(i).expect("biome")
+                        };
+                        c.set(i, value);
                     }
                     c
                 }
