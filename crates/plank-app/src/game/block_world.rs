@@ -689,7 +689,7 @@ impl ServerState {
     }
 
     /// Spawn protection per connection, as the block rules see it.
-    fn spawn_protections(
+    pub(crate) fn spawn_protections(
         &self,
     ) -> rustc_hash::FxHashMap<
         plank_ports::ConnectionId,
@@ -886,6 +886,10 @@ pub(crate) fn player_snapshot_full(
     tracking: &super::tracking::Tracking,
     level: plank_ports::LevelId,
     teams: &plank_game::scoreboard::TeamRules,
+    protections: &rustc_hash::FxHashMap<
+        plank_ports::ConnectionId,
+        plank_game::interaction::rules::SpawnProtection,
+    >,
 ) -> Vec<PlayerFacts> {
     let mut connections: Vec<_> = players.keys().copied().collect();
     connections.sort_unstable();
