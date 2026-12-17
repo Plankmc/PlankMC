@@ -69,4 +69,7 @@ pub mod session;
 pub mod stacks;
 pub mod tick_cases;
 pub mod trace;
+pub mod vanilla;
+#[cfg(feature = "docker")]
+pub mod vanilla_probe;
 pub mod world_scan;

@@ -75,6 +75,41 @@ pub fn is_builtin_pack(pack: &str) -> bool {
     BUILTIN_PACKS.contains(&name)
 }
 
+/// Inspects a world without writing anything, for the version this server runs
+/// (`supported`, its data version): a world stored by another version is the
+/// [`Incompatibility::GameVersion`] reason (checked first, since upgrading it also rewrites its
+/// data packs), else any data-pack reason is returned as [`inspect`] finds it.
+pub fn inspect_version(
+    world_dir: &Path,
+    version: plank_data::GameVersion,
+) -> Result<Option<Incompatibility>, WorldCopyError> {
+    let supported = version.data_version();
+    if let Some(stored) = stored_data_version(world_dir)?
+        && stored != supported
+        // The running version's gate already knows the stored versions it reads: a 26.3
+        // snapshot (5016-5022) opens in 26.3 mode in place.
+        && !matches!(
+            crate::gate::gate_for(version, crate::gate::DataKind::LevelDat, Some(stored)),
+            crate::gate::Gate::Accept
+        )
+    {
+        return Ok(Some(Incompatibility::GameVersion(GameVersion {
+            stored,
+            supported,
+        })));
+    }
+    inspect(world_dir)
+}
+
+/// The `DataVersion` stored in `level.dat` (or `level.dat_old` when the main file is unusable),
+/// `None` when the world has no level file yet or it carries no version.
+pub fn stored_data_version(world_dir: &Path) -> Result<Option<i32>, WorldCopyError> {
+    Ok(read_level_dat(world_dir)?.and_then(|root| {
+        root.compound("Data")
+            .and_then(|data| data.int("DataVersion"))
+    }))
+}
+
 /// Inspects a world folder without writing anything: `Some` when it uses data packs (any
 /// entry in `datapacks/`, or a non-built-in pack in `level.dat`'s `Data.DataPacks.Enabled`).
 ///
@@ -357,7 +392,8 @@ fn copy_tree(from: &Path, to: &Path) -> io::Result<()> {
     Ok(())
 }
 
-/// Makes the copy runnable: no data packs in the folder and none enabled in `level.dat`.
+/// Makes the copy runnable: no data packs in the folder and none enabled in `level.dat`, and
+/// for a version reason the copy is upgraded to the server's version.
 fn clean_copy(world: &Path, reason: &Incompatibility) -> Result<(), WorldCopyError> {
     match reason {
         Incompatibility::DataPacks(_) => {
@@ -367,8 +403,36 @@ fn clean_copy(world: &Path, reason: &Incompatibility) -> Result<(), WorldCopyErr
             })?;
             strip_level_dat_packs(world)
         }
-        // A future version upgrade would rewrite the copied level data here.
-        Incompatibility::GameVersion(_) => Ok(()),
+        Incompatibility::GameVersion(version) => {
+            // Name what leaves the copy, in one line.
+            let mut packs = BTreeSet::new();
+            packs_in_folder(world, &mut packs)?;
+            packs_in_level_dat(world, &mut packs)?;
+            empty_datapacks(world).map_err(|source| WorldCopyError::Io {
+                path: world.join("datapacks"),
+                source,
+            })?;
+            strip_level_dat_packs(world)?;
+            if !packs.is_empty() {
+                tracing::warn!(
+                    "The upgraded copy leaves out the data packs: {}",
+                    packs.into_iter().collect::<Vec<_>>().join(", ")
+                );
+            }
+            let from = crate::upgrade::source_version(version.stored).ok_or(
+                WorldCopyError::UnknownVersion {
+                    found: version.stored,
+                },
+            )?;
+            let to = crate::upgrade::source_version(version.supported).ok_or(
+                WorldCopyError::UnknownVersion {
+                    found: version.supported,
+                },
+            )?;
+            crate::upgrade::upgrade_world(world, from, to)
+                .map(|_report| ())
+                .map_err(|error| WorldCopyError::Upgrade(Box::new(error)))
+        }
     }
 }
 
@@ -547,6 +611,15 @@ pub enum WorldCopyError {
     /// Something already exists at the copy's name.
     #[error("the copy target {} already exists", .0.display())]
     TargetExists(PathBuf),
+    /// The copy could not be upgraded to the server's version; its marker stays.
+    #[error("the world copy could not be upgraded: {0}")]
+    Upgrade(Box<crate::upgrade::UpgradeError>),
+    /// A stored data version this build does not know.
+    #[error("DataVersion {found} is not a Minecraft version this build knows")]
+    UnknownVersion {
+        /// The version found.
+        found: i32,
+    },
     /// The estimated copy does not fit the free space.
     #[error(
         "not enough disk space for the world copy: it needs about {} MiB but only {} MiB are \
@@ -850,5 +923,100 @@ mod tests {
         let mut out = Vec::new();
         walk(root, &mut out);
         out
+    }
+}
+
+#[cfg(test)]
+mod upgrade_tests {
+    use super::*;
+    use crate::RegionCompression;
+    use crate::region::{OpenMode, RegionFile};
+    use plank_types::ChunkPos;
+
+    fn snapshot(root: &Path) -> Vec<(PathBuf, Vec<u8>)> {
+        fn walk(dir: &Path, out: &mut Vec<(PathBuf, Vec<u8>)>) {
+            let mut entries: Vec<_> = fs::read_dir(dir)
+                .unwrap()
+                .map(|entry| entry.unwrap().path())
+                .collect();
+            entries.sort();
+            for path in entries {
+                if path.is_dir() {
+                    walk(&path, out);
+                } else {
+                    out.push((path.clone(), fs::read(&path).unwrap()));
+                }
+            }
+        }
+        let mut out = Vec::new();
+        walk(root, &mut out);
+        out
+    }
+
+    /// A world saved by 26.3: level.dat at 5023 and one chunk record at 5023.
+    fn world_26_3(dir: &Path) -> PathBuf {
+        let world = dir.join("world");
+        fs::create_dir_all(world.join("region")).unwrap();
+        let level = Compound::new().with(
+            "Data",
+            Compound::new()
+                .with("DataVersion", 5023i32)
+                .with("version", 19133i32)
+                .with("LevelName", "world"),
+        );
+        fs::write(
+            world.join("level.dat"),
+            nbt_file::encode_gzip_nbt(&level).unwrap(),
+        )
+        .unwrap();
+        let chunk = Compound::new()
+            .with("DataVersion", 5023i32)
+            .with("Status", "minecraft:full")
+            .with("xPos", 0i32)
+            .with("zPos", 0i32)
+            .with("sections", Tag::List(Vec::new()));
+        let raw = plank_nbt::to_file_bytes("", &chunk).unwrap();
+        let compressed = RegionCompression::Zlib.compress(&raw).unwrap();
+        let mut region = RegionFile::open(&world.join("region/r.0.0.mca"), OpenMode::ReadWrite)
+            .unwrap()
+            .unwrap();
+        region
+            .write(ChunkPos::new(0, 0), RegionCompression::Zlib, &compressed, 1)
+            .unwrap();
+        region.sync().unwrap();
+        world
+    }
+
+    #[test]
+    fn an_upgrade_copy_leaves_the_original_and_upgrades_the_copy() {
+        let dir = tempfile::tempdir().unwrap();
+        let world = world_26_3(dir.path());
+        let before = snapshot(&world);
+        let target = dir.path().join("world_v2");
+        let reason = Incompatibility::GameVersion(GameVersion {
+            stored: 5023,
+            supported: 5136,
+        });
+        copy_world(&world, &target, &reason).unwrap();
+
+        // The original is byte for byte what it was.
+        assert_eq!(snapshot(&world), before);
+        // The copy is upgraded and has no marker left.
+        assert!(!target.join(crate::upgrade::MARKER).exists());
+        let level = nbt_file::read_gzip_nbt(&target.join("level.dat"))
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            level.compound("Data").unwrap().int("DataVersion"),
+            Some(5136)
+        );
+        let mut region = RegionFile::open(&target.join("region/r.0.0.mca"), OpenMode::ReadOnly)
+            .unwrap()
+            .unwrap();
+        let record = region.read(ChunkPos::new(0, 0)).unwrap().unwrap();
+        let (bytes, _) = record.decompress_prefix(crate::region::MAX_DECOMPRESSED_BYTES);
+        let (_, chunk, _) = plank_nbt::from_file_prefix(&bytes).unwrap();
+        assert_eq!(chunk.int("DataVersion"), Some(5136));
+        assert_eq!(chunk.string("status"), Some("minecraft:noise_biomes"));
     }
 }
