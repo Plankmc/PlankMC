@@ -377,6 +377,82 @@ fn session_body(client: &Recorder, id: i32, version: plank_data::GameVersion) ->
         .to_vec()
 }
 
+/// The parser names of the registry arguments in the tree a client of `version` receives:
+/// 26.3 tells an element that must exist from a bare key, 26.4 has one parser for both.
+fn registry_argument_parsers(version: plank_data::GameVersion, expected: [(&str, &str); 5]) {
+    use plank_protocol::packets::play::command::CommandNodeKind;
+    plank_data::game_data::with_version(version, || {
+        let (mut state, storage, rx) = state(2);
+        let client = join(&mut state, &storage, &rx, 1, "Alex");
+        // The whole tree: an operator's.
+        state.handle(
+            Inbound::Console {
+                line: "op Alex".to_owned(),
+            },
+            Instant::now(),
+        );
+        let body = session_body(&client, cb::COMMANDS, version);
+        let tree = Commands::decode_for(version, &mut body.as_slice()).unwrap();
+        let parser = |path: &str| {
+            let mut node = &tree.nodes[usize::try_from(tree.root_index.0).unwrap()];
+            for step in path.split(' ') {
+                node = node
+                    .children
+                    .iter()
+                    .map(|child| &tree.nodes[usize::try_from(*child).unwrap()])
+                    .find(|child| match &child.kind {
+                        CommandNodeKind::Literal { name }
+                        | CommandNodeKind::Argument { name, .. } => name == step,
+                        CommandNodeKind::Root => false,
+                    })
+                    .unwrap_or_else(|| panic!("no {step} in {path}"));
+            }
+            let CommandNodeKind::Argument { parser, .. } = &node.kind else {
+                panic!("{path} is not an argument");
+            };
+            plank_data::translation::entry_name(
+                "minecraft:command_argument_type",
+                version,
+                parser.id,
+            )
+            .unwrap()
+        };
+        let sent = expected.map(|(path, _)| (path, parser(path)));
+        assert_eq!(sent, expected, "{version}");
+    });
+}
+
+#[test]
+fn registry_arguments_keep_their_26_3_parsers() {
+    registry_argument_parsers(
+        plank_data::GameVersion::V26_3,
+        [
+            ("summon entity", "minecraft:resource"),
+            ("effect give targets effect", "minecraft:resource"),
+            ("locate biome biome", "minecraft:resource_or_tag"),
+            ("place structure structure", "minecraft:resource_key"),
+            (
+                "locate structure structure",
+                "minecraft:resource_or_tag_key",
+            ),
+        ],
+    );
+}
+
+#[test]
+fn registry_arguments_use_the_26_4_parsers() {
+    registry_argument_parsers(
+        plank_data::GameVersion::V26_4,
+        [
+            ("summon entity", "minecraft:resource"),
+            ("effect give targets effect", "minecraft:resource_or_tag"),
+            ("locate biome biome", "minecraft:resource_or_tag"),
+            ("place structure structure", "minecraft:resource"),
+            ("locate structure structure", "minecraft:resource_or_tag"),
+        ],
+    );
+}
+
 /// The statistics packet names blocks, items and entity types by the ids of the client's
 /// version.
 fn statistics_use_the_session_ids(version: plank_data::GameVersion) {
@@ -457,4 +533,61 @@ fn statistics_use_the_26_3_ids() {
 #[test]
 fn statistics_use_the_26_4_ids() {
     statistics_use_the_session_ids(plank_data::GameVersion::V26_4);
+}
+
+/// Runs `command` on the console and returns its answer.
+fn console(state: &mut ServerState, command: &str) -> String {
+    rcon(state, command).recv().unwrap_or_default()
+}
+
+/// Runs `command` with `execute store result` into the `effect` objective and returns the
+/// stored result and the command's answer.
+fn effect_result(state: &mut ServerState, command: &str) -> (i32, String) {
+    let answer = console(
+        state,
+        &format!("execute store result score #result effect run {command}"),
+    );
+    let result = state
+        .scoreboard
+        .board
+        .score("effect", "#result")
+        .map_or(i32::MIN, |score| score.value);
+    (result, answer)
+}
+
+/// The result number and the one message of `/effect give` and the clears, in both versions:
+/// the tracker counts what really changed, and the single message names the target that did.
+#[test]
+fn effect_results_and_messages_follow_the_tracker() {
+    for version in [
+        plank_data::GameVersion::V26_3,
+        plank_data::GameVersion::V26_4,
+    ] {
+        plank_data::game_data::with_version(version, || {
+            let (mut state, storage, rx) = state(2);
+            let _boss = join(&mut state, &storage, &rx, 1, "Boss");
+            let _alex = join(&mut state, &storage, &rx, 2, "Alex");
+            console(&mut state, "scoreboard objectives add effect dummy");
+
+            // One effect on one target.
+            console(&mut state, "effect give Boss minecraft:speed 60 0");
+            let (result, answer) = effect_result(&mut state, "effect clear Boss minecraft:speed");
+            assert_eq!(result, 1, "{version}: one cleared effect");
+            assert!(answer.contains("Boss"), "{version}: {answer}");
+
+            // Two targets, one has the effect: the single message names it.
+            console(&mut state, "effect give Boss minecraft:speed 60 0");
+            let (result, answer) = effect_result(&mut state, "effect clear @a minecraft:speed");
+            assert_eq!(result, 1, "{version}: one target changed");
+            assert!(answer.contains("Boss"), "{version}: {answer}");
+            assert!(!answer.contains("Alex"), "{version}: {answer}");
+
+            // Clear everything, one target changed.
+            console(&mut state, "effect give Boss minecraft:speed 60 0");
+            let (result, answer) = effect_result(&mut state, "effect clear @a");
+            assert_eq!(result, 1, "{version}: one target cleared");
+            assert!(answer.contains("Boss"), "{version}: {answer}");
+            assert!(!answer.contains("Alex"), "{version}: {answer}");
+        });
+    }
 }

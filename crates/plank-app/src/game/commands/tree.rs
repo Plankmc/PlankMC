@@ -31,7 +31,7 @@ use plank_brigadier::{
 use plank_ports::LevelId;
 use plank_protocol::encode_packet;
 use plank_protocol::packets::play::command::{
-    ArgumentParser, CommandNode, CommandNodeKind, Commands,
+    ArgumentParser, CommandNode, CommandNodeKind, Commands, Suggestions as WireSuggestions,
 };
 use plank_protocol::types::VarInt;
 use plank_types::{Identifier, Vec3};
@@ -268,10 +268,12 @@ fn encode_tree(copy: &CommandTree<CommandSource>) -> Commands {
                         suggestions: argument
                             .custom_suggestions()
                             .and_then(provider_name)
+                            .map(WireSuggestions::Named)
                             .or_else(|| {
                                 dimension
                                     .then(|| Identifier::minecraft(ASK_SERVER).ok())
                                     .flatten()
+                                    .map(WireSuggestions::Named)
                             }),
                     }
                 }
@@ -493,5 +495,245 @@ mod tests {
         let y = &packet.nodes[2];
         assert_eq!(x.children, y.children);
         assert_eq!(packet.nodes.len(), 4);
+    }
+
+    /// One argument node per argument form the official 26.4 server sends: its path, the bytes
+    /// of its argument type (registry id and properties) and of its suggestion type (empty when
+    /// it has none). Plain data from the official jar, reproduced by
+    /// `cargo xtask packet-oracle --serverbound --version 26.4`, which writes the whole tree to
+    /// `target/packet-oracle/commands-vanilla.tsv`.
+    const OFFICIAL_ARGUMENTS: &[(&str, &str, &str)] = &[
+        ("fill from", "01", ""),
+        ("execute if block pos block", "02", ""),
+        ("fill from to block", "03", ""),
+        ("gamerule pvp value", "04", ""),
+        ("forceload add from", "05", ""),
+        ("bossbar add id name", "06", ""),
+        ("data get block target path scale", "0b00", ""),
+        (
+            "worldborder add distance",
+            "0b03c18c9c3700000000418c9c3700000000",
+            "",
+        ),
+        ("kill targets", "0c00", ""),
+        ("damage target", "0c01", ""),
+        ("msg targets", "0c02", ""),
+        ("experience query target", "0c03", ""),
+        ("execute anchored anchor", "0d", ""),
+        ("place feature feature", "0e", ""),
+        ("damage target amount", "0f0100000000", ""),
+        (
+            "place template template pos rotation mirror integrity",
+            "0f03000000003f800000",
+            "",
+        ),
+        (
+            "playsound sound ui targets pos volume pitch",
+            "0f030000000040000000",
+            "",
+        ),
+        ("time rate rate", "0f033727c5ac447a0000", ""),
+        ("execute if stopwatch id range", "10", ""),
+        ("ban targets", "12", ""),
+        ("op targets", "12", "00"),
+        ("gamemode gamemode", "13", ""),
+        ("help command", "14", ""),
+        (
+            "advancement grant targets only advancement criterion",
+            "14",
+            "00",
+        ),
+        ("execute positioned over heightmap", "15", ""),
+        (
+            "execute if score target targetObjective matches range",
+            "17",
+            "",
+        ),
+        ("trigger objective add value", "1800", ""),
+        ("bossbar set id value value", "180100000000", ""),
+        ("bossbar set id max max", "180100000001", ""),
+        (
+            "gamerule fire_spread_radius_around_player value",
+            "1801ffffffff",
+            "",
+        ),
+        (
+            "gamerule max_snow_accumulation_height value",
+            "18030000000000000008",
+            "",
+        ),
+        (
+            "effect give targets effect seconds amplifier",
+            "180300000000000000ff",
+            "",
+        ),
+        (
+            "place jigsaw pool target max_depth",
+            "18030000000100000014",
+            "",
+        ),
+        (
+            "item fill block target slots with item count",
+            "18030000000100000063",
+            "",
+        ),
+        ("transfer hostname port", "1803000000010000ffff", ""),
+        (
+            "effect give targets effect seconds",
+            "180300000001000f4240",
+            "",
+        ),
+        ("clear targets item", "19", ""),
+        ("give targets item", "1c", ""),
+        ("item modify block target slots modifier", "1e04", ""),
+        ("execute if predicate predicate", "1f03", ""),
+        ("me action", "21", ""),
+        ("summon entity pos nbt", "22", ""),
+        ("data get block target path", "23", ""),
+        (
+            "data modify block target targetPath set value value",
+            "24",
+            "",
+        ),
+        ("scoreboard objectives modify objective", "25", ""),
+        ("trigger objective", "25", "00"),
+        ("scoreboard objectives add objective criteria", "26", ""),
+        (
+            "scoreboard players operation targets targetObjective operation",
+            "27",
+            "",
+        ),
+        ("transfer hostname", "2a", ""),
+        (
+            "time query timeline",
+            "2b126d696e6563726166743a74696d656c696e65",
+            "00",
+        ),
+        (
+            "attribute target attribute",
+            "2b136d696e6563726166743a617474726962757465",
+            "",
+        ),
+        (
+            "advancement grant targets only advancement",
+            "2b156d696e6563726166743a616476616e63656d656e74",
+            "",
+        ),
+        (
+            "damage target amount damageType",
+            "2b156d696e6563726166743a64616d6167655f74797065",
+            "",
+        ),
+        (
+            "summon entity",
+            "2b156d696e6563726166743a656e746974795f74797065",
+            "02",
+        ),
+        (
+            "time of clock",
+            "2b156d696e6563726166743a776f726c645f636c6f636b",
+            "",
+        ),
+        (
+            "place structure structure",
+            "2b1c6d696e6563726166743a776f726c6467656e2f737472756374757265",
+            "",
+        ),
+        (
+            "place jigsaw pool",
+            "2b206d696e6563726166743a776f726c6467656e2f74656d706c6174655f706f6f6c",
+            "",
+        ),
+        ("bossbar add id", "2c", ""),
+        ("bossbar set id", "2c", "00"),
+        ("playsound sound", "2c", "01"),
+        (
+            "locate biome biome",
+            "2d186d696e6563726166743a776f726c6467656e2f62696f6d65",
+            "",
+        ),
+        (
+            "locate structure structure",
+            "2d1c6d696e6563726166743a776f726c6467656e2f737472756374757265",
+            "",
+        ),
+        (
+            "locate poi poi",
+            "2d206d696e6563726166743a706f696e745f6f665f696e7465726573745f74797065",
+            "",
+        ),
+        ("execute rotated rot", "2f", ""),
+        ("execute if score target", "3000", "00"),
+        ("team leave members", "3001", "00"),
+        ("scoreboard objectives setdisplay slot", "31", ""),
+        ("item fill block target slots", "3205", ""),
+        (
+            "scoreboard objectives modify objective numberformat styled style",
+            "33",
+            "",
+        ),
+        ("execute align axes", "35", ""),
+        ("team list team", "36", ""),
+        ("team modify team color value", "37", ""),
+        ("place template template pos rotation mirror", "38", ""),
+        ("place template template pos rotation", "39", ""),
+        ("time add time", "3a00", ""),
+        ("time set time", "3a0100000000", ""),
+        ("weather rain duration", "3a0100000001", ""),
+        ("worldborder center pos", "3c01", ""),
+        ("summon entity pos", "3d01", ""),
+        ("team add team", "3e", ""),
+        ("pardon-ip target", "3e", "00"),
+    ];
+
+    /// What `path`'s node must end with on the wire (name, argument type, suggestion type) and
+    /// what Plank writes, when they differ.
+    fn argument_difference(packet: &Commands, case: (&str, &str, &str)) -> Option<String> {
+        use std::fmt::Write as _;
+
+        use plank_protocol::Encode as _;
+
+        let (path, argument, suggestion) = case;
+        let mut id = 0;
+        for name in path.split(' ') {
+            id = child(packet, id, name).0;
+        }
+        let mut bytes = Vec::new();
+        packet.nodes[usize::try_from(id).unwrap()]
+            .encode(&mut bytes)
+            .unwrap();
+        let hex = bytes.iter().fold(String::new(), |mut text, byte| {
+            let _ = write!(text, "{byte:02x}");
+            text
+        });
+        let name = path.rsplit(' ').next().unwrap();
+        let name = name
+            .bytes()
+            .fold(format!("{:02x}", name.len()), |mut t, b| {
+                let _ = write!(t, "{b:02x}");
+                t
+            });
+        let (_, ours) = hex.split_once(&name).expect("the node carries its name");
+        let official = format!("{argument}{suggestion}");
+        (ours != official).then(|| format!("{path}: Plank {ours}, official {official}"))
+    }
+
+    /// A 26.4 client reads every argument node of the tree Plank sends (a wrong byte makes the
+    /// whole `commands` packet unreadable, and the client leaves during the join).
+    #[test]
+    fn argument_nodes_have_the_official_26_4_bytes() {
+        let registry = CommandRegistry::vanilla();
+        let packet = commands_packet(registry.dispatcher(), 4);
+        let wrong: Vec<String> = OFFICIAL_ARGUMENTS
+            .iter()
+            .filter_map(|&case| argument_difference(&packet, case))
+            .collect();
+        assert!(
+            wrong.is_empty(),
+            "{} of {} argument forms differ:\n{}",
+            wrong.len(),
+            OFFICIAL_ARGUMENTS.len(),
+            wrong.join("\n")
+        );
     }
 }

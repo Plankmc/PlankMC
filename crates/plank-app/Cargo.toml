@@ -29,6 +29,9 @@ indexmap.workspace = true
 jiff.workspace = true
 
 [dev-dependencies]
+# The real storage engine under the chunk manager (`game/chunks/kept_tests.rs`).
+plank-anvil.workspace = true
+tempfile.workspace = true
 # In-memory storage doubles (`plank_ports::testing`) for the persistence tests.
 plank-ports = { workspace = true, features = ["testing"] }
 proptest.workspace = true

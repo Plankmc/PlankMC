@@ -20,10 +20,8 @@ use std::collections::BTreeMap;
 
 use anyhow::{Context, Result, anyhow, ensure};
 use plank_data::GameVersion;
-use plank_items::components::ComponentValue;
-use plank_items::registry::IdTranslation;
-use plank_items::wire::{Reader, decode_optional_stack};
-use plank_items::{ComponentType, ItemId, ItemStack};
+use plank_items::wire::decode_optional_stack;
+use plank_items::{ItemId, ItemStack};
 use plank_protocol::State;
 use plank_protocol::packets::play::{
     ContainerSetContent, ContainerSetSlot, EquipmentEntry, SetCursorItem, SetEquipment,
@@ -37,22 +35,7 @@ use plank_protocol::{Decode, decode_exact};
 
 use crate::client::{Captured, JoinTrace};
 
-/// The byte length of one component value at the start of `value` (the
-/// [`plank_protocol::types::ComponentValueLength`] measure), read with the component's
-/// `plank-items` stream codec. `None` for an unknown type or a value `plank-items` cannot read
-/// (a type not modelled yet, or malformed bytes).
-pub fn component_value_length(component_type: i32, value: &[u8]) -> Option<usize> {
-    let ty = ComponentType::from_raw(u32::try_from(component_type).ok()?)?;
-    let canonical = plank_data::translation::canonical_version();
-    let from = plank_protocol::types::stack_decode_version().unwrap_or(canonical);
-    let mut reader = if from == canonical {
-        Reader::new(value)
-    } else {
-        Reader::with_translation(value, IdTranslation::new(from, canonical))
-    };
-    reader.nested(|r| ComponentValue::read_wire(ty, r)).ok()?;
-    Some(value.len() - reader.remaining().len())
-}
+pub use plank_app::component_value_length;
 
 /// Installs [`component_value_length`] as the process-wide measure of `plank-protocol`, so the
 /// `Decode` impls of packets with nested stacks (entity data, recipe displays) work. Returns
@@ -452,6 +435,7 @@ pub fn inventory_to_menu_slot(index: i32) -> Option<usize> {
 mod tests {
     #![allow(clippy::unwrap_used, clippy::expect_used)]
 
+    use plank_items::ComponentType;
     use plank_items::components::ComponentValue;
     use plank_protocol::Encode;
     use plank_protocol::ids_26_3::play::clientbound as cb;

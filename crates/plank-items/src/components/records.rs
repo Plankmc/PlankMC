@@ -726,23 +726,26 @@ impl Codec for SignText {
     }
 }
 
-/// `fixedSizeList(4)` of texts.
+/// `ByteBufCodecs.fixedSizeList(4)` of texts: exactly four texts and no count in front of
+/// them (26.3 and 26.4 alike); writing another size is an error.
 struct Lines;
 
 impl crate::wire::WireAs<Vec<Text>> for Lines {
     fn write(value: &Vec<Text>, w: &mut Writer<'_>) -> Result<()> {
-        <List<Same, 4> as crate::wire::WireAs<Vec<Text>>>::write(value, w)
+        if value.len() != 4 {
+            return Err(Error::invalid(format!(
+                "Invalid list size, expected 4, but got {}",
+                value.len()
+            )));
+        }
+        for text in value {
+            text.write(w)?;
+        }
+        Ok(())
     }
 
     fn read(r: &mut Reader<'_>) -> Result<Vec<Text>> {
-        let lines = <List<Same, 4> as crate::wire::WireAs<Vec<Text>>>::read(r)?;
-        if lines.len() != 4 {
-            return Err(Error::invalid(format!(
-                "list size {} is not the expected 4",
-                lines.len()
-            )));
-        }
-        Ok(lines)
+        (0..4).map(|_| Text::read(r)).collect()
     }
 }
 

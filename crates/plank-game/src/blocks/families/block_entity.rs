@@ -242,6 +242,16 @@ fn merge_into(target: &mut Compound, key: &str, value: &Tag) {
     }
 }
 
+/// `SignBlockEntity.applyImplicitComponents`: both sides' text (the stored form of a side is
+/// the component's own codec) and the waxed marker.
+fn apply_sign_component(entity: &mut BlockEntity, key: &str, value: &Tag) {
+    match key {
+        "minecraft:sign_text_front" => entity.nbt.insert("front_text", value.clone()),
+        "minecraft:sign_text_back" => entity.nbt.insert("back_text", value.clone()),
+        _ => entity.nbt.insert("is_waxed", Tag::Byte(1)),
+    };
+}
+
 /// `BlockEntity.applyComponentsFromItemStack`: the components the type understands become
 /// its fields; every other added component (except `block_entity_data` and `block_state`) is
 /// kept under `components`.
@@ -314,6 +324,12 @@ pub fn apply_components(entity: &mut BlockEntity, stack: &ItemStack) {
             "minecraft:profile" | "minecraft:note_block_sound" if kind == "minecraft:skull" => {
                 let field = key.strip_prefix("minecraft:").unwrap_or(key);
                 entity.nbt.insert(field, value.clone());
+                true
+            }
+            "minecraft:sign_text_front" | "minecraft:sign_text_back" | "minecraft:waxed"
+                if matches!(kind, "minecraft:sign" | "minecraft:hanging_sign") =>
+            {
+                apply_sign_component(entity, key, value);
                 true
             }
             "minecraft:bees" if kind == "minecraft:beehive" => {
