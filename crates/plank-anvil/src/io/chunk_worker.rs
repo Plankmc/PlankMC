@@ -101,6 +101,29 @@ impl PoiWork {
         }
         queued.sections.sort_by_key(|section| section.y);
     }
+
+    /// What a load answers while this work waits: `stored` as the write will leave it. A
+    /// record the write leaves alone stays as it was read.
+    fn applied_to(&self, stored: PoiLoadResult) -> PoiLoadResult {
+        let mut sections = match (stored, &self.save) {
+            (PoiLoadResult::Loaded(sections), _) => sections,
+            (PoiLoadResult::Missing, Some(_)) => Vec::new(),
+            (other, _) => return other,
+        };
+        for section in &mut sections {
+            if self.changed.iter().any(|pos| pos.section().y == section.y) {
+                section.valid = false;
+            }
+        }
+        for saved in self.save.iter().flat_map(|save| &save.sections) {
+            match sections.iter_mut().find(|section| section.y == saved.y) {
+                Some(section) => section.clone_from(saved),
+                None => sections.push(saved.clone()),
+            }
+        }
+        sections.sort_by_key(|section| section.y);
+        PoiLoadResult::Loaded(sections)
+    }
 }
 
 /// A POI write waiting to be executed.
@@ -476,6 +499,23 @@ impl ChunkWorker {
     /// validity flag and its known-type records (unknown types stay on disk for the write
     /// merge). A record Plank cannot read or refuses is reported, never written afterwards.
     fn read_poi(&mut self, key: ChunkKey) -> PoiLoadResult {
+        let stored = self.read_poi_disk(key);
+        // A write that still waits, or failed, is newer than the disk; a chunk that is not used
+        // writes none.
+        let waiting = self
+            .poi_writes
+            .get(&key)
+            .map(|pending| &pending.work)
+            .or_else(|| self.failed_poi.get(&key).map(|(_, work)| work))
+            .filter(|_| !self.refused.contains(&key));
+        match waiting {
+            Some(work) => work.applied_to(stored),
+            None => stored,
+        }
+    }
+
+    /// Reads and decodes a chunk's POI record.
+    fn read_poi_disk(&mut self, key: ChunkKey) -> PoiLoadResult {
         let pos = key.pos;
         if dimension_of(key.level).is_none() {
             return PoiLoadResult::Missing;
