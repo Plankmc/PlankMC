@@ -995,10 +995,6 @@ const OPEN_ALLOWED: AllowedDifferences = AllowedDifferences {
             "Bukkit.Aware",
             "Plank stores Paper's activation state; it is session metadata, not entity content",
         ),
-        (
-            "VillagerDataFinalized",
-            "a villager finalizes its data on its first tick; the two runs tick for different times (VillagerData is compared)",
-        ),
     ],
     ..AllowedDifferences::NONE
 };
@@ -1451,6 +1447,23 @@ fn is_fluid(state: &str) -> bool {
     state.starts_with("minecraft:water") || state.starts_with("minecraft:lava")
 }
 
+/// Whether a difference between two block states is one a flowing fluid explains: a fluid
+/// against air, or the same fluid at another level. A solid block that turned into a fluid (or
+/// the other way) or a lost fluid is not.
+fn fluid_difference_allowed(left: &str, right: &str) -> bool {
+    let base = |state: &str| state.split('[').next().unwrap_or(state).to_owned();
+    if left == right {
+        return true;
+    }
+    if is_fluid(left) && right == "minecraft:air" {
+        return true;
+    }
+    if is_fluid(right) && left == "minecraft:air" {
+        return true;
+    }
+    is_fluid(left) && is_fluid(right) && base(left) == base(right)
+}
+
 /// Compares two decoded block maps: every non-fluid block must match exactly; a position
 /// where either side is a fluid is counted instead (fluids flow while the server runs, and
 /// the exact fixer comparison covers the stored state).
@@ -1472,16 +1485,20 @@ fn compare_blocks(
                     right.get(index)
                 )
             }
-            Some(other) if is_fluid(state) || is_fluid(other) => flowed += 1,
+            Some(other) if fluids_may_flow && fluid_difference_allowed(state, other) => flowed += 1,
             Some(other) => {
                 panic!("{name} ({dimension}) {pos:?} block {index}: {state} vs {other}")
             }
-            None if fluids_may_flow && is_fluid(state) => flowed += 1,
+            None if fluids_may_flow && fluid_difference_allowed(state, "minecraft:air") => {
+                flowed += 1
+            }
             None => panic!("{name} ({dimension}) {pos:?} block {index} lost: {state}"),
         }
     }
     for (index, state) in right {
-        if !left.contains_key(index) && !(fluids_may_flow && is_fluid(state)) {
+        if !left.contains_key(index)
+            && !(fluids_may_flow && fluid_difference_allowed("minecraft:air", state))
+        {
             panic!("{name} ({dimension}) {pos:?} block {index} appeared: {state}");
         }
     }
@@ -1606,6 +1623,7 @@ fn compare_worlds(name: &str, before: &Path, after: &Path, allowed: &AllowedDiff
         let mut result = Counts::default();
         let mut records_compared = 0;
         let mut positions_skipped = 0;
+        let mut light = LightCounts::default();
         for (folder, kind) in [
             ("region", RecordKind::Chunk),
             ("entities", RecordKind::Entities),
@@ -1623,11 +1641,15 @@ fn compare_worlds(name: &str, before: &Path, after: &Path, allowed: &AllowedDiff
                 &mut records_compared,
                 &mut positions_skipped,
                 &mut sections_dropped,
+                &mut light,
             );
         }
         println!(
-            "{name} ({dimension}): resident {} KiB after",
-            resident_kib().unwrap_or(0)
+            "{name} ({dimension}): resident {} KiB after; light: {} of {} equal-block sections              differ (example: {:?})",
+            resident_kib().unwrap_or(0),
+            light.differing,
+            light.compared,
+            light.example
         );
         println!(
             "{name} ({dimension}): {records_compared} records compared, {positions_skipped} \
@@ -1744,6 +1766,7 @@ fn compare_region_folder(
     records_compared: &mut usize,
     positions_skipped: &mut usize,
     sections_dropped: &mut usize,
+    light: &mut LightCounts,
 ) {
     let mut files = mca_files(before_dir);
     files.extend(mca_files(after_dir));
@@ -1767,6 +1790,7 @@ fn compare_region_folder(
                     records_compared,
                     positions_skipped,
                     sections_dropped,
+                    light,
                 ),
                 (Some(_), None) => {
                     assert!(
@@ -1799,6 +1823,7 @@ fn compare_one_record(
     records_compared: &mut usize,
     positions_skipped: &mut usize,
     sections_dropped: &mut usize,
+    light: &mut LightCounts,
 ) {
     let (left, dropped) = in_range_sections(left_root, dimension);
     *sections_dropped += dropped;
@@ -1808,6 +1833,9 @@ fn compare_one_record(
     // too; the exact comparison's list is empty, so nothing is normalized there.
     let left = normalized_record(&left, allowed);
     let right = normalized_record(&right, allowed);
+    if kind == RecordKind::Chunk {
+        compare_light(dimension, pos, &left, &right, light);
+    }
     match kind {
         RecordKind::Chunk => {
             let left_status = stored_status(&left);
@@ -2116,7 +2144,7 @@ fn compare_container(
         if a == b {
             continue;
         }
-        if fluids && (is_fluid(a) || is_fluid(b)) {
+        if fluids && fluid_difference_allowed(a, b) {
             flowed += 1;
             continue;
         }
@@ -2326,6 +2354,54 @@ fn compare_documents(
             differences.join("\n")
         );
         source.saved_data_compared += 1;
+    }
+}
+
+/// Light differences of sections whose block states are equal.
+#[derive(Debug, Default)]
+struct LightCounts {
+    compared: usize,
+    differing: usize,
+    example: Option<String>,
+}
+
+/// Compares the stored light of every section whose block states are equal.
+fn compare_light(
+    dimension: &str,
+    pos: ChunkPos,
+    left: &Compound,
+    right: &Compound,
+    counts: &mut LightCounts,
+) {
+    let sections = |root: &Compound| -> BTreeMap<i32, Compound> {
+        root.list("sections")
+            .unwrap_or_default()
+            .iter()
+            .filter_map(Tag::as_compound)
+            .map(|section| (i32::from(section.byte("Y").unwrap_or(0)), section.clone()))
+            .collect()
+    };
+    let left_sections = sections(left);
+    let right_sections = sections(right);
+    for (y, left_section) in &left_sections {
+        let Some(right_section) = right_sections.get(y) else {
+            continue;
+        };
+        let left_states = Container::read(left_section, "block_states", 4);
+        let right_states = Container::read(right_section, "block_states", 4);
+        if left_states.palette != right_states.palette || left_states.data != right_states.data {
+            continue;
+        }
+        counts.compared += 1;
+        for key in ["SkyLight", "BlockLight"] {
+            if left_section.get(key) != right_section.get(key) {
+                counts.differing += 1;
+                if counts.example.is_none() {
+                    counts.example = Some(format!("{dimension} {pos:?} section {y} {key}"));
+                }
+                break;
+            }
+        }
     }
 }
 
