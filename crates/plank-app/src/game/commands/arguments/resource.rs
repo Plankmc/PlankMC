@@ -555,7 +555,13 @@ impl ArgumentType<CommandSource> for ContextFloatProviderArgument {
     }
 
     fn wire(&self) -> Option<ArgumentWire> {
-        Some(ArgumentWire::new("minecraft:context_float_provider"))
+        // 26.4 validates the provider against its context key set, serialized as the parser's
+        // property; 26.3 has no such property. The default context set is the one the compute
+        // commands use (no Plank command builds this argument yet).
+        Some(ArgumentWire::with_properties(
+            "minecraft:context_float_provider",
+            super::context_key_set("minecraft:command_compute_default"),
+        ))
     }
 }
 
@@ -565,7 +571,10 @@ impl ArgumentType<CommandSource> for ContextIntProviderArgument {
     }
 
     fn wire(&self) -> Option<ArgumentWire> {
-        Some(ArgumentWire::new("minecraft:context_int_provider"))
+        Some(ArgumentWire::with_properties(
+            "minecraft:context_int_provider",
+            super::context_key_set("minecraft:command_compute_default"),
+        ))
     }
 }
 
