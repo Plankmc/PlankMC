@@ -55,6 +55,7 @@ pub mod ominous_item_spawner;
 pub mod orb;
 pub mod physics;
 pub mod players;
+pub mod potion_targets;
 pub mod projectile;
 pub mod push_up;
 pub mod riding;

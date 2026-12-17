@@ -137,8 +137,8 @@ pub fn decode_chunk(mut root: Compound, slot: ChunkPos, ctx: &CodecContext<'_>) 
 /// R33, R36).
 ///
 /// Fails only when the chunk holds ids the static data does not know (a block state, biome or
-/// block-entity type), which a chunk built from decoded or generated data never does. NBT size
-/// limits (strings over 65535 bytes) are checked when the compound is turned into bytes.
+/// block-entity type), which a chunk built from decoded or generated data never does. A string
+/// over 65535 bytes is written empty when the compound is turned into bytes.
 ///
 /// Carried tags and block-entity compounds are cloned into the result. They came from disk and
 /// may nest up to 512 levels, and a deep clone recurses, so this runs on the storage workers'

@@ -663,3 +663,72 @@ fn players_are_filed_in_the_entity_index() {
             .is_empty()
     );
 }
+
+/// The lines a save logs.
+#[derive(Clone, Default)]
+struct SaveLog(std::sync::Arc<std::sync::Mutex<Vec<u8>>>);
+
+impl std::io::Write for SaveLog {
+    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+        self.0.lock().unwrap().extend_from_slice(bytes);
+        Ok(bytes.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+/// An item entity whose stack cannot be encoded (more than 99 items) is left out of its chunk's
+/// record, the others are saved, and one line names it, however often the chunk is saved.
+#[test]
+fn an_item_entity_that_cannot_be_saved_is_logged_once() {
+    use plank_game::entity::item::{SpawnSpec, new_entity};
+    use plank_items::ComponentPatch;
+
+    let stone = plank_items::ItemId::from_name("minecraft:stone").unwrap();
+    let spec = SpawnSpec {
+        pos: [3.5, 64.0, 5.25],
+        motion: [0.0; 3],
+        pickup_delay: 0,
+        thrower: None,
+    };
+    let mut store = super::EntityStore::new();
+    for (id, count) in [(1, 64), (2, 100), (3, 1)] {
+        let stack = plank_items::ItemStack::new(stone, count, ComponentPatch::EMPTY);
+        let uuid = u128::try_from(id).unwrap();
+        store.add(new_entity(id, uuid, stack, &spec, 0.0));
+    }
+
+    let log = SaveLog::default();
+    let writer = log.clone();
+    let subscriber = tracing_subscriber::fmt()
+        .with_ansi(false)
+        .with_writer(move || writer.clone())
+        .finish();
+    let pos = plank_types::ChunkPos::new(0, 0);
+    crate::game::tests::with_subscriber(subscriber, || {
+        let mut items = super::ItemStore::default();
+        for _ in 0..2 {
+            items.refresh_records(&store);
+            let mut ids = super::AutosaveEntityIds::default();
+            let autosaved = items.encode_autosave_chunk(pos, Some(&store), &mut ids);
+            assert_eq!(autosaved.len(), 2, "the other two are saved");
+            assert_eq!(items.encode_chunk(pos, Some(&store)), autosaved);
+        }
+    });
+    let text = String::from_utf8(log.0.lock().unwrap().clone()).unwrap();
+    let lines: Vec<&str> = text
+        .lines()
+        .filter(|line| line.contains("cannot be saved"))
+        .collect();
+    assert_eq!(lines.len(), 1, "{text}");
+    for part in [
+        "minecraft:item",
+        "00000000-0000-0000-0000-000000000002",
+        "(3.50, 64.00, 5.25)",
+        "100 minecraft:stone",
+    ] {
+        assert!(lines[0].contains(part), "{part}: {}", lines[0]);
+    }
+}

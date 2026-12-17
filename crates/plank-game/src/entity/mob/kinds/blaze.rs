@@ -99,6 +99,13 @@ pub(crate) fn set_charged(world: &mut dyn BlockWorld, id: i32, charged: bool) {
         .set(slot, DataValue::Byte(u8::from(charged)));
 }
 
+/// `Blaze.isCharged`, which is also its `isOnFire`: the flag byte's bit 0.
+pub(crate) fn is_charged(entity: &crate::entity::Entity) -> bool {
+    index(entity.base.type_id, "DATA_FLAGS_ID")
+        .and_then(|slot| entity.base.data.get(slot))
+        .is_some_and(|value| matches!(value, DataValue::Byte(flags) if flags & 1 != 0))
+}
+
 /// The NBT keys the kind's codec owns (not unknown keys of a loaded mob).
 pub const KEYS: &[&str] = &[];
 

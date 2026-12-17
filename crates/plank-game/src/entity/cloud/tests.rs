@@ -13,7 +13,7 @@ use plank_types::Vec3;
 
 use super::*;
 use crate::entity::nbt::{self, Decoded};
-use crate::entity::players::{PlayerHit, PlayerLiving};
+use crate::entity::players::{PlayerChange, PlayerHit, PlayerLiving};
 use crate::entity::tick_entities;
 use crate::living::damage::HurtOutcome;
 use crate::world::PlayerFacts;
