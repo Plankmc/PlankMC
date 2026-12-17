@@ -76,6 +76,14 @@ impl ChunkManager {
             return;
         };
         stats.unloaded += 1;
+        // The stored noise of a chunk that leaves, and the retrogen chunks waiting for it.
+        self.retrogen_noise.remove(&pos);
+        for waiting in self.retrogen_waiting.values_mut() {
+            waiting.retain(|at| *at != pos);
+        }
+        self.retrogen_waiting
+            .retain(|_, waiting| !waiting.is_empty());
+        self.wake_retrogen(pos);
         if let HolderState::GenerationPending { cancel, .. } = &holder.state {
             cancel.cancel();
         }

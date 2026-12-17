@@ -1023,6 +1023,9 @@ struct AllowedDifferences {
     /// whose "nothing lost" claim is made separately against the original world: a freshly
     /// generated oracle world need not have exactly the chunks of another run.
     allow_missing: bool,
+    /// Whether every stored record must be compared (a skipped position fails): the proof
+    /// that an upgraded world really runs its retrogen.
+    must_compare_all: bool,
 }
 
 impl AllowedDifferences {
@@ -1042,6 +1045,7 @@ impl AllowedDifferences {
         light_must_match: false,
         normalize_counters: false,
         allow_missing: false,
+        must_compare_all: false,
     };
 }
 
@@ -1828,6 +1832,11 @@ fn compare_worlds(name: &str, before: &Path, after: &Path, allowed: &AllowedDiff
         if records_compared == 0 && source.blocks == 0 {
             differences.add("count", || {
                 format!("{dimension}: neither records nor blocks were compared")
+            });
+        }
+        if allowed.must_compare_all && positions_skipped > 0 {
+            differences.add("count", || {
+                format!("{dimension}: {positions_skipped} positions skipped")
             });
         }
         add_counts(&mut source_totals, source);
@@ -2968,6 +2977,17 @@ fn a_plank_upgrade_keeps_the_26_3_world_and_is_accepted_by_the_26_4_oracle() {
     server
         .rcon("execute in minecraft:the_nether run summon minecraft:pig 0 64 0 {NoAI:1b,NoGravity:1b}")
         .unwrap();
+    // A sign, a villager's job site, a fluid tick and a biome border inside chunk (0, 0).
+    server
+        .rcon(
+            "setblock 2 -60 2 minecraft:oak_sign{front_text:{messages:['{\"text\":\"hi\"}','','','']}}",
+        )
+        .unwrap();
+    server.rcon("setblock 3 -60 1 minecraft:lectern").unwrap();
+    server.rcon("setblock 4 -60 4 minecraft:water").unwrap();
+    server
+        .rcon("fillbiome 8 -64 0 15 319 15 minecraft:desert")
+        .unwrap();
     server.rcon("forceload add -2 -2").unwrap();
     server
         .rcon("execute in minecraft:the_nether run forceload add 0 0")
@@ -3002,11 +3022,29 @@ fn a_plank_upgrade_keeps_the_26_3_world_and_is_accepted_by_the_26_4_oracle() {
         &CONTENT_ALLOWED,
     );
 
-    // The 26.4 oracle accepts the upgraded copy.
+    // The same upgraded copy through Plank 26.4 (taken before the oracle touches it): it
+    // loads every stored chunk, runs the retrogen, saves and stops.
+    let plank_world = TempWorld::copy_from(copy.path()).unwrap();
+    let plank = start_plank_26_4_on(plank_world);
+    join_plank_26_4(&plank);
+    let plank_saved = plank.shutdown();
+
+    // The 26.4 oracle accepts the upgraded copy and saves it.
     let (props, _services) = reference_26_4_props();
     let server = ThrowawayPaper::start(copy.path(), &props).expect("start the 26.4 oracle");
     assert_clean_oracle_log(&server, false);
     server.save_all().unwrap();
+    let resaved = tempfile::tempdir().unwrap();
+    let dest = resaved.path().join("world");
+    server.stop_and_copy_world(&dest).unwrap();
+
+    // Every stored record is compared, none skipped: blocks, biomes, block entities,
+    // entities, ticks and POI of the two servers' saves.
+    const PROOF_ALLOWED: AllowedDifferences = AllowedDifferences {
+        must_compare_all: true,
+        ..OPEN_ALLOWED
+    };
+    compare_worlds("oracle to Plank", &dest, plank_saved.path(), &PROOF_ALLOWED);
     // The original world was never modified.
     assert_eq!(world_scan::snapshot(source.path()).unwrap(), original);
 }
