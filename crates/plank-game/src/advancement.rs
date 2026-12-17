@@ -1786,6 +1786,29 @@ mod tests {
             chunk
         }
 
+        /// One biome per block in every section: plains in the lower half, desert above.
+        fn block_chunk() -> Chunk {
+            let dimension = plank_data::dimension::dimension_type("minecraft:overworld").unwrap();
+            let mut chunk = Chunk::empty_for(
+                plank_data::GameVersion::V26_4,
+                ChunkPos::new(0, 0),
+                dimension,
+                id(PLAINS),
+            );
+            for index in 0..chunk.sections().len() {
+                let section = chunk.section_mut(index).unwrap();
+                for y in 0..16 {
+                    for z in 0..16 {
+                        for x in 0..16 {
+                            let biome = if y < 8 { PLAINS } else { DESERT };
+                            section.set_biome(x, y, z, id(biome));
+                        }
+                    }
+                }
+            }
+            chunk
+        }
+
         fn matches(source: &dyn BlockSource, pos: BlockPos, biome: &str) -> bool {
             let mut context = TriggerContext::new("minecraft:overworld");
             context.position = Vec3::new(
@@ -1846,6 +1869,35 @@ mod tests {
             }
             assert!(source.biome_at(BlockPos::new(8, 319, 8)).is_some());
             assert!(source.biome_at(BlockPos::new(8, -64, 8)).is_some());
+        }
+
+        #[test]
+        fn the_location_predicate_reads_the_block_in_26_4() {
+            let chunk = block_chunk();
+            let chunk_at = |pos: ChunkPos| (pos == ChunkPos::new(0, 0)).then_some(&chunk);
+            let source = ChunkSource {
+                chunk_at: &chunk_at,
+                zoom_seed: crate::environment::biome_zoom::hashed_seed(1234),
+            };
+            // The block's own entry, not a zoomed cell: every section repeats the pattern.
+            for (y, expected) in [
+                (-64, PLAINS),
+                (-57, PLAINS),
+                (-56, DESERT),
+                (0, PLAINS),
+                (7, PLAINS),
+                (8, DESERT),
+                (319, DESERT),
+            ] {
+                let pos = BlockPos::new(8, y, 8);
+                let other = if expected == PLAINS { DESERT } else { PLAINS };
+                assert!(matches(&source, pos, expected), "{pos:?}");
+                assert!(!matches(&source, pos, other), "{pos:?}");
+            }
+            // Outside the build height the location predicate still refuses (isLoaded).
+            for y in [320, -65, 1000, -1000] {
+                assert_eq!(source.biome_at(BlockPos::new(8, y, 8)), None, "{y}");
+            }
         }
     }
     use super::*;
