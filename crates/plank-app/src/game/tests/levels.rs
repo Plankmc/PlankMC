@@ -14,7 +14,7 @@ pub(super) const END_UUID: u128 = 0x3;
 
 /// A world that stores all three level stems, with the overworld's and the other levels'
 /// world UUIDs.
-pub(super) fn three_levels() -> WorldInfo {
+pub(crate) fn three_levels() -> WorldInfo {
     let mut world = info();
     world.world_uuid = Some(Uuid::from_u128(1));
     for (level, uuid) in [(LevelId::NETHER, NETHER_UUID), (LevelId::END, END_UUID)] {
@@ -36,7 +36,7 @@ pub(super) fn three_levels() -> WorldInfo {
 }
 
 /// A server state with the overworld and the given other levels, on `MemoryStorage`.
-pub(super) fn state_with_levels(
+pub(crate) fn state_with_levels(
     world: WorldInfo,
     others: &[LevelId],
 ) -> (ServerState, Arc<MemoryStorage>, Channel) {
@@ -75,7 +75,7 @@ pub(super) fn state_with_levels(
 
 /// A stored player in the level with world UUID `uuid`, above the spawn block (inside the
 /// nether's height range too).
-pub(super) fn saved_in(uuid: u128) -> PlayerLoadResult {
+pub(crate) fn saved_in(uuid: u128) -> PlayerLoadResult {
     let mut stored = stored_player();
     let y = if uuid == 1 { -60.0 } else { 64.0 };
     stored.pos = Some([0.5, y, 0.5]);
@@ -84,7 +84,7 @@ pub(super) fn saved_in(uuid: u128) -> PlayerLoadResult {
 }
 
 /// Ticks `count` times, handing the storage completions to the state after each tick.
-pub(super) fn run(
+pub(crate) fn run(
     state: &mut ServerState,
     storage: &MemoryStorage,
     channel: &Channel,

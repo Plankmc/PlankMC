@@ -171,21 +171,23 @@ fn targets(
 }
 
 /// `entity instanceof LivingEntity`: a player, a mob, or an armor stand (a `LivingEntity` in
-/// vanilla, kept as a static record in Plank).
+/// vanilla, kept as a static record in Plank). The target's own level is asked for its
+/// record, not the level the command runs in.
 fn is_living(exec: &mut Exec<'_>, target: &SelectorTarget) -> bool {
     match target {
         SelectorTarget::Player(_) => true,
-        SelectorTarget::Entity(entity) => exec
-            .state()
-            .level_blocks()
-            .context_ref()
-            .entities
-            .get(entity.id)
-            .is_some_and(|record| {
-                matches!(&record.kind, EntityKind::Mob(_))
-                    || matches!(&record.kind, EntityKind::Static(stored)
-                        if stored.kind() == Some(StaticKind::ArmorStand))
-            }),
+        SelectorTarget::Entity(entity) => with_level(exec, target_level(target), |exec| {
+            exec.state()
+                .level_blocks()
+                .context_ref()
+                .entities
+                .get(entity.id)
+                .is_some_and(|record| {
+                    matches!(&record.kind, EntityKind::Mob(_))
+                        || matches!(&record.kind, EntityKind::Static(stored)
+                            if stored.kind() == Some(StaticKind::ArmorStand))
+                })
+        }),
     }
 }
 
@@ -1000,6 +1002,58 @@ mod tests {
             server.run("effect give @e[type=minecraft:armor_stand] minecraft:speed");
         });
         assert_eq!(server.only_key(), "commands.effect.give.failed.single");
+    }
+
+    /// A mob in another level is a living target: its record is asked for in its own level,
+    /// not the one the command runs in. Give, clear one and clear all reach the nether pig
+    /// from an overworld command, in both versions.
+    #[test]
+    fn a_mob_in_another_level_is_living() {
+        use plank_ports::LevelId;
+
+        use crate::game::commands::builtin::setblock::test_support::join;
+        use crate::game::tests::levels::{run, saved_in, state_with_levels, three_levels};
+
+        let (mut state, storage, channel) = state_with_levels(three_levels(), &[LevelId::NETHER]);
+        storage.script_player(plank_types::GameProfile::offline("Alex").id, saved_in(1));
+        let _alex = join(&mut state, &storage, &channel, 1, "Alex");
+        run(&mut state, &storage, &channel, 8);
+        // A pig in the nether; the command runs as Alex in the overworld.
+        let pig = state
+            .in_level(LevelId::NETHER, false, |state| {
+                state.summon_entity(
+                    "minecraft:pig",
+                    plank_types::Vec3::new(0.5, 64.0, 0.5),
+                    None,
+                )
+            })
+            .unwrap()
+            .unwrap();
+        let effects = |state: &mut ServerState| -> Vec<u32> {
+            state
+                .in_level(LevelId::NETHER, false, |state| {
+                    let world = state.level_blocks();
+                    match &world.context_ref().entities.get(pig).unwrap().kind {
+                        EntityKind::Mob(mob) => mob.living.effects.active.keys().copied().collect(),
+                        other => panic!("{other:?}"),
+                    }
+                })
+                .unwrap()
+        };
+        for version in [
+            plank_data::GameVersion::V26_3,
+            plank_data::GameVersion::V26_4,
+        ] {
+            plank_data::game_data::with_version(version, || {
+                state.console_command("effect give @e[type=minecraft:pig] minecraft:speed 30");
+                assert_eq!(effects(&mut state), [id("speed")], "{version}");
+                state.console_command("effect clear @e[type=minecraft:pig] minecraft:speed");
+                assert!(effects(&mut state).is_empty(), "{version}");
+                state.console_command("effect give @e[type=minecraft:pig] minecraft:haste 30");
+                state.console_command("effect clear @e[type=minecraft:pig]");
+                assert!(effects(&mut state).is_empty(), "{version}");
+            });
+        }
     }
 
     #[test]
