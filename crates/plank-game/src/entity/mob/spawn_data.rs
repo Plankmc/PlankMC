@@ -136,8 +136,9 @@ fn biomes_of(version: GameVersion) -> &'static [BiomeSpawnData] {
             Some((_, entries)) => *entries,
             None => &[],
         };
-        let Some(registry) =
-            plank_data::registry::synced_registry_for(version, "minecraft:worldgen/biome")
+        // The engine's biome ids are the canonical (newest) registry order; `version` picks
+        // the JSON the names resolve to, not the id space.
+        let Some(registry) = plank_data::registry::synced_registry("minecraft:worldgen/biome")
         else {
             return Vec::new();
         };
@@ -346,10 +347,9 @@ mod tests {
     use super::*;
     use plank_data::GameVersion;
     use plank_data::game_data::with_version;
-    use plank_data::registry::synced_registry_for;
 
-    fn biome_id(version: GameVersion, name: &str) -> u32 {
-        synced_registry_for(version, "minecraft:worldgen/biome")
+    fn biome_id(name: &str) -> u32 {
+        plank_data::registry::synced_registry("minecraft:worldgen/biome")
             .unwrap()
             .id_of(name)
             .unwrap()
@@ -370,13 +370,12 @@ mod tests {
     }
 
     /// `BIOMES` and `OVERRIDES` are decoded once per version, like the loot tables: a session
-    /// reading 26.3 tables never sees 26.4's biome ids or entries, and vice versa.
+    /// reading 26.3 tables never sees 26.4's entries, and vice versa. The id space stays the
+    /// canonical one (`synced_registry`), as for the rest of the engine.
     #[test]
     fn spawn_data_tables_follow_the_running_version() {
-        let old_plains = biome_id(GameVersion::V26_3, "minecraft:plains");
-        let new_plains = biome_id(GameVersion::V26_4, "minecraft:plains");
-        let new_ice_caves = biome_id(GameVersion::V26_4, "minecraft:ice_caves");
-        assert_ne!(old_plains, new_plains);
+        let plains = biome_id("minecraft:plains");
+        let ice_caves = biome_id("minecraft:ice_caves");
 
         with_version(GameVersion::V26_3, || {
             let expected = [
@@ -388,17 +387,14 @@ mod tests {
                 "minecraft:donkey",
             ];
             assert_eq!(
-                &creature_kinds(old_plains)[..expected.len()],
+                &creature_kinds(plains)[..expected.len()],
                 &expected[..],
                 "26.3 plains"
             );
-            assert_eq!(creature_spawn_probability(old_plains), 0.1);
-            // The id 26.4 gives ice caves is ice spikes in 26.3: different biome, different list.
-            assert_eq!(
-                &creature_kinds(new_ice_caves)[..],
-                &["minecraft:rabbit", "minecraft:polar_bear"][..]
-            );
-            assert_eq!(creature_spawn_probability(new_ice_caves), 0.07);
+            assert_eq!(creature_spawn_probability(plains), 0.1);
+            // 26.3 has no ice caves: the canonical slot has no 26.3 entry.
+            assert!(monster_kinds(ice_caves).is_empty());
+            assert!(creature_kinds(ice_caves).is_empty());
         });
 
         with_version(GameVersion::V26_4, || {
@@ -411,12 +407,12 @@ mod tests {
                 "minecraft:donkey",
             ];
             assert_eq!(
-                &creature_kinds(new_plains)[..expected.len()],
+                &creature_kinds(plains)[..expected.len()],
                 &expected[..],
                 "26.4 plains"
             );
-            assert!(creature_kinds(new_ice_caves).is_empty());
-            let monsters = monster_kinds(new_ice_caves);
+            assert!(creature_kinds(ice_caves).is_empty());
+            let monsters = monster_kinds(ice_caves);
             assert!(monsters.contains(&"minecraft:frostbite"));
             assert!(monsters.contains(&"minecraft:stray"));
             let hut = structure_override("minecraft:swamp_hut", MobCategory::Monster).unwrap();
