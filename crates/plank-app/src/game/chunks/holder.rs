@@ -102,6 +102,10 @@ pub(crate) enum VolatileReason {
 
 /// The state of one chunk position plus its bookkeeping.
 #[derive(Debug)]
+#[allow(
+    clippy::struct_excessive_bools,
+    reason = "independent facts of one holder: probe, stored origin and pending spawn"
+)]
 pub(crate) struct ChunkHolder {
     /// How many players' loaded squares contain this position.
     pub refs: u32,

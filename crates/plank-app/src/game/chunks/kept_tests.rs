@@ -924,6 +924,7 @@ impl ChunkGenerator for UpscaleGenerator {
         true
     }
 
+    #[allow(clippy::needless_lifetimes, reason = "the trait method's lifetime")]
     fn upscale_retrogen_biomes<'a>(
         &self,
         _pos: ChunkPos,
@@ -1001,7 +1002,7 @@ fn retrogen_ready_chunk(pos: ChunkPos) -> Compound {
 }
 
 /// The section with `Y` in a stored chunk record.
-fn section_y<'a>(root: &'a Compound, y: i8) -> &'a Compound {
+fn section_y(root: &Compound, y: i8) -> &Compound {
     let Some(Tag::List(sections)) = root.get("sections") else {
         panic!("no sections");
     };

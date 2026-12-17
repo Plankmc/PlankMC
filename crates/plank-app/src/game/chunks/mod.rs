@@ -427,6 +427,10 @@ impl ChunkManager {
     /// record: the stored tickets are in the index before anyone sees the chunk. The holder must be
     /// `Loading`; anything else is a bug in the lifecycle (two loads for one position) and is
     /// ignored with a warning.
+    #[allow(
+        clippy::too_many_lines,
+        reason = "one match over the load result, each arm documented"
+    )]
     pub fn on_loaded_with_records(
         &mut self,
         pos: ChunkPos,
@@ -654,6 +658,10 @@ impl ChunkManager {
     /// Generates chunks whose stored copy was missing, unfinished or unreadable (R78), at
     /// most `max_generations_per_tick` per tick: on the tick thread, or, with a generation
     /// pool, handed to the workers (the chunks arrive in [`ChunkManager::on_generated`]).
+    #[allow(
+        clippy::too_many_lines,
+        reason = "the ordered generation steps of one request, one after the other"
+    )]
     fn run_generation(&mut self, now: u64, ctx: &ChunkCtx<'_>, stats: &mut ChunkTickStats) {
         let mut budget = self.tuning.max_generations_per_tick;
         while budget > 0 {
@@ -763,18 +771,18 @@ impl ChunkManager {
         pending: RetrogenPending,
         ctx: &ChunkCtx<'_>,
     ) -> Result<Chunk, (RetrogenPending, RetrogenWait)> {
-        let dimension = self.dimension;
-        let low = pending.chunk.min_section_y();
-        let Ok(count) = i32::try_from(pending.chunk.sections().len()) else {
-            return Err((pending, RetrogenWait::NoStep));
-        };
-        let sections = low..low + count;
         // The neighbours this step reads, classified once.
         enum Answer<'a> {
             Noise(&'a [Vec<u32>]),
             Blocks(&'a Chunk),
             Source,
         }
+        let dimension = self.dimension;
+        let low = pending.chunk.min_section_y();
+        let Ok(count) = i32::try_from(pending.chunk.sections().len()) else {
+            return Err((pending, RetrogenWait::NoStep));
+        };
+        let sections = low..low + count;
         let mut answers: FxHashMap<ChunkPos, Answer<'_>> = FxHashMap::default();
         for dz in -1..=1 {
             for dx in -1..=1 {
@@ -880,6 +888,10 @@ impl ChunkManager {
     }
 
     /// Makes a generated chunk the holder's `Ready` chunk.
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "the holder's generation facts, as the load handed them over"
+    )]
     fn finish_generation(
         &mut self,
         pos: ChunkPos,

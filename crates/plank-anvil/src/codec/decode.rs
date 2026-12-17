@@ -120,12 +120,9 @@ pub(super) fn decode(
     // Each version knows only its own key: 26.3 `below_zero_retrogen`, 26.4 `retrogen`.
     // Readable or not, a chunk that still has one is protected on purpose, except
     // 26.4's biomes-only record, which the app finishes from the stored noise biomes.
-    let retrogen_key = retrogen_key(version);
-    let finishes_biomes = version == GameVersion::V26_4
-        && !full
-        && status == "minecraft:noise_biomes"
-        && root.compound(retrogen_key).is_some_and(supported_retrogen);
     // Present but unreadable protects the chunk too.
+    let retrogen_key = retrogen_key(version);
+    let finishes_biomes = !full && version == GameVersion::V26_4 && finishes_biomes(&status, &root);
     if !full && root.contains_key(retrogen_key) && !finishes_biomes {
         return ChunkLoadResult::PendingUpgrade(match version {
             GameVersion::V26_3 => PendingUpgrade::BelowZeroRetrogen,
@@ -264,6 +261,15 @@ fn retrogen_is_readable(retrogen: &Compound, version: GameVersion) -> bool {
             }
         }
     }
+}
+
+/// Whether a chunk of 26.4 stored at `noise_biomes` carries a retrogen record that only
+/// reruns the biomes step (see [`supported_retrogen`]).
+fn finishes_biomes(status: &str, root: &Compound) -> bool {
+    status == "minecraft:noise_biomes"
+        && root
+            .compound(retrogen_key(GameVersion::V26_4))
+            .is_some_and(supported_retrogen)
 }
 
 /// Whether a readable 26.4 `retrogen` record only reruns the biomes step, which the app
