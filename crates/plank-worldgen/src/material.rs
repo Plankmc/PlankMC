@@ -1094,7 +1094,7 @@ impl<'a> SurfaceGenerator<'a> {
                 let surface_biome =
                     self.block_biome(chunk, &mut zoom, &mut biomes, starting_height);
                 if surface_biome == self.eroded_badlands {
-                    self.eroded_badlands_extension(
+                    self.eroded_badlands_extension::<false>(
                         chunk,
                         x,
                         z,
@@ -1185,7 +1185,9 @@ impl<'a> SurfaceGenerator<'a> {
                         self.evaluate_program(&context),
                         "tree and program disagree at {world_x} {y} {world_z}"
                     );
-                    if let Some(state) = self.evaluate_program_prepared(&context, &mut column) {
+                    if let Some(state) =
+                        self.evaluate_program_prepared::<false>(&context, &mut column)
+                    {
                         chunk.set_block_unmapped(x, y, z, state);
                         // Surface fluids (swamp water) settle once the chunk is complete.
                         if blocks::has_fluid(state) {
@@ -1196,7 +1198,7 @@ impl<'a> SurfaceGenerator<'a> {
                 if surface_biome == self.frozen_ocean || surface_biome == self.deep_frozen_ocean {
                     let min_surface_level =
                         samples.min_surface_level(world_x, world_z, surface_depth);
-                    self.frozen_ocean_extension(
+                    self.frozen_ocean_extension::<false>(
                         chunk,
                         x,
                         z,
@@ -1266,7 +1268,7 @@ impl<'a> SurfaceGenerator<'a> {
                 let mut biomes = ColumnBiomes::new(world_x, world_z);
                 let surface_biome = self.block_biome(chunk, &mut zoom, &mut biomes, initial_height);
                 if surface_biome == self.eroded_badlands {
-                    self.eroded_badlands_extension(
+                    self.eroded_badlands_extension::<true>(
                         chunk,
                         x,
                         z,
@@ -1307,7 +1309,7 @@ impl<'a> SurfaceGenerator<'a> {
                     &mut column_flags,
                 );
                 if surface_biome == self.frozen_ocean || surface_biome == self.deep_frozen_ocean {
-                    self.frozen_ocean_extension(
+                    self.frozen_ocean_extension::<true>(
                         chunk,
                         x,
                         z,
@@ -1397,7 +1399,7 @@ impl<'a> SurfaceGenerator<'a> {
                 gradient_z: column.gradient_z,
                 biome: self.block_biome(chunk, zoom, biomes, y),
             };
-            let mut state = self.evaluate_program_prepared(&context, conditions);
+            let mut state = self.evaluate_program_prepared::<true>(&context, conditions);
             if carved && state != Some(self.bedrock) {
                 let pos = DensityPos::new(column.world_x, y, column.world_z);
                 let (substance, schedule) = noise.compute_substance(pos, 0.0);
@@ -1418,7 +1420,7 @@ impl<'a> SurfaceGenerator<'a> {
             if carved_top {
                 if state == Some(self.dirt) {
                     context.stone_depth_above = 1;
-                    state = self.evaluate_program_prepared(&context, conditions);
+                    state = self.evaluate_program_prepared::<true>(&context, conditions);
                 }
                 carved_top = false;
             }
@@ -1486,7 +1488,7 @@ impl<'a> SurfaceGenerator<'a> {
         clippy::cast_possible_truncation,
         reason = "the bounded extension heights intentionally use Java numeric narrowing"
     )]
-    fn eroded_badlands_extension(
+    fn eroded_badlands_extension<const V26_4: bool>(
         &self,
         chunk: &mut Chunk,
         x: usize,
@@ -1551,7 +1553,7 @@ impl<'a> SurfaceGenerator<'a> {
         clippy::cast_possible_truncation,
         reason = "the bounded iceberg heights intentionally use Java numeric narrowing"
     )]
-    fn frozen_ocean_extension(
+    fn frozen_ocean_extension<const V26_4: bool>(
         &self,
         chunk: &mut Chunk,
         x: usize,
@@ -1672,13 +1674,18 @@ impl<'a> SurfaceGenerator<'a> {
     }
 
     /// Runs the flattened rule program, memoizing the column-invariant condition values.
-    fn evaluate_program_prepared(
+    ///
+    /// `V26_4` changes nothing in the result. It gives each version's pass its own copy of the
+    /// helpers only that pass used to call, so that the optimizer treats the 26.3 pass as it did
+    /// before the 26.4 one existed. A shared copy costs 26.3 generation about 2 % CPU; forcing
+    /// the helpers inline costs far more.
+    fn evaluate_program_prepared<const V26_4: bool>(
         &self,
         context: &MaterialContext<'_>,
         column: &mut ColumnConditions,
     ) -> Option<u16> {
         self.run_program(context, |index| {
-            self.evaluate_condition_prepared(index, context, column)
+            self.evaluate_condition_prepared::<V26_4>(index, context, column)
         })
     }
 
@@ -1844,7 +1851,7 @@ impl<'a> SurfaceGenerator<'a> {
         clippy::manual_midpoint,
         reason = "surface conditions retain Java numeric narrowing and operation order"
     )]
-    fn evaluate_condition_prepared(
+    fn evaluate_condition_prepared<const V26_4: bool>(
         &self,
         index: usize,
         context: &MaterialContext<'_>,

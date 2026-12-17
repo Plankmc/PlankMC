@@ -9,7 +9,7 @@
 use std::collections::HashMap;
 use std::fmt;
 
-use crate::feature::underground::{mth_cos, mth_sin};
+use crate::feature::underground::Sine;
 use plank_data::{blocks, worldgen};
 use plank_types::ChunkPos;
 use plank_world::{Chunk, HeightmapKind};
@@ -104,6 +104,8 @@ pub(crate) struct CarvingMask {
     max_y: i32,
     height: usize,
     bits: Vec<bool>,
+    /// The running version's sine, looked up once per chunk: a tunnel asks five times a step.
+    sine: Sine,
 }
 
 impl CarverSet {
@@ -315,8 +317,8 @@ impl Cave {
             if random.next_int_bounded(4) == 0 {
                 let y_scale = f64::from(self.room_vertical_radius_multiplier.sample(random));
                 let thickness = 1.0 + random.next_float() * 6.0;
-                let horizontal_radius =
-                    1.5 + f64::from(mth_sin(f64::from(std::f32::consts::FRAC_PI_2)) * thickness);
+                let horizontal_radius = 1.5
+                    + f64::from(mask.sine.sin(f64::from(std::f32::consts::FRAC_PI_2)) * thickness);
                 carve_cave_ellipsoid(
                     target,
                     x + 1.0,
@@ -385,15 +387,15 @@ fn cave_tunnel(
     for current in step..distance {
         let horizontal_radius = 1.5
             + f64::from(
-                mth_sin(f64::from(
+                mask.sine.sin(f64::from(
                     std::f32::consts::PI * current as f32 / distance as f32,
                 )) * thickness,
             );
         let vertical_radius = horizontal_radius * y_scale;
-        let cos_x = mth_cos(f64::from(vertical_rotation));
-        x += f64::from(mth_cos(f64::from(horizontal_rotation)) * cos_x);
-        y += f64::from(mth_sin(f64::from(vertical_rotation)));
-        z += f64::from(mth_sin(f64::from(horizontal_rotation)) * cos_x);
+        let cos_x = mask.sine.cos(f64::from(vertical_rotation));
+        x += f64::from(mask.sine.cos(f64::from(horizontal_rotation)) * cos_x);
+        y += f64::from(mask.sine.sin(f64::from(vertical_rotation)));
+        z += f64::from(mask.sine.sin(f64::from(horizontal_rotation)) * cos_x);
         vertical_rotation *= if steep { 0.92 } else { 0.7 };
         vertical_rotation += x_rota * 0.1;
         horizontal_rotation += y_rota * 0.1;
@@ -522,7 +524,7 @@ fn canyon_tunnel(
     for current in 0..distance {
         let mut horizontal_radius = 1.5
             + f64::from(
-                mth_sin(f64::from(
+                mask.sine.sin(f64::from(
                     current as f32 * std::f32::consts::PI / distance as f32,
                 )) * thickness,
             );
@@ -532,10 +534,10 @@ fn canyon_tunnel(
         let factor = canyon.vertical_radius_default_factor
             + canyon.vertical_radius_center_factor * vertical_multiplier;
         vertical_radius *= f64::from(factor * (random.next_float() * (1.0 - 0.75) + 0.75));
-        let xc = mth_cos(f64::from(vertical_rotation));
-        x += f64::from(mth_cos(f64::from(horizontal_rotation)) * xc);
-        y += f64::from(mth_sin(f64::from(vertical_rotation)));
-        z += f64::from(mth_sin(f64::from(horizontal_rotation)) * xc);
+        let xc = mask.sine.cos(f64::from(vertical_rotation));
+        x += f64::from(mask.sine.cos(f64::from(horizontal_rotation)) * xc);
+        y += f64::from(mask.sine.sin(f64::from(vertical_rotation)));
+        z += f64::from(mask.sine.sin(f64::from(horizontal_rotation)) * xc);
         vertical_rotation *= 0.7;
         vertical_rotation += x_rota * 0.05;
         horizontal_rotation += y_rota * 0.05;
@@ -601,6 +603,7 @@ impl CarvingMask {
             max_y,
             height,
             bits: vec![false; 256 * height],
+            sine: Sine::current(),
         }
     }
 

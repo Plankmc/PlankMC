@@ -63,6 +63,7 @@ impl Parameter {
     /// With `plus_one` (26.4) a target above the interval is one further: vanilla compares
     /// the first out-of-range block as one past the maximum. 26.3 passes `false` and keeps
     /// its original distance.
+    #[inline]
     pub fn distance(self, target: i64, plus_one: bool) -> i64 {
         let above = if plus_one {
             target - self.max + 1
@@ -272,7 +273,7 @@ impl<T> ParameterList<T> {
                 results.resize(self.cache_id + 1, usize::MAX);
             }
             let previous = (results[self.cache_id] != usize::MAX).then_some(results[self.cache_id]);
-            // Resolve the release once per search, not once per axis distance.
+            // The release is resolved once per search; each rule has its own compiled search.
             let plus_one =
                 plank_data::game_data::current().at_least(plank_data::GameVersion::V26_4);
             let index = self
@@ -459,6 +460,14 @@ impl RTree {
     }
 
     fn search(&self, target: [i64; 7], candidate: Option<usize>, plus_one: bool) -> usize {
+        if plus_one {
+            self.search_by::<true>(target, candidate)
+        } else {
+            self.search_by::<false>(target, candidate)
+        }
+    }
+
+    fn search_by<const PLUS_ONE: bool>(&self, target: [i64; 7], candidate: Option<usize>) -> usize {
         let mut permuted = [0i64; 7];
         for (axis, &source) in self.order.iter().enumerate() {
             permuted[axis] = target[usize::from(source)];
@@ -467,7 +476,7 @@ impl RTree {
         let mut closest = candidate.map(|index| {
             (
                 index,
-                parameter_distance(&self.leaf_spaces[index], &target, i64::MAX, plus_one),
+                parameter_distance::<PLUS_ONE>(&self.leaf_spaces[index], &target, i64::MAX),
             )
         });
         let mut minimum = closest.map_or(i64::MAX, |(_, distance)| distance);
@@ -475,7 +484,7 @@ impl RTree {
         // closer to replace the candidate, so nothing can improve on an exact candidate.
         if minimum != 0 {
             self.root
-                .visit(&target, &mut closest, &mut minimum, plus_one);
+                .visit::<PLUS_ONE>(&target, &mut closest, &mut minimum);
         }
         closest.map_or(0, |(index, _)| index)
     }
@@ -560,18 +569,17 @@ impl RTreeNode {
         }
     }
 
-    fn distance(&self, target: &[i64; 7], limit: i64, plus_one: bool) -> i64 {
-        parameter_distance(self.parameter_space(), target, limit, plus_one)
+    fn distance<const PLUS_ONE: bool>(&self, target: &[i64; 7], limit: i64) -> i64 {
+        parameter_distance::<PLUS_ONE>(self.parameter_space(), target, limit)
     }
 
     /// Visits this node and its descendants in tree order, keeping the first minimum: a
     /// candidate stays unless a leaf is strictly closer, so ties keep the previous result.
-    fn visit(
+    fn visit<const PLUS_ONE: bool>(
         &self,
         target: &[i64; 7],
         closest: &mut Option<(usize, i64)>,
         minimum: &mut i64,
-        plus_one: bool,
     ) {
         if *minimum == 0 {
             return;
@@ -581,7 +589,7 @@ impl RTreeNode {
                 index,
                 parameter_space,
             } => {
-                let distance = parameter_distance(parameter_space, target, *minimum, plus_one);
+                let distance = parameter_distance::<PLUS_ONE>(parameter_space, target, *minimum);
                 if *minimum > distance {
                     *minimum = distance;
                     *closest = Some((*index, distance));
@@ -591,11 +599,11 @@ impl RTreeNode {
                 for child in children {
                     match child.as_ref() {
                         // A leaf's bound is its own distance: compute it once, not twice.
-                        Self::Leaf { .. } => child.visit(target, closest, minimum, plus_one),
+                        Self::Leaf { .. } => child.visit::<PLUS_ONE>(target, closest, minimum),
                         subtree @ Self::SubTree { .. } => {
-                            let bound = subtree.distance(target, *minimum, plus_one);
+                            let bound = subtree.distance::<PLUS_ONE>(target, *minimum);
                             if *minimum > bound {
-                                subtree.visit(target, closest, minimum, plus_one);
+                                subtree.visit::<PLUS_ONE>(target, closest, minimum);
                             }
                         }
                     }
@@ -608,15 +616,14 @@ impl RTreeNode {
 /// Squared interval distance over the seven axes, stopping once the partial sum cannot beat
 /// `limit` (a lower bound of the remaining axes is never negative). Callers only use a value
 /// below `limit` as an exact distance, so the early sum is never mistaken for one.
-fn parameter_distance(
+fn parameter_distance<const PLUS_ONE: bool>(
     parameters: &[Parameter; 7],
     target: &[i64; 7],
     limit: i64,
-    plus_one: bool,
 ) -> i64 {
     let mut sum = 0;
     for axis in 0..7 {
-        let distance = parameters[axis].distance(target[axis], plus_one);
+        let distance = parameters[axis].distance(target[axis], PLUS_ONE);
         sum += distance * distance;
         if sum >= limit {
             break;

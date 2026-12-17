@@ -390,6 +390,7 @@ fn do_place_ore(
     random: &mut Random,
     shape: &OreShape,
 ) -> bool {
+    let sine = Sine::current();
     let OreShape {
         x0,
         x1,
@@ -420,7 +421,7 @@ fn do_place_ore(
         data[offset + 2] = lerp(f64::from(step), z0, z1);
         let scale = random.next_double() * f64::from(config.size) / 16.0;
         data[offset + 3] =
-            (f64::from(mth_sin(f64::from(std::f32::consts::PI * step)) + 1.0) * scale + 1.0) / 2.0;
+            (f64::from(sine.sin(f64::from(std::f32::consts::PI * step)) + 1.0) * scale + 1.0) / 2.0;
         index += 1;
     }
     let outer_end = config.size - 1;
@@ -578,6 +579,7 @@ fn do_place_ore_26_4(
     z_start: i32,
     size_xz: i32,
 ) -> bool {
+    let sine = Sine::current();
     let mut placed = 0;
     let (tested, mut data, axis) = region.take_ore_scratch();
     data.resize(usize::try_from(config.size * 4).unwrap_or_default(), 0.0);
@@ -591,7 +593,7 @@ fn do_place_ore_26_4(
         data[offset + 2] = lerp(f64::from(step), z0, z1);
         let scale = random.next_double() * f64::from(config.size) / 16.0;
         let radius =
-            (f64::from(mth_sin(f64::from(std::f32::consts::PI * step)) + 1.0) * scale + 1.0) / 2.0;
+            (f64::from(sine.sin(f64::from(std::f32::consts::PI * step)) + 1.0) * scale + 1.0) / 2.0;
         data[offset + 3] = radius;
         max_radius = max_radius.max(radius);
         index += 1;
@@ -812,36 +814,51 @@ fn lerp(step: f64, start: f64, end: f64) -> f64 {
     start + step * (end - start)
 }
 
-/// `Mth.sin(double)`: the 65536-entry table, indexed by the argument scaled in `double` and
-/// truncated to `long`; entry `i` is `(float) sin(i / 10430.378350470453)`. Callers widen
-/// `float` arguments first, as Java does. 26.4 rounds the index, mirrors negative arguments
-/// and pins the four quarter entries; 26.3 truncates.
-#[allow(
-    clippy::cast_possible_truncation,
-    reason = "Java's (long) and (float) casts"
-)]
+/// `Mth.sin` and `Mth.cos` of one version, for loops that call them often: the version is
+/// looked up once, in [`Sine::current`].
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct Sine {
+    v26_4: bool,
+}
+
+impl Sine {
+    /// The functions of the running version.
+    pub(crate) fn current() -> Self {
+        Self {
+            v26_4: plank_data::game_data::current().at_least(plank_data::GameVersion::V26_4),
+        }
+    }
+
+    /// `Mth.sin(double)`: the 65536-entry table, indexed by the argument scaled in `double` and
+    /// truncated to `long`; entry `i` is `(float) sin(i / 10430.378350470453)`. Callers widen
+    /// `float` arguments first, as Java does. 26.4 rounds the index, mirrors negative arguments
+    /// and pins the four quarter entries; 26.3 truncates.
+    #[allow(clippy::cast_possible_truncation, reason = "Java's (long) cast")]
+    pub(crate) fn sin(self, value: f64) -> f32 {
+        if self.v26_4 {
+            return mth_sin_26_4(value);
+        }
+        table_sin((value * 10_430.378_350_470_453) as i64)
+    }
+
+    /// `Mth.cos(double)`: the sine table a quarter turn later.
+    #[allow(clippy::cast_possible_truncation, reason = "Java's (long) cast")]
+    pub(crate) fn cos(self, value: f64) -> f32 {
+        if self.v26_4 {
+            return mth_cos_26_4(value);
+        }
+        table_sin((value * 10_430.378_350_470_453 + 16_384.0) as i64)
+    }
+}
+
+/// [`Sine::sin`] of the running version.
 pub(crate) fn mth_sin(value: f64) -> f32 {
-    if v26_4() {
-        return mth_sin_26_4(value);
-    }
-    table_sin((value * 10_430.378_350_470_453) as i64)
+    Sine::current().sin(value)
 }
 
-/// `Mth.cos(double)`: the sine table a quarter turn later.
-#[allow(
-    clippy::cast_possible_truncation,
-    reason = "Java's (long) and (float) casts"
-)]
+/// [`Sine::cos`] of the running version.
 pub(crate) fn mth_cos(value: f64) -> f32 {
-    if v26_4() {
-        return mth_cos_26_4(value);
-    }
-    table_sin((value * 10_430.378_350_470_453 + 16_384.0) as i64)
-}
-
-/// Whether the running version is 26.4 or newer.
-fn v26_4() -> bool {
-    plank_data::game_data::current().at_least(plank_data::GameVersion::V26_4)
+    Sine::current().cos(value)
 }
 
 /// `Mth.sin` in 26.4: `i >= 0 ? SIN[(long)(i * S + 0.5)] : -SIN[(long)(-i * S + 0.5)]`.
