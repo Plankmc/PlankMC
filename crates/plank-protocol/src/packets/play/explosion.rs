@@ -89,7 +89,12 @@ impl Encode for Explode {
         self.block_count.encode(out)?;
         if writes_explosion_option() {
             self.explosion_particle.encode(out)?;
-            self.explosion_sound.encode(out)?;
+            // 26.4 has no play flag: a silent source sends no sound at all.
+            if self.play_sound {
+                self.explosion_sound.encode(out)?;
+            } else {
+                Option::<SoundEventRef>::None.encode(out)?;
+            }
         } else {
             self.player_knockback.encode(out)?;
             // 26.3's fields are not optional; the translation fills an absent one.
