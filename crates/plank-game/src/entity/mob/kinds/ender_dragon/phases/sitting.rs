@@ -18,6 +18,7 @@ use crate::entity::mob::kinds::ender_dragon::phases::{
     DragonPhase, PhaseCx, PhaseOutcome, nearest_player_below,
 };
 use crate::interaction::place_context::{mth_cos, mth_sin};
+use crate::world::BlockWorld;
 
 /// `DragonSittingFlamingPhase.FLAME_DURATION`.
 const FLAME_DURATION: i32 = 200;
@@ -33,6 +34,8 @@ pub struct FlamingPhase {
     pub flame_ticks: i32,
     /// `flameCount`.
     pub flame_count: i32,
+    /// `flame`: the breath cloud this attack spawned (not saved).
+    pub flame: Option<i32>,
 }
 
 impl FlamingPhase {
@@ -42,8 +45,12 @@ impl FlamingPhase {
         self.flame_count += 1;
     }
 
-    /// `end`: the breath cloud is discarded (the cloud entity is not simulated yet).
-    pub fn end(&mut self) {}
+    /// `end`: the breath cloud is discarded.
+    pub fn discard(&mut self, world: &mut dyn BlockWorld) {
+        if let Some(flame) = self.flame.take() {
+            crate::entity::remove_entity(world, flame, crate::entity::RemovalReason::Discarded);
+        }
+    }
 
     /// `doServerTick`.
     pub fn tick(&mut self, cx: &mut PhaseCx<'_>) -> PhaseOutcome {
@@ -56,15 +63,15 @@ impl FlamingPhase {
         }
         if self.flame_ticks == WARMUP_TIME {
             // The breath cloud is placed at the head's ground: a block scan from the head's
-            // half height down while the column is empty. The cloud entity itself is the
-            // fight's (not simulated yet).
+            // half height down while the column is empty.
             let head = cx.body.head_pos;
             let look = crate::entity::mob::kinds::ender_dragon::movement::normalize(
                 plank_types::Vec3::new(head.x - cx.body.pos.x, 0.0, head.z - cx.body.pos.z),
             );
             let x = head.x + look.x * 5.0 / 2.0;
             let z = head.z + look.z * 5.0 / 2.0;
-            let initial_y = head.y;
+            // `head.getY(0.5)`: the middle of the head's box.
+            let initial_y = head.y + 0.5;
             let mut y = initial_y;
             loop {
                 let pos = plank_types::BlockPos::new(
@@ -81,9 +88,26 @@ impl FlamingPhase {
                     break;
                 }
             }
-            // `Mth.floor(y) + 1` is where the breath cloud would sit; the cloud entity is the
-            // fight's (not simulated yet).
-            let _cloud_y = crate::entity::mob::kinds::ender_dragon::flight::mth_floor_double(y) + 1;
+            let y = crate::entity::mob::kinds::ender_dragon::flight::mth_floor_double(y) + 1;
+            let owner = cx
+                .world
+                .context_ref()
+                .entities
+                .get(cx.id)
+                .map(|entity| entity.base.uuid);
+            // `new AreaEffectCloud(level, x, y, z)`: radius 5, duration 200, the dragon breath
+            // particle, the 0.25 duration scale and `new MobEffectInstance(INSTANT_DAMAGE)`
+            // (amplifier 0, duration 0); wait 20 and reapplication 20 are the defaults.
+            self.flame = crate::entity::cloud::spawn_dragon_breath(
+                cx.world,
+                plank_types::Vec3::new(x, f64::from(y), z),
+                owner,
+                5.0,
+                200,
+                0.0,
+                0,
+                0,
+            );
         }
         PhaseOutcome::NONE
     }

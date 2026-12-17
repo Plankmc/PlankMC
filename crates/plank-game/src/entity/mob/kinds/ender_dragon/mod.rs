@@ -202,19 +202,30 @@ pub fn on_hurt(cx: &mut MobCtx<'_>, source: &DamageSource, outcome: &HurtOutcome
     };
     let from_player = matches!(source.causing, Some(EntityRef::Player(_)));
     let always = source.is_tagged("minecraft:always_hurts_ender_dragons");
-    let Some(data) = record::of_mut(cx.world, cx.id) else {
-        return;
+    let flame = {
+        let Some(data) = record::of_mut(cx.world, cx.id) else {
+            return;
+        };
+        let Some(before) = data.health_before_hurt.take() else {
+            return;
+        };
+        if !data.phases.is_sitting() || !(from_player || always) {
+            return;
+        }
+        data.sitting_damage_received += before - health;
+        if data.sitting_damage_received > 0.25 * max {
+            data.sitting_damage_received = 0.0;
+            // The switch ends the flaming phase; its breath cloud is removed after the
+            // record's borrow (the world is borrowed by `data` here).
+            let flame = data.phases.flaming.flame.take();
+            data.set_phase(phases::DragonPhase::Takeoff);
+            flame
+        } else {
+            None
+        }
     };
-    let Some(before) = data.health_before_hurt.take() else {
-        return;
-    };
-    if !data.phases.is_sitting() || !(from_player || always) {
-        return;
-    }
-    data.sitting_damage_received += before - health;
-    if data.sitting_damage_received > 0.25 * max {
-        data.sitting_damage_received = 0.0;
-        data.set_phase(phases::DragonPhase::Takeoff);
+    if let Some(flame) = flame {
+        crate::entity::remove_entity(cx.world, flame, crate::entity::RemovalReason::Discarded);
     }
 }
 

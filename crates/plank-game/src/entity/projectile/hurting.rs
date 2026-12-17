@@ -339,6 +339,7 @@ fn dragon_on_hit(world: &mut dyn BlockWorld, players: &mut dyn PlayerPort, id: i
         600,
         (7.0 - 3.0) / 600.0,
         1,
+        1,
     );
     remove_entity(world, id, RemovalReason::Discarded);
 }

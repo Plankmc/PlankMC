@@ -350,13 +350,25 @@ pub struct PhaseStates {
 }
 
 impl PhaseStates {
-    /// `EnderDragonPhaseManager.setPhase`: ends the old phase and begins the new one (nothing
-    /// when it is the same phase).
+    /// `EnderDragonPhaseManager.setPhase` without a level: begins the new phase (nothing when
+    /// it is the same phase). [`PhaseStates::tick`] uses [`PhaseStates::switch_phase`], which
+    /// also runs the old phase's world-touching end hook.
     pub fn set_phase(&mut self, phase: DragonPhase) {
         if self.current == phase {
             return;
         }
-        self.end_current();
+        self.current = phase;
+        self.begin_current();
+    }
+
+    /// `EnderDragonPhaseManager.setPhase` with the level: ends the old phase first (the
+    /// flaming phase discards its breath cloud, `DragonSittingFlamingPhase.end`), then begins
+    /// the new one.
+    pub fn switch_phase(&mut self, world: &mut dyn BlockWorld, phase: DragonPhase) {
+        if self.current == phase {
+            return;
+        }
+        self.end_current(world);
         self.current = phase;
         self.begin_current();
     }
@@ -378,10 +390,10 @@ impl PhaseStates {
         }
     }
 
-    /// `end` of the current phase.
-    fn end_current(&mut self) {
+    /// `end` of the current phase: the flaming phase's breath cloud is discarded.
+    fn end_current(&mut self, world: &mut dyn BlockWorld) {
         if self.current == DragonPhase::SittingFlaming {
-            self.flaming.end();
+            self.flaming.discard(world);
         }
     }
 
@@ -404,10 +416,10 @@ impl PhaseStates {
             self.flaming.flame_count = 0;
         }
         if let Some(phase) = outcome.set {
-            self.set_phase(phase);
+            self.switch_phase(cx.world, phase);
         }
         if let Some(phase) = outcome.then {
-            self.set_phase(phase);
+            self.switch_phase(cx.world, phase);
         }
         // The targets are set after the phase switches (vanilla's `setPhase` then
         // `getPhase(...).setTarget(...)`; the new phase's `begin` clears them).

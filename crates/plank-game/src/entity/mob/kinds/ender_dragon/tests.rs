@@ -674,6 +674,77 @@ fn m11c2_de_flaming_timers() {
     assert_eq!(h.states.current, phases::DragonPhase::Takeoff);
 }
 
+/// The flaming phase spawns its breath cloud on the tenth tick (radius 5, 200 ticks, wait 20,
+/// no growth, the dragon breath particle, instant damage at the 0.25 duration scale) at the
+/// ground below the head, and discards it when the phase ends.
+#[test]
+fn m11c2_de_flaming_spawns_and_discards_the_breath_cloud() {
+    let mut h = PhaseHarness::new(Vec3::new(0.5, 70.0, 0.5));
+    h.world
+        .put(BlockPos::new(0, 60, 0), fixture::state("stone"));
+    fn clouds(h: &PhaseHarness) -> Vec<i32> {
+        h.world
+            .context_ref()
+            .entities
+            .iter()
+            .filter(|entity| {
+                matches!(entity.kind, crate::entity::EntityKind::AreaEffectCloud(_))
+                    && entity.base.is_alive()
+            })
+            .map(|entity| entity.base.id)
+            .collect()
+    }
+    h.set_phase(phases::DragonPhase::SittingFlaming);
+    for _ in 0..9 {
+        h.tick();
+    }
+    assert!(clouds(&h).is_empty(), "not before the tenth tick");
+    h.tick();
+    let spawned = clouds(&h);
+    assert_eq!(spawned.len(), 1);
+    let cloud = h
+        .world
+        .context_ref()
+        .entities
+        .get(spawned[0])
+        .unwrap()
+        .clone();
+    let crate::entity::EntityKind::AreaEffectCloud(cloud) = &cloud.kind else {
+        panic!("not a cloud")
+    };
+    assert_eq!(cloud.radius, 5.0);
+    assert_eq!(cloud.duration, 200);
+    assert_eq!(cloud.wait_time, 20);
+    assert_eq!(cloud.radius_per_tick, 0.0);
+    assert_eq!(cloud.potion_duration_scale, 0.25);
+    assert_eq!(
+        cloud.custom_particle,
+        Some(crate::entity::cloud::dragon_breath_particle())
+    );
+    let effects =
+        crate::entity::cloud::scaled_effects(&cloud.contents(), cloud.potion_duration_scale);
+    assert_eq!(effects.len(), 1);
+    assert!(crate::living::effects::behaviour::is_instantaneous(
+        effects[0].effect
+    ));
+    assert_eq!(effects[0].amplifier, 0);
+    assert_eq!(effects[0].duration, 0, "a zero duration stays zero");
+    // The block scan put it on the ground (the stone's top at 61), not at the head's height.
+    let y = h
+        .world
+        .context_ref()
+        .entities
+        .get(spawned[0])
+        .map(|entity| entity.base.pos.y);
+    assert_eq!(y, Some(61.0));
+    // The phase ends after 200 ticks: the cloud goes with it.
+    for _ in 0..190 {
+        h.tick();
+    }
+    assert_eq!(h.states.current, phases::DragonPhase::SittingScanning);
+    assert!(clouds(&h).is_empty());
+}
+
 /// The scanning phase leaves for takeoff after 100 ticks with no player.
 #[test]
 fn m11c2_de_scanning_leaves_after_100_ticks() {
