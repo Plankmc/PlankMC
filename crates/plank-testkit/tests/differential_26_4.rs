@@ -1317,13 +1317,12 @@ fn normalize_light(root: &mut Compound) {
             let Tag::Compound(section) = section else {
                 continue;
             };
-            for key in [
-                "SkyLight",
-                "BlockLight",
-                "starlight.blocklight_state",
-                "starlight.skylight_state",
-            ] {
+            for key in ["SkyLight", "BlockLight"] {
                 section.remove(key);
+            }
+            if let Some(Tag::Compound(starlight)) = section.get_mut("starlight") {
+                starlight.remove("blocklight_state");
+                starlight.remove("skylight_state");
             }
         }
     }

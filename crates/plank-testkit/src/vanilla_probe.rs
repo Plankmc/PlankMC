@@ -80,6 +80,7 @@ pub fn run_probe(
         "{} does not exist",
         probe_dir.join(source).display()
     );
+    let name = format!("plank-probe-{}", std::process::id());
     let mut docker = Command::new("docker");
     docker.args(["run", "--rm"]);
     // Run as the calling user so the output is not owned by root.
@@ -101,6 +102,7 @@ pub fn run_probe(
     for (host, container, read_only) in mounts {
         docker.arg("-v").arg(mount(host, container, *read_only));
     }
+    docker.args(["--name", &name, "--memory", "2g"]);
     docker
         .args(["-w", "/out", JDK_IMAGE, "java", "-cp"])
         .arg(classpath)
@@ -111,7 +113,6 @@ pub fn run_probe(
     // Never wait forever, and never block on an unread pipe: both streams go to files,
     // which are read when the probe ends. The container has a name so a timeout can remove
     // it (killing the docker client does not stop the container).
-    let name = format!("plank-probe-{}", std::process::id());
     let log_dir = mounts
         .iter()
         .find(|(_, container, read_only)| !*read_only && *container == "/out")
@@ -119,7 +120,6 @@ pub fn run_probe(
         .unwrap_or_else(std::env::temp_dir);
     let stdout_path = log_dir.join("probe.stdout.log");
     let stderr_path = log_dir.join("probe.stderr.log");
-    docker.args(["--name", &name, "--memory", "2g"]);
     let stdout_file = std::fs::File::create(&stdout_path)?;
     let stderr_file = std::fs::File::create(&stderr_path)?;
     let mut child = docker
