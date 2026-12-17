@@ -295,7 +295,7 @@ pub enum ProjectileKind {
     FishingHook(fishing_hook::FishingHookState),
 }
 
-/// The `minecraft:entity_type` keys of the 14 projectile kinds, in [`ProjectileKind`] order.
+/// The `minecraft:entity_type` keys of the 15 projectile kinds, in [`ProjectileKind`] order.
 pub const PROJECTILE_TYPES: [&str; 15] = [
     "minecraft:arrow",
     "minecraft:spectral_arrow",
