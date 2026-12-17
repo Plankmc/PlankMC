@@ -1852,6 +1852,14 @@ fn compare_one_record(
                     }
                 }
             }
+            if allowed.records && !both_full {
+                // A proto chunk's content is generation progress, not stored content.
+                assert!(
+                    left.list("block_entities").is_none_or(<[Tag]>::is_empty),
+                    "{name} ({dimension}): content-bearing chunk {pos:?} was not compared"
+                );
+                return;
+            }
             compare_sections(name, dimension, pos, &left, &right, allowed, source, result);
             compare_block_entities(name, dimension, pos, &left, &right, allowed, source, result);
         }
