@@ -966,6 +966,7 @@ impl ServerState {
         let announce = self.game_rules().get_bool("show_advancement_messages");
         let world = TriggerWorld {
             chunks: &self.world.chunks,
+            zoom_seed: self.block_changes.context.environment.biome_zoom_seed,
         };
         if let Some(player) = self.players.get_mut(&connection) {
             trigger(player, Some(&world), announce, event);
@@ -1171,36 +1172,31 @@ pub enum TriggerEvent {
 pub struct TriggerWorld<'a> {
     /// The level's chunks.
     pub chunks: &'a super::chunks::ChunkManager,
+    /// The level's hashed biome seed (`BiomeManager.biomeZoomSeed`).
+    pub zoom_seed: i64,
 }
 
 impl TriggerWorld<'_> {
-    fn block_at(&self, pos: BlockPos) -> Option<u16> {
-        let chunk = self.chunks.get(pos.chunk())?;
-        let x = usize::try_from(pos.x.rem_euclid(16)).ok()?;
-        let z = usize::try_from(pos.z.rem_euclid(16)).ok()?;
-        Some(chunk.block(x, pos.y, z))
-    }
-
-    fn biome_at(&self, pos: BlockPos) -> Option<u32> {
-        let chunk = self.chunks.get(pos.chunk())?;
-        let x = usize::try_from(pos.x.rem_euclid(16)).ok()?;
-        let z = usize::try_from(pos.z.rem_euclid(16)).ok()?;
-        let relative = pos.y.checked_sub(chunk.min_y())?;
-        let section = usize::try_from(relative.div_euclid(16)).ok()?;
-        let local_y = usize::try_from(relative.rem_euclid(16) >> 2).ok()?;
-        let section = chunk.sections().get(section)?;
-        let index = plank_world::ContainerKind::Biomes.index(x, local_y, z);
-        Some(section.biomes().get(index))
+    /// Runs `read` on the level's loaded chunks as the triggers read them.
+    fn with_source<R>(
+        &self,
+        read: impl FnOnce(&plank_game::advancement::ChunkSource<'_>) -> R,
+    ) -> R {
+        let chunk_at = |pos| self.chunks.get(pos);
+        read(&plank_game::advancement::ChunkSource {
+            chunk_at: &chunk_at,
+            zoom_seed: self.zoom_seed,
+        })
     }
 }
 
 impl BlockSource for TriggerWorld<'_> {
     fn block_at(&self, pos: BlockPos) -> Option<u16> {
-        Self::block_at(self, pos)
+        self.with_source(|source| source.block_at(pos))
     }
 
     fn biome_at(&self, pos: BlockPos) -> Option<u32> {
-        Self::biome_at(self, pos)
+        self.with_source(|source| source.biome_at(pos))
     }
 }
 

@@ -223,6 +223,36 @@ pub fn with_living<R>(
     Some(result)
 }
 
+/// `LivingEntity.addEffect(effect)` on the stored mob `id` (what `/effect give` calls): `true`
+/// when the effect was added or changed an existing one, `false` when the mob refuses it
+/// (immunity, [`crate::living::effects::can_be_affected`]), it changes nothing, or `id` is no
+/// mob. A player takes the same rule through [`crate::living::effects::add_effect`].
+pub fn give_effect(
+    world: &mut dyn BlockWorld,
+    id: i32,
+    effect: crate::living::effects::MobEffectInstance,
+) -> bool {
+    with_living(world, id, |state, ctx| {
+        crate::living::effects::add_effect(state, ctx, effect)
+    })
+    .unwrap_or(false)
+}
+
+/// `LivingEntity.removeEffect(effect)` on the stored mob `id` (`/effect clear <effect>`):
+/// `true` when the mob had it (or the removal is deferred while its effects tick).
+pub fn clear_effect(world: &mut dyn BlockWorld, id: i32, effect: u32) -> bool {
+    with_living(world, id, |state, ctx| {
+        crate::living::effects::remove_effect(state, ctx, effect)
+    })
+    .unwrap_or(false)
+}
+
+/// `LivingEntity.removeAllEffects()` on the stored mob `id` (`/effect clear`): `true` when it
+/// had any.
+pub fn clear_all_effects(world: &mut dyn BlockWorld, id: i32) -> bool {
+    with_living(world, id, crate::living::effects::remove_all_effects).unwrap_or(false)
+}
+
 /// `hurtServer` of the stored mob `id`: the damage pipeline over its living state, then the
 /// mob's part (design §3.2, research M2.5): `noActionTime = 0` (once past the invulnerability
 /// and death gates), the attacker memories (`lastHurtByMob` with its stamp, unless the source
@@ -541,3 +571,7 @@ pub fn voice_pitch(random: &mut JavaRandom, baby: bool) -> f32 {
     let spread = (random.next_float() - random.next_float()) * 0.2;
     if baby { spread + 1.5 } else { spread + 1.0 }
 }
+
+#[cfg(test)]
+#[path = "living_effect_tests.rs"]
+mod effect_tests;

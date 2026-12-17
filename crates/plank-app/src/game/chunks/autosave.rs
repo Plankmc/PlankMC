@@ -7,7 +7,8 @@
 //! saves 24), and the whole step pauses while storage has more than `max_pending_writes`
 //! writes queued, so autosave never outruns the disk (unloads continue: moving a chunk into a
 //! save adds no memory). Each check also saves the chunk's entities when they may have changed
-//! (M7 D27; not counted toward the cap).
+//! (M7 D27; not counted toward the cap), also when the chunk itself is not saved any more because
+//! a save of it failed.
 
 use plank_ports::ChunkSave;
 use plank_types::ChunkPos;
@@ -59,16 +60,17 @@ impl ChunkManager {
             else {
                 continue;
             };
-            let HolderState::Ready {
+            if !holder.saves_entities() {
+                // Nothing of the other volatile chunks is saved, so they need no further checks.
+                continue;
+            }
+            if let HolderState::Ready {
                 chunk,
                 persistence: Persistence::Persistent,
                 intent,
             } = &mut holder.state
-            else {
-                // Volatile chunks are never saved, so they need no further checks.
-                continue;
-            };
-            if chunk.is_unsaved_at(ctx.game_time) {
+                && chunk.is_unsaved_at(ctx.game_time)
+            {
                 ctx.storage.save_chunk(
                     plank_ports::ChunkKey::new(key_level, entry.pos),
                     ChunkSave {
@@ -81,10 +83,12 @@ impl ChunkManager {
                 saved += 1;
             }
             // M11e BR: the chunk's dirty POI sections (a bed ticket may be the only change).
-            self.poi.save_poi(
-                ctx.storage,
-                plank_ports::ChunkKey::new(key_level, entry.pos),
-            );
+            if holder.is_persistent() {
+                self.poi.save_poi(
+                    ctx.storage,
+                    plank_ports::ChunkKey::new(key_level, entry.pos),
+                );
+            }
             // M7 D27: the chunk's entities when they may have changed (not counted).
             save_holder_entities_with(
                 holder,

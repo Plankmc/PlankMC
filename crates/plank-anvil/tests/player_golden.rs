@@ -780,16 +780,24 @@ fn an_unreadable_dat_is_never_saved_over() {
     assert!(!error.is_corrupt());
     assert_eq!(error.path(), dat);
     assert_eq!(snapshot(&players), before);
+}
 
-    // A document that cannot be encoded writes nothing either.
+#[test]
+fn a_player_with_a_too_long_string_is_saved_without_that_string() {
     let (_temp, paths) = flat_world();
-    let players = paths.players_dir();
-    let before = snapshot(&players);
-    let mut save = save_of(&data, "DiffJoin", creative_fields());
-    save.name = "x".repeat(70_000);
-    let error = save_player(&paths, uuid(DIFFJOIN), &save, 1).unwrap_err();
-    assert!(matches!(error, NbtFileError::Encode { .. }), "{error:?}");
-    assert_eq!(snapshot(&players), before);
+    let mut data = loaded(load_player(&paths, &offline("DiffJoin"), now()));
+    // One byte over the limit, in 3-byte characters.
+    let long = format!("{}x", "\u{20AC}".repeat(21_845));
+    let mut raw = data.raw.as_ref().clone();
+    raw.insert("PluginNote", long);
+    raw.insert("PluginNumber", 5i32);
+    data.raw = raw.into();
+    let save = save_of(&data, "DiffJoin", creative_fields());
+    save_player(&paths, uuid(DIFFJOIN), &save, 1).unwrap();
+
+    let stored = read_player(&player_file(&paths, &format!("{DIFFJOIN}.dat")));
+    assert_eq!(stored.string("PluginNote"), Some(""));
+    assert_eq!(stored.int("PluginNumber"), Some(5));
 }
 
 #[test]

@@ -197,6 +197,10 @@ impl ServerState {
         for section in sections {
             let corner = BlockPos::new(section.x << 4, section.y << 4, section.z << 4);
             let chunk = section.chunk();
+            // Terrain that is not saved says nothing about the stored chunk's points.
+            if !self.world.chunks.is_persistent(chunk) {
+                continue;
+            }
             match per_chunk.iter_mut().find(|(c, _)| *c == chunk) {
                 Some((_, positions)) => positions.push(corner),
                 None => per_chunk.push((chunk, vec![corner])),

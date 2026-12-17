@@ -956,6 +956,7 @@ dependencies = [
  "tempfile",
  "thiserror",
  "tracing",
+ "tracing-subscriber",
  "uuid",
  "xxhash-rust",
 ]
@@ -968,6 +969,7 @@ dependencies = [
  "flume",
  "indexmap",
  "jiff",
+ "plank-anvil",
  "plank-brigadier",
  "plank-data",
  "plank-game",
@@ -982,6 +984,7 @@ dependencies = [
  "rustc-hash",
  "serde_json",
  "sha2",
+ "tempfile",
  "tracing",
  "tracing-subscriber",
  "uuid",
@@ -1091,6 +1094,7 @@ dependencies = [
  "proptest",
  "serde_json",
  "thiserror",
+ "tracing",
 ]
 
 [[package]]
