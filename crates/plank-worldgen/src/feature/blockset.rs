@@ -109,6 +109,64 @@ pub struct FluidSet {
     fluids: Vec<Fluid>,
 }
 
+/// The optional `state` of a `matching_fluids` predicate: a property predicate over the
+/// fluid state (26.4; 26.3 has no such field). The built-in 26.4 data only asks for
+/// `source: true` on water, but the three properties a fluid state can carry (`level`,
+/// `source`, `falling`) are all matched.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct FluidStatePredicate {
+    properties: Vec<(String, String)>,
+}
+
+impl FluidStatePredicate {
+    /// Decodes the optional `state` object of a predicate.
+    pub fn decode(value: Option<&Value>) -> Result<Self, ProviderError> {
+        let Some(value) = value else {
+            return Ok(Self::default());
+        };
+        let object = value
+            .as_object()
+            .ok_or_else(|| provider_error("fluid state must be an object"))?;
+        let mut properties = Vec::with_capacity(object.len());
+        for (name, value) in object {
+            let text = value
+                .as_str()
+                .map(str::to_owned)
+                .or_else(|| value.as_bool().map(|value| value.to_string()))
+                .or_else(|| value.as_i64().map(|value| value.to_string()))
+                .ok_or_else(|| provider_error(format!("fluid state property '{name}'")))?;
+            properties.push((name.clone(), text));
+        }
+        properties.sort();
+        Ok(Self { properties })
+    }
+
+    /// Whether the fluid state of block state `state` satisfies every property.
+    pub fn matches(&self, state: u16) -> bool {
+        let Some(physics) = physics::state(state) else {
+            return self.properties.is_empty();
+        };
+        self.properties
+            .iter()
+            .all(|(name, expected)| match name.as_str() {
+                "source" => {
+                    expected
+                        == if physics.fluid_source {
+                            "true"
+                        } else {
+                            "false"
+                        }
+                }
+                "level" => expected
+                    .parse::<u8>()
+                    .is_ok_and(|level| level == physics.fluid_amount),
+                // `falling` is a block-state property of the fluid block itself.
+                "falling" => plank_data::blocks::property_of(state, "falling") == Some(expected),
+                _ => false,
+            })
+    }
+}
+
 fn fluid_named(name: &str) -> Option<Fluid> {
     match normalize(name).as_str() {
         "minecraft:empty" => Some(Fluid::Empty),
@@ -160,5 +218,24 @@ impl FluidSet {
     pub fn contains_state(&self, state: u16) -> bool {
         let fluid = physics::state(state).map_or(Fluid::Empty, |state| state.fluid);
         self.fluids.contains(&fluid)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn fluid_state_predicate_matches_source_and_falling() {
+        let water = plank_data::blocks::block("minecraft:water").unwrap();
+        let source = water.state_with(&[("level", "0")]).unwrap();
+        let flowing = water.state_with(&[("level", "1")]).unwrap();
+        let source_only =
+            FluidStatePredicate::decode(Some(&serde_json::json!({"source": "true"}))).unwrap();
+        assert!(source_only.matches(source));
+        assert!(!source_only.matches(flowing));
+        // With no `state`, every fluid of the set matches.
+        let any = FluidStatePredicate::default();
+        assert!(any.matches(source) && any.matches(flowing));
     }
 }

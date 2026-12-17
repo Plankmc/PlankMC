@@ -35,6 +35,7 @@ use std::ops::Deref;
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 
 use plank_data::dimension::DimensionType;
+use plank_data::{GameVersion, game_data};
 use plank_ports::{ChunkGenerator, GenerationFacts, PlaceLevel, PlaceOutcome, RegionRandomSeed};
 use plank_types::{BlockPos, ChunkPos, Identifier};
 use plank_world::{Chunk, HeightmapKind};
@@ -898,16 +899,23 @@ impl NoiseChunkGenerator {
             let noise = ChunkNoise::new(self.settings, volume, context);
             let mut chunk = self.noise.fill(&noise, pos, dimension);
             self.biomes.fill_chunk(self.settings.router(), &mut chunk);
-            surface.apply_with(&mut chunk, &noise);
             let carver_biome = |x: i32, y: i32, z: i32| self.noise_biome(x, y, z);
-            self.carvers.carve_in_biomes(
-                self.seed,
-                self.settings,
-                &surface,
-                &mut chunk,
-                &noise,
-                Some(&carver_biome),
-            );
+            if game_data::current() == GameVersion::V26_4 {
+                let mask =
+                    self.carvers
+                        .carving_mask(self.seed, self.settings, pos, Some(&carver_biome));
+                surface.build_terrain_26_4(&mut chunk, &noise, mask.as_ref());
+            } else {
+                surface.apply_with(&mut chunk, &noise);
+                self.carvers.carve_in_biomes(
+                    self.seed,
+                    self.settings,
+                    &surface,
+                    &mut chunk,
+                    &noise,
+                    Some(&carver_biome),
+                );
+            }
             chunk
         } else {
             let mut chunk = self.noise.generate_in(pos, dimension, context);
@@ -2278,6 +2286,144 @@ pub fn heightmap_hash(chunk: &Chunk, kind: HeightmapKind) -> i64 {
         hash = mix(hash, value);
     }
     hash.cast_signed()
+}
+
+/// Everything a whole-chunk golden compares, in the form our probe prints it for a chunk of
+/// the official server (the `X` line of `xtask/probe/DecorationGolden.java`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ChunkSummary {
+    /// [`chunk_block_hash`].
+    pub blocks: i64,
+    /// The names of the 4×4×4 biome cells, Y then Z then X.
+    pub biomes: i64,
+    /// [`heightmap_hash`]: world surface WG, world surface, ocean floor WG, ocean floor, motion
+    /// blocking, motion blocking without leaves.
+    pub heights: [i64; 6],
+    /// The post-processing marks in order: count and hash.
+    pub marks: (usize, i64),
+    /// Fluid ticks, block ticks, and the hash of both lists in order (position, delay, name).
+    pub ticks: (usize, usize, i64),
+    /// Block entities: count and the hash of their sorted positions, ids and data.
+    pub block_entities: (usize, i64),
+}
+
+fn mix_text(hash: u64, text: &str) -> u64 {
+    text.bytes().fold(hash, |hash, byte| {
+        (hash ^ u64::from(byte)).wrapping_mul(0x0000_0100_0000_01b3)
+    })
+}
+
+/// The count and hash of a chunk's post-processing marks.
+pub fn marks_hash(chunk: &Chunk) -> (usize, i64) {
+    let mut hash = 0xcbf2_9ce4_8422_2325u64;
+    let mut count = 0;
+    for (section, list) in chunk.post_processing().sections().iter().enumerate() {
+        for packed in list {
+            hash = mix(
+                mix(hash, i32::try_from(section).unwrap_or(-1)),
+                i32::from(packed.cast_signed()),
+            );
+            count += 1;
+        }
+    }
+    (count, hash.cast_signed())
+}
+
+/// The sorted block entities of a chunk, as the oracle writes them: world position, id and
+/// canonical data without `id`, `x`, `y`, `z` and `components`.
+pub fn block_entity_lines(chunk: &Chunk) -> Vec<String> {
+    let mut lines: Vec<String> = chunk
+        .block_entities()
+        .live()
+        .iter()
+        .map(|(pos, entity)| {
+            let mut tag = entity.nbt.clone();
+            let id = tag.string("id").unwrap_or_default().to_owned();
+            for key in ["id", "x", "y", "z", "components"] {
+                tag.remove(key);
+            }
+            format!(
+                "{} {} {} {id} {}",
+                chunk.pos().x * 16 + i32::from(pos.x),
+                pos.y,
+                chunk.pos().z * 16 + i32::from(pos.z),
+                nbt::canonical_snbt(&plank_nbt::Tag::Compound(tag))
+            )
+        })
+        .collect();
+    lines.sort();
+    lines
+}
+
+impl ChunkSummary {
+    /// The summary of a decorated chunk.
+    pub fn of(proto: &ProtoChunk) -> Self {
+        const START: u64 = 0xcbf2_9ce4_8422_2325;
+        let chunk = &proto.chunk;
+        let biomes = plank_data::registry::synced_registry(crate::BIOME_REGISTRY);
+        let mut biome_hash = START;
+        for section in chunk.sections() {
+            for cell in 0..64 {
+                // Cells are numbered Y, then Z, then X.
+                let name = biomes.and_then(|biomes| biomes.entry(section.biomes().get(cell)));
+                biome_hash = mix_text(biome_hash, name.unwrap_or("?"));
+            }
+        }
+        let mut tick_hash = START;
+        for (registry, ticks) in [
+            ("minecraft:fluid", &proto.fluid_ticks),
+            ("minecraft:block", &proto.block_ticks),
+        ] {
+            let names = plank_data::registry::static_registry(registry);
+            for tick in ticks {
+                for value in [tick.pos.x, tick.pos.y, tick.pos.z, tick.delay] {
+                    tick_hash = mix(tick_hash, value);
+                }
+                let name = names.and_then(|names| names.entry(tick.kind));
+                tick_hash = mix_text(tick_hash, name.unwrap_or("?"));
+            }
+        }
+        let entities = block_entity_lines(chunk);
+        Self {
+            blocks: chunk_block_hash(chunk),
+            biomes: biome_hash.cast_signed(),
+            heights: [
+                HeightmapKind::WorldSurfaceWg,
+                HeightmapKind::WorldSurface,
+                HeightmapKind::OceanFloorWg,
+                HeightmapKind::OceanFloor,
+                HeightmapKind::MotionBlocking,
+                HeightmapKind::MotionBlockingNoLeaves,
+            ]
+            .map(|kind| heightmap_hash(chunk, kind)),
+            marks: marks_hash(chunk),
+            ticks: (
+                proto.fluid_ticks.len(),
+                proto.block_ticks.len(),
+                tick_hash.cast_signed(),
+            ),
+            block_entities: (
+                entities.len(),
+                mix_text(START, &entities.join("\n")).cast_signed(),
+            ),
+        }
+    }
+}
+
+impl std::fmt::Display for ChunkSummary {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(formatter, "{} {}", self.blocks, self.biomes)?;
+        for height in self.heights {
+            write!(formatter, " {height}")?;
+        }
+        let (marks, marks_hash) = self.marks;
+        let (fluids, blocks, ticks_hash) = self.ticks;
+        let (entities, entities_hash) = self.block_entities;
+        write!(
+            formatter,
+            " {marks} {marks_hash} {fluids} {blocks} {ticks_hash} {entities} {entities_hash}"
+        )
+    }
 }
 
 #[cfg(test)]

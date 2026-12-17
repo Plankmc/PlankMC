@@ -30,6 +30,7 @@ fn options(tag: &str, radius: u32) -> RunOptions {
     RunOptions {
         dimension: plank_worldlab::settings::OVERWORLD.to_owned(),
         world: WorldSpec {
+            version: "26.3".to_owned(),
             level_type: LevelType::Flat,
             seed: DEFAULT_SEED,
             generator_settings: None,

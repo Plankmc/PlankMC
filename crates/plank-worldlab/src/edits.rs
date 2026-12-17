@@ -212,6 +212,7 @@ pub fn run_edits(options: &EditsOptions, known: &KnownDifferences) -> Result<Run
     let chunk = edit_chunk(view_distance);
     let commands = edit_commands(chunk);
     let square = WorldSpec {
+        version: "26.3".to_owned(),
         level_type: LevelType::Flat,
         seed: DEFAULT_SEED,
         generator_settings: None,
@@ -581,6 +582,7 @@ fn compare(
     report.net = Some(rejoin);
 
     let around = WorldSpec {
+        version: "26.3".to_owned(),
         radius: 1,
         ..square.clone()
     };

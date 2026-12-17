@@ -48,6 +48,7 @@ use crate::feature::FeatureSet;
 use crate::structure::{BaseTerrain, StructureEnv, StructureRegistry};
 
 pub mod biome;
+pub mod biome_upscale;
 pub mod carver;
 pub mod climate;
 pub mod debug;

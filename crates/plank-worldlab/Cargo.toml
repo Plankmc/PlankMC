@@ -26,6 +26,7 @@ plank-anvil.workspace = true
 plank-ports.workspace = true
 plank-worldgen.workspace = true
 plank-app.workspace = true
+plank-game.workspace = true
 plank-server.workspace = true
 plank-net.workspace = true
 plank-config.workspace = true

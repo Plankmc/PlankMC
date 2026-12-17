@@ -456,6 +456,7 @@ mod tests {
 
     fn square(center: ChunkCoord, radius: u32) -> Vec<ChunkCoord> {
         WorldSpec {
+            version: "26.3".to_owned(),
             level_type: LevelType::Flat,
             seed: DEFAULT_SEED,
             generator_settings: None,

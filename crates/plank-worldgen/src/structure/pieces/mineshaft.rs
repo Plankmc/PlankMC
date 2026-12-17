@@ -115,7 +115,6 @@ struct Known {
     iron_chain: u16,
     iron_chain_block: u32,
     lava_block: u32,
-    blocking_biomes: Vec<u32>,
 }
 
 fn known() -> &'static Known {
@@ -150,13 +149,25 @@ fn known() -> &'static Known {
             iron_chain: state("minecraft:iron_chain"),
             iron_chain_block: block("minecraft:iron_chain"),
             lava_block: block("minecraft:lava"),
-            blocking_biomes: plank_data::tags::canonical_tag_ids(
-                plank_data::game_data::current(),
-                "minecraft:worldgen/biome",
-                "minecraft:mineshaft_blocking",
-            )
-            .unwrap_or_default(),
         }
+    })
+}
+
+/// The biomes a mineshaft may not generate in, resolved once per release so a 26.3 session
+/// and a 26.4 session in one process each get their own id space.
+fn blocking_biomes() -> &'static [u32] {
+    static CACHE: [OnceLock<Vec<u32>>; 2] = [OnceLock::new(), OnceLock::new()];
+    let slot = match plank_data::game_data::current() {
+        plank_data::GameVersion::V26_3 => &CACHE[0],
+        plank_data::GameVersion::V26_4 => &CACHE[1],
+    };
+    slot.get_or_init(|| {
+        plank_data::tags::canonical_tag_ids(
+            plank_data::game_data::current(),
+            "minecraft:worldgen/biome",
+            "minecraft:mineshaft_blocking",
+        )
+        .unwrap_or_default()
     })
 }
 
@@ -848,7 +859,7 @@ impl MineshaftPiece {
             reason = "vanilla's division truncates towards zero"
         )]
         let center = BlockPos::new((x0 + x1) / 2, (y0 + y1) / 2, (z0 + z1) / 2);
-        if known().blocking_biomes.contains(&level.biome(center)) {
+        if blocking_biomes().contains(&level.biome(center)) {
             return true;
         }
         let liquid = |x: i32, y: i32, z: i32| is_liquid(level.block(BlockPos::new(x, y, z)));

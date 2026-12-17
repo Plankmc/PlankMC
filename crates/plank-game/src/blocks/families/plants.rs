@@ -132,7 +132,11 @@ pub fn update_shape(world: &mut dyn BlockWorld, update: &ShapeUpdate) -> u16 {
         Family::Leaves => {
             // The distance itself is updated by the scheduled tick (`ticked::leaves`).
             let distance = distance_at(update.neighbor_state) + 1;
-            if distance != 1 || get_int(state, "distance") != Some(distance) {
+            // 26.3 schedules unless the stored distance and the one from the neighbour are both
+            // 1; 26.4 only when they differ.
+            let old_rule =
+                plank_data::game_data::current() == plank_data::GameVersion::V26_3 && distance != 1;
+            if old_rule || get_int(state, "distance") != Some(distance) {
                 let block = block_id(state);
                 schedule_tick(
                     world,

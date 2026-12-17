@@ -1568,6 +1568,45 @@ mod m9b {
     }
 }
 
+/// MV-B2: 26.3 also reschedules a leaf next to a log when it already holds distance 1; 26.4
+/// only reschedules when the neighbour's distance differs from the stored one.
+#[test]
+fn mv_b2_leaves_update_shape_schedule_in_26_4() {
+    use plank_data::{GameVersion, game_data};
+
+    use crate::blocks::shape_update::ShapeUpdate;
+
+    fn scheduled(leaf_distance: i32, neighbour: u16) -> bool {
+        let mut world = MemoryWorld::new();
+        let pos = p(0, 0, 0);
+        let leaf = sw("oak_leaves", &[("distance", &leaf_distance.to_string())]);
+        world.put(pos, leaf);
+        super::plants::update_shape(
+            &mut world,
+            &ShapeUpdate {
+                pos,
+                state: leaf,
+                direction: Direction::East,
+                neighbor_pos: p(1, 0, 0),
+                neighbor_state: neighbour,
+            },
+        );
+        has_scheduled_tick(&world, TickKind::Block, pos, crate::world::block_id(leaf))
+    }
+
+    let log = s("oak_log");
+    let leaf_one = sw("oak_leaves", &[("distance", "1")]);
+    // stored / from neighbour: 1/1 neither; 2/2 26.3 only; 4/1 both.
+    assert!(!scheduled(1, log), "1/1: 26.3 no");
+    assert!(scheduled(2, leaf_one), "2/2: 26.3 yes");
+    assert!(scheduled(4, log), "4/1: both yes");
+    game_data::with_version(GameVersion::V26_4, || {
+        assert!(!scheduled(1, log), "1/1: 26.4 no");
+        assert!(!scheduled(2, leaf_one), "2/2: 26.4 no");
+        assert!(scheduled(4, log), "4/1: 26.4 yes");
+    });
+}
+
 #[test]
 fn a_sign_item_carries_its_text_into_the_placed_block_entity() {
     use plank_items::components::records::SignText;

@@ -325,7 +325,7 @@ fn is_water_source(level: &FeatureLevel<'_>, pos: BlockPos) -> bool {
 
 /// `isFluidAtPosition(pos, fluid -> fluid.is(FluidTags.WATER))`.
 fn is_water(level: &FeatureLevel<'_>, pos: BlockPos) -> bool {
-    level.fluid(pos) == plank_data::physics::Fluid::Water
+    level.fluid(pos).is_water()
 }
 
 /// `state.setValue(WATERLOGGED, value)` when the block has the property.
@@ -603,7 +603,16 @@ impl Placer for Tree {
         ) else {
             return false;
         };
-        let shape = update_leaves(context.level, &bounds, &sets);
+        let mut shape = update_leaves(context.level, &bounds, &sets);
+        // 26.4 also fills the foliage positions into the shape after the distance pass.
+        if plank_data::game_data::current().at_least(plank_data::GameVersion::V26_4) {
+            for pos in sets.foliage.to_vec() {
+                let (x, y, z) = local(&bounds, pos);
+                if !shape.is_full(x, y, z) {
+                    shape.fill(x, y, z);
+                }
+            }
+        }
         shape::update_shape_at_edge(context.level, &shape, &bounds);
         true
     }
@@ -687,8 +696,17 @@ fn local(bounds: &Bounds, pos: BlockPos) -> (usize, usize, usize) {
     )
 }
 
-/// `TreeFeature.updateLeaves`: the leaf distance pass; returns the shape of the tree.
+/// `TreeFeature.updateLeaves` in the running version: 26.3 keeps its bucket walk, 26.4
+/// uses the rewritten breadth-first pass.
 fn update_leaves(level: &mut FeatureLevel<'_>, bounds: &Bounds, sets: &TreeSets) -> Voxels {
+    match plank_data::game_data::current() {
+        plank_data::GameVersion::V26_3 => update_leaves_26_3(level, bounds, sets),
+        plank_data::GameVersion::V26_4 => update_leaves_26_4(level, bounds, sets),
+    }
+}
+
+/// The 26.3 `TreeFeature.updateLeaves`: buckets by distance, walking the lowest bucket first.
+fn update_leaves_26_3(level: &mut FeatureLevel<'_>, bounds: &Bounds, sets: &TreeSets) -> Voxels {
     let mut shape = Voxels::new(bounds.size());
     for pos in sets
         .decorations
@@ -744,6 +762,66 @@ fn update_leaves(level: &mut FeatureLevel<'_>, bounds: &Bounds, sets: &TreeSets)
         }
         smallest += 1;
     }
+}
+
+/// The 26.4 `TreeFeature.updateLeaves`: breadth-first layers; it only writes a leaf block
+/// that already has a distance property at least as large as the layer's, then queues it for
+/// the next layer while the distance stays below seven. Logs, roots, decorations and foliage
+/// are part of the shape from the start (foliage is filled by the caller).
+fn update_leaves_26_4(level: &mut FeatureLevel<'_>, bounds: &Bounds, sets: &TreeSets) -> Voxels {
+    let mut shape = Voxels::new(bounds.size());
+    for pos in sets
+        .decorations
+        .to_vec()
+        .into_iter()
+        .chain(sets.roots.to_vec())
+        .chain(sets.trunks.to_vec())
+    {
+        if bounds.inside(pos) {
+            let (x, y, z) = local(bounds, pos);
+            shape.fill(x, y, z);
+        }
+    }
+    let mut current: Vec<BlockPos> = sets.trunks.to_vec();
+    let mut next: Vec<BlockPos> = Vec::new();
+    let mut distance = 0i32;
+    while !current.is_empty() || !next.is_empty() {
+        if current.is_empty() {
+            current.append(&mut next);
+            distance += 1;
+        }
+        let Some(pos) = current.pop() else {
+            break;
+        };
+        let neighbor_distance = distance + 1;
+        for direction in ALL {
+            let neighbor = rel(pos, direction, 1);
+            if !bounds.inside(neighbor) {
+                continue;
+            }
+            let (nx, ny, nz) = local(bounds, neighbor);
+            if shape.is_full(nx, ny, nz) {
+                continue;
+            }
+            let state = level.block(neighbor);
+            let Some(existing) = optional_distance(state) else {
+                continue;
+            };
+            if existing >= neighbor_distance {
+                let text = neighbor_distance.to_string();
+                level.set_block(
+                    neighbor,
+                    with_property(state, "distance", &text),
+                    TREE_FLAGS,
+                );
+                shape.fill(nx, ny, nz);
+                if neighbor_distance + 1 < 7 {
+                    next.push(neighbor);
+                }
+            }
+        }
+    }
+    shape
 }
 
 // --- The fallen tree feature --------------------------------------------------------------
@@ -862,5 +940,84 @@ impl Placer for FallenTree {
         }
         Self::decorate(context, random, &logs, &self.log_decorators);
         true
+    }
+}
+
+#[cfg(test)]
+mod version_tests {
+    use super::*;
+    use crate::feature::level::ProtoChunk;
+    use plank_data::{GameVersion, game_data};
+    use plank_types::ChunkPos;
+    use plank_world::Chunk;
+    use rustc_hash::FxHashMap;
+
+    /// Roots are waterlogged in any water (the fluid tag), leaves in a source only.
+    #[test]
+    fn roots_take_flowing_water_and_leaves_a_source() {
+        for version in [GameVersion::V26_3, GameVersion::V26_4] {
+            game_data::with_version(version, || {
+                let dimension =
+                    plank_data::dimension::dimension_type("minecraft:overworld").unwrap();
+                let chunk = ChunkPos::new(0, 0);
+                let mut chunks = FxHashMap::default();
+                chunks.insert(chunk, ProtoChunk::new(Chunk::empty(chunk, dimension, 0)));
+                let fallback = |_: i32, _: i32, _: i32| 0;
+                let mut level = FeatureLevel::new(&mut chunks, chunk, 1, 63, &fallback);
+                let pos = BlockPos::new(8, 0, 8);
+                for (amount, source) in [("0", true), ("1", false)] {
+                    let water = plank_data::blocks::default_state("minecraft:water").unwrap();
+                    level.set_block(pos, with_property(water, "level", amount), TREE_FLAGS);
+                    assert!(is_water(&level, pos), "{version}: level {amount}");
+                    assert_eq!(is_water_source(&level, pos), source, "{version}: {amount}");
+                }
+            });
+        }
+    }
+
+    /// Two leaves at distance 1 in a row beside the trunk: the 26.3 bucket walk queues the
+    /// second at distance 1 (min of its own and the next layer) and marks it in the shape,
+    /// while the 26.4 pass needs its distance to be at least the next layer (2) and drops it.
+    #[test]
+    fn leaf_distance_pass_is_version_gated() {
+        plank_mojang::testing::install_templates().expect("official server jar");
+        for (version, expected) in [(GameVersion::V26_3, true), (GameVersion::V26_4, false)] {
+            game_data::with_version(version, || {
+                let dimension =
+                    plank_data::dimension::dimension_type("minecraft:overworld").unwrap();
+                let pos = ChunkPos::new(0, 0);
+                let mut chunks = FxHashMap::default();
+                chunks.insert(pos, ProtoChunk::new(Chunk::empty(pos, dimension, 0)));
+                let fallback = |_: i32, _: i32, _: i32| 0;
+                let mut level = FeatureLevel::new(&mut chunks, pos, 1, 63, &fallback);
+                let log = plank_data::blocks::default_state("minecraft:oak_log").unwrap();
+                let leaves = with_property(
+                    plank_data::blocks::default_state("minecraft:oak_leaves").unwrap(),
+                    "distance",
+                    "1",
+                );
+                level.set_block(BlockPos::new(0, 0, 0), log, TREE_FLAGS);
+                level.set_block(BlockPos::new(1, 0, 0), leaves, TREE_FLAGS);
+                level.set_block(BlockPos::new(2, 0, 0), leaves, TREE_FLAGS);
+                let mut sets = TreeSets {
+                    roots: JavaHashSet::new(),
+                    trunks: JavaHashSet::new(),
+                    foliage: JavaHashSet::new(),
+                    decorations: JavaHashSet::new(),
+                };
+                sets.trunks.insert(BlockPos::new(0, 0, 0));
+                let bounds = Bounds {
+                    min: BlockPos::new(-2, -2, -2),
+                    max: BlockPos::new(2, 2, 2),
+                };
+                let shape = update_leaves(&mut level, &bounds, &sets);
+                assert!(shape.is_full(3, 2, 2), "{version}: the first leaf");
+                assert_eq!(
+                    shape.is_full(4, 2, 2),
+                    expected,
+                    "{version}: the second leaf"
+                );
+            });
+        }
     }
 }

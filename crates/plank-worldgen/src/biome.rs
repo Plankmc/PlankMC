@@ -103,6 +103,11 @@ impl MultiNoiseBiomeSource {
         *self.parameters.find(target)
     }
 
+    /// Selects with a chosen 26.3/26.4 distance rule, without the previous-result cache.
+    pub fn find_with_distance_rule(&self, target: &TargetPoint, plus_one: bool) -> u32 {
+        *self.parameters.find_with_distance_rule(target, plus_one)
+    }
+
     /// Samples and selects one biome at quart coordinates.
     pub fn biome_at(
         &self,
@@ -1137,10 +1142,18 @@ impl OverworldBuilder {
     }
 
     fn add_underground(&self, entries: &mut Vec<Entry>) {
+        // 26.4 caps the humidity of the dripstone and sulfur caves at 0.7 and adds the ice
+        // caves under cold oceans; 26.3 keeps the full ranges and has no ice caves.
+        let v26_4 = plank_data::game_data::current().at_least(plank_data::GameVersion::V26_4);
+        let capped_humidity = if v26_4 {
+            Parameter::span(-1.0, 0.7)
+        } else {
+            self.full
+        };
         self.add_underground_entry(
             entries,
             self.full,
-            self.full,
+            capped_humidity,
             Parameter::span(0.8, 1.0),
             self.full,
             self.full,
@@ -1158,7 +1171,7 @@ impl OverworldBuilder {
         self.add_underground_entry(
             entries,
             self.full,
-            self.full,
+            capped_humidity,
             Parameter::spanning(self.coast, self.inland),
             Parameter::spanning(self.erosions[5], self.erosions[6]),
             Parameter::span(-1.1, -0.85),
@@ -1173,6 +1186,17 @@ impl OverworldBuilder {
             self.full,
             "minecraft:deep_dark",
         );
+        if v26_4 {
+            self.add_underground_entry(
+                entries,
+                Parameter::span(-1.0, -0.8),
+                Parameter::span(-1.0, 0.7),
+                Parameter::spanning(self.deep_ocean, self.ocean),
+                self.full,
+                Parameter::span(0.5, 1.1),
+                "minecraft:ice_caves",
+            );
+        }
     }
 
     fn pick_middle(

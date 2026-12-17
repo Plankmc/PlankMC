@@ -201,6 +201,76 @@ fn run_java(
         return Ok(raw);
     }
 
+    run_java_uncached(dir, version, &source, &probe_dir, output, &[])?;
+    fs::write(&stamp, &source_hash)?;
+    Ok(raw)
+}
+
+/// Runs one of Plank's probes against a cached server jar without the data probe or a cache
+/// stamp: the caller supplies the output folder.
+pub fn run_standalone(
+    version: &str,
+    source: &str,
+    output: &str,
+    properties: &[String],
+) -> Result<PathBuf> {
+    let dir = crate::extract::ensure_server_jar(version)?;
+    extract_libraries(&dir.join("server.jar"), &dir.join("libraries"))?;
+    let source = workspace_root().join(source);
+    let probe_dir = dir.join("standalone");
+    if probe_dir.exists() {
+        fs::remove_dir_all(&probe_dir)?;
+    }
+    fs::create_dir_all(&probe_dir)?;
+    run_java_uncached(&dir, version, &source, &probe_dir, output, properties)
+}
+
+/// Writes the bundler jar's `META-INF/libraries` entries under `dest` (the data generator
+/// normally unpacks them; a standalone probe needs them without a generator run).
+fn extract_libraries(bundler: &Path, dest: &Path) -> Result<()> {
+    if dest.is_dir() && fs::read_dir(dest)?.next().is_some() {
+        return Ok(());
+    }
+    let mut archive = zip::ZipArchive::new(fs::File::open(bundler)?)?;
+    for index in 0..archive.len() {
+        let mut entry = archive.by_index(index)?;
+        let Some(path) = entry.enclosed_name() else {
+            continue;
+        };
+        let Some(relative) = path
+            .strip_prefix("META-INF")
+            .ok()
+            .and_then(|path| path.strip_prefix("libraries").ok())
+        else {
+            continue;
+        };
+        if relative.as_os_str().is_empty() {
+            continue;
+        }
+        let target = dest.join(relative);
+        if entry.is_dir() {
+            fs::create_dir_all(&target)?;
+        } else {
+            if let Some(parent) = target.parent() {
+                fs::create_dir_all(parent)?;
+            }
+            let mut file = fs::File::create(&target)?;
+            std::io::copy(&mut entry, &mut file)?;
+        }
+    }
+    Ok(())
+}
+
+/// The body of a probe run: classpath, Docker and the output file.
+fn run_java_uncached(
+    dir: &Path,
+    version: &str,
+    source: &Path,
+    probe_dir: &Path,
+    output: &str,
+    properties: &[String],
+) -> Result<PathBuf> {
+    let raw = probe_dir.join(output);
     let inner = crate::extract::extract_inner_jar(dir, version)?;
     let libraries = dir.join("libraries");
     ensure!(
@@ -225,9 +295,9 @@ fn run_java(
     }
 
     if probe_dir.exists() {
-        fs::remove_dir_all(&probe_dir)?;
+        fs::remove_dir_all(probe_dir)?;
     }
-    fs::create_dir_all(&probe_dir)?;
+    fs::create_dir_all(probe_dir)?;
     let probe_src_dir = source.parent().context("probe source folder")?;
     let file_name = source
         .file_name()
@@ -245,6 +315,19 @@ fn run_java(
             .arg("--user")
             .arg(format!("{}:{}", uid.trim(), gid.trim()));
     }
+    let mut java_args: Vec<String> = properties
+        .iter()
+        .map(|property| format!("-D{property}"))
+        .collect();
+    java_args.extend(
+        [
+            "-Xmx3G",
+            "--add-opens",
+            "java.base/java.lang=ALL-UNNAMED",
+            "-cp",
+        ]
+        .map(str::to_owned),
+    );
     util::run(
         docker
             .arg("-v")
@@ -252,15 +335,15 @@ fn run_java(
             .arg("-v")
             .arg(util::docker_volume(probe_src_dir, "/probe", true))
             .arg("-v")
-            .arg(util::docker_volume(&probe_dir, "/out", false))
+            .arg(util::docker_volume(probe_dir, "/out", false))
             // The server logs to `logs/` under the working directory.
-            .args(["-w", "/out", JDK_IMAGE, "java", "-cp"])
+            .args(["-w", "/out", JDK_IMAGE, "java"])
+            .args(&java_args)
             .arg(classpath.join(":"))
             .arg(format!("/probe/{file_name}"))
             .arg(format!("/out/{output}")),
     )?;
     ensure!(raw.exists(), "{file_name} wrote no output");
-    fs::write(&stamp, &source_hash)?;
     Ok(raw)
 }
 

@@ -15,8 +15,10 @@ use plank_world::block_flags::{FLUID, NOT_AIR};
 use plank_world::{Chunk, ContainerKind, HeightmapKind};
 use serde_json::{Map, Value};
 
+use crate::carver::CarvingMask;
 use crate::density::{
     ChunkNoise, CompiledNoiseSettings, DensityCompiler, DensityContext, DensityPos, DensityVolume,
+    Fluid,
 };
 use crate::noise::{Noise, NoiseStack};
 use crate::random::{PositionalRandomFactory, Random, RandomSource};
@@ -606,6 +608,56 @@ fn highest_filled_y(chunk: &Chunk) -> i32 {
     (chunk.min_section_y() + index) * 16 + 15
 }
 
+/// The fluid blocks the noise fill marked for post-processing, taken out of the chunk: the
+/// 26.4 terrain pass marks them again in its own order.
+struct ScheduledFluids {
+    min_y: i32,
+    bits: Vec<u64>,
+}
+
+impl ScheduledFluids {
+    fn take(chunk: &mut Chunk) -> Self {
+        let mut bits = vec![0; chunk.height() * 4];
+        for (section, list) in chunk.take_post_processing().sections().iter().enumerate() {
+            for packed in list {
+                // Packed as x, y, z from the lowest four bits up.
+                let packed = usize::from(*packed);
+                let offset = section * 16 + (packed >> 4 & 15);
+                let column = (packed & 15) << 4 | packed >> 8 & 15;
+                if let Some(word) = bits.get_mut(offset * 4 + column / 64) {
+                    *word |= 1u64 << (column % 64);
+                }
+            }
+        }
+        Self {
+            min_y: chunk.min_y(),
+            bits,
+        }
+    }
+
+    fn contains(&self, x: usize, y: i32, z: usize) -> bool {
+        let column = x << 4 | z;
+        usize::try_from(y - self.min_y)
+            .ok()
+            .and_then(|offset| self.bits.get(offset * 4 + column / 64))
+            .is_some_and(|word| word >> (column % 64) & 1 != 0)
+    }
+}
+
+/// What the 26.4 terrain pass knows about a column before it walks it.
+struct TerrainColumn {
+    x: usize,
+    z: usize,
+    world_x: i32,
+    world_z: i32,
+    min_y: i32,
+    max_y: i32,
+    surface_depth: i32,
+    surface_secondary: f64,
+    gradient_x: i32,
+    gradient_z: i32,
+}
+
 /// Seed-bound 26.3 surface rule evaluator.
 #[derive(Debug, Clone)]
 pub struct SurfaceGenerator<'a> {
@@ -623,6 +675,11 @@ pub struct SurfaceGenerator<'a> {
     eroded_badlands: u32,
     frozen_ocean: u32,
     deep_frozen_ocean: u32,
+    air: u16,
+    bedrock: u16,
+    dirt: u16,
+    lava: u16,
+    default_fluid: u16,
     resolver: Option<BiomeResolver<'a>>,
 }
 
@@ -968,6 +1025,11 @@ impl<'a> SurfaceGenerator<'a> {
             eroded_badlands: required_registry_id(biomes, "minecraft:eroded_badlands")?,
             frozen_ocean: required_registry_id(biomes, "minecraft:frozen_ocean")?,
             deep_frozen_ocean: required_registry_id(biomes, "minecraft:deep_frozen_ocean")?,
+            air: required_block("minecraft:air")?,
+            bedrock: required_block("minecraft:bedrock")?,
+            dirt: required_block("minecraft:dirt")?,
+            lava: required_block("minecraft:lava")?,
+            default_fluid: required_block(settings.default_fluid())?,
             resolver: None,
         })
     }
@@ -1032,7 +1094,7 @@ impl<'a> SurfaceGenerator<'a> {
                 let surface_biome =
                     self.block_biome(chunk, &mut zoom, &mut biomes, starting_height);
                 if surface_biome == self.eroded_badlands {
-                    self.eroded_badlands_extension(
+                    self.eroded_badlands_extension::<false>(
                         chunk,
                         x,
                         z,
@@ -1123,7 +1185,9 @@ impl<'a> SurfaceGenerator<'a> {
                         self.evaluate_program(&context),
                         "tree and program disagree at {world_x} {y} {world_z}"
                     );
-                    if let Some(state) = self.evaluate_program_prepared(&context, &mut column) {
+                    if let Some(state) =
+                        self.evaluate_program_prepared::<false>(&context, &mut column)
+                    {
                         chunk.set_block_unmapped(x, y, z, state);
                         // Surface fluids (swamp water) settle once the chunk is complete.
                         if blocks::has_fluid(state) {
@@ -1134,7 +1198,7 @@ impl<'a> SurfaceGenerator<'a> {
                 if surface_biome == self.frozen_ocean || surface_biome == self.deep_frozen_ocean {
                     let min_surface_level =
                         samples.min_surface_level(world_x, world_z, surface_depth);
-                    self.frozen_ocean_extension(
+                    self.frozen_ocean_extension::<false>(
                         chunk,
                         x,
                         z,
@@ -1145,12 +1209,231 @@ impl<'a> SurfaceGenerator<'a> {
                         min_y,
                         max_y,
                         surface_biome,
+                        None,
                     );
                 }
             }
         }
         chunk.prime_heightmaps(&HeightmapKind::FINAL);
         chunk.fill_simple_light(true);
+    }
+
+    /// The 26.4 terrain pass: surface and carving in one walk per column, from the top down,
+    /// over a chunk that still holds the base noise (stone, fluids, air) and its fluid marks.
+    ///
+    /// What differs from 26.3's two passes ([`Self::apply_with`], then the carvers):
+    /// - a carved fluid block keeps its noise state and is marked once, not a second time by
+    ///   the carver, and the marks follow the columns (x, then z) instead of the passes;
+    /// - the block under a carved surface is evaluated again as a surface block when its
+    ///   material is dirt, whatever the carved block was, with the column's own fluid height
+    ///   and depth below;
+    /// - the gradients come from the noise heights, before any badlands pillar is added;
+    /// - a column that is solid down to its last block has no ceiling above the void there;
+    /// - the rule supplies every solid block: where it gives none, the block stays air;
+    /// - icebergs are added after carving and never fill a carved block.
+    ///
+    /// Kept out of line, with its column walk: inlined into the caller it costs 26.3 generation
+    /// up to 1 % CPU.
+    #[inline(never)]
+    pub(crate) fn build_terrain_26_4(
+        &self,
+        chunk: &mut Chunk,
+        noise: &ChunkNoise<'_>,
+        mask: Option<&CarvingMask>,
+    ) {
+        let min_y = chunk.min_y().max(self.settings.min_y());
+        let max_y = (chunk.min_y() + i32::try_from(chunk.height()).unwrap_or(0))
+            .min(self.settings.min_y() + self.settings.height());
+        let scheduled = ScheduledFluids::take(chunk);
+        let mut heights = [[0i32; 16]; 16];
+        for (x, row) in heights.iter_mut().enumerate() {
+            for (z, height) in row.iter_mut().enumerate() {
+                *height = column_height(chunk, x, z, min_y, max_y);
+            }
+        }
+        let top = heights.iter().flatten().copied().max().unwrap_or(min_y);
+        let full = *noise.volume();
+        let narrowed = DensityVolume::new(
+            [full.size_x(), (top - full.min_y()).max(1), full.size_z()],
+            [full.min_x(), full.min_y(), full.min_z()],
+        );
+        let samples = MaterialSamples::new(noise, &self.program, narrowed);
+        let mut conditions = ColumnConditions::new(self.program.conditions.len());
+        let mut zoom_cache = ZoomCache::new();
+        let mut column_flags = vec![0u8; chunk.height()];
+        for x in 0..16 {
+            for z in 0..16 {
+                conditions.reset();
+                let world_x = chunk.pos().x * 16 + i32::try_from(x).unwrap_or(0);
+                let world_z = chunk.pos().z * 16 + i32::try_from(z).unwrap_or(0);
+                let initial_height = heights[x][z];
+                let mut zoom =
+                    ColumnZoom::with_cache(self.biome_zoom_seed, world_x, world_z, &mut zoom_cache);
+                let mut biomes = ColumnBiomes::new(world_x, world_z);
+                let surface_biome = self.block_biome(chunk, &mut zoom, &mut biomes, initial_height);
+                if surface_biome == self.eroded_badlands {
+                    self.eroded_badlands_extension::<true>(
+                        chunk,
+                        x,
+                        z,
+                        world_x,
+                        world_z,
+                        initial_height,
+                        min_y,
+                        max_y,
+                    );
+                }
+                let surface_depth = self.surface_depth(world_x, world_z);
+                let column = TerrainColumn {
+                    x,
+                    z,
+                    world_x,
+                    world_z,
+                    min_y,
+                    max_y,
+                    surface_depth,
+                    surface_secondary: f64::from(self.noise("minecraft:surface_secondary").get(
+                        f64::from(world_x),
+                        0.0,
+                        f64::from(world_z),
+                    )),
+                    gradient_x: heights[x.min(14) + 1][z] - heights[x.saturating_sub(1)][z],
+                    gradient_z: heights[x][z.min(14) + 1] - heights[x][z.saturating_sub(1)],
+                };
+                self.fill_column_26_4(
+                    chunk,
+                    noise,
+                    mask,
+                    &scheduled,
+                    &column,
+                    &samples,
+                    &mut conditions,
+                    &mut zoom,
+                    &mut biomes,
+                    &mut column_flags,
+                );
+                if surface_biome == self.frozen_ocean || surface_biome == self.deep_frozen_ocean {
+                    self.frozen_ocean_extension::<true>(
+                        chunk,
+                        x,
+                        z,
+                        world_x,
+                        world_z,
+                        initial_height,
+                        samples.min_surface_level(world_x, world_z, surface_depth),
+                        min_y,
+                        max_y,
+                        surface_biome,
+                        mask,
+                    );
+                }
+            }
+        }
+        chunk.prime_heightmaps(&HeightmapKind::FINAL);
+        chunk.fill_simple_light(true);
+    }
+
+    /// One column of [`Self::build_terrain_26_4`]. Reads go through `flags`, which keeps the
+    /// noise state of a section from before the walk writes into it.
+    #[allow(clippy::too_many_arguments)]
+    #[inline(never)]
+    fn fill_column_26_4(
+        &self,
+        chunk: &mut Chunk,
+        noise: &ChunkNoise<'_>,
+        mask: Option<&CarvingMask>,
+        scheduled: &ScheduledFluids,
+        column: &TerrainColumn,
+        samples: &MaterialSamples<'_, '_>,
+        conditions: &mut ColumnConditions,
+        zoom: &mut ColumnZoom<'_>,
+        biomes: &mut ColumnBiomes,
+        flags: &mut [u8],
+    ) {
+        let &TerrainColumn { x, z, min_y, .. } = column;
+        let top = column_height(chunk, x, z, min_y, column.max_y) - 1;
+        let mut lowest_loaded = (usize::try_from((top - chunk.min_y()) / 16).unwrap_or(0) + 1)
+            .min(chunk.sections().len());
+        let mut depth_above = 0;
+        let mut fluid_height = i32::MIN;
+        let mut next_ceiling = i32::MAX;
+        let mut carved_top = false;
+        for y in (min_y..=top).rev() {
+            let carved = mask.is_some_and(|mask| mask.is_carved(x, y, z));
+            let old = column_flags_at(chunk, x, z, y, flags, &mut lowest_loaded);
+            if old & NOT_AIR == 0 {
+                depth_above = 0;
+                fluid_height = i32::MIN;
+                carved_top &= carved;
+                continue;
+            }
+            if old & FLUID != 0 {
+                if fluid_height == i32::MIN {
+                    fluid_height = y + 1;
+                }
+                if scheduled.contains(x, y, z) {
+                    chunk.mark_post_processing(x, y, z);
+                }
+                carved_top &= carved;
+                continue;
+            }
+            if y <= next_ceiling {
+                next_ceiling = i32::MIN / 2;
+                for below in (min_y..y).rev() {
+                    let next = column_flags_at(chunk, x, z, below, flags, &mut lowest_loaded);
+                    if next & NOT_AIR == 0 || next & FLUID != 0 {
+                        next_ceiling = below + 1;
+                        break;
+                    }
+                }
+            }
+            depth_above += 1;
+            let mut context = MaterialContext {
+                x: column.world_x,
+                y,
+                z: column.world_z,
+                min_y,
+                height: column.max_y - min_y,
+                surface_depth: column.surface_depth,
+                surface_secondary: column.surface_secondary,
+                samples,
+                stone_depth_above: depth_above,
+                stone_depth_below: y - next_ceiling + 1,
+                water_height: fluid_height,
+                gradient_x: column.gradient_x,
+                gradient_z: column.gradient_z,
+                biome: self.block_biome(chunk, zoom, biomes, y),
+            };
+            let mut state = self.evaluate_program_prepared::<true>(&context, conditions);
+            if carved && state != Some(self.bedrock) {
+                let pos = DensityPos::new(column.world_x, y, column.world_z);
+                let (substance, schedule) = noise.compute_substance(pos, 0.0);
+                if let Some(fluid) = substance {
+                    carved_top |= depth_above == 1;
+                    let state = match fluid {
+                        Fluid::Air => self.air,
+                        Fluid::Lava => self.lava,
+                        Fluid::Default => self.default_fluid,
+                    };
+                    chunk.set_block_unmapped(x, y, z, state);
+                    if schedule && fluid != Fluid::Air {
+                        chunk.mark_post_processing(x, y, z);
+                    }
+                    continue;
+                }
+            }
+            if carved_top {
+                if state == Some(self.dirt) {
+                    context.stone_depth_above = 1;
+                    state = self.evaluate_program_prepared::<true>(&context, conditions);
+                }
+                carved_top = false;
+            }
+            chunk.set_block_unmapped(x, y, z, state.unwrap_or(self.air));
+            if state.is_some_and(blocks::has_fluid) {
+                chunk.mark_post_processing(x, y, z);
+            }
+        }
     }
 
     /// Re-evaluates the material exposed below a carved grass or mycelium block, as a rule
@@ -1210,7 +1493,7 @@ impl<'a> SurfaceGenerator<'a> {
         clippy::cast_possible_truncation,
         reason = "the bounded extension heights intentionally use Java numeric narrowing"
     )]
-    fn eroded_badlands_extension(
+    fn eroded_badlands_extension<const V26_4: bool>(
         &self,
         chunk: &mut Chunk,
         x: usize,
@@ -1275,7 +1558,7 @@ impl<'a> SurfaceGenerator<'a> {
         clippy::cast_possible_truncation,
         reason = "the bounded iceberg heights intentionally use Java numeric narrowing"
     )]
-    fn frozen_ocean_extension(
+    fn frozen_ocean_extension<const V26_4: bool>(
         &self,
         chunk: &mut Chunk,
         x: usize,
@@ -1287,6 +1570,7 @@ impl<'a> SurfaceGenerator<'a> {
         min_y: i32,
         max_y: i32,
         surface_biome: u32,
+        mask: Option<&CarvingMask>,
     ) {
         let iceberg = (f64::from(self.noise("minecraft:iceberg_surface").get(
             f64::from(world_x),
@@ -1343,11 +1627,16 @@ impl<'a> SurfaceGenerator<'a> {
                 && y < self.settings.sea_level()
                 && random.next_double() > 0.15;
             if replace_air || replace_water {
-                if snow_depth <= max_snow_depth && y > min_snow_height {
-                    chunk.set_block_unmapped(x, y, z, snow);
+                let state = if snow_depth <= max_snow_depth && y > min_snow_height {
                     snow_depth += 1;
+                    snow
                 } else {
-                    chunk.set_block_unmapped(x, y, z, packed_ice);
+                    packed_ice
+                };
+                // 26.4 builds icebergs after carving: a carved block stays as it is, but it
+                // counts for the snow depth.
+                if !mask.is_some_and(|mask| mask.is_carved(x, y, z)) {
+                    chunk.set_block_unmapped(x, y, z, state);
                 }
             }
         }
@@ -1390,13 +1679,18 @@ impl<'a> SurfaceGenerator<'a> {
     }
 
     /// Runs the flattened rule program, memoizing the column-invariant condition values.
-    fn evaluate_program_prepared(
+    ///
+    /// `V26_4` changes nothing in the result. It gives each version's pass its own copy of the
+    /// helpers only that pass used to call, so that the optimizer treats the 26.3 pass as it did
+    /// before the 26.4 one existed. A shared copy costs 26.3 generation about 2 % CPU; forcing
+    /// the helpers inline costs far more.
+    fn evaluate_program_prepared<const V26_4: bool>(
         &self,
         context: &MaterialContext<'_>,
         column: &mut ColumnConditions,
     ) -> Option<u16> {
         self.run_program(context, |index| {
-            self.evaluate_condition_prepared(index, context, column)
+            self.evaluate_condition_prepared::<V26_4>(index, context, column)
         })
     }
 
@@ -1562,7 +1856,7 @@ impl<'a> SurfaceGenerator<'a> {
         clippy::manual_midpoint,
         reason = "surface conditions retain Java numeric narrowing and operation order"
     )]
-    fn evaluate_condition_prepared(
+    fn evaluate_condition_prepared<const V26_4: bool>(
         &self,
         index: usize,
         context: &MaterialContext<'_>,

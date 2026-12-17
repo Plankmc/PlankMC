@@ -340,7 +340,7 @@ pub fn scan_statuses(dir: &Path) -> Result<BTreeMap<ChunkCoord, String>> {
         if let Some(status) = chunk
             .ok()
             .as_ref()
-            .and_then(|c| c.get("Status"))
+            .and_then(|c| c.get("Status").or_else(|| c.get("status")))
             .and_then(plank_nbt::Tag::as_str)
         {
             statuses.insert(pos, full_identifier(status));
