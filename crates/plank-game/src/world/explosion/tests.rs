@@ -964,6 +964,36 @@ fn durable_mob(world: &mut MemoryWorld, name: &str, feet: Vec3) -> i32 {
     id
 }
 
+/// Puts a saddle on the mob `id`.
+fn saddle(world: &mut MemoryWorld, id: i32) {
+    use plank_items::components::equippable::EquipmentSlot;
+    if let Some(crate::entity::Entity {
+        kind: EntityKind::Mob(mob),
+        ..
+    }) = world.context().entities.get_mut(id)
+    {
+        mob.mob.equipment.set(
+            EquipmentSlot::Saddle,
+            ItemStack::of(ItemId::from_name("minecraft:saddle").unwrap(), 1),
+        );
+    }
+}
+
+/// Seats the player `player` on the stored `vehicle` (both sides of the link).
+fn seat(world: &mut MemoryWorld, player: i32, vehicle: i32) {
+    let mut facts = PlayerFacts::standing(player, Vec3::new(C.x + 3.0, C.y, C.z));
+    facts.vehicle = Some(vehicle);
+    world.add_player(facts);
+    world
+        .context()
+        .entities
+        .get_mut(vehicle)
+        .unwrap()
+        .base
+        .passenger_ids
+        .push(player);
+}
+
 /// 26.3 pushes a player on foot and records its knockback in `explode`; 26.4 keeps the push
 /// (a player can simulate its movement on the server) and sends it as `add_entity_motion`
 /// instead of the explode field.
@@ -998,17 +1028,8 @@ fn player_on_horse_gets_the_motion_but_the_horse_is_not_pushed_in_26_4() {
         let mut world = seeded(5);
         let feet = Vec3::new(C.x + 3.0, C.y, C.z);
         let horse = durable_mob(&mut world, "minecraft:horse", feet);
-        let mut facts = PlayerFacts::standing(900, feet);
-        facts.vehicle = Some(horse);
-        world.add_player(facts);
-        world
-            .context()
-            .entities
-            .get_mut(horse)
-            .unwrap()
-            .base
-            .passenger_ids
-            .push(900);
+        saddle(&mut world, horse);
+        seat(&mut world, 900, horse);
         let outcome = explode(&mut world, params(C, 4.0, BlockInteraction::Keep));
         let events = world.context().events.entities.take();
         let (push, hurt) = player_events(&events, 900);
@@ -1023,6 +1044,24 @@ fn player_on_horse_gets_the_motion_but_the_horse_is_not_pushed_in_26_4() {
             assert_ne!(push.unwrap(), Vec3::ZERO);
             assert_ne!(stored_motion(&world, horse), Vec3::ZERO);
             assert_eq!(outcome.knockback.len(), 1);
+        }
+    });
+}
+
+/// A player on an UNSADDLED horse: the horse's override does not answer the player, so 26.4
+/// pushes the horse on the server like any mob and records no impulse for the rider; 26.3
+/// pushes it too.
+#[test]
+fn unsaddled_horse_is_pushed_on_the_server_in_26_4() {
+    both_versions(|version| {
+        let mut world = seeded(5);
+        let feet = Vec3::new(C.x + 3.0, C.y, C.z);
+        let horse = durable_mob(&mut world, "minecraft:horse", feet);
+        seat(&mut world, 900, horse);
+        let outcome = explode(&mut world, params(C, 4.0, BlockInteraction::Keep));
+        assert_ne!(stored_motion(&world, horse), Vec3::ZERO);
+        if is_26_4(version) {
+            assert!(outcome.motions.is_empty(), "{:?}", outcome.motions);
         }
     });
 }
