@@ -121,9 +121,9 @@ pub fn guard_before_start(
             plank_anvil::upgrade::MARKER
         ));
     }
-    let supported = config.plank.world.game_version.data_version();
-    let Some(reason) = world_copy::inspect_version(&config.world.dir, supported)
-        .with_context(|| format!("checking {} for an upgrade", config.world.dir.display()))?
+    let Some(reason) =
+        world_copy::inspect_version(&config.world.dir, config.plank.world.game_version)
+            .with_context(|| format!("checking {} for an upgrade", config.world.dir.display()))?
     else {
         return Ok(());
     };
@@ -182,8 +182,8 @@ fn guard_game_version(
 ) -> Result<()> {
     use plank_data::GameVersion;
 
-    let stored = GameVersion::from_data_version(version.stored);
-    let supported = GameVersion::from_data_version(version.supported);
+    let stored = plank_anvil::upgrade::source_version(version.stored);
+    let supported = plank_anvil::upgrade::source_version(version.supported);
     match (stored, supported) {
         (Some(from), Some(to)) if from == GameVersion::V26_3 && to == GameVersion::V26_4 => {}
         (Some(from), Some(to)) if from > to => {

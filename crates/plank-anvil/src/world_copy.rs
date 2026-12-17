@@ -81,10 +81,17 @@ pub fn is_builtin_pack(pack: &str) -> bool {
 /// data packs), else any data-pack reason is returned as [`inspect`] finds it.
 pub fn inspect_version(
     world_dir: &Path,
-    supported: i32,
+    version: plank_data::GameVersion,
 ) -> Result<Option<Incompatibility>, WorldCopyError> {
+    let supported = version.data_version();
     if let Some(stored) = stored_data_version(world_dir)?
         && stored != supported
+        // The running version's gate already knows the stored versions it reads: a 26.3
+        // snapshot (5016-5022) opens in 26.3 mode in place.
+        && !matches!(
+            crate::gate::gate_for(version, crate::gate::DataKind::LevelDat, Some(stored)),
+            crate::gate::Gate::Accept
+        )
     {
         return Ok(Some(Incompatibility::GameVersion(GameVersion {
             stored,

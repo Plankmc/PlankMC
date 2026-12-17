@@ -352,6 +352,8 @@ fn upgraded_poi_26_4(pos: ChunkPos) -> Compound {
     let mut root = upgraded_poi(pos);
     root.insert("DataVersion", 5136i32);
     root
+}
+
 const STAND: u128 = 0x0000_0001_0000_0002_0000_0003_0000_0004;
 
 /// The entity record of that chunk: one armor stand.
