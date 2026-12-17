@@ -1907,7 +1907,7 @@ fn compare_one_record(
                         let plank_nbt::Tag::Compound(entity) = normalized else {
                             unreachable!()
                         };
-                        entity
+                        without_keys(entity, allowed.entity)
                     })
                     .collect()
             };
@@ -2141,7 +2141,7 @@ fn compare_block_entities(
                 let plank_nbt::Tag::Compound(entity) = normalized else {
                     unreachable!()
                 };
-                entity
+                without_keys(entity, allowed.block_entity)
             })
             .collect()
     };
