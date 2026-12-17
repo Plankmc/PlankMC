@@ -235,3 +235,42 @@ fn an_interrupted_upgrade_is_refused() {
     assert_eq!(snapshot(&dir.path().join("world")), before);
     assert!(!dir.path().join("world_v2").exists());
 }
+
+/// The output of a run, both streams.
+fn text_of(output: &Output) -> String {
+    format!(
+        "{}{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    )
+}
+
+/// Gates audit WF3: the 26.3 snapshots and release candidates (`DataVersion` 5016 to 5022)
+/// store what the release stores. 26.3 mode opens such a world in place.
+#[test]
+fn gates_a_26_3_snapshot_world_opens_in_26_3_mode() {
+    let dir = server_dir();
+    create_world(dir.path());
+    set_data_version(&dir.path().join("world"), 5020);
+
+    let args = ["--game-version", "26.3", "--world-copy=no", "--port", "0"];
+    let output = run(dir.path(), &args, true);
+    assert!(output.status.success(), "{}", text_of(&output));
+    assert!(!dir.path().join("world_v2").exists());
+}
+
+/// Gates audit WF3: 26.4 mode upgrades such a world on a copy, as `source_version` says.
+#[test]
+fn gates_a_26_3_snapshot_world_upgrades_on_a_copy_in_26_4_mode() {
+    let dir = server_dir();
+    create_world(dir.path());
+    set_data_version(&dir.path().join("world"), 5020);
+
+    let args = ["--game-version", "26.4", "--world-copy=yes", "--port", "0"];
+    let output = run(dir.path(), &args, true);
+    assert!(output.status.success(), "{}", text_of(&output));
+    assert_eq!(
+        stored_data_version(&dir.path().join("world_v2")),
+        Some(5136)
+    );
+}
