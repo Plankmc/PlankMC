@@ -2503,6 +2503,13 @@ fn compare_documents(
                         }
                     }
                 }
+                if relative.ends_with("chunk_tickets.dat") {
+                    // The tickets are a set: both saves hold the same ones in another order.
+                    if let Some(Tag::List(tickets)) = root.compound_entry("data").get_mut("tickets")
+                    {
+                        tickets.sort_by_key(canonical_value);
+                    }
+                }
             }
             out.insert(relative, root);
         }
@@ -2694,7 +2701,7 @@ fn plank_26_4_opens_a_reference_26_4_world() {
                 "Changed the block",
             ),
             (
-                "summon minecraft:villager 1 -60 1 {NoAI:1b,NoGravity:1b,Silent:1b}",
+                "summon minecraft:villager 1 -60 1 {NoAI:1b,NoGravity:1b,Silent:1b,VillagerData:{profession:\"minecraft:none\",level:1,type:\"minecraft:plains\"}}",
                 "Summoned new Villager",
             ),
             (
