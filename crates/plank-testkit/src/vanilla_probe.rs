@@ -171,7 +171,17 @@ fn extract_inner_jar(dir: &Path, jar: &str, version: GameVersion) -> Result<Path
             &dir.join(jar),
             &format!("META-INF/versions/{}/{name}", version.name()),
         )?;
-        fs::write(&inner, bytes)?;
+        // Several test processes share this cache: write aside, then rename; a rename that
+        // loses the race leaves the winner's copy.
+        let temp = inner_dir.join(format!(".{name}.{}.tmp", std::process::id()));
+        fs::write(&temp, bytes)?;
+        match fs::rename(&temp, &inner) {
+            Ok(()) => {}
+            Err(_) if inner.exists() => {
+                let _ = fs::remove_file(&temp);
+            }
+            Err(error) => return Err(error.into()),
+        }
     }
     Ok(inner)
 }
@@ -183,10 +193,13 @@ fn extract_libraries(dir: &Path, jar: &str) -> Result<PathBuf> {
     if marker.exists() {
         return Ok(libraries);
     }
-    if libraries.exists() {
-        fs::remove_dir_all(&libraries)?;
+    // Several test processes share this cache: extract aside and rename; never remove a
+    // folder another process is reading.
+    let temp = dir.join(format!(".libraries-{}", std::process::id()));
+    if temp.exists() {
+        fs::remove_dir_all(&temp)?;
     }
-    fs::create_dir_all(&libraries)?;
+    fs::create_dir_all(&temp)?;
     let mut archive = zip::ZipArchive::new(fs::File::open(dir.join(jar))?)?;
     let names: Vec<String> = archive
         .file_names()
@@ -205,7 +218,7 @@ fn extract_libraries(dir: &Path, jar: &str) -> Result<PathBuf> {
             continue;
         }
         let mut entry = archive.by_name(&name)?;
-        let target = libraries.join(rest);
+        let target = temp.join(rest);
         if let Some(parent) = target.parent() {
             fs::create_dir_all(parent)?;
         }
@@ -215,7 +228,14 @@ fn extract_libraries(dir: &Path, jar: &str) -> Result<PathBuf> {
         count += 1;
     }
     ensure!(count > 0, "{jar} bundles no libraries");
-    fs::write(&marker, format!("{count} libraries\n"))?;
+    fs::write(temp.join(".complete"), format!("{count} libraries\n"))?;
+    match fs::rename(&temp, &libraries) {
+        Ok(()) => {}
+        Err(_) if marker.exists() => {
+            let _ = fs::remove_dir_all(&temp);
+        }
+        Err(error) => return Err(error.into()),
+    }
     Ok(libraries)
 }
 

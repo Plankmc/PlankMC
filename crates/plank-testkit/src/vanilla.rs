@@ -94,7 +94,7 @@ pub fn runtime(version: GameVersion) -> (PathBuf, String) {
         .expect("the vanilla server body");
     let actual = sha1_hex(&bytes);
     assert_eq!(actual, expected, "the vanilla server jar's SHA-1");
-    let temp = dir.join(format!("{jar_name}.tmp"));
+    let temp = dir.join(format!("{jar_name}.{}.tmp", std::process::id()));
     std::fs::write(&temp, &bytes).unwrap();
     std::fs::rename(&temp, &jar).unwrap();
     std::fs::write(&sha_file, &expected).unwrap();
