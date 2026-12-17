@@ -1278,4 +1278,59 @@ mod tests {
             );
         });
     }
+    /// The placed block entity is loaded through its own type and saved in that state:
+    /// defaults appear and owned keys survive (the old raw copy left the template form).
+    #[test]
+    fn placed_block_entities_are_loaded_and_saved_by_their_type() {
+        plank_mojang::testing::install_templates().expect("official server jar");
+        let template = decode(
+            r#"{"size":[3,1,1],"palettes":[[{"id":"minecraft:beehive"},{"id":"minecraft:crafter"},{"id":"minecraft:command_block"}]],"grid":"!#$",
+                "block_entities":[
+                    [0,0,0,{"id":"minecraft:beehive"}],
+                    [1,0,0,{"id":"minecraft:crafter","crafting_ticks_remaining":5,"disabled_slots":{"@I":[2]},"triggered":1}],
+                    [2,0,0,{"id":"minecraft:command_block","Command":"say hi","SuccessCount":2}]]}"#,
+        );
+        let mut map = chunks();
+        let fallback = |_: i32, _: i32, _: i32| 0;
+        let mut level = FeatureLevel::new(&mut map, ChunkPos::new(0, 0), 1, 63, &fallback);
+        let position = BlockPos::new(4, 70, 4);
+        let settings = PlaceSettings {
+            known_shape: true,
+            ..PlaceSettings::default()
+        };
+        let mut random = Random::legacy(0);
+        let placement = place_in_world(
+            &mut level,
+            &template,
+            position,
+            position,
+            &settings,
+            &mut random,
+            2,
+        );
+        assert!(placement.placed);
+
+        let beehive = level.block_entity_mut(position).unwrap();
+        assert_eq!(beehive.nbt.string("id"), Some("minecraft:beehive"));
+        assert_eq!(beehive.nbt.list("bees").map(<[Tag]>::len), Some(0));
+        assert!(!beehive.nbt.contains_key("flower_pos"));
+        assert_eq!(beehive.nbt.int("x"), Some(4));
+
+        let crafter = level.block_entity_mut(BlockPos::new(5, 70, 4)).unwrap();
+        assert_eq!(crafter.nbt.string("id"), Some("minecraft:crafter"));
+        assert_eq!(crafter.nbt.int("crafting_ticks_remaining"), Some(5));
+        assert_eq!(crafter.nbt.int_array("disabled_slots"), Some(&[2][..]));
+        assert_eq!(crafter.nbt.int("triggered"), Some(1));
+        assert!(crafter.nbt.contains_key("Items"));
+
+        let command = level.block_entity_mut(BlockPos::new(6, 70, 4)).unwrap();
+        assert_eq!(command.nbt.string("id"), Some("minecraft:command_block"));
+        assert_eq!(command.nbt.string("Command"), Some("say hi"));
+        assert_eq!(command.nbt.int("SuccessCount"), Some(2));
+        assert_eq!(command.nbt.boolean("TrackOutput"), Some(true));
+        assert_eq!(command.nbt.boolean("powered"), Some(false));
+        assert_eq!(command.nbt.boolean("conditionMet"), Some(false));
+        assert_eq!(command.nbt.boolean("auto"), Some(false));
+        assert!(!command.nbt.contains_key("LastExecution"));
+    }
 }
