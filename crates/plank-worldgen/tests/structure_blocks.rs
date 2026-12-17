@@ -6,7 +6,7 @@
 //! per decorated chunk, the centre's block hash and six heightmaps, its post-processing
 //! marks and tick counts, and the hash of its `structures` compound. The cases cover a desert
 //! pyramid, a jungle temple, a stronghold, an ocean monument and a mineshaft on 26.3, and on
-//! 26.4 a mansion, a swamp hut, a monument, a fortress and an end city, compared
+//! 26.4 a mansion, a swamp hut, a monument, a fortress, an igloo and an end city, compared
 //! through the official `X` (whole-chunk summary), `K` (structures) and `P` (post-processing
 //! and ticks) lines.
 
@@ -436,10 +436,8 @@ struct Expected26_4 {
     marks: (usize, i64),
     /// `X`/`P`: fluid ticks, block ticks and the hash of both lists in order.
     ticks: (usize, usize, i64),
-    /// `X`: block entities (count, hash). The hash is `None` while the saved block entity
-    /// text still differs from the official server: the count is compared then (see the
-    /// open rows in `docs/research/26.4-worldgen.md`).
-    block_entities: (usize, Option<i64>),
+    /// `X`: block entities (count, hash).
+    block_entities: (usize, i64),
     /// `K`: starts and reference lists of the centre chunk, and their compound hash.
     starts: usize,
     references: usize,
@@ -487,14 +485,12 @@ fn check_26_4(expected: &Expected26_4) {
             "{label}: block entity count (X): {:?}",
             block_entity_lines(&proto.chunk)
         );
-        if let Some(hash) = expected.block_entities.1 {
-            assert_eq!(
-                summary.block_entities.1,
-                hash,
-                "{label}: block entity hash (X): {:?}",
-                block_entity_lines(&proto.chunk)
-            );
-        }
+        assert_eq!(
+            summary.block_entities.1,
+            expected.block_entities.1,
+            "{label}: block entity hash (X): {:?}",
+            block_entity_lines(&proto.chunk)
+        );
 
         // The oracle sorts each reference list by packed position.
         let mut structures = generator.structures_tag(center);
@@ -514,18 +510,60 @@ fn check_26_4(expected: &Expected26_4) {
             starts.iter().map(|(key, _)| key).collect::<Vec<_>>()
         );
         assert_eq!(starts.len(), expected.starts, "{label}: starts (K)");
+        let references = structures.compound("References");
         assert_eq!(
-            structures
-                .compound("References")
-                .map_or(0, plank_nbt::Compound::len),
+            references.map_or(0, plank_nbt::Compound::len),
             expected.references,
-            "{label}: references (K)"
+            "{label}: references (K): {:?}",
+            references.map(|references| references
+                .iter()
+                .map(|(id, tag)| (
+                    id,
+                    match tag {
+                        Tag::LongArray(chunks) => chunks
+                            .iter()
+                            .map(|&packed| {
+                                let chunk = plank_worldgen::structure::nbt::unpack_chunk(packed);
+                                (chunk.x, chunk.z)
+                            })
+                            .collect::<Vec<_>>(),
+                        _ => Vec::new(),
+                    }
+                ))
+                .collect::<Vec<_>>())
         );
         assert_eq!(
             canonical_hash(&Tag::Compound(structures)).cast_signed(),
             expected.structures,
             "{label}: structures compound (K)"
         );
+    });
+}
+
+#[test]
+fn igloo_26_4_matches_the_official_server() {
+    plank_mojang::testing::install_templates().expect("official server jar");
+    check_26_4(&Expected26_4 {
+        seed: 1_234_567,
+        chunk: (-52, 41),
+        dimension: "minecraft:overworld",
+        structure: "minecraft:igloo",
+        blocks: -3_266_119_374_845_260_672,
+        biomes: -7_461_985_111_888_414_037,
+        heights: [
+            4_972_685_432_180_451_866,
+            2_515_808_843_571_503_064,
+            4_972_685_432_180_451_866,
+            -654_366_980_499_511_850,
+            -654_366_980_499_511_850,
+            -654_366_980_499_511_850,
+        ],
+        marks: (2, 68_805_766_337_582_387),
+        ticks: (0, 0, -3_750_763_034_362_895_579),
+        block_entities: (4, 7_813_925_810_601_280_347),
+        starts: 1,
+        references: 2,
+        structures: 4_248_138_651_929_724_838,
     });
 }
 
@@ -549,7 +587,7 @@ fn mansion_26_4_matches_the_official_server() {
         ],
         marks: (526, -2_298_434_807_164_067_561),
         ticks: (8, 5, -5_454_106_318_461_252_354),
-        block_entities: (1, None),
+        block_entities: (1, 7_523_113_030_320_197_979),
         starts: 1,
         references: 2,
         structures: -3_677_457_001_776_184_620,
@@ -576,7 +614,7 @@ fn swamp_hut_26_4_matches_the_official_server() {
         ],
         marks: (118, -2_407_135_111_392_612_151),
         ticks: (3, 116, 637_807_059_421_279_980),
-        block_entities: (0, Some(-3_750_763_034_362_895_579)),
+        block_entities: (0, -3_750_763_034_362_895_579),
         starts: 1,
         references: 1,
         structures: 4_337_814_290_942_926_140,
@@ -603,7 +641,7 @@ fn monument_26_4_matches_the_official_server() {
         ],
         marks: (274, 7_789_943_025_685_287_315),
         ticks: (38, 0, 1_049_430_845_189_697_726),
-        block_entities: (0, Some(-3_750_763_034_362_895_579)),
+        block_entities: (0, -3_750_763_034_362_895_579),
         starts: 1,
         references: 1,
         structures: 6_740_804_826_786_449_704,
@@ -623,7 +661,7 @@ fn fortress_26_4_matches_the_official_server() {
         heights: [-8_171_342_390_212_446_427; 6],
         marks: (46, -5_873_442_858_614_133_827),
         ticks: (2, 0, -6_608_732_927_243_832_756),
-        block_entities: (0, Some(-3_750_763_034_362_895_579)),
+        block_entities: (0, -3_750_763_034_362_895_579),
         starts: 1,
         references: 1,
         structures: -265_778_568_952_376_314,
@@ -650,7 +688,7 @@ fn end_city_26_4_matches_the_official_server() {
         ],
         marks: (0, -3_750_763_034_362_895_579),
         ticks: (0, 0, -3_750_763_034_362_895_579),
-        block_entities: (6, Some(-6_964_423_981_087_366_767)),
+        block_entities: (6, -6_964_423_981_087_366_767),
         starts: 1,
         references: 1,
         structures: 8_086_611_942_223_901_149,
