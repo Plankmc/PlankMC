@@ -902,8 +902,9 @@ pub struct FallContext {
 }
 
 /// The fall step (`Entity.checkFallDamage`): the downward move subtracted from `fall`, the
-/// fluid multiplier, then the landing (the block's `fall_on`, the `hit_ground` game event,
-/// `causeFallDamage`, the reset). Returns the landing when the entity landed with a fall.
+/// fluid multiplier, then the landing (the block's `fall_on` with the `causeFallDamage` pass
+/// to the passengers, the `hit_ground` game event, the reset). Returns the landing when the
+/// entity landed with a fall; the entity's own `causeFallDamage` damage is the caller's.
 ///
 /// 26.3 (called from [`move_with`]) subtracts the move as a float and skips it in water;
 /// 26.4 (called from the block effects pass, [`super::inside`]) subtracts it as a double and
@@ -969,6 +970,13 @@ pub fn fall_step(
                     entity,
                     *fall,
                 );
+                // `Block.fallOn` → `causeFallDamage`: the fall passed to the passengers
+                // (`Entity.propagateFallToPassengers`), before the ground event. Every class
+                // whose caller drops the landing has `Entity`'s `causeFallDamage`, so this is
+                // all it asks for.
+                if let EntityRef::Stored(id) = entity {
+                    crate::entity::mob::tick::propagate_fall(world, id, &damage);
+                }
                 // `Entity.checkFallDamage` after the block's `fallOn`: `hit_ground` at the
                 // entity's position, with the supporting block's state (or the on-state).
                 let hit_state = context

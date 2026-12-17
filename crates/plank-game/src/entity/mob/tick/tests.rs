@@ -407,6 +407,74 @@ fn mv_b2_landing_tramples_farmland_in_both_versions() {
     }
 }
 
+/// A landing passes the fall to the passengers (`Entity.propagateFallToPassengers`) inside
+/// `fall_step`, so a caller that drops the landing still propagates: a cow riding a zombie
+/// takes its own fall damage in both versions, an immune chicken does not.
+#[test]
+fn mv_b2_a_landing_passes_the_fall_to_its_passengers() {
+    use crate::entity::physics::movement::{
+        FallContext, FallKind, MovementEmissionFacts, fall_step,
+    };
+
+    for version in [
+        plank_data::GameVersion::V26_3,
+        plank_data::GameVersion::V26_4,
+    ] {
+        plank_data::game_data::with_version(version, || {
+            let mut world = floor_world();
+            let vehicle = add(&mut world, "zombie", Vec3::new(0.5, 64.0, 0.5), |_| {});
+            let cow = add(&mut world, "cow", Vec3::new(0.5, 64.0, 0.5), |_| {});
+            let chicken = add(&mut world, "chicken", Vec3::new(0.5, 64.0, 0.5), |_| {});
+            for rider in [cow, chicken] {
+                world
+                    .context()
+                    .entities
+                    .get_mut(vehicle)
+                    .unwrap()
+                    .base
+                    .passenger_ids
+                    .push(rider);
+                world
+                    .context()
+                    .entities
+                    .get_mut(rider)
+                    .unwrap()
+                    .base
+                    .vehicle = Some(vehicle);
+            }
+            let cow_before = mob(&world, cow).living.health;
+            let chicken_before = mob(&world, chicken).living.health;
+            let context = FallContext {
+                pos: Vec3::new(0.5, 64.0, 0.5),
+                on_ground: true,
+                effect_pos: BlockPos::new(0, 63, 0),
+                effect_state: stone(),
+                support: None,
+                emission: MovementEmissionFacts::default(),
+                kind: FallKind::Entity,
+                is_passenger: false,
+            };
+            let mut fall = 5.0;
+            let landing = fall_step(
+                &mut world,
+                EntityRef::Stored(vehicle),
+                &mut fall,
+                -5.0,
+                &context,
+                false,
+                1.0,
+            );
+            assert!(landing.is_some(), "{version:?}");
+            assert!(mob(&world, cow).living.health < cow_before, "{version:?}");
+            assert_eq!(
+                mob(&world, chicken).living.health,
+                chicken_before,
+                "{version:?}"
+            );
+        });
+    }
+}
+
 /// A dying mob (health 0, not removed) is still affected by blocks: `isAffectedByBlocks` is
 /// about the removal, not the health, so its landing still tramples farmland.
 #[test]

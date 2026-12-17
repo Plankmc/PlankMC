@@ -1067,7 +1067,6 @@ fn apply_landing(world: &mut dyn BlockWorld, id: i32, landing: Option<Landing>) 
         return;
     };
     fall_damage(world, id, &landing.damage);
-    propagate_fall(world, id, &landing.damage);
     super::kinds::on_fall(
         &mut MobCtx {
             world,
@@ -1115,31 +1114,35 @@ fn fall_damage(
     damage
 }
 
-/// `LivingEntity.causeFallDamage` of the landing `fall` on the stored entity `id` and its
-/// passengers (`Entity.propagateFallToPassengers`): a stored mob passenger by its own
-/// attributes, a player passenger through the outbox (the application computes its damage
-/// from the fall and runs its pipeline).
-pub fn cause_fall(
+/// `LivingEntity.causeFallDamage`'s own part for the stored entity `id`: nothing for
+/// `#fall_damage_immune` types (design D10); otherwise the damage over the safe fall distance
+/// through the pipeline, and when it hurt the mob's fall sound. The passengers' part runs with
+/// the landing in [`crate::entity::physics::movement::fall_step`]
+/// (`Entity.propagateFallToPassengers`).
+pub fn hurt_from_fall(
     world: &mut dyn BlockWorld,
     id: i32,
     fall: &crate::entity::physics::movement::FallDamage,
 ) {
     fall_damage(world, id, fall);
-    propagate_fall(world, id, fall);
 }
 
-/// `Entity.propagateFallToPassengers`: every stored mob passenger takes its own fall damage;
-/// a player passenger gets a [`crate::entity::events::EntityEvent::PlayerFall`].
-fn propagate_fall(
+/// `Entity.propagateFallToPassengers` (from [`crate::entity::physics::movement::fall_step`],
+/// where `fallOn` runs): every stored mob passenger takes its own fall damage; a player
+/// passenger gets a [`crate::entity::events::EntityEvent::PlayerFall`]. A
+/// `#fall_damage_immune` vehicle passes nothing (`Entity.causeFallDamage` returns first).
+pub fn propagate_fall(
     world: &mut dyn BlockWorld,
     id: i32,
     fall: &crate::entity::physics::movement::FallDamage,
 ) {
-    let riders = world
-        .context_ref()
-        .entities
-        .get(id)
-        .map_or_else(Vec::new, |entity| entity.base.passenger_ids.clone());
+    let Some(entity) = world.context_ref().entities.get(id) else {
+        return;
+    };
+    if type_tagged(entity.base.type_id, "minecraft:fall_damage_immune") {
+        return;
+    }
+    let riders = entity.base.passenger_ids.clone();
     for rider in riders {
         if world.players().iter().any(|p| p.entity_id == rider) {
             world

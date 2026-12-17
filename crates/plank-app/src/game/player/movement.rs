@@ -1588,8 +1588,7 @@ impl Player {
         &mut self,
         packet: &play::MoveVehicle,
         world: &mut dyn BlockWorld,
-    ) -> Option<plank_game::entity::physics::movement::FallDamage> {
-        let mut rider_fall = None;
+    ) {
         if !packet.x.is_finite()
             || !packet.y.is_finite()
             || !packet.z.is_finite()
@@ -1600,12 +1599,14 @@ impl Player {
                 INVALID_VEHICLE_MOVEMENT,
                 vec![],
             ));
-            return None;
+            return;
         }
         if self.movement.awaiting.is_some() || !self.client_loaded() {
-            return None;
+            return;
         }
-        let ridden = self.vehicle?;
+        let Some(ridden) = self.vehicle else {
+            return;
+        };
         let player_id = self.entity_id();
         let mut root = ridden;
         while let Some(up) = world
@@ -1616,7 +1617,9 @@ impl Player {
         {
             root = up;
         }
-        let entity = world.context_ref().entities.get(root)?;
+        let Some(entity) = world.context_ref().entities.get(root) else {
+            return;
+        };
         let old = entity.base.pos;
         let motion = entity.base.motion;
         let old_box = entity.base.bounding_box();
@@ -1652,7 +1655,7 @@ impl Player {
                     target.z - first_good.z
                 );
                 self.send_vehicle_correction(root, world);
-                return None;
+                return;
             }
             let last_good = self.movement.vehicle.last_good;
             let delta = Vec3::new(
@@ -1700,7 +1703,7 @@ impl Player {
                 );
                 snap_vehicle(world, root, old, target_yaw, target_pitch);
                 self.send_vehicle_correction(root, world);
-                return None;
+                return;
             }
             snap_vehicle(world, root, target, target_yaw, target_pitch);
             if let Some(entity) = world.context().entities.get_mut(root) {
@@ -1725,8 +1728,8 @@ impl Player {
                 outcome.landing.map(|landing| landing.damage)
             };
             if let Some(fall) = fall {
-                plank_game::entity::mob::tick::cause_fall(world, root, &fall);
-                rider_fall = Some(fall);
+                // The riders' part already ran in `fall_step`; this is the vehicle's own.
+                plank_game::entity::mob::tick::hurt_from_fall(world, root, &fall);
             }
         } else if tick.wrapping_sub(self.movement.vehicle.reset_at) > 20
             || old.distance_squared(target) > 1.0
@@ -1738,7 +1741,6 @@ impl Player {
             self.send_vehicle_correction(root, world);
             self.movement.vehicle.reset_at = tick;
         }
-        rider_fall
     }
 
     /// Sends the client the vehicle's real position (`ClientboundMoveVehiclePacket`).
