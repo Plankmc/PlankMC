@@ -399,7 +399,7 @@ mod tests {
 
     use super::*;
 
-    /// The biome attribute is read from the running version's data: 26.4 inserts ice_caves at
+    /// The biome attribute is read from the running version's data: 26.4 inserts `ice_caves` at
     /// registry index 27, so a cached 26.3 array would misread every later biome.
     #[test]
     fn melt_biomes_follow_both_version_data_sets() {

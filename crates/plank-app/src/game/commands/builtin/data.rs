@@ -573,9 +573,7 @@ impl Target {
                 // The target may live in another level: write it there.
                 let level = target_level(target);
                 state
-                    .in_level(level, false, |state| {
-                        set_entity_data(state, target, data.clone())
-                    })
+                    .in_level(level, false, |state| set_entity_data(state, target, &data))
                     .unwrap_or_else(|| {
                         Err(command_error_key("commands.data.entity.invalid", vec![]))
                     })
@@ -738,7 +736,7 @@ fn player_data(
 fn set_entity_data(
     state: &mut crate::game::ServerState,
     target: &SelectorTarget,
-    data: Compound,
+    data: &Compound,
 ) -> Result<(), CommandSyntaxError> {
     let SelectorTarget::Entity(view) = target else {
         return Err(command_error_key("commands.data.entity.invalid", vec![]));
@@ -755,7 +753,7 @@ fn set_entity_data(
     // `EntityDataAccessor.setData` calls `Entity.load` with the new document: missing or
     // unreadable fields read their load defaults, never the old values. An item entity whose
     // stack read empty discards itself; a non-finite position or rotation refuses the load.
-    match entity_nbt::load_document(&data, name) {
+    match entity_nbt::load_document(data, name) {
         entity_nbt::LoadOutcome::Discarded => {
             let _ = store.remove(id, plank_game::entity::RemovalReason::Discarded);
         }

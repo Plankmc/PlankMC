@@ -447,13 +447,14 @@ mod tests {
     }
 
     fn report_path() -> Option<std::path::PathBuf> {
-        let reference = std::env::var_os("PLANK_REFERENCE_DIR")
-            .map(std::path::PathBuf::from)
-            .unwrap_or_else(|| {
+        let reference = std::env::var_os("PLANK_REFERENCE_DIR").map_or_else(
+            || {
                 std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
                     .join("../..")
                     .join("reference")
-            });
+            },
+            std::path::PathBuf::from,
+        );
         let path = reference.join("m6-research").join("commands.json");
         path.is_file().then_some(path)
     }
@@ -463,7 +464,8 @@ mod tests {
     /// implemented by Plank.
     #[allow(
         clippy::cast_possible_truncation,
-        reason = "float bounds are f32 values written as JSON numbers"
+        clippy::too_many_lines,
+        reason = "float bounds are f32 values written as JSON numbers; one property arm per report parser"
     )]
     fn report_argument(
         parser: &str,
@@ -659,6 +661,33 @@ mod tests {
                 ))
             }
             _ => None,
+        }
+    }
+
+    /// Walks the generator report counting the property-bearing argument nodes whose parser
+    /// id and properties match what Plank encodes for 26.3.
+    fn visit_report_node(node: &serde_json::Value, data_3: &[String], checked: &mut usize) {
+        if node["type"].as_str() == Some("argument")
+            && let Some(parser) = node["parser"].as_str()
+            && let Some((wire, expected)) = report_argument(parser, node.get("properties"))
+        {
+            let (id, properties) = translated_26_3(&wire.parser, &wire.properties);
+            let expected_id = data_3
+                .iter()
+                .position(|name| name == parser)
+                .expect("report parser is a 26.3 registry entry");
+            assert_eq!(
+                usize::try_from(id).ok(),
+                Some(expected_id),
+                "{parser}: 26.3 parser id"
+            );
+            assert_eq!(properties, expected, "{parser}: properties from the report");
+            *checked += 1;
+        }
+        if let Some(children) = node["children"].as_object() {
+            for child in children.values() {
+                visit_report_node(child, data_3, checked);
+            }
         }
     }
 
@@ -952,31 +981,7 @@ mod tests {
             let report: serde_json::Value =
                 serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
             let mut checked = 0usize;
-            fn visit(node: &serde_json::Value, data_3: &[String], checked: &mut usize) {
-                if node["type"].as_str() == Some("argument")
-                    && let Some(parser) = node["parser"].as_str()
-                    && let Some((wire, expected)) = report_argument(parser, node.get("properties"))
-                {
-                    let (id, properties) = translated_26_3(&wire.parser, &wire.properties);
-                    let expected_id = data_3
-                        .iter()
-                        .position(|name| name == parser)
-                        .expect("report parser is a 26.3 registry entry");
-                    assert_eq!(
-                        usize::try_from(id).ok(),
-                        Some(expected_id),
-                        "{parser}: 26.3 parser id"
-                    );
-                    assert_eq!(properties, expected, "{parser}: properties from the report");
-                    *checked += 1;
-                }
-                if let Some(children) = node["children"].as_object() {
-                    for child in children.values() {
-                        visit(child, data_3, checked);
-                    }
-                }
-            }
-            visit(&report, &data_3, &mut checked);
+            visit_report_node(&report, &data_3, &mut checked);
             assert!(
                 checked > 0,
                 "the generator report has no property-bearing nodes"

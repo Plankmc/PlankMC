@@ -142,6 +142,10 @@ pub struct PlankUnderTest {
     world: Option<TempWorld>,
 }
 
+#[allow(
+    clippy::expect_used,
+    reason = "both fields are present from construction until shutdown or drop takes them; an accessor call after that is a harness bug"
+)]
 impl PlankUnderTest {
     fn server(&self) -> &RunningServer {
         self.server.as_ref().expect("the server is still running")
