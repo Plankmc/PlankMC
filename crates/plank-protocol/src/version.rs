@@ -37,9 +37,10 @@ use crate::packets::play::recipe::{
 use crate::packets::play::{
     AddEntity, AddTransientBlock, ArgumentParser, BlockEvent, BlockUpdate, CommandNodeKind,
     Commands, EntityDataValue, EntityPositionSync, Explode, LevelChunkWithLight, LevelEvent,
-    LevelParticles, Login, OpenScreen, ParticleOptions, PlayerAction, RemoveEntities,
-    RemoveMobEffect, Respawn, SectionBlockChange, SectionBlocksUpdate, SetEntityData, Sound,
-    SoundEntity, SoundEventRef, SpawnInfo, StopSound, Transfer, UpdateMobEffect,
+    LevelParticles, Login, MoveEntityPos, MoveEntityPosRot, OpenScreen, ParticleOptions,
+    PlayerAction, RemoveEntities, RemoveMobEffect, Respawn, SectionBlockChange,
+    SectionBlocksUpdate, SetEntityData, Sound, SoundEntity, SoundEventRef, SpawnInfo, StopSound,
+    Transfer, UpdateMobEffect,
 };
 use crate::types::{
     DelimitedStack, EncodedItemCost, EncodedStack, EncodedStackTemplate, HashedStack, HolderSet,
@@ -608,6 +609,21 @@ impl VersionTranslate for AwardStats {
             });
         }
         self.stats = kept;
+        Ok(())
+    }
+}
+
+impl VersionTranslate for MoveEntityPos {
+    fn translate(&mut self, _ids: &IdTranslator) -> Result<(), TranslateError> {
+        // The stepped delta's start-immediately flag is written by the packet's version
+        // context; the deltas carry no registry id.
+        Ok(())
+    }
+}
+
+impl VersionTranslate for MoveEntityPosRot {
+    fn translate(&mut self, _ids: &IdTranslator) -> Result<(), TranslateError> {
+        // Same as `MoveEntityPos`, plus the packed rotation bytes.
         Ok(())
     }
 }
@@ -1498,6 +1514,78 @@ impl VersionTranslate for UpdateRecipes {
 
 /// Decodes a canonical packet body, translates it and re-encodes it, or returns `None` when the
 /// family has no translator yet (the body is copied unchanged).
+/// The packets the adapter rewrites field by field: one entry per family, `(state,
+/// direction, packet name)`.
+macro_rules! families {
+    ($($state:literal, $direction:literal, $name:literal => $ty:ty),* $(,)?) => {
+        /// The packets the adapter rewrites field by field, `(state, direction, name)`.
+        #[cfg(test)]
+        pub(crate) const TRANSLATED_PACKETS: &[(&str, &str, &str)] = &[
+            $(($state, $direction, $name)),*
+        ];
+
+        /// Rewrites one packet family; `None` when `name` has no family.
+        fn translate_family(
+            state: &'static str,
+            direction: &'static str,
+            name: &'static str,
+            body: &[u8],
+            ids: &IdTranslator,
+        ) -> Result<Option<Vec<u8>>, TranslateError> {
+            match (state, direction, name) {
+                $(($state, $direction, $name) => {
+                    let mut packet = decode_exact::<$ty>(body)?;
+                    packet.translate(ids)?;
+                    let mut out = Vec::with_capacity(body.len());
+                    packet.encode(&mut out)?;
+                    Ok(Some(out))
+                })*
+                _ => Ok(None),
+            }
+        }
+    };
+}
+
+families! {
+    "play", "clientbound", "minecraft:block_update" => BlockUpdate,
+    "play", "clientbound", "minecraft:section_blocks_update" => SectionBlocksUpdate,
+    "play", "clientbound", "minecraft:add_transient_block" => AddTransientBlock,
+    "play", "clientbound", "minecraft:add_entity" => AddEntity,
+    "play", "clientbound", "minecraft:entity_position_sync" => EntityPositionSync,
+    "play", "clientbound", "minecraft:move_entity_pos" => MoveEntityPos,
+    "play", "clientbound", "minecraft:move_entity_pos_rot" => MoveEntityPosRot,
+    "play", "clientbound", "minecraft:remove_entities" => RemoveEntities,
+    "play", "clientbound", "minecraft:sound" => Sound,
+    "play", "clientbound", "minecraft:sound_entity" => SoundEntity,
+    "play", "clientbound", "minecraft:stop_sound" => StopSound,
+    "play", "clientbound", "minecraft:level_particles" => LevelParticles,
+    "play", "clientbound", "minecraft:update_mob_effect" => UpdateMobEffect,
+    "play", "clientbound", "minecraft:remove_mob_effect" => RemoveMobEffect,
+    "play", "clientbound", "minecraft:open_screen" => OpenScreen,
+    "play", "clientbound", "minecraft:set_entity_data" => SetEntityData,
+    "play", "clientbound", "minecraft:block_event" => BlockEvent,
+    "play", "clientbound", "minecraft:level_event" => LevelEvent,
+    "play", "clientbound", "minecraft:explode" => Explode,
+    "play", "clientbound", "minecraft:level_chunk_with_light" => LevelChunkWithLight,
+    "play", "clientbound", "minecraft:container_set_content" => ContainerSetContent,
+    "play", "clientbound", "minecraft:container_set_slot" => ContainerSetSlot,
+    "play", "clientbound", "minecraft:merchant_offers" => MerchantOffers,
+    "play", "clientbound", "minecraft:set_cursor_item" => SetCursorItem,
+    "play", "clientbound", "minecraft:set_player_inventory" => SetPlayerInventory,
+    "play", "clientbound", "minecraft:set_equipment" => SetEquipment,
+    "play", "clientbound", "minecraft:update_advancements" => UpdateAdvancements,
+    "play", "clientbound", "minecraft:place_ghost_recipe" => PlaceGhostRecipe,
+    "play", "clientbound", "minecraft:recipe_book_add" => RecipeBookAdd,
+    "play", "clientbound", "minecraft:update_recipes" => UpdateRecipes,
+    "play", "serverbound", "minecraft:player_action" => PlayerAction,
+    "play", "serverbound", "minecraft:set_creative_mode_slot" => SetCreativeModeSlot,
+    "play", "serverbound", "minecraft:container_click" => ContainerClick,
+    "play", "clientbound", "minecraft:award_stats" => AwardStats,
+    "play", "clientbound", "minecraft:transfer" => Transfer,
+    "play", "clientbound", "minecraft:login" => Login,
+    "play", "clientbound", "minecraft:respawn" => Respawn,
+}
+
 fn translate_payload(
     state: &'static str,
     direction: &'static str,
@@ -1518,57 +1606,7 @@ fn translate_payload(
         packet.encode(&mut out)?;
         return Ok(Some(out));
     }
-    macro_rules! families {
-        ($($state:literal, $direction:literal, $name:literal => $ty:ty),* $(,)?) => {
-            match (state, direction, name) {
-                $(($state, $direction, $name) => {
-                    let mut packet = decode_exact::<$ty>(body)?;
-                    packet.translate(ids)?;
-                    let mut out = Vec::with_capacity(body.len());
-                    packet.encode(&mut out)?;
-                    Ok(Some(out))
-                })*
-                _ => Ok(None),
-            }
-        };
-    }
-    families! {
-        "play", "clientbound", "minecraft:block_update" => BlockUpdate,
-        "play", "clientbound", "minecraft:section_blocks_update" => SectionBlocksUpdate,
-        "play", "clientbound", "minecraft:add_transient_block" => AddTransientBlock,
-        "play", "clientbound", "minecraft:add_entity" => AddEntity,
-        "play", "clientbound", "minecraft:entity_position_sync" => EntityPositionSync,
-        "play", "clientbound", "minecraft:remove_entities" => RemoveEntities,
-        "play", "clientbound", "minecraft:sound" => Sound,
-        "play", "clientbound", "minecraft:sound_entity" => SoundEntity,
-        "play", "clientbound", "minecraft:stop_sound" => StopSound,
-        "play", "clientbound", "minecraft:level_particles" => LevelParticles,
-        "play", "clientbound", "minecraft:update_mob_effect" => UpdateMobEffect,
-        "play", "clientbound", "minecraft:remove_mob_effect" => RemoveMobEffect,
-        "play", "clientbound", "minecraft:open_screen" => OpenScreen,
-        "play", "clientbound", "minecraft:set_entity_data" => SetEntityData,
-        "play", "clientbound", "minecraft:block_event" => BlockEvent,
-        "play", "clientbound", "minecraft:level_event" => LevelEvent,
-        "play", "clientbound", "minecraft:explode" => Explode,
-        "play", "clientbound", "minecraft:level_chunk_with_light" => LevelChunkWithLight,
-        "play", "clientbound", "minecraft:container_set_content" => ContainerSetContent,
-        "play", "clientbound", "minecraft:container_set_slot" => ContainerSetSlot,
-        "play", "clientbound", "minecraft:merchant_offers" => MerchantOffers,
-        "play", "clientbound", "minecraft:set_cursor_item" => SetCursorItem,
-        "play", "clientbound", "minecraft:set_player_inventory" => SetPlayerInventory,
-        "play", "clientbound", "minecraft:set_equipment" => SetEquipment,
-        "play", "clientbound", "minecraft:update_advancements" => UpdateAdvancements,
-        "play", "clientbound", "minecraft:place_ghost_recipe" => PlaceGhostRecipe,
-        "play", "clientbound", "minecraft:recipe_book_add" => RecipeBookAdd,
-        "play", "clientbound", "minecraft:update_recipes" => UpdateRecipes,
-        "play", "serverbound", "minecraft:player_action" => PlayerAction,
-        "play", "serverbound", "minecraft:set_creative_mode_slot" => SetCreativeModeSlot,
-        "play", "serverbound", "minecraft:container_click" => ContainerClick,
-        "play", "clientbound", "minecraft:award_stats" => AwardStats,
-        "play", "clientbound", "minecraft:transfer" => Transfer,
-        "play", "clientbound", "minecraft:login" => Login,
-        "play", "clientbound", "minecraft:respawn" => Respawn,
-    }
+    translate_family(state, direction, name, body, ids)
 }
 
 #[cfg(test)]
@@ -1772,6 +1810,48 @@ mod tests {
                 "{kind:?} from 26.4"
             );
         }
+    }
+
+    /// Packets whose codec reads the packet version context, directly or through a field
+    /// (player action, spawn info, transfer, particles, item stacks, stats): each must be
+    /// translated, or a session of another version receives the canonical form.
+    const VERSION_SENSITIVE: &[(&str, &str, &str)] = &[
+        ("play", "serverbound", "minecraft:player_action"),
+        ("play", "clientbound", "minecraft:transfer"),
+        ("play", "clientbound", "minecraft:explode"),
+        ("play", "clientbound", "minecraft:entity_position_sync"),
+        ("play", "clientbound", "minecraft:move_entity_pos"),
+        ("play", "clientbound", "minecraft:move_entity_pos_rot"),
+        ("play", "clientbound", "minecraft:level_particles"),
+        ("play", "clientbound", "minecraft:container_set_content"),
+        ("play", "clientbound", "minecraft:container_set_slot"),
+        ("play", "clientbound", "minecraft:merchant_offers"),
+        ("play", "clientbound", "minecraft:set_cursor_item"),
+        ("play", "clientbound", "minecraft:set_player_inventory"),
+        ("play", "clientbound", "minecraft:set_equipment"),
+        ("play", "serverbound", "minecraft:set_creative_mode_slot"),
+        ("play", "serverbound", "minecraft:container_click"),
+        ("play", "clientbound", "minecraft:award_stats"),
+    ];
+
+    /// The packets translated by a dedicated branch instead of the family table.
+    const SPECIAL_PACKETS: &[(&str, &str, &str)] = &[
+        ("play", "clientbound", "minecraft:commands"),
+        ("play", "clientbound", "minecraft:login"),
+        ("play", "clientbound", "minecraft:respawn"),
+    ];
+
+    /// Every packet whose codec depends on the version is in the translation table (or has a
+    /// dedicated branch), so a new one cannot be forgotten like `player_action` was.
+    #[test]
+    fn every_version_dependent_codec_is_translated() {
+        let mut missing = Vec::new();
+        for packet in VERSION_SENSITIVE {
+            if !TRANSLATED_PACKETS.contains(packet) && !SPECIAL_PACKETS.contains(packet) {
+                missing.push(*packet);
+            }
+        }
+        assert!(missing.is_empty(), "not translated: {missing:?}");
     }
 
     #[test]
