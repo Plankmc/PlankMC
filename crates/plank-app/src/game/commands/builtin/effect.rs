@@ -1081,7 +1081,7 @@ mod tests {
             ] {
                 server.run(command);
                 let chats = server.chats();
-                let first = chats.first().map(key).unwrap_or_default();
+                let first = chats.first().map_or_else(String::new, key);
                 assert!(first.starts_with(success), "{command}: {first} ({chats:?})");
             }
         });
