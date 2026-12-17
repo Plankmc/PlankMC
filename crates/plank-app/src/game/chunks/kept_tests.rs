@@ -176,11 +176,26 @@ fn run_with(
                     entities,
                     poi,
                 } => chunks.on_loaded_with_records(key.pos, result, entities, poi, *now),
-                IoCompletion::ChunkSaveFailed { key, error } => {
-                    chunks.on_save_failed(key.pos, &error);
+                IoCompletion::ChunkSaveFailed {
+                    key,
+                    request,
+                    error,
+                } => {
+                    chunks.on_save_failed(key.pos, request, &error);
                 }
-                IoCompletion::EntitySaveFailed { key, error } => {
-                    chunks.on_entity_save_failed(key.pos, &error);
+                IoCompletion::EntitySaveFailed {
+                    key,
+                    request,
+                    error,
+                } => {
+                    chunks.on_entity_save_failed(key.pos, request, &error);
+                }
+                IoCompletion::PoiSaveFailed {
+                    key,
+                    request,
+                    error,
+                } => {
+                    chunks.on_poi_save_failed(key.pos, request, &error);
                 }
                 _ => {}
             }

@@ -1001,7 +1001,7 @@ fn a_dead_worker_completes_synchronously_and_counts_lost_writes() {
     engine.sink.drain();
     let a = key(9, 9);
     engine.storage.load_chunk(a);
-    engine.storage.save_chunk(a, save(a, 1, SaveIntent::Update));
+    let request = engine.storage.save_chunk(a, save(a, 1, SaveIntent::Update));
     let synchronous = engine.sink.drain();
     assert_eq!(
         synchronous,
@@ -1020,6 +1020,7 @@ fn a_dead_worker_completes_synchronously_and_counts_lost_writes() {
             },
             IoCompletion::ChunkSaveFailed {
                 key: a,
+                request,
                 error: StorageError::new(StorageErrorKind::Shutdown, "storage worker stopped")
             }
         ]

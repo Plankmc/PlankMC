@@ -69,6 +69,7 @@ pub struct AnvilStorage {
     counters: Arc<Counters>,
     sink: Arc<dyn IoCompletionSink>,
     shut_down: AtomicBool,
+    next_save_request: AtomicU64,
     running: Mutex<Option<Running>>,
 }
 
@@ -146,6 +147,7 @@ impl AnvilStorage {
             counters,
             sink,
             shut_down: AtomicBool::new(false),
+            next_save_request: AtomicU64::new(0),
             running: Mutex::new(Some(Running {
                 handles,
                 lock: config.lock,
@@ -171,6 +173,12 @@ impl AnvilStorage {
 
     fn meta_index(&self) -> usize {
         self.chunk_senders.len()
+    }
+
+    /// The number of the next save request; every failure completion carries the number of
+    /// the save it belongs to.
+    fn next_save_request(&self) -> u64 {
+        self.next_save_request.fetch_add(1, Ordering::SeqCst) + 1
     }
 
     /// Sends a write to worker `index`, counting it first so the worker can never see its
@@ -218,59 +226,72 @@ impl WorldStorage for AnvilStorage {
         }
     }
 
-    fn save_chunk(&self, key: ChunkKey, save: ChunkSave) {
+    fn save_chunk(&self, key: ChunkKey, save: ChunkSave) -> u64 {
+        let request = self.next_save_request();
         if self.is_shut_down() {
-            return;
+            return request;
         }
         let index = route::worker_for(key, self.chunk_senders.len());
-        if !self.send_write(index, &self.chunk_senders[index], ChunkJob::Save(key, save)) {
+        let job = ChunkJob::Save(key, save, request);
+        if !self.send_write(index, &self.chunk_senders[index], job) {
             self.sink.complete(IoCompletion::ChunkSaveFailed {
                 key,
+                request,
                 error: stopped_error(),
             });
         }
+        request
     }
 
-    fn save_entities(&self, key: ChunkKey, save: EntitySave) {
+    fn save_entities(&self, key: ChunkKey, save: EntitySave) -> u64 {
+        let request = self.next_save_request();
         if self.is_shut_down() {
-            return;
+            return request;
         }
         let index = route::worker_for(key, self.chunk_senders.len());
-        let job = ChunkJob::SaveEntities(key, save);
+        let job = ChunkJob::SaveEntities(key, save, request);
         if !self.send_write(index, &self.chunk_senders[index], job) {
             self.sink.complete(IoCompletion::EntitySaveFailed {
                 key,
+                request,
                 error: stopped_error(),
             });
         }
+        request
     }
 
-    fn invalidate_poi(&self, key: ChunkKey, changed: PoiInvalidation) {
+    fn invalidate_poi(&self, key: ChunkKey, changed: PoiInvalidation) -> u64 {
+        let request = self.next_save_request();
         if self.is_shut_down() {
-            return;
+            return request;
         }
         let index = route::worker_for(key, self.chunk_senders.len());
-        let job = ChunkJob::InvalidatePoi(key, changed);
+        let job = ChunkJob::InvalidatePoi(key, changed, request);
         if !self.send_write(index, &self.chunk_senders[index], job) {
             self.sink.complete(IoCompletion::PoiSaveFailed {
                 key,
+                request,
                 error: stopped_error(),
             });
         }
+        request
     }
 
-    fn save_poi(&self, key: ChunkKey, save: PoiSave) {
+    fn save_poi(&self, key: ChunkKey, save: PoiSave) -> u64 {
+        let request = self.next_save_request();
         if self.is_shut_down() {
-            return;
+            return request;
         }
         let index = route::worker_for(key, self.chunk_senders.len());
-        let job = ChunkJob::SavePoi(key, save);
+        let job = ChunkJob::SavePoi(key, save, request);
         if !self.send_write(index, &self.chunk_senders[index], job) {
             self.sink.complete(IoCompletion::PoiSaveFailed {
                 key,
+                request,
                 error: stopped_error(),
             });
         }
+        request
     }
 
     fn load_player(&self, request: PlayerLoadRequest) {
@@ -427,10 +448,10 @@ fn spawn(
 /// A job for a chunk worker.
 pub(crate) enum ChunkJob {
     Load(ChunkKey),
-    Save(ChunkKey, ChunkSave),
-    SaveEntities(ChunkKey, EntitySave),
-    InvalidatePoi(ChunkKey, PoiInvalidation),
-    SavePoi(ChunkKey, PoiSave),
+    Save(ChunkKey, ChunkSave, u64),
+    SaveEntities(ChunkKey, EntitySave, u64),
+    InvalidatePoi(ChunkKey, PoiInvalidation, u64),
+    SavePoi(ChunkKey, PoiSave, u64),
     Flush(Arc<FlushBarrier>),
     Shutdown,
     /// Stop as if crashed (tests only).

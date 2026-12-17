@@ -207,10 +207,11 @@ impl ServerState {
             }
         }
         for (chunk, changed) in per_chunk {
-            self.storage.invalidate_poi(
+            let request = self.storage.invalidate_poi(
                 ChunkKey::new(self.world.level, chunk),
                 PoiInvalidation { changed },
             );
+            self.world.chunks.note_poi_request(chunk, request);
         }
     }
 

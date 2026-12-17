@@ -100,6 +100,18 @@ pub(crate) enum VolatileReason {
     SaveFailed,
 }
 
+/// The request numbers of the saves the holder issued, by kind (0 = none yet): a failure
+/// completion only counts when it carries the current request of the holder that asked.
+#[derive(Debug, Default, Clone, Copy)]
+pub(crate) struct SaveRequests {
+    /// The last chunk save request.
+    pub chunk: u64,
+    /// The last entity save request.
+    pub entities: u64,
+    /// The last POI save or invalidation request.
+    pub poi: u64,
+}
+
 /// The state of one chunk position plus its bookkeeping.
 #[derive(Debug)]
 #[allow(
@@ -134,6 +146,8 @@ pub(crate) struct ChunkHolder {
     /// reference left when the load completes, the chunk is read and dropped, and a missing
     /// chunk is not generated.
     pub probe: bool,
+    /// The request numbers of the holder's latest saves.
+    pub save_requests: SaveRequests,
 }
 
 /// One chunk's entity slot (D27, ADR 0010; M10 D9): what was loaded and what was last handed
@@ -243,6 +257,7 @@ impl ChunkHolder {
             post_processed: false,
             generation_spawn_pending: false,
             probe: false,
+            save_requests: SaveRequests::default(),
         }
     }
 

@@ -118,8 +118,26 @@ impl Harness {
                 self.chunks
                     .on_loaded_with_records(key.pos, result, entities, poi, self.now);
             }
-            IoCompletion::ChunkSaveFailed { key, error } => {
-                self.chunks.on_save_failed(key.pos, &error);
+            IoCompletion::ChunkSaveFailed {
+                key,
+                request,
+                error,
+            } => {
+                self.chunks.on_save_failed(key.pos, request, &error);
+            }
+            IoCompletion::EntitySaveFailed {
+                key,
+                request,
+                error,
+            } => {
+                self.chunks.on_entity_save_failed(key.pos, request, &error);
+            }
+            IoCompletion::PoiSaveFailed {
+                key,
+                request,
+                error,
+            } => {
+                self.chunks.on_poi_save_failed(key.pos, request, &error);
             }
             IoCompletion::ChunkGenerated {
                 key,
@@ -2423,5 +2441,201 @@ fn retrogen_pruning_work_does_not_grow_with_loaded_chunks() {
     assert_eq!(
         small, large,
         "the work per load does not grow with loaded chunks"
+    );
+}
+
+/// A chunk save failure of an earlier holder (its request is old) must not make the holder
+/// loaded at the same position now volatile; a failure of the current holder still does.
+#[test]
+fn a_chunk_save_failure_only_counts_for_the_holder_that_asked() {
+    let pos = ChunkPos::new(0, 0);
+    let mut h = Harness::new(0, unthrottled());
+    h.chunks.add_player(1, pos, h.now);
+    h.settle();
+    h.storage.fail_saves(Some(StorageErrorKind::TooLarge));
+    assert!(h.save_dirty_at(1).contains(&pos));
+    h.storage.complete_all();
+    let stale: Vec<IoCompletion> = h
+        .sink
+        .drain()
+        .into_iter()
+        .filter(|c| matches!(c, IoCompletion::ChunkSaveFailed { key, .. } if key.pos == pos))
+        .collect();
+    assert!(!stale.is_empty(), "the old holder's save failed");
+
+    h.chunks.remove_player(1, h.now);
+    for _ in 0..200 {
+        h.tick();
+        h.complete_all();
+        if h.chunks.loaded_count() == 0 {
+            break;
+        }
+    }
+    assert_eq!(h.chunks.loaded_count(), 0);
+    h.chunks.add_player(1, pos, h.now);
+    h.settle();
+    assert_eq!(h.ready(pos).0, Persistence::Persistent);
+    for completion in stale {
+        h.deliver_one(completion);
+    }
+    assert_eq!(
+        h.ready(pos).0,
+        Persistence::Persistent,
+        "the old holder's failure did not touch the new holder"
+    );
+
+    // The same failure for the current holder is still applied.
+    h.storage.fail_saves(Some(StorageErrorKind::TooLarge));
+    assert!(h.save_dirty_at(2).contains(&pos));
+    h.storage.complete_all();
+    h.deliver();
+    assert_eq!(
+        h.ready(pos).0,
+        Persistence::Volatile(VolatileReason::SaveTooLarge)
+    );
+}
+
+/// An entity save failure of an earlier holder must not close the new holder's entity slot;
+/// a failure of the current holder still does.
+#[test]
+fn an_entity_save_failure_only_counts_for_the_holder_that_asked() {
+    let pos = ChunkPos::new(0, 0);
+    let mut h = Harness::new(0, unthrottled());
+    h.generator.villagers = true;
+    h.chunks.add_player(1, pos, h.now);
+    h.settle();
+    assert!(
+        h.chunks.holders[&pos]
+            .entities
+            .as_ref()
+            .is_some_and(|slot| slot.writable)
+    );
+    h.storage.fail_saves(Some(StorageErrorKind::TooLarge));
+    assert!(h.save_dirty_at(1).contains(&pos));
+    h.storage.complete_all();
+    let stale: Vec<IoCompletion> = h
+        .sink
+        .drain()
+        .into_iter()
+        .filter(|c| matches!(c, IoCompletion::EntitySaveFailed { key, .. } if key.pos == pos))
+        .collect();
+    assert!(!stale.is_empty(), "the old holder's entity save failed");
+
+    h.chunks.remove_player(1, h.now);
+    for _ in 0..200 {
+        h.tick();
+        h.complete_all();
+        if h.chunks.loaded_count() == 0 {
+            break;
+        }
+    }
+    assert_eq!(h.chunks.loaded_count(), 0);
+    h.chunks.add_player(1, pos, h.now);
+    h.settle();
+    assert!(
+        h.chunks.holders[&pos]
+            .entities
+            .as_ref()
+            .is_some_and(|slot| slot.writable)
+    );
+    for completion in stale {
+        h.deliver_one(completion);
+    }
+    assert!(
+        h.chunks.holders[&pos]
+            .entities
+            .as_ref()
+            .is_some_and(|slot| slot.writable),
+        "the old holder's failure did not close the new entity slot"
+    );
+
+    // The same failure for the current holder is still applied.
+    h.storage.fail_saves(Some(StorageErrorKind::TooLarge));
+    assert!(h.save_dirty_at(2).contains(&pos));
+    h.storage.complete_all();
+    h.deliver();
+    assert!(
+        !h.chunks.holders[&pos].entities.as_ref().unwrap().writable,
+        "the current holder's failure stops its entity slot"
+    );
+}
+
+/// Marks the POI section of `pos` dirty with a newly placed bed at `x`.
+fn make_poi_dirty(h: &mut Harness, pos: ChunkPos, x: i32) {
+    let bed = plank_data::blocks::block_of_state(
+        plank_data::blocks::default_state("minecraft:red_bed").unwrap(),
+    )
+    .unwrap()
+    .state_with(&[("part", "head")])
+    .unwrap();
+    let air = plank_data::blocks::default_state("minecraft:air").unwrap();
+    h.chunks.poi.on_block_changed(
+        plank_types::BlockPos::new(pos.x * 16 + x, 0, pos.z * 16),
+        air,
+        bed,
+    );
+}
+
+/// A POI save failure of an earlier holder must not stop the new holder's POI writes; a
+/// failure of the current holder stops them.
+#[test]
+fn a_poi_save_failure_only_counts_for_the_holder_that_asked() {
+    let pos = ChunkPos::new(0, 0);
+    let mut h = Harness::new(0, unthrottled());
+    h.chunks.add_player(1, pos, h.now);
+    h.settle();
+    h.chunks.reconcile_poi(pos);
+    make_poi_dirty(&mut h, pos, 1);
+    h.storage.fail_saves(Some(StorageErrorKind::TooLarge));
+    assert!(h.save_dirty_at(1).contains(&pos));
+    h.storage.complete_all();
+    let stale: Vec<IoCompletion> = h
+        .sink
+        .drain()
+        .into_iter()
+        .filter(|c| matches!(c, IoCompletion::PoiSaveFailed { key, .. } if key.pos == pos))
+        .collect();
+    assert!(!stale.is_empty(), "the old holder's POI save failed");
+
+    h.chunks.remove_player(1, h.now);
+    for _ in 0..200 {
+        h.tick();
+        h.complete_all();
+        if h.chunks.loaded_count() == 0 {
+            break;
+        }
+    }
+    assert_eq!(h.chunks.loaded_count(), 0);
+    h.chunks.add_player(1, pos, h.now);
+    h.settle();
+    h.chunks.reconcile_poi(pos);
+    for completion in stale {
+        h.deliver_one(completion);
+    }
+    // The new holder's POI record is still written.
+    h.storage.fail_saves(None);
+    make_poi_dirty(&mut h, pos, 2);
+    assert!(h.save_dirty_at(2).contains(&pos));
+    h.storage.complete_all();
+    assert!(
+        h.storage.requests().contains(&Request::SavePoi(key(pos))),
+        "the old holder's failure did not stop the new holder's POI save"
+    );
+    h.deliver();
+
+    // A failure for the current holder stops its further POI writes.
+    make_poi_dirty(&mut h, pos, 3);
+    h.storage.fail_saves(Some(StorageErrorKind::TooLarge));
+    h.save_dirty_at(3);
+    h.storage.complete_all();
+    h.deliver();
+    h.storage.clear_requests();
+    h.storage.fail_saves(None);
+    make_poi_dirty(&mut h, pos, 4);
+    h.save_dirty_at(4);
+    h.storage.complete_all();
+    assert!(
+        !h.storage.requests().contains(&Request::SavePoi(key(pos))),
+        "the current holder's failure stopped further POI writes"
     );
 }

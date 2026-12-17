@@ -309,6 +309,9 @@ pub enum IoCompletion {
     ChunkSaveFailed {
         /// The chunk whose save failed.
         key: ChunkKey,
+        /// Identifies the save request that failed, so a failure of an earlier holder at the
+        /// same position is not taken for a newer one.
+        request: u64,
         /// Why.
         error: StorageError,
     },
@@ -316,6 +319,9 @@ pub enum IoCompletion {
     EntitySaveFailed {
         /// The chunk whose entities were not saved.
         key: ChunkKey,
+        /// Identifies the save request that failed, like
+        /// [`IoCompletion::ChunkSaveFailed::request`].
+        request: u64,
         /// Why.
         error: StorageError,
     },
@@ -323,6 +329,9 @@ pub enum IoCompletion {
     PoiSaveFailed {
         /// The chunk whose POI record was not rewritten.
         key: ChunkKey,
+        /// Identifies the save request that failed, like
+        /// [`IoCompletion::ChunkSaveFailed::request`].
+        request: u64,
         /// Why.
         error: StorageError,
     },
@@ -343,7 +352,9 @@ pub enum IoCompletion {
         /// Why.
         error: StorageError,
     },
-    /// A level save failed. Successful saves complete nothing.
+    /// A level save failed. Successful saves complete nothing. It carries no request number:
+    /// the application keeps no per-save level state that a late failure could poison (the
+    /// next save writes the current state again); the adapter logs it.
     LevelSaveFailed {
         /// Why.
         error: StorageError,
@@ -442,21 +453,25 @@ pub trait WorldStorage: Send + Sync {
     /// [`IoCompletion::ChunkLoaded`].
     fn load_chunk(&self, key: ChunkKey);
 
-    /// Saves a chunk; completes only on failure ([`IoCompletion::ChunkSaveFailed`]).
-    fn save_chunk(&self, key: ChunkKey, save: ChunkSave);
+    /// Saves a chunk and returns the request's number; completes only on failure
+    /// ([`IoCompletion::ChunkSaveFailed`]), which carries that number.
+    fn save_chunk(&self, key: ChunkKey, save: ChunkSave) -> u64;
 
-    /// Saves a chunk's entities (an empty list clears the slot); completes only on failure
-    /// ([`IoCompletion::EntitySaveFailed`]).
-    fn save_entities(&self, key: ChunkKey, save: EntitySave);
+    /// Saves a chunk's entities (an empty list clears the slot) and returns the request's
+    /// number; completes only on failure ([`IoCompletion::EntitySaveFailed`]), which
+    /// carries that number.
+    fn save_entities(&self, key: ChunkKey, save: EntitySave) -> u64;
 
-    /// Marks the POI sections holding `changed` blocks for a rebuild; completes only on
-    /// failure ([`IoCompletion::PoiSaveFailed`]).
-    fn invalidate_poi(&self, key: ChunkKey, changed: PoiInvalidation);
+    /// Marks the POI sections holding `changed` blocks for a rebuild and returns the request's
+    /// number; completes only on failure ([`IoCompletion::PoiSaveFailed`]), which carries
+    /// that number.
+    fn invalidate_poi(&self, key: ChunkKey, changed: PoiInvalidation) -> u64;
 
     /// Stores sections of a chunk's POI record (each listed section is authoritative, merged
-    /// into the stored document so unknown data survives); completes only on failure
-    /// ([`IoCompletion::PoiSaveFailed`]).
-    fn save_poi(&self, key: ChunkKey, save: PoiSave);
+    /// into the stored document so unknown data survives) and returns the request's number;
+    /// completes only on failure ([`IoCompletion::PoiSaveFailed`]), which carries that
+    /// number.
+    fn save_poi(&self, key: ChunkKey, save: PoiSave) -> u64;
 
     /// Loads a player's data; completes with [`IoCompletion::PlayerLoaded`].
     fn load_player(&self, request: PlayerLoadRequest);
@@ -528,13 +543,21 @@ impl WorldStorage for NullStorage {
         }
     }
 
-    fn save_chunk(&self, _key: ChunkKey, _save: ChunkSave) {}
+    fn save_chunk(&self, _key: ChunkKey, _save: ChunkSave) -> u64 {
+        0
+    }
 
-    fn save_entities(&self, _key: ChunkKey, _save: EntitySave) {}
+    fn save_entities(&self, _key: ChunkKey, _save: EntitySave) -> u64 {
+        0
+    }
 
-    fn invalidate_poi(&self, _key: ChunkKey, _changed: PoiInvalidation) {}
+    fn invalidate_poi(&self, _key: ChunkKey, _changed: PoiInvalidation) -> u64 {
+        0
+    }
 
-    fn save_poi(&self, _key: ChunkKey, _save: PoiSave) {}
+    fn save_poi(&self, _key: ChunkKey, _save: PoiSave) -> u64 {
+        0
+    }
 
     fn load_player(&self, request: PlayerLoadRequest) {
         if self.running() {

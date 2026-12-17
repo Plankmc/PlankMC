@@ -907,14 +907,31 @@ impl ServerState {
                         .on_retrogen_upscaled(key.pos, request, values, now_tick);
                 }
             }
-            IoCompletion::EntitySaveFailed { key, error } => {
+            IoCompletion::EntitySaveFailed {
+                key,
+                request,
+                error,
+            } => {
                 if let Some(world) = self.level_world_mut(key.level) {
-                    world.chunks.on_entity_save_failed(key.pos, &error);
+                    world.chunks.on_entity_save_failed(key.pos, request, &error);
                 }
             }
-            IoCompletion::ChunkSaveFailed { key, error } => {
+            IoCompletion::ChunkSaveFailed {
+                key,
+                request,
+                error,
+            } => {
                 if let Some(world) = self.level_world_mut(key.level) {
-                    world.chunks.on_save_failed(key.pos, &error);
+                    world.chunks.on_save_failed(key.pos, request, &error);
+                }
+            }
+            IoCompletion::PoiSaveFailed {
+                key,
+                request,
+                error,
+            } => {
+                if let Some(world) = self.level_world_mut(key.level) {
+                    world.chunks.on_poi_save_failed(key.pos, request, &error);
                 }
             }
             IoCompletion::PlayerLoaded {

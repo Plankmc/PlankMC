@@ -71,7 +71,7 @@ impl ChunkManager {
             } = &mut holder.state
                 && chunk.is_unsaved_at(ctx.game_time)
             {
-                ctx.storage.save_chunk(
+                let request = ctx.storage.save_chunk(
                     plank_ports::ChunkKey::new(key_level, entry.pos),
                     ChunkSave {
                         chunk: chunk.clone(),
@@ -79,15 +79,18 @@ impl ChunkManager {
                         intent: *intent,
                     },
                 );
+                holder.save_requests.chunk = request;
                 chunk.mark_saved_at(ctx.game_time);
                 saved += 1;
             }
             // M11e BR: the chunk's dirty POI sections (a bed ticket may be the only change).
-            if holder.is_persistent() {
-                self.poi.save_poi(
+            if holder.is_persistent()
+                && let Some(request) = self.poi.save_poi(
                     ctx.storage,
                     plank_ports::ChunkKey::new(key_level, entry.pos),
-                );
+                )
+            {
+                holder.save_requests.poi = request;
             }
             // M7 D27: the chunk's entities when they may have changed (not counted).
             save_holder_entities_with(

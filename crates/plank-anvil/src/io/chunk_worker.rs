@@ -74,12 +74,15 @@ struct Pending {
     /// The sequence number the chunk got when it became pending; it orders the queue and
     /// decides which flush barriers it holds.
     first_seq: u64,
+    /// The save request's number, carried by its failure completion.
+    request: u64,
 }
 
 /// An entity save waiting to be written.
 struct PendingEntities {
     save: EntitySave,
     first_seq: u64,
+    request: u64,
 }
 
 /// Changed blocks and authoritative sections waiting to write a POI record.
@@ -130,6 +133,7 @@ impl PoiWork {
 struct PendingPoi {
     work: PoiWork,
     first_seq: u64,
+    request: u64,
 }
 
 /// What a queued write is for: one of the three slots of a chunk.
@@ -303,10 +307,14 @@ impl ChunkWorker {
                     self.reads.push_back(key);
                 }
             }
-            ChunkJob::Save(key, save) => self.absorb_save(key, save),
-            ChunkJob::SaveEntities(key, save) => self.absorb_entities(key, save),
-            ChunkJob::InvalidatePoi(key, changed) => self.absorb_poi(key, changed),
-            ChunkJob::SavePoi(key, save) => self.absorb_poi_save(key, save),
+            ChunkJob::Save(key, save, request) => self.absorb_save(key, save, request),
+            ChunkJob::SaveEntities(key, save, request) => {
+                self.absorb_entities(key, save, request);
+            }
+            ChunkJob::InvalidatePoi(key, changed, request) => {
+                self.absorb_poi(key, changed, request);
+            }
+            ChunkJob::SavePoi(key, save, request) => self.absorb_poi_save(key, save, request),
             ChunkJob::Flush(barrier) => self.barriers.push((self.seq, barrier)),
             ChunkJob::Shutdown => {
                 self.shutting_down = true;
@@ -320,7 +328,7 @@ impl ChunkWorker {
     }
 
     /// Coalesces a save into the queue (§3.4 "Absorb").
-    fn absorb_save(&mut self, key: ChunkKey, mut save: ChunkSave) {
+    fn absorb_save(&mut self, key: ChunkKey, mut save: ChunkSave, request: u64) {
         if save.intent == SaveIntent::ReplaceProto {
             self.replace_granted.insert(key);
         }
@@ -343,6 +351,7 @@ impl ChunkWorker {
         if let Some(pending) = self.writes.get_mut(&key) {
             save.intent = save.intent.max(pending.save.intent);
             pending.save = save;
+            pending.request = request;
             // Coalesced: the two submissions are one write.
             saturating_dec(&self.env.me().writes);
         } else {
@@ -356,6 +365,7 @@ impl ChunkWorker {
                 Pending {
                     save,
                     first_seq: self.seq,
+                    request,
                 },
             );
         }
@@ -364,9 +374,10 @@ impl ChunkWorker {
 
     /// Coalesces an entity save into the queue: the latest list wins, in the place the chunk's
     /// entities first became pending.
-    fn absorb_entities(&mut self, key: ChunkKey, save: EntitySave) {
+    fn absorb_entities(&mut self, key: ChunkKey, save: EntitySave, request: u64) {
         if let Some(pending) = self.entity_writes.get_mut(&key) {
             pending.save = save;
+            pending.request = request;
             saturating_dec(&self.env.me().writes);
         } else {
             self.seq += 1;
@@ -376,6 +387,7 @@ impl ChunkWorker {
                 PendingEntities {
                     save,
                     first_seq: self.seq,
+                    request,
                 },
             );
         }
@@ -384,9 +396,10 @@ impl ChunkWorker {
 
     /// Accumulates the changed blocks of a chunk's POI record (with any failed write of the
     /// same chunk, which this write retries).
-    fn absorb_poi(&mut self, key: ChunkKey, invalidation: PoiInvalidation) {
+    fn absorb_poi(&mut self, key: ChunkKey, invalidation: PoiInvalidation, request: u64) {
         if let Some(pending) = self.poi_writes.get_mut(&key) {
             pending.work.changed.extend(invalidation.changed);
+            pending.request = request;
             saturating_dec(&self.env.me().writes);
             return;
         }
@@ -395,14 +408,15 @@ impl ChunkWorker {
             .remove(&key)
             .map_or_else(PoiWork::default, |(_, work)| work);
         work.changed.extend(invalidation.changed);
-        self.queue_poi(key, work);
+        self.queue_poi(key, work, request);
     }
 
     /// Accumulates authoritative sections of a chunk's POI record (with any failed write of
     /// the same chunk, which this write retries).
-    fn absorb_poi_save(&mut self, key: ChunkKey, save: PoiSave) {
+    fn absorb_poi_save(&mut self, key: ChunkKey, save: PoiSave, request: u64) {
         if let Some(pending) = self.poi_writes.get_mut(&key) {
             pending.work.merge_save(save);
+            pending.request = request;
             saturating_dec(&self.env.me().writes);
             return;
         }
@@ -411,10 +425,10 @@ impl ChunkWorker {
             .remove(&key)
             .map_or_else(PoiWork::default, |(_, work)| work);
         work.merge_save(save);
-        self.queue_poi(key, work);
+        self.queue_poi(key, work, request);
     }
 
-    fn queue_poi(&mut self, key: ChunkKey, work: PoiWork) {
+    fn queue_poi(&mut self, key: ChunkKey, work: PoiWork, request: u64) {
         self.seq += 1;
         self.order.insert(self.seq, WriteSlot::Poi(key));
         self.poi_writes.insert(
@@ -422,6 +436,7 @@ impl ChunkWorker {
             PendingPoi {
                 work,
                 first_seq: self.seq,
+                request,
             },
         );
     }
@@ -778,7 +793,12 @@ impl ChunkWorker {
     }
 
     fn write_next_entities(&mut self, key: ChunkKey) {
-        let Some(PendingEntities { save, first_seq }) = self.entity_writes.remove(&key) else {
+        let Some(PendingEntities {
+            save,
+            first_seq,
+            request,
+        }) = self.entity_writes.remove(&key)
+        else {
             return;
         };
         let path = self.slot_path(entities::FOLDER, key);
@@ -794,13 +814,20 @@ impl ChunkWorker {
             }
             Err(payload) => self.slot_write_panicked("entities", key, &path, payload.as_ref()),
         };
-        self.env
-            .sink
-            .complete(IoCompletion::EntitySaveFailed { key, error });
+        self.env.sink.complete(IoCompletion::EntitySaveFailed {
+            key,
+            request,
+            error,
+        });
     }
 
     fn write_next_poi(&mut self, key: ChunkKey) {
-        let Some(PendingPoi { work, first_seq }) = self.poi_writes.remove(&key) else {
+        let Some(PendingPoi {
+            work,
+            first_seq,
+            request,
+        }) = self.poi_writes.remove(&key)
+        else {
             return;
         };
         let path = self.slot_path(poi::FOLDER, key);
@@ -816,9 +843,11 @@ impl ChunkWorker {
             }
             Err(payload) => self.slot_write_panicked("POI", key, &path, payload.as_ref()),
         };
-        self.env
-            .sink
-            .complete(IoCompletion::PoiSaveFailed { key, error });
+        self.env.sink.complete(IoCompletion::PoiSaveFailed {
+            key,
+            request,
+            error,
+        });
     }
 
     /// After a panic while writing an entity or POI record: like [`Self::write_panicked`].
@@ -1065,7 +1094,12 @@ impl ChunkWorker {
     }
 
     fn write_next_terrain(&mut self, key: ChunkKey) {
-        let Some(Pending { save, first_seq }) = self.writes.remove(&key) else {
+        let Some(Pending {
+            save,
+            first_seq,
+            request,
+        }) = self.writes.remove(&key)
+        else {
             return;
         };
         let path = self.region_path(key);
@@ -1092,9 +1126,11 @@ impl ChunkWorker {
             }
             Err(payload) => self.write_panicked(key, &path, payload.as_ref()),
         };
-        self.env
-            .sink
-            .complete(IoCompletion::ChunkSaveFailed { key, error });
+        self.env.sink.complete(IoCompletion::ChunkSaveFailed {
+            key,
+            request,
+            error,
+        });
     }
 
     /// A newly created chunk (a pregenerated `CreateIfAbsent` save, M12 layer 7) that still

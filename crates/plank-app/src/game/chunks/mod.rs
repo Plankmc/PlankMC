@@ -690,8 +690,22 @@ impl ChunkManager {
     /// An entity save failed (the adapter already logged it), like
     /// [`ChunkManager::on_save_failed`]: `Io` keeps the slot dirty so a later save writes it
     /// again; `Refused`, `Encode` and `TooLarge` stop all writes of the slot.
-    pub fn on_entity_save_failed(&mut self, pos: ChunkPos, error: &StorageError) {
-        let Some(slot) = self.holders.get_mut(&pos).and_then(|h| h.entities.as_mut()) else {
+    pub fn on_entity_save_failed(&mut self, pos: ChunkPos, request: u64, error: &StorageError) {
+        let Some(holder) = self.holders.get_mut(&pos) else {
+            warn!(
+                "Entities of chunk [{}, {}] from a holder that is gone failed to save (request {}): {error}",
+                pos.x, pos.z, request
+            );
+            return;
+        };
+        if request == 0 || holder.save_requests.entities != request {
+            warn!(
+                "Entities of chunk [{}, {}] from an earlier holder failed to save (request {}): {error}",
+                pos.x, pos.z, request
+            );
+            return;
+        }
+        let Some(slot) = holder.entities.as_mut() else {
             return;
         };
         match error.kind {
@@ -746,10 +760,24 @@ impl ChunkManager {
     /// The entities in a chunk whose save failed are still saved
     /// ([`ChunkHolder::saves_entities`]). A chunk that is `Volatile` already keeps its reason:
     /// the failure is of a save made before it was loaded again.
-    pub fn on_save_failed(&mut self, pos: ChunkPos, error: &StorageError) {
-        let Some(HolderState::Ready {
+    pub fn on_save_failed(&mut self, pos: ChunkPos, request: u64, error: &StorageError) {
+        let Some(holder) = self.holders.get_mut(&pos) else {
+            warn!(
+                "Chunk [{}, {}] from a holder that is gone failed to save (request {}): {error}",
+                pos.x, pos.z, request
+            );
+            return;
+        };
+        if request == 0 || holder.save_requests.chunk != request {
+            warn!(
+                "Chunk [{}, {}] from an earlier holder failed to save (request {}): {error}",
+                pos.x, pos.z, request
+            );
+            return;
+        }
+        let HolderState::Ready {
             chunk, persistence, ..
-        }) = self.holders.get_mut(&pos).map(|h| &mut h.state)
+        } = &mut holder.state
         else {
             return;
         };
@@ -768,6 +796,31 @@ impl ChunkManager {
                 *persistence = Persistence::Volatile(VolatileReason::SaveFailed);
             }
             StorageErrorKind::Shutdown => {}
+        }
+    }
+
+    /// A POI write failed: it counts only for the holder that issued that save. A failure of a
+    /// holder that is gone (or of an earlier holder at the same position) is only logged.
+    pub fn on_poi_save_failed(&mut self, pos: ChunkPos, request: u64, error: &StorageError) {
+        let matches = self
+            .holders
+            .get(&pos)
+            .is_some_and(|holder| request != 0 && holder.save_requests.poi == request);
+        if !matches {
+            warn!(
+                "Points of interest of chunk [{}, {}] from a holder that is gone failed to save (request {}): {error}",
+                pos.x, pos.z, request
+            );
+            return;
+        }
+        self.poi.on_save_failed(pos, error);
+    }
+
+    /// Records the request number of a POI invalidation the caller handed to storage for the
+    /// holder at `pos`, when one is loaded.
+    pub(in crate::game) fn note_poi_request(&mut self, pos: ChunkPos, request: u64) {
+        if let Some(holder) = self.holders.get_mut(&pos) {
+            holder.save_requests.poi = request;
         }
     }
 
@@ -1364,8 +1417,11 @@ impl ChunkManager {
         for pos in all {
             self.save_entities(pos, ctx);
             // The chunk itself may be unchanged while a ticket was taken or given back.
-            if self.is_persistent(pos) {
-                self.poi.save_poi(ctx.storage, self.key(pos));
+            if self.is_persistent(pos)
+                && let Some(request) = self.poi.save_poi(ctx.storage, self.key(pos))
+                && let Some(holder) = self.holders.get_mut(&pos)
+            {
+                holder.save_requests.poi = request;
             }
         }
         let level = self.level;
@@ -1377,19 +1433,25 @@ impl ChunkManager {
             .collect();
         dirty.sort_unstable();
         for pos in &dirty {
+            let mut request = None;
             if let Some(HolderState::Ready { chunk, intent, .. }) =
                 self.holders.get_mut(pos).map(|h| &mut h.state)
             {
                 let key = ChunkKey::new(level, *pos);
-                ctx.storage.save_chunk(
+                request = Some(ctx.storage.save_chunk(
                     key,
                     ChunkSave {
                         chunk: chunk.clone(),
                         game_time: ctx.game_time,
                         intent: *intent,
                     },
-                );
+                ));
                 chunk.mark_saved_at(ctx.game_time);
+            }
+            if let Some(request) = request
+                && let Some(holder) = self.holders.get_mut(pos)
+            {
+                holder.save_requests.chunk = request;
             }
         }
         dirty.len()
@@ -1408,8 +1470,11 @@ impl ChunkManager {
             // M11e BR: every chunk's dirty POI sections are flushed too (the chunk itself
             // may be clean while a bed ticket changed).
             let key = self.key(pos);
-            if self.is_persistent(pos) {
-                self.poi.save_poi(ctx.storage, key);
+            if self.is_persistent(pos)
+                && let Some(request) = self.poi.save_poi(ctx.storage, key)
+                && let Some(holder) = self.holders.get_mut(&pos)
+            {
+                holder.save_requests.poi = request;
             }
             if let Some(slot) = self.holders.get_mut(&pos).and_then(|h| h.entities.as_mut()) {
                 slot.writable = false;
@@ -1600,12 +1665,12 @@ fn save_holder_entities_with(
     let mut list = slot.opaque.clone();
     list.extend(simulated);
     slot.stored_simulated = has_simulated;
-    if list.is_empty() {
+    let request = if list.is_empty() {
         if !slot.stored_any {
             return false;
         }
         slot.stored_any = false;
-        storage.save_entities(key, EntitySave::clear());
+        storage.save_entities(key, EntitySave::clear())
     } else {
         slot.stored_any = true;
         storage.save_entities(
@@ -1614,8 +1679,9 @@ fn save_holder_entities_with(
                 entities: list,
                 raw: slot.raw.clone(),
             },
-        );
-    }
+        )
+    };
+    holder.save_requests.entities = request;
     true
 }
 
