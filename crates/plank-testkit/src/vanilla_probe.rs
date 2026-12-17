@@ -116,8 +116,7 @@ pub fn run_probe(
     let log_dir = mounts
         .iter()
         .find(|(_, container, read_only)| !*read_only && *container == "/out")
-        .map(|(host, _, _)| host.to_path_buf())
-        .unwrap_or_else(std::env::temp_dir);
+        .map_or_else(std::env::temp_dir, |(host, _, _)| host.to_path_buf());
     let stdout_path = log_dir.join("probe.stdout.log");
     let stderr_path = log_dir.join("probe.stderr.log");
     let stdout_file = std::fs::File::create(&stdout_path)?;
@@ -251,7 +250,6 @@ fn read_jar_entry(jar: &Path, name: &str) -> Result<Vec<u8>> {
 
 /// Calls `f` for every `.jar` under `root`, sorted.
 fn collect_jars(root: &Path, f: &mut impl FnMut(&Path)) -> Result<()> {
-    let mut paths = Vec::new();
     fn walk(dir: &Path, out: &mut Vec<PathBuf>) {
         let Ok(entries) = fs::read_dir(dir) else {
             return;
@@ -265,6 +263,7 @@ fn collect_jars(root: &Path, f: &mut impl FnMut(&Path)) -> Result<()> {
             }
         }
     }
+    let mut paths = Vec::new();
     walk(root, &mut paths);
     paths.sort();
     ensure!(!paths.is_empty(), "no libraries under {}", root.display());

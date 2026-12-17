@@ -635,6 +635,7 @@ mod upgrade_prompt_tests {
             },
             poi_records: plank_anvil::upgrade::RecordSurvey::default(),
             region_files: 2,
+            ..Survey::default()
         };
         let text = upgrade_proposal("world_v2", &mixed);
         assert!(text.contains("chunks 3"), "{text}");
