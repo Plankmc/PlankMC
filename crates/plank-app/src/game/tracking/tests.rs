@@ -2027,7 +2027,9 @@ fn going_to_bed_sends_its_zero_motion() {
 fn every_needs_sync_place_marks_the_player() {
     let mut game = game(2);
     game.join(1, "Alpha", Some(stored_at([6.5, -60.0, 7.5], true)), 10);
-    game.join(2, "Bravo", Some(stored_at([8.5, -60.0, -8.5], true)), 10);
+    let mut survival = stored_at([8.5, -60.0, -8.5], true);
+    survival.game_type = Some(0);
+    game.join(2, "Bravo", Some(survival), 10);
     let body = |game: &Game| game.state.players[&2].vitals().body.clone();
     let clear = |game: &mut Game| {
         game.state
@@ -2046,13 +2048,7 @@ fn every_needs_sync_place_marks_the_player() {
     game.state.push_player(rider, Vec3::new(0.0, 0.1, 0.0));
     assert!(body(&game).needs_sync, "push");
     clear(&mut game);
-    // Knockback: a hurt from a position pushes (a client that has not loaded refuses it).
-    game.state.handle_packet(
-        2,
-        plank_protocol::packets::play::Serverbound::PlayerLoaded(
-            plank_protocol::packets::play::PlayerLoaded,
-        ),
-    );
+    // Knockback: a hurt from a position pushes (Bravo plays survival: creative takes none).
     let pushing = DamageSource {
         position: Some(Vec3::new(6.5, -60.0, -8.5)),
         ..DamageSource::of("minecraft:mob_attack")
@@ -2069,13 +2065,9 @@ fn every_needs_sync_place_marks_the_player() {
 fn a_hurt_without_knockback_sends_one_motion() {
     let mut game = game(2);
     let alpha = game.join(1, "Alpha", Some(stored_at([6.5, -60.0, 7.5], true)), 10);
-    game.join(2, "Bravo", Some(stored_at([8.5, -60.0, -8.5], true)), 10);
-    game.state.handle_packet(
-        2,
-        plank_protocol::packets::play::Serverbound::PlayerLoaded(
-            plank_protocol::packets::play::PlayerLoaded,
-        ),
-    );
+    let mut survival = stored_at([8.5, -60.0, -8.5], true);
+    survival.game_type = Some(0);
+    game.join(2, "Bravo", Some(survival), 10);
     game.ticks(10);
     let victim = game.state.players[&2].entity_id();
     game.state
