@@ -648,6 +648,27 @@ mod tests {
     }
 
     #[test]
+    fn a_noise_read_of_a_26_4_chunk_is_the_cells_lowest_block() {
+        // The pattern repeats in every section over its local coordinates.
+        let pattern =
+            |x: usize, y: usize, z: usize| u32::try_from((x + 16 * y + 256 * z) % 5).unwrap() + 1;
+        let chunk = block_biome_chunk(pattern);
+        let chunk_at = |pos: ChunkPos| (pos == ChunkPos::new(0, 0)).then_some(&chunk);
+        for (qx, qy, qz) in [(0, 0, 0), (1, 2, 3), (3, 7, 3), (2, -5, 1)] {
+            let expected = pattern(
+                usize::try_from(qx & 3).unwrap() * 4,
+                usize::try_from(qy & 3).unwrap() * 4,
+                usize::try_from(qz & 3).unwrap() * 4,
+            );
+            assert_eq!(
+                noise_biome_in(&chunk_at, qx, qy, qz),
+                expected,
+                "{qx} {qy} {qz}"
+            );
+        }
+    }
+
+    #[test]
     fn a_26_4_block_read_clamps_the_height() {
         let mut chunk = Chunk::empty_for(
             plank_data::GameVersion::V26_4,
