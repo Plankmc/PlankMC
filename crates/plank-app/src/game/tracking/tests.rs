@@ -2024,11 +2024,12 @@ fn going_to_bed_sends_its_zero_motion() {
 /// knockback (the jump is pinned in the movement tests, the bed in the sleep test).
 #[test]
 fn every_needs_sync_place_marks_the_player() {
-    use plank_game::living::LivingEvent;
-
     let mut game = game(2);
     game.join(1, "Alpha", Some(stored_at([6.5, -60.0, 7.5], true)), 10);
-    game.join(2, "Bravo", Some(stored_at([8.5, -60.0, -8.5], true)), 10);
+    // Survival: a creative player is invulnerable and takes no knockback.
+    let mut survival = stored_at([8.5, -60.0, -8.5], true);
+    survival.game_type = Some(0);
+    game.join(2, "Bravo", Some(survival), 10);
     let body = |game: &Game| game.state.players[&2].vitals().body.clone();
     let clear = |game: &mut Game| {
         game.state
@@ -2047,9 +2048,11 @@ fn every_needs_sync_place_marks_the_player() {
     game.state.push_player(rider, Vec3::new(0.0, 0.1, 0.0));
     assert!(body(&game).needs_sync, "push");
     clear(&mut game);
-    // Knockback (the motion-changed living event).
-    game.state
-        .apply_living_events(2, vec![LivingEvent::MotionChanged]);
+    // Knockback: the hurt pipeline's knockback motion.
+    let mut source = plank_game::living::damage::DamageSource::of("minecraft:player_attack");
+    source.direct = Some(plank_game::entity::EntityRef::Player(1));
+    source.position = Some(Vec3::new(0.5, -60.0, 0.5));
+    game.state.hurt_player(rider, &source, 0.1);
     assert!(body(&game).needs_sync, "knockback");
     clear(&mut game);
 }

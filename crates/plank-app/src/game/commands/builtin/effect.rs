@@ -14,7 +14,12 @@
 //!   (`permissions.requires.entity` otherwise); failures `…everything.failed` and
 //!   `…specific.failed`.
 //!
-//! Feedback is broadcast to ops. Targets are players (the only living entities of M10).
+//! Feedback is broadcast to ops. Targets are every entity of the selector: a living one
+//! (a player or a mob, and an armor stand, which is a `LivingEntity` in vanilla but cannot
+//! hold an effect in Plank, see `docs/known-differences.md`) takes the effect through the
+//! mob living rules or the player's port; any other entity counts with 0 in 26.4 and is not
+//! tracked at all in 26.3, as `EffectCommands` does it in each version. The messages name
+//! the target's display name, mobs included.
 //!
 //! The application's side ([`ServerState::with_living`] and the helpers below): a living port
 //! over the level for one player, `update_mob_effect` (with the domain's flags, the blend bit
@@ -26,6 +31,8 @@ use std::sync::OnceLock;
 
 use plank_brigadier::arguments::{bool_arg, get_bool, get_integer, integer_range};
 use plank_brigadier::{CommandSyntaxError, Requirement, argument, literal};
+use plank_game::entity::EntityKind;
+use plank_game::entity::static_entity::StaticKind;
 use plank_game::living::effects::{self, EffectParticle, EffectWire, MobEffectInstance, effect_id};
 use plank_game::living::{Abilities, LivingCtx, LivingEvent, LivingEvents, LivingState};
 use plank_game::world::BlockWorld;
@@ -42,18 +49,19 @@ use plank_types::{GameMode, Identifier, TextComponent};
 
 use crate::game::ServerState;
 use crate::game::block_world::LevelBlocks;
-use crate::game::commands::arguments::world::{CommandWorld, PlayerView};
+use crate::game::commands::arguments::world::CommandWorld;
 use crate::game::commands::arguments::{
     EntityArgument, EntitySelector, ResourceOrTagArgument, ResourceOrTagRef, command_error,
     text_arg,
 };
-use crate::game::commands::level_change::with_level;
+use crate::game::commands::level_change::{source_target, target_level, with_level};
 use crate::game::commands::tracker::ResponseTracker;
 use crate::game::commands::world_impl::StateWorld;
 use crate::game::commands::{
     Builder, BuilderExt, CommandOutcome, CommandRegistry, Context, Exec, command_error_key,
     command_error_key_with,
 };
+use crate::game::entities::SelectorTarget;
 
 /// `Commands.LEVEL_GAMEMASTERS`.
 const LEVEL: u8 = 2;
@@ -118,7 +126,7 @@ pub(super) fn register(registry: &mut CommandRegistry) {
     );
     let clear_node = literal("clear")
         .runs(registry, |_, exec| {
-            let target = source_entity(exec)?;
+            let target = source_target(exec)?;
             clear_all(exec, &[target])
         })
         .then(
@@ -150,18 +158,98 @@ fn effect_argument() -> ResourceOrTagArgument {
     .element_only_in_26_3()
 }
 
-fn targets(context: &Context, exec: &mut Exec<'_>) -> Result<Vec<PlayerView>, CommandSyntaxError> {
+/// `EntityArgument.getEntities`: the players and the store's entities the selector matches.
+fn targets(
+    context: &Context,
+    exec: &mut Exec<'_>,
+) -> Result<Vec<SelectorTarget>, CommandSyntaxError> {
     let selector = context.argument::<EntitySelector>("targets")?.clone();
     let source = exec.source().clone();
-    selector.entities(&source, &StateWorld::new(exec.state()))
+    let state = exec.state();
+    let entities = state.command_entities();
+    selector.targets(&source, &StateWorld::new(state), &entities)
 }
 
-/// `getEntityOrException`.
-fn source_entity(exec: &mut Exec<'_>) -> Result<PlayerView, CommandSyntaxError> {
-    let entity = exec.source().entity;
-    entity
-        .and_then(|connection| StateWorld::new(exec.state()).player(connection))
-        .ok_or_else(|| command_error_key("permissions.requires.entity", vec![]))
+/// `entity instanceof LivingEntity`: a player, a mob, or an armor stand (a `LivingEntity` in
+/// vanilla, kept as a static record in Plank).
+fn is_living(exec: &mut Exec<'_>, target: &SelectorTarget) -> bool {
+    match target {
+        SelectorTarget::Player(_) => true,
+        SelectorTarget::Entity(entity) => exec
+            .state()
+            .level_blocks()
+            .context_ref()
+            .entities
+            .get(entity.id)
+            .is_some_and(|record| {
+                matches!(&record.kind, EntityKind::Mob(_))
+                    || matches!(&record.kind, EntityKind::Static(stored)
+                        if stored.kind() == Some(StaticKind::ArmorStand))
+            }),
+    }
+}
+
+/// `LivingEntity.addEffect(instance, source)` on one target: the player port or the mob
+/// living rule. `false` for a target that is not a living entity or refuses it.
+fn give_one(exec: &mut Exec<'_>, target: &SelectorTarget, instance: &MobEffectInstance) -> bool {
+    with_level(exec, target_level(target), |exec| match target {
+        SelectorTarget::Player(player) => exec
+            .state()
+            .with_living(player.connection, |state, ctx| {
+                effects::add_effect(state, ctx, instance.clone())
+            })
+            .unwrap_or(false),
+        SelectorTarget::Entity(entity) => {
+            let changed = {
+                let mut world = exec.state().level_blocks();
+                plank_game::entity::mob::living::give_effect(
+                    &mut world,
+                    entity.id,
+                    instance.clone(),
+                )
+            };
+            exec.state().drain_entity_events();
+            changed
+        }
+    })
+}
+
+/// `LivingEntity.removeEffect(effect)` on one target.
+fn clear_one_of(exec: &mut Exec<'_>, target: &SelectorTarget, effect: u32) -> bool {
+    with_level(exec, target_level(target), |exec| match target {
+        SelectorTarget::Player(player) => exec
+            .state()
+            .with_living(player.connection, |state, ctx| {
+                effects::remove_effect(state, ctx, effect)
+            })
+            .unwrap_or(false),
+        SelectorTarget::Entity(entity) => {
+            let changed = {
+                let mut world = exec.state().level_blocks();
+                plank_game::entity::mob::living::clear_effect(&mut world, entity.id, effect)
+            };
+            exec.state().drain_entity_events();
+            changed
+        }
+    })
+}
+
+/// `LivingEntity.removeAllEffects()` on one target.
+fn clear_every(exec: &mut Exec<'_>, target: &SelectorTarget) -> bool {
+    with_level(exec, target_level(target), |exec| match target {
+        SelectorTarget::Player(player) => exec
+            .state()
+            .with_living(player.connection, effects::remove_all_effects)
+            .unwrap_or(false),
+        SelectorTarget::Entity(entity) => {
+            let changed = {
+                let mut world = exec.state().level_blocks();
+                plank_game::entity::mob::living::clear_all_effects(&mut world, entity.id)
+            };
+            exec.state().drain_entity_events();
+            changed
+        }
+    })
 }
 
 /// The parsed effect: its registry id and translatable name.
@@ -241,33 +329,32 @@ fn give(
         .first()
         .cloned()
         .ok_or_else(|| command_error_key("commands.effect.give.failed", vec![]))?;
-    let mut tracker: ResponseTracker<&PlayerView> = ResponseTracker::new();
+    let mut tracker: ResponseTracker<SelectorTarget> = ResponseTracker::new();
     for target in &targets {
+        let living = is_living(exec, target);
         let mut added = 0;
-        for effect in &effects {
-            // Each effect of a tag keeps its own duration rule.
-            let instant = effects::behaviour::is_instantaneous(effect.id);
-            let duration = match seconds {
-                Some(seconds) if instant || seconds == -1 => seconds,
-                Some(seconds) => seconds * 20,
-                None if instant => 1,
-                None => 600,
-            };
-            let instance =
-                MobEffectInstance::with_flags(effect.id, duration, amplifier, false, visible);
-            // An instant effect can kill: the death runs in the target's own level.
-            let added_one = with_level(exec, target.level, |exec| {
-                exec.state()
-                    .with_living(target.connection, |state, ctx| {
-                        effects::add_effect(state, ctx, instance.clone())
-                    })
-                    .unwrap_or(false)
-            });
-            if added_one {
-                added += 1;
+        if living {
+            for effect in &effects {
+                // Each effect of a tag keeps its own duration rule.
+                let instant = effects::behaviour::is_instantaneous(effect.id);
+                let duration = match seconds {
+                    Some(seconds) if instant || seconds == -1 => seconds,
+                    Some(seconds) => seconds * 20,
+                    None if instant => 1,
+                    None => 600,
+                };
+                let instance =
+                    MobEffectInstance::with_flags(effect.id, duration, amplifier, false, visible);
+                // An instant effect can kill: the death runs in the target's own level.
+                if give_one(exec, target, &instance) {
+                    added += 1;
+                }
             }
         }
-        tracker.track(target, added);
+        // 26.3 tracks only the living entities; 26.4 tracks every target (0 otherwise).
+        if modern || living {
+            tracker.track(target.clone(), added);
+        }
     }
     let message = if !modern {
         // 26.3: one effect, named with the duration in whole seconds (which the translations
@@ -288,7 +375,7 @@ fn give(
                 "commands.effect.give.success.single",
                 vec![
                     effect.name.into(),
-                    only.display_name.clone().into(),
+                    only.display_name().clone().into(),
                     seconds,
                 ],
             )
@@ -309,7 +396,7 @@ fn give(
                     "commands.effect.give.failed.single",
                     vec![
                         TranslationArg::Int(count(effects.len())),
-                        only.display_name.clone().into(),
+                        only.display_name().clone().into(),
                     ],
                 )
             } else {
@@ -328,7 +415,7 @@ fn give(
                 "commands.effect.give.success.single",
                 vec![
                     TranslationArg::Int(tracker.total()),
-                    only.display_name.clone().into(),
+                    only.display_name().clone().into(),
                 ],
             )
         } else {
@@ -346,14 +433,16 @@ fn give(
 }
 
 /// `clearEffects(source, targets)`.
-fn clear_all(exec: &mut Exec<'_>, targets: &[PlayerView]) -> CommandOutcome {
-    let mut tracker: ResponseTracker<&PlayerView> = ResponseTracker::new();
+fn clear_all(exec: &mut Exec<'_>, targets: &[SelectorTarget]) -> CommandOutcome {
+    let modern = plank_data::game_data::current().at_least(plank_data::GameVersion::V26_4);
+    let mut tracker: ResponseTracker<SelectorTarget> = ResponseTracker::new();
     for target in targets {
-        let removed = exec
-            .state()
-            .with_living(target.connection, effects::remove_all_effects)
-            .unwrap_or(false);
-        tracker.track_changed(target, removed);
+        let living = is_living(exec, target);
+        let removed = clear_every(exec, target);
+        // 26.3 tracks only the living entities; 26.4 tracks every target.
+        if modern || living {
+            tracker.track_changed(target.clone(), removed);
+        }
     }
     if tracker.changed() == 0 {
         return Err(command_error_key(
@@ -364,7 +453,7 @@ fn clear_all(exec: &mut Exec<'_>, targets: &[PlayerView]) -> CommandOutcome {
     let message = if let Some(only) = tracker.only_changed() {
         TextComponent::translatable(
             "commands.effect.clear.everything.success.single",
-            vec![only.display_name.clone()],
+            vec![only.display_name().clone()],
         )
     } else {
         TextComponent::translatable_with(
@@ -381,26 +470,30 @@ fn clear_all(exec: &mut Exec<'_>, targets: &[PlayerView]) -> CommandOutcome {
     clippy::if_not_else,
     reason = "the 26.3 form is written first, as in the source"
 )]
-fn clear_one(exec: &mut Exec<'_>, targets: &[PlayerView], effects: &[Effect]) -> CommandOutcome {
+fn clear_one(
+    exec: &mut Exec<'_>,
+    targets: &[SelectorTarget],
+    effects: &[Effect],
+) -> CommandOutcome {
     let modern = plank_data::game_data::current().at_least(plank_data::GameVersion::V26_4);
     if modern && effects.is_empty() {
         return Err(command_error_key("commands.effect.no_effects", vec![]));
     }
-    let mut tracker: ResponseTracker<&PlayerView> = ResponseTracker::new();
+    let mut tracker: ResponseTracker<SelectorTarget> = ResponseTracker::new();
     for target in targets {
+        let living = is_living(exec, target);
         let mut removed = 0;
-        for effect in effects {
-            if exec
-                .state()
-                .with_living(target.connection, |state, ctx| {
-                    effects::remove_effect(state, ctx, effect.id)
-                })
-                .unwrap_or(false)
-            {
-                removed += 1;
+        if living {
+            for effect in effects {
+                if clear_one_of(exec, target, effect.id) {
+                    removed += 1;
+                }
             }
         }
-        tracker.track(target, removed);
+        // 26.3 tracks only the living entities; 26.4 tracks every target (0 otherwise).
+        if modern || living {
+            tracker.track(target.clone(), removed);
+        }
     }
     let message = if !modern {
         // 26.3: the effect is named, and the tracker's non-zero targets.
@@ -414,7 +507,7 @@ fn clear_one(exec: &mut Exec<'_>, targets: &[PlayerView], effects: &[Effect]) ->
         if let Some(only) = tracker.only_changed() {
             TextComponent::translatable(
                 "commands.effect.clear.specific.success.single",
-                vec![effect.name.clone(), only.display_name.clone()],
+                vec![effect.name.clone(), only.display_name().clone()],
             )
         } else {
             TextComponent::translatable_with(
@@ -430,7 +523,7 @@ fn clear_one(exec: &mut Exec<'_>, targets: &[PlayerView], effects: &[Effect]) ->
             return Err(if let Some(only) = tracker.only() {
                 command_error_key(
                     "commands.effect.clear.specific.failed.single",
-                    vec![only.display_name.clone()],
+                    vec![only.display_name().clone()],
                 )
             } else {
                 command_error_key_with(
@@ -444,7 +537,7 @@ fn clear_one(exec: &mut Exec<'_>, targets: &[PlayerView], effects: &[Effect]) ->
                 "commands.effect.clear.specific.success.single",
                 vec![
                     TranslationArg::Int(tracker.total()),
-                    only.display_name.clone().into(),
+                    only.display_name().clone().into(),
                 ],
             )
         } else {
@@ -814,6 +907,99 @@ mod tests {
         assert_eq!(server.only_key(), "argument.resource.not_found");
         server.run("effect give Nobody minecraft:speed");
         assert_eq!(server.only_key(), "argument.entity.notfound.entity");
+    }
+
+    /// The effect command reaches a mob: the pig takes the effect through the mob living
+    /// rules and the feedback names it; clear one and clear all take it back.
+    #[test]
+    fn effect_command_reaches_a_mob() {
+        let mut server = server();
+        let at = plank_types::Vec3::new(0.5, -60.0, 0.5);
+        let pig = server
+            .state
+            .summon_entity("minecraft:pig", at, None)
+            .unwrap();
+        let effects = |server: &Server| -> Vec<u32> {
+            match &server
+                .state
+                .block_changes
+                .context
+                .entities
+                .get(pig)
+                .unwrap()
+                .kind
+            {
+                EntityKind::Mob(mob) => mob.living.effects.active.keys().copied().collect(),
+                other => panic!("{other:?}"),
+            }
+        };
+        server.run("effect give @e[type=minecraft:pig] minecraft:speed 30 1");
+        assert_eq!(effects(&server), [id("speed")]);
+        assert_eq!(
+            rendered(&mut server),
+            [(
+                "commands.effect.give.success.single".to_owned(),
+                vec![
+                    "effect.minecraft.speed".to_owned(),
+                    "Pig".to_owned(),
+                    "30".to_owned()
+                ]
+            )]
+        );
+        server.run("effect clear @e[type=minecraft:pig] minecraft:speed");
+        assert!(effects(&server).is_empty());
+        assert_eq!(
+            rendered(&mut server),
+            [(
+                "commands.effect.clear.specific.success.single".to_owned(),
+                vec!["effect.minecraft.speed".to_owned(), "Pig".to_owned()]
+            )]
+        );
+        server.run("effect give @e[type=minecraft:pig] minecraft:haste 30");
+        server.chats();
+        server.run("effect clear @e[type=minecraft:pig]");
+        assert!(effects(&server).is_empty());
+        assert_eq!(
+            rendered(&mut server),
+            [(
+                "commands.effect.clear.everything.success.single".to_owned(),
+                vec!["Pig".to_owned()]
+            )]
+        );
+        // Clearing again fails: nothing was removed.
+        server.run("effect clear @e[type=minecraft:pig]");
+        assert_eq!(server.only_key(), "commands.effect.clear.everything.failed");
+        // A non-living target: tracked with 0 in 26.4, not tracked at all in 26.3.
+        let boat = server
+            .state
+            .summon_entity(
+                "minecraft:oak_boat",
+                plank_types::Vec3::new(2.5, -60.0, 0.5),
+                None,
+            )
+            .unwrap();
+        assert!(boat > 0);
+        server.run("effect give @e[type=minecraft:oak_boat] minecraft:speed");
+        assert_eq!(server.only_key(), "commands.effect.give.failed");
+        plank_data::game_data::with_version(plank_data::GameVersion::V26_4, || {
+            server.run("effect give @e[type=minecraft:oak_boat] minecraft:speed");
+        });
+        assert_eq!(server.only_key(), "commands.effect.give.failed.single");
+        // An armor stand is a LivingEntity in vanilla, but Plank's static stand has no
+        // living state: it counts as a target and changes nothing (known difference).
+        let stand = server
+            .state
+            .summon_entity(
+                "minecraft:armor_stand",
+                plank_types::Vec3::new(3.5, -60.0, 0.5),
+                None,
+            )
+            .unwrap();
+        assert!(stand > 0);
+        plank_data::game_data::with_version(plank_data::GameVersion::V26_4, || {
+            server.run("effect give @e[type=minecraft:armor_stand] minecraft:speed");
+        });
+        assert_eq!(server.only_key(), "commands.effect.give.failed.single");
     }
 
     #[test]
