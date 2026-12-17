@@ -313,22 +313,17 @@ pub(crate) async fn handle(
 
     // Vanilla 26.4 checks the handshake's connection id before it looks at the intent
     // (`ServerHandshakePacketListenerImpl.handleIntention`, `DedicatedServer.acceptsConnection`);
-    // 26.3 has no such key and ignores it.
+    // 26.3 has no such key and ignores it. A refusal sends nothing: `Connection.disconnect`
+    // only closes the channel in the handshake state (only the transfer case sends a packet
+    // first, further down).
     if shared.settings.game_version == plank_data::GameVersion::V26_4
         && !connection_allowed(&intention.host.0, &shared.settings.allowed_connection_ids)
     {
-        return match intention.intent {
-            Intent::Login | Intent::Transfer => {
-                // A login disconnect needs the login state's packet table.
-                conn.set_state(State::Login);
-                conn.state = State::Login;
-                let reason =
-                    TextComponent::translatable("multiplayer.disconnect.rejected", Vec::new());
-                login_disconnect(&mut conn, reason).await
-            }
-            // No disconnect packet exists in the handshake state: vanilla just closes.
-            Intent::Status => Ok(()),
-        };
+        info!(
+            "connection {id} ({peer}): refused, connection id {:?} is not in allowed-connection-ids",
+            connection_id(&intention.host.0)
+        );
+        return Ok(());
     }
 
     match intention.intent {

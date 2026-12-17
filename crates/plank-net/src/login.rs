@@ -1917,8 +1917,8 @@ mod tests {
         .await;
     }
 
-    /// A connection id outside `allowed-connection-ids` is refused in the handshake in 26.4;
-    /// 26.3 has no such key and ignores it.
+    /// A connection id outside `allowed-connection-ids` is refused in the handshake in 26.4
+    /// (the connection ends without a byte); 26.3 has no such key and ignores it.
     #[tokio::test]
     async fn a_connection_id_outside_the_allow_list_is_rejected_only_in_26_4() {
         for version in [GameVersion::V26_3, GameVersion::V26_4] {
@@ -1932,15 +1932,15 @@ mod tests {
                 Arc::new(TestForwarding::default()),
             )
             .await;
-            let mut client = TestClient::begin_version(
-                server.address,
-                Intent::Login,
-                "localhost",
-                "Alex",
-                version,
-            )
-            .await;
             if version == GameVersion::V26_3 {
+                let mut client = TestClient::begin_version(
+                    server.address,
+                    Intent::Login,
+                    "localhost",
+                    "Alex",
+                    version,
+                )
+                .await;
                 assert!(
                     matches!(
                         client.read_login().await,
@@ -1949,9 +1949,18 @@ mod tests {
                     "26.3 ignores the key"
                 );
             } else {
-                client
-                    .expect_disconnect_containing("multiplayer.disconnect.rejected")
-                    .await;
+                for intent in [Intent::Login, Intent::Status] {
+                    let mut client = TestClient::connect(server.address).await;
+                    client
+                        .send(&Intention {
+                            protocol_version: VarInt(version.protocol()),
+                            host: BoundedString::from("localhost"),
+                            port: 25565,
+                            intent,
+                        })
+                        .await;
+                    client.expect_eof().await;
+                }
             }
             server.stop();
         }
