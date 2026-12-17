@@ -195,6 +195,9 @@ pub enum TargetSelector {
     /// WS: `WitherBoss.LIVING_ENTITY_SELECTOR`: not in `#wither_friends` and attackable (not
     /// an armor stand).
     NotWitherFriends,
+    /// WPS: the witch's healing goal selector: the mob has an active raid and the target is
+    /// not a witch (`hasActiveRaid() && !target.is(EntityTypes.WITCH)`).
+    HealableRaider,
 }
 
 impl TargetSelector {
@@ -204,7 +207,8 @@ impl TargetSelector {
             | Self::DrownedOkTarget
             | Self::AngryAt
             | Self::WithinHeight4
-            | Self::MobNotBaby => None,
+            | Self::MobNotBaby
+            | Self::HealableRaider => None,
             Self::TurtleBabyOnLand => Some(|facts: &LivingFacts| facts.baby),
             Self::NotBaby => Some(|facts: &LivingFacts| !facts.baby),
             Self::Attackable => Some(|facts: &LivingFacts| {
@@ -253,6 +257,10 @@ impl TargetSelector {
             Self::AngryAt => crate::entity::mob::anger::is_angry_at(mob, facts),
             Self::WithinHeight4 => (facts.pos.y - mob.base().pos.y).abs() <= 4.0,
             Self::MobNotBaby => !mob.mob().is_baby(),
+            Self::HealableRaider => {
+                crate::village::raid_raider::has_active_raid(mob.world.as_dyn(), mob.base().uuid)
+                    && crate::entity::types::type_name(facts.type_id) != Some("minecraft:witch")
+            }
             Self::None
             | Self::TurtleBabyOnLand
             | Self::NotBaby
@@ -735,7 +743,7 @@ impl NearestAttackableTargetGoal {
 
     /// `findTarget`: the nearest player (join order) or entity of the class in the follow
     /// range box (index order), measured from the mob's (x, eye y, z).
-    fn find_target(&mut self, cx: &mut AiCx<'_, '_>, scale: f32) {
+    pub(crate) fn find_target(&mut self, cx: &mut AiCx<'_, '_>, scale: f32) {
         let follow = cx.mob.attribute(FOLLOW_RANGE) * f64::from(scale);
         let mut conditions = TargetingConditions::combat().range(follow);
         conditions.selector = self.selector.function();

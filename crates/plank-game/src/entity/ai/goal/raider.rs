@@ -3,13 +3,13 @@
 //! ([`crate::entity::mob::species::WitchData`]), because the witch's `aiStep` sets it while the
 //! AI is detached.
 //!
-//! Raids are not simulated, so the healing goal never finds a target; it still draws what
-//! vanilla draws: with its cooldown at or below 0 (always, without a raid, as `aiStep` counts
-//! it down from 0), every `canUse` draws `E.nextBoolean()` before the raid check fails.
+//! The healing goal finds the nearest raider of an active raid (never a witch) once its
+//! cooldown is over. It draws what vanilla draws before the raid check: with its cooldown at or
+//! below 0, every `canUse` draws `E.nextBoolean()`.
 
 use super::combat::set_aggressive;
-use super::target::{EntityClass, NearestAttackableTargetGoal, TargetBase, dist_sqr, inflate};
-use super::{Flags, LOOK, MOVE, TARGET};
+use super::target::{EntityClass, NearestAttackableTargetGoal, TargetSelector, dist_sqr, inflate};
+use super::{Flags, LOOK, MOVE, TARGET, reduced_tick_delay};
 use crate::entity::EntityRef;
 use crate::entity::ai::AiCx;
 use crate::entity::ai::path::path::Path;
@@ -18,8 +18,8 @@ use crate::entity::mob::species::{Species, WitchData};
 use crate::hooks::{Decision, EntityPickupItem, ItemRef, TargetReason};
 use crate::village::raid_raider::{
     CurrentRaid, cannot_pick_up_banner, celebrate_sound, celebration_can_use, current_raid,
-    is_village, join_raid, move_through_village_raid_ok, pathfind_to_raid_can_continue,
-    pathfind_to_raid_can_use, wave_leader,
+    has_active_raid, is_village, join_raid, move_through_village_raid_ok,
+    pathfind_to_raid_can_continue, pathfind_to_raid_can_use, wave_leader,
 };
 use plank_data::shapes::Aabb;
 use plank_items::ItemStack;
@@ -112,18 +112,25 @@ fn witch(cx: &AiCx<'_, '_>) -> Option<WitchData> {
     }
 }
 
-/// `NearestHealableRaiderTargetGoal(witch, Raider.class, true, ...)`: see the module
-/// documentation.
+/// `NearestHealableRaiderTargetGoal(witch, Raider.class, true, ...)`: the nearest attackable
+/// target goal over raiders with the raid selector, plus the source's own cooldown gate and
+/// boolean draw.
 #[derive(Debug, Clone, PartialEq)]
 pub struct NearestHealableRaiderTargetGoal {
-    /// The shared target rules (never started without a raid).
-    pub base: TargetBase,
+    /// The nearest attackable target goal it extends (interval 500, must see, no reach).
+    pub inner: NearestAttackableTargetGoal,
 }
 
 impl Default for NearestHealableRaiderTargetGoal {
     fn default() -> Self {
         Self {
-            base: TargetBase::new(true, false),
+            inner: NearestAttackableTargetGoal::new(
+                EntityClass::Raider,
+                500,
+                true,
+                false,
+                TargetSelector::HealableRaider,
+            ),
         }
     }
 }
@@ -139,20 +146,26 @@ impl NearestHealableRaiderTargetGoal {
         "NearestHealableRaiderTargetGoal"
     }
 
-    /// `canUse`: a cooldown above 0 fails without a draw; otherwise `E.nextBoolean()`, then the
-    /// raid check, which fails (raids are not simulated).
+    /// `canUse`: a cooldown above 0 fails without a draw; otherwise `E.nextBoolean()` first
+    /// (drawn even without a raid), then the active raid check, then the target search.
     pub fn can_use(&mut self, cx: &mut AiCx<'_, '_>) -> bool {
         let cooldown = witch(cx).map_or(1, |witch| witch.heal_cooldown);
         if cooldown > 0 {
             return false;
         }
-        let _ = cx.mob.e().next_boolean();
-        false
+        if !cx.mob.e().next_boolean() {
+            return false;
+        }
+        if !has_active_raid(cx.mob.world.as_dyn(), cx.mob.base().uuid) {
+            return false;
+        }
+        self.inner.find_target(cx, 1.0);
+        self.inner.target.is_some()
     }
 
     /// `canContinueToUse`.
     pub fn can_continue(&mut self, cx: &mut AiCx<'_, '_>) -> bool {
-        self.base.can_continue(cx)
+        self.inner.can_continue(cx)
     }
 
     /// `isInterruptable`.
@@ -160,14 +173,18 @@ impl NearestHealableRaiderTargetGoal {
         true
     }
 
-    /// `start` (unreachable without a raid).
-    pub fn start(&mut self, _cx: &mut AiCx<'_, '_>) {
-        self.base.start();
+    /// `start`: the cooldown resets to `reducedTickDelay(200)` (`aiStep` turns it into the
+    /// witch's `canAttack`), then the target is set.
+    pub fn start(&mut self, cx: &mut AiCx<'_, '_>) {
+        if let Species::Witch(data) = &mut cx.mob.mob_mut().species {
+            data.heal_cooldown = reduced_tick_delay(200);
+        }
+        self.inner.start(cx);
     }
 
     /// `stop`.
     pub fn stop(&mut self, cx: &mut AiCx<'_, '_>) {
-        self.base.stop(cx);
+        self.inner.stop(cx);
     }
 
     /// `tick`.
