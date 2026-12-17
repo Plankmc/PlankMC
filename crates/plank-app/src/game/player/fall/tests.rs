@@ -198,6 +198,98 @@ fn an_upward_move_resets_the_fall_distance() {
     assert_eq!(state.players[&1].living().health, 17.0);
 }
 
+/// 26.4 `EntityFluidInteraction`: a fast fall through one block of water costs no damage even
+/// when the player leaves it (the mark, not the end state); lava's multiplier is 0.5, so it
+/// does not zero the fall. 26.3 keeps the fall.
+#[test]
+fn a_fast_fall_through_water_is_soft_only_in_26_4() {
+    use plank_data::GameVersion;
+
+    let health = |fluid: &str, version: GameVersion| {
+        plank_data::game_data::with_version(version, || {
+            let (mut state, spawn) = joined();
+            state.handle(
+                Inbound::Console {
+                    line: format!("setblock 0 -58 0 minecraft:{fluid}"),
+                },
+                Instant::now(),
+            );
+            for step in 1..=11 {
+                move_to(&mut state, spawn, spawn.y + f64::from(step) * 0.5, false);
+            }
+            move_to(&mut state, spawn, spawn.y, true);
+            state.players[&1].living().health
+        })
+    };
+    // 5.5 blocks of fall: 2 damage; the water touched on the way zeroes it in 26.4.
+    assert_eq!(health("water", GameVersion::V26_3), 18.0);
+    assert_eq!(health("water", GameVersion::V26_4), 20.0);
+    // Lava is not 0: the player ends outside it, so both keep the 2 damage.
+    assert_eq!(health("lava", GameVersion::V26_3), 18.0);
+    assert_eq!(health("lava", GameVersion::V26_4), 18.0);
+}
+
+/// The official reads the player's box at the end of EACH move of a batch, not at the batch's
+/// last position: the first move's walk sees a ladder the final box would miss.
+#[test]
+fn each_move_uses_its_own_end_box() {
+    use plank_data::GameVersion;
+
+    for version in [GameVersion::V26_3, GameVersion::V26_4] {
+        plank_data::game_data::with_version(version, || {
+            let (mut state, spawn) = joined();
+            state.handle(
+                Inbound::Console {
+                    line: "setblock 0 -58 0 minecraft:ladder".to_owned(),
+                },
+                Instant::now(),
+            );
+            for step in 1..=9 {
+                move_to(&mut state, spawn, spawn.y + f64::from(step) * 0.5, false);
+            }
+            // 2.5 blocks of fall before the batch.
+            move_to(&mut state, spawn, spawn.y + 2.0, false);
+            // Two moves in one batch: the first ends at -59, its box (1.8 tall) overlapping
+            // the ladder at -58; the batch's final box at -60 does not.
+            {
+                let moves = &mut state
+                    .players
+                    .get_mut(&1)
+                    .unwrap()
+                    .movement
+                    .vitals
+                    .fall_moves;
+                moves.push((
+                    Vec3::new(spawn.x, spawn.y + 2.0, spawn.z),
+                    Vec3::new(spawn.x, spawn.y + 1.0, spawn.z),
+                    false,
+                    false,
+                    false,
+                ));
+                moves.push((
+                    Vec3::new(spawn.x, spawn.y + 1.0, spawn.z),
+                    Vec3::new(spawn.x, spawn.y, spawn.z),
+                    false,
+                    true,
+                    false,
+                ));
+            }
+            state.after_move_packet(1);
+            // 4.5 blocks in all: one damage, none when the ladder reset at the first move.
+            let health = state.players[&1].living().health;
+            assert_eq!(
+                health,
+                if version == GameVersion::V26_4 {
+                    20.0
+                } else {
+                    19.0
+                },
+                "{version:?}"
+            );
+        });
+    }
+}
+
 /// 26.4 `ServerPlayer.fallDamageResettingHack`: a descending client move whose path crosses a
 /// `#fall_damage_resetting` block resets the fall distance; 26.3 keeps the whole fall.
 #[test]

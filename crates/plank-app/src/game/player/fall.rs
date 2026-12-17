@@ -61,7 +61,14 @@ impl ServerState {
                 self.reset_fall_path(connection, from, to);
             }
             self.move_exhaustion(connection, from, to, was_on_ground, on_ground);
-            self.check_fall_damage(connection, to.y - from.y, on_ground);
+            // 26.4: a fluid touched while moving (water) zeroes the fall of this move.
+            let fall_multiplier =
+                if plank_data::game_data::current() == plank_data::GameVersion::V26_4 {
+                    self.fall_fluid_multiplier(connection, from, to)
+                } else {
+                    1.0
+                };
+            self.check_fall_damage(connection, to.y - from.y, on_ground, fall_multiplier);
             // `handleMovePlayer`: any upward move (a jump, a climb) resets the fall distance.
             if moved_upwards && let Some(player) = self.players.get_mut(&connection) {
                 player.living_mut().fall_distance = 0.0;
@@ -72,20 +79,36 @@ impl ServerState {
         }
     }
 
+    /// 26.4's fluid fall multiplier of the move from `from` to `to`: 0 when the player's box
+    /// touches water on the way (even leaving it), else 1. Lava's 0.5 while inside is the
+    /// fluid-multiplier row, still open.
+    fn fall_fluid_multiplier(&mut self, connection: ConnectionId, from: Vec3, to: Vec3) -> f32 {
+        let Some(player) = self.players.get(&connection) else {
+            return 1.0;
+        };
+        let box_from = player.pose_box(from);
+        let box_to = player.pose_box(to);
+        let world = self.level_blocks();
+        if inside::touched_zero_fall_fluid(&world, from, to, &box_from, &box_to) {
+            0.0
+        } else {
+            1.0
+        }
+    }
+
     /// 26.4 `ServerPlayer.fallDamageResettingHack`: walking the blocks the player's box
     /// overlaps between `from` and `to`, an end portal, an end gateway or a nether portal
     /// (with `players_nether_portal_default_delay` 0), or a `#fall_damage_resetting` block
     /// whose inside shape the position path enters, resets the fall distance.
     fn reset_fall_path(&mut self, connection: ConnectionId, from: Vec3, to: Vec3) {
-        let facts = self.player_facts();
-        let Some(player) = self.players.get(&connection) else {
+        // The official reads the box at the end of each move, not of the packet batch.
+        let Some(area) = self
+            .players
+            .get(&connection)
+            .map(|player| player.pose_box(to))
+        else {
             return;
         };
-        let entity_id = player.entity_id();
-        let Some(own) = facts.iter().find(|f| f.entity_id == entity_id).copied() else {
-            return;
-        };
-        let area = own.bounding_box;
         let portal_delay_zero = self
             .world
             .level_state
@@ -201,12 +224,14 @@ impl ServerState {
     /// `doCheckFallDamage` for `connection`'s accepted move by `delta_y` with `on_ground`:
     /// the fall distance grows while falling (the landing move's own delta included), resets
     /// in water, while flying and with slow falling or levitation, and a landing runs the
-    /// supporting block's `fall_on` and `causeFallDamage`.
+    /// supporting block's `fall_on` and `causeFallDamage`. `fall_multiplier` is 26.4's fluid
+    /// multiplier of the move (0 when water was touched on the way).
     pub(in crate::game) fn check_fall_damage(
         &mut self,
         connection: ConnectionId,
         delta_y: f64,
         on_ground: bool,
+        fall_multiplier: f32,
     ) {
         let facts = self.player_facts();
         let Some(player) = self.players.get(&connection) else {
@@ -226,14 +251,28 @@ impl ServerState {
             if !world.is_loaded(tick::block_containing(own.feet)) {
                 return None;
             }
-            let in_water = fluid::update_fluid_state(world, EntityRef::Player(entity_id)).in_water;
+            let heights = fluid::update_fluid_state(world, EntityRef::Player(entity_id));
+            let in_water = heights.in_water;
+            // 26.4: lava halves the fall while the player is in it (water is 0).
+            let fall_multiplier = if heights.in_lava {
+                fall_multiplier.min(0.5)
+            } else {
+                fall_multiplier
+            };
             let has = |name: &str| {
                 plank_items::registry::id_of("minecraft:mob_effect", name)
                     .is_some_and(|effect| state.effects.has(effect))
             };
             let reset = flying || has("minecraft:slow_falling") || has("minecraft:levitation");
             let before = state.fall_distance;
-            match tick::check_fall(state.fall_distance, delta_y, on_ground, in_water, reset) {
+            match tick::check_fall(
+                state.fall_distance,
+                delta_y,
+                on_ground,
+                in_water,
+                reset,
+                fall_multiplier,
+            ) {
                 FallCheck::Falling(distance) => {
                     state.fall_distance = distance;
                     None

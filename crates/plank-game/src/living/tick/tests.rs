@@ -441,31 +441,31 @@ fn fall_damage_per_s13() {
     // Three −1 moves in the air, then a −1 landing move: the landing delta counts (4 → 1).
     let mut distance = 0.0;
     for _ in 0..3 {
-        let FallCheck::Falling(next) = check_fall(distance, -1.0, false, false, false) else {
+        let FallCheck::Falling(next) = check_fall(distance, -1.0, false, false, false, 1.0) else {
             panic!("no landing in the air");
         };
         distance = next;
     }
     assert_eq!(
-        check_fall(distance, -1.0, true, false, false),
+        check_fall(distance, -1.0, true, false, false, 1.0),
         FallCheck::Landed(4.0)
     );
     // Moving up keeps the distance; water, flying and slow falling reset it.
     assert_eq!(
-        check_fall(2.0, 0.5, false, false, false),
+        check_fall(2.0, 0.5, false, false, false, 1.0),
         FallCheck::Falling(2.0)
     );
     assert_eq!(
-        check_fall(5.0, -1.0, false, true, false),
+        check_fall(5.0, -1.0, false, true, false, 1.0),
         FallCheck::Falling(0.0)
     );
     assert_eq!(
-        check_fall(5.0, -1.0, true, false, true),
+        check_fall(5.0, -1.0, true, false, true, 1.0),
         FallCheck::Falling(0.0)
     );
     // Landing without a fall asks nothing.
     assert_eq!(
-        check_fall(0.0, 0.0, true, false, false),
+        check_fall(0.0, 0.0, true, false, false, 1.0),
         FallCheck::Falling(0.0)
     );
     // `fall_damage false` and creative refuse in the pipeline; the sound follows the damage.

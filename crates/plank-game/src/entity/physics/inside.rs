@@ -1414,6 +1414,75 @@ fn contains(b: &Aabb, p: Vec3) -> bool {
     p.x >= b[0] && p.x < b[3] && p.y >= b[1] && p.y < b[4] && p.z >= b[2] && p.z < b[5]
 }
 
+/// Whether the box `box_from` swept from `from` to `to` touches a fluid whose fall-distance
+/// multiplier is 0 (water): `EntityFluidInteraction.visitedFluidDuringMovement` marks it in
+/// the inside-block pass and `getFallDistanceMultiplier` then zeroes the fall distance even
+/// when the entity is not in the fluid at the end of the move. The walk is the official one
+/// (blocks between the positions, with the box at `to`); each fluid is tested against the box
+/// at `from` (`Entity.collidedWithFluid`).
+pub fn touched_zero_fall_fluid(
+    world: &dyn BlockWorld,
+    from: Vec3,
+    to: Vec3,
+    box_from: &Aabb,
+    box_to: &Aabb,
+) -> bool {
+    let mut touched = false;
+    for_each_block_intersected_between(from, to, box_to, &mut |pos, _| {
+        let fluid = fluid_state(world.state(pos));
+        if fluid.is_empty() || !fluid.is_water() {
+            return true;
+        }
+        let top = f64::from(pos.y) + f64::from(fluid.height(world, pos));
+        let shape = [
+            f64::from(pos.x),
+            f64::from(pos.y),
+            f64::from(pos.z),
+            f64::from(pos.x) + 1.0,
+            top,
+            f64::from(pos.z) + 1.0,
+        ];
+        if swept_box_hits(box_from, from, to, &shape) {
+            touched = true;
+            return false;
+        }
+        true
+    });
+    touched
+}
+
+/// `AABB.collidedAlongVector(vector, [shape])`: the box at `from` moved by `to − from` meets
+/// `shape` (the shape inflated by the box's half size, minus an epsilon).
+fn swept_box_hits(box_from: &Aabb, from: Vec3, to: Vec3, shape: &Aabb) -> bool {
+    const E: f64 = 1.0e-7;
+    let half = [
+        (box_from[3] - box_from[0]) * 0.5,
+        (box_from[4] - box_from[1]) * 0.5,
+        (box_from[5] - box_from[2]) * 0.5,
+    ];
+    let centre = Vec3::new(
+        f64::midpoint(box_from[0], box_from[3]),
+        f64::midpoint(box_from[1], box_from[4]),
+        f64::midpoint(box_from[2], box_from[5]),
+    );
+    let end = Vec3::new(
+        centre.x + (to.x - from.x),
+        centre.y + (to.y - from.y),
+        centre.z + (to.z - from.z),
+    );
+    let inflated = [
+        shape[0] - half[0] + E,
+        shape[1] - half[1] + E,
+        shape[2] - half[2] + E,
+        shape[3] + half[0] - E,
+        shape[4] + half[1] - E,
+        shape[5] + half[2] - E,
+    ];
+    contains(&inflated, centre)
+        || contains(&inflated, end)
+        || clip(&inflated, centre, end).is_some()
+}
+
 /// A relative box moved to the block `pos`.
 fn offset(b: &Aabb, pos: BlockPos) -> Aabb {
     let (x, y, z) = (f64::from(pos.x), f64::from(pos.y), f64::from(pos.z));

@@ -1047,6 +1047,7 @@ pub fn check_fall(
     on_ground: bool,
     in_water: bool,
     reset: bool,
+    fall_multiplier: f32,
 ) -> FallCheck {
     if in_water || reset {
         return FallCheck::Falling(0.0);
@@ -1060,6 +1061,9 @@ pub fn check_fall(
         let fallen = delta_y as f32;
         distance -= f64::from(fallen);
     }
+    // 26.4 `updateFallDistanceAndCheckFallDamage`: the multiplier of the fluids touched
+    // while moving (0 for water, 1 otherwise here).
+    distance *= f64::from(fall_multiplier);
     if on_ground {
         if distance > 0.0 {
             FallCheck::Landed(distance)

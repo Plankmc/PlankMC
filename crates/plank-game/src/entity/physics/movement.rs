@@ -46,6 +46,7 @@ use plank_data::shapes::Aabb;
 use plank_types::{BlockPos, Vec3};
 
 use super::collide::collide_entity;
+use super::inside;
 use super::shapes::CollisionContext;
 use super::support::{self, Support};
 use crate::blocks::families::state::{in_tag, name};
@@ -697,12 +698,12 @@ pub fn move_with(
     let vertical = delta.y != movement.y;
     let below = vertical && delta.y < 0.0;
     let on_ground = below;
-    let moved_box = moved_box(start.width, start.height, pos);
+    let landing_box = moved_box(start.width, start.height, pos);
     support::check_supporting_block(
         world.as_dyn(),
         &context,
         &mut state.support,
-        &moved_box,
+        &landing_box,
         pos,
         on_ground,
         Some(movement),
@@ -731,6 +732,25 @@ pub fn move_with(
         )]
         let fallen = movement.y as f32;
         fall_distance -= f64::from(fallen);
+    }
+    // 26.4 `EntityFluidInteraction.getFallDistanceMultiplier`: a fluid touched while
+    // moving whose multiplier is 0 (water) zeroes the fall, even when the entity is not in
+    // it at the end of the move; lava while inside halves it.
+    if plank_data::game_data::current() == plank_data::GameVersion::V26_4 {
+        let from_box = moved_box(start.width, start.height, start.pos);
+        let to_box = moved_box(start.width, start.height, pos);
+        let touched_water =
+            inside::touched_zero_fall_fluid(world.as_dyn(), start.pos, pos, &from_box, &to_box);
+        let feet = crate::living::tick::block_containing(pos);
+        let in_lava = fluid_state(world.state(feet)).is_lava();
+        let multiplier = if touched_water {
+            0.0
+        } else if in_lava {
+            0.5
+        } else {
+            1.0
+        };
+        fall_distance *= f64::from(multiplier);
     }
     if on_ground {
         if fall_distance > 0.0 {
@@ -1677,6 +1697,40 @@ mod tests {
         let landing = out.landing.unwrap();
         assert_eq!(landing.pos, BlockPos::new(0, -1, 0));
         assert_eq!(landing.damage, FallDamage::plain(2.0));
+    }
+
+    /// 26.4 `EntityFluidInteraction`: a fluid touched while moving zeroes the fall for a
+    /// multiplier of 0 (water); lava halves it while inside. 26.3 keeps the fall.
+    #[test]
+    fn fall_through_water_zeroes_only_in_26_4() {
+        let fall = |name: &str| {
+            let mut world = MemoryWorld::new();
+            put(&mut world, 0, 1, 0, name);
+            let delta = Vec3::new(0.0, -0.9, 0.0);
+            // A move shorter than a block, so the 26.3 clip ray never runs; the walk enters
+            // the fluid block and the box ends in it.
+            let id = spawn(&mut world, Vec3::new(0.5, 2.5, 0.5), 0.25, delta);
+            world
+                .context()
+                .entities
+                .get_mut(id)
+                .unwrap()
+                .base
+                .fall_distance = 5.0;
+            self_move(&mut world, id, &mut MoveState::default(), delta);
+            base_of(&world, id).fall_distance
+        };
+        let at = |name: &str, version: plank_data::GameVersion| {
+            plank_data::game_data::with_version(version, || fall(name))
+        };
+        use plank_data::GameVersion;
+        let kept = 5.0 + f64::from(0.9_f32);
+        // Water zeroes in 26.4 only.
+        assert_eq!(at("minecraft:water", GameVersion::V26_3), kept);
+        assert_eq!(at("minecraft:water", GameVersion::V26_4), 0.0);
+        // Lava's multiplier is 0.5: it halves instead of zeroing.
+        assert_eq!(at("minecraft:lava", GameVersion::V26_3), kept);
+        assert_eq!(at("minecraft:lava", GameVersion::V26_4), kept * 0.5);
     }
 
     #[test]
