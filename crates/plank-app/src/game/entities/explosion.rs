@@ -28,7 +28,8 @@ use plank_game::entity::tnt::{DATA_BLOCK_STATE, DATA_FUSE, DEFAULT_FUSE, tnt_blo
 use plank_game::entity::{Entity, EntityKind};
 use plank_game::living::impulse::IMPACT_GRACE;
 use plank_game::world::explosion::{ExplosionOutcome, ExplosionVisuals, PACKET_RANGE_SQ};
-use plank_protocol::packets::play::{Explode, ParticleOptions, SoundEventRef};
+use plank_protocol::packets::play::{AddEntityMotion, Explode, ParticleOptions, SoundEventRef};
+use plank_protocol::types::{LpVec3, VarInt};
 use plank_types::Vec3;
 
 use super::super::ServerState;
@@ -99,6 +100,17 @@ impl ServerState {
                         (v.z + motion.z) - v.z,
                     )
                 });
+            // 26.4 sends the impulse as `add_entity_motion` to the pushed player; 26.3 keeps
+            // it in the explode packet. (Only player victims are recorded so far.)
+            if plank_data::game_data::current().at_least(plank_data::GameVersion::V26_4)
+                && let Some(motion) = knockback
+                && let Some(bytes) = encode(&AddEntityMotion {
+                    entity_id: VarInt(entity_id),
+                    impulse: LpVec3(motion),
+                })
+            {
+                player.send_bytes(&bytes);
+            }
             let mut packet = Explode::new(
                 outcome.center,
                 outcome.radius,
@@ -108,7 +120,7 @@ impl ServerState {
             );
             packet.play_sound = !outcome.silent;
             if let Some(sound) = &sound {
-                packet.explosion_sound = sound.clone();
+                packet.explosion_sound = Some(sound.clone());
             }
             if !outcome.visuals.block_particles {
                 packet.block_particles.clear();

@@ -70,14 +70,16 @@ pub struct Explode {
 /// Whether the packet being written has 26.4's form (optional particle and sound, no
 /// knockback and no play-sound flag).
 fn writes_explosion_option() -> bool {
+    // The in-process form is the 26.3 superset (it keeps the knockback and the play-sound
+    // flag), like `SpawnInfo`: only a translated payload writes 26.4's form.
     crate::types::packet_encode_version()
-        .is_none_or(|version| version.at_least(plank_data::GameVersion::V26_4))
+        .is_some_and(|version| version.at_least(plank_data::GameVersion::V26_4))
 }
 
 /// Whether the packet being read has 26.4's form.
 fn reads_explosion_option() -> bool {
     crate::types::stack_decode_version()
-        .is_none_or(|version| version.at_least(plank_data::GameVersion::V26_4))
+        .is_some_and(|version| version.at_least(plank_data::GameVersion::V26_4))
 }
 
 impl Encode for Explode {
@@ -358,17 +360,15 @@ mod tests {
                 play_sound,
             };
             let bytes = encode_packet(&packet).unwrap();
-            let decoded = decode_exact::<Explode>(&bytes[1..]).unwrap();
-            prop_assert_eq!(decoded.center, packet.center);
-            prop_assert_eq!(decoded.radius.to_bits(), packet.radius.to_bits());
-            prop_assert_eq!(decoded.block_count, packet.block_count);
-            prop_assert_eq!(decoded.explosion_particle, packet.explosion_particle);
-            prop_assert_eq!(decoded.explosion_sound, packet.explosion_sound.clone());
-            prop_assert_eq!(decoded.block_particles, packet.block_particles.clone());
+            // The in-process form is the 26.3 superset: it keeps every field.
+            prop_assert_eq!(decode_exact::<Explode>(&bytes[1..]).unwrap(), packet.clone());
             // 26.4 has no knockback field and plays a present sound.
-            prop_assert_eq!(decoded.player_knockback, None);
-            prop_assert_eq!(decoded.play_sound, packet.explosion_sound.is_some());
-            // The 26.3 form keeps every field.
+            let modern = round_trip_in(&packet, GameVersion::V26_4);
+            prop_assert_eq!(modern.player_knockback, None);
+            prop_assert_eq!(modern.play_sound, packet.explosion_sound.is_some());
+            prop_assert_eq!(modern.explosion_particle, packet.explosion_particle);
+            prop_assert_eq!(modern.explosion_sound, packet.explosion_sound.clone());
+            // The 26.3 session form keeps every field.
             let old = round_trip_in(&packet, GameVersion::V26_3);
             prop_assert_eq!(old.player_knockback, packet.player_knockback);
             prop_assert_eq!(old.play_sound, packet.play_sound);

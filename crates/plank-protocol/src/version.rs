@@ -476,7 +476,10 @@ impl VersionAdapter {
 /// 26.3-only hashed seed and debug flag in memory and writes only what the target version's
 /// wire carries.
 fn superset_payload(name: Option<&'static str>) -> bool {
-    matches!(name, Some("minecraft:login" | "minecraft:respawn"))
+    matches!(
+        name,
+        Some("minecraft:login" | "minecraft:respawn" | "minecraft:explode")
+    )
 }
 
 /// The packet name of a [`State`] in the generated tables.

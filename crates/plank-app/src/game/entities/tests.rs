@@ -92,8 +92,12 @@ pub(super) fn packets(recorder: &Recorder) -> Vec<(i32, Vec<u8>)> {
 }
 
 pub(super) fn decode<P: Decode>(body: &[u8]) -> P {
+    // The recorded body is the in-process form (the adapter runs in the network layer).
     let mut input = body;
-    P::decode(&mut input).unwrap()
+    P::decode(&mut input).unwrap_or_else(|error| {
+        let hex: String = body.iter().map(|byte| format!("{byte:02x}")).collect();
+        panic!("{error}: {hex}")
+    })
 }
 
 pub(super) fn ids(recorder: &Recorder) -> Vec<i32> {
