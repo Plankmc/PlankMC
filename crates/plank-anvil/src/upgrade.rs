@@ -922,12 +922,7 @@ fn rename_fluid_list(list: &mut Tag) {
 
 /// Component payloads stored as opaque NBT: the official data fixer does not look inside
 /// them, so neither does Plank.
-const OPAQUE_COMPONENTS: [&str; 4] = [
-    "minecraft:custom_data",
-    "minecraft:block_entity_data",
-    "minecraft:entity_data",
-    "minecraft:bucket_entity_data",
-];
+const OPAQUE_COMPONENTS: [&str; 2] = ["minecraft:custom_data", "minecraft:bucket_entity_data"];
 
 /// Walks the tree and fixes every item-stack compound (a string `id` and a `components`
 /// compound), except inside opaque component payloads.

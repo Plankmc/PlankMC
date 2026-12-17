@@ -2848,12 +2848,7 @@ fn strip_item_sounds(world: &Path) -> usize {
 }
 
 /// Component payloads stored as opaque NBT, which no data fixer looks inside.
-const OPAQUE_COMPONENTS: [&str; 4] = [
-    "minecraft:custom_data",
-    "minecraft:block_entity_data",
-    "minecraft:entity_data",
-    "minecraft:bucket_entity_data",
-];
+const OPAQUE_COMPONENTS: [&str; 2] = ["minecraft:custom_data", "minecraft:bucket_entity_data"];
 
 /// Calls `f` on every item stack's `components` compound in an NBT tree, except inside
 /// opaque component payloads.
