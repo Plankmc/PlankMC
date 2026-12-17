@@ -632,6 +632,16 @@ async fn play_session(who: &str, addr: SocketAddr, rcon: &mut Rcon) -> (Facts, L
         .click(&Click::pickup(open.container_id.0, 54, 0).input(ClickType::QuickMove))
         .await
         .unwrap();
+    // Wait for the server's answer itself: a quiet gap is not proof that a loaded
+    // server has already handled the click.
+    let deadline = std::time::Instant::now() + Duration::from_secs(15);
+    while session.menu_view().unwrap().slot(open.container_id.0, 0) != dirt {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "the shift click never put the dirt into the chest"
+        );
+        session.pump_for(Duration::from_millis(50)).await.unwrap();
+    }
     session.pump_until_quiet(QUIET, MAX).await.unwrap();
     let view = session.menu_view().unwrap();
     let chest_slot = view.slot(open.container_id.0, 0);
