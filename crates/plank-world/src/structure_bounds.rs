@@ -5,9 +5,11 @@
 //! These functions read that saved form directly, so natural spawning can ask "is this position
 //! inside a structure?" without loading or generating any chunk:
 //!
-//! * a start is **valid** when its id is neither missing nor `INVALID` and at least one of its
-//!   pieces (`Children`) has a readable `BB` (vanilla drops a piece it cannot load, and a start
-//!   without pieces is invalid);
+//! * a start is **valid** when at least one of its pieces (`Children`) has a readable `BB`
+//!   (vanilla drops a piece it cannot load, and a start without pieces is invalid) and, in
+//!   26.3 only, its id is neither missing nor `INVALID`: 26.3 keeps the id inside the start and
+//!   marks a tried chunk with `{id: "INVALID"}`, 26.4 takes the structure from the `starts`
+//!   map key and drops a start with no pieces when it loads it;
 //! * a piece's `BB` is six ints, `[min x, min y, min z, max x, max y, max z]`, inclusive;
 //!   inverted bounds are reordered (as vanilla's bounding box does when it reads them) and any
 //!   other shape skips the piece;
@@ -87,11 +89,16 @@ pub fn piece_boxes(start: &Compound) -> impl Iterator<Item = BoundingBox> + '_ {
 }
 
 /// Whether the saved start is a valid one (`StructureStart.isValid` after loading).
+///
+/// 26.3 requires the start's own `id` (present, not empty and not [`INVALID_START`]); 26.4
+/// has no id in the start (the `starts` map key names the structure) and no `INVALID` text,
+/// so an upgraded 26.3 tag is judged by its pieces alone, like `StructureStart.load`.
 pub fn is_valid(start: &Compound) -> bool {
-    start
-        .string("id")
-        .is_some_and(|id| !id.is_empty() && id != INVALID_START)
-        && piece_boxes(start).next().is_some()
+    let identified = plank_data::game_data::current().at_least(plank_data::GameVersion::V26_4)
+        || start
+            .string("id")
+            .is_some_and(|id| !id.is_empty() && id != INVALID_START);
+    identified && piece_boxes(start).next().is_some()
 }
 
 /// `StructureManager.structureHasPieceAt`: a valid start with a piece containing `pos`.
@@ -228,6 +235,36 @@ mod tests {
         );
         assert!(is_valid(&mixed));
         assert!(has_piece_at(&mixed, origin));
+    }
+
+    /// 26.4 saved starts carry no id (the `starts` map key names the structure), so the pieces
+    /// alone decide; 26.3 still needs the id and the `INVALID` text still marks a tried chunk.
+    #[test]
+    fn structure_bounds_require_the_id_only_in_26_3() {
+        use plank_data::GameVersion;
+
+        let origin = BlockPos::new(1, 1, 1);
+        let pieces_only =
+            Compound::new().with("Children", Tag::List(vec![piece(vec![0, 0, 0, 2, 2, 2])]));
+        for (version, valid) in [(GameVersion::V26_3, false), (GameVersion::V26_4, true)] {
+            plank_data::game_data::with_version(version, || {
+                assert_eq!(is_valid(&pieces_only), valid, "{version}");
+                assert_eq!(has_piece_at(&pieces_only, origin), valid, "{version}");
+                assert_eq!(
+                    bounding_box_contains(&pieces_only, origin, 12),
+                    valid,
+                    "{version}"
+                );
+            });
+        }
+        // An `INVALID` start has no pieces in either version, so 26.4 drops it too.
+        let invalid = Compound::new().with("id", INVALID_START);
+        for version in [GameVersion::V26_3, GameVersion::V26_4] {
+            plank_data::game_data::with_version(version, || {
+                assert!(!is_valid(&invalid), "{version}");
+                assert_eq!(bounding_box(&invalid, 0), None, "{version}");
+            });
+        }
     }
 
     #[test]
