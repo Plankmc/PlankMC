@@ -181,6 +181,32 @@ mod tests {
         assert_eq!(stats.get(&key), i32::MAX);
     }
 
+    /// Gates audit WF6: the statistics and the advancements file carry the running version's
+    /// `DataVersion`.
+    #[test]
+    fn gates_stats_and_advancements_store_the_running_data_version() {
+        use plank_data::{GameVersion, game_data};
+
+        let stored = [GameVersion::V26_3, GameVersion::V26_4].map(|version| {
+            game_data::with_version(version, || {
+                [
+                    PlayerStats::default().save(),
+                    crate::game::advancements::PlayerAdvancements::load(None).save(),
+                ]
+                .map(|text| {
+                    serde_json::from_str::<Value>(&text).unwrap()["DataVersion"]
+                        .as_i64()
+                        .unwrap()
+                })
+            })
+        });
+        assert_eq!(
+            stored,
+            [[5023, 5023], [5136, 5136]],
+            "(statistics, advancements) in 26.3 and 26.4"
+        );
+    }
+
     #[test]
     fn a_file_round_trips_and_drops_unknown_entries() {
         let mut stats = PlayerStats::default();
