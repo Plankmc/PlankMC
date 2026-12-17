@@ -2667,6 +2667,27 @@ fn plank_26_4_opens_a_reference_26_4_world() {
     rcon_all(
         &server,
         &[
+            ("forceload add -1 -1", "Marked chunk"),
+            (
+                "execute in minecraft:the_nether run forceload add 0 0",
+                "Marked chunk",
+            ),
+            (
+                "execute in minecraft:the_end run forceload add 0 0",
+                "Marked chunk",
+            ),
+        ],
+    );
+    for dimension in [
+        "minecraft:overworld",
+        "minecraft:the_nether",
+        "minecraft:the_end",
+    ] {
+        wait_for_loaded_chunk(&server, dimension, ChunkPos::new(0, 0));
+    }
+    rcon_all(
+        &server,
+        &[
             (
                 "setblock 0 -60 1 chest{Items:[{Slot:0b,id:\"minecraft:diamond_sword\",count:1}]}",
                 "Changed the block",
@@ -2682,15 +2703,6 @@ fn plank_26_4_opens_a_reference_26_4_world() {
             (
                 "execute in minecraft:the_nether run summon minecraft:pig 0 64 0 {NoAI:1b,NoGravity:1b}",
                 "Summoned new Pig",
-            ),
-            ("forceload add -1 -1", "Marked chunk"),
-            (
-                "execute in minecraft:the_nether run forceload add 0 0",
-                "Marked chunk",
-            ),
-            (
-                "execute in minecraft:the_end run forceload add 0 0",
-                "Marked chunk",
             ),
         ],
     );
@@ -2806,6 +2818,29 @@ fn a_plank_upgrade_keeps_the_26_3_world_and_is_accepted_by_the_26_4_oracle() {
 }
 
 // --- the rich 26.3 world and the vanilla upgrade oracle (E) -----------------------------------
+
+/// Waits until the chunk of `pos` is loaded in `dimension`: a server right after its Done
+/// line is still loading its spawn chunks, and a command on an unloaded chunk is refused.
+fn wait_for_loaded_chunk(server: &ThrowawayPaper, dimension: &str, pos: ChunkPos) {
+    let deadline = std::time::Instant::now() + Duration::from_secs(120);
+    loop {
+        let reply = server
+            .rcon(&format!(
+                "execute in {dimension} if loaded {} 0 {} run time query gametime",
+                pos.x * 16,
+                pos.z * 16
+            ))
+            .unwrap();
+        if reply.contains("time") {
+            return;
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "{dimension} {pos:?} was not loaded in time"
+        );
+        std::thread::sleep(Duration::from_millis(250));
+    }
+}
 
 /// Runs `(command, expected reply fragment)` pairs: each command must succeed with the
 /// documented text, so a refused command is never mistaken for content.
