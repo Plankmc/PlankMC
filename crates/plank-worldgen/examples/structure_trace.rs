@@ -323,19 +323,19 @@ fn state_text(state: u16) -> String {
         return format!("unknown:{state}");
     };
     let mut text = block.name.to_owned();
-    if let Some(properties) = block.property_values(state) {
-        if !properties.is_empty() {
-            text.push('[');
-            for (index, (name, value)) in properties.iter().enumerate() {
-                if index > 0 {
-                    text.push(',');
-                }
-                text.push_str(name);
-                text.push('=');
-                text.push_str(value);
+    if let Some(properties) = block.property_values(state)
+        && !properties.is_empty()
+    {
+        text.push('[');
+        for (index, (name, value)) in properties.iter().enumerate() {
+            if index > 0 {
+                text.push(',');
             }
-            text.push(']');
+            text.push_str(name);
+            text.push('=');
+            text.push_str(value);
         }
+        text.push(']');
     }
     text
 }
