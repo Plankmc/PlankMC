@@ -50,8 +50,8 @@ use plank_protocol::packets::play::{
     InteractionHand, LevelEvent, PlayerAbilities, PlayerAction, PlayerActionKind, PlayerCombatEnd,
     PlayerCombatKill, PlayerInput, PlayerLoaded, PlayerPosition, RemoveEntities, RemoveMobEffect,
     Respawn, SetCarriedItem, SetDefaultSpawnPosition, SetEntityData, SetEntityMotion,
-    SetExperience, SetHealth, SetHeldSlot, Sound, SoundEntity, SoundEventRef, TakeItemEntity,
-    UpdateAttributes, UpdateMobEffect, UseItem, UseItemOn,
+    SetExperience, SetHealth, SetHeldSlot, SetTime, Sound, SoundEntity, SoundEventRef,
+    TakeItemEntity, UpdateAttributes, UpdateMobEffect, UseItem, UseItemOn,
 };
 use plank_protocol::types::{BlockHitResult, BoundedString, VarInt};
 use plank_protocol::{Decode, Encode, Packet, State, decode_exact};
@@ -579,6 +579,8 @@ pub struct LivingCrew {
     rcon: Option<Rcon>,
     epoch: Instant,
     damage_types: Vec<String>,
+    /// The entity id of the tick clock ([`LivingCrew::start_clock`]).
+    clock: Option<i32>,
 }
 
 impl LivingCrew {
@@ -610,6 +612,7 @@ impl LivingCrew {
             rcon: Some(rcon),
             epoch: Instant::now(),
             damage_types,
+            clock: None,
         };
         let deadline = Instant::now() + JOIN_TIMEOUT;
         while !crew
@@ -722,6 +725,25 @@ impl LivingCrew {
             answers.push(self.rcon(command).await?);
         }
         Ok(answers)
+    }
+
+    /// Runs `commands` through RCON one right after the other (the next is sent as soon as the
+    /// last was answered, without a client tick in between) while the players keep being
+    /// pumped. Both servers run commands between two ticks, so a short list usually lands
+    /// between the same two; [`LivingCrew::server_ticks`] tells whether it did.
+    pub async fn rcon_burst(&mut self, commands: &[&str]) -> Result<Vec<String>> {
+        let mut rcon = self.rcon.take().context("the RCON connection was lost")?;
+        let owned: Vec<String> = commands.iter().map(|c| (*c).to_owned()).collect();
+        let handle = tokio::task::spawn_blocking(move || {
+            let answers: Result<Vec<String>> = owned.iter().map(|c| rcon.command(c)).collect();
+            (rcon, answers)
+        });
+        while !handle.is_finished() {
+            self.pump(CLIENT_TICK).await?;
+        }
+        let (rcon, answers) = handle.await.context("the RCON task panicked")?;
+        self.rcon = Some(rcon);
+        answers.with_context(|| format!("RCON {commands:?}"))
     }
 
     /// Sends `command` as a chat command of `name` (an operator) and pumps `after`.
@@ -858,6 +880,130 @@ impl LivingCrew {
             .with_context(|| format!("no player {name}"))
     }
 
+    /// Starts the tick clock at `(x, y, z)`: an endless area effect cloud without effects whose
+    /// radius grows by [`CLOCK_STEP`] every tick. Both servers send the radius of every tick
+    /// to every client that tracks the cloud, in the same stream as everything else, so the
+    /// last radius before a packet tells the server tick it was sent in, however late it
+    /// arrives. The packets of this one entity, by its id, are left out of every timeline.
+    ///
+    /// It grows one block wider to each side every 1024 ticks, so it belongs well above every
+    /// player; and Paper ticks it only near a player, which [`LivingCrew::check_clock`]
+    /// verifies.
+    pub async fn start_clock(&mut self, x: f64, y: f64, z: f64) -> Result<()> {
+        let marks = self.marks();
+        self.rcon(&format!(
+            "summon minecraft:area_effect_cloud {x} {y} {z} {{Duration:-1,WaitTime:0,\
+             Radius:{CLOCK_START}f,RadiusPerTick:{CLOCK_STEP}f}}"
+        ))
+        .await?;
+        self.pump(Duration::from_millis(500)).await?;
+        let kind = plank_items::registry::id_of("minecraft:entity_type", CLOCK_TYPE)
+            .with_context(|| format!("no entity type {CLOCK_TYPE}"))?;
+        let kind = i32::try_from(kind)?;
+        for (player, from) in self.players.iter().zip(&marks.0) {
+            // By type and place here, only to learn its id: everything else goes by the id.
+            let spawned: Vec<i32> = player
+                .trace
+                .packets
+                .iter()
+                .skip(*from)
+                .filter(|p| p.state == State::Play && p.id == cb::ADD_ENTITY)
+                .filter_map(|p| decode_exact::<AddEntity>(&p.body).ok())
+                .filter(|a| {
+                    let off = [a.x - x, a.y - y, a.z - z];
+                    a.entity_type.0 == kind && off.iter().all(|d| d.abs() < 1.0e-6)
+                })
+                .map(|a| a.entity_id.0)
+                .collect();
+            let [id] = spawned[..] else {
+                bail!("{} sees the tick clocks {spawned:?}, not one", player.name);
+            };
+            if self.clock.is_some_and(|clock| clock != id) {
+                bail!("{} sees another tick clock than the others", player.name);
+            }
+            self.clock = Some(id);
+        }
+        self.sync_clock().await
+    }
+
+    /// The server tick of every packet of `name` (the same index as its trace), counted from
+    /// the start of the clock; `None` before the clock was seen and while the client does not
+    /// track it (from its own respawn, or the removal of its body, until the clock is sent
+    /// again).
+    pub fn server_ticks(&self, name: &str) -> Result<Vec<Option<i64>>> {
+        let clock = self.clock.context("the tick clock was not started")?;
+        Ok(clock_ticks(&self.get(name)?.trace.packets, clock))
+    }
+
+    /// Pumps until a player saw the tick clock advance by `n` ticks: unlike a pause in
+    /// milliseconds, it does not run short when the host or the server stops for a moment.
+    pub async fn wait_server_ticks(&mut self, n: i64) -> Result<()> {
+        let clock = self.clock.context("the tick clock was not started")?;
+        let now = |players: &[LivingPlayer]| {
+            let last = |p: &LivingPlayer| last_clock_tick(&p.trace.packets, clock);
+            players.iter().filter_map(last).max()
+        };
+        let start = now(&self.players).context("no player sees the tick clock")?;
+        let timeout = Duration::from_secs(30) + CLIENT_TICK * u32::try_from(n)? * 2;
+        let done = self
+            .pump_until(timeout, &mut |players| {
+                now(players).is_some_and(|tick| tick >= start + n)
+            })
+            .await?;
+        if !done {
+            bail!(
+                "RUN ERROR, not a difference between the servers: the tick clock did not \
+                 advance {n} ticks within {timeout:?}"
+            );
+        }
+        Ok(())
+    }
+
+    /// Has the server send its game time (`set_time`) to every client: adding nothing to the
+    /// day time changes nothing, but both servers broadcast the result.
+    async fn sync_clock(&mut self) -> Result<()> {
+        self.rcon("time add 0").await?;
+        self.pump(Duration::from_millis(200)).await
+    }
+
+    /// Checks the clock against every game time (`set_time`) the clients received since it
+    /// started, the first right after its start and the last now: their difference never
+    /// changes, or the cloud missed ticks.
+    pub async fn check_clock(&mut self) -> Result<()> {
+        self.sync_clock().await?;
+        let mut most = 0;
+        for player in &self.players {
+            let ticks = self.server_ticks(&player.name)?;
+            let mut offsets: Vec<i64> = Vec::new();
+            for (packet, tick) in player.trace.packets.iter().zip(ticks) {
+                // Before the first step the clock may be one tick short: a game time sent in
+                // the tick of the summon goes out before that tick runs.
+                if let Some(tick) = tick
+                    && tick > 0
+                    && packet.state == State::Play
+                    && packet.id == cb::SET_TIME
+                {
+                    offsets.push(decode_exact::<SetTime>(&packet.body)?.game_time - tick);
+                }
+            }
+            most = most.max(offsets.len());
+            if offsets.windows(2).any(|w| w[0] != w[1]) {
+                bail!(
+                    "RUN ERROR, not a difference between the servers: the tick clock seen by {} \
+                     missed ticks (game time minus clock: {offsets:?})",
+                    player.name
+                );
+            }
+        }
+        if most < 2 {
+            bail!(
+                "RUN ERROR, not a difference between the servers: no client has two game times \
+                 to check the tick clock against"
+            );
+        }
+        Ok(())
+    }
+
     /// Entity id → player name, for timelines.
     fn names(&self) -> BTreeMap<i32, String> {
         self.players
@@ -984,6 +1130,9 @@ impl LivingPlayer {
 pub struct LivingLine {
     /// Milliseconds since the crew's epoch.
     pub ms: u128,
+    /// The server tick it was sent in, when the tick clock runs and the client tracks it (see
+    /// [`LivingCrew::server_ticks`]).
+    pub tick: Option<i64>,
     /// The packet name without `minecraft:` (`set_health`).
     pub packet: String,
     /// The normalised text (see [`LivingCrew::lines`]).
@@ -1074,6 +1223,7 @@ impl LivingCrew {
         let player = &self.players[index];
         let from = marks.0.get(index).copied().unwrap_or(0);
         let mut names = self.names();
+        names.extend(self.clock.map(|clock| (clock, "clock".to_owned())));
         let mut spawned = 0;
         for packet in player.trace.packets.iter().skip(from) {
             if packet.state == State::Play
@@ -1086,11 +1236,24 @@ impl LivingCrew {
             }
         }
         let own = player.entity_id();
+        let ticks = match self.clock {
+            Some(clock) => clock_ticks(&player.trace.packets, clock),
+            None => Vec::new(),
+        };
         let mut out: Vec<LivingLine> = Vec::new();
         for (i, packet) in player.trace.packets.iter().enumerate().skip(from) {
             if packet.state != State::Play || is_noise(packet.id) {
                 continue;
             }
+            let rest = match self.clock {
+                Some(clock) => without_clock(packet, clock)?,
+                None => Rest::Whole,
+            };
+            let packet = match &rest {
+                Rest::Whole => packet,
+                Rest::Nothing => continue,
+                Rest::Part(part) => part,
+            };
             let Some(text) = normalized_line(packet, own, &names, &self.damage_types) else {
                 continue;
             };
@@ -1099,6 +1262,7 @@ impl LivingCrew {
                 .map_or(0, |t| t.saturating_duration_since(self.epoch).as_millis());
             out.push(LivingLine {
                 ms,
+                tick: ticks.get(i).copied().flatten(),
                 packet: packet.name().trim_start_matches("minecraft:").to_owned(),
                 text,
             });
@@ -1124,6 +1288,7 @@ impl LivingCrew {
                         let index = value.split('=').next().unwrap_or("?");
                         out.push(LivingLine {
                             ms: line.ms,
+                            tick: line.tick,
                             packet: format!("set_entity_data/{index}"),
                             text: format!("{who} {value}"),
                         });
@@ -1135,6 +1300,7 @@ impl LivingCrew {
                         let attribute = value.split('=').next().unwrap_or("?");
                         out.push(LivingLine {
                             ms: line.ms,
+                            tick: line.tick,
                             packet: format!("update_attributes/{attribute}"),
                             text: format!("{who} {value}"),
                         });
@@ -1342,6 +1508,151 @@ pub fn normalized_line(
     }
 }
 
+/// The entity type of the tick clock.
+const CLOCK_TYPE: &str = "minecraft:area_effect_cloud";
+
+/// The clock's radius at its start.
+const CLOCK_START: f32 = 1.0;
+
+/// What the clock's radius grows by in a tick: a power of two, so every sum is exact up to the
+/// largest radius of 32 (31,744 ticks, 26 minutes).
+const CLOCK_STEP: f32 = 1.0 / 1024.0;
+
+/// The synched data index of an area effect cloud's radius.
+const CLOCK_RADIUS: u8 = 8;
+
+/// The clock's tick in `packet`, when it carries the clock's radius.
+fn clock_tick(packet: &Captured, clock: i32) -> Option<i64> {
+    if packet.state != State::Play || packet.id != cb::SET_ENTITY_DATA {
+        return None;
+    }
+    let data = decode_exact::<SetEntityData>(&packet.body).ok()?;
+    if data.entity_id.0 != clock {
+        return None;
+    }
+    data.items.iter().find_map(|i| match &i.value {
+        EntityDataValue::Float(radius) if i.index == CLOCK_RADIUS => {
+            #[allow(
+                clippy::cast_possible_truncation,
+                reason = "an exact count of at most 31,744"
+            )]
+            let count = ((radius - CLOCK_START) / CLOCK_STEP).round() as i64;
+            Some(count)
+        }
+        _ => None,
+    })
+}
+
+/// The last tick of the clock in `packets`, unless the client lost the clock by its respawn.
+fn last_clock_tick(packets: &[Captured], clock: i32) -> Option<i64> {
+    packets
+        .iter()
+        .rev()
+        .take_while(|p| p.state != State::Play || p.id != cb::RESPAWN)
+        .find_map(|p| clock_tick(p, clock))
+}
+
+/// See [`LivingCrew::server_ticks`].
+fn clock_ticks(packets: &[Captured], clock: i32) -> Vec<Option<i64>> {
+    let mut tick = None;
+    // The clients lose all entities with their body's removal: the tick stays known for the
+    // removals themselves.
+    let mut removed = false;
+    packets
+        .iter()
+        .map(|packet| {
+            if packet.state != State::Play {
+                return tick;
+            }
+            if removed && packet.id != cb::REMOVE_ENTITIES {
+                removed = false;
+                tick = None;
+            }
+            match packet.id {
+                cb::RESPAWN => tick = None,
+                cb::REMOVE_ENTITIES => {
+                    removed |= decode_exact::<RemoveEntities>(&packet.body)
+                        .is_ok_and(|r| r.entity_ids.iter().any(|id| id.0 == clock));
+                }
+                cb::SET_ENTITY_DATA => tick = clock_tick(packet, clock).or(tick),
+                _ => {}
+            }
+            tick
+        })
+        .collect()
+}
+
+/// What is left of a packet without the tick clock ([`without_clock`]).
+enum Rest {
+    /// It does not name the clock.
+    Whole,
+    /// It is about nothing else.
+    Nothing,
+    /// The packet without the clock's id.
+    Part(Captured),
+}
+
+/// `packet` without the entity `clock`.
+fn without_clock(packet: &Captured, clock: i32) -> Result<Rest> {
+    let only = |id: i32| {
+        if id == clock {
+            Rest::Nothing
+        } else {
+            Rest::Whole
+        }
+    };
+    match packet.id {
+        cb::ADD_ENTITY => Ok(only(decode_exact::<AddEntity>(&packet.body)?.entity_id.0)),
+        cb::SET_ENTITY_DATA => Ok(only(
+            decode_exact::<SetEntityData>(&packet.body)?.entity_id.0,
+        )),
+        cb::REMOVE_ENTITIES => {
+            let mut removed = decode_exact::<RemoveEntities>(&packet.body)?;
+            let before = removed.entity_ids.len();
+            removed.entity_ids.retain(|id| id.0 != clock);
+            if removed.entity_ids.len() == before {
+                return Ok(Rest::Whole);
+            }
+            if removed.entity_ids.is_empty() {
+                return Ok(Rest::Nothing);
+            }
+            let mut body = Vec::new();
+            removed.encode(&mut body)?;
+            Ok(Rest::Part(Captured {
+                state: packet.state,
+                id: packet.id,
+                body,
+            }))
+        }
+        _ => Ok(Rest::Whole),
+    }
+}
+
+/// The [`server_tick_row`] entry of a packet whose server tick is not known.
+const UNKNOWN_TICK: &str = "?";
+
+/// The server ticks of `lines`, separated by spaces and counted from the first known one.
+///
+/// A client loses the tick clock with its own respawn, until the server sends it the entities
+/// again: what it receives in between has no known server tick. With `own_respawn` those lines
+/// show `?`; [`server_ticks_close`] then compares how many there are, but no time. Anywhere
+/// else a line without a tick is an error.
+pub fn server_tick_row(lines: &[LivingLine], own_respawn: bool) -> Result<String> {
+    let first = lines.iter().find_map(|l| l.tick);
+    let mut out: Vec<String> = Vec::new();
+    for line in lines {
+        match (line.tick, first) {
+            (Some(tick), Some(first)) => out.push((tick - first).to_string()),
+            _ if own_respawn => out.push(UNKNOWN_TICK.to_owned()),
+            _ => bail!(
+                "RUN ERROR, not a difference between the servers: no server tick known for {:?}",
+                line.text
+            ),
+        }
+    }
+    Ok(out.join(" "))
+}
+
 /// The tick of each line after the first (milliseconds / 50, rounded).
 pub fn tick_offsets(lines: &[LivingLine]) -> Vec<i64> {
     let Some(first) = lines.first().map(|l| l.ms) else {
@@ -1370,6 +1681,31 @@ pub fn ticks_close(a: &str, b: &str, slack: i64) -> bool {
         && a.iter()
             .zip(&b)
             .all(|(x, y)| (x - y).abs() <= slack + x.abs().max(y.abs()) / 10)
+}
+
+/// Whether two rows of **server** ticks ([`server_tick_row`]) have the same length and no pair
+/// differs by more than `slack`, however large the values are. Pairs with a `?` on a side are
+/// left out, and the ticks count from the first pair known on both sides.
+pub fn server_ticks_close(a: &str, b: &str, slack: i64) -> bool {
+    let parse = |s: &str| -> Option<Vec<Option<i64>>> {
+        s.split_whitespace()
+            .map(|t| {
+                if t == UNKNOWN_TICK {
+                    Some(None)
+                } else {
+                    t.parse().ok().map(Some)
+                }
+            })
+            .collect()
+    };
+    let (Some(a), Some(b)) = (parse(a), parse(b)) else {
+        return false;
+    };
+    let mut pairs = a.iter().zip(&b).filter_map(|(x, y)| Some(((*x)?, (*y)?)));
+    let Some((a0, b0)) = pairs.next() else {
+        return a.len() == b.len();
+    };
+    a.len() == b.len() && pairs.all(|(x, y)| ((x - a0) - (y - b0)).abs() <= slack)
 }
 
 // =============================================================================================
@@ -1848,6 +2184,89 @@ mod tests {
             id,
             body: input.to_vec(),
         }
+    }
+
+    fn clock_radius(id: i32, radius: f32) -> Captured {
+        captured(&SetEntityData {
+            entity_id: VarInt(id),
+            items: vec![play::EntityDataItem {
+                index: CLOCK_RADIUS,
+                value: EntityDataValue::Float(radius),
+            }],
+        })
+    }
+
+    fn removed(ids: &[i32]) -> Captured {
+        captured(&RemoveEntities {
+            entity_ids: ids.iter().copied().map(VarInt).collect(),
+        })
+    }
+
+    #[test]
+    fn the_tick_clock_stamps_packets_by_its_last_radius() {
+        let health = captured(&SetHealth {
+            health: 20.0,
+            food: VarInt(20),
+            saturation: 5.0,
+        });
+        let packets = [
+            health.clone(),
+            clock_radius(9, CLOCK_START + CLOCK_STEP * 3.0),
+            health.clone(),
+            // Another cloud, then the largest count.
+            clock_radius(8, 2.0),
+            clock_radius(9, 32.0),
+            removed(&[4, 9]),
+            removed(&[5]),
+            health.clone(),
+        ];
+        assert_eq!(
+            clock_ticks(&packets, 9),
+            [
+                None,
+                Some(3),
+                Some(3),
+                Some(3),
+                Some(31_744),
+                Some(31_744),
+                Some(31_744),
+                None
+            ]
+        );
+        assert_eq!(last_clock_tick(&packets[..4], 9), Some(3));
+        assert!(matches!(without_clock(&health, 9), Ok(Rest::Whole)));
+        assert!(matches!(without_clock(&packets[3], 9), Ok(Rest::Whole)));
+        assert!(matches!(without_clock(&packets[1], 9), Ok(Rest::Nothing)));
+        assert!(matches!(
+            without_clock(&removed(&[9]), 9),
+            Ok(Rest::Nothing)
+        ));
+        let Ok(Rest::Part(rest)) = without_clock(&packets[5], 9) else {
+            panic!("the other removed entity stays");
+        };
+        assert_eq!(rest.body, removed(&[4]).body);
+    }
+
+    #[test]
+    fn server_ticks_have_no_share_of_the_value() {
+        assert!(ticks_close("0 100", "0 112", 2));
+        assert!(!server_ticks_close("0 100", "0 102", 1));
+        assert!(server_ticks_close("0 100", "0 101", 1));
+        assert!(!server_ticks_close("0 1", "0", 1));
+        // Unknown ticks: their number counts, the rest from the first pair known on both sides.
+        assert!(server_ticks_close("? ?", "? ?", 0));
+        assert!(!server_ticks_close("? ?", "?", 0));
+        assert!(server_ticks_close("? 0 5", "0 3 8", 0));
+        assert!(!server_ticks_close("? 0 5", "0 3 9", 0));
+        let line = |tick| LivingLine {
+            ms: 0,
+            tick,
+            packet: String::new(),
+            text: String::new(),
+        };
+        let lines = [line(None), line(Some(7)), line(Some(9))];
+        assert_eq!(server_tick_row(&lines, true).unwrap(), "? 0 2");
+        assert!(server_tick_row(&lines, false).is_err());
     }
 
     #[test]
