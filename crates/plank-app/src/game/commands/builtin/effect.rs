@@ -48,6 +48,7 @@ use crate::game::commands::arguments::{
     text_arg,
 };
 use crate::game::commands::level_change::with_level;
+use crate::game::commands::tracker::ResponseTracker;
 use crate::game::commands::world_impl::StateWorld;
 use crate::game::commands::{
     Builder, BuilderExt, CommandOutcome, CommandRegistry, Context, Exec, command_error_key,
@@ -220,7 +221,8 @@ fn count(n: usize) -> i32 {
 /// `giveEffect(source, targets, effect, seconds, amplifier, showParticles)`.
 #[allow(
     clippy::too_many_lines,
-    reason = "one command with its 26.3 and 26.4 response forms"
+    clippy::if_not_else,
+    reason = "one command with its 26.3 and 26.4 response forms, the 26.3 one first"
 )]
 fn give(
     context: &Context,
@@ -239,9 +241,7 @@ fn give(
         .first()
         .cloned()
         .ok_or_else(|| command_error_key("commands.effect.give.failed", vec![]))?;
-    let mut applied = 0;
-    let mut non_zero_targets = 0;
-    let mut only_non_zero: Option<&PlayerView> = None;
+    let mut tracker: ResponseTracker<&PlayerView> = ResponseTracker::new();
     for target in &targets {
         let mut added = 0;
         for effect in &effects {
@@ -267,36 +267,14 @@ fn give(
                 added += 1;
             }
         }
-        applied += added;
-        if added != 0 {
-            non_zero_targets += 1;
-            only_non_zero = (non_zero_targets == 1).then_some(target);
-        }
-    }
-    if applied == 0 {
-        return Err(if !modern {
-            command_error_key("commands.effect.give.failed", vec![])
-        } else if let [only] = targets.as_slice() {
-            command_error_key_with(
-                "commands.effect.give.failed.single",
-                vec![
-                    TranslationArg::Int(count(effects.len())),
-                    only.display_name.clone().into(),
-                ],
-            )
-        } else {
-            command_error_key_with(
-                "commands.effect.give.failed.multiple",
-                vec![
-                    TranslationArg::Int(count(effects.len())),
-                    TranslationArg::Int(count(targets.len())),
-                ],
-            )
-        });
+        tracker.track(target, added);
     }
     let message = if !modern {
-        // 26.3: the effect's name and the duration in whole seconds (which the translations do
-        // not show).
+        // 26.3: one effect, named with the duration in whole seconds (which the translations
+        // do not show), and the tracker's non-zero targets.
+        if tracker.changed() == 0 {
+            return Err(command_error_key("commands.effect.give.failed", vec![]));
+        }
         let instant = effects::behaviour::is_instantaneous(effect.id);
         let duration = match seconds {
             Some(seconds) if instant || seconds == -1 => seconds,
@@ -305,80 +283,85 @@ fn give(
             None => 600,
         };
         let seconds = TranslationArg::Int(duration / 20);
-        match targets.as_slice() {
-            [only] => TextComponent::translatable_with(
+        if let Some(only) = tracker.only_changed() {
+            TextComponent::translatable_with(
                 "commands.effect.give.success.single",
                 vec![
                     effect.name.into(),
                     only.display_name.clone().into(),
                     seconds,
                 ],
-            ),
-            _ => TextComponent::translatable_with(
+            )
+        } else {
+            TextComponent::translatable_with(
                 "commands.effect.give.success.multiple",
                 vec![
                     effect.name.into(),
-                    TranslationArg::Int(count(targets.len())),
+                    TranslationArg::Int(count(tracker.changed())),
                     seconds,
                 ],
-            ),
+            )
         }
-    } else if let Some(only) = only_non_zero {
-        TextComponent::translatable_with(
-            "commands.effect.give.success.single",
-            vec![
-                TranslationArg::Int(count(effects.len())),
-                only.display_name.clone().into(),
-            ],
-        )
     } else {
-        TextComponent::translatable_with(
-            "commands.effect.give.success.multiple",
-            vec![
-                TranslationArg::Int(count(effects.len())),
-                TranslationArg::Int(count(non_zero_targets)),
-            ],
-        )
+        if tracker.total() == 0 {
+            return Err(if let Some(only) = tracker.only() {
+                command_error_key_with(
+                    "commands.effect.give.failed.single",
+                    vec![
+                        TranslationArg::Int(count(effects.len())),
+                        only.display_name.clone().into(),
+                    ],
+                )
+            } else {
+                command_error_key_with(
+                    "commands.effect.give.failed.multiple",
+                    vec![
+                        TranslationArg::Int(count(effects.len())),
+                        TranslationArg::Int(count(tracker.count())),
+                    ],
+                )
+            });
+        }
+        // The success message carries the total that changed, not the size of the tag.
+        if let Some(only) = tracker.only_changed() {
+            TextComponent::translatable_with(
+                "commands.effect.give.success.single",
+                vec![
+                    TranslationArg::Int(tracker.total()),
+                    only.display_name.clone().into(),
+                ],
+            )
+        } else {
+            TextComponent::translatable_with(
+                "commands.effect.give.success.multiple",
+                vec![
+                    TranslationArg::Int(tracker.total()),
+                    TranslationArg::Int(count(tracker.changed())),
+                ],
+            )
+        }
     };
     exec.success(message, true);
-    Ok(applied.into())
+    Ok(tracker.total().into())
 }
 
 /// `clearEffects(source, targets)`.
 fn clear_all(exec: &mut Exec<'_>, targets: &[PlayerView]) -> CommandOutcome {
-    let mut cleared = 0;
-    let mut non_zero_targets = 0;
-    let mut only_non_zero: Option<&PlayerView> = None;
+    let mut tracker: ResponseTracker<&PlayerView> = ResponseTracker::new();
     for target in targets {
-        if exec
+        let removed = exec
             .state()
             .with_living(target.connection, effects::remove_all_effects)
-            .unwrap_or(false)
-        {
-            cleared += 1;
-            non_zero_targets += 1;
-            only_non_zero = (non_zero_targets == 1).then_some(target);
-        }
+            .unwrap_or(false);
+        tracker.track_changed(target, removed);
     }
-    if cleared == 0 {
+    if tracker.changed() == 0 {
         return Err(command_error_key(
             "commands.effect.clear.everything.failed",
             vec![],
         ));
     }
-    let modern = plank_data::game_data::current().at_least(plank_data::GameVersion::V26_4);
-    let message = if !modern {
-        match targets {
-            [only] => TextComponent::translatable(
-                "commands.effect.clear.everything.success.single",
-                vec![only.display_name.clone()],
-            ),
-            _ => TextComponent::translatable_with(
-                "commands.effect.clear.everything.success.multiple",
-                vec![TranslationArg::Int(count(targets.len()))],
-            ),
-        }
-    } else if let Some(only) = only_non_zero {
+    let message = if let Some(only) = tracker.only_changed() {
         TextComponent::translatable(
             "commands.effect.clear.everything.success.single",
             vec![only.display_name.clone()],
@@ -386,22 +369,24 @@ fn clear_all(exec: &mut Exec<'_>, targets: &[PlayerView]) -> CommandOutcome {
     } else {
         TextComponent::translatable_with(
             "commands.effect.clear.everything.success.multiple",
-            vec![TranslationArg::Int(count(non_zero_targets))],
+            vec![TranslationArg::Int(count(tracker.changed()))],
         )
     };
     exec.success(message, true);
-    Ok(cleared.into())
+    Ok(tracker.total().into())
 }
 
 /// `clearEffect(source, targets, effect)`.
+#[allow(
+    clippy::if_not_else,
+    reason = "the 26.3 form is written first, as in the source"
+)]
 fn clear_one(exec: &mut Exec<'_>, targets: &[PlayerView], effects: &[Effect]) -> CommandOutcome {
     let modern = plank_data::game_data::current().at_least(plank_data::GameVersion::V26_4);
     if modern && effects.is_empty() {
         return Err(command_error_key("commands.effect.no_effects", vec![]));
     }
-    let mut cleared = 0;
-    let mut non_zero_targets = 0;
-    let mut only_non_zero: Option<&PlayerView> = None;
+    let mut tracker: ResponseTracker<&PlayerView> = ResponseTracker::new();
     for target in targets {
         let mut removed = 0;
         for effect in effects {
@@ -415,61 +400,65 @@ fn clear_one(exec: &mut Exec<'_>, targets: &[PlayerView], effects: &[Effect]) ->
                 removed += 1;
             }
         }
-        cleared += removed;
-        if removed != 0 {
-            non_zero_targets += 1;
-            only_non_zero = (non_zero_targets == 1).then_some(target);
-        }
-    }
-    if cleared == 0 {
-        return Err(if !modern {
-            command_error_key("commands.effect.clear.specific.failed", vec![])
-        } else if let [only] = targets {
-            command_error_key(
-                "commands.effect.clear.specific.failed.single",
-                vec![only.display_name.clone()],
-            )
-        } else {
-            command_error_key_with(
-                "commands.effect.clear.specific.failed.multiple",
-                vec![TranslationArg::Int(count(targets.len()))],
-            )
-        });
+        tracker.track(target, removed);
     }
     let message = if !modern {
+        // 26.3: the effect is named, and the tracker's non-zero targets.
+        if tracker.changed() == 0 {
+            return Err(command_error_key(
+                "commands.effect.clear.specific.failed",
+                vec![],
+            ));
+        }
         let effect = &effects[0];
-        match targets {
-            [only] => TextComponent::translatable(
+        if let Some(only) = tracker.only_changed() {
+            TextComponent::translatable(
                 "commands.effect.clear.specific.success.single",
                 vec![effect.name.clone(), only.display_name.clone()],
-            ),
-            _ => TextComponent::translatable_with(
+            )
+        } else {
+            TextComponent::translatable_with(
                 "commands.effect.clear.specific.success.multiple",
                 vec![
                     effect.name.clone().into(),
-                    TranslationArg::Int(count(targets.len())),
+                    TranslationArg::Int(count(tracker.changed())),
                 ],
-            ),
+            )
         }
-    } else if let Some(only) = only_non_zero {
-        TextComponent::translatable_with(
-            "commands.effect.clear.specific.success.single",
-            vec![
-                TranslationArg::Int(count(effects.len())),
-                only.display_name.clone().into(),
-            ],
-        )
     } else {
-        TextComponent::translatable_with(
-            "commands.effect.clear.specific.success.multiple",
-            vec![
-                TranslationArg::Int(count(effects.len())),
-                TranslationArg::Int(count(non_zero_targets)),
-            ],
-        )
+        if tracker.total() == 0 {
+            return Err(if let Some(only) = tracker.only() {
+                command_error_key(
+                    "commands.effect.clear.specific.failed.single",
+                    vec![only.display_name.clone()],
+                )
+            } else {
+                command_error_key_with(
+                    "commands.effect.clear.specific.failed.multiple",
+                    vec![TranslationArg::Int(count(tracker.count()))],
+                )
+            });
+        }
+        if let Some(only) = tracker.only_changed() {
+            TextComponent::translatable_with(
+                "commands.effect.clear.specific.success.single",
+                vec![
+                    TranslationArg::Int(tracker.total()),
+                    only.display_name.clone().into(),
+                ],
+            )
+        } else {
+            TextComponent::translatable_with(
+                "commands.effect.clear.specific.success.multiple",
+                vec![
+                    TranslationArg::Int(tracker.total()),
+                    TranslationArg::Int(count(tracker.changed())),
+                ],
+            )
+        }
     };
     exec.success(message, true);
-    Ok(cleared.into())
+    Ok(tracker.total().into())
 }
 
 /// The living port of one player over the level (effects read neither armor nor the body
