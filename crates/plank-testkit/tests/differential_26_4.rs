@@ -2198,6 +2198,24 @@ fn compare_documents(
                 .unwrap_or(&file)
                 .display()
                 .to_string();
+            // Run counters are normalized, not dropped: the rest of the document is compared.
+            if allowed.normalize_counters {
+                if relative.ends_with("weather.dat") {
+                    let data = root.compound_entry("data");
+                    for key in ["clear_weather_time", "rain_time", "thunder_time"] {
+                        data.insert(key, 0i32);
+                    }
+                }
+                if relative.ends_with("world_clocks.dat") {
+                    let data = root.compound_entry("data");
+                    let keys: Vec<String> = data.iter().map(|(key, _)| key.to_owned()).collect();
+                    for key in keys {
+                        if let Some(clock) = data.compound_mut(&key) {
+                            clock.insert("total_ticks", 0i64);
+                        }
+                    }
+                }
+            }
             out.insert(relative, root);
         }
         out
