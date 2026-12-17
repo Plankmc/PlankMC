@@ -1771,6 +1771,10 @@ fn compare_one_record(
     *sections_dropped += dropped;
     let (right, dropped) = in_range_sections(right_root, dimension);
     *sections_dropped += dropped;
+    // The documented normalizations (light, run counters, tick delays) apply to the records
+    // too; the exact comparison's list is empty, so nothing is normalized there.
+    let left = normalized_record(&left, allowed);
+    let right = normalized_record(&right, allowed);
     match kind {
         RecordKind::Chunk => {
             let left_status = stored_status(&left);
