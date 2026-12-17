@@ -54,6 +54,7 @@ use crate::enchant::condition::EntityFacts;
 use crate::enchant::{self, EQUIPMENT_ORDER};
 use crate::entity::EntityRef;
 use crate::inventory::durability::{Durability, hurt_and_break, is_damageable};
+use crate::world::events::SoundSource;
 
 /// A damage source (`DamageSource`): its type and the entities and position behind it.
 #[derive(Debug, Clone, PartialEq)]
@@ -408,6 +409,21 @@ pub fn hurt(
         }
     } else if full {
         play_hurt_sound(ctx, kind);
+        if let Some(sound) = secondary_hurt_sound(source) {
+            let source = if ctx.is_player() {
+                SoundSource::Players
+            } else {
+                SoundSource::Hostile
+            };
+            let pos = ctx.position();
+            ctx.events().push(LivingEvent::LevelSound {
+                sound,
+                source,
+                pos,
+                volume: 1.0,
+                pitch: 1.0,
+            });
+        }
     }
     // Paper: `success = !blocked`; only a success is remembered as the last damage.
     if !blocked {
@@ -1058,6 +1074,14 @@ fn play_hurt_sound(ctx: &mut dyn LivingCtx, kind: &DamageType) {
         pitch,
         exclude_self: player,
     });
+}
+
+/// `playSecondaryHurtSound`: the sound a full hurt by `source` plays on top of the hurt or the
+/// death sound, for everybody near and at volume and pitch 1. Only Thorns has one.
+pub fn secondary_hurt_sound(source: &DamageSource) -> Option<u32> {
+    (source.kind == "minecraft:thorns")
+        .then(|| sound_id("minecraft:enchant.thorns.hit"))
+        .flatten()
 }
 
 /// `checkTotemDeathProtection`: unless the source bypasses invulnerability, the first hand
@@ -1902,7 +1926,10 @@ mod tests {
                 volume,
                 pitch,
                 exclude_self,
-            }) = events.last().cloned()
+            }) = events
+                .iter()
+                .find(|event| matches!(event, LivingEvent::Sound { .. }))
+                .cloned()
             else {
                 panic!("{kind}: {events:?}");
             };

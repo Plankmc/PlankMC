@@ -426,6 +426,22 @@ fn apply_event(
             entity.base.sync_velocity = true;
             return None;
         }
+        LivingEvent::LevelSound {
+            sound,
+            source,
+            pos,
+            volume,
+            pitch,
+        } => {
+            return Some(EntityEvent::Sound {
+                sound,
+                source,
+                pos,
+                volume,
+                pitch,
+                except: None,
+            });
+        }
         LivingEvent::Sound {
             sound,
             volume,
