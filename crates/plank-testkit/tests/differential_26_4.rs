@@ -1123,26 +1123,27 @@ fn assert_clean_oracle_log(server: &ThrowawayPaper, allow_datafix: bool) {
 /// Prints every villager's complete record of a world, for one comparison.
 fn print_villager(side: &str, world: &Path) {
     for (dimension, dir) in dimensions(world) {
-        let entities = dir.join("entities");
-        if !entities.is_dir() {
-            continue;
-        }
-        for (pos, record) in world_scan::chunk_records(&entities).unwrap() {
-            let Some(root) = record.nbt() else {
+        for folder in ["entities", "region"] {
+            let folder = dir.join(folder);
+            if !folder.is_dir() {
                 continue;
-            };
-            for (index, entity) in root
-                .list("Entities")
-                .unwrap_or_default()
-                .iter()
-                .filter_map(Tag::as_compound)
-                .enumerate()
-            {
-                if entity.string("id") == Some("minecraft:villager") {
-                    println!(
-                        "{side} villager ({dimension}) {pos:?} [{index}]:\n{}",
-                        canonical_value(&Tag::Compound(entity.clone()))
-                    );
+            }
+            for file in mca_files(&folder) {
+                for (pos, root) in records_of(&folder.join(file)) {
+                    let entities: Vec<&Compound> = root
+                        .list("Entities")
+                        .unwrap_or_default()
+                        .iter()
+                        .filter_map(Tag::as_compound)
+                        .collect();
+                    for (index, entity) in entities.iter().enumerate() {
+                        if entity.string("id") == Some("minecraft:villager") {
+                            println!(
+                                "{side} villager ({dimension}) {pos:?} [{index}]:\n{}",
+                                canonical_value(&Tag::Compound((*entity).clone()))
+                            );
+                        }
+                    }
                 }
             }
         }
