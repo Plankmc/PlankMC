@@ -489,6 +489,7 @@ lit by Plank's port of Starlight, as Paper does (see [Light](#light)).
 | `RootVehicle` | Respawns the vehicle at its saved position and remounts the player | Since M11d the ridden stack is saved in `RootVehicle` when the player leaves, the vehicle leaves the level, and the player is remounted on join | Equivalent |
 | When player data loads | During configuration, with a 7ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã¢â‚¬Â7 chunk preload | The same since M12 (SP). Problems found then (unreadable or invalid data) still kick in the play state, after configuration, as vanilla's `spawnPlayer` failure does; the login checks repeat when configuration finishes | Equivalent |
 | `force-gamemode` | Applied | Not read; `/defaultgamemode` changes only new players | Later |
+| Written books | Selectors and scores in a written book's pages are resolved when the book is opened or put on a lectern; `item-validation.resolve-selectors-in-books` is off by default, so Paper keeps the pages as written | Kept as written: opening, putting on a lectern, copying and reading the pages change nothing, and `resolved` stays as stored | Equivalent (Paper's default; vanilla would resolve) |
 
 ## Block entities and entities
 

@@ -32,7 +32,6 @@ excluding test files: a hit means a send path exists somewhere in the source.
 - **play 41 game_test_highlight_pos**: no send path (`cb::GAME_TEST_HIGHLIGHT_POS` has no reference in src)
 - **play 51 low_disk_space_warning**: no send path (`cb::LOW_DISK_SPACE_WARNING` has no reference in src)
 - **play 56 move_minecart_along_track**: no send path (`cb::MOVE_MINECART_ALONG_TRACK` has no reference in src)
-- **play 59 open_book**: no send path (`cb::OPEN_BOOK` has no reference in src)
 - **play 62 ping**: no send path (only the test harness encodes it)
 - **play 63 pong_response**: no send path (the status `pong_response` is a different state)
 - **play 74 player_rotation**: no send path (`cb::PLAYER_ROTATION` has no reference in src)
