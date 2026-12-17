@@ -1378,9 +1378,10 @@ pub fn can_use_saddle(mob: &Mob) -> bool {
     }
 }
 
-/// `getControllingPassenger() instanceof Player`'s kind gate: the pig and the strider need a
-/// saddle and their steering item in hand, the camel family a saddle, every other kind keeps
-/// the M11c1 answer (true).
+/// `getControllingPassenger() instanceof Player`'s kind gate, the one copy of the rule: the
+/// pig and the strider need a saddle and their steering item in hand, the horse family and
+/// the nautilus a saddle, the happy ghast its harness, a boat any player passenger (handled
+/// by the caller), and every other kind answers no (`Mob`'s method returns only a mob).
 pub fn player_controls(mob: &Mob, hands: &[plank_items::ItemId]) -> bool {
     match Which::of(&mob.species) {
         Which::Pig => pig::player_controls(mob, hands),
@@ -1389,7 +1390,7 @@ pub fn player_controls(mob: &Mob, hands: &[plank_items::ItemId]) -> bool {
         Which::C1(C1::ZombieNautilus) => zombie_nautilus::player_controls(mob),
         Which::D1(kind) => kind.hooks().player_controls(mob, hands),
         Which::E1(kind) => kind.hooks().player_controls(mob, hands),
-        _ => true,
+        _ => false,
     }
 }
 

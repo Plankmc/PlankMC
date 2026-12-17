@@ -686,6 +686,9 @@ pub struct PlayerFacts {
     pub spectator: bool,
     /// On the ground (the last accepted move).
     pub on_ground: bool,
+    /// The entity id of the vehicle the player rides (M11d SK-R: the player side of a rider
+    /// link; 26.4's explosion rules read it as `isPassenger`), `None` when it rides nothing.
+    pub vehicle: Option<i32>,
     // M11a (design §2): what mobs read about players.
     /// Sprinting.
     pub sprinting: bool,
@@ -736,6 +739,7 @@ impl PlayerFacts {
             creative_flying: false,
             spectator: false,
             on_ground: true,
+            vehicle: None,
             sprinting: false,
             invisible: false,
             hands: [plank_items::ItemId::AIR; 2],

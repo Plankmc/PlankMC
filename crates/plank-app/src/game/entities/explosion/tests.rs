@@ -115,6 +115,50 @@ fn a_26_4_explosion_sends_add_entity_motion() {
     assert!(motion_at < explode_at, "{sent:?}");
 }
 
+/// The impulse of a pushed entity goes out whatever the `explode` packet's range (26.4): a
+/// player 70 blocks from the centre of a radius-40 blast gets its `add_entity_motion` and no
+/// `explode`; 26.3 has no motion packet.
+#[test]
+fn add_entity_motion_ignores_the_explode_range() {
+    let (mut state, _storage, _channel, recorder) = ready(|_| {});
+    let at = state.players[&1].pos();
+    let me = state.players[&1].entity_id();
+    let center = Vec3::new(at.x + 70.0, at.y, at.z);
+    let outcome = ExplosionOutcome {
+        center,
+        radius: 40.0,
+        motions: vec![(me, me, Vec3::new(0.0, 0.125, 0.0))],
+        ..ExplosionOutcome::default()
+    };
+    recorder.0.lock().unwrap().clear();
+    state.send_explosion(&outcome);
+    let sent = packets(&recorder);
+    assert!(
+        !sent.iter().any(|(kind, _)| *kind == cb::ADD_ENTITY_MOTION),
+        "{sent:?}"
+    );
+    assert!(
+        !sent.iter().any(|(kind, _)| *kind == cb::EXPLODE),
+        "{sent:?}"
+    );
+    recorder.0.lock().unwrap().clear();
+    plank_data::game_data::with_version(plank_data::GameVersion::V26_4, || {
+        state.send_explosion(&outcome);
+    });
+    let sent = packets(&recorder);
+    assert_eq!(
+        sent.iter()
+            .filter(|(kind, _)| *kind == cb::ADD_ENTITY_MOTION)
+            .count(),
+        1,
+        "{sent:?}"
+    );
+    assert!(
+        !sent.iter().any(|(kind, _)| *kind == cb::EXPLODE),
+        "{sent:?}"
+    );
+}
+
 #[test]
 fn explode_packet_fields_and_order() {
     let (mut state, _storage, _channel, recorder) = ready(|_| {});

@@ -6,10 +6,10 @@
 //!   player through [`PlayerPort::set_ride_input`] when the packet arrives
 //!   ([`on_player_input`]).
 //! * [`controlling_player`] is `getControllingPassenger() instanceof Player`: the first
-//!   passenger of a stored vehicle when it is a player and the vehicle is not a `NoAI` mob.
-//!   The M11c1 mob controller ([`super::mount::controlling_passenger`]) stays the rule for a
-//!   mob rider; the kind-specific gates (a saddle, an on-a-stick item, a harness) refine the
-//!   player form in the riding packages.
+//!   passenger of a stored vehicle when it is a player and the kind's own override answers
+//!   it (a saddle, an on-a-stick item, a harness, or a boat seat). The M11c1 mob controller
+//!   ([`super::mount::controlling_passenger`]) stays the rule for a mob rider; `Mob`'s
+//!   `NoAI` gate belongs to that fallback only, since an override answers before it.
 //! * [`rider_input_of`] reads that player's stored input.
 //! * [`ridden_drive`] is the kind's steering of a controlled mob: `getRiddenInput` and
 //!   `getRiddenSpeed` (the hooks in [`super::mob::kinds`]). [`super::mob::tick`] uses it
@@ -72,9 +72,9 @@ pub fn on_player_input(players: &mut dyn PlayerPort, player: i32, input: RideInp
 /// `getControllingPassenger() instanceof Player`: the first passenger of the stored `vehicle`
 /// when it is a player of the level and the vehicle can be controlled.
 ///
-/// A `NoAI` mob has no controller (vanilla's `Mob.getControllingPassenger` refuses it). The
-/// kind-specific gates of the riding packages refine this form; the M11c1 mob rule is not
-/// changed here.
+/// The kind's own override answers first: a saddled horse with a player passenger controls it
+/// even when `NoAI` (`AbstractHorse.getControllingPassenger` does not reach `Mob`'s method,
+/// the only one that asks `isNoAi`). The M11c1 mob rule is not changed here.
 pub fn controlling_player(
     world: &dyn BlockWorld,
     players: &dyn PlayerPort,
@@ -86,11 +86,29 @@ pub fn controlling_player(
     }
     let first = *entity.base.passenger_ids.first()?;
     players.living(first)?;
-    if let EntityKind::Mob(mob) = &entity.kind
-        && mob.mob.no_ai
-    {
+    player_controller(world, vehicle, first)
+}
+
+/// [`controlling_player`] over the level's player facts instead of a port: the same rule
+/// for callers that have only a [`BlockWorld`] (an explosion reads its victims' controller
+/// after their hurt). The vehicle's kind-specific gates read the rider's hands from
+/// [`BlockWorld::players`]; a rider that is not in the facts is no controller.
+pub fn controlling_player_in(world: &dyn BlockWorld, vehicle: i32) -> Option<i32> {
+    let entity = world.context_ref().entities.get(vehicle)?;
+    if !entity.base.is_alive() {
         return None;
     }
+    let first = *entity.base.passenger_ids.first()?;
+    super::mob::steer::player_facts(world, first)?;
+    player_controller(world, vehicle, first)
+}
+
+/// The player controller rule shared by [`controlling_player`] and
+/// [`controlling_player_in`]: the kind's control gates (a saddle, an on-a-stick item, a
+/// harness) for the player `first`. The `NoAI` gate is `Mob`'s own method, which a kind's
+/// override answers before reaching, so it is not asked here.
+fn player_controller(world: &dyn BlockWorld, vehicle: i32, first: i32) -> Option<i32> {
+    let entity = world.context_ref().entities.get(vehicle)?;
     // The kind-specific gates of the riding packages (a saddle, an on-a-stick item, a
     // harness): the player's hands come from the level's player facts.
     if let EntityKind::Mob(mob) = &entity.kind {
