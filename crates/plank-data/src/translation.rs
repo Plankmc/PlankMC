@@ -348,13 +348,11 @@ pub fn entry_name(registry: &str, version: GameVersion, id: i32) -> Option<&'sta
     } else {
         (table.to_26_3, table.only_26_4)
     };
-    match entries.get(id)? {
-        Some(counterpart) => entry_name(registry, other, i32::try_from(*counterpart).ok()?),
-        None => {
-            let position = entries[..id].iter().filter(|entry| entry.is_none()).count();
-            only.get(position).copied()
-        }
+    if let Some(counterpart) = entries.get(id)? {
+        return entry_name(registry, other, i32::try_from(*counterpart).ok()?);
     }
+    let position = entries[..id].iter().filter(|entry| entry.is_none()).count();
+    only.get(position).copied()
 }
 
 /// The id of registry entry `name` in `version` (the inverse of [`entry_name`]).
