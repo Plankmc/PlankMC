@@ -225,13 +225,6 @@ const KNOWN_COMBAT: &[KnownCombat] = &[
         fix: Fix::Unordered("entity_event #? 13"),
         why: MOB_HURT_ORDER,
     },
-    // combat_ghast_return
-    KnownCombat {
-        test: "combat_ghast_return",
-        label: "*",
-        fix: Fix::PaperOnlyContaining("attributes #? max_health base 10"),
-        why: "reported: Paper re-sends the dying ghast's attributes (its max health) to the viewers when it dies by a returned fireball; Plank sends none (cosmetic: the client already has them)",
-    },
     // combat_shield_sources (Q3)
     KnownCombat {
         test: "combat_shield_sources",
@@ -1042,7 +1035,12 @@ fn combat_shield_sources() {
 /// Raises the victim's off-hand shield (facing -x), runs `command`, waits, lowers it.
 fn shielded(command: &str) -> Vec<Act> {
     let mut steps = raise(V, InteractionHand::OffHand, 90.0, 600);
-    steps.extend([Act::command(command), Act::wait_ms(600), Act::release(V)]);
+    steps.extend([
+        Act::command(command),
+        Act::wait_ms(600),
+        Act::release(V),
+        Act::until_lowered(V),
+    ]);
     steps
 }
 
@@ -1152,6 +1150,7 @@ async fn shield_sources(s: &mut CombatScript<'_>, r: &mut Report) -> Result<()> 
         Act::command("summon minecraft:tnt 0.5 -60 0.5 {fuse:1}"),
         Act::wait_ms(600),
         Act::release(V),
+        Act::until_lowered(V),
     ]);
     act(s, r, "tnt behind", &steps).await?;
     s.place(V, [2.5, GROUND, 0.5], 90.0, 0.0).await?;

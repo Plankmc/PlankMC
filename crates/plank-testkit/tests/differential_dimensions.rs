@@ -18,6 +18,8 @@
 //! * [`nether_portal_round_trip`], [`nether_portal_item_crosses`] and
 //!   [`end_portal_arrival_and_credits`]: portal travel on `flat_all_dimensions`, with the chunks
 //!   around each arrival.
+//! * [`game_time_is_synchronised_in_every_level`]: the periodic `set_time` of players in two
+//!   levels while the game runs, is frozen and sprints.
 //! * [`level_types_differential`]: the level types of `server.properties`: login flags, world
 //!   spawn and first position, and for the debug world every chunk in view, exactly.
 //!
@@ -86,7 +88,7 @@ use plank_config::PlankConfig;
 use plank_net::RconSettings;
 use plank_protocol::packets::play::{
     AddEntity, BlockUpdate, ClientCommand, ClientCommandAction, Explode, GameEvent,
-    InitializeBorder, InteractionHand, PlayerPosition, Respawn, SetDefaultSpawnPosition,
+    InitializeBorder, InteractionHand, PlayerPosition, Respawn, SetDefaultSpawnPosition, SetTime,
 };
 use plank_protocol::types::direction;
 use plank_testkit::client::{Captured, JoinTrace, Session, decode};
@@ -857,6 +859,113 @@ fn execute_in_and_cross_level_tp() {
         println!("paper {key}: {value}");
     }
     assert_same(&paper, &plank);
+}
+
+/// The game times of the first `count` `set_time` packets without clocks `session` gets from
+/// now on.
+async fn next_game_times(players: &mut Players<'_>, count: usize) -> Vec<Vec<i64>> {
+    let marks: Vec<usize> = players.iter().map(|(_, session)| session.mark()).collect();
+    let times = |players: &Players<'_>| -> Vec<Vec<i64>> {
+        players
+            .iter()
+            .zip(&marks)
+            .map(|((_, session), mark)| {
+                session.trace().packets[*mark..]
+                    .iter()
+                    .filter(|p| short_name(p) == "set_time")
+                    .map(|p| decode::<SetTime>(p).unwrap())
+                    .filter(|packet| packet.clocks.is_empty())
+                    .map(|packet| packet.game_time)
+                    .take(count)
+                    .collect()
+            })
+            .collect()
+    };
+    let all = pump_all_until(players, Duration::from_secs(30), &|players| {
+        times(players).iter().all(|t| t.len() == count)
+    })
+    .await;
+    assert!(all, "only {:?} game times arrived in 30 s", times(players));
+    times(players)
+}
+
+/// Both servers send the game time every 20 server ticks to every player in every level,
+/// without clocks; while frozen they repeat it once a second; a sprint goes on counting.
+#[test]
+fn game_time_is_synchronised_in_every_level() {
+    let run = |kind: Kind| {
+        let server = Server::start(kind, FLAT_ALL, None);
+        server.quiet_rules();
+        let mut rcon = server.connect();
+        let mut out = Vec::new();
+        runtime().block_on(async {
+            let mut players = vec![
+                (
+                    "Alpha",
+                    Session::join(server.addr(), "Alpha").await.unwrap(),
+                ),
+                ("Beta", Session::join(server.addr(), "Beta").await.unwrap()),
+            ];
+            for (_, session) in &mut players {
+                session.wait_ready().await.unwrap();
+            }
+            rcon.command("gamemode creative Beta").unwrap();
+            rcon.command("execute in minecraft:the_nether run tp Beta 5.5 100.0 5.5")
+                .unwrap();
+            for (_, session) in &mut players {
+                settle(session).await;
+            }
+            for (label, before, command, count) in [
+                ("running", None, None, 6),
+                ("frozen", Some("tick freeze"), None, 4),
+                (
+                    "sprinting",
+                    Some("tick unfreeze"),
+                    Some("tick sprint 400"),
+                    10,
+                ),
+            ] {
+                // What was sent before the change is read before the count starts.
+                if let Some(before) = before {
+                    rcon.command(before).unwrap();
+                }
+                pump_all_until(&mut players, Duration::from_millis(500), &|_| false).await;
+                if let Some(command) = command {
+                    rcon.command(command).unwrap();
+                }
+                let started = std::time::Instant::now();
+                let times = next_game_times(&mut players, count).await;
+                let seconds = started.elapsed().as_secs_f64();
+                println!("{kind:?} {label}: {times:?} in {seconds:.1} s");
+                for ((name, _), times) in players.iter().zip(&times) {
+                    let steps: Vec<i64> = times.windows(2).map(|w| w[1] - w[0]).collect();
+                    out.push((format!("{label} {name} steps"), format!("{steps:?}")));
+                }
+                // A stopped game time says nothing about the server ticks in between: four
+                // packets take at least three seconds.
+                if label == "frozen" {
+                    out.push((
+                        "frozen: one a second".to_owned(),
+                        (seconds > 2.9 && seconds < 8.0).to_string(),
+                    ));
+                }
+            }
+            for (_, session) in players {
+                session.disconnect().await.unwrap();
+            }
+        });
+        out
+    };
+    let (paper, plank) = on_both(run);
+    assert_same(&paper, &plank);
+    let value = |key: &str| {
+        let row = paper.iter().find(|(label, _)| label == key);
+        row.map(|(_, value)| value.as_str())
+    };
+    assert_eq!(value("running Alpha steps"), Some("[20, 20, 20, 20, 20]"));
+    assert_eq!(value("running Beta steps"), Some("[20, 20, 20, 20, 20]"));
+    assert_eq!(value("frozen Beta steps"), Some("[0, 0, 0]"));
+    assert_eq!(value("frozen: one a second"), Some("true"));
 }
 
 // ---------------------------------------------------------------------------------------------

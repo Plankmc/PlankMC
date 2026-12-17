@@ -312,6 +312,47 @@ pub enum Act {
         /// How long to wait before failing.
         limit: Duration,
     },
+    /// Reads every client until each of them was told that the player raised its hand (the
+    /// "using an item" flag) and then that it lowered it, both since the start of the action;
+    /// after [`LOWERED_TIMEOUT`] the script fails.
+    UntilLowered {
+        /// The player.
+        who: String,
+    },
+}
+
+/// How long [`Act::UntilLowered`] waits.
+const LOWERED_TIMEOUT: Duration = Duration::from_secs(10);
+
+/// The synched data index of the living entity flags, and the flag of a hand in use.
+const LIVING_FLAGS: (u8, u8) = (8, 1);
+
+/// Whether `packets` show entity `id` with its hand in use and later without.
+fn hand_lowered(packets: &[Captured], id: i32) -> bool {
+    let (index, using) = LIVING_FLAGS;
+    let mut raised = false;
+    let mut lowered = false;
+    for packet in packets {
+        if packet.state != State::Play || packet.id != cb::SET_ENTITY_DATA {
+            continue;
+        }
+        let Ok(data) = decode_exact::<SetEntityData>(&packet.body) else {
+            continue;
+        };
+        if data.entity_id.0 != id {
+            continue;
+        }
+        for item in &data.items {
+            if let EntityDataValue::Byte(flags) = item.value
+                && item.index == index
+            {
+                let in_use = flags & using != 0;
+                raised |= in_use;
+                lowered = raised && !in_use;
+            }
+        }
+    }
+    lowered
 }
 
 impl Act {
@@ -440,6 +481,13 @@ impl Act {
         }
     }
 
+    /// [`Act::UntilLowered`].
+    pub fn until_lowered(who: &str) -> Self {
+        Self::UntilLowered {
+            who: who.to_owned(),
+        }
+    }
+
     /// A short description for reports.
     pub fn text(&self, names: &Names) -> String {
         match self {
@@ -493,6 +541,7 @@ impl Act {
                 mask,
                 ..
             } => format!("wait data {index} & {mask:#x} of {target} seen by {who}"),
+            Self::UntilLowered { who } => format!("wait until {who} lowered the hand"),
         }
     }
 }
@@ -761,6 +810,10 @@ impl<'a> CombatScript<'a> {
                     self.wait_entity_data(who, *target, *index, *mask, *limit)
                         .await?;
                 }
+                Act::UntilLowered { who } => {
+                    let waited = self.wait_lowered(who, &marks).await;
+                    kicks.extend(waited.with_context(|| format!("in the action {label:?}"))?);
+                }
                 Act::Command(command) => {
                     let answer = self.rcon.command(command)?;
                     let _ = write!(text, " -> {}", answer.trim());
@@ -901,6 +954,45 @@ impl<'a> CombatScript<'a> {
         }
     }
 
+    /// [`Act::UntilLowered`]: the packets of the action start at `marks`.
+    async fn wait_lowered(
+        &mut self,
+        who: &str,
+        marks: &[Option<usize>],
+    ) -> Result<BTreeMap<String, String>> {
+        let id = self.id(who)?;
+        let deadline = Instant::now() + LOWERED_TIMEOUT;
+        loop {
+            let waiting: Vec<&str> = self
+                .fighters
+                .iter()
+                .zip(marks)
+                .filter(|(fighter, mark)| {
+                    let (Some(session), Some(from)) = (&fighter.session, **mark) else {
+                        return false;
+                    };
+                    let packets = session.trace().packets.get(from..).unwrap_or_default();
+                    !hand_lowered(packets, id)
+                })
+                .map(|(fighter, _)| fighter.name.as_str())
+                .collect();
+            if waiting.is_empty() {
+                return Ok(BTreeMap::new());
+            }
+            if Instant::now() >= deadline {
+                bail!(
+                    "{who} never raised and then lowered the hand within {LOWERED_TIMEOUT:?}, \
+                     as seen by {}",
+                    waiting.join(", ")
+                );
+            }
+            let kicks = self.read_all(Some(Duration::from_millis(50))).await;
+            if !kicks.is_empty() {
+                return Ok(kicks);
+            }
+        }
+    }
+
     /// Disconnects everyone and returns the records.
     pub async fn finish(mut self) -> Result<Vec<CombatRecord>> {
         for fighter in &mut self.fighters {
@@ -1019,9 +1111,11 @@ impl<'a> CombatScript<'a> {
                     .await?;
                 session.send(&ClientTickEnd).await
             }
-            Act::Command(_) | Act::Wait(_) | Act::WaitTicks(_) | Act::WaitEntityData { .. } => {
-                Ok(())
-            }
+            Act::Command(_)
+            | Act::Wait(_)
+            | Act::WaitTicks(_)
+            | Act::WaitEntityData { .. }
+            | Act::UntilLowered { .. } => Ok(()),
         }
     }
 
@@ -1836,6 +1930,28 @@ mod tests {
         names.insert(1, "Attacker");
         names.insert(2, "Victim");
         names
+    }
+
+    #[test]
+    fn a_lowered_hand_needs_the_raised_one_first() {
+        let flags = |id: i32, value: u8| {
+            captured(
+                cb::SET_ENTITY_DATA,
+                &SetEntityData {
+                    entity_id: VarInt(id),
+                    items: vec![play::EntityDataItem {
+                        index: 8,
+                        value: EntityDataValue::Byte(value),
+                    }],
+                },
+            )
+        };
+        assert!(!hand_lowered(&[], 7));
+        assert!(!hand_lowered(&[flags(7, 2)], 7));
+        assert!(!hand_lowered(&[flags(7, 3)], 7));
+        assert!(!hand_lowered(&[flags(7, 3), flags(8, 2)], 7));
+        assert!(hand_lowered(&[flags(7, 3), flags(7, 2)], 7));
+        assert!(!hand_lowered(&[flags(7, 3), flags(7, 2), flags(7, 3)], 7));
     }
 
     #[test]
