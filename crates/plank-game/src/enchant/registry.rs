@@ -143,6 +143,81 @@ pub const ENTITY_COMPONENTS: &[&str] = &[
 /// Client-side lists the server never evaluates.
 const OPAQUE_COMPONENTS: &[&str] = &["trident_sound", "crossbow_charging_sounds"];
 
+/// The item registry.
+const ITEM_REGISTRY: &str = "minecraft:item";
+/// The enchantment registry.
+const ENCHANTMENT_REGISTRY: &str = "minecraft:enchantment";
+
+/// A registry holder set as the enchantment definition writes it: a tag (`#minecraft:...`)
+/// or a list of entry names.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum NameSet {
+    /// A tag, with its leading `#`.
+    Tag(String),
+    /// Direct entry names.
+    Names(Vec<String>),
+}
+
+impl NameSet {
+    /// Decodes a holder set JSON value.
+    fn decode(value: &Value) -> Result<Self, DecodeError> {
+        match value {
+            Value::String(tag) => Ok(Self::Tag(tag.clone())),
+            Value::Array(names) => Ok(Self::Names(
+                names
+                    .iter()
+                    .filter_map(Value::as_str)
+                    .map(str::to_owned)
+                    .collect(),
+            )),
+            other => Err(format!("holder set {other}")),
+        }
+    }
+
+    /// Whether registry entry `id` is in this set; `named` resolves a direct name.
+    fn contains(&self, registry: &str, id: u32, named: impl Fn(&str) -> Option<u32>) -> bool {
+        match self {
+            Self::Tag(tag) => {
+                let tag = tag.strip_prefix('#').unwrap_or(tag);
+                plank_data::tags::registry_tag(registry, tag).is_some_and(|tag| tag.contains(id))
+            }
+            Self::Names(names) => names.iter().any(|name| named(name) == Some(id)),
+        }
+    }
+}
+
+/// `Enchantment.Cost`: the base cost plus a per-level step.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Cost {
+    /// `base`.
+    pub base: i32,
+    /// `per_level_above_first`.
+    pub per_level: i32,
+}
+
+impl Cost {
+    /// `calculate(level)`: `base + per_level × (level − 1)`.
+    pub const fn calculate(self, level: i32) -> i32 {
+        self.base + self.per_level * (level - 1)
+    }
+
+    /// Decodes `{"base": n, "per_level_above_first": m}`.
+    fn decode(value: &Value) -> Result<Self, DecodeError> {
+        let object = value.as_object().ok_or_else(|| format!("cost {value}"))?;
+        let int = |key: &str| {
+            object
+                .get(key)
+                .and_then(Value::as_i64)
+                .and_then(|v| i32::try_from(v).ok())
+                .ok_or_else(|| format!("cost without {key}"))
+        };
+        Ok(Self {
+            base: int("base")?,
+            per_level: int("per_level_above_first")?,
+        })
+    }
+}
+
 /// One enchantment.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Enchantment {
@@ -152,6 +227,18 @@ pub struct Enchantment {
     pub key: &'static str,
     /// `max_level`.
     pub max_level: i32,
+    /// `weight` (the weighted pick of the enchantment selection).
+    pub weight: i32,
+    /// `min_cost`.
+    pub min_cost: Cost,
+    /// `max_cost`.
+    pub max_cost: Cost,
+    /// `supported_items` (an item tag or names).
+    supported_items: NameSet,
+    /// `primary_items`, when the definition has them.
+    primary_items: Option<NameSet>,
+    /// `exclusive_set` (an enchantment tag or names).
+    exclusive_set: NameSet,
     /// `slots`.
     pub slots: Vec<SlotGroup>,
     /// Conditional value effects by component (short name, e.g. `damage`).
@@ -180,6 +267,31 @@ impl Enchantment {
     /// `matchingSlot(slot)`: one of the enchantment's slot groups holds `slot`.
     pub fn matching_slot(&self, slot: EquipmentSlot) -> bool {
         self.slots.iter().any(|group| group.test(slot))
+    }
+
+    /// `isPrimaryItem(stack)`: the item is a supported one and, when the definition names
+    /// primary items, one of them.
+    pub fn is_primary_item(&self, stack: &plank_items::ItemStack) -> bool {
+        let id = u32::from(stack.item().raw());
+        let named = |name: &str| plank_items::ItemId::from_name(name).map(|id| u32::from(id.raw()));
+        self.supported_items.contains(ITEM_REGISTRY, id, named)
+            && self
+                .primary_items
+                .as_ref()
+                .is_none_or(|set| set.contains(ITEM_REGISTRY, id, named))
+    }
+
+    /// `Enchantment.areCompatible`: not the same enchantment, and neither one's exclusive set
+    /// holds the other.
+    pub fn compatible_with(&self, other: &Self) -> bool {
+        let named = |name: &str| enchantments().by_key(name).map(|e| e.id);
+        self.id != other.id
+            && !self
+                .exclusive_set
+                .contains(ENCHANTMENT_REGISTRY, other.id, named)
+            && !other
+                .exclusive_set
+                .contains(ENCHANTMENT_REGISTRY, self.id, named)
     }
 
     /// The conditional value effects of component `name` (empty when absent).
@@ -217,6 +329,38 @@ impl Enchantment {
             .and_then(Value::as_i64)
             .and_then(|v| i32::try_from(v).ok())
             .ok_or_else(|| format!("{key}: no max_level"))?;
+        let weight = object
+            .get("weight")
+            .and_then(Value::as_i64)
+            .and_then(|v| i32::try_from(v).ok())
+            .ok_or_else(|| format!("{key}: no weight"))?;
+        let min_cost = Cost::decode(
+            object
+                .get("min_cost")
+                .ok_or_else(|| format!("{key}: no min_cost"))?,
+        )
+        .map_err(|e| format!("{key}: {e}"))?;
+        let max_cost = Cost::decode(
+            object
+                .get("max_cost")
+                .ok_or_else(|| format!("{key}: no max_cost"))?,
+        )
+        .map_err(|e| format!("{key}: {e}"))?;
+        let supported_items = NameSet::decode(
+            object
+                .get("supported_items")
+                .ok_or_else(|| format!("{key}: no supported_items"))?,
+        )
+        .map_err(|e| format!("{key}: {e}"))?;
+        let primary_items = object
+            .get("primary_items")
+            .map(NameSet::decode)
+            .transpose()
+            .map_err(|e| format!("{key}: {e}"))?;
+        let exclusive_set = match object.get("exclusive_set") {
+            Some(value) => NameSet::decode(value).map_err(|e| format!("{key}: {e}"))?,
+            None => NameSet::Names(Vec::new()),
+        };
         let slots = object
             .get("slots")
             .and_then(Value::as_array)
@@ -229,6 +373,12 @@ impl Enchantment {
             id,
             key,
             max_level,
+            weight,
+            min_cost,
+            max_cost,
+            supported_items,
+            primary_items,
+            exclusive_set,
             slots,
             values: Vec::new(),
             unfiltered: Vec::new(),
