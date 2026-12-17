@@ -224,13 +224,17 @@ fn a_corrupt_chunk_and_its_poi_record_survive_autosave_and_stop() {
 /// A chunk of a newer Minecraft version is refused; its POI record stays too.
 #[test]
 fn a_refused_chunk_and_its_poi_record_survive_autosave_and_stop() {
-    survives_autosave_and_stop(|pos| {
-        let mut root = upgraded_chunk(pos);
-        root.remove("below_zero_retrogen");
-        root.insert("Status", "minecraft:full");
-        root.insert("DataVersion", 99_999i32);
-        root
-    });
+    plank_data::game_data::install(plank_data::GameVersion::V26_4);
+    survives_autosave_and_stop(
+        |pos| {
+            let mut root = upgraded_chunk_26_4(pos);
+            root.remove("retrogen");
+            root.insert("status", "minecraft:full");
+            root.insert("DataVersion", 99_999i32);
+            root
+        },
+        upgraded_poi_26_4,
+    );
 }
 
 /// A POI record that cannot be read does not hold its terrain back: the chunk loads with its
