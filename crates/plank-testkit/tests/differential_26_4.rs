@@ -2639,7 +2639,7 @@ const RICH_COMMANDS: &[(&str, &str)] = &[
         "Modified block data",
     ),
     (
-        r#"summon minecraft:villager 1 -60 1 {NoAI:1b,NoGravity:1b,Silent:1b,VillagerData:{profession:"minecraft:cleric",level:1,type:"minecraft:plains"},Offers:{Recipes:[{buy:{id:"minecraft:emerald",count:1},sell:{id:"minecraft:bread",count:1},maxUses:8}]}}"#,
+        r#"summon minecraft:villager 1 -60 1 {NoAI:1b,NoGravity:1b,Silent:1b,VillagerDataFinalized:1b,VillagerData:{profession:"minecraft:cleric",level:1,type:"minecraft:plains"},Offers:{Recipes:[{buy:{id:"minecraft:emerald",count:1},sell:{id:"minecraft:bread",count:1},maxUses:8}]}}"#,
         "Summoned new Cleric",
     ),
     (
