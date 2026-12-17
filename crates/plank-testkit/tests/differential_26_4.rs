@@ -1625,10 +1625,11 @@ impl Differences {
 
     /// Fails with every kept line and the count of each kind.
     fn finish(&self, name: &str) {
+        use std::fmt::Write as _;
+
         if self.is_empty() {
             return;
         }
-        use std::fmt::Write as _;
 
         let total: usize = self.counts.values().sum();
         let mut report = String::new();
