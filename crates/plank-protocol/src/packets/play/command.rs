@@ -847,7 +847,8 @@ mod tests {
             (parser_id::LONG, [vec![1], vec![0; 8]].concat()),
             (parser_id::GREEDY_STRING, vec![]),
             (parser_id::SCORE_HOLDER, vec![1]),
-            (parser_id::TIME, i32::MIN.to_be_bytes().to_vec()),
+            // 26.4 time properties: flags, then the optional bounds (none here).
+            (parser_id::TIME, vec![0]),
             (
                 parser_id::RESOURCE,
                 enc(&Identifier::minecraft("entity_type").unwrap()),
@@ -859,6 +860,24 @@ mod tests {
             let bytes = enc(&node);
             assert_eq!(decode_exact::<CommandNode>(&bytes).unwrap(), node, "{id}");
         }
+    }
+
+    #[test]
+    fn the_26_3_time_parser_keeps_its_single_minimum() {
+        let time = plank_data::translation::entry_id(
+            "minecraft:command_argument_type",
+            GameVersion::V26_3,
+            "minecraft:time",
+        )
+        .unwrap();
+        let node = argument("x", time, i32::MIN.to_be_bytes().to_vec());
+        let bytes = enc(&node);
+        let mut input = bytes.as_slice();
+        assert_eq!(
+            CommandNode::decode_for(GameVersion::V26_3, &mut input).unwrap(),
+            node
+        );
+        assert!(input.is_empty());
     }
 
     #[test]
@@ -985,7 +1004,7 @@ mod tests {
                     Just((0, vec![])),
                     Just((parser_id::GREEDY_STRING, vec![])),
                     Just((parser_id::ENTITY, vec![3])),
-                    Just((parser_id::TIME, vec![0, 0, 0, 1])),
+                    Just((parser_id::TIME, vec![0])),
                 ],
                 any::<bool>(),
             )
