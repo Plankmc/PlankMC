@@ -484,6 +484,84 @@ fn m11c2_de_direct_hit_takes_the_body_rule() {
     assert_eq!(mob(&world, id).living.health, before - 16.0);
 }
 
+/// The damage source of the last `DamageEvent` of the mob `id`.
+fn last_damage_source(
+    world: &crate::world::memory::MemoryWorld,
+    id: i32,
+) -> Option<crate::living::damage::DamageSource> {
+    world
+        .context_ref()
+        .events
+        .entities
+        .events()
+        .iter()
+        .rev()
+        .find_map(|event| match event {
+            crate::entity::events::EntityEvent::DamageEvent { id: hurt, source } if *hurt == id => {
+                Some(source.clone())
+            }
+            _ => None,
+        })
+}
+
+/// `EnderDragon.onCrystalDestroyed`: destroying the crystal the dragon heals from hurts its
+/// head with 10 explosion damage (the head's full rule, not the body's quarter plus one); the
+/// crystal is the direct entity and the player the cause.
+#[test]
+fn m11c2_de_destroyed_crystal_hurts_the_head() {
+    let (mut world, id, _ids) = world_with_dragon_parts();
+    let crystal = static_crystal(&mut world, Vec3::new(5.5, 64.0, 0.5));
+    record::of_mut(&mut world, id).unwrap().nearest_crystal = Some(crystal);
+    let before = mob(&world, id).living.health;
+    on_crystal_destroyed(&mut world, id, crystal, Vec3::new(5.5, 64.0, 0.5), Some(7));
+    assert_eq!(mob(&world, id).living.health, before - 10.0);
+    let source = last_damage_source(&world, id).expect("a damage event");
+    assert_eq!(source.kind, "minecraft:explosion");
+    assert_eq!(source.direct, Some(EntityRef::Stored(crystal)));
+    assert_eq!(source.causing, Some(EntityRef::Player(7)));
+    assert_eq!(source.position, Some(Vec3::new(5.5, 64.0, 0.5)));
+}
+
+/// A destroyed crystal that is not the one the dragon heals from does not hurt it.
+#[test]
+fn m11c2_de_other_crystal_does_not_hurt() {
+    let (mut world, id, _ids) = world_with_dragon_parts();
+    let nearest = static_crystal(&mut world, Vec3::new(5.5, 64.0, 0.5));
+    let other = static_crystal(&mut world, Vec3::new(-5.5, 64.0, 0.5));
+    record::of_mut(&mut world, id).unwrap().nearest_crystal = Some(nearest);
+    let before = mob(&world, id).living.health;
+    on_crystal_destroyed(&mut world, id, other, Vec3::new(-5.5, 64.0, 0.5), Some(7));
+    assert_eq!(mob(&world, id).living.health, before);
+    assert_eq!(last_damage_source(&world, id), None);
+}
+
+/// Without a player destroyer, the nearest player to the crystal is the cause; the phase
+/// reaction strafes at that player.
+#[test]
+fn m11c2_de_crystal_hurt_uses_the_nearest_player() {
+    let (mut world, id, _ids) = world_with_dragon_parts();
+    let crystal = static_crystal(&mut world, Vec3::new(5.5, 64.0, 0.5));
+    world.add_player(crate::world::PlayerFacts::standing(
+        8,
+        Vec3::new(100.5, 64.0, 0.5),
+    ));
+    world.add_player(crate::world::PlayerFacts::standing(
+        7,
+        Vec3::new(10.5, 64.0, 0.5),
+    ));
+    {
+        let data = record::of_mut(&mut world, id).unwrap();
+        data.nearest_crystal = Some(crystal);
+        data.set_phase(phases::DragonPhase::HoldingPattern);
+    }
+    on_crystal_destroyed(&mut world, id, crystal, Vec3::new(5.5, 64.0, 0.5), None);
+    let source = last_damage_source(&world, id).expect("a damage event");
+    assert_eq!(source.causing, Some(EntityRef::Player(7)));
+    let data = record::of(&world, id).unwrap();
+    assert_eq!(data.phases.current, phases::DragonPhase::StrafePlayer);
+    assert_eq!(data.phases.strafe_target, Some(EntityRef::Player(7)));
+}
+
 /// A hit that is neither from a player nor of a type in `#always_hurts_ender_dragons` is
 /// dropped: the health stays, whether the hit names a part or the dragon itself.
 #[test]

@@ -240,11 +240,54 @@ pub fn after_hurt(cx: &mut MobCtx<'_>, source: &DamageSource, outcome: &HurtOutc
     let _ = (cx, source, outcome);
 }
 
-/// `EnderDragon.onCrystalDestroyed`'s phase part, called by the fight (DF) when a crystal is
-/// destroyed: the holding pattern strafes the player that broke it when it can attack them.
-/// The nearest-crystal self-damage is a known difference (the fight has no damage source of
-/// the explosion to route yet).
-pub fn on_crystal_destroyed(world: &mut dyn BlockWorld, id: i32, player: Option<i32>) {
+/// `EnderDragon.onCrystalDestroyed`, called by the fight (DF) when a crystal is destroyed:
+/// when it is the crystal the dragon heals from (`nearestCrystal`), its head takes 10
+/// explosion damage, the crystal the direct entity and the player the cause; then the current
+/// phase reacts (the holding pattern strafes at that player when it can attack them).
+///
+/// `player` is the one who destroyed the crystal. Without one, the nearest player to the
+/// crystal counts (`getNearestPlayer(CRYSTAL_DESTROY_TARGETING, ...)`: alive, not a spectator,
+/// not invulnerable, and none in a peaceful level; the 64 block range is not applied because
+/// the call passes no targeter, so `TargetingConditions.test` skips its range check).
+pub fn on_crystal_destroyed(
+    world: &mut dyn BlockWorld,
+    id: i32,
+    crystal: i32,
+    crystal_pos: Vec3,
+    player: Option<i32>,
+) {
+    let player = player.or_else(|| nearest_player(world, crystal_pos));
+    let healing = record::of(world, id).is_some_and(|data| data.nearest_crystal == Some(crystal));
+    if healing && let Some(head) = parts::head_id(world, id) {
+        let mut source = DamageSource::of("minecraft:explosion");
+        source.direct = Some(EntityRef::Stored(crystal));
+        source.causing = player.map(EntityRef::Player);
+        // The crystal may be gone already: its position is the source's.
+        source.position = Some(crystal_pos);
+        crate::entity::mob::living::hurt_stored(world, head, &source, 10.0);
+    }
+    crystal_phase_reaction(world, id, player);
+}
+
+/// `level.getNearestPlayer(CRYSTAL_DESTROY_TARGETING, x, y, z)` for the crystal at `pos`.
+fn nearest_player(world: &dyn BlockWorld, pos: Vec3) -> Option<i32> {
+    if world.context_ref().environment.difficulty == 0 {
+        return None;
+    }
+    world
+        .players()
+        .iter()
+        .filter(|p| p.alive && !p.spectator && p.game_mode != plank_types::GameMode::Creative)
+        .min_by(|a, b| {
+            a.feet
+                .distance_squared(pos)
+                .total_cmp(&b.feet.distance_squared(pos))
+        })
+        .map(|p| p.entity_id)
+}
+
+/// The phase part of `onCrystalDestroyed` (`DragonPhaseInstance.onCrystalDestroyed`).
+fn crystal_phase_reaction(world: &mut dyn BlockWorld, id: i32, player: Option<i32>) {
     let Some(player) = player else {
         return;
     };

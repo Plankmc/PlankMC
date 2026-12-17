@@ -726,8 +726,15 @@ impl ServerState {
     }
 
     /// `onCrystalDestroyed` of the fight: a ritual crystal aborts the ritual, any other
-    /// updates the count and tells the dragon.
-    pub(in crate::game) fn on_end_crystal_destroyed(&mut self, uuid: Uuid, player: Option<i32>) {
+    /// updates the count and tells the dragon (with the crystal's id and position, which the
+    /// dragon's nearest-crystal hurt needs after the crystal is gone).
+    pub(in crate::game) fn on_end_crystal_destroyed(
+        &mut self,
+        id: i32,
+        pos: plank_types::Vec3,
+        uuid: Uuid,
+        player: Option<i32>,
+    ) {
         if self.world.level != LevelId::END {
             return;
         }
@@ -740,7 +747,7 @@ impl ServerState {
             self.update_crystal_count(&mut fight);
             if let Some(dragon) = self.dragon_by_uuid(fight.state.dragon_uuid) {
                 let mut world = self.level_blocks();
-                ender_dragon::on_crystal_destroyed(&mut world, dragon, player);
+                ender_dragon::on_crystal_destroyed(&mut world, dragon, id, pos, player);
             }
         }
         self.world.end_fight = Some(fight);
@@ -754,12 +761,12 @@ impl ServerState {
         };
         let destroyed = {
             let mut world = self.level_blocks();
-            end_crystal::destroy(&mut world, id).is_some()
+            end_crystal::destroy(&mut world, id)
         };
-        if destroyed {
-            self.on_end_crystal_destroyed(Uuid::from_u128(uuid), player);
+        if let Some(pos) = destroyed {
+            self.on_end_crystal_destroyed(id, pos, Uuid::from_u128(uuid), player);
         }
-        destroyed
+        destroyed.is_some()
     }
 }
 
