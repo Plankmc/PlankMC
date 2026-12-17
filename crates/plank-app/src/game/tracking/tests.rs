@@ -4,6 +4,7 @@
 use std::sync::Arc;
 use std::time::Instant;
 
+use plank_game::living::damage::DamageSource;
 use plank_ports::testing::MemoryStorage;
 use plank_ports::{
     JoinRequest, Outbound, PlayerData, PlayerLoadResult, SpawnPoint, StoredPlayer, WorldInfo,
@@ -2024,8 +2025,6 @@ fn going_to_bed_sends_its_zero_motion() {
 /// knockback (the jump is pinned in the movement tests, the bed in the sleep test).
 #[test]
 fn every_needs_sync_place_marks_the_player() {
-    use plank_game::living::LivingEvent;
-
     let mut game = game(2);
     game.join(1, "Alpha", Some(stored_at([6.5, -60.0, 7.5], true)), 10);
     game.join(2, "Bravo", Some(stored_at([8.5, -60.0, -8.5], true)), 10);
@@ -2047,9 +2046,53 @@ fn every_needs_sync_place_marks_the_player() {
     game.state.push_player(rider, Vec3::new(0.0, 0.1, 0.0));
     assert!(body(&game).needs_sync, "push");
     clear(&mut game);
-    // Knockback (the motion-changed living event).
-    game.state
-        .apply_living_events(2, vec![LivingEvent::MotionChanged]);
+    // Knockback: a hurt from a position pushes.
+    let pushing = DamageSource {
+        position: Some(Vec3::new(6.5, -60.0, -8.5)),
+        ..DamageSource::of("minecraft:mob_attack")
+    };
+    game.state.hurt_player(rider, &pushing, 1.0);
     assert!(body(&game).needs_sync, "knockback");
     clear(&mut game);
+}
+
+/// A hurt without a knockback (`no_knockback`: `generic`) is `markHurt` alone: `needsSync`
+/// stays off, so the viewers get the victim's motion once, not a second time from the
+/// `needsSync` block.
+#[test]
+fn a_hurt_without_knockback_sends_one_motion() {
+    let mut game = game(2);
+    let alpha = game.join(1, "Alpha", Some(stored_at([6.5, -60.0, 7.5], true)), 10);
+    game.join(2, "Bravo", Some(stored_at([8.5, -60.0, -8.5], true)), 10);
+    game.ticks(10);
+    let victim = game.state.players[&2].entity_id();
+    game.state
+        .players
+        .get_mut(&2)
+        .unwrap()
+        .vitals_mut()
+        .body
+        .needs_sync = false;
+    let mark = packets(&alpha).len();
+    game.state
+        .hurt_player(victim, &DamageSource::of("minecraft:generic"), 1.0);
+    let body = &game.state.players[&2].vitals().body;
+    assert!(body.hurt_marked && !body.needs_sync);
+    // A motion away from the last one sent, so the `needsSync` block would send it.
+    game.state
+        .players
+        .get_mut(&2)
+        .unwrap()
+        .vitals_mut()
+        .body
+        .motion = Vec3::new(0.0, -0.3, 0.0);
+    game.ticks(3);
+    let motions = packets(&alpha)
+        .into_iter()
+        .skip(mark)
+        .filter(|(id, _)| *id == cb::SET_ENTITY_MOTION)
+        .map(|(_, body)| plank_protocol::decode_exact::<SetEntityMotion>(&body).unwrap())
+        .filter(|motion| motion.entity_id.0 == victim)
+        .count();
+    assert_eq!(motions, 1);
 }

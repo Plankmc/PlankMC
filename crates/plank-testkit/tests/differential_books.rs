@@ -33,7 +33,7 @@ use std::pin::Pin;
 use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, ensure};
-use plank_protocol::ids::play::clientbound as cb;
+use plank_protocol::ids_26_3::play::clientbound as cb;
 use plank_protocol::packets::play::{
     Disconnect, EditBook, EntityDataValue, InteractionHand, OpenBook, PlayerAction,
     PlayerActionKind, SetEntityData, SwingAnimation, UseItem,
