@@ -317,8 +317,10 @@ fn channeling_trident_calls_a_bolt() {
     for thundering in [true, false] {
         let mut world = storm();
         world.context().environment.thundering = thundering;
-        world.add_player(PlayerFacts::standing(1, Vec3::new(-8.5, 64.0, 0.5)));
+        // The stored entities are numbered from 1: the player needs an id of its own.
+        world.add_player(PlayerFacts::standing(500, Vec3::new(-8.5, 64.0, 0.5)));
         let cow = world.add_mob("minecraft:cow", Vec3::new(6.5, 64.0, 0.5));
+        assert_ne!(cow, 500);
         let type_id = crate::entity::types::type_id("minecraft:trident").unwrap();
         let info = crate::entity::types::info(type_id).unwrap();
         let tid = world.context().entity_ids.next();
@@ -333,7 +335,7 @@ fn channeling_trident_calls_a_bolt() {
         base.motion = Vec3::new(1.5, 0.0, 0.0);
         base.no_gravity = true;
         let mut projectile = Projectile::for_type("minecraft:trident").unwrap();
-        projectile.common.owner = Some(1);
+        projectile.common.owner = Some(500);
         if let ProjectileKind::Trident(trident) = &mut projectile.kind {
             trident.arrow.item =
                 crate::loot::tests::tool("minecraft:trident", &[("minecraft:channeling", 1)]);
@@ -358,7 +360,7 @@ fn channeling_trident_calls_a_bolt() {
             continue;
         }
         let (pos, bolt) = found.first().expect("a bolt");
-        assert_eq!(bolt.cause, Some(1));
+        assert_eq!(bolt.cause, Some(500));
         let cow_pos = world.context_ref().entities.get(cow).map(|e| e.base.pos);
         assert!(
             (pos.x - 6.5).abs() < 1.0,

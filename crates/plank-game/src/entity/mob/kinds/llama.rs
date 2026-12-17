@@ -635,8 +635,7 @@ fn eating(cx: &mut MobCtx<'_>) {
     refresh(cx);
     let jitter = cx.e().next_float() - cx.e().next_float();
     if let Some(sound) = super::super::sounds::sound_id("minecraft:entity.llama.eat") {
-        let volume = super::super::living::sound_volume(cx.type_id());
-        cx.sound(sound, volume, 1.0 + jitter * 0.2);
+        cx.sound(sound, 1.0, 1.0 + jitter * 0.2);
     }
 }
 

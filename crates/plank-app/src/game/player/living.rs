@@ -1098,6 +1098,7 @@ impl ServerState {
                 | LivingEvent::ItemCooldown { .. }
                 | LivingEvent::StopUsingItem
                 | LivingEvent::OthersSound { .. }
+                | LivingEvent::LevelSound { .. }
                 | LivingEvent::MotionToTrackers(_) => {}
                 LivingEvent::MotionChanged => player.movement.vitals.body.hurt_marked = true,
                 // FO (D28, D30): Paper's immediate `set_health`, the neutral consume sound and
@@ -1150,6 +1151,13 @@ impl ServerState {
                 let except = except_self.then_some(connection);
                 self.send_sourced_sound_near(except, *sound, *source, *pos, *volume, *pitch);
             }
+            LivingEvent::LevelSound {
+                sound,
+                source,
+                pos,
+                volume,
+                pitch,
+            } => self.send_sourced_sound_near(None, *sound, *source, *pos, *volume, *pitch),
             LivingEvent::MotionToTrackers(motion) => {
                 let Some(entity_id) = self.players.get(&connection).map(Player::entity_id) else {
                     return true;
