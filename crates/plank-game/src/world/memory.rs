@@ -420,6 +420,38 @@ impl MemoryWorld {
         }
     }
 
+    /// Puts `chunk` at its position, replacing any chunk there (test setup), and registers
+    /// its scheduled ticks like a chunk created on first use.
+    pub fn insert_chunk(&mut self, chunk: Chunk) {
+        let pos = chunk.pos();
+        let ticks = chunk.scheduled_ticks();
+        self.context.block_ticks.register_chunk(pos, &ticks.blocks);
+        self.context.fluid_ticks.register_chunk(pos, &ticks.fluids);
+        self.chunks.insert(pos, chunk);
+    }
+
+    /// Sets the biome of the block at `pos`, the chunk created on first use (test setup):
+    /// a block entry of a 26.4 section, a cell of a noise one.
+    pub fn set_biome(&mut self, pos: BlockPos, biome: u32) {
+        if let Some(chunk) = self.chunk_mut(pos) {
+            let offset = i64::from(pos.y) - i64::from(chunk.min_y());
+            let Ok(offset) = usize::try_from(offset) else {
+                return;
+            };
+            if offset >= chunk.height() {
+                return;
+            }
+            if let Some(section) = chunk.section_mut(offset >> 4) {
+                section.set_biome(
+                    usize::try_from(pos.x & 15).unwrap_or(0),
+                    offset & 15,
+                    usize::try_from(pos.z & 15).unwrap_or(0),
+                    biome,
+                );
+            }
+        }
+    }
+
     /// Replaces the light of a chunk, creating it (test setup; the engine's emptiness maps
     /// are dropped).
     pub fn set_chunk_light(&mut self, pos: ChunkPos, light: ChunkLight) {
