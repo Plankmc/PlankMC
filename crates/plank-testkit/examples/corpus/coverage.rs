@@ -305,10 +305,10 @@ fn explosions(corpus: &mut Corpus) -> Result<()> {
         }
     }
     let mut direct = Explode::new(center, 1.0, 0, None, ParticleOptions::EXPLOSION);
-    direct.explosion_sound = SoundEventRef::Direct {
+    direct.explosion_sound = Some(SoundEventRef::Direct {
         location: id("custom"),
         fixed_range: Some(16.0),
-    };
+    });
     direct.block_particles.clear();
     corpus.push(&direct)
 }
