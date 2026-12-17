@@ -346,19 +346,35 @@ pub enum Holder<R: RegistryKind, D> {
     Direct(Box<D>),
 }
 
-impl<R: RegistryKind, D: Codec> Codec for Holder<R, D> {
+impl<R: RegistryKind, D: Codec + LegacyDirect> Codec for Holder<R, D> {
     fn encode<O: Ops>(&self, ops: &O) -> Result<O::Value> {
         match self {
             Self::Reference(r) => r.encode(ops),
-            Self::Direct(d) => d.encode(ops),
+            // In a version that still has the legacy entry, the direct form is written as
+            // that entry's name, the persistent form the client knows (and hashes).
+            Self::Direct(d) => match d.legacy_entry() {
+                Some(entry) if plank_data::registry::own_name_in_version(R::NAME, entry) => {
+                    Ok(ops.create_string(entry))
+                }
+                _ => d.encode(ops),
+            },
         }
     }
 
     fn decode<O: Ops>(ops: &O, value: &O::Value) -> Result<Self> {
-        if ops.get_string(value).is_some() {
-            Ref::decode(ops, value).map(Self::Reference)
-        } else {
-            D::decode(ops, value).map(|d| Self::Direct(Box::new(d)))
+        let Some(name) = ops.get_string(value) else {
+            return D::decode(ops, value).map(|d| Self::Direct(Box::new(d)));
+        };
+        match Ref::<R>::parse(name) {
+            Ok(r) => Ok(Self::Reference(r)),
+            Err(error) => {
+                if plank_data::registry::own_name_in_version(R::NAME, name)
+                    && let Some(direct) = D::from_legacy(name)
+                {
+                    return Ok(Self::Direct(Box::new(direct)));
+                }
+                Err(error)
+            }
         }
     }
 }
@@ -560,6 +576,37 @@ mod tests {
             Some(sound)
         );
         assert!(Ref::<SoundEvents>::decode(&JsonOps, &json!("minecraft:nope")).is_err());
+    }
+
+    #[test]
+    fn the_26_3_only_silence_name_is_a_direct_holder_in_26_3() {
+        use crate::components::records::SoundEventDirect;
+        use plank_data::GameVersion;
+        use plank_data::translation::SILENT_SOUND;
+
+        let name = json!(SILENT_SOUND);
+        let direct = Holder::<SoundEvents, SoundEventDirect>::Direct(Box::new(SoundEventDirect {
+            sound_id: Identifier::parse(SILENT_SOUND).unwrap(),
+            range: None,
+        }));
+
+        // 26.3 still has the entry: its persistent form is the name, read and written.
+        plank_data::game_data::with_version(GameVersion::V26_3, || {
+            assert_eq!(
+                Holder::<SoundEvents, SoundEventDirect>::decode(&JsonOps, &name).ok(),
+                Some(direct.clone())
+            );
+            assert_eq!(direct.encode(&JsonOps).ok(), Some(name.clone()));
+        });
+
+        // 26.4 dropped it: the name is unknown, and the direct form is written inline.
+        plank_data::game_data::with_version(GameVersion::V26_4, || {
+            assert!(Holder::<SoundEvents, SoundEventDirect>::decode(&JsonOps, &name).is_err());
+            assert_eq!(
+                direct.encode(&JsonOps).ok(),
+                Some(json!({"sound_id": SILENT_SOUND}))
+            );
+        });
     }
 
     #[test]

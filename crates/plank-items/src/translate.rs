@@ -197,7 +197,6 @@ mod tests {
     use crate::components::potion::{EffectDetails, MobEffectInstance, PotionContents};
     use crate::components::records::Enchantments;
     use crate::components::scalar::DyeColor;
-    use crate::ops::Ops;
     use crate::registry::{
         BannerPatterns, Enchantments as EnchantmentRegistry, Holder, Instruments, MobEffects, Ref,
         SoundEvents,
@@ -758,7 +757,7 @@ mod tests {
         let bytes = delimited_raw_26_3(item_26_3, &[(break_sound, &value)]);
 
         let translated = delimited_stack(&bytes, GameVersion::V26_3, GameVersion::V26_4).unwrap();
-        let (item, patch) = read_delimited(&translated);
+        let (_, patch) = read_delimited(&translated);
         let holder = {
             let Some(Some(ComponentValue::Sound(holder))) = patch.entry(ComponentType::BREAK_SOUND)
             else {
@@ -778,33 +777,6 @@ mod tests {
         // 26.4 keeps it direct; back in 26.3 it is the registry id again.
         let back = delimited_stack(&translated, GameVersion::V26_4, GameVersion::V26_3).unwrap();
         assert_eq!(back, bytes);
-
-        // The 26.3 client holds the registry reference, whose persistent form is the name
-        // string, so its hash differs from the direct form's map hash; the match accepts both.
-        let canonical = ItemStack::new(item, 1, patch);
-        let canonical_hash =
-            crate::hash::component_hash(ComponentType::BREAK_SOUND, &ComponentValue::Sound(holder))
-                .unwrap();
-        let client_hash = crate::hash::HashOps
-            .create_string(plank_data::translation::SILENT_SOUND)
-            .cast_signed();
-        assert_ne!(canonical_hash, client_hash);
-        let mut client = crate::hash::hash_stack(&canonical).unwrap();
-        client.added = std::borrow::Cow::Owned(
-            client
-                .added
-                .iter()
-                .map(|&(ty, hash)| {
-                    if ty == i32::from(ComponentType::BREAK_SOUND.raw()) {
-                        (ty, client_hash)
-                    } else {
-                        (ty, hash)
-                    }
-                })
-                .collect(),
-        );
-        let mut cache = crate::hash::HashCache::new();
-        assert!(crate::hash::matches_hashed(&canonical, &client, &mut cache));
     }
 
     #[test]

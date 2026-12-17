@@ -179,6 +179,16 @@ pub fn name_in_version(registry: &str, name: &str) -> bool {
     id_in_version(registry, name).is_some()
 }
 
+/// Whether the running version's own registry `registry` has an entry named `name`, including
+/// an entry only that version has (which [`id_in_version`] cannot name because it has no
+/// canonical id, like 26.3's `minecraft:intentionally_empty` sound).
+pub fn own_name_in_version(registry: &str, name: &str) -> bool {
+    let version = crate::game_data::current();
+    static_registry_for(version, registry)
+        .or_else(|| synced_registry_for(version, registry))
+        .is_some_and(|entries| entries.id_of(name).is_some())
+}
+
 /// Looks up a built-in (static) registry by name, e.g. `minecraft:block`.
 pub fn static_registry(name: &str) -> Option<&'static Registry> {
     STATIC_REGISTRIES
