@@ -1222,6 +1222,23 @@ mod tests {
     }
 
     #[test]
+    fn a_nested_item_name_only_in_26_4_is_malformed_in_26_3() {
+        // 26.3's item codec has no minecraft:ice_ball: the component fails like any
+        // unknown name.
+        check(
+            &ItemArgument,
+            "stick[container=[{slot:0,item:{id:'minecraft:ice_ball',count:1}}]]",
+            "arguments.item.component.malformed",
+            &[],
+            Some(16),
+        );
+        plank_data::game_data::with_version(plank_data::GameVersion::V26_4, || {
+            let input = input("stick[container=[{slot:0,item:{id:'minecraft:ice_ball',count:1}}]]");
+            assert_eq!(input.patch.len(), 1);
+        });
+    }
+
+    #[test]
     fn creating_stacks_checks_size_and_validity() {
         let error = input("stick").create_stack(65).unwrap_err();
         assert_eq!(

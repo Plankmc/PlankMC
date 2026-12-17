@@ -6,7 +6,7 @@ use std::sync::OnceLock;
 
 use plank_items::ItemStack;
 use plank_items::components::equippable::EquipmentSlot;
-use plank_nbt::Compound;
+use plank_nbt::{Compound, Tag};
 use plank_types::{BlockPos, Vec3};
 
 use super::behaviour::{TickAction, names_of, should_apply_tick, tick_action};
@@ -931,4 +931,26 @@ fn effects_read_from_a_save_are_not_filtered() {
     assert!(loaded.has(id("poison")));
     // And the same instance is refused when it is added now.
     assert!(!takes("minecraft:zombie", "poison"));
+}
+
+#[test]
+fn an_effect_only_the_other_version_has_is_dropped_from_a_save() {
+    // 26.4 added freezing; a 26.3 server's registry codec has no entry for it.
+    let freezing = id("freezing");
+    let mut nbt = Compound::new();
+    nbt.insert(
+        KEY,
+        Tag::List(vec![Tag::Compound(
+            Compound::new()
+                .with("id", "minecraft:freezing")
+                .with("duration", Tag::Int(100))
+                .with("amplifier", Tag::Byte(0)),
+        )]),
+    );
+    plank_data::game_data::with_version(plank_data::GameVersion::V26_3, || {
+        assert!(!Effects::from_nbt(&nbt).has(freezing));
+    });
+    plank_data::game_data::with_version(plank_data::GameVersion::V26_4, || {
+        assert!(Effects::from_nbt(&nbt).has(freezing));
+    });
 }
