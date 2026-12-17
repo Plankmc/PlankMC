@@ -230,6 +230,14 @@ pub enum EntityEvent {
     /// application sends the `boss_event` packet. Boxed: the add operation carries the whole
     /// bar state (name component included) and would dwarf every other variant.
     BossBar(Box<super::boss_bar::BossBarUpdate>),
+    /// A villager gives back a place of another level, or one whose records are not loaded
+    /// (`Villager.releasePoi`): the application finds the level and loads the records.
+    ReleasePoi {
+        /// The level the memory names.
+        dimension: String,
+        /// The place and what may stand there.
+        claim: super::mob::kinds::villager::PoiClaim,
+    },
     /// A player killed a stored mob (`ServerPlayer.awardKillScore` and
     /// `CriteriaTriggers.PLAYER_KILLED_ENTITY`): the application awards the kill statistic and
     /// runs the advancement trigger at this place in the outbox, before the death drops and

@@ -537,3 +537,51 @@ fn stab_hurts_a_mob() {
     let sounds = sound_names(&arena.take(ATTACKER));
     assert!(sounds.contains(&"item.spear.hit".to_owned()), "{sounds:?}");
 }
+
+/// The shared damage-source list going stale: player 1 ticks first, player 2's kinetic
+/// charge then kills it (dropping its custom-named main hand, which changes its source), and
+/// player 3's context is built afterwards. The old per-call rebuild sees player 1's new
+/// source; a list kept across the tick sees the one from before player 1's death.
+#[test]
+fn a_kinetic_charge_that_kills_an_already_ticked_player() {
+    let mut arena = Arena::new(stack("minecraft:iron_spear", &[]), 2.5);
+    // Player 1 (first in the tick order): one hit from dying, a custom-named main hand.
+    {
+        let mut named = stack("minecraft:diamond_sword", &[]);
+        named.set(
+            plank_items::ComponentType::CUSTOM_NAME,
+            ComponentValue::Text(Arc::new(plank_items::components::text::Text::literal(
+                "Doom",
+            ))),
+        );
+        let player = arena.state.players.get_mut(&ATTACKER).unwrap();
+        player.inventory_mut().items.set_stack(0, named);
+        player.living_mut().health = 1.0;
+        player.living_mut().invulnerable_time = 0;
+    }
+    // Player 2 (second): a kinetic spear charge due this tick, aimed at player 1.
+    {
+        let player = arena.state.players.get_mut(&VICTIM).unwrap();
+        player
+            .inventory_mut()
+            .items
+            .set_stack(0, stack("minecraft:iron_spear", &[]));
+        player.living_mut().use_state.start(
+            plank_game::interaction::place_context::Hand::Main,
+            stack("minecraft:iron_spear", &[]),
+            72_000,
+        );
+        player.living_mut().weapons.kinetic_due = Some(20);
+        player.vitals_mut().known_movement = Vec3::new(-0.5, 0.0, 0.0);
+    }
+    arena.ticks(1);
+    // The charge killed player 1: its main hand dropped.
+    assert!(
+        arena.state.players[&ATTACKER].main_hand_stack().is_empty(),
+        "victim health {} dead {} changed-player using {} due {:?}",
+        arena.health(ATTACKER),
+        arena.state.players[&ATTACKER].living().dead,
+        arena.state.players[&VICTIM].living().use_state.is_using(),
+        arena.state.players[&VICTIM].living().weapons.kinetic_due,
+    );
+}

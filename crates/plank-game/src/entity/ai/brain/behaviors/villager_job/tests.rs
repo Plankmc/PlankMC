@@ -474,6 +474,67 @@ fn m11e_bj_validate_nearby_poi_keeps_and_erases() {
     assert!(!memories.has(MemoryId::JobSite));
 }
 
+/// A villager next to the chunk border validates a claimed place in the next chunk, whose
+/// records are not loaded: the memory stays (vanilla reads the record from disk at once). Then
+/// the records are there with the ticket taken, and later the place is gone.
+fn validate_across_unloaded_records(memory: MemoryId, kind: PoiKind, profession: &str) {
+    use crate::village::poi::{PoiRecord, PoiSection, PoiSectionData};
+
+    let mut h = Harness::new("minecraft:villager", Vec3::new(12.5, 64.0, 0.5));
+    h.world.seed_randoms(E_SEED, L_SEED, G_SEED);
+    set_profession(&mut h, profession);
+    let place = pos(17, 64, 0);
+    if memory == MemoryId::Home {
+        h.world.put(place, bed_state(false));
+    }
+    // The index exists and knows the villager's own chunk only.
+    h.world.poi_mut().add(pos(1, 64, 1), PoiKind::Meeting);
+    let mut memories = new_memories(&[memory]);
+    set_global(&mut memories, memory, place);
+    let mut validate = VillagerBehavior::ValidateNearbyPoi(memory);
+
+    h.run(|cx| validate.trigger(cx, &mut memories, 0));
+    let while_unloaded = memories.has(memory);
+
+    // The stored records arrive: one ticket is taken.
+    let taken = kind.max_tickets() - 1;
+    let stored = PoiSectionData {
+        valid: true,
+        records: vec![PoiRecord::restored(place, kind, taken)],
+    };
+    h.world
+        .poi_mut()
+        .insert_section(place.section(), PoiSection::unpack(stored));
+    set_global(&mut memories, memory, place);
+    h.run(|cx| validate.trigger(cx, &mut memories, 0));
+    let while_loaded = memories.has(memory);
+    let free = h.world.poi().unwrap().free_tickets(place);
+
+    h.world.poi_mut().remove(place);
+    h.run(|cx| validate.trigger(cx, &mut memories, 0));
+    assert_eq!(
+        (while_unloaded, while_loaded, free, memories.has(memory)),
+        (true, true, Some(taken), false),
+        "{memory:?}: memory while not loaded, memory and free tickets while loaded, memory \
+         after the place is gone"
+    );
+}
+
+#[test]
+fn a_job_site_in_a_chunk_without_loaded_records_is_kept() {
+    validate_across_unloaded_records(MemoryId::JobSite, PoiKind::Farmer, "farmer");
+}
+
+#[test]
+fn a_home_in_a_chunk_without_loaded_records_is_kept() {
+    validate_across_unloaded_records(MemoryId::Home, PoiKind::Home, "farmer");
+}
+
+#[test]
+fn a_meeting_point_in_a_chunk_without_loaded_records_is_kept() {
+    validate_across_unloaded_records(MemoryId::MeetingPoint, PoiKind::Meeting, "farmer");
+}
+
 #[test]
 fn m11e_bj_validate_nearby_poi_other_dimension_refused() {
     let mut h = harness();
@@ -944,6 +1005,32 @@ fn m11e_bj_go_to_potential_job_site_walks_and_releases() {
     h.run(|cx| kind.stop(cx, &mut memories, 0));
     assert!(!memories.has(MemoryId::PotentialJobSite));
     assert_eq!(h.world.poi().unwrap().free_tickets(job), Some(1));
+}
+
+/// The job site's chunk is not loaded when the villager gives up: the application is asked to
+/// free the ticket.
+#[test]
+fn giving_up_a_job_site_that_is_not_loaded_still_releases_it() {
+    let mut h = harness();
+    let _ = h.world.poi_mut();
+    let job = pos(40, 64, 2);
+    let mut memories = new_memories(&[MemoryId::PotentialJobSite]);
+    set_global(&mut memories, MemoryId::PotentialJobSite, job);
+    let mut kind = VillagerBehavior::GoToPotentialJobSite;
+    h.run(|cx| kind.stop(cx, &mut memories, 0));
+    assert!(!memories.has(MemoryId::PotentialJobSite));
+    let asked = h
+        .world
+        .context()
+        .events
+        .entities
+        .events()
+        .iter()
+        .any(|event| {
+            matches!(event, crate::entity::events::EntityEvent::ReleasePoi { claim, .. }
+            if claim.pos == job && claim.memory == MemoryId::PotentialJobSite)
+        });
+    assert!(asked);
 }
 
 // =============================================================================================

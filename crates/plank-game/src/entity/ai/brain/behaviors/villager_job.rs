@@ -147,7 +147,7 @@ fn is_held_job_site(profession: u32, kind: PoiKind) -> bool {
 /// The POI type predicate of a memory (`Villager.POI_MEMORIES`): the held job site for
 /// `JOB_SITE`, every acquirable job site for `POTENTIAL_JOB_SITE`, beds for `HOME` and bells
 /// for `MEETING_POINT`.
-fn poi_matches(memory: MemoryId, kind: PoiKind, profession: u32) -> bool {
+pub(crate) fn poi_matches(memory: MemoryId, kind: PoiKind, profession: u32) -> bool {
     match memory {
         MemoryId::JobSite => is_held_job_site(profession, kind),
         MemoryId::PotentialJobSite => kind.is_job_site(),
@@ -644,9 +644,14 @@ fn validate_nearby_poi(cx: &mut AiCx<'_, '_>, memories: &mut Memories, memory: M
         // No POI index is wired: keep the memory rather than erase a saved claim.
         return true;
     };
-    if !pois.exists(pos, |kind| poi_matches(memory, kind, profession)) {
-        memories.erase(memory);
-        return true;
+    match pois.exists(pos, |kind| poi_matches(memory, kind, profession)) {
+        Some(true) => {}
+        Some(false) => {
+            memories.erase(memory);
+            return true;
+        }
+        // Not loaded: nobody can tell, so the claim stays.
+        None => return true,
     }
     if !bed_is_occupied(cx, pos) {
         return true;
@@ -963,6 +968,7 @@ fn reset_profession(cx: &mut AiCx<'_, '_>, memories: &mut Memories) -> bool {
 mod go_to_potential_job_site {
     use super::{Memories, MemoryId, PositionTracker, set_walk_and_look};
     use crate::entity::ai::AiCx;
+    use crate::entity::mob::kinds::villager::{PoiClaim, release_poi};
 
     /// `checkExtraStartConditions`: the active non-core activity is idle, work or play (or
     /// none). A behavior cannot read the brain's activity: the schedule is BA's and the check
@@ -991,10 +997,20 @@ mod go_to_potential_job_site {
             && stored_dimension == super::dimension(cx)
         {
             let entity = cx.mob.id;
-            if let Some(pois) = cx.mob.world.poi_manager()
-                && pois.exists(pos, |_| true)
-            {
-                let _ = pois.release(pos, entity);
+            match cx.mob.world.poi_manager() {
+                Some(pois) if pois.is_loaded(pos) => {
+                    let _ = pois.release(pos, entity);
+                }
+                Some(_) => {
+                    let claim = PoiClaim {
+                        pos,
+                        memory: MemoryId::PotentialJobSite,
+                        profession: super::profession(cx),
+                        villager: entity,
+                    };
+                    release_poi(&mut *cx.mob.world, &stored_dimension, claim);
+                }
+                None => {}
             }
         }
         memories.erase(MemoryId::PotentialJobSite);

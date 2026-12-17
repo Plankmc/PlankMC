@@ -363,7 +363,8 @@ mod tests {
     use std::sync::Arc;
 
     use plank_items::ItemId;
-    use plank_items::components::book::{Filterable, WritableBookContent};
+    use plank_items::components::book::{Filterable, WritableBookContent, WrittenBookContent};
+    use plank_items::components::text::Text;
     use plank_types::{GameMode, Vec3};
 
     use super::*;
@@ -383,6 +384,23 @@ mod tests {
             ComponentType::WRITABLE_BOOK_CONTENT,
             ComponentValue::WritableBook(Arc::new(WritableBookContent {
                 pages: vec![Filterable::pass_through("page".to_owned()); pages],
+            })),
+        );
+        book
+    }
+
+    fn written_book(pages: usize) -> ItemStack {
+        let mut book = ItemStack::of(ItemId::from_name("minecraft:written_book").unwrap(), 1);
+        book.set(
+            ComponentType::WRITTEN_BOOK_CONTENT,
+            ComponentValue::WrittenBook(Arc::new(WrittenBookContent {
+                title: Filterable::pass_through("Title".to_owned()),
+                author: "Author".to_owned(),
+                generation: 0,
+                pages: (0..pages)
+                    .map(|i| Filterable::pass_through(Text::literal(format!("page {i}"))))
+                    .collect(),
+                resolved: true,
             })),
         );
         book
@@ -604,5 +622,52 @@ mod tests {
             assert_eq!(super::page_in_range(5, 0), 0);
             assert_eq!(super::page_in_range(7, 3), 2);
         });
+    }
+
+    /// A signed (written) book on the lectern: its own pages count, turn and drive the
+    /// comparator, and it comes back unchanged.
+    #[test]
+    fn lectern_takes_a_signed_book_and_reads_its_pages() {
+        let mut world = MemoryWorld::new();
+        let stone = plank_data::blocks::default_state("minecraft:stone").unwrap();
+        world.put(BlockPos::new(2, -61, 3), stone);
+        let lectern = plank_data::blocks::default_state("minecraft:lectern").unwrap();
+        world.set_block_default(POS, lectern, UpdateFlags::ALL);
+        let comparator = plank_data::blocks::block("minecraft:comparator")
+            .unwrap()
+            .state_with(&[("facing", "north")])
+            .unwrap();
+        world.set_block_default(COMPARATOR, comparator, UpdateFlags::ALL);
+        world.step(3);
+        take_events(&mut world);
+
+        let mut book = written_book(7);
+        let outcome = use_book(&mut world, GameMode::Survival, &mut book).unwrap();
+        assert_eq!(
+            outcome.result,
+            InteractionResult::Success(SwingSource::Client)
+        );
+        assert!(book.is_empty());
+        assert!(get_bool(world.state(POS), "has_book"));
+        let keys = live(&world);
+        assert_eq!((keys.page, keys.page_count), (0, 7));
+        assert_eq!(output(&mut world), 1);
+        world.step(3);
+        assert_eq!(comparator_output(&world), Some(1));
+
+        // Page 3 of 7: floor(3 / 6 × 14) + 1 = 8.
+        take_events(&mut world);
+        assert!(set_page(&mut world, POS, 3));
+        assert_eq!(live(&world).page, 3);
+        assert_eq!(output(&mut world), 8);
+        world.step(3);
+        assert_eq!(comparator_output(&world), Some(8));
+
+        // The signed book comes back as it went in.
+        let taken = take_book(&mut world, POS).unwrap();
+        assert_eq!(page_count(&ItemSlot::from_stack(taken.clone())), 7);
+        assert_eq!(taken, written_book(7));
+        assert!(!get_bool(world.state(POS), "has_book"));
+        assert_eq!(output(&mut world), 0);
     }
 }

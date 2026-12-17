@@ -485,6 +485,14 @@ pub struct OpenSignEditor {
     pub side: SignSide,
 }
 
+/// `minecraft:open_book`: opens a written book on the client.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Encode, Decode, Packet)]
+#[packet(id = cb::OPEN_BOOK)]
+pub struct OpenBook {
+    /// The hand holding the book.
+    pub hand: InteractionHand,
+}
+
 /// `SoundSource` ordinals.
 pub mod sound_source {
     #![allow(missing_docs)] // named after the vanilla sources

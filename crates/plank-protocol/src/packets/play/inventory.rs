@@ -249,6 +249,74 @@ pub struct RenameItem {
     pub name: BoundedString<32767>,
 }
 
+/// Maximum pages of an edited book (`ServerboundEditBookPacket`).
+pub const MAX_BOOK_PAGES: usize = 100;
+/// Maximum characters of an edited book page, in UTF-16 units.
+pub const MAX_BOOK_PAGE_CHARS: usize = 1024;
+/// Maximum characters of a signed book's title, in UTF-16 units.
+pub const MAX_BOOK_TITLE_CHARS: usize = 32;
+
+/// `minecraft:edit_book`: the pages of a book and quill in a slot, and the title when the
+/// player signs it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct EditBook {
+    /// The inventory slot: the hotbar 0..=8 or the off hand 40 are accepted.
+    pub slot: VarInt,
+    /// The pages: at most [`MAX_BOOK_PAGES`], each at most [`MAX_BOOK_PAGE_CHARS`] characters.
+    pub pages: Vec<String>,
+    /// The title, at most [`MAX_BOOK_TITLE_CHARS`] characters, when the book is signed.
+    pub title: Option<String>,
+}
+
+impl Encode for EditBook {
+    fn encode(&self, out: &mut Vec<u8>) -> Result<(), EncodeError> {
+        self.slot.encode(out)?;
+        if self.pages.len() > MAX_BOOK_PAGES {
+            return Err(EncodeError::CollectionTooLarge(self.pages.len()));
+        }
+        let len = i32::try_from(self.pages.len())
+            .map_err(|_| EncodeError::CollectionTooLarge(self.pages.len()))?;
+        VarInt(len).encode(out)?;
+        for page in &self.pages {
+            crate::types::write_string(page, MAX_BOOK_PAGE_CHARS, out)?;
+        }
+        match &self.title {
+            Some(title) => {
+                true.encode(out)?;
+                crate::types::write_string(title, MAX_BOOK_TITLE_CHARS, out)
+            }
+            None => false.encode(out),
+        }
+    }
+}
+
+impl Decode for EditBook {
+    fn decode(input: &mut &[u8]) -> Result<Self, DecodeError> {
+        let slot = VarInt::decode(input)?;
+        let len = crate::codec::read_length(input)?;
+        if len > MAX_BOOK_PAGES {
+            return Err(DecodeError::InvalidLength(
+                i64::try_from(len).unwrap_or(i64::MAX),
+            ));
+        }
+        let mut pages = Vec::with_capacity(len);
+        for _ in 0..len {
+            pages.push(crate::types::read_string(input, MAX_BOOK_PAGE_CHARS)?);
+        }
+        let title = if bool::decode(input)? {
+            Some(crate::types::read_string(input, MAX_BOOK_TITLE_CHARS)?)
+        } else {
+            None
+        };
+        Ok(Self { slot, pages, title })
+    }
+}
+
+impl Packet for EditBook {
+    const ID: i32 = sb::EDIT_BOOK;
+    const NAME: &'static str = "EditBook";
+}
+
 /// `minecraft:set_beacon`: the effects picked on the beacon screen (`minecraft:mob_effect`
 /// registry ids).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Encode, Decode, Packet)]
@@ -686,6 +754,86 @@ mod tests {
         };
         assert_eq!(round_trip(&beacon), [1, 1, 0]);
         assert_eq!(serverbound(&beacon), Serverbound::SetBeacon(beacon));
+    }
+
+    #[test]
+    fn edit_book_round_trips_with_and_without_title() {
+        let signed = EditBook {
+            slot: VarInt(0),
+            pages: vec!["one".to_owned(), "two".to_owned()],
+            title: Some("Title".to_owned()),
+        };
+        assert_eq!(
+            round_trip(&signed),
+            [
+                0, 2, 3, b'o', b'n', b'e', 3, b't', b'w', b'o', 1, 5, b'T', b'i', b't', b'l', b'e'
+            ]
+        );
+        assert_eq!(serverbound(&signed), Serverbound::EditBook(signed));
+        let unsigned = EditBook {
+            slot: VarInt(40),
+            pages: Vec::new(),
+            title: None,
+        };
+        assert_eq!(round_trip(&unsigned), [40, 0, 0]);
+        assert_eq!(serverbound(&unsigned), Serverbound::EditBook(unsigned));
+    }
+
+    #[test]
+    fn edit_book_accepts_the_limits() {
+        let full = EditBook {
+            slot: VarInt(0),
+            pages: vec!["a".repeat(MAX_BOOK_PAGE_CHARS); MAX_BOOK_PAGES],
+            title: Some("t".repeat(MAX_BOOK_TITLE_CHARS)),
+        };
+        round_trip(&full);
+    }
+
+    #[test]
+    fn edit_book_refuses_over_the_limits() {
+        let edit = |pages: i32, page_len: Option<i32>, title_len: Option<i32>| {
+            let mut bytes = Vec::new();
+            VarInt(0).encode(&mut bytes).unwrap();
+            VarInt(pages).encode(&mut bytes).unwrap();
+            for _ in 0..pages {
+                let len = page_len.unwrap_or(0);
+                VarInt(len).encode(&mut bytes).unwrap();
+                bytes.extend(std::iter::repeat_n(b'a', usize::try_from(len).unwrap()));
+            }
+            match title_len {
+                None => false.encode(&mut bytes).unwrap(),
+                Some(len) => {
+                    true.encode(&mut bytes).unwrap();
+                    VarInt(len).encode(&mut bytes).unwrap();
+                    bytes.extend(std::iter::repeat_n(b'a', usize::try_from(len).unwrap()));
+                }
+            }
+            bytes
+        };
+        // One page more than 100.
+        let too_many = edit(i32::try_from(MAX_BOOK_PAGES).unwrap() + 1, None, None);
+        assert!(decode_exact::<EditBook>(&too_many).is_err());
+        // One character more than a page holds.
+        let long_page = edit(
+            1,
+            Some(i32::try_from(MAX_BOOK_PAGE_CHARS).unwrap() + 1),
+            None,
+        );
+        assert!(decode_exact::<EditBook>(&long_page).is_err());
+        // One character more than a title holds.
+        let long_title = edit(
+            0,
+            None,
+            Some(i32::try_from(MAX_BOOK_TITLE_CHARS).unwrap() + 1),
+        );
+        assert!(decode_exact::<EditBook>(&long_title).is_err());
+        // The limits themselves decode.
+        let at_limits = edit(
+            i32::try_from(MAX_BOOK_PAGES).unwrap(),
+            Some(i32::try_from(MAX_BOOK_PAGE_CHARS).unwrap()),
+            Some(i32::try_from(MAX_BOOK_TITLE_CHARS).unwrap()),
+        );
+        assert!(decode_exact::<EditBook>(&at_limits).is_ok());
     }
 
     #[test]
