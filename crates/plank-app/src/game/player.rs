@@ -190,7 +190,6 @@ pub(crate) struct Player {
     /// Advancement chat messages waiting for the game loop to broadcast them.
     advancement_messages: Vec<plank_types::TextComponent>,
     /// The last packets sent to this player, for a join-loop report (`game::join_guard`).
-    /// The recent packets sent to this player, oldest first (`game::join_guard`).
     recent_packets: super::join_guard::PacketRing,
     /// Paper's `lastBookTick`: the tick of the last `edit_book` that passed the speed
     /// check, starting at the tick the player joined in. Not saved.

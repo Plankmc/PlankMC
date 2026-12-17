@@ -61,8 +61,13 @@ impl ServerState {
             return;
         };
         // Paper's book size check, before everything else.
-        if book_too_large(&packet.pages) {
-            warn!("{} tried to send a book too large", player.name());
+        let (total, allowed) = book_size(&packet.pages);
+        if total > allowed {
+            warn!(
+                "{} tried to send a book too large. Book size: {total} - Allowed: {allowed} - Pages: {}",
+                player.name(),
+                packet.pages.len()
+            );
             player.kick(TextComponent::text(BOOK_TOO_LARGE_KICK));
             return;
         }
@@ -132,6 +137,7 @@ fn book_size(pages: &[String]) -> (i64, i64) {
 }
 
 /// Whether Paper kicks the sender of these pages.
+#[cfg(test)]
 fn book_too_large(pages: &[String]) -> bool {
     let (total, allowed) = book_size(pages);
     total > allowed
