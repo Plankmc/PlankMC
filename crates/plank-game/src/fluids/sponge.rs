@@ -382,6 +382,10 @@ impl BlockWorld for Overlay<'_> {
     fn players(&self) -> &[PlayerFacts] {
         self.world.players()
     }
+
+    fn meeting_point_near(&self, center: BlockPos, radius: i32) -> Option<BlockPos> {
+        self.world.meeting_point_near(center, radius)
+    }
 }
 
 #[cfg(test)]

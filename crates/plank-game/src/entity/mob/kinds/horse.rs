@@ -565,14 +565,25 @@ pub fn on_player_jump(cx: &mut MobCtx<'_>, power: i32) {
     }
 }
 
-/// `handleStartJump(jumpScale)`: rear and play the jump sound (`playJumpSound`: volume 0.4).
+/// `handleStartJump(jumpScale)`: rear and play the jump sound (`playJumpSound`:
+/// volume 0.4, pitch 1.0). The donkey and the mule have their own jump sound; the
+/// skeleton horse has its water jump sound in water and the horse's otherwise; the
+/// horse and the zombie horse use the horse's.
 pub fn handle_start_jump(cx: &mut MobCtx<'_>, scale: f32) {
     let _ = scale;
     if let Some(horse) = horse_of_mut(cx.mob_mut()) {
         horse.allow_stand_sliding = true;
     }
     stand_if_possible(cx);
-    if let Some(sound) = super::super::sounds::sound_id("minecraft:entity.horse.jump") {
+    let name = match cx.mob().species {
+        Species::Donkey(_) => "minecraft:entity.donkey.jump",
+        Species::Mule(_) => "minecraft:entity.mule.jump",
+        Species::SkeletonHorse(_) if cx.base().physics.in_water => {
+            "minecraft:entity.skeleton_horse.jump_water"
+        }
+        _ => "minecraft:entity.horse.jump",
+    };
+    if let Some(sound) = super::super::sounds::sound_id(name) {
         cx.sound(sound, 0.4, 1.0);
     }
 }

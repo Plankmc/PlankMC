@@ -965,6 +965,11 @@ impl BlockWorld for FeatureLevel<'_> {
     fn players(&self) -> &[plank_game::world::PlayerFacts] {
         &[]
     }
+
+    /// Generation has no POI index: a feature never needs a meeting point.
+    fn meeting_point_near(&self, _center: BlockPos, _radius: i32) -> Option<BlockPos> {
+        None
+    }
 }
 
 #[cfg(test)]

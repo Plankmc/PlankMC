@@ -215,4 +215,9 @@ impl<S: BuildHasher> BlockWorld for RegionWorld<'_, S> {
     fn players(&self) -> &[PlayerFacts] {
         &[]
     }
+
+    /// Pregeneration has no POI index: no meeting point is read there.
+    fn meeting_point_near(&self, _center: BlockPos, _radius: i32) -> Option<BlockPos> {
+        None
+    }
 }

@@ -263,6 +263,10 @@ impl BlockWorld for Captured<'_> {
         self.world.players()
     }
 
+    fn meeting_point_near(&self, center: BlockPos, radius: i32) -> Option<BlockPos> {
+        self.world.meeting_point_near(center, radius)
+    }
+
     /// Paper's captured `setBlock`: recorded, not applied.
     fn set_block(&mut self, pos: BlockPos, state: u16, flags: UpdateFlags, limit: i32) -> bool {
         let _ = limit;
