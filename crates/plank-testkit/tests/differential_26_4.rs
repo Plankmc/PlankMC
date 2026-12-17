@@ -931,6 +931,7 @@ impl AllowedDifferences {
         player: &[],
         saved_data: &[],
         level: &[],
+        decode_blocks: false,
         saved_data_skips: &[],
         records: true,
         fluids_may_flow: true,
