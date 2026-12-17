@@ -1296,47 +1296,6 @@ fn block_state_name(entry: &plank_nbt::Tag) -> String {
     }
 }
 
-/// One record's canonical form: its own top-level keys minus `allowed` (each with a reason),
-/// every nested value exact.
-fn canonical_record(tag: &plank_nbt::Tag, allowed: &[(&str, &str)]) -> String {
-    let plank_nbt::Tag::Compound(compound) = tag else {
-        return canonical_value(tag);
-    };
-    let mut items: Vec<String> = compound
-        .iter()
-        .filter(|(key, _)| !allowed.iter().any(|(skipped, _)| skipped == key))
-        .map(|(key, value)| format!("{key}={}", canonical_value(value)))
-        .collect();
-    items.sort();
-    format!("{{{}}}", items.join(","))
-}
-
-/// The canonical name and properties of a block-state palette entry.
-fn block_state_name(entry: &plank_nbt::Tag) -> String {
-    match entry {
-        plank_nbt::Tag::String(name) => name.clone(),
-        plank_nbt::Tag::Compound(compound) => {
-            let name = compound.string("Name").unwrap_or("minecraft:air");
-            let mut properties: Vec<String> =
-                compound
-                    .compound("Properties")
-                    .map_or_else(Vec::new, |properties| {
-                        properties
-                            .iter()
-                            .map(|(key, value)| format!("{key}={}", value.as_str().unwrap_or("")))
-                            .collect()
-                    });
-            properties.sort();
-            if properties.is_empty() {
-                name.to_owned()
-            } else {
-                format!("{name}[{}]", properties.join(","))
-            }
-        }
-        _ => "?".to_owned(),
-    }
-}
-
 /// `root` with the differences a comparison declares as normalized removed.
 fn normalized_record(root: &Compound, allowed: &AllowedDifferences) -> Compound {
     let mut root = root.clone();
