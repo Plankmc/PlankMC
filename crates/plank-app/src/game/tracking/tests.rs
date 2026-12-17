@@ -1639,3 +1639,123 @@ fn attribute_command_tree_matches_paper() {
         render_node(&paper, root_child(&paper, "attribute"))
     );
 }
+
+/// `Entity.needsSync` opens the update pass off the 2-tick interval (`UPDATE_INTERVAL`):
+/// 26.4 starts the first step at once (`SteppedInterpolationTracker.getPositionPath`) and
+/// drops the flag from the next pass. In 26.3 the mark opens nothing here: the official 26.3
+/// gate also has `needsSync` (`ServerEntity.java` 131) but Plank's 26.3 move packets are
+/// pinned as they are, so the pass waits for the interval.
+#[test]
+fn a_needs_sync_mark_starts_the_26_4_step_at_once() {
+    for version in [
+        plank_data::GameVersion::V26_3,
+        plank_data::GameVersion::V26_4,
+    ] {
+        plank_data::game_data::with_version(version, || {
+            let modern = version == plank_data::GameVersion::V26_4;
+            let mut game = game(2);
+            let alpha = game.join(1, "Alpha", Some(stored_at([6.5, -60.0, 7.5], true)), 10);
+            game.join(2, "Bravo", Some(stored_at([8.5, -60.0, -8.5], true)), 10);
+            game.ticks(10);
+            // An odd tick count: the 2-tick interval is not due at the next pass.
+            while game.state.tracking.tracked[&2].tick_count % 2 == 0 {
+                game.tick();
+            }
+            let entity = game.entity_id(2);
+            let delta = |packet: &(i32, Vec<u8>)| -> VecDelta {
+                match packet.0 {
+                    cb::MOVE_ENTITY_POS => {
+                        plank_protocol::decode_exact::<MoveEntityPos>(&packet.1)
+                            .unwrap()
+                            .delta
+                    }
+                    cb::MOVE_ENTITY_POS_ROT => {
+                        plank_protocol::decode_exact::<MoveEntityPosRot>(&packet.1)
+                            .unwrap()
+                            .delta
+                    }
+                    other => panic!("unexpected packet {other}"),
+                }
+            };
+            game.walk(2, Vec3::new(8.5, -60.0, -7.5), true);
+            game.state
+                .players
+                .get_mut(&2)
+                .unwrap()
+                .vitals_mut()
+                .body
+                .needs_sync = true;
+            let mark = packets(&alpha).len();
+            game.tick();
+            let sent = about(&alpha, mark, entity);
+            if modern {
+                let packet = sent
+                    .iter()
+                    .find(|(id, _)| [cb::MOVE_ENTITY_POS, cb::MOVE_ENTITY_POS_ROT].contains(id))
+                    .expect("the marked move");
+                let VecDelta::Stepped {
+                    steps,
+                    start_immediately,
+                } = delta(packet)
+                else {
+                    panic!("a stepped move");
+                };
+                assert_eq!(steps.len(), 1);
+                assert_eq!(steps[0].ticks, 1, "one tick since the last step");
+                assert!(start_immediately, "{version}");
+                // The mark is consumed: the next pass starts its step normally.
+                game.walk(2, Vec3::new(8.5, -60.0, -6.5), true);
+                let mark = packets(&alpha).len();
+                game.tick();
+                let sent = about(&alpha, mark, entity);
+                let packet = sent
+                    .iter()
+                    .find(|(id, _)| [cb::MOVE_ENTITY_POS, cb::MOVE_ENTITY_POS_ROT].contains(id))
+                    .expect("the next move");
+                let VecDelta::Stepped {
+                    start_immediately, ..
+                } = delta(packet)
+                else {
+                    panic!("a stepped move");
+                };
+                assert!(!start_immediately, "the flag was cleared");
+            } else {
+                assert!(sent.is_empty(), "26.3 unchanged: {sent:?}");
+            }
+        });
+    }
+}
+
+/// The official `needsSync` places that reach a player mark it: a load, a push and a
+/// knockback (the jump is pinned in the movement tests, the bed in the sleep test).
+#[test]
+fn every_needs_sync_place_marks_the_player() {
+    use plank_game::living::LivingEvent;
+
+    let mut game = game(2);
+    game.join(1, "Alpha", Some(stored_at([6.5, -60.0, 7.5], true)), 10);
+    game.join(2, "Bravo", Some(stored_at([8.5, -60.0, -8.5], true)), 10);
+    let body = |game: &Game| game.state.players[&2].vitals().body.clone();
+    let clear = |game: &mut Game| {
+        game.state
+            .players
+            .get_mut(&2)
+            .unwrap()
+            .vitals_mut()
+            .body
+            .needs_sync = false;
+    };
+    // Load: a player from disk sets it.
+    assert!(body(&game).needs_sync, "load");
+    clear(&mut game);
+    // Push.
+    let rider = game.state.players[&2].entity_id();
+    game.state.push_player(rider, Vec3::new(0.0, 0.1, 0.0));
+    assert!(body(&game).needs_sync, "push");
+    clear(&mut game);
+    // Knockback (the motion-changed living event).
+    game.state
+        .apply_living_events(2, vec![LivingEvent::MotionChanged]);
+    assert!(body(&game).needs_sync, "knockback");
+    clear(&mut game);
+}

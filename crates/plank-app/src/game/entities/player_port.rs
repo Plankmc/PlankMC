@@ -425,6 +425,7 @@ fn apply_simple(p: &mut Player, change: &PlayerChange) {
             );
             // `Entity.push`: `needsSync`, the viewers get the motion (M10b FX2).
             body.sync_motion = true;
+            body.needs_sync = true;
         }
         // No `hurtMarked`, no `sync_motion`: the server-side motion only.
         PlayerChange::SetMotion(motion) => p.vitals_mut().body.motion = motion,
@@ -542,6 +543,8 @@ impl GamePlayers<'_> {
         let body = &mut p.vitals_mut().body;
         if pushed != motion {
             body.sync_motion = true;
+            // `LivingEntity.knockback`: `needsSync`.
+            body.needs_sync = true;
         }
         body.motion = pushed;
     }

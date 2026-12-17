@@ -89,6 +89,10 @@ pub struct PlayerBody {
     /// The marks the tracker pass left for the end of the server-side travel (set by the
     /// entity phase, see [`PlayerBody::marks_before_phase`]). `(hurt_marked, sync_motion)`.
     pub marks_after_travel: (bool, bool),
+    /// `Entity.needsSync`: the next tracker pass runs even off the update interval and
+    /// starts the first position step at once (26.4's start-immediately flag). Set by a
+    /// push, a knockback, a jump, going to bed and a load; cleared at the end of the pass.
+    pub needs_sync: bool,
     /// The location-based enchantment memory (`activeLocationDependentEnchantments`).
     pub location: LocationEffectState,
     /// `lastPos` of `LivingEntity.baseTick`: the block of the last location-changed run.
@@ -115,6 +119,7 @@ impl PlayerBody {
             sync_motion: false,
             marks_before_phase: (false, false),
             marks_after_travel: (false, false),
+            needs_sync: false,
             location: LocationEffectState::default(),
             last_block: None,
         }

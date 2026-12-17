@@ -485,6 +485,12 @@ impl Tracking {
         // ([`Tracking::send_motion_after_travel`]).
         let impulse = body.sync_motion && body.marks_before_phase.1;
         let motion = body.motion;
+        // `Entity.needsSync`: the pass runs off the update interval, and 26.4 starts the
+        // first position step at once. 26.3's pass keeps today's gate (the official 26.3
+        // has `needsSync` there too, `ServerEntity.java` 131, but opening it one tick
+        // earlier changes the stepped tick offsets Plank's 26.3 packets are pinned with).
+        let modern = plank_data::game_data::current().at_least(plank_data::GameVersion::V26_4);
+        let needs_sync = body.needs_sync;
 
         // `updateTracking`.
         tracked.ticks_since_last_step += 1;
@@ -494,7 +500,8 @@ impl Tracking {
             || !tracked.effect_dirty.is_empty()
             || tracked.attributes.initial_due
             || std::mem::take(&mut tracked.data_sent_early)
-            || impulse;
+            || impulse
+            || (modern && needs_sync);
         let mut outgoing: Vec<Bytes> = Vec::new();
         let mut to_self: Vec<Bytes> = Vec::new();
         if gate {
@@ -509,14 +516,14 @@ impl Tracking {
             let ticks = tracked.ticks_since_last_step;
             tracked.ticks_since_last_step = 0;
             let path = if ticks > 0 {
-                // Vanilla passes `entity.needsSync`; the player tracker does not model it
-                // (impulses go out with their own motion sync), so no step starts at once.
+                // `SteppedInterpolationTracker.getPositionPath`: `entity.needsSync` is the
+                // start-immediately flag (26.4's wire; 26.3 has no flag).
                 PositionPath::Stepped {
                     steps: vec![PositionStep {
                         position: current,
                         tick_offset: VarInt(ticks),
                     }],
-                    start_immediately: false,
+                    start_immediately: modern && needs_sync,
                 }
             } else {
                 PositionPath::Linear(current)
@@ -667,6 +674,8 @@ impl Tracking {
                 body.marks_after_travel.0 = true;
             }
             body.marks_before_phase = (false, false);
+            // `ServerEntity.sendChanges` clears `needsSync` at the end of the pass.
+            body.needs_sync = false;
             if body.hurt_marked {
                 body.hurt_marked = false;
                 if let Some(bytes) = encode(&SetEntityMotion {

@@ -1260,6 +1260,8 @@ fn sleeping_in_a_bed_skips_the_night_and_wakes_everyone() {
     );
     let sleep = state.players.get(&1).unwrap().sleeping().unwrap();
     assert_eq!(sleep.pos, head_pos);
+    // `LivingEntity.startSleeping`: `needsSync` (the tracking pass reads it next tick).
+    assert!(state.players.get(&1).unwrap().vitals().body.needs_sync);
     // Starting to sleep restarts the time since rest (the phantom spawner's insomnia) and
     // counts the sleep statistic.
     assert_eq!(state.players.get(&1).unwrap().time_since_rest(), 0);

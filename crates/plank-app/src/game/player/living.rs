@@ -1000,6 +1000,7 @@ impl ServerState {
                 body.motion.z + motion.z,
             );
             body.sync_motion = true;
+            body.needs_sync = true;
         }
     }
 
@@ -1099,7 +1100,12 @@ impl ServerState {
                 | LivingEvent::StopUsingItem
                 | LivingEvent::OthersSound { .. }
                 | LivingEvent::MotionToTrackers(_) => {}
-                LivingEvent::MotionChanged => player.movement.vitals.body.hurt_marked = true,
+                LivingEvent::MotionChanged => {
+                    let body = &mut player.movement.vitals.body;
+                    body.hurt_marked = true;
+                    // `LivingEntity.knockback`: `needsSync` too.
+                    body.needs_sync = true;
+                }
                 // FO (D28, D30): Paper's immediate `set_health`, the neutral consume sound and
                 // entity event 9 to the eater.
                 LivingEvent::HealthSync => super::using::send_health_now(player),
