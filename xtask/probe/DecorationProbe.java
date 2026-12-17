@@ -29,14 +29,25 @@ public final class DecorationProbe {
     System.setProperty("out", args[0]);
     System.setProperty("nohalt", "true");
     String cases = System.getProperty("cases", "5,7");
-    DecorationGolden.main(cases.split(" "));
+    DecorationGolden.main(cases.isEmpty() ? new String[0] : cases.split(" "));
     Path trace = Path.of(args[0]);
     try {
     StringBuilder kept = new StringBuilder();
+    if (Boolean.getBoolean("spawn_only")) {
+      for (String line : Files.readAllLines(trace)) {
+        if (line.startsWith("SD ") || line.startsWith("S ") || line.startsWith("SE ")
+            || line.startsWith("XL ") || line.startsWith("FAIL ")) {
+          kept.append(line).append('\n');
+        }
+      }
+      Files.writeString(trace, kept.toString());
+      return;
+    }
     if (Boolean.getBoolean("summary")) {
       for (String line : Files.readAllLines(trace)) {
         if (line.startsWith("X") || line.startsWith("K ") || line.startsWith("N ")
             || line.startsWith("S") || line.startsWith("SD ")
+            || Boolean.getBoolean("worldspawn") && (line.startsWith("SPAWN") || line.startsWith("ORIGIN "))
             || Boolean.getBoolean("startDump") && line.startsWith("KD ")
             || line.startsWith("FAIL ") || line.startsWith("\tat ") || line.startsWith("Q ")
             || Boolean.getBoolean("features") && line.startsWith("T ")) {
