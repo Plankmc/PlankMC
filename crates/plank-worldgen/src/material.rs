@@ -1231,6 +1231,10 @@ impl<'a> SurfaceGenerator<'a> {
     /// - a column that is solid down to its last block has no ceiling above the void there;
     /// - the rule supplies every solid block: where it gives none, the block stays air;
     /// - icebergs are added after carving and never fill a carved block.
+    ///
+    /// Kept out of line, with its column walk: inlined into the caller it costs 26.3 generation
+    /// up to 1 % CPU.
+    #[inline(never)]
     pub(crate) fn build_terrain_26_4(
         &self,
         chunk: &mut Chunk,
@@ -1332,6 +1336,7 @@ impl<'a> SurfaceGenerator<'a> {
     /// One column of [`Self::build_terrain_26_4`]. Reads go through `flags`, which keeps the
     /// noise state of a section from before the walk writes into it.
     #[allow(clippy::too_many_arguments)]
+    #[inline(never)]
     fn fill_column_26_4(
         &self,
         chunk: &mut Chunk,
