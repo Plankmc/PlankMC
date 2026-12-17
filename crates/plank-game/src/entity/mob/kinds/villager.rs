@@ -36,20 +36,26 @@ mod tests;
 
 use plank_items::ItemStack;
 use plank_nbt::{Compound, Tag};
+use plank_types::BlockPos;
 
 use super::super::breeding::BreedOffspring;
 use super::super::convert::{ConversionParams, convert_to_gated, convert_to_with};
 use super::super::spawn::{Finalize, SpawnGroupData};
+use super::super::species::Species;
 use super::super::{Mob, MobCtx};
 use crate::entity::ai::brain::Brain;
+use crate::entity::ai::brain::behaviors::villager_job::poi_matches;
+use crate::entity::ai::brain::memory::{MemoryId, MemoryValue};
 use crate::entity::ai::{AiCx, MobAi};
 use crate::entity::data::{DataValue, SynchedData, index};
+use crate::entity::events::EntityEvent;
 use crate::entity::lightning::ThunderOutcome;
 use crate::entity::{EntityKind, EntityRef};
 use crate::hooks::{Decision, EntityZap, SpawnReason, TransformReason};
 use crate::interaction::place_context::Hand;
 use crate::interaction::use_on::{InteractionResult, SwingSource};
 use crate::living::damage::{DamageSource, HurtOutcome};
+use crate::village::poi::{PoiManager, PoiOccupancyHooks};
 use crate::world::BlockWorld;
 use data::{PROFESSIONS, TYPES, VillagerData, VillagerInventory, registry_id};
 
@@ -329,7 +335,7 @@ fn item_tagged(item: plank_items::ItemId, tag: &str) -> bool {
 /// The villager fields of `mob`.
 pub fn state(mob: &Mob) -> Option<&VillagerState> {
     match &mob.species {
-        super::super::species::Species::Villager(state) => Some(state),
+        Species::Villager(state) => Some(state),
         _ => None,
     }
 }
@@ -337,7 +343,7 @@ pub fn state(mob: &Mob) -> Option<&VillagerState> {
 /// The villager fields of `mob`, mutable.
 pub fn state_mut(mob: &mut Mob) -> Option<&mut VillagerState> {
     match &mut mob.species {
-        super::super::species::Species::Villager(state) => Some(state),
+        Species::Villager(state) => Some(state),
         _ => None,
     }
 }
@@ -393,10 +399,6 @@ impl super::e1::Hooks for Hooks {
 
     fn thunder_hit(&self, cx: &mut MobCtx<'_>, bolt: i32) -> ThunderOutcome {
         thunder_hit(cx, bolt)
-    }
-
-    fn before_remove(&self, world: &mut dyn BlockWorld, id: i32) {
-        before_remove(world, id);
     }
 
     fn remove_when_far_away(
@@ -716,7 +718,6 @@ pub fn thunder_hit(cx: &mut MobCtx<'_>, bolt: i32) -> ThunderOutcome {
             if let EntityKind::Mob(mob) = &mut converted.kind {
                 mob.mob.persistence_required = true;
             }
-            release_all_pois(&mut *cx.world, cx.id);
         },
         |cx, _| {
             let event = EntityZap {
@@ -730,6 +731,9 @@ pub fn thunder_hit(cx: &mut MobCtx<'_>, bolt: i32) -> ThunderOutcome {
                 hooks.ask(|hooks| hooks.entity_zap(scope, &event)),
                 Decision::Cancel
             );
+            if !cancelled {
+                release_all_pois(&mut *cx.world, cx.id);
+            }
             !cancelled
         },
     );
@@ -740,11 +744,91 @@ pub fn thunder_hit(cx: &mut MobCtx<'_>, bolt: i32) -> ThunderOutcome {
     }
 }
 
+/// A place a villager gives back (`Villager.releasePoi`): where the memory points and what may
+/// stand there (`Villager.POI_MEMORIES`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PoiClaim {
+    /// The place.
+    pub pos: BlockPos,
+    /// The memory that holds it.
+    pub memory: MemoryId,
+    /// The villager's profession: its job site must be one of that profession.
+    pub profession: u32,
+    /// The villager's entity id, for the ticket hooks.
+    pub villager: i32,
+}
+
+impl PoiClaim {
+    /// Frees the ticket when a place of a fitting type is there. `false` when the records of
+    /// the place are not loaded, so nothing was decided yet.
+    pub fn release_in<H: PoiOccupancyHooks>(&self, pois: &mut PoiManager<H>) -> bool {
+        if !pois.is_loaded(self.pos) {
+            return false;
+        }
+        if pois
+            .get_type(self.pos)
+            .is_some_and(|kind| poi_matches(self.memory, kind, self.profession))
+        {
+            let _ = pois.release(self.pos, self.villager);
+        }
+        true
+    }
+}
+
+/// `Villager.releasePoi`: gives the place of one memory back, in the level of the memory. A
+/// place of another level, or whose records are not loaded, is left to the application.
+pub fn release_poi(world: &mut dyn BlockWorld, dimension: &str, claim: PoiClaim) {
+    if dimension == world.context_ref().environment.dimension
+        && world
+            .poi_manager()
+            .is_none_or(|pois| claim.release_in(pois))
+    {
+        return;
+    }
+    world
+        .context()
+        .events
+        .entities
+        .push(EntityEvent::ReleasePoi {
+            dimension: dimension.to_owned(),
+            claim,
+        });
+}
+
 /// `Villager.releaseAllPois`: the `HOME`, `JOB_SITE`, `POTENTIAL_JOB_SITE` and
-/// `MEETING_POINT` tickets. The POI manager's release (PO) is not in this base, so nothing is
-/// released yet; the memories are left so it can release them later.
+/// `MEETING_POINT` tickets, in this order. The memories stay. Nothing for another mob.
 pub fn release_all_pois(world: &mut dyn BlockWorld, id: i32) {
-    let _ = (world, id);
+    const MEMORIES: [MemoryId; 4] = [
+        MemoryId::Home,
+        MemoryId::JobSite,
+        MemoryId::PotentialJobSite,
+        MemoryId::MeetingPoint,
+    ];
+    let Some(EntityKind::Mob(mob)) = world.context_ref().entities.get(id).map(|e| &e.kind) else {
+        return;
+    };
+    let (Some(state), Some(brain)) = (
+        state(mob),
+        mob.ai.as_ref().and_then(|ai| ai.brain.as_deref()),
+    ) else {
+        return;
+    };
+    let profession = state.data.profession;
+    let claims = MEMORIES.map(|memory| match brain.memories.get(memory) {
+        Some(MemoryValue::GlobalPos { dimension, pos }) => Some((
+            dimension.clone(),
+            PoiClaim {
+                pos: *pos,
+                memory,
+                profession,
+                villager: id,
+            },
+        )),
+        _ => None,
+    });
+    for (dimension, claim) in claims.into_iter().flatten() {
+        release_poi(world, &dimension, claim);
+    }
 }
 
 /// `Villager.actuallyHurt`'s reputation part: the hurt adds `VILLAGER_HURT` gossip about the
@@ -784,21 +868,15 @@ fn player_uuid(cx: &MobCtx<'_>, id: i32) -> Option<u128> {
     cx.players.living(id).map(|living| living.uuid)
 }
 
-/// `AbstractVillager.die`'s stop-trading and `Villager.die`'s POI release, on a death removal.
-pub fn before_remove(world: &mut dyn BlockWorld, id: i32) {
-    let dead = match world.context_ref().entities.get(id).map(|e| &e.kind) {
-        Some(EntityKind::Mob(mob)) => mob.living.dead || mob.living.health <= 0.0,
-        _ => false,
-    };
-    if !dead {
-        return;
+/// `AbstractVillager.die`'s end: the dead merchant has no customer. Nothing for another mob.
+pub fn stop_trading_at_death(world: &mut dyn BlockWorld, id: i32) {
+    if let Some(EntityKind::Mob(mob)) = world.context().entities.get_mut(id).map(|e| &mut e.kind) {
+        match &mut mob.species {
+            Species::Villager(state) => state.stop_trading(),
+            Species::WanderingTrader(state) => state.trading_player = None,
+            _ => {}
+        }
     }
-    if let Some(EntityKind::Mob(mob)) = world.context().entities.get_mut(id).map(|e| &mut e.kind)
-        && let Some(state) = state_mut(mob)
-    {
-        state.stop_trading();
-    }
-    release_all_pois(world, id);
 }
 
 /// `removeWhenFarAway`: a villager never despawns.
@@ -808,7 +886,7 @@ pub fn remove_when_far_away(
     tick_count: i32,
 ) -> Option<bool> {
     let _ = (named, tick_count);
-    matches!(species, super::super::species::Species::Villager(_)).then_some(false)
+    matches!(species, Species::Villager(_)).then_some(false)
 }
 
 /// `Villager.getBreedOffspring`: the child's type is the biome's (half the time), this
@@ -872,7 +950,7 @@ pub fn zombie_killed_entity(cx: &mut MobCtx<'_>, victim: i32, _source: &DamageSo
     }
     let is_villager = matches!(
         cx.world.context_ref().entities.get(victim).map(|e| &e.kind),
-        Some(EntityKind::Mob(mob)) if matches!(mob.species, super::super::species::Species::Villager(_))
+        Some(EntityKind::Mob(mob)) if matches!(mob.species, Species::Villager(_))
     );
     if !is_villager {
         return true;

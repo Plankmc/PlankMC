@@ -998,6 +998,7 @@ impl GamePlayers<'_> {
             | EntityEvent::Explode(_)
             | EntityEvent::PlayerMove { .. }
             | EntityEvent::PlayerTeleportRelative { .. }
+            | EntityEvent::ReleasePoi { .. }
             | EntityEvent::PearlTicket { .. }
             | EntityEvent::PearlOwnerTravel { .. }
             | EntityEvent::Portal { .. }
@@ -1038,6 +1039,7 @@ fn can_send(world: &dyn BlockWorld, event: &EntityEvent) -> bool {
         | EntityEvent::Explode(_)
         | EntityEvent::PlayerMove { .. }
         | EntityEvent::PlayerTeleportRelative { .. }
+        | EntityEvent::ReleasePoi { .. }
         | EntityEvent::PearlTicket { .. }
         | EntityEvent::PearlOwnerTravel { .. }
         | EntityEvent::Portal { .. }

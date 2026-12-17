@@ -18,6 +18,7 @@
 //! [`PoiLevel::acquire_meeting`], [`PoiLevel::sections_to_village`]) go through the manager, so
 //! they see the same sections and ticket counts.
 
+use plank_game::entity::mob::kinds::villager::PoiClaim;
 use plank_game::village::poi::{
     Occupancy, PoiKind, PoiManager, PoiRecord, PoiSection, PoiSectionData, TakenTicket,
 };
@@ -35,6 +36,10 @@ pub(crate) struct PoiLevel {
     /// The chunks already asked from the chunk source for a POI search (vanilla's
     /// `loadedChunks`).
     requested: FxHashSet<ChunkPos>,
+    /// Places given back while their records were not loaded.
+    releases: Vec<PoiClaim>,
+    /// Records of chunks that were only read to give a place back, waiting to be stored.
+    released: Vec<(ChunkKey, PoiSave)>,
 }
 
 impl PoiLevel {
@@ -106,6 +111,7 @@ impl PoiLevel {
                     }
                 });
         }
+        self.run_releases(pos);
     }
 
     /// A block of a loaded chunk changed from `old` to `new` (vanilla's
@@ -188,6 +194,8 @@ impl PoiLevel {
     /// handed back for its POI record, in section Y order.
     pub(crate) fn on_chunk_unload(&mut self, pos: ChunkPos) -> Vec<(i32, PoiSectionData)> {
         self.manager.mark_unloaded(pos);
+        // Places that still wait for records the chunk never had.
+        self.releases.retain(|claim| claim.pos.chunk() != pos);
         let refused = self.refused.remove(&pos);
         let mut ys: Vec<i32> = self
             .manager
@@ -237,6 +245,7 @@ impl PoiLevel {
                         PoiSection::unpack(data),
                     );
                 }
+                self.run_releases(key.pos);
             }
             PoiLoadResult::Missing => {}
             PoiLoadResult::Refused { .. } | PoiLoadResult::Corrupt { .. } => {
@@ -255,15 +264,7 @@ impl PoiLevel {
         if sections.is_empty() {
             return;
         }
-        storage.save_poi(
-            key,
-            PoiSave {
-                sections: sections
-                    .iter()
-                    .map(|(y, data)| section_save(*y, data))
-                    .collect(),
-            },
-        );
+        storage.save_poi(key, poi_save(&sections));
     }
 
     /// The chunk at `pos` unloads: its sections leave the index and the changed ones are
@@ -273,15 +274,48 @@ impl PoiLevel {
         if sections.is_empty() {
             return;
         }
-        storage.save_poi(
-            key,
-            PoiSave {
-                sections: sections
-                    .iter()
-                    .map(|(y, data)| section_save(*y, data))
-                    .collect(),
-            },
-        );
+        storage.save_poi(key, poi_save(&sections));
+    }
+
+    // --- places given back while not loaded ----------------------------------------------------
+
+    /// Gives a place back when the records of its chunk are loaded.
+    pub(crate) fn release_when_loaded(&mut self, claim: PoiClaim) {
+        self.releases.push(claim);
+    }
+
+    /// The records of `chunk` are loaded: gives back the places that waited for them.
+    fn run_releases(&mut self, chunk: ChunkPos) {
+        let manager = &mut self.manager;
+        self.releases
+            .retain(|claim| claim.pos.chunk() != chunk || !claim.release_in(manager));
+    }
+
+    /// The chunk `key` was read but is not kept: gives back its places in the stored record,
+    /// which [`PoiLevel::write_released`] stores.
+    pub(crate) fn release_stored(&mut self, key: ChunkKey, stored: PoiLoadResult) {
+        let (here, elsewhere): (Vec<_>, Vec<_>) = std::mem::take(&mut self.releases)
+            .into_iter()
+            .partition(|claim| claim.pos.chunk() == key.pos);
+        self.releases = elsewhere;
+        if here.is_empty() {
+            return;
+        }
+        // A level of its own: the sections never enter the live index.
+        let mut read = Self::new();
+        read.releases = here;
+        read.on_poi_loaded(key, stored);
+        let sections = read.on_chunk_unload(key.pos);
+        if !sections.is_empty() {
+            self.released.push((key, poi_save(&sections)));
+        }
+    }
+
+    /// Stores the records [`PoiLevel::release_stored`] changed.
+    pub(crate) fn write_released(&mut self, storage: &dyn WorldStorage) {
+        for (key, save) in self.released.drain(..) {
+            storage.save_poi(key, save);
+        }
     }
 
     // --- queries ---------------------------------------------------------------------------
@@ -374,6 +408,16 @@ fn point(chunk: ChunkPos, x: usize, section_y: i32, y: usize, z: usize) -> Block
         (section_y << 4) + i32::try_from(y).unwrap_or(0),
         (chunk.z << 4) + i32::try_from(z).unwrap_or(0),
     )
+}
+
+/// The sections as one save.
+fn poi_save(sections: &[(i32, PoiSectionData)]) -> PoiSave {
+    PoiSave {
+        sections: sections
+            .iter()
+            .map(|(y, data)| section_save(*y, data))
+            .collect(),
+    }
 }
 
 /// One game section as stored.

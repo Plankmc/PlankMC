@@ -68,16 +68,24 @@ fn facts(world: &dyn BlockWorld, id: i32) -> Option<Facts> {
     })
 }
 
-/// `LivingEntity.die` of the stored mob `id`, killed by `source` (design D7); see the module
-/// documentation. A removed mob, or one already dead, is left alone.
-#[allow(
-    clippy::too_many_lines,
-    reason = "vanilla's die, one numbered step after the other"
-)]
+/// `die` of the stored mob `id`, killed by `source`. A villager gives its places back first
+/// (`Villager.die`), and a merchant loses its customer last (`AbstractVillager.die`), also when
+/// a plugin cancels the death. A removed mob, or one already dead, is left alone.
 pub fn die(world: &mut dyn BlockWorld, id: i32, source: &DamageSource) {
     let Some(facts) = facts(world.as_dyn(), id) else {
         return;
     };
+    super::kinds::villager::release_all_pois(world, id);
+    die_as_living(world, id, source, &facts);
+    super::kinds::villager::stop_trading_at_death(world, id);
+}
+
+/// `LivingEntity.die` (design D7); see the module documentation.
+#[allow(
+    clippy::too_many_lines,
+    reason = "vanilla's die, one numbered step after the other"
+)]
+fn die_as_living(world: &mut dyn BlockWorld, id: i32, source: &DamageSource, facts: &Facts) {
     // (1) and (2): the drops and the experience, captured. Paper's `killedEntityPreEvent`
     // first: a charged creeper's head (M11c1 LT) is the first captured drop.
     let killer = match source.causing {

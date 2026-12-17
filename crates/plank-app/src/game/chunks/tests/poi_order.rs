@@ -1,6 +1,9 @@
 //! The POI record of a chunk arrives with its terrain: whatever happens from the first moment
 //! on, the stored tickets are the ones that count, as in vanilla, which reads the record at once.
 
+use plank_game::entity::ai::brain::memory::MemoryId;
+use plank_game::entity::mob::kinds::villager::PoiClaim;
+use plank_game::entity::mob::kinds::villager::data::profession_id;
 use plank_game::village::poi::PoiKind;
 use plank_ports::{PoiRecordSave, PoiSave, PoiSectionSave};
 use plank_types::BlockPos;
@@ -238,4 +241,64 @@ fn a_chunk_and_its_record_are_one_request() {
     );
     h.storage.complete_all();
     assert_eq!(h.sink.len(), asked.len(), "one answer per request");
+}
+
+/// What a dead villager of `profession` gives back.
+fn claim_of(profession: &str) -> PoiClaim {
+    PoiClaim {
+        pos: PLACE,
+        memory: MemoryId::JobSite,
+        profession: profession_id(profession).unwrap(),
+        villager: 1,
+    }
+}
+
+/// A villager dies, the world is saved and loaded again: the place is free.
+#[test]
+fn a_place_given_back_is_free_after_a_save_and_a_reload() {
+    let mut h = harness(0);
+    first_moment(&mut h);
+    tick(&mut h);
+    h.chunks.release_poi(claim_of("farmer"));
+    assert_eq!(h.chunks.poi.free_tickets(PLACE), Some(1));
+    h.save_all();
+    h.storage.complete_all();
+    assert_eq!(stored_tickets(&h), Some(1));
+
+    let mut reload = Harness::new(2, unthrottled());
+    reload.sink = h.sink.clone();
+    reload.storage = h.storage;
+    first_moment(&mut reload);
+    assert_eq!(reload.chunks.poi.free_tickets(PLACE), Some(1));
+}
+
+/// The place lies in a chunk that is not loaded: the chunk is read once, the ticket is free on
+/// disk, and the chunk is not kept. A place of another profession stays taken.
+#[test]
+fn a_place_in_an_unloaded_chunk_is_given_back_on_disk() {
+    for (profession, left) in [("farmer", 1), ("librarian", 0)] {
+        let mut h = harness(0);
+        h.chunks.release_poi(claim_of(profession));
+        for _ in 0..4 {
+            tick(&mut h);
+            h.complete_all();
+        }
+        assert_eq!(h.loads(), [CHUNK], "one read");
+        assert_eq!(h.chunks.loaded_count(), 0);
+        assert!(!h.chunks.poi.is_chunk_loaded(CHUNK));
+        assert_eq!(stored_tickets(&h), Some(left), "{profession}");
+    }
+}
+
+/// The chunk is on its way already when the place is given back.
+#[test]
+fn a_place_in_a_chunk_that_is_loading_is_given_back_when_it_is_there() {
+    let mut h = harness(0);
+    let held = before_the_answer(&mut h);
+    h.chunks.release_poi(claim_of("farmer"));
+    for completion in held {
+        deliver(&mut h, completion);
+    }
+    assert_eq!(h.chunks.poi.free_tickets(PLACE), Some(1));
+    assert_eq!(h.loads().iter().filter(|pos| **pos == CHUNK).count(), 1);
 }
