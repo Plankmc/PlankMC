@@ -1127,3 +1127,41 @@ fn snowball_on_blaze_carries_its_weapon_only_in_26_4() {
         });
     }
 }
+
+/// 26.4: a splash potion of freezing skips an immune mob (a zombie) and affects a cow.
+#[test]
+fn splash_freezing_skips_immune_mobs_in_26_4() {
+    plank_data::game_data::with_version(plank_data::GameVersion::V26_4, || {
+        let mut world = new_world();
+        floor(&mut world, 63);
+        let zombie = world.add_mob("minecraft:zombie", v(0.5, 64.0, 0.5));
+        let cow = world.add_mob("minecraft:cow", v(1.5, 64.0, 0.5));
+        let id = throw(
+            &mut world,
+            "minecraft:splash_potion",
+            v(0.5, 65.0, 0.5),
+            v(0.0, -0.5, 0.0),
+            None,
+        );
+        set_stack(
+            &mut world,
+            id,
+            potion_stack("minecraft:splash_potion", "minecraft:freezing"),
+        );
+        let mut port = recording(&world);
+        run_until_gone(&mut world, &mut port, id, 20);
+        let freezing = effect_id("minecraft:freezing");
+        let has = |world: &MemoryWorld, id: i32| match &world
+            .context_ref()
+            .entities
+            .get(id)
+            .unwrap()
+            .kind
+        {
+            EntityKind::Mob(mob) => mob.living.effects.has(freezing),
+            _ => panic!("not a mob"),
+        };
+        assert!(!has(&world, zombie), "a zombie is immune to freezing");
+        assert!(has(&world, cow), "a cow takes it");
+    });
+}
