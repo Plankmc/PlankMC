@@ -1317,7 +1317,14 @@ fn in_range_sections(root: &Compound, dimension_id: &str) -> (Compound, usize) {
 /// and the block states and biomes are compared exactly.
 fn normalize_light(root: &mut Compound) {
     fn remove(compound: &mut Compound) {
-        for key in ["SkyLight", "BlockLight", "isLightOn", "light_version"] {
+        for key in [
+            "SkyLight",
+            "BlockLight",
+            "isLightOn",
+            "light_version",
+            "blocklight_state",
+            "skylight_state",
+        ] {
             compound.remove(key);
         }
         let keys: Vec<String> = compound.iter().map(|(key, _)| key.to_owned()).collect();
@@ -1326,13 +1333,7 @@ fn normalize_light(root: &mut Compound) {
                 continue;
             };
             match &mut value {
-                Tag::Compound(child) => {
-                    if key == "starlight" {
-                        child.remove("blocklight_state");
-                        child.remove("skylight_state");
-                    }
-                    remove(child);
-                }
+                Tag::Compound(child) => remove(child),
                 Tag::List(items) => {
                     for item in items {
                         if let Tag::Compound(child) = item {
