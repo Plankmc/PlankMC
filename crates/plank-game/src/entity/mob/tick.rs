@@ -985,6 +985,8 @@ fn travel_mob(
             jumping: ridden.jumping,
             can_float,
             player_ridden: true,
+            swimming: super::kinds::drowned::swims(world.as_dyn(), id),
+            mob_ridden: crate::entity::mount::controlling_passenger(world.as_dyn(), id).is_some(),
         },
         None => Drive {
             xxa: if refuse { 0.0 } else { body.xxa },
@@ -994,6 +996,8 @@ fn travel_mob(
             jumping: body.jumping,
             can_float,
             player_ridden: false,
+            swimming: super::kinds::drowned::swims(world.as_dyn(), id),
+            mob_ridden: crate::entity::mount::controlling_passenger(world.as_dyn(), id).is_some(),
         },
     };
     let mut input = TravelInput::for_mob(entity, fluids, drive);

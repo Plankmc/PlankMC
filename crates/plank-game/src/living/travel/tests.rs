@@ -263,7 +263,7 @@ fn living_move_facts() {
 fn gates_only_a_jumping_mob_climbs_out_of_water_in_26_4() {
     use plank_data::{GameVersion, game_data};
 
-    let climbs = |version, jumping| {
+    let climbs = |version, drive: Drive| {
         game_data::with_version(version, || {
             let (mut world, id) = zombie_on_floor();
             let stone = plank_data::blocks::default_state("minecraft:stone").unwrap();
@@ -276,20 +276,79 @@ fn gates_only_a_jumping_mob_climbs_out_of_water_in_26_4() {
                 water: 0.4,
                 ..FluidHeights::default()
             };
-            let drive = Drive {
-                jumping,
-                ..Drive::default()
-            };
             let input = TravelInput::for_mob(entity, fluids, drive);
             let travel = travel_stored(&mut world, id, &input).unwrap();
             travel.state.motion.y == f64::from(0.3_f32)
         })
     };
-    let seen = [GameVersion::V26_3, GameVersion::V26_4]
-        .map(|version| (climbs(version, false), climbs(version, true)));
+    let seen = [GameVersion::V26_3, GameVersion::V26_4].map(|version| {
+        [
+            climbs(version, Drive::default()),
+            climbs(
+                version,
+                Drive {
+                    jumping: true,
+                    ..Drive::default()
+                },
+            ),
+            climbs(
+                version,
+                Drive {
+                    swimming: true,
+                    ..Drive::default()
+                },
+            ),
+            climbs(
+                version,
+                Drive {
+                    mob_ridden: true,
+                    ..Drive::default()
+                },
+            ),
+            climbs(
+                version,
+                Drive {
+                    player_ridden: true,
+                    ..Drive::default()
+                },
+            ),
+        ]
+    });
     assert_eq!(
         seen,
-        [(true, true), (false, true)],
-        "climbs (without, with jumping) in 26.3 and 26.4"
+        [[true; 5], [false, true, true, true, true]],
+        "climbs (plain, jumping, swimming, mob-ridden, player-ridden) in 26.3 and 26.4"
     );
+}
+
+/// The production source of `Drive::mob_ridden`: a controlling mob passenger, and none for a
+/// `NoAI` mount.
+#[test]
+fn a_controlling_mob_rider_and_no_ai() {
+    use crate::entity::mount::controlling_passenger;
+
+    let (mut world, id) = zombie_on_floor();
+    let rider = world.add_mob("minecraft:skeleton", Vec3::new(67.5, 64.0, 67.5));
+    world
+        .context()
+        .entities
+        .get_mut(rider)
+        .unwrap()
+        .base
+        .vehicle = Some(id);
+    world
+        .context()
+        .entities
+        .get_mut(id)
+        .unwrap()
+        .base
+        .passenger_ids
+        .push(rider);
+    assert_eq!(controlling_passenger(&world, id), Some(rider));
+    if let crate::entity::EntityKind::Mob(mob) =
+        &mut world.context().entities.get_mut(id).unwrap().kind
+    {
+        mob.mob.no_ai = true;
+    }
+    assert_eq!(controlling_passenger(&world, id), None, "NoAI");
 }
