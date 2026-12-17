@@ -309,3 +309,20 @@ fn gates_an_old_player_file_does_not_leave_a_broken_copy() {
         .collect();
     assert!(left.is_empty(), "{left:?}");
 }
+
+/// Gates audit WF8: the upgraded copy has no data packs, and the operator is told which ones
+/// are missing.
+#[test]
+fn gates_the_upgrade_names_the_data_packs_it_leaves_out() {
+    let dir = server_dir();
+    create_world(dir.path());
+    add_pack(dir.path());
+
+    let args = ["--game-version", "26.4", "--world-copy=yes", "--port", "0"];
+    let output = run(dir.path(), &args, true);
+    let text = text_of(&output);
+    assert!(output.status.success(), "{text}");
+    let packs = fs::read_dir(dir.path().join("world_v2/datapacks")).unwrap();
+    assert_eq!(packs.count(), 0);
+    assert!(text.contains("MyPack"), "{text}");
+}
