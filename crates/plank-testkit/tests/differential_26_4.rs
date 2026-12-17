@@ -2161,7 +2161,7 @@ fn entity_label(entity: &Compound) -> String {
         || "no UUID".to_owned(),
         |uuid| {
             uuid.iter()
-                .map(|part| part.to_string())
+                .map(ToString::to_string)
                 .collect::<Vec<_>>()
                 .join("-")
         },
@@ -2356,6 +2356,7 @@ fn compare_heightmaps(
 
 /// Compares one section's container: the palettes and data exactly, or every resolved name
 /// when the palettes differ. No string per block is kept.
+#[allow(clippy::too_many_arguments, reason = "one record's place and counter")]
 fn compare_container(
     record: &str,
     dimension: &str,
@@ -2482,7 +2483,11 @@ fn compare_block_entities(
 }
 
 /// Compares the player files and saved-data documents of the world (small, whole).
-#[allow(clippy::too_many_arguments, reason = "the counters of one comparison")]
+#[allow(
+    clippy::too_many_arguments,
+    clippy::too_many_lines,
+    reason = "the counters of one comparison"
+)]
 fn compare_documents(
     name: &str,
     dimension: &str,
@@ -2711,7 +2716,8 @@ fn rename_flowing(tag: &mut Tag) {
                     _ => None,
                 };
                 if let Some(renamed) = renamed {
-                    *fluid = renamed.to_owned();
+                    fluid.clear();
+                    fluid.push_str(renamed);
                 }
             }
         }
@@ -3954,8 +3960,6 @@ fn compare_with_official(
     plank: &Path,
     allowed: &AllowedDifferences,
 ) {
-    let mut counts = Counts::default();
-    let mut files = Vec::new();
     fn walk(root: &Path, dir: &Path, out: &mut Vec<PathBuf>) {
         for entry in std::fs::read_dir(dir).unwrap().flatten() {
             let path = entry.path();
@@ -3966,12 +3970,17 @@ fn compare_with_official(
             }
         }
     }
+    let mut counts = Counts::default();
+    let mut files = Vec::new();
     walk(official, official, &mut files);
     files.sort();
     for relative in files {
         let official_file = official.join(&relative);
         let path = relative.display().to_string();
-        if path.ends_with(".mca") {
+        if std::path::Path::new(&path)
+            .extension()
+            .is_some_and(|extension| extension.eq_ignore_ascii_case("mca"))
+        {
             let dir = official_file.parent().unwrap();
             let official_records = record_roots(dir);
             let source_records = record_roots(&source.join(dir.strip_prefix(official).unwrap()));
@@ -3998,7 +4007,10 @@ fn compare_with_official(
                 count_items(&plank_nbt::Tag::Compound(root.clone()), &mut items);
                 counts.items += items;
             }
-        } else if path.ends_with(".dat") {
+        } else if std::path::Path::new(&path)
+            .extension()
+            .is_some_and(|extension| extension.eq_ignore_ascii_case("dat"))
+        {
             let read = |file: &Path| {
                 plank_anvil::nbt_file::read_gzip_nbt(file)
                     .unwrap()
@@ -4083,8 +4095,7 @@ fn the_official_data_fixer_and_the_plank_upgrade_agree() {
         .iter()
         .filter_map(|file| plank_anvil::nbt_file::read_gzip_nbt(file).ok().flatten())
         .map(|root| canonical_value(&plank_nbt::Tag::Compound(root)))
-        .collect::<Vec<_>>()
-        .join("");
+        .collect::<String>();
     assert!(
         source_text.contains("minecraft:custom_data"),
         "the custom_data edge case is in the player file"
@@ -4242,6 +4253,7 @@ fn component_item(id: &str, component: &str, value: impl Into<Tag>) -> Tag {
 ///   villager's offers, an item display, a thrown item and `level.dat`'s player;
 /// * item-looking data inside `minecraft:custom_data` and command storage, which the official
 ///   fixer must leave alone (it works on typed positions only).
+#[allow(clippy::too_many_lines, reason = "each edge case patched in turn")]
 fn patch_edge_cases(world: &Path) -> Vec<&'static str> {
     let mut done = Vec::new();
     let mut per_dimension: BTreeMap<String, usize> = BTreeMap::new();
