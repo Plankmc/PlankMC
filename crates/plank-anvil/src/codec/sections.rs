@@ -1,4 +1,18 @@
 //! Sections, containers and palettes in chunk NBT (R13-R15 on load, R21-R23 on save).
+//!
+//! # The biome container since 26.4
+//!
+//! A section keeps its biome container under `biomes` in both versions, but the container
+//! changed shape. 26.3 stores the 4×4×4 noise biomes: 64 entries, two bits per axis. Since
+//! 26.4 the section's `biomes` is the block-resolution result: 4096 entries, four bits per
+//! axis, with the same palette strategies as block states up to eight bits and the global
+//! palette past that. The noise biomes live in a second key, `noise_biomes`, while a chunk is
+//! being generated. A container is a palette of biome names plus an optional long array of
+//! indices packed without an entry spanning two longs; a missing container is all plains.
+//! The data version is 5136. The 26.4 data fixer moves an old `biomes` into `noise_biomes`,
+//! sets the chunk back to the `noise_biomes` status and records a `retrogen` entry, so the
+//! biomes step runs again with the chunk's neighbours: the codec reads and writes the
+//! finished form and treats the old one as a pending upgrade, never as damage.
 
 use std::collections::BTreeMap;
 use std::collections::btree_map::Entry;
