@@ -443,17 +443,17 @@ pub fn biome_in<'a>(
     seed: i64,
     pos: BlockPos,
 ) -> u32 {
-    let (x, y, z) = zoomed_cell(seed, pos.x, pos.y, pos.z);
-    // The chunk the zoom reads also tells how a stored biome is laid out; asking it once
-    // keeps the 26.3 path at one chunk lookup, as it was.
-    let Some(chunk) = chunk_at(ChunkPos::new(x >> 2, z >> 2)) else {
-        // The zoom's own chunk is not loaded: a finished 26.4 chunk can still answer.
-        return block_biome_in(chunk_at, pos).unwrap_or(0);
-    };
-    if chunk.biome_kind() == Some(ContainerKind::BlockBiomes) {
-        return block_biome_in(chunk_at, pos).unwrap_or(0);
+    // 26.4 reads the block of its OWN chunk first: the zoom's chunk can be the neighbour, and
+    // a neighbour still holding noise biomes must not answer for a finished chunk. 26.3 goes
+    // straight to the zoom, one chunk lookup as before.
+    if plank_data::game_data::current().at_least(plank_data::GameVersion::V26_4)
+        && let Some(chunk) = chunk_at(pos.chunk())
+        && let Some(biome) = block_biome_of(chunk, pos)
+    {
+        return biome;
     }
-    noise_biome_of(chunk, x, y, z)
+    let (x, y, z) = zoomed_cell(seed, pos.x, pos.y, pos.z);
+    noise_biome_in(chunk_at, x, y, z)
 }
 
 /// `ChunkAccess.getBiome` of 26.4: the block's own entry, with `y` clamped into the world
@@ -462,11 +462,12 @@ pub fn block_biome_in<'a>(
     chunk_at: &dyn Fn(ChunkPos) -> Option<&'a Chunk>,
     pos: BlockPos,
 ) -> Option<u32> {
-    let chunk = chunk_at(pos.chunk())?;
-    if !chunk
-        .biome_kind()
-        .is_some_and(|kind| kind == ContainerKind::BlockBiomes)
-    {
+    block_biome_of(chunk_at(pos.chunk())?, pos)
+}
+
+/// [`block_biome_in`] on an already found chunk.
+fn block_biome_of(chunk: &Chunk, pos: BlockPos) -> Option<u32> {
+    if chunk.biome_kind() != Some(ContainerKind::BlockBiomes) {
         return None;
     }
     let top = chunk.min_y() + i32::try_from(chunk.height()).unwrap_or(0) - 1;
@@ -616,35 +617,37 @@ mod tests {
 
     #[test]
     fn a_26_4_section_reads_the_block_not_the_zoom() {
-        // Every cell has a base value; one block differs from every base. The zoom can only
-        // answer a base value, the block read the different one.
-        let base = |x: usize, y: usize, z: usize| {
-            u32::try_from(((x >> 2) * 16 + (y >> 2) * 4 + (z >> 2)) % 100).unwrap() + 1
-        };
-        let special = (8, 8, 8);
-        let chunk = block_biome_chunk(|x, y, z| {
-            if (x, y, z) == special {
-                1000
-            } else {
-                base(x, y, z)
+        plank_data::game_data::with_version(plank_data::GameVersion::V26_4, || {
+            // Every cell has a base value; one block differs from every base. The zoom can
+            // only answer a base value, the block read the different one.
+            let base = |x: usize, y: usize, z: usize| {
+                u32::try_from(((x >> 2) * 16 + (y >> 2) * 4 + (z >> 2)) % 100).unwrap() + 1
+            };
+            let special = (8, 8, 8);
+            let chunk = block_biome_chunk(|x, y, z| {
+                if (x, y, z) == special {
+                    1000
+                } else {
+                    base(x, y, z)
+                }
+            });
+            let chunk_at = |pos: ChunkPos| (pos == ChunkPos::new(0, 0)).then_some(&chunk);
+            let seed = hashed_seed(42);
+            let pos = BlockPos::new(8, 8, 8);
+            assert_eq!(biome_in(&chunk_at, seed, pos), 1000);
+            let (x, y, z) = zoomed_cell(seed, pos.x, pos.y, pos.z);
+            assert_ne!(noise_biome_in(&chunk_at, x, y, z), 1000);
+            // Every other block is its own entry.
+            for (x, y, z) in [(0, 0, 0), (15, 15, 15), (8, 70, 8), (1, -63, 14)] {
+                #[allow(clippy::cast_sign_loss)]
+                let expected = base(
+                    usize::try_from(x & 15).unwrap(),
+                    usize::try_from(y & 15).unwrap(),
+                    usize::try_from(z & 15).unwrap(),
+                );
+                assert_eq!(biome_in(&chunk_at, seed, BlockPos::new(x, y, z)), expected);
             }
         });
-        let chunk_at = |pos: ChunkPos| (pos == ChunkPos::new(0, 0)).then_some(&chunk);
-        let seed = hashed_seed(42);
-        let pos = BlockPos::new(8, 8, 8);
-        assert_eq!(biome_in(&chunk_at, seed, pos), 1000);
-        let (x, y, z) = zoomed_cell(seed, pos.x, pos.y, pos.z);
-        assert_ne!(noise_biome_in(&chunk_at, x, y, z), 1000);
-        // Every other block is its own entry.
-        for (x, y, z) in [(0, 0, 0), (15, 15, 15), (8, 70, 8), (1, -63, 14)] {
-            #[allow(clippy::cast_sign_loss)]
-            let expected = base(
-                usize::try_from(x & 15).unwrap(),
-                usize::try_from(y & 15).unwrap(),
-                usize::try_from(z & 15).unwrap(),
-            );
-            assert_eq!(biome_in(&chunk_at, seed, BlockPos::new(x, y, z)), expected);
-        }
     }
 
     #[test]
@@ -670,29 +673,77 @@ mod tests {
 
     #[test]
     fn a_26_4_block_read_clamps_the_height() {
-        let mut chunk = Chunk::empty_for(
-            plank_data::GameVersion::V26_4,
-            ChunkPos::new(0, 0),
-            overworld(),
-            0,
-        );
-        let sections = chunk.sections().len();
-        chunk.section_mut(0).unwrap().fill_biome(5);
-        chunk.section_mut(sections - 1).unwrap().fill_biome(6);
-        let chunk_at = |pos: ChunkPos| (pos == ChunkPos::new(0, 0)).then_some(&chunk);
-        let seed = hashed_seed(1);
-        assert_eq!(biome_in(&chunk_at, seed, BlockPos::new(0, -1000, 0)), 5);
-        assert_eq!(biome_in(&chunk_at, seed, BlockPos::new(0, 1000, 0)), 6);
-        // The location predicate keeps refusing heights outside the world in 26.4.
-        assert_eq!(
-            loaded_biome_in(&chunk_at, seed, BlockPos::new(0, -1000, 0)),
-            None
-        );
-        assert_eq!(
-            loaded_biome_in(&chunk_at, seed, BlockPos::new(0, 1000, 0)),
-            None
-        );
-        assert!(loaded_biome_in(&chunk_at, seed, BlockPos::new(0, 64, 0)).is_some());
+        plank_data::game_data::with_version(plank_data::GameVersion::V26_4, || {
+            let mut chunk = Chunk::empty_for(
+                plank_data::GameVersion::V26_4,
+                ChunkPos::new(0, 0),
+                overworld(),
+                0,
+            );
+            let sections = chunk.sections().len();
+            chunk.section_mut(0).unwrap().fill_biome(5);
+            chunk.section_mut(sections - 1).unwrap().fill_biome(6);
+            let chunk_at = |pos: ChunkPos| (pos == ChunkPos::new(0, 0)).then_some(&chunk);
+            let seed = hashed_seed(1);
+            assert_eq!(biome_in(&chunk_at, seed, BlockPos::new(0, -1000, 0)), 5);
+            assert_eq!(biome_in(&chunk_at, seed, BlockPos::new(0, 1000, 0)), 6);
+            // The location predicate keeps refusing heights outside the world in 26.4.
+            assert_eq!(
+                loaded_biome_in(&chunk_at, seed, BlockPos::new(0, -1000, 0)),
+                None
+            );
+            assert_eq!(
+                loaded_biome_in(&chunk_at, seed, BlockPos::new(0, 1000, 0)),
+                None
+            );
+            assert!(loaded_biome_in(&chunk_at, seed, BlockPos::new(0, 64, 0)).is_some());
+        });
+    }
+
+    /// The finished chunk at (0, 0) is read for every block of its edge, even where the zoom
+    /// would pick a cell of the noise chunk at (1, 0).
+    #[test]
+    fn a_finished_chunk_reads_its_block_beside_a_noise_neighbour() {
+        plank_data::game_data::with_version(plank_data::GameVersion::V26_4, || {
+            let plains = u32::try_from(1).unwrap();
+            let desert = u32::try_from(2).unwrap();
+            let mut finished = Chunk::empty_for(
+                plank_data::GameVersion::V26_4,
+                ChunkPos::new(0, 0),
+                overworld(),
+                0,
+            );
+            for index in 0..finished.sections().len() {
+                finished.section_mut(index).unwrap().fill_biome(plains);
+            }
+            let mut neighbour = Chunk::empty(ChunkPos::new(1, 0), overworld(), desert);
+            for index in 0..neighbour.sections().len() {
+                neighbour.section_mut(index).unwrap().fill_biome(desert);
+            }
+            let chunk_at = |pos: ChunkPos| match pos {
+                ChunkPos { x: 0, z: 0 } => Some(&finished),
+                ChunkPos { x: 1, z: 0 } => Some(&neighbour),
+                _ => None,
+            };
+            let seed = hashed_seed(1234);
+            let mut zoomed_into_neighbour = 0;
+            for z in 0..16 {
+                for y in (-64..320).step_by(3) {
+                    let pos = BlockPos::new(15, y, z);
+                    let (x, _, _) = zoomed_cell(seed, pos.x, pos.y, pos.z);
+                    if x >> 2 == 1 {
+                        zoomed_into_neighbour += 1;
+                    }
+                    assert_eq!(biome_in(&chunk_at, seed, pos), plains, "{pos:?}");
+                }
+            }
+            assert!(
+                zoomed_into_neighbour > 0,
+                "the zoom never picked the neighbour, the test would prove nothing"
+            );
+            // The noise cell of the neighbour is what the old order answered.
+            assert_eq!(noise_biome_in(&chunk_at, 5, 20, 1), desert);
+        });
     }
 
     /// Measurement only: the cost of the one biome read, 26.3 path.
