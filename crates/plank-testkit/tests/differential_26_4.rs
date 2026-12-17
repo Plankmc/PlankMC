@@ -1351,6 +1351,12 @@ fn normalize_light(root: &mut Compound) {
         }
     }
     remove(root);
+    if root.contains_key("starlight") {
+        println!(
+            "normalize_light left starlight: {:?}",
+            root.get("starlight")
+        );
+    }
 }
 
 /// Sets the run counters that differ between two server runs to fixed values, keeping the
