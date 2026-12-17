@@ -404,6 +404,23 @@ mod tests {
         }
     }
 
+    /// The meeting point (a bell) is the spawner's reference: the first
+    /// `minecraft:meeting` POI in scan order within the radius, and none without one.
+    #[test]
+    fn m11e_wt_spawner_reference_is_the_meeting_point() {
+        let (mut world, _player) = flat(11);
+        let center = BlockPos::new(0, 64, 0);
+        assert_eq!(world.meeting_point_near(center, SPAWN_RADIUS), None);
+        let bell = BlockPos::new(40, 64, 0);
+        world.add_poi(bell, crate::village::poi::PoiKind::Meeting);
+        assert_eq!(world.meeting_point_near(center, SPAWN_RADIUS), Some(bell));
+        assert_eq!(
+            world.meeting_point_near(center, 8),
+            None,
+            "outside the radius"
+        );
+    }
+
     /// One spawner tick with the world's players copied out (the world is borrowed mutably).
     fn tick(world: &mut MemoryWorld, data: &mut WanderingTraderData) -> i32 {
         let players = world.players().to_vec();

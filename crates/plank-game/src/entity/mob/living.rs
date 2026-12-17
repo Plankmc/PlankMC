@@ -333,15 +333,16 @@ pub fn hurt_stored(
     outcome
 }
 
-/// `resolveMobResponsibleForDamage` and `resolvePlayerResponsibleForDamage`: a living
-/// causing entity becomes `lastHurtByMob` (with the `tickCount` stamp) unless the source is
-/// `#no_anger` (or a wind charge against `#no_anger_from_wind_charge`); a player also becomes
-/// `lastHurtByPlayer` for 100 ticks. The domain does not know a player's UUID here: it is
-/// stored as 0 with the player's entity id, and the holder of the player port may fill it.
-fn remember_attackers(world: &mut dyn BlockWorld, id: i32, source: &DamageSource) {
-    let Some(causing) = source.causing else {
-        return;
-    };
+/// `resolveMobResponsibleForDamage`: the source's causing entity when it is a LIVING entity
+/// and the damage is not `#no_anger` (nor a wind charge against
+/// `#no_anger_from_wind_charge`); `None` otherwise. Shared by the attacker memory and the
+/// villager's reputation.
+pub fn responsible_mob(
+    world: &dyn BlockWorld,
+    id: i32,
+    source: &DamageSource,
+) -> Option<EntityRef> {
+    let causing = source.causing?;
     let living = match causing {
         EntityRef::Player(player) => world.players().iter().any(|p| p.entity_id == player),
         EntityRef::Stored(other) => world
@@ -351,11 +352,24 @@ fn remember_attackers(world: &mut dyn BlockWorld, id: i32, source: &DamageSource
             .is_some_and(|e| matches!(e.kind, EntityKind::Mob(_))),
     };
     if !living {
-        return;
+        return None;
     }
     let wind_immune = source.kind == "minecraft:wind_charge"
         && entity_type_tagged(type_of(world, id), "minecraft:no_anger_from_wind_charge");
     let no_anger = source.is_tagged("minecraft:no_anger") || wind_immune;
+    (!no_anger).then_some(causing)
+}
+
+/// `resolveMobResponsibleForDamage` and `resolvePlayerResponsibleForDamage`: the responsible
+/// mob becomes `lastHurtByMob` (with the `tickCount` stamp); a player causing entity also
+/// becomes `lastHurtByPlayer` for 100 ticks. The domain does not know a player's UUID here:
+/// it is stored as 0 with the player's entity id, and the holder of the player port may fill
+/// it.
+fn remember_attackers(world: &mut dyn BlockWorld, id: i32, source: &DamageSource) {
+    let responsible = responsible_mob(world, id, source);
+    let Some(causing) = source.causing else {
+        return;
+    };
     let Some(entity) = world.context().entities.get_mut(id) else {
         return;
     };
@@ -363,8 +377,8 @@ fn remember_attackers(world: &mut dyn BlockWorld, id: i32, source: &DamageSource
     let EntityKind::Mob(mob) = &mut entity.kind else {
         return;
     };
-    if !no_anger {
-        mob.mob.last_hurt_by_mob = Some((causing, stamp));
+    if let Some(responsible) = responsible {
+        mob.mob.last_hurt_by_mob = Some((responsible, stamp));
         mob.mob.last_hurt_by_mob_stamp = stamp;
     }
     if let EntityRef::Player(player) = causing {
