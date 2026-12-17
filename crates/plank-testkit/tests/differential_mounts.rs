@@ -205,7 +205,7 @@ async fn throw_down_body(lab: &mut Lab<'_>) -> Result<()> {
     ])
     .await?;
     let horse_nbt = format!(
-        "{{Tags:[\"m\"],NoAI:1b,Silent:1b,PersistenceRequired:1b,Tame:1b,Owner:{},Variant:257,\
+        "{{Tags:[\"m\"],NoAI:1b,PersistenceRequired:1b,Tame:1b,Owner:{},Variant:257,\
          equipment:{{saddle:{{id:\"minecraft:saddle\",count:1}}}}}}",
         crate::differential_mobs::uuid_ints(offline_uuid(ALPHA))
     );
@@ -216,8 +216,11 @@ async fn throw_down_body(lab: &mut Lab<'_>) -> Result<()> {
     let from = lab.s.records().len();
     throw(lab, -90.0, 0.0).await?;
     lab.steps("thrown at the horse", 5).await?;
-    // A hurt horse rears one time in three: its flags (data 18) are left out.
-    let line = |l: &str| mount_line(l).filter(|l| !l.contains("[18="));
+    // A hurt horse rears one time in three, and its ambient sound comes when it likes: its
+    // flags (data 18) and that sound are left out.
+    let line = |l: &str| {
+        mount_line(l).filter(|l| !l.contains("[18=") && !l.contains("entity.horse.ambient"))
+    };
     lab.window("a horse hit from the ground", from, Style::QUIET, &line);
     lab.steps("recovered", 20).await?;
     lab.interact("mount", &horse).await?;
@@ -225,7 +228,7 @@ async fn throw_down_body(lab: &mut Lab<'_>) -> Result<()> {
     let from = lab.s.records().len();
     throw(lab, 0.0, 90.0).await?;
     lab.steps("thrown down", 8).await?;
-    lab.window("a throw from the horse", from, Style::QUIET, &mount_line);
+    lab.window("a throw from the horse", from, Style::QUIET, &line);
     Ok(())
 }
 
