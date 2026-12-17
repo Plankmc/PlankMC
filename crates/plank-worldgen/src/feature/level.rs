@@ -433,7 +433,7 @@ impl<'a> FeatureLevel<'a> {
                     biomes.insert(*value);
                 }
                 plank_world::Palette::Indirect(_) | plank_world::Palette::Global => {
-                    for index in 0..plank_world::ContainerKind::Biomes.size() {
+                    for index in 0..container.kind().size() {
                         biomes.insert(container.get(index));
                     }
                 }
@@ -644,6 +644,11 @@ impl<'a> FeatureLevel<'a> {
     }
 
     /// `getNoiseBiome(quartX, quartY, quartZ)`.
+    ///
+    /// A 26.4 chunk stores no noise biomes any more (its sections hold one biome per block),
+    /// so the noise comes from the biome source, as 26.4's structure resolvers do
+    /// (`Structure.GenerationContext` asks `BiomeSource.createResolver`). A noise section
+    /// (26.3, and 26.4 while generating) answers its cell as before.
     pub fn noise_biome(&self, quart_x: i32, quart_y: i32, quart_z: i32) -> u32 {
         let chunk_pos = ChunkPos::new(quart_x >> 2, quart_z >> 2);
         let near =
@@ -654,13 +659,17 @@ impl<'a> FeatureLevel<'a> {
                 let min_quart = chunk.min_y() >> 2;
                 let max_quart = min_quart + i32::try_from(chunk.height() / 4).unwrap_or(96) - 1;
                 let y = quart_y.clamp(min_quart, max_quart) - min_quart;
-                let section = usize::try_from(y >> 2).unwrap_or(0);
+                let section_index = usize::try_from(y >> 2).unwrap_or(0);
+                let section = &chunk.sections()[section_index];
+                if section.has_block_biomes() {
+                    return (self.biome_fallback)(quart_x, quart_y, quart_z);
+                }
                 let index = ContainerKind::Biomes.index(
                     usize::try_from(quart_x & 3).unwrap_or(0),
                     usize::try_from(y & 3).unwrap_or(0),
                     usize::try_from(quart_z & 3).unwrap_or(0),
                 );
-                chunk.sections()[section].biomes().get(index)
+                section.biomes().get(index)
             }
             _ => (self.biome_fallback)(quart_x, quart_y, quart_z),
         }
@@ -683,8 +692,15 @@ impl<'a> FeatureLevel<'a> {
         } else {
             pos.y
         };
-        let (x, y, z) = zoomed_cell(self.zoom_seed, pos.x, block_y, pos.z);
-        let biome = self.noise_biome(x, y, z);
+        let biome = match self.proto(pos.chunk()) {
+            Some(proto) if proto.chunk.has_block_biomes() => {
+                proto.chunk.biome_at(pos.x, block_y, pos.z)
+            }
+            _ => {
+                let (x, y, z) = zoomed_cell(self.zoom_seed, pos.x, block_y, pos.z);
+                self.noise_biome(x, y, z)
+            }
+        };
         self.last_biome.set(Some((pos, biome)));
         biome
     }

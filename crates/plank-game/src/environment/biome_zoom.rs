@@ -386,6 +386,16 @@ impl<'a> ColumnZoom<'a> {
         }
     }
 
+    /// The block X of the column.
+    pub const fn x(&self) -> i32 {
+        self.x
+    }
+
+    /// The block Z of the column.
+    pub const fn z(&self) -> i32 {
+        self.z
+    }
+
     /// The quart cell the block at `y` of the column reads ([`zoomed_cell`]).
     pub fn cell(&mut self, y: i32) -> (i32, i32, i32) {
         let (parent, fract) = parent_and_fract(self.x, y, self.z);
@@ -470,20 +480,7 @@ fn block_biome_of(chunk: &Chunk, pos: BlockPos) -> Option<u32> {
     if chunk.biome_kind() != Some(ContainerKind::BlockBiomes) {
         return None;
     }
-    let top = chunk.min_y() + i32::try_from(chunk.height()).unwrap_or(0) - 1;
-    let y = pos.y.clamp(chunk.min_y(), top);
-    let section = chunk
-        .sections()
-        .get(usize::try_from((y - chunk.min_y()) >> 4).ok()?)?;
-    #[allow(clippy::cast_sign_loss)]
-    let (x, z) = ((pos.x & 15) as usize, (pos.z & 15) as usize);
-    #[allow(clippy::cast_sign_loss)]
-    let local_y = (y & 15) as usize;
-    Some(
-        section
-            .biomes()
-            .get(ContainerKind::BlockBiomes.index(x, local_y, z)),
-    )
+    Some(chunk.biome_at(pos.x, pos.y, pos.z))
 }
 
 /// `Level.isLoaded(pos)` then `Level.getBiome(pos)`, the way `LocationPredicate` and

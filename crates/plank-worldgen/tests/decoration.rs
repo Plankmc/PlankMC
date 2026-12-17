@@ -365,7 +365,11 @@ fn check_whole_26_4(spec: &str, cases: &[Whole]) {
             let generator = NoiseChunkGenerator::new(*seed, spec.unwrap()).unwrap();
             let center = ChunkPos::new(*x, *z);
             let chunks = generator.decorate_around(center, generator.dimension(), None, "", None);
-            let ours = ChunkSummary::of(&chunks[&center]).to_string();
+            // The official line hashes the noise biomes (`getNoiseBiomeChunk`), which a 26.4
+            // chunk no longer stores: the source's cells are the same values.
+            let dimension = generator.dimension();
+            let noise = |x, y, z| generator.stored_noise_biome(x, y, z, dimension);
+            let ours = ChunkSummary::of_with_noise(&chunks[&center], &noise).to_string();
             if ours != *official {
                 wrong.push(format!(
                     "{name}, seed {seed}, chunk {x},{z}:\n  ours     {ours}\n  official {official}"

@@ -528,6 +528,31 @@ impl Chunk {
         self.sections.first().map(|section| section.biome_kind())
     }
 
+    /// Whether the sections hold one biome per block (26.4) rather than one per 4×4×4 cell.
+    pub fn has_block_biomes(&self) -> bool {
+        self.sections
+            .first()
+            .is_some_and(|section| section.has_block_biomes())
+    }
+
+    /// The biome at world-local `x`/`z` and absolute `y`, with `y` clamped into the world like
+    /// `ChunkAccess.getBiome` (26.4): on a noise container it is the 4×4×4 cell holding the
+    /// block, on 26.4's block container the block itself. 0 for a chunk without sections.
+    pub fn biome_at(&self, x: i32, y: i32, z: i32) -> u32 {
+        let Some(last) = self.sections.len().checked_sub(1) else {
+            return 0;
+        };
+        let top = self
+            .min_y()
+            .saturating_add(i32::try_from(self.height()).unwrap_or(0))
+            .saturating_sub(1);
+        let y = y.clamp(self.min_y(), top);
+        let offset = usize::try_from(i64::from(y) - i64::from(self.min_y())).unwrap_or(0);
+        #[allow(clippy::cast_sign_loss, reason = "masked to 0..=15")]
+        let (x, z) = ((x & 15) as usize, (z & 15) as usize);
+        self.sections[(offset >> 4).min(last)].biome_at(x, offset & 15, z)
+    }
+
     /// A chunk from stored parts (the chunk codec's output), unchanged. It matches its stored
     /// copy, so it starts saved.
     ///

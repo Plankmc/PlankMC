@@ -5,11 +5,13 @@
 
 use std::collections::HashMap;
 
+use plank_data::dimension::DimensionType;
 use plank_data::{GameVersion, game_data};
 use plank_game::environment::biome_zoom::{hashed_seed, zoomed_cell};
 use plank_types::{BlockPos, ChunkPos};
-use plank_world::ContainerKind;
+use plank_world::{Chunk, ContainerKind};
 use plank_worldgen::biome_upscale::{cell_block, clamp_cell, upscale_biomes};
+use plank_worldgen::feature::level::ProtoChunk;
 use plank_worldgen::pipeline::{GeneratorSpec, NoiseChunkGenerator};
 
 /// `(dimension, line)`; a line is what the `upscale:` case of `xtask/probe/DecorationGolden.java`
@@ -94,6 +96,41 @@ fn name_hash(biomes: &[u32]) -> i64 {
         }
     }
     hash.cast_signed()
+}
+
+/// The official upscale hashes of a chunk's sections: one hash per section over its 4096
+/// block biome names, Y then Z then X.
+fn section_hashes(chunk: &Chunk) -> Vec<i64> {
+    chunk
+        .sections()
+        .iter()
+        .map(|section| {
+            let values: Vec<u32> = (0..4096).map(|at| section.biomes().get(at)).collect();
+            name_hash(&values)
+        })
+        .collect()
+}
+
+/// A 26.4 proto chunk holding `sections`' block biomes, for a finished neighbour.
+fn block_proto(
+    pos: ChunkPos,
+    dimension: &'static DimensionType,
+    sections: &[Vec<u32>],
+) -> ProtoChunk {
+    let mut chunk = Chunk::empty_for(GameVersion::V26_4, pos, dimension, 0);
+    for (index, values) in sections.iter().enumerate() {
+        chunk
+            .section_mut(index)
+            .unwrap()
+            .set_block_biomes(values.iter().copied());
+    }
+    ProtoChunk::new(chunk)
+}
+
+/// The sections of a dimension.
+fn section_range(dimension: &'static DimensionType) -> std::ops::Range<i32> {
+    let low = dimension.min_y.div_euclid(16);
+    low..low + i32::try_from(dimension.section_count()).unwrap()
 }
 
 #[test]
@@ -233,4 +270,125 @@ fn the_margin_is_passed_on_unchanged() {
         [-1, 0, 1, 2, 3, 4]
     );
     assert!(upscale_biomes(|_, _, _| 7, 7, ChunkPos::new(0, 0), 2..2).is_empty());
+}
+
+/// The nine official cases through the real pipeline: a generated 26.4 chunk's sections hold
+/// the upscaled block biomes, and its noise neighbours were never built.
+#[test]
+fn the_pipeline_upscales_to_the_official_26_4_block_biomes() {
+    game_data::with_version(GameVersion::V26_4, || {
+        plank_mojang::testing::install_templates().unwrap();
+        for (dimension, line) in OFFICIAL {
+            let values: Vec<i64> = line.split(' ').map(|v| v.parse().unwrap()).collect();
+            let seed = values[0];
+            let at = |index: usize| i32::try_from(values[index]).unwrap();
+            let pos = ChunkPos::new(at(1), at(2));
+            let spec = match *dimension {
+                "nether" => GeneratorSpec::nether(),
+                _ => GeneratorSpec::overworld(),
+            };
+            let generator = NoiseChunkGenerator::new(seed, spec.unwrap()).unwrap();
+            let chunks = generator.decorate_around(pos, generator.dimension(), None, "", None);
+            assert_eq!(
+                section_hashes(&chunks[&pos].chunk),
+                values[6..],
+                "{dimension} {seed} {pos:?}"
+            );
+        }
+    });
+}
+
+/// The six official cases through the real pipeline: preloaded finished neighbours answer
+/// with their block at the cell's corner, above the world with block 319.
+#[test]
+fn the_pipeline_answers_finished_neighbours_with_their_blocks() {
+    game_data::with_version(GameVersion::V26_4, || {
+        plank_mojang::testing::install_templates().unwrap();
+        for (_, line) in OFFICIAL_FINISHED {
+            let values: Vec<i64> = line.split(' ').map(|v| v.parse().unwrap()).collect();
+            let seed = values[0];
+            let at = |index: usize| i32::try_from(values[index]).unwrap();
+            let pos = ChunkPos::new(at(1), at(2));
+            let generator =
+                NoiseChunkGenerator::new(seed, GeneratorSpec::overworld().unwrap()).unwrap();
+            let kind = generator.dimension();
+            let sections = section_range(kind);
+            let noise = |x: i32, y: i32, z: i32| {
+                generator.stored_noise_biome(x, clamp_cell(y, &sections), z, kind)
+            };
+            let finished: Vec<ProtoChunk> = (-1..=1)
+                .flat_map(|dx| (-1..=1).map(move |dz| ChunkPos::new(pos.x + dx, pos.z + dz)))
+                .filter(|neighbour| *neighbour != pos)
+                .map(|at| block_proto(at, kind, &upscale_biomes(noise, seed, at, sections.clone())))
+                .collect();
+            let generator = generator.with_finished_chunks(finished);
+            let chunks = generator.decorate_around(pos, kind, None, "", None);
+            assert_eq!(
+                section_hashes(&chunks[&pos].chunk),
+                values[4..],
+                "{seed} {pos:?}"
+            );
+        }
+    });
+}
+
+/// The finished-neighbour rule is the same in the nether and the end (no official hashes
+/// there): the pipeline must give exactly what [`upscale_biomes`] gives for the same rule.
+#[test]
+fn finished_neighbours_work_in_the_nether_and_the_end() {
+    game_data::with_version(GameVersion::V26_4, || {
+        plank_mojang::testing::install_templates().unwrap();
+        for spec in [GeneratorSpec::nether(), GeneratorSpec::end()] {
+            let seed = 42;
+            let pos = ChunkPos::new(-3, 7);
+            let generator = NoiseChunkGenerator::new(seed, spec.unwrap()).unwrap();
+            let kind = generator.dimension();
+            let sections = section_range(kind);
+            let noise = |x: i32, y: i32, z: i32| {
+                generator.stored_noise_biome(x, clamp_cell(y, &sections), z, kind)
+            };
+            let mut finished = HashMap::new();
+            for dx in -1..=1 {
+                for dz in -1..=1 {
+                    let at = ChunkPos::new(pos.x + dx, pos.z + dz);
+                    if at != pos {
+                        finished.insert(at, upscale_biomes(noise, seed, at, sections.clone()));
+                    }
+                }
+            }
+            let expected = upscale_biomes(
+                |x: i32, y: i32, z: i32| {
+                    let at = ChunkPos::new(x >> 2, z >> 2);
+                    match finished.get(&at) {
+                        Some(neighbour) => {
+                            let block = cell_block((x, y, z), &sections);
+                            let section = usize::try_from((block.y >> 4) - sections.start).unwrap();
+                            neighbour[section][ContainerKind::BlockStates.index(
+                                usize::try_from(block.x & 15).unwrap(),
+                                usize::try_from(block.y & 15).unwrap(),
+                                usize::try_from(block.z & 15).unwrap(),
+                            )]
+                        }
+                        None => noise(x, y, z),
+                    }
+                },
+                seed,
+                pos,
+                sections.clone(),
+            );
+            let protos = finished
+                .iter()
+                .map(|(at, values)| block_proto(*at, kind, values))
+                .collect::<Vec<_>>();
+            let generator = generator.with_finished_chunks(protos);
+            let chunks = generator.decorate_around(pos, kind, None, "", None);
+            let actual: Vec<Vec<u32>> = chunks[&pos]
+                .chunk
+                .sections()
+                .iter()
+                .map(|section| (0..4096).map(|at| section.biomes().get(at)).collect())
+                .collect();
+            assert_eq!(actual, expected, "{}", kind.name);
+        }
+    });
 }
