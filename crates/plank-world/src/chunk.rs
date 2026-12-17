@@ -202,6 +202,29 @@ impl Section {
         self.biomes.get(kind.index(x, y, z))
     }
 
+    /// Replaces a noise biome container with the 26.4 block one, every 4×4×4 cell written to
+    /// the 64 blocks it covers. This is the upscale of a biome field that is uniform around
+    /// the chunk (the flat, empty and debug generators' one biome). A block container is left
+    /// unchanged.
+    pub fn expand_biomes(&mut self) {
+        if self.biomes.kind() != ContainerKind::Biomes {
+            return;
+        }
+        let mut values = Vec::with_capacity(4096);
+        for y in 0..16 {
+            for z in 0..16 {
+                for x in 0..16 {
+                    values.push(self.biomes.get(ContainerKind::Biomes.index(
+                        x >> 2,
+                        y >> 2,
+                        z >> 2,
+                    )));
+                }
+            }
+        }
+        self.set_block_biomes(values);
+    }
+
     /// Replaces the biome container with a 26.4 block-grid one holding `biomes`, one id per
     /// block in the container's index order (`(y << 8) | (z << 4) | x`). The palette ends up
     /// in first-occurrence order, and an empty iterator leaves the section unchanged.
@@ -2809,6 +2832,30 @@ mod tests {
             section.biomes().palette(),
             &Palette::Indirect(vec![0, 1, 2, 3, 4])
         );
+    }
+
+    #[test]
+    fn expanding_noise_biomes_repeats_each_cell() {
+        let mut section = Section::filled_for(GameVersion::V26_3, 0, 5);
+        section.set_biome(1, 0, 0, 9);
+        section.expand_biomes();
+        assert_eq!(section.biome_kind(), ContainerKind::BlockBiomes);
+        for y in 0..16 {
+            for z in 0..16 {
+                for x in 0..16 {
+                    let expected = if (4..8).contains(&x) && y < 4 && z < 4 {
+                        9
+                    } else {
+                        5
+                    };
+                    assert_eq!(section.biome_at(x, y, z), expected, "{x} {y} {z}");
+                }
+            }
+        }
+        // A block container is left unchanged.
+        let before = section.clone();
+        section.expand_biomes();
+        assert_eq!(section, before);
     }
 
     #[test]
