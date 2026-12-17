@@ -234,7 +234,6 @@ fn window(
     for name in [ALPHA, BRAVO] {
         let mut found: Vec<String> = (from..to).flat_map(|i| lines(s, i, name)).collect();
         found.sort();
-        found.dedup();
         if must.contains(&name) {
             ensure!(!found.is_empty(), "{title}: {name} recorded nothing");
         }
@@ -266,7 +265,6 @@ async fn start<'a>(server: &'a TickServer) -> Result<TickScript<'a>> {
         "tp Bravo 2.5 -60 0.5 0 0",
         "time set 6000",
         "difficulty peaceful",
-        "gamerule doMobSpawning false",
     ])
     .await?;
     s.settle_chunks(CHUNK_QUIET).await?;
@@ -439,6 +437,64 @@ async fn open_write_sign_script(server: &TickServer) -> Result<Report> {
     ensure!(
         seen[ALPHA].iter().any(|l| l == "open_book hand 1"),
         "the off hand book did not open: {seen:?}"
+    );
+
+    // A book and quill in the off hand (slot 40): written and signed there too.
+    s.commands(&[
+        "clear Alpha",
+        "item replace entity Alpha weapon.offhand with minecraft:writable_book 1",
+    ])
+    .await?;
+    s.steps("wait off hand", 21).await?;
+    let from = s.records().len();
+    act(
+        &mut s,
+        ALPHA,
+        "write off hand",
+        &EditBook {
+            slot: VarInt(40),
+            pages: vec!["off page".to_owned()],
+            title: None,
+        },
+    )
+    .await?;
+    s.steps("after write off hand", 2).await?;
+    let to = s.records().len();
+    let seen = window(&s, &mut report, from, to, "write off hand", &[ALPHA, BRAVO])?;
+    ensure!(
+        seen[ALPHA]
+            .iter()
+            .any(|l| l.starts_with("slot w0") && l.contains("#45") && l.contains("off page")),
+        "the off hand pages never reached the client: {seen:?}"
+    );
+
+    s.steps("wait sign off hand", 20).await?;
+    let from = s.records().len();
+    act(
+        &mut s,
+        ALPHA,
+        "sign off hand",
+        &EditBook {
+            slot: VarInt(40),
+            pages: vec!["off final".to_owned()],
+            title: Some("Off Title".to_owned()),
+        },
+    )
+    .await?;
+    s.steps("after sign off hand", 3).await?;
+    let to = s.records().len();
+    let seen = window(&s, &mut report, from, to, "sign off hand", &[ALPHA, BRAVO])?;
+    ensure!(
+        seen[ALPHA]
+            .iter()
+            .any(|l| l.contains("written_book_content") && l.contains("Off Title")),
+        "the off hand book was not signed: {seen:?}"
+    );
+    ensure!(
+        seen[BRAVO]
+            .iter()
+            .any(|l| l.contains("equipment") && l.contains("off final")),
+        "the second player did not see the off hand book: {seen:?}"
     );
 
     s.finish().await?;
