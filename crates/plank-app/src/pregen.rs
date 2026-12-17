@@ -763,8 +763,6 @@ mod tests {
 
         fn invalidate_poi(&self, _key: ChunkKey, _changed: plank_ports::PoiInvalidation) {}
 
-        fn load_poi(&self, _key: ChunkKey) {}
-
         fn save_poi(&self, _key: ChunkKey, _save: plank_ports::PoiSave) {}
 
         fn load_player(&self, _request: PlayerLoadRequest) {}

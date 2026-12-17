@@ -36,7 +36,7 @@
 //! accounting nor draws from any random.
 
 use plank_types::{BlockPos, ChunkPos, SectionPos};
-use rustc_hash::FxHashMap;
+use rustc_hash::{FxHashMap, FxHashSet};
 
 use crate::loot::random::RandomSource;
 
@@ -776,11 +776,14 @@ fn distance_sqr_unsigned(a: BlockPos, b: BlockPos) -> u64 {
 /// The per-level collection of loaded POI sections (`PoiManager`).
 ///
 /// Sections are loaded and unloaded by the caller (the application); the manager only owns
-/// what is loaded, like vanilla's section storage after its lazy loads. `H` sees every ticket
-/// claim ([`PoiOccupancyHooks`]).
+/// what is loaded. Vanilla reads a missing section from disk at once; here the answer for it is
+/// "not loaded" ([`PoiManager::is_loaded`]), which is not the same as "no such place". `H` sees
+/// every ticket claim ([`PoiOccupancyHooks`]).
 #[derive(Debug)]
 pub struct PoiManager<H: PoiOccupancyHooks = NoPoiOccupancy> {
     sections: FxHashMap<SectionPos, PoiSection>,
+    /// The chunks whose records are loaded: a section missing there holds no place.
+    loaded: FxHashSet<ChunkPos>,
     hooks: H,
 }
 
@@ -802,6 +805,7 @@ impl<H: PoiOccupancyHooks> PoiManager<H> {
     pub fn with_hooks(hooks: H) -> Self {
         Self {
             sections: FxHashMap::default(),
+            loaded: FxHashSet::default(),
             hooks,
         }
     }
@@ -814,6 +818,28 @@ impl<H: PoiOccupancyHooks> PoiManager<H> {
     /// The occupancy hooks, mutably.
     pub fn hooks_mut(&mut self) -> &mut H {
         &mut self.hooks
+    }
+
+    /// The records of `chunk` are loaded: from now on a missing section holds no place.
+    pub fn mark_loaded(&mut self, chunk: ChunkPos) {
+        self.loaded.insert(chunk);
+    }
+
+    /// The records of `chunk` leave with it (its sections are removed one by one).
+    pub fn mark_unloaded(&mut self, chunk: ChunkPos) {
+        self.loaded.remove(&chunk);
+    }
+
+    /// Whether the records of `chunk` are loaded.
+    pub fn is_chunk_loaded(&self, chunk: ChunkPos) -> bool {
+        self.loaded.contains(&chunk)
+    }
+
+    /// Whether the index knows what is at `pos`. When it does not, [`PoiManager::get_type`],
+    /// [`PoiManager::free_tickets`] and [`PoiManager::release`] answer `None` for a place that
+    /// may well exist.
+    pub fn is_loaded(&self, pos: BlockPos) -> bool {
+        self.is_chunk_loaded(pos.chunk()) || self.sections.contains_key(&section_of(pos))
     }
 
     /// Every loaded section.
@@ -864,13 +890,16 @@ impl<H: PoiOccupancyHooks> PoiManager<H> {
         self.sections.get(&section_of(pos))?.get_type(pos)
     }
 
-    /// `PoiManager.exists`: a record at `pos` of an accepted type.
-    pub fn exists(&self, pos: BlockPos, predicate: impl Fn(PoiKind) -> bool) -> bool {
-        self.get_type(pos).is_some_and(predicate)
+    /// `PoiManager.exists`: a record at `pos` of an accepted type; `None` when the records
+    /// there are not loaded, so nobody can tell.
+    pub fn exists(&self, pos: BlockPos, predicate: impl Fn(PoiKind) -> bool) -> Option<bool> {
+        self.is_loaded(pos)
+            .then(|| self.get_type(pos).is_some_and(predicate))
     }
 
-    /// `PoiManager.existsAtPosition`: a record at `pos` of exactly `kind`.
-    pub fn exists_at_position(&self, kind: PoiKind, pos: BlockPos) -> bool {
+    /// `PoiManager.existsAtPosition`: a record at `pos` of exactly `kind`; `None` when the
+    /// records there are not loaded.
+    pub fn exists_at_position(&self, kind: PoiKind, pos: BlockPos) -> Option<bool> {
         self.exists(pos, |found| found == kind)
     }
 
@@ -1300,6 +1329,21 @@ mod tests {
 
     fn pos(x: i32, y: i32, z: i32) -> BlockPos {
         BlockPos::new(x, y, z)
+    }
+
+    #[test]
+    fn a_chunk_without_loaded_records_is_not_a_chunk_without_places() {
+        let mut manager = PoiManager::new();
+        let place = pos(1, 70, 2);
+        let home = |manager: &PoiManager| manager.exists(place, |kind| kind == PoiKind::Home);
+        assert_eq!(home(&manager), None, "not loaded");
+        manager.mark_loaded(place.chunk());
+        assert_eq!(home(&manager), Some(false), "loaded, without a section");
+        manager.add(place, PoiKind::Home);
+        assert_eq!(home(&manager), Some(true));
+        manager.remove_section(place.section());
+        manager.mark_unloaded(place.chunk());
+        assert_eq!(home(&manager), None, "unloaded again");
     }
 
     fn section_with(records: &[(BlockPos, PoiKind)]) -> PoiSection {
@@ -1924,9 +1968,9 @@ mod tests {
         let mut lines: Vec<String> = vec![format!("P add state={}", records(&manager, center, 48))];
         lines.push(format!(
             "P exists home={} farmer={} meeting@farm={} type@lib={}",
-            manager.exists_at_position(PoiKind::Home, bed1),
-            manager.exists_at_position(PoiKind::Farmer, farm),
-            manager.exists_at_position(PoiKind::Meeting, farm),
+            manager.exists_at_position(PoiKind::Home, bed1).unwrap(),
+            manager.exists_at_position(PoiKind::Farmer, farm).unwrap(),
+            manager.exists_at_position(PoiKind::Meeting, farm).unwrap(),
             manager.get_type(lib).map_or("-", type_name)
         ));
         lines.push(format!("P counts r=8 {}", counts(&manager, center, 8)));

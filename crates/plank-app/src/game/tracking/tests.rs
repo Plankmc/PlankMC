@@ -1637,3 +1637,106 @@ fn attribute_command_tree_matches_paper() {
         render_node(&paper, root_child(&paper, "attribute"))
     );
 }
+
+/// Randomized ticks with three players walking, being damaged, poisoned, healed and given
+/// items. Damage sources are resolved on demand, and test builds compare every answer with
+/// the list that used to be rebuilt before each body; this scenario drives that comparison
+/// over random player changes.
+#[test]
+fn random_living_ticks_keep_the_shared_damage_sources_fresh() {
+    use plank_protocol::packets::play;
+
+    let mut game = game(2);
+    let names = ["Alpha", "Bravo", "Charlie"];
+    for (index, name) in names.iter().enumerate() {
+        let x = 6.5 + 4.0 * f64::from(u32::try_from(index).unwrap());
+        game.join(
+            u64::try_from(index).unwrap() + 1,
+            name,
+            Some(stored_at([x, -60.0, 7.5], true)),
+            2,
+        );
+    }
+    let mut seed = 0x1234_5678_u64;
+    let mut next = move || {
+        seed = seed
+            .wrapping_mul(6_364_136_223_846_793_005)
+            .wrapping_add(1_442_695_040_888_963_407);
+        u32::try_from(seed >> 33).unwrap()
+    };
+    let mut sequence = 0;
+    for _ in 0..120 {
+        let player = u64::from(next() % 3) + 1;
+        let name = names[usize::try_from(player - 1).unwrap()];
+        match next() % 11 {
+            0 => {
+                let pos = game.player(player).pos();
+                let dx = f64::from(next() % 3) - 1.0;
+                let dz = f64::from(next() % 3) - 1.0;
+                game.walk(
+                    player,
+                    Vec3::new(pos.x + dx * 0.1, pos.y, pos.z + dz * 0.1),
+                    true,
+                );
+            }
+            1 => game
+                .state
+                .console_command(&format!("damage {name} {}", next() % 5 + 1)),
+            2 => game
+                .state
+                .console_command(&format!("effect give {name} poison 6 3")),
+            3 => game
+                .state
+                .console_command(&format!("effect give {name} regeneration 6 3")),
+            4 => game
+                .state
+                .console_command(&format!("give {name} minecraft:diamond_sword 1")),
+            5 => game.send(player, Serverbound::Punch(Punch)),
+            6 => {
+                // A spear in the main hand, then the stab action (which charges it).
+                game.state
+                    .console_command(&format!("give {name} minecraft:iron_spear 1"));
+                game.send(
+                    player,
+                    Serverbound::PlayerAction(play::PlayerAction {
+                        action: play::PlayerActionKind::Stab,
+                        pos: BlockPos::new(0, 0, 0),
+                        face: 0,
+                        sequence: VarInt(sequence),
+                    }),
+                );
+                sequence += 1;
+            }
+            7 => {
+                // A shield, then the use that raises it (and stops on a hit).
+                game.state
+                    .console_command(&format!("give {name} minecraft:shield 1"));
+                game.send(
+                    player,
+                    Serverbound::UseItem(play::UseItem {
+                        hand: play::InteractionHand::MainHand,
+                        sequence: VarInt(sequence),
+                        yaw: 0.0,
+                        pitch: 0.0,
+                    }),
+                );
+                sequence += 1;
+            }
+            8 => game.state.console_command(&format!("kill {name}")),
+            9 => game.state.console_command(&format!(
+                "gamemode {} {name}",
+                if next() & 1 == 0 {
+                    "creative"
+                } else {
+                    "survival"
+                }
+            )),
+            _ => game.state.console_command(&format!(
+                "tp {name} {} -60 {}",
+                next() % 16,
+                next() % 16
+            )),
+        }
+        game.tick();
+    }
+}

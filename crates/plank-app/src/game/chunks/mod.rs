@@ -59,11 +59,12 @@ mod unload;
 use std::collections::{BTreeMap, VecDeque};
 
 use plank_data::dimension::DimensionType;
+use plank_game::entity::mob::kinds::villager::PoiClaim;
 use plank_game::entity::store::{EntityStore, Visibility};
 use plank_game::world::WorldBorder;
 use plank_ports::{
     ChunkGenerator, ChunkKey, ChunkLoadResult, ChunkSave, ConnectionId, EntityLoadResult,
-    EntitySave, LevelId, SaveIntent, StorageError, StorageErrorKind, WorldStorage,
+    EntitySave, LevelId, PoiLoadResult, SaveIntent, StorageError, StorageErrorKind, WorldStorage,
 };
 use plank_types::ChunkPos;
 use plank_world::{Chunk, ProtoCarry};
@@ -307,17 +308,6 @@ impl ChunkManager {
         self.poi.on_chunk_ready(chunk);
     }
 
-    /// M11e BR: a chunk's stored POI sections arrived from storage. A chunk already `Ready`
-    /// reconciles again, so an invalid stored section is rebuilt from its blocks with its
-    /// tickets kept.
-    pub fn on_poi_loaded(&mut self, pos: ChunkPos, result: plank_ports::PoiLoadResult) {
-        let key = self.key(pos);
-        self.poi.on_poi_loaded(key, result);
-        if self.is_ready(pos) {
-            self.reconcile_poi(pos);
-        }
-    }
-
     /// Queues a lifecycle transition for step 5b.
     pub(in crate::game) fn push_transition(&mut self, transition: ChunkTransition) {
         self.transitions.push(transition);
@@ -391,6 +381,10 @@ impl ChunkManager {
         let mut stats = ChunkTickStats::default();
         self.purge_pearl_tickets(now);
         self.run_unloads(now, ctx, &mut stats);
+        // A holder can go without having been read while a place waits for its records.
+        for pos in self.poi.waiting_releases() {
+            self.read_once(pos);
+        }
         stats.loads_issued = self.issue_loads(ctx.storage);
         self.run_generation(now, ctx, &mut stats);
         stats.lit = self.run_lighting();
@@ -398,20 +392,28 @@ impl ChunkManager {
         stats
     }
 
-    /// [`ChunkManager::on_loaded_with_entities`] with an empty entity slot (lifecycle tests).
+    /// [`ChunkManager::on_loaded_with_records`] without stored entities and POI (lifecycle tests).
     #[cfg(test)]
     pub fn on_loaded(&mut self, pos: ChunkPos, result: ChunkLoadResult, now: u64) {
-        self.on_loaded_with_entities(pos, result, EntityLoadResult::Missing, now);
+        self.on_loaded_with_records(
+            pos,
+            result,
+            EntityLoadResult::Missing,
+            PoiLoadResult::Missing,
+            now,
+        );
     }
 
-    /// A storage load completed (R78), with the chunk's entity slot (D27). The holder must be
+    /// A storage load completed (R78), with the chunk's entity slot (D27) and its POI
+    /// record: the stored tickets are in the index before anyone sees the chunk. The holder must be
     /// `Loading`; anything else is a bug in the lifecycle (two loads for one position) and is
     /// ignored with a warning.
-    pub fn on_loaded_with_entities(
+    pub fn on_loaded_with_records(
         &mut self,
         pos: ChunkPos,
         result: ChunkLoadResult,
         entities: EntityLoadResult,
+        poi: PoiLoadResult,
         now: u64,
     ) {
         let Some(holder) = self.holders.get_mut(&pos) else {
@@ -436,7 +438,9 @@ impl ChunkManager {
             player.in_flight = player.in_flight.saturating_sub(1);
         }
         self.in_flight = self.in_flight.saturating_sub(1);
+        let key = ChunkKey::new(self.level, pos);
         if doomed {
+            self.poi.release_stored(key, poi);
             self.holders.remove(&pos);
             return;
         }
@@ -447,9 +451,11 @@ impl ChunkManager {
             } else {
                 self.portals.mark_scanned(pos);
             }
+            self.poi.release_stored(key, poi);
             self.holders.remove(&pos);
             return;
         }
+        self.poi.on_poi_loaded(key, poi);
         // Refused and corrupt chunks were already logged by the storage adapter.
         let generating = |persistence, intent, carry| HolderState::Generating {
             persistence,
@@ -569,8 +575,14 @@ impl ChunkManager {
     /// * `Io`: storage keeps the save and serves it to later loads (G1); the held copy is
     ///   marked dirty again so a later autosave or unload writes it once more.
     /// * `Refused`: the slot must never be written; the chunk becomes `Volatile`.
-    /// * `Encode`, `TooLarge`: retrying the same content cannot succeed; never saved again.
+    /// * `TooLarge`: the chunk becomes `Volatile`; if it changes, it is tried once more when it
+    ///   unloads or the server stops.
+    /// * `Encode`: retrying cannot succeed; never saved again.
     /// * `Shutdown`: nothing to do.
+    ///
+    /// The entities in a chunk whose save failed are still saved
+    /// ([`ChunkHolder::saves_entities`]). A chunk that is `Volatile` already keeps its reason:
+    /// the failure is of a save made before it was loaded again.
     pub fn on_save_failed(&mut self, pos: ChunkPos, error: &StorageError) {
         let Some(HolderState::Ready {
             chunk, persistence, ..
@@ -578,16 +590,18 @@ impl ChunkManager {
         else {
             return;
         };
+        if *persistence != Persistence::Persistent {
+            return;
+        }
         match error.kind {
-            StorageErrorKind::Io => {
-                if *persistence == Persistence::Persistent {
-                    chunk.mark_unsaved();
-                }
-            }
+            StorageErrorKind::Io => chunk.mark_unsaved(),
             StorageErrorKind::Refused => {
                 *persistence = Persistence::Volatile(VolatileReason::SaveRefused);
             }
-            StorageErrorKind::Encode | StorageErrorKind::TooLarge => {
+            StorageErrorKind::TooLarge => {
+                *persistence = Persistence::Volatile(VolatileReason::SaveTooLarge);
+            }
+            StorageErrorKind::Encode => {
                 *persistence = Persistence::Volatile(VolatileReason::SaveFailed);
             }
             StorageErrorKind::Shutdown => {}
@@ -725,13 +739,18 @@ impl ChunkManager {
     }
 
     /// Hands every dirty persistent chunk to storage, keeping it loaded (`/save-all`, which
-    /// saves even while autosave is off), and the entities that may have changed. Returns how
-    /// many chunks were saved.
+    /// saves even while autosave is off), and the entities and points of interest that may have
+    /// changed. Returns how many chunks were saved.
     pub fn save_dirty(&mut self, ctx: &ChunkCtx<'_>) -> usize {
+        self.poi.write_released(ctx.storage);
         let mut all: Vec<ChunkPos> = self.holders.keys().copied().collect();
         all.sort_unstable();
         for pos in all {
             self.save_entities(pos, ctx);
+            // The chunk itself may be unchanged while a ticket was taken or given back.
+            if self.is_persistent(pos) {
+                self.poi.save_poi(ctx.storage, self.key(pos));
+            }
         }
         let level = self.level;
         let mut dirty: Vec<ChunkPos> = self
@@ -754,8 +773,6 @@ impl ChunkManager {
                         intent: *intent,
                     },
                 );
-                // M11e BR: the chunk's dirty POI sections are stored with it.
-                self.poi.save_poi(ctx.storage, key);
                 chunk.mark_saved_at(ctx.game_time);
             }
         }
@@ -767,6 +784,7 @@ impl ChunkManager {
     /// nothing is written again). Returns how many chunks were saved; a second call saves
     /// nothing.
     pub fn save_all(&mut self, ctx: &ChunkCtx<'_>) -> usize {
+        self.poi.write_released(ctx.storage);
         let mut all: Vec<ChunkPos> = self.holders.keys().copied().collect();
         all.sort_unstable();
         for pos in all {
@@ -819,6 +837,12 @@ impl ChunkManager {
         if self.portals.is_scanned(pos) {
             return true;
         }
+        self.read_once(pos);
+        false
+    }
+
+    /// Reads the chunk at `pos` once and drops it, unless it is there or on its way already.
+    fn read_once(&mut self, pos: ChunkPos) {
         if !self.holders.contains_key(&pos) {
             let epoch = self.epoch();
             let mut holder = ChunkHolder::queued(epoch);
@@ -826,7 +850,15 @@ impl ChunkManager {
             self.holders.insert(pos, holder);
             self.probes.push_back(pos);
         }
-        false
+    }
+
+    /// `Villager.releasePoi` in this level: at once when the records are loaded, else as soon
+    /// as they are. Vanilla reads them from disk at once; here the chunk is read for it.
+    pub(in crate::game) fn release_poi(&mut self, claim: PoiClaim) {
+        if !claim.release_in(self.poi.manager_mut()) {
+            self.poi.release_when_loaded(claim);
+            self.read_once(claim.pos.chunk());
+        }
     }
 
     /// Issues the probes' loads within the global in-flight cap (M12 Q2).
@@ -915,7 +947,7 @@ impl ChunkManager {
 }
 
 /// Hands a holder's entities to storage if they may have changed: the holder is `Ready` and
-/// persistent, its slot writable, and it has simulated entities (items or store records) now
+/// [saves its entities](ChunkHolder::saves_entities), its slot writable, and it has simulated entities (items or store records) now
 /// or had some at the last save. An empty list is saved once (it clears the slot), then never
 /// again until something is stored. Returns whether a save was handed to storage.
 pub(super) fn save_holder_entities(
@@ -936,17 +968,11 @@ fn save_holder_entities_with(
     encode: impl FnOnce(ChunkPos) -> Vec<plank_nbt::Compound>,
 ) -> bool {
     let storage = ctx.storage;
-    let persistent = matches!(
-        holder.state,
-        HolderState::Ready {
-            persistence: Persistence::Persistent,
-            ..
-        }
-    );
+    let saves_entities = holder.saves_entities();
     let Some(slot) = holder.entities.as_mut() else {
         return false;
     };
-    if !persistent || !slot.writable {
+    if !saves_entities || !slot.writable {
         return false;
     }
     let simulated = encode(key.pos);
@@ -977,14 +1003,16 @@ fn save_holder_entities_with(
     true
 }
 
-/// Whether a holder state is a dirty, persistent chunk that must be saved at game time
-/// `game_time` (its content changed or its tick lists are dirty: `Chunk::is_unsaved_at`).
+/// Whether a chunk that leaves the game at `game_time` must be saved: it is dirty (its content
+/// changed or its tick lists are dirty: `Chunk::is_unsaved_at`) and persistent, or was too large
+/// when it was last saved.
 fn needs_save(state: &HolderState, game_time: i64) -> bool {
     matches!(
         state,
         HolderState::Ready {
             chunk,
-            persistence: Persistence::Persistent,
+            persistence: Persistence::Persistent
+                | Persistence::Volatile(VolatileReason::SaveTooLarge),
             ..
         } if chunk.is_unsaved_at(game_time)
     )

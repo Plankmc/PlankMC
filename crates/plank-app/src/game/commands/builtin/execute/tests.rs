@@ -796,3 +796,35 @@ fn if_blocks_compares_regions() {
         stone()
     );
 }
+
+/// A villager that changed dimension dies: its bed in the nether is free again, and a bed at
+/// the same position in the overworld, which belongs to somebody else, stays taken.
+#[test]
+fn a_dead_villager_frees_its_bed_in_the_level_of_the_memory() {
+    use plank_game::village::poi::PoiKind;
+
+    let mut levels = levels();
+    let bed = BlockPos::new(9, 64, 9);
+    for level in [LevelId::OVERWORLD, LevelId::NETHER] {
+        let name = level.name().unwrap();
+        levels.rcon(&format!(
+            "execute in {name} run setblock 9 64 9 minecraft:red_bed[part=head]"
+        ));
+        let pois = &mut levels.state.level_world_mut(level).unwrap().chunks.poi;
+        let ticket = pois.take(|kind| kind == PoiKind::Home, |_, _| true, bed, 1, 7);
+        assert!(ticket.is_some(), "{name}");
+    }
+    let answer = levels.rcon(
+        "summon minecraft:villager 3 64 3 {NoAI:1b,Brain:{memories:{\"minecraft:home\":\
+         {value:{dimension:\"minecraft:the_nether\",pos:[I;9,64,9]}}}}}",
+    );
+    assert!(answer.contains("Summoned"), "{answer}");
+    let answer = levels.rcon("damage @e[type=minecraft:villager,limit=1] 1000");
+    assert!(answer.contains("Applied"), "{answer}");
+    levels.state.tick(Instant::now());
+    let free = [LevelId::OVERWORLD, LevelId::NETHER].map(|level| {
+        let world = levels.state.level_world_mut(level).unwrap();
+        world.chunks.poi.free_tickets(bed)
+    });
+    assert_eq!(free, [Some(0), Some(1)], "overworld, nether");
+}

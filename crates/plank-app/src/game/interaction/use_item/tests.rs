@@ -296,3 +296,360 @@ fn riptide_pose_follows_the_spin_flag() {
     );
     assert_eq!(state.players[&1].living().use_state.flags & 4, 0);
 }
+
+fn use_item_hand(
+    state: &mut ServerState,
+    connection: ConnectionId,
+    hand: play::InteractionHand,
+    sequence: i32,
+) {
+    state.handle(
+        Inbound::Packet {
+            connection,
+            packet: play::Serverbound::UseItem(play::UseItem {
+                hand,
+                sequence: VarInt(sequence),
+                yaw: 0.0,
+                pitch: 0.0,
+            }),
+        },
+        Instant::now(),
+    );
+}
+
+fn written_book(with_content: bool) -> plank_items::ItemStack {
+    use plank_items::components::book::{Filterable, WrittenBookContent};
+    use plank_items::components::{ComponentType, ComponentValue};
+    use std::sync::Arc;
+    let mut stack = stack_of("minecraft:written_book", 1);
+    if with_content {
+        stack.set(
+            ComponentType::WRITTEN_BOOK_CONTENT,
+            ComponentValue::WrittenBook(Arc::new(WrittenBookContent {
+                title: Filterable::pass_through("T".into()),
+                author: "A".into(),
+                generation: 0,
+                pages: Vec::new(),
+                resolved: false,
+            })),
+        );
+    }
+    stack
+}
+
+fn used_stat_count(state: &ServerState, connection: ConnectionId, item: &str) -> i32 {
+    use plank_game::stat::{StatKey, StatKind};
+    state
+        .players
+        .get(&connection)
+        .unwrap()
+        .stats()
+        .get(&StatKey::new(StatKind::Used, item))
+}
+
+#[test]
+fn written_book_main_hand_opens_and_counts() {
+    let (mut state, storage, channel, thrower, observer) = setup("minecraft:written_book", 1);
+    let book = written_book(true);
+    state
+        .players
+        .get_mut(&1)
+        .unwrap()
+        .inventory_mut()
+        .items
+        .set_stack(0, book.clone());
+    state.tick(Instant::now());
+    pump(&mut state, &storage, &channel);
+    thrower.0.lock().unwrap().clear();
+    observer.0.lock().unwrap().clear();
+
+    use_item(&mut state, 1);
+    state.tick(Instant::now());
+    pump(&mut state, &storage, &channel);
+
+    let out = packets(&thrower);
+    assert!(
+        out.iter().any(|(id, _)| *id == ids::OPEN_BOOK),
+        "expected open_book, got {out:?}"
+    );
+    assert!(!out.iter().any(|(id, _)| *id == ids::SWING_ANIMATION));
+    let obs = packets(&observer);
+    assert!(
+        obs.iter().any(|(id, _)| *id == ids::SWING_ANIMATION),
+        "observer should see swing: {obs:?}"
+    );
+    assert_eq!(used_stat_count(&state, 1, "minecraft:written_book"), 1);
+    assert_eq!(
+        state
+            .players
+            .get(&1)
+            .unwrap()
+            .inventory()
+            .items
+            .stack(0)
+            .as_ref(),
+        Some(&book)
+    );
+}
+
+#[test]
+fn written_book_offhand_opens() {
+    let (mut state, storage, channel, thrower, _observer) = setup("minecraft:written_book", 1);
+    let book = written_book(true);
+    state
+        .players
+        .get_mut(&1)
+        .unwrap()
+        .inventory_mut()
+        .items
+        .set_stack(40, book.clone()); // offhand
+    // clear main hand
+    state
+        .players
+        .get_mut(&1)
+        .unwrap()
+        .inventory_mut()
+        .items
+        .set_stack(0, plank_items::ItemStack::EMPTY);
+    state.tick(Instant::now());
+    pump(&mut state, &storage, &channel);
+    thrower.0.lock().unwrap().clear();
+
+    use_item_hand(&mut state, 1, play::InteractionHand::OffHand, 1);
+    state.tick(Instant::now());
+    pump(&mut state, &storage, &channel);
+
+    let out = packets(&thrower);
+    let opens: Vec<_> = out.iter().filter(|(id, _)| *id == ids::OPEN_BOOK).collect();
+    assert_eq!(opens.len(), 1, "expected one open_book: {out:?}");
+    let mut body: &[u8] = &opens[0].1;
+    let packet = play::OpenBook::decode(&mut body).unwrap();
+    assert_eq!(packet.hand, play::InteractionHand::OffHand);
+    assert_eq!(used_stat_count(&state, 1, "minecraft:written_book"), 1);
+    assert_eq!(
+        state
+            .players
+            .get(&1)
+            .unwrap()
+            .inventory()
+            .items
+            .stack(40)
+            .as_ref(),
+        Some(&book)
+    );
+}
+
+#[test]
+fn written_book_without_content_counts_but_no_open() {
+    let (mut state, storage, channel, thrower, _observer) = setup("minecraft:written_book", 1);
+    let book = written_book(false);
+    state
+        .players
+        .get_mut(&1)
+        .unwrap()
+        .inventory_mut()
+        .items
+        .set_stack(0, book.clone());
+    state.tick(Instant::now());
+    pump(&mut state, &storage, &channel);
+    thrower.0.lock().unwrap().clear();
+
+    use_item(&mut state, 1);
+    state.tick(Instant::now());
+    pump(&mut state, &storage, &channel);
+
+    let out = packets(&thrower);
+    assert!(
+        !out.iter().any(|(id, _)| *id == ids::OPEN_BOOK),
+        "no open_book expected: {out:?}"
+    );
+    assert_eq!(used_stat_count(&state, 1, "minecraft:written_book"), 1);
+    assert_eq!(
+        state
+            .players
+            .get(&1)
+            .unwrap()
+            .inventory()
+            .items
+            .stack(0)
+            .as_ref(),
+        Some(&book)
+    );
+}
+
+#[test]
+fn writable_book_counts_but_no_open() {
+    let (mut state, storage, channel, thrower, _observer) = setup("minecraft:writable_book", 1);
+    let before = state
+        .players
+        .get(&1)
+        .unwrap()
+        .inventory()
+        .items
+        .stack(0)
+        .unwrap();
+    state.tick(Instant::now());
+    pump(&mut state, &storage, &channel);
+    thrower.0.lock().unwrap().clear();
+
+    use_item(&mut state, 1);
+    state.tick(Instant::now());
+    pump(&mut state, &storage, &channel);
+
+    let out = packets(&thrower);
+    assert!(
+        !out.iter().any(|(id, _)| *id == ids::OPEN_BOOK),
+        "no open_book for writable book: {out:?}"
+    );
+    assert_eq!(used_stat_count(&state, 1, "minecraft:writable_book"), 1);
+    assert_eq!(
+        state
+            .players
+            .get(&1)
+            .unwrap()
+            .inventory()
+            .items
+            .stack(0)
+            .as_ref(),
+        Some(&before)
+    );
+}
+
+#[test]
+fn spectator_book_use_does_nothing() {
+    let (mut state, storage, channel, thrower, _observer) = setup("minecraft:written_book", 1);
+    let book = written_book(true);
+    state
+        .players
+        .get_mut(&1)
+        .unwrap()
+        .inventory_mut()
+        .items
+        .set_stack(0, book.clone());
+    state
+        .players
+        .get_mut(&1)
+        .unwrap()
+        .change_game_mode(plank_types::GameMode::Spectator);
+    state.tick(Instant::now());
+    pump(&mut state, &storage, &channel);
+    thrower.0.lock().unwrap().clear();
+
+    use_item(&mut state, 1);
+    state.tick(Instant::now());
+    pump(&mut state, &storage, &channel);
+
+    let out = packets(&thrower);
+    assert!(
+        !out.iter().any(|(id, _)| *id == ids::OPEN_BOOK),
+        "spectator should not open: {out:?}"
+    );
+    assert_eq!(used_stat_count(&state, 1, "minecraft:written_book"), 0);
+    assert_eq!(
+        state
+            .players
+            .get(&1)
+            .unwrap()
+            .inventory()
+            .items
+            .stack(0)
+            .as_ref(),
+        Some(&book)
+    );
+}
+
+#[test]
+fn writable_book_with_written_content_opens_by_component() {
+    let (mut state, storage, channel, thrower, _observer) = setup("minecraft:writable_book", 1);
+    let mut book = stack_of("minecraft:writable_book", 1);
+    // A writable book carrying written book content still opens (component decides).
+    let content = written_book(true)
+        .get(plank_items::components::ComponentType::WRITTEN_BOOK_CONTENT)
+        .unwrap()
+        .clone();
+    book.set(
+        plank_items::components::ComponentType::WRITTEN_BOOK_CONTENT,
+        content,
+    );
+    state
+        .players
+        .get_mut(&1)
+        .unwrap()
+        .inventory_mut()
+        .items
+        .set_stack(0, book.clone());
+    state.tick(Instant::now());
+    pump(&mut state, &storage, &channel);
+    thrower.0.lock().unwrap().clear();
+
+    use_item(&mut state, 1);
+    state.tick(Instant::now());
+    pump(&mut state, &storage, &channel);
+
+    let out = packets(&thrower);
+    assert!(
+        out.iter().any(|(id, _)| *id == ids::OPEN_BOOK),
+        "expected open_book: {out:?}"
+    );
+    assert_eq!(used_stat_count(&state, 1, "minecraft:writable_book"), 1);
+    assert_eq!(
+        state
+            .players
+            .get(&1)
+            .unwrap()
+            .inventory()
+            .items
+            .stack(0)
+            .as_ref(),
+        Some(&book)
+    );
+}
+
+#[test]
+fn written_book_with_consumable_component_opens_and_is_not_eaten() {
+    let (mut state, storage, channel, thrower, _observer) = setup("minecraft:written_book", 1);
+    let mut book = written_book(true);
+    // Give the book a consumable component (like food). The book's own use wins.
+    let apple = stack_of("minecraft:apple", 1);
+    let consumable = apple
+        .get(plank_items::components::ComponentType::CONSUMABLE)
+        .unwrap()
+        .clone();
+    book.set(
+        plank_items::components::ComponentType::CONSUMABLE,
+        consumable,
+    );
+    state
+        .players
+        .get_mut(&1)
+        .unwrap()
+        .inventory_mut()
+        .items
+        .set_stack(0, book.clone());
+    state.tick(Instant::now());
+    pump(&mut state, &storage, &channel);
+    thrower.0.lock().unwrap().clear();
+
+    use_item(&mut state, 1);
+    state.tick(Instant::now());
+    pump(&mut state, &storage, &channel);
+
+    let out = packets(&thrower);
+    assert!(
+        out.iter().any(|(id, _)| *id == ids::OPEN_BOOK),
+        "expected open_book: {out:?}"
+    );
+    assert_eq!(used_stat_count(&state, 1, "minecraft:written_book"), 1);
+    // Not eaten: stack unchanged.
+    assert_eq!(
+        state
+            .players
+            .get(&1)
+            .unwrap()
+            .inventory()
+            .items
+            .stack(0)
+            .as_ref(),
+        Some(&book)
+    );
+}

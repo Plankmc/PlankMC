@@ -87,8 +87,8 @@ use plank_protocol::types::VarInt;
 use plank_protocol::{Decode, Encode, Packet, encode_packet};
 use plank_types::text::{HoverEvent, TextComponent};
 use plank_types::{BlockPos, ChunkPos, Identifier, Vec3};
-use rustc_hash::FxHashMap;
-use tracing::warn;
+use rustc_hash::{FxHashMap, FxHashSet};
+use tracing::{error, warn};
 use uuid::Uuid;
 
 pub(crate) use drops::{CreativeDropThrottle, DropRate};
@@ -223,6 +223,8 @@ pub(crate) struct ItemStore {
     /// The store's records stamp `record_disk` was built at, while it is exactly that build: a
     /// refresh with the same stamp would build the same map, so it keeps it.
     built_at: Option<RecordsStamp>,
+    /// The item entities reported as not savable, by UUID: each is logged once.
+    unsavable: FxHashSet<u128>,
     /// Debug builds: the map built eagerly at every refresh (the reference for the lazy one).
     #[cfg(debug_assertions)]
     eager: FxHashMap<ChunkPos, Vec<Compound>>,
@@ -236,6 +238,12 @@ impl ItemStore {
     /// Records loaded with a chunk that became `Ready`, in disk order (M10 D9).
     pub fn adopt_records(&mut self, records: Vec<Entity>) {
         self.record_arrivals.extend(records);
+    }
+
+    /// The records waiting for the entity store, taken out as the next entity phase does.
+    #[cfg(test)]
+    pub fn take_arrivals(&mut self) -> Vec<Entity> {
+        std::mem::take(&mut self.record_arrivals)
     }
 
     /// The disk form of the entities in chunk `pos`: the entity store's records (by entity id,
@@ -283,14 +291,17 @@ impl ItemStore {
                 }
                 by_chunk
             });
-            out.extend(
-                by_chunk
-                    .get(&pos)
-                    .into_iter()
-                    .flatten()
-                    .filter_map(|&id| store.get(id))
-                    .filter_map(|entity| nbt::encode_root(entity, &|id| store.get(id))),
-            );
+            for entity in by_chunk
+                .get(&pos)
+                .into_iter()
+                .flatten()
+                .filter_map(|&id| store.get(id))
+            {
+                match nbt::encode_root(entity, &|id| store.get(id)) {
+                    Some(compound) => out.push(compound),
+                    None => report_unsavable(entity, &mut self.unsavable),
+                }
+            }
         }
         #[cfg(debug_assertions)]
         assert_eq!(
@@ -358,7 +369,7 @@ impl ItemStore {
     pub fn refresh_records(&mut self, store: &EntityStore) {
         #[cfg(debug_assertions)]
         {
-            self.eager = disk_map(store, &[]);
+            self.eager = disk_map(store, &[], |_| {});
         }
         self.unloaded_since_refresh.clear();
         self.stale = self.built_at != Some(store.records_stamp());
@@ -366,7 +377,9 @@ impl ItemStore {
 
     /// Builds the stale map from `store`.
     fn build(&mut self, store: &EntityStore) {
-        self.record_disk = disk_map(store, &self.unloaded_since_refresh);
+        self.record_disk = disk_map(store, &self.unloaded_since_refresh, |entity| {
+            report_unsavable(entity, &mut self.unsavable);
+        });
         self.built_at = self
             .unloaded_since_refresh
             .is_empty()
@@ -377,8 +390,12 @@ impl ItemStore {
 }
 
 /// The disk form of `store`'s records by chunk, in entity id order, leaving out the chunks in
-/// `skip`.
-fn disk_map(store: &EntityStore, skip: &[ChunkPos]) -> FxHashMap<ChunkPos, Vec<Compound>> {
+/// `skip`. `left_out` gets each record that has no disk form of its own.
+fn disk_map(
+    store: &EntityStore,
+    skip: &[ChunkPos],
+    mut left_out: impl FnMut(&Entity),
+) -> FxHashMap<ChunkPos, Vec<Compound>> {
     let mut map: FxHashMap<ChunkPos, Vec<Compound>> = FxHashMap::default();
     for entity in store.iter() {
         let chunk = chunk_of(entity);
@@ -389,9 +406,38 @@ fn disk_map(store: &EntityStore, skip: &[ChunkPos]) -> FxHashMap<ChunkPos, Vec<C
         // on its own.
         if let Some(compound) = nbt::encode_root(entity, &|id| store.get(id)) {
             map.entry(chunk).or_default().push(compound);
+        } else {
+            left_out(entity);
         }
     }
     map
+}
+
+/// Logs an item entity that a save leaves out because its stack cannot be encoded, once per
+/// entity (`reported` holds the UUIDs). Records without a disk form by design are not logged:
+/// riders saved in their vehicle and types that are never saved.
+fn report_unsavable(entity: &Entity, reported: &mut FxHashSet<u128>) {
+    let EntityKind::Item(item) = &entity.kind else {
+        return;
+    };
+    let stack = item.stack();
+    if stack.is_empty() || reported.contains(&entity.base.uuid) {
+        return;
+    }
+    if let Err(e) = stack.to_nbt() {
+        reported.insert(entity.base.uuid);
+        let pos = entity.base.pos;
+        error!(
+            "The minecraft:item entity {} at ({:.2}, {:.2}, {:.2}) cannot be saved: its stack of \
+             {} {} does not encode ({e}); it is left out and the rest of its chunk is saved",
+            Uuid::from_u128(entity.base.uuid),
+            pos.x,
+            pos.y,
+            pos.z,
+            stack.count(),
+            stack.item().name(),
+        );
+    }
 }
 
 /// The per-level entity state that is not stored with chunks.
@@ -1425,6 +1471,13 @@ impl ServerState {
             }
             // M10b (B22): an ender pearl's ticket (PP).
             EntityEvent::PearlTicket { owner, chunk } => self.pearl_ticket(*owner, *chunk),
+            EntityEvent::ReleasePoi { dimension, claim } => {
+                if let Some(world) =
+                    LevelId::from_name(dimension).and_then(|level| self.level_world_mut(level))
+                {
+                    world.chunks.release_poi(*claim);
+                }
+            }
             // M12 Q3: a pearl's owner in another level crosses into the pearl's level.
             EntityEvent::PearlOwnerTravel {
                 owner,

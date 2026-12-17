@@ -133,6 +133,8 @@ pub enum PlayerChange {
         scale: f64,
         /// The entity behind it (the potion or the cloud).
         source: Option<EntityRef>,
+        /// Its owner (`getOwner`): the cause of an instant harm.
+        owner: Option<EntityRef>,
     },
     /// `Entity.push(motion)` with `hurtMarked`.
     Push(Vec3),

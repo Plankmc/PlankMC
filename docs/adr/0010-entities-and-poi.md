@@ -21,7 +21,8 @@ M7), so that nothing written before then has to be revisited.
 
 - **Never write an entity chunk whose on-disk contents Plank has not read first.** A chunk's
   entity data is in one of four states: not loaded, loading (with entities waiting to be added),
-  loaded, or unwritable (read error, bad NBT, refused `DataVersion`). Only loaded chunks are
+  loaded, or unwritable (read error, bad NBT, refused `DataVersion`, or a terrain chunk that is
+  not used, [ADR 0009](0009-persistence-safety.md)). Only loaded chunks are
   written; unwritable ones never are. This follows vanilla, not Paper's lossy handling of failed
   loads.
 - **Read the entity slot in the same IO job as the terrain slot**, whether the terrain came from
@@ -66,6 +67,22 @@ records it reads:
   types.
 - Ticket counts stay in `0..=max_tickets`: acquiring at zero and releasing at capacity fail.
 - The M7 invalidation above stays as the fallback for records Plank cannot read.
+
+### v1.0 amendment (records that are not loaded)
+
+Vanilla reads a missing POI section from disk at once, so it never answers "I do not know".
+Plank reads in worker threads:
+
+- A chunk's terrain, entities and POI record are read by one request and delivered together, the
+  POI record last. The game never sees the terrain without the stored tickets. A record that
+  cannot be read leaves the terrain usable and is not written.
+- A load sees a POI write that still waits or failed, as it does for entities.
+- "Not loaded" is an answer of its own (`PoiManager::exists` is `None`, `is_loaded` is false). A
+  villager keeps its memory then.
+- A villager that gives back a place (death, conversion, unreachable) whose records are not
+  loaded makes the chunk be read once; the ticket is freed and stored, and the chunk is not kept.
+  A release still waiting when the server stops is lost.
+- Searches look at loaded records only (see [`known-differences.md`](../known-differences.md)).
 
 ### M3
 

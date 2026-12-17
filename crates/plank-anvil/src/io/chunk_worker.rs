@@ -13,15 +13,16 @@
 //! * `refused`, `not_full`, `replace_granted`: chunks whose stored data could not be read or
 //!   accepted (never overwritten this session, G7), chunks stored as protos (overwritten only
 //!   by a `ReplaceProto`, R25) and chunks a `ReplaceProto` was accepted for;
-//! * `pending_upgrade`: chunks whose upgrade is not finished; none of their three slots is ever
-//!   read into the game or written;
+//! * `pending_upgrade`: the `refused` chunks whose upgrade is not finished; their POI record is
+//!   not read into the game either;
 //! * the open regions ([`RegionCache`]) and the flush barriers.
 //!
 //! The worker also owns the chunks' other two slots, in the `entities` and `poi` region
 //! folders of the same regions (ADR 0010):
 //!
 //! * a load reads the entity slot right after the terrain slot and delivers both in one
-//!   completion (D27), from a pending or failed entity save when there is one;
+//!   completion (D27), from a pending or failed entity save when there is one; the entities of
+//!   a `refused` chunk stay on disk and are not loaded;
 //! * entity saves (`entity_writes`, `failed_entities`) coalesce like chunk saves and share the
 //!   write queue's order; an empty save clears the slot once and never creates a region file;
 //!   a slot that could not be read (`refused_entities`) is never written;
@@ -100,6 +101,29 @@ impl PoiWork {
         }
         queued.sections.sort_by_key(|section| section.y);
     }
+
+    /// What a load answers while this work waits: `stored` as the write will leave it. A
+    /// record the write leaves alone stays as it was read.
+    fn applied_to(&self, stored: PoiLoadResult) -> PoiLoadResult {
+        let mut sections = match (stored, &self.save) {
+            (PoiLoadResult::Loaded(sections), _) => sections,
+            (PoiLoadResult::Missing, Some(_)) => Vec::new(),
+            (other, _) => return other,
+        };
+        for section in &mut sections {
+            if self.changed.iter().any(|pos| pos.section().y == section.y) {
+                section.valid = false;
+            }
+        }
+        for saved in self.save.iter().flat_map(|save| &save.sections) {
+            match sections.iter_mut().find(|section| section.y == saved.y) {
+                Some(section) => section.clone_from(saved),
+                None => sections.push(saved.clone()),
+            }
+        }
+        sections.sort_by_key(|section| section.y);
+        PoiLoadResult::Loaded(sections)
+    }
 }
 
 /// A POI write waiting to be executed.
@@ -150,7 +174,6 @@ pub(crate) struct ChunkWorker {
     compressor: RegionCompressor,
     cache: RegionCache,
     reads: VecDeque<ChunkKey>,
-    poi_reads: VecDeque<ChunkKey>,
     writes: HashMap<ChunkKey, Pending>,
     entity_writes: HashMap<ChunkKey, PendingEntities>,
     poi_writes: HashMap<ChunkKey, PendingPoi>,
@@ -161,10 +184,12 @@ pub(crate) struct ChunkWorker {
     /// Chunks whose entity slot could not be read or was refused: never written.
     refused_entities: HashSet<ChunkKey>,
     refused: HashSet<ChunkKey>,
-    /// Chunks whose upgrade is not finished (also in `refused` and `refused_entities`): their
-    /// POI and entity records are not used either.
+    /// Chunks whose upgrade is not finished (also in `refused`): their POI record is not used
+    /// either.
     pending_upgrade: HashSet<ChunkKey>,
     not_full: HashSet<ChunkKey>,
+    /// Chunks whose record was too large to store: logged once each.
+    too_large: HashSet<ChunkKey>,
     replace_granted: HashSet<ChunkKey>,
     /// Regions whose open failure was already logged (the chunk messages still follow).
     unreadable_regions: HashSet<PathBuf>,
@@ -189,7 +214,6 @@ impl ChunkWorker {
             compressor: RegionCompressor::new(),
             cache: RegionCache::new(region_cache),
             reads: VecDeque::new(),
-            poi_reads: VecDeque::new(),
             writes: HashMap::new(),
             entity_writes: HashMap::new(),
             poi_writes: HashMap::new(),
@@ -201,6 +225,7 @@ impl ChunkWorker {
             refused: HashSet::new(),
             pending_upgrade: HashSet::new(),
             not_full: HashSet::new(),
+            too_large: HashSet::new(),
             replace_granted: HashSet::new(),
             unreadable_regions: HashSet::new(),
             barriers: Vec::new(),
@@ -245,25 +270,17 @@ impl ChunkWorker {
                 self.finish_shutdown();
                 return Exit::Shutdown;
             }
-            if (!self.reads.is_empty() || !self.poi_reads.is_empty())
+            if !self.reads.is_empty()
                 && (self.order.is_empty() || self.reads_since_write < READS_PER_WRITE)
             {
-                if self.reads.is_empty() {
-                    self.read_next_poi();
-                } else {
-                    self.read_next();
-                }
+                self.read_next();
                 self.reads_since_write += 1;
             } else if !self.order.is_empty() {
                 self.write_next();
                 self.reads_since_write = 0;
             }
             self.complete_barriers();
-            if self.reads.is_empty()
-                && self.poi_reads.is_empty()
-                && self.order.is_empty()
-                && !self.shutting_down
-            {
+            if self.reads.is_empty() && self.order.is_empty() && !self.shutting_down {
                 match rx.recv() {
                     Ok(job) => {
                         if let Some(exit) = self.absorb(job) {
@@ -289,18 +306,11 @@ impl ChunkWorker {
             ChunkJob::Save(key, save) => self.absorb_save(key, save),
             ChunkJob::SaveEntities(key, save) => self.absorb_entities(key, save),
             ChunkJob::InvalidatePoi(key, changed) => self.absorb_poi(key, changed),
-            ChunkJob::LoadPoi(key) => {
-                if self.shutting_down {
-                    saturating_dec(&self.env.me().reads);
-                } else {
-                    self.poi_reads.push_back(key);
-                }
-            }
             ChunkJob::SavePoi(key, save) => self.absorb_poi_save(key, save),
             ChunkJob::Flush(barrier) => self.barriers.push((self.seq, barrier)),
             ChunkJob::Shutdown => {
                 self.shutting_down = true;
-                for _ in self.reads.drain(..).chain(self.poi_reads.drain(..)) {
+                for _ in self.reads.drain(..) {
                     saturating_dec(&self.env.me().reads);
                 }
             }
@@ -462,20 +472,8 @@ impl ChunkWorker {
                 }
             }
         };
-        saturating_dec(&self.env.me().reads);
-        self.env.sink.complete(IoCompletion::ChunkLoaded {
-            key,
-            result,
-            entities,
-        });
-    }
-
-    /// Reads the next queued POI record and completes its load.
-    fn read_next_poi(&mut self) {
-        let Some(key) = self.poi_reads.pop_front() else {
-            return;
-        };
-        let result = match catch_unwind(AssertUnwindSafe(|| self.read_poi(key))) {
+        // After the terrain: what was found there decides whether the record is read.
+        let poi = match catch_unwind(AssertUnwindSafe(|| self.read_poi(key))) {
             Ok(result) => result,
             Err(payload) => {
                 let job = format!(
@@ -489,15 +487,35 @@ impl ChunkWorker {
             }
         };
         saturating_dec(&self.env.me().reads);
-        self.env
-            .sink
-            .complete(IoCompletion::PoiLoaded { key, result });
+        self.env.sink.complete(IoCompletion::ChunkLoaded {
+            key,
+            result,
+            entities,
+            poi,
+        });
     }
 
     /// Loads a chunk's POI sections from its `poi/` record: every stored section with its
     /// validity flag and its known-type records (unknown types stay on disk for the write
     /// merge). A record Plank cannot read or refuses is reported, never written afterwards.
     fn read_poi(&mut self, key: ChunkKey) -> PoiLoadResult {
+        let stored = self.read_poi_disk(key);
+        // A write that still waits, or failed, is newer than the disk; a chunk that is not used
+        // writes none.
+        let waiting = self
+            .poi_writes
+            .get(&key)
+            .map(|pending| &pending.work)
+            .or_else(|| self.failed_poi.get(&key).map(|(_, work)| work))
+            .filter(|_| !self.refused.contains(&key));
+        match waiting {
+            Some(work) => work.applied_to(stored),
+            None => stored,
+        }
+    }
+
+    /// Reads and decodes a chunk's POI record.
+    fn read_poi_disk(&mut self, key: ChunkKey) -> PoiLoadResult {
         let pos = key.pos;
         if dimension_of(key.level).is_none() {
             return PoiLoadResult::Missing;
@@ -561,13 +579,18 @@ impl ChunkWorker {
     }
 
     /// Loads a chunk's entity slot: from a pending or failed entity save (no disk access),
-    /// else from its entity region. A slot that cannot be read is never written afterwards.
+    /// else from its entity region. A slot that cannot be read is never written afterwards, nor
+    /// is that of a chunk that is not used.
     fn read_entities(&mut self, key: ChunkKey) -> EntityLoadResult {
         // The entities stay with their chunk: in the generated stand-in they could move to a
         // neighbour and be stored twice.
-        if self.pending_upgrade.contains(&key) {
+        if self.refused.contains(&key) {
+            // A save that still waits was made while the chunk was in use: it is written.
+            if !self.entity_writes.contains_key(&key) && !self.failed_entities.contains_key(&key) {
+                self.refused_entities.insert(key);
+            }
             return EntityLoadResult::Corrupt {
-                reason: PENDING_UPGRADE.to_owned(),
+                reason: "its chunk is not used".to_owned(),
             };
         }
         if let Some(save) = self
@@ -683,7 +706,6 @@ impl ChunkWorker {
             }
             ChunkLoadResult::PendingUpgrade(_) => {
                 self.refused.insert(key);
-                self.refused_entities.insert(key);
                 self.pending_upgrade.insert(key);
             }
             ChunkLoadResult::NotFull(_) => {
@@ -1227,7 +1249,20 @@ impl ChunkWorker {
                 Ok(Written::Stored)
             }
             Err(e @ RegionError::TooLarge { .. }) => {
-                Err(unencodable(pos, &e.to_string(), StorageErrorKind::TooLarge))
+                let reason = e.to_string();
+                if self.too_large.insert(key) {
+                    error!(
+                        "Chunk [{}, {}] cannot be saved ({reason}); the previous copy on disk is \
+                         kept. It is tried once more when it unloads or the server stops",
+                        pos.x, pos.z
+                    );
+                } else {
+                    debug!("Chunk [{}, {}] is still too large: {reason}", pos.x, pos.z);
+                }
+                Err(StorageError::new(
+                    StorageErrorKind::TooLarge,
+                    format!("chunk [{}, {}] cannot be saved: {reason}", pos.x, pos.z),
+                ))
             }
             Err(RegionError::ProtectedSlot { .. }) => Err(refused(
                 pos,
@@ -1311,26 +1346,12 @@ impl ChunkWorker {
         for key in self.reads.drain(..) {
             self.env.sink.complete(stopped_load(key));
         }
-        for key in self.poi_reads.drain(..) {
-            self.env.sink.complete(IoCompletion::PoiLoaded {
-                key,
-                result: PoiLoadResult::Corrupt {
-                    reason: "storage worker stopped".to_owned(),
-                },
-            });
-        }
         for (_, barrier) in self.barriers.drain(..) {
             barrier.arrive();
         }
         let sink = Arc::clone(&self.env.sink);
         drain_dead(rx, |job| match job {
             ChunkJob::Load(key) => sink.complete(stopped_load(key)),
-            ChunkJob::LoadPoi(key) => sink.complete(IoCompletion::PoiLoaded {
-                key,
-                result: PoiLoadResult::Corrupt {
-                    reason: "storage worker stopped".to_owned(),
-                },
-            }),
             ChunkJob::Flush(barrier) => barrier.arrive(),
             ChunkJob::Save(..)
             | ChunkJob::SaveEntities(..)
@@ -1493,7 +1514,7 @@ fn encode_record(
         .map_err(|e| EncodeError::Invalid(format!("compression failed: {e}")))
 }
 
-/// Why the POI and entity records of a [`ChunkLoadResult::PendingUpgrade`] chunk are not used.
+/// Why the POI record of a [`ChunkLoadResult::PendingUpgrade`] chunk is not used.
 const PENDING_UPGRADE: &str = "the upgrade of its chunk is not finished";
 
 /// Logs a load that found unusable data (the codec does not log, amendment 11).
@@ -1501,7 +1522,8 @@ fn log_unusable(key: ChunkKey, path: &Path, result: &ChunkLoadResult) {
     match result {
         ChunkLoadResult::Refused { data_version } => error!(
             "Chunk [{}, {}] has DataVersion {} (supported {MIN_DATA_VERSION}-{DATA_VERSION}); \
-             kept on disk untouched and served from the generator until restart",
+             kept on disk untouched and served from the generator until restart; its entities \
+             stay on disk too and are not shown",
             key.pos.x,
             key.pos.z,
             data_version.map_or_else(|| "none".to_owned(), |v| v.to_string())
@@ -1528,7 +1550,7 @@ fn log_unusable(key: ChunkKey, path: &Path, result: &ChunkLoadResult) {
 fn log_corrupt(key: ChunkKey, path: &Path, reason: &str) {
     error!(
         "Failed to read chunk [{}, {}] from {}: {reason}; kept on disk untouched and not saved \
-         this session",
+         this session; its entities stay on disk too and are not shown",
         key.pos.x,
         key.pos.z,
         path.display()

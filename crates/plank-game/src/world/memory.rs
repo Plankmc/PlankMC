@@ -850,8 +850,10 @@ impl PlayerPort for MemoryPlayers {
                 amplifier,
                 scale,
                 source,
+                owner,
             } => {
-                let _ = source;
+                let damage = source
+                    .map(|direct| crate::entity::potion_targets::indirect_magic(direct, owner));
                 let mut ctx = MemoryLivingCtx {
                     world,
                     id: player,
@@ -863,12 +865,13 @@ impl PlayerPort for MemoryPlayers {
                     knockback: HitKnockback::FromSource,
                     events: &mut target.events,
                 };
-                crate::living::effects::behaviour::apply_instant(
+                crate::living::effects::behaviour::apply_instant_from(
                     &mut target.state,
                     &mut ctx,
                     effect,
                     amplifier,
                     scale,
+                    damage.as_ref(),
                 );
             }
             PlayerChange::SetMotion(motion) => target.motion = motion,
@@ -1243,10 +1246,6 @@ impl BlockWorld for MemoryWorld {
             .map_or(crate::village::poi::MAX_VILLAGE_DISTANCE + 1, |poi| {
                 poi.sections_to_village(pos)
             })
-    }
-
-    fn poi_release(&mut self, pos: BlockPos, entity: i32) -> Option<bool> {
-        self.poi.as_mut()?.release(pos, entity)
     }
 
     fn for_each_state(&self, min: BlockPos, max: BlockPos, visit: &mut dyn FnMut(BlockPos, u16)) {

@@ -800,6 +800,7 @@ impl ServerState {
             S::UseItemOn(packet) => self.handle_use_item_on(connection, &packet),
             S::UseItem(packet) => self.handle_use_item(connection, &packet),
             S::SignUpdate(packet) => self.handle_sign_update(connection, &packet),
+            S::EditBook(packet) => self.handle_edit_book(connection, &packet),
             // M9 D30: the `minecraft:debug_subscription` ids a client asks for (kept per
             // connection; only operators receive the events).
             S::DebugSubscriptionRequest(request) => self.request_debug_subscriptions(
@@ -878,11 +879,12 @@ impl ServerState {
                 key,
                 result,
                 entities,
+                poi,
             } => {
                 if let Some(world) = self.level_world_mut(key.level) {
                     world
                         .chunks
-                        .on_loaded_with_entities(key.pos, result, entities, now_tick);
+                        .on_loaded_with_records(key.pos, result, entities, poi, now_tick);
                 }
             }
             IoCompletion::ChunkGenerated { key, chunk } => {
@@ -898,11 +900,6 @@ impl ServerState {
             IoCompletion::ChunkSaveFailed { key, error } => {
                 if let Some(world) = self.level_world_mut(key.level) {
                     world.chunks.on_save_failed(key.pos, &error);
-                }
-            }
-            IoCompletion::PoiLoaded { key, result } => {
-                if let Some(world) = self.level_world_mut(key.level) {
-                    world.chunks.on_poi_loaded(key.pos, result);
                 }
             }
             IoCompletion::PlayerLoaded {
@@ -1237,7 +1234,7 @@ impl ServerState {
         let connection = request.connection;
         let enforces_secure_chat = self.enforces_secure_chat();
 
-        let mut player = Player::new(request, entity_id, spawn, now);
+        let mut player = Player::new(request, entity_id, spawn, now, self.tick_count);
         // M6 W1-A: the op level and the command tree for that level (D5).
         let op_level = self.op_level(id);
         let tree = self.commands.tree_packet(op_level);

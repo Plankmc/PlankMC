@@ -172,6 +172,26 @@ mod tests {
         value["translate"].as_str().unwrap()
     }
 
+    /// A harming potion thrown by a player kills with `death.attack.indirectMagic`, naming
+    /// the owner.
+    #[test]
+    fn an_instant_harm_names_its_owner() {
+        let mut entry = CombatEntry::new(
+            DamageSource {
+                kind: "minecraft:indirect_magic".to_owned(),
+                direct: Some(EntityRef::Stored(9)),
+                causing: Some(EntityRef::Player(2)),
+                position: None,
+            },
+            6.0,
+            0.0,
+        );
+        entry.causing = Some(named("Bravo", None));
+        let message = message(vec![entry]);
+        assert_eq!(key(&message), "death.attack.indirectMagic");
+        assert!(message.to_string().contains("Bravo"), "{message}");
+    }
+
     /// D31 (S11, S21): the fall variants (accident by location, a ladder above 5 blocks,
     /// assisted), `.player` from the kill credit, `.item` for a named weapon, and the generic
     /// fallbacks.
