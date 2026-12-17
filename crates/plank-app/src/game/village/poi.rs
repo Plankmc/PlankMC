@@ -284,6 +284,14 @@ impl PoiLevel {
         self.releases.push(claim);
     }
 
+    /// The chunks with places that still wait for their records.
+    pub(crate) fn waiting_releases(&self) -> Vec<ChunkPos> {
+        self.releases
+            .iter()
+            .map(|claim| claim.pos.chunk())
+            .collect()
+    }
+
     /// The records of `chunk` are loaded: gives back the places that waited for them.
     fn run_releases(&mut self, chunk: ChunkPos) {
         let manager = &mut self.manager;

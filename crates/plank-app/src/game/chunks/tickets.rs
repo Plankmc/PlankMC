@@ -595,6 +595,8 @@ impl ChunkManager {
     /// per-player cap and the global `max_in_flight_chunk_loads` (R73), then the loads the
     /// `ender_pearl` tickets wait for (B22). Returns how many loads were issued.
     pub(super) fn issue_loads(&mut self, storage: &dyn WorldStorage) -> u32 {
+        // Before any load goes out, between two ticks too: the load must see these records.
+        self.poi.write_released(storage);
         let issued = self.issue_player_loads(storage);
         issued + self.issue_pearl_loads(storage)
     }

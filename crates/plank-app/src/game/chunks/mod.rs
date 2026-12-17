@@ -380,8 +380,11 @@ impl ChunkManager {
     pub fn tick(&mut self, now: u64, ctx: &ChunkCtx<'_>) -> ChunkTickStats {
         let mut stats = ChunkTickStats::default();
         self.purge_pearl_tickets(now);
-        self.poi.write_released(ctx.storage);
         self.run_unloads(now, ctx, &mut stats);
+        // A holder can go without having been read while a place waits for its records.
+        for pos in self.poi.waiting_releases() {
+            self.read_once(pos);
+        }
         stats.loads_issued = self.issue_loads(ctx.storage);
         self.run_generation(now, ctx, &mut stats);
         stats.lit = self.run_lighting();

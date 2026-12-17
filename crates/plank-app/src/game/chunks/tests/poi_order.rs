@@ -302,3 +302,37 @@ fn a_place_in_a_chunk_that_is_loading_is_given_back_when_it_is_there() {
     assert_eq!(h.chunks.poi.free_tickets(PLACE), Some(1));
     assert_eq!(h.loads().iter().filter(|pos| **pos == CHUNK).count(), 1);
 }
+
+/// Between the answer of the one read and the next tick somebody asks for the chunk (a
+/// teleport, a portal): the load sees the place free.
+#[test]
+fn a_load_between_two_ticks_sees_the_place_given_back() {
+    let mut h = harness(0);
+    h.chunks.release_poi(claim_of("farmer"));
+    tick(&mut h);
+    h.complete_all();
+    assert_eq!(h.chunks.loaded_count(), 0, "read and dropped");
+
+    h.chunks.add_player(1, CHUNK, h.now);
+    h.chunks.issue_loads_now(&h.storage);
+    h.complete_all();
+    assert!(h.chunks.is_ready(CHUNK));
+    assert_eq!(h.chunks.poi.free_tickets(PLACE), Some(1));
+}
+
+/// The chunk was only queued when the place was given back, and its player left before the
+/// load went out: the chunk is read for the place all the same.
+#[test]
+fn a_place_in_a_chunk_nobody_waits_for_any_more_is_given_back() {
+    let mut h = harness(0);
+    h.chunks.add_player(1, CHUNK, h.now);
+    h.chunks.release_poi(claim_of("farmer"));
+    h.chunks.remove_player(1, h.now);
+    for _ in 0..4 {
+        tick(&mut h);
+        h.complete_all();
+    }
+    assert_eq!(h.loads(), [CHUNK], "one read");
+    assert_eq!(h.chunks.loaded_count(), 0);
+    assert_eq!(stored_tickets(&h), Some(1));
+}
