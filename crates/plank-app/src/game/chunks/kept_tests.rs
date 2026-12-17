@@ -150,7 +150,8 @@ fn run_with(
     generator: &dyn ChunkGenerator,
     entities: Option<&EntityStore>,
     mut done: impl FnMut(&ChunkManager, u64) -> bool,
-) {
+) -> ChunkTickStats {
+    let mut stats = ChunkTickStats::default();
     let deadline = Instant::now() + TIMEOUT;
     while !done(chunks, *now) {
         assert!(
@@ -158,7 +159,7 @@ fn run_with(
             "the chunk manager did not settle"
         );
         *now += 1;
-        chunks.tick(
+        let tick = chunks.tick(
             *now,
             &ChunkCtx {
                 storage,
@@ -167,6 +168,7 @@ fn run_with(
                 entities,
             },
         );
+        stats.generated += tick.generated;
         std::thread::sleep(Duration::from_millis(1));
         for completion in sink.drain() {
             match completion {
@@ -176,6 +178,16 @@ fn run_with(
                     entities,
                     poi,
                 } => chunks.on_loaded_with_records(key.pos, result, entities, poi, *now),
+                IoCompletion::ChunkGenerated {
+                    key,
+                    request,
+                    chunk,
+                } => chunks.on_generated(key.pos, request, chunk, *now),
+                IoCompletion::RetrogenUpscaled {
+                    key,
+                    request,
+                    values,
+                } => chunks.on_retrogen_upscaled(key.pos, request, values, *now),
                 IoCompletion::ChunkSaveFailed {
                     key,
                     request,
@@ -201,6 +213,7 @@ fn run_with(
             }
         }
     }
+    stats
 }
 
 /// Opens the world at `dir` with one storage thread, creating it the first time.
@@ -1245,4 +1258,147 @@ fn a_kept_26_4_retrogen_reloads_ready_without_running_its_step() {
         entities: None,
     });
     storage.shutdown();
+}
+
+/// A stored 26.4 chunk with its light and a POI record: the biomes step keeps the stored
+/// light (it is not computed anew) and the valid POI section is neither scanned nor
+/// replaced by the empty terrain around it.
+#[test]
+fn a_26_4_retrogen_keeps_its_stored_light_and_poi_record() {
+    plank_data::game_data::install(plank_data::GameVersion::V26_4);
+    let pos = ChunkPos::new(0, 0);
+    let temp = tempfile::tempdir().unwrap();
+    let dir = temp.path().join("world");
+    let opened = open(&dir);
+    let region = WorldPaths::new(&dir).region_dir(LevelId::OVERWORLD);
+    let poi = region.parent().unwrap().join("poi");
+    std::fs::create_dir_all(&region).unwrap();
+    std::fs::create_dir_all(&poi).unwrap();
+    let mut root = retrogen_ready_chunk(pos);
+    root.insert("isLightOn", false);
+    root.insert("starlight.light_version", 10i32);
+    let mut section = section_y(&root, -4).clone();
+    section.insert("BlockLight", Tag::ByteArray(vec![0x77i8; 2048]));
+    section.insert("starlight.blocklight_state", 2i32);
+    replace_section(&mut root, -4, section);
+    inspect::write_raw_chunk_nbt(&region, pos, RegionCompression::Zlib, &root).unwrap();
+    inspect::write_raw_chunk_nbt(&poi, pos, RegionCompression::Zlib, &upgraded_poi_26_4(pos))
+        .unwrap();
+    let before_poi = format!("{:?}", inspect::read_raw_record(&poi, pos).unwrap());
+
+    let sink = CollectingSink::new();
+    let storage = opened.start(Arc::clone(&sink) as Arc<dyn IoCompletionSink>);
+    let mut chunks = manager();
+    let mut now = 0;
+    chunks.add_player(1, pos, now);
+    run_until_with_generator(
+        &mut chunks,
+        &storage,
+        &sink,
+        &mut now,
+        &UpscaleGenerator,
+        |chunks, _| chunks.is_ready(pos),
+    );
+    let chunk = chunks.get(pos).unwrap();
+    assert_eq!(
+        chunk.light().origin(),
+        plank_world::LightOrigin::Trusted,
+        "the stored light is trusted"
+    );
+    let kept = chunk
+        .light()
+        .block()
+        .iter()
+        .any(|nibble| nibble.layer().is_some_and(|layer| layer.get(8, 4, 8) == 7));
+    assert!(kept, "the stored light level is kept, not computed anew");
+    let home = BlockPos::new(pos.x * 16 + 2, -64, pos.z * 16);
+    assert!(
+        chunks.poi.get_type(home).is_some(),
+        "the valid POI record is trusted, not scanned anew from the empty terrain"
+    );
+    chunks.save_all(&ChunkCtx {
+        storage: &storage,
+        generator: &UpscaleGenerator,
+        game_time: i64::try_from(now).unwrap(),
+        entities: None,
+    });
+    storage.shutdown();
+    assert_eq!(
+        format!("{:?}", inspect::read_raw_record(&poi, pos).unwrap()),
+        before_poi,
+        "the POI record is not replaced"
+    );
+    let saved = inspect::read_chunk_nbt(&region, pos).unwrap().unwrap();
+    assert!(saved.contains_key("isLightOn"));
+    let saved_section = section_y(&saved, -4);
+    assert!(
+        saved_section.byte_array("BlockLight").is_some(),
+        "the kept light is written back"
+    );
+}
+
+/// Replaces the section with `Y == y` in a stored chunk root, creating it if absent.
+fn replace_section(root: &mut Compound, y: i8, section: Compound) {
+    let Some(Tag::List(sections)) = root.get_mut("sections") else {
+        panic!("no sections");
+    };
+    for item in sections.iter_mut() {
+        if let Tag::Compound(existing) = item
+            && existing.byte("Y") == Some(y)
+        {
+            *item = Tag::Compound(section);
+            return;
+        }
+    }
+    sections.push(Tag::Compound(section.with("Y", y)));
+}
+
+/// The retrogen biomes step counts as a generated chunk on the tick-thread path; with the
+/// generation pool the worker does it and the tick stats count nothing.
+#[test]
+fn a_retrogen_generation_counts_only_on_the_tick_thread_path() {
+    let count = |with_pool: bool| {
+        plank_data::game_data::install(plank_data::GameVersion::V26_4);
+        let pos = ChunkPos::new(0, 0);
+        let temp = tempfile::tempdir().unwrap();
+        let dir = temp.path().join("world");
+        let opened = open(&dir);
+        let region = WorldPaths::new(&dir).region_dir(LevelId::OVERWORLD);
+        std::fs::create_dir_all(&region).unwrap();
+        for x in -2..=2 {
+            for z in -2..=2 {
+                let at = ChunkPos::new(x, z);
+                let root = if at == pos {
+                    retrogen_ready_chunk(at)
+                } else {
+                    full_chunk_4096_biomes(at)
+                };
+                inspect::write_raw_chunk_nbt(&region, at, RegionCompression::Zlib, &root).unwrap();
+            }
+        }
+        let sink = CollectingSink::new();
+        let sink_dyn = Arc::clone(&sink) as Arc<dyn IoCompletionSink>;
+        let storage = opened.start(sink_dyn.clone());
+        let mut chunks = manager_with_view_distance(0);
+        let mut now = 0;
+        chunks.add_player(1, pos, now);
+        let dynamic: Arc<dyn ChunkGenerator> = Arc::new(UpscaleGenerator);
+        if with_pool {
+            let pool = super::GenerationPool::new(&sink_dyn, 2);
+            chunks.offload_generation(pool.queue(&dynamic));
+        }
+        let stats = run_with(
+            &mut chunks,
+            &storage,
+            &sink,
+            &mut now,
+            dynamic.as_ref(),
+            None,
+            |chunks, _| chunks.is_ready(pos),
+        );
+        storage.shutdown();
+        stats.generated
+    };
+    assert_eq!(count(false), 1, "the tick-thread biomes step is counted");
+    assert_eq!(count(true), 0, "the worker path counts no generation");
 }
