@@ -10,6 +10,7 @@ use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
+use crate::local_services::with_local_services;
 use plank_config::PlankConfig;
 use plank_items::ItemStack;
 use plank_nbt::{Compound, Tag};
@@ -1044,15 +1045,17 @@ const UPGRADE_ALLOWED: AllowedDifferences = AllowedDifferences {
 
 /// The props of the 26.4 oracle, with both extra dimensions enabled (the official vanilla
 /// 26.4 server, from the versioned runtime helper).
-fn reference_26_4_props() -> PaperProps {
+fn reference_26_4_props() -> (PaperProps, plank_testkit::auth_server::FakeServices) {
     let (dir, jar) = plank_testkit::vanilla::runtime(plank_data::GameVersion::V26_4);
-    PaperProps::flat(4)
+    let props = PaperProps::flat(4)
         .with_dimensions()
         .with("region-file-compression", "deflate")
         // No mobs: the two oracle runs would otherwise spawn different slimes.
         .with("difficulty", "peaceful")
         .with("spawn-monsters", "false")
-        .with_vanilla(&dir, &jar)
+        .with_vanilla(&dir, &jar);
+    // No internet waits in the server's log.
+    with_local_services(props)
 }
 
 /// Starts Plank in 26.4 mode on `world`, with the nether and the end.
@@ -2002,7 +2005,7 @@ fn compare_worlds(name: &str, before: &Path, after: &Path, allowed: &AllowedDiff
 #[test]
 fn plank_26_4_opens_a_reference_26_4_world() {
     let world = TempWorld::empty().unwrap();
-    let props = reference_26_4_props();
+    let (props, _services) = reference_26_4_props();
     let server = ThrowawayPaper::start(world.path(), &props).expect("start the 26.4 oracle");
     server
         .rcon("setblock 0 -60 1 chest{Items:[{Slot:0b,id:\"minecraft:diamond_sword\",count:1}]}")
@@ -2048,7 +2051,7 @@ fn reference_26_4_opens_a_plank_26_4_world() {
     let world = plank.shutdown();
     let plank_saved = world.path().to_path_buf();
 
-    let props = reference_26_4_props();
+    let (props, _services) = reference_26_4_props();
     let server = ThrowawayPaper::start(world.path(), &props).expect("start the 26.4 oracle");
     assert_clean_oracle_log(&server, false);
     server.save_all().unwrap();
@@ -2073,9 +2076,11 @@ fn reference_26_4_opens_a_plank_26_4_world() {
 fn a_plank_upgrade_keeps_the_26_3_world_and_is_accepted_by_the_26_4_oracle() {
     // A real 26.3 world, made by the 26.3 server: spawn chunks, both extra dimensions.
     let empty = TempWorld::empty().unwrap();
-    let paper_26_3 = PaperProps::flat(4)
-        .with_dimensions()
-        .with("region-file-compression", "deflate");
+    let (paper_26_3, _services) = with_local_services(
+        PaperProps::flat(4)
+            .with_dimensions()
+            .with("region-file-compression", "deflate"),
+    );
     let server = ThrowawayPaper::start(empty.path(), &paper_26_3).expect("start the 26.3 server");
     server
         .rcon("setblock 0 -60 1 chest{Items:[{Slot:0b,id:\"minecraft:diamond_sword\",count:1}]}")
@@ -2124,7 +2129,7 @@ fn a_plank_upgrade_keeps_the_26_3_world_and_is_accepted_by_the_26_4_oracle() {
     );
 
     // The 26.4 oracle accepts the upgraded copy.
-    let props = reference_26_4_props();
+    let (props, _services) = reference_26_4_props();
     let server = ThrowawayPaper::start(copy.path(), &props).expect("start the 26.4 oracle");
     assert_clean_oracle_log(&server, false);
     server.save_all().unwrap();
@@ -2324,7 +2329,7 @@ fn rich_26_3_world(dest: &Path) {
 /// the saved result is copied to `dest`.
 fn oracle_opens_and_saves(world: &Path, dest: &Path, expect_datafix: bool) {
     let copy = TempWorld::copy_from(world).unwrap();
-    let props = reference_26_4_props();
+    let (props, _services) = reference_26_4_props();
     let server = ThrowawayPaper::start(copy.path(), &props).expect("start the 26.4 oracle");
     let trace = runtime()
         .block_on(TestClient::join_26_4(server.addr(), "Oracle", 1))
@@ -2485,9 +2490,11 @@ fn an_older_chunk_is_never_overwritten() {
     use plank_anvil::region::{MAX_DECOMPRESSED_BYTES, OpenMode, RegionFile};
 
     let empty = TempWorld::empty().unwrap();
-    let props = PaperProps::flat(4)
-        .with("region-file-compression", "deflate")
-        .with("spawn-monsters", "false");
+    let (props, _services) = with_local_services(
+        PaperProps::flat(4)
+            .with("region-file-compression", "deflate")
+            .with("spawn-monsters", "false"),
+    );
     let server = ThrowawayPaper::start(empty.path(), &props).expect("start the 26.3 server");
     std::thread::sleep(Duration::from_secs(3));
     server.save_all().unwrap();
