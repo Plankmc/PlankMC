@@ -280,7 +280,8 @@ impl ServerState {
                 previously_killed: fight.state.previously_killed,
             });
             data.fight_origin = BlockPos::new(0, 0, 0);
-            data.set_phase(DragonPhase::HoldingPattern);
+            data.phases
+                .set_phase(&mut world, DragonPhase::HoldingPattern);
             mob.mob.body.head_yaw = yaw;
         }
         entity.base.yaw = yaw;

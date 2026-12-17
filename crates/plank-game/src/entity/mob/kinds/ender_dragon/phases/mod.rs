@@ -350,25 +350,26 @@ pub struct PhaseStates {
 }
 
 impl PhaseStates {
-    /// `EnderDragonPhaseManager.setPhase` without a level: begins the new phase (nothing when
-    /// it is the same phase). [`PhaseStates::tick`] uses [`PhaseStates::switch_phase`], which
-    /// also runs the old phase's world-touching end hook.
-    pub fn set_phase(&mut self, phase: DragonPhase) {
-        if self.current == phase {
-            return;
-        }
-        self.current = phase;
-        self.begin_current();
-    }
-
-    /// `EnderDragonPhaseManager.setPhase` with the level: ends the old phase first (the
-    /// flaming phase discards its breath cloud, `DragonSittingFlamingPhase.end`), then begins
-    /// the new one.
-    pub fn switch_phase(&mut self, world: &mut dyn BlockWorld, phase: DragonPhase) {
+    /// `EnderDragonPhaseManager.setPhase`: the one way to change a phase. Ends the old phase
+    /// first (the flaming phase discards its breath cloud, `DragonSittingFlamingPhase.end`),
+    /// then begins the new one (nothing when it is the same phase).
+    pub fn set_phase(&mut self, world: &mut dyn BlockWorld, phase: DragonPhase) {
         if self.current == phase {
             return;
         }
         self.end_current(world);
+        self.current = phase;
+        self.begin_current();
+    }
+
+    /// The phase of a record just decoded from disk (`readAdditionalSaveData`'s
+    /// `DragonPhase`): a fresh phase manager is in the hover phase, whose `end` touches
+    /// nothing, so this is `set_phase` without a level. A live phase changes only through
+    /// [`PhaseStates::set_phase`].
+    pub(crate) fn begin_loaded(&mut self, phase: DragonPhase) {
+        if self.current == phase {
+            return;
+        }
         self.current = phase;
         self.begin_current();
     }
@@ -416,10 +417,10 @@ impl PhaseStates {
             self.flaming.flame_count = 0;
         }
         if let Some(phase) = outcome.set {
-            self.switch_phase(cx.world, phase);
+            self.set_phase(cx.world, phase);
         }
         if let Some(phase) = outcome.then {
-            self.switch_phase(cx.world, phase);
+            self.set_phase(cx.world, phase);
         }
         // The targets are set after the phase switches (vanilla's `setPhase` then
         // `getPhase(...).setTarget(...)`; the new phase's `begin` clears them).

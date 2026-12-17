@@ -202,30 +202,36 @@ pub fn on_hurt(cx: &mut MobCtx<'_>, source: &DamageSource, outcome: &HurtOutcome
     };
     let from_player = matches!(source.causing, Some(EntityRef::Player(_)));
     let always = source.is_tagged("minecraft:always_hurts_ender_dragons");
-    let flame = {
-        let Some(data) = record::of_mut(cx.world, cx.id) else {
-            return;
-        };
-        let Some(before) = data.health_before_hurt.take() else {
-            return;
-        };
-        if !data.phases.is_sitting() || !(from_player || always) {
-            return;
+    // The health this hurt started from is taken whether or not it counts, so a hit that
+    // does not add to the sitting damage leaves nothing behind for the next one.
+    let before = match record::of_mut(cx.world, cx.id) {
+        Some(data) => {
+            let before = data.health_before_hurt.take();
+            if !data.phases.is_sitting() || !(from_player || always) {
+                return;
+            }
+            before
         }
-        data.sitting_damage_received += before - health;
-        if data.sitting_damage_received > 0.25 * max {
-            data.sitting_damage_received = 0.0;
-            // The switch ends the flaming phase; its breath cloud is removed after the
-            // record's borrow (the world is borrowed by `data` here).
-            let flame = data.phases.flaming.flame.take();
-            data.set_phase(phases::DragonPhase::Takeoff);
-            flame
-        } else {
-            None
-        }
+        None => return,
     };
-    if let Some(flame) = flame {
-        crate::entity::remove_entity(cx.world, flame, crate::entity::RemovalReason::Discarded);
+    let Some(before) = before else {
+        return;
+    };
+    let takeoff = match record::of_mut(cx.world, cx.id) {
+        Some(data) => {
+            data.sitting_damage_received += before - health;
+            if data.sitting_damage_received > 0.25 * max {
+                data.sitting_damage_received = 0.0;
+                true
+            } else {
+                false
+            }
+        }
+        None => return,
+    };
+    if takeoff {
+        // The switch ends the flaming phase; its breath cloud goes with it.
+        record::set_phase(cx.world, cx.id, phases::DragonPhase::Takeoff);
     }
 }
 
@@ -303,8 +309,8 @@ fn crystal_phase_reaction(world: &mut dyn BlockWorld, id: i32, player: Option<i3
     if !holding {
         return;
     }
+    record::set_phase(world, id, phases::DragonPhase::StrafePlayer);
     if let Some(data) = record::of_mut(world, id) {
-        data.set_phase(phases::DragonPhase::StrafePlayer);
         data.phases.strafe_target = Some(EntityRef::Player(player));
     }
 }
@@ -316,9 +322,7 @@ pub fn handle_killing_blow(cx: &mut MobCtx<'_>) -> bool {
     if sitting {
         return false;
     }
-    if let Some(data) = record::of_mut(cx.world, cx.id) {
-        data.set_phase(phases::DragonPhase::Dying);
-    }
+    record::set_phase(cx.world, cx.id, phases::DragonPhase::Dying);
     let type_id = cx.base().type_id;
     if let Some(entity) = cx.world.context().entities.get_mut(cx.id) {
         let crate::entity::EntityKind::Mob(mob) = &mut entity.kind else {
