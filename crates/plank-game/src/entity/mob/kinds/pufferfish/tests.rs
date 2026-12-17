@@ -148,13 +148,21 @@ fn stings_touching_mobs() {
     let mut world = MemoryWorld::new();
     world.put(BlockPos::new(0, -1, 0), 0);
     let fish = world.add_mob("minecraft:pufferfish", Vec3::new(0.5, 0.0, 0.5));
-    let zombie = world.add_mob("minecraft:zombie", Vec3::new(1.0, 0.0, 0.5));
-    let health = |world: &MemoryWorld| match &world.context_ref().entities.get(zombie).unwrap().kind
+    let victim = world.add_mob("minecraft:cow", Vec3::new(1.0, 0.0, 0.5));
+    // The undead refuse poison (`ignores_poison_and_regen`): the zombie is hurt, not poisoned.
+    let zombie = world.add_mob("minecraft:zombie", Vec3::new(0.0, 0.0, 0.5));
+    let health = |world: &MemoryWorld| match &world.context_ref().entities.get(victim).unwrap().kind
     {
         EntityKind::Mob(mob) => mob.living.health,
         _ => unreachable!(),
     };
     let before = health(&world);
+    let zombie_health =
+        |world: &MemoryWorld| match &world.context_ref().entities.get(zombie).unwrap().kind {
+            EntityKind::Mob(mob) => mob.living.health,
+            _ => unreachable!(),
+        };
+    let zombie_before = zombie_health(&world);
     let mut cx = MobCtx {
         world: &mut world,
         players: &mut NoPlayers,
@@ -170,9 +178,14 @@ fn stings_touching_mobs() {
     set_puff_state(&mut cx, 2);
     ai_step(&mut cx);
     assert!(health(&world) < before);
+    assert!(zombie_health(&world) < zombie_before, "the zombie is hurt");
     let poison = plank_data::effects::mob_effect_id("minecraft:poison").unwrap();
-    match &world.context_ref().entities.get(zombie).unwrap().kind {
+    match &world.context_ref().entities.get(victim).unwrap().kind {
         EntityKind::Mob(mob) => assert!(mob.living.effects.has(u32::from(poison))),
+        _ => unreachable!(),
+    }
+    match &world.context_ref().entities.get(zombie).unwrap().kind {
+        EntityKind::Mob(mob) => assert!(!mob.living.effects.has(u32::from(poison))),
         _ => unreachable!(),
     }
     let sting = sound_id("minecraft:entity.puffer_fish.sting").unwrap();

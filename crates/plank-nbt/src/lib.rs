@@ -14,7 +14,8 @@
 //!   loads saved files.
 //! * [`Compound`] has typed getters with vanilla's semantics: lenient numeric getters that
 //!   convert any numeric tag like Java's `NumericTag`, and strict getters for everything else.
-//! * Strings use Java's *modified UTF-8* (see [`mutf8`]).
+//! * Strings use Java's *modified UTF-8* (see [`mutf8`]). One over 65535 bytes is an error in
+//!   the network form; the file form writes it empty and logs it, as vanilla does.
 //! * [`snbt`] parses the text form (SNBT) that commands accept, with the 26.3 grammar.
 //!
 //! Decoding is defensive: nesting depth is capped at [`MAX_DEPTH`] (like vanilla) without
@@ -69,7 +70,7 @@ pub enum NbtError {
     /// A string is not valid modified UTF-8.
     #[error("invalid modified UTF-8 string in NBT")]
     InvalidString,
-    /// A string longer than 65535 bytes once encoded.
+    /// A string longer than 65535 bytes once encoded, in the network form.
     #[error("NBT string too long ({0} bytes encoded)")]
     StringTooLong(usize),
     /// The root of a file must be a compound.

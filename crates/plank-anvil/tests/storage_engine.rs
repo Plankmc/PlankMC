@@ -27,6 +27,7 @@ use plank_anvil::{
     inspect, nbt_file, open_world,
 };
 use plank_data::dimension::{DimensionType, dimension_type};
+use plank_data::registry::static_registry;
 use plank_nbt::{Compound, Tag};
 use plank_ports::{
     ChunkKey, ChunkLoadResult, ChunkSave, EntitySave, FlatSettings, IoCompletion, IoCompletionSink,
@@ -802,11 +803,14 @@ fn unencodable_saves_are_reported_and_not_retried() {
     let engine = Engine::new(1);
     let a = key(0, 0);
     let mut unencodable = chunk(a, 1);
-    // NBT strings hold at most 65535 bytes.
-    let nbt = Compound::new().with("CustomName", "x".repeat(70_000));
+    // A block entity type the registry does not know has no name to store.
+    let unknown = BlockEntity {
+        kind: u32::MAX,
+        nbt: Compound::new(),
+    };
     unencodable
         .block_entities_mut()
-        .insert(LocalPos { y: 0, z: 0, x: 0 }, BlockEntity { kind: 0, nbt });
+        .insert(LocalPos { y: 0, z: 0, x: 0 }, unknown);
     engine.storage.save_chunk(
         a,
         ChunkSave {
@@ -820,6 +824,117 @@ fn unencodable_saves_are_reported_and_not_retried() {
     let report = engine.storage.shutdown();
     assert_eq!(report.failures, 0, "not retried");
     assert_eq!(report.chunks_written, 0);
+}
+
+/// The lines this process logs, on every thread.
+fn process_log() -> Arc<Mutex<Vec<u8>>> {
+    #[derive(Clone)]
+    struct Lines(Arc<Mutex<Vec<u8>>>);
+    impl std::io::Write for Lines {
+        fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+            self.0.lock().unwrap().extend_from_slice(bytes);
+            Ok(bytes.len())
+        }
+
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+    let lines = Lines(Arc::default());
+    let writer = lines.clone();
+    let subscriber = tracing_subscriber::fmt()
+        .with_ansi(false)
+        .with_writer(move || writer.clone())
+        .finish();
+    tracing::subscriber::set_global_default(subscriber).unwrap();
+    lines.0
+}
+
+/// A chunk that stays too large is reported at its first failure only.
+#[test]
+fn a_chunk_that_stays_too_large_is_logged_once() {
+    let log = process_log();
+    let engine = Engine::new(1);
+    let a = key(77, 78);
+    engine
+        .hook
+        .always(FaultPoint::ChunkSave(a), FaultAction::TooLarge);
+    for marker in 1..=3 {
+        engine
+            .storage
+            .save_chunk(a, save(a, marker, SaveIntent::Update));
+        assert_eq!(engine.sink.save_failed(a).kind, StorageErrorKind::TooLarge);
+    }
+    let text = String::from_utf8(log.lock().unwrap().clone()).unwrap();
+    let lines = text
+        .lines()
+        .filter(|line| line.contains("Chunk [77, 78] cannot be saved"))
+        .count();
+    assert_eq!(lines, 1, "{text}");
+}
+
+/// One byte more than a stored string can hold, in 3-byte characters.
+fn too_long_text() -> String {
+    format!("{}x", "\u{20AC}".repeat(21_845))
+}
+
+/// A command longer than a stored string can hold is written empty; the chunk around it, with a
+/// newer block and another block entity, is saved.
+#[test]
+fn a_chunk_with_a_too_long_command_is_saved_without_the_command() {
+    let engine = Engine::new(1);
+    let a = key(5, 5);
+    engine.storage.save_chunk(a, save(a, 1, SaveIntent::Update));
+    engine.flush(1);
+
+    let mut edited = chunk(a, 2);
+    let y = edited.min_y();
+    for (x, id, block, nbt) in [
+        (
+            1u8,
+            "minecraft:command_block",
+            "minecraft:command_block",
+            Compound::new()
+                .with("Command", too_long_text())
+                .with("SuccessCount", 3i32),
+        ),
+        (
+            2,
+            "minecraft:chest",
+            "minecraft:chest",
+            Compound::new().with("CustomName", "loot"),
+        ),
+    ] {
+        let state = plank_data::blocks::default_state(block).unwrap();
+        edited.set_block(usize::from(x), y, 0, state);
+        let kind = static_registry("minecraft:block_entity_type")
+            .and_then(|types| types.id_of(id))
+            .unwrap();
+        edited
+            .block_entities_mut()
+            .insert(LocalPos { y, z: 0, x }, BlockEntity { kind, nbt });
+    }
+    engine.storage.save_chunk(
+        a,
+        ChunkSave {
+            chunk: Box::new(edited),
+            game_time: 8,
+            intent: SaveIntent::Update,
+        },
+    );
+    engine.flush(2);
+    engine.assert_no_failures();
+
+    let result = engine.load(a);
+    assert_eq!(marker(&result), 2, "the newer block is stored");
+    let ChunkLoadResult::Loaded(stored) = result else {
+        panic!("the chunk loads");
+    };
+    let entity = |x: u8| &stored.block_entities().live()[&LocalPos { y, z: 0, x }].nbt;
+    assert_eq!(entity(1).string("Command"), Some(""));
+    assert_eq!(entity(1).int("SuccessCount"), Some(3));
+    assert_eq!(entity(2).string("CustomName"), Some("loot"));
+    assert_eq!(engine.storage.shutdown().failures, 0);
 }
 
 #[test]
@@ -1457,6 +1572,50 @@ fn the_poi_record_of_a_corrupt_chunk_is_never_written() {
     engine.flush(1);
     engine.storage.shutdown();
     assert!(snapshot(&poi) == before, "the POI file is unchanged");
+}
+
+/// The entities of a chunk were saved while it was in use. If it cannot be read when it loads
+/// again, the save that still waits is written all the same.
+#[test]
+fn an_entity_save_made_before_its_chunk_became_unreadable_is_written() {
+    let a = key(2, 2);
+    let engine = Engine::new(1);
+    engine.storage.save_chunk(a, save(a, 1, SaveIntent::Update));
+    engine.flush(1);
+
+    engine
+        .hook
+        .once(FaultPoint::ChunkLoad(a), FaultAction::IoError);
+    engine.park();
+    let Some(Tag::List(stands)) = upgraded_entities(a).remove("Entities") else {
+        panic!("the record has entities");
+    };
+    let entities = stands
+        .into_iter()
+        .filter_map(|stand| match stand {
+            Tag::Compound(stand) => Some(stand),
+            _ => None,
+        })
+        .collect();
+    engine.storage.load_chunk(a);
+    engine.storage.save_entities(
+        a,
+        EntitySave {
+            entities,
+            raw: None,
+        },
+    );
+    engine.unpark();
+    assert!(matches!(
+        engine.sink.loaded(a),
+        ChunkLoadResult::Corrupt { .. }
+    ));
+    engine.flush(2);
+    engine.assert_no_failures();
+    engine.storage.shutdown();
+    let folder = engine.region_dir().parent().unwrap().join("entities");
+    let stored = inspect::read_chunk_nbt(&folder, a.pos).unwrap().unwrap();
+    assert_eq!(stored.list("Entities").map(<[Tag]>::len), Some(1));
 }
 
 /// Asks storage to invalidate and to replace the POI section of [`upgraded_poi`].

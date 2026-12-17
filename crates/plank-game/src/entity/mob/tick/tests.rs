@@ -448,3 +448,34 @@ fn gates_a_frozen_mob_in_the_air_is_slowed_in_26_4() {
     });
     assert_eq!(slowed, [false, true], "slowed in the air (26.3, 26.4)");
 }
+
+/// Gates audit: `LivingEntity.canBeAffected` for stored mobs, through the path every effect
+/// source takes: undead take no poison or regeneration, a silverfish is never infested and a
+/// slime never oozes, in 26.3.
+#[test]
+fn mobs_refuse_the_effects_they_are_immune_to_in_26_3() {
+    use crate::living::effects::{MobEffectInstance, add_effect};
+
+    let mut wrong = Vec::new();
+    for (name, effect) in [
+        ("zombie", "poison"),
+        ("zombie", "regeneration"),
+        ("silverfish", "infested"),
+        ("slime", "oozing"),
+    ] {
+        let mut world = floor_world();
+        let id = add(&mut world, name, Vec3::new(0.5, 64.0, 0.5), |_| {});
+        let effect_id = plank_data::effects::mob_effect_id(&format!("minecraft:{effect}")).unwrap();
+        super::super::living::with_living(&mut world, id, |state, ctx| {
+            add_effect(
+                state,
+                ctx,
+                MobEffectInstance::new(u32::from(effect_id), 200, 0),
+            );
+        });
+        if mob(&world, id).living.effects.has(u32::from(effect_id)) {
+            wrong.push(format!("{name} took {effect}"));
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}

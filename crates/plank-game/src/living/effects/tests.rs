@@ -21,7 +21,7 @@ struct Ctx {
     world: MemoryWorld,
     events: LivingEvents,
     abilities: Abilities,
-    entity_type: &'static str,
+    kind: &'static str,
     head: Option<ItemStack>,
 }
 
@@ -31,8 +31,15 @@ impl Ctx {
             world: MemoryWorld::new(),
             events: LivingEvents::new(),
             abilities: Abilities::default(),
-            entity_type: "minecraft:player",
+            kind: "minecraft:player",
             head: None,
+        }
+    }
+
+    fn of(kind: &'static str) -> Self {
+        Self {
+            kind,
+            ..Self::new()
         }
     }
 
@@ -44,6 +51,10 @@ impl Ctx {
 impl LivingCtx for Ctx {
     fn entity_id(&self) -> i32 {
         1
+    }
+
+    fn entity_type(&self) -> &'static str {
+        self.kind
     }
 
     fn world(&mut self) -> &mut dyn BlockWorld {
@@ -64,10 +75,6 @@ impl LivingCtx for Ctx {
 
     fn events(&mut self) -> &mut LivingEvents {
         &mut self.events
-    }
-
-    fn entity_type(&self) -> &'static str {
-        self.entity_type
     }
 }
 
@@ -801,13 +808,13 @@ fn the_freezing_effect_is_refused_for_immune_entities() {
         assert!(behaviour::immune_to_freezing("minecraft:frostbite"));
         assert!(!behaviour::immune_to_freezing("minecraft:cow"));
         let (mut state, mut ctx) = (LivingState::new_player(), Ctx::new());
-        ctx.entity_type = "minecraft:zombie";
+        ctx.kind = "minecraft:zombie";
         assert!(!add_effect(
             &mut state,
             &mut ctx,
             instance("freezing", 100, 0)
         ));
-        ctx.entity_type = "minecraft:cow";
+        ctx.kind = "minecraft:cow";
         assert!(add_effect(
             &mut state,
             &mut ctx,
@@ -831,4 +838,77 @@ fn freeze_immune_wearables_stop_the_freezing_effect() {
     ctx.head = None;
     ticks(&mut state, &mut ctx, 2);
     assert_eq!(state.ticks_frozen, 2);
+}
+
+fn takes(kind: &'static str, effect: &str) -> bool {
+    let (mut state, mut ctx) = (LivingState::new_player(), Ctx::of(kind));
+    add_effect(&mut state, &mut ctx, instance(effect, 600, 0)) && state.effects.has(id(effect))
+}
+
+#[test]
+fn immunities_by_tag_and_class_in_every_add_path() {
+    // `ignores_poison_and_regen` (the undead): poison and regeneration only.
+    for kind in [
+        "minecraft:zombie",
+        "minecraft:skeleton",
+        "minecraft:phantom",
+    ] {
+        assert!(
+            !takes(kind, "poison") && !takes(kind, "regeneration"),
+            "{kind}"
+        );
+        assert!(takes(kind, "infested") && takes(kind, "oozing") && takes(kind, "speed"));
+    }
+    // `immune_to_infested` (the silverfish) and `immune_to_oozing` (the slime): one effect.
+    assert!(!takes("minecraft:silverfish", "infested"));
+    assert!(takes("minecraft:silverfish", "poison") && takes("minecraft:silverfish", "oozing"));
+    assert!(!takes("minecraft:slime", "oozing"));
+    assert!(takes("minecraft:slime", "poison") && takes("minecraft:slime", "infested"));
+    // Class rules (Paper's options keep their defaults, true).
+    for kind in ["minecraft:spider", "minecraft:cave_spider"] {
+        assert!(!takes(kind, "poison") && takes(kind, "wither") && takes(kind, "regeneration"));
+    }
+    assert!(!takes("minecraft:wither_skeleton", "wither"));
+    assert!(!takes("minecraft:wither_skeleton", "poison"), "undead");
+    assert!(!takes("minecraft:parched", "weakness") && takes("minecraft:parched", "speed"));
+    for kind in ["minecraft:nautilus", "minecraft:zombie_nautilus"] {
+        assert!(!takes(kind, "poison") && takes(kind, "wither"), "{kind}");
+    }
+    // The wither takes nothing through `addEffect`, but only wither is refused by
+    // `canBeAffected`.
+    for effect in ["speed", "poison", "wither"] {
+        assert!(!takes("minecraft:wither", effect), "{effect}");
+    }
+    assert!(!can_be_affected("minecraft:wither", id("wither")));
+    assert!(can_be_affected("minecraft:wither", id("speed")));
+    // A mob that takes them, and the player.
+    for kind in ["minecraft:cow", "minecraft:player"] {
+        for effect in ["poison", "regeneration", "infested", "oozing", "wither"] {
+            assert!(takes(kind, effect), "{kind} {effect}");
+        }
+    }
+}
+
+#[test]
+fn a_refused_add_while_effects_tick_is_decided_when_it_is_replayed() {
+    let (mut state, mut ctx) = (LivingState::new_player(), Ctx::of("minecraft:zombie"));
+    state.effects.ticking = true;
+    // Paper answers true now and refuses at the replay.
+    assert!(add_effect(&mut state, &mut ctx, instance("poison", 600, 0)));
+    assert!(add_effect(&mut state, &mut ctx, instance("speed", 600, 0)));
+    tick_effects(&mut state, &mut ctx);
+    assert!(!state.effects.has(id("poison")) && state.effects.has(id("speed")));
+}
+
+#[test]
+fn effects_read_from_a_save_are_not_filtered() {
+    // The source puts `active_effects` straight into the map: a zombie keeps poison.
+    let mut nbt = Compound::new();
+    let mut source = Effects::default();
+    source.add(instance("poison", 600, 0));
+    source.write_nbt(&mut nbt);
+    let loaded = Effects::from_nbt(&nbt);
+    assert!(loaded.has(id("poison")));
+    // And the same instance is refused when it is added now.
+    assert!(!takes("minecraft:zombie", "poison"));
 }
