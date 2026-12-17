@@ -1493,6 +1493,10 @@ fn normalize_light(root: &mut Compound) {
 /// Sets the run counters that differ between two server runs to fixed values, keeping the
 /// rest of each record: effect duration, warden warning timer, experience seed, and the
 /// hash-ordered recipe and attribute lists (sorted).
+#[allow(
+    clippy::float_cmp,
+    reason = "the exact stored default is what is removed; a margin would keep entries that only look equal"
+)]
 fn normalize_counters(root: &mut Compound) {
     if root.contains_key("XpSeed") {
         root.insert("XpSeed", 0i32);
@@ -1713,24 +1717,27 @@ impl Differences {
 
     /// Fails with every kept line and the count of each kind.
     fn finish(&self, name: &str) {
+        use std::fmt::Write as _;
+
         if self.is_empty() {
             return;
         }
+
         let total: usize = self.counts.values().sum();
         let mut report = String::new();
         for line in &self.lines {
-            report.push_str(line);
-            report.push('\n');
+            let _ = writeln!(report, "{line}");
         }
         if total > self.lines.len() {
-            report.push_str(&format!(
-                "({} more lines not shown)\n",
+            let _ = writeln!(
+                report,
+                "({} more lines not shown)",
                 total - self.lines.len()
-            ));
+            );
         }
         report.push_str("counts per kind:");
         for (kind, count) in &self.counts {
-            report.push_str(&format!(" {kind}={count}"));
+            let _ = write!(report, " {kind}={count}");
         }
         panic!("{name}: {total} differences:\n{report}");
     }
@@ -1998,7 +2005,11 @@ fn compare_region_folder(
 }
 
 /// Compares one stored record of each side.
-#[allow(clippy::too_many_arguments, reason = "the counters of one comparison")]
+#[allow(
+    clippy::too_many_arguments,
+    clippy::too_many_lines,
+    reason = "the counters and places of one record in turn"
+)]
 fn compare_one_record(
     name: &str,
     dimension: &str,
@@ -2121,7 +2132,7 @@ fn compare_one_record(
                             }
                         }
                         (Some(_), None) => {
-                            differences.add("chunk", || format!("{record} key {key} was lost"))
+                            differences.add("chunk", || format!("{record} key {key} was lost"));
                         }
                         (None, _) => {}
                     }
@@ -2253,7 +2264,7 @@ fn entity_label(entity: &Compound) -> String {
         || "no UUID".to_owned(),
         |uuid| {
             uuid.iter()
-                .map(|part| part.to_string())
+                .map(ToString::to_string)
                 .collect::<Vec<_>>()
                 .join("-")
         },
@@ -2448,6 +2459,7 @@ fn compare_heightmaps(
 
 /// Compares one section's container: the palettes and data exactly, or every resolved name
 /// when the palettes differ. No string per block is kept.
+#[allow(clippy::too_many_arguments, reason = "one record's place and counter")]
 fn compare_container(
     record: &str,
     dimension: &str,
@@ -2467,21 +2479,21 @@ fn compare_container(
     // difference is a finding.
     let mut flowed = 0;
     for index in 0..left.size() {
-        let (a, b) = (left.name(index), right.name(index));
-        if a == b {
+        let (left_name, right_name) = (left.name(index), right.name(index));
+        if left_name == right_name {
             continue;
         }
-        if fluids && fluid_difference_allowed(a, b) {
+        if fluids && fluid_difference_allowed(left_name, right_name) {
             flowed += 1;
             continue;
         }
         differences.add("block", || {
-            let x = pos.x * 16 + i32::try_from(index % 16).unwrap();
-            let z = pos.z * 16 + i32::try_from(index / 16 % 16).unwrap();
+            let block_x = pos.x * 16 + i32::try_from(index % 16).unwrap();
+            let block_z = pos.z * 16 + i32::try_from(index / 16 % 16).unwrap();
             let block_y = y * 16 + i32::try_from(index / 256).unwrap();
             let missing = |present: bool| if present { "" } else { " (no container)" };
             format!(
-                "{record} section {y} {key} index {index} at [{x}, {block_y}, {z}]: left {a}{} right {b}{}",
+                "{record} section {y} {key} index {index} at [{block_x}, {block_y}, {block_z}]: left {left_name}{} right {right_name}{}",
                 missing(left.present),
                 missing(right.present)
             )
@@ -2574,7 +2586,11 @@ fn compare_block_entities(
 }
 
 /// Compares the player files and saved-data documents of the world (small, whole).
-#[allow(clippy::too_many_arguments, reason = "the counters of one comparison")]
+#[allow(
+    clippy::too_many_arguments,
+    clippy::too_many_lines,
+    reason = "the counters of one comparison"
+)]
 fn compare_documents(
     name: &str,
     dimension: &str,
@@ -2803,7 +2819,8 @@ fn rename_flowing(tag: &mut Tag) {
                     _ => None,
                 };
                 if let Some(renamed) = renamed {
-                    *fluid = renamed.to_owned();
+                    fluid.clear();
+                    fluid.push_str(renamed);
                 }
             }
         }
@@ -3160,7 +3177,7 @@ fn rich_26_3_world(dest: &Path) {
                 "Replaced",
             ),
             (
-                r#"item replace block 2 -60 2 container.5 with minecraft:bread[minecraft:consumable={consume_seconds:1.0}]"#,
+                r"item replace block 2 -60 2 container.5 with minecraft:bread[minecraft:consumable={consume_seconds:1.0}]",
                 "Replaced",
             ),
             (
@@ -4046,8 +4063,6 @@ fn compare_with_official(
     plank: &Path,
     allowed: &AllowedDifferences,
 ) {
-    let mut counts = Counts::default();
-    let mut files = Vec::new();
     fn walk(root: &Path, dir: &Path, out: &mut Vec<PathBuf>) {
         for entry in std::fs::read_dir(dir).unwrap().flatten() {
             let path = entry.path();
@@ -4058,12 +4073,17 @@ fn compare_with_official(
             }
         }
     }
+    let mut counts = Counts::default();
+    let mut files = Vec::new();
     walk(official, official, &mut files);
     files.sort();
     for relative in files {
         let official_file = official.join(&relative);
         let path = relative.display().to_string();
-        if path.ends_with(".mca") {
+        if std::path::Path::new(&path)
+            .extension()
+            .is_some_and(|extension| extension.eq_ignore_ascii_case("mca"))
+        {
             let dir = official_file.parent().unwrap();
             let official_records = record_roots(dir);
             let source_records = record_roots(&source.join(dir.strip_prefix(official).unwrap()));
@@ -4090,7 +4110,10 @@ fn compare_with_official(
                 count_items(&plank_nbt::Tag::Compound(root.clone()), &mut items);
                 counts.items += items;
             }
-        } else if path.ends_with(".dat") {
+        } else if std::path::Path::new(&path)
+            .extension()
+            .is_some_and(|extension| extension.eq_ignore_ascii_case("dat"))
+        {
             let read = |file: &Path| {
                 plank_anvil::nbt_file::read_gzip_nbt(file)
                     .unwrap()
@@ -4175,8 +4198,7 @@ fn the_official_data_fixer_and_the_plank_upgrade_agree() {
         .iter()
         .filter_map(|file| plank_anvil::nbt_file::read_gzip_nbt(file).ok().flatten())
         .map(|root| canonical_value(&plank_nbt::Tag::Compound(root)))
-        .collect::<Vec<_>>()
-        .join("");
+        .collect::<String>();
     assert!(
         source_text.contains("minecraft:custom_data"),
         "the custom_data edge case is in the player file"
@@ -4334,6 +4356,7 @@ fn component_item(id: &str, component: &str, value: impl Into<Tag>) -> Tag {
 ///   villager's offers, an item display, a thrown item and `level.dat`'s player;
 /// * item-looking data inside `minecraft:custom_data` and command storage, which the official
 ///   fixer must leave alone (it works on typed positions only).
+#[allow(clippy::too_many_lines, reason = "each edge case patched in turn")]
 fn patch_edge_cases(world: &Path) -> Vec<&'static str> {
     let mut done = Vec::new();
     let mut per_dimension: BTreeMap<String, usize> = BTreeMap::new();
