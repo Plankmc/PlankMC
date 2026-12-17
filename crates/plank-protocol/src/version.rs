@@ -890,8 +890,21 @@ impl VersionTranslate for LevelEvent {
 
 impl VersionTranslate for Explode {
     fn translate(&mut self, ids: &IdTranslator) -> Result<(), TranslateError> {
-        self.explosion_particle.translate(ids)?;
-        self.explosion_sound.translate(ids)?;
+        // 26.3's particle and sound are not optional: a silent 26.4 source still writes a
+        // sound (which 26.3 then does not play) and a particle.
+        if !ids.target().at_least(GameVersion::V26_4) {
+            self.explosion_particle
+                .get_or_insert(ParticleOptions::EXPLOSION);
+            self.explosion_sound.get_or_insert(SoundEventRef::Registry(
+                crate::packets::play::explosion::explosion_sound::GENERIC_EXPLODE,
+            ));
+        }
+        if let Some(particle) = &mut self.explosion_particle {
+            particle.translate(ids)?;
+        }
+        if let Some(sound) = &mut self.explosion_sound {
+            sound.translate(ids)?;
+        }
         for weighted in &mut self.block_particles {
             weighted.info.particle.translate(ids)?;
         }
@@ -2427,24 +2440,27 @@ mod tests {
     fn explode_particles_and_sound_are_translated() {
         let (old_particle, new_particle) = shifted_simple_particle();
         let (old_sound, new_sound) = first_shifted_registry("minecraft:sound_event");
-        let translated = round_trip(Explode {
+        let packet = Explode {
             center: plank_types::Vec3::new(0.0, 1.0, 2.0),
             radius: 4.0,
             block_count: 0,
             player_knockback: None,
-            explosion_particle: ParticleOptions::Simple(old_particle),
-            explosion_sound: SoundEventRef::Registry(old_sound),
+            explosion_particle: Some(ParticleOptions::Simple(new_particle)),
+            explosion_sound: Some(SoundEventRef::Registry(new_sound)),
             block_particles: Vec::new(),
             play_sound: true,
-        });
-        assert_eq!(
-            translated.explosion_particle,
-            ParticleOptions::Simple(new_particle)
-        );
-        assert_eq!(
-            translated.explosion_sound,
-            SoundEventRef::Registry(new_sound)
-        );
+        };
+        // The product direction: a 26.4 body goes to a 26.3 session.
+        let adapter = VersionAdapter::new(GameVersion::V26_3);
+        let bytes = encode_packet(&packet).unwrap();
+        let translated = adapter.clientbound(State::Play, &bytes).unwrap();
+        let (_, body) = crate::frame::split_packet_id(&translated).unwrap();
+        // 26.3 body: centre (24), radius (4), block count (4), absent knockback (1), then the
+        // particle id and the sound holder id + 1 as VarInts.
+        assert_eq!(body[32], 0, "no knockback");
+        let mut input = &body[33..];
+        assert_eq!(VarInt::decode(&mut input).unwrap().0, old_particle);
+        assert_eq!(VarInt::decode(&mut input).unwrap().0 - 1, old_sound);
     }
 
     // -----------------------------------------------------------------------------------------
