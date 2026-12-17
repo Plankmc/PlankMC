@@ -919,6 +919,9 @@ struct AllowedDifferences {
     /// Whether light arrays and light state keys are removed before comparing: light is
     /// recomputed while each server runs, and the block states and biomes are compared exactly.
     normalize_light: bool,
+    /// Whether a stored-light difference of a section whose block states are equal fails the
+    /// comparison. Proven equal for the upgrade oracle once the source world is at rest.
+    light_must_match: bool,
     /// Whether run counters (effect duration, warden timer, experience seed, weather and
     /// clock times, hash-ordered lists) are set to fixed values before comparing.
     normalize_counters: bool,
@@ -944,6 +947,7 @@ impl AllowedDifferences {
         strip_component_sounds: false,
         normalize_tick_delays: false,
         normalize_light: false,
+        light_must_match: false,
         normalize_counters: false,
         allow_missing: false,
     };
@@ -962,7 +966,7 @@ const RUNTIME_CHUNK_DIFFERENCES: &[(&str, &str)] = &[
     ),
     (
         "Heightmaps",
-        "they are recomputed from the blocks, which are compared position by position",
+        "compared separately below, where every block state of the chunk is equal (they are computed from the blocks)",
     ),
     (
         "block_ticks",
@@ -1041,6 +1045,7 @@ const UPGRADE_ALLOWED: AllowedDifferences = AllowedDifferences {
     chunk: RUNTIME_CHUNK_DIFFERENCES,
     normalize_tick_delays: true,
     normalize_light: true,
+    light_must_match: true,
     normalize_counters: true,
     saved_data_skips: &[(
         "maps/0.dat",
@@ -1609,6 +1614,11 @@ impl Differences {
         }
     }
 
+    /// How many differences of `kind` were recorded so far.
+    fn count(&self, kind: &'static str) -> usize {
+        self.counts.get(kind).copied().unwrap_or(0)
+    }
+
     /// Fails with every kept line and the count of each kind.
     fn finish(&self, name: &str) {
         if self.is_empty() {
@@ -1917,10 +1927,19 @@ fn compare_one_record(
     *sections_dropped += dropped;
     let (right, dropped) = in_range_sections(right_root, dimension);
     *sections_dropped += dropped;
-    // Light is counted before the documented normalization removes it: the count says
-    // whether the stored light of equal-block sections really differs between the runs.
+    // Light is compared before the documented normalization removes it: where the block
+    // states are equal, a stored-light difference is a finding if the comparison must prove
+    // light equal, and is only counted otherwise.
     if kind == RecordKind::Chunk {
-        compare_light(dimension, pos, &left, &right, light);
+        compare_light(
+            dimension,
+            pos,
+            &left,
+            &right,
+            allowed.light_must_match,
+            light,
+            differences,
+        );
     }
     // The documented normalizations (light, run counters, tick delays) apply to the records
     // too; the exact comparison's list is empty, so nothing is normalized there.
@@ -2016,6 +2035,7 @@ fn compare_one_record(
                     }
                 }
             }
+            let block_differences = differences.count("block");
             compare_sections(
                 &record,
                 dimension,
@@ -2027,6 +2047,11 @@ fn compare_one_record(
                 result,
                 differences,
             );
+            if differences.count("block") == block_differences {
+                // Every block state of the chunk is equal, and the heightmaps are computed
+                // from the blocks: they must be equal too.
+                compare_heightmaps(&record, &left, &right, differences);
+            }
             compare_block_entities(
                 dimension,
                 pos,
@@ -2303,6 +2328,29 @@ impl<'a> Container<'a> {
         self.palette
             .get(value)
             .map_or("minecraft:air", String::as_str)
+    }
+}
+
+/// Compares the heightmaps of a chunk whose block states are all equal: they are computed
+/// from the blocks, so a difference means one side's stored heightmap does not follow them.
+fn compare_heightmaps(
+    record: &str,
+    left: &Compound,
+    right: &Compound,
+    differences: &mut Differences,
+) {
+    let mut entries = Vec::new();
+    match (left.get("Heightmaps"), right.get("Heightmaps")) {
+        (Some(left), Some(right)) => nbt_differences(left, right, "Heightmaps", &mut entries),
+        (None, None) => {}
+        (left, right) => entries.push(NbtDifference {
+            path: "Heightmaps".to_owned(),
+            left: left.map_or_else(|| "absent".to_owned(), |_| "present".to_owned()),
+            right: right.map_or_else(|| "absent".to_owned(), |_| "present".to_owned()),
+        }),
+    }
+    for entry in &entries {
+        differences.add("heightmaps", || difference_text(record, entry));
     }
 }
 
@@ -2588,13 +2636,16 @@ struct LightCounts {
     example: Option<String>,
 }
 
-/// Compares the stored light of every section whose block states are equal.
+/// Compares the stored light of every section whose block states are equal. A difference is
+/// counted, and it is a finding where the comparison must prove light equal.
 fn compare_light(
     dimension: &str,
     pos: ChunkPos,
     left: &Compound,
     right: &Compound,
+    must_match: bool,
     counts: &mut LightCounts,
+    differences: &mut Differences,
 ) {
     let sections = |root: &Compound| -> BTreeMap<i32, Compound> {
         root.list("sections")
@@ -2617,13 +2668,29 @@ fn compare_light(
         }
         counts.compared += 1;
         for key in ["SkyLight", "BlockLight"] {
-            if left_section.get(key) != right_section.get(key) {
-                counts.differing += 1;
-                if counts.example.is_none() {
-                    counts.example = Some(format!("{dimension} {pos:?} section {y} {key}"));
-                }
-                break;
+            let left_light = left_section.byte_array(key);
+            let right_light = right_section.byte_array(key);
+            if left_light == right_light {
+                continue;
             }
+            counts.differing += 1;
+            let example = format!("{dimension} {pos:?} section {y} {key}");
+            if counts.example.is_none() {
+                counts.example = Some(example.clone());
+            }
+            if must_match {
+                differences.add("light", || {
+                    let first = left_light
+                        .zip(right_light)
+                        .and_then(|(left, right)| left.iter().zip(right).position(|(a, b)| a != b));
+                    format!(
+                        "{example}: left {} bytes right {} bytes, first difference at {first:?}",
+                        left_light.map_or(0, <[i8]>::len),
+                        right_light.map_or(0, <[i8]>::len),
+                    )
+                });
+            }
+            break;
         }
     }
 }
