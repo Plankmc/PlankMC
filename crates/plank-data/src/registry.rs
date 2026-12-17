@@ -153,11 +153,25 @@ pub fn entry_in_version(registry: &str, id: u32) -> bool {
 
 /// The canonical id of the registry entry `name` of `registry` when the running version
 /// knows it ([`entry_in_version`]): the one gate for names that come from outside.
+///
+/// A name only 26.3 has (a particle merged into another, a flowing fluid, a renamed argument
+/// type) has no canonical id of its own; a 26.3 session accepts it through the canonical
+/// entry the [`crate::translation::LEGACY`] decision names for it. A legacy entry with no
+/// canonical stand-in (the empty sound) stays unresolvable by name.
 pub fn id_in_version(registry: &str, name: &str) -> Option<u32> {
-    let id = static_registry(registry)
-        .or_else(|| synced_registry(registry))?
-        .id_of(name)?;
-    entry_in_version(registry, id).then_some(id)
+    let entries = static_registry(registry).or_else(|| synced_registry(registry))?;
+    if let Some(id) = entries.id_of(name) {
+        return entry_in_version(registry, id).then_some(id);
+    }
+    if crate::game_data::current() != crate::GameVersion::V26_3 {
+        return None;
+    }
+    crate::translation::LEGACY
+        .iter()
+        .find(|legacy| legacy.registry == registry && legacy.entry == name)?
+        .canonical
+        .iter()
+        .find_map(|canonical| entries.id_of(canonical))
 }
 
 /// Whether the running version knows the registry entry `name` of `registry`.
@@ -256,15 +270,29 @@ mod tests {
                             table.registry
                         );
                     }
-                    // A 26.3-only name (a renamed or removed entry) has no canonical id,
-                    // so the canonical lookup cannot answer it in either version; the
-                    // forward direction is what the gate guarantees.
+                    // A 26.3-only name is accepted by a 26.3 session through the
+                    // canonical stand-in its LEGACY decision names, and unknown in 26.4.
                     for name in table.only_26_3 {
-                        assert!(
-                            !name_in_version(table.registry, name),
-                            "{} {name} has no canonical entry",
-                            table.registry
-                        );
+                        if version == crate::GameVersion::V26_4 {
+                            assert!(
+                                !name_in_version(table.registry, name),
+                                "{} {name} is 26.3-only",
+                                table.registry
+                            );
+                        } else {
+                            let stands_for_it = crate::translation::LEGACY
+                                .iter()
+                                .find(|legacy| {
+                                    legacy.registry == table.registry && legacy.entry == *name
+                                })
+                                .is_some_and(|legacy| !legacy.canonical.is_empty());
+                            assert_eq!(
+                                name_in_version(table.registry, name),
+                                stands_for_it,
+                                "{} {name}",
+                                table.registry
+                            );
+                        }
                     }
                     let Some(registry) =
                         static_registry(table.registry).or_else(|| synced_registry(table.registry))
