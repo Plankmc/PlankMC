@@ -371,7 +371,7 @@ impl Decode for PositionPath {
 
 /// `minecraft:entity_position_sync`: absolute position and exact rotation; resets the client's
 /// delta base. There is no velocity field since 26.1.
-#[derive(Debug, Clone, PartialEq, Encode, Decode, Packet)]
+#[derive(Debug, Clone, PartialEq, Packet)]
 #[packet(id = cb::ENTITY_POSITION_SYNC)]
 pub struct EntityPositionSync {
     /// Entity id.
@@ -382,8 +382,57 @@ pub struct EntityPositionSync {
     pub yaw: f32,
     /// Pitch in degrees.
     pub pitch: f32,
+    /// Head yaw in degrees (26.4; 26.3's wire has no such field, so it reads as 0).
+    pub head_yaw: f32,
     /// Whether the entity is on the ground.
     pub on_ground: bool,
+}
+
+impl Encode for EntityPositionSync {
+    fn encode(&self, out: &mut Vec<u8>) -> Result<(), EncodeError> {
+        self.entity_id.encode(out)?;
+        self.position.encode(out)?;
+        self.yaw.encode(out)?;
+        self.pitch.encode(out)?;
+        if writes_head_yaw() {
+            self.head_yaw.encode(out)?;
+        }
+        self.on_ground.encode(out)
+    }
+}
+
+impl Decode for EntityPositionSync {
+    fn decode(input: &mut &[u8]) -> Result<Self, DecodeError> {
+        let entity_id = VarInt::decode(input)?;
+        let position = PositionPath::decode(input)?;
+        let yaw = f32::decode(input)?;
+        let pitch = f32::decode(input)?;
+        let head_yaw = if reads_head_yaw() {
+            f32::decode(input)?
+        } else {
+            0.0
+        };
+        Ok(Self {
+            entity_id,
+            position,
+            yaw,
+            pitch,
+            head_yaw,
+            on_ground: bool::decode(input)?,
+        })
+    }
+}
+
+/// Whether the packet being written carries the head yaw (26.4 added it).
+fn writes_head_yaw() -> bool {
+    crate::types::packet_encode_version()
+        .is_none_or(|version| version.at_least(plank_data::GameVersion::V26_4))
+}
+
+/// Whether the packet being read carries the head yaw.
+fn reads_head_yaw() -> bool {
+    crate::types::stack_decode_version()
+        .is_none_or(|version| version.at_least(plank_data::GameVersion::V26_4))
 }
 
 /// `minecraft:rotate_head`.
@@ -1366,6 +1415,35 @@ mod m10_tests {
     }
 
     #[test]
+    fn entity_position_sync_carries_the_head_yaw_only_in_26_4() {
+        use plank_data::GameVersion;
+
+        use crate::types::{with_packet_encode_version, with_stack_decode_version};
+
+        let packet = EntityPositionSync {
+            entity_id: VarInt(1),
+            position: PositionPath::Linear(Vec3::new(1.0, 2.0, 3.0)),
+            yaw: 4.0,
+            pitch: 5.0,
+            head_yaw: 6.0,
+            on_ground: true,
+        };
+        let mut canonical = Vec::new();
+        packet.encode(&mut canonical).unwrap();
+        let mut older = Vec::new();
+        with_packet_encode_version(Some(GameVersion::V26_3), || packet.encode(&mut older)).unwrap();
+        // 26.4 writes the head yaw between the pitch and the ground flag.
+        assert_eq!(canonical.len(), older.len() + 4);
+        let decoded = EntityPositionSync::decode(&mut canonical.as_slice()).unwrap();
+        assert_eq!(decoded.head_yaw, 6.0);
+        let decoded = with_stack_decode_version(Some(GameVersion::V26_3), || {
+            EntityPositionSync::decode(&mut older.as_slice())
+        })
+        .unwrap();
+        assert_eq!(decoded.head_yaw, 0.0);
+    }
+
+    #[test]
     fn m10_teleport_entity_layout() {
         let packet = TeleportEntity {
             entity_id: VarInt(9),
@@ -1910,7 +1988,7 @@ mod tests {
                     tick_offset: VarInt(t),
                 }).collect())
             };
-            let packet = EntityPositionSync { entity_id: VarInt(9), position, yaw, pitch, on_ground };
+            let packet = EntityPositionSync { entity_id: VarInt(9), position, yaw, pitch, head_yaw: 0.0, on_ground };
             prop_assert_eq!(decode_exact::<EntityPositionSync>(&enc(&packet)).unwrap(), packet);
         }
 
