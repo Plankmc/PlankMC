@@ -78,7 +78,8 @@ fn start_body(start: &StructureStart) -> Compound {
 }
 
 /// The chunk's `structures` compound. `starts` are keyed by structure id; `references` hold
-/// the start chunks per structure id, written as packed positions.
+/// the start chunks per structure id, written as packed positions (an empty list is not
+/// written, like vanilla).
 pub fn structures_tag<'a>(
     starts: impl IntoIterator<Item = (&'a str, &'a StructureStart)>,
     references: impl IntoIterator<Item = (&'a str, &'a [ChunkPos])>,
@@ -89,6 +90,10 @@ pub fn structures_tag<'a>(
     }
     let mut reference_tags = Compound::new();
     for (id, chunks) in references {
+        // Vanilla writes no entry for an empty reference set.
+        if chunks.is_empty() {
+            continue;
+        }
         let packed = chunks.iter().map(|&pos| pack_chunk(pos)).collect();
         reference_tags.insert(id, Tag::LongArray(packed));
     }
@@ -423,6 +428,13 @@ mod tests {
             assert_eq!(saved.list("Children"), Some([].as_slice()));
             assert!(read_structures(&tag).starts.is_empty());
         });
+    }
+
+    #[test]
+    fn an_empty_reference_list_is_not_written() {
+        plank_mojang::testing::install_templates().expect("official server jar");
+        let tag = structures_tag([], [("minecraft:monument", [].as_slice())]);
+        assert_eq!(tag.compound("References"), Some(&Compound::new()));
     }
 
     #[derive(Debug)]
