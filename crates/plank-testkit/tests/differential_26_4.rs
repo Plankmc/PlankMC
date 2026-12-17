@@ -2342,6 +2342,11 @@ impl<'a> Container<'a> {
     }
 }
 
+/// The worldgen-only heightmaps: `Heightmap.Types` with `Usage.WORLDGEN`, which
+/// `keepAfterWorldgen` excludes (`Heightmap.java`) and a promoted `LevelChunk` drops
+/// (`LevelChunk.java`, it keeps only `ChunkStatus.FULL.heightmapsAfter()`).
+const WORLDGEN_HEIGHTMAPS: [&str; 2] = ["OCEAN_FLOOR_WG", "WORLD_SURFACE_WG"];
+
 /// Compares the heightmaps of a chunk whose block states are all equal, one line per
 /// heightmap type: they are computed from the blocks, so a difference means one side's
 /// stored heightmap does not follow them.
@@ -2357,10 +2362,19 @@ fn compare_heightmaps(
     for maps in [left_maps, right_maps].into_iter().flatten() {
         types.extend(maps.iter().map(|(key, _)| key));
     }
+    let mut worldgen_only = 0;
     for kind in types {
         let left = left_maps.and_then(|maps| maps.long_array(kind));
         let right = right_maps.and_then(|maps| maps.long_array(kind));
         if left == right {
+            continue;
+        }
+        if WORLDGEN_HEIGHTMAPS.contains(&kind) && left.is_none() != right.is_none() {
+            // The worldgen-only maps are scratch data: a proto chunk promoted to a
+            // LevelChunk drops them (LevelChunk keeps only `FULL.heightmapsAfter()`), so a
+            // chunk the server generated again has none while an unread one keeps them.
+            // Which chunks load differs between runs, so this is run progress, counted.
+            worldgen_only += 1;
             continue;
         }
         differences.add("heightmaps", || match (left, right) {
@@ -2384,6 +2398,11 @@ fn compare_heightmaps(
                 ),
             ),
         });
+    }
+    if worldgen_only > 0 {
+        println!(
+            "{record}: {worldgen_only} worldgen-only heightmaps present on one side only (run progress)"
+        );
     }
 }
 
