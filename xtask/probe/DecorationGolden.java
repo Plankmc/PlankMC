@@ -318,6 +318,27 @@ public final class DecorationGolden {
         }
     }
 
+    /** A block state as `name[key=value,...]` with the properties sorted: Plank's dump form. */
+    @SuppressWarnings({"unchecked", "rawtypes"})
+    static String stateName(BlockState state) {
+        StringBuilder text = new StringBuilder(String.valueOf(BuiltInRegistries.BLOCK.getKey(state.getBlock())));
+        java.util.TreeMap<String, String> properties = new java.util.TreeMap<>();
+        for (var property : state.getProperties()) {
+            properties.put(property.getName(), String.valueOf(state.getValue(property)));
+        }
+        if (!properties.isEmpty()) {
+            text.append('[');
+            boolean first = true;
+            for (var entry : properties.entrySet()) {
+                if (!first) text.append(',');
+                first = false;
+                text.append(entry.getKey()).append('=').append(entry.getValue());
+            }
+            text.append(']');
+        }
+        return text.toString();
+    }
+
     static long blockHash(ChunkAccess chunk) {
         long hash = 0xcbf29ce484222325L;
         BlockPos.MutableBlockPos cursor = new BlockPos.MutableBlockPos();
@@ -458,6 +479,27 @@ public final class DecorationGolden {
                     int id = i == 256 ? -1 : Block.BLOCK_STATE_REGISTRY.getId(chunk.getBlockState(at.set(cx * 16 + i % 16, y, cz * 16 + i / 16)));
                     if (id != last && run > 0) { row.append(' ').append(last).append('*').append(run); run = 0; }
                     last = id;
+                    run++;
+                }
+                out.println(row);
+            }
+        }
+        String nameLayers = System.getProperty("nameLayers", "");
+        if (!nameLayers.isEmpty()) {
+            // One line per layer in [from,to], run-length coded by block name and properties
+            // (sorted), Z then X: comparable with Plank's own dump.
+            String[] range = nameLayers.split(",");
+            int from = Integer.parseInt(range[0]);
+            int to = range.length > 1 ? Integer.parseInt(range[1]) : from;
+            BlockPos.MutableBlockPos at = new BlockPos.MutableBlockPos();
+            for (int y = Math.max(from, chunk.getMinY()); y <= Math.min(to, chunk.getMaxY()); y++) {
+                StringBuilder row = new StringBuilder("NY " + y);
+                String last = null;
+                int run = 0;
+                for (int i = 0; i <= 256; i++) {
+                    String text = i == 256 ? null : stateName(chunk.getBlockState(at.set(cx * 16 + i % 16, y, cz * 16 + i / 16)));
+                    if (!java.util.Objects.equals(text, last) && run > 0) { row.append(' ').append(last).append('*').append(run); run = 0; }
+                    last = text;
                     run++;
                 }
                 out.println(row);
@@ -719,6 +761,7 @@ public final class DecorationGolden {
             all.put("starts", starts);
             all.put("References", refs);
             out.println("K " + index + " " + starts.size() + " " + refs.size() + " " + StructureGolden.fnv(StructureGolden.canon(all, false)));
+            if (Boolean.getBoolean("startDump")) out.println("KD " + index + " " + StructureGolden.canon(all, false));
             java.util.List<String> entityTexts = new ArrayList<>();
             for (CompoundTag tag : center.getEntities()) entityTexts.add(StructureGolden.canon(tag, true));
             java.util.Collections.sort(entityTexts);

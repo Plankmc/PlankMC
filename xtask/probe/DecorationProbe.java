@@ -21,7 +21,7 @@ public final class DecorationProbe {
     Files.writeString(
         Path.of("server.properties"),
         "level-seed=" + seed + "\n"
-            + "generate-structures=false\n"
+            + "generate-structures=" + (Boolean.getBoolean("structures") ? "true" : "false") + "\n"
             + "online-mode=false\n"
             + "server-port=0\n"
             + "spawn-protection=0\n"
@@ -35,7 +35,9 @@ public final class DecorationProbe {
     StringBuilder kept = new StringBuilder();
     if (Boolean.getBoolean("summary")) {
       for (String line : Files.readAllLines(trace)) {
-        if (line.startsWith("X") || line.startsWith("FAIL ") || line.startsWith("\tat ") || line.startsWith("Q ")
+        if (line.startsWith("X") || line.startsWith("K ") || line.startsWith("N ")
+            || Boolean.getBoolean("startDump") && line.startsWith("KD ")
+            || line.startsWith("FAIL ") || line.startsWith("\tat ") || line.startsWith("Q ")
             || Boolean.getBoolean("features") && line.startsWith("T ")) {
           kept.append(line).append('\n');
         }
@@ -58,7 +60,7 @@ public final class DecorationProbe {
     java.util.List<String> terrain = new java.util.ArrayList<>();
     int frames = 0;
     for (String line : Files.readAllLines(trace)) {
-      if (line.startsWith("C ") || line.startsWith("P ") || line.startsWith("FAIL ")) {
+      if (line.startsWith("C ") || line.startsWith("P ") || line.startsWith("NY ") || line.startsWith("FAIL ")) {
         kept.append(line).append('\n');
         frames = line.startsWith("FAIL ") ? 12 : 0;
       } else if (line.startsWith("R ")) {
