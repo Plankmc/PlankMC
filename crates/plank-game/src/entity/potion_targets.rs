@@ -253,9 +253,11 @@ pub fn add_effect(
 }
 
 /// `MobEffect.applyInstantaneousEffect(level, direct, owner, target, amplifier, scale)`.
-/// Players keep the plain `magic` damage of M10b; a mob is hurt by `indirect_magic` from the
-/// potion or cloud with the owner as the cause (so the owner gets the kill), healed, or, for
-/// the undead, the other way round.
+/// A player gets the effect through `PlayerChange::InstantEffect`, which carries the direct
+/// entity and the owner on: harm is `indirect_magic` from the potion or cloud with the owner as
+/// the cause, so pvp and team rules apply and the death message names the owner. A mob is hurt
+/// by the same source (the owner gets the kill), healed, or, for the undead, the other way
+/// round.
 #[allow(clippy::too_many_arguments, reason = "vanilla's signature")]
 pub fn instant_effect(
     world: &mut dyn BlockWorld,
