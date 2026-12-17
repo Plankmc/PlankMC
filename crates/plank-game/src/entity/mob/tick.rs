@@ -976,6 +976,8 @@ fn travel_mob(
     let own_travel = super::kinds::overrides_travel(mob);
     let reset_fall = has_effect(&mob.living, "minecraft:slow_falling")
         || has_effect(&mob.living, "minecraft:levitation");
+    // The 26.4 climb rule's extra facts are read only in 26.4.
+    let in_26_4 = plank_data::game_data::current() == plank_data::GameVersion::V26_4;
     let drive = match ridden {
         Some(ridden) => Drive {
             xxa: narrow(ridden.input.x),
@@ -985,6 +987,9 @@ fn travel_mob(
             jumping: ridden.jumping,
             can_float,
             player_ridden: true,
+            swimming: in_26_4 && super::kinds::drowned::swims(world.as_dyn(), id),
+            mob_ridden: in_26_4
+                && crate::entity::mount::controlling_passenger(world.as_dyn(), id).is_some(),
         },
         None => Drive {
             xxa: if refuse { 0.0 } else { body.xxa },
@@ -994,6 +999,9 @@ fn travel_mob(
             jumping: body.jumping,
             can_float,
             player_ridden: false,
+            swimming: in_26_4 && super::kinds::drowned::swims(world.as_dyn(), id),
+            mob_ridden: in_26_4
+                && crate::entity::mount::controlling_passenger(world.as_dyn(), id).is_some(),
         },
     };
     let mut input = TravelInput::for_mob(entity, fluids, drive);

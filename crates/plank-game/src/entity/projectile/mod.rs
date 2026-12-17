@@ -595,9 +595,9 @@ pub fn can_hit_entity(
 }
 
 /// `checkLeftOwner` of projectile `id` (B10; X1 B3): once per tick and until it latches,
-/// `left_owner` becomes true when no pickable entity of the owner's vehicle stack intersects the
-/// projectile's box stretched by its motion and inflated by 1.0, or at once without a resolved
-/// owner.
+/// `left_owner` becomes true when no entity of the owner's vehicle stack intersects the
+/// projectile's box stretched by its motion and inflated by 1.0 (26.3: only a pickable one;
+/// 26.4: any), or at once without a resolved owner.
 pub fn check_left_owner(world: &mut dyn BlockWorld, players: &dyn PlayerPort, id: i32) {
     let Some(entity) = world.context_ref().entities.get(id) else {
         return;
@@ -623,8 +623,10 @@ pub fn check_left_owner(world: &mut dyn BlockWorld, players: &dyn PlayerPort, id
     }
 }
 
-/// Whether a pickable entity of the stack from `id` up (itself and whoever rides it, directly or
-/// not) intersects `area`. The depth is bounded against a stored loop, as in [`root_vehicle`].
+/// Whether an entity of the stack from `id` up (itself and whoever rides it, directly or
+/// not) intersects `area`: any of them in 26.4, only a pickable one in 26.3
+/// (`EntitySelector.CAN_BE_PICKED`, so a spectating owner does not keep a 26.4 projectile
+/// back). The depth is bounded against a stored loop, as in [`root_vehicle`].
 fn stack_touches(
     world: &dyn BlockWorld,
     players: &dyn PlayerPort,
@@ -636,8 +638,9 @@ fn stack_touches(
         Some(stored) => (EntityRef::Stored(id), stored.base.passenger_ids.as_slice()),
         None => (EntityRef::Player(id), [].as_slice()),
     };
-    (is_pickable(world, players, entity)
-        && entity_box(world, entity).is_some_and(|b| intersects(area, &b)))
+    let counts = plank_data::game_data::current() == plank_data::GameVersion::V26_4
+        || is_pickable(world, players, entity);
+    (counts && entity_box(world, entity).is_some_and(|b| intersects(area, &b)))
         || (depth < 64
             && riders
                 .iter()

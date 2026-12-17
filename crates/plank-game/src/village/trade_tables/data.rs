@@ -468,22 +468,22 @@ fn patch_26_4(data: &mut TradeData) {
             }),
         ),
     ] {
-        if let Ok(trade) = decode_trade(&trade) {
-            data.trades.insert(name.to_owned(), trade);
-        }
+        let trade = decode_trade(&trade).unwrap_or_else(|error| panic!("trade {name}: {error}"));
+        data.trades.insert(name.to_owned(), trade);
     }
-    if let Some(tag) = data.tags.get_mut("minecraft:wandering_trader/common") {
-        if let Some(index) = tag
-            .iter()
-            .position(|entry| entry == "minecraft:wandering_trader/emerald_sulfur_spike")
-        {
-            tag.insert(
-                index + 1,
-                "minecraft:wandering_trader/emerald_icicle".to_owned(),
-            );
-        }
-        tag.push("minecraft:wandering_trader/emerald_ice_crystal".to_owned());
-    }
+    let tag = data
+        .tags
+        .get_mut("minecraft:wandering_trader/common")
+        .unwrap_or_else(|| panic!("no wandering trader common tag"));
+    let index = tag
+        .iter()
+        .position(|entry| entry == "minecraft:wandering_trader/emerald_sulfur_spike")
+        .unwrap_or_else(|| panic!("no sulfur spike trade in the wandering trader common tag"));
+    tag.insert(
+        index + 1,
+        "minecraft:wandering_trader/emerald_icicle".to_owned(),
+    );
+    tag.push("minecraft:wandering_trader/emerald_ice_crystal".to_owned());
 }
 
 /// Decodes the embedded document.

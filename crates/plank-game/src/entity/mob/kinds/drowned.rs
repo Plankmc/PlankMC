@@ -166,7 +166,15 @@ fn wants_to_swim(world: &dyn BlockWorld, id: i32) -> bool {
 /// Whether the stored drowned `id` swims: under water (its eyes) and wanting to swim (the
 /// travel in water and the swimming flag of `updateSwimming`).
 pub fn swims(world: &dyn BlockWorld, id: i32) -> bool {
-    crate::entity::physics::fluid::eyes_in_water(world, EntityRef::Stored(id))
+    // Only the drowned sets the swimming flag this way: every mob with a target in water
+    // "wants to swim", so the species is part of the rule.
+    let is_drowned = world.context_ref().entities.get(id).is_some_and(|entity| {
+        matches!(&entity.kind,
+            crate::entity::EntityKind::Mob(mob)
+                if matches!(mob.species, crate::entity::mob::species::Species::Drowned(_)))
+    });
+    is_drowned
+        && crate::entity::physics::fluid::eyes_in_water(world, EntityRef::Stored(id))
         && wants_to_swim(world, id)
 }
 

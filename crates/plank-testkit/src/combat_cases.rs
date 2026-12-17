@@ -310,6 +310,21 @@ pub enum Act {
         /// The player.
         who: String,
     },
+    /// Reads client `who` until it saw entity data `index` of `target` with every bit of
+    /// `mask` set (with a time limit): a shield raise before a hit, so the two are one tick
+    /// apart on both servers.
+    WaitEntityData {
+        /// The client that must see it.
+        who: String,
+        /// The entity.
+        target: i32,
+        /// The entity data index (8: the living flags).
+        index: i32,
+        /// The bits that must be set (16: the raised item).
+        mask: u8,
+        /// How long to wait before failing.
+        limit: Duration,
+    },
 }
 
 /// How long [`Act::UntilLowered`] waits.
@@ -467,6 +482,18 @@ impl Act {
         }
     }
 
+    /// [`Act::WaitEntityData`]: bits `mask` at `index` of `target`, seen by `who`, within
+    /// `limit_ms`.
+    pub fn wait_entity_data(who: &str, target: i32, index: i32, mask: u8, limit_ms: u64) -> Self {
+        Self::WaitEntityData {
+            who: who.to_owned(),
+            target,
+            index,
+            mask,
+            limit: Duration::from_millis(limit_ms),
+        }
+    }
+
     /// A short description for reports.
     pub fn text(&self, names: &Names) -> String {
         match self {
@@ -514,6 +541,13 @@ impl Act {
             Self::Wait(duration) => format!("wait {} ms", duration.as_millis()),
             Self::WaitTicks(ticks) => format!("wait {ticks} ticks"),
             Self::UntilLowered { who } => format!("wait until {who} lowered the hand"),
+            Self::WaitEntityData {
+                who,
+                target,
+                index,
+                mask,
+                ..
+            } => format!("wait data {index} & {mask:#x} of {target} seen by {who}"),
         }
     }
 }
@@ -777,6 +811,16 @@ impl<'a> CombatScript<'a> {
                     let waited = self.wait_lowered(who, &marks).await;
                     kicks.extend(waited.with_context(|| format!("in the action {label:?}"))?);
                 }
+                Act::WaitEntityData {
+                    who,
+                    target,
+                    index,
+                    mask,
+                    limit,
+                } => {
+                    self.wait_entity_data(who, *target, *index, *mask, *limit)
+                        .await?;
+                }
                 Act::Command(command) => {
                     let answer = self.rcon.command(command)?;
                     let _ = write!(text, " -> {}", answer.trim());
@@ -828,6 +872,55 @@ impl<'a> CombatScript<'a> {
             bail!("{name} lost its connection while waiting: {reason}");
         }
         self.settle().await
+    }
+
+    /// Reads client `who` until a `set_entity_data` of `target` carries `index` with every
+    /// bit of `mask` set, or errors once `limit` passed: proves the server handled the raise
+    /// before the next step is sent, so the raise and the hit are one tick apart on both
+    /// servers without a fixed sleep.
+    async fn wait_entity_data(
+        &mut self,
+        who: &str,
+        target: i32,
+        index: i32,
+        mask: u8,
+        limit: Duration,
+    ) -> Result<()> {
+        let start = Instant::now();
+        let session = self.session(who)?;
+        // Only what arrives from now on: an earlier raise must not satisfy this one.
+        let mark = session.mark();
+        loop {
+            let seen = session.trace().packets[mark..].iter().any(|packet| {
+                decoded::<SetEntityData>(&packet.body).is_ok_and(|data| {
+                    data.entity_id.0 == target
+                        && data.items.iter().any(|item| {
+                            i32::from(item.index) == index
+                                && matches!(item.value, EntityDataValue::Byte(byte) if byte & mask == mask)
+                        })
+                })
+            });
+            if seen {
+                return Ok(());
+            }
+            if start.elapsed() > limit {
+                let mut seen_items = Vec::new();
+                for packet in &session.trace().packets[mark..] {
+                    if packet.name().contains("entity_data")
+                        && let Ok(data) = decoded::<SetEntityData>(&packet.body)
+                        && data.entity_id.0 == target
+                    {
+                        for item in data.items {
+                            seen_items.push(format!("{}={:?}", item.index, item.value));
+                        }
+                    }
+                }
+                bail!(
+                    "{who} did not see entity data {index} with mask {mask:#x} of entity {target} within {limit:?} (saw {seen_items:?})"
+                );
+            }
+            session.pump_for(Duration::from_millis(5)).await?;
+        }
     }
 
     /// Waits until the server's game time advanced by `ticks` ticks while reading every
@@ -1026,7 +1119,11 @@ impl<'a> CombatScript<'a> {
                     .await?;
                 session.send(&ClientTickEnd).await
             }
-            Act::Command(_) | Act::Wait(_) | Act::WaitTicks(_) | Act::UntilLowered { .. } => Ok(()),
+            Act::Command(_)
+            | Act::Wait(_)
+            | Act::WaitTicks(_)
+            | Act::UntilLowered { .. }
+            | Act::WaitEntityData { .. } => Ok(()),
         }
     }
 

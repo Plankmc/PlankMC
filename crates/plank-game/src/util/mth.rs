@@ -33,27 +33,56 @@ fn at(index: i32) -> f32 {
     sin_table()[index]
 }
 
-/// `Mth.sin(value)`: the table at `(int)((long)(value * 10430.378350470453) & 65535L)`.
+/// The table index of a scaled angle: Java's `(int) ((long) value & 65535L)`, a truncation
+/// toward zero then the 16-bit mask.
+#[allow(
+    clippy::cast_possible_truncation,
+    reason = "Java's (int) of the masked long"
+)]
+fn index(scaled: f64) -> i32 {
+    (scaled as i64 & 0xFFFF) as i32
+}
+
+/// The 26.4 table read: the four quarter turns are exact in the 26.4 table
+/// (`sin[0] = 0`, `sin[16384] = 1`, `sin[32768] = 0`, `sin[49152] = -1`), where the 26.3 table
+/// holds the raw libm values (only `at(32768)` differs: `1.2246469e-16`).
+fn at_26_4(index: i32) -> f32 {
+    match index & 0xFFFF {
+        0 | 32_768 => 0.0,
+        16_384 => 1.0,
+        49_152 => -1.0,
+        _ => at(index),
+    }
+}
+
+/// `Mth.sin(value)`. 26.3: the table at `(int)((long)(value * 10430.378350470453) & 65535L)`.
+/// 26.4: the index is rounded (`+ 0.5`) and a negative angle is mirrored (`-sin(-value)`).
 /// Vanilla takes a double, so a float argument (a rotation in radians) is widened first.
 pub fn sin(value: impl Into<f64>) -> f32 {
     let value = value.into();
-    #[allow(
-        clippy::cast_possible_truncation,
-        reason = "Java's (int) of the masked long"
-    )]
-    let index = ((value * SIN_SCALE) as i64 & 0xFFFF) as i32;
-    at(index)
+    if plank_data::game_data::current() == plank_data::GameVersion::V26_4 {
+        return if value >= 0.0 {
+            at_26_4(index(value * SIN_SCALE + 0.5))
+        } else {
+            -at_26_4(index(-value * SIN_SCALE + 0.5))
+        };
+    }
+    at(index(value * SIN_SCALE))
 }
 
-/// `Mth.cos(value)`: the same table a quarter turn later.
+/// `Mth.cos(value)`: the same table a quarter turn later. 26.4 rounds the index too, and a
+/// negative angle is not negated (the cosine is even).
 pub fn cos(value: impl Into<f64>) -> f32 {
     let value = value.into();
-    #[allow(
-        clippy::cast_possible_truncation,
-        reason = "Java's (int) of the masked long"
-    )]
-    let index = ((value * SIN_SCALE + COS_OFFSET) as i64 & 0xFFFF) as i32;
-    at(index)
+    if plank_data::game_data::current() == plank_data::GameVersion::V26_4 {
+        let scaled = if value >= 0.0 {
+            value * SIN_SCALE
+        } else {
+            -value * SIN_SCALE
+        };
+        return at_26_4(index(scaled + COS_OFFSET + 0.5));
+    }
+    at(index(value * SIN_SCALE + COS_OFFSET))
 }
 
 /// The `ASIN_TAB`/`COS_TAB` entries where the host libm's `asin`/`cos` differ by one ulp
@@ -159,6 +188,73 @@ mod tests {
         }
         let hash = format!("{:x}", hasher.finalize());
         assert_eq!(hash, JAVA_SIN_TABLE_SHA256);
+    }
+
+    /// The 26.3 form is unchanged over a grid of angles, negatives included.
+    #[test]
+    fn the_26_3_index_is_unchanged() {
+        #[allow(
+            clippy::cast_possible_truncation,
+            reason = "Java's (int) of the masked long"
+        )]
+        let old_index = |scaled: f64| (scaled as i64 & 0xFFFF) as i32;
+        for angle in [
+            -7.0,
+            -3.5,
+            -2.25,
+            -1.0,
+            -0.5,
+            0.0,
+            0.5,
+            1.0,
+            std::f64::consts::FRAC_PI_2,
+            2.25,
+            3.5,
+            7.0,
+        ] {
+            assert_eq!(
+                sin(angle).to_bits(),
+                at(old_index(angle * SIN_SCALE)).to_bits(),
+                "{angle}"
+            );
+            assert_eq!(
+                cos(angle).to_bits(),
+                at(old_index(angle * SIN_SCALE + COS_OFFSET)).to_bits(),
+                "{angle}"
+            );
+        }
+    }
+
+    /// 26.4 rounds the index, mirrors a negative angle and has exact quarter turns.
+    #[test]
+    fn the_26_4_form() {
+        use plank_data::{GameVersion, game_data};
+
+        game_data::with_version(GameVersion::V26_4, || {
+            assert_eq!(sin(0.0), 0.0);
+            assert_eq!(sin(PI / 2.0), 1.0);
+            assert_eq!(sin(PI), 0.0);
+            assert_eq!(sin(3.0 * PI / 2.0), -1.0);
+            assert_eq!(cos(0.0), 1.0);
+            for angle in [0.3, 1.0, 2.5] {
+                assert_eq!(sin(-angle).to_bits(), (-sin(angle)).to_bits(), "{angle}");
+                assert_eq!(cos(-angle).to_bits(), cos(angle).to_bits(), "{angle}");
+            }
+            #[allow(
+                clippy::cast_possible_truncation,
+                reason = "Java's (int) of the masked long"
+            )]
+            let expected = |angle: f64| {
+                if angle >= 0.0 {
+                    at(((angle * SIN_SCALE + 0.5) as i64 & 0xFFFF) as i32)
+                } else {
+                    -at(((-angle * SIN_SCALE + 0.5) as i64 & 0xFFFF) as i32)
+                }
+            };
+            for angle in [-7.0, -1.25, 0.25, 3.0, 7.5] {
+                assert_eq!(sin(angle).to_bits(), expected(angle).to_bits(), "{angle}");
+            }
+        });
     }
 
     /// The index rule: vanilla's float scaling and the 16-bit mask, with a quarter turn for

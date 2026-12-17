@@ -395,6 +395,7 @@ pub fn mob_facts(entity: &Entity) -> Option<LivingFacts> {
         baby: mob.is_baby(),
         sprinting: false,
         invisible,
+        silent: base.silent,
         sneaking: false,
         head: mob.item_id(EquipmentSlot::Head),
         hands: [
@@ -422,6 +423,7 @@ pub fn player_facts(player: &PlayerFacts) -> LivingFacts {
         baby: false,
         sprinting: player.sprinting,
         invisible: player.invisible,
+        silent: false,
         sneaking: player.sneaking,
         head: player.head,
         hands: player.hands,

@@ -744,3 +744,38 @@ fn m11d_pr_spawn_lines_match_the_oracle() {
     }
     assert_eq!(checked, 32, "the parrot R lines");
 }
+
+/// MV-B2: the imitation map in both versions (the happy ghast is 26.3-only, frostbite
+/// 26.4-only) and the silent filter: 26.4 excludes silent mobs before the pick, 26.3 after.
+#[test]
+fn mv_b2_imitation_map_and_silent_filter_in_26_4() {
+    use plank_data::{GameVersion, game_data};
+
+    assert_eq!(
+        imitated_sound("minecraft:happy_ghast"),
+        Some("minecraft:intentionally_empty")
+    );
+    assert_eq!(imitated_sound("minecraft:frostbite"), None);
+
+    let mut world = MemoryWorld::new();
+    let id = world.add_mob("minecraft:creeper", AT);
+    let facts = |world: &MemoryWorld| {
+        let entity = world.context_ref().entities.get(id).unwrap();
+        crate::entity::mob::mob_facts(entity).unwrap()
+    };
+    assert!(can_imitate(&facts(&world)));
+    world.context().entities.get_mut(id).unwrap().base.silent = true;
+    assert!(
+        can_imitate(&facts(&world)),
+        "26.3 checks the silence after the pick"
+    );
+
+    game_data::with_version(GameVersion::V26_4, || {
+        assert_eq!(imitated_sound("minecraft:happy_ghast"), None);
+        assert_eq!(
+            imitated_sound("minecraft:frostbite"),
+            Some("minecraft:entity.parrot.imitate.frostbite")
+        );
+        assert!(!can_imitate(&facts(&world)), "26.4 filters before the pick");
+    });
+}

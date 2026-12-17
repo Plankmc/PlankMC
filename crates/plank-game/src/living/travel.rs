@@ -107,6 +107,10 @@ pub struct TravelMoveFacts {
 
 /// A mob's drive: its inputs, speed, jump and float.
 #[derive(Debug, Clone, Copy, Default, PartialEq)]
+#[allow(
+    clippy::struct_excessive_bools,
+    reason = "independent facts of the entity, like TravelInput"
+)]
 pub struct Drive {
     /// `xxa`.
     pub xxa: f32,
@@ -123,6 +127,11 @@ pub struct Drive {
     /// Whether a player controls the mob (`getControllingPassenger() instanceof Player`):
     /// its flying speed is then `speed * 0.1` instead of 0.02.
     pub player_ridden: bool,
+    /// `isSwimming()` (the shared swimming flag, modelled for the drowned).
+    pub swimming: bool,
+    /// Whether a mob controls it (`getControllingPassenger()` is a Mob): the mount is not
+    /// `NoAI` and its first passenger is a controlling mob.
+    pub mob_ridden: bool,
 }
 
 /// What the travel reads about the entity for one tick; `drive` is `None` for players.
@@ -586,6 +595,10 @@ fn dolphin_travel_in_water(
 }
 
 /// `travelInFluid`: water (`travelInWater`) or lava (`travelInLava`), then `jumpOutOfFluid`.
+#[allow(
+    clippy::too_many_lines,
+    reason = "vanilla's travelInWater and travelInLava in one function"
+)]
 fn travel_in_fluid(body: &mut dyn TravelBody, input: &TravelInput, state: &mut TravelState) {
     let falling = state.motion.y <= 0.0;
     let gravity = input.effective_gravity(state.motion);
@@ -682,8 +695,13 @@ fn travel_in_fluid(body: &mut dyn TravelBody, input: &TravelInput, state: &mut T
         }
         result
     };
-    // `jumpOutOfFluid`: against a wall with room 0.6 higher, the motion climbs out.
-    if result.horizontal {
+    // `jumpOutOfFluid`: against a wall with room 0.6 higher, the motion climbs out. 26.4
+    // requires jumping, swimming or a controlling passenger; 26.3 always climbs.
+    let climbs = plank_data::game_data::current() != plank_data::GameVersion::V26_4
+        || input.drive.is_some_and(|drive| {
+            drive.jumping || drive.swimming || drive.player_ridden || drive.mob_ridden
+        });
+    if result.horizontal && climbs {
         let probe = body.out_of_fluid_probe(start_pos, &start_box, &result, state.motion);
         let world = body.world();
         if no_collision(world, &probe, &body.context()) && !contains_any_liquid(world, &probe) {

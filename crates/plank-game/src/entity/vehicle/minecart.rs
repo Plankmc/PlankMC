@@ -673,9 +673,9 @@ fn push_other_minecart(world: &mut dyn BlockWorld, id: i32, other: i32, xa: f64,
     let yaw = yaw(world, id);
     let angle = yaw * (std::f64::consts::PI / 180.0) as f32;
     let facing = normalize(Vec3::new(
-        mth_cos(f64::from(angle)),
+        f64::from(crate::util::mth::cos(f64::from(angle))),
         0.0,
-        mth_sin(f64::from(angle)),
+        f64::from(crate::util::mth::sin(f64::from(angle))),
     ));
     let dot = dot(dir, facing).abs();
     if dot < f64::from(0.8_f32) {
@@ -1103,27 +1103,4 @@ fn wrap_degrees(degrees: f32) -> f32 {
         d += 360.0;
     }
     d
-}
-
-/// `Mth.sin`: the float table value `(float) Math.sin(index / 10430.378350470453)` of the
-/// wrapped index.
-#[allow(
-    clippy::cast_possible_truncation,
-    clippy::cast_precision_loss,
-    reason = "Java's (long) cast and float table value; the index is below 2^16"
-)]
-fn mth_sin(value: f64) -> f64 {
-    let index = (((value * 10_430.378_350_470_453) as i64) & 65535) as f64;
-    f64::from((index / 10_430.378_350_470_453).sin() as f32)
-}
-
-/// `Mth.cos`: the same table, a quarter turn ahead.
-#[allow(
-    clippy::cast_possible_truncation,
-    clippy::cast_precision_loss,
-    reason = "Java's (long) cast and float table value; the index is below 2^16"
-)]
-fn mth_cos(value: f64) -> f64 {
-    let index = (((value * 10_430.378_350_470_453 + 16384.0) as i64) & 65535) as f64;
-    f64::from((index / 10_430.378_350_470_453).sin() as f32)
 }

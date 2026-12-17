@@ -484,9 +484,7 @@ mod tests {
     }
 
     /// MV-B2: 26.4 keeps one accumulator per fluid type, so source and flowing water are
-    /// averaged together for a player (both are the one water type). This test was dropped
-    /// from 9c753881 when the maintainer suspected two types; it is restored because the
-    /// premise (one accumulator) still holds.
+    /// averaged together for a player (both are the one water type).
     #[test]
     fn mv_b2_fluid_accumulator_per_type_in_26_4() {
         use crate::fluids::flow::flow_vector;

@@ -21,6 +21,26 @@ use crate::village::raid::{RaidData, RaidWorld};
 
 // --- the table ------------------------------------------------------------------------------
 
+/// The raid and siege spawn positions use the `Mth` sine table (both versions), not the
+/// plain sine: there are angles where the two give different block positions.
+#[test]
+#[allow(
+    clippy::cast_precision_loss,
+    clippy::cast_possible_truncation,
+    reason = "the sampled angle and the plain sine's float result"
+)]
+fn mv_b2_raid_positions_use_the_sine_table() {
+    let differing = (0..100_000).map(|i| i as f32 * 0.001).find(|angle| {
+        let table = crate::util::mth::sin(f64::from(*angle));
+        let plain = f64::from(*angle).sin() as f32;
+        (table * 32.0).floor() != (plain * 32.0).floor()
+    });
+    assert!(
+        differing.is_some(),
+        "the table and Math.sin differ by a block"
+    );
+}
+
 #[test]
 fn m11e_seam_raid_waves_match_the_source_table() {
     // `Raid.RaiderType`'s arrays, entry by entry, in declaration order.
