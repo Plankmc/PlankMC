@@ -21,6 +21,48 @@ fn explodes(sent: &[(i32, Vec<u8>)]) -> Vec<Explode> {
         .collect()
 }
 
+/// A silent source sounds nothing in 26.4 (no sound field) while 26.3 keeps the sound with
+/// its play flag false.
+#[test]
+fn a_silent_source_sends_no_sound_in_26_4() {
+    let (mut state, _storage, _channel, recorder) = ready(|_| {});
+    let at = state.players[&1].pos();
+    recorder.0.lock().unwrap().clear();
+    state.send_explosion(&ExplosionOutcome {
+        center: at,
+        radius: 1.5,
+        interacts_with_blocks: true,
+        silent: true,
+        visuals: ExplosionVisuals::DEFAULT,
+        ..ExplosionOutcome::default()
+    });
+    let sent = packets(&recorder);
+    let body = &sent
+        .iter()
+        .find(|(kind, _)| *kind == cb::EXPLODE)
+        .expect("an explode packet")
+        .1;
+    // The in-process form is 26.3's: the sound is there, not played.
+    let old = decode::<Explode>(body);
+    assert!(old.explosion_sound.is_some());
+    assert!(!old.play_sound);
+    // 26.4: the sound option is absent.
+    let adapter = plank_protocol::version::VersionAdapter::new(plank_data::GameVersion::V26_4);
+    let mut full = Vec::new();
+    plank_protocol::Encode::encode(&plank_protocol::types::VarInt(cb::EXPLODE), &mut full).unwrap();
+    full.extend_from_slice(body);
+    let translated = adapter
+        .clientbound(plank_protocol::State::Play, &full)
+        .unwrap();
+    let (_, modern_body) = plank_protocol::frame::split_packet_id(&translated).unwrap();
+    let modern = plank_protocol::types::with_stack_decode_version(
+        Some(plank_data::GameVersion::V26_4),
+        || plank_protocol::decode_exact::<Explode>(modern_body),
+    )
+    .unwrap();
+    assert_eq!(modern.explosion_sound, None);
+}
+
 /// 26.4 sends the impulse as `add_entity_motion` to the pushed player before the explode
 /// packet; 26.3 has no such packet and keeps the knockback in explode.
 #[test]
@@ -32,6 +74,7 @@ fn a_26_4_explosion_sends_add_entity_motion() {
         center: at,
         radius: 1.5,
         knockback: vec![(me, Vec3::new(0.5, 0.25, 0.0))],
+        motions: vec![(me, me, Vec3::new(0.5, 0.25, 0.0))],
         interacts_with_blocks: true,
         ..ExplosionOutcome::default()
     };
