@@ -2046,7 +2046,13 @@ fn every_needs_sync_place_marks_the_player() {
     game.state.push_player(rider, Vec3::new(0.0, 0.1, 0.0));
     assert!(body(&game).needs_sync, "push");
     clear(&mut game);
-    // Knockback: a hurt from a position pushes.
+    // Knockback: a hurt from a position pushes (a client that has not loaded refuses it).
+    game.state.handle_packet(
+        2,
+        plank_protocol::packets::play::Serverbound::PlayerLoaded(
+            plank_protocol::packets::play::PlayerLoaded,
+        ),
+    );
     let pushing = DamageSource {
         position: Some(Vec3::new(6.5, -60.0, -8.5)),
         ..DamageSource::of("minecraft:mob_attack")
@@ -2064,6 +2070,12 @@ fn a_hurt_without_knockback_sends_one_motion() {
     let mut game = game(2);
     let alpha = game.join(1, "Alpha", Some(stored_at([6.5, -60.0, 7.5], true)), 10);
     game.join(2, "Bravo", Some(stored_at([8.5, -60.0, -8.5], true)), 10);
+    game.state.handle_packet(
+        2,
+        plank_protocol::packets::play::Serverbound::PlayerLoaded(
+            plank_protocol::packets::play::PlayerLoaded,
+        ),
+    );
     game.ticks(10);
     let victim = game.state.players[&2].entity_id();
     game.state
