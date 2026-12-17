@@ -1091,7 +1091,14 @@ fn ice_ball_breaks_and_discards() {
         Vec3::new(0.5, 0.0, 0.0),
         None,
     );
-    ice_ball_hit(&mut world, id);
+    ice_ball_hit(
+        &mut world,
+        id,
+        &super::super::hit::MoveHit::Entity(super::super::hit::EntityHit {
+            entity: crate::entity::EntityRef::Stored(999),
+            location: Vec3::ZERO,
+        }),
+    );
     assert!(!alive(&world, id));
     let events = world.context().events.entities.take();
     assert!(events.iter().any(|event| matches!(
@@ -1195,5 +1202,5 @@ fn ice_ball_break_sound_is_at_the_hit_location() {
             _ => None,
         })
         .expect("the break sound");
-    assert_eq!(sound, [1.5, 2.5, 3.5]);
+    assert_eq!(sound, Vec3::new(1.5, 2.5, 3.5));
 }
