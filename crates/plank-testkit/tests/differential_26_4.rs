@@ -1797,8 +1797,6 @@ fn compare_one_record(
                     "block_ticks",
                     "fluid_ticks",
                     "structures",
-                    "blending_data",
-                    "retrogen",
                 ] {
                     match (left.get(key), right.get(key)) {
                         (Some(left_value), Some(right_value)) => {
@@ -1817,6 +1815,24 @@ fn compare_one_record(
                             left_value.is_some(),
                             right_value.is_some()
                         ),
+                    }
+                }
+                // The fixer adds these; a key the source has may not be lost.
+                for key in ["blending_data", "retrogen"] {
+                    match (left.get(key), right.get(key)) {
+                        (Some(left_value), Some(right_value)) => {
+                            let mut differences = Vec::new();
+                            nbt_differences(left_value, right_value, key, &mut differences);
+                            assert!(
+                                differences.is_empty(),
+                                "{name} ({dimension}): {pos:?} {key}: {}",
+                                differences.join(", ")
+                            );
+                        }
+                        (Some(_), None) => {
+                            panic!("{name} ({dimension}): {pos:?} {key} was lost")
+                        }
+                        (None, _) => {}
                     }
                 }
             }
