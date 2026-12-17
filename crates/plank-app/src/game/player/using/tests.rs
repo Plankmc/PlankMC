@@ -280,7 +280,19 @@ fn eating_matches_s15() {
     assert!(
         sounds(bravo31).contains(&("entity.player.burp".to_owned(), SoundSource::Players as i32))
     );
+    // The viewers get the stack in use and, in the same tick, the shrunk one.
+    let shown: Vec<_> = decoded::<SetEquipment>(bravo31)
+        .into_iter()
+        .flat_map(|packet| packet.entries)
+        .map(|entry| entry.stack)
+        .collect();
+    let visible = crate::game::inventory::equipment::sanitized;
+    assert_eq!(
+        shown,
+        [visible(&stack("bread", 4)), visible(&stack("bread", 3))]
+    );
     let (alpha32, bravo32) = &ticks[32];
+    assert!(decoded::<SetEquipment>(bravo32).is_empty());
     assert_eq!(flags(alpha32), [0]);
     assert_eq!(flags(bravo32), [0]);
     assert!(!decoded::<ContainerSetSlot>(alpha32).is_empty());
@@ -330,9 +342,11 @@ fn swap_and_hotbar_change_stop_use() {
     assert!(!scene.using());
 }
 
-/// D29, S15 item 4: chorus fruit at full food; the tick after the completion the teleport
-/// (`player_position`, entity event 46) and `cooldown chorus_fruit 20`; a use during the
-/// cooldown is refused silently; `cooldown chorus_fruit 0` 20 ticks later.
+/// D29: chorus fruit at full food; in the tick of the completion the teleport
+/// (`player_position`, entity event 46), then `cooldown chorus_fruit 20`; a use during the
+/// cooldown is refused silently; `cooldown chorus_fruit 0` 19 ticks later, because the
+/// completion's tick counts already (`LivingEntity.tick` updates the use before `Player.tick`
+/// counts the cooldowns).
 #[test]
 fn cooldown_packets_and_pass() {
     let mut scene = Scene::new("chorus_fruit", 2);
@@ -369,15 +383,15 @@ fn cooldown_packets_and_pass() {
         for cooldown in decoded::<Cooldown>(&alpha) {
             cooldowns.push((t, cooldown.group.to_string(), cooldown.duration.0));
             if cooldown.duration.0 == 20 {
-                assert!(entity_events(&alpha).contains(&TELEPORT_EVENT));
+                assert_eq!(entity_events(&alpha), [9, TELEPORT_EVENT]);
             }
         }
     }
     assert_eq!(
         cooldowns,
         [
-            (32, "minecraft:chorus_fruit".to_owned(), 20),
-            (52, "minecraft:chorus_fruit".to_owned(), 0),
+            (31, "minecraft:chorus_fruit".to_owned(), 20),
+            (50, "minecraft:chorus_fruit".to_owned(), 0),
         ]
     );
     assert_eq!(teleports, 1);

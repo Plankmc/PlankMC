@@ -57,11 +57,11 @@ use anyhow::{Context, Result, bail};
 use plank_protocol::ids_26_3::play::clientbound as cb;
 use plank_protocol::packets::play::{
     self, AddEntity, Animate, Attack, ClickType, ClientTickEnd, ContainerSetSlot, Cooldown,
-    DamageEvent, EntityEvent, Explode, HurtAnimation, Interact, InteractionHand, LevelEvent,
-    LevelParticles, ParticleOptions, PlayerAction, PlayerActionKind, PlayerCommand, PlayerPosition,
-    Punch, RemoveEntities, RemoveMobEffect, SetEntityData, SetEntityMotion, SetHealth,
-    SetPlayerInventory, Sound, SoundEntity, SoundEventRef, SwingAnimation, UpdateAttributes,
-    UpdateMobEffect, UseItem, move_flags, player_command_action,
+    DamageEvent, EntityDataValue, EntityEvent, Explode, HurtAnimation, Interact, InteractionHand,
+    LevelEvent, LevelParticles, ParticleOptions, PlayerAction, PlayerActionKind, PlayerCommand,
+    PlayerPosition, Punch, RemoveEntities, RemoveMobEffect, SetEntityData, SetEntityMotion,
+    SetHealth, SetPlayerInventory, Sound, SoundEntity, SoundEventRef, SwingAnimation,
+    UpdateAttributes, UpdateMobEffect, UseItem, move_flags, player_command_action,
 };
 use plank_protocol::types::{LpVec3, VarInt};
 use plank_protocol::{Decode, State, decode_exact};
@@ -297,6 +297,47 @@ pub enum Act {
     Wait(Duration),
     /// Reads every client until the server's game time advanced by this many ticks.
     WaitTicks(u32),
+    /// Reads every client until each of them was told that the player raised its hand (the
+    /// "using an item" flag) and then that it lowered it, both since the start of the action;
+    /// after [`LOWERED_TIMEOUT`] the script fails.
+    UntilLowered {
+        /// The player.
+        who: String,
+    },
+}
+
+/// How long [`Act::UntilLowered`] waits.
+const LOWERED_TIMEOUT: Duration = Duration::from_secs(10);
+
+/// The synched data index of the living entity flags, and the flag of a hand in use.
+const LIVING_FLAGS: (u8, u8) = (8, 1);
+
+/// Whether `packets` show entity `id` with its hand in use and later without.
+fn hand_lowered(packets: &[Captured], id: i32) -> bool {
+    let (index, using) = LIVING_FLAGS;
+    let mut raised = false;
+    let mut lowered = false;
+    for packet in packets {
+        if packet.state != State::Play || packet.id != cb::SET_ENTITY_DATA {
+            continue;
+        }
+        let Ok(data) = decode_exact::<SetEntityData>(&packet.body) else {
+            continue;
+        };
+        if data.entity_id.0 != id {
+            continue;
+        }
+        for item in &data.items {
+            if let EntityDataValue::Byte(flags) = item.value
+                && item.index == index
+            {
+                let in_use = flags & using != 0;
+                raised |= in_use;
+                lowered = raised && !in_use;
+            }
+        }
+    }
+    lowered
 }
 
 impl Act {
@@ -413,6 +454,13 @@ impl Act {
         Self::WaitTicks(ticks)
     }
 
+    /// [`Act::UntilLowered`].
+    pub fn until_lowered(who: &str) -> Self {
+        Self::UntilLowered {
+            who: who.to_owned(),
+        }
+    }
+
     /// A short description for reports.
     pub fn text(&self, names: &Names) -> String {
         match self {
@@ -459,6 +507,7 @@ impl Act {
             Self::Command(command) => format!("rcon {command}"),
             Self::Wait(duration) => format!("wait {} ms", duration.as_millis()),
             Self::WaitTicks(ticks) => format!("wait {ticks} ticks"),
+            Self::UntilLowered { who } => format!("wait until {who} lowered the hand"),
         }
     }
 }
@@ -717,6 +766,10 @@ impl<'a> CombatScript<'a> {
                 Act::WaitTicks(ticks) => {
                     kicks.extend(self.wait_server_ticks(*ticks).await?);
                 }
+                Act::UntilLowered { who } => {
+                    let waited = self.wait_lowered(who, &marks).await;
+                    kicks.extend(waited.with_context(|| format!("in the action {label:?}"))?);
+                }
                 Act::Command(command) => {
                     let answer = self.rcon.command(command)?;
                     let _ = write!(text, " -> {}", answer.trim());
@@ -804,6 +857,45 @@ impl<'a> CombatScript<'a> {
             }
             if Instant::now() >= deadline {
                 bail!("the server did not advance {ticks} ticks within {deadline:?}");
+            }
+        }
+    }
+
+    /// [`Act::UntilLowered`]: the packets of the action start at `marks`.
+    async fn wait_lowered(
+        &mut self,
+        who: &str,
+        marks: &[Option<usize>],
+    ) -> Result<BTreeMap<String, String>> {
+        let id = self.id(who)?;
+        let deadline = Instant::now() + LOWERED_TIMEOUT;
+        loop {
+            let waiting: Vec<&str> = self
+                .fighters
+                .iter()
+                .zip(marks)
+                .filter(|(fighter, mark)| {
+                    let (Some(session), Some(from)) = (&fighter.session, **mark) else {
+                        return false;
+                    };
+                    let packets = session.trace().packets.get(from..).unwrap_or_default();
+                    !hand_lowered(packets, id)
+                })
+                .map(|(fighter, _)| fighter.name.as_str())
+                .collect();
+            if waiting.is_empty() {
+                return Ok(BTreeMap::new());
+            }
+            if Instant::now() >= deadline {
+                bail!(
+                    "{who} never raised and then lowered the hand within {LOWERED_TIMEOUT:?}, \
+                     as seen by {}",
+                    waiting.join(", ")
+                );
+            }
+            let kicks = self.read_all(Some(Duration::from_millis(50))).await;
+            if !kicks.is_empty() {
+                return Ok(kicks);
             }
         }
     }
@@ -926,7 +1018,7 @@ impl<'a> CombatScript<'a> {
                     .await?;
                 session.send(&ClientTickEnd).await
             }
-            Act::Command(_) | Act::Wait(_) | Act::WaitTicks(_) => Ok(()),
+            Act::Command(_) | Act::Wait(_) | Act::WaitTicks(_) | Act::UntilLowered { .. } => Ok(()),
         }
     }
 
@@ -1741,6 +1833,28 @@ mod tests {
         names.insert(1, "Attacker");
         names.insert(2, "Victim");
         names
+    }
+
+    #[test]
+    fn a_lowered_hand_needs_the_raised_one_first() {
+        let flags = |id: i32, value: u8| {
+            captured(
+                cb::SET_ENTITY_DATA,
+                &SetEntityData {
+                    entity_id: VarInt(id),
+                    items: vec![play::EntityDataItem {
+                        index: 8,
+                        value: EntityDataValue::Byte(value),
+                    }],
+                },
+            )
+        };
+        assert!(!hand_lowered(&[], 7));
+        assert!(!hand_lowered(&[flags(7, 2)], 7));
+        assert!(!hand_lowered(&[flags(7, 3)], 7));
+        assert!(!hand_lowered(&[flags(7, 3), flags(8, 2)], 7));
+        assert!(hand_lowered(&[flags(7, 3), flags(7, 2)], 7));
+        assert!(!hand_lowered(&[flags(7, 3), flags(7, 2), flags(7, 3)], 7));
     }
 
     #[test]

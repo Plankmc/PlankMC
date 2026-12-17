@@ -1426,6 +1426,8 @@ impl ServerState {
         self.tick_rate.tick();
         self.sync_team_rules();
         self.world.ticking = self.tick_rate.view();
+        // Before the game time advances, as vanilla sends it before the levels tick.
+        self.sync_game_time();
         self.tick_world_state();
         // Every level's world border advances, a moving one towards its target
         // (vanilla `ServerLevel.tick`: `getWorldBorder().tick()`).

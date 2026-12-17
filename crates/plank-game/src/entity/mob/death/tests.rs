@@ -319,3 +319,27 @@ fn spawn_at_location_draws_like_the_item_constructor() {
     assert_eq!(base.motion.x, motion[0]);
     assert_eq!(base.motion.z, motion[2]);
 }
+
+/// Paper's death event creates the maximum-health instance of a mob without one: it is dirty
+/// for the next tracker pass; an instance that exists already is not sent again.
+#[test]
+fn a_death_creates_the_max_health_instance() {
+    for exists in [false, true] {
+        let mut world = MemoryWorld::new();
+        let id = cow(&mut world);
+        let attributes = |world: &mut MemoryWorld, touch: bool| {
+            let entity = world.context().entities.get_mut(id).unwrap();
+            let EntityKind::Mob(mob) = &mut entity.kind else {
+                panic!("a mob")
+            };
+            if touch {
+                mob.living.attributes.touch("minecraft:max_health");
+            }
+            mob.living.attributes.take_dirty()
+        };
+        attributes(&mut world, exists);
+        die(&mut world, id, &source());
+        let synced = attributes(&mut world, false);
+        assert_eq!(synced.contains(&"minecraft:max_health".to_owned()), !exists);
+    }
+}
