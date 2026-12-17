@@ -527,23 +527,30 @@ impl Tracking {
                 position_changed || tracked.tick_count.is_multiple_of(FORCED_POS_UPDATE_PERIOD);
 
             // `createMovePacket`: (packet, has position, has rotation).
+            let head_yaw = tracked.head_yaw;
             let sync = |path: PositionPath| EntityPositionSync {
                 entity_id: VarInt(tracked.entity_id),
                 position: path,
                 yaw,
                 pitch,
+                head_yaw,
                 on_ground,
             };
+            let mut sent_sync = false;
             let packet: Option<(Option<Bytes>, bool, bool)> = if tracked.force_resync
                 || tracked.teleport_delay > FORCED_TELEPORT_PERIOD
                 || tracked.was_on_ground != on_ground
             {
                 tracked.was_on_ground = on_ground;
                 tracked.teleport_delay = 0;
+                sent_sync = true;
                 Some((encode(&sync(path)), true, true))
             } else if should_send_position {
                 match encode_delta(tracked.base, &path) {
-                    None => Some((encode(&sync(path)), true, true)),
+                    None => {
+                        sent_sync = true;
+                        Some((encode(&sync(path)), true, true))
+                    }
                     Some(delta) if should_send_rotation => Some((
                         encode(&MoveEntityPosRot {
                             entity_id: VarInt(tracked.entity_id),
@@ -584,6 +591,10 @@ impl Tracking {
                 outgoing.extend(bytes);
                 if has_position {
                     tracked.base = current;
+                }
+                if sent_sync {
+                    // The position sync carries the head yaw: no rotate_head follows.
+                    tracked.last_head_yaw = pack_degrees(head_yaw);
                 }
                 if has_rotation {
                     tracked.last_yaw = yaw_packed;

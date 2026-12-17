@@ -549,14 +549,17 @@ impl EntityTracker {
             let position_changed = d.x * d.x + d.y * d.y + d.z * d.z >= TOLERANCE_LEVEL_POSITION;
             let should_send_position =
                 position_changed || self.tick_count.is_multiple_of(FORCED_POS_UPDATE_PERIOD);
+            let head_yaw = view.pairing.head_yaw.unwrap_or(view.yaw);
             let sync = || EntityPositionSync {
                 entity_id: VarInt(view.id),
                 position: PositionPath::Linear(view.pos),
                 yaw: view.yaw,
                 pitch: view.pitch,
+                head_yaw,
                 on_ground: view.on_ground,
             };
             // `createMovePacket`: (packet, has position, has rotation).
+            let mut sent_sync = false;
             let packet: Option<(Option<Bytes>, bool, bool)> = if extras.requires_precise_position
                 || view.pairing.precise_position
                 || self.force_resync
@@ -566,6 +569,7 @@ impl EntityTracker {
             {
                 self.was_on_ground = view.on_ground;
                 self.teleport_delay = 0;
+                sent_sync = true;
                 Some((encode(&sync()), true, true))
             } else if should_send_position || view.pairing.always_position_and_rotation {
                 match encode_delta(self.base, &path) {
@@ -595,7 +599,10 @@ impl EntityTracker {
                             ))
                         }
                     }
-                    _ => Some((encode(&sync()), true, true)),
+                    _ => {
+                        sent_sync = true;
+                        Some((encode(&sync()), true, true))
+                    }
                 }
             } else if should_send_rotation {
                 Some((
@@ -645,6 +652,10 @@ impl EntityTracker {
                 outgoing.extend(bytes);
                 if has_position {
                     self.base = view.pos;
+                }
+                if sent_sync {
+                    // The position sync carries the head yaw: no rotate_head follows.
+                    self.last_head_yaw = pack_degrees(head_yaw);
                 }
                 if has_rotation {
                     self.last_yaw = yaw;

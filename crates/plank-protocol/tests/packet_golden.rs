@@ -92,6 +92,22 @@ fn golden<T: Decode + Encode + Debug>(name: &str) -> T {
     round_trip(&fixture(name), name)
 }
 
+/// [`golden`] for a packet whose wire form differs by version: the 26.3 fixture is read and
+/// written as 26.3 encodes it, so the captured bytes stay the golden.
+fn golden_in<T: Decode + Encode + Debug>(version: GameVersion, name: &str) -> T {
+    use plank_protocol::types::{with_packet_encode_version, with_stack_decode_version};
+
+    let bytes = fixture(name);
+    let value = with_stack_decode_version(Some(version), || decode_exact::<T>(&bytes))
+        .unwrap_or_else(|e| panic!("{name}: {e}"));
+    assert_eq!(
+        with_packet_encode_version(Some(version), || encode(&value)),
+        bytes,
+        "{name}: re-encoding differs ({value:?})"
+    );
+    value
+}
+
 const BRAVO: Uuid = Uuid::from_u128(0x2c52_9f98_76bc_3d80_aef8_9634_b44a_ee4b);
 
 #[test]
@@ -160,7 +176,7 @@ fn update_attributes_mob() {
 
 #[test]
 fn entity_position_sync_linear() {
-    let p: EntityPositionSync = golden("entity_position_sync.linear.bin");
+    let p: EntityPositionSync = golden_in(GameVersion::V26_3, "entity_position_sync.linear.bin");
     assert_eq!(
         p.position,
         PositionPath::Linear(Vec3::new(8.5, -60.0, -8.5))
@@ -170,7 +186,7 @@ fn entity_position_sync_linear() {
 
 #[test]
 fn entity_position_sync_stepped() {
-    let p: EntityPositionSync = golden("entity_position_sync.stepped.bin");
+    let p: EntityPositionSync = golden_in(GameVersion::V26_3, "entity_position_sync.stepped.bin");
     let PositionPath::Stepped(steps) = &p.position else {
         panic!("expected a stepped path: {p:?}");
     };
