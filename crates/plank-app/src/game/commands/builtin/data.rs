@@ -17,7 +17,6 @@ use plank_brigadier::{
     arguments::get_double, arguments::get_integer, arguments::integer, literal,
 };
 use plank_game::entity::nbt as entity_nbt;
-use plank_game::entity::nbt::Decoded;
 use plank_game::world::BlockWorld;
 use plank_items::components::predicate::to_snbt;
 use plank_nbt::{Compound, Tag};
@@ -750,67 +749,30 @@ fn set_entity_data(
         .get(view.id)
         .map(|entity| (entity.base.id, entity.base.uuid, entity.base.type_id))
         .ok_or_else(|| command_error_key("commands.data.entity.invalid", vec![]))?;
-    let Some(base) = store.get(id).and_then(entity_nbt::encode) else {
+    let Some(name) = plank_game::entity::types::type_name(type_id) else {
         return Err(command_error_key("commands.data.entity.invalid", vec![]));
     };
-    let mut data = data;
-    if let Some(name) = plank_game::entity::types::type_name(type_id) {
-        data.insert("id", name);
-    }
-    if data.get("Pos").is_none()
-        && let Some(entity) = store.get(id)
-    {
-        let pos = entity.base.pos;
-        data.insert(
-            "Pos",
-            Tag::List(vec![
-                Tag::Double(pos.x),
-                Tag::Double(pos.y),
-                Tag::Double(pos.z),
-            ]),
-        );
-    }
-    // `Entity.load` reads each field on its own through a problem reporter: a field whose
-    // codec fails is logged and skipped, and the entity still loads. Apply the desired
-    // document field by field so one unreadable value leaves the old field in place.
-    let keys: std::collections::BTreeSet<String> = base
-        .iter()
-        .chain(data.iter())
-        .map(|(key, _)| key.to_owned())
-        .collect();
-    let mut current = base;
-    for key in keys {
-        let before = current.get(&key).cloned();
-        let after = data.get(&key).cloned();
-        if before == after {
-            continue;
+    // `EntityDataAccessor.setData` calls `Entity.load` with the new document: missing or
+    // unreadable fields read their load defaults, never the old values. An item entity whose
+    // stack read empty discards itself; a non-finite position or rotation refuses the load.
+    match entity_nbt::load_document(&data, name) {
+        entity_nbt::LoadOutcome::Discarded => {
+            let _ = store.remove(id, plank_game::entity::RemovalReason::Discarded);
         }
-        let mut candidate = current.clone();
-        match &after {
-            Some(value) => {
-                candidate.insert(&key, value.clone());
-            }
-            None => {
-                candidate.remove(&key);
-            }
+        entity_nbt::LoadOutcome::Record(record) => {
+            let Some(entity) = store.get_mut(id) else {
+                return Err(command_error_key("commands.data.entity.invalid", vec![]));
+            };
+            *entity = *record;
+            entity.base.id = id;
+            entity.base.uuid = uuid;
+            entity.base.type_id = type_id;
+            store.moved(id);
         }
-        if matches!(entity_nbt::decode(&candidate), Decoded::Record(_)) {
-            current = candidate;
-        } else {
-            tracing::warn!("Failed to decode field '{key}' of entity {id}; the field is dropped");
+        entity_nbt::LoadOutcome::Invalid => {
+            return Err(command_error_key("commands.data.entity.invalid", vec![]));
         }
     }
-    let Decoded::Record(record) = entity_nbt::decode(&current) else {
-        return Err(command_error_key("commands.data.entity.invalid", vec![]));
-    };
-    let Some(entity) = store.get_mut(id) else {
-        return Err(command_error_key("commands.data.entity.invalid", vec![]));
-    };
-    *entity = *record;
-    entity.base.id = id;
-    entity.base.uuid = uuid;
-    entity.base.type_id = type_id;
-    store.moved(id);
     Ok(())
 }
 
@@ -1108,61 +1070,169 @@ mod tests {
         assert_eq!(args(&chats[0]).last().unwrap(), "[10.0f, 20.0f, 30.0f]");
     }
 
-    /// A field an entity codec cannot read is logged and dropped, as vanilla's `Entity.load`
-    /// does: the command succeeds and the other fields apply. A name only 26.4 has is such a
-    /// field for the item stack in a 26.3 session and decodes in 26.4.
+    /// `/data` reads a new document through `Entity.load` in both versions: a missing or
+    /// unreadable field gets its load default, never the value it had before. An item whose
+    /// `Item` cannot be read (a name only 26.4 has, in 26.3) is read as the empty stack, and
+    /// the item entity discards itself as vanilla's `ItemEntity.readAdditionalSaveData` does.
     #[test]
-    fn entity_data_drops_a_field_the_version_cannot_read() {
+    fn entity_data_reads_the_new_document_like_entity_load() {
         use plank_game::entity::EntityKind;
         use plank_game::world::BlockWorld;
+        use plank_types::Vec3;
 
-        let mut server = server();
-        server.run("summon minecraft:item 0 -60 0 {Item:{id:\"minecraft:stone\",count:1},Age:0s}");
-        assert_eq!(server.only_key(), "commands.summon.success");
-        let item_name = |state: &mut crate::game::ServerState| -> Option<String> {
+        let items = |state: &mut crate::game::ServerState| -> Vec<(String, Vec3)> {
             let world = state.level_blocks();
-            world.context_ref().entities.iter().find_map(|entity| {
-                let EntityKind::Item(item) = &entity.kind else {
-                    return None;
-                };
-                Some(item.stack().item().name().to_owned())
-            })
+            world
+                .context_ref()
+                .entities
+                .iter()
+                .filter_map(|entity| {
+                    let EntityKind::Item(item) = &entity.kind else {
+                        return None;
+                    };
+                    Some((item.stack().item().name().to_owned(), entity.base.pos))
+                })
+                .collect()
         };
-        assert_eq!(
-            item_name(&mut server.state).as_deref(),
-            Some("minecraft:stone")
-        );
+        let mut server = server();
         plank_data::game_data::with_version(plank_data::GameVersion::V26_3, || {
+            server.run(
+                "summon minecraft:item 5 -60 5 {Item:{id:\"minecraft:stone\",count:1},Age:0s}",
+            );
+            assert_eq!(server.only_key(), "commands.summon.success");
+            let summoned = items(&mut server.state);
+            assert_eq!(summoned.len(), 1);
+            assert_eq!(summoned[0].0, "minecraft:stone");
             server.run(
                 "data merge entity @e[type=minecraft:item,limit=1] {Item:{id:\"minecraft:ice_ball\",count:1},Age:7s}",
             );
             assert_eq!(server.only_key(), "commands.data.entity.modified");
-            assert_eq!(
-                item_name(&mut server.state).as_deref(),
-                Some("minecraft:stone"),
-                "the unreadable Item field is dropped, the old stack stays"
+            assert!(
+                items(&mut server.state).is_empty(),
+                "an unreadable Item is the empty stack and the item entity is discarded"
             );
-            server.run("data get entity @e[type=minecraft:item,limit=1] Age");
-            assert_eq!(args(&server.chats()[0]).last().unwrap(), "7s");
+            // A missing Item is the same empty stack: /data remove discards it too.
             server.run(
-                "data modify entity @e[type=minecraft:item,limit=1] Item set value {id:\"minecraft:ice_ball\",count:1}",
+                "summon minecraft:item 5 -60 5 {Item:{id:\"minecraft:stone\",count:1},Age:0s}",
             );
+            assert_eq!(server.only_key(), "commands.summon.success");
+            server.run("data remove entity @e[type=minecraft:item,limit=1] Item");
             assert_eq!(server.only_key(), "commands.data.entity.modified");
-            assert_eq!(
-                item_name(&mut server.state).as_deref(),
-                Some("minecraft:stone")
-            );
+            assert!(items(&mut server.state).is_empty());
         });
         plank_data::game_data::with_version(plank_data::GameVersion::V26_4, || {
             server.run(
-                "data modify entity @e[type=minecraft:item,limit=1] Item set value {id:\"minecraft:ice_ball\",count:1}",
+                "summon minecraft:item 5 -60 5 {Item:{id:\"minecraft:stone\",count:1},Age:0s}",
+            );
+            assert_eq!(server.only_key(), "commands.summon.success");
+            server.run(
+                "data merge entity @e[type=minecraft:item,limit=1] {Item:{id:\"minecraft:ice_ball\",count:1},Age:7s}",
             );
             assert_eq!(server.only_key(), "commands.data.entity.modified");
-            assert_eq!(
-                item_name(&mut server.state).as_deref(),
-                Some("minecraft:ice_ball")
-            );
+            let after = items(&mut server.state);
+            assert_eq!(after.len(), 1);
+            assert_eq!(after[0].0, "minecraft:ice_ball");
+            server.run("data remove entity @e[type=minecraft:item,limit=1] Item");
+            assert_eq!(server.only_key(), "commands.data.entity.modified");
+            assert!(items(&mut server.state).is_empty());
         });
+    }
+
+    /// A missing or unreadable `Pos` is `Entity.load`'s `Vec3.ZERO`, not the old position, in
+    /// both versions.
+    #[test]
+    fn entity_data_missing_or_unreadable_pos_is_zero() {
+        use plank_game::entity::EntityKind;
+        use plank_game::world::BlockWorld;
+        use plank_types::Vec3;
+
+        let orb_pos = |state: &mut crate::game::ServerState| -> Option<Vec3> {
+            let world = state.level_blocks();
+            world.context_ref().entities.iter().find_map(|entity| {
+                let EntityKind::ExperienceOrb(_) = &entity.kind else {
+                    return None;
+                };
+                Some(entity.base.pos)
+            })
+        };
+        for version in [
+            plank_data::GameVersion::V26_3,
+            plank_data::GameVersion::V26_4,
+        ] {
+            plank_data::game_data::with_version(version, || {
+                let mut server = server();
+                server.run("summon minecraft:experience_orb 5 -55 7 {Value:3,Age:0s,Health:5s}");
+                assert_eq!(server.only_key(), "commands.summon.success");
+                server.run("data remove entity @e[type=minecraft:experience_orb,limit=1] Pos");
+                assert_eq!(server.only_key(), "commands.data.entity.modified");
+                assert_eq!(
+                    orb_pos(&mut server.state),
+                    Some(Vec3::new(0.0, 0.0, 0.0)),
+                    "{version}: a missing Pos is zero"
+                );
+                server.run("summon minecraft:experience_orb 5 -55 7 {Value:3,Age:0s,Health:5s}");
+                assert_eq!(server.only_key(), "commands.summon.success");
+                server.run(
+                    "data merge entity @e[type=minecraft:experience_orb,limit=1] {Pos:\"bad\"}",
+                );
+                assert_eq!(server.only_key(), "commands.data.entity.modified");
+                assert_eq!(
+                    orb_pos(&mut server.state),
+                    Some(Vec3::new(0.0, 0.0, 0.0)),
+                    "{version}: an unreadable Pos is zero"
+                );
+            });
+        }
+    }
+
+    /// A field that is removed or unreadable takes its plain load default (a falling block's
+    /// `Time` is 0), not the value from before, in both versions.
+    #[test]
+    fn entity_data_missing_field_gets_its_default() {
+        use plank_game::entity::EntityKind;
+        use plank_game::world::BlockWorld;
+
+        let falling_time = |state: &mut crate::game::ServerState| -> Option<i32> {
+            let world = state.level_blocks();
+            world.context_ref().entities.iter().find_map(|entity| {
+                let EntityKind::FallingBlock(falling) = &entity.kind else {
+                    return None;
+                };
+                Some(falling.time)
+            })
+        };
+        for version in [
+            plank_data::GameVersion::V26_3,
+            plank_data::GameVersion::V26_4,
+        ] {
+            plank_data::game_data::with_version(version, || {
+                let mut server = server();
+                server.run(
+                    "summon minecraft:falling_block 0 -60 0 {BlockState:\"minecraft:sand\",Time:17,DropItem:1b}",
+                );
+                assert_eq!(server.only_key(), "commands.summon.success");
+                assert_eq!(falling_time(&mut server.state), Some(17), "{version}");
+                server.run("data merge entity @e[type=minecraft:falling_block,limit=1] {Time:42}");
+                assert_eq!(server.only_key(), "commands.data.entity.modified");
+                assert_eq!(falling_time(&mut server.state), Some(42), "{version}");
+                server.run("data remove entity @e[type=minecraft:falling_block,limit=1] Time");
+                assert_eq!(server.only_key(), "commands.data.entity.modified");
+                assert_eq!(
+                    falling_time(&mut server.state),
+                    Some(0),
+                    "{version}: a missing Time is the load default 0"
+                );
+                server.run(
+                    "data merge entity @e[type=minecraft:falling_block,limit=1] {Time:\"oops\"}",
+                );
+                assert_eq!(server.only_key(), "commands.data.entity.modified");
+                assert_eq!(
+                    falling_time(&mut server.state),
+                    Some(0),
+                    "{version}: an unreadable Time behaves like a missing one"
+                );
+            });
+        }
     }
 
     /// `/data merge` and `/data modify` on a block entity keep the running version's gate:

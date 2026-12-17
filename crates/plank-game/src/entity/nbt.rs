@@ -50,6 +50,19 @@ pub enum Decoded {
     Opaque(Compound),
 }
 
+/// What loading a new document into an existing entity does (`Entity.load`, the `/data`
+/// path): a record, a discarded entity (an item entity whose stack read empty), or a refused
+/// document (a non-finite position or rotation).
+#[derive(Debug, Clone, PartialEq)]
+pub enum LoadOutcome {
+    /// The loaded record of the store.
+    Record(Box<Entity>),
+    /// The entity discarded itself while loading (`ItemEntity` with the empty stack).
+    Discarded,
+    /// `Entity.load` refused the document.
+    Invalid,
+}
+
 /// The common keys Plank owns, in vanilla's order.
 const COMMON_KEYS: &[&str] = &[
     "id",
@@ -110,7 +123,80 @@ pub fn decode_with(stored: &Compound, e: &mut JavaRandom) -> Decoded {
     decode_record(stored, e).map_or_else(|| Decoded::Opaque(stored.clone()), Decoded::Record)
 }
 
+/// Loads `stored` as the new document of an existing entity of type `name` (the `/data`
+/// command path, `Entity.load`). Unlike the chunk decoder, a missing or unreadable field
+/// takes its load default (a missing `Pos` is the origin, a missing `Item` is the empty stack
+/// that discards the item entity), and a non-finite position or rotation is refused.
+pub fn load_document(stored: &Compound, name: &str) -> LoadOutcome {
+    let mut document = stored.clone();
+    document.insert("id", name);
+    if prepare_load_document(&mut document).is_err() {
+        return LoadOutcome::Invalid;
+    }
+    match decode_record_mode(&document, &mut JavaRandom::new(0), true) {
+        DecodedRecord::Record(record) => LoadOutcome::Record(record),
+        DecodedRecord::Discarded => LoadOutcome::Discarded,
+        DecodedRecord::Failed => LoadOutcome::Invalid,
+    }
+}
+
+/// The bounds `Entity.load` clamps a stored position to.
+const LOAD_MAX_HORIZONTAL: f64 = 3.0000512E7;
+const LOAD_MAX_VERTICAL: f64 = 2.0E7;
+
+/// Makes the document ready for the command load: `Pos` missing or unreadable becomes the
+/// origin (a readable non-finite one is refused: `Entity.load` throws), and a readable
+/// non-finite `Rotation` is refused. A missing or unreadable `Rotation` reads as zero in
+/// [`decode_base`].
+fn prepare_load_document(document: &mut Compound) -> Result<(), ()> {
+    let pos = match document.numbers("Pos") {
+        Some(values) if values.len() == 3 => {
+            if values.iter().any(|value| !value.is_finite()) {
+                return Err(());
+            }
+            [
+                values[0].clamp(-LOAD_MAX_HORIZONTAL, LOAD_MAX_HORIZONTAL),
+                values[1].clamp(-LOAD_MAX_VERTICAL, LOAD_MAX_VERTICAL),
+                values[2].clamp(-LOAD_MAX_HORIZONTAL, LOAD_MAX_HORIZONTAL),
+            ]
+        }
+        _ => [0.0, 0.0, 0.0],
+    };
+    document.insert(
+        "Pos",
+        Tag::List(vec![
+            Tag::Double(pos[0]),
+            Tag::Double(pos[1]),
+            Tag::Double(pos[2]),
+        ]),
+    );
+    if let Some(rotation) = document.numbers("Rotation")
+        && rotation.len() == 2
+        && rotation.iter().any(|value| !value.is_finite())
+    {
+        return Err(());
+    }
+    Ok(())
+}
+
+enum DecodedRecord {
+    Record(Box<Entity>),
+    Discarded,
+    Failed,
+}
+
 fn decode_record(stored: &Compound, e: &mut JavaRandom) -> Option<Box<Entity>> {
+    match decode_record_mode(stored, e, false) {
+        DecodedRecord::Record(record) => Some(record),
+        DecodedRecord::Discarded | DecodedRecord::Failed => None,
+    }
+}
+
+fn decode_record_mode(stored: &Compound, e: &mut JavaRandom, load: bool) -> DecodedRecord {
+    decode_record_inner(stored, e, load).unwrap_or(DecodedRecord::Failed)
+}
+
+fn decode_record_inner(stored: &Compound, e: &mut JavaRandom, load: bool) -> Option<DecodedRecord> {
     let name = stored.string("id")?;
     // The content gate: an entity type only the other version has is unknown here, so its
     // stored compound stays opaque (and unchanged) in a session of this version.
@@ -121,21 +207,29 @@ fn decode_record(stored: &Compound, e: &mut JavaRandom) -> Option<Box<Entity>> {
     .ok()?;
     // M11a: the simulated mobs (MB); anything else falls through as before.
     if let Some(mob) = super::mob::nbt::decode(stored, name, type_id, e) {
-        return Some(mob);
+        return Some(DecodedRecord::Record(mob));
     }
     // M11d SK-V: boats and minecarts are live vehicle records (the common base and the
     // record together; a compound without a valid `Pos` stays opaque).
     if let Some((base, vehicle)) = super::vehicle::nbt::decode_with_base(stored) {
-        return Some(Box::new(Entity {
+        return Some(DecodedRecord::Record(Box::new(Entity {
             base,
             kind: EntityKind::Vehicle(vehicle),
-        }));
+        })));
     }
     let (kind, kind_keys): (EntityKind, &[&str]) = match name {
-        "minecraft:item" => (
-            EntityKind::Item(Box::new(ItemEntity::from_nbt(stored)?)),
-            ITEM_KEYS,
-        ),
+        "minecraft:item" => {
+            let item = if load {
+                let item = ItemEntity::loaded_from_nbt(stored)?;
+                if item.is_empty() {
+                    return Some(DecodedRecord::Discarded);
+                }
+                item
+            } else {
+                ItemEntity::from_nbt(stored)?
+            };
+            (EntityKind::Item(Box::new(item)), ITEM_KEYS)
+        }
         "minecraft:experience_orb" => (EntityKind::ExperienceOrb(decode_orb(stored)), ORB_KEYS),
         "minecraft:falling_block" => (
             EntityKind::FallingBlock(decode_falling(stored)),
@@ -144,32 +238,35 @@ fn decode_record(stored: &Compound, e: &mut JavaRandom) -> Option<Box<Entity>> {
         "minecraft:tnt" => (EntityKind::PrimedTnt(decode_tnt(stored)), TNT_KEYS),
         // M10b (B14): the projectile kinds and the cloud own their codecs.
         _ if super::projectile::nbt::is_projectile_type(name) => {
-            return super::projectile::nbt::decode(stored, name, type_id);
+            return super::projectile::nbt::decode(stored, name, type_id)
+                .map(DecodedRecord::Record);
         }
-        "minecraft:area_effect_cloud" => return super::cloud::decode(stored, type_id),
+        "minecraft:area_effect_cloud" => {
+            return super::cloud::decode(stored, type_id).map(DecodedRecord::Record);
+        }
         // M11c1 LT: a summoned bolt (never stored on disk).
         "minecraft:lightning_bolt" if super::lightning::SIMULATED => {
-            return super::lightning::decode(stored, type_id, e);
+            return super::lightning::decode(stored, type_id, e).map(DecodedRecord::Record);
         }
         "minecraft:evoker_fangs" if super::fangs::SIMULATED => {
-            return super::fangs::decode(stored, type_id);
+            return super::fangs::decode(stored, type_id).map(DecodedRecord::Record);
         }
         "minecraft:ominous_item_spawner" => {
-            return super::ominous_item_spawner::decode(stored, type_id);
+            return super::ominous_item_spawner::decode(stored, type_id).map(DecodedRecord::Record);
         }
         _ => {
             let entity = static_entity::decode(stored)?;
             let mut base = decode_base(stored, type_id, &[])?;
             static_entity::armor_stand::apply_dimensions(&mut base, &entity);
-            return Some(Box::new(Entity {
+            return Some(DecodedRecord::Record(Box::new(Entity {
                 base,
                 kind: EntityKind::Static(entity),
-            }));
+            })));
         }
     };
     let mut base = decode_base(stored, type_id, kind_keys)?;
     load_synched_flags(&mut base);
-    Some(Box::new(Entity { base, kind }))
+    Some(DecodedRecord::Record(Box::new(Entity { base, kind })))
 }
 
 /// The synched values `Entity.load` sets from the common keys (`setSilent`, `setNoGravity`,
@@ -563,13 +660,11 @@ fn decode_falling(stored: &Compound) -> FallingBlockEntity {
     // `startPos` is synched only: a loaded block starts from the origin, like vanilla.
     let mut falling = FallingBlockEntity::new(state, BlockPos::new(0, 0, 0));
     falling.time = stored.int("Time").unwrap_or(0);
-    if stored.contains_key("HurtEntities") {
-        falling.hurt_entities = stored.boolean("HurtEntities").unwrap_or(false);
-        falling.fall_damage_per_distance = stored.float("FallHurtAmount").unwrap_or(0.0);
-        falling.fall_damage_max = stored.int("FallHurtMax").unwrap_or(40);
-    } else if is_anvil(state) {
-        falling.hurt_entities = true;
-    }
+    falling.hurt_entities = stored
+        .boolean("HurtEntities")
+        .unwrap_or_else(|| is_anvil(state));
+    falling.fall_damage_per_distance = stored.float("FallHurtAmount").unwrap_or(0.0);
+    falling.fall_damage_max = stored.int("FallHurtMax").unwrap_or(40);
     falling.drop_item = stored.boolean("DropItem").unwrap_or(true);
     falling.block_data = stored.compound("TileEntityData").cloned();
     falling.cancel_drop = stored.boolean("CancelDrop").unwrap_or(false);
@@ -795,6 +890,68 @@ mod tests {
             assert_eq!(record.base.type_id, id);
             assert!(matches!(record.kind, EntityKind::Mob(_)));
         });
+    }
+
+    /// Loading a new document (`Entity.load`, the `/data` command) gives a missing or
+    /// unreadable field its load default and refuses a non-finite position or rotation; the
+    /// stored-entity decoder keeps its opaque policy for a compound it cannot read.
+    #[test]
+    fn load_document_follows_entity_load_and_keeps_the_stored_decoder_opaque() {
+        let item_without_stack = Compound::new()
+            .with("id", "minecraft:item")
+            .with("Pos", Tag::List(vec![Tag::Double(1.0); 3]))
+            .with("Item", Compound::new().with("id", "minecraft:nope"));
+        assert!(matches!(decode(&item_without_stack), Decoded::Opaque(_)));
+        assert_eq!(
+            load_document(&item_without_stack, "minecraft:item"),
+            LoadOutcome::Discarded
+        );
+
+        let orb_without_pos = Compound::new().with("id", "minecraft:experience_orb");
+        assert!(matches!(decode(&orb_without_pos), Decoded::Opaque(_)));
+        let LoadOutcome::Record(orb) = load_document(&orb_without_pos, "minecraft:experience_orb")
+        else {
+            panic!("a missing Pos is the origin, not a failed load");
+        };
+        assert_eq!(orb.base.pos, Vec3::new(0.0, 0.0, 0.0));
+
+        let bad_pos = Compound::new().with("id", "minecraft:experience_orb").with(
+            "Pos",
+            Tag::List(vec![
+                Tag::Double(f64::NAN),
+                Tag::Double(0.0),
+                Tag::Double(0.0),
+            ]),
+        );
+        assert_eq!(
+            load_document(&bad_pos, "minecraft:experience_orb"),
+            LoadOutcome::Invalid
+        );
+        let bad_rotation = Compound::new()
+            .with("id", "minecraft:experience_orb")
+            .with("Pos", Tag::List(vec![Tag::Double(0.0); 3]))
+            .with(
+                "Rotation",
+                Tag::List(vec![Tag::Float(f32::NAN), Tag::Float(0.0)]),
+            );
+        assert_eq!(
+            load_document(&bad_rotation, "minecraft:experience_orb"),
+            LoadOutcome::Invalid
+        );
+
+        // An unreadable HurtEntities behaves like a missing one: an anvil still hurts.
+        let anvil = Compound::new()
+            .with("id", "minecraft:falling_block")
+            .with("Pos", Tag::List(vec![Tag::Double(0.0); 3]))
+            .with("BlockState", "minecraft:anvil")
+            .with("HurtEntities", "oops");
+        let LoadOutcome::Record(anvil) = load_document(&anvil, "minecraft:falling_block") else {
+            panic!("expected a falling block");
+        };
+        let EntityKind::FallingBlock(anvil) = &anvil.kind else {
+            panic!("not a falling block");
+        };
+        assert!(anvil.hurt_entities);
     }
 
     /// A state's name follows the running version: 26.4's extra jukebox property is read
