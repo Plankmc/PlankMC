@@ -636,6 +636,54 @@ fn fire_aspect_and_thorns() {
     assert_eq!(chest.damage(), 3);
 }
 
+/// Thorns plays its sound a second time, on top of the hurt or the death sound and in the
+/// players' category, and the hurt player hears that one too (`playSecondaryHurtSound`).
+#[test]
+fn thorns_plays_its_second_sound_on_a_player() {
+    use plank_protocol::packets::play::{Sound, SoundEventRef};
+
+    let id = |name: &str| plank_items::registry::id_of("minecraft:sound_event", name).unwrap();
+    let (thorns, death) = (
+        id("minecraft:enchant.thorns.hit"),
+        id("minecraft:entity.player.death"),
+    );
+    let heard = [1, 100].map(|amount| {
+        let mut arena = Arena::new(None, false);
+        arena.take_all();
+        console(
+            &mut arena.state,
+            &format!("damage Attacker {amount} minecraft:thorns"),
+        );
+        arena.ticks(1);
+        [ATTACKER, VICTIM].map(|who| {
+            decoded::<Sound>(&arena.take(who))
+                .iter()
+                .filter_map(|sound| {
+                    let name = match &sound.sound {
+                        SoundEventRef::Registry(id) if u32::try_from(*id).ok() == Some(thorns) => {
+                            "thorns"
+                        }
+                        SoundEventRef::Registry(id) if u32::try_from(*id).ok() == Some(death) => {
+                            "death"
+                        }
+                        _ => return None,
+                    };
+                    assert_eq!(sound.source.0, 7, "the players' category");
+                    Some(name)
+                })
+                .collect::<Vec<_>>()
+        })
+    });
+    assert_eq!(
+        heard,
+        [
+            [vec!["thorns"], vec!["thorns", "thorns"]],
+            [vec!["thorns"], vec!["death", "thorns"]]
+        ],
+        "(the hurt player, the other player) when hurt and when killed"
+    );
+}
+
 /// Spigot's combat exhaustion: 0.1 per hit; none for a creative attacker.
 #[test]
 fn exhaustion_point_1() {

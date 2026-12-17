@@ -8,6 +8,7 @@
 //!
 //! * [`mount_pig`]: a saddled pig entered, boosted with a carrot on a stick, left by teleport.
 //! * [`mount_horse_jump`]: a saddled horse entered, its jump bar charged and released.
+//! * [`mount_throw_down`]: a snowball thrown from a horse passes the horse.
 //! * [`mount_camel_dash`]: a saddled camel entered, its dash charged.
 //! * [`rootvehicle_round_trip`]: a player riding a pig logs out on Paper; Plank loads the same
 //!   world, reattaches the pig and logs out; Paper reads Plank's save and reattaches again. No
@@ -71,14 +72,19 @@ fn mount_line_raw(l: &str) -> Option<String> {
 
 /// Alpha's main-hand item use between ticks (the carrot on a stick's boost).
 async fn use_item(lab: &mut Lab<'_>) -> Result<()> {
+    throw(lab, 0.0, 0.0).await
+}
+
+/// Alpha's main-hand item use between ticks, looking along `yaw` and `pitch`.
+async fn throw(lab: &mut Lab<'_>, yaw: f32, pitch: f32) -> Result<()> {
     let marks = lab.s.begin();
     lab.s
         .session(ALPHA)?
         .send(&UseItem {
             hand: InteractionHand::MainHand,
             sequence: VarInt(0),
-            yaw: 0.0,
-            pitch: 0.0,
+            yaw,
+            pitch,
         })
         .await?;
     lab.s.end("use item", &marks).await?;
@@ -173,6 +179,56 @@ async fn horse_body(lab: &mut Lab<'_>) -> Result<()> {
         .await?;
     lab.steps("released", 5).await?;
     lab.window("a horse jump charged", from, Style::QUIET, &mount_line);
+    Ok(())
+}
+
+// =============================================================================================
+// A projectile of the rider
+// =============================================================================================
+
+#[test]
+#[ignore = "Docker: a throwaway Paper beside an in-process Plank"]
+fn mount_throw_down() {
+    differential("mounts_throw_down", |lab| Box::pin(throw_down_body(lab)));
+}
+
+/// A snowball thrown straight down from a horse does not hit the horse; one thrown from the
+/// ground at the same horse does.
+async fn throw_down_body(lab: &mut Lab<'_>) -> Result<()> {
+    lab.s.set_movement_quiet(true);
+    lab.cmds(&[
+        "gamemode creative Alpha",
+        "tp Alpha 0.5 -60 0.5 -90 0",
+        "time set 18000",
+        "difficulty normal",
+        "give Alpha minecraft:snowball 16",
+    ])
+    .await?;
+    let horse_nbt = format!(
+        "{{Tags:[\"m\"],NoAI:1b,PersistenceRequired:1b,Tame:1b,Owner:{},Variant:257,\
+         equipment:{{saddle:{{id:\"minecraft:saddle\",count:1}}}}}}",
+        crate::differential_mobs::uuid_ints(offline_uuid(ALPHA))
+    );
+    let horse = lab
+        .summon("horse", "horse", [2.5, -60.0, 0.5], &horse_nbt)
+        .await?;
+    lab.steps("settle", 2).await?;
+    let from = lab.s.records().len();
+    throw(lab, -90.0, 0.0).await?;
+    lab.steps("thrown at the horse", 5).await?;
+    // A hurt horse rears one time in three, and its ambient sound comes when it likes: its
+    // flags (data 18) and that sound are left out.
+    let line = |l: &str| {
+        mount_line(l).filter(|l| !l.contains("[18=") && !l.contains("entity.horse.ambient"))
+    };
+    lab.window("a horse hit from the ground", from, Style::QUIET, &line);
+    lab.steps("recovered", 20).await?;
+    lab.interact("mount", &horse).await?;
+    lab.steps("mounted", 2).await?;
+    let from = lab.s.records().len();
+    throw(lab, 0.0, 90.0).await?;
+    lab.steps("thrown down", 8).await?;
+    lab.window("a throw from the horse", from, Style::QUIET, &line);
     Ok(())
 }
 

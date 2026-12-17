@@ -672,6 +672,13 @@ impl GamePlayers<'_> {
                     let except = except_self.then_some(entity_id);
                     send_sound(self.players, except, &sound(id, source, pos, volume, pitch));
                 }
+                LivingEvent::LevelSound {
+                    sound: id,
+                    source,
+                    pos,
+                    volume,
+                    pitch,
+                } => send_sound(self.players, None, &sound(id, source, pos, volume, pitch)),
                 LivingEvent::CombatEnter => player.send(&PlayerCombatEnter),
                 LivingEvent::CombatEnd { duration } => player.send(&PlayerCombatEnd {
                     duration: VarInt(duration),

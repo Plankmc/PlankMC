@@ -356,6 +356,20 @@ pub enum LivingEvent {
         /// The entity itself does not hear it.
         except_self: bool,
     },
+    /// A sound at `pos` heard by every player in range, also from a silent entity
+    /// (`level.playSound` without an excepted player: the second Thorns sound).
+    LevelSound {
+        /// `minecraft:sound_event` registry id.
+        sound: u32,
+        /// Category.
+        source: crate::world::events::SoundSource,
+        /// Where.
+        pos: Vec3,
+        /// Volume.
+        volume: f32,
+        /// Pitch.
+        pitch: f32,
+    },
     /// The entity's motion goes to its trackers only (not to a player itself) at once: a
     /// partial shield block's push of the defender (B40), a jab's knockback (B45).
     MotionToTrackers(Vec3),

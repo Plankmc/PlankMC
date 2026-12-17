@@ -456,6 +456,22 @@ fn apply_event(
             entity.base.sync_velocity = true;
             return None;
         }
+        LivingEvent::LevelSound {
+            sound,
+            source,
+            pos,
+            volume,
+            pitch,
+        } => {
+            return Some(EntityEvent::Sound {
+                sound,
+                source,
+                pos,
+                volume,
+                pitch,
+                except: None,
+            });
+        }
         LivingEvent::Sound {
             sound,
             volume,
@@ -537,24 +553,38 @@ pub fn species_sound(mob: &Mob, type_id: i32, kind: SoundKind) -> Option<u32> {
     })
 }
 
-/// `getSoundVolume`: 0.4 for the cow and the squids, 1 otherwise.
+/// `getSoundVolume` of an adult of the type `type_id` (a cube's follows its size: see
+/// [`mob_sound_volume`]). It also decides how far the sound is heard.
 pub fn sound_volume(type_id: i32) -> f32 {
-    match crate::entity::types::type_name(type_id) {
-        Some("minecraft:cow" | "minecraft:squid" | "minecraft:glow_squid") => 0.4,
-        Some("minecraft:bat") => super::kinds::bat::SOUND_VOLUME,
-        // M11c1 NF: `Ghast.getSoundVolume`.
-        Some("minecraft:ghast") => 5.0,
-        // M11c2 WD: `Warden.getSoundVolume`.
-        Some("minecraft:warden") => super::kinds::warden::SOUND_VOLUME,
+    let Some(name) = crate::entity::types::type_name(type_id) else {
+        return 1.0;
+    };
+    match name.strip_prefix("minecraft:").unwrap_or(name) {
+        // `AbstractHorse`.
+        "horse" | "donkey" | "mule" | "skeleton_horse" | "zombie_horse" | "llama"
+        | "trader_llama" | "camel" | "camel_husk" => 0.8,
+        // `AbstractCow`, `Wolf`, `Bee`, `Allay`.
+        "cow" | "mooshroom" | "wolf" | "bee" | "allay" => 0.4,
+        "squid" | "glow_squid" => super::kinds::squid::SOUND_VOLUME,
+        "bat" => super::kinds::bat::SOUND_VOLUME,
+        "happy_ghast" => 4.0,
+        "warden" => super::kinds::warden::SOUND_VOLUME,
+        "ghast" | "ender_dragon" => 5.0,
         _ => 1.0,
     }
 }
 
-/// `getSoundVolume` of a mob: a cube's `0.4 x size`, else [`sound_volume`]'s.
+/// `getSoundVolume` of a mob: a cube's `0.4 x size`, a baby happy ghast's 1, else
+/// [`sound_volume`]'s.
 #[allow(clippy::cast_precision_loss, reason = "a size of at most 127")]
 pub fn mob_sound_volume(mob: &super::Mob, type_id: i32) -> f32 {
-    super::kinds::slime::data(&mob.species)
-        .map_or_else(|| sound_volume(type_id), |cube| 0.4 * cube.size as f32)
+    if let Some(cube) = super::kinds::slime::data(&mob.species) {
+        return 0.4 * cube.size as f32;
+    }
+    if mob.is_baby() && crate::entity::types::type_name(type_id) == Some("minecraft:happy_ghast") {
+        return 1.0;
+    }
+    sound_volume(type_id)
 }
 
 /// The factor a species' `getVoicePitch` applies to the living one (the bat's 0.95).
