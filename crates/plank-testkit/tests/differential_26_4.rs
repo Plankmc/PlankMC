@@ -1096,10 +1096,17 @@ fn assert_clean_oracle_log(server: &ThrowawayPaper, allow_datafix: bool) {
     let mut problems = Vec::new();
     for line in log.lines() {
         let upper = line.to_uppercase();
-        if upper.contains("ERROR]")
-            || upper.contains("SEVERE")
-            || line.contains("Exception")
-            || (!allow_datafix && (line.contains("DataVersion") || line.contains("DataFixer")))
+        // The session service is the only outside service the server talks to at
+        // startup; when the sandbox cannot reach it, the failure is not about the world.
+        let session_service = line.contains("discovery.minecraftservices.com")
+            || line.contains("authlib")
+            || line.contains("Services are unavailable")
+            || line.contains("Connect timed out");
+        if !session_service
+            && (upper.contains("ERROR]")
+                || upper.contains("SEVERE")
+                || line.contains("Exception")
+                || (!allow_datafix && (line.contains("DataVersion") || line.contains("DataFixer"))))
         {
             problems.push(line.to_owned());
         }
@@ -2782,6 +2789,9 @@ fn rich_26_3_world(dest: &Path) {
             .unwrap();
         session.pump_for(Duration::from_secs(1)).await.unwrap();
     });
+    // Freeze before the final save so the authored world is stored without ticking on.
+    let _ = server.rcon("tick freeze");
+    let _ = server.rcon("gamerule randomTickSpeed 0");
     runtime.block_on(session.disconnect()).unwrap();
     server.save_all().unwrap();
     server.stop_and_copy_world(dest).unwrap();
@@ -2793,6 +2803,9 @@ fn oracle_opens_and_saves(world: &Path, dest: &Path, expect_datafix: bool) {
     let copy = TempWorld::copy_from(world).unwrap();
     let (props, _services) = reference_26_4_props();
     let server = ThrowawayPaper::start(copy.path(), &props).expect("start the 26.4 oracle");
+    // Stop the clock and the random ticks: the runs then differ by as little as possible.
+    let _ = server.rcon("tick freeze");
+    let _ = server.rcon("gamerule randomTickSpeed 0");
     let trace = runtime()
         .block_on(TestClient::join_26_4(server.addr(), "Oracle", 1))
         .expect("join the 26.4 oracle");
