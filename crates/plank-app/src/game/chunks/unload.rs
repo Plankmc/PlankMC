@@ -76,13 +76,12 @@ impl ChunkManager {
             return;
         };
         stats.unloaded += 1;
-        // The stored noise of a chunk that leaves, and the retrogen chunks waiting for it.
+        // The stored noise of a chunk that leaves goes with it. A chunk waiting for this
+        // position is woken (it reads the position again from the file if it still needs it);
+        // the one this holder waited for keeps a stale entry that the wake skips. Each unload
+        // touches one waiter list, not all of them.
         self.retrogen_noise.remove(&pos);
-        for waiting in self.retrogen_waiting.values_mut() {
-            waiting.retain(|at| *at != pos);
-        }
-        self.retrogen_waiting
-            .retain(|_, waiting| !waiting.is_empty());
+        self.retrogen_waiting_for.remove(&pos);
         self.wake_retrogen(pos);
         if let HolderState::GenerationPending { cancel, .. } = &holder.state {
             cancel.cancel();

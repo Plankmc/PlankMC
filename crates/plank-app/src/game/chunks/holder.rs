@@ -104,7 +104,7 @@ pub(crate) enum VolatileReason {
 #[derive(Debug)]
 #[allow(
     clippy::struct_excessive_bools,
-    reason = "independent facts of one holder: probe, stored origin and pending spawn"
+    reason = "independent facts of one holder: probe and pending spawn"
 )]
 pub(crate) struct ChunkHolder {
     /// How many players' loaded squares contain this position.
@@ -134,11 +134,6 @@ pub(crate) struct ChunkHolder {
     /// reference left when the load completes, the chunk is read and dropped, and a missing
     /// chunk is not generated.
     pub probe: bool,
-    /// The chunk came from storage (loaded, possibly still owing the 26.4 biomes step), so a
-    /// neighbour's biomes step reads its block at the cell's corner. A chunk generated in
-    /// this session answers the noise source instead, as the official server's generated
-    /// neighbours still hold their noise at that step.
-    pub from_storage: bool,
 }
 
 /// One chunk's entity slot (D27, ADR 0010; M10 D9): what was loaded and what was last handed
@@ -248,7 +243,6 @@ impl ChunkHolder {
             post_processed: false,
             generation_spawn_pending: false,
             probe: false,
-            from_storage: false,
         }
     }
 

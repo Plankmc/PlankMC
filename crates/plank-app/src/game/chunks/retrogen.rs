@@ -1,9 +1,28 @@
 //! The 26.4 retrogen a stored chunk carries: its 64-cell noise biomes, kept in the section's
 //! `noise_biomes` compound, and the record that says the biomes step reruns. The Anvil codec
 //! only lets a supported record through as a loaded chunk, so the app finishes it here.
+//!
+//! A chunk whose step ran keeps both the record and its noise until its eight neighbours have
+//! run theirs too: the official server needs a neighbour's noise at the biomes step, and a
+//! chunk that dropped it first would answer with its upscaled blocks instead, making the
+//! result depend on the load order (a neighbour's step could read either one). The kept form
+//! is the official one: status `minecraft:biomes`, the block biomes in the sections, the
+//! `noise_biomes` beside them and the `retrogen` record still in the root.
 
 use plank_nbt::Compound;
 use plank_world::{BitStorage, Chunk, ContainerKind};
+
+/// What a stored chunk's 26.4 retrogen record asks for.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) enum Stored {
+    /// The biomes step still has to run: the record and the stored noise are there, the
+    /// status is `minecraft:noise_biomes` (or the block biomes are not filled yet).
+    Owed(Vec<Vec<u32>>),
+    /// The step already ran and the chunk kept its noise for its neighbours: the block
+    /// biomes are stored, the status is `minecraft:biomes` and the record is still there.
+    /// Nothing runs again; the chunk is usable as it is.
+    Stepped(Vec<Vec<u32>>),
+}
 
 /// The noise biome container of every section, bottom first: the stored `noise_biomes`, or all
 /// plains for a section without one (the official empty noise container).
@@ -22,14 +41,33 @@ pub(crate) fn stored_noise_biomes(chunk: &Chunk) -> Vec<Vec<u32>> {
         .collect()
 }
 
-/// Whether `chunk` still owes the 26.4 biomes step, and its stored noise biomes if so: a
-/// `retrogen` record under a stored `noise_biomes` status (the Anvil codec kept every other
-/// record pending).
-pub(crate) fn pending(chunk: &Chunk) -> Option<Vec<Vec<u32>>> {
+/// What the 26.4 retrogen record of `chunk` asks for, if it has one: the biomes step (with
+/// the stored noise biomes) or nothing more (the step ran and the noise was kept for the
+/// neighbours). A `retrogen` record under any other status was kept pending by the Anvil
+/// codec and is not loaded.
+pub(crate) fn stored(chunk: &Chunk) -> Option<Stored> {
     let root = chunk.carried().root();
-    let pending =
-        root.get("retrogen").is_some() && root.string("status") == Some("minecraft:noise_biomes");
-    pending.then(|| stored_noise_biomes(chunk))
+    if root.get("retrogen").is_none() {
+        return None;
+    }
+    let status = root.string("status");
+    let noise = stored_noise_biomes(chunk);
+    match status {
+        Some("minecraft:noise_biomes") => Some(Stored::Owed(noise)),
+        // The kept form of the official server: the step ran (block biomes filled) but the
+        // noise still answers the neighbours.
+        Some("minecraft:biomes") if chunk.has_block_biomes() => Some(Stored::Stepped(noise)),
+        Some("minecraft:biomes") => Some(Stored::Owed(noise)),
+        _ => None,
+    }
+}
+
+/// Marks the chunk as having run its biomes step while keeping its noise and record for the
+/// neighbours (the official stored form of that state).
+pub(crate) fn step_done(chunk: &mut Chunk) {
+    let root = chunk.carried_mut().root_mut();
+    root.insert("status", "minecraft:biomes");
+    chunk.mark_unsaved();
 }
 
 /// Drops what the finished step leaves: the record, the old status and the stored noise biomes.

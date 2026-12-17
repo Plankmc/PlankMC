@@ -263,10 +263,12 @@ fn retrogen_is_readable(retrogen: &Compound, version: GameVersion) -> bool {
     }
 }
 
-/// Whether a chunk of 26.4 stored at `noise_biomes` carries a retrogen record that only
-/// reruns the biomes step (see [`supported_retrogen`]).
+/// Whether a chunk of 26.4 stored at `noise_biomes` or `biomes` carries a retrogen record
+/// that only reruns the biomes step (see [`supported_retrogen`]). `biomes` is the form the
+/// official server keeps while a neighbour still needs the noise: the step ran, the block
+/// biomes are stored, and nothing reruns.
 fn finishes_biomes(status: &str, root: &Compound) -> bool {
-    status == "minecraft:noise_biomes"
+    matches!(status, "minecraft:noise_biomes" | "minecraft:biomes")
         && root
             .compound(retrogen_key(GameVersion::V26_4))
             .is_some_and(supported_retrogen)
