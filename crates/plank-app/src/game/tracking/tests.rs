@@ -254,6 +254,18 @@ fn entity_type(name: &str) -> i32 {
     i32::try_from(id).unwrap()
 }
 
+/// The 26.3 network id of entity type `name`.
+fn entity_type_26_3(name: &str) -> i32 {
+    let id = plank_data::registry::static_registry_for(
+        plank_data::GameVersion::V26_3,
+        "minecraft:entity_type",
+    )
+    .unwrap()
+    .id_of(name)
+    .unwrap();
+    i32::try_from(id).unwrap()
+}
+
 fn position(pos: Vec3) -> Vec<u8> {
     [pos.x, pos.y, pos.z]
         .iter()
@@ -384,6 +396,8 @@ fn the_expected_layouts_reproduce_the_capture() {
     // Bravo in the capture: entity 0x10 at (8.5, -60, -8.5).
     let uuid = Uuid::parse_str("2c529f98-76bc-3d80-aef8-9634b44aee4b").unwrap();
     let (tick, attributes) = fresh_pairing(0x10, uuid, Vec3::new(8.5, -60.0, -8.5));
+    // 26.3's player entity type id, the old literal `9f01` on the wire.
+    assert_eq!(entity_type_26_3("minecraft:player"), 159);
     // The capture is a 26.3 session: the in-process (canonical) bodies go back through the
     // adapter before they are compared with it.
     let adapter = plank_protocol::version::VersionAdapter::new(plank_data::GameVersion::V26_3);

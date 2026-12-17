@@ -162,7 +162,7 @@ fn emit_sound(ctx: &mut dyn LivingCtx, consumable: &Consumable) {
     #[allow(clippy::cast_precision_loss, reason = "0 or 1")]
     let volume = 0.5 + 0.5 * random.next_int(2) as f32;
     let pitch = (random.next_float() - random.next_float()) * 0.2 + 1.0;
-    if let Some(sound) = sound_id(&consumable.sound) {
+    if let Some(sound) = consumable.sound.as_ref().and_then(sound_id) {
         ctx.events().push(LivingEvent::Sound {
             sound,
             volume,
@@ -274,7 +274,7 @@ fn eat_food(
 ) {
     let random = &mut ctx.world().context().entity_random;
     let pitch = triangle(random, 1.0, 0.4);
-    if let Some(sound) = sound_id(&consumable.sound) {
+    if let Some(sound) = consumable.sound.as_ref().and_then(sound_id) {
         ctx.events().push(LivingEvent::SourcedSound {
             sound,
             source: SoundSource::Neutral,

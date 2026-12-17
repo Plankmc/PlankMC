@@ -11,6 +11,8 @@
 //! `post_piercing_attack` effects. The generic location and projectile appliers still skip
 //! every deferred effect.
 
+use std::collections::BTreeMap;
+
 use plank_items::components::equippable::EquipmentSlot;
 use plank_items::{ComponentType, ItemStack};
 use plank_types::Vec3;
@@ -20,8 +22,9 @@ use super::condition::{EffectContext, EntityFacts, requirements_met};
 use super::value::{DecodeError, EffectRandom, LevelBasedValue, float_to_int, type_of};
 use crate::attribute::Operation;
 use crate::entity::EntityRef;
+use crate::fluids::state::FluidState;
 use crate::living::damage::DamageSource;
-use crate::loot::table::{IdSet, decode_id_set};
+use crate::loot::table::{IdSet, PropertyMatcher, decode_id_set, state_matchers};
 use crate::world::explosion::{
     BlockInteraction, ExplosionDamage, ExplosionParams, ExplosionVisuals,
 };
@@ -183,6 +186,8 @@ pub enum BlockTest {
         offset: [i32; 3],
         /// The `minecraft:fluid` registry ids.
         fluids: IdSet,
+        /// Property matchers on the fluid state (`StatePropertiesPredicate`).
+        state: BTreeMap<String, PropertyMatcher>,
     },
     /// `unobstructed`: no entity collides with the block placed there.
     Unobstructed {
@@ -207,13 +212,26 @@ impl BlockTest {
                 .collect()
         };
         Ok(match type_of(object)? {
-            "minecraft:all_of" => Self::AllOf(list("predicates")?),
-            "minecraft:any_of" => Self::AnyOf(list("predicates")?),
-            "minecraft:not" => Self::Not(Box::new(Self::decode(
-                object.get("predicate").ok_or("not without predicate")?,
-            )?)),
-            "minecraft:true" => Self::True,
+            "minecraft:all_of" => {
+                check_keys(object, &["type", "offset", "predicates"])?;
+                Self::AllOf(list("predicates")?)
+            }
+            "minecraft:any_of" => {
+                check_keys(object, &["type", "offset", "predicates"])?;
+                Self::AnyOf(list("predicates")?)
+            }
+            "minecraft:not" => {
+                check_keys(object, &["type", "offset", "predicate"])?;
+                Self::Not(Box::new(Self::decode(
+                    object.get("predicate").ok_or("not without predicate")?,
+                )?))
+            }
+            "minecraft:true" => {
+                check_keys(object, &["type", "offset"])?;
+                Self::True
+            }
             "minecraft:matching_block_tag" => {
+                check_keys(object, &["type", "offset", "tag"])?;
                 let name = object
                     .get("tag")
                     .and_then(Value::as_str)
@@ -226,27 +244,79 @@ impl BlockTest {
                         .ok_or_else(|| format!("no block tag #{name}"))?,
                 }
             }
-            "minecraft:matching_blocks" => Self::MatchingBlocks {
-                offset,
-                blocks: decode_id_set(
-                    object
-                        .get("blocks")
-                        .ok_or("matching_blocks without blocks")?,
-                    "minecraft:block",
-                )?,
-            },
-            "minecraft:matching_fluids" => Self::MatchingFluids {
-                offset,
-                fluids: decode_id_set(
-                    object
-                        .get("fluids")
-                        .ok_or("matching_fluids without fluids")?,
-                    "minecraft:fluid",
-                )?,
-            },
-            "minecraft:unobstructed" => Self::Unobstructed { offset },
+            "minecraft:matching_blocks" => {
+                check_keys(object, &["type", "offset", "blocks"])?;
+                Self::MatchingBlocks {
+                    offset,
+                    blocks: decode_id_set(
+                        object
+                            .get("blocks")
+                            .ok_or("matching_blocks without blocks")?,
+                        "minecraft:block",
+                    )?,
+                }
+            }
+            "minecraft:matching_fluids" => {
+                check_keys(object, &["type", "offset", "fluids", "state"])?;
+                Self::MatchingFluids {
+                    offset,
+                    fluids: decode_id_set(
+                        object
+                            .get("fluids")
+                            .ok_or("matching_fluids without fluids")?,
+                        "minecraft:fluid",
+                    )?,
+                    state: state_matchers(object.get("state"))?,
+                }
+            }
+            "minecraft:unobstructed" => {
+                check_keys(object, &["type", "offset"])?;
+                Self::Unobstructed { offset }
+            }
             other => return Err(format!("unsupported block predicate {other}")),
         })
+    }
+}
+
+/// Rejects a key the predicate's codec does not have: vanilla's codecs fail on unknown fields
+/// instead of ignoring them.
+fn check_keys(object: &Map<String, Value>, allowed: &[&str]) -> Result<(), DecodeError> {
+    match object.keys().find(|key| !allowed.contains(&key.as_str())) {
+        Some(key) => Err(format!("block predicate: unsupported key {key}")),
+        None => Ok(()),
+    }
+}
+
+/// Whether the properties of `fluid` satisfy a `StatePropertiesPredicate` (`state` of
+/// `matching_fluids`).
+pub(crate) fn fluid_properties_match(
+    fluid: FluidState,
+    matchers: &BTreeMap<String, PropertyMatcher>,
+) -> bool {
+    matchers.iter().all(|(name, matcher)| {
+        let Some(value) = fluid_property(fluid, name) else {
+            return false;
+        };
+        match matcher {
+            PropertyMatcher::Exact(expected) => &value == expected,
+            PropertyMatcher::Range { min, max } => {
+                let rank =
+                    |v: &str| -> i64 { v.parse().unwrap_or_else(|_| i64::from(v == "true")) };
+                let current = rank(&value);
+                min.as_deref().is_none_or(|m| current >= rank(m))
+                    && max.as_deref().is_none_or(|m| current <= rank(m))
+            }
+        }
+    })
+}
+
+/// One fluid state property by name, following 26.4's `FlowingFluid` properties (`source`,
+/// `level`; the amount is the level).
+fn fluid_property(fluid: FluidState, name: &str) -> Option<String> {
+    match name {
+        "source" => Some(fluid.is_source().to_string()),
+        "level" => Some(fluid.amount.to_string()),
+        _ => None,
     }
 }
 

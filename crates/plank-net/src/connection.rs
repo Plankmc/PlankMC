@@ -48,9 +48,6 @@ const KEEP_ALIVE_INTERVAL: Duration = Duration::from_secs(15);
 const WRITE_BUFFER_SOFT_LIMIT: usize = 256 * 1024;
 /// The channel of Velocity's modern-forwarding login query.
 const VELOCITY_CHANNEL: &str = "velocity:player_info";
-/// The protocol of 1.16.5: vanilla calls a client below it "outdated", every other mismatch
-/// "incompatible".
-const ANCIENT_CLIENT_PROTOCOL: i32 = 754;
 
 /// Why a connection ended.
 #[derive(Debug, thiserror::Error)]
@@ -252,6 +249,74 @@ impl Conn {
     }
 }
 
+/// The query of a handshake host (`ServerConnectionDetails.fromIntentPacket`,
+/// `QueryProperties`): the `(key, value)` pairs after the first `?`, split at `&` and each at
+/// its first `=` (a pair without one has an empty value), both sides URL-decoded. `None` when
+/// a `%XX` is broken: the official code throws and the connection ends.
+fn query_properties(host: &str) -> Option<Vec<(String, String)>> {
+    let Some((_, query)) = host.split_once('?') else {
+        return Some(Vec::new());
+    };
+    if query.is_empty() {
+        return Some(Vec::new());
+    }
+    query
+        .split('&')
+        .map(|pair| {
+            let (key, value) = pair.split_once('=').unwrap_or((pair, ""));
+            Some((url_decode(key)?, url_decode(value)?))
+        })
+        .collect()
+}
+
+/// `URLDecoder.decode`: `+` is a space and `%XX` one byte; `None` for a broken escape.
+fn url_decode(text: &str) -> Option<String> {
+    let bytes = text.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut index = 0;
+    while index < bytes.len() {
+        match bytes[index] {
+            b'+' => {
+                out.push(b' ');
+                index += 1;
+            }
+            b'%' => {
+                let hex = bytes.get(index + 1..index + 3)?;
+                out.push(u8::from_str_radix(std::str::from_utf8(hex).ok()?, 16).ok()?);
+                index += 3;
+            }
+            byte => {
+                out.push(byte);
+                index += 1;
+            }
+        }
+    }
+    Some(String::from_utf8_lossy(&out).into_owned())
+}
+
+/// Whether a handshake host may connect; `None` when its query cannot be decoded (the
+/// connection ends). `allowed` is the raw key: only an EMPTY text means everybody, otherwise
+/// its comma list, trimmed with empty names dropped, must contain the query's `_id`
+/// (`DedicatedServer.acceptsConnection`).
+fn connection_allowed(host: &str, allowed: &str) -> Option<bool> {
+    let properties = query_properties(host)?;
+    if allowed.is_empty() {
+        return Some(true);
+    }
+    let id = properties
+        .iter()
+        .rev()
+        .find(|(key, _)| key == "_id")
+        .map(|(_, value)| value.as_str());
+    Some(id.is_some_and(|id| {
+        allowed
+            .split(',')
+            .map(str::trim)
+            .filter(|name| !name.is_empty())
+            .any(|name| name == id)
+    }))
+}
+
 /// Runs a connection to completion.
 pub(crate) async fn handle(
     id: ConnectionId,
@@ -298,6 +363,21 @@ pub(crate) async fn handle(
         intention.host.0.len()
     );
 
+    if shared.settings.game_version == plank_data::GameVersion::V26_4 {
+        match connection_allowed(&intention.host.0, &shared.settings.allowed_connection_ids) {
+            Some(true) => {}
+            allowed => {
+                let reason = if allowed.is_none() {
+                    "the connection query cannot be decoded"
+                } else {
+                    "the connection id is not in allowed-connection-ids"
+                };
+                info!("connection {id} ({peer}): refused, {reason}");
+                return Ok(());
+            }
+        }
+    }
+
     match intention.intent {
         Intent::Status => {
             conn.set_state(State::Status);
@@ -309,18 +389,27 @@ pub(crate) async fn handle(
             conn.set_state(State::Login);
             let game_version = shared.settings.game_version;
             if intention.protocol_version.0 != game_version.protocol() {
-                // Vanilla's rule: only a client older than 1.16.5 (protocol 754) gets the
-                // "outdated client" text; every other mismatch, newer or older, gets
-                // "incompatible client" with the server's version name.
-                let key = if intention.protocol_version.0 < ANCIENT_CLIENT_PROTOCOL {
-                    "multiplayer.disconnect.outdated_client"
-                } else {
-                    "multiplayer.disconnect.incompatible"
+                // Measured against Paper 26.3 and Paper 26.4 (build 67): a client below
+                // the server is "outdated", every other mismatch "outdated server"
+                // (SPIGOT-7546). Paper 26.3 reads both texts from its configuration as
+                // plain sentences; Paper 26.4 sends the vanilla translation keys. Plank
+                // has no configuration keys yet, so 26.3 sends Paper's defaults.
+                let outdated = intention.protocol_version.0 < game_version.protocol();
+                let reason = match game_version {
+                    plank_data::GameVersion::V26_3 => TextComponent::text(if outdated {
+                        format!("Outdated client! Please use {}", game_version.name())
+                    } else {
+                        format!("Outdated server! I'm still on {}", game_version.name())
+                    }),
+                    plank_data::GameVersion::V26_4 => TextComponent::translatable(
+                        if outdated {
+                            "multiplayer.disconnect.outdated_client"
+                        } else {
+                            "multiplayer.disconnect.outdated_server"
+                        },
+                        vec![TextComponent::text(game_version.name())],
+                    ),
                 };
-                let reason = TextComponent::translatable(
-                    key,
-                    vec![TextComponent::text(game_version.name())],
-                );
                 return login_disconnect(&mut conn, reason).await;
             }
             if intention.intent == Intent::Transfer && !shared.settings.accepts_transfers {
@@ -635,18 +724,6 @@ async fn login_phase_26_4(
         address,
         profile: attempt_profile,
     };
-    let profile = match shared.ports.login.login(attempt) {
-        LoginDecision::Accept(profile) => profile,
-        LoginDecision::Reject(reason) => {
-            info!(
-                "Disconnecting {} ({address}): {}",
-                profile.name,
-                reason.to_plain_string()
-            );
-            return login_disconnect(conn, reason).await;
-        }
-    };
-    info!("UUID of player {} is {}", profile.name, profile.id);
 
     if let Some(keys) = &keys {
         send_login_named(
@@ -673,6 +750,22 @@ async fn login_phase_26_4(
         }
         conn.enable_session_cipher(keys);
     }
+
+    // 26.4 checks the admin lists and the player cap after the client confirmed the
+    // connection options (`ServerLoginPacketListenerImpl.State.VERIFYING`, checked in its
+    // tick), in online mode and offline mode alike.
+    let profile = match shared.ports.login.login(attempt) {
+        LoginDecision::Accept(profile) => profile,
+        LoginDecision::Reject(reason) => {
+            info!(
+                "Disconnecting {} ({address}): {}",
+                profile.name,
+                reason.to_plain_string()
+            );
+            return login_disconnect(conn, reason).await;
+        }
+    };
+    info!("UUID of player {} is {}", profile.name, profile.id);
 
     let threshold = shared.settings.compression_threshold;
     let options = if threshold.is_some() {
@@ -1391,6 +1484,44 @@ mod tests {
     use super::*;
     use plank_data::game_version::GameVersion;
     use tokio::net::TcpListener;
+
+    #[test]
+    fn connection_ids_filter_the_handshake_host() {
+        // (host, allowed-connection-ids, verdict): None ends the connection.
+        let cases: &[(&str, &str, Option<bool>)] = &[
+            ("localhost", "", Some(true)),
+            ("localhost?_id=abc", "", Some(true)),
+            ("localhost", ",", Some(false)),
+            ("localhost?_id=abc", ",", Some(false)),
+            ("localhost", " ", Some(false)),
+            ("localhost", "abc,def", Some(false)),
+            ("localhost?_id=xyz", "abc,def", Some(false)),
+            ("localhost?_id=abc", "abc,def", Some(true)),
+            ("localhost?_id=def", "abc, def", Some(true)),
+            ("localhost?_id=abc&_o=1.2.3.4:5", "abc", Some(true)),
+            // The last duplicate _id wins.
+            ("localhost?_id=old&_id=abc", "abc", Some(true)),
+            ("localhost?_id=abc&_id=old", "abc", Some(false)),
+            // Key and value are URL-decoded; + is a space.
+            ("localhost?_%69d=abc", "abc", Some(true)),
+            ("localhost?_id=a%62c", "abc", Some(true)),
+            ("localhost?_id=a+b", "a b", Some(true)),
+            // An entry without = has an empty value.
+            ("localhost?_id", "abc", Some(false)),
+            ("localhost?_id=", "abc", Some(false)),
+            // A broken %XX throws in the official code: the connection ends, list or not.
+            ("localhost?_id=abc%", "", None),
+            ("localhost?_id=abc%2", "abc", None),
+            ("localhost?_%ZZ=1", "", None),
+        ];
+        for (host, allowed, expected) in cases {
+            assert_eq!(
+                connection_allowed(host, allowed),
+                *expected,
+                "{host} {allowed:?}"
+            );
+        }
+    }
 
     async fn loopback_conn() -> (Conn, TcpStream) {
         let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");

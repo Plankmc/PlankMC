@@ -449,7 +449,7 @@ pub(crate) fn place_in_world(
             if fluid_state(state).is_source() {
                 locked.push(pos);
             } else if is_liquid_container(state) {
-                place_liquid(level, pos, state, previous_fluid.fluid);
+                place_liquid(level, pos, state, previous_fluid);
                 if !previous_fluid.is_source() {
                     to_fill.push(pos);
                 }
@@ -482,7 +482,7 @@ pub(crate) fn place_in_world(
             if fluid.is_source() {
                 let state = level.block(pos);
                 if is_liquid_container(state) {
-                    place_liquid(level, pos, state, fluid.fluid);
+                    place_liquid(level, pos, state, fluid);
                     filled = true;
                     to_fill.remove(index);
                     continue;
@@ -661,9 +661,18 @@ fn is_liquid_container(state: u16) -> bool {
 }
 
 /// `SimpleWaterloggedBlock.placeLiquid`: a dry block in a water source becomes waterlogged and
-/// schedules its water tick.
-fn place_liquid(level: &mut FeatureLevel<'_>, pos: BlockPos, state: u16, fluid: u32) {
-    if property(state, "waterlogged") == Some("false") && fluid == plank_game::fluids::WATER {
+/// schedules its water tick. 26.4 has one water fluid, so the state (a full, non-falling
+/// amount), not the id, tells a source from flowing water.
+fn place_liquid(
+    level: &mut FeatureLevel<'_>,
+    pos: BlockPos,
+    state: u16,
+    fluid: plank_game::fluids::state::FluidState,
+) {
+    if property(state, "waterlogged") == Some("false")
+        && fluid.is_source()
+        && fluid.is_same(plank_game::fluids::WATER)
+    {
         level.set_block(pos, with_property(state, "waterlogged", "true"), 3);
         level.schedule_fluid_tick(pos, plank_game::fluids::WATER, WATER_DELAY);
     }

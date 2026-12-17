@@ -582,6 +582,19 @@ mod tests {
                 crate::menu::chest::menu_type_id(name),
                 "{name}"
             );
+            // 26.3's menu ids, from the 26.3 registry.
+            let menu_26_3 = plank_data::registry::static_registry_for(
+                plank_data::GameVersion::V26_3,
+                "minecraft:menu",
+            )
+            .unwrap();
+            let expected_26_3 = match name {
+                "minecraft:furnace" => 14,
+                "minecraft:smoker" => 22,
+                "minecraft:blast_furnace" => 10,
+                other => panic!("{other}"),
+            };
+            assert_eq!(menu_26_3.id_of(name), Some(expected_26_3), "{name}");
             assert_eq!(menu.core.slots.len(), 39);
             for (i, slot) in menu.core.slots.iter().take(SLOTS).enumerate() {
                 assert_eq!((slot.source, slot.index), (Source::External, i));

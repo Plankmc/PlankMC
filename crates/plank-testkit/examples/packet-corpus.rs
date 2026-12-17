@@ -11,6 +11,10 @@
 //! ```
 //!
 //! The output directory is `$PLANK_PACKET_TAP` (default `target/packet-tap`).
+//!
+//! The packets are written for the version the engine is compiled for, or for the one given as
+//! the first argument (`-- 26.3`), through the same boundary (`VersionAdapter`) a session of that
+//! version uses.
 
 #[cfg(feature = "packet-tap")]
 #[allow(
@@ -20,7 +24,13 @@
     reason = "a corpus generator reports what it wrote and lists each case"
 )]
 mod corpus {
-    use anyhow::{Context, Result};
+    mod coverage;
+
+    use std::collections::BTreeMap;
+    use std::fmt::Write as _;
+
+    use anyhow::{Context, Result, ensure};
+    use plank_data::GameVersion;
     use plank_net::tap::FrameWriter;
     use plank_protocol::packets::play::GlobalPos;
     use plank_protocol::packets::play::advancement::{
@@ -82,6 +92,7 @@ mod corpus {
         BitSet, BoundedRawBytes, BoundedString, ByteArray, EncodedItemCost, EncodedStack,
         EncodedStackTemplate, HolderSet, LpVec3, Nbt, RawBytes, VarInt, VarLong,
     };
+    use plank_protocol::version::VersionAdapter;
     use plank_protocol::{Encode, Packet, State, encode_packet};
     use plank_types::{BlockPos, SectionPos, TextComponent, Vec3};
     use uuid::Uuid;
@@ -99,6 +110,15 @@ mod corpus {
     struct Corpus {
         writer: FrameWriter,
         packets: usize,
+        adapter: VersionAdapter,
+        /// `<record index> TAB <text>` lines: what Plank meant with a record, by name.
+        names: String,
+        /// The last packet was not written, so it has no record to name.
+        skipped: bool,
+        /// Packets a server would drop because the adapter refuses them, counted by name and reason.
+        dropped: BTreeMap<(String, String), usize>,
+        /// Packets about entries the session's version does not have.
+        absent: usize,
     }
 
     impl Corpus {
@@ -108,18 +128,46 @@ mod corpus {
 
         fn push_in<P: Packet + Encode>(&mut self, state: State, packet: &P) -> Result<()> {
             let bytes = encode_packet(packet)?;
-            self.writer.write(state, &bytes)?;
+            self.push_canonical(state, &bytes)
+        }
+
+        /// Writes bytes that are already in the session's form (the login state is not
+        /// translated: a connection writes each version's packets directly).
+        fn push_raw(&mut self, state: State, bytes: &[u8]) -> Result<()> {
+            self.writer.write(state, bytes)?;
             self.packets += 1;
+            self.skipped = false;
             Ok(())
+        }
+
+        fn is_26_4(&self) -> bool {
+            self.adapter.session() == GameVersion::V26_4
         }
     }
 
     pub fn run() -> Result<()> {
+        let version = match std::env::args().nth(1) {
+            Some(name) => GameVersion::parse(&name)
+                .with_context(|| format!("unknown Minecraft version {name}"))?,
+            None => GameVersion::parse(plank_data::version::NAME).context("engine version")?,
+        };
+        // As the server does at its start: item defaults and other data are read per version.
+        plank_data::game_data::install(version);
+        ensure!(
+            plank_data::game_data::current() == version,
+            "the game data is not that of {version}"
+        );
+        eprintln!("packet corpus: session version and game data {version}");
         let dir = plank_net::tap::directory();
         let path = std::path::Path::new(&dir).join("corpus.frames");
         let mut corpus = Corpus {
             writer: FrameWriter::create(&path)?,
             packets: 0,
+            adapter: VersionAdapter::new(version),
+            names: String::new(),
+            skipped: false,
+            dropped: BTreeMap::new(),
+            absent: 0,
         };
         connection(&mut corpus)?;
         boss(&mut corpus)?;
@@ -139,10 +187,28 @@ mod corpus {
         displays(&mut corpus)?;
         chunks(&mut corpus)?;
         misc(&mut corpus)?;
+        coverage::run(&mut corpus, std::path::Path::new(&dir))?;
+        std::fs::write(
+            std::path::Path::new(&dir).join("corpus.frames.names"),
+            &corpus.names,
+        )?;
+        let dropped =
+            corpus
+                .dropped
+                .iter()
+                .fold(String::new(), |mut text, ((name, reason), count)| {
+                    let _ = writeln!(text, "{name}\t{count}\t{reason}");
+                    text
+                });
+        std::fs::write(std::path::Path::new(&dir).join("corpus.drops"), dropped)?;
         eprintln!(
-            "packet corpus: {} packets in {}",
+            "packet corpus: {} {} packets in {}; {} packets dropped, {} about entries the version \
+             does not have",
             corpus.packets,
-            path.display()
+            version.name(),
+            path.display(),
+            corpus.dropped.values().sum::<usize>(),
+            corpus.absent
         );
         Ok(())
     }
@@ -152,21 +218,25 @@ mod corpus {
         use plank_protocol::packets::configuration;
         use plank_protocol::packets::login;
 
-        corpus.push_in(
-            State::Login,
-            &login::EncryptionRequest {
+        if corpus.is_26_4() {
+            login_26_4(corpus)?;
+        } else {
+            let request = login::EncryptionRequest {
                 server_id: BoundedString::from(""),
                 public_key: ByteArray(vec![1, 2, 3, 4]),
                 challenge: ByteArray(vec![5, 6, 7, 8]),
                 should_authenticate: true,
-            },
-        )?;
-        corpus.push_in(
-            State::Login,
-            &login::LoginCompression {
+            };
+            corpus.push_raw(State::Login, &encode_packet(&request)?)?;
+            let compression = login::LoginCompression {
                 threshold: VarInt(256),
-            },
-        )?;
+            };
+            corpus.push_raw(State::Login, &encode_packet(&compression)?)?;
+            let disconnect = login::LoginDisconnect {
+                reason: plank_protocol::text::JsonText(TextComponent::text("closed")),
+            };
+            corpus.push_raw(State::Login, &encode_packet(&disconnect)?)?;
+        }
         corpus.push_in(
             State::Login,
             &login::CustomQuery {
@@ -183,6 +253,77 @@ mod corpus {
             },
         )?;
         corpus.push_in(State::Configuration, &configuration::KeepAlive { id: 42 })?;
+        Ok(())
+    }
+
+    /// The login packets of 26.4: its key exchange and the option packets.
+    fn login_26_4(corpus: &mut Corpus) -> Result<()> {
+        use plank_protocol::packets::login::{LoginDisconnect, v26_4};
+        use plank_protocol::session_crypto::SessionKeyPair;
+        use plank_protocol::text::JsonText;
+        use plank_protocol::types::BoundedByteArray;
+
+        fn push<T: Encode>(corpus: &mut Corpus, name: &str, body: &T) -> Result<()> {
+            let id = plank_protocol::version_ids::table("26.4", "login", "clientbound")
+                .and_then(|table| table.id_of(name))
+                .with_context(|| format!("no login packet {name}"))?;
+            let mut bytes = Vec::new();
+            VarInt(id).encode(&mut bytes)?;
+            body.encode(&mut bytes)?;
+            corpus.push_raw(State::Login, &bytes)
+        }
+
+        let key = SessionKeyPair::from_secret([7; 32]);
+        for should_authenticate in [true, false] {
+            push(
+                corpus,
+                "minecraft:key",
+                &v26_4::KeyRequest {
+                    salt: 0x0123_4567_89ab_cdef,
+                    server_id: BoundedString::from("server"),
+                    public_key: BoundedByteArray(key.public_key_der()),
+                    should_authenticate,
+                },
+            )?;
+        }
+        for options in [0, 1, 2, 3].map(v26_4::Options) {
+            push(
+                corpus,
+                "minecraft:apply_options",
+                &v26_4::ApplyOptions { options },
+            )?;
+        }
+        push(
+            corpus,
+            "minecraft:setup_compression",
+            &v26_4::SetupCompression {
+                threshold: VarInt(256),
+            },
+        )?;
+        push(
+            corpus,
+            "minecraft:login_disconnect",
+            &LoginDisconnect {
+                reason: JsonText(TextComponent::text("closed")),
+            },
+        )?;
+        for signed in [true, false] {
+            let mut profile = plank_types::GameProfile::offline("Steve");
+            profile.properties = vec![plank_types::ProfileProperty {
+                name: "textures".to_owned(),
+                value: "e30=".to_owned(),
+                signature: signed.then(|| "c2ln".to_owned()),
+            }];
+            push(
+                corpus,
+                "minecraft:login_finished",
+                &v26_4::LoginFinished {
+                    profile,
+                    session_id: bar(),
+                    options: v26_4::Options::COMPRESSION,
+                },
+            )?;
+        }
         Ok(())
     }
 
@@ -408,7 +549,7 @@ mod corpus {
                                         ),
                                         icon: EncodedStackTemplate::bare(1, 1),
                                         frame: VarInt(flags % 3),
-                                        flags: flags & !1,
+                                        flags: flags & 6,
                                         background: background
                                             .then(|| id("textures/gui/background")),
                                     }),
@@ -616,8 +757,10 @@ mod corpus {
     /// value for the types no default carries, kept only when the type's schema encodes it.
     fn item_components(corpus: &mut Corpus) -> Result<()> {
         use plank_items::components::ComponentValue;
+        use plank_items::ops::JsonOps;
         use plank_items::{ComponentType, ItemId, ItemStack};
         use plank_testkit::stacks::encode_stack;
+        use serde_json::json;
 
         let stone = ItemId::from_name("minecraft:stone").context("stone")?;
         let items: Vec<ItemId> = plank_items::defaults::raw_json()?
@@ -625,12 +768,14 @@ mod corpus {
             .filter_map(|(name, _)| ItemId::from_name(name))
             .collect();
         let slot = |corpus: &mut Corpus, stack: &ItemStack| -> Result<()> {
-            corpus.push(&ContainerSetSlot {
+            let packet = ContainerSetSlot {
                 container_id: VarInt(0),
                 state_id: VarInt(0),
                 slot: 36,
                 stack: encode_stack(stack)?,
-            })
+            };
+            let components: Vec<&str> = stack.patch().entries().map(|(ty, _)| ty.name()).collect();
+            corpus.push_slot(&packet, stack.item().name(), &components)
         };
         for item in &items {
             let stack = ItemStack::of(*item, 1);
@@ -640,10 +785,14 @@ mod corpus {
         }
         let mut removed = std::collections::BTreeSet::new();
         for item in &items {
-            for (ty, _) in plank_items::defaults::of(*item).iter() {
+            for (ty, value) in plank_items::defaults::of(*item).iter() {
                 if !removed.insert(ty) {
                     continue;
                 }
+                // A default value travels only on an item that does not have it by itself.
+                let mut stack = ItemStack::of(stone, 1);
+                stack.set(ty, value.clone());
+                slot(corpus, &stack)?;
                 let mut stack = ItemStack::of(*item, 1);
                 stack.remove(ty);
                 slot(corpus, &stack)?;
@@ -658,22 +807,58 @@ mod corpus {
             ComponentValue::Enum(0),
             ComponentValue::Ref(0),
         ];
+        // The types with a structured value and no default on any item.
+        let structured = json!({
+            "minecraft:custom_data": {"key": 1},
+            "minecraft:custom_name": {"text": "Name", "color": "red"},
+            "minecraft:can_place_on": {"blocks": "minecraft:stone"},
+            "minecraft:can_break": [{"blocks": ["minecraft:dirt", "minecraft:stone"]}],
+            "minecraft:custom_model_data": {"floats": [1.5], "flags": [true], "strings": ["a"], "colors": [255]},
+            "minecraft:written_book_content": {"title": "Title", "author": "Author", "pages": ["One"]},
+            "minecraft:trim": {"material": "minecraft:iron", "pattern": "minecraft:coast"},
+            "minecraft:block_entity_data": {"id": "minecraft:chest", "x": 1},
+            "minecraft:lodestone_tracker": {
+                "target": {"dimension": "minecraft:overworld", "pos": [1, 2, 3]},
+                "tracked": true
+            },
+            "minecraft:firework_explosion": {"shape": "star", "colors": [255], "has_trail": true},
+            "minecraft:profile": {"name": "Player"},
+            "minecraft:sulfur_cube_content": {"id": "minecraft:stone"},
+            "minecraft:lock": {"items": "minecraft:stone"},
+            "minecraft:container_loot": {"loot_table": "minecraft:chests/simple_dungeon"}
+        });
         for ty in ComponentType::all() {
             if removed.contains(&ty) {
                 continue;
             }
+            if let Some(value) = structured.get(ty.name()) {
+                let mut stack = ItemStack::of(stone, 1);
+                match ComponentValue::decode(ty, &JsonOps, value) {
+                    Ok(value) => {
+                        stack.set(ty, value);
+                        slot(corpus, &stack)?;
+                    }
+                    Err(error) => {
+                        eprintln!(
+                            "packet corpus: no value for the component {}: {error}",
+                            ty.name()
+                        );
+                    }
+                }
+                continue;
+            }
+            let mut sent = false;
             for candidate in &candidates {
                 let mut stack = ItemStack::of(stone, 1);
                 stack.set(ty, candidate.clone());
-                if let Ok(encoded) = encode_stack(&stack) {
-                    corpus.push(&ContainerSetSlot {
-                        container_id: VarInt(0),
-                        state_id: VarInt(0),
-                        slot: 36,
-                        stack: encoded,
-                    })?;
+                if encode_stack(&stack).is_ok() {
+                    slot(corpus, &stack)?;
+                    sent = true;
                     break;
                 }
+            }
+            if !sent {
+                eprintln!("packet corpus: no value for the component {}", ty.name());
             }
         }
         Ok(())
@@ -1196,10 +1381,7 @@ mod corpus {
             ),
             (
                 "title".to_owned(),
-                plank_types::text::NbtValue::Compound(vec![(
-                    "text".to_owned(),
-                    plank_types::text::NbtValue::String("Dialog".to_owned()),
-                )]),
+                plank_types::text::NbtValue::String("Dialog".to_owned()),
             ),
         ]);
         for dialog in [
@@ -1569,6 +1751,8 @@ mod corpus {
 
 #[cfg(feature = "packet-tap")]
 fn main() -> anyhow::Result<()> {
+    // Only what the server installs: a packet it would drop must be dropped here too.
+    plank_app::install_protocol_hooks();
     corpus::run()
 }
 

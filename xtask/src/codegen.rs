@@ -110,6 +110,12 @@ fn generate(data: &Path) -> Result<Vec<(PathBuf, String)>> {
         data_out.join("block_physics_26_3.rs"),
         gen_block_physics_26_3(&root)?,
     ));
+    // The older version's map colours, in its own state id space (looked up after a
+    // translation back).
+    files.push((
+        data_out.join("map_colors_26_3.rs"),
+        gen_map_colors_26_3(&root)?,
+    ));
     files.extend(gen_entity_tables(data, &data_out, &static_registries)?);
     // Version translation (ADR 0030 amendment A1) always reads both data trees, whichever
     // version the canonical tables come from.
@@ -1553,6 +1559,36 @@ fn sound_index_map(older: &Value, newer: &Value) -> Result<Vec<usize>> {
 
 /// The per-state map colours (`MapColor` ids), from the map colour probe.
 fn gen_map_colors(colors: &Value, state_count: u64) -> Result<String> {
+    let values = map_color_values(colors, state_count)?;
+    let mut out = header(crate::probe::MAP_COLORS_FILE);
+    out.push_str(
+        "/// The map colour of every block state, in state id order (`MapColor` ids).\n\
+         pub static MAP_COLORS: &[u8] = ",
+    );
+    out.push_str(&number_table(values));
+    out.push_str(";\n");
+    Ok(out)
+}
+
+/// The map colours of the 26.3 states, in 26.3 state id order: a 26.3 session translates its
+/// canonical state back before reading them.
+fn gen_map_colors_26_3(root: &Path) -> Result<String> {
+    let data = root.join("data").join("26.3");
+    let colors = read(&data, crate::probe::MAP_COLORS_FILE)?;
+    let physics = read(&data, crate::probe::PHYSICS_FILE)?;
+    let state_count = physics["state_count"].as_u64().context("state_count")?;
+    let values = map_color_values(&colors, state_count)?;
+    let mut out = header_for("26.3", crate::probe::MAP_COLORS_FILE);
+    out.push_str(
+        "/// The map colour of every 26.3 block state, in 26.3 state id order (`MapColor` ids).\n\
+         pub static MAP_COLORS: &[u8] = ",
+    );
+    out.push_str(&number_table(values));
+    out.push_str(";\n");
+    Ok(out)
+}
+
+fn map_color_values(colors: &Value, state_count: u64) -> Result<Vec<u64>> {
     let colors = colors.as_array().context("map_colors.json")?;
     if colors.len() as u64 != state_count {
         bail!(
@@ -1567,14 +1603,7 @@ fn gen_map_colors(colors: &Value, state_count: u64) -> Result<String> {
     if let Some(bad) = values.iter().find(|c| **c > 63) {
         bail!("map colour {bad} is not a MapColor id");
     }
-    let mut out = header(crate::probe::MAP_COLORS_FILE);
-    out.push_str(
-        "/// The map colour of every block state, in state id order (`MapColor` ids).\n\
-         pub static MAP_COLORS: &[u8] = ",
-    );
-    out.push_str(&number_table(values));
-    out.push_str(";\n");
-    Ok(out)
+    Ok(values)
 }
 
 #[allow(

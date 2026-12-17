@@ -61,44 +61,96 @@ impl MapColor {
     }
 }
 
-/// The map colour of block state `state`; `NONE` for an id outside the table.
+/// The map colour of block state `state` for the running version; `NONE` for an id outside
+/// the table.
 pub fn map_color(state: u16) -> MapColor {
-    MAP_COLORS
-        .get(usize::from(state))
-        .map_or(MapColor::NONE, |id| MapColor::from_id(*id))
+    raw_map_color(state).map_or(MapColor::NONE, MapColor::from_id)
 }
 
-/// The map colour of `state` before masking: the raw probe value.
+/// The map colour of `state` before masking: the raw probe value of the running version.
 pub fn raw_map_color(state: u16) -> Option<u8> {
-    MAP_COLORS.get(usize::from(state)).copied()
+    match crate::game_data::current() {
+        crate::GameVersion::V26_3 => {
+            let old = crate::translation::BLOCK_STATES.to_26_3(u32::from(state))?;
+            generated_26_3::MAP_COLORS
+                .get(usize::try_from(old).ok()?)
+                .copied()
+        }
+        crate::GameVersion::V26_4 => MAP_COLORS.get(usize::from(state)).copied(),
+    }
 }
 
-/// Every block state's map colour id, in state id order.
+/// Every block state's map colour id, in state id order, for the running version (26.3's are
+/// in 26.3 state id order).
 pub fn state_colors() -> &'static [u8] {
-    MAP_COLORS
+    match crate::game_data::current() {
+        crate::GameVersion::V26_3 => generated_26_3::MAP_COLORS,
+        crate::GameVersion::V26_4 => MAP_COLORS,
+    }
 }
 
 #[rustfmt::skip]
 #[path = "generated/map_colors.rs"]
 mod generated;
 
+#[rustfmt::skip]
+#[path = "generated/map_colors_26_3.rs"]
+mod generated_26_3;
+
 use generated::MAP_COLORS;
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::GameVersion;
     use crate::blocks::STATE_COUNT;
+    use crate::game_data::with_version;
+    use crate::translation::BLOCK_STATES;
 
     #[test]
     fn the_table_covers_every_state() {
-        assert_eq!(MAP_COLORS.len(), STATE_COUNT as usize);
-        for state in 0..u16::try_from(STATE_COUNT).unwrap() {
-            assert!(
-                raw_map_color(state).is_some_and(|c| c < 64),
-                "state {state}"
-            );
-        }
-        assert_eq!(raw_map_color(u16::try_from(STATE_COUNT).unwrap()), None);
+        with_version(GameVersion::V26_4, || {
+            assert_eq!(MAP_COLORS.len(), STATE_COUNT as usize);
+            for state in 0..u16::try_from(STATE_COUNT).unwrap() {
+                assert!(
+                    raw_map_color(state).is_some_and(|c| c < 64),
+                    "state {state}"
+                );
+            }
+            assert_eq!(raw_map_color(u16::try_from(STATE_COUNT).unwrap()), None);
+        });
+        with_version(GameVersion::V26_3, || {
+            for old in 0..u16::try_from(generated_26_3::MAP_COLORS.len()).unwrap() {
+                let canonical = BLOCK_STATES.from_26_3(u32::from(old)).unwrap();
+                assert_eq!(
+                    raw_map_color(u16::try_from(canonical).unwrap()),
+                    Some(generated_26_3::MAP_COLORS[usize::from(old)]),
+                    "26.3 state {old}"
+                );
+            }
+        });
+    }
+
+    /// Every state both versions have: 26.3 mode gives 26.3's own probe colour, not 26.4's.
+    #[test]
+    fn every_shared_state_has_its_26_3_colour() {
+        let mut shared = 0;
+        with_version(GameVersion::V26_3, || {
+            for (old, expected) in generated_26_3::MAP_COLORS.iter().enumerate() {
+                let Some(canonical) = BLOCK_STATES.from_26_3(u32::try_from(old).unwrap()) else {
+                    continue;
+                };
+                shared += 1;
+                let state = u16::try_from(canonical).unwrap();
+                assert_eq!(
+                    raw_map_color(state),
+                    Some(*expected),
+                    "26.3 state {old} (canonical {canonical})"
+                );
+                assert_eq!(map_color(state).id(), *expected, "26.3 state {old}");
+            }
+        });
+        assert!(shared > 35_000, "only {shared} shared states");
     }
 
     #[test]

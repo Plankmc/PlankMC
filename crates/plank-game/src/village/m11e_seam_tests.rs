@@ -66,6 +66,19 @@ fn m11e_seam_poi_registry_matches_the_data_registry() {
         let name = registry.entry(id).unwrap();
         assert!(PoiKind::from_name(name).is_some(), "{name} is not a kind");
     }
+    // 26.3's ids are the enum's order (the old assertion, kept for 26.3).
+    let registry_26_3 = plank_data::registry::static_registry_for(
+        plank_data::GameVersion::V26_3,
+        "minecraft:point_of_interest_type",
+    )
+    .unwrap();
+    for (index, kind) in PoiKind::ALL.into_iter().enumerate() {
+        assert_eq!(
+            registry_26_3.entry(u32::try_from(index).unwrap()),
+            Some(kind.name()),
+            "26.3 id {index}"
+        );
+    }
     assert_eq!(PoiKind::from_name("minecraft:not_a_poi"), None);
     assert_eq!(PoiKind::from_name("home"), Some(PoiKind::Home));
 }

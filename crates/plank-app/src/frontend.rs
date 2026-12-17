@@ -87,6 +87,11 @@ impl StatusProvider for Frontend {
             enforces_secure_chat: self.settings.enforce_secure_profile
                 && self.settings.proxy_online_mode
                 && self.ports.profile_keys.available(),
+            contact: if self.settings.game_version == plank_data::GameVersion::V26_4 {
+                self.settings.status_contact_details.clone()
+            } else {
+                None
+            },
         }
     }
 }
