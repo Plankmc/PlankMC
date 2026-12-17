@@ -105,17 +105,18 @@ impl Harness {
     fn deliver(&mut self) {
         for completion in self.sink.drain() {
             match completion {
-                IoCompletion::ChunkLoaded { key, result, .. } => {
-                    self.chunks.on_loaded(key.pos, result, self.now);
+                IoCompletion::ChunkLoaded {
+                    key, result, poi, ..
+                } => {
+                    let entities = plank_ports::EntityLoadResult::Missing;
+                    self.chunks
+                        .on_loaded_with_records(key.pos, result, entities, poi, self.now);
                 }
                 IoCompletion::ChunkSaveFailed { key, error } => {
                     self.chunks.on_save_failed(key.pos, &error);
                 }
                 IoCompletion::ChunkGenerated { key, chunk } => {
                     self.chunks.on_generated(key.pos, chunk, self.now);
-                }
-                IoCompletion::PoiLoaded { key, result } => {
-                    self.chunks.on_poi_loaded(key.pos, result);
                 }
                 _ => {}
             }
@@ -1136,6 +1137,7 @@ fn storage_contract_holds_on_the_memory_double() {
             key: key(ChunkPos::new(5, 5)),
             result: ChunkLoadResult::Missing,
             entities: plank_ports::EntityLoadResult::Missing,
+            poi: plank_ports::PoiLoadResult::Missing,
         }]
     );
 }

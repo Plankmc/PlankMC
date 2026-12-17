@@ -151,7 +151,6 @@ pub(crate) struct ChunkWorker {
     compressor: RegionCompressor,
     cache: RegionCache,
     reads: VecDeque<ChunkKey>,
-    poi_reads: VecDeque<ChunkKey>,
     writes: HashMap<ChunkKey, Pending>,
     entity_writes: HashMap<ChunkKey, PendingEntities>,
     poi_writes: HashMap<ChunkKey, PendingPoi>,
@@ -192,7 +191,6 @@ impl ChunkWorker {
             compressor: RegionCompressor::new(),
             cache: RegionCache::new(region_cache),
             reads: VecDeque::new(),
-            poi_reads: VecDeque::new(),
             writes: HashMap::new(),
             entity_writes: HashMap::new(),
             poi_writes: HashMap::new(),
@@ -249,25 +247,17 @@ impl ChunkWorker {
                 self.finish_shutdown();
                 return Exit::Shutdown;
             }
-            if (!self.reads.is_empty() || !self.poi_reads.is_empty())
+            if !self.reads.is_empty()
                 && (self.order.is_empty() || self.reads_since_write < READS_PER_WRITE)
             {
-                if self.reads.is_empty() {
-                    self.read_next_poi();
-                } else {
-                    self.read_next();
-                }
+                self.read_next();
                 self.reads_since_write += 1;
             } else if !self.order.is_empty() {
                 self.write_next();
                 self.reads_since_write = 0;
             }
             self.complete_barriers();
-            if self.reads.is_empty()
-                && self.poi_reads.is_empty()
-                && self.order.is_empty()
-                && !self.shutting_down
-            {
+            if self.reads.is_empty() && self.order.is_empty() && !self.shutting_down {
                 match rx.recv() {
                     Ok(job) => {
                         if let Some(exit) = self.absorb(job) {
@@ -293,18 +283,11 @@ impl ChunkWorker {
             ChunkJob::Save(key, save) => self.absorb_save(key, save),
             ChunkJob::SaveEntities(key, save) => self.absorb_entities(key, save),
             ChunkJob::InvalidatePoi(key, changed) => self.absorb_poi(key, changed),
-            ChunkJob::LoadPoi(key) => {
-                if self.shutting_down {
-                    saturating_dec(&self.env.me().reads);
-                } else {
-                    self.poi_reads.push_back(key);
-                }
-            }
             ChunkJob::SavePoi(key, save) => self.absorb_poi_save(key, save),
             ChunkJob::Flush(barrier) => self.barriers.push((self.seq, barrier)),
             ChunkJob::Shutdown => {
                 self.shutting_down = true;
-                for _ in self.reads.drain(..).chain(self.poi_reads.drain(..)) {
+                for _ in self.reads.drain(..) {
                     saturating_dec(&self.env.me().reads);
                 }
             }
@@ -466,20 +449,8 @@ impl ChunkWorker {
                 }
             }
         };
-        saturating_dec(&self.env.me().reads);
-        self.env.sink.complete(IoCompletion::ChunkLoaded {
-            key,
-            result,
-            entities,
-        });
-    }
-
-    /// Reads the next queued POI record and completes its load.
-    fn read_next_poi(&mut self) {
-        let Some(key) = self.poi_reads.pop_front() else {
-            return;
-        };
-        let result = match catch_unwind(AssertUnwindSafe(|| self.read_poi(key))) {
+        // After the terrain: what was found there decides whether the record is read.
+        let poi = match catch_unwind(AssertUnwindSafe(|| self.read_poi(key))) {
             Ok(result) => result,
             Err(payload) => {
                 let job = format!(
@@ -493,9 +464,12 @@ impl ChunkWorker {
             }
         };
         saturating_dec(&self.env.me().reads);
-        self.env
-            .sink
-            .complete(IoCompletion::PoiLoaded { key, result });
+        self.env.sink.complete(IoCompletion::ChunkLoaded {
+            key,
+            result,
+            entities,
+            poi,
+        });
     }
 
     /// Loads a chunk's POI sections from its `poi/` record: every stored section with its
@@ -1332,26 +1306,12 @@ impl ChunkWorker {
         for key in self.reads.drain(..) {
             self.env.sink.complete(stopped_load(key));
         }
-        for key in self.poi_reads.drain(..) {
-            self.env.sink.complete(IoCompletion::PoiLoaded {
-                key,
-                result: PoiLoadResult::Corrupt {
-                    reason: "storage worker stopped".to_owned(),
-                },
-            });
-        }
         for (_, barrier) in self.barriers.drain(..) {
             barrier.arrive();
         }
         let sink = Arc::clone(&self.env.sink);
         drain_dead(rx, |job| match job {
             ChunkJob::Load(key) => sink.complete(stopped_load(key)),
-            ChunkJob::LoadPoi(key) => sink.complete(IoCompletion::PoiLoaded {
-                key,
-                result: PoiLoadResult::Corrupt {
-                    reason: "storage worker stopped".to_owned(),
-                },
-            }),
             ChunkJob::Flush(barrier) => barrier.arrive(),
             ChunkJob::Save(..)
             | ChunkJob::SaveEntities(..)

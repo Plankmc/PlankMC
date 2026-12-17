@@ -448,8 +448,6 @@ impl ChunkManager {
         self.in_flight += 1;
         let key = plank_ports::ChunkKey::new(self.level, pos);
         storage.load_chunk(key);
-        // M11e BR: the chunk's POI record loads with it.
-        crate::game::village::poi::PoiLevel::request_poi(storage, key);
         true
     }
 
@@ -641,8 +639,6 @@ impl ChunkManager {
                     self.in_flight += 1;
                     let key = plank_ports::ChunkKey::new(self.level, pos);
                     storage.load_chunk(key);
-                    // M11e BR: the chunk's POI record loads with it.
-                    crate::game::village::poi::PoiLevel::request_poi(storage, key);
                     issued += 1;
                     progressed = true;
                     break;

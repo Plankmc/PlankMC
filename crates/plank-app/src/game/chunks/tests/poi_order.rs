@@ -1,8 +1,8 @@
-//! The POI record of a chunk arrives later than its terrain: whatever happens in between, the
-//! stored tickets are the ones that count, as in vanilla, which reads the record at once.
+//! The POI record of a chunk arrives with its terrain: whatever happens from the first moment
+//! on, the stored tickets are the ones that count, as in vanilla, which reads the record at once.
 
 use plank_game::village::poi::PoiKind;
-use plank_ports::{PoiLoadResult, PoiRecordSave, PoiSave, PoiSectionSave};
+use plank_ports::{PoiRecordSave, PoiSave, PoiSectionSave};
 use plank_types::BlockPos;
 
 use super::*;
@@ -61,41 +61,51 @@ fn tick(h: &mut Harness) {
     }
 }
 
-/// The POI answers storage gave so far, taken out of the game's queue.
-type Held = Vec<(ChunkKey, PoiLoadResult)>;
+/// The load answers of [`CHUNK`] storage gave so far, taken out of the game's queue.
+type Held = Vec<IoCompletion>;
 
-/// Completes the storage requests and delivers everything but the POI answers.
-fn deliver_all_but_poi(h: &mut Harness, held: &mut Held) {
+/// Completes the storage requests and delivers everything but the answers for [`CHUNK`].
+fn deliver_all_but_held(h: &mut Harness, held: &mut Held) {
     h.storage.complete_all();
     for completion in h.sink.drain() {
         match completion {
-            IoCompletion::ChunkLoaded { key, result, .. } => {
-                h.chunks.on_loaded(key.pos, result, h.now);
-            }
-            IoCompletion::PoiLoaded { key, result } => held.push((key, result)),
-            _ => {}
+            IoCompletion::ChunkLoaded { key: k, .. } if k == key(CHUNK) => held.push(completion),
+            other => deliver(h, other),
         }
     }
 }
 
-/// Delivers the POI answers.
-fn deliver_poi(h: &mut Harness, held: Held) {
-    for (key, result) in held {
-        h.chunks.on_poi_loaded(key.pos, result);
+/// Delivers one load answer.
+fn deliver(h: &mut Harness, completion: IoCompletion) {
+    if let IoCompletion::ChunkLoaded {
+        key, result, poi, ..
+    } = completion
+    {
+        let entities = plank_ports::EntityLoadResult::Missing;
+        h.chunks
+            .on_loaded_with_records(key.pos, result, entities, poi, h.now);
     }
 }
 
-/// Loads the chunk and ticks; its POI answer is still on the way.
-fn terrain_before_poi(h: &mut Harness) -> Held {
+/// Asks for the chunk and ticks; its answer is still on the way, so nobody sees the terrain.
+fn before_the_answer(h: &mut Harness) -> Held {
     let mut held = Held::new();
     h.chunks.add_player(1, CHUNK, h.now);
-    for _ in 0..3 {
+    for _ in 0..4 {
         tick(h);
-        deliver_all_but_poi(h, &mut held);
+        deliver_all_but_held(h, &mut held);
     }
-    tick(h);
-    assert!(held.iter().any(|(k, _)| *k == key(CHUNK)));
+    assert_eq!(held.len(), 1);
+    assert!(!h.chunks.is_ready(CHUNK));
     held
+}
+
+/// The first moment the terrain is there: its answer was just delivered, nothing ticked.
+fn first_moment(h: &mut Harness) {
+    for completion in before_the_answer(h) {
+        deliver(h, completion);
+    }
+    assert!(h.chunks.is_ready(CHUNK));
 }
 
 /// A villager claims the composter; whether it got the ticket.
@@ -115,9 +125,8 @@ fn claim(h: &mut Harness, villager: i32) -> bool {
 #[test]
 fn a_taken_place_is_not_given_away_before_its_record_arrives() {
     let mut h = harness(0);
-    let held = terrain_before_poi(&mut h);
+    first_moment(&mut h);
     let claimed = claim(&mut h, 2);
-    deliver_poi(&mut h, held);
     tick(&mut h);
     assert_eq!(
         (claimed, h.chunks.poi.free_tickets(PLACE)),
@@ -129,21 +138,21 @@ fn a_taken_place_is_not_given_away_before_its_record_arrives() {
 #[test]
 fn a_save_before_the_record_arrives_keeps_the_stored_tickets() {
     let mut h = harness(0);
-    let held = terrain_before_poi(&mut h);
+    first_moment(&mut h);
+    tick(&mut h);
     h.save_all();
     h.storage.complete_all();
-    drop(held);
     assert_eq!(stored_tickets(&h), Some(0));
 }
 
 #[test]
 fn an_unload_before_the_record_arrives_keeps_the_stored_tickets() {
     let mut h = harness(0);
-    let mut held = terrain_before_poi(&mut h);
+    first_moment(&mut h);
     h.chunks.remove_player(1, h.now);
     for _ in 0..1000 {
         tick(&mut h);
-        deliver_all_but_poi(&mut h, &mut held);
+        h.complete_all();
     }
     assert_eq!(h.chunks.loaded_count(), 0);
     assert_eq!(stored_tickets(&h), Some(0));
@@ -152,9 +161,11 @@ fn an_unload_before_the_record_arrives_keeps_the_stored_tickets() {
 #[test]
 fn a_claim_before_the_record_arrives_is_not_forgotten() {
     let mut h = harness(1);
-    let held = terrain_before_poi(&mut h);
+    let held = before_the_answer(&mut h);
     let early = claim(&mut h, 2);
-    deliver_poi(&mut h, held);
+    for completion in held {
+        deliver(&mut h, completion);
+    }
     tick(&mut h);
     let late = claim(&mut h, 3);
     assert_eq!(
@@ -170,29 +181,20 @@ fn a_claim_before_the_record_arrives_is_not_forgotten() {
 #[test]
 fn a_block_changed_before_the_record_arrives_is_not_forgotten() {
     let mut h = harness(1);
-    let held = terrain_before_poi(&mut h);
+    first_moment(&mut h);
     let placed = BlockPos::new(5, PLACE.y, 4);
     let air = plank_data::blocks::default_state("minecraft:air").unwrap();
-    // The composter is broken and another one placed, if the chunk can be edited already.
-    let edited = h.chunks.is_ready(CHUNK);
-    if edited {
-        for (pos, old, new) in [(PLACE, composter(), air), (placed, air, composter())] {
-            let x = usize::try_from(pos.x).unwrap();
-            let chunk = h.chunks.get_mut(CHUNK).unwrap();
-            chunk.set_block(x, pos.y, 4, new);
-            h.chunks.poi.on_block_changed(pos, old, new);
-        }
+    // The composter is broken and another one placed.
+    for (pos, old, new) in [(PLACE, composter(), air), (placed, air, composter())] {
+        let x = usize::try_from(pos.x).unwrap();
+        let chunk = h.chunks.get_mut(CHUNK).unwrap();
+        chunk.set_block(x, pos.y, 4, new);
+        h.chunks.poi.on_block_changed(pos, old, new);
     }
-    deliver_poi(&mut h, held);
     tick(&mut h);
-    let wanted = if edited {
-        (None, Some(PoiKind::Farmer))
-    } else {
-        (Some(PoiKind::Farmer), None)
-    };
     assert_eq!(
         (h.chunks.poi.get_type(PLACE), h.chunks.poi.get_type(placed)),
-        wanted,
+        (None, Some(PoiKind::Farmer)),
         "the broken and the placed composter"
     );
 }
@@ -206,11 +208,13 @@ fn a_record_that_arrives_after_the_unload_is_not_put_in_the_index() {
     h.chunks.remove_player(1, h.now);
     for _ in 0..1000 {
         tick(&mut h);
-        deliver_all_but_poi(&mut h, &mut held);
+        deliver_all_but_held(&mut h, &mut held);
+    }
+    assert_eq!(held.len(), 1);
+    for completion in held {
+        deliver(&mut h, completion);
     }
     assert_eq!(h.chunks.loaded_count(), 0);
-    assert!(held.iter().any(|(k, _)| *k == key(CHUNK)));
-    deliver_poi(&mut h, held);
     assert_eq!(
         (
             h.chunks.poi.is_chunk_loaded(CHUNK),
@@ -218,4 +222,20 @@ fn a_record_that_arrives_after_the_unload_is_not_put_in_the_index() {
         ),
         (false, None)
     );
+}
+
+/// One request and one answer per chunk: the record costs no second round trip.
+#[test]
+fn a_chunk_and_its_record_are_one_request() {
+    let mut h = harness(0);
+    h.storage.clear_requests();
+    h.chunks.add_player(1, CHUNK, h.now);
+    tick(&mut h);
+    let asked = h.storage.requests();
+    assert!(
+        asked.iter().all(|r| matches!(r, Request::LoadChunk(_))),
+        "{asked:?}"
+    );
+    h.storage.complete_all();
+    assert_eq!(h.sink.len(), asked.len(), "one answer per request");
 }

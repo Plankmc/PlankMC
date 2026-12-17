@@ -270,6 +270,9 @@ pub enum IoCompletion {
         /// The chunk's entity slot, read in the same job as the terrain (D27), whatever the
         /// terrain result.
         entities: EntityLoadResult,
+        /// The chunk's POI record, read in the same job too, so nobody sees the terrain
+        /// without the stored tickets. A record that cannot be read does not change `result`.
+        poi: PoiLoadResult,
     },
     /// A chunk made by a worker thread ([`ChunkGenerator::offload`]); exactly one per
     /// submitted generation, unless the request was cancelled. `chunk` is `None` when the
@@ -302,13 +305,6 @@ pub enum IoCompletion {
         key: ChunkKey,
         /// Why.
         error: StorageError,
-    },
-    /// The result of [`WorldStorage::load_poi`]; exactly one per call.
-    PoiLoaded {
-        /// The requested chunk.
-        key: ChunkKey,
-        /// What was found.
-        result: PoiLoadResult,
     },
     /// The result of [`WorldStorage::load_player`]; exactly one per call.
     PlayerLoaded {
@@ -422,7 +418,8 @@ pub struct PlayerLoadRequest {
 ///   section (the latest section wins) and merge into the stored document, which keeps its
 ///   unknown data; POI loads read the sections saved before them.
 pub trait WorldStorage: Send + Sync {
-    /// Loads a chunk; completes with [`IoCompletion::ChunkLoaded`].
+    /// Loads a chunk, its entities and its POI record; completes with
+    /// [`IoCompletion::ChunkLoaded`].
     fn load_chunk(&self, key: ChunkKey);
 
     /// Saves a chunk; completes only on failure ([`IoCompletion::ChunkSaveFailed`]).
@@ -435,9 +432,6 @@ pub trait WorldStorage: Send + Sync {
     /// Marks the POI sections holding `changed` blocks for a rebuild; completes only on
     /// failure ([`IoCompletion::PoiSaveFailed`]).
     fn invalidate_poi(&self, key: ChunkKey, changed: PoiInvalidation);
-
-    /// Loads a chunk's POI sections; completes with [`IoCompletion::PoiLoaded`].
-    fn load_poi(&self, key: ChunkKey);
 
     /// Stores sections of a chunk's POI record (each listed section is authoritative, merged
     /// into the stored document so unknown data survives); completes only on failure
@@ -509,6 +503,7 @@ impl WorldStorage for NullStorage {
                 key,
                 result: ChunkLoadResult::Missing,
                 entities: EntityLoadResult::Missing,
+                poi: PoiLoadResult::Missing,
             });
         }
     }
@@ -518,15 +513,6 @@ impl WorldStorage for NullStorage {
     fn save_entities(&self, _key: ChunkKey, _save: EntitySave) {}
 
     fn invalidate_poi(&self, _key: ChunkKey, _changed: PoiInvalidation) {}
-
-    fn load_poi(&self, key: ChunkKey) {
-        if self.running() {
-            self.sink.complete(IoCompletion::PoiLoaded {
-                key,
-                result: PoiLoadResult::Missing,
-            });
-        }
-    }
 
     fn save_poi(&self, _key: ChunkKey, _save: PoiSave) {}
 
@@ -681,6 +667,7 @@ mod tests {
                 key,
                 result: ChunkLoadResult::Missing,
                 entities: EntityLoadResult::Missing,
+                poi: PoiLoadResult::Missing,
             }
         );
         assert!(matches!(

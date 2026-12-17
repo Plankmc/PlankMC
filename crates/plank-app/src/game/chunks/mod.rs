@@ -63,7 +63,7 @@ use plank_game::entity::store::{EntityStore, Visibility};
 use plank_game::world::WorldBorder;
 use plank_ports::{
     ChunkGenerator, ChunkKey, ChunkLoadResult, ChunkSave, ConnectionId, EntityLoadResult,
-    EntitySave, LevelId, SaveIntent, StorageError, StorageErrorKind, WorldStorage,
+    EntitySave, LevelId, PoiLoadResult, SaveIntent, StorageError, StorageErrorKind, WorldStorage,
 };
 use plank_types::ChunkPos;
 use plank_world::{Chunk, ProtoCarry};
@@ -307,17 +307,6 @@ impl ChunkManager {
         self.poi.on_chunk_ready(chunk);
     }
 
-    /// M11e BR: a chunk's stored POI sections arrived from storage. A chunk already `Ready`
-    /// reconciles again, so an invalid stored section is rebuilt from its blocks with its
-    /// tickets kept.
-    pub fn on_poi_loaded(&mut self, pos: ChunkPos, result: plank_ports::PoiLoadResult) {
-        let key = self.key(pos);
-        self.poi.on_poi_loaded(key, result);
-        if self.is_ready(pos) {
-            self.reconcile_poi(pos);
-        }
-    }
-
     /// Queues a lifecycle transition for step 5b.
     pub(in crate::game) fn push_transition(&mut self, transition: ChunkTransition) {
         self.transitions.push(transition);
@@ -398,20 +387,28 @@ impl ChunkManager {
         stats
     }
 
-    /// [`ChunkManager::on_loaded_with_entities`] with an empty entity slot (lifecycle tests).
+    /// [`ChunkManager::on_loaded_with_records`] without stored entities and POI (lifecycle tests).
     #[cfg(test)]
     pub fn on_loaded(&mut self, pos: ChunkPos, result: ChunkLoadResult, now: u64) {
-        self.on_loaded_with_entities(pos, result, EntityLoadResult::Missing, now);
+        self.on_loaded_with_records(
+            pos,
+            result,
+            EntityLoadResult::Missing,
+            PoiLoadResult::Missing,
+            now,
+        );
     }
 
-    /// A storage load completed (R78), with the chunk's entity slot (D27). The holder must be
+    /// A storage load completed (R78), with the chunk's entity slot (D27) and its POI
+    /// record: the stored tickets are in the index before anyone sees the chunk. The holder must be
     /// `Loading`; anything else is a bug in the lifecycle (two loads for one position) and is
     /// ignored with a warning.
-    pub fn on_loaded_with_entities(
+    pub fn on_loaded_with_records(
         &mut self,
         pos: ChunkPos,
         result: ChunkLoadResult,
         entities: EntityLoadResult,
+        poi: PoiLoadResult,
         now: u64,
     ) {
         let Some(holder) = self.holders.get_mut(&pos) else {
@@ -450,6 +447,7 @@ impl ChunkManager {
             self.holders.remove(&pos);
             return;
         }
+        self.poi.on_poi_loaded(ChunkKey::new(self.level, pos), poi);
         // Refused and corrupt chunks were already logged by the storage adapter.
         let generating = |persistence, intent, carry| HolderState::Generating {
             persistence,

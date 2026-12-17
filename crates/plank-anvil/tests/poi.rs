@@ -640,13 +640,13 @@ fn m11e_po_sections_save_and_load_through_the_engine() {
         "unlisted sections are untouched"
     );
 
-    engine.storage.load_poi(key);
+    engine.storage.load_chunk(key);
     let completion = engine.sink.wait(
-        "a POI load",
-        |c| matches!(c, IoCompletion::PoiLoaded { key: k, .. } if *k == key),
+        "a chunk load",
+        |c| matches!(c, IoCompletion::ChunkLoaded { key: k, .. } if *k == key),
     );
-    let IoCompletion::PoiLoaded { result, .. } = completion else {
-        unreachable!("waited for a POI load")
+    let IoCompletion::ChunkLoaded { poi: result, .. } = completion else {
+        unreachable!("waited for a chunk load")
     };
     let PoiLoadResult::Loaded(sections) = result else {
         panic!("the record is readable: {result:?}");

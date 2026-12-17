@@ -215,15 +215,7 @@ impl PoiLevel {
 
     // --- storage ---------------------------------------------------------------------------
 
-    /// Asks storage for a chunk's POI record; the answer comes as an
-    /// [`IoCompletion::PoiLoaded`](plank_ports::IoCompletion::PoiLoaded) handled by
-    /// [`PoiLevel::on_poi_loaded`]. Call it before [`PoiLevel::on_chunk_ready`], so stored
-    /// sections are in the index when the blocks are reconciled.
-    pub(crate) fn request_poi(storage: &dyn WorldStorage, key: ChunkKey) {
-        storage.load_poi(key);
-    }
-
-    /// Takes a chunk's POI load: the stored sections enter the index with their validity flag
+    /// Takes the POI record a chunk was loaded with, before [`PoiLevel::on_chunk_ready`]: the stored sections enter the index with their validity flag
     /// and known records (unknown types stay on disk). A refused or unreadable record marks the
     /// chunk so nothing is ever written back to it.
     pub(crate) fn on_poi_loaded(&mut self, key: ChunkKey, result: PoiLoadResult) {
@@ -619,15 +611,16 @@ mod tests {
             }]),
         );
         let mut level = PoiLevel::new();
-        PoiLevel::request_poi(&storage, key);
-        assert_eq!(storage.requests(), [Request::LoadPoi(key)]);
+        storage.load_chunk(key);
+        assert_eq!(storage.requests(), [Request::LoadChunk(key)]);
         assert!(storage.complete_next());
-        let Some(IoCompletion::PoiLoaded {
+        let Some(IoCompletion::ChunkLoaded {
             key: loaded,
-            result,
+            poi: result,
+            ..
         }) = sink.drain().into_iter().next()
         else {
-            panic!("a POI load completes");
+            panic!("a chunk load completes");
         };
         assert_eq!(loaded, key);
         level.on_poi_loaded(loaded, result);
@@ -664,7 +657,7 @@ mod tests {
             },
         );
         let mut level = PoiLevel::new();
-        PoiLevel::request_poi(&storage, key);
+        storage.load_chunk(key);
         storage.complete_all();
         level.on_poi_loaded(
             key,
