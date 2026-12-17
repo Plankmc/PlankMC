@@ -2472,9 +2472,18 @@ fn a_plank_upgrade_keeps_the_26_3_world_and_is_accepted_by_the_26_4_oracle() {
 /// documented text, so a refused command is never mistaken for content.
 fn rcon_all(server: &ThrowawayPaper, commands: &[(&str, &str)]) {
     for (command, expected) in commands {
-        let reply = server
-            .rcon(command)
-            .unwrap_or_else(|error| panic!("{command}: {error}"));
+        // The RCON listener may open a moment after the server's Done line.
+        let mut attempt = 0;
+        let reply = loop {
+            match server.rcon(command) {
+                Ok(reply) => break reply,
+                Err(error) if attempt < 20 => {
+                    attempt += 1;
+                    std::thread::sleep(Duration::from_millis(250));
+                }
+                Err(error) => panic!("{command}: {error}"),
+            }
+        };
         println!("{command} -> {reply}");
         assert!(
             reply.contains(expected),
