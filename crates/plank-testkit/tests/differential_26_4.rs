@@ -966,6 +966,10 @@ const RUNTIME_CHUNK_DIFFERENCES: &[(&str, &str)] = &[
         "fluid_ticks",
         "pending ticks fire at different times in two runs; the source comparison checks that the upgrade keeps them and renames the fluid",
     ),
+    (
+        "sections",
+        "the light arrays are recomputed while each server runs; block states, biomes and noise biomes are compared decoded section by section",
+    ),
 ];
 
 /// A world opened and saved again by the same server version: only what ticking changes.
