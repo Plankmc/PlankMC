@@ -1296,6 +1296,77 @@ mod tests {
         );
     }
 
+    /// Gates audit WF4: the official fixer types `block_entity_data` and `entity_data`, so it
+    /// also reaches the items inside them; `custom_data` stays as it is.
+    #[test]
+    fn gates_items_inside_block_and_entity_data_get_their_defaults() {
+        let horn = || {
+            Compound::new()
+                .with("id", "minecraft:stick")
+                .with("count", 1i32)
+                .with(
+                    "components",
+                    Compound::new().with("minecraft:consumable", Compound::new()),
+                )
+        };
+        let mut root = Compound::new().with(
+            "Inventory",
+            Tag::List(vec![Tag::Compound(
+                Compound::new()
+                    .with("id", "minecraft:chest")
+                    .with("count", 1i32)
+                    .with(
+                        "components",
+                        Compound::new()
+                            .with(
+                                "minecraft:block_entity_data",
+                                Compound::new()
+                                    .with("id", "minecraft:chest")
+                                    .with("Items", Tag::List(vec![Tag::Compound(horn())])),
+                            )
+                            .with(
+                                "minecraft:entity_data",
+                                Compound::new()
+                                    .with("id", "minecraft:item")
+                                    .with("Item", horn()),
+                            )
+                            .with(
+                                "minecraft:custom_data",
+                                Compound::new().with("Item", horn()),
+                            ),
+                    ),
+            )]),
+        );
+        fix_items_tree(&mut root);
+        let components = root.list("Inventory").unwrap()[0]
+            .as_compound()
+            .and_then(|stack| stack.compound("components"))
+            .unwrap();
+        let sound = |item: Option<&Compound>| {
+            item.and_then(|item| item.compound("components"))
+                .and_then(|components| components.compound("minecraft:consumable"))
+                .unwrap()
+                .string("sound")
+                .map(str::to_owned)
+        };
+        let in_block = components
+            .compound("minecraft:block_entity_data")
+            .and_then(|data| data.list("Items"))
+            .and_then(|items| items[0].as_compound());
+        let in_entity = components
+            .compound("minecraft:entity_data")
+            .and_then(|data| data.compound("Item"));
+        let in_custom = components
+            .compound("minecraft:custom_data")
+            .and_then(|data| data.compound("Item"));
+        let eat = Some("minecraft:entity.generic.eat".to_owned());
+        assert_eq!(
+            [sound(in_block), sound(in_entity), sound(in_custom)],
+            [eat.clone(), eat, None],
+            "sounds in block entity data, entity data and custom data"
+        );
+    }
+
     #[test]
     fn a_region_record_is_upgraded() {
         let dir = tempfile::tempdir().unwrap();
