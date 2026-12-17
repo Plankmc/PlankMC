@@ -390,6 +390,9 @@ The following are open differences in the village systems ([ADR 0028](adr/0028-v
 | Hero awards | Victory also awards a statistic and advancement | The hero effect is applied, but statistics and advancements do not yet exist | Later |
 | Enchantment providers | Difficulty-based equipment providers apply where called | `by_cost_with_difficulty` is a hook without a call site | Later |
 | Trade definitions and maps | Trade data is loaded from the data set; exploration maps locate structures | Trade tables are embedded in the module; `exploration_map` searches the destination structure tag and makes the map (zoom, centre, target decoration, biome preview) through the app's seam, from the villager's position; compared with Paper in `differential_exploration_maps` | None |
+| Places in chunks that are not loaded | A villager looking for a bed, job or bell within 48 blocks also finds places in chunks that are not loaded: their records are read from disk | Only loaded records are searched. It shows for a villager at the edge of the loaded area with a place 33 to 48 blocks away: it claims the place later, when that chunk is loaded | Scheduled |
+| Places of villagers that died in older builds | A dead villager's bed, job and bell are free again | The same now. Builds before v1.0 kept the places of dead villagers taken, also in the saved world, and nothing repairs that by itself: break the bed, workstation or bell and place it again | Intentional (no automatic repair) |
+| Prices during a trade | A player who hits a villager, or kills another one in its sight, while trading with it sees the new prices at once | The gossip is there at once, the prices change when the trade is opened again | Scheduled |
 | POI acquisition retries | The retry cache follows the reference's batch behavior | The job-acquisition retry cache is bounded to six entries | Later |
 | Trade acquisition event | A plugin can replace an acquired recipe | The hook can allow or cancel but cannot replace the offer | Later |
 | Cure reload | Loading a converting zombie villager reapplies conversion effects | The conversion time and starter survive, but the load does not reapply the effect | Later |
@@ -495,6 +498,7 @@ lit by Plank's port of Starlight, as Paper does (see [Light](#light)).
 | `RootVehicle` | Respawns the vehicle at its saved position and remounts the player | Since M11d the ridden stack is saved in `RootVehicle` when the player leaves, the vehicle leaves the level, and the player is remounted on join | Equivalent |
 | When player data loads | During configuration, with a 7×7 chunk preload | The same since M12 (SP). Problems found then (unreadable or invalid data) still kick in the play state, after configuration, as vanilla's `spawnPlayer` failure does; the login checks repeat when configuration finishes | Equivalent |
 | `force-gamemode` | Applied | Not read; `/defaultgamemode` changes only new players | Later |
+| Written books | Selectors and scores in a written book's pages are resolved when the book is opened or put on a lectern; `item-validation.resolve-selectors-in-books` is off by default, so Paper keeps the pages as written | Kept as written: opening, putting on a lectern, copying and reading the pages change nothing, and `resolved` stays as stored | Equivalent (Paper's default; vanilla would resolve) |
 
 ## Block entities and entities
 

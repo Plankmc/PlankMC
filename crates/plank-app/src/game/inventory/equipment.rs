@@ -59,6 +59,31 @@ pub(crate) fn current_equipment(player: &Player) -> [ItemStack; 8] {
     ]
 }
 
+/// The item of each slot of [`current_equipment`]'s order, without building the stacks:
+/// what `current_equipment(player).map(ItemStack::item)` gives.
+pub(crate) fn current_equipment_items(player: &Player) -> [ItemId; 8] {
+    let inv = &player.inventory().items;
+    [
+        item_of(inv.main_hand()),
+        item_of(inv.get(40)),
+        item_of(inv.get(36)),
+        item_of(inv.get(37)),
+        item_of(inv.get(38)),
+        item_of(inv.get(39)),
+        item_of(inv.get(41)),
+        item_of(inv.get(42)),
+    ]
+}
+
+/// What `slot.client_view().item()` is, without the stack.
+fn item_of(slot: &plank_items::slot::ItemSlot) -> ItemId {
+    match slot {
+        plank_items::slot::ItemSlot::Empty => ItemId::AIR,
+        plank_items::slot::ItemSlot::Stack(stack) => stack.item(),
+        plank_items::slot::ItemSlot::Locked(raw) => raw.item.unwrap_or(ItemId::AIR),
+    }
+}
+
 /// `ServerEntity.sendPairingData`'s `set_equipment`: every non-empty slot, or nothing.
 /// The pairing bundle (`tracking.rs`) sends it after `update_attributes`.
 pub(crate) fn pairing_packet(player: &Player) -> Option<SetEquipment> {

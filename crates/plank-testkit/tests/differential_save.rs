@@ -29,6 +29,9 @@ use plank_testkit::world_scan;
 use plank_types::{ChunkPos, GameMode, offline_uuid};
 use serde_json::Value;
 
+use crate::local_services::with_local_services;
+use crate::paper_log::assert_no_line_with;
+
 const OVERWORLD: &str = "dimensions/minecraft/overworld";
 const NETHER: &str = "dimensions/minecraft/the_nether";
 const END: &str = "dimensions/minecraft/the_end";
@@ -145,14 +148,7 @@ fn level_bytes_of(world: &Path) -> Vec<(String, Vec<u8>)> {
 }
 
 fn assert_clean_log(log: &str) {
-    for needle in FORBIDDEN {
-        let hits: Vec<&str> = log.lines().filter(|l| l.contains(needle)).collect();
-        assert!(
-            hits.is_empty(),
-            "Paper logged {needle:?}:\n{}",
-            hits.join("\n")
-        );
-    }
+    assert_no_line_with(log, FORBIDDEN);
 }
 
 fn chunk_set(trace: &JoinTrace) -> BTreeSet<ChunkPos> {
@@ -242,6 +238,7 @@ fn plank_world_opens_in_paper() {
         ..PaperProps::flat(10)
     }
     .with("force-gamemode", "false");
+    let (props, _services) = with_local_services(props);
     let mut paper = ThrowawayPaper::start(dir, &props).unwrap();
     paper.freeze().unwrap();
 
@@ -354,6 +351,7 @@ fn vanilla_layout_import_opens_in_paper() {
         seed: 999,
         ..PaperProps::flat(10)
     };
+    let (props, _services) = with_local_services(props);
     let paper = ThrowawayPaper::start(world.path(), &props).unwrap();
     let log = paper.log().unwrap();
     assert!(
@@ -454,6 +452,7 @@ fn plank_pregenerated_creatures_open_in_paper() {
         level_type: "minecraft:normal".to_owned(),
         ..PaperProps::flat(10)
     };
+    let (props, _services) = with_local_services(props);
     let mut paper = ThrowawayPaper::start(dir, &props).unwrap();
     paper.freeze().unwrap();
     // A visitor loads the square (and generates chunks around it, whose own passes stay in
@@ -570,7 +569,16 @@ const PLANK_COMMANDS: &[&str] = &[
 /// `world`, saves and copies the result to `dest`.
 fn play_on_java(world: &Path, dest: &Path, props: &PaperProps, commands: &[&str]) {
     let extras = ThrowawayExtras::default().file("ops.json", ops_json(ROUND_TRIP));
-    let server = ThrowawayPaper::start_with(world, props, &extras).unwrap();
+    // Only when opening an existing world (the first start creates one) and only for Paper:
+    // vanilla logs its own startup lines.
+    let check_log = world.join("level.dat").exists() && props.vanilla.is_none();
+    let (props, _services) = if check_log {
+        let (props, services) = with_local_services(props.clone());
+        (props, Some(services))
+    } else {
+        (props.clone(), None)
+    };
+    let server = ThrowawayPaper::start_with(world, &props, &extras).unwrap();
     let addr = server.addr();
     runtime().block_on(async {
         let mut session = Session::join_op(addr, ROUND_TRIP, 4).await.unwrap();
@@ -592,9 +600,7 @@ fn play_on_java(world: &Path, dest: &Path, props: &PaperProps, commands: &[&str]
         session.disconnect().await.unwrap();
     });
     server.rcon("save-all flush").unwrap();
-    // Only when opening an existing world (the first start creates one) and only for Paper:
-    // vanilla logs its own startup lines.
-    if world.join("level.dat").exists() && props.vanilla.is_none() {
+    if check_log {
         assert_clean_log(&server.log().unwrap());
     }
     server.stop_and_copy_world(dest).unwrap();

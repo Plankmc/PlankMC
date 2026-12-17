@@ -8,6 +8,7 @@ use std::time::{Duration, Instant};
 
 use plank_anvil::codec::{self, CodecContext};
 use plank_anvil::fault::{FaultAction, FaultHook, FaultPoint};
+use plank_anvil::region::{OpenMode, RegionFile, region_file_name};
 use plank_anvil::{AnvilOptions, NewWorldOptions, RegionCompression, WorldPaths, inspect};
 use plank_data::dimension::{DimensionType, dimension_type};
 use plank_game::entity::Entity;
@@ -92,6 +93,19 @@ fn upgraded_poi(pos: ChunkPos) -> Compound {
         .with("Sections", Compound::new().with("-4", section))
 }
 
+/// Writes `bytes`, readable or not, as the record of `pos` in `folder`.
+fn write_record_bytes(folder: &Path, pos: ChunkPos, bytes: &[u8]) {
+    let compressed = RegionCompression::Zlib.compress(bytes).unwrap();
+    let path = folder.join(region_file_name(pos));
+    let mut region = RegionFile::open(&path, OpenMode::ReadWrite)
+        .unwrap()
+        .unwrap();
+    region
+        .write(pos, RegionCompression::Zlib, &compressed, 1)
+        .unwrap();
+    region.close().unwrap();
+}
+
 /// Ticks the manager and feeds it what storage completes until `done` holds.
 fn run_until(
     chunks: &mut ChunkManager,
@@ -135,8 +149,8 @@ fn run_with_entities(
                     key,
                     result,
                     entities,
-                } => chunks.on_loaded_with_entities(key.pos, result, entities, *now),
-                IoCompletion::PoiLoaded { key, result } => chunks.on_poi_loaded(key.pos, result),
+                    poi,
+                } => chunks.on_loaded_with_records(key.pos, result, entities, poi, *now),
                 IoCompletion::ChunkSaveFailed { key, error } => {
                     chunks.on_save_failed(key.pos, &error);
                 }
@@ -205,6 +219,80 @@ fn a_corrupt_chunk_and_its_poi_record_survive_autosave_and_stop() {
         },
         upgraded_poi,
     );
+}
+
+/// A chunk of a newer Minecraft version is refused; its POI record stays too.
+#[test]
+fn a_refused_chunk_and_its_poi_record_survive_autosave_and_stop() {
+    survives_autosave_and_stop(|pos| {
+        let mut root = upgraded_chunk(pos);
+        root.remove("below_zero_retrogen");
+        root.insert("Status", "minecraft:full");
+        root.insert("DataVersion", 99_999i32);
+        root
+    });
+}
+
+/// A POI record that cannot be read does not hold its terrain back: the chunk loads with its
+/// blocks, is saved again, and the record keeps its bytes.
+#[test]
+fn an_unreadable_poi_record_leaves_the_terrain_usable() {
+    let newer = |mut root: Compound| {
+        root.insert("DataVersion", 99_999i32);
+        plank_nbt::to_file_bytes("", &root).unwrap()
+    };
+    let cut = |root: Compound| {
+        let mut bytes = plank_nbt::to_file_bytes("", &root).unwrap();
+        bytes.truncate(bytes.len() / 2);
+        bytes
+    };
+    let pos = ChunkPos::new(0, 0);
+    for bytes in [newer(upgraded_poi(pos)), cut(upgraded_poi(pos))] {
+        let temp = tempfile::tempdir().unwrap();
+        let dir = temp.path().join("world");
+        let opened = open(&dir);
+        let region = WorldPaths::new(&dir).region_dir(LevelId::OVERWORLD);
+        let poi = region.parent().unwrap().join("poi");
+        let mut root = upgraded_chunk(pos);
+        root.remove("below_zero_retrogen");
+        root.insert("Status", "minecraft:full");
+        for folder in [&region, &poi] {
+            std::fs::create_dir_all(folder).unwrap();
+        }
+        inspect::write_raw_chunk_nbt(&region, pos, RegionCompression::Zlib, &root).unwrap();
+        write_record_bytes(&poi, pos, &bytes);
+        let stored = || format!("{:?}", inspect::read_raw_record(&poi, pos).unwrap());
+        let before = stored();
+
+        let sink = CollectingSink::new();
+        let storage = opened.start(Arc::clone(&sink) as Arc<dyn IoCompletionSink>);
+        let mut chunks = manager();
+        let mut now = 0;
+        chunks.add_player(1, pos, now);
+        run_until(&mut chunks, &storage, &sink, &mut now, |chunks, _| {
+            chunks.holders.values().all(ChunkHolder::is_ready)
+        });
+        chunks.reconcile_poi(pos);
+        assert!(chunks.is_persistent(pos), "the terrain is the stored one");
+        let state = |name| plank_data::blocks::default_state(name).unwrap();
+        let y = overworld().min_y;
+        let chunk = chunks.get_mut(pos).unwrap();
+        assert_eq!(chunk.block(0, y, 0), state("minecraft:diamond_block"));
+        chunk.set_block(0, y, 0, state("minecraft:gold_block"));
+        chunks.save_all(&ChunkCtx {
+            storage: &storage,
+            generator: &EmptyGenerator,
+            game_time: i64::try_from(now).unwrap(),
+            entities: None,
+        });
+        storage.shutdown();
+        assert!(stored() == before, "the POI record is unchanged");
+        let saved = inspect::read_chunk_nbt(&region, pos).unwrap().unwrap();
+        assert!(
+            format!("{saved:?}").contains("minecraft:gold_block"),
+            "the terrain was saved"
+        );
+    }
 }
 
 /// Stores the chunk `root` makes with the POI record of [`upgraded_poi`], shows it to a player

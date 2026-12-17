@@ -13,6 +13,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
 
+use plank_anvil::fault::{FaultAction, FaultHook, FaultPoint};
 use plank_anvil::region::region_file_name;
 use plank_anvil::{
     AnvilOptions, AnvilStorage, NewWorldOptions, RegionCompression, WorldPaths, inspect, open_world,
@@ -79,6 +80,10 @@ struct Engine {
 
 impl Engine {
     fn new(plant: impl FnOnce(&Path)) -> Self {
+        Self::with_hook(plant, None)
+    }
+
+    fn with_hook(plant: impl FnOnce(&Path), hook: Option<Arc<dyn FaultHook>>) -> Self {
         let temp = tempfile::tempdir().unwrap();
         let dir = temp.path().join("world");
         let mut options = AnvilOptions::new(
@@ -95,6 +100,7 @@ impl Engine {
             },
         );
         options.io_threads = 1;
+        options.fault_hook = hook;
         let opened = open_world(options).unwrap();
         plant(&dir);
         let sink = Arc::new(Sink::default());
@@ -640,13 +646,13 @@ fn m11e_po_sections_save_and_load_through_the_engine() {
         "unlisted sections are untouched"
     );
 
-    engine.storage.load_poi(key);
+    engine.storage.load_chunk(key);
     let completion = engine.sink.wait(
-        "a POI load",
-        |c| matches!(c, IoCompletion::PoiLoaded { key: k, .. } if *k == key),
+        "a chunk load",
+        |c| matches!(c, IoCompletion::ChunkLoaded { key: k, .. } if *k == key),
     );
-    let IoCompletion::PoiLoaded { result, .. } = completion else {
-        unreachable!("waited for a POI load")
+    let IoCompletion::ChunkLoaded { poi: result, .. } = completion else {
+        unreachable!("waited for a chunk load")
     };
     let PoiLoadResult::Loaded(sections) = result else {
         panic!("the record is readable: {result:?}");
@@ -758,4 +764,73 @@ fn m11e_po_invalid_section_without_poi_blocks_is_cleared() {
     let rebuilt = section(&root, 4).unwrap();
     assert!(rebuilt.valid);
     assert!(rebuilt.records.is_empty());
+}
+
+/// Holds the worker inside the load of one chunk until the test lets it go.
+#[derive(Debug)]
+struct Hold {
+    chunk: ChunkKey,
+    entered: Mutex<std::sync::mpsc::Sender<()>>,
+    released: Mutex<std::sync::mpsc::Receiver<()>>,
+}
+
+impl FaultHook for Hold {
+    fn before(&self, point: FaultPoint) -> FaultAction {
+        if point == FaultPoint::ChunkLoad(self.chunk) {
+            self.entered.lock().unwrap().send(()).unwrap();
+            self.released.lock().unwrap().recv_timeout(TIMEOUT).unwrap();
+        }
+        FaultAction::Proceed
+    }
+}
+
+/// A chunk that unloads and loads again before its tickets are written gets the saved
+/// tickets, not those still on disk.
+#[test]
+fn a_load_sees_the_poi_save_that_still_waits() {
+    use plank_ports::{PoiLoadResult, PoiRecordSave, PoiSave, PoiSectionSave};
+
+    let pos = ChunkPos::new(0, 0);
+    let key = ChunkKey::overworld(pos);
+    let bed = BlockPos::new(1, 70, 2);
+    let save = |free_tickets| PoiSave {
+        sections: vec![PoiSectionSave {
+            y: 4,
+            valid: true,
+            records: vec![PoiRecordSave {
+                pos: bed,
+                kind: "minecraft:home".to_owned(),
+                free_tickets,
+            }],
+        }],
+    };
+    let held = ChunkKey::overworld(ChunkPos::new(5, 5));
+    let (entered, has_entered) = std::sync::mpsc::channel();
+    let (release, released) = std::sync::mpsc::channel();
+    let hook = Arc::new(Hold {
+        chunk: held,
+        entered: Mutex::new(entered),
+        released: Mutex::new(released),
+    });
+    let engine = Engine::with_hook(|_| {}, Some(hook));
+    engine.storage.save_poi(key, save(1));
+    engine.flush(1);
+
+    // The worker is busy, so the save and the load after it wait together; loads go first.
+    engine.storage.load_chunk(held);
+    has_entered.recv_timeout(TIMEOUT).unwrap();
+    engine.storage.save_poi(key, save(0));
+    engine.storage.load_chunk(key);
+    release.send(()).unwrap();
+    let completion = engine.sink.wait(
+        "a chunk load",
+        |c| matches!(c, IoCompletion::ChunkLoaded { key: k, .. } if *k == key),
+    );
+    let IoCompletion::ChunkLoaded { poi, .. } = completion else {
+        unreachable!("waited for a chunk load")
+    };
+    let PoiLoadResult::Loaded(sections) = poi else {
+        panic!("the record is readable: {poi:?}");
+    };
+    assert_eq!(sections, save(0).sections);
 }
