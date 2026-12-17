@@ -792,10 +792,12 @@ impl Player {
         self.movement.tick_count = self.movement.tick_count.wrapping_add(1);
         self.movement.known_move_packets = self.movement.received_move_packets;
         self.movement.travel_due = (self.movement.travel_due + 1).min(MAX_TRAVEL_CATCH_UP);
-        // `tickPlayer`: dead players and sleeping ones are not counted (`isDeadOrDying`,
-        // `isSleeping`), and the flag clears in every other case.
+        // `tickPlayer`: dead players, sleeping ones and passengers are not counted
+        // (`isDeadOrDying`, `isSleeping`, `isPassenger`), and the flag clears in every
+        // other case.
         if self.movement.client_is_floating
             && self.sleeping.is_none()
+            && self.vehicle.is_none()
             && !self.living.is_dead_or_dying()
         {
             self.movement.above_ground_ticks += 1;
@@ -1663,7 +1665,7 @@ impl Player {
                 target.y - last_good.y,
                 target.z - last_good.z,
             );
-            let outcome = plank_game::entity::physics::movement::move_entity(
+            let _outcome = plank_game::entity::physics::movement::move_entity(
                 world,
                 root,
                 plank_game::entity::physics::movement::MoverType::Player,
@@ -1706,31 +1708,20 @@ impl Player {
                 return;
             }
             snap_vehicle(world, root, target, target_yaw, target_pitch);
-            if let Some(entity) = world.context().entities.get_mut(root) {
-                entity.base.on_ground = packet.on_ground;
-            }
             self.movement.vehicle.last_good = target;
 
-            // 26.4 `handleMoveVehicle`: the fall step of the client-controlled vehicle runs
-            // here (the block effects pass skips it); 26.3's move already ran it.
-            let fall = if plank_data::game_data::current() == plank_data::GameVersion::V26_4 {
-                if world.is_loaded(plank_game::living::tick::block_containing(target)) {
-                    plank_game::entity::physics::inside::update_fall_distance(
-                        world,
-                        root,
-                        target.y - old.y,
-                    )
-                    .map(|landing| landing.damage)
-                } else {
-                    None
-                }
-            } else {
-                outcome.landing.map(|landing| landing.damage)
-            };
-            if let Some(fall) = fall {
-                // The riders' part already ran in `fall_step`; this is the vehicle's own.
-                plank_game::entity::mob::tick::hurt_from_fall(world, root, &fall);
-            }
+            // `handleMoveVehicle` after the move: `setOnGroundWithMovement` and
+            // `doCheckFallDamage` (26.3) / `updateFallDistanceAndCheckFallDamageForClientControlledEntity`
+            // (26.4), one path for both versions (the move never runs the fall of a
+            // player-controlled vehicle).
+            let client_movement = Vec3::new(target.x - old.x, target.y - old.y, target.z - old.z);
+            // The fall step applies the cart's and every rider's causeFallDamage itself.
+            let _ = plank_game::entity::physics::inside::client_vehicle_fall(
+                world,
+                root,
+                client_movement,
+                packet.on_ground,
+            );
         } else if tick.wrapping_sub(self.movement.vehicle.reset_at) > 20
             || old.distance_squared(target) > 1.0
         {

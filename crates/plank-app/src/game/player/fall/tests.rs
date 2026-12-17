@@ -354,6 +354,23 @@ fn a_ridden_vehicle_landing_hurts_the_horse_and_the_rider_once() {
             // onto it (a horse's safe fall distance is 6).
             let at = Vec3::new(spawn.x, spawn.y + 9.0, spawn.z);
             let horse = state.summon_entity("minecraft:horse", at, None).unwrap();
+            // A saddle makes the player its controller (getControllingPassenger).
+            if let plank_game::entity::EntityKind::Mob(mob) = &mut state
+                .block_changes
+                .context
+                .entities
+                .get_mut(horse)
+                .unwrap()
+                .kind
+            {
+                mob.mob.equipment.set(
+                    plank_items::components::equippable::EquipmentSlot::Saddle,
+                    plank_items::ItemStack::of(
+                        plank_items::ItemId::from_name("minecraft:saddle").unwrap(),
+                        1,
+                    ),
+                );
+            }
             {
                 // Mount without the teleport side effects of the full mount path.
                 let player = state.players[&1].entity_id();

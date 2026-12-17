@@ -475,6 +475,190 @@ fn mv_b2_a_landing_passes_the_fall_to_its_passengers() {
     }
 }
 
+/// Puts `rider` on `vehicle` (both links).
+fn ride_on(world: &mut MemoryWorld, vehicle: i32, rider: i32) {
+    world
+        .context()
+        .entities
+        .get_mut(vehicle)
+        .unwrap()
+        .base
+        .passenger_ids
+        .push(rider);
+    world
+        .context()
+        .entities
+        .get_mut(rider)
+        .unwrap()
+        .base
+        .vehicle = Some(vehicle);
+}
+
+/// A landing of the stored `id` on the stone floor with the fall distance already `fall`.
+fn land_from(world: &mut MemoryWorld, id: i32, fall: f64) {
+    use crate::entity::physics::movement::{
+        FallContext, FallKind, MovementEmissionFacts, fall_step,
+    };
+
+    let context = FallContext {
+        pos: Vec3::new(0.5, 64.0, 0.5),
+        on_ground: true,
+        effect_pos: BlockPos::new(0, 63, 0),
+        effect_state: stone(),
+        support: None,
+        emission: MovementEmissionFacts::default(),
+        kind: FallKind::Entity,
+        is_passenger: false,
+    };
+    let mut fall = fall;
+    fall_step(
+        world,
+        EntityRef::Stored(id),
+        &mut fall,
+        0.0,
+        &context,
+        false,
+        1.0,
+    );
+}
+
+/// The health of the stored mob `id`.
+fn health(world: &MemoryWorld, id: i32) -> f32 {
+    mob(world, id).living.health
+}
+
+/// The sounds the world queued, as `(sound, volume, pitch)`.
+fn queued_sounds(world: &MemoryWorld) -> Vec<(u32, f32, f32)> {
+    world
+        .context_ref()
+        .events
+        .entities
+        .events()
+        .iter()
+        .filter_map(|event| match event {
+            crate::entity::events::EntityEvent::Sound {
+                sound,
+                volume,
+                pitch,
+                ..
+            } => Some((*sound, *volume, *pitch)),
+            _ => None,
+        })
+        .collect()
+}
+
+/// AbstractHorse.causeFallDamage: the horse's own hurt comes first, and the passengers are
+/// passed the fall only when the horse's damage is above 0. A 5-block fall is under the
+/// horse's safe distance (6), so its cow rider gets nothing; an 8-block fall gives both.
+#[test]
+fn mv_b2_a_horse_hurts_itself_before_its_passengers() {
+    for version in [
+        plank_data::GameVersion::V26_3,
+        plank_data::GameVersion::V26_4,
+    ] {
+        plank_data::game_data::with_version(version, || {
+            let mut world = floor_world();
+            let horse = add(&mut world, "horse", Vec3::new(0.5, 64.0, 0.5), |_| {});
+            let cow = add(&mut world, "cow", Vec3::new(0.5, 64.0, 0.5), |_| {});
+            ride_on(&mut world, horse, cow);
+            let (horse_before, cow_before) = (health(&world, horse), health(&world, cow));
+            // The horse's damage is 0: no hurt, no passenger pass.
+            land_from(&mut world, horse, 5.0);
+            assert_eq!(health(&world, horse), horse_before, "{version:?}");
+            assert_eq!(health(&world, cow), cow_before, "{version:?}");
+            // From the horse's safe distance on, the horse is hurt and then the cow.
+            land_from(&mut world, horse, 8.0);
+            assert!(health(&world, horse) < horse_before, "{version:?}");
+            assert!(health(&world, cow) < cow_before, "{version:?}");
+        });
+    }
+}
+
+/// The contrast: a zombie (`LivingEntity`) passes the fall to its passengers BEFORE its own
+/// hurt, so its cow rider is hurt in the same step.
+#[test]
+fn mv_b2_a_plain_mob_passes_the_fall_before_its_own_hurt() {
+    let mut world = floor_world();
+    let zombie = add(&mut world, "zombie", Vec3::new(0.5, 64.0, 0.5), |_| {});
+    let cow = add(&mut world, "cow", Vec3::new(0.5, 64.0, 0.5), |_| {});
+    ride_on(&mut world, zombie, cow);
+    let cow_before = health(&world, cow);
+    land_from(&mut world, zombie, 5.0);
+    assert!(health(&world, cow) < cow_before);
+}
+
+/// Llama.causeFallDamage: nothing below 6 blocks (even with damage), the own hurt and then
+/// the passengers from 6, the block fall sound whenever damage was asked.
+#[test]
+fn mv_b2_a_llama_hurts_its_passengers_only_from_six_blocks() {
+    let mut world = floor_world();
+    let llama = add(&mut world, "llama", Vec3::new(0.5, 64.0, 0.5), |_| {});
+    let cow = add(&mut world, "cow", Vec3::new(0.5, 64.0, 0.5), |_| {});
+    ride_on(&mut world, llama, cow);
+    let (llama_before, cow_before) = (health(&world, llama), health(&world, cow));
+    // 5 blocks: the llama's damage is 0, nothing at all.
+    land_from(&mut world, llama, 5.0);
+    assert_eq!(
+        (health(&world, llama), health(&world, cow)),
+        (llama_before, cow_before)
+    );
+    // 8 blocks: the llama takes 1 (its fall multiplier is 0.5) and the cow its own 5.
+    land_from(&mut world, llama, 8.0);
+    assert!(health(&world, llama) < llama_before);
+    assert!(health(&world, cow) < cow_before);
+}
+
+/// The horse plays its land sound above one block (0.4, 1.0).
+#[test]
+fn mv_b2_a_horse_plays_its_land_sound_above_one_block() {
+    let mut world = floor_world();
+    let horse = add(&mut world, "horse", Vec3::new(0.5, 64.0, 0.5), |_| {});
+    let land = super::super::sounds::sound_id("minecraft:entity.horse.land").unwrap();
+    land_from(&mut world, horse, 1.0);
+    assert!(queued_sounds(&world).is_empty());
+    land_from(&mut world, horse, 2.0);
+    assert_eq!(queued_sounds(&world), [(land, 0.4, 1.0)]);
+}
+
+/// A bare oak boat at `pos`.
+fn add_boat(world: &mut MemoryWorld, pos: Vec3) -> i32 {
+    let stored = plank_nbt::Compound::new()
+        .with("id", "minecraft:oak_boat")
+        .with(
+            "Pos",
+            plank_nbt::Tag::List(vec![
+                plank_nbt::Tag::Double(pos.x),
+                plank_nbt::Tag::Double(pos.y),
+                plank_nbt::Tag::Double(pos.z),
+            ]),
+        )
+        .with("UUID", plank_nbt::Tag::IntArray(vec![1, 2, 3, 4]));
+    let (mut base, vehicle) =
+        crate::entity::vehicle::nbt::decode_with_base(&stored).expect("a boat");
+    let id = world.context().entity_ids.next();
+    base.id = id;
+    world.context().entities.add(crate::entity::Entity {
+        base,
+        kind: EntityKind::Vehicle(vehicle),
+    });
+    id
+}
+
+/// The fall goes on through a passenger that is not a mob: a boat carrying a cow passes the
+/// fall to it (`Entity.propagateFallToPassengers`), one level deeper than a mob's rule.
+#[test]
+fn mv_b2_the_fall_goes_on_through_a_non_mob_passenger() {
+    let mut world = floor_world();
+    let zombie = add(&mut world, "zombie", Vec3::new(0.5, 64.0, 0.5), |_| {});
+    let boat = add_boat(&mut world, Vec3::new(0.5, 64.0, 0.5));
+    let cow = add(&mut world, "cow", Vec3::new(0.5, 64.0, 0.5), |_| {});
+    ride_on(&mut world, zombie, boat);
+    ride_on(&mut world, boat, cow);
+    let cow_before = health(&world, cow);
+    land_from(&mut world, zombie, 5.0);
+    assert!(health(&world, cow) < cow_before);
+}
+
 /// A dying mob (health 0, not removed) is still affected by blocks: `isAffectedByBlocks` is
 /// about the removal, not the health, so its landing still tramples farmland.
 #[test]
@@ -494,4 +678,64 @@ fn mv_b2_a_dying_mob_still_tramples_farmland() {
         crate::blocks::families::state::name(world.state(BlockPos::new(0, 63, 0))),
         "minecraft:dirt"
     );
+}
+
+/// A TNT minecart at `pos`, with its fuse primed when `primed`.
+fn add_tnt_cart(world: &mut MemoryWorld, pos: Vec3, primed: bool) -> i32 {
+    let id = crate::entity::vehicle::minecart::spawn(
+        world,
+        crate::entity::vehicle::record::MinecartKind::Tnt,
+        pos,
+        Vec3::ZERO,
+    )
+    .expect("a TNT cart");
+    if primed {
+        crate::entity::vehicle::tnt_minecart::prime(world, id);
+    }
+    id
+}
+
+/// R1: `MinecartTNT.causeFallDamage` explodes first, and `explode` discards the cart;
+/// `setRemoved` makes every passenger stop riding, so the `super.causeFallDamage` after it
+/// finds none. A cart that is not removed (TNT explosions off, not primed) still passes the
+/// fall on.
+#[test]
+fn mv_b2_a_removed_tnt_minecart_passes_no_fall_to_its_passengers() {
+    for (primed, removed, rider_hurt) in [(true, true, false), (false, false, true)] {
+        let mut world = floor_world();
+        let cart = add_tnt_cart(&mut world, Vec3::new(0.5, 64.0, 0.5), primed);
+        world.context().rules.tnt_explodes = false;
+        let cow = add(&mut world, "cow", Vec3::new(0.5, 64.0, 0.5), |_| {});
+        ride_on(&mut world, cart, cow);
+        let before = health(&world, cow);
+        land_from(&mut world, cart, 5.0);
+        assert_eq!(
+            world.context_ref().entities.get(cart).is_none(),
+            removed,
+            "primed={primed}: the cart removed"
+        );
+        assert_eq!(
+            health(&world, cow) < before,
+            rider_hurt,
+            "primed={primed}: the rider's fall"
+        );
+    }
+}
+
+/// R2: a lethal fall leaves the dead horse in the level until its death timer removes it, so
+/// the rider is still a passenger when the fall is passed on (Plank does not take a dead
+/// animal's riders off early).
+#[test]
+fn mv_b2_a_dead_horse_keeps_its_rider_for_the_fall_pass() {
+    let mut world = floor_world();
+    let horse = add(&mut world, "horse", Vec3::new(0.5, 64.0, 0.5), |m| {
+        m.living.health = 0.01;
+    });
+    let cow = add(&mut world, "cow", Vec3::new(0.5, 64.0, 0.5), |_| {});
+    ride_on(&mut world, horse, cow);
+    let before = health(&world, cow);
+    land_from(&mut world, horse, 10.0);
+    assert!(mob(&world, horse).living.dead);
+    assert!(world.context_ref().entities.get(horse).is_some());
+    assert!(health(&world, cow) < before);
 }

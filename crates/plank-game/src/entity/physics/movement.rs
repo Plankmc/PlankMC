@@ -751,8 +751,12 @@ pub fn move_with(
     let effect_state = world.state(effect_pos);
     // 26.3 runs the fall step here, inside `move`; 26.4 runs it from the block effects pass
     // (`inside::apply_effects_to_body`) after the block effects, and `move` leaves the fall
-    // distance alone.
-    if plank_data::game_data::current() != plank_data::GameVersion::V26_4 {
+    // distance alone. A player-controlled entity is client-authoritative
+    // (`isLocalInstanceAuthoritative` is false), so neither version runs it here: the
+    // move-vehicle packet does.
+    let client_authoritative =
+        crate::entity::riding::controlling_player_of_level(world.as_dyn(), id).is_some();
+    if plank_data::game_data::current() != plank_data::GameVersion::V26_4 && !client_authoritative {
         if facts.living && !state.in_water {
             // 26.3 `LivingEntity.checkFallDamage` updates the fluids first when not in
             // water (26.4 does not).
@@ -970,12 +974,10 @@ pub fn fall_step(
                     entity,
                     *fall,
                 );
-                // `Block.fallOn` → `causeFallDamage`: the fall passed to the passengers
-                // (`Entity.propagateFallToPassengers`), before the ground event. Every class
-                // whose caller drops the landing has `Entity`'s `causeFallDamage`, so this is
-                // all it asks for.
+                // `Block.fallOn` → `causeFallDamage` of the entity: its class override,
+                // its own damage and the fall passed to the passengers.
                 if let EntityRef::Stored(id) = entity {
-                    crate::entity::mob::tick::propagate_fall(world, id, &damage);
+                    crate::entity::mob::tick::cause_fall_damage(world, id, &damage);
                 }
                 // `Entity.checkFallDamage` after the block's `fallOn`: `hit_ground` at the
                 // entity's position, with the supporting block's state (or the on-state).
@@ -1926,6 +1928,100 @@ mod tests {
         // Lava's multiplier is 0.5: it halves instead of zeroing.
         assert_eq!(fall("minecraft:lava", GameVersion::V26_3), kept);
         assert!((fall("minecraft:lava", GameVersion::V26_4) - kept * 0.5).abs() < 1e-6);
+    }
+
+    /// The client vehicle fall of the stored `id`: the fall distance after it, the landing
+    /// and the supporting block it left on the record.
+    fn client_fall(
+        world: &mut MemoryWorld,
+        id: i32,
+        movement: Vec3,
+        on_ground: bool,
+    ) -> (
+        f64,
+        Option<crate::entity::physics::movement::Landing>,
+        Option<BlockPos>,
+    ) {
+        let landing =
+            crate::entity::physics::inside::client_vehicle_fall(world, id, movement, on_ground);
+        let base = base_of(world, id);
+        (base.fall_distance, landing, base.physics.support.block)
+    }
+
+    /// The move-vehicle fall path runs in both versions: the fall grows by the client
+    /// movement, the landing is made and the distance resets (26.3 in the move, 26.4 in the
+    /// block effects pass, but one path for the packet).
+    #[test]
+    fn client_vehicle_fall_runs_in_both_versions() {
+        use plank_data::{GameVersion, game_data};
+
+        for version in [GameVersion::V26_3, GameVersion::V26_4] {
+            game_data::with_version(version, || {
+                let mut world = MemoryWorld::new();
+                floor(&mut world, -1, (-2, 2), (-2, 2));
+                // At the landing position, as the vehicle is after its move.
+                let id = spawn(&mut world, Vec3::new(0.5, 0.0, 0.5), 0.5, Vec3::ZERO);
+                {
+                    let base = &mut world.context().entities.get_mut(id).unwrap().base;
+                    base.on_ground = true;
+                    base.fall_distance = 3.0;
+                }
+                let (fall, landing, support) =
+                    client_fall(&mut world, id, Vec3::new(0.0, -1.5, 0.0), true);
+                assert_eq!(support, Some(BlockPos::new(0, -1, 0)), "{version:?}");
+                assert_eq!(
+                    landing.unwrap().damage,
+                    FallDamage::plain(4.5),
+                    "{version:?}"
+                );
+                assert_eq!(fall, 0.0, "{version:?}");
+            });
+        }
+    }
+
+    /// The skip is `touchingUnloadedChunk` of the box, not whether the block below is
+    /// loaded: at a chunk border the floor under the entity is loaded but the neighbour
+    /// chunk (within one block of the box) is not, so nothing runs.
+    #[test]
+    fn client_vehicle_fall_skips_a_box_touching_an_unloaded_chunk() {
+        let mut world = MemoryWorld::new();
+        floor(&mut world, -1, (-2, 18), (-2, 2));
+        // A box from 15.25 to 15.75: grown by one it reaches chunk 1, but the floor under it
+        // is in chunk 0.
+        let id = spawn(&mut world, Vec3::new(15.5, 0.0, 0.5), 0.5, Vec3::ZERO);
+        {
+            let base = &mut world.context().entities.get_mut(id).unwrap().base;
+            base.on_ground = true;
+            base.fall_distance = 3.0;
+        }
+        world.unload(plank_types::ChunkPos::new(1, 0));
+        let (fall, landing, _) = client_fall(&mut world, id, Vec3::new(0.0, -1.5, 0.0), true);
+        assert_eq!((fall, landing), (3.0, None));
+        // The same box with the chunk loaded lands.
+        let mut world = MemoryWorld::new();
+        floor(&mut world, -1, (-2, 18), (-2, 2));
+        let id = spawn(&mut world, Vec3::new(15.5, 0.0, 0.5), 0.5, Vec3::ZERO);
+        {
+            let base = &mut world.context().entities.get_mut(id).unwrap().base;
+            base.on_ground = true;
+            base.fall_distance = 3.0;
+        }
+        let (_, landing, _) = client_fall(&mut world, id, Vec3::new(0.0, -1.5, 0.0), true);
+        assert!(landing.is_some());
+    }
+
+    /// The supporting block is checked again from the packet's ground flag and movement,
+    /// at the new position: the floor it moved over is the one it lands on.
+    #[test]
+    fn client_vehicle_fall_rechecks_the_supporting_block() {
+        let mut world = MemoryWorld::new();
+        floor(&mut world, -1, (2, 4), (-2, 2));
+        let id = spawn(&mut world, Vec3::new(2.5, 0.0, 0.5), 0.5, Vec3::ZERO);
+        let (_, _, support) = client_fall(&mut world, id, Vec3::new(2.0, -1.5, 0.0), true);
+        assert_eq!(support, Some(BlockPos::new(2, -1, 0)));
+        // Not on the ground: no supporting block is kept.
+        let (_, _, support) = client_fall(&mut world, id, Vec3::new(0.0, 0.0, 0.0), false);
+        assert_eq!(support, None);
     }
 
     #[test]

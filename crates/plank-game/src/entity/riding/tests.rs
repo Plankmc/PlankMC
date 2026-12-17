@@ -162,9 +162,26 @@ fn m11d_seam_riding_controlling_player_is_the_first_player_passenger() {
 }
 
 #[test]
-fn m11d_seam_riding_no_ai_mob_has_no_player_controller() {
+fn m11d_seam_riding_no_ai_does_not_stop_the_player_controller() {
+    // The player branch of getControllingPassenger comes before the NoAI test of Mob.
     let (mut world, pig) = ridden_world("minecraft:pig");
     mob_mut(&mut world, pig).mob.no_ai = true;
+    assert_eq!(
+        controlling_player(&world, world.memory_players(), pig),
+        Some(PLAYER)
+    );
+    world
+        .memory_players_mut()
+        .set_ride_input(PLAYER, input(true, false));
+    assert_eq!(
+        rider_input_of(&world, world.memory_players(), pig),
+        input(true, false)
+    );
+    // Without the saddle the same pig has no player controller.
+    mob_mut(&mut world, pig)
+        .mob
+        .equipment
+        .set(EquipmentSlot::Saddle, ItemStack::EMPTY);
     assert_eq!(
         controlling_player(&world, world.memory_players(), pig),
         None
@@ -395,4 +412,272 @@ fn m11d_seam_riding_a_port_without_input_storage_rides_nothing() {
     assert!(mount_player(&mut world, &mut players, PLAYER, pig));
     on_player_input(&mut players, PLAYER, input(true, false));
     assert_eq!(rider_input_of(&world, &players, pig), RideInput::default());
+}
+
+// =============================================================================================
+// P1: who controls a vehicle (`getControllingPassenger() instanceof Player`)
+// =============================================================================================
+
+/// A stored boat or minecart at `AT`.
+fn spawn_vehicle(world: &mut MemoryWorld, name: &str) -> i32 {
+    let stored = plank_nbt::Compound::new()
+        .with("id", name)
+        .with(
+            "Pos",
+            plank_nbt::Tag::List(vec![
+                plank_nbt::Tag::Double(AT.x),
+                plank_nbt::Tag::Double(AT.y),
+                plank_nbt::Tag::Double(AT.z),
+            ]),
+        )
+        .with("UUID", plank_nbt::Tag::IntArray(vec![1, 2, 3, 4]));
+    let (mut base, vehicle) = crate::entity::vehicle::nbt::decode_with_base(&stored)
+        .unwrap_or_else(|| panic!("{name} decodes"));
+    let id = world.context().entity_ids.next();
+    base.id = id;
+    world.context().entities.add(Entity {
+        base,
+        kind: EntityKind::Vehicle(vehicle),
+    });
+    id
+}
+
+/// Puts `PLAYER` in the vehicle's first passenger slot with the given hands.
+fn attach_player(world: &mut MemoryWorld, vehicle: i32, hands: [ItemId; 2]) {
+    world.add_player(rider_facts(PLAYER, hands));
+    world
+        .context()
+        .entities
+        .get_mut(vehicle)
+        .unwrap()
+        .base
+        .passenger_ids
+        .push(PLAYER);
+}
+
+/// Whether the vehicle record has the saddle.
+fn set_saddle(world: &mut MemoryWorld, vehicle: i32) {
+    mob_mut(world, vehicle).mob.equipment.set(
+        EquipmentSlot::Saddle,
+        ItemStack::of(item("minecraft:saddle"), 1),
+    );
+}
+
+/// Every player-controller case of the official `getControllingPassenger` rule, with the
+/// expected answer. `None` are non-mob vehicles the test spawns itself.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ControlCase {
+    Boat,
+    Minecart,
+    SaddledHorse,
+    UnsaddledHorse,
+    SaddledNoAiHorse,
+    PigWithStick,
+    PigWithoutStick,
+    NautilusWithoutSaddle,
+    SaddledNautilus,
+    HappyGhastWithoutHarness,
+    HappyGhastWithHarness,
+    Cow,
+}
+
+impl ControlCase {
+    const ALL: [Self; 12] = [
+        Self::Boat,
+        Self::Minecart,
+        Self::SaddledHorse,
+        Self::UnsaddledHorse,
+        Self::SaddledNoAiHorse,
+        Self::PigWithStick,
+        Self::PigWithoutStick,
+        Self::NautilusWithoutSaddle,
+        Self::SaddledNautilus,
+        Self::HappyGhastWithoutHarness,
+        Self::HappyGhastWithHarness,
+        Self::Cow,
+    ];
+
+    const fn controlled(self) -> bool {
+        matches!(
+            self,
+            Self::Boat
+                | Self::SaddledHorse
+                | Self::SaddledNoAiHorse
+                | Self::PigWithStick
+                | Self::SaddledNautilus
+                | Self::HappyGhastWithHarness
+        )
+    }
+
+    /// Whether the case's own `checkFallDamage` can make a landing: a boat only resets its
+    /// fall on the ground, and a happy ghast's is a no-op.
+    const fn lands(self) -> bool {
+        !matches!(
+            self,
+            Self::Boat | Self::HappyGhastWithoutHarness | Self::HappyGhastWithHarness
+        )
+    }
+}
+
+fn control_world(case: ControlCase) -> (MemoryWorld, i32) {
+    let mut world = world();
+    let stick = item("minecraft:carrot_on_a_stick");
+    let vehicle = match case {
+        ControlCase::Boat => {
+            let vehicle = spawn_vehicle(&mut world, "minecraft:oak_boat");
+            attach_player(&mut world, vehicle, [ItemId::AIR, ItemId::AIR]);
+            return (world, vehicle);
+        }
+        ControlCase::Minecart => {
+            let vehicle = spawn_vehicle(&mut world, "minecraft:minecart");
+            attach_player(&mut world, vehicle, [ItemId::AIR, ItemId::AIR]);
+            return (world, vehicle);
+        }
+        ControlCase::SaddledHorse => {
+            let vehicle = world.add_mob("minecraft:horse", AT);
+            set_saddle(&mut world, vehicle);
+            vehicle
+        }
+        ControlCase::UnsaddledHorse => world.add_mob("minecraft:horse", AT),
+        ControlCase::SaddledNoAiHorse => {
+            let vehicle = world.add_mob("minecraft:horse", AT);
+            set_saddle(&mut world, vehicle);
+            mob_mut(&mut world, vehicle).mob.no_ai = true;
+            vehicle
+        }
+        ControlCase::PigWithStick => {
+            let vehicle = world.add_mob("minecraft:pig", AT);
+            set_saddle(&mut world, vehicle);
+            attach_player(&mut world, vehicle, [stick, ItemId::AIR]);
+            return (world, vehicle);
+        }
+        ControlCase::PigWithoutStick => {
+            let vehicle = world.add_mob("minecraft:pig", AT);
+            set_saddle(&mut world, vehicle);
+            vehicle
+        }
+        ControlCase::NautilusWithoutSaddle | ControlCase::SaddledNautilus => {
+            let vehicle = world.add_mob("minecraft:nautilus", AT);
+            if case == ControlCase::SaddledNautilus {
+                set_saddle(&mut world, vehicle);
+            }
+            vehicle
+        }
+        ControlCase::HappyGhastWithoutHarness | ControlCase::HappyGhastWithHarness => {
+            let vehicle = world.add_mob("minecraft:happy_ghast", AT);
+            if case == ControlCase::HappyGhastWithHarness {
+                mob_mut(&mut world, vehicle).mob.equipment.set(
+                    EquipmentSlot::Body,
+                    ItemStack::of(item("minecraft:white_harness"), 1),
+                );
+            }
+            vehicle
+        }
+        ControlCase::Cow => world.add_mob("minecraft:cow", AT),
+    };
+    attach_player(&mut world, vehicle, [ItemId::AIR, ItemId::AIR]);
+    (world, vehicle)
+}
+
+#[test]
+fn mv_b2_controlling_player_is_the_official_get_controlling_passenger() {
+    for case in ControlCase::ALL {
+        let (world, vehicle) = control_world(case);
+        let got = controlling_player(&world, world.memory_players(), vehicle);
+        assert_eq!(got == Some(PLAYER), case.controlled(), "{case:?}: {got:?}");
+        let body = crate::entity::physics::inside::ContactBody::of_stored(&world, vehicle)
+            .expect("a body");
+        assert_eq!(
+            body.client_authoritative,
+            case.controlled(),
+            "{case:?}: client_authoritative"
+        );
+    }
+}
+
+/// The fall step runs exactly once for every controlling case in both versions: in the
+/// vehicle's own move (26.3) or block effects pass (26.4) when no player controls it, and
+/// in the client-controlled vehicle path when a player controls it.
+#[test]
+fn mv_b2_the_fall_step_runs_exactly_once_for_every_controlling_case() {
+    use crate::entity::EntityRef;
+    use crate::entity::physics::inside::{apply_effects_from_movements, update_fall_distance};
+    use crate::entity::physics::movement::{Movement, MoverType, move_entity};
+    use plank_data::{GameVersion, game_data};
+
+    for version in [GameVersion::V26_3, GameVersion::V26_4] {
+        for case in ControlCase::ALL {
+            game_data::with_version(version, || {
+                let run = |client_path: bool| -> (bool, bool, f64) {
+                    let (mut world, vehicle) = control_world(case);
+                    {
+                        let base = &mut world.context().entities.get_mut(vehicle).unwrap().base;
+                        base.on_ground = true;
+                        base.fall_distance = 8.0;
+                    }
+                    let (move_landing, pass_landing) = if version == GameVersion::V26_3 {
+                        (
+                            move_entity(
+                                &mut world,
+                                vehicle,
+                                MoverType::Player,
+                                Vec3::new(0.0, -0.5, 0.0),
+                            )
+                            .landing
+                            .is_some(),
+                            false,
+                        )
+                    } else {
+                        (
+                            false,
+                            apply_effects_from_movements(
+                                &mut world,
+                                EntityRef::Stored(vehicle),
+                                &[Movement {
+                                    from: AT,
+                                    to: AT,
+                                    delta: None,
+                                }],
+                                true,
+                            )
+                            .is_some(),
+                        )
+                    };
+                    let client_landing = if client_path {
+                        update_fall_distance(&mut world, vehicle, -0.5).is_some()
+                    } else {
+                        false
+                    };
+                    let fall_after = world
+                        .context_ref()
+                        .entities
+                        .get(vehicle)
+                        .unwrap()
+                        .base
+                        .fall_distance;
+                    (move_landing || pass_landing, client_landing, fall_after)
+                };
+                let (inside_landing, client_landing, client_fall) = run(case.controlled());
+                if case.controlled() {
+                    assert!(!inside_landing, "{version:?} {case:?}: inside path");
+                    assert_eq!(
+                        client_landing,
+                        case.lands(),
+                        "{version:?} {case:?}: client path"
+                    );
+                    // The boat's step still ran: on the ground it resets its fall.
+                    if case == ControlCase::Boat {
+                        assert_eq!(client_fall, 0.0, "{version:?} {case:?}: boat reset");
+                    }
+                } else {
+                    assert_eq!(
+                        inside_landing,
+                        case.lands(),
+                        "{version:?} {case:?}: inside path"
+                    );
+                    assert!(!client_landing, "{version:?} {case:?}: client path");
+                }
+            });
+        }
+    }
 }

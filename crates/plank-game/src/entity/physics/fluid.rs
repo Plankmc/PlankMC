@@ -330,7 +330,7 @@ fn scan(world: &dyn BlockWorld, body: &ContactBody, water: bool) -> Option<(f64,
 }
 
 /// `touchingUnloadedChunk`: some chunk under the box grown by one is not loaded.
-fn touching_unloaded_chunk(world: &dyn BlockWorld, b: &Aabb) -> bool {
+pub(crate) fn touching_unloaded_chunk(world: &dyn BlockWorld, b: &Aabb) -> bool {
     let (x0, x1) = (floor(b[0] - 1.0) >> 4, ceil(b[3] + 1.0) >> 4);
     let (z0, z1) = (floor(b[2] - 1.0) >> 4, ceil(b[5] + 1.0) >> 4);
     let y = world.min_y();

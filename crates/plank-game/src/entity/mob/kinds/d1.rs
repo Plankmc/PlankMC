@@ -255,11 +255,12 @@ pub(crate) trait Hooks {
         false
     }
 
-    /// `getControllingPassenger() instanceof Player`'s kind gate. Neutral: true (the M11c1
-    /// answer); a kind that needs a saddle or a held item refines it.
+    /// `getControllingPassenger() instanceof Player`'s kind gate. Neutral: false (no player
+    /// controller); a kind that a player rides overrides it with its gate (a saddle, a
+    /// harness).
     fn player_controls(&self, mob: &Mob, hands: &[ItemId]) -> bool {
         let _ = (mob, hands);
-        true
+        false
     }
 
     /// `PlayerRideableJumping.canJump()`. Neutral: false.

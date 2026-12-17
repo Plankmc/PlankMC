@@ -292,12 +292,9 @@ impl ContactBody {
             living: facts.is_some_and(plank_data::entities::EntityType::is_living),
             fall_kind: super::movement::fall_kind_of_entity(entity),
             is_passenger: base.vehicle.is_some(),
-            client_authoritative: base.passenger_ids.first().is_some_and(|first| {
-                world
-                    .players()
-                    .iter()
-                    .any(|player| player.entity_id == *first)
-            }),
+            // `isClientAuthoritative`: `getControllingPassenger` is a player.
+            client_authoritative: crate::entity::riding::controlling_player_of_level(world, id)
+                .is_some(),
             // `ItemEntity.fireImmune`: the stack's `damage_resistant` counts too (netherite
             // in lava is never set on fire).
             fire_immune: match &entity.kind {
@@ -799,6 +796,75 @@ pub fn update_fall_distance(world: &mut dyn BlockWorld, id: i32, delta_y: f64) -
     );
     write_back(world, &before, &body);
     landing
+}
+
+/// `Entity.doCheckFallDamage` (26.3) / `updateFallDistanceAndCheckFallDamageForClientControlledEntity`
+/// (26.4) of the stored `id` after the client moved it by `movement` to `on_ground`: the
+/// move-vehicle packet's fall step. The ground flag goes on the record
+/// (`setOnGroundWithMovement`), then nothing at all when the box touches an unloaded chunk;
+/// otherwise the supporting block is re-checked from `on_ground` and `movement`, and the fall
+/// step runs at the legacy on-position below (26.4's fluid multiplier, 26.3's in-water rule).
+pub fn client_vehicle_fall(
+    world: &mut dyn BlockWorld,
+    id: i32,
+    movement: Vec3,
+    on_ground: bool,
+) -> Option<Landing> {
+    let (aabb, falling_block) = {
+        let entity = world.context_ref().entities.get(id)?;
+        (
+            entity.base.bounding_box(),
+            matches!(entity.kind, EntityKind::FallingBlock(_)),
+        )
+    };
+    if let Some(base) = world.context().entities.get_mut(id).map(|e| &mut e.base) {
+        base.on_ground = on_ground;
+    }
+    // `setOnGroundWithMovement(onGround, movement)`.
+    check_body_support(world, id, &aabb, movement, on_ground, falling_block);
+    if super::fluid::touching_unloaded_chunk(world.as_dyn(), &aabb) {
+        return None;
+    }
+    // `doCheckFallDamage` checks the supporting block again.
+    check_body_support(world, id, &aabb, movement, on_ground, falling_block);
+    update_fall_distance(world, id, movement.y)
+}
+
+/// `Entity.checkSupportingBlock(onGround, movement)` of the stored `id` with box `aabb`.
+fn check_body_support(
+    world: &mut dyn BlockWorld,
+    id: i32,
+    aabb: &Aabb,
+    movement: Vec3,
+    on_ground: bool,
+    falling_block: bool,
+) {
+    let (pos, mut support, context) = {
+        let Some(entity) = world.context_ref().entities.get(id) else {
+            return;
+        };
+        (
+            entity.base.pos,
+            entity.base.physics.support,
+            super::shapes::CollisionContext::of_entity(
+                EntityRef::Stored(id),
+                &entity.base,
+                falling_block,
+            ),
+        )
+    };
+    support::check_supporting_block(
+        world.as_dyn(),
+        &context,
+        &mut support,
+        aabb,
+        pos,
+        on_ground,
+        Some(movement),
+    );
+    if let Some(base) = world.context().entities.get_mut(id).map(|e| &mut e.base) {
+        base.physics.support = support;
+    }
 }
 
 /// Writes the fields a pass may change back into the stored entity (`before`: the body as
