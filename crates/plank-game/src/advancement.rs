@@ -1634,12 +1634,9 @@ fn match_fluid_state(value: &Value, fluid: crate::fluids::state::FluidState) -> 
 /// A `level` matcher: an exact value or a `min`/`max` range. The values are `1` to `8` as
 /// the property writes them; any other text (also as a bound) matches nothing.
 fn match_level(value: &Value, actual: u8) -> bool {
-    let legal = |text: &str| -> Option<i32> {
-        text.parse::<i32>()
-            .ok()
-            .filter(|v| (1..=8).contains(v))
-            .filter(|v| v.to_string() == text)
-    };
+    // `IntegerProperty.getValue` is `Integer.parseInt`, so "08" and "+8" are 8.
+    let legal =
+        |text: &str| -> Option<i32> { text.parse::<i32>().ok().filter(|v| (1..=8).contains(v)) };
     match_number(value, i32::from(actual), legal)
 }
 
@@ -2250,7 +2247,12 @@ mod tests {
                     ),
                     // A text that is no legal value is false, also as a bound.
                     (r#"{"state":{"level":"0"}}"#, water, false, false),
-                    (r#"{"state":{"level":"08"}}"#, water, false, false),
+                    (r#"{"state":{"level":"9"}}"#, water, false, false),
+                    // `Integer.parseInt` forms: a source has no level in 26.3.
+                    (r#"{"state":{"level":"08"}}"#, water, false, true),
+                    (r#"{"state":{"level":"+8"}}"#, water, false, true),
+                    (r#"{"state":{"level":"08"}}"#, falling, true, true),
+                    (r#"{"state":{"level":"+8"}}"#, falling, true, true),
                     (r#"{"state":{"level":{"min":"0"}}}"#, water, false, false),
                     (r#"{"state":{"falling":"yes"}}"#, falling, false, false),
                     (r#"{"state":{"nope":"1"}}"#, water, false, false),
