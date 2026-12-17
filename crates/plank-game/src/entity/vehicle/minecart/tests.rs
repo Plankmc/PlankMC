@@ -880,3 +880,40 @@ fn mth_sin_cos_match_the_shared_table() {
         );
     }
 }
+
+/// 26.4 keeps the minecart's fall step: the effects call at the position adds nothing and its
+/// own `updateFallDistanceAndCheckFallDamage` counts the real move, like 26.3.
+#[test]
+fn mv_b2_cart_off_a_rail_falls_like_26_3() {
+    use plank_data::{GameVersion, game_data};
+
+    use crate::entity::players::NoPlayers;
+
+    let fall = |version: GameVersion| {
+        game_data::with_version(version, || {
+            let mut world = MemoryWorld::new();
+            let id = spawn(
+                &mut world,
+                MinecartKind::Rideable,
+                Vec3::new(0.5, 70.0, 0.5),
+                Vec3::ZERO,
+            )
+            .expect("a cart");
+            let mut players = NoPlayers;
+            for _ in 0..10 {
+                crate::entity::vehicle::tick::tick(&mut world, &mut players, id);
+            }
+            world
+                .context_ref()
+                .entities
+                .get(id)
+                .unwrap()
+                .base
+                .fall_distance
+        })
+    };
+    let old = fall(GameVersion::V26_3);
+    let new = fall(GameVersion::V26_4);
+    assert!(old > 0.0, "the cart fell: {old}");
+    assert!((old - new).abs() < 0.5, "26.3 {old}, 26.4 {new}");
+}

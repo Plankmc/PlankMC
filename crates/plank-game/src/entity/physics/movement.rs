@@ -2469,4 +2469,61 @@ mod tests {
         assert!(outcome.bounced);
         assert!(events(&world).contains(&GameEvent::BOUNCE));
     }
+
+    /// The landing comes from the move in 26.3 and from the block effects pass in 26.4, with
+    /// the same block multipliers.
+    #[test]
+    fn landing_from_move_or_effects() {
+        use plank_data::GameVersion;
+
+        let land = |block: &str, version: GameVersion| {
+            plank_data::game_data::with_version(version, || {
+                let mut world = MemoryWorld::new();
+                put(&mut world, 0, -1, 0, block);
+                let start = Vec3::new(0.5, 0.5, 0.5);
+                let delta = Vec3::new(0.0, -1.0, 0.0);
+                let id = spawn(&mut world, start, 0.25, delta);
+                let mut state = MoveState::default();
+                let outcome = self_move(&mut world, id, &mut state, delta);
+                if version == GameVersion::V26_4 {
+                    let pos = base_of(&world, id).pos;
+                    let movements: Vec<(Vec3, Vec3)> = state
+                        .take_movements(start, pos)
+                        .iter()
+                        .map(|m| (m.from, m.to))
+                        .collect();
+                    return crate::entity::physics::inside::apply_effects_from_blocks(
+                        &mut world,
+                        EntityRef::Stored(id),
+                        &movements,
+                    )
+                    .map(|landing| landing.damage);
+                }
+                outcome.landing.map(|landing| landing.damage)
+            })
+        };
+        for block in [
+            "minecraft:slime_block",
+            "minecraft:hay_block",
+            "minecraft:stone",
+        ] {
+            assert_eq!(
+                land(block, GameVersion::V26_3),
+                land(block, GameVersion::V26_4),
+                "{block}"
+            );
+        }
+        assert_eq!(
+            land("minecraft:slime_block", GameVersion::V26_4)
+                .unwrap()
+                .multiplier,
+            0.0
+        );
+        assert_eq!(
+            land("minecraft:hay_block", GameVersion::V26_4)
+                .unwrap()
+                .multiplier,
+            0.2
+        );
+    }
 }

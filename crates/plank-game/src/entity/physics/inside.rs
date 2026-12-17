@@ -872,11 +872,8 @@ pub fn apply_effects_to_body(
         }
         run_action(host, body, action);
     }
-    if !body.alive {
-        return;
-    }
     // 26.4 `applyEffectsFromBlocks`: after the collected effects and before the rain, the
-    // fall step, over the sum of the movements' y.
+    // fall step, over the sum of the movements' y (vanilla has no alive check here).
     if accumulate_fall
         && !body.entity.is_player()
         && plank_data::game_data::current() == plank_data::GameVersion::V26_4
@@ -902,6 +899,9 @@ pub fn apply_effects_to_body(
             body.in_water,
             multiplier,
         );
+    }
+    if !body.alive {
+        return;
     }
     if is_in_rain(host.world(), body) {
         body.clear_fire();
