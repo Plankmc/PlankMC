@@ -6,7 +6,9 @@
 use std::collections::HashMap;
 use std::sync::OnceLock;
 
+use plank_data::GameVersion;
 use plank_data::entities::MobCategory;
+use plank_data::game_data::current;
 use plank_types::BlockPos;
 use serde_json::Value;
 
@@ -119,12 +121,23 @@ fn entries(value: Option<&Value>) -> Vec<SpawnEntry> {
         .collect()
 }
 
-fn biomes() -> &'static [BiomeSpawnData] {
-    static BIOMES: OnceLock<Vec<BiomeSpawnData>> = OnceLock::new();
-    BIOMES.get_or_init(|| {
-        let data =
-            plank_data::registry::registry_data("minecraft:worldgen/biome").unwrap_or_default();
-        let Some(registry) = plank_data::registry::synced_registry("minecraft:worldgen/biome")
+/// Every biome's spawn data of `version`, decoded on first use.
+fn biomes_of(version: GameVersion) -> &'static [BiomeSpawnData] {
+    static BIOMES: [OnceLock<Vec<BiomeSpawnData>>; 2] = [OnceLock::new(), OnceLock::new()];
+    let slot = match version {
+        GameVersion::V26_3 => &BIOMES[0],
+        GameVersion::V26_4 => &BIOMES[1],
+    };
+    slot.get_or_init(|| {
+        let data = match plank_data::registry::registry_data_tables(version)
+            .iter()
+            .find(|(name, _)| *name == "minecraft:worldgen/biome")
+        {
+            Some((_, entries)) => *entries,
+            None => &[],
+        };
+        let Some(registry) =
+            plank_data::registry::synced_registry_for(version, "minecraft:worldgen/biome")
         else {
             return Vec::new();
         };
@@ -188,6 +201,10 @@ fn biomes() -> &'static [BiomeSpawnData] {
     })
 }
 
+fn biomes() -> &'static [BiomeSpawnData] {
+    biomes_of(current())
+}
+
 /// The biome's weighted entries for `category`, in registry order.
 pub fn biome_spawns(biome: u32, category: MobCategory) -> &'static [SpawnEntry] {
     let Some(index) = category_index(category) else {
@@ -214,11 +231,19 @@ pub fn creature_spawn_probability(biome: u32) -> f64 {
         .map_or(0.1, |biome| biome.creature_probability)
 }
 
-fn structure_overrides() -> &'static HashMap<String, [Option<StructureOverride>; 8]> {
-    static OVERRIDES: OnceLock<HashMap<String, [Option<StructureOverride>; 8]>> = OnceLock::new();
-    OVERRIDES.get_or_init(|| {
+/// Every structure's spawn overrides of `version`, decoded on first use.
+fn structure_overrides_of(
+    version: GameVersion,
+) -> &'static HashMap<String, [Option<StructureOverride>; 8]> {
+    static OVERRIDES: [OnceLock<HashMap<String, [Option<StructureOverride>; 8]>>; 2] =
+        [OnceLock::new(), OnceLock::new()];
+    let slot = match version {
+        GameVersion::V26_3 => &OVERRIDES[0],
+        GameVersion::V26_4 => &OVERRIDES[1],
+    };
+    slot.get_or_init(|| {
         let mut result = HashMap::new();
-        for (id, source) in plank_data::worldgen::current_tables().structures {
+        for (id, source) in plank_data::worldgen::tables(version).structures {
             let Some(json) = serde_json::from_str::<Value>(source).ok() else {
                 continue;
             };
@@ -260,6 +285,10 @@ fn structure_overrides() -> &'static HashMap<String, [Option<StructureOverride>;
         }
         result
     })
+}
+
+fn structure_overrides() -> &'static HashMap<String, [Option<StructureOverride>; 8]> {
+    structure_overrides_of(current())
 }
 
 /// The structure's replacement list for `category`.
@@ -309,5 +338,106 @@ impl PotentialCalculator {
     /// Whether the candidate is at or below its energy budget.
     pub fn within_budget(&self, pos: BlockPos, cost: SpawnCost) -> bool {
         self.potential_at(pos, cost.charge) <= cost.energy_budget
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use plank_data::GameVersion;
+    use plank_data::game_data::with_version;
+    use plank_data::registry::synced_registry_for;
+
+    fn biome_id(version: GameVersion, name: &str) -> u32 {
+        synced_registry_for(version, "minecraft:worldgen/biome")
+            .unwrap()
+            .id_of(name)
+            .unwrap()
+    }
+
+    fn creature_kinds(biome: u32) -> Vec<&'static str> {
+        biome_spawns(biome, MobCategory::Creature)
+            .iter()
+            .filter_map(|entry| crate::entity::types::type_name(entry.type_id))
+            .collect()
+    }
+
+    fn monster_kinds(biome: u32) -> Vec<&'static str> {
+        biome_spawns(biome, MobCategory::Monster)
+            .iter()
+            .filter_map(|entry| crate::entity::types::type_name(entry.type_id))
+            .collect()
+    }
+
+    /// `BIOMES` and `OVERRIDES` are decoded once per version, like the loot tables: a session
+    /// reading 26.3 tables never sees 26.4's biome ids or entries, and vice versa.
+    #[test]
+    fn spawn_data_tables_follow_the_running_version() {
+        let old_plains = biome_id(GameVersion::V26_3, "minecraft:plains");
+        let new_plains = biome_id(GameVersion::V26_4, "minecraft:plains");
+        let new_ice_caves = biome_id(GameVersion::V26_4, "minecraft:ice_caves");
+        assert_ne!(old_plains, new_plains);
+
+        with_version(GameVersion::V26_3, || {
+            let expected = [
+                "minecraft:sheep",
+                "minecraft:pig",
+                "minecraft:chicken",
+                "minecraft:cow",
+                "minecraft:horse",
+                "minecraft:donkey",
+            ];
+            assert_eq!(
+                &creature_kinds(old_plains)[..expected.len()],
+                &expected[..],
+                "26.3 plains"
+            );
+            assert_eq!(creature_spawn_probability(old_plains), 0.1);
+            // The id 26.4 gives ice caves is ice spikes in 26.3: different biome, different list.
+            assert_eq!(
+                &creature_kinds(new_ice_caves)[..],
+                &["minecraft:rabbit", "minecraft:polar_bear"][..]
+            );
+            assert_eq!(creature_spawn_probability(new_ice_caves), 0.07);
+        });
+
+        with_version(GameVersion::V26_4, || {
+            let expected = [
+                "minecraft:sheep",
+                "minecraft:pig",
+                "minecraft:chicken",
+                "minecraft:cow",
+                "minecraft:horse",
+                "minecraft:donkey",
+            ];
+            assert_eq!(
+                &creature_kinds(new_plains)[..expected.len()],
+                &expected[..],
+                "26.4 plains"
+            );
+            assert!(creature_kinds(new_ice_caves).is_empty());
+            let monsters = monster_kinds(new_ice_caves);
+            assert!(monsters.contains(&"minecraft:frostbite"));
+            assert!(monsters.contains(&"minecraft:stray"));
+            let hut = structure_override("minecraft:swamp_hut", MobCategory::Monster).unwrap();
+            assert!(hut.spawns.iter().any(|entry| {
+                crate::entity::types::type_name(entry.type_id) == Some("minecraft:witch")
+            }));
+        });
+
+        let hut_old = with_version(GameVersion::V26_3, || {
+            std::ptr::from_ref(
+                structure_override("minecraft:swamp_hut", MobCategory::Monster).unwrap(),
+            )
+        });
+        let hut_new = with_version(GameVersion::V26_4, || {
+            std::ptr::from_ref(
+                structure_override("minecraft:swamp_hut", MobCategory::Monster).unwrap(),
+            )
+        });
+        assert_ne!(
+            hut_old, hut_new,
+            "the structure override cache is decoded per version"
+        );
     }
 }
