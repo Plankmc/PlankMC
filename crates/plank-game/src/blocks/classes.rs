@@ -14,6 +14,17 @@ pub fn is_ice_block(class: &str) -> bool {
     )
 }
 
+/// What an `IceBlock` leaves when it melts: `IceBlock.meltsInto` is water, but
+/// `BrittleIceBlock` overrides it with air (the method became an instance method in 26.4 for
+/// that override).
+pub fn melts_into(class: &str) -> &'static str {
+    if class == "BrittleIceBlock" {
+        "minecraft:air"
+    } else {
+        "minecraft:water"
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

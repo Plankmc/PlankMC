@@ -651,11 +651,13 @@ fn player_destroy(
 }
 
 /// `IceBlock.playerDestroy`: without an enchantment from `#prevents_ice_melting`, ice above a
-/// block of `#ice_melts_when_destroyed_above` or a liquid becomes water.
+/// block of `#ice_melts_when_destroyed_above` or a liquid becomes its `meltsInto` (water, or
+/// air for brittle ice); where water evaporates the block is only removed.
 fn melt_ice(world: &mut dyn BlockWorld, pos: BlockPos, state: u16, tool: &ItemStack) {
-    let is_ice = plank_data::physics::block_of_state(state)
-        .is_some_and(|b| crate::blocks::classes::is_ice_block(b.class));
-    if !is_ice {
+    let Some(block) = plank_data::physics::block_of_state(state) else {
+        return;
+    };
+    if !crate::blocks::classes::is_ice_block(block.class) {
         return;
     }
     let prevents =
@@ -670,6 +672,11 @@ fn melt_ice(world: &mut dyn BlockWorld, pos: BlockPos, state: u16, tool: &ItemSt
     if protected {
         return;
     }
+    // Where water evaporates (the Nether), vanilla only removes the block.
+    if world.context_ref().environment.water_evaporates {
+        crate::world::remove_block(world, pos, false);
+        return;
+    }
     let below = world.state(BlockPos::new(pos.x, pos.y - 1, pos.z));
     let melts_tag = plank_data::tags::registry_tag(
         "minecraft:block",
@@ -681,9 +688,10 @@ fn melt_ice(world: &mut dyn BlockWorld, pos: BlockPos, state: u16, tool: &ItemSt
     let liquid = plank_data::blocks::block_of_state(below)
         .is_some_and(|b| matches!(b.name, "minecraft:water" | "minecraft:lava"));
     if (below_melts || liquid)
-        && let Some(water) = plank_data::blocks::default_state("minecraft:water")
+        && let Some(melted) =
+            plank_data::blocks::default_state(crate::blocks::classes::melts_into(block.class))
     {
-        world.set_block_default(pos, water, world::flags::UpdateFlags::ALL);
+        world.set_block_default(pos, melted, world::flags::UpdateFlags::ALL);
     }
 }
 

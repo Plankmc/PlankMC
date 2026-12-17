@@ -68,6 +68,7 @@ fn a_player_step_cracks_once_then_cools_down() {
 #[test]
 fn the_first_crack_sends_the_particle_event_and_the_sound() {
     let mut world = world();
+    world.listen(I, 16);
     crack(
         &mut world,
         brittle(0),
@@ -226,5 +227,45 @@ fn v26_3_has_no_brittle_ice() {
             "minecraft:brittle_ice"
         )
         .is_some()
+    );
+}
+
+/// 26.4's order: the block, the crack sound, level event 2014 and the game event, which
+/// carries the OLD state.
+#[test]
+fn the_crack_orders_its_effects_and_the_game_event_keeps_the_old_state() {
+    let mut world = world();
+    world.listen(I, 16);
+    crack(
+        &mut world,
+        brittle(0),
+        I,
+        &body("minecraft:player", true, true),
+    );
+    let events: Vec<_> = world.context().events.drain().collect();
+    let sound = events
+        .iter()
+        .position(|event| matches!(event, crate::world::events::WorldEvent::Sound { .. }))
+        .expect("the crack sound");
+    let particles = events
+        .iter()
+        .position(|event| {
+            matches!(
+                event,
+                crate::world::events::WorldEvent::LevelEvent { event: 2014, .. }
+            )
+        })
+        .expect("the particle event");
+    assert!(sound < particles, "the sound comes before the particles");
+    let posts = world.take_game_events();
+    assert_eq!(posts.len(), 1);
+    assert_eq!(
+        posts[0].event,
+        crate::world::game_event::GameEvent::BLOCK_CHANGE
+    );
+    assert_eq!(
+        posts[0].context.affected_state,
+        Some(brittle(0)),
+        "the game event carries the old state"
     );
 }
