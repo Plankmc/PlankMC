@@ -48,7 +48,7 @@ fn moved(trace: &JoinTrace, entity_id: i32) -> Option<MoveEntityPos> {
 fn moves(delta: &VecDelta) -> bool {
     match delta {
         VecDelta::Linear { xa, ya, za } => (*xa, *ya, *za) != (0, 0, 0),
-        VecDelta::Stepped(steps) => steps.iter().any(|s| (s.xa, s.ya, s.za) != (0, 0, 0)),
+        VecDelta::Stepped { steps, .. } => steps.iter().any(|s| (s.xa, s.ya, s.za) != (0, 0, 0)),
     }
 }
 
@@ -118,7 +118,7 @@ fn players_see_each_other_join_walk_and_quit() {
             .unwrap();
         assert!(relayed, "Alpha never saw Bravo move");
         let step = moved(alpha.trace(), entity_id).unwrap();
-        let VecDelta::Stepped(steps) = step.delta else {
+        let VecDelta::Stepped { steps, .. } = step.delta else {
             panic!("a linear delta: {step:?}");
         };
         assert_eq!(steps.len(), 1);

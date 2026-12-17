@@ -509,10 +509,15 @@ impl Tracking {
             let ticks = tracked.ticks_since_last_step;
             tracked.ticks_since_last_step = 0;
             let path = if ticks > 0 {
-                PositionPath::Stepped(vec![PositionStep {
-                    position: current,
-                    tick_offset: VarInt(ticks),
-                }])
+                // Vanilla passes `entity.needsSync`; the player tracker does not model it
+                // (impulses go out with their own motion sync), so no step starts at once.
+                PositionPath::Stepped {
+                    steps: vec![PositionStep {
+                        position: current,
+                        tick_offset: VarInt(ticks),
+                    }],
+                    start_immediately: false,
+                }
             } else {
                 PositionPath::Linear(current)
             };
@@ -593,7 +598,7 @@ impl Tracking {
                     tracked.base = current;
                 }
                 if sent_sync {
-                    // The position sync carries the head yaw: no rotate_head follows.
+                    // The position sync carries the head yaw: no `rotate_head` follows.
                     tracked.last_head_yaw = pack_degrees(head_yaw);
                 }
                 if has_rotation {

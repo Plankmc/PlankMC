@@ -1139,20 +1139,23 @@ mod corpus {
                 ya: -2,
                 za: 3,
             },
-            VecDelta::Stepped(vec![
-                DeltaStep {
-                    ticks: 1,
-                    xa: 10,
-                    ya: 20,
-                    za: 30,
-                },
-                DeltaStep {
-                    ticks: 2,
-                    xa: -10,
-                    ya: 0,
-                    za: 0,
-                },
-            ]),
+            VecDelta::Stepped {
+                steps: vec![
+                    DeltaStep {
+                        ticks: 1,
+                        xa: 10,
+                        ya: 20,
+                        za: 30,
+                    },
+                    DeltaStep {
+                        ticks: 2,
+                        xa: -10,
+                        ya: 0,
+                        za: 0,
+                    },
+                ],
+                start_immediately: false,
+            },
         ] {
             corpus.push(&MoveEntityPos {
                 entity_id: VarInt(1),
@@ -1179,16 +1182,19 @@ mod corpus {
         })?;
         for position in [
             PositionPath::Linear(Vec3::new(1.0, 2.0, 3.0)),
-            PositionPath::Stepped(vec![
-                PositionStep {
-                    position: Vec3::new(0.0, 1.0, 2.0),
-                    tick_offset: VarInt(1),
-                },
-                PositionStep {
-                    position: Vec3::new(3.0, 4.0, 5.0),
-                    tick_offset: VarInt(2),
-                },
-            ]),
+            PositionPath::Stepped {
+                steps: vec![
+                    PositionStep {
+                        position: Vec3::new(0.0, 1.0, 2.0),
+                        tick_offset: VarInt(1),
+                    },
+                    PositionStep {
+                        position: Vec3::new(3.0, 4.0, 5.0),
+                        tick_offset: VarInt(2),
+                    },
+                ],
+                start_immediately: false,
+            },
         ] {
             corpus.push(&EntityPositionSync {
                 entity_id: VarInt(1),

@@ -544,6 +544,7 @@ fn an_established_player_is_paired_with_its_attributes_and_a_stepped_sync() {
             hex("0101"),
             position(pos),
             vec![offset],
+            vec![0],
             hex("00000000000000000000000001")
         ]
         .concat()
@@ -721,7 +722,10 @@ fn a_step_of_three_tenths_is_one_stepped_delta() {
     let id = varint(game.entity_id(2));
     assert_eq!(
         about(&alpha, mark, game.entity_id(2)),
-        vec![(cb::MOVE_ENTITY_POS, [id, hex("030204cd00000000")].concat())]
+        vec![(
+            cb::MOVE_ENTITY_POS,
+            [id, hex("03000204cd00000000")].concat()
+        )]
     );
 }
 
@@ -743,6 +747,7 @@ fn leaving_the_ground_forces_a_position_sync() {
                 hex("0101"),
                 position(Vec3::new(8.5, -59.5, -8.5)),
                 hex("02"),
+                vec![0],
                 hex("00000000000000000000000000")
             ]
             .concat()
@@ -776,7 +781,10 @@ fn the_position_is_resent_every_sixty_ticks() {
     let id = varint(game.entity_id(2));
     assert_eq!(
         about(&alpha, mark, game.entity_id(2)),
-        vec![(cb::MOVE_ENTITY_POS, [id, hex("0302000000000000")].concat())]
+        vec![(
+            cb::MOVE_ENTITY_POS,
+            [id, hex("030002000000000000")].concat()
+        )]
     );
 }
 
@@ -1201,20 +1209,24 @@ impl SwingState {
 #[test]
 fn deltas_overflow_past_eight_blocks() {
     let base = Vec3::new(0.0, 0.0, 0.0);
-    let step = |x| {
-        PositionPath::Stepped(vec![PositionStep {
+    let step = |x| PositionPath::Stepped {
+        steps: vec![PositionStep {
             position: Vec3::new(x, 0.0, 0.0),
             tick_offset: VarInt(2),
-        }])
+        }],
+        start_immediately: false,
     };
     assert_eq!(
         encode_delta(base, &step(0.3)),
-        Some(VecDelta::Stepped(vec![DeltaStep {
-            ticks: 2,
-            xa: 1229,
-            ya: 0,
-            za: 0
-        }]))
+        Some(VecDelta::Stepped {
+            steps: vec![DeltaStep {
+                ticks: 2,
+                xa: 1229,
+                ya: 0,
+                za: 0
+            }],
+            start_immediately: false,
+        })
     );
     assert_eq!(encode_delta(base, &step(8.0)), None);
     assert_eq!(

@@ -124,7 +124,13 @@ pub enum VecDelta {
     },
     /// A path of steps (26.x living entities: one step with a tick offset of 2 per update).
     /// An empty path is written as a zero linear delta.
-    Stepped(Vec<DeltaStep>),
+    Stepped {
+        /// The steps.
+        steps: Vec<DeltaStep>,
+        /// Whether the client applies the first step at once (26.4; 26.3's wire has no such
+        /// flag and reads false).
+        start_immediately: bool,
+    },
 }
 
 impl VecDelta {
@@ -139,13 +145,19 @@ impl VecDelta {
     pub fn step_count(&self) -> usize {
         match self {
             Self::Linear { .. } => 0,
-            Self::Stepped(steps) => steps.len(),
+            Self::Stepped { steps, .. } => steps.len(),
         }
     }
 
     fn encode_body(&self, out: &mut Vec<u8>) -> Result<(), EncodeError> {
         match self {
-            Self::Stepped(steps) if !steps.is_empty() => {
+            Self::Stepped {
+                steps,
+                start_immediately,
+            } if !steps.is_empty() => {
+                if writes_start_immediately() {
+                    start_immediately.encode(out)?;
+                }
                 for step in steps {
                     VarInt(step.ticks).encode(out)?;
                     step.xa.encode(out)?;
@@ -154,7 +166,7 @@ impl VecDelta {
                 }
                 Ok(())
             }
-            Self::Stepped(_) => Self::ZERO.encode_body(out),
+            Self::Stepped { .. } => Self::ZERO.encode_body(out),
             Self::Linear { xa, ya, za } => {
                 xa.encode(out)?;
                 ya.encode(out)?;
@@ -176,6 +188,11 @@ impl VecDelta {
         if count > input.len() / 7 {
             return Err(DecodeError::InvalidLength(i64::from(step_count)));
         }
+        let start_immediately = if reads_start_immediately() {
+            bool::decode(input)?
+        } else {
+            false
+        };
         let mut steps = Vec::with_capacity(count);
         for _ in 0..count {
             steps.push(DeltaStep {
@@ -185,12 +202,15 @@ impl VecDelta {
                 za: i16::decode(input)?,
             });
         }
-        Ok(Self::Stepped(steps))
+        Ok(Self::Stepped {
+            steps,
+            start_immediately,
+        })
     }
 
     fn properties(&self, on_ground: bool) -> Result<VarInt, EncodeError> {
         let count = match self {
-            Self::Stepped(steps) => steps.len(),
+            Self::Stepped { steps, .. } => steps.len(),
             Self::Linear { .. } => 0,
         };
         let count = i32::try_from(count)
@@ -321,7 +341,13 @@ pub enum PositionPath {
     /// Type 0: a single position.
     Linear(Vec3),
     /// Type 1: positions with tick offsets (never empty; the last one is the end position).
-    Stepped(Vec<PositionStep>),
+    Stepped {
+        /// The steps.
+        steps: Vec<PositionStep>,
+        /// Whether the client applies the first step at once (26.4; 26.3's wire has no such
+        /// flag and reads false).
+        start_immediately: bool,
+    },
 }
 
 impl PositionPath {
@@ -329,7 +355,7 @@ impl PositionPath {
     pub fn end_position(&self) -> Option<Vec3> {
         match self {
             Self::Linear(pos) => Some(*pos),
-            Self::Stepped(steps) => steps.last().map(|s| s.position),
+            Self::Stepped { steps, .. } => steps.last().map(|s| s.position),
         }
     }
 }
@@ -341,9 +367,16 @@ impl Encode for PositionPath {
                 VarInt(0).encode(out)?;
                 pos.encode(out)
             }
-            Self::Stepped(steps) => {
+            Self::Stepped {
+                steps,
+                start_immediately,
+            } => {
                 VarInt(1).encode(out)?;
-                steps.encode(out)
+                steps.encode(out)?;
+                if writes_start_immediately() {
+                    start_immediately.encode(out)?;
+                }
+                Ok(())
             }
         }
     }
@@ -359,7 +392,15 @@ impl Decode for PositionPath {
                     // Vanilla's `Stepped` constructor takes the last step and throws.
                     return Err(DecodeError::InvalidLength(0));
                 }
-                Ok(Self::Stepped(steps))
+                let start_immediately = if reads_start_immediately() {
+                    bool::decode(input)?
+                } else {
+                    false
+                };
+                Ok(Self::Stepped {
+                    steps,
+                    start_immediately,
+                })
             }
             other => Err(DecodeError::InvalidValue {
                 what: "position path type",
@@ -431,6 +472,19 @@ fn writes_head_yaw() -> bool {
 
 /// Whether the packet being read carries the head yaw.
 fn reads_head_yaw() -> bool {
+    crate::types::stack_decode_version()
+        .is_none_or(|version| version.at_least(plank_data::GameVersion::V26_4))
+}
+
+/// Whether the packet being written carries the stepped start-immediately flag (26.4
+/// added it to `VecDelta.Stepped` and `PositionPath.Stepped`).
+fn writes_start_immediately() -> bool {
+    crate::types::packet_encode_version()
+        .is_none_or(|version| version.at_least(plank_data::GameVersion::V26_4))
+}
+
+/// Whether the packet being read carries the stepped start-immediately flag.
+fn reads_start_immediately() -> bool {
     crate::types::stack_decode_version()
         .is_none_or(|version| version.at_least(plank_data::GameVersion::V26_4))
 }
@@ -1621,15 +1675,26 @@ mod tests {
         // `10 03 02 04cd 0000 0000` from the capture: on ground, one step of 2 ticks.
         let packet = MoveEntityPos {
             entity_id: VarInt(0x10),
-            delta: VecDelta::Stepped(vec![DeltaStep {
-                ticks: 2,
-                xa: 1229,
-                ya: 0,
-                za: 0,
-            }]),
+            delta: VecDelta::Stepped {
+                steps: vec![DeltaStep {
+                    ticks: 2,
+                    xa: 1229,
+                    ya: 0,
+                    za: 0,
+                }],
+                start_immediately: false,
+            },
             on_ground: true,
         };
-        assert_eq!(enc(&packet), [0x10, 3, 2, 0x04, 0xcd, 0, 0, 0, 0]);
+        // The capture is 26.3's form: no start-immediately flag.
+        assert_eq!(
+            crate::types::with_packet_encode_version(Some(plank_data::GameVersion::V26_3), || enc(
+                &packet
+            )),
+            [0x10, 3, 2, 0x04, 0xcd, 0, 0, 0, 0]
+        );
+        // 26.4 writes the flag after the properties.
+        assert_eq!(enc(&packet), [0x10, 3, 0, 2, 0x04, 0xcd, 0, 0, 0, 0]);
         // Linear: properties 0/1 and six bytes.
         let linear = MoveEntityPos {
             entity_id: VarInt(1),
@@ -1643,7 +1708,10 @@ mod tests {
         assert_eq!(enc(&linear), [1, 0, 0xff, 0xff, 0, 2, 0, 3]);
         // An empty path is written as a zero linear delta.
         let empty = MoveEntityPos {
-            delta: VecDelta::Stepped(Vec::new()),
+            delta: VecDelta::Stepped {
+                steps: Vec::new(),
+                start_immediately: false,
+            },
             ..linear
         };
         assert_eq!(enc(&empty), [1, 0, 0, 0, 0, 0, 0, 0]);
@@ -1895,7 +1963,10 @@ mod tests {
                     .prop_map(|(ticks, xa, ya, za)| DeltaStep { ticks, xa, ya, za }),
                 1..5
             )
-            .prop_map(VecDelta::Stepped),
+            .prop_map(|steps| VecDelta::Stepped {
+                steps,
+                start_immediately: false,
+            }),
         ]
     }
 
@@ -1983,10 +2054,16 @@ mod tests {
                 let (x, y, z, _) = coords[0];
                 PositionPath::Linear(Vec3::new(x, y, z))
             } else {
-                PositionPath::Stepped(coords.iter().map(|&(x, y, z, t)| PositionStep {
-                    position: Vec3::new(x, y, z),
-                    tick_offset: VarInt(t),
-                }).collect())
+                PositionPath::Stepped {
+                    start_immediately: false,
+                    steps: coords
+                        .iter()
+                        .map(|&(x, y, z, t)| PositionStep {
+                            position: Vec3::new(x, y, z),
+                            tick_offset: VarInt(t),
+                        })
+                        .collect(),
+                }
             };
             let packet = EntityPositionSync { entity_id: VarInt(9), position, yaw, pitch, head_yaw: 0.0, on_ground };
             prop_assert_eq!(decode_exact::<EntityPositionSync>(&enc(&packet)).unwrap(), packet);

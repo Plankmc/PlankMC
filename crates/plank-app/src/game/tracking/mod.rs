@@ -485,7 +485,10 @@ fn encode_delta(base: Vec3, path: &PositionPath) -> Option<VecDelta> {
             let (xa, ya, za) = axes(base, *pos)?;
             Some(VecDelta::Linear { xa, ya, za })
         }
-        PositionPath::Stepped(steps) => {
+        PositionPath::Stepped {
+            steps,
+            start_immediately,
+        } => {
             let mut from = base;
             let mut deltas = Vec::with_capacity(steps.len());
             for step in steps {
@@ -498,7 +501,10 @@ fn encode_delta(base: Vec3, path: &PositionPath) -> Option<VecDelta> {
                 });
                 from = step.position;
             }
-            Some(VecDelta::Stepped(deltas))
+            Some(VecDelta::Stepped {
+                steps: deltas,
+                start_immediately: *start_immediately,
+            })
         }
     }
 }

@@ -1260,7 +1260,7 @@ fn ground(on_ground: bool) -> &'static str {
 fn delta_text(delta: &VecDelta) -> String {
     match delta {
         VecDelta::Linear { xa, ya, za } => format!("({xa}, {ya}, {za})/4096"),
-        VecDelta::Stepped(steps) => {
+        VecDelta::Stepped { steps, .. } => {
             let parts: Vec<String> = steps
                 .iter()
                 .map(|s| format!("+{}t ({}, {}, {})", s.ticks, s.xa, s.ya, s.za))
@@ -1358,7 +1358,7 @@ fn explode_text(e: &Explode) -> String {
 fn sync_text(m: &EntityPositionSync, labels: &EntityLabels) -> String {
     let at = match &m.position {
         PositionPath::Linear(p) => exact3(p.x, p.y, p.z),
-        PositionPath::Stepped(steps) => {
+        PositionPath::Stepped { steps, .. } => {
             let parts: Vec<String> = steps
                 .iter()
                 .map(|s| {
