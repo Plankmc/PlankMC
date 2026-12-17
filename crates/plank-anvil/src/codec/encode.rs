@@ -59,12 +59,14 @@ pub(super) fn encode(
     // vanilla and Paper store it, so any of them runs the pass on load (M11b).
     //
     // The one other status is the 26.4 retrogen's kept form: a chunk whose biomes step ran
-    // but whose noise still answers its neighbours is stored at `features` (or the older
-    // `biomes`), the form the official reader finishes without running the terrain step
-    // again. The carried status is the one it was read at; only these two are written back.
+    // but whose noise still answers its neighbours is stored at `features`, the form the
+    // official reader finishes without running the terrain step again. The older `biomes`
+    // kept form is read for compatibility and written at `features`; without a retrogen
+    // record it is never written.
     let status = match carried.string("status") {
-        Some(BIOMES_STATUS) => BIOMES_STATUS,
-        Some(FEATURES_STATUS) if carried.get("retrogen").is_some() => FEATURES_STATUS,
+        Some(BIOMES_STATUS | FEATURES_STATUS) if carried.get("retrogen").is_some() => {
+            FEATURES_STATUS
+        }
         _ if chunk.creature_pass_pending() => LIGHT_STATUS,
         _ => FULL_STATUS,
     };

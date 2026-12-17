@@ -1124,10 +1124,10 @@ impl ChunkManager {
     /// chunk left. A neighbour not loaded yet is read first. The chunk's content is kept.
     ///
     /// The step runs on the generation workers when the level has a pool, else here. Its
-    /// result is kept in the official intermediate form (block biomes written, noise and
-    /// record kept) while a neighbour still owes the step: its noise must answer them, or the
-    /// result would depend on the load order. With every neighbour done, the noise and the
-    /// record are dropped and the chunk saves as full.
+    /// result is kept in the kept form at `features` (block biomes written, noise and record
+    /// kept) while a neighbour still owes the step: its noise must answer them, or the result
+    /// would depend on the load order. With every neighbour done, the noise and the record
+    /// are dropped and the chunk saves as full.
     fn run_retrogen(
         &mut self,
         pos: ChunkPos,

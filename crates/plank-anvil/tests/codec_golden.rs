@@ -1981,6 +1981,41 @@ fn version_26_4_reads_and_writes_the_26_4_chunk_form() {
     });
 }
 
+/// The older kept form (`minecraft:biomes`) is read as the kept form, but written at
+/// `minecraft:features`: the status the official server continues from without running the
+/// terrain step again. Without a retrogen record `biomes` is never written.
+#[test]
+fn the_older_biomes_kept_form_writes_features() {
+    use plank_data::GameVersion;
+    use plank_data::game_data::with_version;
+
+    with_version(GameVersion::V26_4, || {
+        let record = || {
+            Compound::new()
+                .with("target_status", "minecraft:full")
+                .with(
+                    "statuses_to_rerun",
+                    Tag::List(vec![Tag::from("minecraft:biomes")]),
+                )
+        };
+        let mut root = flat_root_26_4();
+        root.insert("status", "minecraft:biomes");
+        root.insert("retrogen", record());
+        let chunk = loaded(decode_flat(root));
+        let encoded = encode(&chunk, 1, overworld());
+        assert_eq!(encoded.string("status"), Some("minecraft:features"));
+        assert!(encoded.compound("retrogen").is_some());
+
+        // A chunk carrying `biomes` without a retrogen record is written as a full chunk.
+        let mut chunk = loaded(decode_flat(flat_root_26_4()));
+        chunk
+            .carried_mut()
+            .insert_root("status", "minecraft:biomes");
+        let encoded = encode(&chunk, 1, overworld());
+        assert_eq!(encoded.string("status"), Some("minecraft:full"));
+    });
+}
+
 #[test]
 fn version_26_4_gate_and_status_key() {
     use plank_data::GameVersion;

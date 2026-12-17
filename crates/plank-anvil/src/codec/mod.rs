@@ -53,8 +53,8 @@ use crate::error::EncodeError;
 
 /// The `Status` of a FULL chunk (R25).
 const FULL_STATUS: &str = "minecraft:full";
-/// The `Status` of a chunk whose biomes step ran while its noise is still kept for its
-/// neighbours (the older 26.4 retrogen intermediate form): written back as it was read.
+/// The older `Status` of the kept form, read for compatibility and written at `features`:
+/// the official server never writes it (after the biomes step it jumps on from `biomes`).
 const BIOMES_STATUS: &str = "minecraft:biomes";
 /// The `Status` of the kept form Plank writes for that state: the official 26.4 loading
 /// pyramid continues at features without running the terrain step again.
