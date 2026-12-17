@@ -1201,6 +1201,7 @@ mod tests {
         position: Vec3,
         motion: Vec3,
         sources: Vec<(EntityRef, SourceEntity)>,
+        scoreboard_name: Option<&'static str>,
     }
 
     impl TestCtx {
@@ -1217,6 +1218,7 @@ mod tests {
                 invulnerable: false,
                 position: Vec3::new(0.5, 64.0, 0.5),
                 motion: Vec3::new(0.0, -0.0784, 0.0),
+                scoreboard_name: None,
                 sources: vec![
                     (
                         EntityRef::Player(ATTACKER),
@@ -1262,6 +1264,9 @@ mod tests {
     impl LivingCtx for TestCtx {
         fn entity_id(&self) -> i32 {
             VICTIM
+        }
+        fn scoreboard_name(&self) -> Option<&str> {
+            self.scoreboard_name
         }
         fn world(&mut self) -> &mut dyn BlockWorld {
             &mut self.world
@@ -1363,6 +1368,51 @@ mod tests {
             "a refusal leaves no trace"
         );
         nothing
+    }
+
+    /// A harming potion of another player is `indirect_magic` with that player as the cause:
+    /// pvp off refuses it, pvp on hurts and the source is the owner's.
+    #[test]
+    fn an_instant_harm_of_another_player_obeys_pvp() {
+        use crate::living::effects::behaviour::apply_instant_from;
+        let harm = effect_id("minecraft:instant_damage").unwrap();
+        let source = DamageSource {
+            kind: "minecraft:indirect_magic".to_owned(),
+            direct: Some(EntityRef::Stored(STAND)),
+            causing: Some(EntityRef::Player(ATTACKER)),
+            position: None,
+        };
+        let mut ctx = TestCtx::new();
+        let mut state = LivingState::new_player();
+        ctx.world.context().rules.pvp = false;
+        apply_instant_from(&mut state, &mut ctx, harm, 0, 1.0, Some(&source));
+        assert_eq!(state.health, 20.0);
+        ctx.world.context().rules.pvp = true;
+        apply_instant_from(&mut state, &mut ctx, harm, 0, 1.0, Some(&source));
+        assert_eq!(state.health, 14.0);
+        // The same team, pvp on, each case on a fresh victim (a second hit inside the damage
+        // cooldown is refused whatever the gates say): refused without friendly fire,
+        // allowed with it.
+        ctx.world.context().rules.pvp = true;
+        ctx.scoreboard_name = Some("Victim");
+        for (friendly_fire, health) in [(false, 20.0), (true, 14.0)] {
+            let mut board = crate::scoreboard::Scoreboard::new();
+            let mut team = crate::scoreboard::Team::new("red");
+            team.friendly_fire = friendly_fire;
+            board.add_team(team);
+            board.join_team("Bravo", "red");
+            board.join_team("Victim", "red");
+            ctx.world.context().teams = crate::scoreboard::TeamRules::from_scoreboard(&board);
+            let mut victim = LivingState::new_player();
+            apply_instant_from(&mut victim, &mut ctx, harm, 0, 1.0, Some(&source));
+            assert_eq!(victim.health, health, "friendly fire {friendly_fire}");
+        }
+        ctx.scoreboard_name = None;
+        // Without a source the harm stays plain `magic`, which no gate of the cause touches.
+        let mut other = LivingState::new_player();
+        ctx.world.context().rules.pvp = false;
+        apply_instant_from(&mut other, &mut ctx, harm, 0, 1.0, None);
+        assert_eq!(other.health, 14.0);
     }
 
     /// D23: every gate refuses with no event and no state change, in vanilla's stages: the
