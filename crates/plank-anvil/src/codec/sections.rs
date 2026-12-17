@@ -15,9 +15,6 @@ use super::light::{BLOCK_LIGHT, BLOCK_STATE, LightReader, SKY_LIGHT, SKY_STATE};
 use super::parse_identifier;
 use crate::error::EncodeError;
 
-/// The sentinel error of a biome container whose length Plank cannot read yet.
-pub(super) const PENDING_BIOMES: &str = "a 26.4 biome container (4096 entries) is not readable yet";
-
 /// An error reading a section.
 #[derive(Debug, PartialEq, Eq)]
 pub(super) enum SectionError {
@@ -239,27 +236,6 @@ fn read_container(
     let data: Option<Vec<u64>> = container
         .long_array(DATA)
         .map(|longs| longs.iter().map(|v| v.cast_unsigned()).collect());
-    // 26.4 stores 4096 biome entries per section (one per block); Plank's container has 64
-    // (4x4x4). A data array of another entry count is not read as 64: the chunk is corrupt
-    // and is never written over.
-    if kind == ContainerKind::Biomes
-        && let Some(longs) = &data
-    {
-        let bits = if palette.len() <= 1 {
-            1
-        } else {
-            usize::try_from((palette.len() - 1).ilog2() + 1)
-                .unwrap_or(1)
-                .max(1)
-        };
-        let per_long = 64 / bits;
-        let expected = 64usize.div_ceil(per_long);
-        if longs.len() != expected {
-            // Not corrupt: it is a 26.4 container (4096 entries) Plank cannot read yet. The
-            // caller turns this into `PendingUpgrade`, which is never written.
-            return Err(PENDING_BIOMES.to_owned());
-        }
-    }
     // 26.4 stores 4096 biome entries per section (one per block); Plank's container is 64
     // (4x4x4). Only a container with two or more palette entries and exactly the length 4096
     // entries need is the pending case; every other length is left to `from_disk` (26.3's
@@ -269,8 +245,10 @@ fn read_container(
         && plank_data::game_data::current() == plank_data::GameVersion::V26_4
         && let Some(longs) = &data
     {
-        let bits = usize::try_from((palette.len() - 1).ilog2() + 1).unwrap_or(1);
-        let expected_4096 = (4096 * bits).div_ceil(64);
+        // An entry never crosses two longs: 4096 entries need
+        // ceil(4096 / floor(64 / bits)) longs, the same count vanilla's storage uses.
+        let bits = kind.disk_bits(palette.len());
+        let expected_4096 = BitStorage::word_count(bits, 4096);
         if longs.len() == expected_4096 {
             return Err(SectionError::PendingBiomes);
         }

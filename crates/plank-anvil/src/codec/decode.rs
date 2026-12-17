@@ -106,7 +106,7 @@ pub(super) fn decode(
     // creature pass.
     let (full, creature_pass) = match parse_identifier(&status) {
         Some(id) if id == FULL_STATUS || id == SPAWN_STATUS => (true, false),
-        Some(id) if id == LIGHT_STATUS => (true, !still_upgrading(&root)),
+        Some(id) if id == LIGHT_STATUS => (true, !still_upgrading(&root, version)),
         Some(id) if proto_statuses(version).contains(&id.as_str()) => (false, false),
         _ => {
             return ChunkLoadResult::Corrupt {
@@ -117,12 +117,13 @@ pub(super) fn decode(
 
     // Vanilla goes on from the stored blocks of such a chunk (the fixer sets an upgraded 1.17
     // chunk back to `empty`); Plank cannot, and generating it anew would lose what was built.
-    if !full && root.contains_key(BELOW_ZERO_RETROGEN) {
-        return ChunkLoadResult::PendingUpgrade(PendingUpgrade::BelowZeroRetrogen);
-    }
-    // The 26.4 record `retrogen` is the same pending upgrade, readable or not.
-    if !full && root.contains_key("retrogen") {
-        return ChunkLoadResult::PendingUpgrade(PendingUpgrade::Retrogen);
+    // Each version knows only its own key: 26.3 `below_zero_retrogen`, 26.4 `retrogen`.
+    // Readable or not, a chunk that still has one is protected on purpose.
+    if !full && root.contains_key(retrogen_key(version)) {
+        return ChunkLoadResult::PendingUpgrade(match version {
+            GameVersion::V26_3 => PendingUpgrade::BelowZeroRetrogen,
+            GameVersion::V26_4 => PendingUpgrade::Retrogen,
+        });
     }
     // The same for a chunk from before 1.13 whose terrain was there but whose light was not
     // finished. New chunks have no `UpgradeData`, and before `terrain` there are no blocks.
@@ -178,9 +179,6 @@ pub(super) fn decode(
         }
         // A 26.4 biome container Plank cannot read yet is a pending upgrade, not damage:
         // the chunk is valid 26.4 data and must never be written over.
-        Err(reason) if reason == sections::PENDING_BIOMES => ChunkLoadResult::PendingUpgrade,
-        // A 26.4 biome container Plank cannot read yet is a pending upgrade, not damage:
-        // the chunk is valid 26.4 data and must never be written over.
         Err(sections::SectionError::PendingBiomes) => {
             ChunkLoadResult::PendingUpgrade(PendingUpgrade::BiomesByBlock)
         }
@@ -190,17 +188,66 @@ pub(super) fn decode(
 
 /// Whether vanilla takes a chunk at `light` as still upgrading from 1.17 (`isUpgrading`), and so
 /// skips its creature pass: the retrogen is readable and its target status comes after `light`.
-fn still_upgrading(root: &Compound) -> bool {
-    let target = |retrogen: &Compound| {
-        retrogen
-            .string("target_status")
-            .and_then(parse_identifier)
-            .is_some_and(|target| target == SPAWN_STATUS || target == FULL_STATUS)
+fn still_upgrading(root: &Compound, version: GameVersion) -> bool {
+    let Some(retrogen) = root.compound(retrogen_key(version)) else {
+        return false;
     };
-    root.compound(BELOW_ZERO_RETROGEN).is_some_and(target)
-        // The 26.4 record is the same pending upgrade; an unreadable one is not complete
-        // either.
-        || root.contains_key("retrogen")
+    // An unreadable record is no record at all to the official codec: the pass runs.
+    if !retrogen_is_readable(retrogen, version) {
+        return false;
+    }
+    // Called for a `light` chunk: only a target after light keeps the pass waiting.
+    retrogen
+        .string("target_status")
+        .and_then(parse_identifier)
+        .is_some_and(|target| target == SPAWN_STATUS || target == FULL_STATUS)
+}
+
+/// The retrogen key of `version`: 26.4 renamed it.
+fn retrogen_key(version: GameVersion) -> &'static str {
+    match version {
+        GameVersion::V26_3 => BELOW_ZERO_RETROGEN,
+        GameVersion::V26_4 => "retrogen",
+    }
+}
+
+/// Whether the official codec would read this retrogen record: a known, non-empty
+/// `target_status`; `statuses_to_rerun` a list of known, non-empty statuses; and
+/// `has_below_zero_retrogen`, when present, a boolean. `missing_bedrock` is read leniently by
+/// vanilla, so any value is readable.
+fn retrogen_is_readable(retrogen: &Compound, version: GameVersion) -> bool {
+    let known = |status: &str| {
+        proto_statuses(version).contains(&status) || status == SPAWN_STATUS || status == FULL_STATUS
+    };
+    let Some(target) = retrogen.string("target_status").and_then(parse_identifier) else {
+        return false;
+    };
+    if target == "minecraft:empty" || !known(&target) {
+        return false;
+    }
+    match version {
+        // BelowZeroRetrogen: target_status and, leniently, missing_bedrock.
+        GameVersion::V26_3 => true,
+        // RetroGen: also a list of known, non-empty statuses and an optional boolean.
+        GameVersion::V26_4 => {
+            let Some(Tag::List(rerun)) = retrogen.get("statuses_to_rerun") else {
+                return false;
+            };
+            for entry in rerun {
+                let Some(status) = entry.as_str().and_then(parse_identifier) else {
+                    return false;
+                };
+                if status == "minecraft:empty" || !known(&status) {
+                    return false;
+                }
+            }
+            match retrogen.get("has_below_zero_retrogen") {
+                None => true,
+                // NbtOps encodes a codec boolean as a byte 0 or 1.
+                Some(value) => matches!(value, Tag::Byte(0 | 1)),
+            }
+        }
+    }
 }
 
 /// The `PostProcessing` lists of a chunk root when they hold at least one position and have

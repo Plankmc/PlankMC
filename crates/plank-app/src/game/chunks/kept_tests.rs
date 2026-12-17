@@ -133,25 +133,31 @@ fn run_until(
 
 #[test]
 fn a_chunk_waiting_for_its_below_zero_retrogen_survives_autosave_and_stop() {
-    survives_autosave_and_stop(upgraded_chunk);
+    survives_autosave_and_stop(upgraded_chunk, upgraded_poi);
 }
 
 /// The POI record of a corrupt chunk is readable, so its points are in the index while the
 /// generated stand-in is shown; what happens to them there must not reach the disk.
 #[test]
 fn a_corrupt_chunk_and_its_poi_record_survive_autosave_and_stop() {
-    survives_autosave_and_stop(|pos| {
-        let mut root = upgraded_chunk(pos);
-        root.remove("below_zero_retrogen");
-        root.insert("Status", "minecraft:no_such_status");
-        root
-    });
+    survives_autosave_and_stop(
+        |pos| {
+            let mut root = upgraded_chunk(pos);
+            root.remove("below_zero_retrogen");
+            root.insert("Status", "minecraft:no_such_status");
+            root
+        },
+        upgraded_poi,
+    );
 }
 
 /// Stores the chunk `root` makes with the POI record of [`upgraded_poi`], shows it to a player
 /// who changes the terrain and its points of interest, autosaves, unloads, loads and stops,
 /// and checks that both records are unchanged.
-fn survives_autosave_and_stop(root: impl FnOnce(ChunkPos) -> Compound) {
+fn survives_autosave_and_stop(
+    root: impl FnOnce(ChunkPos) -> Compound,
+    poi_root: impl FnOnce(ChunkPos) -> Compound,
+) {
     let pos = ChunkPos::new(0, 0);
     let temp = tempfile::tempdir().unwrap();
     let dir = temp.path().join("world");
@@ -172,7 +178,7 @@ fn survives_autosave_and_stop(root: impl FnOnce(ChunkPos) -> Compound) {
     let opened = plank_anvil::open_world(options).unwrap();
     let region = WorldPaths::new(&dir).region_dir(LevelId::OVERWORLD);
     let poi = region.parent().unwrap().join("poi");
-    for (folder, root) in [(&region, root(pos)), (&poi, upgraded_poi(pos))] {
+    for (folder, root) in [(&region, root(pos)), (&poi, poi_root(pos))] {
         std::fs::create_dir_all(folder).unwrap();
         inspect::write_raw_chunk_nbt(folder, pos, RegionCompression::Zlib, &root).unwrap();
     }
@@ -259,7 +265,7 @@ fn survives_autosave_and_stop(root: impl FnOnce(ChunkPos) -> Compound) {
 #[test]
 fn a_chunk_waiting_for_its_26_4_upgrade_survives_autosave_and_stop() {
     plank_data::game_data::install(plank_data::GameVersion::V26_4);
-    survives_autosave_and_stop(upgraded_chunk);
+    survives_autosave_and_stop(upgraded_chunk_26_4, upgraded_poi_26_4);
 }
 
 /// The 26.4 form of the upgraded chunk: `retrogen` and a 4096-entry biome container.
@@ -290,6 +296,21 @@ fn upgraded_chunk_26_4(pos: ChunkPos) -> Compound {
         );
     }
     root
+}
+
+/// A FULL 26.4 chunk with a 4096-entry biome container and no retrogen record.
+fn full_chunk_4096_biomes(pos: ChunkPos) -> Compound {
+    let mut root = upgraded_chunk_26_4(pos);
+    root.remove("retrogen");
+    root.insert("status", "minecraft:full");
+    root
+}
+
+/// The 4096-entry biome container alone (a FULL chunk, no retrogen) is protected too.
+#[test]
+fn a_full_chunk_with_4096_biomes_survives_autosave_and_stop() {
+    plank_data::game_data::install(plank_data::GameVersion::V26_4);
+    survives_autosave_and_stop(full_chunk_4096_biomes, upgraded_poi_26_4);
 }
 
 /// The POI record of that chunk, at the 26.4 data version.
