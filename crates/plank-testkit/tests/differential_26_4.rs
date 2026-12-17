@@ -1900,7 +1900,7 @@ fn compare_sections(
     pos: ChunkPos,
     left: &Compound,
     right: &Compound,
-    _allowed: &AllowedDifferences,
+    allowed: &AllowedDifferences,
     source: &mut Counts,
     result: &mut Counts,
 ) {
@@ -1920,14 +1920,38 @@ fn compare_sections(
         let empty = Compound::new();
         let left_section = left_sections.get(&y).unwrap_or(&empty);
         let right_section = right_sections.get(&y).unwrap_or(&empty);
-        for (key, min_bits) in [("block_states", 4usize), ("biomes", 1), ("noise_biomes", 1)] {
-            let left = Container::read(left_section, key, min_bits);
-            let right = Container::read(right_section, key, min_bits);
-            compare_container(name, dimension, pos, y, key, &left, &right);
-            if key == "block_states" {
-                source.blocks += 4096;
-                result.blocks += 4096;
+        let blocks_left = Container::read(left_section, "block_states", 4);
+        let blocks_right = Container::read(right_section, "block_states", 4);
+        compare_container(
+            name,
+            dimension,
+            pos,
+            y,
+            "block_states",
+            &blocks_left,
+            &blocks_right,
+        );
+        source.blocks += 4096;
+        result.blocks += 4096;
+        if allowed.records {
+            for key in ["biomes", "noise_biomes"] {
+                let left = Container::read(left_section, key, 1);
+                let right = Container::read(right_section, key, 1);
+                compare_container(name, dimension, pos, y, key, &left, &right);
             }
+        } else {
+            // The 5116 fix moves the stored biome container to `noise_biomes`.
+            let left = Container::read(left_section, "biomes", 1);
+            let right = Container::read(right_section, "noise_biomes", 1);
+            compare_container(
+                name,
+                dimension,
+                pos,
+                y,
+                "biomes moved to noise_biomes",
+                &left,
+                &right,
+            );
         }
     }
 }
