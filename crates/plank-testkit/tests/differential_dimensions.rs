@@ -22,6 +22,8 @@
 //!   levels while the game runs, is frozen and sprints.
 //! * [`level_types_differential`]: the level types of `server.properties`: login flags, world
 //!   spawn and first position, and for the debug world every chunk in view, exactly.
+//! * [`flat_generator_settings_differential`]: a custom flat world from `generator-settings`:
+//!   the same spawn and spawn chunk (layers and biome included) on both servers.
 //!
 //! Differences this suite found in Plank when it was written, all fixed since: a cross-level
 //! `tp` and the portal arrivals sent their rotation flags as vanilla's, not Paper's; the border
@@ -184,6 +186,28 @@ impl Server {
                     copy_tree(world, temp.path()).unwrap();
                 }
                 let launch = plank_launch(&temp, level_type);
+                Self::Plank(start_plank_launch(temp, launch).unwrap())
+            }
+        }
+    }
+
+    /// A server on a new `flat` world whose settings come from `generator_settings` (Paper
+    /// through `server.properties`, Plank through its world configuration).
+    fn start_flat(kind: Kind, generator_settings: &str) -> Self {
+        match kind {
+            Kind::Paper => {
+                let scratch = tempfile::tempdir().unwrap();
+                let dir = scratch.path().join("new");
+                let props =
+                    paper_props("minecraft:flat").with("generator-settings", generator_settings);
+                let paper = ThrowawayPaper::start(&dir, &props).unwrap();
+                println!("Paper build: {}", paper.build());
+                Self::Paper(paper)
+            }
+            Kind::Plank => {
+                let temp = TempWorld::empty().unwrap();
+                let mut launch = plank_launch(&temp, "minecraft:flat");
+                launch.world.generator_settings = generator_settings.to_owned();
                 Self::Plank(start_plank_launch(temp, launch).unwrap())
             }
         }
@@ -1202,6 +1226,52 @@ fn level_types_differential() {
         failures.is_empty(),
         "level types differ:\n{}",
         failures.join("\n")
+    );
+}
+
+/// `generator-settings` in `server.properties`: a custom flat world (bedrock under ten
+/// stone under grass, one desert biome, no features, lakes or structures) shows the same
+/// spawn and the same spawn chunk on both servers.
+#[test]
+fn flat_generator_settings_differential() {
+    const SETTINGS: &str = r#"{"layers":[{"block":"minecraft:bedrock","height":1},{"block":"minecraft:stone","height":10},{"block":"minecraft:grass_block","height":1}],"biome":"minecraft:desert","features":false,"lakes":false,"structure_overrides":[]}"#;
+    let (paper, plank) = on_both(|kind| {
+        let server = Server::start_flat(kind, SETTINGS);
+        server.quiet_rules();
+        runtime().block_on(async {
+            let mut session = Session::join(server.addr(), "DimLevel").await.unwrap();
+            session.wait_ready().await.unwrap();
+            settle(&mut session).await;
+            session.disconnect().await.unwrap()
+        })
+    });
+    let mut problems = compare::login_diff(
+        &compare::first_login(&paper).unwrap(),
+        &compare::first_login(&plank).unwrap(),
+    );
+    let (paper_rows, plank_rows) = (first_rows(&paper), first_rows(&plank));
+    if paper_rows != plank_rows {
+        problems.push(format!(
+            "world spawn and position: paper {paper_rows:?}, plank {plank_rows:?}"
+        ));
+    }
+    let paper_views = compare::chunk_views(&paper, OVERWORLD_SECTIONS).unwrap();
+    let plank_views = compare::chunk_views(&plank, OVERWORLD_SECTIONS).unwrap();
+    match (paper_views.get(&(0, 0)), plank_views.get(&(0, 0))) {
+        (Some(paper_chunk), Some(plank_chunk)) => {
+            problems.extend(
+                compare::diff_chunk(paper_chunk, plank_chunk)
+                    .into_iter()
+                    .filter(|line| !line.contains("light"))
+                    .take(5),
+            );
+        }
+        _ => problems.push("the spawn chunk [0, 0] was not sent on both servers".to_owned()),
+    }
+    assert!(
+        problems.is_empty(),
+        "custom flat worlds differ:\n{}",
+        problems.join("\n")
     );
 }
 
