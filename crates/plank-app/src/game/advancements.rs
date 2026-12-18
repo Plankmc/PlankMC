@@ -883,6 +883,45 @@ impl ServerState {
             if location {
                 self.trigger(connection, TriggerEvent::Location);
             }
+            // `trackEnteredOrExitedLavaOnVehicle` reads the vehicle first: whether it
+            // is in lava (the block at its position) this tick.
+            let vehicle_in_lava = self
+                .players
+                .get(&connection)
+                .and_then(Player::vehicle)
+                .and_then(|vehicle| {
+                    self.block_changes
+                        .context
+                        .entities
+                        .get(vehicle)
+                        .map(|entity| entity.base.pos)
+                })
+                .is_some_and(|vehicle_pos| {
+                    let vehicle_block = BlockPos::new(
+                        #[allow(clippy::cast_possible_truncation)]
+                        {
+                            vehicle_pos.x.floor() as i32
+                        },
+                        #[allow(clippy::cast_possible_truncation)]
+                        {
+                            vehicle_pos.y.floor() as i32
+                        },
+                        #[allow(clippy::cast_possible_truncation)]
+                        {
+                            vehicle_pos.z.floor() as i32
+                        },
+                    );
+                    let state = self
+                        .world
+                        .chunks
+                        .get(vehicle_block.chunk())
+                        .map_or(0, |chunk| {
+                            let x = usize::try_from(vehicle_block.x.rem_euclid(16)).unwrap_or(0);
+                            let z = usize::try_from(vehicle_block.z.rem_euclid(16)).unwrap_or(0);
+                            chunk.block(x, vehicle_block.y, z)
+                        });
+                    plank_game::fluids::state::fluid_state(state).is_lava()
+                });
             // `trackStartFallingPosition` and the levitation trigger of `doTick`.
             let mut fires: Vec<TriggerEvent> = Vec::new();
             {
@@ -920,6 +959,25 @@ impl ServerState {
                                 ..plank_game::award::TriggerFacts::default()
                             }),
                         });
+                    }
+                    // `trackEnteredOrExitedLavaOnVehicle`: entering lava on the vehicle
+                    // only records the position; every later tick in it fires.
+                    if vehicle_in_lava {
+                        match living.entered_lava_on_vehicle_position {
+                            None => living.entered_lava_on_vehicle_position = Some(pos),
+                            Some(start) => {
+                                fires.push(TriggerEvent::Facts {
+                                    trigger: plank_game::award::trigger::RIDE_ENTITY_IN_LAVA,
+                                    facts: Box::new(plank_game::award::TriggerFacts {
+                                        start_position: Some(start),
+                                        position: Some(pos),
+                                        ..plank_game::award::TriggerFacts::default()
+                                    }),
+                                });
+                            }
+                        }
+                    } else {
+                        living.entered_lava_on_vehicle_position = None;
                     }
                     if let Some((start_pos, start_time)) = living.levitation_start
                         && plank_items::registry::id_of(
@@ -3519,6 +3577,150 @@ mod tests {
         ));
     }
 
+    #[test]
+    fn fires_summoned_entity() {
+        let (mut fx, conn) = adv_fixture();
+        for (entity_type, advancement) in [
+            (
+                "minecraft:iron_golem",
+                "minecraft:adventure/summon_iron_golem",
+            ),
+            ("minecraft:wither", "minecraft:nether/summon_wither"),
+            ("minecraft:ender_dragon", "minecraft:end/respawn_dragon"),
+        ] {
+            fire_sink_facts(
+                &mut fx,
+                conn,
+                plank_game::award::trigger::SUMMONED_ENTITY,
+                plank_game::award::TriggerFacts {
+                    entity: Some(fact_of_type(entity_type)),
+                    ..plank_game::award::TriggerFacts::default()
+                },
+            );
+            assert!(
+                adv_done(&fx.state, conn, advancement),
+                "{advancement} completed by summoning {entity_type}"
+            );
+        }
+    }
+
+    #[test]
+    fn fires_cured_zombie_villager() {
+        let (mut fx, conn) = adv_fixture();
+        fire_sink_facts(
+            &mut fx,
+            conn,
+            plank_game::award::trigger::CURED_ZOMBIE_VILLAGER,
+            plank_game::award::TriggerFacts {
+                zombie: Some(fact_of_type("minecraft:zombie_villager")),
+                villager: Some(fact_of_type("minecraft:villager")),
+                ..plank_game::award::TriggerFacts::default()
+            },
+        );
+        assert!(adv_done(
+            &fx.state,
+            conn,
+            "minecraft:story/cure_zombie_villager"
+        ));
+    }
+
+    #[test]
+    fn fires_hero_of_the_village() {
+        let (mut fx, conn) = adv_fixture();
+        let player = plank_game::hooks::PlayerRef {
+            entity_id: fx.state.players[&conn].entity_id(),
+            uuid: fx.state.players[&conn].uuid().as_u128(),
+        };
+        fx.state
+            .apply_raid_output(plank_game::village::raid_live::RaidOutput::Hero {
+                player,
+                omen_level: 2,
+            });
+        assert!(adv_done(
+            &fx.state,
+            conn,
+            "minecraft:adventure/hero_of_the_village"
+        ));
+        let key = plank_game::stat::StatKey::custom(plank_game::stat::custom::RAID_WIN);
+        assert_eq!(
+            fx.state.players[&conn].stats().get(&key),
+            1,
+            "the raid win stat"
+        );
+    }
+
+    #[test]
+    fn fires_ride_entity_in_lava() {
+        let (mut fx, conn) = adv_fixture();
+        let start = fx.state.players[&conn].pos();
+        let strider = summon_near(&mut fx.state, conn, "minecraft:strider");
+        let strider_pos = fx
+            .state
+            .block_changes
+            .context
+            .entities
+            .get(strider)
+            .map(|entity| entity.base.pos)
+            .unwrap();
+        let block = BlockPos::new(
+            #[allow(clippy::cast_possible_truncation)]
+            {
+                strider_pos.x.floor() as i32
+            },
+            #[allow(clippy::cast_possible_truncation)]
+            {
+                strider_pos.y.floor() as i32
+            },
+            #[allow(clippy::cast_possible_truncation)]
+            {
+                strider_pos.z.floor() as i32
+            },
+        );
+        fx.state
+            .world
+            .chunks
+            .get_mut(block.chunk())
+            .unwrap()
+            .set_block(
+                usize::try_from(block.x.rem_euclid(16)).unwrap(),
+                block.y,
+                usize::try_from(block.z.rem_euclid(16)).unwrap(),
+                block_state("minecraft:lava"),
+            );
+        fx.state
+            .players
+            .get_mut(&conn)
+            .unwrap()
+            .set_vehicle(Some(strider));
+        // The first tick in lava only records the entry position.
+        fx.state.tick_advancements();
+        assert!(
+            !adv_done(
+                &fx.state,
+                conn,
+                "minecraft:nether/ride_strider_in_overworld_lava"
+            ),
+            "entering the lava does not complete it yet"
+        );
+        fx.state
+            .players
+            .get_mut(&conn)
+            .unwrap()
+            .teleport_to_destination(
+                Vec3::new(start.x + 60.0, start.y, start.z),
+                Vec3::ZERO,
+                0.0,
+                0.0,
+                0,
+            );
+        fx.state.tick_advancements();
+        assert!(adv_done(
+            &fx.state,
+            conn,
+            "minecraft:nether/ride_strider_in_overworld_lava"
+        ));
+    }
+
     /// The triggers fired by the tests above, with the test that really fires each.
     const TRIGGER_FIRED: &[(&str, &str, fn())] = &[
         (
@@ -3728,6 +3930,26 @@ mod tests {
             "fires_effects_changed",
             fires_effects_changed,
         ),
+        (
+            "minecraft:summoned_entity",
+            "fires_summoned_entity",
+            fires_summoned_entity,
+        ),
+        (
+            "minecraft:cured_zombie_villager",
+            "fires_cured_zombie_villager",
+            fires_cured_zombie_villager,
+        ),
+        (
+            "minecraft:hero_of_the_village",
+            "fires_hero_of_the_village",
+            fires_hero_of_the_village,
+        ),
+        (
+            "minecraft:ride_entity_in_lava",
+            "fires_ride_entity_in_lava",
+            fires_ride_entity_in_lava,
+        ),
     ];
 
     /// Triggers not fired yet, with the reason. This list may only shrink (see
@@ -3738,11 +3960,6 @@ mod tests {
             "no allay drop call site",
         ),
         (
-            "minecraft:cured_zombie_villager",
-            "no cure completion call site",
-        ),
-        ("minecraft:hero_of_the_village", "no raid win call site"),
-        (
             "minecraft:impossible",
             "vanilla never fires the impossible trigger",
         ),
@@ -3750,11 +3967,6 @@ mod tests {
             "minecraft:player_generates_container_loot",
             "the loot_tables predicate field is not read",
         ),
-        (
-            "minecraft:ride_entity_in_lava",
-            "no lava ride tracking call site",
-        ),
-        ("minecraft:summoned_entity", "no summon call site"),
     ];
 
     /// The open trigger list when the package started: the current open list must stay a
@@ -3844,10 +4056,6 @@ mod tests {
             "a crafted recipe's ingredients are not passed to recipe_crafted",
         ),
         (
-            "minecraft:adventure/hero_of_the_village",
-            "hero_of_the_village is not fired",
-        ),
-        (
             "minecraft:adventure/minecraft_trials_edition",
             "the structures location predicate is not evaluated",
         ),
@@ -3858,10 +4066,6 @@ mod tests {
         (
             "minecraft:adventure/salvage_sherd",
             "the loot_tables predicate field is not read",
-        ),
-        (
-            "minecraft:adventure/summon_iron_golem",
-            "summoned_entity is not fired",
         ),
         (
             "minecraft:adventure/voluntary_exile",
@@ -3876,10 +4080,6 @@ mod tests {
             "the structures location predicate is not evaluated",
         ),
         (
-            "minecraft:end/respawn_dragon",
-            "summoned_entity is not fired",
-        ),
-        (
             "minecraft:husbandry/allay_deliver_cake_to_note_block",
             "allay_drop_item_on_block is not fired",
         ),
@@ -3889,7 +4089,7 @@ mod tests {
         ),
         (
             "minecraft:husbandry/kill_axolotl_target",
-            "effects_changed is not fired",
+            "the effect source entity is not tracked",
         ),
         (
             "minecraft:husbandry/safely_harvest_honey",
@@ -3906,22 +4106,6 @@ mod tests {
         (
             "minecraft:nether/loot_bastion",
             "the loot_tables predicate field is not read",
-        ),
-        (
-            "minecraft:nether/ride_strider",
-            "the player vehicle predicate is not evaluated",
-        ),
-        (
-            "minecraft:nether/ride_strider_in_overworld_lava",
-            "ride_entity_in_lava is not fired",
-        ),
-        (
-            "minecraft:nether/summon_wither",
-            "summoned_entity is not fired",
-        ),
-        (
-            "minecraft:story/cure_zombie_villager",
-            "cured_zombie_villager is not fired",
         ),
         (
             "minecraft:story/follow_ender_eye",

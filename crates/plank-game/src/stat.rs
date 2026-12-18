@@ -156,6 +156,8 @@ pub mod custom {
     pub const JUMP: &str = "minecraft:jump";
     /// `Stats.DROP`.
     pub const DROP: &str = "minecraft:drop";
+    /// `Stats.RAID_WIN`.
+    pub const RAID_WIN: &str = "minecraft:raid_win";
 }
 
 #[cfg(test)]

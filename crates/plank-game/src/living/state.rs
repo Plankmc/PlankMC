@@ -67,6 +67,9 @@ pub struct LivingState {
     pub current_explosion_cause: Option<crate::award::EntityFact>,
     /// `levitationStartPos` with its start time (players): where levitation began.
     pub levitation_start: Option<(Vec3, i64)>,
+    /// `enteredLavaOnVehiclePosition` (players, not saved): where the player entered
+    /// lava on its vehicle, for the ride-in-lava trigger.
+    pub entered_lava_on_vehicle_position: Option<Vec3>,
     /// 26.4 `EntityFluidInteraction`: a water fluid was touched while moving since the last
     /// fluid update, so the fall distance is zeroed. Transient.
     pub touched_water: bool,
@@ -154,6 +157,7 @@ impl LivingState {
             current_explosion_impact_pos: None,
             current_explosion_cause: None,
             levitation_start: None,
+            entered_lava_on_vehicle_position: None,
             touched_water: false,
             last_climbable_pos: None,
             last_hurt: 0.0,

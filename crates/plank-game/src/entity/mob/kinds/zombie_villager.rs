@@ -17,7 +17,7 @@
 //! Known differences (L12): a villager killed by a zombie is not infected yet in this base
 //! (M11e VC has it); the baby's voice pitch is a zombie's; a loaded conversion keeps its
 //! time but does not re-apply the strength effect or broadcast the cure event on load (the
-//! load has no level); the cure's advancement trigger is not modelled.
+//! load has no level).
 pub mod cure;
 
 #[cfg(test)]

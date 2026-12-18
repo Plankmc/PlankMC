@@ -764,6 +764,40 @@ fn m11d_ig_iron_pattern_builds_a_player_created_golem() {
     assert_eq!(level_events(&world), 9);
 }
 
+/// `CarvedPumpkinBlock.spawnGolemInWorld`: building the iron golem fires the summoned
+/// trigger (with the golem) for the player standing within the inflated box.
+#[test]
+fn building_an_iron_golem_awards_the_summoned_trigger() {
+    let mut world = MemoryWorld::new();
+    let awards = crate::award::RecordingAwards::default();
+    world.context().award = Box::new(awards.clone());
+    world.add_player(PlayerFacts::standing(PLAYER, Vec3::new(10.5, 64.0, 8.5)));
+    let head = BlockPos::new(8, 66, 8);
+    let pumpkin = block("minecraft:jack_o_lantern");
+    world.put(head, pumpkin);
+    for (x, y) in [(7, 65), (8, 65), (9, 65), (8, 64)] {
+        world.put(BlockPos::new(x, y, 8), block("minecraft:iron_block"));
+    }
+    assert!(crate::blocks::golem_pattern::on_placed(
+        &mut world,
+        pumpkin,
+        head,
+        block("minecraft:air")
+    ));
+    let recorded = awards.facts.lock().unwrap().clone();
+    assert!(
+        recorded.iter().any(|(player, trigger, facts)| {
+            *player == PLAYER
+                && *trigger == crate::award::trigger::SUMMONED_ENTITY
+                && facts
+                    .entity
+                    .as_ref()
+                    .is_some_and(|entity| entity.entity_type == "minecraft:iron_golem")
+        }),
+        "the nearby player got the summoned trigger with the golem: {recorded:?}"
+    );
+}
+
 #[test]
 fn m11d_ig_no_pattern_builds_nothing() {
     let mut world = MemoryWorld::new();
