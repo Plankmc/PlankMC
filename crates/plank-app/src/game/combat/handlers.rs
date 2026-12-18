@@ -982,8 +982,10 @@ impl ServerState {
                 };
                 kinds::interact(&mut cx, player_id, place_hand)
             };
-            // `NameTagItem.interactLivingEntity` after the mob's own interaction passes.
-            let result = if result == InteractionResult::Pass
+            // `NameTagItem.interactLivingEntity` after the mob's own interaction did
+            // not consume the action (`interactOn` tries the item on the entity after
+            // a `Pass` or a `Fail` alike).
+            let result = if matches!(result, InteractionResult::Pass | InteractionResult::Fail)
                 && self.name_tag_on(connection, id, place_hand, stack)
             {
                 // `sidedSuccess`: the client already swung, nothing is sent to it.
