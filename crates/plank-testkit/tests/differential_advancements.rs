@@ -490,6 +490,7 @@ async fn triggers(s: &mut Script<'_>) -> Result<()> {
     let from = s.session("Alpha")?.mark();
     s.session("Alpha")?.set_carried_item(0).await?;
     s.session("Alpha")?.swap_hands().await?;
+    s.wait(Duration::from_millis(600)).await?;
     let damage_answer = s.rcon("damage Alpha 9999").await?;
     s.wait(Duration::from_millis(800)).await?;
     anyhow::ensure!(
