@@ -212,7 +212,8 @@ async fn triggers(s: &mut Script<'_>) -> Result<()> {
     s.quietly("clear Alpha").await?;
     s.quietly("give Alpha minecraft:bone 32").await?;
     let from = s.session("Alpha")?.mark();
-    s.quietly("summon minecraft:wolf 1.5 -60 0.5").await?;
+    s.quietly("summon minecraft:wolf 1.5 -60 0.5 {NoAI:1b}")
+        .await?;
     s.session("Alpha")?.set_carried_item(0).await?;
     let wolves = spawned_ids(s.session("Alpha")?.trace(), from, "minecraft:wolf");
     anyhow::ensure!(!wolves.is_empty(), "tame: wolf spawned");
@@ -233,12 +234,16 @@ async fn triggers(s: &mut Script<'_>) -> Result<()> {
     s.quietly("kill @e[type=minecraft:wolf]").await?;
 
     // ---- cure -----------------------------------------------------------------------------
+    // Night, so the patient does not burn while the script settles; NoAI, so it stays put.
+    s.quietly("gamerule advance_time false").await?;
+    s.quietly("time set night").await?;
     s.quietly("clear Alpha").await?;
     s.quietly("give Alpha minecraft:golden_apple 1").await?;
     let from = s.session("Alpha")?.mark();
-    s.quietly("summon minecraft:zombie_villager 1.5 -60 0.5")
+    s.quietly("summon minecraft:zombie_villager 1.5 -60 0.5 {NoAI:1b}")
         .await?;
-    s.quietly("execute at Alpha run effect give @e[type=minecraft:zombie_villager,distance=..6,limit=1] minecraft:weakness 60 0")
+    let effect_answer = s
+        .rcon("execute at Alpha run effect give @e[type=minecraft:zombie_villager,distance=..6,limit=1] minecraft:weakness 60 0")
         .await?;
     s.session("Alpha")?.set_carried_item(0).await?;
     let patient = spawned_ids(
@@ -248,11 +253,13 @@ async fn triggers(s: &mut Script<'_>) -> Result<()> {
     );
     anyhow::ensure!(!patient.is_empty(), "cure: zombie villager spawned");
     interact(s, patient[0]).await?;
+    let mut modify_answer = String::new();
     for _ in 0..8 {
-        s.quietly(
-            "execute at Alpha run data modify entity @e[type=minecraft:zombie_villager,distance=..6,limit=1] ConversionTime set value 10",
-        )
-        .await?;
+        modify_answer = s
+            .rcon(
+                "execute at Alpha run data modify entity @e[type=minecraft:zombie_villager,distance=..6,limit=1] ConversionTime set value 10",
+            )
+            .await?;
         s.wait(Duration::from_millis(700)).await?;
         if !scenario_rows(
             s.session("Alpha")?.trace(),
@@ -264,7 +271,17 @@ async fn triggers(s: &mut Script<'_>) -> Result<()> {
             break;
         }
     }
+    anyhow::ensure!(
+        !scenario_rows(
+            s.session("Alpha")?.trace(),
+            from,
+            "minecraft:story/cure_zombie_villager",
+        )
+        .is_empty(),
+        "cure: never completed (effect: {effect_answer}; modify: {modify_answer})"
+    );
     put_scenario(s, "cure", from, "minecraft:story/cure_zombie_villager")?;
+    s.quietly("time set day").await?;
     s.quietly("kill @e[type=minecraft:zombie_villager]").await?;
     s.quietly("kill @e[type=minecraft:villager]").await?;
 
