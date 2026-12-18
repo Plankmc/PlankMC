@@ -930,6 +930,49 @@ pub struct TriggerContext<'a> {
     pub num_bees: Option<i32>,
     /// The player's game mode.
     pub game_mode: Option<GameMode>,
+    /// The full fact of the entity involved (type, baby flag, components, equipment),
+    /// beside the plain `entity_type` of the older events.
+    pub entity_fact: Option<&'a crate::award::EntityFact>,
+    /// The victims of an arrow volley or a channelled strike.
+    pub victims: &'a [crate::award::EntityFact],
+    /// The number of distinct victim entity types of a volley.
+    pub unique_entity_types: Option<i32>,
+    /// The bystander of a lightning strike.
+    pub bystander: Option<&'a crate::award::EntityFact>,
+    /// The lightning bolt of a lightning strike.
+    pub lightning: Option<&'a crate::award::EntityFact>,
+    /// The projectile of a target hit.
+    pub projectile: Option<&'a crate::award::EntityFact>,
+    /// The source entity of an effects change.
+    pub source_fact: Option<&'a crate::award::EntityFact>,
+    /// The cause of a fall after an explosion.
+    pub cause_fact: Option<&'a crate::award::EntityFact>,
+    /// The zombie of a cured zombie villager.
+    pub zombie_fact: Option<&'a crate::award::EntityFact>,
+    /// The villager a cure produced.
+    pub villager_fact: Option<&'a crate::award::EntityFact>,
+    /// The full fact of the damage's direct entity.
+    pub direct_fact: Option<&'a crate::award::EntityFact>,
+    /// The full fact of the damage's causing entity.
+    pub damage_source_fact: Option<&'a crate::award::EntityFact>,
+    /// The full fact of the player the trigger fired for (equipment, vehicle, looking at).
+    pub player_fact: Option<&'a crate::award::EntityFact>,
+    /// The player's active effects at an effects change.
+    pub effects: &'a [crate::award::EffectFact],
+    /// The position a measured distance starts at.
+    pub start_position: Option<Vec3>,
+    /// The damage before the shield blocking (`dealt`).
+    pub damage_dealt: Option<f64>,
+    /// The damage after every reduction (`taken`).
+    pub damage_taken: Option<f64>,
+    /// Whether a shield blocked the hit.
+    pub damage_blocked: Option<bool>,
+    /// The brewed potion's effect id.
+    pub potion: Option<&'a str>,
+    /// The levels paid for an enchantment.
+    pub enchant_levels: Option<i32>,
+    /// The duration in ticks of a levitation.
+    pub duration: Option<i32>,
 }
 
 impl<'a> TriggerContext<'a> {
@@ -967,6 +1010,27 @@ impl<'a> TriggerContext<'a> {
             level: None,
             num_bees: None,
             game_mode: None,
+            entity_fact: None,
+            victims: &[],
+            unique_entity_types: None,
+            bystander: None,
+            lightning: None,
+            projectile: None,
+            source_fact: None,
+            cause_fact: None,
+            zombie_fact: None,
+            villager_fact: None,
+            direct_fact: None,
+            damage_source_fact: None,
+            player_fact: None,
+            effects: &[],
+            start_position: None,
+            damage_dealt: None,
+            damage_taken: None,
+            damage_blocked: None,
+            potion: None,
+            enchant_levels: None,
+            duration: None,
         }
     }
 }

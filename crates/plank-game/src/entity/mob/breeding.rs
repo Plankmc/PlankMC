@@ -571,7 +571,7 @@ pub fn spawn_child_with(
         world
             .context()
             .award
-            .bred_animals(breeder, &child_type, &parent_type, &partner_type);
+            .bred_animals(breeder, Some(&child_type), &parent_type, &partner_type);
     }
     super::kinds::on_bred(cx, partner, Some(id));
     Some(id)

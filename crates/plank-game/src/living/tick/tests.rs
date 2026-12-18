@@ -580,20 +580,55 @@ fn mv_b2_frozen_speed_penalty_needs_no_support_in_26_4() {
     });
 }
 
-/// The stats `FallAwards` records: `(player, stat, amount)` rows behind a lock.
+/// The stats `RecordingFallStatsIgnoringOtherAwards` records: `(player, stat, amount)` rows
+/// behind a lock.
 type FallStats = std::sync::Arc<std::sync::Mutex<Vec<(i32, &'static str, i32)>>>;
 
-/// An award sink recording the stats the fall rule awards.
+/// An award sink recording the stats the fall rule awards and ignoring every other award
+/// method on purpose, written out one by one.
 #[derive(Debug, Default)]
-struct FallAwards {
+struct RecordingFallStatsIgnoringOtherAwards {
     stats: FallStats,
 }
 
-impl crate::award::AwardSink for FallAwards {
+impl crate::award::AwardSink for RecordingFallStatsIgnoringOtherAwards {
     fn award_stat(&mut self, player: i32, stat: &'static str, amount: i32) {
         if let Ok(mut stats) = self.stats.lock() {
             stats.push((player, stat, amount));
         }
+    }
+
+    fn award(&mut self, _player: i32, _kind: crate::stat::StatKind, _value: &str, _amount: i32) {}
+
+    fn trigger(&mut self, _player: i32, _trigger: &'static str) {}
+
+    fn placed_block(&mut self, _player: i32, _pos: BlockPos, _state: u16) {}
+
+    fn item_used_on_block(&mut self, _player: i32, _pos: BlockPos, _state: u16, _item: &ItemStack) {
+    }
+
+    fn consume_item(&mut self, _player: i32, _item: &ItemStack) {}
+
+    fn trigger_item(&mut self, _player: i32, _trigger: &'static str, _item: &ItemStack) {}
+
+    fn trigger_entity(&mut self, _player: i32, _trigger: &'static str, _entity_type: &str) {}
+
+    fn trigger_loot(&mut self, _player: i32, _loot_table: &str) {}
+
+    fn trigger_beacon(&mut self, _player: i32, _level: i32) {}
+
+    fn bred_animals(&mut self, _player: i32, _child: Option<&str>, _parent: &str, _partner: &str) {}
+
+    fn tamed_animal(&mut self, _player: i32, _entity_type: &str) {}
+
+    fn villager_trade(&mut self, _player: i32) {}
+
+    fn trigger_facts(
+        &mut self,
+        _player: i32,
+        _trigger: &'static str,
+        _facts: crate::award::TriggerFacts,
+    ) {
     }
 }
 
@@ -604,7 +639,7 @@ fn mv_b2_a_player_fall_with_may_fly_does_nothing() {
     let mut world = MemoryWorld::new();
     world.put(BlockPos::new(0, -1, 0), state_of("minecraft:stone"));
     let awards = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
-    world.context().award = Box::new(FallAwards {
+    world.context().award = Box::new(RecordingFallStatsIgnoringOtherAwards {
         stats: awards.clone(),
     });
     let mut state = LivingState::new_player();
@@ -633,7 +668,7 @@ fn mv_b2_a_player_fall_awards_the_fall_statistic() {
     let mut world = MemoryWorld::new();
     world.put(BlockPos::new(0, -1, 0), state_of("minecraft:stone"));
     let awards = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
-    world.context().award = Box::new(FallAwards {
+    world.context().award = Box::new(RecordingFallStatsIgnoringOtherAwards {
         stats: awards.clone(),
     });
     let mut state = LivingState::new_player();
