@@ -334,7 +334,7 @@ fn locate(generator: &NoiseChunkGenerator, arg: &str) -> Option<String> {
     let (path, y) = arg.strip_prefix("biome:")?.split_once(':')?;
     let biome = Identifier::parse(&format!("minecraft:{path}")).ok()?;
     let origin = BlockPos::new(0, y.parse().ok()?, 0);
-    let at = generator.locate_biome(&[biome], origin, 6400, 32, 64)?;
+    let (at, _) = generator.locate_biome(&[biome], origin, 6400, 32, 64)?;
     let chunk = format!("{},{}", at.x >> 4, at.z >> 4);
     println!("XL {path} {} {} {} {chunk}", at.x, at.y, at.z);
     Some(chunk)

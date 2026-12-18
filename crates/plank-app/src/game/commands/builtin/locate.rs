@@ -167,30 +167,60 @@ fn unknown_structure(
 }
 
 fn locate_biome(context: &Context, exec: &mut Exec<'_>) -> CommandOutcome {
-    let id = context.argument::<ResourceOrTagRef>("biome")?.id.clone();
-    let printable = id.to_string();
+    let reference = context.argument::<ResourceOrTagRef>("biome")?.clone();
+    let printable = reference.printable();
+    let targets = biome_targets(&reference);
     let origin = source_pos(exec);
     let found = exec.state().world.generator().locate_biome(
-        std::slice::from_ref(&id),
+        &targets,
         origin,
         MAX_BIOME_SEARCH_RADIUS,
         BIOME_SAMPLE_RESOLUTION_HORIZONTAL,
         BIOME_SAMPLE_RESOLUTION_VERTICAL,
     );
-    let Some(pos) = found else {
+    let Some((pos, found_id)) = found else {
         return Err(not_found("biome", &printable));
+    };
+    // Vanilla names the element itself, or the tag with the found member in parentheses.
+    let found_name = if reference.tag {
+        format!("{printable} ({found_id})")
+    } else {
+        printable
     };
     let distance = distance(origin, pos);
     let message = TextComponent::translatable_with(
         "commands.locate.biome.success",
         vec![
-            TranslationArg::Component(TextComponent::text(printable)),
+            TranslationArg::Component(TextComponent::text(found_name)),
             TranslationArg::Component(coordinates(pos, true)),
             TranslationArg::Int(distance),
         ],
     );
     exec.success(message, false);
     Ok(distance.into())
+}
+
+/// The biomes a known element or tag names: the element alone, or the tag's members in tag
+/// order.
+fn biome_targets(reference: &ResourceOrTagRef) -> Vec<Identifier> {
+    if !reference.tag {
+        return vec![reference.id.clone()];
+    }
+    let Some(tag) =
+        plank_data::tags::registry_tag(reference.registry.as_str(), reference.id.as_str())
+    else {
+        return Vec::new();
+    };
+    let Some(registry) = plank_data::registry::synced_registry(reference.registry.as_str()) else {
+        return Vec::new();
+    };
+    tag.ids
+        .iter()
+        .filter_map(|&id| {
+            let name = registry.entry(id)?;
+            Identifier::parse(name).ok()
+        })
+        .collect()
 }
 
 fn locate_poi(context: &Context, exec: &mut Exec<'_>) -> CommandOutcome {
@@ -348,6 +378,54 @@ mod tests {
         server.run("locate biome minecraft:plains");
         let chats = server.chats();
         assert_eq!(key(&chats[0]), "commands.locate.biome.not_found");
+    }
+
+    /// A `#tag` of the biome registry is a checked argument in both versions (26.3 and 26.4
+    /// both declare `resource_or_tag` here): an unknown tag fails while parsing, and a known
+    /// one is searched and named with its `#`.
+    #[test]
+    fn biome_ids_and_tags_follow_the_version() {
+        for version in [
+            plank_data::GameVersion::V26_3,
+            plank_data::GameVersion::V26_4,
+        ] {
+            plank_data::game_data::with_version(version, || {
+                let mut server = server();
+                server.run("locate biome minecraft:plains");
+                let chats = server.chats();
+                assert_eq!(key(&chats[0]), "commands.locate.biome.not_found");
+                assert_eq!(args(&chats[0]), ["minecraft:plains"]);
+                server.run("locate biome #minecraft:is_forest");
+                let chats = server.chats();
+                assert_eq!(key(&chats[0]), "commands.locate.biome.not_found");
+                assert_eq!(args(&chats[0]), ["#minecraft:is_forest"]);
+                server.run("locate biome #minecraft:nope");
+                let chats = server.chats();
+                assert_eq!(key(&chats[0]), "argument.resource_tag.not_found");
+                assert_eq!(
+                    args(&chats[0]),
+                    ["minecraft:nope", "minecraft:worldgen/biome"]
+                );
+            });
+        }
+    }
+
+    /// The biome tag expands to every member of the registry tag, in tag order.
+    #[test]
+    fn a_biome_tag_expands_to_its_members() {
+        use plank_types::Identifier;
+
+        let reference = super::ResourceOrTagRef {
+            registry: Identifier::minecraft("worldgen/biome").unwrap(),
+            id: Identifier::minecraft("is_forest").unwrap(),
+            tag: true,
+        };
+        let targets = super::biome_targets(&reference);
+        let tag = plank_data::tags::registry_tag("minecraft:worldgen/biome", "minecraft:is_forest")
+            .expect("the forest tag");
+        assert_eq!(targets.len(), tag.ids.len());
+        assert!(targets.contains(&Identifier::minecraft("forest").unwrap()));
+        assert!(!targets.contains(&Identifier::minecraft("plains").unwrap()));
     }
 
     #[test]
