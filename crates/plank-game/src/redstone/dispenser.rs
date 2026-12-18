@@ -34,8 +34,9 @@
 //!   when it completes the wither structure (both then run their spawn check), each else
 //!   equipped, else it fails; a `#sulfur_cube_swallowable` stack (and a TNT block first,
 //!   in 26.3 after the `tnt_explodes` check) goes to a sulfur cube in front, else it
-//!   drops, in 26.4 after the glowstone's and the pumpkin's first behaviour too; shears
-//!   without a full beehive and brushes still fail (1001);
+//!   drops, in 26.4 after the glowstone's and the pumpkin's first behaviour too; a
+//!   brush brushes an adult armadillo in front (a scute, 16 durability), else it
+//!   fails; shears without a full beehive still fail (1001);
 //! * TNT (M10 design D18): a primed TNT at the bottom centre of the block in front (no owner,
 //!   `entity.tnt.primed`), one item used; when `tnt_explodes` is false the behaviour fails
 //!   (1001) and keeps the item;
@@ -447,9 +448,9 @@ enum Behaviour {
     Boat,
     /// A minecart placed on a rail (or on air above one): the cart entity spawns.
     Minecart,
-    /// An optional behaviour that always fails in M9 (brushes, carved pumpkins, wither
-    /// skeleton skulls).
-    Fail,
+    /// The brush (`BrushArmadilloDispenseBehavior` in 26.4): an armadillo in front
+    /// is brushed for 16 durability; otherwise the behaviour fails.
+    Brush,
     /// Water, lava and powder snow buckets.
     FilledBucket,
     /// The empty bucket.
@@ -552,7 +553,7 @@ fn behaviour_of(world: &dyn BlockWorld, source: &Source, stack: &ItemStack) -> B
         "flint_and_steel" => Behaviour::FlintAndSteel,
         "bone_meal" => Behaviour::BoneMeal,
         "tnt" => Behaviour::Tnt,
-        "brush" => Behaviour::Fail,
+        "brush" => Behaviour::Brush,
         "carved_pumpkin" => Behaviour::CarvedPumpkin,
         "wither_skeleton_skull" => Behaviour::WitherSkull,
         // M11d RD: the saddle row.
@@ -982,7 +983,16 @@ fn execute(
                 (stack, Outcome::Exhausted)
             }
         }
-        Behaviour::Fail => (stack, Outcome::Failure),
+        Behaviour::Brush => {
+            if brush_armadillo_in_front(world, source.target()) {
+                hurt_and_break(&mut stack, 16, false, &mut world.context().random);
+                (stack, Outcome::Success)
+            } else {
+                // 26.3's optional behaviour fails; 26.4's one-behaviour chain runs
+                // out: both render the failed click before the smoke.
+                (stack, Outcome::Exhausted)
+            }
+        }
         Behaviour::FilledBucket => {
             let target = source.target();
             if bucket::empty_contents(world, None, &stack, target, None) {
@@ -1201,6 +1211,33 @@ fn equip_sulfur_in_front(world: &mut dyn BlockWorld, pos: BlockPos, stack: &Item
     candidates
         .into_iter()
         .any(|id| crate::entity::mob::kinds::sulfur_cube::equip_item_at(world, id, stack))
+}
+
+/// The brush behaviour: the first alive armadillo whose box intersects the block in
+/// front that is not a baby (`brushOffScute`) is brushed (a scute drops).
+fn brush_armadillo_in_front(world: &mut dyn BlockWorld, pos: BlockPos) -> bool {
+    let aabb = [
+        f64::from(pos.x),
+        f64::from(pos.y),
+        f64::from(pos.z),
+        f64::from(pos.x) + 1.0,
+        f64::from(pos.y) + 1.0,
+        f64::from(pos.z) + 1.0,
+    ];
+    let candidates = world
+        .context_ref()
+        .entities
+        .entities_in(&aabb, |entity| match &entity.kind {
+            EntityKind::Mob(mob) => {
+                entity.base.is_alive()
+                    && mob.living.health > 0.0
+                    && matches!(mob.species, Species::Armadillo(_))
+            }
+            _ => false,
+        });
+    candidates
+        .into_iter()
+        .any(|id| crate::entity::mob::kinds::armadillo::brush_off_scute_at(world, id))
 }
 
 /// The chest behaviour (26.3's optional behaviour; 26.4's `EquipChestBehavior`): the first
@@ -2271,6 +2308,86 @@ mod tests {
                 assert_eq!(body(&world, id), format!("minecraft:{name}"), "{name}");
                 assert!(summary(&mut world, P).is_empty(), "{name}");
             }
+        });
+    }
+
+    /// B103 item 4: a brush brushes an adult armadillo in front
+    /// (`Armadillo.brushOffScute`): a scute drops, the brush takes 16 damage and
+    /// the click succeeds; a baby refuses (failed click, brush kept undamaged).
+    /// In 26.4 the single-behaviour chain runs out click-first on a refusal.
+    #[test]
+    fn dispenser_brushes_an_armadillo() {
+        use crate::entity::EntityKind;
+
+        fn scutes(world: &MemoryWorld) -> usize {
+            world
+                .context_ref()
+                .entities
+                .iter()
+                .filter(|entity| match &entity.kind {
+                    EntityKind::Item(item) => {
+                        item.stack().item().name() == "minecraft:armadillo_scute"
+                    }
+                    _ => false,
+                })
+                .count()
+        }
+        fn damage(world: &mut MemoryWorld) -> i32 {
+            slots(world, P)[0].stack().map_or(-1, ItemStack::damage)
+        }
+
+        let mut world = MemoryWorld::new();
+        dispenser(&mut world, "north", &[(0, stack("brush", 1))]);
+        world.add_mob("minecraft:armadillo", Vec3::new(0.5, 64.0, -0.5));
+        world.listen(BlockPos::new(0, 64, -1), 16);
+        fire(&mut world);
+        assert_eq!(events(&world), vec![CLICK, SMOKE]);
+        assert_eq!(scutes(&world), 1);
+        assert_eq!(damage(&mut world), 16);
+        assert_eq!(summary(&mut world, P), vec![(0, "brush".into(), 1)]);
+        let posts = world.take_game_events();
+        assert!(
+            posts
+                .iter()
+                .any(|post| post.event == GameEvent::ENTITY_INTERACT),
+            "{posts:?}"
+        );
+
+        // A baby refuses: failed click, no scute, no damage.
+        let mut world = MemoryWorld::new();
+        dispenser(&mut world, "north", &[(0, stack("brush", 1))]);
+        let baby = world.add_mob("minecraft:armadillo", Vec3::new(0.5, 64.0, -0.5));
+        if let Some(entity) = world.context().entities.get_mut(baby)
+            && let EntityKind::Mob(mob) = &mut entity.kind
+            && let Some(ageable) = mob.mob.ageable.as_mut()
+        {
+            ageable.age = -1;
+        }
+        fire(&mut world);
+        assert_eq!(events(&world), vec![FAIL, SMOKE]);
+        assert_eq!(scutes(&world), 0);
+        assert_eq!(damage(&mut world), 0);
+    }
+
+    /// B103 item 4 (26.4): the brush succeeds smoke-first and a refusal is the
+    /// exhausted chain (failed click before the smoke).
+    #[test]
+    fn dispenser_brushes_an_armadillo_26_4() {
+        use plank_data::GameVersion;
+
+        plank_data::game_data::with_version(GameVersion::V26_4, || {
+            let mut world = MemoryWorld::new();
+            dispenser(&mut world, "north", &[(0, stack("brush", 1))]);
+            world.add_mob("minecraft:armadillo", Vec3::new(0.5, 64.0, -0.5));
+            fire(&mut world);
+            assert_eq!(events(&world), vec![SMOKE, CLICK]);
+            assert_eq!(slots(&mut world, P)[0].stack().unwrap().damage(), 16);
+
+            let mut world = MemoryWorld::new();
+            dispenser(&mut world, "north", &[(0, stack("brush", 1))]);
+            fire(&mut world);
+            assert_eq!(events(&world), vec![FAIL, SMOKE]);
+            assert_eq!(slots(&mut world, P)[0].stack().unwrap().damage(), 0);
         });
     }
 
