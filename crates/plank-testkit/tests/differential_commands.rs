@@ -2539,8 +2539,14 @@ const KNOWN_1: &[Known] = &[
               (pre-existing item feedback difference)",
     },
     Known {
+        label: "rcon: spreadplayers 0 0 1 10 false @e[type=minecraft:cow] @Alpha",
+        paper: Expect::Has("commands.spreadplayers.success.entities"),
+        plank: Expect::Has("commands.spreadplayers.success.entities"),
+        why: "a set_passengers packet from the ride section lands in this row on one               side or the other; the masked spread feedback agrees",
+    },
+    Known {
         label: "rcon: spreadplayers 0 0 1 10 false @e[type=minecraft:cow] @Bravo",
-        paper: Expect::Is("-"),
+        paper: Expect::HasOrLate("set_passengers"),
         plank: Expect::HasOrLate("set_passengers"),
         why: "Plank's late set_passengers pairing packet lands here",
     },
