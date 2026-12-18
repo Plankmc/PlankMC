@@ -28,10 +28,10 @@
 //!   (`canEquipWithDispenser`: a mob gets a guaranteed drop and persistence, a player the
 //!   stack queued in its slot, an armor stand the stand's slot), else they are dropped;
 //!   a chest equips a tamed mount in front (26.4 with its equip sound), else it drops,
-//!   a carved pumpkin is placed when it completes a golem, else equipped, else it fails;
-//!   sulfur-cube food still drops, and shears without a full beehive, brushes and wither
-//!   skeleton skulls still fail (1001) — a skull is placed only when it completes a wither,
-//!   which needs entities (M10/M11);
+//!   a carved pumpkin is placed when it completes a golem and a wither skeleton skull
+//!   when it completes the wither structure (both then run their spawn check), each else
+//!   equipped, else it fails; sulfur-cube food still drops, and shears without a full
+//!   beehive and brushes still fail (1001);
 //! * TNT (M10 design D18): a primed TNT at the bottom centre of the block in front (no owner,
 //!   `entity.tnt.primed`), one item used; when `tnt_explodes` is false the behaviour fails
 //!   (1001) and keeps the item;
@@ -484,6 +484,10 @@ enum Behaviour {
     /// A carved pumpkin (26.3's optional behaviour; 26.4's golem-then-equip chain): placed
     /// when it completes a golem, else equipped, else the behaviour fails.
     CarvedPumpkin,
+    /// A wither skeleton skull (26.3's optional behaviour; 26.4's wither-then-equip
+    /// chain): placed (and the wither check run) when it completes the structure, else
+    /// equipped, else the behaviour fails.
+    WitherSkull,
     /// Any other dispensable equippable item (26.3's default method, 26.4's equipment
     /// chain): the first entity in front that can take it wears it, else it is dropped.
     Equip,
@@ -539,8 +543,9 @@ fn behaviour_of(world: &dyn BlockWorld, source: &Source, stack: &ItemStack) -> B
         "flint_and_steel" => Behaviour::FlintAndSteel,
         "bone_meal" => Behaviour::BoneMeal,
         "tnt" => Behaviour::Tnt,
-        "brush" | "wither_skeleton_skull" => Behaviour::Fail,
+        "brush" => Behaviour::Fail,
         "carved_pumpkin" => Behaviour::CarvedPumpkin,
+        "wither_skeleton_skull" => Behaviour::WitherSkull,
         // M11d RD: the saddle row.
         "saddle" => Behaviour::Saddle,
         "armor_stand" => Behaviour::ArmorStand,
@@ -891,6 +896,35 @@ fn execute(
                     block_center(target),
                     &GameEventContext::of_state(world.state(target)),
                 );
+                stack.shrink(1);
+                (stack, true)
+            } else if equip_in_front(world, target, &mut stack) {
+                (stack, true)
+            } else {
+                (stack, false)
+            }
+        }
+        Behaviour::WitherSkull => {
+            let target = source.target();
+            // 26.3's optional behaviour (26.4's chain head): place when the cell is air
+            // and `canSpawnMob` (the base pattern, not peaceful, above the floor), then
+            // run the wither spawn check on the placed skull; else equip, and failing
+            // that the optional behaviour fails and keeps the skull.
+            if state::is_air(world.state(target))
+                && crate::blocks::wither_build::can_spawn_mob(world.as_dyn(), target)
+            {
+                let segment = state::rotation_segment(state::to_y_rot(source.facing));
+                let skull = plank_data::blocks::default_state("minecraft:wither_skeleton_skull")
+                    .unwrap_or(0);
+                let skull = with_int(skull, "rotation", segment);
+                world.set_block_default(target, skull, UpdateFlags::ALL);
+                world.post_game_event(
+                    GameEvent::BLOCK_PLACE,
+                    block_center(target),
+                    &GameEventContext::of_state(world.state(target)),
+                );
+                let placed = world.state(target);
+                crate::blocks::wither_build::check_spawn(world, placed, target);
                 stack.shrink(1);
                 (stack, true)
             } else if equip_in_front(world, target, &mut stack) {
@@ -3113,6 +3147,160 @@ mod tests {
                 mob.mob.equipment.get(EquipmentSlot::Head).item().name(),
                 "minecraft:carved_pumpkin"
             );
+        });
+    }
+
+    /// B103 item 6: a wither skeleton skull that completes the wither structure is placed
+    /// (with the dispenser-facing rotation segment) and the wither spawn check runs;
+    /// without the structure it is equipped like any equippable, and with neither (or on
+    /// peaceful) it fails and stays.
+    #[test]
+    #[allow(clippy::too_many_lines, reason = "one assertion block per case")]
+    fn dispenser_places_a_wither_skull_that_completes_the_wither() {
+        use crate::entity::EntityKind;
+        use plank_items::components::equippable::EquipmentSlot;
+
+        fn has_wither(world: &MemoryWorld) -> bool {
+            world.context_ref().entities.iter().any(|entity| {
+                crate::entity::types::type_name(entity.base.type_id) == Some("minecraft:wither")
+            })
+        }
+        // The upright structure under the target: soul sand rows at y 63 (three) and y 62
+        // (middle), the other two skulls beside the target.
+        fn structure(world: &mut MemoryWorld, skulls: bool) {
+            for x in [-1, 0, 1] {
+                world.put(BlockPos::new(x, 63, -1), sw("soul_sand", &[]));
+            }
+            world.put(BlockPos::new(0, 62, -1), sw("soul_sand", &[]));
+            if skulls {
+                for x in [-1, 1] {
+                    world.put(
+                        BlockPos::new(x, 64, -1),
+                        sw("wither_skeleton_skull", &[("rotation", "0")]),
+                    );
+                }
+            }
+        }
+        let front = BlockPos::new(0, 64, -1);
+
+        // The full structure: the wither spawns, the pattern clears, one skull is used.
+        let mut world = MemoryWorld::new();
+        structure(&mut world, true);
+        dispenser(
+            &mut world,
+            "north",
+            &[(0, stack("wither_skeleton_skull", 1))],
+        );
+        fire(&mut world);
+        assert!(has_wither(&world));
+        assert!(state::is_air(world.state(front)), "the pattern cleared");
+        assert!(state::is_air(world.state(BlockPos::new(0, 63, -1))));
+        assert!(summary(&mut world, P).is_empty());
+        assert_eq!(
+            level_events(&world)
+                .into_iter()
+                .filter(|(_, pos, _)| *pos == P)
+                .collect::<Vec<_>>(),
+            vec![(CLICK, P, 0), (SMOKE, P, NORTH)]
+        );
+
+        // The base without the other skulls: the skull is placed with the north segment
+        // (8) and stays (the full pattern does not match).
+        let mut world = MemoryWorld::new();
+        structure(&mut world, false);
+        world.put(BlockPos::new(-1, 64, -1), sw("stone", &[]));
+        world.put(BlockPos::new(1, 64, -1), sw("stone", &[]));
+        dispenser(
+            &mut world,
+            "north",
+            &[(0, stack("wither_skeleton_skull", 1))],
+        );
+        fire(&mut world);
+        assert!(!has_wither(&world));
+        assert_eq!(
+            state::name(world.state(front)),
+            "minecraft:wither_skeleton_skull"
+        );
+        assert_eq!(state::get(world.state(front), "rotation"), Some("8"));
+        assert!(summary(&mut world, P).is_empty());
+
+        // No structure: a loot-picking zombie wears the skull.
+        let mut world = MemoryWorld::new();
+        dispenser(
+            &mut world,
+            "north",
+            &[(0, stack("wither_skeleton_skull", 1))],
+        );
+        let zombie = world.add_mob("minecraft:zombie", Vec3::new(0.5, 64.0, -0.5));
+        if let Some(entity) = world.context().entities.get_mut(zombie)
+            && let EntityKind::Mob(mob) = &mut entity.kind
+        {
+            mob.mob.can_pick_up_loot = true;
+        }
+        fire(&mut world);
+        assert_eq!(events(&world), vec![CLICK, SMOKE]);
+        let EntityKind::Mob(mob) = &world.context_ref().entities.get(zombie).unwrap().kind else {
+            panic!("a mob");
+        };
+        assert_eq!(
+            mob.mob.equipment.get(EquipmentSlot::Head).item().name(),
+            "minecraft:wither_skeleton_skull"
+        );
+        assert!(summary(&mut world, P).is_empty());
+
+        // Peaceful: not placed, and with no entity it fails and stays.
+        let mut world = MemoryWorld::new();
+        world.context().environment.difficulty = 0;
+        structure(&mut world, true);
+        dispenser(
+            &mut world,
+            "north",
+            &[(0, stack("wither_skeleton_skull", 1))],
+        );
+        fire(&mut world);
+        assert!(!has_wither(&world));
+        assert!(state::is_air(world.state(front)));
+        assert_eq!(
+            level_events(&world)
+                .into_iter()
+                .filter(|(_, pos, _)| *pos == P)
+                .collect::<Vec<_>>(),
+            vec![(FAIL, P, 0), (SMOKE, P, NORTH)]
+        );
+        assert_eq!(
+            summary(&mut world, P),
+            vec![(0, "wither_skeleton_skull".into(), 1)]
+        );
+    }
+
+    /// B103 item 6 (26.4): the wither chain places with the smoke before the click.
+    #[test]
+    fn dispenser_wither_skull_26_4() {
+        use plank_data::GameVersion;
+
+        plank_data::game_data::with_version(GameVersion::V26_4, || {
+            let mut world = MemoryWorld::new();
+            for x in [-1, 0, 1] {
+                world.put(BlockPos::new(x, 63, -1), sw("soul_sand", &[]));
+                world.put(
+                    BlockPos::new(x, 64, -1),
+                    sw("wither_skeleton_skull", &[("rotation", "0")]),
+                );
+            }
+            world.put(BlockPos::new(0, 62, -1), sw("soul_sand", &[]));
+            dispenser(
+                &mut world,
+                "north",
+                &[(0, stack("wither_skeleton_skull", 1))],
+            );
+            // The middle skull cell is the dispenser's target: clear it for the dispense.
+            world.put(BlockPos::new(0, 64, -1), 0);
+            fire(&mut world);
+            assert_eq!(level_events(&world).last(), Some(&(CLICK, P, 0)));
+            assert!(world.context_ref().entities.iter().any(|entity| {
+                crate::entity::types::type_name(entity.base.type_id) == Some("minecraft:wither")
+            }));
+            assert!(summary(&mut world, P).is_empty());
         });
     }
 

@@ -171,9 +171,27 @@ pub fn translate(
     )
 }
 
+/// `WitherSkullBlock.canSpawnMob(level, pos, stack)` for the skull item: at least two
+/// blocks above the world floor, not on peaceful, and the base pattern (the two lower rows,
+/// the skull row unconstrained) matches over `pos`.
+pub fn can_spawn_mob(world: &dyn BlockWorld, pos: BlockPos) -> bool {
+    pos.y >= world.min_y() + 2
+        && world.context_ref().environment.difficulty != 0
+        && find_base(world, pos).is_some()
+}
+
+/// `BlockPattern.find` of the base pattern (the skull row unconstrained).
+pub fn find_base(world: &dyn BlockWorld, origin: BlockPos) -> Option<PatternMatch> {
+    find_with(world, origin, true)
+}
+
 /// `BlockPattern.find(level, origin)`: the first match over the 3×3×3 cube after `origin`, in
 /// vanilla's walk order (position x, y, z; then forwards; then up).
 pub fn find(world: &dyn BlockWorld, origin: BlockPos) -> Option<PatternMatch> {
+    find_with(world, origin, false)
+}
+
+fn find_with(world: &dyn BlockWorld, origin: BlockPos, base: bool) -> Option<PatternMatch> {
     for z in 0..PATTERN_SIZE {
         for y in 0..PATTERN_SIZE {
             for x in 0..PATTERN_SIZE {
@@ -188,7 +206,7 @@ pub fn find(world: &dyn BlockWorld, origin: BlockPos) -> Option<PatternMatch> {
                             forwards,
                             up,
                         };
-                        if matches(world, &found) {
+                        if matches(world, &found, base) {
                             return Some(found);
                         }
                     }
@@ -199,15 +217,16 @@ pub fn find(world: &dyn BlockWorld, origin: BlockPos) -> Option<PatternMatch> {
     None
 }
 
-/// `BlockPattern.matches`: every cell of the pattern at its translated position.
-fn matches(world: &dyn BlockWorld, found: &PatternMatch) -> bool {
+/// `BlockPattern.matches`: every cell of the pattern at its translated position (with
+/// `base`, the skull row is unconstrained, as in the base pattern).
+fn matches(world: &dyn BlockWorld, found: &PatternMatch, base: bool) -> bool {
     for right in 0..PATTERN_SIZE {
         for down in 0..PATTERN_SIZE {
             let pos = translate(found.origin, found.forwards, found.up, right, down, 0);
             let state = world.state(pos);
             let ok = match down {
-                // "^^^": the three skulls.
-                0 => is_wither_skull(state),
+                // "^^^": the three skulls (unconstrained in the base pattern).
+                0 => base || is_wither_skull(state),
                 // "###": the three base blocks.
                 1 => is_base(state),
                 // "~#~": air, base, air.
