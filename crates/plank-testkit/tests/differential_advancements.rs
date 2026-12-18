@@ -248,11 +248,22 @@ async fn triggers(s: &mut Script<'_>) -> Result<()> {
     );
     anyhow::ensure!(!patient.is_empty(), "cure: zombie villager spawned");
     interact(s, patient[0]).await?;
-    s.quietly(
-        "execute at Alpha run data modify entity @e[type=minecraft:zombie_villager,distance=..6,limit=1] ConversionTime set value 10",
-    )
-    .await?;
-    s.wait(Duration::from_secs(2)).await?;
+    for _ in 0..8 {
+        s.quietly(
+            "execute at Alpha run data modify entity @e[type=minecraft:zombie_villager,distance=..6,limit=1] ConversionTime set value 10",
+        )
+        .await?;
+        s.wait(Duration::from_millis(700)).await?;
+        if !scenario_rows(
+            s.session("Alpha")?.trace(),
+            from,
+            "minecraft:story/cure_zombie_villager",
+        )
+        .is_empty()
+        {
+            break;
+        }
+    }
     put_scenario(s, "cure", from, "minecraft:story/cure_zombie_villager")?;
     s.quietly("kill @e[type=minecraft:zombie_villager]").await?;
     s.quietly("kill @e[type=minecraft:villager]").await?;
