@@ -993,6 +993,20 @@ fn apply_outcomes(
                     super::effects::MobEffectInstance::new(effect, duration, amplifier),
                 );
             }
+            EnchantOutcome::Particles {
+                particle,
+                pos,
+                velocity,
+                speed,
+            } => {
+                crate::enchant::location::push_particles(
+                    ctx.world(),
+                    particle,
+                    pos,
+                    velocity,
+                    speed,
+                );
+            }
             EnchantOutcome::Sound {
                 sound,
                 pos,

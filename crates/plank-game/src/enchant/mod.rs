@@ -499,7 +499,7 @@ fn post_attack_effect(
         }
         EntityEffect::ReplaceDisk(_)
         | EntityEffect::PlaySound(_)
-        | EntityEffect::SpawnParticles
+        | EntityEffect::SpawnParticles(_)
         | EntityEffect::NoOp(_)
         | EntityEffect::SummonEntity(_)
         | EntityEffect::Deferred(_) => {}

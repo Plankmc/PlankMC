@@ -703,6 +703,71 @@ fn soul_speed_attribute_and_boot_damage() {
     assert!(state.is_empty());
 }
 
+/// Soul Speed's tick `spawn_particles`: the fields decode and the apply draws in the
+/// official order (`SpawnParticlesEffect.apply`): the horizontal position in the bounding
+/// box (`nextDouble`), the vertical entity position (no draw), the horizontal again, then
+/// the velocity bases and the speed (all constant here, so no draws). One soul particle
+/// with count 0 and the movement-scaled velocity.
+#[test]
+fn soul_speed_spawns_soul_particles() {
+    let mut world = MemoryWorld::new();
+    for x in -2..=2 {
+        for z in -2..=2 {
+            world.put(BlockPos::new(x, 63, z), state("minecraft:soul_sand"));
+        }
+    }
+    let boots = equipment(vec![(
+        EquipmentSlot::Feet,
+        tool("minecraft:diamond_boots", &[("soul_speed", 3)]),
+    )]);
+    let pos = Vec3::new(0.5, 63.875, 0.5);
+    let mut facts = walker(true, pos);
+    facts.known_movement = Vec3::new(0.1, 0.02, -0.05);
+    facts.tick_count = 5;
+    facts.bb_width = 0.6;
+    facts.bb_height = 1.8;
+    // The twin walks the official draws: x in the box, z in the box (y is the entity
+    // position plus its offset, the velocity bases and the speed are constants).
+    let mut twin = JavaRandom::new(53);
+    let x = pos.x + (twin.next_double() - 0.5) * f64::from(0.6_f32);
+    let z = pos.z + (twin.next_double() - 0.5) * f64::from(0.6_f32);
+    let mut random = JavaRandom::new(53);
+    let outcomes = super::location::run_tick_effects(&mut world, &facts, &boots, &mut random);
+    let particles: Vec<_> = outcomes
+        .iter()
+        .filter_map(|outcome| match outcome {
+            EnchantOutcome::Particles {
+                particle,
+                pos,
+                velocity,
+                speed,
+            } => Some((*particle, *pos, *velocity, *speed)),
+            _ => None,
+        })
+        .collect();
+    let soul = plank_items::registry::id_of("minecraft:particle_type", "minecraft:soul").unwrap();
+    assert_eq!(
+        particles,
+        [(
+            crate::world::events::Particle::Simple(soul),
+            [x, pos.y + f64::from(0.1_f32), z],
+            [-0.02, 0.1, 0.01],
+            1.0,
+        )],
+        "{outcomes:?}"
+    );
+    // An entity-position source with a scale other than 1 is refused at decode.
+    let bad = json!({
+        "type": "minecraft:spawn_particles",
+        "particle": {"type": "minecraft:soul"},
+        "horizontal_position": {"type": "entity_position", "scale": 2.0},
+        "vertical_position": {"type": "entity_position"},
+        "horizontal_velocity": {},
+        "vertical_velocity": {},
+    });
+    assert!(super::effects::EntityEffect::decode(&bad).is_err());
+}
+
 #[test]
 fn binding_and_vanishing_flags() {
     let cursed = tool(

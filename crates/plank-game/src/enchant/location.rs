@@ -12,8 +12,8 @@
 //! return what the caller applies ([`EnchantOutcome`]); blocks are placed directly.
 //!
 //! [`location_changed`] and [`tick_effects`] (the W0 signatures) build the entity's facts from
-//! the world, run with a throwaway state and apply only the world side (blocks, sounds): the
-//! living tick should call the stateful forms with the entity's own state.
+//! the world, run with a throwaway state and apply only the world side (blocks, sounds,
+//! particles): the living tick should call the stateful forms with the entity's own state.
 
 use plank_data::shapes::Aabb;
 use plank_items::components::equippable::EquipmentSlot;
@@ -109,6 +109,19 @@ pub enum EnchantOutcome {
         duration: i32,
         /// Amplifier.
         amplifier: i32,
+    },
+    /// `spawn_particles`: one particle burst of `particle` at `pos` with the velocity
+    /// components as the packet's distances, `speed` on every axis and count 0 (the
+    /// wrappers push it as a [`WorldEvent::Particles`]).
+    Particles {
+        /// The particle and its options.
+        particle: crate::world::events::Particle,
+        /// Position.
+        pos: [f64; 3],
+        /// The velocity on each axis.
+        velocity: [f32; 3],
+        /// The speed (the same on every axis).
+        speed: f32,
     },
     /// `play_sound` at the entity (the wrappers push it as a [`WorldEvent::Sound`]).
     Sound {
@@ -348,10 +361,16 @@ fn entity_effect(
                 });
             }
         }
-        EntityEffect::SpawnParticles
-        | EntityEffect::NoOp(_)
-        | EntityEffect::SummonEntity(_)
-        | EntityEffect::Deferred(_) => {}
+        EntityEffect::SpawnParticles(effect) => {
+            let (particle, pos, velocity, speed) = effect.spawn(facts, random);
+            out.push(EnchantOutcome::Particles {
+                particle,
+                pos,
+                velocity,
+                speed,
+            });
+        }
+        EntityEffect::NoOp(_) | EntityEffect::SummonEntity(_) | EntityEffect::Deferred(_) => {}
     }
 }
 
@@ -460,6 +479,16 @@ pub fn facts_from_world(world: &dyn BlockWorld, entity: EntityRef) -> Option<Ent
         EntityRef::Player(id) => {
             let player = world.players().iter().find(|p| p.entity_id == id)?;
             let mut facts = EntityFacts::at(entity, player.feet);
+            #[allow(
+                clippy::cast_possible_truncation,
+                reason = "a bounding box span as a float width"
+            )]
+            let (w, h) = (
+                (player.bounding_box[3] - player.bounding_box[0]) as f32,
+                (player.bounding_box[4] - player.bounding_box[1]) as f32,
+            );
+            facts.bb_width = w;
+            facts.bb_height = h;
             facts.on_ground = player.on_ground;
             facts.crouching = player.sneaking;
             facts.abilities_flying = player.creative_flying;
@@ -480,6 +509,8 @@ pub fn facts_from_world(world: &dyn BlockWorld, entity: EntityRef) -> Option<Ent
             facts.on_fire = base.remaining_fire_ticks > 0;
             facts.silent = base.silent;
             facts.known_movement = base.motion;
+            facts.bb_width = base.width;
+            facts.bb_height = base.height;
             facts.fall_distance = base.fall_distance;
             facts.tick_count = base.tick_count;
             facts.in_water = base.physics.in_water;
@@ -514,33 +545,62 @@ fn with_entity_random<T>(
     out
 }
 
-/// Pushes the sounds of `outcomes` as world events (a player's sounds are in the `players`
-/// category, other entities' in `neutral`).
+/// Pushes the sounds and particles of `outcomes` as world events (a player's sounds are in
+/// the `players` category, other entities' in `neutral`).
 fn push_sounds(world: &mut dyn BlockWorld, entity: EntityRef, outcomes: &[EnchantOutcome]) {
     for outcome in outcomes {
-        if let EnchantOutcome::Sound {
-            sound,
-            pos,
-            volume,
-            pitch,
-        } = outcome
-            && let Some(id) = plank_items::registry::id_of("minecraft:sound_event", sound)
-        {
-            let source = if entity.is_player() {
-                SoundSource::Players
-            } else {
-                SoundSource::Neutral
-            };
-            world.context().events.push(WorldEvent::Sound {
-                sound: id,
-                source,
-                pos: [pos.x, pos.y, pos.z],
-                volume: *volume,
-                pitch: *pitch,
-                except: None,
-            });
+        match outcome {
+            EnchantOutcome::Sound {
+                sound,
+                pos,
+                volume,
+                pitch,
+            } => {
+                if let Some(id) = plank_items::registry::id_of("minecraft:sound_event", sound) {
+                    let source = if entity.is_player() {
+                        SoundSource::Players
+                    } else {
+                        SoundSource::Neutral
+                    };
+                    world.context().events.push(WorldEvent::Sound {
+                        sound: id,
+                        source,
+                        pos: [pos.x, pos.y, pos.z],
+                        volume: *volume,
+                        pitch: *pitch,
+                        except: None,
+                    });
+                }
+            }
+            EnchantOutcome::Particles {
+                particle,
+                pos,
+                velocity,
+                speed,
+            } => push_particles(world, *particle, *pos, *velocity, *speed),
+            _ => {}
         }
     }
+}
+
+/// Pushes one `spawn_particles` burst as a [`WorldEvent::Particles`] (count 0: one particle
+/// whose motion is `velocity`; the speed on every axis).
+pub(crate) fn push_particles(
+    world: &mut dyn BlockWorld,
+    particle: crate::world::events::Particle,
+    pos: [f64; 3],
+    velocity: [f32; 3],
+    speed: f32,
+) {
+    world.context().events.push(WorldEvent::Particles {
+        particle,
+        override_limiter: false,
+        always_show: false,
+        pos,
+        dist: velocity,
+        max_speed: [speed; 3],
+        count: 0,
+    });
 }
 
 /// `EnchantmentHelper.runLocationChangedEffects` for `entity` wearing `equipment`: the

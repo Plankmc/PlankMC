@@ -26,6 +26,7 @@ use crate::entity::EntityRef;
 use crate::fluids::state::FluidState;
 use crate::living::damage::DamageSource;
 use crate::loot::table::{IdSet, PropertyMatcher, decode_id_set, state_matchers};
+use crate::world::events::Particle;
 use crate::world::explosion::{
     BlockInteraction, ExplosionDamage, ExplosionParams, ExplosionVisuals,
 };
@@ -391,8 +392,8 @@ pub enum EntityEffect {
     ReplaceDisk(ReplaceDisk),
     /// `play_sound`.
     PlaySound(SoundEffect),
-    /// `spawn_particles`: no particle of it is modelled (the soul particles of Soul Speed).
-    SpawnParticles,
+    /// `spawn_particles` (Soul Speed's soul particles).
+    SpawnParticles(SpawnParticlesEffect),
     /// `run_function`: a no-op (known difference).
     NoOp(String),
     /// `summon_entity` (Channeling's bolt; applied by [`super::summon`], M11c1 LT).
@@ -401,6 +402,222 @@ pub enum EntityEffect {
     /// `apply_exhaustion` with their fields (the post-attack and post-piercing evaluations
     /// read them), `apply_mob_effect`, `replace_block`, `set_block_properties` by name.
     Deferred(DeferredEffect),
+}
+
+/// Where a `spawn_particles` coordinate comes from (`PositionSource`): the entity's
+/// position, or anywhere in its bounding box.
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum PositionKind {
+    EntityPosition,
+    InBoundingBox,
+}
+
+/// One coordinate source of `spawn_particles`: `type`, `offset` (0) and `scale` (1).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct ParticlePosition {
+    kind: PositionKind,
+    offset: f32,
+    scale: f32,
+}
+
+impl ParticlePosition {
+    #[allow(clippy::float_cmp, reason = "vanilla's exact scale != 1.0F check")]
+    fn decode(value: Option<&Value>, key: &str) -> Result<Self, DecodeError> {
+        let object = value
+            .and_then(Value::as_object)
+            .ok_or_else(|| format!("spawn_particles without {key}"))?;
+        let kind = match type_of(object)? {
+            // The position source type is a bare serialized name (no namespace).
+            "entity_position" => PositionKind::EntityPosition,
+            "in_bounding_box" => PositionKind::InBoundingBox,
+            other => return Err(format!("spawn_particles position {other}")),
+        };
+        let offset = match object.get("offset") {
+            Some(value) => value
+                .as_f64()
+                .map(super::value::double_to_float)
+                .ok_or("spawn_particles offset: expected a number")?,
+            None => 0.0,
+        };
+        let scale = match object.get("scale") {
+            Some(value) => value
+                .as_f64()
+                .map(super::value::double_to_float)
+                .ok_or("spawn_particles scale: expected a number")?,
+            None => 1.0,
+        };
+        if scale <= 0.0 {
+            return Err("spawn_particles scale must be positive".to_owned());
+        }
+        if kind == PositionKind::EntityPosition && scale != 1.0 {
+            return Err("spawn_particles: an entity position cannot be scaled".to_owned());
+        }
+        Ok(Self {
+            kind,
+            offset,
+            scale,
+        })
+    }
+
+    /// `getCoordinate(position, centre, span)`: the entity position, or the centre plus
+    /// `(nextDouble − 0.5) × span × scale`; then the offset.
+    fn coordinate(
+        &self,
+        position: f64,
+        centre: f64,
+        span: f32,
+        random: &mut dyn super::value::EffectRandom,
+    ) -> f64 {
+        let base = match self.kind {
+            PositionKind::EntityPosition => position,
+            PositionKind::InBoundingBox => {
+                centre + (random.next_double() - 0.5) * f64::from(span * self.scale)
+            }
+        };
+        base + f64::from(self.offset)
+    }
+}
+
+/// One velocity source of `spawn_particles` (`VelocitySource`): the entity's movement on
+/// the axis times `movement_scale`, plus the `base` sample.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ParticleVelocity {
+    movement_scale: f32,
+    base: FloatSample,
+}
+
+impl ParticleVelocity {
+    fn decode(value: Option<&Value>, key: &str) -> Result<Self, DecodeError> {
+        let object = value
+            .and_then(Value::as_object)
+            .ok_or_else(|| format!("spawn_particles without {key}"))?;
+        Ok(Self {
+            movement_scale: match object.get("movement_scale") {
+                Some(value) => value
+                    .as_f64()
+                    .map(super::value::double_to_float)
+                    .ok_or("spawn_particles movement_scale: expected a number")?,
+                None => 0.0,
+            },
+            base: match object.get("base") {
+                Some(value) => FloatSample::decode(value)?,
+                None => FloatSample::Constant(0.0),
+            },
+        })
+    }
+
+    /// `getVelocity(movement)`.
+    #[allow(
+        clippy::cast_possible_truncation,
+        reason = "the packet's float velocity"
+    )]
+    fn velocity(&self, movement: f64, random: &mut dyn super::value::EffectRandom) -> f32 {
+        (movement * f64::from(self.movement_scale) + f64::from(self.base.sample(random))) as f32
+    }
+}
+
+/// `SpawnParticlesEffect` (Soul Speed): a particle (an option-less type or a block state),
+/// the horizontal and vertical position and velocity sources and the `speed` sample.
+#[derive(Debug, Clone, PartialEq)]
+pub struct SpawnParticlesEffect {
+    particle: Particle,
+    horizontal_position: ParticlePosition,
+    vertical_position: ParticlePosition,
+    horizontal_velocity: ParticleVelocity,
+    vertical_velocity: ParticleVelocity,
+    speed: FloatSample,
+}
+
+/// A `spawn_particles` particle option: a bare type name, an object with only `type` (an
+/// option-less particle), or `minecraft:block` with its `block_state`. Any other option
+/// Plank does not model is refused.
+fn spawn_particle(value: Option<&Value>) -> Result<Particle, DecodeError> {
+    let simple = |name: &str| -> Result<Particle, DecodeError> {
+        plank_items::registry::id_of("minecraft:particle_type", name)
+            .map(Particle::Simple)
+            .ok_or_else(|| format!("spawn_particles: no particle type {name}"))
+    };
+    match value {
+        Some(Value::String(name)) => simple(name),
+        Some(Value::Object(object)) => {
+            let ty = type_of(object)?;
+            if ty == "minecraft:block" {
+                Ok(Particle::Block(simple_state(
+                    object
+                        .get("block_state")
+                        .ok_or("block particle without block_state")?,
+                )?))
+            } else if object.len() == 1 {
+                simple(ty)
+            } else {
+                Err(format!("unsupported spawn_particles particle {ty}"))
+            }
+        }
+        other => Err(format!("spawn_particles particle {other:?}")),
+    }
+}
+
+impl SpawnParticlesEffect {
+    fn decode(object: &Map<String, Value>) -> Result<Self, DecodeError> {
+        Ok(Self {
+            particle: spawn_particle(object.get("particle"))?,
+            horizontal_position: ParticlePosition::decode(
+                object.get("horizontal_position"),
+                "horizontal_position",
+            )?,
+            vertical_position: ParticlePosition::decode(
+                object.get("vertical_position"),
+                "vertical_position",
+            )?,
+            horizontal_velocity: ParticleVelocity::decode(
+                object.get("horizontal_velocity"),
+                "horizontal_velocity",
+            )?,
+            vertical_velocity: ParticleVelocity::decode(
+                object.get("vertical_velocity"),
+                "vertical_velocity",
+            )?,
+            speed: match object.get("speed") {
+                Some(value) => FloatSample::decode(value)?,
+                None => FloatSample::Constant(0.0),
+            },
+        })
+    }
+
+    /// `SpawnParticlesEffect.apply` for the entity of `facts` at its position: the
+    /// particle, the position, the velocity on each axis and the speed, drawn in the
+    /// official order (x position, y position, z position, x velocity, y velocity, z
+    /// velocity, speed sample).
+    pub fn spawn(
+        &self,
+        facts: &EntityFacts,
+        random: &mut dyn super::value::EffectRandom,
+    ) -> (Particle, [f64; 3], [f32; 3], f32) {
+        let movement = facts.known_movement;
+        let x =
+            self.horizontal_position
+                .coordinate(facts.pos.x, facts.pos.x, facts.bb_width, random);
+        let y = self.vertical_position.coordinate(
+            facts.pos.y,
+            facts.pos.y + f64::from(facts.bb_height / 2.0),
+            facts.bb_height,
+            random,
+        );
+        let z =
+            self.horizontal_position
+                .coordinate(facts.pos.z, facts.pos.z, facts.bb_width, random);
+        let velocity = [
+            self.horizontal_velocity.velocity(movement.x, random),
+            self.vertical_velocity.velocity(movement.y, random),
+            self.horizontal_velocity.velocity(movement.z, random),
+        ];
+        (
+            self.particle,
+            [x, y, z],
+            velocity,
+            self.speed.sample(random),
+        )
+    }
 }
 
 /// `summon_entity`: the entity types one is drawn from and `join_team`.
@@ -935,7 +1152,9 @@ impl EntityEffect {
                 volume: FloatSample::decode(object.get("volume").ok_or("no volume")?)?,
                 pitch: FloatSample::decode(object.get("pitch").ok_or("no pitch")?)?,
             }),
-            "minecraft:spawn_particles" => Self::SpawnParticles,
+            "minecraft:spawn_particles" => {
+                Self::SpawnParticles(SpawnParticlesEffect::decode(object)?)
+            }
             "minecraft:run_function" => Self::NoOp(ty.to_owned()),
             "minecraft:summon_entity" => Self::SummonEntity(SummonEntity::decode(object)?),
             "minecraft:explode" => Self::Deferred(DeferredEffect::Explode(Box::new(
