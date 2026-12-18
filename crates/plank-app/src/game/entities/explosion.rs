@@ -124,7 +124,7 @@ impl ServerState {
                 outcome.radius,
                 outcome.block_count(),
                 knockback,
-                particle,
+                particle.clone(),
             );
             packet.play_sound = !outcome.silent;
             if let Some(sound) = &sound {

@@ -219,6 +219,9 @@ fn errors_and_permissions_for_players() {
             "/msg <targets> <message>",
             "/tell -> msg",
             "/w -> msg",
+            "/random (value|roll)",
+            "/teammsg <message>",
+            "/tm -> teammsg",
             "/trigger <objective> [add|set]",
         ]
     );

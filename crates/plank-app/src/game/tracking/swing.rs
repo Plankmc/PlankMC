@@ -104,6 +104,37 @@ impl Tracking {
         }
     }
 
+    /// `LivingEntity.swing(hand, animation, sendToSelf = true)` of `/swing`: the swing
+    /// restarts (no strength reset) and every viewer, the player included, gets the
+    /// `swing_animation` packet.
+    pub(in crate::game) fn command_swing(
+        &mut self,
+        connection: ConnectionId,
+        hand_id: i32,
+        kind: i32,
+        duration: i32,
+        players: &mut FxHashMap<ConnectionId, Player>,
+    ) {
+        let Some(tracked) = self.tracked.get_mut(&connection) else {
+            return;
+        };
+        // Vanilla restarts the swing even inside another swing's first half.
+        tracked.swing.current = Some(u32::try_from(duration).unwrap_or(0));
+        tracked.swing.ticks = 0;
+        let packet = SwingAnimation {
+            entity_id: VarInt(tracked.entity_id),
+            hand: VarInt(hand_id),
+            kind: VarInt(kind),
+            duration: VarInt(duration),
+        };
+        if let Some(bytes) = encode(&packet) {
+            for viewer in &tracked.seen_by {
+                send_to(players, *viewer, &bytes);
+            }
+            send_to(players, connection, &bytes);
+        }
+    }
+
     /// `swing(MAIN_HAND, sendToSelf = false)` of a player dropping an item: the viewers get
     /// `swing_animation` when a swing may start. The strength is not touched here (a drop from
     /// the hand resets it through [`Tracking::strength_event`]).
