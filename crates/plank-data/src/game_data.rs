@@ -82,6 +82,45 @@ pub fn current() -> GameVersion {
         .unwrap_or_default()
 }
 
+/// A value cached once per served version: one slot per [`GameVersion`]. A table built from
+/// version-selected data must use this and not a single `OnceLock`, since one process can
+/// serve both versions (a test switches with [`with_version`]).
+#[derive(Debug)]
+pub struct PerVersion<T> {
+    slots: [std::sync::OnceLock<T>; 2],
+}
+
+impl<T> PerVersion<T> {
+    /// Empty slots.
+    pub const fn new() -> Self {
+        Self {
+            slots: [std::sync::OnceLock::new(), std::sync::OnceLock::new()],
+        }
+    }
+
+    /// The running version's slot, set by `f` on first use.
+    pub fn get_or_init(&self, f: impl FnOnce() -> T) -> &T {
+        match current() {
+            GameVersion::V26_3 => self.slots[0].get_or_init(f),
+            GameVersion::V26_4 => self.slots[1].get_or_init(f),
+        }
+    }
+
+    /// The running version's value, if it was built.
+    pub fn get(&self) -> Option<&T> {
+        match current() {
+            GameVersion::V26_3 => self.slots[0].get(),
+            GameVersion::V26_4 => self.slots[1].get(),
+        }
+    }
+}
+
+impl<T> Default for PerVersion<T> {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 /// Runs `f` with `version`'s data selected on this thread, restoring the previous selection
 /// afterwards. Parallel tests are independent; a cached table built inside `f` keeps its
 /// version because each version has its own cache.
@@ -151,6 +190,32 @@ mod tests {
                 worldgen::tables(GameVersion::V26_4).biome_generation_settings,
                 plains
             )
+        );
+    }
+
+    /// One slot per version, whichever version asks first.
+    #[test]
+    fn per_version_keeps_one_slot_per_version() {
+        let value: PerVersion<u32> = PerVersion::new();
+        assert_eq!(
+            with_version(GameVersion::V26_3, || *value.get_or_init(|| 3)),
+            3
+        );
+        assert_eq!(
+            with_version(GameVersion::V26_4, || *value.get_or_init(|| 4)),
+            4
+        );
+        assert_eq!(
+            with_version(GameVersion::V26_3, || *value.get_or_init(|| 99)),
+            3
+        );
+        assert_eq!(
+            with_version(GameVersion::V26_4, || *value.get_or_init(|| 99)),
+            4
+        );
+        assert_eq!(
+            with_version(GameVersion::V26_3, || value.get().copied()),
+            Some(3)
         );
     }
 }

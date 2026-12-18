@@ -342,7 +342,7 @@ fn encode_hover<O: Ops>(ops: &O, event: &HoverEvent) -> Result<O::Value> {
             count,
             components,
         } => {
-            let item = ItemId::from_name(id.as_str())
+            let item = item_in_version(id.as_str())
                 .ok_or_else(|| Error::invalid(format!("unknown item {id}")))?;
             hover.req("id", &item)?;
             check_int(*count, 1, 99).map_err(|e| e.at("count"))?;
@@ -671,7 +671,9 @@ fn decode_click<O: Ops>(ops: &O, value: &O::Value) -> Result<ClickEvent> {
             ClickEvent::ShowDialog(match ops.get_string(dialog) {
                 Some(name) => {
                     let id = Identifier::parse(name).map_err(|e| Error::invalid(e.to_string()))?;
-                    if crate::registry::id_of("minecraft:dialog", id.as_str()).is_none() {
+                    if plank_data::registry::id_in_version("minecraft:dialog", id.as_str())
+                        .is_none()
+                    {
                         return Err(Error::invalid(format!(
                             "unknown element {id} of minecraft:dialog"
                         )));
@@ -691,6 +693,14 @@ fn decode_click<O: Ops>(ops: &O, value: &O::Value) -> Result<ClickEvent> {
         },
         other => return Err(Error::invalid(format!("unknown click action {other}"))),
     })
+}
+
+/// The item named `name` when the running version's item registry knows it: the `show_item`
+/// hover event holds `ItemStackTemplate` whose `Item.CODEC` resolves in the running version.
+fn item_in_version(name: &str) -> Option<ItemId> {
+    let id = Identifier::parse(name).ok()?;
+    let raw = plank_data::registry::id_in_version("minecraft:item", id.as_str())?;
+    ItemId::from_raw(raw)
 }
 
 fn decode_hover<O: Ops>(ops: &O, value: &O::Value, depth: usize) -> Result<HoverEvent> {
@@ -831,6 +841,43 @@ mod tests {
         assert!(matches!(typed, Ok(Text::Component(_))));
         assert!(Text::decode(&JsonOps, &json!({"type": "nope", "text": "a"})).is_err());
         assert!(Text::decode(&JsonOps, &json!({"nbt": "a"})).is_err());
+    }
+
+    /// The item of a `show_item` hover event follows the running version's item registry:
+    /// 26.3 refuses a name only 26.4 has when decoding and when encoding, 26.4 accepts it.
+    #[test]
+    fn show_item_hover_item_follows_the_running_version() {
+        let value = json!({"text": "a", "hover_event": {
+            "action": "show_item", "id": "minecraft:ice_ball"
+        }});
+        let text = Text::from(TextComponent {
+            content: Content::Text("a".into()),
+            style: Style {
+                hover_event: Some(HoverEvent::ShowItem {
+                    id: Identifier::parse("minecraft:ice_ball").unwrap(),
+                    count: 1,
+                    components: None,
+                }),
+                ..Style::default()
+            },
+            extra: Vec::new(),
+        });
+        plank_data::game_data::with_version(plank_data::GameVersion::V26_3, || {
+            assert!(Text::decode(&JsonOps, &value).is_err());
+            assert!(
+                text.encode(&JsonOps).is_err(),
+                "26.3 refuses to encode an item only 26.4 has"
+            );
+            assert!(text.encode(&NbtOps).is_err());
+            assert!(text.encode(&HashOps).is_err());
+        });
+        plank_data::game_data::with_version(plank_data::GameVersion::V26_4, || {
+            let decoded = Text::decode(&JsonOps, &value).unwrap();
+            assert_eq!(decoded.encode(&JsonOps).ok(), Some(value));
+            assert!(text.encode(&JsonOps).is_ok());
+            assert!(text.encode(&NbtOps).is_ok());
+            assert!(text.encode(&HashOps).is_ok());
+        });
     }
 
     #[test]

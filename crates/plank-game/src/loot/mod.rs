@@ -69,7 +69,11 @@ pub fn block_tables_of(version: plank_data::GameVersion) -> &'static BlockTables
         plank_data::GameVersion::V26_3 => &TABLES[0],
         plank_data::GameVersion::V26_4 => &TABLES[1],
     };
-    slot.get_or_init(|| decode_block_tables(crate::embedded::loot_blocks_json(version)))
+    slot.get_or_init(|| {
+        plank_data::game_data::with_version(version, || {
+            decode_block_tables(crate::embedded::loot_blocks_json(version))
+        })
+    })
 }
 
 /// Decodes a `loot_blocks.json` document.
@@ -98,7 +102,7 @@ pub fn decode_block_tables(json: &str) -> BlockTables {
         let block = id
             .strip_prefix("minecraft:blocks/")
             .map(|path| format!("minecraft:{path}"))
-            .and_then(|name| plank_data::blocks::block(&name))
+            .and_then(|name| plank_data::blocks::block_in_version(&name))
             .and_then(|b| plank_data::blocks::block_index(b.default_state))
             .and_then(|i| u32::try_from(i).ok());
         let Some(block) = block else {

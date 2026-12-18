@@ -115,6 +115,8 @@ pub(crate) struct Shared {
     pub server_key: ServerKey,
     /// Bounds concurrent session-server calls; permits are held inside the blocking closure.
     pub auth_slots: Arc<Semaphore>,
+    /// Clientbound play packets the version adapter could not translate and dropped.
+    pub(crate) dropped_packets: Arc<AtomicU64>,
 }
 
 impl Shared {
@@ -147,6 +149,7 @@ impl NetServer {
                 session_id: Uuid::new_v4(),
                 server_key,
                 auth_slots: Arc::new(Semaphore::new(AUTH_PERMITS)),
+                dropped_packets: Arc::new(AtomicU64::new(0)),
             }),
             next_id: AtomicU64::new(1),
         })
@@ -155,6 +158,11 @@ impl NetServer {
     /// The address actually bound (useful with port 0 in tests).
     pub fn local_addr(&self) -> std::io::Result<SocketAddr> {
         self.listener.local_addr()
+    }
+
+    /// The counter of clientbound play packets the version adapter dropped.
+    pub fn dropped_packets(&self) -> Arc<AtomicU64> {
+        Arc::clone(&self.shared.dropped_packets)
     }
 
     /// Accepts connections until `shutdown` completes.

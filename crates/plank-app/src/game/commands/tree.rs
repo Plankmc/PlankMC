@@ -369,6 +369,38 @@ mod tests {
         assert_eq!(registry.tree_packet(9), encoded);
     }
 
+    /// The `/recipe` argument carries no custom provider in 26.3 (its type filters to the
+    /// learnable recipes) and the server-only one, announced as `ask_server`, in 26.4.
+    #[test]
+    fn recipe_argument_suggestions_follow_the_version() {
+        let recipe_suggestions = |version| {
+            plank_data::game_data::with_version(version, || {
+                let registry = CommandRegistry::vanilla();
+                let packet = commands_packet(registry.dispatcher(), 2);
+                let (recipe_id, _) = child(&packet, 0, "recipe");
+                let (give_id, _) = child(&packet, recipe_id, "give");
+                let (targets_id, _) = child(&packet, give_id, "targets");
+                let (_, node) = child(&packet, targets_id, "recipe");
+                match &node.kind {
+                    CommandNodeKind::Argument { suggestions, .. } => suggestions.clone(),
+                    other => panic!("unexpected {other:?}"),
+                }
+            })
+        };
+        assert_eq!(
+            recipe_suggestions(plank_data::GameVersion::V26_3),
+            None,
+            "26.3 announces no custom provider for the recipe argument"
+        );
+        assert_eq!(
+            recipe_suggestions(plank_data::GameVersion::V26_4),
+            Some(WireSuggestions::Named(
+                Identifier::minecraft(ASK_SERVER).unwrap()
+            )),
+            "26.4 announces the server-only provider as ask_server"
+        );
+    }
+
     #[test]
     fn help_list_and_stop_have_the_vanilla_shape() {
         let registry = CommandRegistry::vanilla();

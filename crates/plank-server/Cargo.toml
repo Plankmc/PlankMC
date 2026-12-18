@@ -37,6 +37,8 @@ uuid = { workspace = true, features = ["v4"] }
 
 [dev-dependencies]
 tempfile.workspace = true
+plank-testkit.workspace = true
+plank-protocol.workspace = true
 
 [lints]
 workspace = true

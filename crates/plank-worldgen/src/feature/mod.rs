@@ -871,3 +871,23 @@ fn missing(kind: &str, id: &str) -> FeatureError {
         path: Vec::new(),
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use plank_data::{GameVersion, game_data};
+
+    use super::*;
+
+    #[test]
+    fn state_providers_follow_both_version_data_sets() {
+        let counts = [GameVersion::V26_3, GameVersion::V26_4].map(|version| {
+            game_data::with_version(version, || {
+                FeatureCompiler::from_tables(&[], &[])
+                    .unwrap()
+                    .state_provider_len()
+            })
+        });
+        assert_eq!(counts[0], counts[1]);
+        assert!(counts[0] > 0);
+    }
+}

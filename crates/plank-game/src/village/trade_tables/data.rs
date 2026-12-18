@@ -425,12 +425,19 @@ pub fn trade_data() -> &'static TradeData {
     // One cache per version: the 26.4 registrations patch the embedded 26.3 document.
     static DATA: [OnceLock<TradeData>; 2] = [OnceLock::new(), OnceLock::new()];
     let index = usize::from(plank_data::game_data::current() == plank_data::GameVersion::V26_4);
+    let version = if index == 1 {
+        plank_data::GameVersion::V26_4
+    } else {
+        plank_data::GameVersion::V26_3
+    };
     DATA[index].get_or_init(|| {
-        let mut data = decode(VANILLA).unwrap_or_else(|error| panic!("trade data: {error}"));
-        if index == 1 {
-            patch_26_4(&mut data);
-        }
-        data
+        plank_data::game_data::with_version(version, || {
+            let mut data = decode(VANILLA).unwrap_or_else(|error| panic!("trade data: {error}"));
+            if index == 1 {
+                patch_26_4(&mut data);
+            }
+            data
+        })
     })
 }
 
@@ -852,7 +859,7 @@ fn decode_item_filter(value: &Value) -> Result<ItemFilter, String> {
                     ComponentPredicate::StoredEnchantments(decode_enchantment_predicates(value)?)
                 }
                 other => {
-                    let ty = plank_items::ComponentType::from_name(other)
+                    let ty = plank_items::ComponentType::from_name_in_version(other)
                         .ok_or_else(|| format!("no component with type {other}"))?;
                     ComponentPredicate::Present(ty)
                 }

@@ -30,7 +30,7 @@ impl RawStack {
     pub fn new(nbt: Compound, reason: &Error) -> Self {
         let item = nbt
             .string("id")
-            .and_then(ItemId::from_name)
+            .and_then(locked_item_in_version)
             .filter(|item| !item.is_air());
         let count = nbt.int("count").unwrap_or(1);
         Self {
@@ -48,6 +48,14 @@ impl RawStack {
             ItemStack::of(item, self.count.clamp(1, 99))
         })
     }
+}
+
+/// The item named `name` when the running version knows it: a locked stack holding a name
+/// only the other version has shows the empty stack, not an item the client cannot know.
+fn locked_item_in_version(name: &str) -> Option<ItemId> {
+    let id = plank_types::Identifier::parse(name).ok()?;
+    let raw = plank_data::registry::id_in_version("minecraft:item", id.as_str())?;
+    ItemId::from_raw(raw)
 }
 
 /// One inventory or container slot.

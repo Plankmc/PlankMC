@@ -406,8 +406,32 @@ async fn window0(s: &mut Script<'_>) -> Result<()> {
     s.quietly("give Charlie minecraft:dirt 64").await?;
     // One socket write, so both servers handle the 25 drops in one tick (separate writes let
     // a tick boundary split them, and the drop limit then does not kick).
-    step!(s, "Charlie: 25 drops at once", "Charlie", |p| p
-        .drop_items_at_once(25));
+    // The kick disconnects Charlie, and a disconnect broadcasts the player-left message to
+    // every online player when the server processes it: under load that can land well after
+    // the 700 ms quiet window, and Alpha and Bravo receive nothing else in this step, so
+    // their quiet starts running at once and their rows close before the line arrives. Wait
+    // for the line itself on both observers (and let the usual settle drain what is flushed
+    // with it); the row is then compared in full, unchanged.
+    let marks = s.begin();
+    s.session("Charlie")?.drop_items_at_once(25).await?;
+    s.end_when("Charlie: 25 drops at once", &marks, |script, marks| {
+        ["Alpha", "Bravo"].iter().all(|name| {
+            let Some(index) = script.players.iter().position(|p| p.name == *name) else {
+                return false;
+            };
+            let Some(mark) = marks[index] else {
+                return false;
+            };
+            script
+                .events_of(name, mark, Options::default())
+                .is_ok_and(|lines| {
+                    lines
+                        .iter()
+                        .any(|line| line.contains("multiplayer.player.left[Charlie]"))
+                })
+        })
+    })
+    .await?;
     Ok(())
 }
 
