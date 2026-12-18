@@ -485,11 +485,11 @@ async fn triggers(s: &mut Script<'_>) -> Result<()> {
     s.quietly("kill @e[type=minecraft:cow]").await?;
 
     // ---- totem ----------------------------------------------------------------------------
-    s.quietly("clear Alpha").await?;
-    s.quietly("give Alpha minecraft:totem_of_undying").await?;
+    // No Resistance V: it would negate the fatal blow the totem must answer.
+    s.quietly("effect clear Alpha minecraft:resistance").await?;
+    s.quietly("item replace entity Alpha weapon.offhand with minecraft:totem_of_undying")
+        .await?;
     let from = s.session("Alpha")?.mark();
-    s.session("Alpha")?.set_carried_item(0).await?;
-    s.session("Alpha")?.swap_hands().await?;
     s.wait(Duration::from_millis(600)).await?;
     let damage_answer = s.rcon("damage Alpha 9999").await?;
     s.wait(Duration::from_millis(800)).await?;
