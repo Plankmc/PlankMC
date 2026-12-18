@@ -435,8 +435,25 @@ async fn triggers(s: &mut Script<'_>) -> Result<()> {
     s.quietly("tp Alpha 0.5 -60 0.5 -90 0").await?;
     s.session("Alpha")?.set_carried_item(0).await?;
     s.session("Alpha")?.look(-90.0, 0.0).await?;
-    charge_and_release(s, -90.0, -20.0, Duration::from_millis(1800)).await?;
-    s.wait(Duration::from_millis(600)).await?;
+    for _ in 0..3 {
+        charge_and_release(s, -90.0, -20.0, Duration::from_millis(1800)).await?;
+        s.wait(Duration::from_millis(600)).await?;
+        if !scenario_rows(
+            s.session("Alpha")?.trace(),
+            from,
+            "minecraft:adventure/ol_betsy",
+        )
+        .is_empty()
+        {
+            break;
+        }
+        s.session("Alpha")?.set_carried_item(0).await?;
+    }
+    let arrows = spawned_ids(s.session("Alpha")?.trace(), from, "minecraft:arrow").len();
+    anyhow::ensure!(
+        arrows > 0,
+        "arrow: no arrow ever spawned (spawns: {arrows})"
+    );
     put_scenario(s, "arrow", from, "minecraft:adventure/ol_betsy")?;
 
     // ---- trident --------------------------------------------------------------------------
