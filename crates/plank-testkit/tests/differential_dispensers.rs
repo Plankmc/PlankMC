@@ -19,7 +19,9 @@
 //! withers and the one dropped chest.
 //!
 //! Masks, each for a drawn random: sound pitches are left out of the trace lines (the level
-//! random differs between servers; the 26.4 chest equip sound draws its pitch from it).
+//! random differs between servers; the 26.4 chest equip sound draws its pitch from it), and
+//! the snow golem's and the wither's ambient-timer sounds are left out (which of them land
+//! in a lane's window is drawn).
 //! Saved rows extract only the behaviour fields above: entity UUIDs, positions and item
 //! component encodings are identity or representation, not behaviour, and are not compared.
 //!
@@ -352,15 +354,18 @@ fn lane_trace_lines(packets: &[Captured], version: plank_data::GameVersion, z: i
                     (f64::from(sound.y) / 8.0).floor() as i32,
                     (f64::from(sound.z) / 8.0).floor() as i32,
                 );
-                // The snow golem's own ambient and shoot sounds fire on its AI timers,
-                // not on the dispenser: which of them land in the window is drawn, so
-                // they are left out (its spawn and the pattern clearing are compared).
-                let golem_sound = matches!(
+                // The snow golem's own ambient and shoot sounds and the wither's ambient
+                // sound fire on their ambient timers, not on the dispenser: which of
+                // them land in the window is drawn (the ambient roll against the
+                // counting-up timer over the few ticks the window holds), so they are
+                // left out (their spawns and the pattern clearing are compared).
+                let drawn_sound = matches!(
                     &sound.sound,
                     plank_protocol::packets::play::SoundEventRef::Registry(id)
                         if sound_name(*id).starts_with("entity.snow_golem.")
+                            || sound_name(*id) == "entity.wither.ambient"
                 );
-                if in_lane(at) && !golem_sound {
+                if in_lane(at) && !drawn_sound {
                     let name = match &sound.sound {
                         plank_protocol::packets::play::SoundEventRef::Registry(id) => {
                             sound_name(*id)
