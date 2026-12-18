@@ -10,7 +10,10 @@
 //!    position is not loaded. `getOwner` never returns a removed entity (an `EntityReference`
 //!    resolves a removed entity again by UUID and reads none), so only the unloaded chunk
 //!    discards: a fireball whose owner left flies on (design B26 reads "owner removed" as a
-//!    rule of its own; the source has no such branch in effect).
+//!    rule of its own; the source has no such branch in effect). In 26.4, next, a block Y
+//!    more than 30 above the level maximum kills the projectile where it is
+//!    (`killIfTooHigh`, step before the hit test): discarded, except a large fireball and a
+//!    wither skull, which explode there, and a wind charge, which bursts there.
 //! 3. `getHitResultOnMoveVector` with the collider clip including the world border and the
 //!    strictly nearest entity ([`super::hit::hit_on_move_vector`]; `canHitEntity` with the
 //!    previous tick's left-owner latch); the new position is the hit's location, else
@@ -101,8 +104,18 @@ pub fn tick(world: &mut dyn BlockWorld, players: &mut dyn PlayerPort, id: i32) {
     } else {
         FIREBALL_INERTIA
     };
-    let Flight::Hit(found) = fly(world, players, id, acceleration, inertia, true, never) else {
-        return;
+    let found = match fly(world, players, id, acceleration, inertia, true, never) {
+        Flight::Hit(found) => found,
+        // 26.4 `LargeFireball.killFromHeight` explodes where it is; a small fireball is
+        // simply discarded (`AbstractHurtingProjectile.killFromHeight`).
+        Flight::TooHigh => {
+            if large {
+                large_explode(world, players, id);
+            }
+            remove_entity(world, id, RemovalReason::Discarded);
+            return;
+        }
+        Flight::Gone | Flight::Miss => return,
     };
     if !alive(world.as_dyn(), id) || !counts_as_hit(world.as_dyn(), &found) {
         return;
@@ -218,6 +231,15 @@ fn large_on_hit(world: &mut dyn BlockWorld, players: &mut dyn PlayerPort, id: i3
         MoveHit::Block(block) => hit_block(world, &*players, id, block),
     }
     land_event(world, id, hit);
+    large_explode(world, players, id);
+    remove_entity(world, id, RemovalReason::Discarded);
+}
+
+/// `LargeFireball.explode`: the explosion at the fireball's position with radius
+/// `ExplosionPower`, fire while `mob_griefing` is on (the mob interaction), its owner naming
+/// the source. Shared by a hit and by 26.4's `killFromHeight`.
+fn large_explode(world: &mut dyn BlockWorld, players: &dyn PlayerPort, id: i32) {
+    let owner = owner(world.as_dyn(), players, id);
     let Some(entity) = world.context_ref().entities.get(id) else {
         return;
     };
@@ -246,7 +268,6 @@ fn large_on_hit(world: &mut dyn BlockWorld, players: &mut dyn PlayerPort, id: i3
             sets_impulse: false,
         },
     );
-    remove_entity(world, id, RemovalReason::Discarded);
 }
 
 /// One dragon fireball tick (`DragonFireball`'s `AbstractHurtingProjectile.tick` and `onHit`).
@@ -267,8 +288,15 @@ pub fn dragon_fireball_tick(world: &mut dyn BlockWorld, players: &mut dyn Player
         FIREBALL_INERTIA
     };
     // `DragonFireball.shouldBurn` is false: it is never set on fire.
-    let Flight::Hit(found) = fly(world, players, id, acceleration, inertia, false, never) else {
-        return;
+    let found = match fly(world, players, id, acceleration, inertia, false, never) {
+        Flight::Hit(found) => found,
+        // 26.4: above the limit a dragon fireball is discarded where it is (no override of
+        // `killFromHeight`, no cloud).
+        Flight::TooHigh => {
+            remove_entity(world, id, RemovalReason::Discarded);
+            return;
+        }
+        Flight::Gone | Flight::Miss => return,
     };
     if !alive(world.as_dyn(), id) || !counts_as_hit(world.as_dyn(), &found) {
         return;
@@ -452,6 +480,10 @@ pub(super) enum Flight {
     Miss,
     /// The hit found on the way.
     Hit(MoveHit),
+    /// 26.4 only: the projectile's block Y is more than 30 above the level maximum
+    /// (`killIfTooHigh` fired before the hit test; the caller runs its kind's
+    /// `killFromHeight` and discards it).
+    TooHigh,
 }
 
 impl Flight {
@@ -487,6 +519,13 @@ pub(super) fn fly(
     if !world.is_loaded(block) {
         remove_entity(world, id, RemovalReason::Discarded);
         return Flight::Gone;
+    }
+    // 26.4 `killIfTooHigh`, between the unloaded-chunk discard and the hit test: a block Y
+    // above `getMaxY() + 30` kills the projectile where it is.
+    if plank_data::game_data::current() == plank_data::GameVersion::V26_4
+        && block.y > world.min_y() + world.height() - 1 + super::wind_charge::ABOVE_LIMIT
+    {
+        return Flight::TooHigh;
     }
     let found = {
         let level = world.as_dyn();

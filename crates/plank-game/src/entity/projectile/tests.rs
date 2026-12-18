@@ -715,6 +715,44 @@ fn a_mob_rider_does_not_hit_the_own_stack() {
     assert!(!get(&world, arrow).unwrap().common.left_owner);
 }
 
+/// `canHitEntity`'s owner check: 26.3 compares root vehicles, so a dragon's arrow may hit
+/// one of its parts (a part is its own root); 26.4 compares entity graphs
+/// (`isPartOfSameEntityGraph`), and a part's graph root is its parent's, so it may not.
+#[test]
+fn a_dragon_does_not_hit_its_own_parts_in_26_4() {
+    use plank_data::{GameVersion, game_data};
+
+    let run = || {
+        let mut world = world();
+        let dragon = world.add_mob("minecraft:ender_dragon", v(0.5, 64.0, 0.5));
+        assert!(crate::entity::mob::kinds::ender_dragon::parts::ensure(
+            &mut world, dragon
+        ));
+        let list = match &world.context_ref().entities.get(dragon).unwrap().kind {
+            EntityKind::Mob(mob) => mob.mob.parts.clone().unwrap(),
+            _ => panic!("not a mob"),
+        };
+        let part = list.ids().next().unwrap();
+        world.context().entities.sync_parts(dragon, &list);
+        let arrow = projectile(&mut world, "minecraft:arrow", v(0.5, 65.5, 0.5), Vec3::ZERO);
+        let uuid = base(&world, dragon).uuid;
+        set_owner(&mut world, arrow, Some(uuid));
+        let players = players(&world);
+        (
+            can_hit_entity(&world, &players, arrow, EntityRef::Stored(part)),
+            can_hit_entity(&world, &players, arrow, EntityRef::Stored(dragon)),
+        )
+    };
+    assert_eq!(run(), (true, false), "26.3: a part is its own root vehicle");
+    game_data::with_version(GameVersion::V26_4, || {
+        assert_eq!(
+            run(),
+            (false, false),
+            "26.4: a part shares the dragon's graph"
+        );
+    });
+}
+
 /// Gates audit: 26.3 looks only at the pickable entities of the owner's stack to see whether a
 /// projectile has left it; 26.4 looks at all of them, a spectator too.
 #[test]

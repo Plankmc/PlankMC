@@ -224,7 +224,9 @@ pub fn perform_ranged_attack(cx: &mut AiCx<'_, '_>, target: EntityRef, power: f3
     let dz = target_pos.z - pos.z;
     let distance = (dx * dx + dz * dz).sqrt();
     // `Projectile.getTrajectoryCorrectionFactor`: gravity × 4 (0.03 × 4 for a throwable).
-    let correction = crate::entity::projectile::motion::THROWABLE_GRAVITY * 4.0;
+    let correction = crate::entity::projectile::motion::trajectory_correction_factor(
+        crate::entity::projectile::motion::THROWABLE_GRAVITY,
+    );
     let direction = Vec3::new(dx, dy + distance * correction, dz);
     let uncertainty = match data(cx.mob.mob()) {
         Some(data) if data.ranged_attack_uncertainty >= 0.0 => data.ranged_attack_uncertainty,

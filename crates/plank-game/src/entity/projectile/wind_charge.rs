@@ -6,7 +6,8 @@
 //! # The tick (`AbstractWindCharge.tick`)
 //!
 //! Above the build limit by more than 30 blocks (`getBlockY() > getMaxY() + 30`) the charge
-//! bursts where it is and is discarded. Otherwise it flies as a hurting projectile
+//! bursts where it is and is discarded (26.3: before the flight; 26.4: `killFromHeight` after
+//! the inertia and the unloaded-chunk discard). Otherwise it flies as a hurting projectile
 //! ([`super::hurting`]: the acceleration of `acceleration_power`, 0.1 for a summoned charge and
 //! 0 for a thrown one, then no change of speed), refusing other wind charges and end crystals
 //! as targets. `noDeflectTicks` is [`super::deflect`]'s (counted by the tick count).
@@ -69,13 +70,18 @@ pub fn tick(world: &mut dyn BlockWorld, players: &mut dyn PlayerPort, id: i32) {
     let acceleration = charge.acceleration_power;
     let breeze = charge.breeze;
     let pos = entity.base.pos;
+    // 26.3 `AbstractWindCharge.tick` bursts above the limit before anything else; 26.4 moved
+    // the check into `AbstractHurtingProjectile.tick` (`killFromHeight`, after the inertia
+    // and the unloaded-chunk discard), so the flight reports it instead.
     let max_y = world.min_y() + world.height() - 1;
-    if entity.base.block_pos().y > max_y + ABOVE_LIMIT {
+    if plank_data::game_data::current() != plank_data::GameVersion::V26_4
+        && entity.base.block_pos().y > max_y + ABOVE_LIMIT
+    {
         burst_kind(world, pos, Some(EntityRef::Stored(id)), breeze);
         remove_entity(world, id, RemovalReason::Discarded);
         return;
     }
-    let Flight::Hit(found) = fly(
+    let found = match fly(
         world,
         players,
         id,
@@ -83,8 +89,14 @@ pub fn tick(world: &mut dyn BlockWorld, players: &mut dyn PlayerPort, id: i32) {
         WIND_CHARGE_INERTIA,
         false,
         refuses,
-    ) else {
-        return;
+    ) {
+        Flight::Hit(found) => found,
+        Flight::TooHigh => {
+            burst_kind(world, pos, Some(EntityRef::Stored(id)), breeze);
+            remove_entity(world, id, RemovalReason::Discarded);
+            return;
+        }
+        Flight::Gone | Flight::Miss => return,
     };
     if !alive(world.as_dyn(), id) || !counts_as_hit(world.as_dyn(), &found) {
         return;
