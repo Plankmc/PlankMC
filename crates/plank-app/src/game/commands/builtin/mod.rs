@@ -59,6 +59,7 @@ mod setworldspawn;
 mod sound;
 mod spawnpoint;
 mod spectate;
+mod spreadplayers;
 mod stop;
 mod summon;
 mod swing;
@@ -121,6 +122,7 @@ pub fn register_all(registry: &mut CommandRegistry) {
     spawnpoint::register(registry);
     setworldspawn::register(registry);
     spectate::register(registry);
+    spreadplayers::register(registry);
     sound::register(registry);
     summon::register(registry);
     swing::register(registry);
