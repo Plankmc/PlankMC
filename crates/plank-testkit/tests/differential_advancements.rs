@@ -481,17 +481,16 @@ async fn triggers(s: &mut Script<'_>) -> Result<()> {
     // ---- trident --------------------------------------------------------------------------
     s.quietly("clear Alpha").await?;
     let from = s.session("Alpha")?.mark();
-    s.quietly("summon minecraft:cow 3.5 -60 0.5").await?;
-    s.quietly("give Alpha minecraft:trident").await?;
+    s.quietly("summon minecraft:cow 3.5 -60 0.5 {NoAI:1b}")
+        .await?;
     s.quietly("tp Alpha 0.5 -60 0.5 -90 0").await?;
-    s.session("Alpha")?.set_carried_item(0).await?;
-    s.session("Alpha")?.look(-90.0, 5.0).await?;
-    for attempt in 0..3 {
-        if attempt > 0 {
-            s.quietly("give Alpha minecraft:trident").await?;
-            s.session("Alpha")?.set_carried_item(0).await?;
-        }
-        charge_and_release(s, -90.0, 5.0, Duration::from_millis(800)).await?;
+    s.session("Alpha")?.look(-90.0, 17.0).await?;
+    // Aimed at the frozen cow's centre (eye 1.62 up, 3 blocks east, centre 0.7 down):
+    // a fresh trident per attempt, since a thrown one stays where it lands.
+    for _ in 0..3 {
+        s.quietly("give Alpha minecraft:trident").await?;
+        s.session("Alpha")?.set_carried_item(0).await?;
+        charge_and_release(s, -90.0, 17.0, Duration::from_millis(800)).await?;
         s.wait(Duration::from_millis(800)).await?;
         if !scenario_rows(
             s.session("Alpha")?.trace(),
