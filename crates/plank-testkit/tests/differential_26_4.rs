@@ -2529,26 +2529,67 @@ impl<'a> Container<'a> {
     }
 }
 
-/// Compares the heightmaps of a chunk whose block states are all equal: they are computed
-/// from the blocks, so a difference means one side's stored heightmap does not follow them.
+/// The worldgen-only heightmaps: `Heightmap.Types` with `Usage.WORLDGEN`, which
+/// `keepAfterWorldgen` excludes (`Heightmap.java`) and a promoted `LevelChunk` drops
+/// (`LevelChunk.java`, it keeps only `ChunkStatus.FULL.heightmapsAfter()`).
+const WORLDGEN_HEIGHTMAPS: [&str; 2] = ["OCEAN_FLOOR_WG", "WORLD_SURFACE_WG"];
+
+/// Compares the heightmaps of a chunk whose block states are all equal, one line per
+/// heightmap type: they are computed from the blocks, so a difference means one side's
+/// stored heightmap does not follow them.
 fn compare_heightmaps(
     record: &str,
     left: &Compound,
     right: &Compound,
     differences: &mut Differences,
 ) {
-    let mut entries = Vec::new();
-    match (left.get("Heightmaps"), right.get("Heightmaps")) {
-        (Some(left), Some(right)) => nbt_differences(left, right, "Heightmaps", &mut entries),
-        (None, None) => {}
-        (left, right) => entries.push(NbtDifference {
-            path: "Heightmaps".to_owned(),
-            left: left.map_or_else(|| "absent".to_owned(), |_| "present".to_owned()),
-            right: right.map_or_else(|| "absent".to_owned(), |_| "present".to_owned()),
-        }),
+    let left_maps = left.compound("Heightmaps");
+    let right_maps = right.compound("Heightmaps");
+    let mut types: BTreeSet<&str> = BTreeSet::new();
+    for maps in [left_maps, right_maps].into_iter().flatten() {
+        types.extend(maps.iter().map(|(key, _)| key));
     }
-    for entry in &entries {
-        differences.add("heightmaps", || difference_text(record, entry));
+    let mut worldgen_only = 0;
+    for kind in types {
+        let left = left_maps.and_then(|maps| maps.long_array(kind));
+        let right = right_maps.and_then(|maps| maps.long_array(kind));
+        if left == right {
+            continue;
+        }
+        if WORLDGEN_HEIGHTMAPS.contains(&kind) && left.is_none() != right.is_none() {
+            // The worldgen-only maps are scratch data: a proto chunk promoted to a
+            // LevelChunk drops them (LevelChunk keeps only `FULL.heightmapsAfter()`), so a
+            // chunk the server generated again has none while an unread one keeps them.
+            // Which chunks load differs between runs, so this is run progress, counted.
+            worldgen_only += 1;
+            continue;
+        }
+        differences.add("heightmaps", || match (left, right) {
+            (Some(left), Some(right)) => {
+                let first = left.iter().zip(right).position(|(a, b)| a != b);
+                format!(
+                    "{record} Heightmaps.{kind}: {} vs {} longs, first difference at {first:?}",
+                    left.len(),
+                    right.len()
+                )
+            }
+            (left, right) => format!(
+                "{record} Heightmaps.{kind}: left {}, right {}",
+                left.map_or_else(
+                    || "absent".to_owned(),
+                    |left| format!("{} longs", left.len())
+                ),
+                right.map_or_else(
+                    || "absent".to_owned(),
+                    |right| format!("{} longs", right.len())
+                ),
+            ),
+        });
+    }
+    if worldgen_only > 0 {
+        println!(
+            "{record}: {worldgen_only} worldgen-only heightmaps present on one side only (run progress)"
+        );
     }
 }
 
@@ -2989,9 +3030,19 @@ fn plank_26_4_opens_a_reference_26_4_world() {
                 "summon minecraft:armor_stand 2 -60 2 {NoGravity:1b}",
                 "Summoned new Armor Stand",
             ),
+            // Above the nether roof: free air, so the pig never suffocates. Its health
+            // staying at the maximum is proved right after the summon.
             (
-                "execute in minecraft:the_nether run summon minecraft:pig 0 64 0 {NoAI:1b,NoGravity:1b}",
+                "execute in minecraft:the_nether run summon minecraft:pig 0 200 0 {NoAI:1b,NoGravity:1b,Tags:[\"oracle_pig\"]}",
                 "Summoned new Pig",
+            ),
+            (
+                "execute in minecraft:the_nether run data get entity @e[tag=oracle_pig,limit=1] Health",
+                "10.0f",
+            ),
+            (
+                "execute in minecraft:the_nether run data get entity @e[tag=oracle_pig,limit=1] HurtTime",
+                "0s",
             ),
         ],
     );
