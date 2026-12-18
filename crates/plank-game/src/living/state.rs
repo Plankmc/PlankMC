@@ -20,7 +20,7 @@ use crate::inventory::cooldowns::ItemCooldowns;
 use crate::inventory::use_state::UseState;
 
 /// The keys of the living state itself (the components own the others).
-pub const OWN_KEYS: [&str; 9] = [
+pub const OWN_KEYS: [&str; 10] = [
     "Health",
     "HurtTime",
     "DeathTime",
@@ -30,6 +30,7 @@ pub const OWN_KEYS: [&str; 9] = [
     "TicksFrozen",
     "fall_distance",
     "invulnerable_time",
+    "locator_bar_icon",
 ];
 
 /// `LivingEntity`'s state (and `Player`'s parts of it); see the module documentation.
@@ -111,6 +112,9 @@ pub struct LivingState {
     pub raid_omen_position: Option<BlockPos>,
     /// A sculk catalyst took the experience: the death awards none (M11c2 SC; transient).
     pub skip_drop_experience: bool,
+    /// The locator-bar icon (`locatorBarIcon`; saved as `locator_bar_icon`
+    /// when it has data).
+    pub waypoint_icon: super::waypoint_icon::WaypointIcon,
 }
 
 /// The saved key of [`LivingState::raid_omen_position`].
@@ -163,6 +167,7 @@ impl LivingState {
             fall_fly_ticks: 0,
             raid_omen_position: None,
             skip_drop_experience: false,
+            waypoint_icon: super::waypoint_icon::WaypointIcon::default(),
         }
     }
 
@@ -211,6 +216,9 @@ impl LivingState {
                 }
                 _ => None,
             },
+            waypoint_icon: super::waypoint_icon::WaypointIcon::from_compound(
+                nbt.compound("locator_bar_icon"),
+            ),
             ..fresh
         };
         let max = state.max_health();
@@ -245,6 +253,7 @@ impl LivingState {
                 Tag::IntArray(vec![pos.x, pos.y, pos.z]),
             );
         }
+        self.waypoint_icon.write_into(out);
         self.attributes.write_nbt(out);
         self.effects.write_nbt(out);
         self.food.write_nbt(out);

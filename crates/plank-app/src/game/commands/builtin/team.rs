@@ -129,13 +129,7 @@ fn modify_options(registry: &mut CommandRegistry) -> Vec<Builder> {
         .then(
             argument("value", TeamColorArgument).runs(registry, |context, exec| {
                 let name = context.argument::<String>("team")?.clone();
-                let color = context.argument::<String>("value")?.clone();
-                let Some(color) = TeamColor::parse(&color) else {
-                    return Err(command_error_key_with(
-                        "argument.color.invalid",
-                        vec![TranslationArg::Component(TextComponent::text(color))],
-                    ));
-                };
+                let color = *context.argument::<TeamColor>("value")?;
                 team_set_color(exec, &name, color)
             }),
         )

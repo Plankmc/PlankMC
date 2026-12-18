@@ -64,6 +64,7 @@ mod title;
 mod transfer;
 mod trigger;
 mod version;
+mod waypoint;
 mod weather;
 mod whitelist;
 mod worldborder;
@@ -113,6 +114,7 @@ pub fn register_all(registry: &mut CommandRegistry) {
     tick::register(registry);
     time::register(registry);
     title::register(registry);
+    waypoint::register(registry);
     weather::register(registry);
     bossbar::register(registry);
     scoreboard::register(registry);

@@ -1148,6 +1148,7 @@ fn a_newcomer_gets_chunk_waypoints_that_become_exact() {
         vec![waypoint(
             WaypointOperation::Track,
             alpha_uuid,
+            WaypointIcon::default_style(),
             WaypointData::Chunk { x: 0, z: 0 }
         )]
     );
@@ -1160,6 +1161,7 @@ fn a_newcomer_gets_chunk_waypoints_that_become_exact() {
         vec![waypoint(
             WaypointOperation::Track,
             alpha_uuid,
+            WaypointIcon::default_style(),
             WaypointData::Vec3i { x: 6, y: -60, z: 7 }
         )]
     );
@@ -1177,6 +1179,7 @@ fn crossing_a_block_sends_paper_s_three_updates() {
         waypoint(
             WaypointOperation::Update,
             uuid,
+            WaypointIcon::default_style(),
             WaypointData::Vec3i { x, y: -60, z: -9 },
         )
     };

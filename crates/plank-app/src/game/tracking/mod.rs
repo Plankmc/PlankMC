@@ -229,6 +229,10 @@ pub(super) fn can_see(viewer: &Player, entity: &Player) -> bool {
 pub(crate) struct Tracking {
     tracked: FxHashMap<ConnectionId, Tracked>,
     waypoints: Waypoints,
+    /// The team color override per player name (`Waypoint.Icon.cloneAndAssignStyle`:
+    /// a black team's color is `0x303030`, any other team's its `rgb()`), refreshed
+    /// from the scoreboard by the state before the passes that send waypoints.
+    team_rgb: FxHashMap<String, u32>,
     /// Non-player entities by entity id (M7 D26).
     entities: FxHashMap<i32, EntityTracker>,
     /// The level the game works on (M12, `game::levels`): a non-player entity added now
@@ -241,6 +245,40 @@ impl Tracking {
     /// The game now works on `level` (`ServerState::enter_level`).
     pub(in crate::game) fn set_level(&mut self, level: LevelId) {
         self.level = level;
+    }
+
+    /// Refreshes the team color overrides from the board
+    /// (`Waypoint.Icon.cloneAndAssignStyle`'s team color, with black mapped to
+    /// `0x303030`).
+    pub(in crate::game) fn set_team_colors(&mut self, board: &plank_game::scoreboard::Scoreboard) {
+        self.team_rgb.clear();
+        for team in board.all_teams() {
+            let Some(color) = team.color else {
+                continue;
+            };
+            let rgb = if color == plank_game::scoreboard::TeamColor::Black {
+                0x0030_3030
+            } else {
+                color.rgb()
+            };
+            for member in &team.players {
+                self.team_rgb.insert(member.clone(), rgb);
+            }
+        }
+    }
+
+    /// `ServerWaypointManager.remakeConnections` after a `/waypoint modify`:
+    /// every receiver's link to `source` is dropped (an untrack each) and
+    /// recreated with the source's new icon.
+    pub(in crate::game) fn remake_waypoint(
+        &mut self,
+        source: ConnectionId,
+        players: &mut FxHashMap<ConnectionId, Player>,
+    ) {
+        let views = self.waypoint_views(players);
+        let mut out = Vec::new();
+        self.waypoints.remake(&views, source, &mut out);
+        send_waypoints(players, out);
     }
 
     /// A player was placed (`ChunkMap.addEntity` and `ServerWaypointManager.addPlayer`). The
@@ -438,11 +476,17 @@ impl Tracking {
 
 impl Tracking {
     fn waypoint_view(&self, player: &Player) -> WaypointView {
+        let living_icon = &player.living().waypoint_icon;
         WaypointView {
             uuid: player.uuid(),
             level: player.level(),
             pos: player.pos(),
             spectator: player.is_spectator(),
+            // `cloneAndAssignStyle`: the team's color fills an empty override.
+            icon: WaypointIcon {
+                style: living_icon.style.clone(),
+                color: living_icon.transmitted_color(self.team_rgb.get(player.name()).copied()),
+            },
             first_tick: self
                 .tracked
                 .get(&player.connection_id())
@@ -514,9 +558,11 @@ fn encode_delta(base: Vec3, path: &PositionPath) -> Option<VecDelta> {
 // =============================================================================================
 
 /// What the waypoint logic reads about a player.
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone)]
 struct WaypointView {
     uuid: Uuid,
+    /// The transmitted icon (`cloneAndAssignStyle` applied).
+    icon: WaypointIcon,
     /// The player's level: waypoints link players of one level (vanilla keeps a waypoint
     /// manager per level).
     level: plank_ports::LevelId,
@@ -642,12 +688,17 @@ fn manhattan(a: BlockPos, b: BlockPos) -> u32 {
     a.x.abs_diff(b.x) + a.y.abs_diff(b.y) + a.z.abs_diff(b.z)
 }
 
-fn waypoint(operation: WaypointOperation, uuid: Uuid, data: WaypointData) -> Waypoint {
+fn waypoint(
+    operation: WaypointOperation,
+    uuid: Uuid,
+    icon: WaypointIcon,
+    data: WaypointData,
+) -> Waypoint {
     Waypoint {
         operation,
         waypoint: TrackedWaypoint {
             id: WaypointId::Uuid(uuid),
-            icon: WaypointIcon::default_style(),
+            icon,
             data,
         },
     }
@@ -706,7 +757,12 @@ impl Waypoints {
             self.links.insert((receiver, source), link);
             out.push((
                 receiver,
-                waypoint(WaypointOperation::Track, source_view.uuid, link.data()),
+                waypoint(
+                    WaypointOperation::Track,
+                    source_view.uuid,
+                    source_view.icon.clone(),
+                    link.data(),
+                ),
             ));
         } else if self.links.remove(&(receiver, source)).is_some() {
             out.push((receiver, Waypoint::untrack(source_view.uuid)));
@@ -733,7 +789,12 @@ impl Waypoints {
                 self.links.insert((receiver, source), updated);
                 out.push((
                     receiver,
-                    waypoint(WaypointOperation::Update, source_view.uuid, updated.data()),
+                    waypoint(
+                        WaypointOperation::Update,
+                        source_view.uuid,
+                        source_view.icon.clone(),
+                        updated.data(),
+                    ),
                 ));
             }
         } else if let Some(fresh) = Self::make_link(source_view, receiver_view) {
@@ -741,7 +802,12 @@ impl Waypoints {
             self.links.insert((receiver, source), fresh);
             out.push((
                 receiver,
-                waypoint(WaypointOperation::Track, source_view.uuid, fresh.data()),
+                waypoint(
+                    WaypointOperation::Track,
+                    source_view.uuid,
+                    source_view.icon.clone(),
+                    fresh.data(),
+                ),
             ));
         } else {
             self.links.remove(&(receiver, source));
@@ -828,6 +894,37 @@ impl Waypoints {
         for receiver in receivers {
             self.links.remove(&(receiver, player));
             out.push((receiver, Waypoint::untrack(uuid)));
+        }
+    }
+
+    /// `untrackWaypoint` then `trackWaypoint` (`/waypoint modify`'s mutate):
+    /// every link to `source` disconnects (an untrack each), then a fresh
+    /// connection is created for every other player (a track with the new
+    /// icon wherever one is made).
+    fn remake(
+        &mut self,
+        views: &BTreeMap<ConnectionId, WaypointView>,
+        source: ConnectionId,
+        out: &mut Vec<(ConnectionId, Waypoint)>,
+    ) {
+        let Some(source_view) = views.get(&source) else {
+            return;
+        };
+        let uuid = source_view.uuid;
+        let receivers: Vec<ConnectionId> = self
+            .links
+            .keys()
+            .filter(|(_, s)| *s == source)
+            .map(|(r, _)| *r)
+            .collect();
+        for receiver in receivers {
+            self.links.remove(&(receiver, source));
+            out.push((receiver, Waypoint::untrack(uuid)));
+        }
+        for receiver in views.keys() {
+            if *receiver != source {
+                self.create(views, *receiver, source, out);
+            }
         }
     }
 }

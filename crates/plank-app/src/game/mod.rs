@@ -1294,6 +1294,7 @@ impl ServerState {
         );
         // M4 W1-A: the entity tracker and the locator bar learn about the new player (Paper
         // sends the others' waypoints here, before the tab list entries).
+        self.tracking.set_team_colors(&self.scoreboard.board);
         self.tracking.add_player(&mut player, &self.players);
         // The scoreboard's objectives, scores, display slots and teams reach the newcomer.
         self.scoreboard.send_all(&mut player);
@@ -1667,6 +1668,7 @@ impl ServerState {
         // the chunk batches, so a chunk sent this tick can pair its players at once. The
         // players' effects sync their data first (M10 D27, `updateDataBeforeSync`).
         self.sync_effects_before_tracking();
+        self.tracking.set_team_colors(&self.scoreboard.board);
         self.tracking.tick(&mut self.players, &self.world.chunks);
         // A joining player's pearls pair after the player (Paper's entity id order).
         self.pair_entities_after_players();
@@ -1740,6 +1742,14 @@ impl ServerState {
                 .joiner
                 .kick(TextComponent::translatable("disconnect.timeout", vec![]));
         }
+    }
+
+    /// `/waypoint modify` on a player: every receiver's link to them is
+    /// remade with the new icon (`ServerWaypointManager.remakeConnections`
+    /// after the untrack/track of the mutate).
+    pub(crate) fn remake_player_waypoint(&mut self, connection: ConnectionId) {
+        self.tracking.set_team_colors(&self.scoreboard.board);
+        self.tracking.remake_waypoint(connection, &mut self.players);
     }
 
     /// Hands the level values to storage (R54); `GameType` is the server's default mode.

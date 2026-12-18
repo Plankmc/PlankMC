@@ -104,8 +104,8 @@ pub use selector::{
     join_names, wrap_degrees,
 };
 pub use simple::{
-    EntityAnchorArgument, GameModeArgument, HeightmapTypeArgument, SwizzleArgument,
-    TemplateMirrorArgument, TemplateRotationArgument, TimeArgument, UuidArgument,
+    EntityAnchorArgument, GameModeArgument, HeightmapTypeArgument, HexColorArgument,
+    SwizzleArgument, TemplateMirrorArgument, TemplateRotationArgument, TimeArgument, UuidArgument,
 };
 pub use slot::{
     LootModifierArgument, LootModifierValue, LootPredicateArgument, LootPredicateValue,

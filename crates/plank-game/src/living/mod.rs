@@ -33,6 +33,7 @@ pub mod respawn;
 pub mod state;
 pub mod tick;
 pub mod travel;
+pub mod waypoint_icon;
 
 use plank_items::ItemStack;
 use plank_items::components::equippable::EquipmentSlot;
@@ -40,6 +41,7 @@ use plank_nbt::{Compound, Tag};
 use plank_types::{GameMode, TextComponent, Vec3};
 
 pub use state::LivingState;
+pub use waypoint_icon::WaypointIcon;
 
 use crate::entity::EntityRef;
 use crate::world::BlockWorld;
