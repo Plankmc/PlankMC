@@ -158,6 +158,8 @@ pub mod custom {
     pub const DROP: &str = "minecraft:drop";
     /// `Stats.RAID_WIN`.
     pub const RAID_WIN: &str = "minecraft:raid_win";
+    /// `Stats.RAID_TRIGGER`.
+    pub const RAID_TRIGGER: &str = "minecraft:raid_trigger";
 }
 
 #[cfg(test)]

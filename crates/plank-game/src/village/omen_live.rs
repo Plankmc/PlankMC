@@ -98,19 +98,30 @@ impl OmenWorld for BlockOmenWorld<'_> {
         let _ = self.world.context().raids.entry(raid, || i64::from(raid));
     }
 
-    fn absorb_raid_omen(&mut self, raid: i32, amplifier: Option<i32>) -> i32 {
-        if let Some(data) = self.pending.as_mut().filter(|data| data.id == raid) {
-            data.raid_omen_level = absorb_raid_omen(data.raid_omen_level, amplifier);
-            return data.raid_omen_level;
-        }
-        self.world
-            .raid_level()
-            .and_then(|level| level.raids_mut())
-            .and_then(|store| store.get_mut(raid))
-            .map_or(0, |data| {
+    fn absorb_raid_omen(&mut self, raid: i32, player: i32, amplifier: Option<i32>) -> i32 {
+        let (started, level) =
+            if let Some(data) = self.pending.as_mut().filter(|data| data.id == raid) {
                 data.raid_omen_level = absorb_raid_omen(data.raid_omen_level, amplifier);
-                data.raid_omen_level
-            })
+                (data.started, data.raid_omen_level)
+            } else {
+                self.world
+                    .raid_level()
+                    .and_then(|level| level.raids_mut())
+                    .and_then(|store| store.get_mut(raid))
+                    .map_or((true, 0), |data| {
+                        let started = data.started;
+                        data.raid_omen_level = absorb_raid_omen(data.raid_omen_level, amplifier);
+                        (started, data.raid_omen_level)
+                    })
+            };
+        // `Raid.absorbRaidOmen`: before the first wave spawns, the omen's player is
+        // credited with triggering the raid.
+        if !started {
+            let award = &mut self.world.context().award;
+            award.award_stat(player, crate::stat::custom::RAID_TRIGGER, 1);
+            award.trigger(player, crate::award::trigger::RAID_OMEN);
+        }
+        level
     }
 
     fn mark_raids_dirty(&mut self) {

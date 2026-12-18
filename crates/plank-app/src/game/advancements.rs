@@ -1386,6 +1386,9 @@ impl ServerState {
                 StatKey::new(plank_game::stat::StatKind::Killed, entity_type),
                 1,
             );
+            // `ServerPlayer.awardKillScore`: a non-player victim also counts `mob_kills`.
+            p.stats_mut()
+                .award(StatKey::custom(plank_game::stat::custom::MOB_KILLS), 1);
         }
         self.trigger_now(
             connection,
@@ -3895,6 +3898,61 @@ mod tests {
             conn,
             "minecraft:husbandry/allay_deliver_cake_to_note_block"
         ));
+    }
+
+    /// `ServerPlayer.awardKillScore`: a mob kill awards the typed killed stat, the
+    /// `mob_kills` custom stat and the killed-entity trigger.
+    #[test]
+    fn killing_a_mob_awards_mob_kills() {
+        let (mut fx, conn) = adv_fixture();
+        let player = fx.state.players[&conn].entity_id();
+        let at = fx.state.players[&conn].pos();
+        let source = plank_game::living::damage::DamageSource {
+            kind: "minecraft:player_attack".to_owned(),
+            direct: Some(plank_game::entity::EntityRef::Player(player)),
+            causing: Some(plank_game::entity::EntityRef::Player(player)),
+            position: None,
+        };
+        fx.state
+            .player_killed_mob(player, "minecraft:zombie", at, &source, None, None, None);
+        let stats = fx.state.players[&conn].stats();
+        assert_eq!(
+            stats.get(&plank_game::stat::StatKey::custom(
+                plank_game::stat::custom::MOB_KILLS
+            )),
+            1,
+            "the mob_kills stat"
+        );
+        assert_eq!(
+            stats.get(&plank_game::stat::StatKey::new(
+                plank_game::stat::StatKind::Killed,
+                "minecraft:zombie"
+            )),
+            1,
+            "the typed killed stat"
+        );
+    }
+
+    /// `PlayerList.remove`: leaving awards `leave_game` before the save that persists it.
+    #[test]
+    fn leaving_awards_leave_game_in_the_saved_stats() {
+        let (mut fx, conn) = adv_fixture();
+        let uuid = fx.state.players[&conn].uuid();
+        fx.state
+            .handle(Inbound::Leave { connection: conn }, Instant::now());
+        pump(&mut fx.state, &fx.storage, &fx.channel);
+        let save = fx
+            .storage
+            .player(uuid)
+            .expect("the player was saved on leave");
+        let stats = crate::game::stats::PlayerStats::load(save.fields.stats_json.as_deref());
+        assert_eq!(
+            stats.get(&plank_game::stat::StatKey::custom(
+                plank_game::stat::custom::LEAVE_GAME
+            )),
+            1,
+            "the saved leave_game stat"
+        );
     }
 
     /// The triggers fired by the tests above, with the test that really fires each.

@@ -1409,6 +1409,11 @@ impl ServerState {
         inventory::before_quit_save(events, &mut player);
         // M11d SK-R3: the ridden stack goes into `RootVehicle` and leaves the level.
         riding::save_root_vehicle(self, &mut player);
+        // `PlayerList.remove`: `leave_game` is awarded before the save that persists it.
+        player.stats_mut().award(
+            plank_game::stat::StatKey::custom(plank_game::stat::custom::LEAVE_GAME),
+            1,
+        );
         save_player(self.storage.as_ref(), self.world.uuid, &player);
         inventory::after_quit_save(&mut self.block_changes.context.events, &mut player);
         self.player_saves.left(connection);

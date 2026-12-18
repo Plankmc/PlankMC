@@ -287,6 +287,8 @@ pub mod stat {
     pub const DEATHS: &str = "minecraft:deaths";
     /// `Stats.PLAYER_KILLS`.
     pub const PLAYER_KILLS: &str = "minecraft:player_kills";
+    /// `Stats.MOB_KILLS`.
+    pub const MOB_KILLS: &str = "minecraft:mob_kills";
     /// `Stats.TIME_SINCE_DEATH` (reset on death).
     pub const TIME_SINCE_DEATH: &str = "minecraft:time_since_death";
     /// `Stats.EAT_CAKE_SLICE`.
@@ -392,6 +394,8 @@ pub mod trigger {
     pub const RIDE_ENTITY_IN_LAVA: &str = "minecraft:ride_entity_in_lava";
     /// `CriteriaTriggers.ALLAY_DROP_ITEM_ON_BLOCK`.
     pub const ALLAY_DROP_ITEM_ON_BLOCK: &str = "minecraft:allay_drop_item_on_block";
+    /// `CriteriaTriggers.RAID_OMEN` (no vanilla advancement listens to it).
+    pub const RAID_OMEN: &str = "minecraft:raid_omen";
 }
 
 #[cfg(test)]
