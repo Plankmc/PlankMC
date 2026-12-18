@@ -731,19 +731,20 @@ fn victims(world: &dyn BlockWorld, params: &ExplosionParams) -> Vec<Victim> {
                 };
                 let base = &entity.base;
                 let aim = match &entity.kind {
-                    // `ignoreExplosion`: frames and paintings, and visible armor stands, are
-                    // hit when the explosion reaches block-like entities; the rest never.
+                    // `ignoreExplosion`: an end crystal is never ignored (it has no
+                    // override); frames and paintings, and visible armor stands, are hit
+                    // when the explosion reaches block-like entities; the rest never.
                     EntityKind::Static(stored) => {
-                        let hit = blocklike
-                            && match stored.kind() {
-                                Some(
-                                    StaticKind::ItemFrame
-                                    | StaticKind::GlowItemFrame
-                                    | StaticKind::Painting,
-                                ) => true,
-                                Some(StaticKind::ArmorStand) => !stored.is_invisible(),
-                                _ => false,
-                            };
+                        let hit = match stored.kind() {
+                            Some(StaticKind::EndCrystal) => true,
+                            Some(
+                                StaticKind::ItemFrame
+                                | StaticKind::GlowItemFrame
+                                | StaticKind::Painting,
+                            ) => blocklike,
+                            Some(StaticKind::ArmorStand) => blocklike && !stored.is_invisible(),
+                            _ => false,
+                        };
                         if !hit {
                             continue;
                         }

@@ -732,3 +732,26 @@ fn sounds(world: &MemoryWorld) -> Vec<crate::entity::events::EntityEvent> {
         .cloned()
         .collect()
 }
+
+/// 26.4 runs the boat's fall step in the first block effects call only (the second does not
+/// accumulate), so a 10-block fall counts once, like 26.3.
+#[test]
+fn mv_b2_boat_fall_counts_once_in_26_4() {
+    use plank_data::{GameVersion, game_data};
+
+    let fall = |version: GameVersion| {
+        game_data::with_version(version, || {
+            let mut world = MemoryWorld::new();
+            let id = spawn(&mut world, "minecraft:oak_boat", Vec3::new(8.5, 80.0, 8.5));
+            let mut players = NoPlayers;
+            for _ in 0..10 {
+                vehicle::tick::tick(&mut world, &mut players, id);
+            }
+            base(&world, id).fall_distance
+        })
+    };
+    let old = fall(GameVersion::V26_3);
+    let new = fall(GameVersion::V26_4);
+    assert!(old > 1.0, "the boat fell: {old}");
+    assert!((old - new).abs() < 0.5, "26.3 {old}, 26.4 {new}");
+}

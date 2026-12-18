@@ -197,3 +197,342 @@ fn an_upward_move_resets_the_fall_distance() {
     }
     assert_eq!(state.players[&1].living().health, 17.0);
 }
+
+/// 26.4 keeps the touched-water mark across the packets of one tick: the first packet falls
+/// through water (the fall zeroes even though it ends below it) and the second lands beside it
+/// without damage; the next base tick clears the mark. 26.3 has no mark and the fall hurts.
+#[test]
+fn a_water_mark_lasts_until_the_next_base_tick_in_26_4() {
+    use plank_data::GameVersion;
+
+    for version in [GameVersion::V26_3, GameVersion::V26_4] {
+        plank_data::game_data::with_version(version, || {
+            let (mut state, spawn) = joined();
+            state.handle(
+                Inbound::Console {
+                    line: "setblock 0 -58 0 minecraft:water".to_owned(),
+                },
+                Instant::now(),
+            );
+            for step in 1..=11 {
+                move_to(&mut state, spawn, spawn.y + f64::from(step) * 0.5, false);
+            }
+            // Packet 1: a 5.4-block fall through the water, ending below it (not in it).
+            move_to(&mut state, spawn, spawn.y + 0.1, false);
+            assert_eq!(
+                state.players[&1].living().touched_water,
+                version == GameVersion::V26_4
+            );
+            // Packet 2: lands.
+            move_to(&mut state, spawn, spawn.y, true);
+            assert_eq!(
+                state.players[&1].living().health,
+                if version == GameVersion::V26_4 {
+                    20.0
+                } else {
+                    18.0
+                },
+                "{version:?}"
+            );
+            if version == GameVersion::V26_4 {
+                // The water would flow onto the player; remove it before the base tick.
+                state.handle(
+                    Inbound::Console {
+                        line: "setblock 0 -58 0 minecraft:air".to_owned(),
+                    },
+                    Instant::now(),
+                );
+                state.tick(Instant::now());
+                assert!(!state.players[&1].living().touched_water);
+            }
+        });
+    }
+}
+
+/// Lava's fall multiplier is 0.5, not 0: a fall through a lava block that ends outside it
+/// hurts the same in both versions (no zeroing).
+#[test]
+fn a_fast_fall_through_lava_keeps_the_fall() {
+    use plank_data::GameVersion;
+
+    for version in [GameVersion::V26_3, GameVersion::V26_4] {
+        plank_data::game_data::with_version(version, || {
+            let (mut state, spawn) = joined();
+            state.handle(
+                Inbound::Console {
+                    line: "setblock 0 -58 0 minecraft:lava".to_owned(),
+                },
+                Instant::now(),
+            );
+            for step in 1..=11 {
+                move_to(&mut state, spawn, spawn.y + f64::from(step) * 0.5, false);
+            }
+            move_to(&mut state, spawn, spawn.y + 0.1, false);
+            move_to(&mut state, spawn, spawn.y, true);
+            assert_eq!(state.players[&1].living().health, 18.0, "{version:?}");
+            assert!(!state.players[&1].living().touched_water, "{version:?}");
+        });
+    }
+}
+
+/// 26.4 `ServerPlayer.fallDamageResettingHack`: a descending client move whose path crosses a
+/// `#fall_damage_resetting` block resets the fall distance; 26.3 keeps the whole fall.
+#[test]
+fn a_fall_path_through_a_resetting_block_resets_only_in_26_4() {
+    use plank_data::GameVersion;
+
+    for version in [GameVersion::V26_3, GameVersion::V26_4] {
+        plank_data::game_data::with_version(version, || {
+            let (mut state, spawn) = joined();
+            state.handle(
+                Inbound::Console {
+                    line: "setblock 0 -58 0 minecraft:ladder".to_owned(),
+                },
+                Instant::now(),
+            );
+            for step in 1..=11 {
+                move_to(&mut state, spawn, spawn.y + f64::from(step) * 0.5, false);
+            }
+            // Falls from -54.5: the -56.5 -> -57.5 move enters the ladder's block (-58..-57).
+            let mut y = spawn.y + 5.5;
+            while y > spawn.y {
+                let next = (y - 1.0).max(spawn.y);
+                move_to(&mut state, spawn, next, next <= spawn.y);
+                y = next;
+            }
+            // 5.5 blocks of fall: 2 damage, none when the ladder reset it at -57.5.
+            let health = state.players[&1].living().health;
+            assert_eq!(
+                health,
+                if version == GameVersion::V26_4 {
+                    20.0
+                } else {
+                    18.0
+                },
+                "{version:?}"
+            );
+        });
+    }
+}
+
+/// The health of the stored mob `id`.
+fn mob_health(state: &ServerState, id: i32) -> f32 {
+    match &state.block_changes.context.entities.get(id).unwrap().kind {
+        plank_game::entity::EntityKind::Mob(mob) => mob.living.health,
+        _ => panic!("not a mob"),
+    }
+}
+
+/// A ridden vehicle's fall runs once: 26.3 inside the packet move, 26.4 in
+/// `handleMoveVehicle` (the block effects pass skips a client-controlled entity). The horse
+/// takes its fall damage and the rider theirs (`causeFallDamage` propagates to passengers);
+/// a 5-block fall is 2 damage, a doubled step would be 4.
+#[test]
+#[allow(
+    clippy::cast_possible_truncation,
+    reason = "the spawn point is near the origin"
+)]
+fn a_ridden_vehicle_landing_hurts_the_horse_and_the_rider_once() {
+    use plank_data::{GameVersion, game_data};
+
+    for version in [GameVersion::V26_3, GameVersion::V26_4] {
+        game_data::with_version(version, || {
+            let (mut state, spawn) = joined();
+            // A stone floor under the horse (the spawn point need not have one).
+            state.handle(
+                Inbound::Console {
+                    line: format!(
+                        "setblock {} {} {} minecraft:stone",
+                        spawn.x.floor() as i32,
+                        spawn.y.floor() as i32 - 1,
+                        spawn.z.floor() as i32
+                    ),
+                },
+                Instant::now(),
+            );
+            // The horse 9 blocks above the ground under the player; the client moves it down
+            // onto it (a horse's safe fall distance is 6).
+            let at = Vec3::new(spawn.x, spawn.y + 9.0, spawn.z);
+            let horse = state.summon_entity("minecraft:horse", at, None).unwrap();
+            // A saddle makes the player its controller (getControllingPassenger).
+            if let plank_game::entity::EntityKind::Mob(mob) = &mut state
+                .block_changes
+                .context
+                .entities
+                .get_mut(horse)
+                .unwrap()
+                .kind
+            {
+                mob.mob.equipment.set(
+                    plank_items::components::equippable::EquipmentSlot::Saddle,
+                    plank_items::ItemStack::of(
+                        plank_items::ItemId::from_name("minecraft:saddle").unwrap(),
+                        1,
+                    ),
+                );
+            }
+            {
+                // Mount without the teleport side effects of the full mount path.
+                let player = state.players[&1].entity_id();
+                state
+                    .block_changes
+                    .context
+                    .entities
+                    .get_mut(horse)
+                    .unwrap()
+                    .base
+                    .passenger_ids
+                    .push(player);
+                state.players.get_mut(&1).unwrap().set_vehicle(Some(horse));
+            }
+            let horse_before = mob_health(&state, horse);
+            let player_before = state.players[&1].living().health;
+            send(
+                &mut state,
+                play::Serverbound::MoveVehicle(play::MoveVehicle {
+                    x: at.x,
+                    y: at.y - 9.0,
+                    z: at.z,
+                    yaw: 0.0,
+                    pitch: 0.0,
+                    on_ground: true,
+                }),
+            );
+            // 26.3's packet move ends exactly on the floor (no vertical collision): its tick
+            // lands it. 26.4 lands it on the packet (the pass skips the vehicle).
+            for _ in 0..3 {
+                state.tick(std::time::Instant::now());
+            }
+            let horse_after = mob_health(&state, horse);
+            let player_after = state.players[&1].living().health;
+            assert!(
+                horse_after < horse_before,
+                "{version:?}: {horse_before} -> {horse_after}"
+            );
+            assert!(
+                player_after < player_before,
+                "{version:?}: {player_before} -> {player_after}"
+            );
+            assert_eq!(player_before - player_after, 6.0, "{version:?}");
+        });
+    }
+}
+
+/// A saddled horse nine blocks above the ground under the player, the player riding it.
+/// Returns the horse and its position.
+#[allow(
+    clippy::cast_possible_truncation,
+    reason = "the spawn point is near the origin"
+)]
+fn ridden_horse(state: &mut ServerState, spawn: Vec3) -> (i32, Vec3) {
+    state.handle(
+        Inbound::Console {
+            line: format!(
+                "setblock {} {} {} minecraft:stone",
+                spawn.x.floor() as i32,
+                spawn.y.floor() as i32 - 1,
+                spawn.z.floor() as i32
+            ),
+        },
+        Instant::now(),
+    );
+    let at = Vec3::new(spawn.x, spawn.y + 9.0, spawn.z);
+    let horse = state.summon_entity("minecraft:horse", at, None).unwrap();
+    if let plank_game::entity::EntityKind::Mob(mob) = &mut state
+        .block_changes
+        .context
+        .entities
+        .get_mut(horse)
+        .unwrap()
+        .kind
+    {
+        mob.mob.equipment.set(
+            plank_items::components::equippable::EquipmentSlot::Saddle,
+            plank_items::ItemStack::of(
+                plank_items::ItemId::from_name("minecraft:saddle").unwrap(),
+                1,
+            ),
+        );
+    }
+    let player = state.players[&1].entity_id();
+    state
+        .block_changes
+        .context
+        .entities
+        .get_mut(horse)
+        .unwrap()
+        .base
+        .passenger_ids
+        .push(player);
+    state.players.get_mut(&1).unwrap().set_vehicle(Some(horse));
+    (horse, at)
+}
+
+/// The client moves the horse down onto the floor.
+fn move_horse_down(state: &mut ServerState, at: Vec3) {
+    send(
+        state,
+        play::Serverbound::MoveVehicle(play::MoveVehicle {
+            x: at.x,
+            y: at.y - 9.0,
+            z: at.z,
+            yaw: 0.0,
+            pitch: 0.0,
+            on_ground: true,
+        }),
+    );
+}
+
+/// The fall statistic of the player on connection 1.
+fn fall_stat(state: &ServerState) -> i32 {
+    let key = plank_game::stat::StatKey::custom(plank_game::award::stat::FALL_ONE_CM);
+    state.players[&1].stats().get(&key)
+}
+
+/// P6: the rider's fall is the player's own rule - a 9-block fall is 6 damage and 900
+/// centimetres of statistic.
+#[test]
+fn a_rider_fall_uses_the_player_rule() {
+    let (mut state, spawn) = joined();
+    let (_, at) = ridden_horse(&mut state, spawn);
+    let before = state.players[&1].living().health;
+    move_horse_down(&mut state, at);
+    for _ in 0..3 {
+        state.tick(Instant::now());
+    }
+    assert_eq!(before - state.players[&1].living().health, 6.0);
+    assert_eq!(fall_stat(&state), 900);
+}
+
+/// P6: `Player.causeFallDamage`'s mayfly refusal - a creative rider takes nothing and
+/// counts no statistic.
+#[test]
+fn a_creative_rider_takes_no_fall_damage() {
+    let (mut state, spawn) = joined();
+    state.players.get_mut(&1).unwrap().abilities.may_fly = true;
+    let (_, at) = ridden_horse(&mut state, spawn);
+    let before = state.players[&1].living().health;
+    move_horse_down(&mut state, at);
+    for _ in 0..3 {
+        state.tick(Instant::now());
+    }
+    assert_eq!(state.players[&1].living().health, before);
+    assert_eq!(fall_stat(&state), 0);
+}
+
+/// P6: the rider's fall goes through the player's impulse context - an impact 6 above the
+/// landing caps 9 to 6 (3 damage) and the damage resets the context.
+#[test]
+fn a_rider_fall_is_capped_by_the_impulse() {
+    let (mut state, spawn) = joined();
+    let (_, at) = ridden_horse(&mut state, spawn);
+    let impact = Vec3::new(spawn.x, spawn.y + 6.0, spawn.z);
+    set_impulse(&mut state, impact, IMPACT_GRACE);
+    let before = state.players[&1].living().health;
+    move_horse_down(&mut state, at);
+    for _ in 0..3 {
+        state.tick(Instant::now());
+    }
+    assert_eq!(before - state.players[&1].living().health, 3.0);
+    assert_eq!(state.players[&1].living().impulse.impact, None);
+}

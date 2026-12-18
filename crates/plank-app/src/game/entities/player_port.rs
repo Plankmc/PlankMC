@@ -1055,6 +1055,7 @@ impl GamePlayers<'_> {
             | EntityEvent::BossBar(_)
             | EntityEvent::PlayerDied { .. }
             | EntityEvent::PlayerKilledEntity { .. }
+            | EntityEvent::PlayerFall { .. }
             | EntityEvent::CommandBlock { .. } => {}
         }
     }
@@ -1097,6 +1098,7 @@ fn can_send(world: &dyn BlockWorld, event: &EntityEvent) -> bool {
         | EntityEvent::BossBar(_)
         | EntityEvent::PlayerDied { .. }
         | EntityEvent::PlayerKilledEntity { .. }
+        | EntityEvent::PlayerFall { .. }
         // The main drain runs the command (it needs the dispatcher).
         | EntityEvent::CommandBlock { .. } => false,
     }

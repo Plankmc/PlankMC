@@ -488,6 +488,80 @@ fn four_crystals_start_the_respawn_and_it_summons_the_dragon() {
     assert_eq!(spikes, 10, "one spike per pillar");
 }
 
+/// A crystal the entity rules destroyed (an explosion) reaches the fight through the queued
+/// event: a ritual crystal still aborts the respawn.
+#[test]
+fn a_ritual_crystal_destroyed_by_an_explosion_aborts_the_respawn() {
+    let stored = EndFightState {
+        needs_state_scanning: false,
+        dragon_killed: true,
+        previously_killed: true,
+        exit_portal_location: Some(BlockPos::new(0, FLOOR_TOP, 0)),
+        gateways: vec![4, 3, 2, 1],
+        ..EndFightState::new()
+    };
+    let (mut state, storage, rx, _recording) = end_state(end_world(Some(&stored)), false);
+    storage.script_player(uuid_of("Alex"), saved_in(END_UUID));
+    join(&mut state, &storage, &rx, 1, "Alex");
+    wait_for_arena(&mut state, &storage, &rx);
+    let center = BlockPos::new(0, FLOOR_TOP + 1, 0);
+    state.in_level(LevelId::END, true, |state| {
+        for (dx, dz) in [(0, -3), (0, 3), (-3, 0), (3, 0)] {
+            state
+                .summon_entity(
+                    "minecraft:end_crystal",
+                    Vec3::new(
+                        f64::from(center.x + dx) + 0.5,
+                        f64::from(center.y),
+                        f64::from(center.z + dz) + 0.5,
+                    ),
+                    None,
+                )
+                .expect("the ritual crystal");
+        }
+        state.try_respawn_end_dragon();
+    });
+    assert_eq!(fight(&state).respawn_stage, Some(DragonRespawnStage::Start));
+    let respawn = fight(&state).respawn_crystals;
+    let (id, uuid, pos) = state
+        .in_level(LevelId::END, true, |state| {
+            let world = state.level_blocks();
+            let entity = world
+                .context_ref()
+                .entities
+                .iter()
+                .find(|entity| {
+                    plank_game::entity::static_entity::end_crystal::is_end_crystal(entity)
+                        && respawn.contains(&Uuid::from_u128(entity.base.uuid))
+                })
+                .expect("a ritual crystal");
+            (entity.base.id, entity.base.uuid, entity.base.pos)
+        })
+        .expect("the end");
+    {
+        let mut world = state.level_blocks();
+        plank_game::entity::remove_entity(
+            &mut world,
+            id,
+            plank_game::entity::RemovalReason::Killed,
+        );
+    }
+    state.in_level(LevelId::END, true, |state| {
+        state
+            .block_changes
+            .context
+            .end_fight_events
+            .push(EndFightEvent::CrystalDestroyed {
+                id,
+                uuid,
+                pos,
+                player: None,
+            });
+    });
+    run_frozen(&mut state, &storage, &rx, 1);
+    assert_eq!(fight(&state).respawn_stage, None);
+}
+
 #[test]
 fn a_ritual_crystal_destroyed_aborts_the_respawn() {
     let stored = EndFightState {

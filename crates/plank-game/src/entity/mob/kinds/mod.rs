@@ -128,6 +128,9 @@ pub mod sniffer;
 // M11d SK-M: the seam's focused tests.
 #[cfg(test)]
 mod m11d_seam_tests;
+// The animal-class fix: each missing Animal kind's feeding and love behaviour.
+#[cfg(test)]
+mod animal_love_tests;
 // M11c2.
 pub mod breeze;
 pub mod breeze_ai;
@@ -509,6 +512,12 @@ impl Which {
                 | Self::Sheep
                 // M11d WF/FO/SN/GT/PN/NT/DM: the wolf, fox, sniffer, goat, polar bear, panda,
                 // nautilus and mooshroom are Animals.
+                // M11d CT: the cat is an Animal (its breeding feeding falls in love like any
+                // other animal's).
+                // M11d FR: the frog is an Animal.
+                // The rest of the official `Animal` subclasses: the horse family and the
+                // camels through `AbstractHorse`, the llamas through `AbstractChestedHorse`,
+                // the parrot through `TamableAnimal`, and the plain animal kinds.
                 | Self::D1(
                     D1::Wolf
                         | D1::Fox
@@ -517,7 +526,24 @@ impl Which {
                         | D1::PolarBear
                         | D1::Panda
                         | D1::Nautilus
-                        | D1::Mooshroom,
+                        | D1::Cat
+                        | D1::Frog
+                        | D1::Mooshroom
+                        | D1::Horse
+                        | D1::Donkey
+                        | D1::Mule
+                        | D1::SkeletonHorse
+                        | D1::ZombieHorse
+                        | D1::Llama
+                        | D1::TraderLlama
+                        | D1::Ocelot
+                        | D1::Camel
+                        | D1::Rabbit
+                        | D1::Turtle
+                        | D1::Parrot
+                        | D1::Axolotl
+                        | D1::Bee
+                        | D1::HappyGhast,
                 )
                 | Self::C1(C1::Hoglin | C1::Strider | C1::CamelHusk | C1::ZombieNautilus)
         )
@@ -581,7 +607,8 @@ pub fn ate(cx: &mut MobCtx<'_>) {
     }
 }
 
-/// `Animal.playEatingSound` after a feeding: the pig's eat sound (other animals have none).
+/// `Animal.playEatingSound` after a feeding: each kind that overrides it plays its own
+/// eat sound (the other animals have none).
 pub fn play_eating_sound(cx: &mut MobCtx<'_>) {
     if Which::of(&cx.mob().species) == Which::Pig {
         pig::play_eating_sound(cx);
@@ -593,6 +620,12 @@ pub fn play_eating_sound(cx: &mut MobCtx<'_>) {
     } else if matches!(cx.mob().species, Species::Goat(_)) {
         // M11d GT: `Goat.playEatingSound` (the screaming variant's eat sound).
         goat::play_eating_sound(cx);
+    } else if matches!(cx.mob().species, Species::Cat(_)) {
+        // M11d CT: `Cat.playEatingSound` (the sound variant's eat sound at 1.0/1.0).
+        cat::play_eating_sound(cx);
+    } else if matches!(cx.mob().species, Species::Frog(_)) {
+        // M11d FR: `Frog.playEatingSound` (the level's sound-entity call at volume 2).
+        frog::play_eating_sound(cx);
     }
 }
 
@@ -704,7 +737,9 @@ pub fn on_equip(ai: Option<&mut MobAi>, cx: &mut MobCtx<'_>, slot: EquipmentSlot
     }
 }
 
-/// `mobInteract`: milking and brushing, else the breeding core for animals.
+/// `mobInteract`: milking and brushing, else the breeding core for animals. A kind
+/// that answers [`InteractionResult::PassNoSuper`] returned without calling its
+/// super, so the breeding core is skipped and the caller sees a plain `Pass`.
 pub fn interact(cx: &mut MobCtx<'_>, player: i32, hand: Hand) -> InteractionResult {
     let which = Which::of(&cx.mob().species);
     let result = match which {
@@ -735,6 +770,12 @@ pub fn interact(cx: &mut MobCtx<'_>, player: i32, hand: Hand) -> InteractionResu
         Which::E1(kind) => e1!(kind, interact(cx, player, hand)),
         Which::C2(kind) => c2!(kind, interact(cx, player, hand)),
     };
+    // A kind that answered `Pass` without calling its super (an uneaten `fedFood`, an
+    // untamed skeleton horse): the caller sees a plain `Pass` and the item's own use
+    // goes on, but the shared `Animal` path below never runs for it.
+    if result == InteractionResult::PassNoSuper {
+        return InteractionResult::Pass;
+    }
     if result == InteractionResult::Pass && which.is_animal() {
         let bred = breeding::interact(cx, player, hand);
         // `interactOn` then tries the item on the mob: in 26.3 `DyeItem.interactLivingEntity`
@@ -857,6 +898,10 @@ pub fn breed_class_matches(own: &Species, other: &Species) -> bool {
         Species::Horse(_) | Species::Donkey(_) => {
             matches!(other, Species::Horse(_) | Species::Donkey(_))
         }
+        // `Llama.canMate` accepts any `Llama`: a trader llama is one.
+        Species::Llama(_) | Species::TraderLlama(_) => {
+            matches!(other, Species::Llama(_) | Species::TraderLlama(_))
+        }
         Species::Mule(_) | Species::SkeletonHorse(_) | Species::ZombieHorse(_) => false,
         own => std::mem::discriminant(own) == std::mem::discriminant(other),
     }
@@ -879,6 +924,11 @@ pub fn can_fall_in_love(mob: &Mob) -> bool {
         && hoglin::allows_love(mob)
         // M11c1 MR: the camel husk never falls in love.
         && !matches!(mob.species, Species::CamelHusk(_))
+        // `ZombieHorse.canFallInLove` and `HappyGhast.canFallInLove` are false.
+        && !matches!(
+            mob.species,
+            Species::ZombieHorse(_) | Species::HappyGhast(_)
+        )
         // M11d TT: a turtle carrying an egg cannot fall in love.
         && turtle::allows_love(mob)
 }
@@ -1227,8 +1277,27 @@ pub fn on_fall(cx: &mut MobCtx<'_>, distance: f64) {
     }
 }
 
-/// Whether the species' `checkFallDamage` is a no-op, so a landing hurts nothing (the
-/// parrot).
+/// The fall rule of a species' `checkFallDamage`: a no-op for the parrot, bat, ghast, happy
+/// ghast, allay, bee and phantom; the strider resets in lava; everything else is the base
+/// landing.
+pub fn fall_kind_of_species(species: &Species) -> crate::entity::physics::movement::FallKind {
+    use crate::entity::physics::movement::FallKind;
+
+    match species {
+        Species::Parrot(_)
+        | Species::Bat(_)
+        | Species::Ghast(_)
+        | Species::HappyGhast(_)
+        | Species::Allay(_)
+        | Species::Bee(_)
+        | Species::Phantom(_) => FallKind::None,
+        Species::Strider(_) => FallKind::Strider,
+        _ => FallKind::Entity,
+    }
+}
+
+/// Whether the species' `checkFallDamage` is a no-op, so a landing hurts nothing: the
+/// parrot, the bat, the ghast, the happy ghast, the allay, the bee and the phantom.
 pub fn ignores_fall_damage(world: &dyn BlockWorld, id: i32) -> bool {
     let species = world
         .context_ref()
@@ -1238,7 +1307,9 @@ pub fn ignores_fall_damage(world: &dyn BlockWorld, id: i32) -> bool {
             crate::entity::EntityKind::Mob(mob) => Some(&mob.species),
             _ => None,
         });
-    matches!(species, Some(Species::Parrot(_)))
+    species.is_some_and(|species| {
+        fall_kind_of_species(species) == crate::entity::physics::movement::FallKind::None
+    })
 }
 
 /// The constructor's species draws from `E` after the goals (a schooling fish's flock follow
@@ -1380,8 +1451,9 @@ pub fn can_use_saddle(mob: &Mob) -> bool {
 
 /// `getControllingPassenger() instanceof Player`'s kind gate, the one copy of the rule: the
 /// pig and the strider need a saddle and their steering item in hand, the horse family and
-/// the nautilus a saddle, the happy ghast its harness, a boat any player passenger (handled
-/// by the caller), and every other kind answers no (`Mob`'s method returns only a mob).
+/// the nautilus a saddle, the happy ghast a harness and no still timeout, a boat any player
+/// passenger (handled by the caller), and every other kind answers no (`Mob`'s method
+/// returns only a mob).
 pub fn player_controls(mob: &Mob, hands: &[plank_items::ItemId]) -> bool {
     match Which::of(&mob.species) {
         Which::Pig => pig::player_controls(mob, hands),

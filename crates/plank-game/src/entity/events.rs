@@ -148,6 +148,15 @@ pub enum EntityEvent {
         /// The amount before the pipeline.
         amount: f32,
     },
+    /// The fall damage of a player passenger of a landing vehicle (`causeFallDamage`
+    /// propagated by `Entity.propagateFallToPassengers`): the application computes the
+    /// player's own damage from the fall and runs its pipeline.
+    PlayerFall {
+        /// The player's entity id.
+        target: i32,
+        /// The landing's fall.
+        fall: crate::entity::physics::movement::FallDamage,
+    },
     /// Push a player (`Entity.push`, explosions and pistons), with `hurtMarked`.
     PlayerPush {
         /// The player's entity id.

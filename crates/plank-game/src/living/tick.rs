@@ -395,7 +395,8 @@ fn base_tick(
         &mut contact,
         input.in_lava,
     );
-    if input.in_lava {
+    // 26.4's fluid multiplier replaces this halving.
+    if input.in_lava && plank_data::game_data::current() != plank_data::GameVersion::V26_4 {
         contact.fall_distance *= 0.5;
     }
     read_back(state, body, &contact);
@@ -508,6 +509,7 @@ fn ai_step(
         },
         &mut contact,
         &movements,
+        true,
     );
     read_back(state, body, &contact);
     report.portals.append(&mut contact.portals);
@@ -590,6 +592,7 @@ fn contact_body(
     contact.old_pos = input.feet;
     contact.motion = body.motion;
     contact.fall_distance = state.fall_distance;
+    contact.touched_water = state.touched_water;
     contact.remaining_fire_ticks = state.fire_ticks;
     contact.ticks_frozen = state.ticks_frozen;
     contact.in_powder_snow = body.is_in_powder_snow;
@@ -610,6 +613,7 @@ fn read_back(state: &mut LivingState, body: &mut PlayerBody, contact: &ContactBo
     state.fire_ticks = contact.remaining_fire_ticks;
     state.ticks_frozen = contact.ticks_frozen;
     state.fall_distance = contact.fall_distance;
+    state.touched_water = contact.touched_water;
     body.motion = contact.motion;
     body.is_in_powder_snow = contact.in_powder_snow;
     body.stuck_speed = contact.stuck_speed_multiplier;
@@ -1075,6 +1079,7 @@ pub fn check_fall(
     on_ground: bool,
     in_water: bool,
     reset: bool,
+    fall_multiplier: f32,
 ) -> FallCheck {
     if in_water || reset {
         return FallCheck::Falling(0.0);
@@ -1088,6 +1093,9 @@ pub fn check_fall(
         let fallen = delta_y as f32;
         distance -= f64::from(fallen);
     }
+    // 26.4 `updateFallDistanceAndCheckFallDamage`: the multiplier of the fluids touched
+    // while moving (0 for water, 1 otherwise here).
+    distance *= f64::from(fall_multiplier);
     if on_ground {
         if distance > 0.0 {
             FallCheck::Landed(distance)
@@ -1116,15 +1124,40 @@ pub fn fall_damage(fall: &FallDamage, safe_fall_distance: f64, attribute_multipl
     floored.max(0)
 }
 
-/// `LivingEntity.causeFallDamage` for a player: the damage of `fall` with the player's
-/// attributes, through the pipeline (the `fall_damage` rule, creative and Feather Falling are
-/// the pipeline's). Returns the damage asked (0: nothing was asked) and whether the hurt went
-/// through (Paper plays the fall sounds only then).
-pub fn cause_fall_damage(
+/// `Player.causeFallDamage` and `LivingEntity.causeFallDamage` for a player landing with
+/// `fall` at `feet_y`: `mayfly` takes nothing at all, a fall from 2.0 adds the fall
+/// statistic, the impulse context caps the fall (a wind charge or a mace), and a calculated
+/// damage above 0 hurts first; only a hurt that went through resets the impulse and plays
+/// the fall sound and the block's fall sound to the other players (the order Paper sends,
+/// measured against it; the `fall_damage` rule, creative and Feather Falling are the
+/// pipeline's). Returns the damage asked (0: nothing was asked) and whether the hurt went
+/// through.
+pub fn cause_player_fall(
     state: &mut LivingState,
     ctx: &mut dyn LivingCtx,
-    fall: &FallDamage,
+    fall: &mut FallDamage,
+    feet_y: f64,
 ) -> (i32, bool) {
+    if ctx.abilities().may_fly {
+        return (0, false);
+    }
+    if fall.distance >= 2.0 {
+        #[allow(
+            clippy::cast_possible_truncation,
+            reason = "a bounded fall in centimetres"
+        )]
+        let centimetres = (fall.distance * 100.0).round() as i32;
+        let entity_id = ctx.entity_id();
+        ctx.world().context().award.award_stat(
+            entity_id,
+            crate::award::stat::FALL_ONE_CM,
+            centimetres,
+        );
+    }
+    if state.impulse.impact.is_some() {
+        fall.distance = state.impulse.effective_fall(fall.distance, feet_y);
+        state.impulse.on_landing(feet_y);
+    }
     let safe = state.attributes.value(names::SAFE_FALL_DISTANCE);
     let multiplier = state.attributes.value(names::FALL_DAMAGE_MULTIPLIER);
     let damage = fall_damage(fall, safe, multiplier);
@@ -1133,7 +1166,97 @@ pub fn cause_fall_damage(
     }
     #[allow(clippy::cast_precision_loss, reason = "small damage values")]
     let outcome = damage::hurt(state, ctx, &DamageSource::of(fall.kind), damage as f32);
-    (damage, outcome.hurt)
+    if !outcome.hurt {
+        return (damage, false);
+    }
+    state.impulse.reset();
+    let pos = ctx.position();
+    if let Some(sound) = crate::blocks::sign::sound_id(fall_sound(damage)) {
+        ctx.events().push(LivingEvent::OthersSound {
+            sound,
+            source: SoundSource::Players,
+            pos,
+            volume: 1.0,
+            pitch: 1.0,
+            except_self: true,
+        });
+    }
+    let below = block_containing(Vec3::new(pos.x, pos.y - f64::from(0.2_f32), pos.z));
+    let block = ctx.world().state(below);
+    if !plank_data::blocks::is_air(block)
+        && let Some(physics) = plank_data::physics::state(block)
+    {
+        let sound_type = physics.sound_type();
+        ctx.events().push(LivingEvent::OthersSound {
+            sound: sound_type.fall_sound,
+            source: SoundSource::Players,
+            pos,
+            volume: sound_type.volume * 0.5,
+            pitch: sound_type.pitch * 0.75,
+            except_self: true,
+        });
+    }
+    (damage, true)
+}
+
+/// The landing dust of `LivingEntity.checkFallDamage`: `(block state, position, count)`.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct LandingDust {
+    /// The particle option's block state.
+    pub block: u16,
+    /// Where the burst starts (pulled to the landing block's border when it is a neighbour).
+    pub pos: Vec3,
+    /// How many particles.
+    pub count: i32,
+}
+
+/// `LivingEntity.checkFallDamage`'s block particles: when the fall power
+/// `floor(distance + 1e-6 − safe_fall_distance)` is above 0 and the landing block is not air,
+/// `150 × min(0.2 + power / 15, 2.5)` particles of the block at the feet (or at the border of
+/// the landing block when it is a neighbour), with zero spread and speed 0.15.
+pub fn landing_dust(
+    distance: f64,
+    safe_fall_distance: f64,
+    block: u16,
+    feet: Vec3,
+    pos: BlockPos,
+) -> Option<LandingDust> {
+    let power = (distance + 1.0E-6 - safe_fall_distance).floor().max(0.0);
+    if power <= 0.0 || plank_data::blocks::is_air(block) {
+        return None;
+    }
+    let (mut x, mut z) = (feet.x, feet.z);
+    #[allow(clippy::cast_possible_truncation, reason = "Java's floor to int")]
+    let feet_block = (feet.x.floor() as i32, feet.z.floor() as i32);
+    if (pos.x, pos.z) != feet_block {
+        let x_diff = x - f64::from(pos.x) - 0.5;
+        let z_diff = z - f64::from(pos.z) - 0.5;
+        let max_diff = x_diff.abs().max(z_diff.abs());
+        x = f64::from(pos.x) + 0.5 + x_diff / max_diff * 0.5;
+        z = f64::from(pos.z) + 0.5 + z_diff / max_diff * 0.5;
+    }
+    let scale = (f64::from(0.2_f32) + power / 15.0).min(2.5);
+    #[allow(clippy::cast_possible_truncation, reason = "vanilla's `(int)`")]
+    let count = (150.0 * scale) as i32;
+    Some(LandingDust {
+        block,
+        pos: Vec3::new(x, feet.y, z),
+        count,
+    })
+}
+
+/// Queues a landing's dust in the level's outbox (`ServerLevel.sendParticles`: the players
+/// within 32 blocks, with no limiter override).
+pub fn queue_landing_dust(world: &mut dyn BlockWorld, dust: &LandingDust) {
+    world.context().events.push(WorldEvent::Particles {
+        particle: crate::world::events::Particle::Block(dust.block),
+        override_limiter: false,
+        always_show: false,
+        pos: [dust.pos.x, dust.pos.y, dust.pos.z],
+        dist: [0.0; 3],
+        max_speed: [0.15; 3],
+        count: dust.count,
+    });
 }
 
 /// The fall sound of a landing that hurt (`getFallDamageSound`): `entity.player.small_fall`

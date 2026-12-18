@@ -96,6 +96,10 @@ pub fn update_body(
     // 26.4 keeps one accumulator per fluid type and sums every impulse before the minimum
     // test; 26.3 applies each fluid's current on its own.
     let in_26_4 = plank_data::game_data::current() == plank_data::GameVersion::V26_4;
+    if in_26_4 {
+        // The fluid update resets the touched-fluid marks (`Tracker.reset`).
+        body.touched_water = false;
+    }
     let mut impulse = Vec3::ZERO;
     let water = if in_26_4 {
         push_impulse(world, body, true, WATER_PUSH).map(|(height, push)| {
@@ -151,6 +155,9 @@ pub fn update_body(
     if in_26_4 {
         apply_impulse(body, impulse);
     }
+    // The heights stay on the body for the 26.4 fall multiplier (the next update replaces
+    // them).
+    body.fluid_heights = heights;
     heights
 }
 
@@ -323,7 +330,7 @@ fn scan(world: &dyn BlockWorld, body: &ContactBody, water: bool) -> Option<(f64,
 }
 
 /// `touchingUnloadedChunk`: some chunk under the box grown by one is not loaded.
-fn touching_unloaded_chunk(world: &dyn BlockWorld, b: &Aabb) -> bool {
+pub(crate) fn touching_unloaded_chunk(world: &dyn BlockWorld, b: &Aabb) -> bool {
     let (x0, x1) = (floor(b[0] - 1.0) >> 4, ceil(b[3] + 1.0) >> 4);
     let (z0, z1) = (floor(b[2] - 1.0) >> 4, ceil(b[5] + 1.0) >> 4);
     let y = world.min_y();

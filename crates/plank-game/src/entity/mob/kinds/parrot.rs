@@ -333,6 +333,10 @@ impl super::d1::Hooks for Hooks {
         // `Parrot.getBreedOffspring` is null and `canMate` is false.
         super::super::breeding::BreedOffspring::None
     }
+
+    fn can_mate(&self, _cx: &MobCtx<'_>, _partner: i32) -> bool {
+        false
+    }
 }
 
 /// `registerGoals` in insertion order.
@@ -463,8 +467,9 @@ pub fn interact(cx: &mut MobCtx<'_>, player: i32, hand: Hand) -> InteractionResu
         cx.mob_mut().mob.body.jumping = false;
         return InteractionResult::Success(SwingSource::Server);
     }
-    // `super.mobInteract`: the animal's breeding core (a parrot never breeds).
-    super::super::breeding::interact(cx, player, hand)
+    // `super.mobInteract`: the dispatcher's animal fallback runs the breeding core (a
+    // parrot's food is never breeding food, so only the age lock there can answer).
+    InteractionResult::Pass
 }
 
 /// `TamableAnimal.tame(player)`: the owner set and the tame flag on.

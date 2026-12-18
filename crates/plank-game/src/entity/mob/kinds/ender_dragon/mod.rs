@@ -39,7 +39,7 @@ pub mod record;
 mod tests;
 
 use plank_nbt::Compound;
-use plank_types::Vec3;
+use plank_types::{BlockPos, Vec3};
 
 use super::super::sounds::MobSoundSet;
 use super::super::{Mob, MobCtx};
@@ -202,20 +202,43 @@ pub fn on_hurt(cx: &mut MobCtx<'_>, source: &DamageSource, outcome: &HurtOutcome
     };
     let from_player = matches!(source.causing, Some(EntityRef::Player(_)));
     let always = source.is_tagged("minecraft:always_hurts_ender_dragons");
-    let Some(data) = record::of_mut(cx.world, cx.id) else {
+    // The health this hurt started from is taken whether or not it counts, so a hit that
+    // does not add to the sitting damage leaves nothing behind for the next one.
+    let before = match record::of_mut(cx.world, cx.id) {
+        Some(data) => {
+            let before = data.health_before_hurt.take();
+            if !data.phases.is_sitting() || !(from_player || always) {
+                return;
+            }
+            before
+        }
+        None => return,
+    };
+    let Some(before) = before else {
         return;
     };
-    let Some(before) = data.health_before_hurt.take() else {
-        return;
+    let takeoff = match record::of_mut(cx.world, cx.id) {
+        Some(data) => {
+            data.sitting_damage_received += before - health;
+            if data.sitting_damage_received > 0.25 * max {
+                data.sitting_damage_received = 0.0;
+                true
+            } else {
+                false
+            }
+        }
+        None => return,
     };
-    if !data.phases.is_sitting() || !(from_player || always) {
-        return;
+    if takeoff {
+        // The switch ends the flaming phase; its breath cloud goes with it.
+        record::set_phase(cx.world, cx.id, phases::DragonPhase::Takeoff);
     }
-    data.sitting_damage_received += before - health;
-    if data.sitting_damage_received > 0.25 * max {
-        data.sitting_damage_received = 0.0;
-        data.set_phase(phases::DragonPhase::Takeoff);
-    }
+}
+
+/// `EnderDragon.knockback`'s override: a sitting dragon (the sitting phases and the hover)
+/// refuses the knockback, so the hurt keeps its motion.
+pub fn refuses_knockback(world: &dyn BlockWorld, id: i32) -> bool {
+    record::of(world, id).is_some_and(|data| data.phases.is_sitting())
 }
 
 /// The species part of `hurtServer` after the death sequence: nothing.
@@ -223,11 +246,70 @@ pub fn after_hurt(cx: &mut MobCtx<'_>, source: &DamageSource, outcome: &HurtOutc
     let _ = (cx, source, outcome);
 }
 
-/// `EnderDragon.onCrystalDestroyed`'s phase part, called by the fight (DF) when a crystal is
-/// destroyed: the holding pattern strafes the player that broke it when it can attack them.
-/// The nearest-crystal self-damage is a known difference (the fight has no damage source of
-/// the explosion to route yet).
-pub fn on_crystal_destroyed(world: &mut dyn BlockWorld, id: i32, player: Option<i32>) {
+/// `EnderDragon.onCrystalDestroyed`, called by the fight (DF) when a crystal is destroyed:
+/// when it is the crystal the dragon heals from (`nearestCrystal`), its head takes 10
+/// explosion damage, the crystal the direct entity and the player the cause; then the current
+/// phase reacts (the holding pattern strafes at that player when it can attack them).
+///
+/// `player` is the one who destroyed the crystal. Without one, the nearest player to the
+/// crystal counts (`getNearestPlayer(CRYSTAL_DESTROY_TARGETING, ...)`: alive, not a spectator,
+/// not invulnerable, and none in a peaceful level; the 64 block range is not applied because
+/// the call passes no targeter, so `TargetingConditions.test` skips its range check).
+pub fn on_crystal_destroyed(
+    world: &mut dyn BlockWorld,
+    id: i32,
+    crystal: i32,
+    crystal_pos: Vec3,
+    player: Option<i32>,
+) {
+    // `crystal.blockPosition()`: the nearest player is searched from the corner of the
+    // crystal's block (`pos.getX()`, `getY()`, `getZ()`), not from its exact position. The
+    // phase reaction gets the same block position; the holding pattern reads only the
+    // player from it.
+    let crystal_block = block_of(crystal_pos);
+    let player = player.or_else(|| nearest_player(world, crystal_block));
+    let healing = record::of(world, id).is_some_and(|data| data.nearest_crystal == Some(crystal));
+    if healing && let Some(head) = parts::head_id(world, id) {
+        let mut source = DamageSource::of("minecraft:explosion");
+        source.direct = Some(EntityRef::Stored(crystal));
+        source.causing = player.map(EntityRef::Player);
+        // The crystal may be gone already: its position is the source's.
+        source.position = Some(crystal_pos);
+        crate::entity::mob::living::hurt_stored(world, head, &source, 10.0);
+    }
+    crystal_phase_reaction(world, id, player);
+}
+
+/// `BlockPos.containing` of a position (`crystal.blockPosition()`).
+fn block_of(pos: Vec3) -> BlockPos {
+    BlockPos::new(
+        flight::mth_floor_double(pos.x),
+        flight::mth_floor_double(pos.y),
+        flight::mth_floor_double(pos.z),
+    )
+}
+
+/// `level.getNearestPlayer(CRYSTAL_DESTROY_TARGETING, x, y, z)` for the crystal in block
+/// `pos`: its corner as the search point.
+fn nearest_player(world: &dyn BlockWorld, pos: BlockPos) -> Option<i32> {
+    if world.context_ref().environment.difficulty == 0 {
+        return None;
+    }
+    let at = Vec3::new(f64::from(pos.x), f64::from(pos.y), f64::from(pos.z));
+    world
+        .players()
+        .iter()
+        .filter(|p| p.alive && !p.spectator && p.game_mode != plank_types::GameMode::Creative)
+        .min_by(|a, b| {
+            a.feet
+                .distance_squared(at)
+                .total_cmp(&b.feet.distance_squared(at))
+        })
+        .map(|p| p.entity_id)
+}
+
+/// The phase part of `onCrystalDestroyed` (`DragonPhaseInstance.onCrystalDestroyed`).
+fn crystal_phase_reaction(world: &mut dyn BlockWorld, id: i32, player: Option<i32>) {
     let Some(player) = player else {
         return;
     };
@@ -243,8 +325,8 @@ pub fn on_crystal_destroyed(world: &mut dyn BlockWorld, id: i32, player: Option<
     if !holding {
         return;
     }
+    record::set_phase(world, id, phases::DragonPhase::StrafePlayer);
     if let Some(data) = record::of_mut(world, id) {
-        data.set_phase(phases::DragonPhase::StrafePlayer);
         data.phases.strafe_target = Some(EntityRef::Player(player));
     }
 }
@@ -256,9 +338,7 @@ pub fn handle_killing_blow(cx: &mut MobCtx<'_>) -> bool {
     if sitting {
         return false;
     }
-    if let Some(data) = record::of_mut(cx.world, cx.id) {
-        data.set_phase(phases::DragonPhase::Dying);
-    }
+    record::set_phase(cx.world, cx.id, phases::DragonPhase::Dying);
     let type_id = cx.base().type_id;
     if let Some(entity) = cx.world.context().entities.get_mut(cx.id) {
         let crate::entity::EntityKind::Mob(mob) = &mut entity.kind else {

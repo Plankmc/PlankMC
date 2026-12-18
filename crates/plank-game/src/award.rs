@@ -150,4 +150,6 @@ pub mod trigger {
     pub const FISHING_ROD_HOOKED: &str = "minecraft:fishing_rod_hooked";
     /// `CriteriaTriggers.CONSTRUCT_BEACON`.
     pub const CONSTRUCT_BEACON: &str = "minecraft:construct_beacon";
+    /// `CriteriaTriggers.PLAYER_INTERACTED_WITH_ENTITY`.
+    pub const PLAYER_INTERACTED_WITH_ENTITY: &str = "minecraft:player_interacted_with_entity";
 }

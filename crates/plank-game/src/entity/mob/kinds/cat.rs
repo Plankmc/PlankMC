@@ -550,6 +550,12 @@ fn play_sound(cx: &mut MobCtx<'_>, kind: &str) {
     }
 }
 
+/// `Cat.playEatingSound`: the sound variant's eat sound at volume and pitch 1, with no
+/// draws (a silent cat plays nothing).
+pub fn play_eating_sound(cx: &mut MobCtx<'_>) {
+    play_sound(cx, "eat");
+}
+
 /// `Cat.hiss()` of the stored cat `id`: its hiss sound at it (the phantom's cat scare).
 pub fn hiss_entity(world: &mut dyn BlockWorld, id: i32) {
     let Some(entity) = world.context_ref().entities.get(id) else {

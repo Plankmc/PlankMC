@@ -168,6 +168,11 @@ impl super::d1::Hooks for Hooks {
     ) -> super::super::breeding::BreedOffspring {
         get_breed_offspring(cx, partner)
     }
+
+    fn can_mate(&self, cx: &super::super::MobCtx<'_>, partner: i32) -> bool {
+        // `Donkey.canMate`: the horse family's pair rule with both parents able to parent.
+        crate::entity::mob::kinds::horse::can_mate(cx, partner)
+    }
 }
 
 /// The NBT keys the kind's codec owns (not unknown keys of a loaded mob).

@@ -42,7 +42,7 @@
 //!
 //! The enchantments' `tick` and location effects of mob equipment, `onChangedBlock`, the
 //! arrow-count decay and the combat tracker of a mob, the yaw wrap fix-ups (`yRotO`
-//! adjustments), and the block's own fall sound.
+//! adjustments), and the impulse of a non-player entity.
 
 use plank_items::components::equippable::EquipmentSlot;
 use plank_types::{BlockPos, Vec3};
@@ -57,6 +57,7 @@ use crate::entity::data::DataValue;
 use crate::entity::events::EntityEvent;
 use crate::entity::physics::fluid::{self, FluidHeights};
 use crate::entity::physics::inside::{self, ContactBody, WorldHost};
+use crate::entity::physics::movement::Landing;
 use crate::entity::players::{NoPlayers, PlayerPort};
 use crate::entity::{EntityKind, EntityRef};
 use crate::hooks::{Decision, EntityCombust, EntityJump};
@@ -395,7 +396,9 @@ pub fn base_tick(world: &mut dyn BlockWorld, id: i32) -> Option<FluidHeights> {
     let mut body = ContactBody::of_stored(world.as_dyn(), id)?;
     let before = body.clone();
     inside::burn_tick(&mut WorldHost(world), &mut body, fluids.in_lava);
-    if fluids.in_lava {
+    // 26.4's fluid multiplier replaces this halving (the base tick no longer touches the
+    // fall distance).
+    if fluids.in_lava && plank_data::game_data::current() != plank_data::GameVersion::V26_4 {
         body.fall_distance *= 0.5;
     }
     inside::write_back(world, &before, &body);
@@ -657,10 +660,12 @@ fn ai_step(
     }
     jump(world, id, fluids, can_float, ai.as_deref_mut());
     if !no_ai {
-        travel_mob(world, &mut *players, id, fluids, can_float);
+        let _ = travel_mob(world, &mut *players, id, fluids, can_float);
         // CU: the sulfur cube's buoyancy (`travelInFluid`).
         super::kinds::sulfur_cube::buoyancy(world, id, fluids);
     }
+    // The block effects pass: in 26.4 its fall step applies the landing's damage (in 26.3
+    // the move did).
     inside::apply_recorded_effects(world, id);
     freezing(world, id);
     if mob_of(world.as_dyn(), id).is_none() {
@@ -914,7 +919,8 @@ fn narrow(value: f64) -> f32 {
 
 /// The travel of `aiStep` for a mob with AI: slow falling or levitation reset the fall
 /// distance, then TR's travel with the mob's drive (from a player controller's input through
-/// the riding hooks when one controls it); a landing with a fall hurts.
+/// the riding hooks when one controls it); returns the landing with a fall of the 26.3 move
+/// (26.4 runs it from the block effects pass).
 #[allow(
     clippy::too_many_lines,
     reason = "the travel's whole pipeline in vanilla order"
@@ -925,7 +931,7 @@ fn travel_mob(
     id: i32,
     fluids: FluidHeights,
     can_float: bool,
-) {
+) -> Option<Landing> {
     let threshold = fluid_jump_threshold(world.as_dyn(), id);
     // M11c1 MR: `Camel.travel`: on the ground while it refuses to move, only the vertical
     // motion and input are kept.
@@ -966,11 +972,9 @@ fn travel_mob(
     } else {
         None
     };
-    let Some(entity) = world.context_ref().entities.get(id) else {
-        return;
-    };
+    let entity = world.context_ref().entities.get(id)?;
     let EntityKind::Mob(mob) = &entity.kind else {
-        return;
+        return None;
     };
     let body = mob.mob.body;
     let own_travel = super::kinds::overrides_travel(mob);
@@ -1047,66 +1051,328 @@ fn travel_mob(
         base.fall_distance = 0.0;
     }
     // The squids' own `travel` (AQ): a move by the motion alone.
-    let landing = if own_travel {
+    if own_travel {
         super::kinds::travel(world, id)
     } else {
-        let Some(outcome) = travel::travel_stored(world, id, &input) else {
-            return;
-        };
+        let outcome = travel::travel_stored(world, id, &input)?;
         outcome.landing
-    };
-    // M11c1 NF: `Strider.checkFallDamage` resets the fall in lava instead of hurting.
-    // M11d PR: the parrot's `checkFallDamage` is a no-op.
-    let landing = landing.filter(|_| {
-        !super::kinds::strider::voids_landing(world, id)
-            && !super::kinds::ignores_fall_damage(world.as_dyn(), id)
-    });
-    if let Some(landing) = landing {
-        fall_damage(world, id, &landing.damage);
-        super::kinds::on_fall(
-            &mut MobCtx {
-                world,
-                players: &mut NoPlayers,
-                id,
-            },
-            landing.damage.distance,
-        );
     }
 }
 
-/// `causeFallDamage` of a landing: nothing for `#fall_damage_immune` types (design D10);
-/// otherwise the damage over the safe fall distance through the pipeline, and when it hurt
-/// the mob's fall sound.
-fn fall_damage(
+/// The `causeFallDamage` class of a stored entity: the override its Java class has.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum FallClass {
+    /// `FallingBlockEntity`: its own rule, no passenger pass.
+    FallingBlock,
+    /// `AbstractHorse` (the camel family too): own hurt, then the passengers.
+    AbstractHorse,
+    /// `Llama` (the trader llama too): only from 6 blocks, own hurt then the passengers.
+    Llama,
+    /// `Creeper`: the living fall, then the swell.
+    Creeper,
+    /// `Breeze`: the land sound, then the living fall.
+    Breeze,
+    /// `MinecartTNT`: the explosion from 3 blocks, then the plain entity rule.
+    MinecartTnt,
+    /// `LivingEntity`: the passengers, then the own damage.
+    Living,
+    /// `Entity` (a boat, minecart, item): the passengers only.
+    Plain,
+}
+
+/// The class of the stored `id` and whether its type is `#fall_damage_immune`.
+fn fall_class(world: &dyn BlockWorld, id: i32) -> Option<(FallClass, bool)> {
+    let entity = world.context_ref().entities.get(id)?;
+    let immune = type_tagged(entity.base.type_id, "minecraft:fall_damage_immune");
+    let class = match &entity.kind {
+        EntityKind::FallingBlock(_) => FallClass::FallingBlock,
+        EntityKind::Vehicle(vehicle)
+            if matches!(
+                vehicle.kind,
+                crate::entity::vehicle::VehicleKind::Minecart(
+                    crate::entity::vehicle::MinecartKind::Tnt
+                )
+            ) =>
+        {
+            FallClass::MinecartTnt
+        }
+        EntityKind::Mob(mob) => match &mob.species {
+            super::species::Species::Horse(_)
+            | super::species::Species::Donkey(_)
+            | super::species::Species::Mule(_)
+            | super::species::Species::SkeletonHorse(_)
+            | super::species::Species::ZombieHorse(_)
+            | super::species::Species::Camel(_)
+            | super::species::Species::CamelHusk(_) => FallClass::AbstractHorse,
+            super::species::Species::Llama(_) | super::species::Species::TraderLlama(_) => {
+                FallClass::Llama
+            }
+            super::species::Species::Creeper(_) => FallClass::Creeper,
+            super::species::Species::Breeze(_) => FallClass::Breeze,
+            _ => FallClass::Living,
+        },
+        _ => FallClass::Plain,
+    };
+    Some((class, immune))
+}
+
+/// `Entity.causeFallDamage(fallDistance, damageModifier, source)` of the stored `id`: the
+/// class's override, its own damage and the fall passed on to every passenger by that
+/// passenger's own rule. Runs inside `Block.fallOn` (the fall step), before the ground event.
+pub fn cause_fall_damage(
     world: &mut dyn BlockWorld,
     id: i32,
     fall: &crate::entity::physics::movement::FallDamage,
 ) {
-    let Some((base, mob)) = mob_of(world.as_dyn(), id) else {
+    let Some((class, immune)) = fall_class(world, id) else {
         return;
     };
-    if type_tagged(base.type_id, "minecraft:fall_damage_immune") {
-        return;
+    match class {
+        FallClass::FallingBlock => {
+            crate::entity::falling_block::cause_fall_damage(world, id, fall.distance);
+        }
+        FallClass::AbstractHorse => abstract_horse_fall(world, id, fall),
+        FallClass::Llama => llama_fall(world, id, fall),
+        FallClass::Breeze => {
+            super::kinds::breeze::on_fall(
+                &mut MobCtx {
+                    world,
+                    players: &mut NoPlayers,
+                    id,
+                },
+                fall.distance,
+            );
+            living_fall(world, id, fall, immune);
+        }
+        FallClass::Creeper => {
+            living_fall(world, id, fall, immune);
+            super::kinds::creeper::on_fall(
+                &mut MobCtx {
+                    world,
+                    players: &mut NoPlayers,
+                    id,
+                },
+                fall.distance,
+            );
+        }
+        FallClass::MinecartTnt => minecart_tnt_fall(world, id, fall, immune),
+        FallClass::Living => living_fall(world, id, fall, immune),
+        FallClass::Plain => {
+            if !immune {
+                fall_to_passengers(world, id, fall);
+            }
+        }
     }
-    let attributes = &mob.living.attributes;
-    let damage = crate::living::tick::fall_damage(
-        fall,
-        attributes.value("minecraft:safe_fall_distance"),
-        attributes.value("minecraft:fall_damage_multiplier"),
-    );
+}
+
+/// `AbstractHorse.causeFallDamage`: the land sound above one block, then the own hurt, and
+/// only with damage above 0 the passengers (after the own hurt) and the block fall sound.
+fn abstract_horse_fall(
+    world: &mut dyn BlockWorld,
+    id: i32,
+    fall: &crate::entity::physics::movement::FallDamage,
+) {
+    if fall.distance > 1.0 {
+        let baby = mob_of(world.as_dyn(), id).is_some_and(|(_, mob)| mob.is_baby());
+        let name = if baby {
+            "minecraft:entity.baby_horse.land"
+        } else {
+            "minecraft:entity.horse.land"
+        };
+        if let Some(sound) = super::sounds::sound_id(name) {
+            MobCtx {
+                world,
+                players: &mut NoPlayers,
+                id,
+            }
+            .sound(sound, 0.4, 1.0);
+        }
+    }
+    let damage = fall_damage_amount(world.as_dyn(), id, fall);
     if damage <= 0 {
         return;
     }
-    let sound = super::sounds::fall_sound(mob, damage);
-    #[allow(clippy::cast_precision_loss, reason = "small damage values")]
-    let hurt = hurt_self(world, id, fall.kind, damage as f32);
-    if hurt && let Some(sound) = super::sounds::sound_id(sound) {
-        MobCtx {
+    hurt_by_fall(world, id, fall, damage);
+    // `propagateFallToPassengers` reads the current passengers after the own hurt.
+    fall_to_passengers(world, id, fall);
+    block_fall_sound(world, id);
+}
+
+/// `Llama.causeFallDamage`: nothing at all without damage; from 6 blocks the own hurt and
+/// then the passengers; the block fall sound whenever damage was asked.
+fn llama_fall(
+    world: &mut dyn BlockWorld,
+    id: i32,
+    fall: &crate::entity::physics::movement::FallDamage,
+) {
+    let damage = fall_damage_amount(world.as_dyn(), id, fall);
+    if damage <= 0 {
+        return;
+    }
+    if fall.distance >= 6.0 {
+        hurt_by_fall(world, id, fall, damage);
+        // `propagateFallToPassengers` reads the current passengers after the own hurt.
+        fall_to_passengers(world, id, fall);
+    }
+    block_fall_sound(world, id);
+}
+
+/// `MinecartTNT.causeFallDamage`: the explosion from 3 blocks, then `Entity`'s rule. The
+/// explosion discards the cart (`setRemoved` makes every passenger stop riding it), so the
+/// passengers are read after it: a removed cart passes no fall on, one that stays (TNT
+/// explosions off, not primed) does.
+fn minecart_tnt_fall(
+    world: &mut dyn BlockWorld,
+    id: i32,
+    fall: &crate::entity::physics::movement::FallDamage,
+    immune: bool,
+) {
+    if fall.distance >= 3.0 {
+        let ignition = match &world.context_ref().entities.get(id).map(|e| &e.kind) {
+            Some(EntityKind::Vehicle(vehicle)) => vehicle
+                .minecart()
+                .and_then(|cart| cart.ignition_source.clone()),
+            _ => None,
+        };
+        let power = fall.distance / 10.0;
+        crate::entity::vehicle::tnt_minecart::explode_with(
             world,
-            players: &mut NoPlayers,
             id,
+            ignition.as_ref(),
+            power * power,
+        );
+    }
+    if world.context_ref().entities.get(id).is_some() && !immune {
+        fall_to_passengers(world, id, fall);
+    }
+}
+
+/// `LivingEntity.causeFallDamage` without the player's parts: the passengers' own rules
+/// first (`super.causeFallDamage`), then the own hurt; only a hurt that went through plays
+/// its fall sound and the block fall sound after it (the order Paper sends).
+fn living_fall(
+    world: &mut dyn BlockWorld,
+    id: i32,
+    fall: &crate::entity::physics::movement::FallDamage,
+    immune: bool,
+) {
+    if !immune {
+        fall_to_passengers(world, id, fall);
+    }
+    let damage = fall_damage_amount(world.as_dyn(), id, fall);
+    if damage <= 0 {
+        return;
+    }
+    if !hurt_by_fall(world, id, fall, damage) {
+        return;
+    }
+    if let Some((_, mob)) = mob_of(world.as_dyn(), id) {
+        let sound = super::sounds::fall_sound(mob, damage);
+        if let Some(sound) = super::sounds::sound_id(sound) {
+            MobCtx {
+                world,
+                players: &mut NoPlayers,
+                id,
+            }
+            .sound(sound, 1.0, 1.0);
         }
-        .sound(sound, 1.0, 1.0);
+    }
+    block_fall_sound(world, id);
+}
+
+/// `LivingEntity.calculateFallDamage` of the stored `id`: 0 for `#fall_damage_immune` types
+/// (design D10), else the fall over the safe distance through the attributes.
+fn fall_damage_amount(
+    world: &dyn BlockWorld,
+    id: i32,
+    fall: &crate::entity::physics::movement::FallDamage,
+) -> i32 {
+    let Some((base, mob)) = mob_of(world, id) else {
+        return 0;
+    };
+    if type_tagged(base.type_id, "minecraft:fall_damage_immune") {
+        return 0;
+    }
+    let attributes = &mob.living.attributes;
+    crate::living::tick::fall_damage(
+        fall,
+        attributes.value("minecraft:safe_fall_distance"),
+        attributes.value("minecraft:fall_damage_multiplier"),
+    )
+}
+
+/// The own hurt of a landing (`hurt` of the calculated damage).
+fn hurt_by_fall(
+    world: &mut dyn BlockWorld,
+    id: i32,
+    fall: &crate::entity::physics::movement::FallDamage,
+    damage: i32,
+) -> bool {
+    #[allow(clippy::cast_precision_loss, reason = "small damage values")]
+    hurt_self(world, id, fall.kind, damage as f32)
+}
+
+/// `LivingEntity.playBlockFallSound`: the block 0.2 below the entity, its fall sound at half
+/// volume and three-quarter pitch.
+fn block_fall_sound(world: &mut dyn BlockWorld, id: i32) {
+    let Some(base) = world.context_ref().entities.get(id).map(|e| &e.base) else {
+        return;
+    };
+    let pos = containing(base.pos.x, base.pos.y - 0.2, base.pos.z);
+    let state = world.state(pos);
+    if plank_data::blocks::is_air(state) {
+        return;
+    }
+    let Some(physics) = plank_data::physics::state(state) else {
+        return;
+    };
+    let sound_type = physics.sound_type();
+    MobCtx {
+        world,
+        players: &mut NoPlayers,
+        id,
+    }
+    .sound(
+        sound_type.fall_sound,
+        sound_type.volume * 0.5,
+        sound_type.pitch * 0.75,
+    );
+}
+
+/// `Entity.propagateFallToPassengers`: every current passenger by its own `causeFallDamage`.
+fn fall_to_passengers(
+    world: &mut dyn BlockWorld,
+    id: i32,
+    fall: &crate::entity::physics::movement::FallDamage,
+) {
+    let riders = world
+        .context_ref()
+        .entities
+        .get(id)
+        .map_or_else(Vec::new, |e| e.base.passenger_ids.clone());
+    for rider in riders {
+        fall_to_passenger(world, rider, fall);
+    }
+}
+
+/// One passenger's own `causeFallDamage`: a player through its event (the game's player
+/// fall rule), a stored entity through [`cause_fall_damage`].
+fn fall_to_passenger(
+    world: &mut dyn BlockWorld,
+    rider: i32,
+    fall: &crate::entity::physics::movement::FallDamage,
+) {
+    if world.players().iter().any(|p| p.entity_id == rider) {
+        world
+            .context()
+            .events
+            .entities
+            .push(crate::entity::events::EntityEvent::PlayerFall {
+                target: rider,
+                fall: fall.clone(),
+            });
+    } else {
+        cause_fall_damage(world, rider, fall);
     }
 }
 

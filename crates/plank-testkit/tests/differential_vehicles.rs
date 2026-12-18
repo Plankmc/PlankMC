@@ -25,11 +25,11 @@
     clippy::cast_precision_loss
 )]
 
-use anyhow::Result;
+use anyhow::{Context, Result};
 use plank_protocol::packets::play::input_flags;
 use plank_testkit::tick_cases::RenderExtras;
 
-use crate::differential_mobs::{Lab, Style, differential, is_pickup, mask, shape_only};
+use crate::differential_mobs::{ALPHA, Lab, Style, differential, is_pickup, mask, shape_only};
 
 /// The boat and minecart kinds, each with the data of its family.
 const KINDS: [(&str, &str, &str); 11] = [
@@ -174,6 +174,174 @@ fn boat_ride() {
                 Style::QUIET,
                 &vehicle_line,
             );
+            Ok(())
+        })
+    });
+}
+
+// =============================================================================================
+// A ridden vehicle falls
+// =============================================================================================
+
+/// Alpha, the controlling rider, moves the vehicle it rides to `at` (`move_vehicle`, recorded
+/// as one action): the lift and the drop of a client-authoritative vehicle.
+async fn move_vehicle(lab: &mut Lab<'_>, label: &str, at: [f64; 3], on_ground: bool) -> Result<()> {
+    let marks = lab.s.begin();
+    lab.s
+        .session(ALPHA)?
+        .send(&plank_protocol::packets::play::MoveVehicle {
+            x: at[0],
+            y: at[1],
+            z: at[2],
+            yaw: 0.0,
+            pitch: 0.0,
+            on_ground,
+        })
+        .await?;
+    lab.s.end(label, &marks).await?;
+    Ok(())
+}
+
+/// The last number of a `data get entity` answer (`20.0f`).
+fn answer_number(answer: &str) -> Option<f64> {
+    answer
+        .split_whitespace()
+        .filter_map(|word| word.trim_end_matches(['f', 'd']).parse::<f64>().ok())
+        .next_back()
+}
+
+/// The position of a `data get entity ... Pos` answer (`[2.5d, -51.0d, 0.5d]`).
+fn answer_pos(answer: &str) -> Option<[f64; 3]> {
+    let start = answer.find('[')?;
+    let end = start + answer[start..].find(']')?;
+    let mut values = answer[start + 1..end]
+        .split(',')
+        .filter_map(|word| word.trim().trim_end_matches(['f', 'd']).parse::<f64>().ok());
+    Some([values.next()?, values.next()?, values.next()?])
+}
+
+/// Whether a trace line is Alpha's `set_health` below the full 20 (its fall hurt).
+fn rider_fall_hurt(l: &str) -> bool {
+    (l.starts_with("set_health ")
+        && l.split_whitespace()
+            .nth(1)
+            .and_then(|word| word.parse::<f32>().ok())
+            .is_some_and(|health| health < 20.0))
+        || (l.starts_with("damage_event @Alpha ") && l.contains("minecraft:fall"))
+}
+
+#[test]
+#[ignore = "Docker: a throwaway Paper beside an in-process Plank"]
+fn boat_rider_fall() {
+    differential("vehicles_boat_rider_fall", |lab| {
+        Box::pin(async move {
+            lab.s.set_movement_quiet(true);
+            preamble(lab).await?;
+            lab.cmds(&[
+                "gamemode survival Alpha",
+                "fill -5 -61 -5 9 -61 9 minecraft:stone",
+            ])
+            .await?;
+            // Mounted first, on the ground within reach; the client then lifts and drops it.
+            let boat = lab
+                .summon(
+                    "boat",
+                    "oak_boat",
+                    [2.5, -60.0, 0.5],
+                    "{Tags:[\"m\"],PersistenceRequired:1b}",
+                )
+                .await?;
+            lab.steps("settle", 3).await?;
+            lab.interact("mount", &boat).await?;
+            lab.steps("mounted", 2).await?;
+            let from = lab.s.records().len();
+            move_vehicle(lab, "lift", [2.5, -51.0, 0.5], false).await?;
+            let lifted = lab
+                .cmd("execute at @a[name=Alpha] run data get entity @e[type=minecraft:oak_boat,tag=m,distance=..15,limit=1] Pos")
+                .await?;
+            let lifted_pos = answer_pos(&lifted)
+                .with_context(|| format!("the boat position after the lift: {lifted:?}"))?;
+            anyhow::ensure!(
+                (lifted_pos[1] + 51.0).abs() < 0.01,
+                "the lift did not put the boat at y -51: {lifted:?}"
+            );
+            move_vehicle(lab, "drop", [2.5, -60.0, 0.5], true).await?;
+            lab.steps("landed", 4).await?;
+            let landed = lab
+                .cmd("execute at @a[name=Alpha] run data get entity @e[type=minecraft:oak_boat,tag=m,distance=..15,limit=1] Pos")
+                .await?;
+            let landed_pos = answer_pos(&landed)
+                .with_context(|| format!("the boat position after the drop: {landed:?}"))?;
+            anyhow::ensure!(
+                (landed_pos[1] + 60.0).abs() < 0.01,
+                "the drop did not put the boat back at y -60: {landed:?}"
+            );
+            // A boat's own fall rule takes the fall off: neither it nor its rider is hurt.
+            let hurt = (from..lab.s.records().len())
+                .flat_map(|index| lab.record_lines(index, Style::QUIET))
+                .any(|l| rider_fall_hurt(&l));
+            anyhow::ensure!(!hurt, "the boat rider took fall damage");
+            let health = lab.cmd("data get entity Alpha Health").await?;
+            let rider_health = answer_number(&health)
+                .with_context(|| format!("the rider health after the drop: {health:?}"))?;
+            anyhow::ensure!(
+                (rider_health - 20.0).abs() < f64::EPSILON,
+                "the boat rider's health is {rider_health}, not 20: {health:?}"
+            );
+            lab.window("a ridden boat fell", from, Style::QUIET, &vehicle_line);
+            Ok(())
+        })
+    });
+}
+
+#[test]
+#[ignore = "Docker: a throwaway Paper beside an in-process Plank"]
+fn minecart_rider_fall() {
+    differential("vehicles_minecart_rider_fall", |lab| {
+        Box::pin(async move {
+            lab.s.set_movement_quiet(true);
+            preamble(lab).await?;
+            // No natural regeneration: the long server-side fall must not heal the rider
+            // back before the landing is read.
+            lab.cmds(&[
+                "gamemode survival Alpha",
+                "gamerule natural_health_regeneration false",
+                "fill -5 -61 -5 9 -61 9 minecraft:stone",
+                "fill 0 -53 0 3 -53 1 minecraft:stone",
+                "tp Alpha 0.5 -52 0.5",
+            ])
+            .await?;
+            // Mounted first, on a platform within reach; removing the platform drops both.
+            let cart = lab
+                .summon(
+                    "cart",
+                    "minecart",
+                    [2.5, -52.0, 0.5],
+                    "{Tags:[\"m\"],PersistenceRequired:1b}",
+                )
+                .await?;
+            lab.steps("settle", 3).await?;
+            lab.interact("mount", &cart).await?;
+            lab.steps("mounted", 2).await?;
+            let before = lab
+                .cmd("execute at @a[name=Alpha] run data get entity @e[type=minecraft:minecart,tag=m,distance=..6,limit=1] Pos")
+                .await?;
+            let pos_before = answer_pos(&before)
+                .with_context(|| format!("the cart position on the platform: {before:?}"))?;
+            let from = lab.s.records().len();
+            lab.cmd("fill 0 -53 0 3 -53 1 minecraft:air").await?;
+            lab.steps("fell", 40).await?;
+            let after = lab
+                .cmd("execute at @a[name=Alpha] run data get entity @e[type=minecraft:minecart,tag=m,distance=..6,limit=1] Pos")
+                .await?;
+            let pos_after = answer_pos(&after)
+                .with_context(|| format!("the cart position after the fall: {after:?}"))?;
+            anyhow::ensure!(
+                pos_before[1] - pos_after[1] > 7.0,
+                "the cart did not fall from the platform: {pos_before:?} -> {pos_after:?}"
+            );
+            lab.require_lines(from, "the rider's fall damage", rider_fall_hurt)?;
+            lab.window("a ridden minecart fell", from, Style::QUIET, &vehicle_line);
             Ok(())
         })
     });

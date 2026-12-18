@@ -34,7 +34,8 @@
 //! [`crate::blocks::bed_spawn`] and [`crate::blocks::falling`].
 //!
 //! [`use_item_with`] handles items used without a block target: buckets
-//! ([`super::bucket::use_item_with`], M9 D21) and the items that place on water (lily pads,
+//! ([`super::bucket::use_item_with`], M9 D21), glass bottles
+//! ([`super::bottle::use_item_with`]) and the items that place on water (lily pads,
 //! frogspawn), which aim with the same ray trace ([`super::clip`]) as buckets.
 //!
 //! Containers are another package's: the app passes `plank_game::container::use_block` (or
@@ -79,6 +80,11 @@ pub enum SwingSource {
 pub enum InteractionResult {
     /// Nothing happened; the next handler may try.
     Pass,
+    /// Plank-internal: a mob kind answered `Pass` without calling its `super`
+    /// (`mobInteract` returned, for example, `fedFood`'s result directly). The mob
+    /// dispatcher turns it into [`InteractionResult::Pass`] without running the
+    /// shared `Animal` path the plain `Pass` would trigger.
+    PassNoSuper,
     /// Refused.
     Fail,
     /// The block wants the empty-hand interaction to run (`TRY_WITH_EMPTY_HAND`).
@@ -871,7 +877,8 @@ pub fn use_item(
 
 /// `ServerPlayerGameMode.useItem`: items used without a block target. The shooter items (M10b
 /// B30, B34, B35: the instant throwers, a charged crossbow, a firework while gliding) go to
-/// [`super::shoot::use_item`]; buckets fill and empty ([`super::bucket::use_item_with`]); lily
+/// [`super::shoot::use_item`]; buckets fill and empty ([`super::bucket::use_item_with`]); glass
+/// bottles fill from a dragon breath cloud or water ([`super::bottle::use_item_with`]); lily
 /// pads and frogspawn are placed on the water the player looks at (`PlaceOnWaterBlockItem`,
 /// `place_on_water`); other items do nothing to blocks.
 pub fn use_item_with(
@@ -889,6 +896,10 @@ pub fn use_item_with(
         return outcome;
     }
     if let Some(outcome) = super::bucket::use_item_with(world, context, stack, item_use) {
+        return outcome;
+    }
+    // v1 end fight: `BottleItem.use` (dragon breath from a cloud, water from a source).
+    if let Some(outcome) = super::bottle::use_item_with(world, context, stack, item_use) {
         return outcome;
     }
     // M11d BT: `BoatItem.use` places a boat.

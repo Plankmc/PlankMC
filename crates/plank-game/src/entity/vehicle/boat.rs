@@ -1216,11 +1216,15 @@ fn move_boat(world: &mut dyn BlockWorld, id: i32) {
             std::mem::take(&mut e.base.physics)
         });
     let in_water = state.in_water;
+    let in_26_4 = plank_data::game_data::current() == plank_data::GameVersion::V26_4;
     // The boat's own `checkFallDamage` replaces the generic one: no block `fallOn`. The
-    // move starts from a zero fall distance (the boat's value is written after it).
-    state.in_water = true;
-    if let Some(entity) = world.context().entities.get_mut(id) {
-        entity.base.fall_distance = 0.0;
+    // move starts from a zero fall distance (the boat's value is written after it). 26.4
+    // runs that step in the block effects pass over the recorded movements.
+    if !in_26_4 {
+        state.in_water = true;
+        if let Some(entity) = world.context().entities.get_mut(id) {
+            entity.base.fall_distance = 0.0;
+        }
     }
     let facts = move_facts(no_gravity);
     let outcome = move_with(world, id, &mut state, &facts, MoverType::SelfMove, motion);
@@ -1236,31 +1240,35 @@ fn move_boat(world: &mut dyn BlockWorld, id: i32) {
     };
     let below = BlockPos::new(floor(pos.x), floor(pos.y) - 1, floor(pos.z));
     let below_is_water = fluid_at(world.as_dyn(), below).is_water();
-    // `checkFallDamage(movement.y, onGround, ...)` of the boat.
+    // `checkFallDamage(movement.y, onGround, ...)` of the boat (26.3; in 26.4 the effects
+    // pass does it, with the boat's rule and the fall multiplier).
     let ya = outcome.movement.y;
     let mut fall = fall_before;
-    if riding {
-        // A passenger's boat does not accumulate the fall.
-    } else if on_ground {
-        fall = 0.0;
-    } else if !below_is_water && ya < 0.0 {
-        #[allow(
-            clippy::cast_possible_truncation,
-            reason = "vanilla subtracts the movement as a float"
-        )]
-        let fallen = ya as f32;
-        fall -= f64::from(fallen);
+    if !in_26_4 {
+        if riding {
+            // A passenger's boat does not accumulate the fall.
+        } else if on_ground {
+            fall = 0.0;
+        } else if !below_is_water && ya < 0.0 {
+            #[allow(
+                clippy::cast_possible_truncation,
+                reason = "vanilla subtracts the movement as a float"
+            )]
+            let fallen = ya as f32;
+            fall -= f64::from(fallen);
+        }
     }
     if let Some(entity) = world.context().entities.get_mut(id) {
         entity.base.physics = state;
-        entity.base.fall_distance = fall;
+        if !in_26_4 {
+            entity.base.fall_distance = fall;
+        }
         if let crate::entity::EntityKind::Vehicle(vehicle) = &mut entity.kind
             && let VehicleData::Boat(data) = &mut vehicle.data
         {
             data.last_yd = motion.y;
         }
     }
-    // Paper runs `applyEffectsFromBlocks` twice per tick, over the same movements.
     let movements = world
         .context()
         .entities
@@ -1269,11 +1277,14 @@ fn move_boat(world: &mut dyn BlockWorld, id: i32) {
             let (old, pos) = (entity.base.old_pos, entity.base.pos);
             entity.base.physics.take_movements(old, pos)
         });
-    for _ in 0..2 {
+    // Paper runs `applyEffectsFromBlocks` twice per tick, over the same movements; the
+    // second call does not accumulate the fall distance.
+    for accumulate in [true, false] {
         inside::apply_effects_from_movements(
             world,
             crate::entity::EntityRef::Stored(id),
             &movements,
+            accumulate,
         );
     }
 }

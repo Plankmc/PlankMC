@@ -806,3 +806,32 @@ fn broken_anvil_drops_its_start_stage() {
     assert_eq!(dropped[0].1, "minecraft:anvil");
     assert_eq!(world.state(p(2, 61, 0)), s("torch"));
 }
+
+/// 26.4 runs the falling block's fall step in the block effects pass after the move: the
+/// anvil still hurts the player in its box and sends its landing event.
+#[test]
+fn mv_b2_anvil_damage_in_26_4() {
+    use plank_data::{GameVersion, game_data};
+
+    game_data::with_version(GameVersion::V26_4, || {
+        let mut world = floor_world();
+        world.add_player(PlayerFacts::standing(1000, Vec3::new(0.5, 61.0, 0.5)));
+        world.put(p(0, 66, 0), s("anvil"));
+        let id = start_falling(&mut world, s("anvil"), p(0, 66, 0)).unwrap();
+        outbox(&mut world);
+        step_until_gone(&mut world, id, 40);
+        let health = world.living(1000).unwrap().health;
+        assert!(health < 20.0, "the anvil hurt the player: {health}");
+        let landed = world.state(p(0, 61, 0));
+        assert!(in_tag(landed, "minecraft:anvil"));
+        let events = landing_events(&mut world);
+        assert!(
+            events.contains(&EntityEvent::LevelEvent {
+                event: 1031,
+                pos: p(0, 61, 0),
+                data: 0
+            }),
+            "{events:?}"
+        );
+    });
+}

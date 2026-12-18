@@ -162,7 +162,7 @@ fn kill_target(state: &mut ServerState, target: &SelectorTarget) {
         }
         KillClass::Crystal => {
             // `EndCrystal.kill`: `onDestroyedBy` first, then `Entity.kill`.
-            state.on_end_crystal_destroyed(Uuid::from_u128(uuid), None);
+            state.on_end_crystal_destroyed(id, pos, Uuid::from_u128(uuid), None);
             let mut world = state.level_blocks();
             remove_entity(&mut world, id, RemovalReason::Killed);
             tell_died(&mut world, id, pos);

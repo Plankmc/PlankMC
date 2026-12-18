@@ -560,6 +560,26 @@ impl ServerState {
         if !is_item_enabled(stack.item()) {
             return;
         }
+        // `Player.interactOn` asks `isSpectator` first: a spectator opens a `MenuProvider`'s
+        // menu (the container vehicles) and returns, with no cooldown check.
+        let spectator = player.is_spectator();
+        if spectator {
+            if target.kind == TargetKind::Vehicle {
+                let _ = super::super::containers::open_entity_container(
+                    self,
+                    connection,
+                    target.entity.id(),
+                );
+            }
+            return;
+        }
+        // 26.4 `Player.interactOn`: an item on cooldown refuses the interaction (26.3 has no
+        // check here; `use_item` has one in both).
+        if plank_data::game_data::current() == plank_data::GameVersion::V26_4
+            && self.on_cooldown(connection, &stack)
+        {
+            return;
+        }
         if target.kind == TargetKind::Mob && !player.is_spectator() {
             self.interact_mob(connection, target.entity.id(), hand, &stack, sneaking);
             return;
@@ -982,8 +1002,10 @@ impl ServerState {
                 };
                 kinds::interact(&mut cx, player_id, place_hand)
             };
-            // `NameTagItem.interactLivingEntity` after the mob's own interaction passes.
-            let result = if result == InteractionResult::Pass
+            // `NameTagItem.interactLivingEntity` after the mob's own interaction did
+            // not consume the action (`interactOn` tries the item on the entity after
+            // a `Pass` or a `Fail` alike).
+            let result = if matches!(result, InteractionResult::Pass | InteractionResult::Fail)
                 && self.name_tag_on(connection, id, place_hand, stack)
             {
                 // `sidedSuccess`: the client already swung, nothing is sent to it.

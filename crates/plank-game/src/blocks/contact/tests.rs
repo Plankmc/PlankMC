@@ -83,7 +83,7 @@ fn tick(host: &mut Host, body: &mut ContactBody) {
         to: body.pos,
         delta: None,
     }];
-    apply_effects_to_body(host, body, &still);
+    apply_effects_to_body(host, body, &still, true);
 }
 
 /// A world with `state` at the origin.
@@ -414,7 +414,7 @@ fn bubble_column_numbers() {
         to: item.pos,
         delta: None,
     }];
-    apply_effects_to_body(&mut host, &mut item, &long);
+    apply_effects_to_body(&mut host, &mut item, &long, true);
     assert_eq!(item.motion, Vec3::ZERO);
 }
 

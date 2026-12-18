@@ -398,6 +398,42 @@ mod tests {
         ("minecraft:bow", 42, 1.0, &[(26, 2), (40, 2)], 9),
     ];
 
+    #[test]
+    fn m11e_a_single_provider_enchantments_without_draws() {
+        use crate::util::java_random::JavaRandom;
+
+        let mut stack = ItemStack::of(ItemId::from_name("minecraft:iron_axe").unwrap(), 1);
+        let mut random = JavaRandom::new(0);
+        assert_eq!(
+            apply(&mut stack, "minecraft:raid/vindicator", &mut random),
+            0
+        );
+        let sharpness = Ref::<EnchantmentRegistry>::from_name("minecraft:sharpness").unwrap();
+        let Some(ComponentValue::Enchantments(levels)) = stack.get(ComponentType::ENCHANTMENTS)
+        else {
+            panic!("no enchantments on {stack:?}");
+        };
+        assert_eq!(levels.levels.get(&sharpness), Some(&1));
+
+        // The post-wave-5 provider is level 2 and keeps the higher level.
+        assert_eq!(
+            apply(
+                &mut stack,
+                "minecraft:raid/vindicator_post_wave_5",
+                &mut random
+            ),
+            0
+        );
+        let Some(ComponentValue::Enchantments(levels)) = stack.get(ComponentType::ENCHANTMENTS)
+        else {
+            panic!("no enchantments on {stack:?}");
+        };
+        assert_eq!(levels.levels.get(&sharpness), Some(&2));
+
+        // An unknown provider changes nothing.
+        assert_eq!(apply(&mut stack, "minecraft:unknown", &mut random), 0);
+    }
+
     /// A provider whose enchantments are a list of names still enchants: the holder set
     /// reaches `TagSet::decode` as its JSON, not as one joined string.
     #[test]

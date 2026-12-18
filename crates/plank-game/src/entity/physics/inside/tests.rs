@@ -5,6 +5,7 @@ use plank_types::{BlockPos, Vec3};
 use super::*;
 use crate::entity::events::EntityEvent;
 use crate::entity::orb::ExperienceOrb;
+use crate::entity::physics::movement::FallDamage;
 use crate::entity::{Entity, EntityBase, EntityKind};
 use crate::loot::random::LegacyRandom;
 use crate::util::java_random::JavaRandom;
@@ -110,7 +111,7 @@ fn still(body: &ContactBody) -> [Movement; 1] {
 /// One pass of `body` standing still.
 fn tick(host: &mut Host, body: &mut ContactBody) {
     let movements = still(body);
-    apply_effects_to_body(host, body, &movements);
+    apply_effects_to_body(host, body, &movements, true);
 }
 
 /// A stored entity of type `minecraft:item` (an orb record: health 5) at `pos`.
@@ -177,7 +178,7 @@ fn visit_cap_16_and_dedup() {
         to: fall.to,
         delta: None,
     };
-    apply_effects_to_body(&mut host, &mut body, &[fall, rest]);
+    apply_effects_to_body(&mut host, &mut body, &[fall, rest], true);
     assert_eq!(host.hurts.len(), 17);
     assert!(host.kinds().iter().all(|k| *k == "minecraft:cactus"));
 
@@ -265,7 +266,7 @@ fn effect_order_per_step() {
         to: body.pos,
         delta: None,
     };
-    apply_effects_to_body(&mut host, &mut body, &[fall]);
+    apply_effects_to_body(&mut host, &mut body, &[fall], true);
     // Lava ignited (300) and hurt; the water then extinguished.
     assert_eq!(host.hurts, [("minecraft:lava".to_owned(), 4.0, 300)]);
     assert_eq!(body.remaining_fire_ticks, 0);
@@ -735,4 +736,212 @@ fn tripwire_touched_through_its_shape() {
         world.state(at),
         "powered"
     ));
+}
+
+/// The stored entity's fall after one effects pass over `from` → `to` (in `version`), and the
+/// landing it made.
+fn effects_fall(
+    world: &mut MemoryWorld,
+    id: i32,
+    from: Vec3,
+    to: Vec3,
+    accumulate: bool,
+    version: plank_data::GameVersion,
+) -> (f64, Option<Landing>) {
+    plank_data::game_data::with_version(version, || {
+        let movement = Movement {
+            from,
+            to,
+            delta: None,
+        };
+        let landing =
+            apply_effects_from_movements(world, EntityRef::Stored(id), &[movement], accumulate);
+        (base(world, id).fall_distance, landing)
+    })
+}
+
+/// 26.4 runs the fall step at the end of the effects pass for stored entities: the movement's
+/// y is subtracted as a double, the landing is returned and the fall resets. 26.3 does not
+/// (its move did), a player body never does, and the boat's second call does not accumulate.
+#[test]
+fn fall_step_runs_in_the_effects_pass() {
+    use plank_data::{GameVersion, game_data};
+
+    let mut world = MemoryWorld::new();
+    world.put(BlockPos::new(0, 0, 0), st("minecraft:stone"));
+    let id = spawn_item(&mut world, Vec3::new(0.5, 0.5, 0.5));
+    let set = |world: &mut MemoryWorld, fall: f64| {
+        let base = &mut world.context().entities.get_mut(id).unwrap().base;
+        base.on_ground = true;
+        base.fall_distance = fall;
+    };
+    let (from, to) = (Vec3::new(0.5, 3.0, 0.5), Vec3::new(0.5, 0.5, 0.5));
+    // 26.3: the effects pass leaves the fall alone.
+    set(&mut world, 3.0);
+    let (fall, landing) = effects_fall(&mut world, id, from, to, true, GameVersion::V26_3);
+    assert_eq!((fall, landing), (3.0, None));
+    // 26.4: 3 + 2.5, landing on the stone, reset.
+    set(&mut world, 3.0);
+    let (fall, landing) = effects_fall(&mut world, id, from, to, true, GameVersion::V26_4);
+    assert_eq!(fall, 0.0);
+    let landing = landing.unwrap();
+    assert_eq!(landing.pos, BlockPos::new(0, 0, 0));
+    assert_eq!(landing.damage, FallDamage::plain(5.5));
+    // The boat's second call does not accumulate.
+    set(&mut world, 3.0);
+    let (fall, landing) = effects_fall(&mut world, id, from, to, false, GameVersion::V26_4);
+    assert_eq!((fall, landing), (3.0, None));
+    // A player body never takes the 26.4 step (its fall is checked with the move packets).
+    let mut host = Host::new(world);
+    let mut player = player_at(Vec3::new(0.5, 0.5, 0.5));
+    player.on_ground = true;
+    player.fall_distance = 3.0;
+    let movement = Movement {
+        from,
+        to,
+        delta: None,
+    };
+    game_data::with_version(GameVersion::V26_4, || {
+        apply_effects_to_body(&mut host, &mut player, &[movement], true);
+    });
+    assert_eq!((player.fall_distance, player.landing), (3.0, None));
+}
+
+/// 26.4's fall multiplier reads the heights of the last fluid update kept on the body (the
+/// minimum over the fluids with a positive height), not the block at the feet.
+#[test]
+fn fall_multiplier_reads_the_last_fluid_update() {
+    use plank_data::GameVersion;
+
+    let run = |heights: FluidHeights, touched: bool, feet: &str| {
+        let mut world = MemoryWorld::new();
+        world.put(BlockPos::new(0, 0, 0), st("minecraft:stone"));
+        world.put(BlockPos::new(0, 1, 0), st(feet));
+        let id = spawn_item(&mut world, Vec3::new(0.5, 1.2, 0.5));
+        {
+            let base = &mut world.context().entities.get_mut(id).unwrap().base;
+            base.on_ground = false;
+            base.fall_distance = 10.0;
+            base.physics.fluid_heights = heights;
+            base.physics.touched_water = touched;
+        }
+        let from = Vec3::new(0.5, 1.2, 0.5);
+        let to = Vec3::new(0.5, 0.7, 0.5);
+        effects_fall(&mut world, id, from, to, true, GameVersion::V26_4).0
+    };
+    // Lava height 0.5 with stone at the feet: halves.
+    let lava = FluidHeights {
+        lava: 0.5,
+        ..FluidHeights::default()
+    };
+    assert!((run(lava, false, "minecraft:stone") - 10.5 * 0.5).abs() < 1e-9);
+    // A lava block at the feet with no height: 1.
+    assert_eq!(run(FluidHeights::default(), false, "minecraft:lava"), 10.5);
+    // Water height: 0.
+    let water = FluidHeights {
+        water: 0.1,
+        ..FluidHeights::default()
+    };
+    assert_eq!(run(water, false, "minecraft:stone"), 0.0);
+    // Both: the minimum.
+    let both = FluidHeights {
+        water: 0.1,
+        lava: 0.5,
+        ..FluidHeights::default()
+    };
+    assert_eq!(run(both, false, "minecraft:stone"), 0.0);
+    // A water touched while moving zeroes even with no fluid left at the end.
+    assert_eq!(run(FluidHeights::default(), true, "minecraft:stone"), 0.0);
+}
+
+/// The water mark of a stored entity is the one the inside pass of the call set; it stays on
+/// the body until the next fluid update (26.4).
+#[test]
+fn touched_water_stays_until_the_fluid_update() {
+    use plank_data::GameVersion;
+
+    let mut world = MemoryWorld::new();
+    world.put(BlockPos::new(0, 1, 0), st("minecraft:water"));
+    let id = spawn_item(&mut world, Vec3::new(0.5, 0.2, 0.5));
+    let through = (Vec3::new(0.5, 2.5, 0.5), Vec3::new(0.5, 0.2, 0.5));
+    // 26.3 does not mark.
+    plank_data::game_data::with_version(GameVersion::V26_3, || {
+        apply_effects_from_blocks(&mut world, EntityRef::Stored(id), &[through]);
+    });
+    assert!(!base(&world, id).physics.touched_water);
+    // 26.4: the pass through the water marks.
+    plank_data::game_data::with_version(GameVersion::V26_4, || {
+        apply_effects_from_blocks(&mut world, EntityRef::Stored(id), &[through]);
+    });
+    assert!(base(&world, id).physics.touched_water);
+    // A pass that touches nothing keeps it.
+    let pos = base(&world, id).pos;
+    plank_data::game_data::with_version(GameVersion::V26_4, || {
+        apply_effects_from_blocks(&mut world, EntityRef::Stored(id), &[(pos, pos)]);
+    });
+    assert!(base(&world, id).physics.touched_water);
+    // The next fluid update clears it.
+    plank_data::game_data::with_version(GameVersion::V26_4, || {
+        crate::entity::physics::fluid::update_fluid_state(&mut world, EntityRef::Stored(id));
+    });
+    assert!(!base(&world, id).physics.touched_water);
+}
+
+/// The inside pass runs before the fall step: a `#fall_damage_resetting` block passed through
+/// resets the fall before the move's y is added, so the landing counts only the move.
+#[test]
+fn inside_effects_run_before_the_fall_landing() {
+    use plank_data::GameVersion;
+
+    let mut world = MemoryWorld::new();
+    world.put(BlockPos::new(0, 0, 0), st("minecraft:stone"));
+    world.put(BlockPos::new(0, 2, 0), st("minecraft:cobweb"));
+    let id = spawn_item(&mut world, Vec3::new(0.5, 0.5, 0.5));
+    {
+        let base = &mut world.context().entities.get_mut(id).unwrap().base;
+        base.on_ground = true;
+        base.fall_distance = 3.0;
+    }
+    let from = Vec3::new(0.5, 5.0, 0.5);
+    let to = Vec3::new(0.5, 0.5, 0.5);
+    let (fall, landing) = effects_fall(&mut world, id, from, to, true, GameVersion::V26_4);
+    assert_eq!(fall, 0.0);
+    // The cobweb reset the 3, then the 4.5 move: the landing is 4.5, not 7.5.
+    assert_eq!(landing.unwrap().damage, FallDamage::plain(4.5));
+}
+
+/// Lava: 26.3 halves the fall in the base tick and does not multiply it in the move; 26.4
+/// drops the base tick's halving and the fall step multiplies by 0.5. After one and three
+/// ticks the exact distances differ (a half of the sum each tick against a half then add).
+#[test]
+fn lava_fall_after_one_and_three_ticks() {
+    use plank_data::{GameVersion, game_data};
+
+    let run = |version: GameVersion, ticks: usize| {
+        game_data::with_version(version, || {
+            let mut world = MemoryWorld::new();
+            world.put(BlockPos::new(0, 0, 0), st("minecraft:lava"));
+            let id = spawn_item(&mut world, Vec3::new(0.5, 0.5, 0.5));
+            {
+                let base = &mut world.context().entities.get_mut(id).unwrap().base;
+                base.fall_distance = 8.0;
+                base.on_ground = false;
+                base.physics.fluid_heights = FluidHeights {
+                    lava: 1.0,
+                    ..FluidHeights::default()
+                };
+            }
+            for _ in 0..ticks {
+                base_tick_stored(&mut world, id, true);
+                update_fall_distance(&mut world, id, -2.0);
+            }
+            base(&world, id).fall_distance
+        })
+    };
+    // 26.3: 8 × ½ + 2 = 6, 6 × ½ + 2 = 5, 5 × ½ + 2 = 4.5.
+    assert_eq!(run(GameVersion::V26_3, 1), 6.0);
+    assert_eq!(run(GameVersion::V26_3, 3), 4.5);
+    // 26.4: (8 + 2) × ½ = 5, (5 + 2) × ½ = 3.5, (3.5 + 2) × ½ = 2.75.
+    assert_eq!(run(GameVersion::V26_4, 1), 5.0);
+    assert_eq!(run(GameVersion::V26_4, 3), 2.75);
 }

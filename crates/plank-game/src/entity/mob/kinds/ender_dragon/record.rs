@@ -108,15 +108,10 @@ impl DragonInner {
         self.phases.current
     }
 
-    /// Switches the phase (the manager's `setPhase`: ends the old, begins the new).
-    pub fn set_phase(&mut self, phase: DragonPhase) {
-        self.phases.set_phase(phase);
-    }
-
     /// Reads the saved keys (`readAdditionalSaveData`'s species part).
     pub fn load(&mut self, nbt: &Compound) {
         if let Some(id) = nbt.int("DragonPhase") {
-            self.set_phase(DragonPhase::from_id(id));
+            self.phases.begin_loaded(DragonPhase::from_id(id));
         }
         self.death_time = nbt.int("DragonDeathTime").unwrap_or(0);
         self.sitting_damage_received = nbt.float("sitting_damage_received").unwrap_or(0.0);
@@ -181,6 +176,18 @@ pub fn of_mut(world: &mut dyn BlockWorld, id: i32) -> Option<&mut EnderDragonDat
         crate::entity::mob::species::Species::EnderDragon(data) => Some(data),
         _ => None,
     }
+}
+
+/// Changes the phase of the stored dragon `id` through the one entry point (the manager's
+/// `setPhase`): the old phase's end hook runs with the world first (the flaming phase
+/// discards its breath cloud), then the new phase begins. The data leaves the world for the
+/// call, so the hook may touch it.
+pub fn set_phase(world: &mut dyn BlockWorld, id: i32, phase: DragonPhase) {
+    let Some(mut data) = take(world, id) else {
+        return;
+    };
+    data.phases.set_phase(world, phase);
+    put(world, id, data);
 }
 
 /// Whether `entity` is the dragon.

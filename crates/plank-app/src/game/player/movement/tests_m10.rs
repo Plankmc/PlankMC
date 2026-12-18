@@ -308,6 +308,25 @@ fn first_floating_move_not_counted() {
     assert!(rig.kicked_for_flying());
 }
 
+/// `tickPlayer` counts a floating player only while it is not a passenger: a rider whose
+/// vehicle is in the air is never kicked for floating, and the flag clears.
+#[test]
+fn a_passenger_is_never_counted_as_floating() {
+    let mut rig = Rig::new();
+    rig.tick();
+    rig.move_to(rig.offset(0.0, 2.0, 0.0), 0);
+    rig.move_to(rig.offset(0.0, 2.0, 0.0), 0);
+    assert!(rig.player().movement.client_is_floating);
+    let horse = rig
+        .state
+        .summon_entity("minecraft:horse", rig.spawn, None)
+        .unwrap();
+    rig.player().set_vehicle(Some(horse));
+    rig.ticks(100);
+    assert!(rig.online(), "a passenger is never kicked for floating");
+    assert!(!rig.player().movement.client_is_floating);
+}
+
 #[test]
 fn flying_kick_real_shapes_and_pose() {
     // A stone block above the head: the standing box (inflated by 0.0625) reaches it, the

@@ -590,6 +590,136 @@ fn m11d_ha_ridden_jump_sound_follows_the_kind() {
     }
 }
 
+/// One `eating()` case: the played sounds and the entity-random state afterwards.
+fn eating_case(kind: &str, baby: bool, expected: Option<&str>) {
+    use crate::entity::events::EntityEvent;
+    use crate::util::java_random::JavaRandom;
+
+    let mut world = MemoryWorld::new();
+    let id = world.add_mob(kind, AT);
+    if baby {
+        let entity = world.context().entities.get_mut(id).unwrap();
+        let crate::entity::EntityKind::Mob(mob) = &mut entity.kind else {
+            panic!("not a mob")
+        };
+        mob.mob.ageable.as_mut().unwrap().age = -24000;
+    }
+    world.context().entity_random = JavaRandom::new(42);
+    let mut reference = JavaRandom::new(42);
+    let expected_pitch =
+        expected.map(|_| 1.0 + (reference.next_float() - reference.next_float()) * 0.2);
+    let mut players = world.memory_players().clone();
+    let mut cx = MobCtx {
+        world: &mut world,
+        players: &mut players,
+        id,
+    };
+    eating(&mut cx);
+    let played: Vec<(u32, f32, f32)> = cx
+        .world
+        .context_ref()
+        .events
+        .entities
+        .events()
+        .iter()
+        .filter_map(|event| match event {
+            EntityEvent::Sound {
+                sound,
+                volume,
+                pitch,
+                ..
+            } => Some((*sound, *volume, *pitch)),
+            _ => None,
+        })
+        .collect();
+    let expected_played: Vec<(u32, f32, f32)> = expected
+        .iter()
+        .map(|name| {
+            (
+                crate::entity::mob::sounds::sound_id(name)
+                    .unwrap_or_else(|| panic!("{name} is a registered sound event")),
+                1.0,
+                expected_pitch.unwrap_or(1.0),
+            )
+        })
+        .collect();
+    assert_eq!(played, expected_played, "{kind} baby={baby}");
+    assert_eq!(
+        cx.world.context().entity_random.next_long(),
+        reference.next_long(),
+        "{kind} baby={baby}: the entity-random draws"
+    );
+}
+
+/// `eating()`: each horse-family kind plays its own eat sound at volume 1 with the pitch
+/// `1 + (E.nextFloat() - E.nextFloat()) * 0.2` (two draws); a kind without an eating sound
+/// (the skeleton horse) plays nothing and draws nothing.
+#[test]
+fn eating_sound_follows_the_kind_with_its_pitch_draws() {
+    for (kind, baby, expected) in [
+        ("minecraft:horse", false, Some("minecraft:entity.horse.eat")),
+        (
+            "minecraft:horse",
+            true,
+            Some("minecraft:entity.baby_horse.eat"),
+        ),
+        (
+            "minecraft:donkey",
+            false,
+            Some("minecraft:entity.donkey.eat"),
+        ),
+        (
+            "minecraft:donkey",
+            true,
+            Some("minecraft:entity.donkey.eat"),
+        ),
+        ("minecraft:mule", false, Some("minecraft:entity.mule.eat")),
+        (
+            "minecraft:zombie_horse",
+            false,
+            Some("minecraft:entity.zombie_horse.eat"),
+        ),
+        ("minecraft:skeleton_horse", false, None),
+    ] {
+        eating_case(kind, baby, expected);
+    }
+}
+
+/// A silent donkey: the mouth opens, but no sound and no pitch draws.
+#[test]
+fn eating_a_silent_horse_draws_no_pitch() {
+    use crate::entity::events::EntityEvent;
+    use crate::util::java_random::JavaRandom;
+
+    let mut world = MemoryWorld::new();
+    let id = world.add_mob("minecraft:donkey", AT);
+    world.context().entities.get_mut(id).unwrap().base.silent = true;
+    world.context().entity_random = JavaRandom::new(7);
+    let mut players = world.memory_players().clone();
+    let mut cx = MobCtx {
+        world: &mut world,
+        players: &mut players,
+        id,
+    };
+    eating(&mut cx);
+    assert!(
+        cx.world
+            .context_ref()
+            .events
+            .entities
+            .events()
+            .iter()
+            .all(|event| !matches!(event, EntityEvent::Sound { .. })),
+        "a silent donkey plays nothing"
+    );
+    let mut reference = JavaRandom::new(7);
+    assert_eq!(
+        cx.world.context().entity_random.next_long(),
+        reference.next_long(),
+        "a silent donkey draws no pitch"
+    );
+}
+
 /// The oracle's canonical form for the lists whose order is a JVM hash order: the entries of
 /// every `attributes:[...]` and `modifiers:[...]` list sorted (`d-digests.py`'s
 /// `sort_list_field`).

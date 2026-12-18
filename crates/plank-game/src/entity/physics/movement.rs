@@ -15,9 +15,12 @@
 //! 6. the flags: a sideways collision when X or Z was clipped by more than 1e-5, a vertical
 //!    collision when Y was clipped at all, on ground when that was downwards, then the
 //!    supporting block ([`super::support`]);
-//! 7. `checkFallDamage`: out of water a fall adds to the fall distance (as a float); landing
-//!    with a fall runs the block's `fall_on` (at the legacy on-position, 0.2 below) and the
-//!    distance resets;
+//! 7. [`fall_step`] (`checkFallDamage`): out of water a fall adds to the fall distance (as a
+//!    float in 26.3, a double with the fluid multiplier in 26.4); landing with a fall runs the
+//!    block's `fall_on` (at the legacy on-position, 0.2 below) and the distance resets. 26.3
+//!    calls it here, at the end of the move; 26.4 leaves the fall distance alone and runs it
+//!    from the block effects pass ([`super::inside::apply_effects_to_body`]) after the block
+//!    effects;
 //! 8. the bounce (`restituteMovementAfterCollisions`): a sideways collision reverses the
 //!    clipped axis by the entity's restitution (0 for every M10 kind); a vertical collision
 //!    from above faster than gravity on a block outside `#suppresses_bounce` takes the block's
@@ -299,6 +302,11 @@ pub struct MoveState {
     pub movements: Vec<Movement>,
     /// `wasTouchingWater` (set by the fluid pass, CF): a fall in water does not count.
     pub in_water: bool,
+    /// 26.4 `EntityFluidInteraction`: a water fluid was touched while moving since the last
+    /// fluid update, so the fall multiplier is 0. The fluid pass clears it.
+    pub touched_water: bool,
+    /// The heights of the last fluid update (26.4's fall multiplier reads them).
+    pub fluid_heights: super::fluid::FluidHeights,
     /// `finalMovementsThisTick`: what the last [`MoveState::take_movements`] returned, for a
     /// tick without a move (`applyEffectsFromBlocksForLastMovements`, a resting item).
     pub final_movements: Vec<Movement>,
@@ -321,6 +329,8 @@ impl Default for MoveState {
             piston_deltas_game_time: 0,
             movements: Vec::new(),
             in_water: false,
+            touched_water: false,
+            fluid_heights: super::fluid::FluidHeights::default(),
             final_movements: Vec::new(),
             move_dist: 0.0,
             // `Entity.nextStep` starts at 1.
@@ -559,18 +569,24 @@ pub struct MoveOutcome {
 /// collision flags, fall distance and the block reactions, in vanilla's order. The state's
 /// memory (supporting block, stuck multiplier, piston deltas, moves of the tick) is lost; a
 /// kind's tick keeps its own [`MoveState`] and calls [`move_with`].
-pub fn move_entity(world: &mut dyn BlockWorld, id: i32, mover: MoverType, delta: Vec3) {
+pub fn move_entity(
+    world: &mut dyn BlockWorld,
+    id: i32,
+    mover: MoverType,
+    delta: Vec3,
+) -> MoveOutcome {
     let Some(facts) = world.context_ref().entities.get(id).map(MoveFacts::of) else {
-        return;
+        return MoveOutcome::default();
     };
     // The state lives in the entity (`EntityBase::physics`): take it out for the move, so the
     // world stays borrowable, and put it back afterwards.
     let mut state =
         base_mut(world, id).map_or_else(MoveState::default, |b| std::mem::take(&mut b.physics));
-    move_with(world, id, &mut state, &facts, mover, delta);
+    let outcome = move_with(world, id, &mut state, &facts, mover, delta);
     if let Some(base) = base_mut(world, id) {
         base.physics = state;
     }
+    outcome
 }
 
 /// The stored entity's common fields.
@@ -622,6 +638,10 @@ pub fn move_with(
     }) else {
         return outcome;
     };
+    // The fall rule of the kind (a no-op for some species, the strider's lava rule, the
+    // boat's) and whether it rides something.
+    let fall_kind = fall_kind_of(world.as_dyn(), id);
+    let is_passenger = base(world, id).is_some_and(|b| b.vehicle.is_some());
     // M11c1 NF: the strider's `canStandOnFluid(lava)`.
     context.stands_on_lava = crate::entity::mob::kinds::strider::stands_on_lava(world, id);
     if facts.no_physics {
@@ -671,7 +691,9 @@ pub fn move_with(
     let mut fall_distance = start.fall_distance;
     let mut pos = start.pos;
     if moved_sqr > 1.0e-7 || length_sqr(delta) - moved_sqr < 1.0e-7 {
-        if fall_distance != 0.0
+        // 26.4 moved this clip ray into `Entity.onInsideBlock` (the inside pass).
+        if plank_data::game_data::current() != plank_data::GameVersion::V26_4
+            && fall_distance != 0.0
             && moved_sqr >= 1.0
             && fall_reset_ray_hits(world.as_dyn(), pos, movement)
         {
@@ -697,12 +719,12 @@ pub fn move_with(
     let vertical = delta.y != movement.y;
     let below = vertical && delta.y < 0.0;
     let on_ground = below;
-    let moved_box = moved_box(start.width, start.height, pos);
+    let landing_box = moved_box(start.width, start.height, pos);
     support::check_supporting_block(
         world.as_dyn(),
         &context,
         &mut state.support,
-        &moved_box,
+        &landing_box,
         pos,
         on_ground,
         Some(movement),
@@ -713,7 +735,10 @@ pub fn move_with(
         base.vertical_collision_below = below;
         base.on_ground = on_ground;
         base.minor_horizontal_collision = false;
-        base.fall_distance = fall_distance;
+        // 26.4 leaves the fall distance alone here: the block effects pass runs it.
+        if plank_data::game_data::current() != plank_data::GameVersion::V26_4 {
+            base.fall_distance = fall_distance;
+        }
     }
 
     // `checkFallDamage` at the legacy on-position.
@@ -724,49 +749,49 @@ pub fn move_with(
         support::LEGACY_OFFSET,
     );
     let effect_state = world.state(effect_pos);
-    if !state.in_water && movement.y < 0.0 {
-        #[allow(
-            clippy::cast_possible_truncation,
-            reason = "vanilla subtracts the movement as a float"
-        )]
-        let fallen = movement.y as f32;
-        fall_distance -= f64::from(fallen);
-    }
-    if on_ground {
-        if fall_distance > 0.0 {
-            if let Some(base) = base_mut(world, id) {
-                base.fall_distance = fall_distance;
+    // 26.3 runs the fall step here, inside `move`; 26.4 runs it from the block effects pass
+    // (`inside::apply_effects_to_body`) after the block effects, and `move` leaves the fall
+    // distance alone. A player-controlled entity is client-authoritative
+    // (`isLocalInstanceAuthoritative` is false), so neither version runs it here: the
+    // move-vehicle packet does.
+    let client_authoritative =
+        crate::entity::riding::controlling_player_of_level(world.as_dyn(), id).is_some();
+    if plank_data::game_data::current() != plank_data::GameVersion::V26_4 && !client_authoritative {
+        if facts.living && !state.in_water {
+            // 26.3 `LivingEntity.checkFallDamage` updates the fluids first when not in
+            // water (26.4 does not).
+            fall_fluid_update(world, id, state);
+            if let Some(base) = base(world, id) {
+                fall_distance = base.fall_distance;
             }
-            let behaviour = world.behaviour();
-            let damage = behaviour.fall_on(
-                world,
-                effect_state,
-                effect_pos,
-                EntityRef::Stored(id),
-                fall_distance,
-            );
-            // `Entity.checkFallDamage` after the block's `fallOn`: `hit_ground` at the
-            // entity's position, with the supporting block's state (or the on-state).
-            let hit_state = state.support.block.map_or(effect_state, |p| world.state(p));
-            let context = emission_context(facts.emission, EntityRef::Stored(id), Some(hit_state));
-            world.post_game_event(
-                crate::world::game_event::GameEvent::HIT_GROUND,
-                pos,
-                &context,
-            );
-            outcome.landing = Some(Landing {
-                pos: effect_pos,
-                state: effect_state,
-                damage,
-            });
         }
-        fall_distance = 0.0;
+        let context = FallContext {
+            pos,
+            on_ground,
+            effect_pos,
+            effect_state,
+            support: state.support.block,
+            emission: facts.emission,
+            kind: fall_kind,
+            is_passenger,
+        };
+        outcome.landing = fall_step(
+            world,
+            EntityRef::Stored(id),
+            &mut fall_distance,
+            movement.y,
+            &context,
+            state.in_water,
+            1.0,
+        );
     }
     {
         let Some(base) = base_mut(world, id) else {
             return outcome;
         };
-        base.fall_distance = fall_distance;
+        if plank_data::game_data::current() != plank_data::GameVersion::V26_4 {
+            base.fall_distance = fall_distance;
+        }
         if base.removal.is_some() {
             return outcome;
         }
@@ -822,6 +847,219 @@ pub fn move_with(
         );
     }
     outcome
+}
+
+/// The `checkFallDamage` variant of an entity.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum FallKind {
+    /// `Entity.checkFallDamage` (and the living damage after it): the block's `fallOn`,
+    /// the `hit_ground` game event, the reset.
+    #[default]
+    Entity,
+    /// A no-op `checkFallDamage` (the parrot, bat, ghast, happy ghast, allay, bee, phantom):
+    /// no block `fallOn`, no `hit_ground`, no reset.
+    None,
+    /// `Strider.checkFallDamage`: in lava only the reset; otherwise the base landing.
+    Strider,
+    /// `AbstractBoat.checkFallDamage`: only the last Y motion (the caller keeps it) and the
+    /// reset on the ground, no block `fallOn`.
+    Boat,
+}
+
+/// The fall rule of a stored entity's `checkFallDamage`.
+pub fn fall_kind_of_entity(entity: &Entity) -> FallKind {
+    match &entity.kind {
+        EntityKind::Mob(mob) => crate::entity::mob::kinds::fall_kind_of_species(&mob.species),
+        EntityKind::Vehicle(vehicle) if vehicle.boat().is_some() => FallKind::Boat,
+        _ => FallKind::Entity,
+    }
+}
+
+/// [`fall_kind_of_entity`] of the stored entity `id` (`Entity` for a missing record).
+pub fn fall_kind_of(world: &dyn BlockWorld, id: i32) -> FallKind {
+    world
+        .context_ref()
+        .entities
+        .get(id)
+        .map_or(FallKind::Entity, fall_kind_of_entity)
+}
+
+/// What the fall step reads of the landing besides the fall distance itself.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct FallContext {
+    /// The entity's position after the move (the `hit_ground` event's origin).
+    pub pos: Vec3,
+    /// `onGround` after the move.
+    pub on_ground: bool,
+    /// The legacy on-position: the block the landing runs on.
+    pub effect_pos: BlockPos,
+    /// Its state.
+    pub effect_state: u16,
+    /// The supporting block (its state is the `hit_ground` context when set).
+    pub support: Option<BlockPos>,
+    /// The movement emission facts (the `hit_ground` context flags).
+    pub emission: MovementEmissionFacts,
+    /// The `checkFallDamage` variant.
+    pub kind: FallKind,
+    /// `isPassenger` (the boat's rule).
+    pub is_passenger: bool,
+}
+
+/// The fall step (`Entity.checkFallDamage`): the downward move subtracted from `fall`, the
+/// fluid multiplier, then the landing (the block's `fall_on` with the `causeFallDamage` pass
+/// to the passengers, the `hit_ground` game event, the reset). Returns the landing when the
+/// entity landed with a fall; the entity's own `causeFallDamage` damage is the caller's.
+///
+/// 26.3 (called from [`move_with`]) subtracts the move as a float and skips it in water;
+/// 26.4 (called from the block effects pass, [`super::inside`]) subtracts it as a double and
+/// multiplies by `multiplier` (the last fluid update's fall multiplier). `in_water` is the
+/// last fluid update's mark.
+pub fn fall_step(
+    world: &mut dyn BlockWorld,
+    entity: EntityRef,
+    fall: &mut f64,
+    delta_y: f64,
+    context: &FallContext,
+    in_water: bool,
+    multiplier: f64,
+) -> Option<Landing> {
+    let before_move_fall = *fall;
+    if plank_data::game_data::current() == plank_data::GameVersion::V26_4 {
+        if delta_y < 0.0 {
+            *fall -= delta_y;
+        }
+        *fall *= multiplier;
+    } else if !in_water && delta_y < 0.0 {
+        #[allow(
+            clippy::cast_possible_truncation,
+            reason = "vanilla subtracts the movement as a float"
+        )]
+        let fallen = delta_y as f32;
+        *fall -= f64::from(fallen);
+    }
+    if context.kind == FallKind::Boat {
+        // `AbstractBoat.checkFallDamage`: no block `fallOn`; the last Y motion is kept by
+        // the caller and the fall resets on the ground for a boat that rides nothing.
+        if !context.is_passenger && context.on_ground {
+            *fall = 0.0;
+        }
+        return None;
+    }
+    let strider_in_lava = context.kind == FallKind::Strider
+        && match entity {
+            EntityRef::Stored(id) => {
+                crate::entity::mob::kinds::strider::in_lava(world.as_dyn(), id)
+            }
+            EntityRef::Player(_) => false,
+        };
+    // `LivingEntity.checkFallDamage`'s dust, before the block's `fallOn`: 26.3 uses the
+    // distance before the landing move's delta (its `checkFallDamage` ran before
+    // `Entity.checkFallDamage` subtracted `ya`), 26.4 the updated distance.
+    let dust_distance = if plank_data::game_data::current() == plank_data::GameVersion::V26_4 {
+        *fall
+    } else {
+        before_move_fall
+    };
+    if context.kind != FallKind::None
+        && !strider_in_lava
+        && context.on_ground
+        && dust_distance > 0.0
+        && let EntityRef::Stored(id) = entity
+        && let Some(safe) = stored_living_safe_fall_distance(world.as_dyn(), id)
+        && let Some(dust) = crate::living::tick::landing_dust(
+            dust_distance,
+            safe,
+            context.effect_state,
+            context.pos,
+            context.effect_pos,
+        )
+    {
+        crate::living::tick::queue_landing_dust(world, &dust);
+    }
+    let mut landing = None;
+    match context.kind {
+        // A no-op `checkFallDamage`: nothing at all.
+        FallKind::None => {}
+        // `Strider.checkFallDamage`: in lava the fall resets (no `fallOn`, no event);
+        // otherwise the base landing.
+        FallKind::Strider if strider_in_lava => *fall = 0.0,
+        _ if context.on_ground => {
+            if *fall > 0.0 {
+                // The entity's own fall distance before `fallOn` (it reads the entity).
+                if let EntityRef::Stored(id) = entity
+                    && let Some(base) = base_mut(world, id)
+                {
+                    base.fall_distance = *fall;
+                }
+                let behaviour = world.behaviour();
+                let damage = behaviour.fall_on(
+                    world,
+                    context.effect_state,
+                    context.effect_pos,
+                    entity,
+                    *fall,
+                );
+                // `Block.fallOn` → `causeFallDamage` of the entity: its class override,
+                // its own damage and the fall passed to the passengers.
+                if let EntityRef::Stored(id) = entity {
+                    crate::entity::mob::tick::cause_fall_damage(world, id, &damage);
+                }
+                // `Entity.checkFallDamage` after the block's `fallOn`: `hit_ground` at the
+                // entity's position, with the supporting block's state (or the on-state).
+                let hit_state = context
+                    .support
+                    .map_or(context.effect_state, |p| world.state(p));
+                let emission = emission_context(context.emission, entity, Some(hit_state));
+                world.post_game_event(
+                    crate::world::game_event::GameEvent::HIT_GROUND,
+                    context.pos,
+                    &emission,
+                );
+                landing = Some(Landing {
+                    pos: context.effect_pos,
+                    state: context.effect_state,
+                    damage,
+                });
+            }
+            *fall = 0.0;
+        }
+        _ => {}
+    }
+    landing
+}
+
+/// The `safe_fall_distance` attribute of a stored living entity, `None` for anything else.
+fn stored_living_safe_fall_distance(world: &dyn BlockWorld, id: i32) -> Option<f64> {
+    let entity = world.context_ref().entities.get(id)?;
+    let type_id = u16::try_from(entity.base.type_id).ok()?;
+    if !plank_data::entities::entity_type(type_id)?.is_living() {
+        return None;
+    }
+    match &entity.kind {
+        EntityKind::Mob(mob) => Some(
+            mob.living
+                .attributes
+                .value(crate::attribute::definitions::names::SAFE_FALL_DISTANCE),
+        ),
+        // A stored living entity of another kind has the attribute's default.
+        _ => Some(3.0),
+    }
+}
+
+/// 26.3 `LivingEntity.checkFallDamage`'s first step (when not in water): the fluid update,
+/// with the marks of the move state (whose physics are out of the entity for the move).
+fn fall_fluid_update(world: &mut dyn BlockWorld, id: i32, state: &mut MoveState) {
+    let Some(mut body) = super::inside::ContactBody::of_stored(world.as_dyn(), id) else {
+        return;
+    };
+    body.in_water = state.in_water;
+    let first_tick = body.tick_count <= 1;
+    super::fluid::update_body(world, &mut body, first_tick);
+    state.in_water = body.in_water;
+    if let Some(base) = base_mut(world, id) {
+        base.motion = body.motion;
+        base.fall_distance = body.fall_distance;
+    }
 }
 
 /// `Entity.applyMovementEmissionAndPlaySound` for the stored entity `id` after its move of
@@ -1679,6 +1917,156 @@ mod tests {
         assert_eq!(landing.damage, FallDamage::plain(2.0));
     }
 
+    /// 26.4 `EntityFluidInteraction`: a fluid touched while moving zeroes the fall for a
+    /// multiplier of 0 (water); lava halves it while inside. 26.3 keeps the fall. 26.4 runs
+    /// the multiplier in the block effects pass, not in the move.
+    #[test]
+    fn fall_through_water_zeroes_only_in_26_4() {
+        use plank_data::GameVersion;
+
+        let fall = |name: &str, version: GameVersion| {
+            plank_data::game_data::with_version(version, || {
+                let mut world = MemoryWorld::new();
+                put(&mut world, 0, 1, 0, name);
+                let delta = Vec3::new(0.0, -0.9, 0.0);
+                let start = Vec3::new(0.5, 2.5, 0.5);
+                // A move shorter than a block, so the 26.3 clip ray never runs; the walk
+                // enters the fluid block and the box ends in it.
+                let id = spawn(&mut world, start, 0.25, delta);
+                world
+                    .context()
+                    .entities
+                    .get_mut(id)
+                    .unwrap()
+                    .base
+                    .fall_distance = 5.0;
+                let mut state = MoveState::default();
+                self_move(&mut world, id, &mut state, delta);
+                if version == GameVersion::V26_4 {
+                    // The fluid update keeps the heights on the body; the block effects
+                    // pass runs the fall step.
+                    crate::entity::physics::fluid::update_fluid_state(
+                        &mut world,
+                        EntityRef::Stored(id),
+                    );
+                    let pos = base_of(&world, id).pos;
+                    let movements: Vec<(Vec3, Vec3)> = state
+                        .take_movements(start, pos)
+                        .iter()
+                        .map(|m| (m.from, m.to))
+                        .collect();
+                    crate::entity::physics::inside::apply_effects_from_blocks(
+                        &mut world,
+                        EntityRef::Stored(id),
+                        &movements,
+                    );
+                }
+                base_of(&world, id).fall_distance
+            })
+        };
+        let kept = 5.0 + f64::from(0.9_f32);
+        // Water zeroes in 26.4 only.
+        assert_eq!(fall("minecraft:water", GameVersion::V26_3), kept);
+        assert_eq!(fall("minecraft:water", GameVersion::V26_4), 0.0);
+        // Lava's multiplier is 0.5: it halves instead of zeroing.
+        assert_eq!(fall("minecraft:lava", GameVersion::V26_3), kept);
+        assert!((fall("minecraft:lava", GameVersion::V26_4) - kept * 0.5).abs() < 1e-6);
+    }
+
+    /// The client vehicle fall of the stored `id`: the fall distance after it, the landing
+    /// and the supporting block it left on the record.
+    fn client_fall(
+        world: &mut MemoryWorld,
+        id: i32,
+        movement: Vec3,
+        on_ground: bool,
+    ) -> (
+        f64,
+        Option<crate::entity::physics::movement::Landing>,
+        Option<BlockPos>,
+    ) {
+        let landing =
+            crate::entity::physics::inside::client_vehicle_fall(world, id, movement, on_ground);
+        let base = base_of(world, id);
+        (base.fall_distance, landing, base.physics.support.block)
+    }
+
+    /// The move-vehicle fall path runs in both versions: the fall grows by the client
+    /// movement, the landing is made and the distance resets (26.3 in the move, 26.4 in the
+    /// block effects pass, but one path for the packet).
+    #[test]
+    fn client_vehicle_fall_runs_in_both_versions() {
+        use plank_data::{GameVersion, game_data};
+
+        for version in [GameVersion::V26_3, GameVersion::V26_4] {
+            game_data::with_version(version, || {
+                let mut world = MemoryWorld::new();
+                floor(&mut world, -1, (-2, 2), (-2, 2));
+                // At the landing position, as the vehicle is after its move.
+                let id = spawn(&mut world, Vec3::new(0.5, 0.0, 0.5), 0.5, Vec3::ZERO);
+                {
+                    let base = &mut world.context().entities.get_mut(id).unwrap().base;
+                    base.on_ground = true;
+                    base.fall_distance = 3.0;
+                }
+                let (fall, landing, support) =
+                    client_fall(&mut world, id, Vec3::new(0.0, -1.5, 0.0), true);
+                assert_eq!(support, Some(BlockPos::new(0, -1, 0)), "{version:?}");
+                assert_eq!(
+                    landing.unwrap().damage,
+                    FallDamage::plain(4.5),
+                    "{version:?}"
+                );
+                assert_eq!(fall, 0.0, "{version:?}");
+            });
+        }
+    }
+
+    /// The skip is `touchingUnloadedChunk` of the box, not whether the block below is
+    /// loaded: at a chunk border the floor under the entity is loaded but the neighbour
+    /// chunk (within one block of the box) is not, so nothing runs.
+    #[test]
+    fn client_vehicle_fall_skips_a_box_touching_an_unloaded_chunk() {
+        let mut world = MemoryWorld::new();
+        floor(&mut world, -1, (-2, 18), (-2, 2));
+        // A box from 15.25 to 15.75: grown by one it reaches chunk 1, but the floor under it
+        // is in chunk 0.
+        let id = spawn(&mut world, Vec3::new(15.5, 0.0, 0.5), 0.5, Vec3::ZERO);
+        {
+            let base = &mut world.context().entities.get_mut(id).unwrap().base;
+            base.on_ground = true;
+            base.fall_distance = 3.0;
+        }
+        world.unload(plank_types::ChunkPos::new(1, 0));
+        let (fall, landing, _) = client_fall(&mut world, id, Vec3::new(0.0, -1.5, 0.0), true);
+        assert_eq!((fall, landing), (3.0, None));
+        // The same box with the chunk loaded lands.
+        let mut world = MemoryWorld::new();
+        floor(&mut world, -1, (-2, 18), (-2, 2));
+        let id = spawn(&mut world, Vec3::new(15.5, 0.0, 0.5), 0.5, Vec3::ZERO);
+        {
+            let base = &mut world.context().entities.get_mut(id).unwrap().base;
+            base.on_ground = true;
+            base.fall_distance = 3.0;
+        }
+        let (_, landing, _) = client_fall(&mut world, id, Vec3::new(0.0, -1.5, 0.0), true);
+        assert!(landing.is_some());
+    }
+
+    /// The supporting block is checked again from the packet's ground flag and movement,
+    /// at the new position: the floor it moved over is the one it lands on.
+    #[test]
+    fn client_vehicle_fall_rechecks_the_supporting_block() {
+        let mut world = MemoryWorld::new();
+        floor(&mut world, -1, (2, 4), (-2, 2));
+        let id = spawn(&mut world, Vec3::new(2.5, 0.0, 0.5), 0.5, Vec3::ZERO);
+        let (_, _, support) = client_fall(&mut world, id, Vec3::new(2.0, -1.5, 0.0), true);
+        assert_eq!(support, Some(BlockPos::new(2, -1, 0)));
+        // Not on the ground: no supporting block is kept.
+        let (_, _, support) = client_fall(&mut world, id, Vec3::new(0.0, 0.0, 0.0), false);
+        assert_eq!(support, None);
+    }
+
     #[test]
     fn bounce_slime_bed_suppressed() {
         let bounce = |block: &str, top: f64, vy: f64| {
@@ -2302,5 +2690,103 @@ mod tests {
         );
         assert!(outcome.bounced);
         assert!(events(&world).contains(&GameEvent::BOUNCE));
+    }
+
+    /// The landing comes from the move in 26.3 and from the block effects pass in 26.4, with
+    /// the same block multipliers.
+    #[test]
+    fn landing_from_move_or_effects() {
+        use plank_data::GameVersion;
+
+        let land = |block: &str, version: GameVersion| {
+            plank_data::game_data::with_version(version, || {
+                let mut world = MemoryWorld::new();
+                put(&mut world, 0, -1, 0, block);
+                let start = Vec3::new(0.5, 0.5, 0.5);
+                let delta = Vec3::new(0.0, -1.0, 0.0);
+                let id = spawn(&mut world, start, 0.25, delta);
+                let mut state = MoveState::default();
+                let outcome = self_move(&mut world, id, &mut state, delta);
+                if version == GameVersion::V26_4 {
+                    let pos = base_of(&world, id).pos;
+                    let movements: Vec<(Vec3, Vec3)> = state
+                        .take_movements(start, pos)
+                        .iter()
+                        .map(|m| (m.from, m.to))
+                        .collect();
+                    return crate::entity::physics::inside::apply_effects_from_blocks(
+                        &mut world,
+                        EntityRef::Stored(id),
+                        &movements,
+                    )
+                    .map(|landing| landing.damage);
+                }
+                outcome.landing.map(|landing| landing.damage)
+            })
+        };
+        for block in [
+            "minecraft:slime_block",
+            "minecraft:hay_block",
+            "minecraft:stone",
+        ] {
+            assert_eq!(
+                land(block, GameVersion::V26_3),
+                land(block, GameVersion::V26_4),
+                "{block}"
+            );
+        }
+        assert_eq!(
+            land("minecraft:slime_block", GameVersion::V26_4)
+                .unwrap()
+                .multiplier,
+            0.0
+        );
+        assert_eq!(
+            land("minecraft:hay_block", GameVersion::V26_4)
+                .unwrap()
+                .multiplier,
+            0.2
+        );
+    }
+
+    /// The no-op `checkFallDamage` (the parrot, bat, ...): the move still counts into the
+    /// fall distance, but no `hit_ground` and no reset, in both versions.
+    #[test]
+    fn no_op_fall_check_posts_nothing_and_keeps_the_fall() {
+        for version in [
+            plank_data::GameVersion::V26_3,
+            plank_data::GameVersion::V26_4,
+        ] {
+            plank_data::game_data::with_version(version, || {
+                let mut world = MemoryWorld::new();
+                listen(&mut world);
+                floor(&mut world, -1, (-1, 1), (-1, 1));
+                let id = spawn(&mut world, Vec3::new(0.5, 0.5, 0.5), 0.25, Vec3::ZERO);
+                let context = FallContext {
+                    pos: Vec3::new(0.5, 0.5, 0.5),
+                    on_ground: true,
+                    effect_pos: BlockPos::new(0, -1, 0),
+                    effect_state: st("minecraft:stone"),
+                    support: None,
+                    emission: emitting_facts().emission,
+                    kind: FallKind::None,
+                    is_passenger: false,
+                };
+                let mut fall = 5.0;
+                let landing = fall_step(
+                    &mut world,
+                    EntityRef::Stored(id),
+                    &mut fall,
+                    -2.0,
+                    &context,
+                    false,
+                    1.0,
+                );
+                assert_eq!(landing, None);
+                // The subtraction still happens; nothing resets or posts.
+                assert_eq!(fall, 7.0);
+                assert!(events(&world).is_empty(), "{version:?}");
+            });
+        }
     }
 }

@@ -632,10 +632,12 @@ pub fn interact(cx: &mut MobCtx<'_>, player: i32, hand: Hand) -> InteractionResu
         .is_some_and(|facts| facts.sneaking);
     if wearing_harness {
         if !sneaking {
-            // The mount is the action; the hand keeps its item (vanilla swings the arm, which
-            // the app would need a result for: a consuming result would run the food branch).
+            // The mount is the action, returned without the `Animal` super; the hand
+            // keeps its item (vanilla swings the arm, which the app would need a
+            // result for: a consuming result would run the food branch). The
+            // dispatcher turns the no-super pass into a plain `Pass` for the caller.
             let _ = crate::entity::mount::mount_player(cx.world, cx.players, player, cx.id);
-            return InteractionResult::Pass;
+            return InteractionResult::PassNoSuper;
         }
         // A shears takes the harness off (`Equippable.canBeSheared`) and drops it.
         if item.name() == "minecraft:shears" {
@@ -1017,7 +1019,8 @@ fn scale(v: Vec3, factor: f64) -> Vec3 {
 /// `getControllingPassenger() instanceof Player`: wearing a harness and not on the still
 /// timeout (the shared rule takes the first passenger when it is a player).
 pub fn player_controls(mob: &Mob) -> bool {
-    !mob.mob.equipment.get(EquipmentSlot::Body).is_empty() && !is_on_still_timeout(mob)
+    can_equip_harness(mob.mob.equipment.get(EquipmentSlot::Body).item())
+        && !is_on_still_timeout(mob)
 }
 
 /// `getRiddenInput(controller, selfInput)`: the strafe, the pitch-look forward and up, the

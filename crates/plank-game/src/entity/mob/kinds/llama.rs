@@ -19,6 +19,11 @@
 //! stack's, with the `entity.llama.swag` equip sound); an untamed llama rears away from a
 //! non-food use; otherwise the player mounts it.
 //!
+//! **Ridden jump**: a llama inherits the abstract horse's jump path (the charge, the horse
+//! jump sound at 0.4/1.0, the grounded launch) and its saddle gate on the controlling
+//! passenger, but it cannot rear, so a jump start never stands it. In normal play it
+//! wears no saddle, so a rider cannot steer it and the jump bar never appears.
+//!
 //! **Caravan** ([`caravan`]): a leashed llama heads a chain, free llamas join the tail and
 //! follow the head.
 //!
@@ -210,9 +215,6 @@ fn horse_of_mut(mob: &mut Mob) -> Option<&mut HorseData> {
 pub struct Hooks;
 
 impl super::d1::Hooks for Hooks {
-    fn player_controls(&self, mob: &super::super::Mob, _hands: &[plank_items::ItemId]) -> bool {
-        super::abstract_horse::player_controls(mob)
-    }
     fn register_goals(&self, ai: &mut MobAi, type_id: i32) {
         register_goals(ai, type_id);
     }
@@ -264,6 +266,43 @@ impl super::d1::Hooks for Hooks {
         perform_ranged_attack(cx, target, power);
     }
 
+    fn player_controls(&self, mob: &Mob, _hands: &[ItemId]) -> bool {
+        player_controls(mob)
+    }
+
+    fn can_jump(&self, mob: &Mob) -> bool {
+        can_jump(mob)
+    }
+
+    fn on_player_jump(&self, cx: &mut MobCtx<'_>, power: i32) {
+        on_player_jump(cx, power);
+    }
+
+    fn handle_start_jump(&self, cx: &mut MobCtx<'_>, scale: f32) {
+        handle_start_jump(cx, scale);
+    }
+
+    fn handle_stop_jump(&self, cx: &mut MobCtx<'_>) {
+        handle_stop_jump(cx);
+    }
+
+    fn tick_ridden(&self, cx: &mut MobCtx<'_>, rider: i32, input: Vec3) {
+        tick_ridden(cx, rider, input);
+    }
+
+    fn ridden_input(
+        &self,
+        mob: &Mob,
+        input: crate::entity::riding::RideInput,
+        _game_time: i64,
+    ) -> Vec3 {
+        ridden_input(mob, input)
+    }
+
+    fn ridden_speed(&self, mob: &Mob, _rider_sprinting: bool) -> f32 {
+        ridden_speed(mob)
+    }
+
     fn before_remove(&self, world: &mut dyn crate::world::BlockWorld, id: i32) {
         caravan::leave(world, id);
     }
@@ -274,6 +313,10 @@ impl super::d1::Hooks for Hooks {
         partner: i32,
     ) -> super::super::breeding::BreedOffspring {
         get_breed_offspring(cx, partner)
+    }
+
+    fn can_mate(&self, cx: &MobCtx<'_>, partner: i32) -> bool {
+        can_mate(cx, partner)
     }
 }
 
@@ -455,6 +498,10 @@ pub fn interact_with(
         && let Some(item) = super::cow::hand_item(cx, player, hand)
         && item != ItemId::AIR
     {
+        // A foal holding a golden dandelion passes to the `Animal` super (the age lock).
+        if baby && item.name() == "minecraft:golden_dandelion" {
+            return InteractionResult::Pass;
+        }
         if is_food(item) {
             return fed_food(cx, player, item);
         }
@@ -468,11 +515,8 @@ pub fn interact_with(
             return InteractionResult::Success(SwingSource::Server);
         }
     }
-    // `super.mobInteract`: breeding food first, else the mount (and the body slot before it).
-    let bred = super::super::breeding::interact(cx, player, hand);
-    if bred.consumes_action() {
-        return bred;
-    }
+    // The `Animal` super is the dispatcher's fallback on `Pass`; what remains here is the
+    // body slot (a carpet) and then the mount.
     if let Some(item) = super::cow::hand_item(cx, player, hand)
         && item != ItemId::AIR
         && !baby
@@ -577,16 +621,21 @@ fn equip_chest(cx: &mut MobCtx<'_>) {
 }
 
 /// `fedFood`: eats the item (the caller consumes it when the result consumes the action).
+/// An uneaten item answers the no-super `Pass` vanilla's server side returns: the
+/// official chain returns `fedFood`'s result directly, so the shared `Animal` path
+/// never runs (wheat does not breed the llama), but the caller still sees a plain
+/// `Pass` and the item's own use goes on.
 fn fed_food(cx: &mut MobCtx<'_>, player: i32, item: ItemId) -> InteractionResult {
     if handle_eating(cx, player, item) {
         InteractionResult::Success(SwingSource::Server)
     } else {
-        InteractionResult::Pass
+        InteractionResult::PassNoSuper
     }
 }
 
 /// `Llama.handleEating`: wheat (10 s, temper 3, heal 2) and a hay block (90 s, temper 6,
-/// heal 10, in love when tamed and adult); heals, ages up and raises the temper.
+/// heal 10, in love when tamed and adult — that alone uses the hay block); heals, ages up
+/// and raises the temper, with the eat sound last.
 fn handle_eating(cx: &mut MobCtx<'_>, player: i32, item: ItemId) -> bool {
     let (age_up, temper, heal) = match item.name() {
         "minecraft:wheat" => (10, 3, 2.0_f32),
@@ -594,6 +643,15 @@ fn handle_eating(cx: &mut MobCtx<'_>, player: i32, item: ItemId) -> bool {
         _ => return false,
     };
     let mut used = false;
+    let tamed = abstract_horse::with_horse(cx.mob(), HorseData::is_tamed).unwrap_or(false);
+    if item.name() == "minecraft:hay_block" {
+        let age = super::super::breeding::age(cx.mob());
+        let in_love = super::super::breeding::is_in_love(cx.mob());
+        if tamed && age == 0 && !in_love {
+            super::super::breeding::set_in_love(cx, Some(player));
+            used = true;
+        }
+    }
     let health = cx.mob().living.health;
     let max = cx.mob().living.max_health();
     if health < max && heal > 0.0 {
@@ -608,7 +666,6 @@ fn handle_eating(cx: &mut MobCtx<'_>, player: i32, item: ItemId) -> bool {
         super::super::breeding::age_up(cx, age_up, false);
         used = true;
     }
-    let tamed = abstract_horse::with_horse(cx.mob(), HorseData::is_tamed).unwrap_or(false);
     let current = abstract_horse::with_horse(cx.mob(), |horse| horse.temper).unwrap_or(0);
     if temper > 0
         && (used || !tamed)
@@ -620,15 +677,32 @@ fn handle_eating(cx: &mut MobCtx<'_>, player: i32, item: ItemId) -> bool {
     }
     if used {
         eating(cx);
-        if item.name() == "minecraft:hay_block" {
-            let age = super::super::breeding::age(cx.mob());
-            let in_love = super::super::breeding::is_in_love(cx.mob());
-            if tamed && age == 0 && !in_love {
-                super::super::breeding::set_in_love(cx, Some(player));
-            }
-        }
     }
     used
+}
+
+/// `Llama.canMate`'s own part (the trader llama inherits it): both parents must be able to
+/// parent ([`abstract_horse::can_parent`]); the species pair and the love are shared.
+pub fn can_mate(cx: &MobCtx<'_>, partner: i32) -> bool {
+    if partner == cx.id {
+        return false;
+    }
+    let own = abstract_horse::can_parent(
+        cx.mob(),
+        cx.base().vehicle.is_some(),
+        !cx.base().passenger_ids.is_empty(),
+    );
+    let Some(entity) = cx.world.context_ref().entities.get(partner) else {
+        return false;
+    };
+    let crate::entity::EntityKind::Mob(other) = &entity.kind else {
+        return false;
+    };
+    own && abstract_horse::can_parent(
+        other,
+        entity.base.vehicle.is_some(),
+        !entity.base.passenger_ids.is_empty(),
+    )
 }
 
 /// `eating()`: the mouth animation and the eat sound with a drawn pitch.
@@ -642,6 +716,65 @@ fn eating(cx: &mut MobCtx<'_>) {
     if let Some(sound) = super::super::sounds::sound_id("minecraft:entity.llama.eat") {
         cx.sound(sound, 1.0, 1.0 + jitter * 0.2);
     }
+}
+
+/// `AbstractHorse.getControllingPassenger`: a rider controls a llama only when it is
+/// saddled (in normal play a llama wears a carpet, never a saddle, so a rider cannot
+/// steer it at all).
+pub fn player_controls(mob: &Mob) -> bool {
+    super::super::saddle::is_saddled(mob)
+}
+
+/// `AbstractHorse.canJump`: saddled.
+pub fn can_jump(mob: &Mob) -> bool {
+    super::horse::can_jump(mob)
+}
+
+/// `AbstractHorse.onPlayerJump`: charge the jump bar when saddled. A llama cannot rear
+/// (`canPerformRearing` is false), so a charge never stands it.
+pub fn on_player_jump(cx: &mut MobCtx<'_>, power: i32) {
+    if !super::super::saddle::is_saddled(cx.mob()) {
+        return;
+    }
+    if let Some(data) = llama_of_mut(cx.mob_mut()) {
+        data.horse.allow_stand_sliding = power >= 0;
+        data.horse.player_jump_pending_scale =
+            crate::entity::riding::jump_pending_scale(power.max(0));
+    }
+}
+
+/// `AbstractHorse.handleStartJump` with `Llama`'s inherited `playJumpSound`: allow stand
+/// sliding, no rearing (a llama cannot rear), and the horse jump sound at 0.4/1.0.
+pub fn handle_start_jump(cx: &mut MobCtx<'_>, scale: f32) {
+    let _ = scale;
+    if let Some(data) = llama_of_mut(cx.mob_mut()) {
+        data.horse.allow_stand_sliding = true;
+    }
+    if let Some(sound) = super::super::sounds::sound_id("minecraft:entity.horse.jump") {
+        cx.sound(sound, 0.4, 1.0);
+    }
+}
+
+/// `AbstractHorse.handleStopJump`: nothing.
+pub fn handle_stop_jump(cx: &mut MobCtx<'_>) {
+    super::horse::handle_stop_jump(cx);
+}
+
+/// `AbstractHorse.tickRidden`: the rider's look turns the llama, and a charged jump
+/// launches on a grounded tick.
+pub fn tick_ridden(cx: &mut MobCtx<'_>, rider: i32, input: Vec3) {
+    super::horse::tick_ridden(cx, rider, input);
+}
+
+/// `AbstractHorse.getRiddenInput`: halved sideways, quartered backwards (and nothing
+/// without a saddle).
+pub fn ridden_input(mob: &Mob, input: crate::entity::riding::RideInput) -> Vec3 {
+    super::horse::ridden_input(mob, input)
+}
+
+/// `AbstractHorse.getRiddenSpeed`: the movement-speed attribute.
+pub fn ridden_speed(mob: &Mob) -> f32 {
+    super::horse::ridden_speed(mob)
 }
 
 /// `Llama.performRangedAttack`: spit at the target.
@@ -721,7 +854,7 @@ fn spawn_spit(cx: &mut MobCtx<'_>, start: Vec3, owner: u128, direction: Vec3) ->
     ))
 }
 
-/// `Llama.getBreedOffspring`: a llama child of the same species, the mixed attributes, the
+/// `Llama.getBreedOffspring`: a plain llama child, the mixed attributes, the
 /// strength `nextInt(max(parents)) + 1` (a 3 % bonus point) and one parent's variant.
 pub fn get_breed_offspring(
     cx: &mut MobCtx<'_>,
@@ -744,12 +877,8 @@ pub fn get_breed_offspring(
         return BreedOffspring::Generic;
     };
     let pos = cx.base().pos;
-    let trader = matches!(cx.mob().species, Species::TraderLlama(_));
-    let child_type = crate::entity::types::type_id(if trader {
-        "minecraft:trader_llama"
-    } else {
-        "minecraft:llama"
-    });
+    // `makeNewLlama` always creates a plain llama, trader parents included.
+    let child_type = crate::entity::types::type_id("minecraft:llama");
     let Some(child_type) = child_type else {
         return BreedOffspring::Generic;
     };
@@ -803,12 +932,8 @@ pub fn get_breed_offspring(
     } else {
         partner_data.variant
     };
-    // `makeNewLlama`: the child (a trader llama for a trader llama, persistent), after every
-    // parent draw.
+    // `makeNewLlama`: the child, after every parent draw.
     let mut child = super::super::spawn::create(cx.world, child_type, pos);
-    if trader && let crate::entity::EntityKind::Mob(child_mob) = &mut child.kind {
-        child_mob.mob.persistence_required = true;
-    }
     if let crate::entity::EntityKind::Mob(child_mob) = &mut child.kind {
         for (name, value) in mixed {
             child_mob.living.attributes.set_base(name, value);
