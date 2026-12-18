@@ -62,7 +62,7 @@ pub(super) fn register(registry: &mut CommandRegistry) {
             let particle = client_particle(context)?;
             deliver(
                 exec,
-                particle,
+                &particle,
                 exec.source().pos,
                 Vec3::ZERO,
                 0.0,

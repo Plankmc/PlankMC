@@ -348,7 +348,7 @@ mod tests {
         let chats = server.chats();
         assert_eq!(key(&chats[0]), "commands.random.sample.success");
         let value: i32 = args(&chats[0])[0].parse().unwrap();
-        assert!((2147483646..=2147483647).contains(&value));
+        assert!((2_147_483_646..=2_147_483_647).contains(&value));
     }
 
     /// Anyone may draw from the level random; the sequence form and reset need level 2.

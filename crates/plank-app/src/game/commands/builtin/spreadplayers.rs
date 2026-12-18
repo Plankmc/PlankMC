@@ -313,7 +313,9 @@ fn next_double_between(random: &mut Xoroshiro, min: f64, max: f64) -> f64 {
 #[allow(clippy::too_many_arguments)]
 #[allow(
     clippy::float_cmp,
-    reason = "the f64::MAX sentinel of vanilla's minDistance"
+    clippy::cast_precision_loss,
+    clippy::cast_possible_truncation,
+    reason = "the f64::MAX sentinel of vanilla's minDistance; the centre narrows to float in messages"
 )]
 fn spread_positions(
     world: &dyn BlockWorld,
