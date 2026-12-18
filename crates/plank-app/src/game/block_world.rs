@@ -482,15 +482,15 @@ impl BlockWorld for LevelBlocks<'_> {
 
     fn poi_find_closest(
         &self,
-        kind: plank_game::village::poi::PoiKind,
+        matches: &dyn Fn(plank_game::village::poi::PoiKind) -> bool,
         center: BlockPos,
         radius: i32,
         occupancy: plank_game::village::poi::Occupancy,
-    ) -> Option<BlockPos> {
+    ) -> Option<(plank_game::village::poi::PoiKind, BlockPos)> {
         self.chunks
             .poi
             .manager()
-            .find_closest(|k| k == kind, center, radius, occupancy)
+            .find_closest_with_type(matches, center, radius, occupancy)
     }
 
     fn poi_sections_to_village(&self, pos: plank_types::SectionPos) -> i32 {

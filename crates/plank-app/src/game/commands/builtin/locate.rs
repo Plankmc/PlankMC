@@ -5,8 +5,10 @@
 //! `resource_or_tag_key`: any id or `#tag` parses and the command answers
 //! `commands.locate.structure.invalid` for an unknown one. In 26.4 it is the checked
 //! `resource_or_tag`: an unknown id or tag fails while parsing. A tag expands to the member
-//! structures of the structure tag. `biome` asks it for the first biome in vanilla's spiral
-//! within 6400 blocks, sampling every 32 blocks horizontally and 64 vertically
+//! structures of the structure tag. `biome` and `poi` take the checked element-or-tag in
+//! both versions, so an unknown id or tag is refused while parsing; a tag searches all its
+//! members. `biome` asks the generator for the first biome in vanilla's spiral within 6400
+//! blocks, sampling every 32 blocks horizontally and 64 vertically
 //! (`commands.locate.biome.not_found`). `poi` searches the source level's point-of-interest
 //! index within 256 blocks, any occupancy (`commands.locate.poi.not_found`).
 //!
@@ -167,24 +169,31 @@ fn unknown_structure(
 }
 
 fn locate_biome(context: &Context, exec: &mut Exec<'_>) -> CommandOutcome {
-    let id = context.argument::<ResourceOrTagRef>("biome")?.id.clone();
-    let printable = id.to_string();
+    let reference = context.argument::<ResourceOrTagRef>("biome")?.clone();
+    let printable = reference.printable();
+    let targets = biome_targets(&reference);
     let origin = source_pos(exec);
     let found = exec.state().world.generator().locate_biome(
-        std::slice::from_ref(&id),
+        &targets,
         origin,
         MAX_BIOME_SEARCH_RADIUS,
         BIOME_SAMPLE_RESOLUTION_HORIZONTAL,
         BIOME_SAMPLE_RESOLUTION_VERTICAL,
     );
-    let Some(pos) = found else {
+    let Some((pos, found_id)) = found else {
         return Err(not_found("biome", &printable));
+    };
+    // Vanilla names the element itself, or the tag with the found member in parentheses.
+    let found_name = if reference.tag {
+        format!("{printable} ({found_id})")
+    } else {
+        printable
     };
     let distance = distance(origin, pos);
     let message = TextComponent::translatable_with(
         "commands.locate.biome.success",
         vec![
-            TranslationArg::Component(TextComponent::text(printable)),
+            TranslationArg::Component(TextComponent::text(found_name)),
             TranslationArg::Component(coordinates(pos, true)),
             TranslationArg::Int(distance),
         ],
@@ -193,33 +202,82 @@ fn locate_biome(context: &Context, exec: &mut Exec<'_>) -> CommandOutcome {
     Ok(distance.into())
 }
 
-fn locate_poi(context: &Context, exec: &mut Exec<'_>) -> CommandOutcome {
-    let id = context.argument::<ResourceOrTagRef>("poi")?.id.clone();
-    let printable = id.to_string();
-    let Some(kind) = PoiKind::from_name(id.as_str()) else {
-        return Err(not_found("poi", &printable));
+/// The biomes a known element or tag names: the element alone, or the tag's members in tag
+/// order.
+fn biome_targets(reference: &ResourceOrTagRef) -> Vec<Identifier> {
+    if !reference.tag {
+        return vec![reference.id.clone()];
+    }
+    let Some(tag) =
+        plank_data::tags::registry_tag(reference.registry.as_str(), reference.id.as_str())
+    else {
+        return Vec::new();
     };
+    let Some(registry) = plank_data::registry::synced_registry(reference.registry.as_str()) else {
+        return Vec::new();
+    };
+    tag.ids
+        .iter()
+        .filter_map(|&id| {
+            let name = registry.entry(id)?;
+            Identifier::parse(name).ok()
+        })
+        .collect()
+}
+
+fn locate_poi(context: &Context, exec: &mut Exec<'_>) -> CommandOutcome {
+    let reference = context.argument::<ResourceOrTagRef>("poi")?.clone();
+    let printable = reference.printable();
+    let kinds = poi_kinds(&reference);
     let center = source_pos(exec);
     let found = exec.state().level_blocks().poi_find_closest(
-        kind,
+        &|kind| kinds.contains(&kind),
         center,
         POI_SEARCH_RADIUS,
         Occupancy::Any,
     );
-    let Some(pos) = found else {
+    let Some((kind, pos)) = found else {
         return Err(not_found("poi", &printable));
+    };
+    // Vanilla names the element itself, or the tag with the found member in parentheses.
+    let found_name = if reference.tag {
+        format!("{printable} ({})", kind.name())
+    } else {
+        printable
     };
     let distance = horizontal_distance(center, pos);
     let message = TextComponent::translatable_with(
         "commands.locate.poi.success",
         vec![
-            TranslationArg::Component(TextComponent::text(printable)),
+            TranslationArg::Component(TextComponent::text(found_name)),
             TranslationArg::Component(coordinates(pos, false)),
             TranslationArg::Int(distance),
         ],
     );
     exec.success(message, false);
     Ok(distance.into())
+}
+
+/// The point-of-interest types a known element or tag names: the element alone, or the
+/// tag's members in tag order.
+fn poi_kinds(reference: &ResourceOrTagRef) -> Vec<PoiKind> {
+    if !reference.tag {
+        return PoiKind::from_name(reference.id.as_str())
+            .into_iter()
+            .collect();
+    }
+    let Some(tag) =
+        plank_data::tags::registry_tag(reference.registry.as_str(), reference.id.as_str())
+    else {
+        return Vec::new();
+    };
+    let Some(registry) = plank_data::registry::static_registry(reference.registry.as_str()) else {
+        return Vec::new();
+    };
+    tag.ids
+        .iter()
+        .filter_map(|&id| PoiKind::from_name(registry.entry(id)?))
+        .collect()
 }
 
 /// `commands.locate.<kind>.not_found`.
@@ -348,6 +406,102 @@ mod tests {
         server.run("locate biome minecraft:plains");
         let chats = server.chats();
         assert_eq!(key(&chats[0]), "commands.locate.biome.not_found");
+    }
+
+    /// A `#tag` of the biome registry is a checked argument in both versions (26.3 and 26.4
+    /// both declare `resource_or_tag` here): an unknown tag fails while parsing, and a known
+    /// one is searched and named with its `#`.
+    #[test]
+    fn biome_ids_and_tags_follow_the_version() {
+        for version in [
+            plank_data::GameVersion::V26_3,
+            plank_data::GameVersion::V26_4,
+        ] {
+            plank_data::game_data::with_version(version, || {
+                let mut server = server();
+                server.run("locate biome minecraft:plains");
+                let chats = server.chats();
+                assert_eq!(key(&chats[0]), "commands.locate.biome.not_found");
+                assert_eq!(args(&chats[0]), ["minecraft:plains"]);
+                server.run("locate biome #minecraft:is_forest");
+                let chats = server.chats();
+                assert_eq!(key(&chats[0]), "commands.locate.biome.not_found");
+                assert_eq!(args(&chats[0]), ["#minecraft:is_forest"]);
+                server.run("locate biome #minecraft:nope");
+                let chats = server.chats();
+                assert_eq!(key(&chats[0]), "argument.resource_tag.not_found");
+                assert_eq!(
+                    args(&chats[0]),
+                    ["minecraft:nope", "minecraft:worldgen/biome"]
+                );
+            });
+        }
+    }
+
+    /// A `#tag` of the point-of-interest registry is a checked argument in both versions:
+    /// the search covers every member, and the success names the tag with the member found.
+    #[test]
+    fn poi_ids_and_tags_follow_the_version() {
+        for version in [
+            plank_data::GameVersion::V26_3,
+            plank_data::GameVersion::V26_4,
+        ] {
+            plank_data::game_data::with_version(version, || {
+                let mut server = server();
+                server.run("setblock 4 -60 0 bell");
+                server.chats();
+                server.run("locate poi minecraft:meeting");
+                let chats = server.chats();
+                assert_eq!(key(&chats[0]), "commands.locate.poi.success");
+                assert_eq!(args(&chats[0])[0], "minecraft:meeting");
+                server.run("locate poi #minecraft:village");
+                let chats = server.chats();
+                assert_eq!(key(&chats[0]), "commands.locate.poi.success");
+                assert_eq!(args(&chats[0])[0], "#minecraft:village (minecraft:meeting)");
+                server.run("locate poi #minecraft:nope");
+                let chats = server.chats();
+                assert_eq!(key(&chats[0]), "argument.resource_tag.not_found");
+                assert_eq!(
+                    args(&chats[0]),
+                    ["minecraft:nope", "minecraft:point_of_interest_type"]
+                );
+            });
+        }
+    }
+
+    /// The point-of-interest tag expands to every member of the registry tag.
+    #[test]
+    fn a_poi_tag_expands_to_its_members() {
+        use plank_game::village::poi::PoiKind;
+        use plank_types::Identifier;
+
+        let reference = super::ResourceOrTagRef {
+            registry: Identifier::minecraft("point_of_interest_type").unwrap(),
+            id: Identifier::minecraft("village").unwrap(),
+            tag: true,
+        };
+        let kinds = super::poi_kinds(&reference);
+        assert!(kinds.contains(&PoiKind::Meeting));
+        assert!(kinds.contains(&PoiKind::Farmer));
+        assert!(!kinds.contains(&PoiKind::Beehive));
+    }
+
+    /// The biome tag expands to every member of the registry tag, in tag order.
+    #[test]
+    fn a_biome_tag_expands_to_its_members() {
+        use plank_types::Identifier;
+
+        let reference = super::ResourceOrTagRef {
+            registry: Identifier::minecraft("worldgen/biome").unwrap(),
+            id: Identifier::minecraft("is_forest").unwrap(),
+            tag: true,
+        };
+        let targets = super::biome_targets(&reference);
+        let tag = plank_data::tags::registry_tag("minecraft:worldgen/biome", "minecraft:is_forest")
+            .expect("the forest tag");
+        assert_eq!(targets.len(), tag.ids.len());
+        assert!(targets.contains(&Identifier::minecraft("forest").unwrap()));
+        assert!(!targets.contains(&Identifier::minecraft("plains").unwrap()));
     }
 
     #[test]
