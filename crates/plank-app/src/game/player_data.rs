@@ -42,6 +42,9 @@ pub(crate) struct SpawnContext {
     pub levels: Vec<(LevelId, Option<Uuid>)>,
     /// The server's default game mode, for players without a stored one.
     pub default_mode: GameMode,
+    /// `force-gamemode`: the mode every joining player is forced into (the current
+    /// default), overriding a stored one; `None` without the setting.
+    pub forced_mode: Option<GameMode>,
     /// The player's name (log text).
     pub name: String,
 }
@@ -165,9 +168,12 @@ fn fresh(ctx: &SpawnContext, at_ms: i64, persistence: PlayerPersistence) -> Play
         pitch,
         motion: [0.0; 3],
         on_ground: false,
-        game_mode: ctx.default_mode,
+        game_mode: ctx.forced_mode.unwrap_or(ctx.default_mode),
         previous_game_mode: None,
-        abilities: abilities_for(ctx.default_mode, StoredAbilities::default()),
+        abilities: abilities_for(
+            ctx.forced_mode.unwrap_or(ctx.default_mode),
+            StoredAbilities::default(),
+        ),
         selected_slot: 0,
         last_death: None,
         portal_cooldown: 0,
@@ -202,7 +208,11 @@ fn loaded(
         })?;
     let level = select_level(stored, ctx);
 
-    let game_mode = stored.game_type.map_or(ctx.default_mode, game_type_by_id);
+    // `calculateGameModeForNewPlayer`: a forced mode (on this dedicated server)
+    // wins over the stored one; the previous mode is kept as stored.
+    let game_mode = ctx
+        .forced_mode
+        .unwrap_or_else(|| stored.game_type.map_or(ctx.default_mode, game_type_by_id));
     let previous_game_mode = stored.previous_game_type.map(game_type_by_id);
     let mut spawn = PlayerSpawn {
         level,
@@ -488,6 +498,7 @@ mod tests {
             },
             levels: vec![(LevelId::OVERWORLD, Some(Uuid::from_u128(1)))],
             default_mode: GameMode::Adventure,
+            forced_mode: None,
             name: "Bot".to_owned(),
         }
     }
@@ -549,6 +560,38 @@ mod tests {
         assert_eq!(spawn.persistence, PlayerPersistence::Normal);
         assert_eq!(spawn.raw, Some(raw()));
         assert_eq!(spawn.login_ms, 1_000);
+    }
+
+    /// `force-gamemode`: the forced mode wins over the stored one on a join (the
+    /// previous mode is kept), and without it the stored mode stands.
+    #[test]
+    fn forced_mode_overrides_the_stored_mode_on_join() {
+        let mut context = ctx();
+        context.forced_mode = Some(GameMode::Adventure);
+        let spawn = resolve_spawn(
+            PlayerLoadResult::Loaded(Box::new(PlayerData {
+                stored: stored(),
+                raw: raw(),
+            })),
+            1_000,
+            &context,
+        )
+        .unwrap();
+        assert_eq!(spawn.game_mode, GameMode::Adventure);
+        assert_eq!(spawn.previous_game_mode, Some(GameMode::Creative));
+        assert!(!spawn.abilities.may_build, "adventure abilities apply");
+        // A new player with no stored mode gets the forced one too.
+        let spawn = resolve_spawn(
+            PlayerLoadResult::Loaded(Box::new(PlayerData {
+                stored: StoredPlayer::default(),
+                raw: raw(),
+            })),
+            1_000,
+            &context,
+        )
+        .unwrap();
+        assert_eq!(spawn.game_mode, GameMode::Adventure);
+        assert_eq!(spawn.previous_game_mode, None);
     }
 
     #[test]

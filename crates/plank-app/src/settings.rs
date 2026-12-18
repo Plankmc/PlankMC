@@ -31,6 +31,9 @@ pub struct ServerSettings {
     /// Default game mode for new players, and the `GameType` written to the level data. When
     /// a world is created it is also the world's game mode.
     pub game_mode: GameMode,
+    /// `force-gamemode` (vanilla `server.properties`, default false): joining
+    /// players are forced into `game_mode`, and changing it enforces it online.
+    pub force_gamemode: bool,
     /// Difficulty used when a world is **created**; a running world uses the stored one.
     pub difficulty: Difficulty,
     /// Hardcore flag used when a world is **created**; a running world uses the stored one.
@@ -116,6 +119,7 @@ impl Default for ServerSettings {
             view_distance: 10,
             simulation_distance: 10,
             game_mode: GameMode::Survival,
+            force_gamemode: false,
             difficulty: Difficulty::Easy,
             hardcore: false,
             seed: 0,

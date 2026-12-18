@@ -502,6 +502,120 @@ fn power_punch_flame() {
     assert_eq!(fire, 100);
 }
 
+/// `AbstractArrow.doKnockback`: a player's `knockback_resistance` scales the Punch
+/// push by `max(0, 1 − resistance)`, like a record's own.
+#[test]
+fn punch_scales_by_player_knockback_resistance() {
+    let hit = |resistance: f64, punch: bool| {
+        let mut world = world();
+        let mut facts = PlayerFacts::standing(2, v(5.5, -60.0, 0.5));
+        facts.knockback_resistance = resistance;
+        world.add_player(facts);
+        let id = spawn(
+            &mut world,
+            "minecraft:arrow",
+            v(0.5, -59.0, 0.5),
+            v(1.0, 0.0, 0.0),
+            |base, projectile| {
+                base.no_gravity = true;
+                projectile.kind.arrow_mut().unwrap().weapon =
+                    punch.then(|| tool("minecraft:bow", &[("minecraft:punch", 1)]));
+            },
+        );
+        step_until_gone(&mut world, id, 10);
+        world.memory_players().get(2).unwrap().motion
+    };
+    let base = hit(0.0, false);
+    let plain = hit(0.0, true);
+    let resisted = hit(0.5, true);
+    assert!(
+        (plain.x - base.x - 0.6).abs() < 1e-9,
+        "plain punch pushes 0.6: {plain:?} vs {base:?}"
+    );
+    assert!(
+        (resisted.x - base.x - (plain.x - base.x) * 0.5).abs() < 1e-9,
+        "half resistance halves the push: {resisted:?} vs {plain:?}"
+    );
+    assert_eq!(resisted.y, plain.y);
+}
+
+/// Thorns on a projectile victim's armor fires for the hit (the shooter's thorns
+/// damage, the armor's durability), through the player port and off a mob record
+/// alike; Thorns III procs at 45% either way.
+#[test]
+fn thorns_fire_for_projectile_hits() {
+    use plank_items::components::equippable::EquipmentSlot;
+    let chest_index = crate::enchant::EQUIPMENT_ORDER
+        .iter()
+        .position(|slot| *slot == EquipmentSlot::Chest)
+        .unwrap();
+    let thorns_chestplate = || tool("minecraft:diamond_chestplate", &[("thorns", 3)]);
+    let shoot = |seed: i64, mob_victim: bool| -> (f32, i32) {
+        let mut world = world();
+        world.context().entity_random = JavaRandom::new(seed.wrapping_mul(0x2545_F491_4F6C_DD1D));
+        player(&mut world, 1, v(0.5, -60.0, 0.5));
+        if mob_victim {
+            let zombie = world.add_mob("minecraft:zombie", v(5.5, -60.0, 0.5));
+            let entity = world.context().entities.get_mut(zombie).unwrap();
+            let EntityKind::Mob(mob) = &mut entity.kind else {
+                panic!("a zombie");
+            };
+            mob.mob
+                .equipment
+                .set(EquipmentSlot::Chest, thorns_chestplate());
+        } else {
+            player(&mut world, 2, v(5.5, -60.0, 0.5));
+            world.memory_players_mut().get_mut(2).unwrap().equipment[chest_index] =
+                thorns_chestplate();
+        }
+        let id = spawn(
+            &mut world,
+            "minecraft:arrow",
+            v(2.5, -59.0, 0.5),
+            v(1.0, 0.0, 0.0),
+            |base, projectile| {
+                base.no_gravity = true;
+                projectile.common.owner = Some(1);
+                projectile.kind.arrow_mut().unwrap().weapon = Some(tool("minecraft:bow", &[]));
+            },
+        );
+        step_until_gone(&mut world, id, 12);
+        let shooter_health = health(&world, 1);
+        let damage = if mob_victim {
+            0
+        } else {
+            match world.memory_players().get(2).unwrap().equipment[chest_index]
+                .get(ComponentType::DAMAGE)
+            {
+                Some(ComponentValue::Int(damage)) => *damage,
+                _ => 0,
+            }
+        };
+        (shooter_health, damage)
+    };
+    for mob_victim in [false, true] {
+        let mut procs = 0;
+        let mut damaged_armor = 0;
+        for seed in 0..120_i64 {
+            let (shooter_health, damage) = shoot(seed, mob_victim);
+            if shooter_health < 20.0 {
+                procs += 1;
+            }
+            if damage > 0 {
+                damaged_armor += 1;
+            }
+        }
+        let rate = f64::from(procs) / 120.0;
+        assert!(
+            (0.32..=0.58).contains(&rate),
+            "mob_victim={mob_victim}: thorns proc rate {rate} ({procs}/120)"
+        );
+        if !mob_victim {
+            assert!(damaged_armor > 0, "the chestplate takes thorns damage");
+        }
+    }
+}
+
 /// B16: a piercing arrow (level 1) hurts two players in a row and is discarded on the third
 /// (its ignore set already holds `pierce + 1` ids); piercing hits add no stuck arrow.
 #[test]

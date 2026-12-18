@@ -135,6 +135,9 @@ pub struct ServerProperties {
     pub simulation_distance: u8,
     /// `gamemode`.
     pub game_mode: GameMode,
+    /// `force-gamemode`: every joining player is forced into the default game mode,
+    /// and `/defaultgamemode` enforces it on the online players too.
+    pub force_gamemode: bool,
     /// `difficulty`.
     pub difficulty: Difficulty,
     /// `hardcore`.
@@ -235,6 +238,7 @@ const DEFAULTS: &[(&str, &str)] = &[
     ("enforce-secure-profile", "true"),
     ("enforce-whitelist", "false"),
     ("function-permission-level", "2"),
+    ("force-gamemode", "false"),
     ("gamemode", "survival"),
     ("generate-structures", "true"),
     ("hardcore", "false"),
@@ -369,6 +373,7 @@ impl ServerProperties {
             accepts_transfers: java_bool("accepts-transfers"),
             view_distance: parse_num!("view-distance"),
             simulation_distance: parse_num!("simulation-distance"),
+            force_gamemode: parse_bool("force-gamemode")?,
             game_mode: GameMode::from_name(&game_mode_raw)
                 .ok_or_else(|| invalid("gamemode", &game_mode_raw))?,
             difficulty: Difficulty::from_name(&difficulty_raw)
@@ -480,6 +485,22 @@ mod tests {
             lines.contains(&"max-chained-neighbor-updates=1000000"),
             "{text}"
         );
+    }
+
+    #[test]
+    fn force_gamemode_is_read_and_written_with_the_vanilla_default() {
+        let parse = |text: &str| ServerProperties::from_properties(&Properties::parse(text));
+        assert!(parse("force-gamemode=true\n").unwrap().force_gamemode);
+        assert!(!parse("force-gamemode=false\n").unwrap().force_gamemode);
+        assert!(!parse("gamemode=creative\n").unwrap().force_gamemode);
+        assert!(parse("force-gamemode=yes\n").is_err());
+
+        let dir = TempDir::new("forcegamemode");
+        let path = dir.0.join("server.properties");
+        let props = ServerProperties::load_or_create(&path).unwrap();
+        assert!(!props.force_gamemode);
+        let text = fs::read_to_string(&path).unwrap();
+        assert!(text.lines().any(|l| l == "force-gamemode=false"), "{text}");
     }
 
     #[test]

@@ -2,9 +2,10 @@
 //!
 //! Sets the level's default game mode (`setDefaultGameType`: what new players get and what
 //! `level.dat` stores as `GameType`) and broadcasts `commands.defaultgamemode.success` with
-//! the mode's `gameMode.<name>`. The result is the number of players whose mode was forced
-//! (`enforceGameTypeForPlayers(getForcedGameType())`): always 0, because Plank has no
-//! `force-gamemode` setting (vanilla's default is off).
+//! the mode's `gameMode.<name>`. With `force-gamemode` on, the new default is also
+//! enforced on every online player (`enforceGameTypeForPlayers(getForcedGameType())`);
+//! the result is the number of players whose mode changed (0 with the setting off,
+//! vanilla's default).
 
 use std::sync::Arc;
 
@@ -26,7 +27,24 @@ pub(super) fn register(registry: &mut CommandRegistry) {
             TextComponent::translatable("commands.defaultgamemode.success", vec![mode_name(mode)]),
             true,
         );
-        Ok(0.into())
+        // `enforceGameTypeForPlayers(getForcedGameType())`: with force-gamemode on,
+        // every online player is put into the new default; the result counts them.
+        let mut changed = 0;
+        if exec.state().settings.force_gamemode {
+            let mut targets: Vec<(i32, plank_ports::ConnectionId)> = exec
+                .state()
+                .players
+                .iter()
+                .map(|(connection, player)| (player.entity_id(), *connection))
+                .collect();
+            targets.sort_unstable();
+            for (_, connection) in targets {
+                if exec.state().set_player_game_mode(connection, mode) {
+                    changed += 1;
+                }
+            }
+        }
+        Ok(changed.into())
     });
     let node = literal("defaultgamemode")
         .requires(Requirement::Level(LEVEL))

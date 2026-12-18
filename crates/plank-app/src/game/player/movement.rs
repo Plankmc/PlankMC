@@ -1491,6 +1491,14 @@ impl Player {
         let crouching = self.crouching();
         let scale = self.living.attributes.value("minecraft:scale");
         PlayerFacts {
+            knockback_resistance: self
+                .living
+                .attributes
+                .value("minecraft:knockback_resistance"),
+            explosion_knockback_resistance: self
+                .living
+                .attributes
+                .value("minecraft:explosion_knockback_resistance"),
             team: None,
             entity_id: self.entity_id(),
             feet: pos,

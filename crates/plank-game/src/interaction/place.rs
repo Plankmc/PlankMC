@@ -219,8 +219,126 @@ pub fn placement_state(
         }
         return result.filter(|state| unobstructed(world, *state, pos));
     }
+    // `ScaffoldingBlockItem.mustSurvive` is false: a scaffolding whose distance
+    // computes to 7 is still placed (its tick removes it next tick); only the
+    // obstruction check applies.
+    if family(block) == Family::Scaffolding {
+        return families::state_for_placement(world, block, context)
+            .filter(|state| unobstructed(world, *state, pos));
+    }
     families::state_for_placement(world, block, context)
         .filter(|state| can_place(world, *state, pos))
+}
+
+/// `ScaffoldingBlockItem.updatePlacementContext`: the target of an item-held
+/// scaffolding placement. On a scaffolding the item builds at the end of its
+/// column — up from a side face, along the player's horizontal direction from the
+/// top face, along the clicked face while sneaking — walking over further
+/// scaffolding to the first replaceable cell; `Err(limit)` refuses (with the
+/// build-limit height when the walk left the world above the top).
+fn scaffolding_redirect(
+    world: &dyn BlockWorld,
+    placer: &Placer,
+    hand: Hand,
+    stack: &ItemStack,
+    hit: Hit,
+) -> Result<Hit, Option<i32>> {
+    use crate::blocks::families::tier2_scaffolding;
+    let is_scaffolding = |state: u16| state::name(state) == "minecraft:scaffolding";
+    let initial = PlaceContext::new(world, placer, hand, stack, hit);
+    let clicked = initial.clicked_pos();
+    if !is_scaffolding(world.state(clicked)) {
+        if tier2_scaffolding::distance(world, clicked) == 7 {
+            return Err(None);
+        }
+        return Ok(hit);
+    }
+    let direction = if placer.secondary_use {
+        if hit.inside {
+            hit.face.opposite()
+        } else {
+            hit.face
+        }
+    } else if hit.face == Direction::Up {
+        placer.direction()
+    } else {
+        Direction::Up
+    };
+    let mut placement_pos = relative(clicked, direction);
+    let mut horizontal_distance = 0;
+    while horizontal_distance < 7 {
+        if !world.in_bounds(placement_pos) {
+            let max_y = world.min_y() + world.height() - 1;
+            return Err(if placement_pos.y > max_y {
+                Some(max_y)
+            } else {
+                None
+            });
+        }
+        let state = world.state(placement_pos);
+        if !is_scaffolding(state) {
+            let next = relative(placement_pos, direction);
+            let candidate_hit = Hit {
+                pos: placement_pos,
+                face: direction,
+                location: plank_types::Vec3::new(
+                    f64::from(placement_pos.x) + 0.5 + f64::from(next.x - placement_pos.x) * 0.5,
+                    f64::from(placement_pos.y) + 0.5 + f64::from(next.y - placement_pos.y) * 0.5,
+                    f64::from(placement_pos.z) + 0.5 + f64::from(next.z - placement_pos.z) * 0.5,
+                ),
+                inside: false,
+            };
+            let candidate = PlaceContext::new(world, placer, hand, stack, candidate_hit);
+            if families::can_be_replaced(world, state, &candidate) {
+                return Ok(candidate_hit);
+            }
+            return Err(None);
+        }
+        placement_pos = relative(placement_pos, direction);
+        if matches!(
+            direction,
+            Direction::North | Direction::South | Direction::East | Direction::West
+        ) {
+            horizontal_distance += 1;
+        }
+    }
+    Err(None)
+}
+
+/// `placeBlock`'s flags for `state` at `pos`: two-high items first clear the block
+/// above (water or air, flags 27); beds keep their own.
+fn place_flags(
+    world: &mut dyn BlockWorld,
+    capture: &mut Capture,
+    state: u16,
+    pos: BlockPos,
+) -> UpdateFlags {
+    match family(state) {
+        Family::Door | Family::DoublePlant | Family::SmallDripleaf => {
+            let above = relative(pos, Direction::Up);
+            let cleared = if state::is_water_source(world.state(above)) {
+                state::default_of("minecraft:water").unwrap_or(0)
+            } else {
+                0
+            };
+            capture.set_block(world, above, cleared, CLEAR_ABOVE_FLAGS);
+            PLACE_FLAGS
+        }
+        Family::Bed => BED_FLAGS,
+        _ => PLACE_FLAGS,
+    }
+}
+
+/// A refused placement (with the build-limit reply when the walk left the world
+/// above the top).
+fn failed_placement(limit: Option<i32>) -> Placed {
+    Placed {
+        result: InteractionResult::Fail,
+        replies: limit
+            .map(|limit| UseReply::TooHigh { limit })
+            .into_iter()
+            .collect(),
+    }
 }
 
 /// What one placement did.
@@ -258,6 +376,16 @@ pub fn place_block_item(
         return Placed::of(InteractionResult::Pass);
     };
     let held = stack.clone();
+    // `BlockItem.useOn` asks the item first (`updatePlacementContext`): a scaffolding
+    // item builds at the end of the clicked column, or fails when the walk ends.
+    let hit = if family(block) == Family::Scaffolding {
+        match scaffolding_redirect(world.as_dyn(), placer, hand, &held, hit) {
+            Ok(hit) => hit,
+            Err(limit) => return failed_placement(limit),
+        }
+    } else {
+        hit
+    };
     let context = PlaceContext::new(world.as_dyn(), placer, hand, &held, hit);
     if !context.can_place(world.as_dyn()) {
         return Placed::of(InteractionResult::Fail);
@@ -273,20 +401,7 @@ pub fn place_block_item(
     };
 
     // `placeBlock`.
-    let flags = match family(state) {
-        Family::Door | Family::DoublePlant | Family::SmallDripleaf => {
-            let above = relative(pos, Direction::Up);
-            let cleared = if state::is_water_source(world.state(above)) {
-                state::default_of("minecraft:water").unwrap_or(0)
-            } else {
-                0
-            };
-            capture.set_block(world, above, cleared, CLEAR_ABOVE_FLAGS);
-            PLACE_FLAGS
-        }
-        Family::Bed => BED_FLAGS,
-        _ => PLACE_FLAGS,
-    };
+    let flags = place_flags(world, &mut capture, state, pos);
     if !capture.set_block(world, pos, state, flags) {
         return Placed::of(InteractionResult::Fail);
     }

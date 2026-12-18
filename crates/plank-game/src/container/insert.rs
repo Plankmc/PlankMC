@@ -12,8 +12,9 @@
 //! off), barrels, shulker boxes, dispensers, droppers, hoppers, crafters, furnaces, smokers,
 //! blast furnaces and brewing stands, each only with its block entity, and the composter
 //! (always: its block makes a container for its level, [`super::faces`]), and jukeboxes with
-//! their block entity (one slot, see below). Ender chests hold no container. Chiseled
-//! bookshelves, decorated pots, lecterns and shelves count as no container; container
+//! their block entity (one slot, see below), chiseled bookshelves (six slots, one
+//! book each) and decorated pots (one slot). Ender chests hold no container.
+//! Lecterns and shelves count as no container; container
 //! entities (a chest or hopper minecart, M11d MH) are found when the position holds no block
 //! container (`getContainerAt` searches the entities), but a chest boat is not modelled yet
 //! (a known difference).
@@ -139,6 +140,10 @@ pub enum ReceiverKind {
     Composter,
     /// A jukebox (`ContainerSingleItem`): its disc, one playable item.
     Jukebox,
+    /// A chiseled bookshelf: six slots, one `#bookshelf_books` item each.
+    Bookshelf,
+    /// A decorated pot (`ContainerSingleItem`): one slot, any item.
+    DecoratedPot,
 }
 
 /// The container at a position, as `HopperBlockEntity.getContainerAt` finds it.
@@ -206,6 +211,18 @@ pub fn receiver_at(world: &mut dyn BlockWorld, pos: BlockPos) -> Option<Receiver
             Reactor::Jukebox => single(ReceiverKind::Jukebox),
             // The block's own container: no block entity to decode.
             Reactor::Composter => return Some(single(ReceiverKind::Composter)),
+            Reactor::Analog(crate::blocks::reactor::AnalogKind::ChiseledBookshelf)
+                if crate::blocks::bookshelf::has_bookshelf(world.as_dyn(), pos) =>
+            {
+                return Some(single(ReceiverKind::Bookshelf));
+            }
+            Reactor::Analog(crate::blocks::reactor::AnalogKind::DecoratedPot)
+                if crate::blocks::decorated_pot::has_pot(world.as_dyn(), pos) =>
+            {
+                // Reading the pot's item unpacks a pending loot table first.
+                crate::loot::container::unpack_block_entity(world, pos, None);
+                return Some(single(ReceiverKind::DecoratedPot));
+            }
             // No block container: a container entity at the position (M11d MH).
             _ => return container_entity_at(world, pos),
         },
@@ -281,6 +298,44 @@ pub fn insert_into(
     insert_from(world, Sender::Other, receiver, face, stack)
 }
 
+/// The receivers whose slots are not live-store contents (the composter's level
+/// container, the jukebox, the bookshelf and the pot's saved keys): their insertion,
+/// through any face. `None` for the live-store containers.
+fn insert_special(
+    world: &mut dyn BlockWorld,
+    receiver: Receiver,
+    face: Direction,
+    stack: &ItemStack,
+) -> Option<ItemStack> {
+    match receiver {
+        Receiver::Single {
+            pos,
+            kind: ReceiverKind::Composter,
+        } => Some(compost(world, pos, face, stack.clone())),
+        Receiver::Single {
+            pos,
+            kind: ReceiverKind::Jukebox,
+        } => Some(insert_disc(world, pos, stack.clone())),
+        Receiver::Single {
+            pos,
+            kind: ReceiverKind::Bookshelf,
+        } => Some(crate::blocks::bookshelf::insert_book(
+            world,
+            pos,
+            stack.clone(),
+        )),
+        Receiver::Single {
+            pos,
+            kind: ReceiverKind::DecoratedPot,
+        } => Some(crate::blocks::decorated_pot::insert_item(
+            world,
+            pos,
+            stack.clone(),
+        )),
+        _ => None,
+    }
+}
+
 /// [`insert_into`] with the sender named: a receiving hopper that was empty gets its cooldown
 /// from it (see the module documentation).
 pub fn insert_from(
@@ -291,15 +346,10 @@ pub fn insert_from(
     stack: ItemStack,
 ) -> ItemStack {
     let mut stack = stack;
+    if let Some(rest) = insert_special(world, receiver, face, &stack) {
+        return rest;
+    }
     match receiver {
-        Receiver::Single {
-            pos,
-            kind: ReceiverKind::Composter,
-        } => return compost(world, pos, face, stack),
-        Receiver::Single {
-            pos,
-            kind: ReceiverKind::Jukebox,
-        } => return insert_disc(world, pos, stack),
         Receiver::Single { pos, .. } => {
             let state = world.state(pos);
             let order = faces::slots_for_face(state, face);
@@ -351,7 +401,8 @@ pub fn insert_from(
                     | LiveState::Bell(_)
                     | LiveState::Beehive(_)
                     | LiveState::CreakingHeart(_)
-                    | LiveState::Sculk(_) => {}
+                    | LiveState::Sculk(_)
+                    | LiveState::Brushable(_) => {}
                 }
             });
         }
@@ -447,6 +498,18 @@ fn insert_disc(world: &mut dyn BlockWorld, pos: BlockPos, stack: ItemStack) -> I
 /// stack at its maximum size (a locked slot counts as full); a face that exposes no slot is
 /// full.
 pub fn is_full(world: &dyn BlockWorld, receiver: Receiver, face: Direction) -> bool {
+    // A bookshelf's container maximum is one book a slot.
+    if matches!(
+        receiver,
+        Receiver::Single {
+            kind: ReceiverKind::Bookshelf,
+            ..
+        }
+    ) {
+        return exposed_slots(world, receiver, face)
+            .into_iter()
+            .all(|index| !slot(world, receiver, index).is_empty());
+    }
     exposed_slots(world, receiver, face)
         .into_iter()
         .all(|index| match slot(world, receiver, index) {
@@ -468,6 +531,14 @@ pub fn set_changed(world: &mut dyn BlockWorld, receiver: Receiver) {
         }
         // `AbstractMinecartContainer.setChanged` is empty.
         | Receiver::Entity { .. } => {}
+        Receiver::Single {
+            pos,
+            kind: ReceiverKind::Bookshelf,
+        } => crate::blocks::bookshelf::set_changed(world, pos),
+        Receiver::Single {
+            pos,
+            kind: ReceiverKind::DecoratedPot,
+        } => crate::blocks::decorated_pot::set_changed(world, pos),
         Receiver::Single { pos, .. } => mark(world, pos),
         Receiver::Double { first, second } => {
             mark(world, first);
@@ -517,9 +588,13 @@ fn size(world: &dyn BlockWorld, receiver: Receiver) -> usize {
             kind: ReceiverKind::Composter,
         } => usize::from(composter::level(world.state(pos)) != composter::READY_LEVEL),
         Receiver::Single {
-            kind: ReceiverKind::Jukebox,
+            kind: ReceiverKind::Jukebox | ReceiverKind::DecoratedPot,
             ..
         } => 1,
+        Receiver::Single {
+            kind: ReceiverKind::Bookshelf,
+            ..
+        } => crate::blocks::bookshelf::SLOTS,
         Receiver::Single { pos, .. } => size_at(pos),
         Receiver::Double { first, second } => size_at(first) + size_at(second),
         Receiver::Entity { id } => {
@@ -529,6 +604,10 @@ fn size(world: &dyn BlockWorld, receiver: Receiver) -> usize {
 }
 
 /// `getItem(index)` of `receiver` (a copy; empty outside the container).
+#[allow(
+    clippy::iter_nth,
+    reason = "the Storage trait's get shadows the slice get in this module"
+)]
 pub fn slot(world: &dyn BlockWorld, receiver: Receiver, index: usize) -> ItemSlot {
     if let Receiver::Single {
         pos,
@@ -548,6 +627,27 @@ pub fn slot(world: &dyn BlockWorld, receiver: Receiver, index: usize) -> ItemSlo
                 ..
             }) if index == 0 => live.item.clone(),
             _ => ItemSlot::Empty,
+        };
+    }
+    if let Receiver::Single {
+        pos,
+        kind: ReceiverKind::Bookshelf,
+    } = receiver
+    {
+        return match crate::blocks::bookshelf::slots(world, pos) {
+            Some(all) => all.iter().nth(index).map_or(ItemSlot::Empty, Clone::clone),
+            None => ItemSlot::Empty,
+        };
+    }
+    if let Receiver::Single {
+        pos,
+        kind: ReceiverKind::DecoratedPot,
+    } = receiver
+    {
+        return if index == 0 {
+            crate::blocks::decorated_pot::item(world, pos)
+        } else {
+            ItemSlot::Empty
         };
     }
     if let Receiver::Entity { id } = receiver {
@@ -608,6 +708,21 @@ pub fn can_take(
     {
         return false;
     }
+    // `ChiseledBookShelfBlockEntity.canTakeItem`: the receiving container must have
+    // an empty slot or room for the same stack.
+    if matches!(
+        receiver,
+        Receiver::Single {
+            kind: ReceiverKind::Bookshelf,
+            ..
+        }
+    ) && !crate::blocks::bookshelf::can_take_book(
+        size(world, into),
+        |i| slot(world, into, i),
+        stack,
+    ) {
+        return false;
+    }
     let state = match receiver {
         Receiver::Single { pos, .. } => world.state(pos),
         Receiver::Double { first, .. } => world.state(first),
@@ -645,6 +760,22 @@ pub fn take(world: &mut dyn BlockWorld, receiver: Receiver, index: usize, count:
         set_changed(world, receiver);
         return;
     }
+    if let Receiver::Single {
+        pos,
+        kind: ReceiverKind::Bookshelf,
+    } = receiver
+    {
+        crate::blocks::bookshelf::take_book(world, pos, index, count);
+        return;
+    }
+    if let Receiver::Single {
+        pos,
+        kind: ReceiverKind::DecoratedPot,
+    } = receiver
+    {
+        crate::blocks::decorated_pot::take_item(world, pos, count);
+        return;
+    }
     // A container entity: the slot shrinks in place and the cart's `setChanged` is empty.
     if let Receiver::Entity { id } = receiver {
         if let Some((_, mut contents)) =
@@ -677,8 +808,20 @@ pub fn take(world: &mut dyn BlockWorld, receiver: Receiver, index: usize, count:
 /// the container holding the slot (a double chest's half) counts one, committed, so the
 /// comparators hear it. Nothing for the composter (see the module documentation).
 pub fn mark_changed(world: &mut dyn BlockWorld, receiver: Receiver, index: usize) {
-    if let Some((holder, _)) = half(world, receiver, index) {
-        mark(world, holder);
+    match receiver {
+        Receiver::Single {
+            pos,
+            kind: ReceiverKind::Bookshelf,
+        } => crate::blocks::bookshelf::set_changed(world, pos),
+        Receiver::Single {
+            pos,
+            kind: ReceiverKind::DecoratedPot,
+        } => crate::blocks::decorated_pot::set_changed(world, pos),
+        _ => {
+            if let Some((holder, _)) = half(world, receiver, index) {
+                mark(world, holder);
+            }
+        }
     }
 }
 
@@ -1139,7 +1282,6 @@ mod tests {
     fn non_containers_are_not_receivers() {
         let mut world = MemoryWorld::new();
         for (name, entity) in [
-            ("chiseled_bookshelf", Some("chiseled_bookshelf")),
             ("lectern", Some("lectern")),
             ("ender_chest", Some("ender_chest")),
             ("stone", None),
@@ -1522,5 +1664,120 @@ mod tests {
         );
         // The contents live in the cart record, not in the block store.
         assert!(world.context_ref().block_entities.get(P).is_none());
+    }
+
+    /// Chiseled bookshelves are hopper containers: one book per empty slot (Paper's
+    /// container-max split), only `#bookshelf_books`, out through any face; a take
+    /// syncs the occupied state and the last interacted slot.
+    #[test]
+    fn bookshelf_hopper_inserts_one_book_per_slot_and_gives_back() {
+        let mut world = MemoryWorld::new();
+        container(
+            &mut world,
+            P,
+            sw("chiseled_bookshelf", &[]),
+            "chiseled_bookshelf",
+            &[],
+        );
+        let receiver = receiver_at(&mut world, P).expect("a bookshelf receiver");
+        assert_eq!(source_at(&mut world, P), Some(receiver));
+        // Three books: Paper splits the stack to the container maximum of one per
+        // slot, so slots 0, 1 and 2 each take one and nothing comes back.
+        let rest = insert(&mut world, P, Direction::Down, stack("book", 3));
+        assert!(rest.is_empty());
+        let nbt = &world.block_entity(P).unwrap().nbt;
+        let slots = crate::container::block_entity::ContainerContents::decode(nbt, 6).0;
+        assert_eq!(slots.get(0).stack().cloned(), Some(stack("book", 1)));
+        assert_eq!(slots.get(1).stack().cloned(), Some(stack("book", 1)));
+        assert_eq!(slots.get(2).stack().cloned(), Some(stack("book", 1)));
+        // A non-book is refused everywhere.
+        assert_eq!(
+            insert(&mut world, P, Direction::Up, stack("dirt", 2)),
+            stack("dirt", 2)
+        );
+        // The occupied state and last slot follow the insert.
+        let state = world.state(P);
+        assert!(crate::blocks::families::state::get_bool(
+            state,
+            "slot_0_occupied"
+        ));
+        assert!(crate::blocks::families::state::get_bool(
+            state,
+            "slot_2_occupied"
+        ));
+        assert_eq!(
+            world
+                .block_entity(P)
+                .unwrap()
+                .nbt
+                .int("last_interacted_slot"),
+            Some(2)
+        );
+        // A hopper below takes the book back out.
+        assert!(can_take(
+            &world,
+            receiver,
+            receiver,
+            0,
+            &stack("book", 1),
+            Direction::Down
+        ));
+        take(&mut world, receiver, 0, 1);
+        let nbt = &world.block_entity(P).unwrap().nbt;
+        let slots = crate::container::block_entity::ContainerContents::decode(nbt, 6).0;
+        assert!(slots.get(0).is_empty());
+        assert!(!crate::blocks::families::state::get_bool(
+            world.state(P),
+            "slot_0_occupied"
+        ));
+        assert_eq!(
+            world
+                .block_entity(P)
+                .unwrap()
+                .nbt
+                .int("last_interacted_slot"),
+            Some(0)
+        );
+    }
+
+    /// Decorated pots are hopper containers with one slot and no item rule: a stack
+    /// goes in whole, matching items merge, others come back; a take shrinks it.
+    #[test]
+    fn decorated_pot_hopper_inserts_merges_and_gives_back() {
+        let mut world = MemoryWorld::new();
+        container(
+            &mut world,
+            P,
+            sw("decorated_pot", &[]),
+            "decorated_pot",
+            &[],
+        );
+        world.block_entity_mut(P).unwrap().nbt.remove("Items");
+        let receiver = receiver_at(&mut world, P).expect("a pot receiver");
+        assert!(insert(&mut world, P, Direction::Down, stack("stone", 5)).is_empty());
+        let item = world.block_entity(P).unwrap().nbt.compound("item").unwrap();
+        assert_eq!(
+            ItemSlot::from_nbt(item).stack().cloned(),
+            Some(stack("stone", 5))
+        );
+        assert!(insert(&mut world, P, Direction::Up, stack("stone", 4)).is_empty());
+        assert_eq!(
+            insert(&mut world, P, Direction::Up, stack("dirt", 2)),
+            stack("dirt", 2)
+        );
+        assert!(can_take(
+            &world,
+            receiver,
+            receiver,
+            0,
+            &stack("stone", 9),
+            Direction::Down
+        ));
+        take(&mut world, receiver, 0, 4);
+        let item = world.block_entity(P).unwrap().nbt.compound("item").unwrap();
+        assert_eq!(
+            ItemSlot::from_nbt(item).stack().cloned(),
+            Some(stack("stone", 5))
+        );
     }
 }

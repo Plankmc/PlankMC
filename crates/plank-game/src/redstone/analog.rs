@@ -78,6 +78,11 @@ pub fn analog_output(world: &mut dyn BlockWorld, state: u16, pos: BlockPos) -> i
         R::Analog(A::CreakingHeart) => {
             crate::blocks::creaking_heart::analog_output(world, state, pos)
         }
+        R::Analog(A::DecoratedPot) => {
+            // `getTheItem` unpacks a pending loot table before the fill is read.
+            crate::loot::container::unpack_block_entity(world, pos, None);
+            by_kind(world.as_dyn(), state, pos, A::DecoratedPot)
+        }
         R::Analog(kind) => by_kind(world.as_dyn(), state, pos, kind),
         // M10 gave cakes and respawn anchors their own reactors (design D46).
         R::Cake if property(state, "bites").is_some() => {
