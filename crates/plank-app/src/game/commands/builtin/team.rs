@@ -23,6 +23,23 @@ use crate::game::scoreboard::{
     formatted_team_name, team_join, team_leave, team_packet, team_remove,
 };
 
+/// A member's feedback display at message time (`ScoreHolder.getFeedbackDisplayName`
+/// after the join or leave): an online player's current display name (team-formatted
+/// now that the change happened) with the plain-name hover; a name-only holder's literal.
+fn feedback_member(exec: &mut Exec<'_>, member: &ScoreHolderName) -> TextComponent {
+    use crate::game::commands::arguments::world::CommandWorld as _;
+    let state = exec.state();
+    match StateWorld::new(state).player_by_name(&member.name) {
+        Some(view) => view
+            .display_name
+            .clone()
+            .hover(plank_types::text::HoverEvent::ShowText(Box::new(
+                TextComponent::text(member.name.clone()),
+            ))),
+        None => member.display.clone(),
+    }
+}
+
 /// The formatted display name of team `name` (`PlayerTeam.getFormattedDisplayName`),
 /// as every success message shows it; the plain name when the team is gone.
 fn team_display(exec: &Exec<'_>, name: &str) -> TextComponent {
@@ -314,7 +331,7 @@ fn team_join_command(
     let message = match members {
         [only] => TextComponent::translatable(
             "commands.team.join.success.single",
-            vec![only.display.clone(), team_display(exec, name)],
+            vec![feedback_member(exec, only), team_display(exec, name)],
         ),
         _ => TextComponent::translatable_with(
             "commands.team.join.success.multiple",
@@ -350,7 +367,7 @@ fn team_leave_command(exec: &mut Exec<'_>, members: &[ScoreHolderName]) -> Comma
     let message = match members {
         [only] => TextComponent::translatable(
             "commands.team.leave.success.single",
-            vec![only.display.clone()],
+            vec![feedback_member(exec, only)],
         ),
         _ => TextComponent::translatable_with(
             "commands.team.leave.success.multiple",
