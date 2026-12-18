@@ -979,6 +979,7 @@ mod tests {
     /// Above the world 26.4 reads the biome of the top block; 26.3 zooms at the height itself.
     #[test]
     fn a_biome_above_the_world_is_the_top_one_in_26_4() {
+        plank_mojang::testing::install_templates().expect("official server jar");
         let columns = |version| {
             game_data::with_version(version, || {
                 let dimension =
@@ -1011,6 +1012,7 @@ mod tests {
     /// A chunk being generated saves delay 0 and the order of scheduling, in both versions.
     #[test]
     fn generated_ticks_have_no_delay_and_keep_their_order() {
+        plank_mojang::testing::install_templates().expect("official server jar");
         for version in [GameVersion::V26_3, GameVersion::V26_4] {
             game_data::with_version(version, || {
                 let dimension =

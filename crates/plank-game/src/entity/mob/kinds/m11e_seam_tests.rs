@@ -149,6 +149,7 @@ fn m11e_seam_e1_kinds_are_opaque() {
 
 #[test]
 fn m11e_seam_villager_codec_round_trips() {
+    plank_mojang::testing::install_registries().expect("official server jar");
     let mut species = Species::for_type(type_of("villager"));
     let input = villager_nbt();
     species.load(&input);
@@ -177,6 +178,7 @@ fn m11e_seam_villager_codec_round_trips() {
 
 #[test]
 fn m11e_seam_wandering_trader_codec_round_trips() {
+    plank_mojang::testing::install_registries().expect("official server jar");
     let mut species = Species::for_type(type_of("wandering_trader"));
     let input = trader_nbt();
     species.load(&input);

@@ -24,6 +24,7 @@ use super::{LightSettings, is_border_chunk, light_in_order};
 use crate::StorageTuning;
 
 fn overworld() -> &'static DimensionType {
+    plank_mojang::testing::install_registries().expect("official server jar");
     dimension_type("minecraft:overworld").unwrap()
 }
 

@@ -56,6 +56,7 @@ fn a_26_4_launch_does_not_use_the_removed_level_events() {
 /// towards its facing, source BLOCKS, after the smoke.
 #[test]
 fn a_26_4_launch_plays_the_launch_sound() {
+    plank_mojang::testing::install_registries().expect("official server jar");
     with_version(GameVersion::V26_4, || {
         let mut world = MemoryWorld::new();
         let (min_y, height) = (world.min_y(), world.height());

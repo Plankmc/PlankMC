@@ -117,6 +117,11 @@ impl MemoryWorld {
 
     /// An empty overworld with the given behaviour.
     pub fn with_behaviour(behaviour: &'static dyn BlockBehaviour) -> Self {
+        // In this crate's tests the in-memory world is the fixture every game-rules test
+        // starts from, so the jar's registry data is installed here, once, before the
+        // dimension type is read. Production builds compile the hook out.
+        #[cfg(test)]
+        plank_mojang::testing::install_registries().expect("official server jar");
         Self {
             dimension: dimension_type("minecraft:overworld")
                 .unwrap_or_else(|| panic!("generated data has no overworld")),

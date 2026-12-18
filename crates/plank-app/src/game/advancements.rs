@@ -1677,6 +1677,7 @@ mod tests {
 
     #[test]
     fn progress_loads_and_saves() {
+        plank_mojang::testing::install_registries().expect("official server jar");
         let json = r#"{"minecraft:story/root":{"criteria":{"crafting_table":"2026-11-14 20:21:41 +0000"},"done":true},"DataVersion":5023}"#;
         let state = PlayerAdvancements::load(Some(json));
         let root = AdvancementManager::vanilla()
@@ -1692,6 +1693,7 @@ mod tests {
 
     #[test]
     fn unknown_advancements_are_dropped() {
+        plank_mojang::testing::install_registries().expect("official server jar");
         let json = r#"{"minecraft:not/an_advancement":{"criteria":{}}}"#;
         let state = PlayerAdvancements::load(Some(json));
         assert!(state.progress.iter().all(Option::is_none));
@@ -1699,6 +1701,7 @@ mod tests {
 
     #[test]
     fn a_damaged_advancements_file_loads_as_no_progress() {
+        plank_mojang::testing::install_registries().expect("official server jar");
         // Not JSON at all, and entries vanilla's codec refuses: a known advancement with a
         // non-object progress is skipped, not counted as started.
         for json in [
@@ -1714,6 +1717,7 @@ mod tests {
 
     #[test]
     fn modes_select_around_the_advancement() {
+        plank_mojang::testing::install_registries().expect("official server jar");
         let manager = AdvancementManager::vanilla();
         let root = manager.by_id("minecraft:story/root").unwrap();
         let child = manager.get(root).unwrap().children[0];
@@ -1731,6 +1735,7 @@ mod tests {
 
     #[test]
     fn a_first_flush_of_a_fresh_player_sends_nothing() {
+        plank_mojang::testing::install_registries().expect("official server jar");
         let mut state = PlayerAdvancements::load(None);
         assert_eq!(state.flush(true), None);
         // The first packet is consumed even when nothing was sent.
@@ -1739,6 +1744,7 @@ mod tests {
 
     #[test]
     fn completing_the_root_makes_it_visible_and_sends_progress() {
+        plank_mojang::testing::install_registries().expect("official server jar");
         let manager = AdvancementManager::vanilla();
         let root = manager.by_id("minecraft:story/root").unwrap();
         let advancement = manager.get(root).unwrap();
@@ -1851,6 +1857,7 @@ mod tests {
 
     #[test]
     fn a_new_player_fires_a_ghast_kill_in_the_order_of_a_table_of_128() {
+        plank_mojang::testing::install_registries().expect("official server jar");
         let state = PlayerAdvancements::load(None);
         let table = state.listeners[KILLED];
         assert_eq!((table.size, table.capacity), (89, 128));
@@ -1862,6 +1869,7 @@ mod tests {
 
     #[test]
     fn saved_progress_leaves_a_smaller_table_and_another_order() {
+        plank_mojang::testing::install_registries().expect("official server jar");
         let state = player_with_few_killed_listeners();
         let table = state.listeners[KILLED];
         assert_eq!((table.size, table.capacity), (43, 64));
@@ -1874,6 +1882,7 @@ mod tests {
 
     #[test]
     fn obtaining_keys_never_shrinks_the_table_and_an_emptied_map_is_dropped() {
+        plank_mojang::testing::install_registries().expect("official server jar");
         let manager = AdvancementManager::vanilla();
         let mut state = PlayerAdvancements::load(None);
         let all = manager.trigger_criteria(KILLED).to_vec();
@@ -1897,6 +1906,7 @@ mod tests {
 
     #[test]
     fn a_revoked_key_goes_to_the_end_of_its_bin() {
+        plank_mojang::testing::install_registries().expect("official server jar");
         let manager = AdvancementManager::vanilla();
         // Two single-criterion keys of one trigger that share a bucket of 16.
         let all = manager.trigger_criteria(KILLED).to_vec();
@@ -1928,6 +1938,7 @@ mod tests {
 
     #[test]
     fn a_reload_rebuilds_the_maps_in_the_manager_order() {
+        plank_mojang::testing::install_registries().expect("official server jar");
         let manager = AdvancementManager::vanilla();
         let mut state = PlayerAdvancements::load(None);
         let (a, c) = ghast_keys()[2];
@@ -1945,6 +1956,7 @@ mod tests {
 
     #[test]
     fn a_done_advancement_no_longer_listens() {
+        plank_mojang::testing::install_registries().expect("official server jar");
         // An advancement completed by one of its criteria leaves the maps; an obtained
         // criterion of another advancement does not take its siblings with it.
         let mut state = PlayerAdvancements::load(None);

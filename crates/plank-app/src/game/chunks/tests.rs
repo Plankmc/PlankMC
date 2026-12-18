@@ -19,6 +19,7 @@ use super::*;
 mod poi_order;
 
 fn overworld() -> &'static DimensionType {
+    plank_mojang::testing::install_registries().expect("official server jar");
     dimension_type("minecraft:overworld").unwrap()
 }
 
@@ -1863,6 +1864,7 @@ fn expected_group() -> Vec<Vec<Vec<u32>>> {
 /// same after a straight load, after unloads in between and after a stop and restart.
 #[test]
 fn a_retrogen_group_stores_the_same_biomes_in_every_order() {
+    plank_mojang::testing::install_registries().expect("official server jar");
     plank_data::game_data::install(plank_data::GameVersion::V26_4);
     let expected = expected_group();
     let straight = run_group(Schedule::Straight);

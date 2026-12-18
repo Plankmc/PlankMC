@@ -48,6 +48,7 @@ const TIMEOUT: Duration = Duration::from_secs(60);
 const BLOCKER: ChunkKey = ChunkKey::overworld(ChunkPos::new(-1000, -1000));
 
 fn overworld() -> &'static DimensionType {
+    plank_mojang::testing::install_registries().expect("official server jar");
     dimension_type("minecraft:overworld").unwrap()
 }
 
@@ -579,6 +580,7 @@ fn repeated_saves_of_a_chunk_coalesce_into_one_record() {
 
 #[test]
 fn refused_and_corrupt_slots_are_never_overwritten() {
+    plank_mojang::testing::install_registries().expect("official server jar");
     let refused = key(0, 0);
     let corrupt = key(1, 0);
     let engine = Engine::with(1, |dir| {
@@ -625,6 +627,7 @@ fn refused_and_corrupt_slots_are_never_overwritten() {
 
 #[test]
 fn proto_slots_refuse_updates_and_accept_replace_proto() {
+    plank_mojang::testing::install_registries().expect("official server jar");
     let a = key(2, 2);
     let engine = Engine::with(1, |dir| {
         plant(dir, a.pos, &stored_root(a.pos, 5023, "minecraft:features"));
@@ -653,6 +656,7 @@ fn proto_slots_refuse_updates_and_accept_replace_proto() {
 
 #[test]
 fn a_pending_replace_proto_serves_loads_and_later_updates_are_written() {
+    plank_mojang::testing::install_registries().expect("official server jar");
     let a = key(5, 5);
     let b = key(6, 5);
     let engine = Engine::with(1, |dir| {
@@ -734,6 +738,7 @@ fn create_if_absent_only_fills_empty_slots() {
 
 #[test]
 fn an_unreadable_region_is_corrupt_and_never_written() {
+    plank_mojang::testing::install_registries().expect("official server jar");
     let a = key(0, 0);
     let engine = Engine::with(1, |dir| {
         fs::create_dir_all(dir.join("r.0.0.mca")).unwrap();
@@ -1309,6 +1314,7 @@ fn dropping_the_storage_pads_written_regions_and_unlocks() {
 
 #[test]
 fn a_world_that_is_only_read_stays_byte_identical() {
+    plank_mojang::testing::install_registries().expect("official server jar");
     let (temp, dir) = common::copy_fixture("worlds/flat").unwrap();
     let before = snapshot(&dir);
     let engine = Engine::open(temp, dir.clone(), 2, |_| {});

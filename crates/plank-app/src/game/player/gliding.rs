@@ -295,6 +295,7 @@ mod tests {
     /// `equippable` names (an elytra about to break or held in a hand does not glide).
     #[test]
     fn start_fall_flying_rules() {
+        plank_mojang::testing::install_registries().expect("official server jar");
         assert!(can_start(airborne()));
         for refused in [
             GlideFacts {

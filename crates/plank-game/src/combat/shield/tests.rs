@@ -149,6 +149,7 @@ fn attacker(weapon: ItemStack) -> SourceEntity {
 }
 
 fn item(name: &str) -> ItemStack {
+    plank_mojang::testing::install_registries().expect("official server jar");
     ItemStack::of(ItemId::from_name(name).unwrap(), 1)
 }
 

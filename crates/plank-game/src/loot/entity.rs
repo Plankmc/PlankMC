@@ -158,6 +158,8 @@ pub fn entity_tables() -> &'static EntityTables {
 /// Every entity and gift table of `version`, decoded on first use.
 pub fn entity_tables_of(version: plank_data::GameVersion) -> &'static EntityTables {
     static TABLES: [OnceLock<EntityTables>; 2] = [OnceLock::new(), OnceLock::new()];
+    #[cfg(test)]
+    plank_mojang::testing::install_registries().expect("official server jar");
     let slot = match version {
         plank_data::GameVersion::V26_3 => &TABLES[0],
         plank_data::GameVersion::V26_4 => &TABLES[1],

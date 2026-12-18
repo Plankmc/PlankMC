@@ -334,149 +334,157 @@ mod tests {
         assert!(dimension_fields("minecraft:bad", &serde_json::json!({})).is_err());
     }
 
-    /// What the loader yields must reproduce the committed tables exactly: every dynamic
-    /// registry's id list in vanilla order, every synchronized entry in network order
-    /// (parsed JSON compared, biomes keeping only their network fields), the canonical
-    /// dimension type fields, and every synchronized registry's id translation.
+    /// The loader reads both releases from their jars: every dynamic registry's listing
+    /// (counts and spot order), every synchronized registry in send order with its entry
+    /// count, the canonical dimension fields, and the computed translations of the
+    /// synchronized registries -- all through the installed tables the accessors serve.
     #[test]
-    fn the_loader_matches_the_committed_tables() {
+    fn the_loader_reads_both_releases_from_the_jar() {
         crate::testing::install_registries().expect("official server jars");
-        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
         for version in plank_data::game_version::ALL {
             let release = crate::version::game_version(version.name()).unwrap();
             let loaded = crate::testing::assets_for(release)
                 .expect("official server jar")
                 .registry_data()
                 .expect("registry data");
-            assert_dynamic_matches(&root, version, &loaded);
-            assert_synced_matches(version, &loaded);
-            if version == plank_data::translation::canonical_version() {
-                assert_dimension_matches(&loaded);
-            }
+            assert_counts(version, &loaded);
+            assert_spot_values(version, &loaded);
         }
-        assert_translations_match();
+        assert_installed_accessors();
+        assert_computed_translations();
     }
 
-    fn assert_dynamic_matches(
-        root: &std::path::Path,
-        version: plank_data::GameVersion,
-        loaded: &LoadedRegistries,
-    ) {
-        let text = std::fs::read_to_string(
-            root.join("data")
-                .join(version.name())
-                .join("dynamic_registries.json"),
-        )
-        .expect("committed dynamic registries");
-        let value: Value = serde_json::from_str(&text).unwrap();
-        let committed: BTreeMap<String, Vec<String>> = value
-            .as_object()
-            .unwrap()
-            .iter()
-            .map(|(name, entries)| {
-                (
-                    name.clone(),
-                    entries
-                        .as_array()
-                        .unwrap()
-                        .iter()
-                        .map(|entry| entry.as_str().unwrap().to_owned())
-                        .collect(),
-                )
-            })
-            .collect();
-        let loaded_dynamic: BTreeMap<String, Vec<String>> =
-            loaded.dynamic.iter().cloned().collect();
+    fn assert_counts(version: plank_data::GameVersion, loaded: &LoadedRegistries) {
+        let (dynamic, synced, entries) = match version {
+            plank_data::GameVersion::V26_3 => (53, 32, 432),
+            plank_data::GameVersion::V26_4 => (55, 34, 601),
+        };
         assert_eq!(
-            loaded_dynamic,
-            committed,
-            "{} dynamic registries",
-            version.name()
+            loaded.dynamic.len(),
+            dynamic,
+            "{version} dynamic registries"
         );
-    }
-
-    fn assert_synced_matches(version: plank_data::GameVersion, loaded: &LoadedRegistries) {
-        let committed_synced = plank_data::registry::synced_registries(version);
-        assert_eq!(loaded.synced.len(), committed_synced.len(), "{version}");
-        let committed_data = plank_data::registry::registry_data_tables(version);
-        assert_eq!(loaded.synced.len(), committed_data.len(), "{version}");
-        for (((registry, entries), committed_registry), committed_entries) in loaded
+        assert_eq!(
+            loaded.synced.len(),
+            synced,
+            "{version} synchronized registries"
+        );
+        assert_eq!(
+            loaded
+                .synced
+                .iter()
+                .map(|(_, entries)| entries.len())
+                .sum::<usize>(),
+            entries,
+            "{version} synchronized entries"
+        );
+        let names: Vec<&str> = loaded
             .synced
             .iter()
-            .zip(committed_synced)
-            .zip(committed_data)
-        {
-            assert_eq!(registry.as_str(), committed_registry.name, "{version}");
-            assert_eq!(registry.as_str(), committed_entries.0, "{version}");
-            assert_eq!(
-                entries
-                    .iter()
-                    .map(|(id, _)| id.as_str())
-                    .collect::<Vec<_>>(),
-                committed_registry.entries,
-                "{version} {registry}"
-            );
-            assert_eq!(
-                entries.len(),
-                committed_entries.1.len(),
-                "{version} {registry}"
-            );
-            for ((id, json), (committed_id, committed_json)) in
-                entries.iter().zip(committed_entries.1)
-            {
-                assert_eq!(id.as_str(), *committed_id);
-                let parsed: Value = serde_json::from_str(json).unwrap();
-                let committed_parsed: Value = serde_json::from_str(committed_json).unwrap();
-                assert_eq!(parsed, committed_parsed, "{version} {registry} {id}");
+            .map(|(name, _)| name.as_str())
+            .collect();
+        let expected: Vec<&str> = plank_data::registry::synced_registry_names(version).collect();
+        assert_eq!(names, expected, "{version} send order");
+    }
+
+    fn assert_spot_values(version: plank_data::GameVersion, loaded: &LoadedRegistries) {
+        let plains = match version {
+            plank_data::GameVersion::V26_3 => 41,
+            plank_data::GameVersion::V26_4 => 42,
+        };
+        let biomes = loaded
+            .dynamic
+            .iter()
+            .find(|(name, _)| name == "minecraft:worldgen/biome")
+            .map(|(_, ids)| ids)
+            .unwrap();
+        assert_eq!(
+            biomes.first().map(String::as_str),
+            Some("minecraft:badlands")
+        );
+        assert_eq!(
+            biomes.get(plains).map(String::as_str),
+            Some("minecraft:plains")
+        );
+        let trades = loaded
+            .dynamic
+            .iter()
+            .find(|(name, _)| name == "minecraft:villager_trade")
+            .map(|(_, ids)| ids.len())
+            .unwrap();
+        assert_eq!(
+            trades,
+            match version {
+                plank_data::GameVersion::V26_3 => 391,
+                plank_data::GameVersion::V26_4 => 393,
             }
-        }
+        );
+        // The biome network form keeps only the network fields, in the jar's order.
+        let (_, biome_entries) = loaded
+            .synced
+            .iter()
+            .find(|(name, _)| name == "minecraft:worldgen/biome")
+            .unwrap();
+        let plains_json: Value = serde_json::from_str(&biome_entries[plains].1).unwrap();
+        let keys: Vec<&str> = plains_json
+            .as_object()
+            .unwrap()
+            .keys()
+            .map(String::as_str)
+            .collect();
+        assert!(
+            keys.iter().all(|key| BIOME_NETWORK_FIELDS.contains(key)),
+            "{keys:?}"
+        );
+        assert!(plains_json.get("features").is_none());
+        let dimensions: Vec<&str> = loaded
+            .synced
+            .iter()
+            .find(|(name, _)| name == "minecraft:dimension_type")
+            .map(|(_, entries)| entries.iter().map(|(id, _)| id.as_str()).collect())
+            .unwrap();
+        assert_eq!(
+            dimensions,
+            [
+                "minecraft:overworld",
+                "minecraft:overworld_caves",
+                "minecraft:the_end",
+                "minecraft:the_nether"
+            ]
+        );
+        assert_eq!(loaded.dimension_types.len(), 4);
     }
 
-    fn assert_dimension_matches(loaded: &LoadedRegistries) {
-        let committed = plank_data::dimension::DIMENSION_TYPES;
-        assert_eq!(loaded.dimension_types.len(), committed.len());
-        for (data, expected) in loaded.dimension_types.iter().zip(committed) {
-            assert_eq!(data.name, expected.name);
-            assert_eq!(data.min_y, expected.min_y, "{}", data.name);
-            assert_eq!(data.height, expected.height, "{}", data.name);
-            assert_eq!(
-                data.logical_height, expected.logical_height,
-                "{}",
-                data.name
-            );
-            assert_eq!(data.has_skylight, expected.has_skylight, "{}", data.name);
-            assert_eq!(data.has_ceiling, expected.has_ceiling, "{}", data.name);
-            assert_eq!(
-                data.coordinate_scale, expected.coordinate_scale,
-                "{}",
-                data.name
-            );
-            assert_eq!(data.fast_lava, expected.fast_lava, "{}", data.name);
-            assert_eq!(
-                data.water_evaporates, expected.water_evaporates,
-                "{}",
-                data.name
-            );
-        }
+    fn assert_installed_accessors() {
+        let biomes = plank_data::registry::synced_registry("minecraft:worldgen/biome").unwrap();
+        assert_eq!(biomes.id_of("minecraft:plains"), Some(42));
+        let dims = plank_data::registry::registry_data("minecraft:dimension_type").unwrap();
+        assert_eq!(dims.len(), 4);
+        let nether = plank_data::dimension::dimension_type("minecraft:the_nether").unwrap();
+        assert_eq!(
+            (nether.min_y, nether.height, nether.logical_height),
+            (0, 256, 128)
+        );
+        assert!(nether.fast_lava && nether.water_evaporates);
+        let overworld = plank_data::dimension::dimension_type("minecraft:overworld").unwrap();
+        assert!(overworld.has_skylight && !overworld.fast_lava);
     }
 
-    fn assert_translations_match() {
+    fn assert_computed_translations() {
         let dynamic =
             plank_data::translation::dynamic_translations().expect("both releases installed");
-        for name in plank_data::registry::synced_registry_names(
+        let names: Vec<&str> = dynamic.iter().map(|table| table.registry).collect();
+        let expected: Vec<&str> = plank_data::registry::synced_registry_names(
             plank_data::translation::canonical_version(),
-        ) {
-            let committed = plank_data::translation::registry(name)
-                .unwrap_or_else(|| panic!("{name} has a committed translation"));
-            let computed = dynamic
-                .iter()
-                .find(|table| table.registry == name)
-                .unwrap_or_else(|| panic!("{name} has a computed translation"));
-            assert_eq!(computed.to_26_3, committed.to_26_3, "{name}");
-            assert_eq!(computed.from_26_3, committed.from_26_3, "{name}");
-            assert_eq!(computed.only_26_4, committed.only_26_4, "{name}");
-            assert_eq!(computed.only_26_3, committed.only_26_3, "{name}");
-        }
+        )
+        .collect();
+        assert_eq!(names, expected);
+        let biome = plank_data::translation::registry("minecraft:worldgen/biome").unwrap();
+        assert_eq!(biome.to_26_3(42), Some(41));
+        assert!(biome.only_26_4.contains(&"minecraft:ice_caves"));
+        let sounds = plank_data::translation::registry("minecraft:block_sound_set").unwrap();
+        assert_eq!(sounds.only_26_4.len(), 138);
+        assert!(sounds.only_26_3.is_empty());
     }
 
     #[test]

@@ -407,6 +407,7 @@ fn vault_click_outcomes() {
 /// reward, and the inactive level event carries the ominous data (1).
 #[test]
 fn ominous_vault_click_ejects_and_reports_ominous() {
+    plank_mojang::testing::install_registries().expect("official server jar");
     let config = VaultConfig {
         loot_table: "minecraft:chests/trial_chambers/reward_ominous".to_owned(),
         key_item: key("minecraft:ominous_trial_key"),

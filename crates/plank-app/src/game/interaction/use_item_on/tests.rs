@@ -1251,6 +1251,7 @@ fn menu_outside_m7_follows_the_probe_classes_and_game_master_rights() {
     use plank_types::Vec3;
 
     use super::{MENU_CLASSES_OUTSIDE_M7, menu_outside_m7};
+    plank_mojang::testing::install_registries().expect("official server jar");
 
     // Every listed class is a probe class (none is left: every menu block has its menu).
     for class in MENU_CLASSES_OUTSIDE_M7 {

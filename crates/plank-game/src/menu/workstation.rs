@@ -427,6 +427,7 @@ pub(crate) mod harness {
 
     /// A stack of `count` items named `name`.
     pub fn stack(name: &str, count: i32) -> ItemStack {
+        plank_mojang::testing::install_registries().expect("official server jar");
         ItemStack::of(ItemId::from_name(name).expect(name), count)
     }
 
@@ -441,6 +442,7 @@ pub(crate) mod harness {
     impl Harness {
         /// Opens `menu` (window id 1) for a survival player of `levels` levels.
         pub fn new(menu: Menu, ctx: WorkContext, levels: i32) -> Self {
+            plank_mojang::testing::install_registries().expect("official server jar");
             let player = PlayerState {
                 creative: false,
                 spectator: false,

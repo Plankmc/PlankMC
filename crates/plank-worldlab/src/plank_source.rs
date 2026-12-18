@@ -793,6 +793,7 @@ mod tests {
 
     #[test]
     fn generator_settings_errors() {
+        plank_mojang::testing::install_registries().expect("official server jar");
         assert!(flat_generator(Some("not json")).is_err());
         assert!(flat_generator(Some("[]")).is_err());
         assert!(flat_generator(Some(r#"{"biome":"minecraft:plains"}"#)).is_err());

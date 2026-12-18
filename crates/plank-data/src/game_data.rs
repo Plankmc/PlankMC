@@ -34,20 +34,39 @@ pub struct GameData {
 static DATA_26_3: OnceLock<GameData> = OnceLock::new();
 static DATA_26_4: OnceLock<GameData> = OnceLock::new();
 
+/// The same sets built before `version`'s registry data was installed from the jar: their
+/// registry table is empty and they are only served until the install, so a call made
+/// before the install never freezes an empty table into [`GameData::get`]'s slot.
+static EARLY_DATA_26_3: OnceLock<GameData> = OnceLock::new();
+static EARLY_DATA_26_4: OnceLock<GameData> = OnceLock::new();
+
 impl GameData {
-    /// The data of `version`, built on first use.
+    /// The data of `version`, built on first use. Until `version`'s synchronized registry
+    /// data is installed from the jar, the set carries an empty registry table (see
+    /// `EARLY_DATA` above); after the install the full set is served.
     pub fn get(version: GameVersion) -> &'static GameData {
-        let slot = match version {
-            GameVersion::V26_3 => &DATA_26_3,
-            GameVersion::V26_4 => &DATA_26_4,
+        let (slot, early) = match version {
+            GameVersion::V26_3 => (&DATA_26_3, &EARLY_DATA_26_3),
+            GameVersion::V26_4 => (&DATA_26_4, &EARLY_DATA_26_4),
         };
-        slot.get_or_init(|| GameData {
+        if registry::synced_installed(version) {
+            slot.get_or_init(|| GameData::build(version, registry::registry_data_tables(version)))
+        } else {
+            early.get_or_init(|| GameData::build(version, &[]))
+        }
+    }
+
+    fn build(
+        version: GameVersion,
+        registry_data: &'static [(&'static str, &'static [(&'static str, &'static str)])],
+    ) -> Self {
+        Self {
             version,
             worldgen: worldgen::tables(version),
-            registry_data: registry::registry_data_tables(version),
+            registry_data,
             context_providers: providers::tables(version),
             enchantment_providers: enchantment_providers::providers(version),
-        })
+        }
     }
 
     /// The data of the version this server runs.

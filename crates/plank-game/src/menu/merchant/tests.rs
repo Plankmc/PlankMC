@@ -131,6 +131,7 @@ fn m11e_me_layout_and_type() {
 
 #[test]
 fn m11e_me_result_follows_the_payment() {
+    plank_mojang::testing::install_registries().expect("official server jar");
     let mut h = Harness::new(data(vec![offer(
         ("minecraft:emerald", 2),
         ("minecraft:bread", 3),
@@ -239,6 +240,7 @@ fn m11e_me_selection_hint_prefers_its_offer() {
 
 #[test]
 fn m11e_me_take_records_a_pending_trade_and_completion_pays() {
+    plank_mojang::testing::install_registries().expect("official server jar");
     let mut h = Harness::new(data(vec![offer(
         ("minecraft:emerald", 2),
         ("minecraft:bread", 3),
@@ -294,6 +296,7 @@ fn m11e_me_take_records_a_pending_trade_and_completion_pays() {
 
 #[test]
 fn m11e_me_quick_move_result_checks_capacity_then_defers() {
+    plank_mojang::testing::install_registries().expect("official server jar");
     let mut h = Harness::new(data(vec![offer(
         ("minecraft:emerald", 1),
         ("minecraft:bread", 3),
@@ -342,6 +345,7 @@ fn m11e_me_quick_move_result_checks_capacity_then_defers() {
 
 #[test]
 fn m11e_me_close_returns_the_payments() {
+    plank_mojang::testing::install_registries().expect("official server jar");
     let mut h = Harness::new(data(vec![offer(
         ("minecraft:emerald", 1),
         ("minecraft:bread", 1),
@@ -392,6 +396,7 @@ fn m11e_me_removed_drops_when_the_player_is_gone() {
 
 #[test]
 fn m11e_me_dry_run_move_sees_the_capacity() {
+    plank_mojang::testing::install_registries().expect("official server jar");
     let mut h = Harness::new(data(Vec::new()));
     let mut inventory = PlayerInventory::default();
     let mut local = Vec::new();

@@ -490,6 +490,7 @@ mod tests {
     #[test]
     fn a_biome_tag_expands_to_its_members() {
         use plank_types::Identifier;
+        plank_mojang::testing::install_registries().expect("official server jar");
 
         let reference = super::ResourceOrTagRef {
             registry: Identifier::minecraft("worldgen/biome").unwrap(),

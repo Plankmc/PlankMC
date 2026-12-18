@@ -211,6 +211,7 @@ mod tests {
     use plank_items::hash::HashedStackRef;
 
     fn stack(name: &str, count: i32) -> ItemStack {
+        plank_mojang::testing::install_registries().expect("official server jar");
         ItemStack::of(ItemId::from_name(name).unwrap(), count)
     }
 

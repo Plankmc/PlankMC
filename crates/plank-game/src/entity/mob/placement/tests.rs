@@ -236,6 +236,7 @@ fn m11b_placement_mob_rule_and_obstruction_match_fixture_columns() {
 
 #[test]
 fn m11b_spawn_data_decodes_registry_entries_costs_and_overrides() {
+    plank_mojang::testing::install_registries().expect("official server jar");
     let plains = plank_data::registry::synced_registry("minecraft:worldgen/biome")
         .unwrap()
         .id_of("minecraft:plains")

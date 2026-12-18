@@ -714,6 +714,7 @@ mod normalize_tests {
 
     #[test]
     fn locked_stack_is_kept_raw_while_the_rest_translate() {
+        plank_mojang::testing::install_registries().expect("official server jar");
         let stacks = unhex(PAPER_CHEST_Y);
         let mut body = vec![2, 1, 63];
         body.extend_from_slice(&stacks);

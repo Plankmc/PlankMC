@@ -191,6 +191,8 @@ impl AdvancementManager {
     /// The vanilla advancements of `version`, decoded on first use.
     pub fn of(version: plank_data::GameVersion) -> &'static Self {
         static MANAGERS: [OnceLock<AdvancementManager>; 2] = [OnceLock::new(), OnceLock::new()];
+        #[cfg(test)]
+        plank_mojang::testing::install_registries().expect("official server jar");
         let slot = match version {
             plank_data::GameVersion::V26_3 => &MANAGERS[0],
             plank_data::GameVersion::V26_4 => &MANAGERS[1],
@@ -1946,6 +1948,7 @@ mod tests {
 
         #[test]
         fn the_location_predicate_reads_the_zoomed_biome_and_refuses_unloaded_places() {
+            plank_mojang::testing::install_registries().expect("official server jar");
             let chunk = chunk();
             let chunk_at = |pos: ChunkPos| (pos == ChunkPos::new(0, 0)).then_some(&chunk);
             let seed = crate::environment::biome_zoom::hashed_seed(1234);
@@ -1997,6 +2000,7 @@ mod tests {
 
         #[test]
         fn the_location_predicate_reads_the_block_in_26_4() {
+            plank_mojang::testing::install_registries().expect("official server jar");
             plank_data::game_data::with_version(plank_data::GameVersion::V26_4, || {
                 let chunk = block_chunk();
                 let chunk_at = |pos: ChunkPos| (pos == ChunkPos::new(0, 0)).then_some(&chunk);

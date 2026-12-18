@@ -257,6 +257,7 @@ pub(crate) mod test_support {
 
     /// The console source (level 4) at the origin.
     pub fn console() -> CommandSource {
+        plank_mojang::testing::install_registries().expect("official server jar");
         CommandSource::console(LevelId::OVERWORLD, Vec3::ZERO)
     }
 

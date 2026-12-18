@@ -70,11 +70,13 @@ fn with_lock<T>(dir: &Path, f: impl FnOnce() -> T) -> Result<T> {
     Ok(f())
 }
 
-/// Installs the English translation subset into `plank_data::lang`, once.
+/// Installs the English translation subset into `plank_data::lang`, once. The registry
+/// data is installed with it: the command tests that render feedback also resolve registry
+/// arguments and read the synchronized registries.
 pub fn install_lang() -> Result<()> {
     static INSTALLED: OnceLock<Result<(), String>> = OnceLock::new();
     match INSTALLED.get_or_init(|| install_lang_once().map_err(|error| format!("{error:#}"))) {
-        Ok(()) => Ok(()),
+        Ok(()) => install_registries(),
         Err(message) => Err(anyhow!("{message}")),
     }
 }
@@ -84,11 +86,13 @@ fn install_lang_once() -> Result<()> {
     Ok(())
 }
 
-/// Installs the structure templates into `plank_data::worldgen`, once.
+/// Installs the structure templates into `plank_data::worldgen`, once. The registry data
+/// is installed with them: the generation tests that place templates also read the
+/// synchronized biome registry and the dimension types.
 pub fn install_templates() -> Result<()> {
     static INSTALLED: OnceLock<Result<(), String>> = OnceLock::new();
     match INSTALLED.get_or_init(|| install_templates_once().map_err(|error| format!("{error:#}"))) {
-        Ok(()) => Ok(()),
+        Ok(()) => install_registries(),
         Err(message) => Err(anyhow!("{message}")),
     }
 }

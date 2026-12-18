@@ -43,6 +43,7 @@ fn items_of(nbt: &Compound) -> Vec<(i8, String, i32)> {
 
 #[test]
 fn every_container_table_decodes() {
+    plank_mojang::testing::install_registries().expect("official server jar");
     let tables = entity_tables();
     assert!(tables.errors().is_empty(), "{:?}", tables.errors());
     for id in [

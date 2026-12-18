@@ -39,6 +39,7 @@ fn every_default() -> Vec<(ItemId, ComponentType, ComponentValue)> {
 
 #[test]
 fn defaults_decode_and_round_trip_json() {
+    plank_mojang::testing::install_registries().expect("official server jar");
     for version in plank_data::game_version::ALL {
         plank_data::game_data::with_version(version, || {
             let loaded = defaults::load_for(version);
@@ -102,6 +103,7 @@ fn defaults_decode_and_round_trip_json() {
 
 #[test]
 fn nbt_round_trip() {
+    plank_mojang::testing::install_registries().expect("official server jar");
     for (id, ty, value) in every_default() {
         if !ty.is_modelled() {
             continue;
@@ -149,6 +151,7 @@ fn nbt_round_trip() {
 
 #[test]
 fn wire_round_trip() {
+    plank_mojang::testing::install_registries().expect("official server jar");
     for (id, ty, value) in every_default() {
         if !ty.is_modelled() {
             continue;
@@ -188,6 +191,7 @@ fn wire_round_trip() {
 
 #[test]
 fn normalise_drops_default_values() {
+    plank_mojang::testing::install_registries().expect("official server jar");
     let stone = item("stone");
     let mut patch = ComponentPatch::new();
     // Equal to the default: dropped.
@@ -306,6 +310,7 @@ fn creative_validation() {
 
 #[test]
 fn hashed_stacks_match_their_own_hashes() {
+    plank_mojang::testing::install_registries().expect("official server jar");
     let stack = sample_stack();
     let hashed = hash_stack(&stack);
     assert!(hashed.is_some());
@@ -563,6 +568,7 @@ fn a_26_3_client_hashes_the_silent_sound_inside_nested_components() {
 #[test]
 fn component_names_follow_the_running_version() {
     use serde_json::json;
+    plank_mojang::testing::install_registries().expect("official server jar");
 
     // Entries 26.4 added (26.3's own registries do not have them).
     let item_added = "minecraft:ice_ball";

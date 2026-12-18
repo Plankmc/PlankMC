@@ -6,7 +6,9 @@
 //! renumbers everything after it. A registry entry 26.3 does not have translates to `None`, and
 //! content gating keeps it from ever being sent to a 26.3 client.
 //!
-//! The tables are generated from `data/26.3` and `data/26.4` and are independent of which
+//! The built-in registries' tables are generated from the committed data of both releases;
+//! the synchronized registries' tables are computed at startup from the entry lists read
+//! from both official server jars ([`dynamic_translations`]). Both are independent of which
 //! version's tables are compiled in as canonical.
 
 use crate::game_version::GameVersion;
@@ -19,7 +21,7 @@ use crate::game_version::GameVersion;
 pub const SILENT_SOUND: &str = "minecraft:intentionally_empty";
 
 /// One registry's id translation.
-#[derive(Debug)]
+#[derive(Debug, Clone, Copy)]
 pub struct RegistryTranslation {
     /// Registry identifier, e.g. `minecraft:block`.
     pub registry: &'static str,
@@ -299,7 +301,66 @@ impl StateTranslation {
 #[path = "generated/translations.rs"]
 mod generated;
 
-pub use generated::{BLOCK_STATES, ENTITY_DATA, REGISTRIES};
+pub use generated::{BLOCK_STATES, ENTITY_DATA};
+
+/// The built-in registries' id translations, generated from the committed tables.
+use generated::REGISTRIES as STATIC_REGISTRIES;
+
+/// Every registry's id translation: the built-in ones from the generated tables plus the
+/// synchronized registries' computed from the entry lists read from both official server
+/// jars ([`dynamic_translations`]), merged by registry name; the built-in ones alone until
+/// both releases are installed. Dereferences to that merged slice, so the name keeps
+/// serving every translated registry as before.
+#[derive(Debug, Clone, Copy)]
+pub struct Registries;
+
+impl std::ops::Deref for Registries {
+    type Target = [RegistryTranslation];
+
+    fn deref(&self) -> &Self::Target {
+        registries()
+    }
+}
+
+impl IntoIterator for Registries {
+    type Item = &'static RegistryTranslation;
+    type IntoIter = std::slice::Iter<'static, RegistryTranslation>;
+
+    fn into_iter(self) -> Self::IntoIter {
+        registries().iter()
+    }
+}
+
+impl IntoIterator for &Registries {
+    type Item = &'static RegistryTranslation;
+    type IntoIter = std::slice::Iter<'static, RegistryTranslation>;
+
+    fn into_iter(self) -> Self::IntoIter {
+        registries().iter()
+    }
+}
+
+/// Every registry's id translation (see [`Registries`]).
+pub static REGISTRIES: Registries = Registries;
+
+/// The merged translation tables: the generated built-in ones plus the synchronized
+/// registries' computed ones, sorted by registry name; the generated ones alone until both
+/// releases' entry lists are installed. The merged slice is built once, after both are in.
+pub fn registries() -> &'static [RegistryTranslation] {
+    static MERGED: std::sync::OnceLock<&'static [RegistryTranslation]> = std::sync::OnceLock::new();
+    if let Some(merged) = MERGED.get() {
+        return merged;
+    }
+    let Some(dynamic) = dynamic_translations() else {
+        return STATIC_REGISTRIES;
+    };
+    MERGED.get_or_init(|| {
+        let mut all: Vec<RegistryTranslation> = STATIC_REGISTRIES.to_vec();
+        all.extend(dynamic.iter().copied());
+        all.sort_by(|a, b| a.registry.cmp(b.registry));
+        Box::leak(all.into_boxed_slice())
+    })
+}
 
 /// The id translations of the synchronized registries, computed from the entry lists read
 /// from both official server jars once both are installed. Built on first use after both
@@ -521,9 +582,23 @@ pub fn map_id(registry: &str, id: i32, from: GameVersion, to: GameVersion) -> Op
 mod tests {
     use super::*;
 
+    /// Installs both releases' synchronized entry lists read from the official server jars
+    /// into this copy of the crate (see the lang tests for why the install is local).
+    fn install() {
+        for version in crate::game_version::ALL {
+            let release = plank_mojang::game_version(version.name()).expect("a listed release");
+            let loaded = plank_mojang::testing::assets_for(release)
+                .expect("official server jar")
+                .registry_data()
+                .expect("registry data");
+            crate::registry::install_synced_registries(version, loaded.synced);
+        }
+    }
+
     /// A name 26.3 still has translates both ways to the same entry.
     #[test]
     fn every_shared_registry_name_round_trips() {
+        install();
         for registry in REGISTRIES {
             for (canonical, old) in registry.to_26_3.iter().enumerate() {
                 let Some(old) = old else { continue };
@@ -550,6 +625,7 @@ mod tests {
     /// version's own registry, entry by entry and one past the end.
     #[test]
     fn ids_map_like_the_names_in_each_versions_own_registry() {
+        install();
         let own = |version, name: &str| {
             crate::registry::static_registry_for(version, name)
                 .or_else(|| crate::registry::synced_registry_for(version, name))
@@ -581,6 +657,7 @@ mod tests {
 
     #[test]
     fn only_lists_match_the_maps() {
+        install();
         for registry in REGISTRIES {
             let only_26_4 = registry
                 .to_26_3
@@ -600,6 +677,7 @@ mod tests {
     /// Every entry 26.3 has and 26.4 dropped has an explicit adapter decision.
     #[test]
     fn every_only_26_3_entry_has_a_decision() {
+        install();
         let expected: usize = REGISTRIES
             .iter()
             .map(|registry| registry.only_26_3.len())
@@ -620,6 +698,7 @@ mod tests {
 
     #[test]
     fn registries_cover_both_data_trees() {
+        install();
         let blocks = registry("minecraft:block").unwrap();
         assert!(blocks.only_26_4.contains(&"minecraft:icicle"));
         let items = registry("minecraft:item").unwrap();
@@ -629,6 +708,47 @@ mod tests {
         // Entries are u32 ids, not names, so a lookup outside the table is None.
         assert_eq!(blocks.to_26_3(u32::MAX), None);
         assert_eq!(blocks.from_26_3(u32::MAX), None);
+    }
+
+    /// Only the synchronized registries' translations are computed from the jars: the
+    /// content gates, the item and tag translators and the protocol translator look
+    /// registries up by name among the built-in and the synchronized ones, and no code
+    /// consults the remaining data-driven registries' id translations (their entries are
+    /// read by name in each version's own tables). This pins that list: a registry added
+    /// here or dropped there fails the test and wants the audit redone.
+    #[test]
+    fn only_synchronized_dynamic_registries_have_computed_translations() {
+        install();
+        let dynamic = dynamic_translations().expect("both releases installed");
+        let names: Vec<&str> = dynamic.iter().map(|table| table.registry).collect();
+        let expected: Vec<&str> =
+            crate::registry::synced_registry_names(GameVersion::V26_4).collect();
+        assert_eq!(names, expected);
+        for name in [
+            "minecraft:context_float_provider",
+            "minecraft:context_int_provider",
+            "minecraft:enchantment_provider",
+            "minecraft:trade_set",
+            "minecraft:trial_spawner",
+            "minecraft:villager_trade",
+            "minecraft:worldgen/carver",
+            "minecraft:worldgen/density_function",
+            "minecraft:worldgen/feature",
+            "minecraft:worldgen/flat_level_generator_preset",
+            "minecraft:worldgen/material_condition",
+            "minecraft:worldgen/material_rule",
+            "minecraft:worldgen/multi_noise_biome_source_parameter_list",
+            "minecraft:worldgen/noise",
+            "minecraft:worldgen/noise_settings",
+            "minecraft:worldgen/placed_feature",
+            "minecraft:worldgen/processor_list",
+            "minecraft:worldgen/structure",
+            "minecraft:worldgen/structure_set",
+            "minecraft:worldgen/template_pool",
+            "minecraft:worldgen/world_preset",
+        ] {
+            assert!(registry(name).is_none(), "{name} has no translation table");
+        }
     }
 
     /// A block state 26.3 still has maps both ways to the same state; a 26.4 state with a

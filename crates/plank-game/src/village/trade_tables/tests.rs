@@ -341,6 +341,7 @@ fn m11e_tr_offer_codec_round_trips() {
 
 #[test]
 fn m11e_tr_modified_price_and_uses() {
+    plank_mojang::testing::install_registries().expect("official server jar");
     let buy = ItemCost::simple(ItemId::from_name("minecraft:emerald").unwrap(), 10);
     let mut offer = Offer::new(
         buy,
@@ -704,6 +705,7 @@ fn m11e_tr_exploration_map_asks_the_seam() {
 
 #[test]
 fn m11e_tr_satisfied_by_and_take() {
+    plank_mojang::testing::install_registries().expect("official server jar");
     let offer = Offer::new(
         ItemCost::simple(item("minecraft:emerald"), 2),
         Some(ItemCost::simple(item("minecraft:book"), 1)),

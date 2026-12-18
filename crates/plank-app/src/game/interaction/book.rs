@@ -261,6 +261,7 @@ mod tests {
 
     /// A settled player with `stack` in the first hotbar slot; the recorder cleared.
     fn setup(stack: ItemStack) -> (ServerState, Arc<MemoryStorage>, Channel, Recorder) {
+        plank_mojang::testing::install_registries().expect("official server jar");
         let (mut state, storage, channel, recorder) = setup_early(stack);
         // Paper's book delay starts at the join tick: let it pass before the first edit.
         ticks(&mut state, &storage, &channel, 20);
@@ -270,6 +271,7 @@ mod tests {
 
     /// Like [`setup`], but right after the join (an edit now is too quick).
     fn setup_early(stack: ItemStack) -> (ServerState, Arc<MemoryStorage>, Channel, Recorder) {
+        plank_mojang::testing::install_registries().expect("official server jar");
         let (mut state, storage, channel) =
             state_full(1, |_| {}, world_info(), |_| {}, test_ports());
         let recorder = join(&mut state, &storage, &channel, 1, "Writer");
@@ -297,6 +299,7 @@ mod tests {
     }
 
     fn stack_of(item: &str, count: i32) -> ItemStack {
+        plank_mojang::testing::install_registries().expect("official server jar");
         ItemStack::of(plank_items::ItemId::from_name(item).unwrap(), count)
     }
 

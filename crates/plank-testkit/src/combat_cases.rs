@@ -1989,6 +1989,7 @@ mod tests {
 
     #[test]
     fn renders_a_hit() {
+        plank_mojang::testing::install_registries().expect("official server jar");
         let player_attack = i32::try_from(
             plank_items::registry::id_of("minecraft:damage_type", "minecraft:player_attack")
                 .unwrap(),

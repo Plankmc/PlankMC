@@ -49,6 +49,7 @@ fn world_info() -> WorldInfo {
 }
 
 fn stack(item: &str, enchantments: &[(&str, i32)]) -> ItemStack {
+    plank_mojang::testing::install_registries().expect("official server jar");
     let mut stack = ItemStack::of(ItemId::from_name(item).unwrap(), 1);
     if !enchantments.is_empty() {
         let levels: BTreeMap<Ref<EnchantmentRegistry>, i32> = enchantments

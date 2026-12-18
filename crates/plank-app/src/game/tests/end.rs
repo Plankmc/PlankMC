@@ -109,6 +109,7 @@ fn end_state(
     world: WorldInfo,
     portal: bool,
 ) -> (ServerState, Arc<MemoryStorage>, Channel, Arc<Recording>) {
+    plank_mojang::testing::install_registries().expect("official server jar");
     let inbox = GameInbox::new();
     let storage = Arc::new(MemoryStorage::new(inbox.io_sink()));
     let settings = Arc::new(ServerSettings {

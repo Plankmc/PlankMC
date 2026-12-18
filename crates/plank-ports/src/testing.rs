@@ -1098,6 +1098,7 @@ mod tests {
     use crate::{PlayerFields, StoredAbilities};
 
     fn overworld() -> &'static DimensionType {
+        plank_mojang::testing::install_registries().expect("official server jar");
         dimension_type("minecraft:overworld").unwrap()
     }
 

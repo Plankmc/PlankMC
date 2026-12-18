@@ -416,6 +416,7 @@ fn moving_moves_the_tickets() {
 
 #[test]
 fn dropping_the_server_ends_the_loop_with_its_shutdown() {
+    plank_mojang::testing::install_registries().expect("official server jar");
     let inbox = GameInbox::new();
     let storage = Arc::new(NullStorage::new(inbox.io_sink()));
     let world = WorldSetup {
@@ -441,6 +442,7 @@ fn dropping_the_server_ends_the_loop_with_its_shutdown() {
 
 #[test]
 fn server_shutdown_sets_stopping_before_the_loop_stops() {
+    plank_mojang::testing::install_registries().expect("official server jar");
     let inbox = GameInbox::new();
     let storage = Arc::new(NullStorage::new(inbox.io_sink()));
     let world = WorldSetup {
@@ -845,6 +847,7 @@ fn pig_ids(state: &ServerState) -> Vec<i32> {
 
 #[test]
 fn a_paper_root_vehicle_document_reattaches_on_join() {
+    plank_mojang::testing::install_registries().expect("official server jar");
     // A document written elsewhere (Paper's shape: Attach ints, Entity NBT) loads and the
     // player reattaches to the directly ridden entity.
     let (raw, _pig_uuid) = paper_root_vehicle(true);
@@ -864,6 +867,7 @@ fn a_paper_root_vehicle_document_reattaches_on_join() {
 
 #[test]
 fn a_root_vehicle_without_its_attach_target_joins_standing() {
+    plank_mojang::testing::install_registries().expect("official server jar");
     // The oracle's `boat_missing`: no Attach, so the player stands and the unreachable root
     // is discarded.
     let (raw, _pig_uuid) = paper_root_vehicle(false);

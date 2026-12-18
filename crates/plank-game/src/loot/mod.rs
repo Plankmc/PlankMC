@@ -65,6 +65,8 @@ pub fn block_tables() -> &'static BlockTables {
 /// Every block table of `version`, decoded on first use.
 pub fn block_tables_of(version: plank_data::GameVersion) -> &'static BlockTables {
     static TABLES: [OnceLock<BlockTables>; 2] = [OnceLock::new(), OnceLock::new()];
+    #[cfg(test)]
+    plank_mojang::testing::install_registries().expect("official server jar");
     let slot = match version {
         plank_data::GameVersion::V26_3 => &TABLES[0],
         plank_data::GameVersion::V26_4 => &TABLES[1],

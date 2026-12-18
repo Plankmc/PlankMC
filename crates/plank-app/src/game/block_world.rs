@@ -1094,6 +1094,7 @@ mod tests {
             }
             entity
         }
+        plank_mojang::testing::install_registries().expect("official server jar");
 
         let overworld = dimension_type("minecraft:overworld").unwrap();
         let mut chunks =
@@ -1433,6 +1434,7 @@ mod tests {
                 0
             }
         }
+        plank_mojang::testing::install_registries().expect("official server jar");
 
         let overworld = dimension_type("minecraft:overworld").unwrap();
         let mut chunks =
@@ -1506,6 +1508,7 @@ mod tests {
                 0
             }
         }
+        plank_mojang::testing::install_registries().expect("official server jar");
 
         let overworld = dimension_type("minecraft:overworld").unwrap();
         let mut chunks =

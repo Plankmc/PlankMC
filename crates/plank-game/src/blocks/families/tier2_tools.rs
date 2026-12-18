@@ -121,6 +121,8 @@ struct Transform {
 /// The transforms of every registry entry, parsed from the extracted registry data.
 fn transformers() -> &'static HashMap<&'static str, Vec<Transform>> {
     static TABLE: PerVersion<HashMap<&'static str, Vec<Transform>>> = PerVersion::new();
+    #[cfg(test)]
+    plank_mojang::testing::install_registries().expect("official server jar");
     TABLE.get_or_init(|| {
         plank_data::registry::registry_data(REGISTRY)
             .unwrap_or(&[])

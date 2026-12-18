@@ -24,6 +24,7 @@ use super::*;
 const TIMEOUT: Duration = Duration::from_secs(60);
 
 fn overworld() -> &'static DimensionType {
+    plank_mojang::testing::install_registries().expect("official server jar");
     dimension_type("minecraft:overworld").unwrap()
 }
 
@@ -978,6 +979,7 @@ impl ChunkGenerator for UpscaleGenerator {
 /// beside them.
 fn retrogen_ready_chunk(pos: ChunkPos) -> Compound {
     use plank_data::GameVersion;
+    plank_mojang::testing::install_registries().expect("official server jar");
     let plains = plank_data::registry::synced_registry("minecraft:worldgen/biome")
         .unwrap()
         .id_of("minecraft:plains")
@@ -1052,6 +1054,7 @@ fn section_y(root: &Compound, y: i8) -> &Compound {
 /// step runs, the record goes and the chunk saves as a full one with 4096 block biomes.
 #[test]
 fn a_26_4_retrogen_runs_the_biomes_step_and_saves_full() {
+    plank_mojang::testing::install_registries().expect("official server jar");
     plank_data::game_data::install(plank_data::GameVersion::V26_4);
     let pos = ChunkPos::new(0, 0);
     let temp = tempfile::tempdir().unwrap();
@@ -1107,6 +1110,7 @@ fn a_26_4_retrogen_runs_the_biomes_step_and_saves_full() {
 /// server stops, and the stored record is unchanged (no half done chunk).
 #[test]
 fn a_26_4_retrogen_that_cannot_run_is_never_written() {
+    plank_mojang::testing::install_registries().expect("official server jar");
     plank_data::game_data::install(plank_data::GameVersion::V26_4);
     let pos = ChunkPos::new(0, 0);
     let temp = tempfile::tempdir().unwrap();
@@ -1164,6 +1168,7 @@ fn all_block_biomes(chunk: &Chunk) -> Vec<u32> {
 /// a restart loads it ready without running the step again.
 #[test]
 fn a_kept_26_4_retrogen_reloads_ready_without_running_its_step() {
+    plank_mojang::testing::install_registries().expect("official server jar");
     plank_data::game_data::install(plank_data::GameVersion::V26_4);
     let temp = tempfile::tempdir().unwrap();
     let dir = temp.path().join("world");
@@ -1265,6 +1270,7 @@ fn a_kept_26_4_retrogen_reloads_ready_without_running_its_step() {
 /// replaced by the empty terrain around it.
 #[test]
 fn a_26_4_retrogen_keeps_its_stored_light_and_poi_record() {
+    plank_mojang::testing::install_registries().expect("official server jar");
     plank_data::game_data::install(plank_data::GameVersion::V26_4);
     let pos = ChunkPos::new(0, 0);
     let temp = tempfile::tempdir().unwrap();

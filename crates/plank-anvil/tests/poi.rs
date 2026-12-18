@@ -183,6 +183,7 @@ fn invalidate(engine: &Engine, pos: ChunkPos, changed: &[BlockPos]) {
 
 #[test]
 fn edited_sections_are_rewritten_invalid() {
+    plank_mojang::testing::install_registries().expect("official server jar");
     let origin = ChunkPos::new(0, 0);
     let engine = Engine::new(|world| plant(&folder(world, "poi"), origin, &poi_root(5023)));
     // Two invalidations of the same chunk accumulate.
@@ -269,6 +270,7 @@ fn an_unchanged_valid_state_is_not_rewritten() {
 
 #[test]
 fn a_regenerated_proto_chunk_loses_its_poi_record() {
+    plank_mojang::testing::install_registries().expect("official server jar");
     let pos = ChunkPos::new(2, 3);
     let engine = Engine::new(|world| {
         let proto = Compound::new()
@@ -499,6 +501,7 @@ fn m11e_po_store_section_creates_missing_sections() {
 
 /// A chunk with a bed head at (1, 70, 2) and a bell at (3, 70, 4).
 fn blocks_chunk() -> Chunk {
+    plank_mojang::testing::install_registries().expect("official server jar");
     let dimension = dimension_type("minecraft:overworld").unwrap();
     let mut chunk = Chunk::empty(ChunkPos::new(0, 0), dimension, 0);
     let bed = plank_data::blocks::block_of_state(
@@ -590,6 +593,7 @@ fn m11e_po_invalid_section_rebuilds_from_blocks() {
 #[test]
 fn m11e_po_sections_save_and_load_through_the_engine() {
     use plank_ports::{PoiLoadResult, PoiRecordSave, PoiSave, PoiSectionSave};
+    plank_mojang::testing::install_registries().expect("official server jar");
 
     let origin = ChunkPos::new(0, 0);
     let engine = Engine::new(|world| plant(&folder(world, "poi"), origin, &mixed_root()));
@@ -705,6 +709,7 @@ fn m11e_po_duplicate_records_are_read_in_order_and_the_last_wins_on_store() {
 #[test]
 fn m11e_po_saves_of_unreadable_records_fail_and_write_nothing() {
     use plank_ports::{PoiRecordSave, PoiSave, PoiSectionSave};
+    plank_mojang::testing::install_registries().expect("official server jar");
 
     let origin = ChunkPos::new(0, 0);
     let engine = Engine::new(|world| plant(&folder(world, "poi"), origin, &poi_root(3000)));
@@ -742,6 +747,7 @@ fn m11e_po_saves_of_unreadable_records_fail_and_write_nothing() {
 
 #[test]
 fn m11e_po_invalid_section_without_poi_blocks_is_cleared() {
+    plank_mojang::testing::install_registries().expect("official server jar");
     let dimension = dimension_type("minecraft:overworld").unwrap();
     let chunk = Chunk::empty(ChunkPos::new(0, 0), dimension, 0);
     let mut root = Compound::new().with(
@@ -789,6 +795,7 @@ impl FaultHook for Hold {
 #[test]
 fn a_load_sees_the_poi_save_that_still_waits() {
     use plank_ports::{PoiLoadResult, PoiRecordSave, PoiSave, PoiSectionSave};
+    plank_mojang::testing::install_registries().expect("official server jar");
 
     let pos = ChunkPos::new(0, 0);
     let key = ChunkKey::overworld(pos);

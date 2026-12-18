@@ -896,6 +896,7 @@ mod tests {
     /// global palette; 26.3's keeps 1–3 linear and goes global at 4.
     #[test]
     fn block_biome_palette_follows_26_4() {
+        plank_mojang::testing::install_registries().expect("official server jar");
         let kind = ContainerKind::BlockBiomes;
         assert_eq!(kind.configuration(1), (PaletteType::Single, 0));
         for (n, bits) in [(2, 1), (3, 2), (5, 3), (9, 4)] {
@@ -1040,6 +1041,7 @@ mod tests {
 
     #[test]
     fn larger_palettes_repack_to_global_ids() {
+        plank_mojang::testing::install_registries().expect("official server jar");
         for (kind, n) in [
             (ContainerKind::BlockStates, 257),
             (ContainerKind::Biomes, 9),
@@ -1254,6 +1256,7 @@ mod tests {
     }
 
     fn arbitrary_container() -> impl Strategy<Value = PalettedContainer> {
+        plank_mojang::testing::install_registries().expect("official server jar");
         let kind = prop_oneof![
             Just(ContainerKind::BlockStates),
             Just(ContainerKind::Biomes),

@@ -187,6 +187,8 @@ fn sync_kinds(slots: &mut [Slot], data: &CrafterData) {
 /// `refreshRecipeResult`: what the grid crafts (the first matching crafting recipe's result),
 /// the empty stack when nothing matches. Locked stacks count as empty.
 pub fn preview(grid: &[ItemSlot]) -> ItemStack {
+    #[cfg(test)]
+    plank_mojang::testing::install_registries().expect("official server jar");
     let stacks: Vec<ItemStack> = (0..GRID_SLOTS)
         .map(|i| {
             grid.get(i)
@@ -334,6 +336,7 @@ mod tests {
 
     #[test]
     fn preview_is_part_of_the_content_and_follows_the_grid() {
+        plank_mojang::testing::install_registries().expect("official server jar");
         let mut grid = ContainerContents::empty(GRID_SLOTS);
         grid.set(8, ItemSlot::from_stack(stack("oak_log", 3)));
         let menu = new_menu(4, data(&[], false), grid.slots());
@@ -371,6 +374,7 @@ mod tests {
 
     #[test]
     fn preview_takes_no_clicks() {
+        plank_mojang::testing::install_registries().expect("official server jar");
         let mut grid = ContainerContents::empty(GRID_SLOTS);
         grid.set(4, ItemSlot::from_stack(stack("oak_log", 1)));
         let planks = stack("oak_planks", 4);

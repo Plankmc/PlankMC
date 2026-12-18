@@ -1114,6 +1114,7 @@ mod tests {
 
     #[test]
     fn predicates_test_blocks_in_the_world() {
+        plank_mojang::testing::install_registries().expect("official server jar");
         let mut world = MemoryWorld::new();
         let pos = BlockPos::new(1, 64, 1);
         world.put(pos, state("minecraft:oak_log", &[("axis", "y")]));
@@ -1131,6 +1132,7 @@ mod tests {
 
     #[test]
     fn placing_merges_block_entity_data() {
+        plank_mojang::testing::install_registries().expect("official server jar");
         let mut world = MemoryWorld::new();
         let pos = BlockPos::new(0, 64, 0);
         let chest = input("chest{CustomName:\"Box\",Items:[]}");
@@ -1251,6 +1253,7 @@ mod tests {
 
     #[test]
     fn shape_fitting_keeps_named_properties() {
+        plank_mojang::testing::install_registries().expect("official server jar");
         let mut world = MemoryWorld::new();
         let pos = BlockPos::new(3, 64, 3);
         let stairs = input("oak_stairs[facing=south]");

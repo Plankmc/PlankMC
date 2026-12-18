@@ -349,6 +349,7 @@ mod tests {
 
     #[test]
     fn piercing_weapon_and_spear_animation() {
+        plank_mojang::testing::install_registries().expect("official server jar");
         assert!(!is_piercing_weapon(&stack("minecraft:diamond_sword")));
         let spear = stack("minecraft:diamond_spear");
         assert!(is_piercing_weapon(&spear));

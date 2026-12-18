@@ -28,6 +28,9 @@ rustix.workspace = true
 
 [dev-dependencies]
 proptest.workspace = true
+# Tests read the synchronized registry data and dimension types from the official server
+# jar (not redistributed).
+plank-mojang.workspace = true
 tempfile.workspace = true
 tracing-subscriber.workspace = true
 

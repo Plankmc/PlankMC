@@ -715,6 +715,7 @@ mod tests {
     #[test]
     #[allow(clippy::float_cmp)] // exact defaults
     fn transient_world_is_classic_flat_with_default_clocks() {
+        plank_mojang::testing::install_registries().expect("official server jar");
         let spawn = SpawnPoint {
             pos: BlockPos::new(0, -60, 0),
             yaw: 0.0,

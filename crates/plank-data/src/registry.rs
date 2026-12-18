@@ -78,10 +78,6 @@ impl Registry {
 mod static_registries;
 
 #[rustfmt::skip]
-#[path = "generated/synced.rs"]
-mod synced;
-
-#[rustfmt::skip]
 #[path = "generated/registries_26_3.rs"]
 mod static_registries_26_3;
 
@@ -89,24 +85,42 @@ mod static_registries_26_3;
 #[path = "generated/registries_26_4.rs"]
 mod static_registries_26_4;
 
-#[rustfmt::skip]
-#[path = "generated/synced_26_3.rs"]
-mod synced_26_3;
-
-#[rustfmt::skip]
-#[path = "generated/synced_26_4.rs"]
-mod synced_26_4;
-
-#[rustfmt::skip]
-#[path = "generated/registry_data_26_3.rs"]
-mod registry_data_26_3;
-
-#[rustfmt::skip]
-#[path = "generated/registry_data_26_4.rs"]
-mod registry_data_26_4;
-
 pub use static_registries::STATIC_REGISTRIES;
-pub use synced::SYNCED_REGISTRIES;
+
+/// The canonical synchronized registries, read from the official server jar at startup and
+/// installed with [`install_synced_registries`]; empty until installed. Dereferences to the
+/// installed tables, so the name keeps serving the canonical list as before.
+#[derive(Debug, Clone, Copy)]
+pub struct SyncedRegistries;
+
+impl std::ops::Deref for SyncedRegistries {
+    type Target = [Registry];
+
+    fn deref(&self) -> &Self::Target {
+        synced_registries(crate::translation::canonical_version())
+    }
+}
+
+impl IntoIterator for SyncedRegistries {
+    type Item = &'static Registry;
+    type IntoIter = std::slice::Iter<'static, Registry>;
+
+    fn into_iter(self) -> Self::IntoIter {
+        synced_registries(crate::translation::canonical_version()).iter()
+    }
+}
+
+impl IntoIterator for &SyncedRegistries {
+    type Item = &'static Registry;
+    type IntoIter = std::slice::Iter<'static, Registry>;
+
+    fn into_iter(self) -> Self::IntoIter {
+        synced_registries(crate::translation::canonical_version()).iter()
+    }
+}
+
+/// The canonical synchronized registries (see [`SyncedRegistries`]).
+pub static SYNCED_REGISTRIES: SyncedRegistries = SyncedRegistries;
 
 /// The data-driven registries synchronized during configuration, in vanilla's send order.
 ///
@@ -233,23 +247,23 @@ pub fn installed_registry_data(version: crate::GameVersion) -> Option<&'static R
     installed_slot(&INSTALLED_DATA, version).get().copied()
 }
 
-/// The synchronized registries of `version`, entries in that version's network id order.
+/// Whether the synchronized registries of `version` have been installed from the jar.
+pub(crate) fn synced_installed(version: crate::GameVersion) -> bool {
+    installed_slot(&INSTALLED_SYNCED, version).get().is_some()
+}
+
+/// The synchronized registries of `version`, entries in that version's network id order:
+/// the tables read from the official server jar, installed at startup; empty until then.
 pub fn synced_registries(version: crate::GameVersion) -> &'static [Registry] {
-    match version {
-        crate::GameVersion::V26_3 => synced_26_3::SYNCED_REGISTRIES,
-        crate::GameVersion::V26_4 => synced_26_4::SYNCED_REGISTRIES,
-    }
+    installed_synced_registries(version).unwrap_or(&[])
 }
 
 /// The version's synchronized registry data: `(registry, [(entry, JSON)])`, entries in
-/// network id order.
+/// network id order, from the official server jar; empty until installed.
 pub fn registry_data_tables(
     version: crate::GameVersion,
 ) -> &'static [(&'static str, &'static [(&'static str, &'static str)])] {
-    match version {
-        crate::GameVersion::V26_3 => registry_data_26_3::REGISTRY_DATA,
-        crate::GameVersion::V26_4 => registry_data_26_4::REGISTRY_DATA,
-    }
+    installed_registry_data(version).unwrap_or(&[])
 }
 
 /// The vanilla data (JSON, as written by the data generator) of every entry of a synchronized
@@ -271,10 +285,7 @@ pub fn entry_in_version(registry: &str, id: u32) -> bool {
     if crate::game_data::current() == crate::GameVersion::V26_4 {
         return true;
     }
-    crate::translation::REGISTRIES
-        .iter()
-        .find(|table| table.registry == registry)
-        .is_none_or(|table| table.has_26_3(id))
+    crate::translation::registry(registry).is_none_or(|table| table.has_26_3(id))
 }
 
 /// The canonical id of the registry entry `name` of `registry` when the running version
@@ -352,15 +363,46 @@ pub fn static_registry_for(version: crate::GameVersion, name: &str) -> Option<&'
 
 /// The synchronized registry `name` as `version` defines it (see [`static_registry_for`]).
 pub fn synced_registry_for(version: crate::GameVersion, name: &str) -> Option<&'static Registry> {
-    match version {
-        crate::GameVersion::V26_3 => find_synced(synced_26_3::SYNCED_REGISTRIES, name),
-        crate::GameVersion::V26_4 => find_synced(synced_26_4::SYNCED_REGISTRIES, name),
-    }
+    find_synced(synced_registries(version), name)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Installs both releases' registry data read from the official server jars into this
+    /// copy of the crate (in this crate's tests the copy plank-mojang installs into is a
+    /// different one, as in the lang tests).
+    fn install() {
+        for version in crate::game_version::ALL {
+            let release = plank_mojang::game_version(version.name()).expect("a listed release");
+            let loaded = plank_mojang::testing::assets_for(release)
+                .expect("official server jar")
+                .registry_data()
+                .expect("registry data");
+            install_synced_registries(version, loaded.synced);
+            if version == crate::translation::canonical_version() {
+                // The loaded fields are of the other copy's type; take them field by field.
+                crate::dimension::install_dimension_types(
+                    loaded
+                        .dimension_types
+                        .into_iter()
+                        .map(|data| crate::dimension::DimensionTypeData {
+                            name: data.name,
+                            min_y: data.min_y,
+                            height: data.height,
+                            logical_height: data.logical_height,
+                            has_skylight: data.has_skylight,
+                            has_ceiling: data.has_ceiling,
+                            coordinate_scale: data.coordinate_scale,
+                            fast_lava: data.fast_lava,
+                            water_evaporates: data.water_evaporates,
+                        })
+                        .collect::<Vec<_>>(),
+                );
+            }
+        }
+    }
 
     #[test]
     fn static_registries_are_sorted_for_binary_search() {
@@ -371,6 +413,7 @@ mod tests {
 
     #[test]
     fn biome_and_dimension_ids_match_vanilla_order() {
+        install();
         let biomes = synced_registry("minecraft:worldgen/biome").unwrap();
         assert_eq!(biomes.id_of("minecraft:badlands"), Some(0));
         assert_eq!(biomes.id_of("minecraft:plains"), Some(42));
@@ -387,6 +430,7 @@ mod tests {
     /// the data without a gate table fails here.
     #[test]
     fn every_registry_entry_follows_the_running_version() {
+        install();
         let both = [crate::GameVersion::V26_3, crate::GameVersion::V26_4];
         for version in both {
             crate::game_data::with_version(version, || {
@@ -455,6 +499,7 @@ mod tests {
 
     #[test]
     fn all_synced_registries_are_present() {
+        install();
         assert_eq!(SYNCED_REGISTRIES.len(), 34);
         assert_eq!(SYNCED_REGISTRIES[0].name, "minecraft:worldgen/biome");
         assert_eq!(

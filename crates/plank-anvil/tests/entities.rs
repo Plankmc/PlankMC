@@ -201,6 +201,7 @@ fn plant(world: &Path, pos: ChunkPos, root: &Compound) {
 
 #[test]
 fn paper_entity_chunks_round_trip_byte_identically() {
+    plank_mojang::testing::install_registries().expect("official server jar");
     let engine = Engine::flat();
     let dir = engine.entities_dir();
     let slots = inspect::chunk_slots(&dir).unwrap();
@@ -248,6 +249,7 @@ fn paper_entity_chunks_round_trip_byte_identically() {
 
 #[test]
 fn paper_entity_chunks_load_with_every_key() {
+    plank_mojang::testing::install_registries().expect("official server jar");
     let engine = Engine::flat();
     let dir = engine.entities_dir();
     let (pos, _) = *inspect::chunk_slots(&dir)
@@ -274,6 +276,7 @@ fn paper_entity_chunks_load_with_every_key() {
 
 #[test]
 fn entities_without_terrain_are_loaded() {
+    plank_mojang::testing::install_registries().expect("official server jar");
     let pos = ChunkPos::new(3, 4);
     let engine = Engine::new(|world| {
         plant(world, pos, &record(pos, 5023, vec![item(1)]));
@@ -286,6 +289,7 @@ fn entities_without_terrain_are_loaded() {
 /// A generated chunk at `pos` carrying `entities` (what a structure spawned), as pregeneration
 /// hands it to storage.
 fn create_with_entities(engine: &Engine, pos: ChunkPos, entities: Vec<Compound>) {
+    plank_mojang::testing::install_registries().expect("official server jar");
     let dimension = plank_data::dimension::dimension_type("minecraft:overworld").unwrap();
     let mut chunk = Chunk::empty(pos, dimension, 0);
     chunk.set_generated_entities(entities);
@@ -331,6 +335,7 @@ fn pregenerated_structure_entities_become_the_entity_record() {
 
 #[test]
 fn saves_are_read_back_coalesced_and_cleared_once() {
+    plank_mojang::testing::install_registries().expect("official server jar");
     let engine = Engine::new(|_| {});
     let a = key(1, 1);
     assert_eq!(engine.entities(a), EntityLoadResult::Missing);
@@ -384,6 +389,7 @@ fn saves_are_read_back_coalesced_and_cleared_once() {
 
 #[test]
 fn a_cleared_slot_keeps_the_other_records_of_its_region() {
+    plank_mojang::testing::install_registries().expect("official server jar");
     let a = ChunkPos::new(0, 0);
     let b = ChunkPos::new(1, 0);
     let engine = Engine::new(|world| {
@@ -405,6 +411,7 @@ fn a_cleared_slot_keeps_the_other_records_of_its_region() {
 
 #[test]
 fn unreadable_entity_chunks_are_never_written() {
+    plank_mojang::testing::install_registries().expect("official server jar");
     let refused = ChunkPos::new(0, 0);
     let damaged = ChunkPos::new(1, 0);
     let engine = Engine::new(|world| {

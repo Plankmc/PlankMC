@@ -405,6 +405,8 @@ fn uuid_tag(tag: &Tag) -> Option<Uuid> {
 
 /// The `minecraft:world_clock` registry ids, in registry order (`overworld`, `the_end`).
 pub(super) fn clock_ids() -> Vec<&'static str> {
+    #[cfg(test)]
+    plank_mojang::testing::install_registries().expect("official server jar");
     plank_data::registry::synced_registry("minecraft:world_clock").map_or_else(Vec::new, |r| {
         (0..r.len())
             .filter_map(|i| u32::try_from(i).ok().and_then(|i| r.entry(i)))
@@ -974,6 +976,7 @@ mod tests {
     #[test]
     #[allow(clippy::float_cmp)] // exact stored values
     fn clocks_read_with_vanilla_defaults() {
+        plank_mojang::testing::install_registries().expect("official server jar");
         assert_eq!(clock_ids(), ["minecraft:overworld", "minecraft:the_end"]);
         let data = Compound::new()
             .with(
@@ -1110,6 +1113,7 @@ mod tests {
 
     #[test]
     fn new_world_clocks_are_at_zero() {
+        plank_mojang::testing::install_registries().expect("official server jar");
         assert_eq!(
             new_world_clocks(false),
             Compound::new()

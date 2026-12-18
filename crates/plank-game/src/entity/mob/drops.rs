@@ -737,6 +737,7 @@ mod tests {
     /// Every entity and gift table decodes (unsupported species predicates never match).
     #[test]
     fn every_entity_table_decodes() {
+        plank_mojang::testing::install_registries().expect("official server jar");
         let tables = crate::loot::entity::entity_tables();
         assert!(tables.errors().is_empty(), "{:?}", tables.errors());
         assert!(tables.len() >= 112, "{}", tables.len());

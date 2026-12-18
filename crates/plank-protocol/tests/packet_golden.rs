@@ -1207,6 +1207,7 @@ fn m7_container_contents() {
 /// are pinned.
 #[test]
 fn m7_container_slots_with_components_and_verified_hashes() {
+    plank_mojang::testing::install_registries().expect("official server jar");
     for (name, component, hash) in [
         ("damage", "damage", 645_064_431),
         ("repair_cost", "repair_cost", -499_649_379),
