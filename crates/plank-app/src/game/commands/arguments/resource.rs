@@ -670,18 +670,34 @@ impl ArgumentType<CommandSource> for DialogArgument {
                 plank_nbt::snbt::parse_prefix(remaining, 0).map_err(|_| failed(reader))?;
             // The dialog codec dispatches on the `type` field over the
             // `minecraft:dialog_type` registry; anything else does not parse.
-            let valid = matches!(&tag, plank_nbt::Tag::Compound(compound)
-            if compound.string("type")
-                .and_then(|kind| Identifier::parse(kind).ok())
-                .is_some_and(|kind| plank_data::registry::name_in_version(
-                    "minecraft:dialog_type",
-                    kind.as_str()
-                )));
-            if !valid {
-                return Err(failed(reader));
+            let kind = match &tag {
+                plank_nbt::Tag::Compound(compound) => compound
+                    .string("type")
+                    .and_then(|kind| Identifier::parse(kind).ok()),
+                _ => None,
+            };
+            match kind {
+                Some(kind)
+                    if plank_data::registry::name_in_version(
+                        "minecraft:dialog_type",
+                        kind.as_str(),
+                    ) => {}
+                Some(kind) => {
+                    reader.set_cursor(start + used);
+                    return Err(command_error(
+                        "argument.resource_or_id.failed_to_parse",
+                        vec![text_arg(format!(
+                            "Unknown registry key in ResourceKey[minecraft:root / minecraft:dialog_type]: {kind}"
+                        ))],
+                    )
+                    .with_context(reader));
+                }
+                None => return Err(failed(reader)),
             }
             reader.set_cursor(start + used);
-            return Ok(ArgumentValue::new(DialogValue::Inline(tag)));
+            return Ok(ArgumentValue::new(DialogValue::Inline(
+                collapse_text_components(tag),
+            )));
         }
         let id = read_identifier(reader)?;
         if !resource_exists("minecraft:dialog", id.as_str()) {
@@ -716,6 +732,30 @@ impl ArgumentType<CommandSource> for DialogArgument {
 
     fn wire(&self) -> Option<ArgumentWire> {
         Some(ArgumentWire::new("minecraft:dialog"))
+    }
+}
+
+/// The inline dialog as vanilla's codec re-encodes it: a component that is
+/// only literal text (`{text:"Hi"}`) collapses to the string itself
+/// (`ComponentSerialization`'s collapse), recursively. Other fields keep
+/// their parsed form.
+fn collapse_text_components(tag: plank_nbt::Tag) -> plank_nbt::Tag {
+    use plank_nbt::Tag;
+    match tag {
+        Tag::Compound(compound) => {
+            if compound.len() == 1
+                && let Some(Tag::String(text)) = compound.get("text").cloned()
+            {
+                return Tag::String(text);
+            }
+            let mut rebuilt = plank_nbt::Compound::new();
+            for (key, value) in compound.iter() {
+                rebuilt.insert(key, collapse_text_components(value.clone()));
+            }
+            Tag::Compound(rebuilt)
+        }
+        Tag::List(items) => Tag::List(items.into_iter().map(collapse_text_components).collect()),
+        other => other,
     }
 }
 

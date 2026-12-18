@@ -267,15 +267,12 @@ fn report(
         if i > 0 {
             clickable = clickable.append(TextComponent::text(" "));
         }
-        clickable = clickable.append(
-            TextComponent::translatable_with(
-                "chat.square_brackets",
-                vec![TranslationArg::Component(
-                    action.color(TextColor::Named(NamedColor::Green)),
-                )],
-            )
-            .color(TextColor::Named(NamedColor::Green)),
-        );
+        clickable = clickable.append(TextComponent::translatable_with(
+            "chat.square_brackets",
+            vec![TranslationArg::Component(
+                action.color(TextColor::Named(NamedColor::Green)),
+            )],
+        ));
     }
     exec.success(
         TextComponent::translatable_with(
@@ -467,6 +464,43 @@ mod tests {
         assert_eq!(chats.len(), 1, "{chats:?}");
         assert_eq!(key(&chats[0]), "commands.fetchprofile.entity.success");
         assert!(args(&chats[0])[0].contains("Alex"), "{chats:?}");
+
+        // A mannequin record as a chunk load leaves it (`/summon` refuses
+        // mannequins by design D43, so the record is filed directly).
+        {
+            let type_id = plank_data::entities::entity_type_id("minecraft:mannequin").unwrap();
+            let base = plank_game::entity::EntityBase::new(
+                999_001,
+                0x1234,
+                i32::from(type_id),
+                plank_types::Vec3::new(0.0, -60.0, 0.0),
+                0.6,
+                1.8,
+            );
+            let raw = plank_nbt::Compound::new()
+                .with("id", "minecraft:mannequin")
+                .with(
+                    "profile",
+                    plank_nbt::Compound::new()
+                        .with("name", "Alex")
+                        .with("id", vec![1, 2, 3, 4]),
+                );
+            server
+                .state
+                .block_changes
+                .context
+                .entities
+                .add(plank_game::entity::Entity {
+                    base,
+                    kind: plank_game::entity::EntityKind::Static(
+                        plank_game::entity::static_entity::StaticEntity { raw },
+                    ),
+                });
+        }
+        server.run("fetchprofile entity @e[type=minecraft:mannequin,limit=1]");
+        let chats = server.chats();
+        assert_eq!(chats.len(), 1, "{chats:?}");
+        assert_eq!(key(&chats[0]), "commands.fetchprofile.entity.success");
 
         server.run("summon minecraft:cow 0 -60 0");
         server.chats();
