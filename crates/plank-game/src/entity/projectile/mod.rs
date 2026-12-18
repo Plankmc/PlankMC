@@ -582,9 +582,10 @@ pub fn can_be_hit_by_projectile(
 
 /// `canHitEntity` of projectile `id` towards `target` (B10): never itself; `target` can be
 /// hit by a projectile ([`can_be_hit_by_projectile`]); not the owner while the projectile has
-/// not left it, nor anything in the owner's vehicle stack (`isPassengerOfSameVehicle`); arrows
-/// and tridents also skip the entities they already pierced (teams always allow the hit,
-/// M10 D4).
+/// not left it, nor anything sharing the owner's root vehicle (26.3,
+/// `isPassengerOfSameVehicle`) or entity graph (26.4, `isPartOfSameEntityGraph`: a dragon
+/// part's graph root is its parent's); arrows and tridents also skip the entities they
+/// already pierced (teams always allow the hit, M10 D4).
 pub fn can_hit_entity(
     world: &dyn BlockWorld,
     players: &dyn PlayerPort,
@@ -604,8 +605,27 @@ pub fn can_hit_entity(
     }
     projectile.common.left_owner
         || owner(world, players, id).is_none_or(|owner| {
-            root_vehicle(world, players, owner.id()) != root_vehicle(world, players, target.id())
+            if plank_data::game_data::current() == plank_data::GameVersion::V26_4 {
+                graph_root(world, players, owner.id()) != graph_root(world, players, target.id())
+            } else {
+                root_vehicle(world, players, owner.id())
+                    != root_vehicle(world, players, target.id())
+            }
         })
+}
+
+/// `Entity.getGraphRoot` in 26.4: a multipart entity's graph root is its parent's (only
+/// `EnderDragonPart` overrides it); every other entity's is its root vehicle. Bounded
+/// against a stored loop, as in [`root_vehicle`].
+fn graph_root(world: &dyn BlockWorld, players: &dyn PlayerPort, id: i32) -> i32 {
+    let mut root = id;
+    for _ in 0..64 {
+        match world.context_ref().entities.part(root) {
+            Some(part) => root = part.parent,
+            None => return root_vehicle(world, players, root),
+        }
+    }
+    root
 }
 
 /// `checkLeftOwner` of projectile `id` (B10; X1 B3): once per tick and until it latches,

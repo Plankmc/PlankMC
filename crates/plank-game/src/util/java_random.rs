@@ -38,6 +38,15 @@ impl JavaRandom {
         self.seed
     }
 
+    /// A generator restored at a saved 48-bit [`Self::state`] (a stream kept across ticks).
+    pub const fn from_state(state: i64) -> Self {
+        Self {
+            seed: state & Self::MASK,
+            next_next_gaussian: None,
+            float_double: false,
+        }
+    }
+
     fn next(&mut self, bits: u32) -> i32 {
         self.seed = (self.seed.wrapping_mul(Self::MULTIPLIER).wrapping_add(0xB)) & Self::MASK;
         // At most 32 bits survive the shift; Java reinterprets them as an int.
