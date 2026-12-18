@@ -54,6 +54,17 @@ const CASES: &[Case] = &[
     ),
 ];
 
+/// Three seeds in 26.4: (seed, level type, origin chunk, spawn block), printed by the
+/// official 26.4 server (structures on, default normal level type). Seed 1234567890 is not
+/// used: the same probe returned spawn y 64 and 65 on two runs with structures on (and 71
+/// with structures off), and its spawn column lies under a tree canopy placed from a
+/// neighbouring chunk, where the set of already decorated neighbours is not fixed.
+const CASES_26_4: &[Case] = &[
+    (0, "normal", (-2, 0), (-32, 69, 0)),
+    (42, "normal", (-2, 0), (-32, 71, 0)),
+    (1_234_567, "normal", (1, -2), (16, 73, -32)),
+];
+
 /// The overworld stem of a world preset: noise settings and biome source.
 fn stem(level_type: &str) -> (&'static str, BiomeSource) {
     match level_type {
@@ -92,6 +103,25 @@ fn spawn_origins_match_the_jar() {
         }
     }
     assert!(failures.is_empty(), "{failures:#?}");
+}
+
+#[test]
+fn spawn_origins_26_4_match_the_jar() {
+    plank_mojang::testing::install_templates().expect("official server jar");
+    plank_data::game_data::with_version(plank_data::GameVersion::V26_4, || {
+        let mut failures = Vec::new();
+        for &(seed, level_type, (x, z), _) in CASES_26_4 {
+            let (settings, _) = stem(level_type);
+            let origin = noise_spawn_origin(seed, settings).unwrap();
+            if origin != ChunkPos::new(x, z) {
+                failures.push(format!(
+                    "{seed} {level_type}: origin {},{} expected {x},{z}",
+                    origin.x, origin.z
+                ));
+            }
+        }
+        assert!(failures.is_empty(), "{failures:#?}");
+    });
 }
 
 #[test]
@@ -165,6 +195,18 @@ fn large_biomes_spawn_matches_the_jar() {
 fn single_biome_spawn_matches_the_jar() {
     plank_mojang::testing::install_templates().expect("official server jar");
     check_case(-4_172_144_997_902_289_642, "single_biome_surface");
+}
+
+#[test]
+fn normal_spawns_26_4_match_the_jar() {
+    plank_mojang::testing::install_templates().expect("official server jar");
+    plank_data::game_data::with_version(plank_data::GameVersion::V26_4, || {
+        let failures: Vec<String> = CASES_26_4
+            .iter()
+            .filter_map(|case| check_spawn(case).err())
+            .collect();
+        assert!(failures.is_empty(), "{failures:#?}");
+    });
 }
 
 #[test]

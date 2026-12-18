@@ -532,15 +532,15 @@ impl NoiseGenerator {
     /// (`NoiseBasedChunkGenerator.iterateNoiseColumn`): the state the noise and the aquifer of
     /// this single column give each Y (stone, the default fluid, lava or air), before surfaces,
     /// carvers and structures, and without the beardifier. The heights are the settings'
-    /// clamped to `min_y..min_y + height`. `visit` gets each Y and state and stops the walk by
-    /// returning `true`; returns the Y it stopped at.
+    /// clamped to `min_y..min_y + height`. `visit` gets each Y, state and entry kind and stops
+    /// the walk by returning `true`; returns the Y it stopped at.
     pub fn walk_base_column(
         &self,
         x: i32,
         z: i32,
         min_y: i32,
         height: i32,
-        mut visit: impl FnMut(i32, u16) -> bool,
+        mut visit: impl FnMut(i32, u16, BaseColumnKind) -> bool,
     ) -> Option<i32> {
         let settings = &self.settings;
         let bottom = settings.min_y.max(min_y);
@@ -557,13 +557,13 @@ impl NoiseGenerator {
             let pos = DensityPos::new(x, y, z);
             let density = densities[volume.index(0, index, 0)];
             let (substance, _) = noise.compute_substance(pos, density);
-            let state = match substance {
-                None => self.default_block,
-                Some(Fluid::Default) => self.default_fluid,
-                Some(Fluid::Lava) => self.lava,
-                Some(Fluid::Air) => air,
+            let (state, kind) = match substance {
+                None => (self.default_block, BaseColumnKind::Solid),
+                Some(Fluid::Default) => (self.default_fluid, BaseColumnKind::Fluid),
+                Some(Fluid::Lava) => (self.lava, BaseColumnKind::Fluid),
+                Some(Fluid::Air) => (air, BaseColumnKind::Air),
             };
-            if visit(y, state) {
+            if visit(y, state, kind) {
                 return Some(y);
             }
         }
@@ -878,6 +878,19 @@ impl ClimateSampler<'_> {
             at(5),
         ))
     }
+}
+
+/// What one entry of a base noise column is, before surfaces and carvers: the three kinds the
+/// 26.4 `NoiseColumn` distinguishes (a solid density entry with no state yet, an air entry, and
+/// a fluid entry with its state). 26.3 fills the column with concrete states only.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BaseColumnKind {
+    /// A solid density entry (`SOLID`): the material rule decides the block later.
+    Solid,
+    /// An air entry.
+    Air,
+    /// A fluid entry (the default fluid or lava), with its state in the column.
+    Fluid,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

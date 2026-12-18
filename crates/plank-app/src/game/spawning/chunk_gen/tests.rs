@@ -1,13 +1,22 @@
 //! The chunk-generation creature pass against the vanilla oracle (`testdata/chunkgen.txt`).
 
+use std::collections::HashMap;
+
+use plank_data::GameVersion;
 use plank_game::loot::random::{LegacyRandom, RandomSource};
 use plank_game::world::memory::MemoryWorld;
+use plank_ports::ChunkGenerator;
 use plank_types::{BlockPos, ChunkPos};
+use plank_world::Chunk;
+use plank_worldgen::pipeline::{GeneratorSpec, NoiseChunkGenerator};
 
 use super::*;
 
 /// The oracle lines (`SpawnGolden` `chunkgen` cases).
 const ORACLE: &str = include_str!("../testdata/chunkgen.txt");
+
+/// The 26.4 official-server creature passes (see the fixture header).
+const ORACLE_26_4: &str = include_str!("../testdata/chunkgen_26_4.txt");
 
 /// The oracle's chunk: fixture x and z 0..15 at world 64..79.
 const CHUNK: ChunkPos = ChunkPos::new(4, 4);
@@ -214,6 +223,170 @@ fn m11b_chunk_gen_decoration_seed() {
         decoration_random(seed, chunk).next_long(),
         LegacyRandom::new(expected).next_long()
     );
+}
+
+/// One line of the 26.4 oracle: a generated chunk and the official creature pass over it.
+struct Line26<'a> {
+    dimension: &'a str,
+    seed: i64,
+    chunk: ChunkPos,
+    biome: &'a str,
+    mid_biome: &'a str,
+    mobs: &'a str,
+}
+
+fn lines_26_4() -> Vec<Line26<'static>> {
+    ORACLE_26_4
+        .lines()
+        .filter(|line| line.starts_with("G "))
+        .map(|line| {
+            let tokens: Vec<&str> = line.split(' ').collect();
+            let field = |key: &str| {
+                tokens
+                    .iter()
+                    .find_map(|token| token.strip_prefix(key))
+                    .unwrap_or_else(|| panic!("{key} missing: {line}"))
+            };
+            Line26 {
+                dimension: tokens[1],
+                seed: tokens[2].parse().unwrap(),
+                chunk: ChunkPos::new(tokens[3].parse().unwrap(), tokens[4].parse().unwrap()),
+                biome: tokens[5],
+                mid_biome: tokens[6],
+                mobs: field("mobs="),
+            }
+        })
+        .collect()
+}
+
+fn biome_name(id: u32) -> &'static str {
+    plank_data::registry::synced_registry_for(GameVersion::V26_4, "minecraft:worldgen/biome")
+        .unwrap()
+        .entries[usize::try_from(id).unwrap()]
+}
+
+/// The variant keys of an entity compound in the fixture's spelling.
+fn variant_of(compound: &plank_nbt::Compound) -> String {
+    let mut parts = Vec::new();
+    if let Some(value) = compound.string("variant") {
+        parts.push(format!("variant={value}"));
+    }
+    if let Some(value) = compound.string("sound_variant") {
+        parts.push(format!("sound={value}"));
+    }
+    if let Some(value) = compound.byte("Color") {
+        parts.push(format!("color={value}"));
+    }
+    if let Some(value) = compound.int("RabbitType") {
+        parts.push(format!("rabbit={value}"));
+    }
+    if parts.is_empty() {
+        "-".to_owned()
+    } else {
+        parts.join("+")
+    }
+}
+
+/// One passed member as kind@x,y,z,yaw (hex bits)|variant.
+fn describe_compound(compound: &plank_nbt::Compound) -> String {
+    let kind = compound.string("id").expect("entity id");
+    let pos = compound.numbers("Pos").expect("entity Pos");
+    let rotation = compound.numbers("Rotation").expect("entity Rotation");
+    let x = pos[0].to_bits();
+    let y = pos[1].to_bits();
+    let z = pos[2].to_bits();
+    #[allow(clippy::cast_possible_truncation)]
+    let yaw = (rotation[0] as f32).to_bits();
+    format!("{kind}@{x:x},{y:x},{z:x},{yaw:x}|{}", variant_of(compound))
+}
+
+/// M11b C2: the 26.4 chunk-generation creature pass over real generated chunks matches the
+/// official 26.4 server: corner and y-0 biomes, count, kind, position, yaw and variant of
+/// every member, for forest, snowy, swamp, ice caves under the surface, nether, end and
+/// chunks where the pass runs and adds nothing.
+#[test]
+fn m11b_chunk_gen_matches_the_official_26_4_server() {
+    plank_mojang::testing::install_templates().expect("official server jar");
+    plank_data::game_data::with_version(GameVersion::V26_4, || {
+        let lines = lines_26_4();
+        assert!(lines.len() >= 20, "oracle data is incomplete");
+        let mut generators: HashMap<&str, NoiseChunkGenerator> = HashMap::new();
+        for dimension in [
+            "minecraft:overworld",
+            "minecraft:the_nether",
+            "minecraft:the_end",
+        ] {
+            let spec = match dimension {
+                "minecraft:overworld" => GeneratorSpec::overworld(),
+                "minecraft:the_nether" => GeneratorSpec::nether(),
+                _ => GeneratorSpec::end(),
+            }
+            .unwrap();
+            generators.insert(
+                dimension,
+                NoiseChunkGenerator::new(lines[0].seed, spec).unwrap(),
+            );
+        }
+        let mut failures = Vec::new();
+        for line in &lines {
+            let generator = &generators[line.dimension];
+            let dimension = generator.dimension();
+            let chunks = generator.decorate_around(line.chunk, dimension, None, "", None);
+            let mut lit: HashMap<ChunkPos, Chunk> = HashMap::new();
+            let mut order = Vec::with_capacity(9);
+            for dz in -1..=1 {
+                for dx in -1..=1 {
+                    let pos = ChunkPos::new(line.chunk.x + dx, line.chunk.z + dz);
+                    let mut chunk = chunks[&pos].chunk.clone();
+                    chunk.put_light(plank_world::ChunkLight::null(dimension.section_count() + 2));
+                    lit.insert(pos, chunk);
+                    order.push(pos);
+                }
+            }
+            let mut engine = plank_world::light::LightEngine::new();
+            crate::game::light::light_in_order(&mut engine, &mut lit, dimension, &order);
+            let center = &lit[&line.chunk];
+            let max_y = dimension.min_y + dimension.height - 1;
+            let corner = biome_name(center.biome_at(
+                line.chunk.min_block_x(),
+                max_y,
+                line.chunk.min_block_z(),
+            ));
+            let mid = biome_name(center.biome_at(
+                line.chunk.min_block_x() + 8,
+                0,
+                line.chunk.min_block_z() + 8,
+            ));
+            let level = PregenLevel {
+                seed: line.seed,
+                difficulty: 1,
+                spawn_mobs: true,
+                sea_level: generator.sea_level(),
+            };
+            // The end's noise settings disable mob generation, so it has no pass at all;
+            // the official server still lists the chunks as having placed nothing.
+            let compounds = match generator.creature_spawn_random(line.chunk) {
+                Some(region) => pregenerated_creatures(&lit, dimension, line.chunk, level, region),
+                None => Vec::new(),
+            };
+            let passed: Vec<String> = compounds.iter().map(describe_compound).collect();
+            let context = format!(
+                "{} seed {} chunk {},{}, corner {corner} (expected {}), y0 {mid} (expected {})",
+                line.dimension, line.seed, line.chunk.x, line.chunk.z, line.biome, line.mid_biome
+            );
+            if passed.join(";") != line.mobs {
+                failures.push(format!(
+                    "{context}:\n  ours     {}\n  official {}",
+                    passed.join(";"),
+                    line.mobs
+                ));
+            }
+            if corner != line.biome || mid != line.mid_biome {
+                failures.push(format!("{context}: generated chunk biomes differ"));
+            }
+        }
+        assert!(failures.is_empty(), "{}", failures.join("\n"));
+    });
 }
 
 /// M11d SK-M S2: a D1 kind without a codec has no behaviour yet, so it keeps the pre-seam

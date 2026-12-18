@@ -1,11 +1,14 @@
-//! Decorated chunks with structures on against the official 26.3 server (M12 layer 7).
+//! Decorated chunks with structures on against the official server (M12 layer 7).
 //!
 //! Each case builds the 5×5 terrain around a structure's start chunk (with the real
 //! beardifier), decorates the inner 3×3 with structure placement, and compares with the
 //! official jar's result for the same seed: every structure's accepted writes and write hash
 //! per decorated chunk, the centre's block hash and six heightmaps, its post-processing
 //! marks and tick counts, and the hash of its `structures` compound. The cases cover a desert
-//! pyramid, a jungle temple, a stronghold, an ocean monument and a mineshaft.
+//! pyramid, a jungle temple, a stronghold, an ocean monument and a mineshaft on 26.3, and on
+//! 26.4 a mansion, a swamp hut, a monument, a fortress, an igloo and an end city, compared
+//! through the official `X` (whole-chunk summary), `K` (structures) and `P` (post-processing
+//! and ticks) lines.
 
 #![allow(missing_docs)]
 #![allow(clippy::unwrap_used)]
@@ -17,7 +20,10 @@ use plank_nbt::Tag;
 use plank_types::ChunkPos;
 use plank_world::HeightmapKind;
 use plank_worldgen::feature::level::{Trace, mix};
-use plank_worldgen::pipeline::{OverworldGenerator, chunk_block_hash, heightmap_hash};
+use plank_worldgen::pipeline::{
+    ChunkSummary, GeneratorSpec, NoiseChunkGenerator, OverworldGenerator, block_entity_lines,
+    chunk_block_hash, heightmap_hash,
+};
 use plank_worldgen::structure::nbt::canonical_hash;
 
 /// One official-jar result. `writes` holds `(chunk x, chunk z, structure, writes, hash)` per
@@ -407,5 +413,378 @@ fn mineshaft_matches_the_official_server() {
         ],
         post: (56, -2_495_696_281_957_017_554, 0, 0),
         structures: -5_434_459_917_786_280_176,
+    });
+}
+
+// ---------------------------------------------------------------------------------------------
+// 26.4: the official server's `X` (whole-chunk summary), `K` (structures compound) and `P`
+// (post-processing marks and ticks, a part of `X`) lines.
+
+/// One official 26.4 result. Every field is a hash or a count from the official `X`, `K` and
+/// `P` lines; `structure` is the start the case is for, checked to be in the compared starts.
+struct Expected26_4 {
+    seed: i64,
+    chunk: (i32, i32),
+    dimension: &'static str,
+    structure: &'static str,
+    /// `X`: the centre chunk's block hash and noise-biome hash.
+    blocks: i64,
+    biomes: i64,
+    /// `X`: the six heightmap hashes in the oracle's order.
+    heights: [i64; 6],
+    /// `X`/`P`: post-processing marks (count, hash).
+    marks: (usize, i64),
+    /// `X`/`P`: fluid ticks, block ticks and the hash of both lists in order.
+    ticks: (usize, usize, i64),
+    /// `X`: block entities (count, hash).
+    block_entities: (usize, i64),
+    /// `K`: starts and reference lists of the centre chunk, and their compound hash.
+    starts: usize,
+    references: usize,
+    structures: i64,
+}
+
+fn check_26_4(expected: &Expected26_4) {
+    use plank_data::GameVersion;
+
+    plank_data::game_data::with_version(GameVersion::V26_4, || {
+        let spec = match expected.dimension {
+            "minecraft:the_nether" => GeneratorSpec::nether(),
+            "minecraft:the_end" => GeneratorSpec::end(),
+            _ => GeneratorSpec::overworld(),
+        }
+        .unwrap();
+        let generator = NoiseChunkGenerator::new(expected.seed, spec)
+            .unwrap()
+            .with_structures(true);
+        let dimension = dimension_type(expected.dimension).unwrap();
+        let center = ChunkPos::new(expected.chunk.0, expected.chunk.1);
+        let label = format!(
+            "seed {} chunk {:?} {}",
+            expected.seed, expected.chunk, expected.structure
+        );
+        let chunks = generator.decorate_around(center, dimension, None, "", None);
+        let proto = chunks.get(&center).unwrap();
+
+        let summary = if proto.chunk.has_block_biomes() {
+            // A 26.4 chunk stores one biome per block, but the official summary hashes the
+            // noise biomes it was generated from.
+            let noise = |x, y, z| generator.stored_noise_biome(x, y, z, dimension);
+            ChunkSummary::of_with_noise(proto, &noise)
+        } else {
+            ChunkSummary::of(proto)
+        };
+        assert_eq!(summary.blocks, expected.blocks, "{label}: blocks (X)");
+        assert_eq!(summary.biomes, expected.biomes, "{label}: biomes (X)");
+        assert_eq!(summary.heights, expected.heights, "{label}: heightmaps (X)");
+        assert_eq!(summary.marks, expected.marks, "{label}: marks (X/P)");
+        assert_eq!(summary.ticks, expected.ticks, "{label}: ticks (X/P)");
+        assert_eq!(
+            summary.block_entities.0,
+            expected.block_entities.0,
+            "{label}: block entity count (X): {:?}",
+            block_entity_lines(&proto.chunk)
+        );
+        assert_eq!(
+            summary.block_entities.1,
+            expected.block_entities.1,
+            "{label}: block entity hash (X): {:?}",
+            block_entity_lines(&proto.chunk)
+        );
+
+        // The oracle sorts each reference list by packed position.
+        let mut structures = generator.structures_tag(center);
+        if let Some(references) = structures.compound_mut("References") {
+            references.retain(|_, tag| {
+                if let Tag::LongArray(values) = tag {
+                    values.sort_unstable();
+                }
+                true
+            });
+        }
+        let starts = structures.compound("starts").unwrap();
+        assert!(
+            starts.compound(expected.structure).is_some(),
+            "{label}: no {} start in the compared starts: {:?}",
+            expected.structure,
+            starts.iter().map(|(key, _)| key).collect::<Vec<_>>()
+        );
+        assert_eq!(starts.len(), expected.starts, "{label}: starts (K)");
+        let references = structures.compound("References");
+        assert_eq!(
+            references.map_or(0, plank_nbt::Compound::len),
+            expected.references,
+            "{label}: references (K): {:?}",
+            references.map(|references| references
+                .iter()
+                .map(|(id, tag)| (
+                    id,
+                    match tag {
+                        Tag::LongArray(chunks) => chunks
+                            .iter()
+                            .map(|&packed| {
+                                let chunk = plank_worldgen::structure::nbt::unpack_chunk(packed);
+                                (chunk.x, chunk.z)
+                            })
+                            .collect::<Vec<_>>(),
+                        _ => Vec::new(),
+                    }
+                ))
+                .collect::<Vec<_>>())
+        );
+        assert_eq!(
+            canonical_hash(&Tag::Compound(structures)).cast_signed(),
+            expected.structures,
+            "{label}: structures compound (K)"
+        );
+    });
+}
+
+#[test]
+fn igloo_26_4_matches_the_official_server() {
+    plank_mojang::testing::install_templates().expect("official server jar");
+    check_26_4(&Expected26_4 {
+        seed: 1_234_567,
+        chunk: (-52, 41),
+        dimension: "minecraft:overworld",
+        structure: "minecraft:igloo",
+        blocks: -3_266_119_374_845_260_672,
+        biomes: -7_461_985_111_888_414_037,
+        heights: [
+            4_972_685_432_180_451_866,
+            2_515_808_843_571_503_064,
+            4_972_685_432_180_451_866,
+            -654_366_980_499_511_850,
+            -654_366_980_499_511_850,
+            -654_366_980_499_511_850,
+        ],
+        marks: (2, 68_805_766_337_582_387),
+        ticks: (0, 0, -3_750_763_034_362_895_579),
+        block_entities: (4, 7_813_925_810_601_280_347),
+        starts: 1,
+        references: 2,
+        structures: 4_248_138_651_929_724_838,
+    });
+}
+
+#[test]
+fn mansion_26_4_matches_the_official_server() {
+    plank_mojang::testing::install_templates().expect("official server jar");
+    check_26_4(&Expected26_4 {
+        seed: 0,
+        chunk: (-221, -52),
+        dimension: "minecraft:overworld",
+        structure: "minecraft:mansion",
+        blocks: 8_994_002_418_936_872_358,
+        biomes: 151_384_925_550_877_447,
+        heights: [
+            4_666_763_944_378_203_252,
+            4_562_673_537_266_683_941,
+            7_719_335_483_366_890_382,
+            4_562_673_537_266_683_941,
+            4_562_673_537_266_683_941,
+            4_562_673_537_266_683_941,
+        ],
+        marks: (526, -2_298_434_807_164_067_561),
+        ticks: (8, 5, -5_454_106_318_461_252_354),
+        block_entities: (1, 7_523_113_030_320_197_979),
+        starts: 1,
+        references: 2,
+        structures: -3_677_457_001_776_184_620,
+    });
+}
+
+#[test]
+fn swamp_hut_26_4_matches_the_official_server() {
+    plank_mojang::testing::install_templates().expect("official server jar");
+    check_26_4(&Expected26_4 {
+        seed: 0,
+        chunk: (-122, -181),
+        dimension: "minecraft:overworld",
+        structure: "minecraft:swamp_hut",
+        blocks: -4_975_884_070_912_324_698,
+        biomes: 7_716_799_684_480_523_326,
+        heights: [
+            273_850_150_933_282_564,
+            6_822_319_144_675_164_349,
+            9_151_767_708_484_487_519,
+            7_243_235_998_288_901_337,
+            7_010_966_567_614_552_794,
+            3_369_145_828_155_486_923,
+        ],
+        marks: (118, -2_407_135_111_392_612_151),
+        ticks: (3, 116, 637_807_059_421_279_980),
+        block_entities: (0, -3_750_763_034_362_895_579),
+        starts: 1,
+        references: 1,
+        structures: 4_337_814_290_942_926_140,
+    });
+}
+
+#[test]
+fn monument_26_4_matches_the_official_server() {
+    plank_mojang::testing::install_templates().expect("official server jar");
+    check_26_4(&Expected26_4 {
+        seed: 0,
+        chunk: (103, -109),
+        dimension: "minecraft:overworld",
+        structure: "minecraft:monument",
+        blocks: -6_815_667_660_707_818_290,
+        biomes: 8_140_507_821_767_917_861,
+        heights: [
+            4_036_443_080_563_589_157,
+            4_036_443_080_563_589_157,
+            -6_504_060_932_995_367_670,
+            8_221_552_516_594_614_608,
+            4_036_443_080_563_589_157,
+            4_036_443_080_563_589_157,
+        ],
+        marks: (274, 7_789_943_025_685_287_315),
+        ticks: (38, 0, 1_049_430_845_189_697_726),
+        block_entities: (0, -3_750_763_034_362_895_579),
+        starts: 1,
+        references: 1,
+        structures: 6_740_804_826_786_449_704,
+    });
+}
+
+#[test]
+fn fortress_26_4_matches_the_official_server() {
+    plank_mojang::testing::install_templates().expect("official server jar");
+    check_26_4(&Expected26_4 {
+        seed: 0,
+        chunk: (45, -122),
+        dimension: "minecraft:the_nether",
+        structure: "minecraft:fortress",
+        blocks: 5_890_496_500_400_881_854,
+        biomes: -4_154_065_093_909_247_195,
+        heights: [-8_171_342_390_212_446_427; 6],
+        marks: (46, -5_873_442_858_614_133_827),
+        ticks: (2, 0, -6_608_732_927_243_832_756),
+        block_entities: (0, -3_750_763_034_362_895_579),
+        starts: 1,
+        references: 1,
+        structures: -265_778_568_952_376_314,
+    });
+}
+
+#[test]
+fn end_city_26_4_matches_the_official_server() {
+    plank_mojang::testing::install_templates().expect("official server jar");
+    check_26_4(&Expected26_4 {
+        seed: 0,
+        chunk: (26, -120),
+        dimension: "minecraft:the_end",
+        structure: "minecraft:end_city",
+        blocks: -1_152_955_832_612_006_465,
+        biomes: -5_225_532_154_633_437_403,
+        heights: [
+            -7_358_103_508_685_298_176,
+            2_335_067_125_747_951_969,
+            -7_358_103_508_685_298_176,
+            5_036_918_033_489_294_705,
+            5_036_918_033_489_294_705,
+            5_036_918_033_489_294_705,
+        ],
+        marks: (0, -3_750_763_034_362_895_579),
+        ticks: (0, 0, -3_750_763_034_362_895_579),
+        block_entities: (6, -6_964_423_981_087_366_767),
+        starts: 1,
+        references: 1,
+        structures: 8_086_611_942_223_901_149,
+    });
+}
+
+#[test]
+fn nether_fossil_26_4_matches_the_official_server() {
+    plank_mojang::testing::install_templates().expect("official server jar");
+    check_26_4(&Expected26_4 {
+        seed: 0,
+        chunk: (-4, 4),
+        dimension: "minecraft:the_nether",
+        structure: "minecraft:nether_fossil",
+        blocks: -1_669_041_740_506_316_935,
+        biomes: -8_312_576_084_884_174_043,
+        heights: [-8_171_342_390_212_446_427; 6],
+        marks: (0, -3_750_763_034_362_895_579),
+        ticks: (5, 0, 5_099_724_045_701_435_531),
+        block_entities: (0, -3_750_763_034_362_895_579),
+        starts: 1,
+        references: 1,
+        structures: -6_070_962_172_557_906_644,
+    });
+}
+
+#[test]
+fn nether_ruined_portal_26_4_matches_the_official_server() {
+    plank_mojang::testing::install_templates().expect("official server jar");
+    check_26_4(&Expected26_4 {
+        seed: 0,
+        chunk: (20, 9),
+        dimension: "minecraft:the_nether",
+        structure: "minecraft:ruined_portal_nether",
+        blocks: -5_066_919_414_163_106_288,
+        biomes: 6_314_762_015_287_650_085,
+        heights: [-8_171_342_390_212_446_427; 6],
+        marks: (2, 4_394_903_570_367_602_720),
+        ticks: (3, 0, -6_592_864_159_212_440_224),
+        block_entities: (1, -4_464_408_663_573_610_213),
+        starts: 1,
+        references: 2,
+        structures: -24_810_129_256_287_363,
+    });
+}
+
+#[test]
+fn ruined_portal_26_4_matches_the_official_server() {
+    plank_mojang::testing::install_templates().expect("official server jar");
+    check_26_4(&Expected26_4 {
+        seed: 0,
+        chunk: (-22, 6),
+        dimension: "minecraft:overworld",
+        structure: "minecraft:ruined_portal",
+        blocks: -8_765_702_020_001_762_895,
+        biomes: -8_464_614_202_568_256_731,
+        heights: [
+            -6_978_813_978_826_356_456,
+            7_398_931_337_220_399_618,
+            1_802_402_188_862_210_609,
+            5_143_540_405_799_008_298,
+            3_417_630_565_657_297_247,
+            -59_393_133_522_240_215,
+        ],
+        marks: (165, 4_784_952_997_787_623_369),
+        ticks: (0, 293, 6_946_669_373_306_253_718),
+        block_entities: (1, -6_089_494_290_736_769_662),
+        starts: 1,
+        references: 1,
+        structures: 217_686_933_486_995_296,
+    });
+}
+
+#[test]
+fn ocean_ruined_portal_26_4_matches_the_official_server() {
+    plank_mojang::testing::install_templates().expect("official server jar");
+    check_26_4(&Expected26_4 {
+        seed: 0,
+        chunk: (-17, -24),
+        dimension: "minecraft:overworld",
+        structure: "minecraft:ruined_portal_ocean",
+        blocks: 2_248_853_452_492_744_299,
+        biomes: -7_634_217_318_554_927_691,
+        heights: [
+            4_036_443_080_563_589_157,
+            4_036_443_080_563_589_157,
+            -1_413_767_975_346_131_934,
+            -3_243_535_275_636_376_500,
+            4_036_443_080_563_589_157,
+            4_036_443_080_563_589_157,
+        ],
+        marks: (324, 8_587_524_246_854_838_589),
+        ticks: (115, 21, -5_742_223_711_097_718_616),
+        block_entities: (1, 9_040_067_530_816_056_181),
+        starts: 1,
+        references: 3,
+        structures: -7_085_410_292_152_798_202,
     });
 }

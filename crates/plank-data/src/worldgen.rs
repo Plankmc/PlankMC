@@ -228,41 +228,74 @@ pub fn processor_list(id: &str) -> Option<&'static str> {
     find(current_tables().processor_lists, id)
 }
 
-/// The installed structure templates, by id.
-static STRUCTURE_TEMPLATES: OnceLock<HashMap<String, String>> = OnceLock::new();
+/// The installed structure templates, by id, separately for each version: the two releases
+/// have different templates (16 of the built-in ones differ), and a process may serve or test
+/// either one.
+static STRUCTURE_TEMPLATES: [OnceLock<HashMap<String, String>>; 2] =
+    [OnceLock::new(), OnceLock::new()];
 
-/// The dense-grid JSON of the structure template `id` (e.g. `minecraft:fossil/skull_1`), or
-/// `{"missing":true}` for an id vanilla pools name that the jar does not hold.
+/// The template slot of `version`.
+fn template_slot(version: GameVersion) -> &'static OnceLock<HashMap<String, String>> {
+    match version {
+        GameVersion::V26_3 => &STRUCTURE_TEMPLATES[0],
+        GameVersion::V26_4 => &STRUCTURE_TEMPLATES[1],
+    }
+}
+
+/// The dense-grid JSON of the structure template `id` (e.g. `minecraft:fossil/skull_1`) of
+/// the version this thread reads, or `{"missing":true}` for an id vanilla pools name that the
+/// jar does not hold.
 ///
 /// The templates are installed at startup from the official server jar
-/// ([`install_structure_templates`]).
+/// ([`install_structure_templates_for`]).
 pub fn structure_template(id: &str) -> Option<&'static str> {
-    STRUCTURE_TEMPLATES.get()?.get(id).map(String::as_str)
+    structure_template_for(crate::game_data::current(), id)
 }
 
-/// The number of structure templates (missing ones included).
+/// [`structure_template`] for an explicit version.
+pub fn structure_template_for(version: GameVersion, id: &str) -> Option<&'static str> {
+    template_slot(version).get()?.get(id).map(String::as_str)
+}
+
+/// The number of structure templates (missing ones included) of the current version.
 pub fn structure_template_count() -> usize {
-    STRUCTURE_TEMPLATES.get().map_or(0, HashMap::len)
+    template_slot(crate::game_data::current())
+        .get()
+        .map_or(0, HashMap::len)
 }
 
-/// Every structure template id, in no particular order.
+/// Every structure template id of the current version, in no particular order.
 pub fn structure_template_ids() -> impl Iterator<Item = &'static str> {
-    STRUCTURE_TEMPLATES
+    template_slot(crate::game_data::current())
         .get()
         .into_iter()
         .flat_map(|index| index.keys().map(String::as_str))
 }
 
-/// Installs the structure templates read from the official server jar (idempotent: later calls
-/// are ignored). Returns whether this call installed them.
+/// Installs the structure templates of the current version.
 pub fn install_structure_templates(entries: impl IntoIterator<Item = (String, String)>) -> bool {
-    let index: HashMap<String, String> = entries.into_iter().collect();
-    STRUCTURE_TEMPLATES.set(index).is_ok()
+    install_structure_templates_for(crate::game_data::current(), entries)
 }
 
-/// Whether the structure templates have been installed.
+/// Installs the structure templates of `version` read from its official server jar
+/// (idempotent: later calls for the same version are ignored). Returns whether this call
+/// installed them.
+pub fn install_structure_templates_for(
+    version: GameVersion,
+    entries: impl IntoIterator<Item = (String, String)>,
+) -> bool {
+    let index: HashMap<String, String> = entries.into_iter().collect();
+    template_slot(version).set(index).is_ok()
+}
+
+/// Whether the structure templates of the current version have been installed.
 pub fn structure_templates_installed() -> bool {
-    STRUCTURE_TEMPLATES.get().is_some()
+    template_slot(crate::game_data::current()).get().is_some()
+}
+
+/// Whether the structure templates of `version` have been installed.
+pub fn structure_templates_installed_for(version: GameVersion) -> bool {
+    template_slot(version).get().is_some()
 }
 
 #[cfg(test)]

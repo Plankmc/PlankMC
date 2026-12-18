@@ -1244,6 +1244,14 @@
       "note": "real region file as Paper left it while running: unpadded (41752 bytes), stale tails after records, a cleared slot (1,1) with its timestamp kept"
     },
     {
+      "path": "worldgen/template_block_entities.txt",
+      "bytes": 1228,
+      "sha256": "21835ead020d051f00bc9ebbfbc979618a3a82fea3c818e4a09b9c66e0f6d6fc",
+      "kind": "text",
+      "source": "probe/template_block_entities.txt",
+      "note": "per-kind block-entity counts and hashes over the official 26.3 server's built-in templates, as its structure probe printed them; the template tests compare Plank's load-and-save of every kind against it"
+    },
+    {
       "path": "worlds/flat/data/minecraft/world_clocks.dat",
       "bytes": 100,
       "sha256": "92bfb8dbd78bd6c124024165b0b66416927374b92dbb45448bd0de9069d3df3f",

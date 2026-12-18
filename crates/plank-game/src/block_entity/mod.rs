@@ -77,6 +77,7 @@ pub mod lectern;
 pub mod sculk;
 pub mod shulker;
 pub mod spawner;
+pub mod template;
 pub mod trial_spawner;
 pub mod vault;
 

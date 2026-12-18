@@ -15,6 +15,8 @@ pub struct NoiseColumn {
     pub min_y: i32,
     /// The states from `min_y` upwards.
     pub states: Vec<u16>,
+    /// The entry kind of each state, in the same order (the 26.4 column's three kinds).
+    pub kinds: Vec<crate::density::BaseColumnKind>,
 }
 
 impl NoiseColumn {
@@ -24,6 +26,25 @@ impl NoiseColumn {
             .and_then(|index| usize::try_from(index).ok())
             .and_then(|index| self.states.get(index).copied())
             .unwrap_or(0)
+    }
+
+    /// The entry kind at `y`; air outside the column, like `getBlock` there.
+    pub fn kind(&self, y: i32) -> crate::density::BaseColumnKind {
+        y.checked_sub(self.min_y)
+            .and_then(|index| usize::try_from(index).ok())
+            .and_then(|index| self.kinds.get(index).copied())
+            .unwrap_or(crate::density::BaseColumnKind::Air)
+    }
+
+    /// 26.4 `isSolid(y)`: the entry is a solid density entry, whatever block the material
+    /// rule will make of it. A fluid entry is not solid.
+    pub fn is_solid(&self, y: i32) -> bool {
+        self.kind(y) == crate::density::BaseColumnKind::Solid
+    }
+
+    /// 26.4 `isEmpty(y)`: the entry is air. A fluid entry is not empty.
+    pub fn is_empty(&self, y: i32) -> bool {
+        self.kind(y) == crate::density::BaseColumnKind::Air
     }
 }
 
@@ -36,11 +57,29 @@ impl StructureEnv<'_> {
     pub fn base_height(&self, x: i32, z: i32, kind: HeightmapKind) -> i32 {
         let heights = self.heights;
         match self.terrain {
-            BaseTerrain::Noise(noise) => noise
-                .walk_base_column(x, z, heights.min_y, heights.height, |_, state| {
-                    kind.matches(state)
-                })
-                .map_or(self.level.min_y, |y| y + 1),
+            BaseTerrain::Noise(noise) => {
+                // 26.4 `getFirstFreeHeight` reads the column kinds: the top non-air entry for
+                // the surface kinds, the top solid entry for every other kind (a fluid entry
+                // is neither). 26.3 tests the heightmap's predicate on the concrete state,
+                // which counts fluids for the motion-blocking kinds.
+                let version_26_4 =
+                    plank_data::game_data::current() == plank_data::GameVersion::V26_4;
+                noise
+                    .walk_base_column(x, z, heights.min_y, heights.height, |_, state, entry| {
+                        if version_26_4 {
+                            use crate::density::BaseColumnKind;
+                            match kind {
+                                HeightmapKind::WorldSurfaceWg | HeightmapKind::WorldSurface => {
+                                    entry != BaseColumnKind::Air
+                                }
+                                _ => entry == BaseColumnKind::Solid,
+                            }
+                        } else {
+                            kind.matches(state)
+                        }
+                    })
+                    .map_or(self.level.min_y, |y| y + 1)
+            }
             BaseTerrain::Flat(rows) => {
                 let max_y = self.level.min_y + self.level.height - 1;
                 let top = i32::try_from(rows.len()).unwrap_or(i32::MAX) - 1;
@@ -77,21 +116,43 @@ impl StructureEnv<'_> {
             BaseTerrain::Noise(noise) => noise,
             BaseTerrain::Flat(rows) => {
                 let count = usize::try_from(self.level.height).unwrap_or(0);
+                // Flat rows keep only the motion-blocking layers (the rest is stored as air
+                // fill), so a stored row is a solid entry and a missing one is air: the same
+                // representation the flat heights have always read.
+                let kinds = rows
+                    .iter()
+                    .take(count)
+                    .map(|&state| {
+                        if state == 0 {
+                            crate::density::BaseColumnKind::Air
+                        } else {
+                            crate::density::BaseColumnKind::Solid
+                        }
+                    })
+                    .collect();
                 return NoiseColumn {
                     min_y: self.level.min_y,
                     states: rows.iter().copied().take(count).collect(),
+                    kinds,
                 };
             }
         };
         let mut states = Vec::with_capacity(usize::try_from(heights.height).unwrap_or(0));
+        let mut kinds = Vec::with_capacity(usize::try_from(heights.height).unwrap_or(0));
         let mut min_y = heights.min_y + heights.height;
-        noise.walk_base_column(x, z, heights.min_y, heights.height, |y, state| {
+        noise.walk_base_column(x, z, heights.min_y, heights.height, |y, state, kind| {
             states.push(state);
+            kinds.push(kind);
             min_y = y;
             false
         });
         states.reverse();
-        NoiseColumn { min_y, states }
+        kinds.reverse();
+        NoiseColumn {
+            min_y,
+            states,
+            kinds,
+        }
     }
 
     /// `getMeanFirstOccupiedHeight`: the mean first occupied `WORLD_SURFACE_WG` height of the
@@ -169,6 +230,71 @@ mod tests {
                     usize::try_from(z).unwrap(),
                 )
             );
+        }
+    }
+
+    /// The 26.4 column kinds against the 26.3 state predicates: in a warm-ocean column the
+    /// top entry is fluid water over solid stone, so the motion-blocking first free height
+    /// counts the water in 26.3 (its predicate includes fluids) and stops at the stone in
+    /// 26.4 (its top solid entry). A fluid entry is neither solid nor empty.
+    #[test]
+    fn motion_blocking_height_stops_at_the_solid_entry_in_26_4() {
+        use crate::density::BaseColumnKind;
+        use crate::pipeline::NoiseChunkGenerator;
+
+        plank_mojang::testing::install_templates().expect("official server jar");
+        let seed = 1_234_567_890;
+        // Chunk (62, -16) is warm ocean in the official 26.4 whole-chunk goldens.
+        let (bx, bz, fluid_top, solid_top) =
+            plank_data::game_data::with_version(plank_data::GameVersion::V26_4, || {
+                let generator = NoiseChunkGenerator::new(
+                    seed,
+                    crate::pipeline::GeneratorSpec::overworld().unwrap(),
+                )
+                .unwrap();
+                let env = generator.structure_env();
+                for bx in 62 * 16..62 * 16 + 16 {
+                    for bz in -16 * 16..-16 * 16 + 16 {
+                        let column = env.base_column(bx, bz);
+                        let fluid = (column.min_y..column.min_y + 384)
+                            .rev()
+                            .find(|&y| column.kind(y) == BaseColumnKind::Fluid);
+                        let solid = (column.min_y..column.min_y + 384)
+                            .rev()
+                            .find(|&y| column.is_solid(y));
+                        if let (Some(fluid), Some(solid)) = (fluid, solid)
+                            && solid < fluid
+                            && (solid + 1..=fluid).all(|y| column.kind(y) == BaseColumnKind::Fluid)
+                        {
+                            assert!(!column.is_empty(fluid) && !column.is_solid(fluid));
+                            assert!(column.is_solid(solid));
+                            return (bx, bz, fluid, solid);
+                        }
+                    }
+                }
+                panic!("no fluid-topped column in the warm ocean chunk");
+            });
+        for (version, expected) in [
+            (plank_data::GameVersion::V26_3, fluid_top + 1),
+            (plank_data::GameVersion::V26_4, solid_top + 1),
+        ] {
+            plank_data::game_data::with_version(version, || {
+                let generator = NoiseChunkGenerator::new(
+                    seed,
+                    crate::pipeline::GeneratorSpec::overworld().unwrap(),
+                )
+                .unwrap();
+                let env = generator.structure_env();
+                assert_eq!(
+                    env.base_height(bx, bz, HeightmapKind::MotionBlocking),
+                    expected
+                );
+                // The surface kinds count the fluid in both versions.
+                assert_eq!(
+                    env.base_height(bx, bz, HeightmapKind::WorldSurfaceWg),
+                    fluid_top + 1
+                );
+            });
         }
     }
 }

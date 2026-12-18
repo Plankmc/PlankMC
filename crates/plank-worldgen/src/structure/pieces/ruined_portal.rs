@@ -361,11 +361,25 @@ fn find_suitable_y(
         VerticalPlacement::OnOceanFloor => HeightmapKind::OceanFloorWg,
         _ => HeightmapKind::WorldSurfaceWg,
     };
+    // 26.4 reads the column kinds (a solid entry on the ocean floor, a non-air entry
+    // elsewhere); 26.3 tests the placement heightmap's predicate on the concrete state. On
+    // noise columns the two count the same corners; a custom flat layer is where they part.
+    let version_26_4 = plank_data::game_data::current() == plank_data::GameVersion::V26_4;
     let mut projected = new_y;
     while projected > min_y {
         let solid = columns
             .iter()
-            .filter(|column| heightmap.matches(column.block(projected)))
+            .filter(|column| {
+                if version_26_4 {
+                    if placement == VerticalPlacement::OnOceanFloor {
+                        column.is_solid(projected)
+                    } else {
+                        !column.is_empty(projected)
+                    }
+                } else {
+                    heightmap.matches(column.block(projected))
+                }
+            })
             .count();
         if solid >= 3 {
             return projected;

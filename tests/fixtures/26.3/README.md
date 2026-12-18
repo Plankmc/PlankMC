@@ -448,6 +448,12 @@ suites compare; attribute order is a hash order, compared as a set).
 | `m11a/x0/breeding.txt` | Two cows fed and breeding: love hearts, the orb before the baby, the baby's first attributes |
 | `m11a/x0/ear_ranges.txt` | Entity activation range: which probes (chickens, endermites, babies) are active or inactive around a player |
 
+### Worldgen template block entities (`worldgen/`)
+
+| File | Source | Why |
+|---|---|---|
+| `worldgen/template_block_entities.txt` | `probe/template_block_entities.txt` | Per-kind block-entity counts and hashes over the official 26.3 server's built-in templates (as its structure probe printed them); the template tests compare Plank's load-and-save of every kind against it |
+
 ### Worlds (`worlds/`)
 
 `worlds/flat/` is a small copy of the reference world (open it through a copy):
