@@ -22,7 +22,8 @@ use plank_types::{BlockPos, Vec3};
 
 use super::condition::{EffectContext, EntityFacts, PlayerFactsPart, block_containing};
 use super::effects::{
-    BlockTest, EntityEffect, LocationEffect, ReplaceDisk, fluid_properties_match,
+    BlockTest, EntityEffect, LocationEffect, ReplaceBlock, ReplaceDisk, SetBlockProperties,
+    fluid_properties_match,
 };
 use super::equipment_enchantments;
 use super::value::{EffectRandom, float_to_int};
@@ -32,6 +33,7 @@ use crate::util::java_random::JavaRandom;
 use crate::world::BlockWorld;
 use crate::world::events::{SoundSource, WorldEvent};
 use crate::world::flags::UpdateFlags;
+use crate::world::game_event::{GameEvent, GameEventContext, block_center};
 
 /// The active location effects of one entity (`activeLocationDependentEnchantments`): per
 /// slot and enchantment, the indexes of its active `location_changed` entries.
@@ -361,6 +363,12 @@ fn entity_effect(
                 });
             }
         }
+        EntityEffect::ReplaceBlock(effect) => {
+            apply_replace_block(world, facts.entity, facts.pos, effect);
+        }
+        EntityEffect::SetBlockProperties(effect) => {
+            apply_set_block_properties(world, facts.entity, facts.pos, effect);
+        }
         EntityEffect::SpawnParticles(effect) => {
             let (particle, pos, velocity, speed) = effect.spawn(facts, random);
             out.push(EnchantOutcome::Particles {
@@ -371,6 +379,74 @@ fn entity_effect(
             });
         }
         EntityEffect::NoOp(_) | EntityEffect::SummonEntity(_) | EntityEffect::Deferred(_) => {}
+    }
+}
+
+/// Emits `name` (`trigger_game_event`) for `entity` at the centre of `pos`, with the
+/// entity as the context's source (vanilla's `level.gameEvent(entity, event, pos)`).
+pub(crate) fn emit_game_event(
+    world: &mut dyn BlockWorld,
+    entity: EntityRef,
+    name: Option<&str>,
+    pos: BlockPos,
+) {
+    if let Some(name) = name
+        && let Some(event) = GameEvent::from_name(name)
+    {
+        world.post_game_event(event, block_center(pos), &GameEventContext::of(entity));
+    }
+}
+
+/// `ReplaceBlock.apply`: the block at the entity's block plus the offset is replaced by
+/// the state (`setBlockAndUpdate`) when the predicate passes; the game event is emitted
+/// there by `entity` when the block changed.
+pub fn apply_replace_block(
+    world: &mut dyn BlockWorld,
+    entity: EntityRef,
+    position: Vec3,
+    effect: &ReplaceBlock,
+) {
+    let base = block_containing(position);
+    let pos = BlockPos::new(
+        base.x + effect.offset[0],
+        base.y + effect.offset[1],
+        base.z + effect.offset[2],
+    );
+    if effect
+        .predicate
+        .as_ref()
+        .is_some_and(|predicate| !block_test(world.as_dyn(), predicate, pos))
+    {
+        return;
+    }
+    let old = world.state(pos);
+    if world.set_block_default(pos, effect.state, UpdateFlags::ALL) && world.state(pos) != old {
+        emit_game_event(world, entity, effect.game_event.as_deref(), pos);
+    }
+}
+
+/// `SetBlockProperties.apply`: the block at the entity's block plus the offset gets the
+/// property map applied (unknown names and invalid values are ignored); when it changed
+/// and was set, the game event is emitted there by `entity`.
+pub fn apply_set_block_properties(
+    world: &mut dyn BlockWorld,
+    entity: EntityRef,
+    position: Vec3,
+    effect: &SetBlockProperties,
+) {
+    let base = block_containing(position);
+    let pos = BlockPos::new(
+        base.x + effect.offset[0],
+        base.y + effect.offset[1],
+        base.z + effect.offset[2],
+    );
+    let state = world.state(pos);
+    let mut modified = state;
+    for (name, value) in &effect.properties {
+        modified = crate::blocks::families::state::with(modified, name, value);
+    }
+    if modified != state && world.set_block_default(pos, modified, UpdateFlags::ALL) {
+        emit_game_event(world, entity, effect.game_event.as_deref(), pos);
     }
 }
 

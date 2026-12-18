@@ -768,6 +768,98 @@ fn soul_speed_spawns_soul_particles() {
     assert!(super::effects::EntityEffect::decode(&bad).is_err());
 }
 
+/// `replace_block` and `set_block_properties` (`EnchantmentEntityEffect.apply`): the
+/// block at the affected position plus the offset is replaced when the predicate passes
+/// (then the trigger game event is emitted at the block centre by the entity), and a
+/// property map is applied to the block there (unknown or invalid entries leave it
+/// unchanged, and an unchanged block sets and emits nothing).
+#[test]
+fn replace_block_and_set_block_properties_apply() {
+    use crate::enchant::effects::EntityEffect;
+    use crate::enchant::location::{apply_replace_block, apply_set_block_properties};
+    use crate::world::game_event::{GameEvent, GameEventContext};
+
+    let mut world = MemoryWorld::new();
+    let at = BlockPos::new(0, 64, 0);
+    world.put(at, state("minecraft:stone"));
+    world.listen(at, 16);
+    let decode = |value: serde_json::Value| EntityEffect::decode(&value).unwrap();
+    let replace = decode(json!({
+        "type": "minecraft:replace_block",
+        "offset": [0, 0, 0],
+        "predicate": {"type": "minecraft:matching_blocks", "blocks": "minecraft:stone"},
+        "block_state": {"id": "minecraft:glass"},
+        "trigger_game_event": "minecraft:block_change",
+    }));
+    let EntityEffect::ReplaceBlock(effect) = &replace else {
+        panic!("{replace:?}");
+    };
+    apply_replace_block(
+        &mut world,
+        EntityRef::Player(1),
+        Vec3::new(0.5, 64.5, 0.5),
+        effect,
+    );
+    assert_eq!(world.state(at), state("minecraft:glass"));
+    assert_eq!(
+        world.take_game_events(),
+        [crate::world::memory::GameEventPost {
+            event: GameEvent::BLOCK_CHANGE,
+            origin: Vec3::new(0.5, 64.5, 0.5),
+            context: GameEventContext::of(EntityRef::Player(1)),
+        }]
+    );
+    // The predicate no longer passes (the block is glass): nothing changes, nothing emits.
+    apply_replace_block(
+        &mut world,
+        EntityRef::Player(1),
+        Vec3::new(0.5, 64.5, 0.5),
+        effect,
+    );
+    assert_eq!(world.state(at), state("minecraft:glass"));
+    assert!(world.take_game_events().is_empty());
+
+    // Properties: the water's level becomes 2; an unknown property name is ignored.
+    let water_at = BlockPos::new(3, 64, 0);
+    let water = state("minecraft:water");
+    world.put(water_at, water);
+    world.listen(water_at, 16);
+    let props = decode(json!({
+        "type": "minecraft:set_block_properties",
+        "properties": {"level": "2", "nope": "x"},
+        "trigger_game_event": "minecraft:block_change",
+    }));
+    let EntityEffect::SetBlockProperties(effect) = &props else {
+        panic!("{props:?}");
+    };
+    apply_set_block_properties(
+        &mut world,
+        EntityRef::Player(1),
+        Vec3::new(3.5, 64.5, 0.5),
+        effect,
+    );
+    let level2 = crate::blocks::families::state::with(water, "level", "2");
+    assert_eq!(world.state(water_at), level2);
+    // Both registered listeners are within the event's radius.
+    let posts = world.take_game_events();
+    assert_eq!(posts.len(), 2, "{posts:?}");
+    assert!(
+        posts
+            .iter()
+            .all(|post| post.event == GameEvent::BLOCK_CHANGE
+                && post.origin == Vec3::new(3.5, 64.5, 0.5))
+    );
+    // Applying the same properties again changes nothing and emits nothing.
+    apply_set_block_properties(
+        &mut world,
+        EntityRef::Player(1),
+        Vec3::new(3.5, 64.5, 0.5),
+        effect,
+    );
+    assert_eq!(world.state(water_at), level2);
+    assert!(world.take_game_events().is_empty());
+}
+
 #[test]
 fn binding_and_vanishing_flags() {
     let cursed = tool(

@@ -498,6 +498,8 @@ fn post_attack_effect(
             });
         }
         EntityEffect::ReplaceDisk(_)
+        | EntityEffect::ReplaceBlock(_)
+        | EntityEffect::SetBlockProperties(_)
         | EntityEffect::PlaySound(_)
         | EntityEffect::SpawnParticles(_)
         | EntityEffect::NoOp(_)

@@ -366,7 +366,34 @@ pub struct ReplaceDisk {
     pub predicate: Option<BlockTest>,
     /// The state placed (a simple state provider).
     pub state: u16,
-    /// The game event raised per placed block (game events are not modelled).
+    /// The game event raised per placed block.
+    pub game_event: Option<String>,
+}
+
+/// `replace_block`: the block at the entity's block plus `offset` is replaced by the
+/// simple state when the predicate passes, then `game_event` is emitted there.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ReplaceBlock {
+    /// Offset from the entity's block.
+    pub offset: [i32; 3],
+    /// The test the position must pass.
+    pub predicate: Option<BlockTest>,
+    /// The state placed (a simple state provider).
+    pub state: u16,
+    /// The game event raised when the block changed.
+    pub game_event: Option<String>,
+}
+
+/// `set_block_properties`: the block at the entity's block plus `offset` gets
+/// `properties` applied (unknown names and invalid values leave it unchanged), then
+/// `game_event` is emitted there when it changed.
+#[derive(Debug, Clone, PartialEq)]
+pub struct SetBlockProperties {
+    /// The property name/value pairs.
+    pub properties: BTreeMap<String, String>,
+    /// Offset from the entity's block.
+    pub offset: [i32; 3],
+    /// The game event raised when the block changed.
     pub game_event: Option<String>,
 }
 
@@ -390,6 +417,10 @@ pub enum EntityEffect {
     ChangeItemDamage(LevelBasedValue),
     /// `replace_disk`.
     ReplaceDisk(ReplaceDisk),
+    /// `replace_block`.
+    ReplaceBlock(ReplaceBlock),
+    /// `set_block_properties`.
+    SetBlockProperties(SetBlockProperties),
     /// `play_sound`.
     PlaySound(SoundEffect),
     /// `spawn_particles` (Soul Speed's soul particles).
@@ -400,7 +431,8 @@ pub enum EntityEffect {
     SummonEntity(SummonEntity),
     /// The M10b effects the generic appliers skip: `explode`, `apply_impulse` and
     /// `apply_exhaustion` with their fields (the post-attack and post-piercing evaluations
-    /// read them), `apply_mob_effect`, `replace_block`, `set_block_properties` by name.
+    /// read them), and `apply_mob_effect` (the post-attack evaluation and the generic
+    /// applier read it).
     Deferred(DeferredEffect),
 }
 
@@ -665,8 +697,6 @@ pub enum DeferredEffect {
     /// `apply_mob_effect` (Bane of Arthropods): the effect set and the level-based ranges
     /// [`ApplyMobEffect::roll`] draws from.
     ApplyMobEffect(ApplyMobEffect),
-    /// Any other deferred effect, by type.
-    Other(String),
 }
 
 /// `ExplodeEffect`: an explosion at the affected entity (B44; `wind_burst.json`).
@@ -1091,6 +1121,44 @@ fn piercing_effect(
     }
 }
 
+/// Decodes a `replace_block` effect.
+fn decode_replace_block(object: &Map<String, Value>) -> Result<ReplaceBlock, DecodeError> {
+    Ok(ReplaceBlock {
+        offset: offset(object)?,
+        predicate: object.get("predicate").map(BlockTest::decode).transpose()?,
+        state: simple_state(object.get("block_state").ok_or("no block_state")?)?,
+        game_event: object
+            .get("trigger_game_event")
+            .and_then(Value::as_str)
+            .map(str::to_owned),
+    })
+}
+
+/// Decodes a `set_block_properties` effect.
+fn decode_set_block_properties(
+    object: &Map<String, Value>,
+) -> Result<SetBlockProperties, DecodeError> {
+    let raw = object
+        .get("properties")
+        .and_then(Value::as_object)
+        .ok_or("set_block_properties without properties")?;
+    let mut properties = BTreeMap::new();
+    for (name, value) in raw {
+        let value = value
+            .as_str()
+            .ok_or("set_block_properties: expected a string value")?;
+        properties.insert(name.clone(), value.to_owned());
+    }
+    Ok(SetBlockProperties {
+        properties,
+        offset: offset(object)?,
+        game_event: object
+            .get("trigger_game_event")
+            .and_then(Value::as_str)
+            .map(str::to_owned),
+    })
+}
+
 impl EntityEffect {
     /// Decodes an entity effect.
     pub fn decode(value: &Value) -> Result<Self, DecodeError> {
@@ -1169,8 +1237,9 @@ impl EntityEffect {
             "minecraft:apply_mob_effect" => Self::Deferred(DeferredEffect::ApplyMobEffect(
                 ApplyMobEffect::decode(object)?,
             )),
-            "minecraft:replace_block" | "minecraft:set_block_properties" => {
-                Self::Deferred(DeferredEffect::Other(ty.to_owned()))
+            "minecraft:replace_block" => Self::ReplaceBlock(decode_replace_block(object)?),
+            "minecraft:set_block_properties" => {
+                Self::SetBlockProperties(decode_set_block_properties(object)?)
             }
             other => return Err(format!("unsupported entity effect {other}")),
         })
