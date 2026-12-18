@@ -2303,7 +2303,10 @@ async fn commands_1_script(server: &Server) -> Report {
     s.run("Alpha", "teammsg anyone").await;
     s.rcon("teammsg hi").await;
 
-    // `/swing`.
+    // `/swing` (fixed spots again: the ride section left Alpha by the boat).
+    s.quietly("tp Alpha 0 -60 0");
+    s.quietly("tp Bravo 2 -60 0");
+    s.settle().await;
     for command in [
         "swing",
         "swing Bravo offhand stab 10",
