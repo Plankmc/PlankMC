@@ -75,31 +75,55 @@ pub mod particle_type {
     pub const CURRENT_DOWN: i32 = 83;
     /// `minecraft:bubble_column_up`: no option in 26.3, a pop chance in 26.4.
     pub const BUBBLE_COLUMN_UP: i32 = 84;
+    /// `minecraft:block_marker` (a block state option).
+    pub const BLOCK_MARKER: i32 = 2;
+    /// `minecraft:geyser` (a water-blocks count).
+    pub const GEYSER: i32 = 7;
+    /// `minecraft:geyser_base`.
+    pub const GEYSER_BASE: i32 = 8;
+    /// `minecraft:geyser_poof`.
+    pub const GEYSER_POOF: i32 = 9;
+    /// `minecraft:geyser_plume`.
+    pub const GEYSER_PLUME: i32 = 10;
+    /// `minecraft:dust` (a colour and a scale).
+    pub const DUST: i32 = 21;
+    /// `minecraft:dust_color_transition` (two colours and a scale).
+    pub const DUST_COLOR_TRANSITION: i32 = 22;
+    /// `minecraft:effect` (a colour and a power).
+    pub const EFFECT: i32 = 23;
+    /// `minecraft:falling_dust` (a block state option).
+    pub const FALLING_DUST: i32 = 37;
+    /// `minecraft:tinted_leaves` (a colour option).
+    pub const TINTED_LEAVES: i32 = 47;
+    /// `minecraft:sculk_charge` (a roll).
+    pub const SCULK_CHARGE: i32 = 49;
+    /// `minecraft:flash` (a colour option).
+    pub const FLASH: i32 = 53;
+    /// `minecraft:instant_effect` (a colour and a power).
+    pub const INSTANT_EFFECT: i32 = 57;
+    /// `minecraft:item` (an item stack template).
+    pub const ITEM: i32 = 58;
+    /// `minecraft:shriek` (a delay).
+    pub const SHRIEK: i32 = 115;
+    /// `minecraft:dust_pillar` (a block state option).
+    pub const DUST_PILLAR: i32 = 121;
+    /// `minecraft:block_crumble` (a block state option).
+    pub const BLOCK_CRUMBLE: i32 = 125;
+    /// `minecraft:freezing` (26.4 only): the option-less type at the 26.4 index.
+    pub const FREEZING: i32 = 31;
 
-    /// The option-less (`SimpleParticleType`) ids above.
-    pub const SIMPLE: [i32; 21] = [
-        BUBBLE,
-        FISHING,
-        SPLASH,
-        CRIT,
-        DAMAGE_INDICATOR,
-        ENCHANTED_HIT,
-        EXPLOSION_EMITTER,
-        EXPLOSION,
-        GUST,
-        SMALL_GUST,
-        GUST_EMITTER_LARGE,
-        GUST_EMITTER_SMALL,
-        INFESTED,
-        ITEM_SLIME,
-        ITEM_COBWEB,
-        NOTE,
-        POOF,
-        SMOKE,
-        SWEEP_ATTACK,
-        RAID_OMEN,
-        TRIAL_OMEN,
+    /// Every option-less (`SimpleParticleType`) canonical id: the whole 26.4 registry
+    /// minus the types that carry an option.
+    pub const SIMPLE: [i32; 104] = [
+        0, 3, 4, 5, 6, 11, 12, 13, 14, 16, 17, 18, 19, 20, 24, 25, 26, 27, 29, 30, 31, 32, 33, 34,
+        35, 36, 38, 39, 40, 41, 42, 43, 44, 45, 46, 48, 50, 51, 52, 54, 55, 56, 61, 62, 63, 64, 65,
+        66, 67, 68, 69, 70, 71, 72, 73, 74, 75, 76, 77, 78, 79, 80, 81, 82, 85, 86, 87, 88, 89, 90,
+        91, 92, 93, 94, 95, 96, 97, 98, 99, 100, 101, 102, 103, 104, 105, 106, 107, 108, 109, 110,
+        111, 112, 113, 114, 116, 117, 118, 119, 120, 122, 123, 124, 126, 127,
     ];
+
+    /// The block-state particle types besides `block` itself.
+    pub const BLOCK_STATES: [i32; 4] = [BLOCK_MARKER, FALLING_DUST, DUST_PILLAR, BLOCK_CRUMBLE];
 }
 
 /// How the client scatters a burst of particles (`RandomizationType`, a `VarInt` id).
@@ -191,7 +215,7 @@ pub struct VibrationParticle {
 }
 
 /// A particle type with its option (`ParticleTypes.STREAM_CODEC`).
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, PartialEq)]
 pub enum ParticleOptions {
     /// `minecraft:trail`.
     Trail(TrailParticle),
@@ -211,6 +235,72 @@ pub enum ParticleOptions {
     CurrentDown(f32),
     /// `minecraft:bubble_column_up` (26.4): the bubble's pop chance (no option in 26.3).
     BubbleColumnUp(f32),
+    /// A block-state particle other than `block` (`block_marker`, `falling_dust`,
+    /// `dust_pillar`, `block_crumble`): its type id and the block state.
+    BlockParticle {
+        /// The particle type id.
+        type_id: i32,
+        /// The block state id.
+        state: VarInt,
+    },
+    /// A colour particle other than `entity_effect` (`tinted_leaves`, `flash`): its
+    /// type id and the colour as `0xAARRGGBB`.
+    Colored {
+        /// The particle type id.
+        type_id: i32,
+        /// The colour as `0xAARRGGBB`.
+        argb: u32,
+    },
+    /// `minecraft:dust`: a `0xRRGGBB` colour and a scale.
+    Dust {
+        /// The colour as `0xRRGGBB`.
+        color: i32,
+        /// The scale.
+        scale: f32,
+    },
+    /// `minecraft:dust_color_transition`: from/to `0xRRGGBB` colours and a scale.
+    DustColorTransition {
+        /// The starting colour.
+        from: i32,
+        /// The ending colour.
+        to: i32,
+        /// The scale.
+        scale: f32,
+    },
+    /// `minecraft:effect` / `minecraft:instant_effect`: a colour and a power.
+    Spell {
+        /// The particle type id.
+        type_id: i32,
+        /// The colour (or -1).
+        color: i32,
+        /// The power.
+        power: f32,
+    },
+    /// `minecraft:item`: an item stack template in wire form.
+    Item(crate::types::EncodedStackTemplate),
+    /// `minecraft:sculk_charge`: the roll.
+    SculkCharge(f32),
+    /// `minecraft:shriek`: the delay in ticks.
+    Shriek(VarInt),
+    /// `minecraft:geyser` / `minecraft:geyser_plume`: the water blocks count.
+    Geyser {
+        /// The particle type id.
+        type_id: i32,
+        /// How many water blocks the geyser bursts through.
+        water_blocks: i32,
+    },
+    /// `minecraft:geyser_base` / `minecraft:geyser_poof`.
+    GeyserBase {
+        /// The particle type id.
+        type_id: i32,
+        /// How many water blocks the geyser bursts through.
+        water_blocks: i32,
+        /// The burst impulse base.
+        burst_impulse_base: f32,
+    },
+    /// A simple particle only the other version has (`minecraft:item_snowball`, 26.3
+    /// only), carried by name because the canonical registry has no id for it.
+    Named(String),
 }
 
 impl ParticleOptions {
@@ -227,7 +317,8 @@ impl ParticleOptions {
     /// `minecraft:smoke`.
     pub const SMOKE: Self = Self::Simple(particle_type::SMOKE);
 
-    /// The `minecraft:particle_type` registry id.
+    /// The `minecraft:particle_type` registry id (`-1` for [`Self::Named`], which has
+    /// no canonical id).
     pub const fn type_id(&self) -> i32 {
         match self {
             Self::Trail(_) => particle_type::TRAIL,
@@ -237,6 +328,17 @@ impl ParticleOptions {
             Self::Power(id, _) | Self::Simple(id) => *id,
             Self::CurrentDown(_) => particle_type::CURRENT_DOWN,
             Self::BubbleColumnUp(_) => particle_type::BUBBLE_COLUMN_UP,
+            Self::BlockParticle { type_id, .. }
+            | Self::Colored { type_id, .. }
+            | Self::Spell { type_id, .. }
+            | Self::Geyser { type_id, .. }
+            | Self::GeyserBase { type_id, .. } => *type_id,
+            Self::Dust { .. } => particle_type::DUST,
+            Self::DustColorTransition { .. } => particle_type::DUST_COLOR_TRANSITION,
+            Self::Item(_) => particle_type::ITEM,
+            Self::SculkCharge(_) => particle_type::SCULK_CHARGE,
+            Self::Shriek(_) => particle_type::SHRIEK,
+            Self::Named(_) => -1,
         }
     }
 }
@@ -279,6 +381,7 @@ fn encode_particle_type(id: i32, out: &mut Vec<u8>) -> Result<(), EncodeError> {
 }
 
 impl Encode for ParticleOptions {
+    #[allow(clippy::too_many_lines, reason = "one arm per particle option kind")]
     fn encode(&self, out: &mut Vec<u8>) -> Result<(), EncodeError> {
         match self {
             Self::Trail(trail) => {
@@ -317,6 +420,74 @@ impl Encode for ParticleOptions {
                     Ok(())
                 }
             }
+            Self::BlockParticle { type_id, state } => {
+                encode_particle_type(*type_id, out)?;
+                state.encode(out)
+            }
+            Self::Colored { type_id, argb } => {
+                encode_particle_type(*type_id, out)?;
+                argb.cast_signed().encode(out)
+            }
+            Self::Dust { color, scale } => {
+                encode_particle_type(particle_type::DUST, out)?;
+                color.encode(out)?;
+                scale.encode(out)
+            }
+            Self::DustColorTransition { from, to, scale } => {
+                encode_particle_type(particle_type::DUST_COLOR_TRANSITION, out)?;
+                from.encode(out)?;
+                to.encode(out)?;
+                scale.encode(out)
+            }
+            Self::Spell {
+                type_id,
+                color,
+                power,
+            } => {
+                encode_particle_type(*type_id, out)?;
+                color.encode(out)?;
+                power.encode(out)
+            }
+            Self::Item(template) => {
+                encode_particle_type(particle_type::ITEM, out)?;
+                template.encode(out)
+            }
+            Self::SculkCharge(roll) => {
+                encode_particle_type(particle_type::SCULK_CHARGE, out)?;
+                roll.encode(out)
+            }
+            Self::Shriek(delay) => {
+                encode_particle_type(particle_type::SHRIEK, out)?;
+                delay.encode(out)
+            }
+            Self::Geyser {
+                type_id,
+                water_blocks,
+            } => {
+                encode_particle_type(*type_id, out)?;
+                water_blocks.encode(out)
+            }
+            Self::GeyserBase {
+                type_id,
+                water_blocks,
+                burst_impulse_base,
+            } => {
+                encode_particle_type(*type_id, out)?;
+                water_blocks.encode(out)?;
+                burst_impulse_base.encode(out)
+            }
+            Self::Named(name) => {
+                let version = crate::types::packet_encode_version()
+                    .unwrap_or_else(plank_data::translation::canonical_version);
+                let id =
+                    plank_data::registry::static_registry_for(version, "minecraft:particle_type")
+                        .and_then(|registry| registry.id_of(name))
+                        .and_then(|id| i32::try_from(id).ok())
+                        .ok_or(EncodeError::InvalidValue(
+                            "particle type has no wire id in this version",
+                        ))?;
+                VarInt(id).encode(out)
+            }
             Self::Simple(id) if is_simple(*id) => encode_particle_type(*id, out),
             Self::Simple(_) => Err(EncodeError::InvalidValue(
                 "particle type without an option that Plank does not model",
@@ -330,18 +501,29 @@ impl Decode for ParticleOptions {
         let raw = VarInt::decode(input)?.0;
         // The particle type registry ids shift between versions; the option shape belongs to
         // the canonical type.
-        let id = match crate::types::stack_decode_version() {
+        let mapped = match crate::types::stack_decode_version() {
             Some(from) => plank_data::translation::map_id(
                 "minecraft:particle_type",
                 raw,
                 from,
                 plank_data::translation::canonical_version(),
-            )
-            .ok_or(DecodeError::InvalidValue {
-                what: "particle type (not modelled)",
-                value: raw.into(),
-            })?,
-            None => raw,
+            ),
+            None => Some(raw),
+        };
+        let Some(id) = mapped else {
+            // A type only the sending version has: today only 26.3's simple
+            // `minecraft:item_snowball`, which has no canonical id.
+            let from = crate::types::stack_decode_version()
+                .unwrap_or_else(plank_data::translation::canonical_version);
+            return match plank_data::translation::entry_name("minecraft:particle_type", from, raw) {
+                Some("minecraft:item_snowball") => {
+                    Ok(Self::Named("minecraft:item_snowball".to_owned()))
+                }
+                _ => Err(DecodeError::InvalidValue {
+                    what: "particle type (not modelled)",
+                    value: raw.into(),
+                }),
+            };
         };
         match id {
             particle_type::TRAIL => Ok(Self::Trail(TrailParticle::decode(input)?)),
@@ -367,6 +549,47 @@ impl Decode for ParticleOptions {
                     0.0
                 }))
             }
+            id @ (particle_type::BLOCK_MARKER
+            | particle_type::FALLING_DUST
+            | particle_type::DUST_PILLAR
+            | particle_type::BLOCK_CRUMBLE) => Ok(Self::BlockParticle {
+                type_id: id,
+                state: VarInt::decode(input)?,
+            }),
+            id @ (particle_type::TINTED_LEAVES | particle_type::FLASH) => Ok(Self::Colored {
+                type_id: id,
+                argb: i32::decode(input)?.cast_unsigned(),
+            }),
+            particle_type::DUST => Ok(Self::Dust {
+                color: i32::decode(input)?,
+                scale: f32::decode(input)?,
+            }),
+            particle_type::DUST_COLOR_TRANSITION => Ok(Self::DustColorTransition {
+                from: i32::decode(input)?,
+                to: i32::decode(input)?,
+                scale: f32::decode(input)?,
+            }),
+            id @ (particle_type::EFFECT | particle_type::INSTANT_EFFECT) => Ok(Self::Spell {
+                type_id: id,
+                color: i32::decode(input)?,
+                power: f32::decode(input)?,
+            }),
+            particle_type::ITEM => Ok(Self::Item(crate::types::EncodedStackTemplate::decode(
+                input,
+            )?)),
+            particle_type::SCULK_CHARGE => Ok(Self::SculkCharge(f32::decode(input)?)),
+            particle_type::SHRIEK => Ok(Self::Shriek(VarInt::decode(input)?)),
+            id @ (particle_type::GEYSER | particle_type::GEYSER_PLUME) => Ok(Self::Geyser {
+                type_id: id,
+                water_blocks: i32::decode(input)?,
+            }),
+            id @ (particle_type::GEYSER_BASE | particle_type::GEYSER_POOF) => {
+                Ok(Self::GeyserBase {
+                    type_id: id,
+                    water_blocks: i32::decode(input)?,
+                    burst_impulse_base: f32::decode(input)?,
+                })
+            }
             id if is_simple(id) => Ok(Self::Simple(id)),
             other => Err(DecodeError::InvalidValue {
                 what: "particle type (not modelled)",
@@ -382,7 +605,7 @@ impl Decode for ParticleOptions {
 /// The server sends it to every player of the level within 32 blocks of the position (512 with
 /// `override_limiter`). An eyeblossom's trail is one particle at the block centre with no
 /// spread and no speed.
-#[derive(Debug, Clone, Copy, PartialEq, Encode, Decode, Packet)]
+#[derive(Debug, Clone, PartialEq, Encode, Decode, Packet)]
 #[packet(id = cb::LEVEL_PARTICLES)]
 pub struct LevelParticles {
     /// The particle and its option.
@@ -626,8 +849,73 @@ mod tests {
     #[test]
     fn m9b_particles_other_types_are_refused() {
         let mut bytes = encode_packet(&trail()).unwrap();
-        // `minecraft:angry_villager` (id 0) has no option: the rest cannot be delimited.
-        bytes[1] = 0;
+        // An id outside the registry cannot even be delimited.
+        bytes[1] = 0xFF;
+        bytes.insert(2, 0xFF);
         assert!(decode_exact::<LevelParticles>(&bytes[1..]).is_err());
+    }
+
+    /// The `/particle` option kinds round-trip with their wire fields.
+    #[test]
+    fn v1_particles_option_kinds() {
+        for option in [
+            ParticleOptions::BlockParticle {
+                type_id: particle_type::FALLING_DUST,
+                state: VarInt(42),
+            },
+            ParticleOptions::Colored {
+                type_id: particle_type::FLASH,
+                argb: 0xFF33_55AA,
+            },
+            ParticleOptions::Dust {
+                color: 0x0000_FF00,
+                scale: 1.5,
+            },
+            ParticleOptions::DustColorTransition {
+                from: 0x0011_2233,
+                to: 0x0044_5566,
+                scale: 2.0,
+            },
+            ParticleOptions::Spell {
+                type_id: particle_type::EFFECT,
+                color: -1,
+                power: 0.5,
+            },
+            ParticleOptions::SculkCharge(0.25),
+            ParticleOptions::Shriek(VarInt(7)),
+            ParticleOptions::Geyser {
+                type_id: particle_type::GEYSER_PLUME,
+                water_blocks: 3,
+            },
+            ParticleOptions::GeyserBase {
+                type_id: particle_type::GEYSER_POOF,
+                water_blocks: 2,
+                burst_impulse_base: 0.75,
+            },
+            ParticleOptions::Item(crate::types::EncodedStackTemplate::bare(1, 1)),
+            ParticleOptions::Simple(particle_type::FREEZING),
+            ParticleOptions::Simple(0),
+        ] {
+            let packet = LevelParticles::single(option.clone(), 1.0, 2.0, 3.0);
+            let bytes = encode_packet(&packet).unwrap();
+            assert_eq!(
+                decode_exact::<LevelParticles>(&bytes[1..]).unwrap(),
+                packet,
+                "{option:?}"
+            );
+        }
+        // The 26.3-only simple type travels by name.
+        let named = ParticleOptions::Named("minecraft:item_snowball".to_owned());
+        let mut out = Vec::new();
+        crate::types::with_packet_encode_version(Some(plank_data::GameVersion::V26_3), || {
+            named.encode(&mut out)
+        })
+        .unwrap();
+        let decoded =
+            crate::types::with_stack_decode_version(Some(plank_data::GameVersion::V26_3), || {
+                ParticleOptions::decode(&mut out.as_slice())
+            })
+            .unwrap();
+        assert_eq!(decoded, named);
     }
 }

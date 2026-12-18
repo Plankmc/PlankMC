@@ -645,6 +645,13 @@ impl Player {
         true
     }
 
+    /// `Entity.forceSetRotation` (the `/rotate` command): sets the yaw and pitch (the
+    /// caller sends the `player_rotation` packet with the original relative flags).
+    pub(in crate::game) fn force_set_rotation(&mut self, yaw: f32, pitch: f32) {
+        self.yaw = yaw;
+        self.pitch = pitch;
+    }
+
     /// `teleport(x, y, z, yRot, xRot)`: places the player, remembers the position until the
     /// client confirms it and sends `player_position` with the next id, no delta and no
     /// relative flags.

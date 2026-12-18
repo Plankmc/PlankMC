@@ -106,6 +106,9 @@ pub(crate) struct Player {
     /// logout (M11d SK-R3): `Attach` is the directly ridden UUID and `Entity` the root stack.
     /// Taken by the join restore.
     root_vehicle: Option<Compound>,
+    /// The command scoreboard tags (`Tags`, `/tag`): read from the stored data at join
+    /// and written back at save, capped at the official per-entity limit.
+    tags: Vec<String>,
     /// The entities riding the shoulders (`ShoulderEntityLeft`/`ShoulderEntityRight`, M11d
     /// PR), read from the stored data at join and written back at save. Each side is a saved
     /// entity compound (empty: none).
@@ -131,6 +134,9 @@ pub(crate) struct Player {
     /// Whether the player is watching the end credits (`wonGame`, M12 Q3): out of its level
     /// until the client asks to respawn.
     won_game: bool,
+    /// The entity the spectator camera watches (`ServerPlayer.camera`); `None` is the
+    /// player itself. Not saved.
+    camera: Option<i32>,
     /// Whether the player was placed at the spawn with full health (D12); the save then
     /// writes `Health 20f` and `DeathTime 0s`.
     health_reset: bool,
@@ -141,6 +147,9 @@ pub(crate) struct Player {
     raw: Option<Arc<Compound>>,
     /// When the player logged in, in milliseconds since the Unix epoch (`Paper.LastLogin`).
     login_ms: i64,
+    /// When the player last did something counted as an action, in epoch milliseconds
+    /// (`ServerPlayer.lastActionTime`, the idle kick's clock).
+    last_action_ms: i64,
     /// The level the player is in (M12; `game::levels`).
     level: LevelId,
     pos: Vec3,
@@ -284,6 +293,7 @@ impl Player {
                 .as_deref()
                 .and_then(|raw| raw.compound("RootVehicle"))
                 .cloned(),
+            tags: player_tags(spawn.raw.as_deref()),
             shoulders: shoulder_data(spawn.raw.as_deref()),
             shoulder_time: 0,
             pending_shoulders: Vec::new(),
@@ -297,10 +307,12 @@ impl Player {
                 .and_then(|raw| raw.boolean("seenCredits"))
                 .unwrap_or(false),
             won_game: false,
+            camera: None,
             health_reset: spawn.health_reset,
             persistence: spawn.persistence,
             raw: spawn.raw,
             login_ms: spawn.login_ms,
+            last_action_ms: super::now_ms(),
             pos,
             yaw: spawn.yaw,
             pitch: spawn.pitch,
@@ -370,6 +382,22 @@ impl Player {
     /// When this session joined, in milliseconds since the Unix epoch (`Paper.LastLogin`).
     pub(in crate::game) fn login_ms(&self) -> i64 {
         self.login_ms
+    }
+
+    /// When the player last acted (`getLastActionTime`, epoch milliseconds).
+    pub(in crate::game) fn last_action_ms(&self) -> i64 {
+        self.last_action_ms
+    }
+
+    /// `resetLastActionTime`.
+    pub(in crate::game) fn reset_last_action(&mut self, now_ms: i64) {
+        self.last_action_ms = now_ms;
+    }
+
+    /// Sets the last-action clock (tests for the idle kick).
+    #[cfg(test)]
+    pub(in crate::game) fn set_last_action_ms(&mut self, ms: i64) {
+        self.last_action_ms = ms;
     }
 
     /// The warden spawn tracker (M11c2 SC).
@@ -611,6 +639,16 @@ impl Player {
         (&mut self.portal_cooldown, &mut self.portal)
     }
 
+    /// The command scoreboard tags (`Tags`).
+    pub(in crate::game) fn tags(&self) -> &[String] {
+        &self.tags
+    }
+
+    /// The command scoreboard tags (`Tags`), mutably (`/tag`).
+    pub(in crate::game) fn tags_mut(&mut self) -> &mut Vec<String> {
+        &mut self.tags
+    }
+
     /// Whether the player saw the end credits (`seenCredits`, M12 Q3).
     pub(in crate::game) fn seen_credits(&self) -> bool {
         self.seen_credits
@@ -671,6 +709,17 @@ impl Player {
         // `seenCredits`.
         let raw = self.living_save_raw().map(|raw| {
             let mut doc = Arc::unwrap_or_clone(raw);
+            // `Entity`'s tags (`Tags`): written on every save.
+            doc.insert(
+                "Tags",
+                plank_nbt::Tag::List(
+                    self.tags
+                        .iter()
+                        .cloned()
+                        .map(plank_nbt::Tag::String)
+                        .collect(),
+                ),
+            );
             doc.insert("PortalCooldown", self.portal_cooldown);
             doc.insert("seenCredits", self.seen_credits);
             self.write_sleeping(&mut doc);
@@ -797,14 +846,44 @@ impl Player {
         true
     }
 
+    /// The entity the spectator camera watches (`getCamera`); `None` is the player itself.
+    #[cfg(test)]
+    pub(in crate::game) fn camera(&self) -> Option<i32> {
+        self.camera
+    }
+
+    /// `setCamera`'s bookkeeping: records the watched entity (`None` for the player).
+    pub(in crate::game) fn set_camera_entity(&mut self, camera: Option<i32>) {
+        self.camera = camera;
+    }
+
     /// The rest of `ServerPlayer.setGameMode`: `game_event` `CHANGE_GAME_MODE` with the mode
-    /// id, then the abilities again (`onUpdateAbilities`).
+    /// id, the camera reset when leaving spectator, then the abilities again
+    /// (`onUpdateAbilities`).
     pub fn finish_game_mode_change(&mut self) {
         self.send(&GameEvent {
             event: game_event::CHANGE_GAME_MODE,
             param: f32::from(self.game_mode.id()),
         });
+        if self.previous_game_mode == Some(GameMode::Spectator)
+            && self.game_mode != GameMode::Spectator
+        {
+            self.reset_camera_to_self();
+        }
         self.send_abilities();
+    }
+
+    /// `setCamera(this)` of the gamemode change: teleport to its own place, then the
+    /// `set_camera` packet with its own id — only when another entity was watched.
+    fn reset_camera_to_self(&mut self) {
+        if self.camera.take().is_some() {
+            let pos = self.pos;
+            let (yaw, pitch) = (self.yaw, self.pitch);
+            self.command_teleport(pos, yaw, pitch, 0);
+            self.send(&plank_protocol::packets::play::SetCamera {
+                camera_id: VarInt(self.entity_id),
+            });
+        }
     }
 
     /// `onUpdateAbilities`: the `player_abilities` packet.
@@ -1396,6 +1475,29 @@ fn sleep_info(raw: Option<&Compound>) -> Option<plank_game::entity::players::Sle
         raw.int("SleepingZ")?,
     );
     Some(plank_game::entity::players::SleepInfo { pos, timer: 0 })
+}
+
+/// The `Tags` of a stored player document (`Entity`'s tag list codec, limited to
+/// [`plank_game::entity::MAX_ENTITY_TAG_COUNT`] entries; a longer or non-string list
+/// reads as no tags, like a codec failure).
+fn player_tags(raw: Option<&Compound>) -> Vec<String> {
+    let Some(raw) = raw else {
+        return Vec::new();
+    };
+    let Some(tags) = raw.list("Tags") else {
+        return Vec::new();
+    };
+    if tags.len() > plank_game::entity::MAX_ENTITY_TAG_COUNT {
+        return Vec::new();
+    }
+    let mut result = Vec::with_capacity(tags.len());
+    for tag in tags {
+        match tag {
+            plank_nbt::Tag::String(tag) => result.push(tag.clone()),
+            _ => return Vec::new(),
+        }
+    }
+    result
 }
 
 fn shoulder_data(raw: Option<&Compound>) -> plank_game::entity::mob::shoulder::ShoulderData {
