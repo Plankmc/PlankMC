@@ -149,7 +149,7 @@ fn start_riding(
     vehicle: &SelectorTarget,
 ) -> bool {
     let (passenger, vehicle_id) = match (target, vehicle) {
-        (SelectorTarget::Player(player), SelectorTarget::Entity(vehicle)) => {
+        (SelectorTarget::Player(_player), SelectorTarget::Entity(vehicle)) => {
             let player_id = entity_id(state, target);
             let (mut world, mut players) = state.entity_phase_parts();
             let mounted =
