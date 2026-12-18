@@ -1546,6 +1546,8 @@ impl NoiseChunkGenerator {
     /// `StructureManager.getStructureWithPieceAt`: whether `pos` lies inside a piece
     /// of a valid start of one of `wanted` that the chunk at `pos` references, read
     /// from the saved starts and references of the loaded chunks `chunk_at` answers.
+    /// A referenced start chunk that is not loaded answers from the generator's own
+    /// start for it (vanilla loads that chunk at `STRUCTURE_STARTS`).
     pub fn structure_has_piece_at<'a>(
         &self,
         pos: BlockPos,
@@ -1563,17 +1565,34 @@ impl NoiseChunkGenerator {
             let referenced =
                 plank_world::structure_bounds::references(structures, wanted.as_str(), holder);
             for start_chunk in referenced {
-                let Some(start) =
-                    chunk_at(start_chunk)
-                        .and_then(Chunk::structures)
-                        .and_then(|structures| {
-                            plank_world::structure_bounds::start(structures, wanted.as_str())
-                        })
-                else {
+                if let Some(chunk) = chunk_at(start_chunk) {
+                    let Some(start) = chunk.structures().and_then(|structures| {
+                        plank_world::structure_bounds::start(structures, wanted.as_str())
+                    }) else {
+                        continue;
+                    };
+                    if plank_world::structure_bounds::has_piece_at(start, pos) {
+                        return true;
+                    }
+                    continue;
+                }
+                // Not loaded: vanilla loads the start chunk at `STRUCTURE_STARTS`, so the
+                // generator's start for it answers (the saved path still comes first).
+                let Some(structure) = self.structure_registry.structure(wanted.as_str()) else {
                     continue;
                 };
-                if plank_world::structure_bounds::has_piece_at(start, pos) {
-                    return true;
+                let env = self.structure_env();
+                let starts = self.starts.starts(&env, start_chunk);
+                for (shared, index) in starts.starts.iter().zip(&starts.structures) {
+                    if *index != structure.index {
+                        continue;
+                    }
+                    let Ok(start) = shared.lock() else {
+                        continue;
+                    };
+                    if start.pieces.iter().any(|piece| piece.bbox().is_inside(pos)) {
+                        return true;
+                    }
                 }
             }
         }
@@ -2830,6 +2849,75 @@ mod m11b_tests {
                 );
             });
         }
+    }
+
+    /// A referenced start chunk that is not loaded is loaded by vanilla at
+    /// `STRUCTURE_STARTS`; Plank answers it from the generator's start instead, after the
+    /// saved data of the loaded chunks.
+    #[test]
+    fn structure_has_piece_at_falls_back_to_the_generator_for_an_unloaded_start() {
+        use plank_nbt::{Compound, Tag};
+
+        plank_mojang::testing::install_templates().expect("official server jar");
+        let generator = overworld_generator();
+        let stronghold = Identifier::parse("minecraft:stronghold").unwrap();
+        let env = generator.structure_env();
+        let (found, _) = generator
+            .locate_structure(
+                std::slice::from_ref(&stronghold),
+                BlockPos::new(0, 64, 0),
+                512,
+            )
+            .expect("a stronghold to locate");
+        let index = generator
+            .structure_registry
+            .structure("minecraft:stronghold")
+            .expect("the stronghold")
+            .index;
+        // A piece of a real stronghold start that reaches into another chunk: the start
+        // chunk stays unloaded, the piece's chunk is the loaded holder.
+        let mut chosen = None;
+        'search: for dx in -8..=8 {
+            for dz in -8..=8 {
+                let start_chunk =
+                    ChunkPos::new(found.x.div_euclid(16) + dx, found.z.div_euclid(16) + dz);
+                let starts = generator.starts.starts(&env, start_chunk);
+                for (shared, structure) in starts.starts.iter().zip(&starts.structures) {
+                    if *structure != index {
+                        continue;
+                    }
+                    let Ok(start) = shared.lock() else { continue };
+                    for piece in &start.pieces {
+                        let bb = piece.bbox();
+                        for pos in [
+                            BlockPos::new(bb.min_x, bb.min_y, bb.min_z),
+                            BlockPos::new(bb.max_x, bb.max_y, bb.max_z),
+                        ] {
+                            if pos.chunk() != start_chunk {
+                                chosen = Some((start_chunk, pos));
+                                break 'search;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        let (start_chunk, pos) = chosen.expect("a stronghold piece reaching another chunk");
+        let holder = pos.chunk();
+        let references = Compound::new().with(
+            "minecraft:stronghold",
+            Tag::LongArray(vec![start_chunk.pack()]),
+        );
+        let dimension =
+            plank_data::dimension::dimension_type("minecraft:overworld").expect("dimension");
+        let mut holder_chunk = Chunk::empty(holder, dimension, 0);
+        holder_chunk.set_structures(Compound::new().with("References", references));
+        let chunks = FxHashMap::from_iter([(holder, holder_chunk)]);
+        let chunk_at = |chunk: ChunkPos| chunks.get(&chunk);
+        assert!(
+            generator.structure_has_piece_at(pos, std::slice::from_ref(&stronghold), &chunk_at),
+            "{pos:?} is inside a stronghold piece whose start chunk {start_chunk:?} is not loaded"
+        );
     }
 
     /// The biome at a position is the one the locate spiral samples there.
