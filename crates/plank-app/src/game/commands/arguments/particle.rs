@@ -317,7 +317,9 @@ fn as_i32(tag: &Tag) -> Option<i32> {
         Tag::Float(v) if v.fract() == 0.0 && *v >= i32::MIN as f32 && *v <= i32::MAX as f32 => {
             Some(*v as i32)
         }
-        Tag::Double(v) if v.fract() == 0.0 && *v >= i32::MIN as f64 && *v <= i32::MAX as f64 => {
+        Tag::Double(v)
+            if v.fract() == 0.0 && *v >= f64::from(i32::MIN) && *v <= f64::from(i32::MAX) =>
+        {
             Some(*v as i32)
         }
         _ => None,
@@ -619,7 +621,7 @@ mod tests {
         assert_eq!(
             parse("minecraft:dust{color:[1.0,0.5,0.0],scale:1}"),
             ParticleOptions::Dust {
-                color: 0xFFFF_7F00u32 as i32,
+                color: 0xFFFF_7F00u32.cast_signed(),
                 scale: 1.0
             }
         );

@@ -53,9 +53,8 @@ pub(super) fn register(registry: &mut CommandRegistry) {
     let pos = argument("pos", Vec3Argument::vec3())
         .runs(registry, |context, exec| {
             let particle = client_particle(context)?;
-            let source = exec.source().clone();
             let position = position_of(context, exec, "pos")?;
-            deliver(exec, particle, position, Vec3::ZERO, 0.0, 0, false, None)
+            deliver(exec, &particle, position, Vec3::ZERO, 0.0, 0, false, None)
         })
         .then(delta);
     let name = argument("name", ParticleArgument)
@@ -113,7 +112,7 @@ fn send_named(
     } else {
         None
     };
-    deliver(exec, particle, pos, delta, speed, count, forced, viewers)
+    deliver(exec, &particle, pos, delta, speed, count, forced, viewers)
 }
 
 /// `ParticleCommand.sendParticles`: one packet per viewer in range in the source's
@@ -125,7 +124,7 @@ fn send_named(
 )]
 fn deliver(
     exec: &mut Exec<'_>,
-    particle: ParticleOptions,
+    particle: &ParticleOptions,
     pos: Vec3,
     delta: Vec3,
     speed: f32,
