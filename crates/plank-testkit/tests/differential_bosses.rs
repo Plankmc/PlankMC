@@ -25,6 +25,8 @@
 //!   removes the crystal and there is no second explosion.
 //! * [`bed_hurts_dragon`]: a bed used in the end beside a hovering dragon: its explosion and
 //!   the dragon's health loss.
+//! * [`player_crystal_hurts_dragon`]: a crystal destroyed by Alpha's hit beside the dragon it
+//!   heals: the hurt and the damage source naming Alpha.
 //!
 //! ```text
 //! cargo nextest run -p plank-testkit --features docker --test docker --profile docker \
@@ -903,5 +905,82 @@ async fn bed_hurts_body(lab: &mut Lab<'_>) -> Result<()> {
     lab.out.push(format!("  dragon health before {before}"));
     lab.out.push(format!("  dragon health after {after}"));
     lab.out.push(format!("  dragon lost {}", before - after));
+    Ok(())
+}
+
+/// A `damage_event` reduced to its damage type and cause: the victim and direct entity are
+/// labels of each server's spawn order, and the source position is where the blast was.
+fn damage_line(l: &str) -> Option<String> {
+    let rest = l.strip_prefix("damage_event ")?;
+    let mut tokens = rest.splitn(5, ' ');
+    let _victim = tokens.next()?;
+    let kind = tokens.next()?;
+    let keyword = tokens.next()?;
+    let cause = tokens.next()?;
+    Some(format!("damage_event <victim> {kind} {keyword} {cause}"))
+}
+
+#[test]
+#[ignore = "Docker: a throwaway Paper beside an in-process Plank"]
+fn player_crystal_hurts_dragon() {
+    differential_with(&end_setup(), "bosses_player_crystal_hurts_dragon", |lab| {
+        Box::pin(player_crystal_body(lab))
+    });
+}
+
+/// The fight's dragon is brought to Alpha and held hovering (as in [`crystal_hurts_dragon`]),
+/// a crystal is summoned beside it and Alpha hits the crystal: the dragon is hurt and a
+/// damage event names Alpha. The dragon's nearest-crystal refresh draws from its own random,
+/// hence the long wait; the sorted window hides the tick of the hurt. The dragon's synched
+/// health is not compared: its parts follow its flight history, which is drawn from its own
+/// random, so the explosion's damage to each part differs between the two runs.
+async fn player_crystal_body(lab: &mut Lab<'_>) -> Result<()> {
+    preamble(lab).await?;
+    lab.cmds(&[
+        "execute in minecraft:the_end run gamerule spawn_monsters false",
+        "execute in minecraft:the_end run gamerule spawn_mobs false",
+        "execute in minecraft:the_end run gamerule mob_griefing false",
+        "execute in minecraft:the_end run tp Alpha 10.5 80.0 10.5 0 0",
+    ])
+    .await?;
+    lab.steps("arrival", 20).await?;
+    lab.cmd("execute in minecraft:the_end run tp @e[type=ender_dragon,limit=1] 10.5 80 10.5")
+        .await?;
+    lab.cmd(
+        "execute in minecraft:the_end run data merge entity @e[type=ender_dragon,limit=1] \
+         {DragonPhase:10}",
+    )
+    .await?;
+    let crystal = summon_in(
+        lab,
+        "crystal",
+        "minecraft:the_end",
+        "end_crystal",
+        [11.5, 80.0, 10.5],
+        "{Tags:[\"c\"]}",
+    )
+    .await?;
+    lab.s.run_ticks("wait", 200).await?;
+    let from = lab.s.records().len();
+    lab.attack("hit", &crystal).await?;
+    lab.steps("after", 10).await?;
+    lab.require_lines(from, "the dragon was hurt", |l| {
+        l.starts_with("sound ") && l.contains("ender_dragon.hurt")
+    })?;
+    lab.require_lines(from, "the damage source names Alpha", |l| {
+        l.starts_with("damage_event ") && l.contains("@Alpha")
+    })?;
+    lab.window("player crystal hurt", from, Style::QUIET, &|l| {
+        if l.starts_with("sound ") {
+            return l
+                .contains("ender_dragon.hurt")
+                .then(|| sound_shape(l))
+                .flatten();
+        }
+        if l.starts_with("damage_event ") {
+            return damage_line(l);
+        }
+        None
+    });
     Ok(())
 }
