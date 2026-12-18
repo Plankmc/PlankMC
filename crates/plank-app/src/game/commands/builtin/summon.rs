@@ -42,6 +42,8 @@ fn summonable_types() -> impl Iterator<Item = &'static str> {
         .iter()
         .filter(|t| t.summonable)
         .map(|t| t.name)
+        // The content gate: a type only the other version has is not suggested.
+        .filter(|name| plank_data::registry::name_in_version("minecraft:entity_type", name))
 }
 
 #[allow(

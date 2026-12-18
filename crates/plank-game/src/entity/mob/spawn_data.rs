@@ -3,12 +3,10 @@
 //! The generated registry JSON remains the single source of truth. This module decodes it once
 //! into the small runtime records natural and chunk-generation spawning consume.
 
+use plank_data::game_data::PerVersion;
 use std::collections::HashMap;
-use std::sync::OnceLock;
 
-use plank_data::GameVersion;
 use plank_data::entities::MobCategory;
-use plank_data::game_data::current;
 use plank_types::BlockPos;
 use serde_json::Value;
 
@@ -121,23 +119,13 @@ fn entries(value: Option<&Value>) -> Vec<SpawnEntry> {
         .collect()
 }
 
-/// Every biome's spawn data of `version`, decoded on first use.
-fn biomes_of(version: GameVersion) -> &'static [BiomeSpawnData] {
-    static BIOMES: [OnceLock<Vec<BiomeSpawnData>>; 2] = [OnceLock::new(), OnceLock::new()];
-    let slot = match version {
-        GameVersion::V26_3 => &BIOMES[0],
-        GameVersion::V26_4 => &BIOMES[1],
-    };
-    slot.get_or_init(|| {
-        let data = match plank_data::registry::registry_data_tables(version)
-            .iter()
-            .find(|(name, _)| *name == "minecraft:worldgen/biome")
-        {
-            Some((_, entries)) => *entries,
-            None => &[],
-        };
-        // The engine's biome ids are the canonical (newest) registry order; `version` picks
-        // the JSON the names resolve to, not the id space.
+fn biomes() -> &'static [BiomeSpawnData] {
+    static BIOMES: PerVersion<Vec<BiomeSpawnData>> = PerVersion::new();
+    BIOMES.get_or_init(|| {
+        let data =
+            plank_data::registry::registry_data("minecraft:worldgen/biome").unwrap_or_default();
+        // Biome ids are the canonical (newest) registry order; the running version picks
+        // which version's JSON the names resolve to, not the id space.
         let Some(registry) = plank_data::registry::synced_registry("minecraft:worldgen/biome")
         else {
             return Vec::new();
@@ -202,10 +190,6 @@ fn biomes_of(version: GameVersion) -> &'static [BiomeSpawnData] {
     })
 }
 
-fn biomes() -> &'static [BiomeSpawnData] {
-    biomes_of(current())
-}
-
 /// The biome's weighted entries for `category`, in registry order.
 pub fn biome_spawns(biome: u32, category: MobCategory) -> &'static [SpawnEntry] {
     let Some(index) = category_index(category) else {
@@ -232,19 +216,12 @@ pub fn creature_spawn_probability(biome: u32) -> f64 {
         .map_or(0.1, |biome| biome.creature_probability)
 }
 
-/// Every structure's spawn overrides of `version`, decoded on first use.
-fn structure_overrides_of(
-    version: GameVersion,
-) -> &'static HashMap<String, [Option<StructureOverride>; 8]> {
-    static OVERRIDES: [OnceLock<HashMap<String, [Option<StructureOverride>; 8]>>; 2] =
-        [OnceLock::new(), OnceLock::new()];
-    let slot = match version {
-        GameVersion::V26_3 => &OVERRIDES[0],
-        GameVersion::V26_4 => &OVERRIDES[1],
-    };
-    slot.get_or_init(|| {
+fn structure_overrides() -> &'static HashMap<String, [Option<StructureOverride>; 8]> {
+    static OVERRIDES: PerVersion<HashMap<String, [Option<StructureOverride>; 8]>> =
+        PerVersion::new();
+    OVERRIDES.get_or_init(|| {
         let mut result = HashMap::new();
-        for (id, source) in plank_data::worldgen::tables(version).structures {
+        for (id, source) in plank_data::worldgen::current_tables().structures {
             let Some(json) = serde_json::from_str::<Value>(source).ok() else {
                 continue;
             };
@@ -286,10 +263,6 @@ fn structure_overrides_of(
         }
         result
     })
-}
-
-fn structure_overrides() -> &'static HashMap<String, [Option<StructureOverride>; 8]> {
-    structure_overrides_of(current())
 }
 
 /// The structure's replacement list for `category`.

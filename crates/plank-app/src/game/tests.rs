@@ -27,7 +27,7 @@ mod end;
 /// `InhabitedTime` and the creature pass of new chunks with a real player (M11b CG).
 mod generation_spawn;
 /// The nether and the end beside the overworld (M12).
-mod levels;
+pub(crate) mod levels;
 /// Movement validation through the game loop (M4 W1-B).
 mod movement;
 /// Plugin hooks and channels (ADR 0022).

@@ -1242,3 +1242,26 @@ fn gates_a_dye_of_the_collar_colour_toggles_sitting_in_26_4() {
     });
     assert_eq!(sits, [false, true], "sits after the click (26.3, 26.4)");
 }
+
+#[test]
+fn sound_names_follow_both_version_data_sets() {
+    use plank_data::{GameVersion, game_data};
+
+    let names = [GameVersion::V26_3, GameVersion::V26_4].map(|version| {
+        game_data::with_version(version, || {
+            plank_data::registry::registry_data("minecraft:wolf_sound_variant")
+                .unwrap()
+                .iter()
+                .map(|(name, _)| {
+                    (
+                        (*name).to_owned(),
+                        sound_names(name, false),
+                        sound_names(name, true),
+                    )
+                })
+                .collect::<Vec<_>>()
+        })
+    });
+    assert_eq!(names[0], names[1]);
+    assert!(!names[0].is_empty());
+}

@@ -30,12 +30,23 @@ pub const PLAIN_AIR: u8 = 16;
 /// lava ticks and water does not.
 pub const RANDOM_TICKS: u8 = 32;
 
-static TABLE: OnceLock<Box<[u8; plank_data::blocks::STATE_SLOTS]>> = OnceLock::new();
+/// One table per served version: the block tags (and so the heightmap flags) are the
+/// running version's, and a process can serve both.
+static V26_3: OnceLock<Box<[u8; plank_data::blocks::STATE_SLOTS]>> = OnceLock::new();
+static V26_4: OnceLock<Box<[u8; plank_data::blocks::STATE_SLOTS]>> = OnceLock::new();
 
 /// The flags of block state `state` (a combination of the constants in this module). Unknown
 /// state ids have no flags.
 pub fn block_flags(state: u16) -> u8 {
-    TABLE.get_or_init(build)[usize::from(state)]
+    table()[usize::from(state)]
+}
+
+/// The running version's table (built once per version).
+fn table() -> &'static [u8; plank_data::blocks::STATE_SLOTS] {
+    match plank_data::game_data::current() {
+        plank_data::GameVersion::V26_3 => V26_3.get_or_init(build),
+        plank_data::GameVersion::V26_4 => V26_4.get_or_init(build),
+    }
 }
 
 /// Builds the table: one byte per state id.
@@ -100,6 +111,32 @@ mod tests {
     fn flags(name: &str, properties: &[(&str, &str)]) -> u8 {
         let block = blocks::block(name).unwrap();
         block_flags(block.state_with(properties).unwrap())
+    }
+
+    /// One table per version: asking in both orders in one process gives each version's own
+    /// flags (the block tags are version-selected), and neither build leaks into the other.
+    #[test]
+    fn the_table_is_per_version() {
+        use plank_data::GameVersion;
+        use plank_data::game_data::with_version;
+
+        let expected = |version: GameVersion| with_version(version, build).to_vec();
+        let old = expected(GameVersion::V26_3);
+        let new = expected(GameVersion::V26_4);
+        let check = |version: GameVersion, expected: &[u8]| {
+            with_version(version, || {
+                let count = u16::try_from(plank_data::blocks::STATE_COUNT).unwrap();
+                for state in 0..=count {
+                    let got = block_flags(state);
+                    let want = expected[usize::from(state)];
+                    assert_eq!(got, want, "{version}: state {state}");
+                }
+            });
+        };
+        for _ in 0..2 {
+            check(GameVersion::V26_4, &new);
+            check(GameVersion::V26_3, &old);
+        }
     }
 
     #[test]

@@ -133,4 +133,31 @@ mod tests {
         assert!(saved.ender_items.is_empty());
         assert!(saved.equipment.unwrap().compound("head").is_some());
     }
+
+    /// A player inventory holding a 26.4-only item opened in 26.3 mode keeps the entry
+    /// locked and writes it back unchanged; the client is shown nothing for it. A 26.4
+    /// session decodes the stack.
+    #[test]
+    fn locked_player_items_follow_the_running_version() {
+        let stored = vec![entry(0, "minecraft:ice_ball", 1)];
+        plank_data::game_data::with_version(plank_data::GameVersion::V26_3, || {
+            let loaded = decode_items(&stored, &[], None, 0);
+            assert_eq!(loaded.locked, 1);
+            assert!(loaded.inventory.is_locked(0));
+            assert!(loaded.inventory.client_view(0).is_empty());
+            let saved = encode_items(&loaded.inventory, &loaded.ender).unwrap();
+            assert_eq!(saved.inventory, stored);
+        });
+        plank_data::game_data::with_version(plank_data::GameVersion::V26_4, || {
+            let loaded = decode_items(&stored, &[], None, 0);
+            assert_eq!(loaded.locked, 0);
+            assert_eq!(
+                loaded.inventory.stack(0),
+                Some(ItemStack::of(
+                    ItemId::from_name("minecraft:ice_ball").unwrap(),
+                    1
+                ))
+            );
+        });
+    }
 }

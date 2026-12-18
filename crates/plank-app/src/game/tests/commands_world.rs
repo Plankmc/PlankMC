@@ -377,6 +377,22 @@ fn registration_order_and_permission_levels_follow_vanilla() {
         names(tick),
         ["query", "rate", "step", "sprint", "unfreeze", "freeze"]
     );
+    // The two `time` arguments keep their own literal suggestions (their provider is
+    // announced as ask_server): they must not be merged into one node.
+    let (step, _) = child(&packet, tick, "step");
+    let (step_time, step_kind) = child(&packet, step, "time");
+    let (sprint, _) = child(&packet, tick, "sprint");
+    let (sprint_time, sprint_kind) = child(&packet, sprint, "time");
+    assert_ne!(step_time, sprint_time, "the time nodes are not merged");
+    for node in [step_kind, sprint_kind] {
+        let CommandNodeKind::Argument { suggestions, .. } = &node.kind else {
+            panic!("{node:?}")
+        };
+        assert_eq!(
+            suggestions.as_ref().map(ToString::to_string).as_deref(),
+            Some("minecraft:ask_server")
+        );
+    }
     let (gamerule, _) = child(&packet, 0, "gamerule");
     assert_eq!(
         names(gamerule)[..2],

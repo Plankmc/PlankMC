@@ -11,6 +11,13 @@
 
 use crate::game_version::GameVersion;
 
+/// The 26.3-only sound event that stands for silence (`minecraft:intentionally_empty`).
+///
+/// 26.4 dropped the entry: no sound is an empty optional there. A 26.3 session's id for it is
+/// represented as the direct sound event with this location and no fixed range, and that
+/// direct form is written back as the 26.3 registry id.
+pub const SILENT_SOUND: &str = "minecraft:intentionally_empty";
+
 /// One registry's id translation.
 #[derive(Debug)]
 pub struct RegistryTranslation {

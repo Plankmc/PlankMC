@@ -355,7 +355,7 @@ fn decode_components<O: Ops>(
     let r = MapReader::new(ops, value)?;
     let mut out: Vec<(ComponentType, ComponentValue)> = Vec::new();
     for (key, value) in r.entries() {
-        let ty = ComponentType::from_name(key)
+        let ty = ComponentType::from_name_in_version(key)
             .ok_or_else(|| Error::invalid(format!("no component with type {key}")))?;
         if ty.is_transient() {
             return Err(Error::invalid(format!(

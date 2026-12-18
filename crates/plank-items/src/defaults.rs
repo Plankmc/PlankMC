@@ -77,7 +77,7 @@ fn decode_map(
 ) -> Result<Vec<(ComponentType, ComponentValue)>> {
     map.iter()
         .map(|(key, value)| {
-            let ty = ComponentType::from_name(key)
+            let ty = ComponentType::from_name_in_version(key)
                 .ok_or_else(|| Error::invalid(format!("unknown component type {key}")))?;
             let decoded = ComponentValue::decode(ty, &JsonOps, value).map_err(|e| e.at(ty))?;
             Ok((ty, decoded))
@@ -86,6 +86,12 @@ fn decode_map(
 }
 
 fn build(version: plank_data::GameVersion) -> Result<Defaults> {
+    // The document is this version's, so its names are read against this version's tables
+    // (the content gate in the decoders), whichever version the process runs.
+    plank_data::game_data::with_version(version, || build_in(version))
+}
+
+fn build_in(version: plank_data::GameVersion) -> Result<Defaults> {
     let document = document(version)?;
     let common = document
         .get("common")

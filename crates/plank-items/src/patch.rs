@@ -157,7 +157,7 @@ impl ComponentPatch {
                 Some(name) => (true, name),
                 None => (false, *key),
             };
-            let ty = ComponentType::from_name(name)
+            let ty = ComponentType::from_name_in_version(name)
                 .ok_or_else(|| Error::invalid(format!("no component with type {name}")))?;
             if ty.is_transient() {
                 return Err(Error::invalid(format!(

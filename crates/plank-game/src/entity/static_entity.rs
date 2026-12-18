@@ -234,12 +234,13 @@ fn containing(pos: Vec3) -> BlockPos {
 
 /// The registry id of a painting variant name (`minecraft:` optional).
 fn painting_variant_id(name: &str) -> Option<i32> {
-    let registry = plank_data::registry::synced_registry("minecraft:painting_variant")?;
-    let id = if name.contains(':') {
-        registry.id_of(name)
+    let full = if name.contains(':') {
+        name.to_owned()
     } else {
-        registry.id_of(&format!("minecraft:{name}"))
-    }?;
+        format!("minecraft:{name}")
+    };
+    let id = plank_types::Identifier::parse(&full).ok()?;
+    let id = plank_data::registry::id_in_version("minecraft:painting_variant", id.as_str())?;
     i32::try_from(id).ok()
 }
 
@@ -707,7 +708,8 @@ impl StaticEntity {
 
 /// The size in blocks of the painting variant with registry id `id`, `(1, 1)` when unknown.
 pub fn painting_variant_size(id: i32) -> (i32, i32) {
-    static SIZES: std::sync::OnceLock<Vec<(i32, i32)>> = std::sync::OnceLock::new();
+    static SIZES: plank_data::game_data::PerVersion<Vec<(i32, i32)>> =
+        plank_data::game_data::PerVersion::new();
     let sizes = SIZES.get_or_init(|| {
         plank_data::registry::registry_data("minecraft:painting_variant")
             .unwrap_or(&[])
