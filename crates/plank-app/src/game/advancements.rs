@@ -3581,6 +3581,61 @@ mod tests {
         ));
     }
 
+    /// `bred_all_animals`: every species' criterion fires — the child species with a
+    /// child, and turtle, frog and sniffer with no child (their criteria read parent
+    /// and partner, fired by the egg/spawn laying paths with a null offspring).
+    #[test]
+    fn fires_bred_all_animals() {
+        let (mut fx, conn) = adv_fixture();
+        let player = fx.state.players[&conn].entity_id();
+        for species in [
+            "minecraft:armadillo",
+            "minecraft:axolotl",
+            "minecraft:bee",
+            "minecraft:camel",
+            "minecraft:cat",
+            "minecraft:chicken",
+            "minecraft:cow",
+            "minecraft:donkey",
+            "minecraft:fox",
+            "minecraft:frog",
+            "minecraft:goat",
+            "minecraft:hoglin",
+            "minecraft:horse",
+            "minecraft:llama",
+            "minecraft:mooshroom",
+            "minecraft:mule",
+            "minecraft:nautilus",
+            "minecraft:ocelot",
+            "minecraft:panda",
+            "minecraft:pig",
+            "minecraft:rabbit",
+            "minecraft:sheep",
+            "minecraft:sniffer",
+            "minecraft:strider",
+            "minecraft:turtle",
+            "minecraft:wolf",
+        ] {
+            // The egg/spawn layers (turtle, frog, sniffer) breed with no child.
+            let child = if matches!(
+                species,
+                "minecraft:turtle" | "minecraft:frog" | "minecraft:sniffer"
+            ) {
+                None
+            } else {
+                Some(species)
+            };
+            let mut shared = fx.state.awards.clone();
+            shared.bred_animals(player, child, species, species);
+            fx.state.tick_advancements();
+        }
+        assert!(adv_done(
+            &fx.state,
+            conn,
+            "minecraft:husbandry/bred_all_animals"
+        ));
+    }
+
     #[test]
     fn fires_summoned_entity() {
         let (mut fx, conn) = adv_fixture();
@@ -4292,10 +4347,6 @@ mod tests {
         (
             "minecraft:end/find_end_city",
             "the structures location predicate is not evaluated",
-        ),
-        (
-            "minecraft:husbandry/bred_all_animals",
-            "turtle, frog and sniffer breeding has no child in vanilla either, so those criteria never match",
         ),
         (
             "minecraft:husbandry/kill_axolotl_target",
