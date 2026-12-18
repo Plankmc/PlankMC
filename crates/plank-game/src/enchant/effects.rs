@@ -9,7 +9,8 @@
 //! ([`DeferredEffect`]); the post-attack evaluation reports `explode`
 //! ([`PostAttackEffect::Explode`]) and [`post_piercing_attack`] runs Lunge's
 //! `post_piercing_attack` effects. The generic location and projectile appliers still skip
-//! every deferred effect.
+//! every deferred effect except `apply_mob_effect` ([`ApplyMobEffect`], Bane of Arthropods),
+//! which the post-attack evaluation, the generic applier and the tick apply.
 
 use std::collections::BTreeMap;
 
@@ -83,6 +84,19 @@ pub enum PostAttackEffect {
         owner: PostAttackTarget,
         /// The slot the item is in.
         slot: EquipmentSlot,
+    },
+    /// `apply_mob_effect` (Bane of Arthropods): `target` gains the mob effect `effect`
+    /// (`minecraft:mob_effect` registry id) for `duration` ticks at `amplifier`, drawn by
+    /// [`ApplyMobEffect::roll`] in the official order.
+    MobEffect {
+        /// Who gains the effect.
+        target: PostAttackTarget,
+        /// The `minecraft:mob_effect` registry id.
+        effect: u32,
+        /// Ticks.
+        duration: i32,
+        /// Amplifier.
+        amplifier: i32,
     },
     /// `explode` (Wind Burst, B44): an explosion at the affected entity's position plus the
     /// effect's offset; [`ExplodeEffect::params`] gives its parameters at `level`.
@@ -431,6 +445,9 @@ pub enum DeferredEffect {
     ApplyImpulse(ApplyImpulse),
     /// `apply_exhaustion`: the amount (Lunge).
     ApplyExhaustion(LevelBasedValue),
+    /// `apply_mob_effect` (Bane of Arthropods): the effect set and the level-based ranges
+    /// [`ApplyMobEffect::roll`] draws from.
+    ApplyMobEffect(ApplyMobEffect),
     /// Any other deferred effect, by type.
     Other(String),
 }
@@ -595,6 +612,83 @@ impl ExplodeEffect {
             particles: self.visuals,
             sets_impulse: false,
         }
+    }
+}
+
+/// `Math.round` of a float: `⌊v + 0.5⌋`, saturating like Java's `(int)` (NaN is 0).
+#[allow(clippy::cast_possible_truncation, reason = "Java Math.round")]
+fn java_round(value: f32) -> i32 {
+    (value + 0.5).floor() as i32
+}
+
+/// `ApplyMobEffect` (Bane of Arthropods): one effect drawn from `to_apply`, a duration in
+/// seconds between the level-based bounds and an amplifier between its bounds.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ApplyMobEffect {
+    /// The `minecraft:mob_effect` holder set.
+    pub to_apply: IdSet,
+    /// Minimum duration, seconds.
+    pub min_duration: LevelBasedValue,
+    /// Maximum duration, seconds.
+    pub max_duration: LevelBasedValue,
+    /// Minimum amplifier.
+    pub min_amplifier: LevelBasedValue,
+    /// Maximum amplifier.
+    pub max_amplifier: LevelBasedValue,
+}
+
+impl ApplyMobEffect {
+    fn decode(object: &Map<String, Value>) -> Result<Self, DecodeError> {
+        let lbv = |key: &str| -> Result<LevelBasedValue, DecodeError> {
+            object
+                .get(key)
+                .ok_or_else(|| format!("apply_mob_effect without {key}"))
+                .and_then(LevelBasedValue::decode)
+        };
+        Ok(Self {
+            to_apply: decode_id_set(
+                object
+                    .get("to_apply")
+                    .ok_or("apply_mob_effect without to_apply")?,
+                "minecraft:mob_effect",
+            )?,
+            min_duration: lbv("min_duration")?,
+            max_duration: lbv("max_duration")?,
+            min_amplifier: lbv("min_amplifier")?,
+            max_amplifier: lbv("max_amplifier")?,
+        })
+    }
+
+    /// `ApplyMobEffect.apply`'s draws at `level`, in the official order: the effect
+    /// (`getRandomElement`: `nextInt(size)`, even for one; an empty set draws nothing), the
+    /// duration (`round(randomBetween(min, max) × 20)` ticks), then the amplifier
+    /// (`max(0, round(randomBetween(min, max)))`). The effect id, ticks and amplifier.
+    pub fn roll(
+        &self,
+        level: i32,
+        random: &mut dyn super::value::EffectRandom,
+    ) -> Option<(u32, i32, i32)> {
+        let ids: &[u32] = match &self.to_apply {
+            IdSet::Tag(tag) => tag.ids,
+            IdSet::Ids(ids) => ids,
+        };
+        if ids.is_empty() {
+            return None;
+        }
+        let bound = i32::try_from(ids.len()).ok()?;
+        let index = usize::try_from(random.next_int_bounded(bound)).ok()?;
+        let effect = *ids.get(index)?;
+        let seconds = random.next_float()
+            * (self.max_duration.calculate(level) - self.min_duration.calculate(level))
+            + self.min_duration.calculate(level);
+        let duration = java_round(seconds * 20.0);
+        let amplifier = java_round(
+            random.next_float()
+                * (self.max_amplifier.calculate(level) - self.min_amplifier.calculate(level))
+                + self.min_amplifier.calculate(level),
+        )
+        .max(0);
+        Some((effect, duration, amplifier))
     }
 }
 
@@ -853,9 +947,10 @@ impl EntityEffect {
             "minecraft:apply_exhaustion" => {
                 Self::Deferred(DeferredEffect::ApplyExhaustion(lbv("amount")?))
             }
-            "minecraft:apply_mob_effect"
-            | "minecraft:replace_block"
-            | "minecraft:set_block_properties" => {
+            "minecraft:apply_mob_effect" => Self::Deferred(DeferredEffect::ApplyMobEffect(
+                ApplyMobEffect::decode(object)?,
+            )),
+            "minecraft:replace_block" | "minecraft:set_block_properties" => {
                 Self::Deferred(DeferredEffect::Other(ty.to_owned()))
             }
             other => return Err(format!("unsupported entity effect {other}")),

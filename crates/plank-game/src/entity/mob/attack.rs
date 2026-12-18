@@ -264,6 +264,30 @@ pub(crate) fn post_attack(
                 thorns.causing = Some(owner);
                 cx.hurt(resolve(who), &thorns, amount);
             }
+            PostAttackEffect::MobEffect {
+                target: who,
+                effect,
+                duration,
+                amplifier,
+            } => {
+                let instance =
+                    crate::living::effects::MobEffectInstance::new(effect, duration, amplifier);
+                match resolve(who) {
+                    EntityRef::Player(player) => {
+                        cx.players.apply(
+                            &mut *cx.world,
+                            player,
+                            PlayerChange::AddEffect {
+                                effect: instance,
+                                source: None,
+                            },
+                        );
+                    }
+                    EntityRef::Stored(id) => {
+                        super::living::give_effect(&mut *cx.world, id, instance);
+                    }
+                }
+            }
             PostAttackEffect::ChangeItemDamage { .. } | PostAttackEffect::Explode { .. } => {}
         }
     }
@@ -484,6 +508,31 @@ mod tests {
             .get(EquipmentSlot::Mainhand)
             .clone();
         assert_eq!(worn.damage(), 1);
+    }
+
+    /// Bane of Arthropods on a mob's weapon slows an arthropod victim (amplifier 3) and leaves
+    /// a cow alone.
+    #[test]
+    fn bane_of_arthropods_slows_an_arthropod() {
+        let (mut world, a, v) = arena("minecraft:zombie", "minecraft:spider");
+        armed(
+            &mut world,
+            a,
+            tool("minecraft:iron_sword", &[("bane_of_arthropods", 5)]),
+        );
+        assert!(hit(&mut world, a, EntityRef::Stored(v)));
+        let slowness = u32::from(plank_data::effects::mob_effect_id("minecraft:slowness").unwrap());
+        let effects = &mob_mut(&mut world, v).living.effects;
+        assert!(effects.has(slowness), "the spider is slowed");
+        assert_eq!(effects.amplifier(slowness), Some(3));
+        let (mut world, a, v) = arena("minecraft:zombie", "minecraft:cow");
+        armed(
+            &mut world,
+            a,
+            tool("minecraft:iron_sword", &[("bane_of_arthropods", 5)]),
+        );
+        assert!(hit(&mut world, a, EntityRef::Stored(v)));
+        assert!(!mob_mut(&mut world, v).living.effects.has(slowness));
     }
 
     /// A hit inside the victim's invulnerability window is refused: no knockback or fire.

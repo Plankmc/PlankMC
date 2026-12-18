@@ -8,7 +8,8 @@ use serde_json::json;
 use super::condition::{EffectContext, EntityFacts, PlayerFactsPart, test as condition_test};
 use super::effects::{PostAttackEffect, PostAttackTarget};
 use super::location::{
-    EnchantOutcome, LocationEffectState, run_location_changed, stop_location_based_effects,
+    EnchantOutcome, LocationEffectState, facts_from_world, run_location_changed,
+    stop_location_based_effects,
 };
 use super::registry::enchantments;
 use super::value::{LevelBasedValue, SourceRandom, ValueEffect};
@@ -419,6 +420,57 @@ fn thorns_random_damage_and_item_damage() {
     for _ in 0..50 {
         assert!(post_attack(&sword, &[], &melee(), &mut random).is_empty());
     }
+}
+
+/// Bane of Arthropods III: the post-attack `apply_mob_effect` draws, in the official order
+/// (`ApplyMobEffect.apply`): the effect from `to_apply` (`nextInt(size)`, even for one), the
+/// duration between the level-based seconds (`nextFloat`, times 20, rounded), then the
+/// amplifier (bounded below by 0); a non-arthropod or an indirect hit draws by its
+/// requirements alone and applies nothing.
+#[test]
+fn bane_of_arthropods_slows_its_victim() {
+    let mut world = MemoryWorld::new();
+    let spider = world.add_mob("minecraft:spider", Vec3::new(0.5, 64.0, 0.5));
+    let victim = facts_from_world(world.as_dyn(), EntityRef::Stored(spider)).unwrap();
+    let sword = tool("minecraft:diamond_sword", &[("bane_of_arthropods", 3)]);
+    // The twin random walks the official draws for level 3: seconds in [1.5, 2.5], amplifier 3.
+    let mut twin = JavaRandom::new(42);
+    assert_eq!(RandomSource::next_int_bounded(&mut twin, 1), 0);
+    let seconds = twin.next_float() * (2.5 - 1.5) + 1.5;
+    #[allow(
+        clippy::cast_possible_truncation,
+        reason = "Math.round of a tick count"
+    )]
+    let ticks = (seconds * 20.0 + 0.5).floor() as i32;
+    assert_eq!(twin.next_float() * (3.0 - 3.0) + 3.0, 3.0);
+    let mut random = JavaRandom::new(42);
+    let effects = post_attack_for(&sword, &[], Some(&victim), &melee(), &mut random);
+    let slowness =
+        plank_items::registry::id_of("minecraft:mob_effect", "minecraft:slowness").unwrap();
+    assert_eq!(
+        effects,
+        [PostAttackEffect::MobEffect {
+            target: PostAttackTarget::Victim,
+            effect: slowness,
+            duration: ticks,
+            amplifier: 3,
+        }]
+    );
+    // No draw beyond the three official ones.
+    assert_eq!(random.next_float(), twin.next_float());
+    // A cow is no arthropod: nothing.
+    let cow = world.add_mob("minecraft:cow", Vec3::new(2.5, 64.0, 0.5));
+    let cow_facts = facts_from_world(world.as_dyn(), EntityRef::Stored(cow)).unwrap();
+    let mut random = JavaRandom::new(42);
+    assert!(post_attack_for(&sword, &[], Some(&cow_facts), &melee(), &mut random).is_empty());
+    // An indirect hit (the bow's arrow) fails `is_direct`: nothing.
+    let indirect = DamageSource {
+        kind: "minecraft:arrow".to_owned(),
+        direct: Some(EntityRef::Stored(9)),
+        causing: Some(EntityRef::Player(1)),
+        position: None,
+    };
+    assert!(post_attack_for(&sword, &[], Some(&victim), &indirect, &mut random).is_empty());
 }
 
 /// The pre-engine Unbreaking of `durability.rs`, as the reference rates.

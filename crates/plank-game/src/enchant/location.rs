@@ -100,6 +100,16 @@ pub enum EnchantOutcome {
         /// The damage.
         amount: i32,
     },
+    /// `apply_mob_effect`: the entity gains the mob effect `effect`
+    /// (`minecraft:mob_effect` registry id) for `duration` ticks at `amplifier`.
+    MobEffect {
+        /// The `minecraft:mob_effect` registry id.
+        effect: u32,
+        /// Ticks.
+        duration: i32,
+        /// Amplifier.
+        amplifier: i32,
+    },
     /// `play_sound` at the entity (the wrappers push it as a [`WorldEvent::Sound`]).
     Sound {
         /// The `minecraft:sound_event` key.
@@ -326,6 +336,15 @@ fn entity_effect(
                     pos: facts.pos,
                     volume,
                     pitch,
+                });
+            }
+        }
+        EntityEffect::Deferred(super::effects::DeferredEffect::ApplyMobEffect(effect)) => {
+            if let Some((effect_id, duration, amplifier)) = effect.roll(item.level, random) {
+                out.push(EnchantOutcome::MobEffect {
+                    effect: effect_id,
+                    duration,
+                    amplifier,
                 });
             }
         }

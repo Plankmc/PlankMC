@@ -982,6 +982,17 @@ fn apply_outcomes(
                 hurt(state, ctx, report, &kind, amount);
             }
             EnchantOutcome::ItemDamage { slot, amount } => report.item_damage.push((slot, amount)),
+            EnchantOutcome::MobEffect {
+                effect,
+                duration,
+                amplifier,
+            } => {
+                super::effects::add_effect(
+                    state,
+                    ctx,
+                    super::effects::MobEffectInstance::new(effect, duration, amplifier),
+                );
+            }
             EnchantOutcome::Sound {
                 sound,
                 pos,

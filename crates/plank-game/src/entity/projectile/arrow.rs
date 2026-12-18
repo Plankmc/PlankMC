@@ -1076,8 +1076,53 @@ pub(super) fn post_attack_effects(
                     damage_equipment(world, players, entity, slot, amount);
                 }
             }
+            PostAttackEffect::MobEffect {
+                target,
+                effect,
+                duration,
+                amplifier,
+            } => {
+                if let Some(entity) = resolve(target) {
+                    apply_mob_effect(
+                        world,
+                        players,
+                        entity,
+                        source.causing,
+                        MobEffectInstance::new(effect, duration, amplifier),
+                    );
+                }
+            }
             // Wind Burst's burst belongs to the melee smash, never to a projectile.
             PostAttackEffect::Explode { .. } => {}
+        }
+    }
+}
+
+/// `apply_mob_effect` of a projectile hit's post-attack effects on `entity`: a player's
+/// through the port (the causing entity as the effect's source), a stored mob's through
+/// `add_effect`.
+fn apply_mob_effect(
+    world: &mut dyn BlockWorld,
+    players: &mut dyn PlayerPort,
+    entity: EntityRef,
+    source: Option<EntityRef>,
+    instance: MobEffectInstance,
+) {
+    match entity {
+        EntityRef::Player(player) => {
+            players.apply(
+                world,
+                player,
+                PlayerChange::AddEffect {
+                    effect: instance,
+                    source,
+                },
+            );
+        }
+        EntityRef::Stored(record) => {
+            crate::entity::mob::living::with_living(world, record, |state, ctx| {
+                crate::living::effects::add_effect(state, ctx, instance);
+            });
         }
     }
 }

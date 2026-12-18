@@ -479,6 +479,16 @@ fn post_attack_effect(
                 });
             }
         }
+        EntityEffect::Deferred(effects::DeferredEffect::ApplyMobEffect(effect)) => {
+            if let Some((effect_id, duration, amplifier)) = effect.roll(level, random) {
+                out.push(PostAttackEffect::MobEffect {
+                    target,
+                    effect: effect_id,
+                    duration,
+                    amplifier,
+                });
+            }
+        }
         // M10b B44: Wind Burst's burst at the affected entity.
         EntityEffect::Deferred(effects::DeferredEffect::Explode(effect)) => {
             out.push(PostAttackEffect::Explode {
