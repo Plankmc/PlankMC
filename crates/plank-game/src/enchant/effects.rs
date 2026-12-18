@@ -9,7 +9,8 @@
 //! ([`DeferredEffect`]); the post-attack evaluation reports `explode`
 //! ([`PostAttackEffect::Explode`]) and [`post_piercing_attack`] runs Lunge's
 //! `post_piercing_attack` effects. The generic location and projectile appliers still skip
-//! every deferred effect.
+//! every deferred effect except `apply_mob_effect` ([`ApplyMobEffect`], Bane of Arthropods),
+//! which the post-attack evaluation, the generic applier and the tick apply.
 
 use std::collections::BTreeMap;
 
@@ -25,6 +26,7 @@ use crate::entity::EntityRef;
 use crate::fluids::state::FluidState;
 use crate::living::damage::DamageSource;
 use crate::loot::table::{IdSet, PropertyMatcher, decode_id_set, state_matchers};
+use crate::world::events::Particle;
 use crate::world::explosion::{
     BlockInteraction, ExplosionDamage, ExplosionParams, ExplosionVisuals,
 };
@@ -83,6 +85,19 @@ pub enum PostAttackEffect {
         owner: PostAttackTarget,
         /// The slot the item is in.
         slot: EquipmentSlot,
+    },
+    /// `apply_mob_effect` (Bane of Arthropods): `target` gains the mob effect `effect`
+    /// (`minecraft:mob_effect` registry id) for `duration` ticks at `amplifier`, drawn by
+    /// [`ApplyMobEffect::roll`] in the official order.
+    MobEffect {
+        /// Who gains the effect.
+        target: PostAttackTarget,
+        /// The `minecraft:mob_effect` registry id.
+        effect: u32,
+        /// Ticks.
+        duration: i32,
+        /// Amplifier.
+        amplifier: i32,
     },
     /// `explode` (Wind Burst, B44): an explosion at the affected entity's position plus the
     /// effect's offset; [`ExplodeEffect::params`] gives its parameters at `level`.
@@ -351,7 +366,34 @@ pub struct ReplaceDisk {
     pub predicate: Option<BlockTest>,
     /// The state placed (a simple state provider).
     pub state: u16,
-    /// The game event raised per placed block (game events are not modelled).
+    /// The game event raised per placed block.
+    pub game_event: Option<String>,
+}
+
+/// `replace_block`: the block at the entity's block plus `offset` is replaced by the
+/// simple state when the predicate passes, then `game_event` is emitted there.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ReplaceBlock {
+    /// Offset from the entity's block.
+    pub offset: [i32; 3],
+    /// The test the position must pass.
+    pub predicate: Option<BlockTest>,
+    /// The state placed (a simple state provider).
+    pub state: u16,
+    /// The game event raised when the block changed.
+    pub game_event: Option<String>,
+}
+
+/// `set_block_properties`: the block at the entity's block plus `offset` gets
+/// `properties` applied (unknown names and invalid values leave it unchanged), then
+/// `game_event` is emitted there when it changed.
+#[derive(Debug, Clone, PartialEq)]
+pub struct SetBlockProperties {
+    /// The property name/value pairs.
+    pub properties: BTreeMap<String, String>,
+    /// Offset from the entity's block.
+    pub offset: [i32; 3],
+    /// The game event raised when the block changed.
     pub game_event: Option<String>,
 }
 
@@ -375,18 +417,239 @@ pub enum EntityEffect {
     ChangeItemDamage(LevelBasedValue),
     /// `replace_disk`.
     ReplaceDisk(ReplaceDisk),
+    /// `replace_block`.
+    ReplaceBlock(ReplaceBlock),
+    /// `set_block_properties`.
+    SetBlockProperties(SetBlockProperties),
     /// `play_sound`.
     PlaySound(SoundEffect),
-    /// `spawn_particles`: no particle of it is modelled (the soul particles of Soul Speed).
-    SpawnParticles,
+    /// `spawn_particles` (Soul Speed's soul particles).
+    SpawnParticles(SpawnParticlesEffect),
     /// `run_function`: a no-op (known difference).
     NoOp(String),
     /// `summon_entity` (Channeling's bolt; applied by [`super::summon`], M11c1 LT).
     SummonEntity(SummonEntity),
     /// The M10b effects the generic appliers skip: `explode`, `apply_impulse` and
     /// `apply_exhaustion` with their fields (the post-attack and post-piercing evaluations
-    /// read them), `apply_mob_effect`, `replace_block`, `set_block_properties` by name.
+    /// read them), and `apply_mob_effect` (the post-attack evaluation and the generic
+    /// applier read it).
     Deferred(DeferredEffect),
+}
+
+/// Where a `spawn_particles` coordinate comes from (`PositionSource`): the entity's
+/// position, or anywhere in its bounding box.
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum PositionKind {
+    EntityPosition,
+    InBoundingBox,
+}
+
+/// One coordinate source of `spawn_particles`: `type`, `offset` (0) and `scale` (1).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct ParticlePosition {
+    kind: PositionKind,
+    offset: f32,
+    scale: f32,
+}
+
+impl ParticlePosition {
+    #[allow(clippy::float_cmp, reason = "vanilla's exact scale != 1.0F check")]
+    fn decode(value: Option<&Value>, key: &str) -> Result<Self, DecodeError> {
+        let object = value
+            .and_then(Value::as_object)
+            .ok_or_else(|| format!("spawn_particles without {key}"))?;
+        let kind = match type_of(object)? {
+            // The position source type is a bare serialized name (no namespace).
+            "entity_position" => PositionKind::EntityPosition,
+            "in_bounding_box" => PositionKind::InBoundingBox,
+            other => return Err(format!("spawn_particles position {other}")),
+        };
+        let offset = match object.get("offset") {
+            Some(value) => value
+                .as_f64()
+                .map(super::value::double_to_float)
+                .ok_or("spawn_particles offset: expected a number")?,
+            None => 0.0,
+        };
+        let scale = match object.get("scale") {
+            Some(value) => value
+                .as_f64()
+                .map(super::value::double_to_float)
+                .ok_or("spawn_particles scale: expected a number")?,
+            None => 1.0,
+        };
+        if scale <= 0.0 {
+            return Err("spawn_particles scale must be positive".to_owned());
+        }
+        if kind == PositionKind::EntityPosition && scale != 1.0 {
+            return Err("spawn_particles: an entity position cannot be scaled".to_owned());
+        }
+        Ok(Self {
+            kind,
+            offset,
+            scale,
+        })
+    }
+
+    /// `getCoordinate(position, centre, span)`: the entity position, or the centre plus
+    /// `(nextDouble − 0.5) × span × scale`; then the offset.
+    fn coordinate(
+        &self,
+        position: f64,
+        centre: f64,
+        span: f32,
+        random: &mut dyn super::value::EffectRandom,
+    ) -> f64 {
+        let base = match self.kind {
+            PositionKind::EntityPosition => position,
+            PositionKind::InBoundingBox => {
+                centre + (random.next_double() - 0.5) * f64::from(span * self.scale)
+            }
+        };
+        base + f64::from(self.offset)
+    }
+}
+
+/// One velocity source of `spawn_particles` (`VelocitySource`): the entity's movement on
+/// the axis times `movement_scale`, plus the `base` sample.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ParticleVelocity {
+    movement_scale: f32,
+    base: FloatSample,
+}
+
+impl ParticleVelocity {
+    fn decode(value: Option<&Value>, key: &str) -> Result<Self, DecodeError> {
+        let object = value
+            .and_then(Value::as_object)
+            .ok_or_else(|| format!("spawn_particles without {key}"))?;
+        Ok(Self {
+            movement_scale: match object.get("movement_scale") {
+                Some(value) => value
+                    .as_f64()
+                    .map(super::value::double_to_float)
+                    .ok_or("spawn_particles movement_scale: expected a number")?,
+                None => 0.0,
+            },
+            base: match object.get("base") {
+                Some(value) => FloatSample::decode(value)?,
+                None => FloatSample::Constant(0.0),
+            },
+        })
+    }
+
+    /// `getVelocity(movement)`.
+    #[allow(
+        clippy::cast_possible_truncation,
+        reason = "the packet's float velocity"
+    )]
+    fn velocity(&self, movement: f64, random: &mut dyn super::value::EffectRandom) -> f32 {
+        (movement * f64::from(self.movement_scale) + f64::from(self.base.sample(random))) as f32
+    }
+}
+
+/// `SpawnParticlesEffect` (Soul Speed): a particle (an option-less type or a block state),
+/// the horizontal and vertical position and velocity sources and the `speed` sample.
+#[derive(Debug, Clone, PartialEq)]
+pub struct SpawnParticlesEffect {
+    particle: Particle,
+    horizontal_position: ParticlePosition,
+    vertical_position: ParticlePosition,
+    horizontal_velocity: ParticleVelocity,
+    vertical_velocity: ParticleVelocity,
+    speed: FloatSample,
+}
+
+/// A `spawn_particles` particle option: a bare type name, an object with only `type` (an
+/// option-less particle), or `minecraft:block` with its `block_state`. Any other option
+/// Plank does not model is refused.
+fn spawn_particle(value: Option<&Value>) -> Result<Particle, DecodeError> {
+    let simple = |name: &str| -> Result<Particle, DecodeError> {
+        plank_items::registry::id_of("minecraft:particle_type", name)
+            .map(Particle::Simple)
+            .ok_or_else(|| format!("spawn_particles: no particle type {name}"))
+    };
+    match value {
+        Some(Value::String(name)) => simple(name),
+        Some(Value::Object(object)) => {
+            let ty = type_of(object)?;
+            if ty == "minecraft:block" {
+                Ok(Particle::Block(simple_state(
+                    object
+                        .get("block_state")
+                        .ok_or("block particle without block_state")?,
+                )?))
+            } else if object.len() == 1 {
+                simple(ty)
+            } else {
+                Err(format!("unsupported spawn_particles particle {ty}"))
+            }
+        }
+        other => Err(format!("spawn_particles particle {other:?}")),
+    }
+}
+
+impl SpawnParticlesEffect {
+    fn decode(object: &Map<String, Value>) -> Result<Self, DecodeError> {
+        Ok(Self {
+            particle: spawn_particle(object.get("particle"))?,
+            horizontal_position: ParticlePosition::decode(
+                object.get("horizontal_position"),
+                "horizontal_position",
+            )?,
+            vertical_position: ParticlePosition::decode(
+                object.get("vertical_position"),
+                "vertical_position",
+            )?,
+            horizontal_velocity: ParticleVelocity::decode(
+                object.get("horizontal_velocity"),
+                "horizontal_velocity",
+            )?,
+            vertical_velocity: ParticleVelocity::decode(
+                object.get("vertical_velocity"),
+                "vertical_velocity",
+            )?,
+            speed: match object.get("speed") {
+                Some(value) => FloatSample::decode(value)?,
+                None => FloatSample::Constant(0.0),
+            },
+        })
+    }
+
+    /// `SpawnParticlesEffect.apply` for the entity of `facts` at its position: the
+    /// particle, the position, the velocity on each axis and the speed, drawn in the
+    /// official order (x position, y position, z position, x velocity, y velocity, z
+    /// velocity, speed sample).
+    pub fn spawn(
+        &self,
+        facts: &EntityFacts,
+        random: &mut dyn super::value::EffectRandom,
+    ) -> (Particle, [f64; 3], [f32; 3], f32) {
+        let movement = facts.known_movement;
+        let x =
+            self.horizontal_position
+                .coordinate(facts.pos.x, facts.pos.x, facts.bb_width, random);
+        let y = self.vertical_position.coordinate(
+            facts.pos.y,
+            facts.pos.y + f64::from(facts.bb_height / 2.0),
+            facts.bb_height,
+            random,
+        );
+        let z =
+            self.horizontal_position
+                .coordinate(facts.pos.z, facts.pos.z, facts.bb_width, random);
+        let velocity = [
+            self.horizontal_velocity.velocity(movement.x, random),
+            self.vertical_velocity.velocity(movement.y, random),
+            self.horizontal_velocity.velocity(movement.z, random),
+        ];
+        (
+            self.particle,
+            [x, y, z],
+            velocity,
+            self.speed.sample(random),
+        )
+    }
 }
 
 /// `summon_entity`: the entity types one is drawn from and `join_team`.
@@ -431,8 +694,9 @@ pub enum DeferredEffect {
     ApplyImpulse(ApplyImpulse),
     /// `apply_exhaustion`: the amount (Lunge).
     ApplyExhaustion(LevelBasedValue),
-    /// Any other deferred effect, by type.
-    Other(String),
+    /// `apply_mob_effect` (Bane of Arthropods): the effect set and the level-based ranges
+    /// [`ApplyMobEffect::roll`] draws from.
+    ApplyMobEffect(ApplyMobEffect),
 }
 
 /// `ExplodeEffect`: an explosion at the affected entity (B44; `wind_burst.json`).
@@ -595,6 +859,83 @@ impl ExplodeEffect {
             particles: self.visuals,
             sets_impulse: false,
         }
+    }
+}
+
+/// `Math.round` of a float: `⌊v + 0.5⌋`, saturating like Java's `(int)` (NaN is 0).
+#[allow(clippy::cast_possible_truncation, reason = "Java Math.round")]
+fn java_round(value: f32) -> i32 {
+    (value + 0.5).floor() as i32
+}
+
+/// `ApplyMobEffect` (Bane of Arthropods): one effect drawn from `to_apply`, a duration in
+/// seconds between the level-based bounds and an amplifier between its bounds.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ApplyMobEffect {
+    /// The `minecraft:mob_effect` holder set.
+    pub to_apply: IdSet,
+    /// Minimum duration, seconds.
+    pub min_duration: LevelBasedValue,
+    /// Maximum duration, seconds.
+    pub max_duration: LevelBasedValue,
+    /// Minimum amplifier.
+    pub min_amplifier: LevelBasedValue,
+    /// Maximum amplifier.
+    pub max_amplifier: LevelBasedValue,
+}
+
+impl ApplyMobEffect {
+    fn decode(object: &Map<String, Value>) -> Result<Self, DecodeError> {
+        let lbv = |key: &str| -> Result<LevelBasedValue, DecodeError> {
+            object
+                .get(key)
+                .ok_or_else(|| format!("apply_mob_effect without {key}"))
+                .and_then(LevelBasedValue::decode)
+        };
+        Ok(Self {
+            to_apply: decode_id_set(
+                object
+                    .get("to_apply")
+                    .ok_or("apply_mob_effect without to_apply")?,
+                "minecraft:mob_effect",
+            )?,
+            min_duration: lbv("min_duration")?,
+            max_duration: lbv("max_duration")?,
+            min_amplifier: lbv("min_amplifier")?,
+            max_amplifier: lbv("max_amplifier")?,
+        })
+    }
+
+    /// `ApplyMobEffect.apply`'s draws at `level`, in the official order: the effect
+    /// (`getRandomElement`: `nextInt(size)`, even for one; an empty set draws nothing), the
+    /// duration (`round(randomBetween(min, max) × 20)` ticks), then the amplifier
+    /// (`max(0, round(randomBetween(min, max)))`). The effect id, ticks and amplifier.
+    pub fn roll(
+        &self,
+        level: i32,
+        random: &mut dyn super::value::EffectRandom,
+    ) -> Option<(u32, i32, i32)> {
+        let ids: &[u32] = match &self.to_apply {
+            IdSet::Tag(tag) => tag.ids,
+            IdSet::Ids(ids) => ids,
+        };
+        if ids.is_empty() {
+            return None;
+        }
+        let bound = i32::try_from(ids.len()).ok()?;
+        let index = usize::try_from(random.next_int_bounded(bound)).ok()?;
+        let effect = *ids.get(index)?;
+        let seconds = random.next_float()
+            * (self.max_duration.calculate(level) - self.min_duration.calculate(level))
+            + self.min_duration.calculate(level);
+        let duration = java_round(seconds * 20.0);
+        let amplifier = java_round(
+            random.next_float()
+                * (self.max_amplifier.calculate(level) - self.min_amplifier.calculate(level))
+                + self.min_amplifier.calculate(level),
+        )
+        .max(0);
+        Some((effect, duration, amplifier))
     }
 }
 
@@ -780,6 +1121,44 @@ fn piercing_effect(
     }
 }
 
+/// Decodes a `replace_block` effect.
+fn decode_replace_block(object: &Map<String, Value>) -> Result<ReplaceBlock, DecodeError> {
+    Ok(ReplaceBlock {
+        offset: offset(object)?,
+        predicate: object.get("predicate").map(BlockTest::decode).transpose()?,
+        state: simple_state(object.get("block_state").ok_or("no block_state")?)?,
+        game_event: object
+            .get("trigger_game_event")
+            .and_then(Value::as_str)
+            .map(str::to_owned),
+    })
+}
+
+/// Decodes a `set_block_properties` effect.
+fn decode_set_block_properties(
+    object: &Map<String, Value>,
+) -> Result<SetBlockProperties, DecodeError> {
+    let raw = object
+        .get("properties")
+        .and_then(Value::as_object)
+        .ok_or("set_block_properties without properties")?;
+    let mut properties = BTreeMap::new();
+    for (name, value) in raw {
+        let value = value
+            .as_str()
+            .ok_or("set_block_properties: expected a string value")?;
+        properties.insert(name.clone(), value.to_owned());
+    }
+    Ok(SetBlockProperties {
+        properties,
+        offset: offset(object)?,
+        game_event: object
+            .get("trigger_game_event")
+            .and_then(Value::as_str)
+            .map(str::to_owned),
+    })
+}
+
 impl EntityEffect {
     /// Decodes an entity effect.
     pub fn decode(value: &Value) -> Result<Self, DecodeError> {
@@ -841,7 +1220,9 @@ impl EntityEffect {
                 volume: FloatSample::decode(object.get("volume").ok_or("no volume")?)?,
                 pitch: FloatSample::decode(object.get("pitch").ok_or("no pitch")?)?,
             }),
-            "minecraft:spawn_particles" => Self::SpawnParticles,
+            "minecraft:spawn_particles" => {
+                Self::SpawnParticles(SpawnParticlesEffect::decode(object)?)
+            }
             "minecraft:run_function" => Self::NoOp(ty.to_owned()),
             "minecraft:summon_entity" => Self::SummonEntity(SummonEntity::decode(object)?),
             "minecraft:explode" => Self::Deferred(DeferredEffect::Explode(Box::new(
@@ -853,10 +1234,12 @@ impl EntityEffect {
             "minecraft:apply_exhaustion" => {
                 Self::Deferred(DeferredEffect::ApplyExhaustion(lbv("amount")?))
             }
-            "minecraft:apply_mob_effect"
-            | "minecraft:replace_block"
-            | "minecraft:set_block_properties" => {
-                Self::Deferred(DeferredEffect::Other(ty.to_owned()))
+            "minecraft:apply_mob_effect" => Self::Deferred(DeferredEffect::ApplyMobEffect(
+                ApplyMobEffect::decode(object)?,
+            )),
+            "minecraft:replace_block" => Self::ReplaceBlock(decode_replace_block(object)?),
+            "minecraft:set_block_properties" => {
+                Self::SetBlockProperties(decode_set_block_properties(object)?)
             }
             other => return Err(format!("unsupported entity effect {other}")),
         })

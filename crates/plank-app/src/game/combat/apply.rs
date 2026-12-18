@@ -881,17 +881,22 @@ impl ServerState {
         });
         attacker_facts.fall_flying = self.is_fall_flying(connection);
         let attacker_pos = attacker_facts.pos;
+        // The requirements draw from the level random, the effects (Bane's roll included)
+        // from the entity random.
+        let mut entity_random = self.block_changes.context.entity_random.clone();
         let effects = {
-            let mut random = SourceRandom(self.interaction.level_random());
+            let mut level_random = SourceRandom(self.interaction.level_random());
             plank_game::enchant::post_attack_with(
                 &weapon,
                 &equipment,
                 Some(&facts),
                 Some(&attacker_facts),
                 source,
-                &mut random,
+                &mut level_random,
+                &mut entity_random,
             )
         };
+        self.block_changes.context.entity_random = entity_random;
         let entity_of = |who: PostAttackTarget| match who {
             PostAttackTarget::Attacker | PostAttackTarget::DamagingEntity => {
                 EntityRef::Player(attacker_id)
@@ -942,6 +947,33 @@ impl ServerState {
                     // A mob's own armour wears too (M11a: the victim's Thorns).
                     EntityRef::Stored(id) => self.damage_mob_equipment(id, slot, amount),
                 },
+                PostAttackEffect::MobEffect {
+                    target,
+                    effect,
+                    duration,
+                    amplifier,
+                } => {
+                    let instance = plank_game::living::effects::MobEffectInstance::new(
+                        effect, duration, amplifier,
+                    );
+                    match entity_of(target) {
+                        EntityRef::Player(id) => {
+                            if let Some(victim) = self.connection_of(id) {
+                                let _ = self.with_living(victim, |state, ctx| {
+                                    plank_game::living::effects::add_effect(state, ctx, instance);
+                                });
+                            }
+                        }
+                        EntityRef::Stored(id) => {
+                            plank_game::entity::mob::living::give_effect(
+                                &mut self.level_blocks(),
+                                id,
+                                instance,
+                            );
+                            self.drain_entity_events();
+                        }
+                    }
+                }
                 // B44: Wind Burst's burst, run from the attacker's next living tick.
                 PostAttackEffect::Explode {
                     target: affected,

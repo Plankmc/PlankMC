@@ -63,6 +63,8 @@ pub mod particle_type {
     pub const POOF: i32 = 69;
     /// `minecraft:smoke` (no option).
     pub const SMOKE: i32 = 72;
+    /// `minecraft:soul` (no option): Soul Speed's tick particles.
+    pub const SOUL: i32 = 52;
     /// `minecraft:sweep_attack` (no option).
     pub const SWEEP_ATTACK: i32 = 77;
     /// `minecraft:splash` (no option): a fish stirring the water.
@@ -113,7 +115,7 @@ pub mod particle_type {
     pub const FREEZING: i32 = 31;
 
     /// Every option-less (`SimpleParticleType`) canonical id: the whole 26.4 registry
-    /// minus the types that carry an option.
+    /// minus the types that carry an option (including `SOUL`).
     pub const SIMPLE: [i32; 104] = [
         0, 3, 4, 5, 6, 11, 12, 13, 14, 16, 17, 18, 19, 20, 24, 25, 26, 27, 29, 30, 31, 32, 33, 34,
         35, 36, 38, 39, 40, 41, 42, 43, 44, 45, 46, 48, 50, 51, 52, 54, 55, 56, 61, 62, 63, 64, 65,

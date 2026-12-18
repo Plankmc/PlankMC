@@ -271,7 +271,7 @@ pub fn interact(cx: &mut MobCtx<'_>, player: i32, hand: Hand) -> InteractionResu
 
     // `itemStack.is(Items.SHEARS) && readyForShearing()`.
     if name == "minecraft:shears" && !baby {
-        shear(cx);
+        shear(cx, SoundSource::Players);
         return InteractionResult::Success(crate::interaction::use_on::SwingSource::Client);
     }
 
@@ -311,10 +311,25 @@ fn play_at_self(cx: &mut MobCtx<'_>, sound: &str, volume: f32) {
     }
 }
 
+/// `readyForShearing`: not a baby.
+pub fn ready_for_shearing(cx: &MobCtx<'_>) -> bool {
+    !cx.mob().is_baby()
+}
+
+/// `Shearable.shear(level, SoundSource.BLOCKS, tool)` for a dispenser: an adult
+/// mooshroom shears into a cow. Whether it was ready.
+pub fn shear_for_dispenser(cx: &mut MobCtx<'_>) -> bool {
+    if !ready_for_shearing(cx) {
+        return false;
+    }
+    shear(cx, SoundSource::Blocks);
+    true
+}
+
 /// `shear(level, source, tool)`: the conversion into a cow whose callback drops the variant's
 /// mushrooms, then the shear sound on the cow and the explosion particle (the sound is queued
 /// after the conversion because the mooshroom is gone by the drain).
-pub fn shear(cx: &mut MobCtx<'_>) {
+pub fn shear(cx: &mut MobCtx<'_>, source: SoundSource) {
     let Some(cow_type) = crate::entity::types::type_id("minecraft:cow") else {
         return;
     };
@@ -350,7 +365,7 @@ pub fn shear(cx: &mut MobCtx<'_>) {
             .entities
             .push(EntityEvent::SoundEntity {
                 sound,
-                source: SoundSource::Players,
+                source,
                 entity,
                 volume: 1.0,
                 pitch: 1.0,
