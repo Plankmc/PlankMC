@@ -1397,6 +1397,7 @@ fn stored(name: &str) -> Compound {
             .with("acceleration_power", 0.05)
             .with("Item", stack_tag("minecraft:fire_charge"))
             .with("ExplosionPower", 3_i8),
+        "minecraft:dragon_fireball" => out.with("acceleration_power", 0.1),
         "minecraft:wind_charge" => out.with("acceleration_power", 0.0),
         "minecraft:llama_spit" => out,
         "minecraft:firework_rocket" => out

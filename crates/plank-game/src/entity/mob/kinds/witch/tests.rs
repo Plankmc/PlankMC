@@ -413,3 +413,68 @@ fn potion_choice_against_a_player() {
     h.world.living_mut(near).unwrap().health = 6.0;
     assert_eq!(throw_at_player(&mut h, near), Some("minecraft:harming"));
 }
+
+/// WPS: `NearestHealableRaiderTargetGoal.canUse` draws one boolean first, then needs an active
+/// raid and finds the nearest raider (never a witch); without a raid it still draws once and
+/// fails; a positive cooldown draws nothing; `start` resets the cooldown to 100.
+#[test]
+fn healing_goal_finds_raiders_of_an_active_raid() {
+    use crate::entity::ai::goal::raider::NearestHealableRaiderTargetGoal;
+    use crate::village::raid::RaidData;
+    use crate::village::raid_raider::join_raid;
+    use crate::village::raid_store::RaidsStore;
+
+    let mut h = harness();
+    // The witch nearer than the pillager: the selector still never takes a witch.
+    let _other_witch = h
+        .world
+        .add_mob("minecraft:witch", Vec3::new(2.5, 64.0, 0.5));
+    let pillager = h
+        .world
+        .add_mob("minecraft:pillager", Vec3::new(3.5, 64.0, 0.5));
+    let seed = (0..1000)
+        .find(|seed| JavaRandom::new(*seed).next_boolean())
+        .expect("a seed whose first boolean is true");
+    let mut goal = NearestHealableRaiderTargetGoal::default();
+
+    // No raid: one draw, then false.
+    h.world.context().entity_random = JavaRandom::new(seed);
+    assert!(!h.run(|cx| goal.can_use(cx)));
+    let mut expected = JavaRandom::new(seed);
+    let _ = expected.next_boolean();
+    let mut left = h.world.context_ref().entity_random.clone();
+    assert_eq!(left.next_int(1000), expected.next_int(1000), "one draw");
+
+    // A cooldown above 0: no draw at all.
+    if let Species::Witch(witch) = &mut mob(&mut h).species {
+        witch.heal_cooldown = 1;
+    }
+    h.world.context().entity_random = JavaRandom::new(seed);
+    assert!(!h.run(|cx| goal.can_use(cx)));
+    let mut left = h.world.context_ref().entity_random.clone();
+    let mut fresh = JavaRandom::new(seed);
+    assert_eq!(left.next_int(1000), fresh.next_int(1000), "no draw");
+
+    // An active raid: the nearest raider (no witch) is found, then joined.
+    if let Species::Witch(witch) = &mut mob(&mut h).species {
+        witch.heal_cooldown = 0;
+    }
+    let mut store = RaidsStore::new();
+    store.put(RaidData::create(2, BlockPos::new(0, 64, 0), 2));
+    h.world.set_raids(store);
+    let uuid = h.world.context_ref().entities.get(h.id).unwrap().base.uuid;
+    assert!(join_raid(&mut h.world, 2, 1, uuid, false));
+    h.world.context().entity_random = JavaRandom::new(seed);
+    assert!(h.run(|cx| goal.can_use(cx)));
+    h.run(|cx| goal.start(cx));
+    assert_eq!(witch(&mut h).heal_cooldown, 100, "reducedTickDelay(200)");
+    assert_eq!(mob(&mut h).mob.target, Some(EntityRef::Stored(pillager)));
+
+    // The raid turned inactive: the same draw alone no longer passes.
+    h.world.raids_mut().unwrap().get_mut(2).unwrap().active = false;
+    if let Species::Witch(witch) = &mut mob(&mut h).species {
+        witch.heal_cooldown = 0;
+    }
+    h.world.context().entity_random = JavaRandom::new(seed);
+    assert!(!h.run(|cx| goal.can_use(cx)));
+}

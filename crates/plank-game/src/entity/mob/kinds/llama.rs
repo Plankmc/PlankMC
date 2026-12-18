@@ -19,6 +19,11 @@
 //! stack's, with the `entity.llama.swag` equip sound); an untamed llama rears away from a
 //! non-food use; otherwise the player mounts it.
 //!
+//! **Ridden jump**: a llama inherits the abstract horse's jump path (the charge, the horse
+//! jump sound at 0.4/1.0, the grounded launch) and its saddle gate on the controlling
+//! passenger, but it cannot rear, so a jump start never stands it. In normal play it
+//! wears no saddle, so a rider cannot steer it and the jump bar never appears.
+//!
 //! **Caravan** ([`caravan`]): a leashed llama heads a chain, free llamas join the tail and
 //! follow the head.
 //!
@@ -259,6 +264,43 @@ impl super::d1::Hooks for Hooks {
         power: f32,
     ) {
         perform_ranged_attack(cx, target, power);
+    }
+
+    fn player_controls(&self, mob: &Mob, _hands: &[ItemId]) -> bool {
+        player_controls(mob)
+    }
+
+    fn can_jump(&self, mob: &Mob) -> bool {
+        can_jump(mob)
+    }
+
+    fn on_player_jump(&self, cx: &mut MobCtx<'_>, power: i32) {
+        on_player_jump(cx, power);
+    }
+
+    fn handle_start_jump(&self, cx: &mut MobCtx<'_>, scale: f32) {
+        handle_start_jump(cx, scale);
+    }
+
+    fn handle_stop_jump(&self, cx: &mut MobCtx<'_>) {
+        handle_stop_jump(cx);
+    }
+
+    fn tick_ridden(&self, cx: &mut MobCtx<'_>, rider: i32, input: Vec3) {
+        tick_ridden(cx, rider, input);
+    }
+
+    fn ridden_input(
+        &self,
+        mob: &Mob,
+        input: crate::entity::riding::RideInput,
+        _game_time: i64,
+    ) -> Vec3 {
+        ridden_input(mob, input)
+    }
+
+    fn ridden_speed(&self, mob: &Mob, _rider_sprinting: bool) -> f32 {
+        ridden_speed(mob)
     }
 
     fn before_remove(&self, world: &mut dyn crate::world::BlockWorld, id: i32) {
@@ -637,6 +679,65 @@ fn eating(cx: &mut MobCtx<'_>) {
     if let Some(sound) = super::super::sounds::sound_id("minecraft:entity.llama.eat") {
         cx.sound(sound, 1.0, 1.0 + jitter * 0.2);
     }
+}
+
+/// `AbstractHorse.getControllingPassenger`: a rider controls a llama only when it is
+/// saddled (in normal play a llama wears a carpet, never a saddle, so a rider cannot
+/// steer it at all).
+pub fn player_controls(mob: &Mob) -> bool {
+    super::super::saddle::is_saddled(mob)
+}
+
+/// `AbstractHorse.canJump`: saddled.
+pub fn can_jump(mob: &Mob) -> bool {
+    super::horse::can_jump(mob)
+}
+
+/// `AbstractHorse.onPlayerJump`: charge the jump bar when saddled. A llama cannot rear
+/// (`canPerformRearing` is false), so a charge never stands it.
+pub fn on_player_jump(cx: &mut MobCtx<'_>, power: i32) {
+    if !super::super::saddle::is_saddled(cx.mob()) {
+        return;
+    }
+    if let Some(data) = llama_of_mut(cx.mob_mut()) {
+        data.horse.allow_stand_sliding = power >= 0;
+        data.horse.player_jump_pending_scale =
+            crate::entity::riding::jump_pending_scale(power.max(0));
+    }
+}
+
+/// `AbstractHorse.handleStartJump` with `Llama`'s inherited `playJumpSound`: allow stand
+/// sliding, no rearing (a llama cannot rear), and the horse jump sound at 0.4/1.0.
+pub fn handle_start_jump(cx: &mut MobCtx<'_>, scale: f32) {
+    let _ = scale;
+    if let Some(data) = llama_of_mut(cx.mob_mut()) {
+        data.horse.allow_stand_sliding = true;
+    }
+    if let Some(sound) = super::super::sounds::sound_id("minecraft:entity.horse.jump") {
+        cx.sound(sound, 0.4, 1.0);
+    }
+}
+
+/// `AbstractHorse.handleStopJump`: nothing.
+pub fn handle_stop_jump(cx: &mut MobCtx<'_>) {
+    super::horse::handle_stop_jump(cx);
+}
+
+/// `AbstractHorse.tickRidden`: the rider's look turns the llama, and a charged jump
+/// launches on a grounded tick.
+pub fn tick_ridden(cx: &mut MobCtx<'_>, rider: i32, input: Vec3) {
+    super::horse::tick_ridden(cx, rider, input);
+}
+
+/// `AbstractHorse.getRiddenInput`: halved sideways, quartered backwards (and nothing
+/// without a saddle).
+pub fn ridden_input(mob: &Mob, input: crate::entity::riding::RideInput) -> Vec3 {
+    super::horse::ridden_input(mob, input)
+}
+
+/// `AbstractHorse.getRiddenSpeed`: the movement-speed attribute.
+pub fn ridden_speed(mob: &Mob) -> f32 {
+    super::horse::ridden_speed(mob)
 }
 
 /// `Llama.performRangedAttack`: spit at the target.

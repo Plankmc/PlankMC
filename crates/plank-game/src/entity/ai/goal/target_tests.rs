@@ -179,3 +179,63 @@ fn hurt_by_ignores_players_under_universal_anger() {
     h.world.context().rules.universal_anger = true;
     assert!(!h.run(|cx| goal.can_use(cx)));
 }
+
+/// V1: `Turtle.BABY_ON_LAND_SELECTOR`: a baby turtle is a target on land, not in water, and an
+/// adult is never one; the stored turtle's facts carry its water state.
+#[test]
+fn turtle_baby_on_land_needs_a_baby_not_in_water() {
+    let mut h = harness("zombie", Vec3::new(0.5, 64.0, 0.5));
+    let turtle = h
+        .world
+        .add_mob("minecraft:turtle", Vec3::new(5.5, 64.0, 0.5));
+    h.world
+        .context()
+        .entities
+        .get_mut(turtle)
+        .map(crate::entity::mob::kinds::turtle::set_baby);
+    let mut goal = NearestAttackableTargetGoal::new(
+        EntityClass::Turtle,
+        10,
+        false,
+        false,
+        TargetSelector::TurtleBabyOnLand,
+    );
+    seed_e(&mut h, lucky());
+    assert!(h.run(|cx| goal.can_use(cx)), "a baby on land");
+    assert_eq!(goal.target, Some(EntityRef::Stored(turtle)));
+
+    h.world
+        .context()
+        .entities
+        .get_mut(turtle)
+        .unwrap()
+        .base
+        .physics
+        .in_water = true;
+    goal.target = None;
+    seed_e(&mut h, lucky());
+    assert!(!h.run(|cx| goal.can_use(cx)), "a baby in water");
+    let facts = h
+        .world
+        .context_ref()
+        .entities
+        .get(turtle)
+        .and_then(crate::entity::mob::mob_facts)
+        .unwrap();
+    assert!(facts.baby && facts.in_water);
+
+    if let Some(entity) = h.world.context().entities.get_mut(turtle) {
+        crate::entity::mob::breeding::set_age_of(entity, 0);
+    }
+    h.world
+        .context()
+        .entities
+        .get_mut(turtle)
+        .unwrap()
+        .base
+        .physics
+        .in_water = false;
+    goal.target = None;
+    seed_e(&mut h, lucky());
+    assert!(!h.run(|cx| goal.can_use(cx)), "an adult on land");
+}

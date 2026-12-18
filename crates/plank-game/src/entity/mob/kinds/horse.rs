@@ -507,13 +507,19 @@ fn handle_eating(cx: &mut MobCtx<'_>, player: i32, item: ItemId) -> bool {
     used
 }
 
-/// `eating()`: open the mouth and play the eat sound with a drawn pitch.
+/// `eating()`: open the mouth, then (unless silent) play the kind's eat sound at volume 1
+/// with a pitch of two draws; a kind without an eating sound plays nothing and draws
+/// nothing.
 fn eating(cx: &mut MobCtx<'_>) {
     open_mouth(cx);
-    let jitter = cx.e().next_float() - cx.e().next_float();
-    if let Some(sound) = super::super::sounds::sound_id(eat_sound(cx.mob())) {
-        cx.sound(sound, 1.0, 1.0 + jitter * 0.2);
+    if cx.base().silent {
+        return;
     }
+    let Some(sound) = eat_sound(cx.mob()).and_then(super::super::sounds::sound_id) else {
+        return;
+    };
+    let jitter = cx.e().next_float() - cx.e().next_float();
+    cx.sound(sound, 1.0, 1.0 + jitter * 0.2);
 }
 
 /// `openMouth`: the mouth counter and the synched open-mouth flag (server side).
@@ -562,14 +568,25 @@ pub fn on_player_jump(cx: &mut MobCtx<'_>, power: i32) {
     }
 }
 
-/// `handleStartJump(jumpScale)`: rear and play the jump sound (`playJumpSound`: volume 0.4).
+/// `handleStartJump(jumpScale)`: rear and play the jump sound (`playJumpSound`:
+/// volume 0.4, pitch 1.0). The donkey and the mule have their own jump sound; the
+/// skeleton horse has its water jump sound in water and the horse's otherwise; the
+/// horse and the zombie horse use the horse's.
 pub fn handle_start_jump(cx: &mut MobCtx<'_>, scale: f32) {
     let _ = scale;
     if let Some(horse) = horse_of_mut(cx.mob_mut()) {
         horse.allow_stand_sliding = true;
     }
     stand_if_possible(cx);
-    if let Some(sound) = super::super::sounds::sound_id("minecraft:entity.horse.jump") {
+    let name = match cx.mob().species {
+        Species::Donkey(_) => "minecraft:entity.donkey.jump",
+        Species::Mule(_) => "minecraft:entity.mule.jump",
+        Species::SkeletonHorse(_) if cx.base().physics.in_water => {
+            "minecraft:entity.skeleton_horse.jump_water"
+        }
+        _ => "minecraft:entity.horse.jump",
+    };
+    if let Some(sound) = super::super::sounds::sound_id(name) {
         cx.sound(sound, 0.4, 1.0);
     }
 }
@@ -982,12 +999,16 @@ fn angry_sound(mob: &Mob) -> &'static str {
     }
 }
 
-/// `getEatingSound` of the horse.
-fn eat_sound(mob: &Mob) -> &'static str {
-    if mob.is_baby() {
-        "minecraft:entity.baby_horse.eat"
-    } else {
-        "minecraft:entity.horse.eat"
+/// `getEatingSound`: the plain horse's adult or baby sound, the donkey's, mule's and
+/// zombie horse's own (at any age), and none for the skeleton horse.
+fn eat_sound(mob: &Mob) -> Option<&'static str> {
+    match &mob.species {
+        Species::Horse(_) if mob.is_baby() => Some("minecraft:entity.baby_horse.eat"),
+        Species::Horse(_) => Some("minecraft:entity.horse.eat"),
+        Species::Donkey(_) => Some("minecraft:entity.donkey.eat"),
+        Species::Mule(_) => Some("minecraft:entity.mule.eat"),
+        Species::ZombieHorse(_) => Some("minecraft:entity.zombie_horse.eat"),
+        _ => None,
     }
 }
 

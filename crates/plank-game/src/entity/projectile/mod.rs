@@ -226,6 +226,14 @@ pub struct HurtingState {
     pub breeze: bool,
 }
 
+/// A dragon fireball's fields (`DragonFireball`: a hurting projectile with no item and no
+/// explosion power; B26's family).
+#[derive(Debug, Clone, PartialEq)]
+pub struct DragonFireballState {
+    /// `acceleration_power` (default 0.1).
+    pub acceleration_power: f64,
+}
+
 /// The default `acceleration_power` of hurting projectiles.
 pub const DEFAULT_ACCELERATION_POWER: f64 = 0.1;
 
@@ -273,6 +281,8 @@ pub enum ProjectileKind {
     SmallFireball(Fireball),
     /// `minecraft:fireball` (large; `/summon` only in M10b).
     LargeFireball(Fireball),
+    /// `minecraft:dragon_fireball`.
+    DragonFireball(DragonFireballState),
     /// `minecraft:wind_charge`.
     WindCharge(HurtingState),
     /// `minecraft:firework_rocket`.
@@ -287,8 +297,8 @@ pub enum ProjectileKind {
     FishingHook(fishing_hook::FishingHookState),
 }
 
-/// The `minecraft:entity_type` keys of the 14 projectile kinds, in [`ProjectileKind`] order.
-pub const PROJECTILE_TYPES: [&str; 15] = [
+/// The `minecraft:entity_type` keys of the 16 projectile kinds, in [`ProjectileKind`] order.
+pub const PROJECTILE_TYPES: [&str; 16] = [
     "minecraft:arrow",
     "minecraft:spectral_arrow",
     "minecraft:trident",
@@ -301,6 +311,7 @@ pub const PROJECTILE_TYPES: [&str; 15] = [
     "minecraft:lingering_potion",
     "minecraft:small_fireball",
     "minecraft:fireball",
+    "minecraft:dragon_fireball",
     "minecraft:wind_charge",
     "minecraft:firework_rocket",
     "minecraft:llama_spit",
@@ -349,6 +360,9 @@ impl ProjectileKind {
             }
             "minecraft:small_fireball" => Self::SmallFireball(fireball("minecraft:fire_charge")),
             "minecraft:fireball" => Self::LargeFireball(fireball("minecraft:fire_charge")),
+            "minecraft:dragon_fireball" => Self::DragonFireball(DragonFireballState {
+                acceleration_power: DEFAULT_ACCELERATION_POWER,
+            }),
             "minecraft:wind_charge" => Self::WindCharge(HurtingState {
                 acceleration_power: DEFAULT_ACCELERATION_POWER,
                 breeze: false,
@@ -799,6 +813,7 @@ enum Family {
     Pearl,
     Potion,
     Fireball,
+    DragonFireball,
     WindCharge,
     Firework,
     ShulkerBullet,
@@ -825,6 +840,7 @@ pub fn tick(world: &mut dyn BlockWorld, players: &mut dyn PlayerPort, id: i32) {
             ProjectileKind::EnderPearl(_) => Family::Pearl,
             ProjectileKind::SplashPotion(_) | ProjectileKind::LingeringPotion(_) => Family::Potion,
             ProjectileKind::SmallFireball(_) | ProjectileKind::LargeFireball(_) => Family::Fireball,
+            ProjectileKind::DragonFireball(_) => Family::DragonFireball,
             ProjectileKind::WindCharge(_) => Family::WindCharge,
             ProjectileKind::FireworkRocket(_) => Family::Firework,
             ProjectileKind::ShulkerBullet(_) => Family::ShulkerBullet,
@@ -841,6 +857,7 @@ pub fn tick(world: &mut dyn BlockWorld, players: &mut dyn PlayerPort, id: i32) {
         Family::Pearl => pearl::tick(world, players, id),
         Family::Potion => potion::tick(world, players, id),
         Family::Fireball => hurting::tick(world, players, id),
+        Family::DragonFireball => hurting::dragon_fireball_tick(world, players, id),
         Family::WindCharge => wind_charge::tick(world, players, id),
         Family::Firework => firework::tick(world, players, id),
         Family::ShulkerBullet => shulker_bullet::tick(world, players, id),

@@ -312,3 +312,333 @@ fn kill_living_and_others() {
     server.run("kill @e[type=minecraft:item]");
     assert_eq!(server.only_key(), "argument.entity.notfound.entity");
 }
+
+// --- /kill of non-player entities: the class overrides of Entity.kill(ServerLevel) ----------
+
+use plank_game::entity::EntityKind;
+use plank_items::{ComponentValue, ItemId, ItemStack};
+use plank_nbt::Compound;
+use plank_types::{BlockPos, Vec3};
+
+/// The stored mob `id`.
+fn mob_of(server: &Server, id: i32) -> &plank_game::entity::mob::Mob {
+    match &server
+        .state
+        .block_changes
+        .context
+        .entities
+        .get(id)
+        .unwrap()
+        .kind
+    {
+        EntityKind::Mob(mob) => mob,
+        _ => panic!("{id} is not a mob"),
+    }
+}
+
+/// The ids of the stored entities of the type `name`, in store order.
+fn ids_of(server: &Server, name: &str) -> Vec<i32> {
+    let type_id = i32::from(plank_data::entities::entity_type_id(name).unwrap());
+    server
+        .state
+        .block_changes
+        .context
+        .entities
+        .iter()
+        .filter(|entity| entity.base.type_id == type_id)
+        .map(|entity| entity.base.id)
+        .collect()
+}
+
+/// The experience orbs of the level.
+fn orbs(server: &Server) -> usize {
+    server
+        .state
+        .block_changes
+        .context
+        .entities
+        .iter()
+        .filter(|entity| matches!(entity.kind, EntityKind::ExperienceOrb(_)))
+        .count()
+}
+
+/// The `commands.kill.*` feedback keys of the chats.
+fn kill_keys(server: &Server) -> Vec<String> {
+    server
+        .chats()
+        .iter()
+        .map(key)
+        .filter(|key| key.starts_with("commands.kill."))
+        .collect()
+}
+
+/// A cow dies through the damage pipeline: the death path runs (it is dead, its loot drops)
+/// and no experience drops, since no player hurt it.
+#[test]
+fn a_killed_cow_runs_the_damage_path() {
+    let (mut server, _bravo) = two();
+    let cow = server
+        .state
+        .summon_entity("minecraft:cow", Vec3::new(3.5, -60.0, 3.5), None)
+        .unwrap();
+    server.run("kill @e[type=minecraft:cow]");
+    assert_eq!(kill_keys(&server), ["commands.kill.success.single"]);
+    assert!(mob_of(&server, cow).living.dead);
+    assert!(server.state.item_count() >= 1, "the cow's drops");
+    assert_eq!(orbs(&server), 0, "no player hit it, no experience");
+}
+
+/// A slime splits on death like any killed slime (the size-3 slime leaves smaller ones).
+#[test]
+fn a_killed_slime_splits() {
+    let (mut server, _bravo) = two();
+    let nbt = Compound::new().with("Size", 2_i32);
+    let slime = server
+        .state
+        .summon_entity("minecraft:slime", Vec3::new(3.5, -60.0, 3.5), Some(&nbt))
+        .unwrap();
+    server.run("kill @e[type=minecraft:slime]");
+    assert!(mob_of(&server, slime).living.dead);
+    // The split runs when the corpse leaves the level (20 death ticks).
+    for _ in 0..21 {
+        tick(&mut server);
+    }
+    assert!(
+        ids_of(&server, "minecraft:slime").len() >= 2,
+        "the split children"
+    );
+}
+
+/// A villager dies like any living entity (removed after its death ticks).
+#[test]
+fn a_killed_villager_dies() {
+    let (mut server, _bravo) = two();
+    let villager = server
+        .state
+        .summon_entity("minecraft:villager", Vec3::new(3.5, -60.0, 3.5), None)
+        .unwrap();
+    server.run("kill @e[type=minecraft:villager]");
+    assert!(mob_of(&server, villager).living.dead);
+}
+
+/// A mob holding a totem does not keep it: `generic_kill` bypasses the totem rule
+/// (`checkTotemDeathProtection` refuses `#bypasses_invulnerability` damage).
+#[test]
+fn a_totem_does_not_save_a_killed_mob() {
+    let (mut server, _bravo) = two();
+    let zombie = server
+        .state
+        .summon_entity("minecraft:zombie", Vec3::new(3.5, -60.0, 3.5), None)
+        .unwrap();
+    {
+        let totem = ItemStack::of(ItemId::from_name("minecraft:totem_of_undying").unwrap(), 1);
+        let entity = server
+            .state
+            .block_changes
+            .context
+            .entities
+            .get_mut(zombie)
+            .unwrap();
+        let EntityKind::Mob(mob) = &mut entity.kind else {
+            panic!("a zombie is a mob");
+        };
+        mob.mob.equipment.set(
+            plank_items::components::equippable::EquipmentSlot::Mainhand,
+            totem,
+        );
+    }
+    server.run("kill @e[type=minecraft:zombie]");
+    let mob = mob_of(&server, zombie);
+    assert!(mob.living.dead, "the totem did not save it");
+}
+
+/// An armor stand is a `LivingEntity`: `generic_kill` reaches its `hurtServer`'s
+/// `bypasses_invulnerability` branch, so it is removed without drops.
+#[test]
+fn a_killed_armor_stand_is_removed_without_drops() {
+    let (mut server, _bravo) = two();
+    let stand = server
+        .state
+        .summon_entity("minecraft:armor_stand", Vec3::new(3.5, -60.0, 3.5), None)
+        .unwrap();
+    let items = server.state.item_count();
+    server.run("kill @e[type=minecraft:armor_stand]");
+    assert!(
+        server
+            .state
+            .block_changes
+            .context
+            .entities
+            .get(stand)
+            .is_none()
+    );
+    assert_eq!(server.state.item_count(), items, "no drops");
+}
+
+/// The dragon is removed and its fight told at once (`EnderDragon.kill`), not hurt.
+#[test]
+fn a_killed_dragon_is_removed_and_its_fight_told() {
+    use plank_game::world::EndFightEvent;
+
+    let (mut server, _bravo) = two();
+    let dragon = server
+        .state
+        .summon_entity("minecraft:ender_dragon", Vec3::new(3.5, -60.0, 3.5), None)
+        .unwrap();
+    let uuid = server
+        .state
+        .block_changes
+        .context
+        .entities
+        .get(dragon)
+        .unwrap()
+        .base
+        .uuid;
+    server.run("kill @e[type=minecraft:ender_dragon]");
+    assert!(
+        server
+            .state
+            .block_changes
+            .context
+            .entities
+            .get(dragon)
+            .is_none()
+    );
+    assert!(
+        server
+            .state
+            .block_changes
+            .context
+            .end_fight_events
+            .contains(&EndFightEvent::DragonKilled { id: dragon, uuid })
+    );
+}
+
+/// An end crystal killed by the command is removed without exploding (`EndCrystal.kill`
+/// tells the fight, it does not hurt the crystal).
+#[test]
+fn a_killed_end_crystal_is_removed_without_exploding() {
+    let (mut server, bravo) = two();
+    let crystal = server
+        .state
+        .summon_entity("minecraft:end_crystal", Vec3::new(3.5, -60.0, 3.5), None)
+        .unwrap();
+    server.run("kill @e[type=minecraft:end_crystal]");
+    assert!(
+        server
+            .state
+            .block_changes
+            .context
+            .entities
+            .get(crystal)
+            .is_none()
+    );
+    assert!(!ids(&bravo).contains(&cb::EXPLODE), "no explosion packet");
+}
+
+/// An item is removed by `Entity.kill` (no death path, no drops).
+#[test]
+fn a_killed_item_is_removed() {
+    let (mut server, _bravo) = two();
+    server
+        .state
+        .summon_entity(
+            "minecraft:item",
+            Vec3::new(3.5, -60.0, 3.5),
+            Some(&Compound::new().with("Item", {
+                let mut item = Compound::new();
+                item.insert("id", "minecraft:stone");
+                item.insert("count", 1_i32);
+                item
+            })),
+        )
+        .unwrap();
+    assert_eq!(server.state.item_count(), 1);
+    server.run("kill @e[type=minecraft:item]");
+    assert_eq!(server.state.item_count(), 0);
+    assert_eq!(kill_keys(&server), ["commands.kill.success.single"]);
+}
+
+/// A framed map's marker leaves the map's saved data when the frame is killed (the source's
+/// `ItemFrame.onKilled` in 26.3, its `kill(level)` in 26.4: the same effect).
+#[test]
+fn a_killed_frame_drops_its_map_marker() {
+    use plank_game::map::{MapData, frame_key};
+    use plank_items::ComponentType;
+
+    let (mut server, _bravo) = two();
+    let frame_pos = Vec3::new(2.5, -60.0, 1.5);
+    let block = BlockPos::new(2, -60, 1);
+    let mut map = ItemStack::of(ItemId::from_name("minecraft:filled_map").unwrap(), 1);
+    map.set(ComponentType::MAP_ID, ComponentValue::Int(7));
+    let frame = server
+        .state
+        .summon_entity("minecraft:item_frame", frame_pos, None)
+        .unwrap();
+    {
+        let entity = server
+            .state
+            .block_changes
+            .context
+            .entities
+            .get_mut(frame)
+            .unwrap();
+        let EntityKind::Static(stored) = &mut entity.kind else {
+            panic!("a static entity");
+        };
+        stored.raw.insert("Facing", plank_nbt::Tag::Byte(3));
+        stored.raw.insert(
+            "block_pos",
+            plank_nbt::Tag::IntArray(vec![block.x, block.y, block.z]),
+        );
+        stored.set_frame_item(&map);
+    }
+    let dimension = plank_types::Identifier::parse("minecraft:overworld").unwrap();
+    server
+        .state
+        .world
+        .maps
+        .insert(7, MapData::fresh(0.5, 0.5, 0, true, false, dimension));
+    server.state.map_ticked_in_frame(1, &map, block, 0, frame);
+    assert!(
+        server
+            .state
+            .world
+            .maps
+            .get(7)
+            .unwrap()
+            .data
+            .frames
+            .contains_key(&frame_key(block))
+    );
+    server.run("kill @e[type=minecraft:item_frame]");
+    assert!(
+        server
+            .state
+            .world
+            .maps
+            .get(7)
+            .unwrap()
+            .data
+            .frames
+            .is_empty()
+    );
+}
+
+/// Several targets at once: the multiple feedback and every target dead.
+#[test]
+fn killing_several_targets_at_once() {
+    let (mut server, _bravo) = two();
+    let first = server
+        .state
+        .summon_entity("minecraft:cow", Vec3::new(3.5, -60.0, 3.5), None)
+        .unwrap();
+    let second = server
+        .state
+        .summon_entity("minecraft:cow", Vec3::new(5.5, -60.0, 3.5), None)
+        .unwrap();
+    server.run("kill @e[type=minecraft:cow]");
+    assert_eq!(kill_keys(&server), ["commands.kill.success.multiple"]);
+    assert!(mob_of(&server, first).living.dead);
+    assert!(mob_of(&server, second).living.dead);
+}

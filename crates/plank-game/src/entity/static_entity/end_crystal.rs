@@ -5,17 +5,26 @@
 //! the base entity. The dragon fight (in the application) owns when a crystal explodes and
 //! what the fight does about it; this module has the crystal's own rules:
 //!
-//! * [`destroy`] is `EndCrystal.hurtServer`: an invulnerable crystal refuses the hit; any
-//!   other is removed and explodes with power 6, no fire and the block interaction (the
-//!   explosion drops what it breaks, as vanilla's `Level.ExplosionInteraction.BLOCK` does).
-//!   The explosion has no source entity left (the crystal is gone), so its damage is the
-//!   plain `minecraft:explosion`; vanilla names the crystal, then the player that hit it.
+//! * [`destroy`] is `EndCrystal.hurtServer`'s entity rules: an invulnerable crystal, or one
+//!   hit by the ender dragon, refuses; any other is removed and, when the source is not an
+//!   explosion, explodes with power 6, no fire and the block interaction (the explosion drops
+//!   what it breaks, as vanilla's `Level.ExplosionInteraction.BLOCK` does), its damage source
+//!   naming the crystal and the source's cause. An explosion only removes it (the fight hears
+//!   about it through [`hurt`]).
+//! * [`hurt`] is the crystal's `hurtServer` in the entity pipeline: the rules above, then the
+//!   end fight's `onDestroyedBy` signal (a [`crate::world::EndFightEvent::CrystalDestroyed`]).
 //! * [`set_beam_target`] is `setBeamTarget`, which the fight uses for the respawn ritual.
+//! * [`tick`] is `EndCrystal.tick`'s server part: in the end (where the dragon fight is) the
+//!   crystal's block becomes fire while it is air. The crystal's `time` field (a random start
+//!   counted up, which only feeds the client's bottom-face animation) is not saved and not
+//!   modelled, and the base tick's block effects and portal are not run for static entities.
 
 use plank_types::{BlockPos, Vec3};
 
-use crate::entity::{Entity, EntityKind, RemovalReason};
+use crate::entity::{Entity, EntityKind, EntityRef, RemovalReason};
+use crate::living::damage::DamageSource;
 use crate::world::BlockWorld;
+use crate::world::EndFightEvent;
 use crate::world::explosion::{self, ExplosionDamage, ExplosionParams, ExplosionVisuals};
 
 use super::StaticKind;
@@ -80,10 +89,10 @@ pub fn set_invulnerable(world: &mut dyn BlockWorld, id: i32, invulnerable: bool)
     }
 }
 
-/// `EndCrystal.hurtServer` of the crystal `id`: `None` when it is not a crystal or refuses
-/// the hit (invulnerable); otherwise the crystal is removed and explodes, and the centre is
-/// returned.
-pub fn destroy(world: &mut dyn BlockWorld, id: i32) -> Option<Vec3> {
+/// `EndCrystal.hurtServer`'s entity rules: `None` when it is not a crystal or refuses the hit
+/// (invulnerable, or the source's entity is the ender dragon); otherwise the crystal is
+/// removed, explodes when the source is not an explosion, and its centre is returned.
+pub fn destroy(world: &mut dyn BlockWorld, id: i32, source: &DamageSource) -> Option<Vec3> {
     let (pos, invulnerable) = {
         let entity = world.context_ref().entities.get(id)?;
         if !is_end_crystal(entity) {
@@ -94,24 +103,108 @@ pub fn destroy(world: &mut dyn BlockWorld, id: i32) -> Option<Vec3> {
     if invulnerable {
         return None;
     }
+    if source
+        .causing
+        .is_some_and(|entity| is_dragon(world.as_dyn(), entity))
+    {
+        return None;
+    }
     crate::entity::remove_entity(world, id, RemovalReason::Killed);
-    let interaction = explosion::block_interaction(&world.context_ref().rules);
-    explosion::explode(
-        world,
-        ExplosionParams {
-            center: pos,
-            radius: 6.0,
-            fire: false,
-            interaction,
-            // The crystal is gone: it is nobody's victim and has no owner.
-            source: None,
-            damage_source: None,
-            damage: ExplosionDamage::DEFAULT,
-            particles: ExplosionVisuals::DEFAULT,
-            sets_impulse: false,
-        },
-    );
+    // `if (!source.is(DamageTypeTags.IS_EXPLOSION))`: only a crystal hurt by something else
+    // explodes; the damage source names the crystal and the source's cause.
+    if !source.is_tagged("minecraft:is_explosion") {
+        let mut explosion_source = DamageSource::of(if source.causing.is_some() {
+            "minecraft:player_explosion"
+        } else {
+            "minecraft:explosion"
+        });
+        explosion_source.direct = Some(EntityRef::Stored(id));
+        explosion_source.causing = source.causing;
+        let interaction = explosion::block_interaction(&world.context_ref().rules);
+        explosion::explode(
+            world,
+            ExplosionParams {
+                center: pos,
+                radius: 6.0,
+                fire: false,
+                interaction,
+                source: None,
+                damage_source: Some(explosion_source),
+                damage: ExplosionDamage::DEFAULT,
+                particles: ExplosionVisuals::DEFAULT,
+                sets_impulse: false,
+            },
+        );
+    }
     Some(pos)
+}
+
+/// `EndCrystal.hurtServer` in the entity pipeline: [`destroy`]'s rules, then the end fight's
+/// `onDestroyedBy` (a queued [`EndFightEvent::CrystalDestroyed`], read by the application's
+/// fight). Whether the hurt counted.
+pub fn hurt(world: &mut dyn BlockWorld, id: i32, source: &DamageSource) -> bool {
+    let Some(entity) = world.context_ref().entities.get(id) else {
+        return false;
+    };
+    if !is_end_crystal(entity) {
+        return false;
+    }
+    let (uuid, pos) = (entity.base.uuid, entity.base.pos);
+    if destroy(world, id, source).is_none() {
+        return false;
+    }
+    // `onDestroyedBy`: only the end has the dragon fight that reacts.
+    if world.context_ref().environment.dimension == "minecraft:the_end" {
+        let player = match source.causing {
+            Some(EntityRef::Player(id)) => Some(id),
+            _ => None,
+        };
+        world
+            .context()
+            .end_fight_events
+            .push(EndFightEvent::CrystalDestroyed {
+                id,
+                uuid,
+                pos,
+                player,
+            });
+    }
+    true
+}
+
+/// Whether `entity` is an ender dragon (`source.getEntity() instanceof EnderDragon`).
+fn is_dragon(world: &dyn BlockWorld, entity: EntityRef) -> bool {
+    let EntityRef::Stored(id) = entity else {
+        return false;
+    };
+    world.context_ref().entities.get(id).is_some_and(|entity| {
+        matches!(
+            &entity.kind,
+            EntityKind::Mob(mob)
+                if matches!(
+                    mob.species,
+                    crate::entity::mob::species::Species::EnderDragon(_)
+                )
+        )
+    })
+}
+
+/// `EndCrystal.tick`'s server part: in the end (the dimension whose level has the dragon
+/// fight) the crystal's own block becomes fire when it is air, so the crystal stands in it
+/// (`setBlockAndUpdate`, the fire state for the position).
+pub fn tick(world: &mut dyn BlockWorld, id: i32) {
+    let Some(entity) = world.context_ref().entities.get(id) else {
+        return;
+    };
+    if world.context_ref().environment.dimension != "minecraft:the_end" {
+        return;
+    }
+    let pos = entity.base.block_pos();
+    if !plank_data::blocks::is_air(world.state(pos)) {
+        return;
+    }
+    let fire = crate::fire::place::get_state(world.as_dyn(), pos);
+    world.set_block_default(pos, fire, crate::world::flags::UpdateFlags::ALL);
 }
 
 #[cfg(test)]
@@ -164,11 +257,15 @@ mod tests {
     fn an_invulnerable_crystal_refuses_and_another_explodes() {
         let mut world = MemoryWorld::new();
         let id = crystal(&mut world, Vec3::new(0.5, 64.0, 0.5), None);
+        let source = DamageSource::of("minecraft:player_attack");
         set_invulnerable(&mut world, id, true);
-        assert_eq!(destroy(&mut world, id), None);
+        assert_eq!(destroy(&mut world, id, &source), None);
         assert!(world.context_ref().entities.get(id).is_some());
         set_invulnerable(&mut world, id, false);
-        assert_eq!(destroy(&mut world, id), Some(Vec3::new(0.5, 64.0, 0.5)));
+        assert_eq!(
+            destroy(&mut world, id, &source),
+            Some(Vec3::new(0.5, 64.0, 0.5))
+        );
         assert!(world.context_ref().entities.get(id).is_none());
         let exploded = world
             .context_ref()
@@ -188,6 +285,43 @@ mod tests {
         assert!(exploded);
     }
 
+    /// An explosion removes the crystal without a second explosion, tells the end fight,
+    /// and the ender dragon as the source refuses the hit.
+    #[test]
+    fn an_explosion_hurts_without_exploding_and_the_dragon_refuses() {
+        let mut world = MemoryWorld::new();
+        world.context().environment.dimension = "minecraft:the_end";
+        let id = crystal(&mut world, Vec3::new(0.5, 64.0, 0.5), None);
+        let source = DamageSource::of("minecraft:explosion");
+        assert!(hurt(&mut world, id, &source));
+        assert!(world.context_ref().entities.get(id).is_none());
+        assert!(
+            !world
+                .context_ref()
+                .events
+                .entities
+                .events()
+                .iter()
+                .any(|event| matches!(event, crate::entity::events::EntityEvent::Explode(_))),
+            "an explosion does not make the crystal explode"
+        );
+        let events = &world.context_ref().end_fight_events;
+        assert!(
+            matches!(events.as_slice(), [EndFightEvent::CrystalDestroyed { id: hurt, .. }] if *hurt == id),
+            "{events:?}"
+        );
+
+        let dragon = world.add_mob("minecraft:ender_dragon", Vec3::ZERO);
+        let id = crystal(&mut world, Vec3::new(2.5, 64.0, 0.5), None);
+        let mut source = DamageSource::of("minecraft:explosion");
+        source.causing = Some(EntityRef::Stored(dragon));
+        assert!(!hurt(&mut world, id, &source));
+        assert!(
+            world.context_ref().entities.get(id).is_some(),
+            "the dragon's own explosion leaves the crystal"
+        );
+    }
+
     #[test]
     fn another_static_entity_is_not_a_crystal() {
         let mut world = MemoryWorld::new();
@@ -203,6 +337,45 @@ mod tests {
         assert!(!is_end_crystal(
             world.context_ref().entities.get(id).unwrap()
         ));
-        assert_eq!(destroy(&mut world, id), None);
+        assert_eq!(
+            destroy(&mut world, id, &DamageSource::of("minecraft:player_attack")),
+            None
+        );
+    }
+
+    /// `EndCrystal.tick`: in the end the crystal's own block becomes fire while it is air;
+    /// in another dimension or over a non-air block nothing is placed.
+    #[test]
+    fn the_crystal_places_fire_below_it_in_the_end() {
+        let mut world = MemoryWorld::new();
+        world.context().environment.dimension = "minecraft:the_end";
+        // A floor under the crystal, as the obsidian of a spike or the bedrock of the portal.
+        world.put(
+            BlockPos::new(0, 63, 0),
+            crate::blocks::families::state::default_of("minecraft:obsidian").unwrap(),
+        );
+        let id = crystal(&mut world, Vec3::new(0.5, 64.0, 0.5), None);
+        crate::entity::static_entity::tick(&mut world, id);
+        assert_eq!(
+            crate::blocks::families::state::name(world.state(BlockPos::new(0, 64, 0))),
+            "minecraft:fire"
+        );
+        // A block there stays.
+        world.put(
+            BlockPos::new(0, 64, 0),
+            crate::blocks::families::state::default_of("minecraft:stone").unwrap(),
+        );
+        crate::entity::static_entity::tick(&mut world, id);
+        assert_eq!(
+            crate::blocks::families::state::name(world.state(BlockPos::new(0, 64, 0))),
+            "minecraft:stone"
+        );
+        // Outside the end the crystal places nothing.
+        let mut world = MemoryWorld::new();
+        let id = crystal(&mut world, Vec3::new(0.5, 64.0, 0.5), None);
+        crate::entity::static_entity::tick(&mut world, id);
+        assert!(plank_data::blocks::is_air(
+            world.state(BlockPos::new(0, 64, 0))
+        ));
     }
 }

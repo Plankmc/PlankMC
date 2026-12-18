@@ -455,6 +455,12 @@ impl BlockWorld for LevelBlocks<'_> {
         self.chunks.poi.manager().get_type(pos)
     }
 
+    /// The wandering trader spawner's reference: the first meeting point (a bell) in the
+    /// index's scan order within the radius.
+    fn meeting_point_near(&self, center: BlockPos, radius: i32) -> Option<BlockPos> {
+        self.chunks.poi.manager().find_meeting_point(center, radius)
+    }
+
     fn poi_find_all_with_type(
         &self,
         kind: plank_game::village::poi::PoiKind,

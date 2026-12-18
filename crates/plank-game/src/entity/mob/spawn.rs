@@ -47,11 +47,10 @@
 //! `< 0.1087` upgrades (leather, copper, gold, chainmail, iron, diamond), then head, chest,
 //! legs and feet where every slot after the first first rolls `< 0.1` on hard (0.25 otherwise)
 //! to stop. The enchantment rolls: the main hand at `0.25 × multiplier`, each armour slot
-//! (feet, legs, chest, head) at `0.5 ×`, drawn only for a non-empty slot.
+//! (feet, legs, chest, head) at `0.5 ×`, drawn only for a non-empty slot; a hit runs the
+//! `minecraft:mob_spawn_equipment` provider, whose selection draws from the same random.
 //!
-//! Known differences: a hit enchantment roll does not enchant (the
-//! `minecraft:mob_spawn_equipment` provider has no engine yet, so its own draws are missing);
-//! the Halloween pumpkin rolls never run (the domain has no calendar).
+//! Known differences: the Halloween pumpkin rolls never run (the domain has no calendar).
 
 use std::f32::consts::TAU;
 
@@ -1127,8 +1126,9 @@ impl Finalize<'_, '_> {
         }
     }
 
-    /// `populateDefaultEquipmentEnchantments`: the rolls (a hit enchants nothing yet, see the
-    /// module documentation).
+    /// `populateDefaultEquipmentEnchantments`: each non-empty slot rolls its chance and, on
+    /// a hit, the spawn equipment provider enchants it (`enchantItemFromProvider`), whose
+    /// selection draws from the same entity random right there.
     pub(crate) fn enchantment_rolls(&mut self) {
         let multiplier = self.difficulty.special_multiplier();
         let rolls = [
@@ -1139,8 +1139,18 @@ impl Finalize<'_, '_> {
             (EquipmentSlot::Head, 0.5),
         ];
         for (slot, chance) in rolls {
-            if !self.mob.mob.equipment.get(slot).is_empty() {
-                let _hit = self.l().next_float() < chance * multiplier;
+            if self.mob.mob.equipment.get(slot).is_empty() {
+                continue;
+            }
+            if self.l().next_float() < chance * multiplier {
+                let mut stack = self.mob.mob.equipment.get(slot).clone();
+                crate::enchant::provider::apply_with_difficulty(
+                    &mut stack,
+                    "minecraft:mob_spawn_equipment",
+                    self.l(),
+                    multiplier,
+                );
+                self.mob.mob.equipment.set(slot, stack);
             }
         }
     }

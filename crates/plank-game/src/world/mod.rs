@@ -284,7 +284,7 @@ pub struct DarknessPulse {
 }
 
 /// A signal from the entity rules to the end's fight manager (DF).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq)]
 pub enum EndFightEvent {
     /// The dragon `id` (UUID `uuid`) finished its death animation and leaves the level: the
     /// fight activates the exit portal, spawns the egg and gateway and marks the kill.
@@ -293,6 +293,19 @@ pub enum EndFightEvent {
         id: i32,
         /// The dragon's UUID, to check it is the fight's own dragon.
         uuid: u128,
+    },
+    /// A crystal `id` (UUID `uuid`) was destroyed by something other than the fight's own
+    /// crystal attack (an explosion, an arrow, `/damage`): the fight reacts as
+    /// `EndCrystal.onDestroyedBy` does, aborting the respawn ritual or telling the dragon.
+    CrystalDestroyed {
+        /// The crystal's entity id.
+        id: i32,
+        /// The crystal's UUID (`EntityReference` on disk).
+        uuid: u128,
+        /// The crystal's position when it broke (its exact position, for the hurt source).
+        pos: Vec3,
+        /// The player the damage source names as its entity, if any.
+        player: Option<i32>,
     },
 }
 
@@ -903,14 +916,12 @@ pub trait BlockWorld {
         crate::blocks::lightning_rod::scan_rods(self.as_dyn(), center, radius)
     }
 
-    /// `PoiManager.find` for an occupied `minecraft:meeting` point within `radius` of `center`
-    /// (the wandering trader spawner's reference position): the first in the source's query
-    /// order, `None` when none is indexed. The default answers `None`; the application's level
-    /// answers from its POI index once PO supplies it (as [`BlockWorld::lightning_rods_in_square`]).
-    fn meeting_point_near(&self, center: BlockPos, radius: i32) -> Option<BlockPos> {
-        let _ = (center, radius);
-        None
-    }
+    /// `PoiManager.find` for a `minecraft:meeting` point within `radius` of `center` (the
+    /// wandering trader spawner's reference position): the first in the source's query order,
+    /// `None` when none is indexed. A level with a POI index answers it
+    /// ([`PoiManager::find_meeting_point`](crate::village::poi::PoiManager::find_meeting_point));
+    /// a view without one answers `None`.
+    fn meeting_point_near(&self, center: BlockPos, radius: i32) -> Option<BlockPos>;
 
     /// The level's point-of-interest index, when the level keeps one (M11e BJ and BR: the
     /// villager job claims, the breeding bed claim and the golem agreement read village

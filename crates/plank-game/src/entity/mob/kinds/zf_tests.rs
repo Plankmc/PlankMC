@@ -152,9 +152,8 @@ fn mobdata_c1_matches_the_oracle() {
     );
 }
 
-/// Known differences: the hit of an equipment enchantment roll enchants nothing in Plank yet
-/// (M11a's `enchantment_rolls`; the oracle enchants the drowned's fishing rod).
-const KNOWN: [&str; 2] = ["S drowned hard 1", "P drowned hard 1"];
+/// Known differences of the oracle digests.
+const KNOWN: [&str; 0] = [];
 
 fn placement_name(placement: Placement) -> &'static str {
     match placement {

@@ -261,6 +261,27 @@ pub fn sounds(mob: &Mob) -> MobSoundSet {
     }
 }
 
+/// `Frog.playEatingSound`: `level.playSound(null, this, FROG_EAT, NEUTRAL, 2.0, 1.0)` —
+/// a sound-entity event on the frog, heard by everyone (a silent frog too, as the level
+/// call does not check the silent flag), with no entity-random draws.
+pub fn play_eating_sound(cx: &mut MobCtx<'_>) {
+    if let Some(sound) = sound_id("minecraft:entity.frog.eat") {
+        let entity = cx.id;
+        cx.world
+            .context()
+            .events
+            .entities
+            .push(crate::entity::events::EntityEvent::SoundEntity {
+                sound,
+                source: crate::world::events::SoundSource::Neutral,
+                entity,
+                volume: 2.0,
+                pitch: 1.0,
+                except: None,
+            });
+    }
+}
+
 /// `isFood`: `#minecraft:frog_food`.
 pub fn is_food(item: ItemId) -> bool {
     plank_data::tags::static_tag("minecraft:item", "minecraft:frog_food")

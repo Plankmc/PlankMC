@@ -31,7 +31,8 @@ use anyhow::{Result, ensure};
 use plank_types::offline_uuid;
 
 use crate::differential_mobs::{
-    ALPHA, Lab, Style, clear_victims, differential, is_pickup, mask, shape_only, uuid_ints,
+    ALPHA, Lab, Style, clear_victims, differential, is_pickup, mask, no_graze_floor, shape_only,
+    uuid_ints,
 };
 
 /// The pet kinds of the summon grid. The axolotl stands in a pool (it dries out on land).
@@ -79,6 +80,10 @@ async fn summons_body(lab: &mut Lab<'_>) -> Result<()> {
         "fill 2 -60 11 18 -57 15 minecraft:water",
     ])
     .await?;
+    // The horse family gets a floor that cannot be grazed, before the compared window.
+    for (i, kind) in KINDS.iter().enumerate() {
+        no_graze_floor(lab, kind, cell(i)).await?;
+    }
     lab.steps("pool", 5).await?;
 
     let nbt = "{Tags:[\"m\"],Rotation:[90f,0f],PersistenceRequired:1b,NoAI:1b,Silent:1b";

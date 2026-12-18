@@ -891,12 +891,15 @@ pub fn release_all_pois(world: &mut dyn BlockWorld, id: i32) {
 }
 
 /// `Villager.actuallyHurt`'s reputation part: the hurt adds `VILLAGER_HURT` gossip about the
-/// attacker, and a player's hurt angers the villager (entity event 13).
+/// mob responsible for the damage (`resolveMobResponsibleForDamage`: a living source, not
+/// `#no_anger`), and a responsible player angers the villager (entity event 13, through
+/// `setLastHurtByMob`).
 pub fn on_hurt(cx: &mut MobCtx<'_>, source: &DamageSource, outcome: &HurtOutcome) {
     if !outcome.hurt {
         return;
     }
-    if let Some(by) = source.causing
+    let responsible = crate::entity::mob::living::responsible_mob(cx.world.as_dyn(), cx.id, source);
+    if let Some(by) = responsible
         && let Some(uuid) = entity_uuid(cx.world.as_dyn(), by)
         && let Some(state) = state_mut(cx.mob_mut())
     {
@@ -904,7 +907,7 @@ pub fn on_hurt(cx: &mut MobCtx<'_>, source: &DamageSource, outcome: &HurtOutcome
             .gossips
             .on_reputation_event(crate::village::gossip::ReputationEvent::VillagerHurt, uuid);
     }
-    if matches!(source.causing, Some(EntityRef::Player(_))) && cx.is_alive() {
+    if matches!(responsible, Some(EntityRef::Player(_))) && cx.is_alive() {
         cx.entity_event(13);
     }
 }

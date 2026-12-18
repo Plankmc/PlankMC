@@ -393,7 +393,8 @@ pub fn interact(cx: &mut MobCtx<'_>, player: i32, hand: Hand) -> InteractionResu
             let heal = 2.0 * nutrition(item);
             let health = cx.mob().living.health;
             cx.mob_mut().living.health = (health + heal).min(max);
-            play_eating_sound(cx);
+            // `Animal.playEatingSound` is empty and `Wolf` does not override it, and
+            // neither the consumed item nor its use plays a sound here: no sound.
             return InteractionResult::Success(SwingSource::Client);
         }
         let body = cx.mob().mob.equipment.get(EquipmentSlot::Body).clone();
@@ -896,16 +897,6 @@ fn nutrition(item: ItemId) -> f32 {
         Some(plank_items::ComponentValue::Food(food)) => food.nutrition as f32,
         _ => 0.0,
     }
-}
-
-/// `Animal.playEatingSound`: the sound variant's eat sound is not modeled; the vanilla
-/// generic eat sound plays at the mob with its voice pitch.
-fn play_eating_sound(cx: &mut MobCtx<'_>) {
-    let Some(sound) = super::super::sounds::sound_id("minecraft:entity.generic.eat") else {
-        return;
-    };
-    let pitch = super::super::sounds::voice_pitch(cx);
-    cx.sound(sound, 1.0, pitch);
 }
 
 /// `Mth.floor` of a position: the block position of an entity.

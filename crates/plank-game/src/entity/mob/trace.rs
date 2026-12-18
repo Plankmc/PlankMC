@@ -245,11 +245,10 @@ pub(crate) fn run_in(mut world: MemoryWorld, fixture: &Fixture, idx: usize) -> V
     oracle_sensor_delay(&mut world, mob.id, &fixture.name, idx);
     // M11c2 (`phase=<name>`): the ender dragon's phase, set after the mob is placed (its
     // begin hooks draw nothing).
-    if let Some(phase) = options.get("phase")
-        && let Some(data) =
-            crate::entity::mob::kinds::ender_dragon::record::of_mut(&mut world, mob.id)
-    {
-        data.set_phase(
+    if let Some(phase) = options.get("phase") {
+        crate::entity::mob::kinds::ender_dragon::record::set_phase(
+            &mut world,
+            mob.id,
             crate::entity::mob::kinds::ender_dragon::phases::DragonPhase::by_name(phase)
                 .unwrap_or_default(),
         );

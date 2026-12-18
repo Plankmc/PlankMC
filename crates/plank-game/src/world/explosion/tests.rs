@@ -616,6 +616,21 @@ fn projectile(world: &MemoryWorld, id: i32) -> &crate::entity::projectile::Proje
     }
 }
 
+/// A stored end crystal at `pos`, added fresh.
+fn end_crystal(world: &mut MemoryWorld, pos: Vec3, uuid: u128) -> i32 {
+    let type_id = crate::entity::types::type_id("minecraft:end_crystal").unwrap();
+    let info = crate::entity::types::info(type_id).unwrap();
+    let id = world.context().entity_ids.next();
+    let base = crate::entity::EntityBase::new(id, uuid, type_id, pos, info.width, info.height);
+    let entity = crate::entity::Entity {
+        base,
+        kind: EntityKind::Static(crate::entity::static_entity::StaticEntity {
+            raw: plank_nbt::Compound::new().with("id", "minecraft:end_crystal"),
+        }),
+    };
+    crate::entity::add_fresh_entity(world, entity)
+}
+
 fn set_owner(world: &mut MemoryWorld, id: i32, owner: Option<u128>) {
     if let Some(crate::entity::Entity {
         kind: EntityKind::Projectile(p),
@@ -920,4 +935,255 @@ fn positions_are_real_blocks_in_discovery_order() {
     // block found lies on the centre's low x side.
     let first = positions[0];
     assert!(f64::from(first.x) <= C.x, "{first:?}");
+}
+
+/// An end crystal is a victim of every explosion (it has no `ignoreExplosion` override), even
+/// one that does not touch block-like entities; its destruction is reported to the end fight.
+#[test]
+fn end_crystals_are_explosion_victims() {
+    let mut world = seeded(3);
+    world.context().environment.dimension = "minecraft:the_end";
+    let crystal = end_crystal(&mut world, C, 11);
+    explode(&mut world, params(C, 4.0, BlockInteraction::Keep));
+    assert!(world.context_ref().entities.get(crystal).is_none());
+    let events = &world.context_ref().end_fight_events;
+    assert!(
+        matches!(events.as_slice(), [crate::world::EndFightEvent::CrystalDestroyed { id, .. }] if *id == crystal),
+        "{events:?}"
+    );
+}
+
+/// A crystal destroyed by a player explodes and that explosion destroys the crystals around
+/// it (each is only removed: an explosion never starts a second explosion); the fight hears
+/// of each, the neighbour first (during the first's explosion) and then the first.
+#[test]
+fn a_crystal_hurt_by_a_player_explodes_and_hurts_its_neighbours() {
+    let mut world = seeded(3);
+    world.context().environment.dimension = "minecraft:the_end";
+    let first = end_crystal(&mut world, C, 11);
+    let second = end_crystal(&mut world, Vec3::new(C.x + 3.0, C.y, C.z), 12);
+    let mut source = crate::living::damage::DamageSource::of("minecraft:player_attack");
+    source.causing = Some(EntityRef::Player(900));
+    assert!(crate::entity::static_entity::hurt(
+        &mut world, first, &source
+    ));
+    assert!(world.context_ref().entities.get(first).is_none());
+    assert!(world.context_ref().entities.get(second).is_none());
+    let ids: Vec<i32> = world
+        .context_ref()
+        .end_fight_events
+        .iter()
+        .filter_map(|event| match event {
+            crate::world::EndFightEvent::CrystalDestroyed { id, .. } => Some(*id),
+            crate::world::EndFightEvent::DragonKilled { .. } => None,
+        })
+        .collect();
+    assert_eq!(ids, vec![second, first]);
+}
+
+/// A dragon with its eight parts placed around `pos` and filed in the store.
+fn dragon(world: &mut MemoryWorld, pos: Vec3) -> i32 {
+    use crate::entity::mob::kinds::ender_dragon::{flight, parts};
+    let id = world.add_mob("minecraft:ender_dragon", pos);
+    assert!(parts::ensure(world, id));
+    parts::update(
+        world,
+        id,
+        pos,
+        0.0,
+        &flight::DragonFlightHistory::default(),
+        false,
+        0,
+    );
+    let list = match &world.context_ref().entities.get(id).unwrap().kind {
+        EntityKind::Mob(mob) => mob.mob.parts.clone().unwrap(),
+        _ => panic!("not a mob"),
+    };
+    world.context().entities.sync_parts(id, &list);
+    id
+}
+
+fn dragon_health(world: &MemoryWorld, id: i32) -> f32 {
+    match &world.context_ref().entities.get(id).unwrap().kind {
+        EntityKind::Mob(mob) => mob.living.health,
+        _ => panic!("not a mob"),
+    }
+}
+
+/// The `DamageEvent` victim ids, in order.
+fn damage_ids(world: &MemoryWorld) -> Vec<i32> {
+    world
+        .context_ref()
+        .events
+        .entities
+        .events()
+        .iter()
+        .filter_map(|event| match event {
+            crate::entity::events::EntityEvent::DamageEvent { id, .. } => Some(*id),
+            _ => None,
+        })
+        .collect()
+}
+
+/// The last `DamageEvent`'s source.
+fn last_source(world: &MemoryWorld) -> crate::living::damage::DamageSource {
+    world
+        .context_ref()
+        .events
+        .entities
+        .events()
+        .iter()
+        .rev()
+        .find_map(|event| match event {
+            crate::entity::events::EntityEvent::DamageEvent { source, .. } => Some(source.clone()),
+            _ => None,
+        })
+        .expect("a damage event")
+}
+
+/// An explosion hits the dragon itself before its parts: the body-rule hit lands, and every
+/// part hit is inside its cooldown with a smaller amount, so only one `DamageEvent` appears.
+#[test]
+fn the_dragon_takes_the_parent_hit_before_its_parts() {
+    let mut world = seeded(3);
+    let id = dragon(&mut world, C);
+    explode(&mut world, params(C, 4.0, BlockInteraction::Keep));
+    // The parent's 57-odd raw hit takes the body rule (a quarter plus one): 15.25.
+    assert_eq!(dragon_health(&world, id), 184.75);
+    assert_eq!(damage_ids(&world), vec![id]);
+}
+
+/// A small explosion at the head: the parent is out of reach, and the head's hit is full
+/// (head and neck are not quartered), 29 where the body rule would take 8.25.
+#[test]
+fn a_head_explosion_hits_the_head_fully() {
+    let mut world = seeded(3);
+    let id = dragon(&mut world, C);
+    let head = Vec3::new(C.x, C.y, C.z - 6.5);
+    explode(&mut world, params(head, 2.0, BlockInteraction::Keep));
+    assert_eq!(dragon_health(&world, id), 171.0);
+    // The part's hit is routed to its parent.
+    assert_eq!(damage_ids(&world), vec![id]);
+}
+
+/// A sitting flaming dragon takes off once a quarter of its health went: the phase change
+/// discards its breath cloud.
+#[test]
+fn sitting_explosions_force_takeoff_and_discard_the_cloud() {
+    use crate::entity::mob::kinds::ender_dragon::{phases::DragonPhase, record};
+    let mut world = seeded(3);
+    let id = dragon(&mut world, C);
+    record::set_phase(&mut world, id, DragonPhase::SittingFlaming);
+    let cloud = crate::entity::cloud::spawn_dragon_breath(
+        &mut world,
+        C,
+        None,
+        5.0,
+        200,
+        0.0,
+        crate::entity::cloud::BreathEffect {
+            amplifier: 0,
+            duration: 0,
+        },
+    )
+    .expect("a breath cloud");
+    record::of_mut(&mut world, id).unwrap().phases.flaming.flame = Some(cloud);
+    // Four body-rule hits of 15.25 pass 50 at the fourth; each explosion is a fresh hurt.
+    for round in 0..4 {
+        {
+            let EntityKind::Mob(mob) = &mut world.context().entities.get_mut(id).unwrap().kind
+            else {
+                panic!("not a mob");
+            };
+            mob.living.damage_cooldown = 0;
+            mob.living.invulnerable_time = 0;
+        }
+        explode(&mut world, params(C, 4.0, BlockInteraction::Keep));
+        let phase = record::of(&world, id).unwrap().phase();
+        if round < 3 {
+            assert_eq!(phase, DragonPhase::SittingFlaming, "round {round}");
+        }
+    }
+    assert_eq!(
+        record::of(&world, id).unwrap().phase(),
+        DragonPhase::Takeoff
+    );
+    assert!(world.context_ref().entities.get(cloud).is_none());
+}
+
+/// A dying dragon takes nothing: its phase refuses every hurt.
+#[test]
+fn a_dying_dragon_takes_nothing() {
+    use crate::entity::mob::kinds::ender_dragon::{phases::DragonPhase, record};
+    let mut world = seeded(3);
+    let id = dragon(&mut world, C);
+    record::set_phase(&mut world, id, DragonPhase::Dying);
+    explode(&mut world, params(C, 4.0, BlockInteraction::Keep));
+    assert_eq!(dragon_health(&world, id), 200.0);
+    assert!(damage_ids(&world).is_empty());
+}
+
+/// A bed's explosion (the `bad_respawn_point` source without an entity) hurts the dragon and
+/// names no killer; a respawn anchor's is the same rule.
+#[test]
+fn a_bed_hurts_the_dragon_without_a_killer() {
+    let mut world = seeded(3);
+    let id = dragon(&mut world, C);
+    crate::blocks::respawn_anchor::bad_respawn_point_explosion(
+        &mut world,
+        plank_types::BlockPos::new(8, 63, 8),
+    );
+    assert!((dragon_health(&world, id) - 176.759_28).abs() < 1.0e-4);
+    let source = last_source(&world);
+    assert_eq!(source.kind, "minecraft:bad_respawn_point");
+    assert_eq!(source.causing, None);
+}
+
+/// A crystal destroyed by a player explodes with the player as its cause: the dragon's hurt
+/// names that player.
+#[test]
+fn a_crystals_explosion_names_the_player() {
+    let mut world = seeded(3);
+    let id = dragon(&mut world, Vec3::new(C.x + 4.0, C.y, C.z));
+    let crystal = end_crystal(&mut world, C, 11);
+    let mut source = crate::living::damage::DamageSource::of("minecraft:player_attack");
+    source.causing = Some(EntityRef::Player(900));
+    crate::entity::static_entity::hurt(&mut world, crystal, &source);
+    assert!((dragon_health(&world, id) - 172.918_12).abs() < 1.0e-4);
+    let source = last_source(&world);
+    assert_eq!(source.kind, "minecraft:player_explosion");
+    assert_eq!(source.causing, Some(EntityRef::Player(900)));
+}
+
+/// A TNT explosion names its owner as the cause (its indirect source is the owner).
+#[test]
+fn a_tnt_explosion_names_its_owner() {
+    let mut world = seeded(3);
+    let id = dragon(&mut world, C);
+    let owner = tnt::Owner {
+        entity: EntityRef::Player(900),
+        uuid: Some(77),
+    };
+    let tnt_id = {
+        let mut entity = tnt::new_entity(&mut world, C, Some(owner));
+        entity.base.motion = Vec3::ZERO;
+        crate::entity::add_fresh_entity(&mut world, entity)
+    };
+    let mut explosion = params(C, 4.0, BlockInteraction::Keep);
+    explosion.source = Some(EntityRef::Stored(tnt_id));
+    explode(&mut world, explosion);
+    assert!(dragon_health(&world, id) < 200.0);
+    let source = last_source(&world);
+    assert_eq!(source.kind, "minecraft:player_explosion");
+    assert_eq!(source.causing, Some(EntityRef::Player(900)));
+}
+
+/// A wind charge's burst does no entity damage (its calculator says so).
+#[test]
+fn a_wind_charge_does_not_hurt_the_dragon() {
+    let mut world = seeded(3);
+    let id = dragon(&mut world, C);
+    explode(&mut world, ExplosionParams::wind_charge(C, None));
+    assert_eq!(dragon_health(&world, id), 200.0);
+    assert!(damage_ids(&world).is_empty());
 }

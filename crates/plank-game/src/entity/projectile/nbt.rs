@@ -25,8 +25,9 @@ use plank_items::ItemStack;
 use plank_nbt::Compound;
 
 use super::{
-    ArrowState, Fireball, FireworkState, HurtingState, ItemProjectile, PROJECTILE_TYPES, Pickup,
-    Projectile, ProjectileCommon, ProjectileKind, SPECTRAL_DURATION, TRIDENT_DAMAGE, TridentState,
+    ArrowState, DragonFireballState, Fireball, FireworkState, HurtingState, ItemProjectile,
+    PROJECTILE_TYPES, Pickup, Projectile, ProjectileCommon, ProjectileKind, SPECTRAL_DURATION,
+    TRIDENT_DAMAGE, TridentState,
 };
 use crate::entity::item::uuid_tag;
 use crate::entity::nbt::{read_state_tag, state_tag};
@@ -135,6 +136,9 @@ pub fn encode(out: &mut Compound, projectile: &Projectile) {
         ProjectileKind::WindCharge(charge) => {
             out.insert("acceleration_power", charge.acceleration_power);
         }
+        ProjectileKind::DragonFireball(fireball) => {
+            out.insert("acceleration_power", fireball.acceleration_power);
+        }
         ProjectileKind::FireworkRocket(firework) => {
             out.insert("Life", firework.life);
             out.insert("LifeTime", firework.lifetime);
@@ -166,7 +170,7 @@ fn kind_keys(kind: &ProjectileKind) -> impl Iterator<Item = &'static &'static st
         | ProjectileKind::LingeringPotion(_) => (ITEM_KEYS, &[]),
         ProjectileKind::SmallFireball(_) => (FIREBALL_KEYS, &[]),
         ProjectileKind::LargeFireball(_) => (LARGE_FIREBALL_KEYS, &[]),
-        ProjectileKind::WindCharge(_) => (HURTING_KEYS, &[]),
+        ProjectileKind::WindCharge(_) | ProjectileKind::DragonFireball(_) => (HURTING_KEYS, &[]),
         ProjectileKind::FireworkRocket(_) => (FIREWORK_KEYS, &[]),
         ProjectileKind::ShulkerBullet(_) => (super::shulker_bullet::KEYS, &[]),
         ProjectileKind::LlamaSpit | ProjectileKind::FishingHook(_) => (&[], &[]),
@@ -218,7 +222,8 @@ fn decode_kind(stored: &Compound, kind: &mut ProjectileKind) {
         }
         ProjectileKind::WindCharge(HurtingState {
             acceleration_power, ..
-        }) => {
+        })
+        | ProjectileKind::DragonFireball(DragonFireballState { acceleration_power }) => {
             *acceleration_power = read_acceleration(stored);
         }
         ProjectileKind::FireworkRocket(FireworkState {
