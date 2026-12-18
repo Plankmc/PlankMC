@@ -1185,6 +1185,7 @@ impl ServerState {
         let world = TriggerWorld {
             chunks: &self.world.chunks,
             zoom_seed: self.block_changes.context.environment.biome_zoom_seed,
+            generator: self.world.generator(),
         };
         if let Some(player) = self.players.get_mut(&connection) {
             trigger_with_fact(player, Some(&world), announce, event, enriched.as_ref());
@@ -1561,6 +1562,8 @@ pub struct TriggerWorld<'a> {
     pub chunks: &'a super::chunks::ChunkManager,
     /// The level's hashed biome seed (`BiomeManager.biomeZoomSeed`).
     pub zoom_seed: i64,
+    /// The level's generator, for the structures piece lookup.
+    pub generator: &'a dyn plank_ports::ChunkGenerator,
 }
 
 impl TriggerWorld<'_> {
@@ -1584,6 +1587,12 @@ impl BlockSource for TriggerWorld<'_> {
 
     fn biome_at(&self, pos: BlockPos) -> Option<u32> {
         self.with_source(|source| source.biome_at(pos))
+    }
+
+    fn in_structure(&self, pos: BlockPos, structures: &[plank_types::Identifier]) -> Option<bool> {
+        // `LocationPredicate.matches` reads structures only for a loaded chunk.
+        self.chunks.get(pos.chunk())?;
+        Some(self.generator.structure_has_piece_at(pos, structures))
     }
 }
 
@@ -4339,32 +4348,10 @@ mod tests {
 
     /// Advancements that cannot complete yet, with the reason. This list may only shrink
     /// (see [`ADVANCEMENT_OPEN_AT_START`]).
-    const ADVANCEMENT_OPEN: &[(&str, &str)] = &[
-        (
-            "minecraft:adventure/minecraft_trials_edition",
-            "the structures location predicate is not evaluated",
-        ),
-        (
-            "minecraft:end/find_end_city",
-            "the structures location predicate is not evaluated",
-        ),
-        (
-            "minecraft:husbandry/kill_axolotl_target",
-            "the effect source entity is not tracked",
-        ),
-        (
-            "minecraft:nether/find_bastion",
-            "the structures location predicate is not evaluated",
-        ),
-        (
-            "minecraft:nether/find_fortress",
-            "the structures location predicate is not evaluated",
-        ),
-        (
-            "minecraft:story/follow_ender_eye",
-            "the structures location predicate is not evaluated",
-        ),
-    ];
+    const ADVANCEMENT_OPEN: &[(&str, &str)] = &[(
+        "minecraft:husbandry/kill_axolotl_target",
+        "the effect source entity is not tracked",
+    )];
 
     /// The open advancement list when the package started.
     const ADVANCEMENT_OPEN_AT_START: &[&str] = &[
@@ -4448,7 +4435,6 @@ mod tests {
         "light",
         "nbt",
         "source",
-        "structures",
     ];
 
     fn unsupported_key(value: &Value) -> Option<String> {

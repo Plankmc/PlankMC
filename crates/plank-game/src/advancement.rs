@@ -840,6 +840,14 @@ pub trait BlockSource {
 
     /// The biome id at `pos`, `None` when the chunk is not loaded.
     fn biome_at(&self, pos: BlockPos) -> Option<u32>;
+
+    /// Whether `pos` lies inside a piece of a start of one of `structures`
+    /// (`StructureManager.getStructureWithPieceAt`): `Some(true)`/`Some(false)` when
+    /// the answer is known (the chunk loaded), `None` to refuse the criterion.
+    fn in_structure(&self, pos: BlockPos, structures: &[plank_types::Identifier]) -> Option<bool> {
+        let _ = (pos, structures);
+        None
+    }
 }
 
 /// A [`BlockSource`] over loaded chunks, the way the server reads a level for the triggers:
@@ -1968,6 +1976,7 @@ fn match_location_predicate(value: &Value, context: &TriggerContext<'_>) -> bool
             "block" => match_block_predicate(value, context.block_state),
             "fluid" => match_fluid_predicate(value, context),
             "biomes" => match_biomes(value, context),
+            "structures" => match_structures(value, context),
             "smokey" => match_smokey(value, context),
             "terms" => match_terms(Some(value), context),
             _ => false,
@@ -1977,6 +1986,47 @@ fn match_location_predicate(value: &Value, context: &TriggerContext<'_>) -> bool
         }
     }
     true
+}
+
+/// `LocationPredicate.structures`: a holder set (one id, a `#tag`, or a list of them)
+/// resolved to structure ids, answered by the source's piece lookup.
+fn match_structures(value: &Value, context: &TriggerContext<'_>) -> bool {
+    let Some(blocks) = context.blocks else {
+        return false;
+    };
+    let mut wanted: Vec<plank_types::Identifier> = Vec::new();
+    collect_structures(value, &mut wanted)
+        && blocks.in_structure(block_pos(context.position), &wanted) == Some(true)
+}
+
+/// Resolves one structures holder-set value (an id, a `#tag`, or a list) into ids.
+fn collect_structures(value: &Value, wanted: &mut Vec<plank_types::Identifier>) -> bool {
+    match value {
+        Value::String(id) => {
+            if let Some(tag) = id.strip_prefix('#') {
+                let Some(tag) = plank_data::tags::registry_tag("minecraft:structure", tag) else {
+                    return false;
+                };
+                for &network_id in tag.ids {
+                    let Some(name) =
+                        plank_items::registry::entry_of("minecraft:structure", network_id)
+                    else {
+                        continue;
+                    };
+                    if let Ok(identifier) = plank_types::Identifier::parse(name) {
+                        wanted.push(identifier);
+                    }
+                }
+                true
+            } else {
+                plank_types::Identifier::parse(id)
+                    .map(|identifier| wanted.push(identifier))
+                    .is_ok()
+            }
+        }
+        Value::Array(list) => list.iter().all(|item| collect_structures(item, wanted)),
+        _ => false,
+    }
 }
 
 /// `LocationPredicate.smokey`: the position is smokey (or not) exactly as
@@ -2808,6 +2858,38 @@ mod tests {
         fn id_state(name: &str) -> u16 {
             plank_data::blocks::default_state(name).unwrap()
         }
+    }
+
+    /// `LocationPredicate.structures`: the source's piece answer decides; no answer
+    /// (an unloaded chunk, or a source with no structures) refuses.
+    #[test]
+    fn the_structures_predicate_reads_the_piece_answer() {
+        struct Source(Option<bool>);
+        impl BlockSource for Source {
+            fn block_at(&self, _pos: BlockPos) -> Option<u16> {
+                Some(0)
+            }
+            fn biome_at(&self, _pos: BlockPos) -> Option<u32> {
+                None
+            }
+            fn in_structure(
+                &self,
+                _pos: BlockPos,
+                _structures: &[plank_types::Identifier],
+            ) -> Option<bool> {
+                self.0
+            }
+        }
+        let predicate = serde_json::json!({"structures": "minecraft:fortress"});
+        let matches = |source: &Source| {
+            let mut context = TriggerContext::new("minecraft:the_nether");
+            context.position = Vec3::new(8.5, 64.0, 8.5);
+            context.blocks = Some(source);
+            match_location_predicate(&predicate, &context)
+        };
+        assert!(matches(&Source(Some(true))), "inside a fortress piece");
+        assert!(!matches(&Source(Some(false))), "outside every piece");
+        assert!(!matches(&Source(None)), "no answer refuses");
     }
     use super::*;
 
