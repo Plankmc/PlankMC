@@ -14,8 +14,8 @@ use super::super::predicate::is_replaceable;
 use super::super::provider::{property, with_property};
 use super::super::{FeatureContext, FeatureError, Placer, invalid};
 use super::{
-    HORIZONTAL, block_set, bool_or, default_state, face_name, face_sturdy, field, float_or, in_tag,
-    int_or, is_air, name,
+    HORIZONTAL, block_set, bool_or, default_state, face_name, face_sturdy, field, float_or,
+    has_fluid, in_tag, int_or, is_air, is_water_source, name,
 };
 use crate::random::Random;
 
@@ -97,12 +97,6 @@ pub(super) fn state_for_placement(
         block
     };
     Some(with_property(base, face_name(direction), "true"))
-}
-
-/// `getFluidState().isSourceOfType(WATER)` / `is(WATER) && isSource()` on a water block.
-fn is_water_source(state: u16) -> bool {
-    plank_data::physics::state(state)
-        .is_some_and(|state| state.fluid == plank_data::physics::Fluid::Water)
 }
 
 /// The spread type order of a spreader.
@@ -204,9 +198,7 @@ impl Spreader {
                 return false;
             }
         }
-        let fluid = plank_data::physics::state(existing)
-            .map_or(plank_data::physics::Fluid::Empty, |state| state.fluid);
-        if !fluid.is_empty() && fluid != plank_data::physics::Fluid::Water {
+        if has_fluid(existing) && !is_water_source(existing) {
             return false;
         }
         if in_tag(existing, "minecraft:fire") {

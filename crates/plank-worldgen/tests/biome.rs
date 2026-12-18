@@ -19,9 +19,11 @@ fn climate_parameters_quantize_and_measure_like_vanilla() {
     assert_eq!(quantize_coord(-0.2225), -2_225);
 
     let span = Parameter::span(-0.45, -0.15);
-    assert_eq!(span.distance(-6_000), 1_500);
-    assert_eq!(span.distance(-3_000), 0);
-    assert_eq!(span.distance(2_000), 3_500);
+    assert_eq!(span.distance(-6_000, false), 1_500);
+    assert_eq!(span.distance(-3_000, false), 0);
+    assert_eq!(span.distance(2_000, false), 3_500);
+    // 26.4 counts the first block above the interval.
+    assert_eq!(span.distance(2_000, true), 3_501);
 }
 
 #[test]
@@ -248,4 +250,149 @@ fn the_column_climate_sampler_matches_the_point_sampler() {
             }
         }
     }
+}
+
+#[test]
+fn ice_caves_is_selected_only_in_26_4() {
+    use plank_data::GameVersion;
+    use plank_data::game_data;
+
+    // Cold ocean water at depth: temperature -0.9, humidity 0, continentalness -0.5,
+    // erosion 0, depth 0.5, weirdness 0.
+    let target = TargetPoint::from_floats(-0.9, 0.0, -0.5, 0.0, 0.5, 0.0);
+    let (count_26_3, count_26_4) = (
+        game_data::with_version(GameVersion::V26_3, || {
+            MultiNoiseBiomeSource::from_preset("minecraft:overworld")
+                .unwrap()
+                .parameter_count()
+        }),
+        game_data::with_version(GameVersion::V26_4, || {
+            MultiNoiseBiomeSource::from_preset("minecraft:overworld")
+                .unwrap()
+                .parameter_count()
+        }),
+    );
+    assert_eq!(count_26_3, 7_594);
+    assert_eq!(count_26_4, 7_595, "the ice caves point is 26.4 only");
+
+    let ice_caves = game_data::with_version(GameVersion::V26_4, || {
+        let source = MultiNoiseBiomeSource::from_preset("minecraft:overworld").unwrap();
+        let selected = source.find(&target);
+        assert_eq!(selected, biome_id("minecraft:ice_caves").unwrap());
+        selected
+    });
+    assert!(ice_caves > 0);
+    game_data::with_version(GameVersion::V26_3, || {
+        let source = MultiNoiseBiomeSource::from_preset("minecraft:overworld").unwrap();
+        assert!(!source.possible_biomes().contains(&ice_caves));
+        assert_ne!(source.find(&target), ice_caves);
+    });
+}
+
+#[test]
+fn ice_caves_is_really_generated_at_the_26_4_reference_position() {
+    use plank_data::GameVersion;
+    use plank_data::game_data;
+
+    plank_mojang::testing::install_templates().expect("official server jar");
+    // World-lab seed 1234567890 around chunk (-80, 6): Paper 26.4 saved ice caves in every
+    // cell of chunk (-81, 5) section 0, and Plank matched it in the 2026-12-16 comparison.
+    game_data::with_version(GameVersion::V26_4, || {
+        let settings = DensityCompiler::new(1_234_567_890)
+            .compile_settings("minecraft:overworld")
+            .unwrap();
+        let router = settings.router();
+        let source = MultiNoiseBiomeSource::from_preset("minecraft:overworld").unwrap();
+        let ice_caves = biome_id("minecraft:ice_caves").unwrap();
+        assert_eq!(source.biome_at(router, -324, 0, 20), Some(ice_caves));
+        // 26.3 has no ice caves: the same position is a surface or ordinary cave biome.
+        game_data::with_version(GameVersion::V26_3, || {
+            let settings = DensityCompiler::new(1_234_567_890)
+                .compile_settings("minecraft:overworld")
+                .unwrap();
+            let router = settings.router();
+            let source = MultiNoiseBiomeSource::from_preset("minecraft:overworld").unwrap();
+            assert_ne!(source.biome_at(router, -324, 0, 20), Some(ice_caves));
+        });
+    });
+}
+
+#[test]
+fn vanilla_26_4_biome_selection_matches_the_probe() {
+    use std::fmt::Write as _;
+
+    use plank_data::GameVersion;
+    use plank_data::game_data;
+
+    plank_mojang::testing::install_templates().expect("official server jar");
+    // Printed by xtask/probe/BiomeCases.java against the official 26.4 server jar.
+    let golden = include_str!("../../../tests/fixtures/26.4/worldgen/biome_cases.txt");
+    game_data::with_version(GameVersion::V26_4, || {
+        let source = MultiNoiseBiomeSource::from_preset("minecraft:overworld").unwrap();
+        let mut targets = 0;
+        let mut seen = std::collections::BTreeSet::new();
+        let mut changed_by_rule = 0;
+        for line in golden.lines() {
+            if line.starts_with('#') {
+                continue;
+            }
+            let mut parts = line.split_whitespace();
+            match parts.next() {
+                Some("count") => assert_eq!(
+                    parts.next().unwrap().parse::<usize>().unwrap(),
+                    source.parameter_count()
+                ),
+                Some("point") => {
+                    let name = parts.next().unwrap();
+                    let points: Vec<_> = source
+                        .parameters()
+                        .values()
+                        .iter()
+                        .filter(|(_, biome)| *biome == biome_id(name).unwrap())
+                        .collect();
+                    assert_eq!(points.len(), 1, "{name}");
+                    let point = points[0].0;
+                    let mut text = format!("point {name}");
+                    for axis in point.axes() {
+                        let (min, max) = axis.bounds();
+                        let _ = write!(text, " {min} {max}");
+                    }
+                    let _ = write!(text, " {}", point.offset());
+                    assert_eq!(text, line);
+                }
+                Some("target") => {
+                    let values: Vec<i64> = (0..6)
+                        .map(|_| parts.next().unwrap().parse().unwrap())
+                        .collect();
+                    let name = parts.next().unwrap();
+                    let target = TargetPoint::from_quantized([
+                        values[0], values[1], values[2], values[3], values[4], values[5],
+                    ]);
+                    assert_eq!(source.find(&target), biome_id(name).unwrap(), "{line}");
+                    seen.insert(name.to_owned());
+                    if source.find_with_distance_rule(&target, false)
+                        != source.find_with_distance_rule(&target, true)
+                    {
+                        changed_by_rule += 1;
+                    }
+                    targets += 1;
+                }
+                other => panic!("unexpected golden line {other:?}: {line}"),
+            }
+        }
+        assert!(targets >= 200, "only {targets} targets");
+        for required in [
+            "minecraft:ice_caves",
+            "minecraft:sulfur_caves",
+            "minecraft:dripstone_caves",
+            "minecraft:deep_dark",
+            "minecraft:lush_caves",
+        ] {
+            assert!(seen.contains(required), "no target selects {required}");
+        }
+        assert!(
+            changed_by_rule >= 1,
+            "no target's answer changes with the 26.3 distance rule"
+        );
+    });
 }

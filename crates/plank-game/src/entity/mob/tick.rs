@@ -1378,14 +1378,18 @@ fn fall_to_passenger(
 
 /// The freezing part of `aiStep`: out of powder snow (or unable to freeze) the frozen ticks
 /// fall by 2; a fully frozen mob that can freeze takes 1 `freeze` damage every 40 ticks.
-fn freezing(world: &mut dyn BlockWorld, id: i32) {
+pub(crate) fn freezing(world: &mut dyn BlockWorld, id: i32) {
     let Some((base, mob)) = mob_of(world.as_dyn(), id) else {
         return;
     };
     let feet = base.block_pos();
     let in_powder_snow =
         crate::blocks::families::state::name(world.state(feet)) == "minecraft:powder_snow";
-    let can_freeze = can_freeze(base.type_id, mob);
+    let can_freeze = can_freeze(
+        base.type_id,
+        mob,
+        on_fire(base.type_id, base.remaining_fire_ticks),
+    );
     let has_freezing = has_effect(&mob.living, "minecraft:freezing");
     let tick_count = base.tick_count;
     let Some((base, _)) = mob_mut(world, id) else {
@@ -1428,7 +1432,10 @@ fn frost(world: &mut dyn BlockWorld, id: i32) {
     let attributes = &mut mob.living.attributes;
     attributes.touch(MOVEMENT_SPEED);
     attributes.remove_modifier(MOVEMENT_SPEED, POWDER_SNOW_SLOW);
-    if !on_air && frozen > 0 {
+    // 26.4 `updateFrozenEffectMovementSpeedPenalty` needs no supporting block; 26.3's
+    // `tryAddFrost` only above a non-air block.
+    let needs_support = plank_data::game_data::current() == plank_data::GameVersion::V26_3;
+    if (!on_air || !needs_support) && frozen > 0 {
         #[allow(clippy::cast_precision_loss, reason = "vanilla's float division")]
         let percent = frozen.min(TICKS_REQUIRED_TO_FREEZE) as f32 / TICKS_REQUIRED_TO_FREEZE as f32;
         let modifier = crate::attribute::AttributeModifier::new(
@@ -1448,7 +1455,11 @@ const POWDER_SNOW_SLOW: &str = "minecraft:powder_snow";
 /// `canFreeze` of a mob of type `type_id`: never for a skeleton (`Skeleton.canFreeze`, it
 /// turns into a stray instead), else not of `#freeze_immune_entity_types` and wearing nothing
 /// of `#freeze_immune_wearables`.
-pub fn can_freeze(type_id: i32, mob: &super::Mob) -> bool {
+pub fn can_freeze(type_id: i32, mob: &super::Mob, on_fire: bool) -> bool {
+    // `Entity.canFreeze` refuses an entity on fire (26.4 only; 26.3 had no such rule).
+    if on_fire && plank_data::game_data::current() == plank_data::GameVersion::V26_4 {
+        return false;
+    }
     let immune = if plank_data::game_data::current() == plank_data::GameVersion::V26_4 {
         type_tagged(type_id, "minecraft:immune_to_freezing")
     } else {
@@ -1456,6 +1467,12 @@ pub fn can_freeze(type_id: i32, mob: &super::Mob) -> bool {
             || type_tagged(type_id, "minecraft:freeze_immune_entity_types")
     };
     !immune && !freeze_immune_wearer(mob)
+}
+
+/// `isOnFire`: burning and not fire immune (the base value, not the living mirror).
+pub fn on_fire(type_id: i32, remaining_fire_ticks: i32) -> bool {
+    remaining_fire_ticks > 0
+        && !crate::entity::types::info(type_id).is_some_and(|info| info.fire_immune)
 }
 
 /// Wears an item of `#minecraft:freeze_immune_wearables` (leather armour).

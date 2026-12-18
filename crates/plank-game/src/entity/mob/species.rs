@@ -967,14 +967,12 @@ impl Species {
                 data.sheared = nbt.boolean("Sheared").unwrap_or(false);
                 data.color = read_dye_byte(nbt.get("Color"));
             }
-            Self::Zombie(data)
-            | Self::Husk(data)
-            | Self::Frostbite(FrostbiteData { zombie: data, .. }) => {
-                data.baby = nbt.boolean("IsBaby").unwrap_or(false);
-                data.can_break_doors = nbt.boolean("CanBreakDoors").unwrap_or(false);
-                data.drowning
-                    .load(nbt, "InWaterTime", "DrownedConversionTime");
-                data.should_burn_in_day = nbt.boolean("Paper.ShouldBurnInDay").unwrap_or(true);
+            Self::Zombie(data) | Self::Husk(data) => {
+                super::kinds::zombie::load_data(data, nbt);
+            }
+            // `Frostbite.convertsWhenFreezing` is false: only the drowning tracker is saved.
+            Self::Frostbite(FrostbiteData { zombie: data, .. }) => {
+                super::kinds::zombie::load_data_with(data, nbt, true, false);
             }
             Self::Skeleton(data) => {
                 data.freezing
@@ -1134,14 +1132,11 @@ impl Species {
                 #[allow(clippy::cast_possible_wrap, reason = "a dye id below 16")]
                 out.insert("Color", data.color as i8);
             }
-            Self::Zombie(data)
-            | Self::Husk(data)
-            | Self::Frostbite(FrostbiteData { zombie: data, .. }) => {
-                out.insert("IsBaby", data.baby);
-                out.insert("CanBreakDoors", data.can_break_doors);
-                data.drowning
-                    .save(out, "InWaterTime", "DrownedConversionTime");
-                out.insert("Paper.ShouldBurnInDay", data.should_burn_in_day);
+            Self::Zombie(data) | Self::Husk(data) => {
+                super::kinds::zombie::save_data(data, out);
+            }
+            Self::Frostbite(FrostbiteData { zombie: data, .. }) => {
+                super::kinds::zombie::save_data_with(data, out, true, false);
             }
             Self::Skeleton(data) => {
                 data.freezing
@@ -1213,6 +1208,7 @@ pub const SPECIES_KEYS: &[&str] = &[
     "InWaterTime",
     "StrayConversionTime",
     "FreezingTime",
+    "FrostbiteConversionTime",
     "Paper.ShouldBurnInDay",
     "variant",
     "sound_variant",

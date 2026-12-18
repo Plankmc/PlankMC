@@ -73,9 +73,10 @@ impl ChunkRecord {
         }
     }
 
-    /// The root `Status` string.
+    /// The root status string: `status` in 26.4, `Status` in 26.3.
     pub fn status(&self) -> Option<&str> {
-        self.nbt()?.get("Status")?.as_str()
+        let root = self.nbt()?;
+        root.get("status").or_else(|| root.get("Status"))?.as_str()
     }
 
     /// Whether the chunk is FULL (`minecraft:full`; the namespace defaults to `minecraft`).

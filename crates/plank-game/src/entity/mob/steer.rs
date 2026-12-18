@@ -14,7 +14,7 @@
 use plank_items::{ComponentType, ItemId, ItemStack};
 
 use super::Mob;
-use super::saddle;
+use super::kinds;
 use super::species::Species;
 use crate::entity::EntityKind;
 use crate::entity::players::PlayerPort;
@@ -205,19 +205,11 @@ pub fn player_facts(world: &dyn BlockWorld, player: i32) -> Option<&crate::world
         .find(|facts| facts.entity_id == player)
 }
 
-/// The kind's part of `getControllingPassenger() instanceof Player`:
-///
-/// * a pig or a strider must be saddled and its rider must hold the steering item;
-/// * a camel (or camel husk) must be saddled (the horse base);
-/// * every other kind keeps the M11c1 answer, true.
+/// The kind's part of `getControllingPassenger() instanceof Player`: the one rule is
+/// [`kinds::player_controls`] (a saddled pig or strider holding its steering item, a saddled
+/// horse family or nautilus, a harnessed happy ghast, nothing for the rest).
 pub fn player_controls(mob: &Mob, hands: &[ItemId]) -> bool {
-    match &mob.species {
-        Species::Pig(_) | Species::Strider(_) => {
-            saddle::is_saddled(mob) && holds_steering_item(mob, hands)
-        }
-        Species::Camel(_) | Species::CamelHusk(_) => saddle::is_saddled(mob),
-        _ => true,
-    }
+    kinds::player_controls(mob, hands)
 }
 
 /// `FoodOnAStickItem.use`'s game part: when `player` rides a mob it controls and `stack` is

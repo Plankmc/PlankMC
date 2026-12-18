@@ -1411,29 +1411,20 @@ pub fn can_use_saddle(mob: &Mob) -> bool {
     }
 }
 
-/// `getControllingPassenger() instanceof Player`'s kind gate, the official overrides: the
-/// horse family a saddle, the nautilus a saddle, the pig and the strider a saddle and their
-/// steering item in hand, the happy ghast a harness and no still timeout; every other kind
-/// has no player controller.
+/// `getControllingPassenger() instanceof Player`'s kind gate, the one copy of the rule: the
+/// pig and the strider need a saddle and their steering item in hand, the horse family and
+/// the nautilus a saddle, the happy ghast a harness and no still timeout, a boat any player
+/// passenger (handled by the caller), and every other kind answers no (`Mob`'s method
+/// returns only a mob).
 pub fn player_controls(mob: &Mob, hands: &[plank_items::ItemId]) -> bool {
-    match &mob.species {
-        // AbstractHorse: a saddled mount (the camel's hook and the camel husk's do the same).
-        Species::Horse(_)
-        | Species::Donkey(_)
-        | Species::Mule(_)
-        | Species::Llama(_)
-        | Species::TraderLlama(_)
-        | Species::SkeletonHorse(_)
-        | Species::ZombieHorse(_) => super::saddle::is_saddled(mob),
-        _ => match Which::of(&mob.species) {
-            Which::Pig => pig::player_controls(mob, hands),
-            Which::C1(C1::Strider) => strider::player_controls(mob, hands),
-            Which::C1(C1::CamelHusk) => camel_husk::player_controls(mob),
-            Which::C1(C1::ZombieNautilus) => zombie_nautilus::player_controls(mob),
-            Which::D1(kind) => kind.hooks().player_controls(mob, hands),
-            Which::E1(kind) => kind.hooks().player_controls(mob, hands),
-            _ => false,
-        },
+    match Which::of(&mob.species) {
+        Which::Pig => pig::player_controls(mob, hands),
+        Which::C1(C1::Strider) => strider::player_controls(mob, hands),
+        Which::C1(C1::CamelHusk) => camel_husk::player_controls(mob),
+        Which::C1(C1::ZombieNautilus) => zombie_nautilus::player_controls(mob),
+        Which::D1(kind) => kind.hooks().player_controls(mob, hands),
+        Which::E1(kind) => kind.hooks().player_controls(mob, hands),
+        _ => false,
     }
 }
 

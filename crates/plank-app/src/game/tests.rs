@@ -27,7 +27,7 @@ mod end;
 /// `InhabitedTime` and the creature pass of new chunks with a real player (M11b CG).
 mod generation_spawn;
 /// The nether and the end beside the overworld (M12).
-mod levels;
+pub(crate) mod levels;
 /// Movement validation through the game loop (M4 W1-B).
 mod movement;
 /// Plugin hooks and channels (ADR 0022).
@@ -1260,6 +1260,8 @@ fn sleeping_in_a_bed_skips_the_night_and_wakes_everyone() {
     );
     let sleep = state.players.get(&1).unwrap().sleeping().unwrap();
     assert_eq!(sleep.pos, head_pos);
+    // `LivingEntity.startSleeping`: `needsSync` (the tracking pass reads it next tick).
+    assert!(state.players.get(&1).unwrap().vitals().body.needs_sync);
     // Starting to sleep restarts the time since rest (the phantom spawner's insomnia) and
     // counts the sleep statistic.
     assert_eq!(state.players.get(&1).unwrap().time_since_rest(), 0);

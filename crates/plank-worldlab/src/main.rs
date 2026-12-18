@@ -374,6 +374,7 @@ struct WorldArgs {
 impl WorldArgs {
     fn spec(&self) -> WorldSpec {
         WorldSpec {
+            version: "26.3".to_owned(),
             level_type: self.level_type,
             seed: self.seed,
             generator_settings: self.generator_settings.clone(),
@@ -428,6 +429,12 @@ impl PaperArgs {
 
 #[derive(Debug, Args)]
 struct DiffArgs {
+    /// Require this block (canonical id) on both sides of a disk comparison (repeatable).
+    #[arg(long = "expect-block")]
+    expect_blocks: Vec<String>,
+    /// Require this biome on both sides of a disk comparison (repeatable).
+    #[arg(long = "expect-biome")]
+    expect_biomes: Vec<String>,
     /// Examples kept per difference category.
     #[arg(long, default_value_t = 20)]
     max_examples: usize,
@@ -448,6 +455,8 @@ impl DiffArgs {
             max_examples: self.max_examples,
             compare_light: !self.no_light,
             compare_block_entities: !self.no_block_entities,
+            expected_blocks: self.expect_blocks.clone(),
+            expected_biomes: self.expect_biomes.clone(),
         }
     }
 
@@ -979,8 +988,10 @@ fn compare_stats(args: &CompareStatsArgs) -> Result<ExitCode> {
 
 fn compare_net(args: CompareNetArgs) -> Result<ExitCode> {
     let known = args.diff.known();
+    let mut world = args.world.spec();
+    world.version.clone_from(&args.paper.version);
     let options = CompareNetOptions {
-        world: args.world.spec(),
+        world,
         positions: args.positions,
         paper: args.paper.options(),
         diff: args.diff.options(),
@@ -994,7 +1005,10 @@ fn compare_net(args: CompareNetArgs) -> Result<ExitCode> {
 
 fn run_all(args: RunArgs) -> Result<ExitCode> {
     let known = args.diff.known();
-    let world = args.world.spec();
+    let mut world = args.world.spec();
+    // One release drives both sides: `--version` is Paper's release, and Plank generates
+    // the same one with its own data.
+    world.version.clone_from(&args.paper.version);
     let out = args.out.unwrap_or_else(util::default_run_dir);
     let options = RunOptions {
         world,
@@ -1027,6 +1041,7 @@ fn relight_disk(args: RelightDiskArgs) -> Result<ExitCode> {
         radius,
         center,
         ..recorded.unwrap_or(WorldSpec {
+            version: "26.3".to_owned(),
             level_type: LevelType::Normal,
             seed: DEFAULT_SEED,
             generator_settings: None,

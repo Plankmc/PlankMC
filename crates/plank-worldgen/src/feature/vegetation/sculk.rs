@@ -13,7 +13,10 @@ use super::super::level::{FeatureLevel, UPDATE_ALL, offset, step};
 use super::super::provider::{property, with_property};
 use super::super::{FeatureContext, FeatureError, Placer};
 use super::multiface::{DIRECTIONS, Spreader, all_shuffled, has_face, shuffle};
-use super::{default_state, face_name, face_sturdy, in_tag, int_field, is_air, name};
+use super::{
+    default_state, face_name, face_sturdy, has_fluid, in_tag, int_field, is_air, is_water_source,
+    name,
+};
 use crate::random::Random;
 
 /// `SculkSpreader.createWorldGenSpreader()`.
@@ -60,16 +63,6 @@ fn behaviour(state: u16) -> Behaviour {
         "minecraft:sculk_vein" => Behaviour::Vein,
         _ => Behaviour::Default,
     }
-}
-
-/// `getFluidState().is(Fluids.WATER)`: still water only.
-fn is_still_water(state: u16) -> bool {
-    plank_data::physics::state(state)
-        .is_some_and(|state| state.fluid == plank_data::physics::Fluid::Water)
-}
-
-fn has_fluid(state: u16) -> bool {
-    plank_data::physics::state(state).is_some_and(|state| !state.fluid.is_empty())
 }
 
 /// `MultifaceBlock.availableFaces` (empty for non-multiface blocks), as a bit set in
@@ -153,7 +146,7 @@ fn attempt_spread_vein(
                 Spreader::sculk_same_space().spread_all(level, current, pos, true) > 0
             }
             Some(faces) if !faces.is_empty() => {
-                if !is_air(state) && !is_still_water(state) {
+                if !is_air(state) && !is_water_source(state) {
                     false
                 } else {
                     regrow(level, pos, state, faces)
@@ -227,7 +220,7 @@ fn attempt_place_sculk(level: &mut FeatureLevel<'_>, pos: BlockPos, random: &mut
 /// `SculkBlock.canPlaceGrowth`.
 fn can_place_growth(level: &FeatureLevel<'_>, pos: BlockPos) -> bool {
     let above = level.block(offset(pos, 0, 1, 0));
-    if !(is_air(above) || (name(above) == "minecraft:water" && is_still_water(above))) {
+    if !(is_air(above) || (name(above) == "minecraft:water" && is_water_source(above))) {
         return false;
     }
     let mut count = 0;
@@ -534,5 +527,52 @@ impl Placer for SculkPatch {
             }
         }
         true
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod tests {
+    use plank_data::{GameVersion, game_data};
+    use plank_types::ChunkPos;
+    use plank_world::Chunk;
+    use rustc_hash::FxHashMap;
+
+    use super::super::super::level::ProtoChunk;
+    use super::*;
+
+    /// Sculk grows, and a vein takes a place, under or in a water source but not flowing water.
+    #[test]
+    fn sculk_grows_into_source_water_only() {
+        for version in [GameVersion::V26_3, GameVersion::V26_4] {
+            game_data::with_version(version, || {
+                let dimension =
+                    plank_data::dimension::dimension_type("minecraft:overworld").unwrap();
+                let chunk = ChunkPos::new(0, 0);
+                let mut chunks = FxHashMap::default();
+                chunks.insert(chunk, ProtoChunk::new(Chunk::empty(chunk, dimension, 0)));
+                let fallback = |_: i32, _: i32, _: i32| 0;
+                let mut level = FeatureLevel::new(&mut chunks, chunk, 1, 63, &fallback);
+                let (floor, pos) = (BlockPos::new(8, 0, 8), BlockPos::new(8, 1, 8));
+                level.set_block(floor, default_state("minecraft:stone"), UPDATE_ALL);
+                for (amount, source) in [("0", true), ("1", false), ("8", false)] {
+                    let water = with_property(default_state("minecraft:water"), "level", amount);
+                    level.set_block(pos, water, UPDATE_ALL);
+                    assert_eq!(
+                        can_place_growth(&level, floor),
+                        source,
+                        "{version}: growth under water level {amount}"
+                    );
+                    let grown = attempt_spread_vein(
+                        &mut level,
+                        Behaviour::Default,
+                        pos,
+                        water,
+                        Some(&[Direction::Down]),
+                    );
+                    assert_eq!(grown, source, "{version}: vein in water level {amount}");
+                }
+            });
+        }
     }
 }

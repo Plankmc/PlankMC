@@ -18,7 +18,7 @@ use plank_items::{ComponentType, ComponentValue, ItemId, ItemStack};
 use plank_types::{BlockPos, ChunkPos, Vec3};
 
 use super::super::potion::{self, box_distance_sqr, splash_duration};
-use super::super::{Projectile, ProjectileKind, get_mut};
+use super::super::{Projectile, ProjectileKind, get_mut, weapon_of};
 use super::{ice_ball_hit, thrown_amount};
 use crate::blocks::families::state::{get_bool, with_bool};
 use crate::entity::events::EntityEvent;
@@ -1091,11 +1091,117 @@ fn ice_ball_breaks_and_discards() {
         Vec3::new(0.5, 0.0, 0.0),
         None,
     );
-    ice_ball_hit(&mut world, id);
+    ice_ball_hit(
+        &mut world,
+        id,
+        &super::super::hit::MoveHit::Entity(super::super::hit::EntityHit {
+            entity: crate::entity::EntityRef::Stored(999),
+            location: Vec3::ZERO,
+        }),
+    );
     assert!(!alive(&world, id));
     let events = world.context().events.entities.take();
     assert!(events.iter().any(|event| matches!(
         event,
         EntityEvent::EntityEvent { id: event_id, event: 3 } if *event_id == id
     )));
+}
+
+/// A snowball on a blaze deals 3 in both versions, but it carries its weapon only in 26.4
+/// (the post-attack effects of a ball projectile are 26.4-only).
+#[test]
+fn snowball_on_blaze_carries_its_weapon_only_in_26_4() {
+    for version in [
+        plank_data::GameVersion::V26_3,
+        plank_data::GameVersion::V26_4,
+    ] {
+        plank_data::game_data::with_version(version, || {
+            let mut world = MemoryWorld::new();
+            let id = throw(
+                &mut world,
+                "minecraft:snowball",
+                Vec3::ZERO,
+                Vec3::new(0.5, 0.0, 0.0),
+                None,
+            );
+            let blaze = world.add_mob("minecraft:blaze", Vec3::new(2.0, 0.0, 0.0));
+            assert_eq!(
+                thrown_amount(&world, id, crate::entity::EntityRef::Stored(blaze)),
+                3.0
+            );
+            let weapon = weapon_of(world.context_ref().entities.get(id).unwrap());
+            assert_eq!(weapon.is_empty(), version == plank_data::GameVersion::V26_3);
+        });
+    }
+}
+
+/// 26.4: a splash potion of freezing skips an immune mob (a zombie) and affects a cow.
+#[test]
+fn splash_freezing_skips_immune_mobs_in_26_4() {
+    plank_data::game_data::with_version(plank_data::GameVersion::V26_4, || {
+        let mut world = new_world();
+        floor(&mut world, 63);
+        let zombie = world.add_mob("minecraft:zombie", v(0.5, 64.0, 0.5));
+        let cow = world.add_mob("minecraft:cow", v(1.5, 64.0, 0.5));
+        let id = throw(
+            &mut world,
+            "minecraft:splash_potion",
+            v(0.5, 65.0, 0.5),
+            v(0.0, -0.5, 0.0),
+            None,
+        );
+        set_stack(
+            &mut world,
+            id,
+            potion_stack("minecraft:splash_potion", "minecraft:freezing"),
+        );
+        let mut port = recording(&world);
+        run_until_gone(&mut world, &mut port, id, 20);
+        let freezing = effect_id("minecraft:freezing");
+        let has = |world: &MemoryWorld, id: i32| match &world
+            .context_ref()
+            .entities
+            .get(id)
+            .unwrap()
+            .kind
+        {
+            EntityKind::Mob(mob) => mob.living.effects.has(freezing),
+            _ => panic!("not a mob"),
+        };
+        assert!(!has(&world, zombie), "a zombie is immune to freezing");
+        assert!(has(&world, cow), "a cow takes it");
+    });
+}
+
+/// The ice ball's break sound is at the hit location, not at the entity.
+#[test]
+fn ice_ball_break_sound_is_at_the_hit_location() {
+    use super::super::hit::{EntityHit, MoveHit};
+
+    let mut world = MemoryWorld::new();
+    let id = throw(
+        &mut world,
+        "minecraft:ice_ball",
+        Vec3::ZERO,
+        Vec3::new(0.5, 0.0, 0.0),
+        None,
+    );
+    let hit = MoveHit::Entity(EntityHit {
+        entity: crate::entity::EntityRef::Stored(999),
+        location: Vec3::new(1.5, 2.5, 3.5),
+    });
+    ice_ball_hit(&mut world, id, &hit);
+    let sound = world
+        .context()
+        .events
+        .drain()
+        .find_map(|event| match event {
+            crate::world::events::WorldEvent::Sound { pos, .. } => Some(pos),
+            _ => None,
+        })
+        .expect("the break sound");
+    assert_eq!(
+        sound,
+        [hit.location().x, hit.location().y, hit.location().z]
+    );
 }

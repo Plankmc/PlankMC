@@ -395,3 +395,23 @@ fn mv_b2_stray_reads_the_cold_variant_biome_only_in_26_4() {
         ));
     });
 }
+
+/// Gates audit: brittle ice (26.4) accepts only polar bears as a spawn floor, like ice and
+/// frosted ice; packed ice accepts monsters.
+#[test]
+fn gates_monsters_do_not_spawn_on_brittle_ice() {
+    plank_data::game_data::with_version(plank_data::GameVersion::V26_4, || {
+        let at = BlockPos::new(8, 64, 8);
+        for (floor, expected) in [("packed_ice", true), ("ice", false), ("brittle_ice", false)] {
+            let mut world = MemoryWorld::new();
+            world.put(BlockPos::new(8, 63, 8), state(floor));
+            for name in ["zombie", "frostbite"] {
+                assert_eq!(
+                    check_position(&world, ty(name), placement_for(ty(name)), at),
+                    expected,
+                    "{name} on {floor}"
+                );
+            }
+        }
+    });
+}

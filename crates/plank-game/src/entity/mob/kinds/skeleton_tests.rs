@@ -182,7 +182,8 @@ fn skeleton_never_freezes_in_powder_snow() {
             .unwrap()
             .base
             .type_id,
-        mob(&world, skeleton)
+        mob(&world, skeleton),
+        false
     ));
     world.step(20);
     let frozen = |id: i32| {

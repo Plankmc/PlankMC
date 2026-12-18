@@ -740,3 +740,69 @@ fn mv_b2_player_fall_sounds_come_after_the_hurt() {
         "hurt {hurt_at}, fall sound {big_at}, block sound {stone_at}: {events:?}"
     );
 }
+
+/// The freezing effect alone freezes a player to 140 and hurts for 1.5 every 40 ticks (26.4).
+#[test]
+fn the_freezing_effect_freezes_the_player_and_deals_one_and_a_half() {
+    use plank_data::{GameVersion, game_data};
+
+    game_data::with_version(GameVersion::V26_4, || {
+        let feet = Vec3::new(0.5, 0.0, 0.5);
+        let mut rig = Rig::new(feet);
+        let freezing = plank_data::effects::mob_effect_id("minecraft:freezing").unwrap();
+        rig.state
+            .effects
+            .add(crate::living::effects::MobEffectInstance::new(
+                u32::from(freezing),
+                400,
+                0,
+            ));
+        let hurts = rig.hurts(200);
+        assert_eq!(rig.state.ticks_frozen, 140, "capped at 140");
+        assert_eq!(
+            hurts,
+            [
+                (160, "minecraft:freeze".to_owned(), 1.5),
+                (200, "minecraft:freeze".to_owned(), 1.5)
+            ]
+        );
+    });
+}
+
+/// The fire gate of `canFreeze` is 26.4-only: an in-powder-snow player keeps its frozen ticks
+/// in 26.3 but loses them in 26.4. The fire comes from `igniteForTicks`.
+#[test]
+fn fire_melts_frozen_players_only_in_26_4() {
+    use plank_data::{GameVersion, game_data};
+
+    let feet = Vec3::new(0.5, 0.0, 0.5);
+    for version in [GameVersion::V26_3, GameVersion::V26_4] {
+        game_data::with_version(version, || {
+            let mut rig = Rig::new(feet);
+            rig.state.ticks_frozen = 50;
+            ignite_for_ticks(&mut rig.state, 100);
+            rig.body.is_in_powder_snow = true;
+            let mut report = TickReport::default();
+            let mut ctx = Ctx {
+                world: &mut rig.world,
+                equipment: rig.equipment.clone(),
+                abilities: rig.abilities,
+                events: LivingEvents::new(),
+            };
+            super::tick_freezing(
+                &mut rig.state,
+                &mut rig.body,
+                &mut ctx,
+                &rig.input,
+                &rig.equipment,
+                &mut report,
+            );
+            let expected = if version == GameVersion::V26_3 {
+                50
+            } else {
+                48
+            };
+            assert_eq!(rig.state.ticks_frozen, expected, "{version:?}");
+        });
+    }
+}

@@ -1,0 +1,535 @@
+//! `minecraft:crevasse` (26.4 `CrevasseFeature`): a twisting crevasse branch carved into a
+//! carvable surface, filled with a fluid below a fill level and sealed with the original
+//! surface block where it opens into the surrounding terrain.
+
+use std::collections::{HashMap, HashSet, VecDeque};
+
+use plank_game::loot::random::RandomSource;
+use plank_types::{BlockPos, ChunkPos};
+
+use super::super::level::{FeatureLevel, offset, step};
+use super::super::predicate::BlockPredicate;
+use super::super::provider::{BlockStateProvider, IntProvider};
+use super::super::{FeatureContext, FeatureError, Placer};
+use super::{
+    HORIZONTAL, Object, float_field, int_field, int_provider_field, is_air, known, provider_field,
+    required, wrap,
+};
+use crate::random::Random;
+
+/// One carved column of the crevasse.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct CarveColumn {
+    surface: BlockPos,
+    original_surface: u16,
+    depth: i32,
+}
+
+impl CarveColumn {
+    /// `getBottomY`.
+    const fn bottom_y(self) -> i32 {
+        self.surface.y - self.depth
+    }
+
+    /// `containsY`.
+    const fn contains_y(self, y: i32) -> bool {
+        y >= self.bottom_y() && y <= self.surface.y
+    }
+}
+
+/// Vanilla's `compareTo`: X, then Z.
+fn column_order(a: &CarveColumn, b: &CarveColumn) -> std::cmp::Ordering {
+    (a.surface.x, a.surface.z).cmp(&(b.surface.x, b.surface.z))
+}
+
+#[derive(Debug)]
+pub(super) struct Crevasse {
+    max_width: i32,
+    max_length: i32,
+    min_footprint: i32,
+    cursor_surface_search_range: i32,
+    column_surface_search_range: i32,
+    twistiness: f32,
+    tapering: f32,
+    turn_factor: f32,
+    carve_depth: IntProvider,
+    fill_depth: IntProvider,
+    surface_block: BlockStateProvider,
+    fill_block: BlockStateProvider,
+    carvable_blocks: BlockPredicate,
+    acceptable_barrier: BlockPredicate,
+}
+
+impl Crevasse {
+    pub(super) fn decode(object: &Object) -> Result<Self, FeatureError> {
+        let predicate = |name: &str| {
+            BlockPredicate::decode(required(object, name)?).map_err(|error| wrap(&error))
+        };
+        Ok(Self {
+            max_width: int_field(object, "max_width", None)?,
+            max_length: int_field(object, "max_length", None)?,
+            min_footprint: int_field(object, "min_footprint", None)?,
+            cursor_surface_search_range: int_field(object, "cursor_surface_search_range", None)?,
+            column_surface_search_range: int_field(object, "column_surface_search_range", None)?,
+            twistiness: float_field(object, "twistiness", None)?,
+            tapering: float_field(object, "tapering", None)?,
+            turn_factor: float_field(object, "turn_factor", None)?,
+            carve_depth: int_provider_field(object, "carve_depth")?,
+            fill_depth: int_provider_field(object, "fill_depth")?,
+            surface_block: provider_field(object, "surface_block")?,
+            fill_block: provider_field(object, "fill_block")?,
+            carvable_blocks: predicate("carvable_blocks")?,
+            acceptable_barrier: predicate("acceptable_barrier")?,
+        })
+    }
+
+    /// `wouldExposeSideLiquid`: a horizontal neighbour holds any fluid.
+    #[allow(clippy::unused_self, reason = "mirrors vanilla's instance method")]
+    fn would_expose_side_liquid(&self, level: &FeatureLevel<'_>, pos: BlockPos) -> bool {
+        HORIZONTAL
+            .into_iter()
+            .any(|direction| !level.fluid(step(pos, direction)).is_empty())
+    }
+
+    /// `findCarvableSurface`: from half a search range above `center`, the first carvable block
+    /// whose block above is air.
+    fn find_carvable_surface(
+        &self,
+        level: &FeatureLevel<'_>,
+        center: BlockPos,
+        search_range: i32,
+    ) -> Option<(BlockPos, u16)> {
+        let mut pos = offset(center, 0, search_range / 2, 0);
+        let mut block_above_empty = is_air(level.block(offset(pos, 0, 1, 0)));
+        let min_y = level.min_y().max(pos.y - search_range);
+        while pos.y >= min_y {
+            let block = level.block(pos);
+            if self.carvable_blocks.test(level, pos) && block_above_empty {
+                return Some((pos, block));
+            }
+            block_above_empty = is_air(block);
+            pos = offset(pos, 0, -1, 0);
+        }
+        None
+    }
+
+    /// `findColumn`.
+    #[allow(clippy::unused_self, reason = "mirrors vanilla's instance method")]
+    fn find_column<'a>(
+        &self,
+        columns: &'a HashMap<i64, CarveColumn>,
+        x: i32,
+        z: i32,
+    ) -> Option<&'a CarveColumn> {
+        columns.get(&ChunkPos::new(x, z).pack())
+    }
+
+    /// `getFillLevel`.
+    #[allow(clippy::unused_self, reason = "mirrors vanilla's instance method")]
+    fn fill_level(
+        &self,
+        columns: &HashMap<i64, CarveColumn>,
+        origin_surface_y: i32,
+        fill_depth: i32,
+    ) -> i32 {
+        let lowest = columns
+            .values()
+            .map(|column| column.surface.y)
+            .min()
+            .unwrap_or(origin_surface_y);
+        (origin_surface_y - fill_depth).min(lowest - 1)
+    }
+
+    /// `hasSteepNeighbor`: a horizontal neighbour whose surface is more than one block away.
+    fn has_steep_neighbor(&self, columns: &HashMap<i64, CarveColumn>, column: CarveColumn) -> bool {
+        HORIZONTAL.into_iter().any(|direction| {
+            let neighbor = step(column.surface, direction);
+            self.find_column(columns, neighbor.x, neighbor.z)
+                .is_some_and(|other| (column.surface.y - other.surface.y).abs() > 1)
+        })
+    }
+
+    /// `removeDisconnectedColumns`: keep only the columns connected to the origin through
+    /// columns without a steep neighbour; drop everything when the origin has one.
+    fn remove_disconnected_columns(
+        &self,
+        columns: &mut HashMap<i64, CarveColumn>,
+        origin: BlockPos,
+    ) {
+        let Some(origin_column) = self.find_column(columns, origin.x, origin.z).copied() else {
+            // Vanilla clears the map when the origin has no column: nothing is placed.
+            columns.clear();
+            return;
+        };
+        if self.has_steep_neighbor(columns, origin_column) {
+            columns.clear();
+            return;
+        }
+        let mut connected = vec![origin_column];
+        let mut processed = HashSet::from([ChunkPos::new(origin.x, origin.z).pack()]);
+        let mut queue = VecDeque::from([origin_column]);
+        while let Some(column) = queue.pop_front() {
+            for direction in HORIZONTAL {
+                let neighbor_pos = step(column.surface, direction);
+                let Some(neighbor) = self
+                    .find_column(columns, neighbor_pos.x, neighbor_pos.z)
+                    .copied()
+                else {
+                    continue;
+                };
+                let index = ChunkPos::new(neighbor_pos.x, neighbor_pos.z).pack();
+                if !processed.contains(&index) && !self.has_steep_neighbor(columns, neighbor) {
+                    connected.push(neighbor);
+                    processed.insert(index);
+                    queue.push_back(neighbor);
+                }
+            }
+        }
+        columns.clear();
+        for column in connected {
+            columns.insert(
+                ChunkPos::new(column.surface.x, column.surface.z).pack(),
+                column,
+            );
+        }
+    }
+
+    /// `appendBranchColumns`: walk a branch from the origin, collecting the carvable columns
+    /// under its tapering footprint.
+    #[allow(
+        clippy::too_many_arguments,
+        clippy::cast_possible_truncation,
+        clippy::cast_precision_loss,
+        clippy::cast_sign_loss,
+        reason = "vanilla's float-heavy branch walk"
+    )]
+    fn append_branch_columns(
+        &self,
+        columns: &mut HashMap<i64, CarveColumn>,
+        level: &FeatureLevel<'_>,
+        origin: BlockPos,
+        branch_length: i32,
+        carve_depth: i32,
+        mut yaw: f32,
+        random: &mut Random,
+    ) {
+        let mut cursor_x = f64::from(origin.x);
+        let mut cursor_z = f64::from(origin.z);
+        let mut previous_surface_y = origin.y;
+        let mut yaw_acceleration = 0.0f32;
+        for step_index in 0..branch_length {
+            cursor_x += f64::from(yaw).cos();
+            cursor_z += f64::from(yaw).sin();
+            let turn_direction = random.next_gaussian() as f32;
+            let turn_magnitude = random.next_float();
+            let half = yaw_acceleration * 0.5;
+            yaw_acceleration = half + turn_direction * turn_magnitude * self.twistiness;
+            yaw += yaw_acceleration * self.turn_factor;
+            let block_x = cursor_x.floor() as i32;
+            let block_z = cursor_z.floor() as i32;
+            let Some((surface_pos, _)) = self.find_carvable_surface(
+                level,
+                BlockPos::new(block_x, previous_surface_y, block_z),
+                self.cursor_surface_search_range,
+            ) else {
+                continue;
+            };
+            let progress = step_index as f32 / branch_length as f32;
+            let taper = 1.0 - progress * self.tapering;
+            let radius = (self.max_width as f32 * 0.5 * taper).max(0.5);
+            let radius_squared = radius * radius;
+            let max_depth = ((carve_depth as f32 * taper) as i32).max(1);
+            let expanded = radius.ceil() as i32;
+            for x in block_x - expanded..=block_x + expanded {
+                for z in block_z - expanded..=block_z + expanded {
+                    let dx = x - block_x;
+                    let dz = z - block_z;
+                    if ((dx * dx + dz * dz) as f32) > radius_squared {
+                        continue;
+                    }
+                    let index = ChunkPos::new(x, z).pack();
+                    if columns.contains_key(&index) {
+                        continue;
+                    }
+                    let Some((column_surface, column_block)) = self.find_carvable_surface(
+                        level,
+                        BlockPos::new(x, surface_pos.y, z),
+                        self.column_surface_search_range,
+                    ) else {
+                        continue;
+                    };
+                    let mut depth = 1;
+                    let mut test_pos = offset(column_surface, 0, -1, 0);
+                    while depth < max_depth && self.carvable_blocks.test(level, test_pos) {
+                        depth += 1;
+                        test_pos = offset(test_pos, 0, -1, 0);
+                    }
+                    columns.insert(
+                        index,
+                        CarveColumn {
+                            surface: column_surface,
+                            original_surface: column_block,
+                            depth: depth - 1,
+                        },
+                    );
+                }
+            }
+            previous_surface_y = surface_pos.y;
+        }
+    }
+
+    /// `sealExternalSides`: where the carved column opens into a neighbour that no column
+    /// covers, restore the original surface block unless the neighbour is the placement block
+    /// or an acceptable barrier.
+    #[allow(clippy::too_many_arguments, reason = "vanilla's sealExternalSides")]
+    fn seal_external_sides(
+        &self,
+        level: &mut FeatureLevel<'_>,
+        columns: &HashMap<i64, CarveColumn>,
+        column: CarveColumn,
+        pos: BlockPos,
+        placement_block: Option<u32>,
+    ) {
+        for direction in HORIZONTAL {
+            let neighbor = step(pos, direction);
+            if self.acceptable_barrier.test(level, neighbor) {
+                continue;
+            }
+            let covered = self
+                .find_column(columns, neighbor.x, neighbor.z)
+                .is_some_and(|neighbor_column| neighbor_column.contains_y(pos.y));
+            if covered {
+                continue;
+            }
+            let neighbor_state = level.block(neighbor);
+            let neighbor_block = plank_data::blocks::block_index(neighbor_state)
+                .and_then(|index| u32::try_from(index).ok());
+            if neighbor_block != placement_block {
+                level.set_block(neighbor, column.original_surface, 2);
+            }
+        }
+    }
+
+    /// `sealFilledBottom`.
+    fn seal_filled_bottom(
+        &self,
+        level: &mut FeatureLevel<'_>,
+        column: CarveColumn,
+        pos: BlockPos,
+        fill_block: Option<u32>,
+    ) {
+        let below = offset(pos, 0, -1, 0);
+        if self.acceptable_barrier.test(level, below) {
+            return;
+        }
+        let below_block = plank_data::blocks::block_index(level.block(below))
+            .and_then(|index| u32::try_from(index).ok());
+        if below_block != fill_block {
+            level.set_block(below, column.original_surface, 2);
+        }
+    }
+
+    /// `carveColumn`: from the surface down to the column's bottom, fill below the fill level
+    /// and seal the sides; the surface block is restored on top afterwards.
+    fn carve_column(
+        &self,
+        level: &mut FeatureLevel<'_>,
+        columns: &HashMap<i64, CarveColumn>,
+        column: CarveColumn,
+        fill_level: i32,
+        random: &mut Random,
+    ) {
+        let air = known().air;
+        let carve_min_y = column.bottom_y();
+        let mut carved_any = false;
+        let mut carve_pos = column.surface;
+        while carve_pos.y >= carve_min_y {
+            let fill = self.fill_block.optional_state(level, random, carve_pos);
+            let should_fill = fill.is_some() && carve_pos.y <= fill_level;
+            if !should_fill && self.would_expose_side_liquid(level, carve_pos) {
+                break;
+            }
+            // Above the fill level the column is air, not the provider's block: the fill
+            // block (water) would otherwise reach the surface and stop the next columns.
+            let placed = if should_fill { fill } else { None };
+            // Vanilla passes the AIR block above the fill level: a neighbour that is
+            // already air must stay air, not become a wall.
+            let placement_block = plank_data::blocks::block_index(placed.unwrap_or(air))
+                .and_then(|index| u32::try_from(index).ok());
+            self.seal_external_sides(level, columns, column, carve_pos, placement_block);
+            level.set_block(carve_pos, placed.unwrap_or(air), 2);
+            if should_fill && carve_pos.y == carve_min_y {
+                self.seal_filled_bottom(level, column, carve_pos, placement_block);
+            }
+            carved_any = true;
+            carve_pos = offset(carve_pos, 0, -1, 0);
+        }
+        if carved_any
+            && let Some(state) = self
+                .surface_block
+                .optional_state(level, random, column.surface)
+        {
+            level.set_block(column.surface, state, 2);
+        }
+    }
+}
+
+impl Placer for Crevasse {
+    #[allow(clippy::cast_precision_loss, reason = "vanilla's float yaw arithmetic")]
+    fn place(
+        &self,
+        context: &mut FeatureContext<'_, '_>,
+        random: &mut Random,
+        origin: BlockPos,
+    ) -> bool {
+        let level: &mut FeatureLevel<'_> = context.level;
+        let carve_depth = self.carve_depth.sample(random);
+        if origin.y <= level.min_y() + carve_depth {
+            return false;
+        }
+        let branch_length = self.max_length / 2;
+        let yaw = random.next_float() * (std::f32::consts::PI * 2.0);
+        let fill_depth = self.fill_depth.sample(random);
+        let mut columns: HashMap<i64, CarveColumn> = HashMap::with_capacity(50);
+        for direction in 0..2 {
+            self.append_branch_columns(
+                &mut columns,
+                level,
+                origin,
+                branch_length,
+                carve_depth,
+                yaw + direction as f32 * std::f32::consts::PI,
+                random,
+            );
+        }
+        self.remove_disconnected_columns(&mut columns, origin);
+        if i32::try_from(columns.len()).unwrap_or(i32::MAX) < self.min_footprint {
+            return false;
+        }
+        let fill_level = self.fill_level(&columns, origin.y, fill_depth);
+        let mut order: Vec<CarveColumn> = columns.values().copied().collect();
+        order.sort_by(column_order);
+        for column in order {
+            self.carve_column(level, &columns, column, fill_level, random);
+        }
+        true
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::feature::level::ProtoChunk;
+    use crate::random::Random;
+    use plank_data::{GameVersion, game_data};
+    use plank_types::ChunkPos;
+    use plank_world::Chunk;
+    use rustc_hash::FxHashMap;
+
+    /// The 26.4 ice crevasse fills only at and below the fill level: air above it, water at
+    /// and below it. The old code wrote water from the surface down, which this test catches
+    /// at the first block above the fill level.
+    #[test]
+    fn ice_crevasse_fills_only_below_the_fill_level() {
+        plank_mojang::testing::install_templates().expect("official server jar");
+        game_data::with_version(GameVersion::V26_4, || {
+            let dimension = plank_data::dimension::dimension_type("minecraft:overworld").unwrap();
+            let pos = ChunkPos::new(0, 0);
+            let mut chunks = FxHashMap::default();
+            chunks.insert(pos, ProtoChunk::new(Chunk::empty(pos, dimension, 0)));
+            let fallback = |_: i32, _: i32, _: i32| 0;
+            let mut level = FeatureLevel::new(&mut chunks, pos, 1, 63, &fallback);
+            let stone = plank_data::blocks::default_state("minecraft:stone").unwrap();
+            for y in 0..=10 {
+                level.set_block(BlockPos::new(8, y, 8), stone, 2);
+            }
+
+            let source = plank_data::worldgen::feature("minecraft:ice_crevasse").unwrap();
+            let value: serde_json::Value = serde_json::from_str(source).unwrap();
+            let crevasse = Crevasse::decode(value.as_object().unwrap()).unwrap();
+
+            let column = CarveColumn {
+                surface: BlockPos::new(8, 10, 8),
+                original_surface: stone,
+                depth: 5,
+            };
+            let columns = HashMap::from([(ChunkPos::new(8, 8).pack(), column)]);
+            let mut random = Random::legacy(7);
+            crevasse.carve_column(&mut level, &columns, column, 5, &mut random);
+
+            let water = known().water_state;
+            let brittle = self::known().air;
+            let _ = brittle;
+            assert_eq!(
+                level.block(BlockPos::new(8, 10, 8)),
+                plank_data::blocks::default_state("minecraft:brittle_ice").unwrap(),
+                "surface restored"
+            );
+            for y in 6..=9 {
+                assert!(
+                    is_air(level.block(BlockPos::new(8, y, 8))),
+                    "y {y} above the fill level must be air"
+                );
+            }
+            assert_eq!(
+                level.block(BlockPos::new(8, 5, 8)),
+                water,
+                "the fill level is water"
+            );
+        });
+    }
+
+    /// Above the fill level the placement block is air, so an open air neighbour stays air;
+    /// sealing it would build a wall vanilla does not.
+    #[test]
+    fn ice_crevasse_leaves_an_open_air_neighbour_above_the_fill_level() {
+        plank_mojang::testing::install_templates().expect("official server jar");
+        game_data::with_version(GameVersion::V26_4, || {
+            let dimension = plank_data::dimension::dimension_type("minecraft:overworld").unwrap();
+            let pos = ChunkPos::new(0, 0);
+            let mut chunks = FxHashMap::default();
+            chunks.insert(pos, ProtoChunk::new(Chunk::empty(pos, dimension, 0)));
+            let fallback = |_: i32, _: i32, _: i32| 0;
+            let mut level = FeatureLevel::new(&mut chunks, pos, 1, 63, &fallback);
+            let stone = plank_data::blocks::default_state("minecraft:stone").unwrap();
+            for y in 0..=10 {
+                level.set_block(BlockPos::new(8, y, 8), stone, 2);
+            }
+            let source = plank_data::worldgen::feature("minecraft:ice_crevasse").unwrap();
+            let value: serde_json::Value = serde_json::from_str(source).unwrap();
+            let crevasse = Crevasse::decode(value.as_object().unwrap()).unwrap();
+            let column = CarveColumn {
+                surface: BlockPos::new(8, 10, 8),
+                original_surface: stone,
+                depth: 5,
+            };
+            let columns = HashMap::from([(ChunkPos::new(8, 8).pack(), column)]);
+            let mut random = Random::legacy(7);
+            crevasse.carve_column(&mut level, &columns, column, 5, &mut random);
+            // East of the column, above the fill level: vanilla leaves the air alone.
+            assert!(
+                is_air(level.block(BlockPos::new(9, 9, 8))),
+                "the open air neighbour was sealed"
+            );
+        });
+    }
+
+    /// An origin with no column clears the map: vanilla then places nothing.
+    #[test]
+    fn ice_crevasse_without_an_origin_column_places_nothing() {
+        plank_mojang::testing::install_templates().expect("official server jar");
+        game_data::with_version(GameVersion::V26_4, || {
+            let source = plank_data::worldgen::feature("minecraft:ice_crevasse").unwrap();
+            let value: serde_json::Value = serde_json::from_str(source).unwrap();
+            let crevasse = Crevasse::decode(value.as_object().unwrap()).unwrap();
+            let column = CarveColumn {
+                surface: BlockPos::new(40, 10, 40),
+                original_surface: 0,
+                depth: 3,
+            };
+            let mut columns = HashMap::from([(ChunkPos::new(40, 40).pack(), column)]);
+            crevasse.remove_disconnected_columns(&mut columns, BlockPos::new(0, 10, 0));
+            assert!(columns.is_empty(), "columns without the origin were kept");
+        });
+    }
+}

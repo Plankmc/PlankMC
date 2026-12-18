@@ -1473,3 +1473,26 @@ fn mv_b2_flint_and_steel_sound_source_in_26_4() {
         assert_eq!(sounds(&world)[0].3, None);
     });
 }
+
+/// Gates audit: lighting TNT by hand plays the flint and steel sound as the player in 26.4
+/// (`TntBlock.useItemOn`); 26.3 plays none.
+#[test]
+fn gates_lighting_tnt_plays_the_flint_sound_in_26_4() {
+    use plank_data::{GameVersion, game_data};
+
+    let flint = sound_id(starter::FLINT_AND_STEEL_SOUND).unwrap();
+    let heard = [GameVersion::V26_3, GameVersion::V26_4].map(|version| {
+        game_data::with_version(version, || {
+            let mut world = fire_world();
+            world.put(F, s("tnt"));
+            let mut stack = item_stack("flint_and_steel", 1);
+            dispatch(&mut world, &survival(), &mut stack, top(F));
+            assert_eq!(world.state(F), 0, "primed");
+            sounds(&world)
+                .iter()
+                .filter(|(sound, _, _, except)| *sound == flint && except.is_none())
+                .count()
+        })
+    });
+    assert_eq!(heard, [0, 1], "flint sounds (26.3, 26.4)");
+}

@@ -16,6 +16,7 @@
 
 use plank_data::game_version::GameVersion;
 use plank_data::translation;
+use plank_types::Identifier;
 
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
@@ -23,6 +24,7 @@ use std::sync::{Arc, Mutex};
 use crate::packets::play::advancement::{
     AdvancementUpdate, AwardStats, DisplayInfo, UpdateAdvancements,
 };
+use crate::packets::play::command;
 use crate::packets::play::entity::{EquipmentEntry, SetEquipment, entity_data_serializer};
 use crate::packets::play::inventory::{
     ContainerClick, ContainerSetContent, ContainerSetSlot, MerchantOffer, MerchantOffers,
@@ -34,10 +36,11 @@ use crate::packets::play::recipe::{
 };
 use crate::packets::play::{
     AddEntity, AddTransientBlock, ArgumentParser, BlockEvent, BlockUpdate, CommandNodeKind,
-    Commands, EntityDataValue, Explode, LevelChunkWithLight, LevelEvent, LevelParticles, Login,
-    OpenScreen, ParticleOptions, PlayerAction, RemoveEntities, RemoveMobEffect, Respawn,
-    SectionBlockChange, SectionBlocksUpdate, SetEntityData, Sound, SoundEntity, SoundEventRef,
-    SpawnInfo, StopSound, Transfer, UpdateMobEffect,
+    Commands, EntityDataValue, EntityPositionSync, Explode, LevelChunkWithLight, LevelEvent,
+    LevelParticles, Login, MoveEntityPos, MoveEntityPosRot, OpenScreen, ParticleOptions,
+    PlayerAction, RemoveEntities, RemoveMobEffect, Respawn, SectionBlockChange,
+    SectionBlocksUpdate, SetEntityData, Sound, SoundEntity, SoundEventRef, SpawnInfo, StopSound,
+    Transfer, UpdateMobEffect,
 };
 use crate::types::{
     DelimitedStack, EncodedItemCost, EncodedStack, EncodedStackTemplate, HashedStack, HolderSet,
@@ -474,7 +477,10 @@ impl VersionAdapter {
 /// 26.3-only hashed seed and debug flag in memory and writes only what the target version's
 /// wire carries.
 fn superset_payload(name: Option<&'static str>) -> bool {
-    matches!(name, Some("minecraft:login" | "minecraft:respawn"))
+    matches!(
+        name,
+        Some("minecraft:login" | "minecraft:respawn" | "minecraft:explode")
+    )
 }
 
 /// The packet name of a [`State`] in the generated tables.
@@ -607,6 +613,29 @@ impl VersionTranslate for AwardStats {
     }
 }
 
+impl VersionTranslate for MoveEntityPos {
+    fn translate(&mut self, _ids: &IdTranslator) -> Result<(), TranslateError> {
+        // The stepped delta's start-immediately flag is written by the packet's version
+        // context; the deltas carry no registry id.
+        Ok(())
+    }
+}
+
+impl VersionTranslate for MoveEntityPosRot {
+    fn translate(&mut self, _ids: &IdTranslator) -> Result<(), TranslateError> {
+        // Same as `MoveEntityPos`, plus the packed rotation bytes.
+        Ok(())
+    }
+}
+
+impl VersionTranslate for EntityPositionSync {
+    fn translate(&mut self, _ids: &IdTranslator) -> Result<(), TranslateError> {
+        // The head yaw is written by the packet's version context; the rest carries no
+        // registry id.
+        Ok(())
+    }
+}
+
 impl VersionTranslate for Transfer {
     fn translate(&mut self, _ids: &IdTranslator) -> Result<(), TranslateError> {
         // The host, the port and the 26.4 properties are names, not registry ids.
@@ -631,7 +660,28 @@ fn translate_holder_set(
 impl VersionTranslate for SoundEventRef {
     fn translate(&mut self, ids: &IdTranslator) -> Result<(), TranslateError> {
         if let Self::Registry(id) = self {
-            *id = ids.registry("minecraft:sound_event", *id)?;
+            let raw = *id;
+            match ids.registry("minecraft:sound_event", raw) {
+                Ok(translated) => *id = translated,
+                Err(error) => {
+                    // A sound only the source version has, with a direct form: a 26.3
+                    // session's silence id becomes the direct event. The write side stays
+                    // direct: `/playsound` deliberately sends a direct holder and the two
+                    // cannot be told apart on the wire.
+                    let entry = translation::entry_name("minecraft:sound_event", ids.source(), raw);
+                    if let Some(entry) = entry
+                        && entry == translation::SILENT_SOUND
+                        && let Ok(location) = Identifier::parse(entry)
+                    {
+                        *self = Self::Direct {
+                            location,
+                            fixed_range: None,
+                        };
+                        return Ok(());
+                    }
+                    return Err(error);
+                }
+            }
         }
         Ok(())
     }
@@ -643,7 +693,12 @@ impl VersionTranslate for ParticleOptions {
             Self::Block(state) => state.0 = ids.block_state(state.0)?,
             // The particle type id is decoded/encoded by the version the payload is read from
             // or written to; the option's shape (colour, trail, vibration) carries no id.
-            Self::Simple(_) | Self::Trail(_) | Self::Vibration(_) | Self::EntityEffect(_) => {}
+            Self::Simple(_)
+            | Self::Trail(_)
+            | Self::Vibration(_)
+            | Self::EntityEffect(_)
+            | Self::CurrentDown(_)
+            | Self::BubbleColumnUp(_) => {}
         }
         Ok(())
     }
@@ -866,9 +921,13 @@ impl VersionTranslate for BlockEvent {
 
 impl VersionTranslate for LevelEvent {
     fn translate(&mut self, ids: &IdTranslator) -> Result<(), TranslateError> {
-        // 2001 is the destroy-block particles/sound event: its data is the broken state's id.
-        if self.event == 2001 {
-            self.data = ids.block_state(self.data)?;
+        match self.event {
+            // The destroy-block particles/sound, the block particles and the brush-complete
+            // event carry a block state id in their data.
+            2001 | 2014 | 3008 => self.data = ids.block_state(self.data)?,
+            // The jukebox plays a song by its `minecraft:jukebox_song` registry id.
+            1010 => self.data = ids.registry("minecraft:jukebox_song", self.data)?,
+            _ => {}
         }
         Ok(())
     }
@@ -876,8 +935,21 @@ impl VersionTranslate for LevelEvent {
 
 impl VersionTranslate for Explode {
     fn translate(&mut self, ids: &IdTranslator) -> Result<(), TranslateError> {
-        self.explosion_particle.translate(ids)?;
-        self.explosion_sound.translate(ids)?;
+        // 26.3's particle and sound are not optional: a silent 26.4 source still writes a
+        // sound (which 26.3 then does not play) and a particle.
+        if !ids.target().at_least(GameVersion::V26_4) {
+            self.explosion_particle
+                .get_or_insert(ParticleOptions::EXPLOSION);
+            self.explosion_sound.get_or_insert(SoundEventRef::Registry(
+                crate::packets::play::explosion::explosion_sound::GENERIC_EXPLODE,
+            ));
+        }
+        if let Some(particle) = &mut self.explosion_particle {
+            particle.translate(ids)?;
+        }
+        if let Some(sound) = &mut self.explosion_sound {
+            sound.translate(ids)?;
+        }
         for weighted in &mut self.block_particles {
             weighted.info.particle.translate(ids)?;
         }
@@ -887,8 +959,25 @@ impl VersionTranslate for Explode {
 
 /// Entries of one block container (`PalettedContainer` of a section).
 const BLOCK_CONTAINER_ENTRIES: usize = 4096;
-/// Entries of one biome container.
-const BIOME_CONTAINER_ENTRIES: usize = 64;
+
+/// Entries of one biome container of `version`: 64 in 26.3 (4×4×4 cells, also 26.4's noise
+/// biomes) and 4096 in 26.4 (one per block, `Strategy.createForBiomes`). A session always runs
+/// with a world of its own version, so the session's version is the byte layout.
+const fn biome_container_entries(version: GameVersion) -> usize {
+    match version {
+        GameVersion::V26_3 => 64,
+        GameVersion::V26_4 => 4096,
+    }
+}
+
+/// The widest indirect biome palette of `version`: 26.3 goes to the global palette past 3
+/// bits, 26.4 past 8.
+const fn biome_indirect_bits(version: GameVersion) -> u8 {
+    match version {
+        GameVersion::V26_3 => 3,
+        GameVersion::V26_4 => 8,
+    }
+}
 
 /// Which registry a section's paletted container holds.
 #[derive(Clone, Copy)]
@@ -945,7 +1034,7 @@ fn translate_container(
 ) -> Result<(), TranslateError> {
     let entries = match kind {
         ContainerKind::Blocks => BLOCK_CONTAINER_ENTRIES,
-        ContainerKind::Biomes => BIOME_CONTAINER_ENTRIES,
+        ContainerKind::Biomes => biome_container_entries(ids.session()),
     };
     let translate = |id: i32| match kind {
         ContainerKind::Blocks => ids.block_state(id),
@@ -961,11 +1050,11 @@ fn translate_container(
         return Ok(());
     }
 
-    // A wide palette (blocks above 8 bits, biomes above 3) is the direct global palette: the
-    // wire form has no palette length or entries.
+    // A wide palette (blocks above 8 bits, biomes above their version's indirect maximum) is
+    // the direct global palette: the wire form has no palette length or entries.
     let direct = match kind {
         ContainerKind::Blocks => bits > 8,
-        ContainerKind::Biomes => bits > 3,
+        ContainerKind::Biomes => bits > biome_indirect_bits(ids.session()),
     };
     let palette_len = if direct {
         0
@@ -1044,6 +1133,21 @@ fn translate_command_parser(
             version: source.name(),
         },
     )?;
+    // A resource argument names its registry in its properties. 26.4 merged the parsers that
+    // 26.3 picks per argument, so the registry is what tells them apart on the way back.
+    let named_registry = if matches!(
+        name,
+        "minecraft:resource"
+            | "minecraft:resource_or_tag"
+            | "minecraft:resource_key"
+            | "minecraft:resource_or_tag_key"
+            | "minecraft:resource_selector"
+    ) {
+        let mut input = parser.properties.as_slice();
+        Identifier::decode(&mut input).ok().map(|id| id.to_string())
+    } else {
+        None
+    };
     // The string argument changed shape: 26.3 has one parser with a kind, 26.4 has one parser
     // per kind and no properties.
     let (target_name, properties) = match name {
@@ -1075,19 +1179,32 @@ fn translate_command_parser(
             VarInt(kind).encode(&mut properties)?;
             ("brigadier:string", properties)
         }
-        other => (other, parser.properties.clone()),
+        other => {
+            let mut input = parser.properties.as_slice();
+            let properties =
+                command::Props::read(command::property_layout(source, other), &mut input)?;
+            if !input.is_empty() {
+                return Err(DecodeError::TrailingBytes(input.len()).into());
+            }
+            let mut encoded = Vec::new();
+            properties.write(command::property_layout(target, other), &mut encoded)?;
+            (other, encoded)
+        }
     };
     // A parser renamed or merged between the releases resolves through the LEGACY decisions
     // when the direct name is absent from the target version.
     let target_name = if target == GameVersion::V26_3 {
-        // The 26.3 LEGACY decisions win over a direct name when a canonical parser merged two
-        // 26.3 ones (`resource`/`resource_key`, `resource_or_tag`/`resource_or_tag_key`).
-        translation::LEGACY
-            .iter()
-            .find(|entry| {
-                entry.registry == ARGUMENT_TYPE_REGISTRY && entry.canonical.contains(&target_name)
-            })
-            .map_or(target_name, |entry| entry.entry)
+        // The registry decides which of the merged 26.3 parsers this argument had; without
+        // one, the LEGACY decision is the fallback.
+        legacy_parser(name, named_registry.as_deref()).unwrap_or_else(|| {
+            translation::LEGACY
+                .iter()
+                .find(|entry| {
+                    entry.registry == ARGUMENT_TYPE_REGISTRY
+                        && entry.canonical.contains(&target_name)
+                })
+                .map_or(target_name, |entry| entry.entry)
+        })
     } else if registry_id(ARGUMENT_TYPE_REGISTRY, target, target_name).is_some() {
         target_name
     } else {
@@ -1107,6 +1224,31 @@ fn translate_command_parser(
     parser.id = target_id;
     parser.properties = properties;
     Ok(())
+}
+
+/// The 26.3 parser of a canonical resource argument, by the registry it names: 26.4 merged
+/// `resource`/`resource_key` and `resource_or_tag`/`resource_or_tag_key`, which 26.3 picks per
+/// argument (26.3 also has no tag form for the effect argument).
+fn legacy_parser(name: &str, registry: Option<&str>) -> Option<&'static str> {
+    match (name, registry?) {
+        (
+            "minecraft:resource",
+            "minecraft:worldgen/structure"
+            | "minecraft:advancement"
+            | "minecraft:recipe"
+            | "minecraft:worldgen/template_pool",
+        ) => Some("minecraft:resource_key"),
+        ("minecraft:resource_or_tag", "minecraft:worldgen/structure") => {
+            Some("minecraft:resource_or_tag_key")
+        }
+        // 26.3's effect argument took a bare effect, and the other merged pairs keep the
+        // base form 26.3 also has.
+        ("minecraft:resource_or_tag", "minecraft:mob_effect") | ("minecraft:resource", _) => {
+            Some("minecraft:resource")
+        }
+        ("minecraft:resource_or_tag", _) => Some("minecraft:resource_or_tag"),
+        _ => None,
+    }
 }
 
 impl VersionTranslate for Commands {
@@ -1410,6 +1552,78 @@ impl VersionTranslate for UpdateRecipes {
 
 /// Decodes a canonical packet body, translates it and re-encodes it, or returns `None` when the
 /// family has no translator yet (the body is copied unchanged).
+/// The packets the adapter rewrites field by field: one entry per family, `(state,
+/// direction, packet name)`.
+macro_rules! families {
+    ($($state:literal, $direction:literal, $name:literal => $ty:ty),* $(,)?) => {
+        /// The packets the adapter rewrites field by field, `(state, direction, name)`.
+        #[cfg(test)]
+        pub(crate) const TRANSLATED_PACKETS: &[(&str, &str, &str)] = &[
+            $(($state, $direction, $name)),*
+        ];
+
+        /// Rewrites one packet family; `None` when `name` has no family.
+        fn translate_family(
+            state: &'static str,
+            direction: &'static str,
+            name: &'static str,
+            body: &[u8],
+            ids: &IdTranslator,
+        ) -> Result<Option<Vec<u8>>, TranslateError> {
+            match (state, direction, name) {
+                $(($state, $direction, $name) => {
+                    let mut packet = decode_exact::<$ty>(body)?;
+                    packet.translate(ids)?;
+                    let mut out = Vec::with_capacity(body.len());
+                    packet.encode(&mut out)?;
+                    Ok(Some(out))
+                })*
+                _ => Ok(None),
+            }
+        }
+    };
+}
+
+families! {
+    "play", "clientbound", "minecraft:block_update" => BlockUpdate,
+    "play", "clientbound", "minecraft:section_blocks_update" => SectionBlocksUpdate,
+    "play", "clientbound", "minecraft:add_transient_block" => AddTransientBlock,
+    "play", "clientbound", "minecraft:add_entity" => AddEntity,
+    "play", "clientbound", "minecraft:entity_position_sync" => EntityPositionSync,
+    "play", "clientbound", "minecraft:move_entity_pos" => MoveEntityPos,
+    "play", "clientbound", "minecraft:move_entity_pos_rot" => MoveEntityPosRot,
+    "play", "clientbound", "minecraft:remove_entities" => RemoveEntities,
+    "play", "clientbound", "minecraft:sound" => Sound,
+    "play", "clientbound", "minecraft:sound_entity" => SoundEntity,
+    "play", "clientbound", "minecraft:stop_sound" => StopSound,
+    "play", "clientbound", "minecraft:level_particles" => LevelParticles,
+    "play", "clientbound", "minecraft:update_mob_effect" => UpdateMobEffect,
+    "play", "clientbound", "minecraft:remove_mob_effect" => RemoveMobEffect,
+    "play", "clientbound", "minecraft:open_screen" => OpenScreen,
+    "play", "clientbound", "minecraft:set_entity_data" => SetEntityData,
+    "play", "clientbound", "minecraft:block_event" => BlockEvent,
+    "play", "clientbound", "minecraft:level_event" => LevelEvent,
+    "play", "clientbound", "minecraft:explode" => Explode,
+    "play", "clientbound", "minecraft:level_chunk_with_light" => LevelChunkWithLight,
+    "play", "clientbound", "minecraft:container_set_content" => ContainerSetContent,
+    "play", "clientbound", "minecraft:container_set_slot" => ContainerSetSlot,
+    "play", "clientbound", "minecraft:merchant_offers" => MerchantOffers,
+    "play", "clientbound", "minecraft:set_cursor_item" => SetCursorItem,
+    "play", "clientbound", "minecraft:set_player_inventory" => SetPlayerInventory,
+    "play", "clientbound", "minecraft:set_equipment" => SetEquipment,
+    "play", "clientbound", "minecraft:update_advancements" => UpdateAdvancements,
+    "play", "clientbound", "minecraft:place_ghost_recipe" => PlaceGhostRecipe,
+    "play", "clientbound", "minecraft:recipe_book_add" => RecipeBookAdd,
+    "play", "clientbound", "minecraft:update_recipes" => UpdateRecipes,
+    "play", "serverbound", "minecraft:player_action" => PlayerAction,
+    "play", "serverbound", "minecraft:set_creative_mode_slot" => SetCreativeModeSlot,
+    "play", "serverbound", "minecraft:container_click" => ContainerClick,
+    "play", "clientbound", "minecraft:award_stats" => AwardStats,
+    "play", "clientbound", "minecraft:transfer" => Transfer,
+    "play", "clientbound", "minecraft:login" => Login,
+    "play", "clientbound", "minecraft:respawn" => Respawn,
+}
+
 fn translate_payload(
     state: &'static str,
     direction: &'static str,
@@ -1430,56 +1644,7 @@ fn translate_payload(
         packet.encode(&mut out)?;
         return Ok(Some(out));
     }
-    macro_rules! families {
-        ($($state:literal, $direction:literal, $name:literal => $ty:ty),* $(,)?) => {
-            match (state, direction, name) {
-                $(($state, $direction, $name) => {
-                    let mut packet = decode_exact::<$ty>(body)?;
-                    packet.translate(ids)?;
-                    let mut out = Vec::with_capacity(body.len());
-                    packet.encode(&mut out)?;
-                    Ok(Some(out))
-                })*
-                _ => Ok(None),
-            }
-        };
-    }
-    families! {
-        "play", "clientbound", "minecraft:block_update" => BlockUpdate,
-        "play", "clientbound", "minecraft:section_blocks_update" => SectionBlocksUpdate,
-        "play", "clientbound", "minecraft:add_transient_block" => AddTransientBlock,
-        "play", "clientbound", "minecraft:add_entity" => AddEntity,
-        "play", "clientbound", "minecraft:remove_entities" => RemoveEntities,
-        "play", "clientbound", "minecraft:sound" => Sound,
-        "play", "clientbound", "minecraft:sound_entity" => SoundEntity,
-        "play", "clientbound", "minecraft:stop_sound" => StopSound,
-        "play", "clientbound", "minecraft:level_particles" => LevelParticles,
-        "play", "clientbound", "minecraft:update_mob_effect" => UpdateMobEffect,
-        "play", "clientbound", "minecraft:remove_mob_effect" => RemoveMobEffect,
-        "play", "clientbound", "minecraft:open_screen" => OpenScreen,
-        "play", "clientbound", "minecraft:set_entity_data" => SetEntityData,
-        "play", "clientbound", "minecraft:block_event" => BlockEvent,
-        "play", "clientbound", "minecraft:level_event" => LevelEvent,
-        "play", "clientbound", "minecraft:explode" => Explode,
-        "play", "clientbound", "minecraft:level_chunk_with_light" => LevelChunkWithLight,
-        "play", "clientbound", "minecraft:container_set_content" => ContainerSetContent,
-        "play", "clientbound", "minecraft:container_set_slot" => ContainerSetSlot,
-        "play", "clientbound", "minecraft:merchant_offers" => MerchantOffers,
-        "play", "clientbound", "minecraft:set_cursor_item" => SetCursorItem,
-        "play", "clientbound", "minecraft:set_player_inventory" => SetPlayerInventory,
-        "play", "clientbound", "minecraft:set_equipment" => SetEquipment,
-        "play", "clientbound", "minecraft:update_advancements" => UpdateAdvancements,
-        "play", "clientbound", "minecraft:place_ghost_recipe" => PlaceGhostRecipe,
-        "play", "clientbound", "minecraft:recipe_book_add" => RecipeBookAdd,
-        "play", "clientbound", "minecraft:update_recipes" => UpdateRecipes,
-        "play", "serverbound", "minecraft:player_action" => PlayerAction,
-        "play", "serverbound", "minecraft:set_creative_mode_slot" => SetCreativeModeSlot,
-        "play", "serverbound", "minecraft:container_click" => ContainerClick,
-        "play", "clientbound", "minecraft:award_stats" => AwardStats,
-        "play", "clientbound", "minecraft:transfer" => Transfer,
-        "play", "clientbound", "minecraft:login" => Login,
-        "play", "clientbound", "minecraft:respawn" => Respawn,
-    }
+    translate_family(state, direction, name, body, ids)
 }
 
 #[cfg(test)]
@@ -1685,6 +1850,241 @@ mod tests {
         }
     }
 
+    /// Packets whose codec reads the packet version context, directly or through a field
+    /// (player action, spawn info, transfer, particles, item stacks, stats): each must be
+    /// translated, or a session of another version receives the canonical form.
+    const VERSION_SENSITIVE: &[(&str, &str, &str)] = &[
+        ("play", "serverbound", "minecraft:player_action"),
+        ("play", "clientbound", "minecraft:transfer"),
+        ("play", "clientbound", "minecraft:explode"),
+        ("play", "clientbound", "minecraft:entity_position_sync"),
+        ("play", "clientbound", "minecraft:move_entity_pos"),
+        ("play", "clientbound", "minecraft:move_entity_pos_rot"),
+        ("play", "clientbound", "minecraft:level_particles"),
+        ("play", "clientbound", "minecraft:container_set_content"),
+        ("play", "clientbound", "minecraft:container_set_slot"),
+        ("play", "clientbound", "minecraft:merchant_offers"),
+        ("play", "clientbound", "minecraft:set_cursor_item"),
+        ("play", "clientbound", "minecraft:set_player_inventory"),
+        ("play", "clientbound", "minecraft:set_equipment"),
+        ("play", "serverbound", "minecraft:set_creative_mode_slot"),
+        ("play", "serverbound", "minecraft:container_click"),
+        ("play", "clientbound", "minecraft:award_stats"),
+    ];
+
+    /// The packets translated by a dedicated branch instead of the family table.
+    const SPECIAL_PACKETS: &[(&str, &str, &str)] = &[
+        ("play", "clientbound", "minecraft:commands"),
+        ("play", "clientbound", "minecraft:login"),
+        ("play", "clientbound", "minecraft:respawn"),
+    ];
+
+    /// Every clientbound packet whose encoder asks for the version, with a sample that sets
+    /// the version-only field: a 26.3 session must read its wire form to the last byte.
+    #[test]
+    #[allow(
+        clippy::too_many_lines,
+        reason = "one case per version-dependent packet"
+    )]
+    fn every_version_dependent_encoder_reads_back_in_26_3() {
+        use crate::packets::play::{
+            DeltaStep, ExplosionParticleInfo, LevelParticles, MoveEntityPos, MoveEntityPosRot,
+            PositionPath, PositionStep, StatValue, VecDelta, WeightedExplosionParticle,
+        };
+        use crate::types::{
+            EncodedStack, install_component_value_length, with_stack_decode_version,
+        };
+
+        install_items();
+        // The stack packets need the component measure; the first one installed wins.
+        let _ = install_component_value_length(|component_type, value| {
+            let ty = plank_items::ComponentType::from_raw(u32::try_from(component_type).ok()?)?;
+            let mut reader = plank_items::wire::Reader::new(value);
+            reader
+                .nested(|r| plank_items::components::ComponentValue::read_wire(ty, r))
+                .ok()?;
+            Some(value.len() - reader.remaining().len())
+        });
+        let adapter = VersionAdapter::new(GameVersion::V26_3);
+        let decode = |packet: &[u8], body: &[u8]| {
+            let mut full = packet.to_vec();
+            full.extend_from_slice(body);
+            adapter.clientbound(State::Play, &full).unwrap()
+        };
+        let check = |name: &str, bytes: Vec<u8>, read: fn(&[u8]) -> bool| {
+            let translated = decode(&bytes, &[]);
+            let (_, body) = crate::frame::split_packet_id(&translated).unwrap();
+            assert!(read(body), "{name}: 26.3 does not read it to the last byte");
+        };
+        let step = DeltaStep {
+            ticks: 2,
+            xa: 1,
+            ya: 2,
+            za: 3,
+        };
+        let pos = MoveEntityPos {
+            entity_id: VarInt(1),
+            delta: VecDelta::Stepped {
+                steps: vec![step],
+                start_immediately: true,
+            },
+            on_ground: true,
+        };
+        check(
+            "minecraft:move_entity_pos",
+            encode_packet(&pos).unwrap(),
+            |body| {
+                with_stack_decode_version(Some(GameVersion::V26_3), || {
+                    decode_exact::<MoveEntityPos>(body)
+                })
+                .is_ok()
+            },
+        );
+        let rot = MoveEntityPosRot {
+            entity_id: VarInt(1),
+            delta: VecDelta::Stepped {
+                steps: vec![step],
+                start_immediately: true,
+            },
+            yaw: 1,
+            pitch: 2,
+            on_ground: true,
+        };
+        check(
+            "minecraft:move_entity_pos_rot",
+            encode_packet(&rot).unwrap(),
+            |body| {
+                with_stack_decode_version(Some(GameVersion::V26_3), || {
+                    decode_exact::<MoveEntityPosRot>(body)
+                })
+                .is_ok()
+            },
+        );
+        let sync = EntityPositionSync {
+            entity_id: VarInt(1),
+            position: PositionPath::Stepped {
+                steps: vec![PositionStep {
+                    position: plank_types::Vec3::new(1.0, 2.0, 3.0),
+                    tick_offset: VarInt(2),
+                }],
+                start_immediately: true,
+            },
+            yaw: 4.0,
+            pitch: 5.0,
+            head_yaw: 6.0,
+            on_ground: true,
+        };
+        check(
+            "minecraft:entity_position_sync",
+            encode_packet(&sync).unwrap(),
+            |body| {
+                with_stack_decode_version(Some(GameVersion::V26_3), || {
+                    decode_exact::<EntityPositionSync>(body)
+                })
+                .is_ok()
+            },
+        );
+        let explode = Explode {
+            center: plank_types::Vec3::new(1.0, 2.0, 3.0),
+            radius: 4.0,
+            block_count: 5,
+            player_knockback: Some(plank_types::Vec3::new(0.5, 0.5, 0.5)),
+            explosion_particle: Some(ParticleOptions::EXPLOSION),
+            explosion_sound: Some(SoundEventRef::Registry(1)),
+            block_particles: vec![WeightedExplosionParticle {
+                info: ExplosionParticleInfo {
+                    particle: ParticleOptions::POOF,
+                    scaling: 1.0,
+                    speed: 1.0,
+                },
+                weight: VarInt(1),
+            }],
+            play_sound: true,
+        };
+        check(
+            "minecraft:explode",
+            encode_packet(&explode).unwrap(),
+            |body| {
+                with_stack_decode_version(Some(GameVersion::V26_3), || {
+                    decode_exact::<Explode>(body)
+                })
+                .is_ok()
+            },
+        );
+        let particles = LevelParticles::single(ParticleOptions::CurrentDown(0.5), 0.0, 1.0, 2.0);
+        check(
+            "minecraft:level_particles",
+            encode_packet(&particles).unwrap(),
+            |body| {
+                with_stack_decode_version(Some(GameVersion::V26_3), || {
+                    decode_exact::<LevelParticles>(body)
+                })
+                .is_ok()
+            },
+        );
+        let transfer = Transfer {
+            host: "hub".to_owned(),
+            port: VarInt(25565),
+            properties: [("a".to_owned(), "b".to_owned())].into(),
+        };
+        check(
+            "minecraft:transfer",
+            encode_packet(&transfer).unwrap(),
+            |body| {
+                with_stack_decode_version(Some(GameVersion::V26_3), || {
+                    decode_exact::<Transfer>(body)
+                })
+                .is_ok()
+            },
+        );
+        let stats = AwardStats {
+            stats: vec![StatValue {
+                stat_type: VarInt(0),
+                value: VarInt(0),
+                amount: VarInt(1),
+            }],
+        };
+        check(
+            "minecraft:award_stats",
+            encode_packet(&stats).unwrap(),
+            |body| {
+                with_stack_decode_version(Some(GameVersion::V26_3), || {
+                    decode_exact::<AwardStats>(body)
+                })
+                .is_ok()
+            },
+        );
+        let slot = ContainerSetSlot {
+            container_id: VarInt(0),
+            state_id: VarInt(1),
+            slot: 36,
+            stack: EncodedStack::from_wire(vec![1, 1, 1, 0, 3, 7]),
+        };
+        check(
+            "minecraft:container_set_slot",
+            encode_packet(&slot).unwrap(),
+            |body| {
+                with_stack_decode_version(Some(GameVersion::V26_3), || {
+                    decode_exact::<ContainerSetSlot>(body)
+                })
+                .is_ok()
+            },
+        );
+    }
+
+    /// Every packet whose codec depends on the version is in the translation table (or has a
+    /// dedicated branch), so a new one cannot be forgotten like `player_action` was.
+    #[test]
+    fn every_version_dependent_codec_is_translated() {
+        let mut missing = Vec::new();
+        for packet in VERSION_SENSITIVE {
+            if !TRANSLATED_PACKETS.contains(packet) && !SPECIAL_PACKETS.contains(packet) {
+                missing.push(*packet);
+            }
+        }
+        assert!(missing.is_empty(), "not translated: {missing:?}");
+    }
+
     #[test]
     fn identity_adapter_returns_the_same_bytes() {
         let packet = BlockUpdate {
@@ -1695,6 +2095,55 @@ mod tests {
         let adapter = VersionAdapter::explicit(GameVersion::V26_3, GameVersion::V26_3);
         assert_eq!(adapter.clientbound(State::Play, &bytes).unwrap(), bytes);
         assert_eq!(adapter.serverbound(State::Play, &bytes).unwrap(), bytes);
+    }
+
+    #[test]
+    fn level_event_data_is_translated() {
+        let adapter = VersionAdapter::new(GameVersion::V26_3);
+        let translate = |event: LevelEvent| {
+            let canonical = encode_packet(&event).unwrap();
+            let sent = adapter.clientbound(State::Play, &canonical).unwrap();
+            let (_, body) = crate::frame::split_packet_id(&sent).unwrap();
+            decode_exact::<LevelEvent>(body).unwrap()
+        };
+        // 1010: the jukebox song id.
+        let (old, new) = first_shifted_registry("minecraft:jukebox_song");
+        assert_eq!(
+            translate(LevelEvent {
+                event: 1010,
+                pos: BlockPos::new(0, 0, 0),
+                data: new,
+                global: false
+            })
+            .data,
+            old
+        );
+        // 2014 and 3008: a block state id.
+        let (old, new) = first_shifted_state();
+        for event in [2014, 3008] {
+            assert_eq!(
+                translate(LevelEvent {
+                    event,
+                    pos: BlockPos::new(0, 0, 0),
+                    data: new,
+                    global: false
+                })
+                .data,
+                old,
+                "event {event}"
+            );
+        }
+        // Another event's data is not an id and stays as it is.
+        assert_eq!(
+            translate(LevelEvent {
+                event: 1011,
+                pos: BlockPos::new(0, 0, 0),
+                data: 7,
+                global: false
+            })
+            .data,
+            7
+        );
     }
 
     #[test]
@@ -1803,6 +2252,33 @@ mod tests {
         };
         let translated = round_trip(packet);
         assert_eq!(translated.sound, SoundEventRef::Registry(new));
+    }
+
+    /// A sound only 26.3 has (`minecraft:intentionally_empty`) is read as its direct form; a
+    /// direct holder is never rewritten to the registry id (a `/playsound` holder is direct on
+    /// purpose and the two cannot be told apart).
+    #[test]
+    fn a_26_3_only_sound_reads_as_direct_and_stays_direct_on_write() {
+        let adapter = adapter();
+        let silence_26_3 =
+            plank_data::registry::static_registry_for(GameVersion::V26_3, "minecraft:sound_event")
+                .unwrap()
+                .id_of(translation::SILENT_SOUND)
+                .unwrap();
+        let mut sound = SoundEventRef::Registry(i32::try_from(silence_26_3).unwrap());
+        // The test adapter's canonical tables are 26.3, so `ids_to_session` is 26.3 -> 26.4.
+        sound.translate(&adapter.ids_to_session()).unwrap();
+        assert_eq!(
+            sound,
+            SoundEventRef::Direct {
+                location: Identifier::parse(translation::SILENT_SOUND).unwrap(),
+                fixed_range: None,
+            }
+        );
+
+        let mut direct = sound.clone();
+        direct.translate(&adapter.ids_to_canonical()).unwrap();
+        assert_eq!(direct, sound);
     }
 
     #[test]
@@ -2310,24 +2786,27 @@ mod tests {
     fn explode_particles_and_sound_are_translated() {
         let (old_particle, new_particle) = shifted_simple_particle();
         let (old_sound, new_sound) = first_shifted_registry("minecraft:sound_event");
-        let translated = round_trip(Explode {
+        let packet = Explode {
             center: plank_types::Vec3::new(0.0, 1.0, 2.0),
             radius: 4.0,
             block_count: 0,
             player_knockback: None,
-            explosion_particle: ParticleOptions::Simple(old_particle),
-            explosion_sound: SoundEventRef::Registry(old_sound),
+            explosion_particle: Some(ParticleOptions::Simple(new_particle)),
+            explosion_sound: Some(SoundEventRef::Registry(new_sound)),
             block_particles: Vec::new(),
             play_sound: true,
-        });
-        assert_eq!(
-            translated.explosion_particle,
-            ParticleOptions::Simple(new_particle)
-        );
-        assert_eq!(
-            translated.explosion_sound,
-            SoundEventRef::Registry(new_sound)
-        );
+        };
+        // The product direction: a 26.4 body goes to a 26.3 session.
+        let adapter = VersionAdapter::new(GameVersion::V26_3);
+        let bytes = encode_packet(&packet).unwrap();
+        let translated = adapter.clientbound(State::Play, &bytes).unwrap();
+        let (_, body) = crate::frame::split_packet_id(&translated).unwrap();
+        // 26.3 body: centre (24), radius (4), block count (4), absent knockback (1), then the
+        // particle id and the sound holder id + 1 as VarInts.
+        assert_eq!(body[32], 0, "no knockback");
+        let mut input = &body[33..];
+        assert_eq!(VarInt::decode(&mut input).unwrap().0, old_particle);
+        assert_eq!(VarInt::decode(&mut input).unwrap().0 - 1, old_sound);
     }
 
     // -----------------------------------------------------------------------------------------
@@ -2398,8 +2877,15 @@ mod tests {
     }
 
     fn translated_chunk(packet: &LevelChunkWithLight) -> LevelChunkWithLight {
-        let bytes = encode_in(adapter().canonical(), packet);
-        let translated = adapter().clientbound(State::Play, &bytes).unwrap();
+        translated_chunk_with(&adapter(), packet)
+    }
+
+    fn translated_chunk_with(
+        adapter: &VersionAdapter,
+        packet: &LevelChunkWithLight,
+    ) -> LevelChunkWithLight {
+        let bytes = encode_in(adapter.canonical(), packet);
+        let translated = adapter.clientbound(State::Play, &bytes).unwrap();
         let (_, body) = crate::frame::split_packet_id(&translated).unwrap();
         decode_exact::<LevelChunkWithLight>(body).unwrap()
     }
@@ -2439,6 +2925,44 @@ mod tests {
         assert_eq!(
             translated_chunk(&packet).chunk.sections.0,
             section(direct(15, &expected), single(0))
+        );
+    }
+
+    #[test]
+    fn chunk_biome_container_is_walked_at_the_session_size() {
+        let (old_biome, new_biome) = first_shifted_registry("minecraft:worldgen/biome");
+        // A 26.4 session: 4096 entries, 1 bit, 64 per long, 64 longs. A 64-entry walk would
+        // stop after 1 long and misread the rest of the section.
+        let adapter_26_4 = VersionAdapter::explicit(GameVersion::V26_3, GameVersion::V26_4);
+        // Two sections with different biome containers: a walk that over- or under-reads the
+        // first one cannot land on the second section's start and reproduce both.
+        let noise_biomes = section(single(0), indirect(&[0, old_biome], 1, 64));
+        let hash_map_biomes = section(single(0), indirect(&[0, old_biome, old_biome], 2, 128));
+        let bytes: Vec<u8> = [noise_biomes, hash_map_biomes].concat();
+        let translated = translate_sections(&bytes, &adapter_26_4.ids_to_session()).unwrap();
+        assert_eq!(
+            translated,
+            [
+                section(single(0), indirect(&[0, new_biome], 1, 64)),
+                section(single(0), indirect(&[0, new_biome, new_biome], 2, 128)),
+            ]
+            .concat()
+        );
+        // The walk ends exactly at the last byte: one more byte is a truncated section.
+        let mut extra = bytes.clone();
+        extra.push(0);
+        assert!(translate_sections(&extra, &adapter_26_4.ids_to_session()).is_err());
+
+        // A 26.3 session: 64 entries, 2 bits, 32 per long, 2 longs. The bytes carry the
+        // canonical (26.4) palette id, which the adapter turns back into the 26.3 one.
+        let adapter_26_3 = VersionAdapter::explicit(GameVersion::V26_4, GameVersion::V26_3);
+        let packet = chunk_packet(section(single(0), indirect(&[0, new_biome], 2, 2)));
+        assert_eq!(
+            translated_chunk_with(&adapter_26_3, &packet)
+                .chunk
+                .sections
+                .0,
+            section(single(0), indirect(&[0, old_biome], 2, 2))
         );
     }
 

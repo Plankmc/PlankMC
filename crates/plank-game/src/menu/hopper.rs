@@ -25,5 +25,12 @@ mod tests {
             menu.logic.menu_type(),
             super::super::chest::menu_type_id("minecraft:hopper")
         );
+        // 26.3's menu ids, from the 26.3 registry.
+        let menu_26_3 = plank_data::registry::static_registry_for(
+            plank_data::GameVersion::V26_3,
+            "minecraft:menu",
+        )
+        .unwrap();
+        assert_eq!(menu_26_3.id_of("minecraft:hopper"), Some(16));
     }
 }

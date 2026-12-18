@@ -4,6 +4,7 @@
 use std::sync::Arc;
 use std::time::Instant;
 
+use plank_game::living::damage::DamageSource;
 use plank_ports::testing::MemoryStorage;
 use plank_ports::{
     JoinRequest, Outbound, PlayerData, PlayerLoadResult, SpawnPoint, StoredPlayer, WorldInfo,
@@ -245,12 +246,41 @@ fn varint(value: i32) -> Vec<u8> {
     out
 }
 
+/// The delta of a `move_entity_pos` / `move_entity_pos_rot` packet.
+fn move_delta(packet: &(i32, Vec<u8>)) -> VecDelta {
+    match packet.0 {
+        cb::MOVE_ENTITY_POS => {
+            plank_protocol::decode_exact::<MoveEntityPos>(&packet.1)
+                .unwrap()
+                .delta
+        }
+        cb::MOVE_ENTITY_POS_ROT => {
+            plank_protocol::decode_exact::<MoveEntityPosRot>(&packet.1)
+                .unwrap()
+                .delta
+        }
+        other => panic!("unexpected packet {other}"),
+    }
+}
+
 /// The canonical network id of entity type `name`.
 fn entity_type(name: &str) -> i32 {
     let id = plank_data::registry::static_registry("minecraft:entity_type")
         .unwrap()
         .id_of(name)
         .unwrap();
+    i32::try_from(id).unwrap()
+}
+
+/// The 26.3 network id of entity type `name`.
+fn entity_type_26_3(name: &str) -> i32 {
+    let id = plank_data::registry::static_registry_for(
+        plank_data::GameVersion::V26_3,
+        "minecraft:entity_type",
+    )
+    .unwrap()
+    .id_of(name)
+    .unwrap();
     i32::try_from(id).unwrap()
 }
 
@@ -301,7 +331,7 @@ fn fresh_pairing(entity_id: i32, uuid: Uuid, pos: Vec3) -> (Vec<(i32, Vec<u8>)>,
                 id.clone(),
                 hex("00"),
                 position(pos),
-                hex("000000000000000000"),
+                hex("00000000000000000000000000"),
             ]
             .concat(),
         ),
@@ -384,7 +414,31 @@ fn the_expected_layouts_reproduce_the_capture() {
     // Bravo in the capture: entity 0x10 at (8.5, -60, -8.5).
     let uuid = Uuid::parse_str("2c529f98-76bc-3d80-aef8-9634b44aee4b").unwrap();
     let (tick, attributes) = fresh_pairing(0x10, uuid, Vec3::new(8.5, -60.0, -8.5));
-    let bodies: Vec<Vec<u8>> = tick.into_iter().map(|(_, body)| body).collect();
+    // 26.3's player entity type id, the old literal `9f01` on the wire.
+    assert_eq!(entity_type_26_3("minecraft:player"), 159);
+    // The capture is a 26.3 session: the in-process (canonical) bodies go back through the
+    // adapter before they are compared with it.
+    let adapter = plank_protocol::version::VersionAdapter::new(plank_data::GameVersion::V26_3);
+    let bodies: Vec<Vec<u8>> = tick
+        .into_iter()
+        .map(|(id, body)| {
+            // Only the sync gained a field: the other bodies are byte-identical in both
+            // forms (a full adapter round trip is not byte-exact for every field).
+            if id != cb::ENTITY_POSITION_SYNC {
+                return body;
+            }
+            let mut full = Vec::new();
+            plank_protocol::types::VarInt(id).encode(&mut full).unwrap();
+            full.extend_from_slice(&body);
+            let sent = adapter
+                .clientbound(plank_protocol::State::Play, &full)
+                .unwrap();
+            plank_protocol::frame::split_packet_id(&sent)
+                .unwrap()
+                .1
+                .to_vec()
+        })
+        .collect();
     let capture = [
         "",
         "102c529f9876bc3d80aef89634b44aee4ba1014021000000000000c04e000000000000c0210000000000000000000000",
@@ -508,7 +562,8 @@ fn an_established_player_is_paired_with_its_attributes_and_a_stepped_sync() {
             hex("0101"),
             position(pos),
             vec![offset],
-            hex("000000000000000001")
+            vec![0],
+            hex("00000000000000000000000001")
         ]
         .concat()
     );
@@ -685,7 +740,10 @@ fn a_step_of_three_tenths_is_one_stepped_delta() {
     let id = varint(game.entity_id(2));
     assert_eq!(
         about(&alpha, mark, game.entity_id(2)),
-        vec![(cb::MOVE_ENTITY_POS, [id, hex("030204cd00000000")].concat())]
+        vec![(
+            cb::MOVE_ENTITY_POS,
+            [id, hex("03000204cd00000000")].concat()
+        )]
     );
 }
 
@@ -707,7 +765,8 @@ fn leaving_the_ground_forces_a_position_sync() {
                 hex("0101"),
                 position(Vec3::new(8.5, -59.5, -8.5)),
                 hex("02"),
-                hex("000000000000000000")
+                vec![0],
+                hex("00000000000000000000000000")
             ]
             .concat()
         )
@@ -740,7 +799,10 @@ fn the_position_is_resent_every_sixty_ticks() {
     let id = varint(game.entity_id(2));
     assert_eq!(
         about(&alpha, mark, game.entity_id(2)),
-        vec![(cb::MOVE_ENTITY_POS, [id, hex("0302000000000000")].concat())]
+        vec![(
+            cb::MOVE_ENTITY_POS,
+            [id, hex("030002000000000000")].concat()
+        )]
     );
 }
 
@@ -777,6 +839,50 @@ fn rotation_is_relayed_and_the_head_follows_one_update_later() {
             (cb::ROTATE_HEAD, [id, hex("40")].concat()),
         ]
     );
+}
+
+/// The position sync carries the head yaw in 26.4, so no `rotate_head` follows it there; 26.3's
+/// sync has no head yaw and the head still goes out as its own packet.
+#[test]
+fn a_position_sync_carries_the_head_yaw() {
+    for version in [
+        plank_data::GameVersion::V26_3,
+        plank_data::GameVersion::V26_4,
+    ] {
+        plank_data::game_data::with_version(version, || {
+            let (mut game, alpha, _bravo) = settled_pair();
+            // The head follows one tick later (the entity tick runs after the tracker).
+            game.send(
+                2,
+                Serverbound::MovePlayerRot(MovePlayerRot {
+                    yaw: 90.0,
+                    pitch: 0.0,
+                    flags: move_flags::ON_GROUND,
+                }),
+            );
+            game.send(2, Serverbound::ClientTickEnd(ClientTickEnd));
+            game.ticks(1);
+            let mark = packets(&alpha).len();
+            // A new viewer forces a full position sync while the head yaw is still unsent.
+            let _charlie = game.join(3, "Charlie", None, 10);
+            game.tick();
+            let sent = about(&alpha, mark, game.entity_id(2));
+            let sync = sent
+                .iter()
+                .find(|(id, _)| *id == cb::ENTITY_POSITION_SYNC)
+                .expect("a position sync")
+                .1
+                .clone();
+            let sync = plank_protocol::decode_exact::<EntityPositionSync>(&sync).unwrap();
+            assert_eq!(sync.head_yaw, 90.0, "{version}");
+            let rotates = sent.iter().filter(|(id, _)| *id == cb::ROTATE_HEAD).count();
+            if version == plank_data::GameVersion::V26_3 {
+                assert_eq!(rotates, 1, "26.3 sends the head separately");
+            } else {
+                assert_eq!(rotates, 0, "26.4's sync carries it");
+            }
+        });
+    }
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -1137,20 +1243,24 @@ impl SwingState {
 #[test]
 fn deltas_overflow_past_eight_blocks() {
     let base = Vec3::new(0.0, 0.0, 0.0);
-    let step = |x| {
-        PositionPath::Stepped(vec![PositionStep {
+    let step = |x| PositionPath::Stepped {
+        steps: vec![PositionStep {
             position: Vec3::new(x, 0.0, 0.0),
             tick_offset: VarInt(2),
-        }])
+        }],
+        start_immediately: false,
     };
     assert_eq!(
         encode_delta(base, &step(0.3)),
-        Some(VecDelta::Stepped(vec![DeltaStep {
-            ticks: 2,
-            xa: 1229,
-            ya: 0,
-            za: 0
-        }]))
+        Some(VecDelta::Stepped {
+            steps: vec![DeltaStep {
+                ticks: 2,
+                xa: 1229,
+                ya: 0,
+                za: 0
+            }],
+            start_immediately: false,
+        })
     );
     assert_eq!(encode_delta(base, &step(8.0)), None);
     assert_eq!(
@@ -1663,4 +1773,330 @@ fn random_living_ticks_keep_the_shared_damage_sources_fresh() {
         }
         game.tick();
     }
+}
+
+/// `Entity.needsSync` opens the update pass off the 2-tick interval (`UPDATE_INTERVAL`) in
+/// both versions (`ServerEntity.java` 131 in each); 26.4 also starts the first step at once
+/// (`SteppedInterpolationTracker.getPositionPath`) and drops the flag from the next pass,
+/// while 26.3's wire has no flag.
+#[test]
+fn a_needs_sync_mark_opens_the_update_in_both_versions() {
+    for version in [
+        plank_data::GameVersion::V26_3,
+        plank_data::GameVersion::V26_4,
+    ] {
+        plank_data::game_data::with_version(version, || {
+            let modern = version == plank_data::GameVersion::V26_4;
+            let mut game = game(2);
+            let alpha = game.join(1, "Alpha", Some(stored_at([6.5, -60.0, 7.5], true)), 10);
+            game.join(2, "Bravo", Some(stored_at([8.5, -60.0, -8.5], true)), 10);
+            game.ticks(10);
+            // An odd tick count: the 2-tick interval is not due at the next pass.
+            while game.state.tracking.tracked[&2]
+                .tick_count
+                .is_multiple_of(UPDATE_INTERVAL)
+            {
+                game.tick();
+            }
+            let entity = game.entity_id(2);
+            game.walk(2, Vec3::new(8.5, -60.0, -7.5), true);
+            game.state
+                .players
+                .get_mut(&2)
+                .unwrap()
+                .vitals_mut()
+                .body
+                .needs_sync = true;
+            let mark = packets(&alpha).len();
+            game.tick();
+            let sent = about(&alpha, mark, entity);
+            let packet = sent
+                .iter()
+                .find(|(id, _)| [cb::MOVE_ENTITY_POS, cb::MOVE_ENTITY_POS_ROT].contains(id))
+                .expect("the marked move");
+            let VecDelta::Stepped {
+                steps,
+                start_immediately,
+            } = move_delta(packet)
+            else {
+                panic!("a stepped move");
+            };
+            assert_eq!(steps.len(), 1);
+            assert_eq!(steps[0].ticks, 1, "one tick since the last step");
+            assert_eq!(start_immediately, modern, "{version}");
+            // The mark is consumed: the next pass starts its step normally.
+            game.walk(2, Vec3::new(8.5, -60.0, -6.5), true);
+            let mark = packets(&alpha).len();
+            game.tick();
+            let sent = about(&alpha, mark, entity);
+            let packet = sent
+                .iter()
+                .find(|(id, _)| [cb::MOVE_ENTITY_POS, cb::MOVE_ENTITY_POS_ROT].contains(id))
+                .expect("the next move");
+            let VecDelta::Stepped {
+                start_immediately, ..
+            } = move_delta(packet)
+            else {
+                panic!("a stepped move");
+            };
+            assert!(!start_immediately, "the flag was cleared");
+        });
+    }
+}
+
+/// A settled two-player game after an entity-phase mark: `players_common_tick` latched the
+/// marks, the mark was set as the entity phase does, and the pass of the same tick ran.
+/// Returns the game, Alpha's recorder, Bravo's entity id and what Alpha got since the pass.
+fn after_an_entity_phase_mark() -> (Game, Recorder, i32, Vec<(i32, Vec<u8>)>) {
+    let mut game = game(2);
+    let alpha = game.join(1, "Alpha", Some(stored_at([6.5, -60.0, 7.5], true)), 10);
+    game.join(2, "Bravo", Some(stored_at([8.5, -60.0, -8.5], true)), 10);
+    game.ticks(10);
+    // An odd tick count: the 2-tick interval is not due at the next pass.
+    while game.state.tracking.tracked[&2]
+        .tick_count
+        .is_multiple_of(UPDATE_INTERVAL)
+    {
+        game.tick();
+    }
+    game.walk(2, Vec3::new(8.5, -60.0, -7.5), true);
+    // The entity phase starts (latches) and a mark is set in it.
+    game.state.players_common_tick();
+    game.state
+        .players
+        .get_mut(&2)
+        .unwrap()
+        .vitals_mut()
+        .body
+        .needs_sync = true;
+    let entity = game.entity_id(2);
+    let mark = packets(&alpha).len();
+    let ServerState {
+        players,
+        tracking,
+        world,
+        ..
+    } = &mut game.state;
+    tracking.tick(players, &world.chunks);
+    let sent = packets(&alpha).into_iter().skip(mark).collect();
+    (game, alpha, entity, sent)
+}
+
+/// The mark is latched as the entity phase found it (`common_tick_body`): a mark set during
+/// the phase does not open that tick's pass, and survives it; both versions.
+#[test]
+fn a_mark_set_in_the_entity_phase_does_not_open_that_pass() {
+    for version in [
+        plank_data::GameVersion::V26_3,
+        plank_data::GameVersion::V26_4,
+    ] {
+        plank_data::game_data::with_version(version, || {
+            let (game, _alpha, _entity, sent) = after_an_entity_phase_mark();
+            assert!(
+                !sent
+                    .iter()
+                    .any(|(id, _)| { [cb::MOVE_ENTITY_POS, cb::MOVE_ENTITY_POS_ROT].contains(id) }),
+                "{version}: the pass does not read a mark set during the phase: {sent:?}"
+            );
+            assert!(game.state.players[&2].vitals().body.needs_sync);
+        });
+    }
+}
+
+/// Then it opens the next pass, exactly once: the 26.4 step starts at once, the following
+/// due pass carries no flag; both versions.
+#[test]
+fn a_mark_set_in_the_entity_phase_opens_the_next_pass_once() {
+    for version in [
+        plank_data::GameVersion::V26_3,
+        plank_data::GameVersion::V26_4,
+    ] {
+        plank_data::game_data::with_version(version, || {
+            let modern = version == plank_data::GameVersion::V26_4;
+            let (mut game, alpha, entity, _) = after_an_entity_phase_mark();
+            game.walk(2, Vec3::new(8.5, -60.0, -6.5), true);
+            let mark = packets(&alpha).len();
+            game.tick();
+            let sent = about(&alpha, mark, entity);
+            let moves: Vec<&(i32, Vec<u8>)> = sent
+                .iter()
+                .filter(|(id, _)| [cb::MOVE_ENTITY_POS, cb::MOVE_ENTITY_POS_ROT].contains(id))
+                .collect();
+            assert_eq!(moves.len(), 1, "{version}: {sent:?}");
+            assert!(
+                matches!(
+                    move_delta(moves[0]),
+                    VecDelta::Stepped {
+                        start_immediately,
+                        ..
+                    } if start_immediately == modern
+                ),
+                "{version}: {:?}",
+                move_delta(moves[0])
+            );
+            // Exactly once: the following due pass carries no flag.
+            while !game.state.tracking.tracked[&2]
+                .tick_count
+                .is_multiple_of(UPDATE_INTERVAL)
+            {
+                game.tick();
+            }
+            game.walk(2, Vec3::new(8.5, -60.0, -5.5), true);
+            let mark = packets(&alpha).len();
+            game.tick();
+            let sent = about(&alpha, mark, entity);
+            let packet = sent
+                .iter()
+                .find(|(id, _)| [cb::MOVE_ENTITY_POS, cb::MOVE_ENTITY_POS_ROT].contains(id))
+                .expect("the next move");
+            assert!(
+                matches!(
+                    move_delta(packet),
+                    VecDelta::Stepped {
+                        start_immediately: false,
+                        ..
+                    }
+                ),
+                "{version}: the mark counted once"
+            );
+        });
+    }
+}
+
+/// Going to bed zeroes the motion with the mark: the viewers get that zero
+/// `set_entity_motion` (the official motion block runs on `needsSync` too).
+#[test]
+fn going_to_bed_sends_its_zero_motion() {
+    use plank_game::world::BlockWorld;
+
+    let mut game = game(2);
+    let alpha = game.join(1, "Alpha", Some(stored_at([6.5, -60.0, 7.5], true)), 10);
+    game.join(2, "Bravo", Some(stored_at([8.5, -60.0, -8.5], true)), 10);
+    game.ticks(10);
+    let rider = game.state.players[&2].entity_id();
+    // A push first, so the last motion sent to the viewers is not zero.
+    game.state.push_player(rider, Vec3::new(0.0, 0.5, 0.0));
+    game.tick();
+    let feet = game.state.players[&2].pos();
+    #[allow(clippy::cast_possible_truncation, reason = "test coordinates")]
+    let (x, y, z) = (
+        feet.x.floor() as i32,
+        feet.y.floor() as i32,
+        feet.z.floor() as i32,
+    );
+    let bed = plank_data::blocks::block("minecraft:red_bed").unwrap();
+    let foot = bed
+        .state_with(&[("facing", "south"), ("part", "foot")])
+        .unwrap();
+    let head = bed
+        .state_with(&[("facing", "south"), ("part", "head")])
+        .unwrap();
+    let foot_pos = BlockPos::new(x, y, z);
+    let head_pos = BlockPos::new(x, y, z + 1);
+    assert!(game.state.level_blocks().set_block_default(
+        foot_pos,
+        foot,
+        plank_game::world::flags::UpdateFlags::ALL
+    ));
+    assert!(game.state.level_blocks().set_block_default(
+        head_pos,
+        head,
+        plank_game::world::flags::UpdateFlags::ALL
+    ));
+    game.state.start_sleep(2, head_pos);
+    assert!(game.state.players[&2].vitals().body.needs_sync);
+    let mark = packets(&alpha).len();
+    game.tick();
+    let motions: Vec<SetEntityMotion> = packets(&alpha)
+        .into_iter()
+        .skip(mark)
+        .filter(|(id, _)| *id == cb::SET_ENTITY_MOTION)
+        .map(|(_, body)| plank_protocol::decode_exact::<SetEntityMotion>(&body).unwrap())
+        .collect();
+    assert!(
+        motions
+            .iter()
+            .any(|m| m.entity_id.0 == rider && m.velocity.0 == Vec3::ZERO),
+        "{motions:?}"
+    );
+}
+
+/// The official `needsSync` places that reach a player mark it: a load, a push and a
+/// knockback (the jump is pinned in the movement tests, the bed in the sleep test).
+#[test]
+fn every_needs_sync_place_marks_the_player() {
+    let mut game = game(2);
+    game.join(1, "Alpha", Some(stored_at([6.5, -60.0, 7.5], true)), 10);
+    let mut survival = stored_at([8.5, -60.0, -8.5], true);
+    survival.game_type = Some(0);
+    game.join(2, "Bravo", Some(survival), 10);
+    let body = |game: &Game| game.state.players[&2].vitals().body.clone();
+    let clear = |game: &mut Game| {
+        game.state
+            .players
+            .get_mut(&2)
+            .unwrap()
+            .vitals_mut()
+            .body
+            .needs_sync = false;
+    };
+    // Load: a player from disk sets it.
+    assert!(body(&game).needs_sync, "load");
+    clear(&mut game);
+    // Push.
+    let rider = game.state.players[&2].entity_id();
+    game.state.push_player(rider, Vec3::new(0.0, 0.1, 0.0));
+    assert!(body(&game).needs_sync, "push");
+    clear(&mut game);
+    // Knockback: a hurt from a position pushes (Bravo plays survival: creative takes none).
+    let pushing = DamageSource {
+        position: Some(Vec3::new(6.5, -60.0, -8.5)),
+        ..DamageSource::of("minecraft:mob_attack")
+    };
+    game.state.hurt_player(rider, &pushing, 1.0);
+    assert!(body(&game).needs_sync, "knockback");
+    clear(&mut game);
+}
+
+/// A hurt without a knockback (`no_knockback`: `generic`) is `markHurt` alone: `needsSync`
+/// stays off, so the viewers get the victim's motion once, not a second time from the
+/// `needsSync` block.
+#[test]
+fn a_hurt_without_knockback_sends_one_motion() {
+    let mut game = game(2);
+    let alpha = game.join(1, "Alpha", Some(stored_at([6.5, -60.0, 7.5], true)), 10);
+    let mut survival = stored_at([8.5, -60.0, -8.5], true);
+    survival.game_type = Some(0);
+    game.join(2, "Bravo", Some(survival), 10);
+    game.ticks(10);
+    let victim = game.state.players[&2].entity_id();
+    game.state
+        .players
+        .get_mut(&2)
+        .unwrap()
+        .vitals_mut()
+        .body
+        .needs_sync = false;
+    let mark = packets(&alpha).len();
+    game.state
+        .hurt_player(victim, &DamageSource::of("minecraft:generic"), 1.0);
+    let body = &game.state.players[&2].vitals().body;
+    assert!(body.hurt_marked && !body.needs_sync);
+    // A motion away from the last one sent, so the `needsSync` block would send it.
+    game.state
+        .players
+        .get_mut(&2)
+        .unwrap()
+        .vitals_mut()
+        .body
+        .motion = Vec3::new(0.0, -0.3, 0.0);
+    game.ticks(3);
+    let motions = packets(&alpha)
+        .into_iter()
+        .skip(mark)
+        .filter(|(id, _)| *id == cb::SET_ENTITY_MOTION)
+        .map(|(_, body)| plank_protocol::decode_exact::<SetEntityMotion>(&body).unwrap())
+        .filter(|motion| motion.entity_id.0 == victim)
+        .count();
+    assert_eq!(motions, 1);
 }

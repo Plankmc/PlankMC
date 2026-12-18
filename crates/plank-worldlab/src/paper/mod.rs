@@ -1149,6 +1149,7 @@ mod tests {
 
     fn spec() -> WorldSpec {
         WorldSpec {
+            version: "26.3".to_owned(),
             level_type: LevelType::Flat,
             seed: -42,
             generator_settings: None,

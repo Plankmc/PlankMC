@@ -825,6 +825,7 @@ impl EntityScenario {
             .area
             .map_or((self.anchor_chunk(), 0), |a| (a.center(), a.radius));
         WorldSpec {
+            version: "26.3".to_owned(),
             level_type: LevelType::Flat,
             seed: self.seed,
             generator_settings: None,

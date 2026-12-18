@@ -11,6 +11,13 @@
 
 use crate::game_version::GameVersion;
 
+/// The 26.3-only sound event that stands for silence (`minecraft:intentionally_empty`).
+///
+/// 26.4 dropped the entry: no sound is an empty optional there. A 26.3 session's id for it is
+/// represented as the direct sound event with this location and no fixed range, and that
+/// direct form is written back as the 26.3 registry id.
+pub const SILENT_SOUND: &str = "minecraft:intentionally_empty";
+
 /// One registry's id translation.
 #[derive(Debug)]
 pub struct RegistryTranslation {
@@ -327,7 +334,7 @@ fn compiled_registry(name: &str) -> Option<&'static crate::Registry> {
 /// The name of entry `id` of `registry` in `version`.
 ///
 /// The compiled-in registry names its own ids directly; for the other version the translation
-/// table is walked (shared entries take the name of their counterpart in the other version,
+/// table answers (shared entries take the name of their counterpart in the other version,
 /// entries only that version has come from its `only_*` list, which is in id order).
 pub fn entry_name(registry: &str, version: GameVersion, id: i32) -> Option<&'static str> {
     let id = usize::try_from(id).ok()?;
@@ -343,26 +350,16 @@ pub fn entry_name(registry: &str, version: GameVersion, id: i32) -> Option<&'sta
     let Some(table) = self::registry(registry) else {
         return compiled_registry(registry)?.entry(u32::try_from(id).ok()?);
     };
-    let mut only = if version == GameVersion::V26_3 {
-        table.only_26_3.iter()
+    let (entries, only) = if version == GameVersion::V26_3 {
+        (table.from_26_3, table.only_26_3)
     } else {
-        table.only_26_4.iter()
+        (table.to_26_3, table.only_26_4)
     };
-    let entries = if version == GameVersion::V26_3 {
-        &table.from_26_3
-    } else {
-        &table.to_26_3
-    };
-    for (index, counterpart) in entries.iter().enumerate() {
-        let name = match counterpart {
-            Some(counterpart) => entry_name(registry, other, i32::try_from(*counterpart).ok()?),
-            None => only.next().copied(),
-        };
-        if index == id {
-            return name;
-        }
+    if let Some(counterpart) = entries.get(id)? {
+        return entry_name(registry, other, i32::try_from(*counterpart).ok()?);
     }
-    None
+    let position = entries[..id].iter().filter(|entry| entry.is_none()).count();
+    only.get(position).copied()
 }
 
 /// The id of registry entry `name` in `version` (the inverse of [`entry_name`]).
@@ -414,11 +411,25 @@ pub fn entry_id(registry: &str, version: GameVersion, name: &str) -> Option<i32>
 }
 
 /// Maps registry entry `id` from `from`'s id space to `to`'s, by name.
+///
+/// The generated tables hold the answer by id, so this is an index lookup: the decoders ask
+/// it for every item stack, and the tag tables for every member of every tag.
 pub fn map_id(registry: &str, id: i32, from: GameVersion, to: GameVersion) -> Option<i32> {
     if from == to {
         return Some(id);
     }
-    entry_id(registry, to, entry_name(registry, from, id)?)
+    // No translation table means the registry did not change between the releases.
+    let Some(table) = self::registry(registry) else {
+        let known = compiled_registry(registry)?.entry(u32::try_from(id).ok()?);
+        return known.map(|_| id);
+    };
+    let id = u32::try_from(id).ok()?;
+    let mapped = if to == GameVersion::V26_3 {
+        table.to_26_3(id)
+    } else {
+        table.from_26_3(id)
+    };
+    mapped.and_then(|id| i32::try_from(id).ok())
 }
 
 #[cfg(test)]
@@ -448,6 +459,39 @@ mod tests {
                 );
             }
         }
+    }
+
+    /// The index lookup of [`map_id`] and the names of [`entry_name`] agree with each
+    /// version's own registry, entry by entry and one past the end.
+    #[test]
+    fn ids_map_like_the_names_in_each_versions_own_registry() {
+        let own = |version, name: &str| {
+            crate::registry::static_registry_for(version, name)
+                .or_else(|| crate::registry::synced_registry_for(version, name))
+        };
+        let mut checked = 0;
+        for (from, to) in [
+            (GameVersion::V26_3, GameVersion::V26_4),
+            (GameVersion::V26_4, GameVersion::V26_3),
+        ] {
+            for table in REGISTRIES {
+                let name = table.registry;
+                let (Some(source), Some(target)) = (own(from, name), own(to, name)) else {
+                    continue;
+                };
+                let end = i32::try_from(source.entries.len()).unwrap();
+                for (id, entry) in (0..end).zip(source.entries) {
+                    assert_eq!(entry_name(name, from, id), Some(*entry), "{name} {id}");
+                    let expected = target.id_of(entry).map(|id| i32::try_from(id).unwrap());
+                    assert_eq!(map_id(name, id, from, to), expected, "{name} {entry}");
+                    checked += 1;
+                }
+                assert_eq!(entry_name(name, from, end), None, "{name}");
+                assert_eq!(map_id(name, end, from, to), None, "{name}");
+                assert_eq!(map_id(name, -1, from, to), None, "{name}");
+            }
+        }
+        assert!(checked > 5000, "{checked} entries");
     }
 
     #[test]

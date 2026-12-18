@@ -23,6 +23,7 @@ use plank_worldlab::settings::{
 
 fn spec(center: ChunkCoord, radius: u32) -> WorldSpec {
     WorldSpec {
+        version: "26.3".to_owned(),
         level_type: LevelType::Flat,
         seed: DEFAULT_SEED,
         generator_settings: None,

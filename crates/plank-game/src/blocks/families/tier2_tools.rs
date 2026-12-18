@@ -26,8 +26,8 @@
 //! A player using the main hand while holding a shield (anything with `blocks_attacks`) in the
 //! off hand, without sneaking, means to block: nothing is transformed.
 
+use plank_data::game_data::PerVersion;
 use std::collections::HashMap;
-use std::sync::OnceLock;
 
 use plank_items::ItemStack;
 use plank_items::components::{ComponentType, ComponentValue};
@@ -120,7 +120,7 @@ struct Transform {
 
 /// The transforms of every registry entry, parsed from the extracted registry data.
 fn transformers() -> &'static HashMap<&'static str, Vec<Transform>> {
-    static TABLE: OnceLock<HashMap<&'static str, Vec<Transform>>> = OnceLock::new();
+    static TABLE: PerVersion<HashMap<&'static str, Vec<Transform>>> = PerVersion::new();
     TABLE.get_or_init(|| {
         plank_data::registry::registry_data(REGISTRY)
             .unwrap_or(&[])

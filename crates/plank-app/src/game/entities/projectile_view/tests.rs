@@ -587,6 +587,13 @@ fn every_kind() -> Vec<&'static str> {
 
 #[test]
 fn projectiles_saved_and_reloaded_with_chunk() {
+    // `every_kind` includes the 26.4-only ice ball, so run in a 26.4 session.
+    plank_data::game_data::with_version(plank_data::GameVersion::V26_4, || {
+        projectiles_saved_and_reloaded_with_chunk_26_4();
+    });
+}
+
+fn projectiles_saved_and_reloaded_with_chunk_26_4() {
     let home = ChunkPos::new(0, 0);
     let names = every_kind();
     let compounds: Vec<Compound> = names
@@ -649,6 +656,12 @@ fn projectiles_saved_and_reloaded_with_chunk() {
 
 #[test]
 fn summon_every_projectile_kind() {
+    plank_data::game_data::with_version(plank_data::GameVersion::V26_4, || {
+        summon_every_projectile_kind_26_4();
+    });
+}
+
+fn summon_every_projectile_kind_26_4() {
     let (mut state, _storage, _channel, recorder) = ready(|_| {});
     for (name, i) in every_kind().into_iter().zip(0_i32..) {
         let pos = Vec3::new(0.5 + f64::from(i), -50.0, 0.5);

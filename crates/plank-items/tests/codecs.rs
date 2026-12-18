@@ -7,8 +7,10 @@ use std::sync::Arc;
 use plank_items::codec::ErrorKind;
 use plank_items::components::text::Text;
 use plank_items::components::{ComponentType, ComponentValue};
-use plank_items::hash::{HashCache, HashedStackRef, component_hash, hash_stack, matches_hashed};
-use plank_items::ops::{JsonOps, NbtOps};
+use plank_items::hash::{
+    HashCache, HashOps, HashedStackRef, component_hash, hash_stack, matches_hashed,
+};
+use plank_items::ops::{JsonOps, NbtOps, Ops};
 use plank_items::slot::{ItemSlot, decode_slot_list, encode_slot_list};
 use plank_items::wire::{
     DelimitedStackRef, Reader, Writer, decode_delimited_stack, decode_optional_stack,
@@ -51,6 +53,9 @@ fn defaults_decode_and_round_trip_json() {
             let registry =
                 plank_data::registry::static_registry_for(version, "minecraft:item").unwrap();
             assert_eq!(raw.len(), registry.len(), "{version}");
+            if version == plank_data::GameVersion::V26_3 {
+                assert_eq!(raw.len(), 1658, "the 26.3 item defaults");
+            }
             let mut checked = 0;
             for (name, components) in &raw {
                 let id = item(name);
@@ -65,16 +70,22 @@ fn defaults_decode_and_round_trip_json() {
                     let encoded = encoded.unwrap_or_else(|e| {
                         panic!("{version} {name} {key}: encoding: {e}");
                     });
-                    // Default-valued fields may be omitted on encode, so compare the decoded
-                    // value of the encoded JSON: it must be the same component value.
-                    let round_tripped = ComponentValue::decode(ty, &JsonOps, &encoded)
-                        .unwrap_or_else(|e| {
-                            panic!("{version} {name} {key}: decoding {encoded}: {e}");
-                        });
-                    assert_eq!(
-                        &round_tripped, value,
-                        "{version} {name} {key}: {encoded} (from {json})"
-                    );
+                    if version == plank_data::GameVersion::V26_3 {
+                        // 26.3: the re-encoded defaults are the file's JSON exactly.
+                        assert_eq!(Some(&encoded), Some(json), "{version} {name} {key}");
+                    } else {
+                        // Default-valued fields may be omitted on encode, so compare the
+                        // decoded value of the encoded JSON: it must be the same component
+                        // value.
+                        let round_tripped = ComponentValue::decode(ty, &JsonOps, &encoded)
+                            .unwrap_or_else(|e| {
+                                panic!("{version} {name} {key}: decoding {encoded}: {e}");
+                            });
+                        assert_eq!(
+                            &round_tripped, value,
+                            "{version} {name} {key}: {encoded} (from {json})"
+                        );
+                    }
                     // Only the types of wave W2-E may be kept raw.
                     assert_eq!(
                         matches!(value, ComponentValue::Raw(_)),
@@ -379,6 +390,217 @@ fn slot_lists_keep_undecodable_entries() {
     assert_eq!(encoded[1], Tag::Compound(unknown_item));
     assert_eq!(encoded[2], Tag::Compound(unmodelled));
     assert_eq!(encoded.len(), 3);
+
+    // An item 26.4 added is unknown to a 26.3 session: its slot stays locked and is written
+    // back, so a world opened in 26.3 mode loses nothing (the official server drops it).
+    let only_26_4 = Compound::new()
+        .with("Slot", Tag::Byte(0))
+        .with("id", "minecraft:ice_ball")
+        .with("count", Tag::Int(1));
+    let list = vec![Tag::Compound(only_26_4.clone())];
+    plank_data::game_data::with_version(plank_data::GameVersion::V26_3, || {
+        let (slots, locked) = decode_slot_list(&list, 1);
+        assert_eq!(locked, 1);
+        assert!(slots[0].is_locked());
+        assert_eq!(
+            encode_slot_list(&slots).unwrap_or_default(),
+            vec![Tag::Compound(only_26_4.clone())]
+        );
+        // A 26.3 client is not shown an item its version does not know.
+        assert_eq!(slots[0].client_view(), ItemStack::EMPTY);
+    });
+    plank_data::game_data::with_version(plank_data::GameVersion::V26_4, || {
+        let (slots, locked) = decode_slot_list(&list, 1);
+        assert_eq!(locked, 0);
+        assert_eq!(
+            slots[0],
+            ItemSlot::Stack(ItemStack::of(item("ice_ball"), 1))
+        );
+    });
+}
+
+/// The NBT of a stack whose silent break sound sits at the top, inside a container and inside
+/// an equippable (the 26.3 persistent form is the name everywhere).
+fn silent_sound_stack_nbt() -> Compound {
+    let silence = plank_data::translation::SILENT_SOUND;
+    let nested = Compound::new().with("id", "minecraft:goat_horn").with(
+        "components",
+        Compound::new().with("minecraft:break_sound", silence),
+    );
+    Compound::new()
+        .with("id", "minecraft:shulker_box")
+        .with("count", Tag::Int(1))
+        .with(
+            "components",
+            Compound::new()
+                .with("minecraft:break_sound", silence)
+                .with(
+                    "minecraft:container",
+                    Tag::List(vec![Tag::Compound(
+                        Compound::new()
+                            .with("slot", Tag::Int(0))
+                            .with("item", Tag::Compound(nested)),
+                    )]),
+                )
+                .with(
+                    "minecraft:equippable",
+                    Compound::new()
+                        .with("slot", "chest")
+                        .with("equip_sound", silence),
+                ),
+        )
+}
+
+#[test]
+fn a_26_3_nbt_stack_with_the_silent_sound_is_unchanged() {
+    plank_data::game_data::with_version(plank_data::GameVersion::V26_3, || {
+        let compound = silent_sound_stack_nbt();
+        let stack = ItemStack::from_nbt(&compound).unwrap_or_else(|e| panic!("load: {e}"));
+        assert_eq!(stack.to_nbt().unwrap_or_default(), compound);
+    });
+}
+
+#[test]
+fn a_26_3_client_hashes_the_silent_sound_inside_nested_components() {
+    use plank_items::ItemStackTemplate;
+    use plank_items::components::container::ContainerContents;
+    use plank_items::components::equippable::{EquipmentSlot, Equippable};
+    use plank_items::components::records::SoundEventDirect;
+    use plank_items::registry::{Holder, SoundEvents};
+    use plank_types::Identifier;
+
+    plank_data::game_data::with_version(plank_data::GameVersion::V26_3, || {
+        let silence = plank_data::translation::SILENT_SOUND;
+        let direct = || {
+            Holder::<SoundEvents, SoundEventDirect>::Direct(Box::new(SoundEventDirect {
+                sound_id: Identifier::parse(silence).unwrap(),
+                range: None,
+            }))
+        };
+
+        // A stack whose silence sits at the top, inside a container and inside an equippable.
+        let mut nested_patch = ComponentPatch::new();
+        nested_patch.set(
+            ComponentType::BREAK_SOUND,
+            ComponentValue::Sound(Arc::new(direct())),
+        );
+        let mut patch = ComponentPatch::new();
+        patch.set(
+            ComponentType::BREAK_SOUND,
+            ComponentValue::Sound(Arc::new(direct())),
+        );
+        patch.set(
+            ComponentType::CONTAINER,
+            ComponentValue::Container(Arc::new(ContainerContents {
+                items: vec![Some(ItemStackTemplate {
+                    item: item("goat_horn"),
+                    count: 1,
+                    patch: nested_patch,
+                })],
+            })),
+        );
+        patch.set(
+            ComponentType::EQUIPPABLE,
+            ComponentValue::Equippable(Arc::new(Equippable {
+                slot: EquipmentSlot::Chest,
+                equip_sound: Some(direct()),
+                asset_id: None,
+                camera_overlay: None,
+                allowed_entities: None,
+                dispensable: true,
+                swappable: true,
+                damage_on_hurt: true,
+                equip_on_interact: false,
+                can_be_sheared: false,
+                shearing_sound: None,
+            })),
+        );
+        let stack = ItemStack::new(item("shulker_box"), 1, patch);
+
+        // What the 26.3 client hashes: every persistent form with the silence as its name.
+        let ops = HashOps;
+        let silence_hash = ops.create_string(silence);
+        let nested_item = ops.create_map(vec![
+            ("id".into(), ops.create_string("minecraft:goat_horn")),
+            (
+                "components".into(),
+                ops.create_map(vec![("minecraft:break_sound".into(), silence_hash)]),
+            ),
+        ]);
+        let slot = ops.create_map(vec![
+            ("slot".into(), ops.create_int(0)),
+            ("item".into(), nested_item),
+        ]);
+        let hashed = HashedStackRef {
+            item: i32::from(stack.item().raw()),
+            count: stack.count(),
+            added: Cow::Owned(vec![
+                (
+                    i32::from(ComponentType::BREAK_SOUND.raw()),
+                    silence_hash.cast_signed(),
+                ),
+                (
+                    i32::from(ComponentType::CONTAINER.raw()),
+                    ops.create_list(vec![slot]).cast_signed(),
+                ),
+                (
+                    i32::from(ComponentType::EQUIPPABLE.raw()),
+                    ops.create_map(vec![
+                        ("slot".into(), ops.create_string("chest")),
+                        ("equip_sound".into(), silence_hash),
+                    ])
+                    .cast_signed(),
+                ),
+            ]),
+            removed: Cow::Owned(Vec::new()),
+        };
+
+        let mut cache = HashCache::new();
+        assert!(matches_hashed(&stack, &hashed, &mut cache));
+    });
+}
+
+#[test]
+fn component_names_follow_the_running_version() {
+    use serde_json::json;
+
+    // Entries 26.4 added (26.3's own registries do not have them).
+    let item_added = "minecraft:ice_ball";
+    let sound_added = "minecraft:entity.chicken_picky.step";
+    let song_added = "minecraft:flurry";
+
+    plank_data::game_data::with_version(plank_data::GameVersion::V26_3, || {
+        assert!(ItemId::decode(&JsonOps, &json!(item_added)).is_err());
+        assert!(
+            ComponentValue::decode(ComponentType::BREAK_SOUND, &JsonOps, &json!(sound_added))
+                .is_err()
+        );
+        assert!(
+            ComponentValue::decode(
+                ComponentType::JUKEBOX_PLAYABLE,
+                &JsonOps,
+                &json!(song_added)
+            )
+            .is_err()
+        );
+        // A shared name is still known in both versions.
+        assert!(ItemId::decode(&JsonOps, &json!("minecraft:stone")).is_ok());
+    });
+    plank_data::game_data::with_version(plank_data::GameVersion::V26_4, || {
+        assert!(ItemId::decode(&JsonOps, &json!(item_added)).is_ok());
+        assert!(
+            ComponentValue::decode(ComponentType::BREAK_SOUND, &JsonOps, &json!(sound_added))
+                .is_ok()
+        );
+        assert!(
+            ComponentValue::decode(
+                ComponentType::JUKEBOX_PLAYABLE,
+                &JsonOps,
+                &json!(song_added)
+            )
+            .is_ok()
+        );
+    });
 }
 
 /// A sword with a name, lore, enchantments, damage, custom data and a removed component.

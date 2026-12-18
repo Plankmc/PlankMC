@@ -161,9 +161,11 @@ fn m11d_seam_riding_controlling_player_is_the_first_player_passenger() {
     );
 }
 
+/// The player branch of `getControllingPassenger` comes before the `NoAI` test of `Mob`:
+/// a saddled pig with its steering item answers the player even when `NoAI`, and without
+/// the saddle the same pig has no player controller.
 #[test]
 fn m11d_seam_riding_no_ai_does_not_stop_the_player_controller() {
-    // The player branch of getControllingPassenger comes before the NoAI test of Mob.
     let (mut world, pig) = ridden_world("minecraft:pig");
     mob_mut(&mut world, pig).mob.no_ai = true;
     assert_eq!(
@@ -189,6 +191,76 @@ fn m11d_seam_riding_no_ai_does_not_stop_the_player_controller() {
     assert_eq!(
         rider_input_of(&world, world.memory_players(), pig),
         RideInput::default()
+    );
+}
+
+/// `NoAI` is `Mob`'s own method: a kind override (the saddled pig with its steering item)
+/// answers the player first, while a kind without one falls back to `Mob`, which refuses a
+/// `NoAI` mob and never answers a player.
+#[test]
+fn m11d_seam_riding_no_ai_does_not_hide_a_kind_override() {
+    let (mut world, pig) = ridden_world("minecraft:pig");
+    mob_mut(&mut world, pig).mob.no_ai = true;
+    assert_eq!(
+        controlling_player(&world, world.memory_players(), pig),
+        Some(PLAYER)
+    );
+    // A wolf has no player override: the Mob fallback answers no controller either way.
+    let wolf = world.add_mob("minecraft:wolf", AT);
+    let mut players = world.memory_players().clone();
+    assert!(mount_player(&mut world, &mut players, PLAYER, wolf));
+    *world.memory_players_mut() = players;
+    assert_eq!(
+        controlling_player(&world, world.memory_players(), wolf),
+        None
+    );
+    mob_mut(&mut world, wolf).mob.no_ai = true;
+    assert_eq!(
+        controlling_player(&world, world.memory_players(), wolf),
+        None
+    );
+    assert_eq!(
+        rider_input_of(&world, world.memory_players(), wolf),
+        RideInput::default()
+    );
+}
+
+/// The horse's player override needs a saddle: an unsaddled horse with a player passenger is
+/// not controlled (the rider's input does not drive it), a saddled one is.
+#[test]
+fn m11d_seam_riding_horse_player_control_needs_a_saddle() {
+    let mut world = world();
+    world.add_player(PlayerFacts::standing(PLAYER, AT));
+    let horse = world.add_mob("minecraft:horse", AT);
+    let mut players = world.memory_players().clone();
+    assert!(mount_player(&mut world, &mut players, PLAYER, horse));
+    *world.memory_players_mut() = players;
+    assert_eq!(
+        controlling_player(&world, world.memory_players(), horse),
+        None
+    );
+    assert_eq!(
+        ridden_drive(&world, world.memory_players(), horse),
+        None,
+        "the horse keeps its own AI"
+    );
+    mob_mut(&mut world, horse).mob.equipment.set(
+        EquipmentSlot::Saddle,
+        ItemStack::of(item("minecraft:saddle"), 1),
+    );
+    assert_eq!(
+        controlling_player(&world, world.memory_players(), horse),
+        Some(PLAYER)
+    );
+    assert!(ridden_drive(&world, world.memory_players(), horse).is_some());
+    // A zombie has no override: a player on it is no controller.
+    let zombie = world.add_mob("minecraft:zombie", AT);
+    let mut players = world.memory_players().clone();
+    assert!(mount_player(&mut world, &mut players, PLAYER, zombie));
+    *world.memory_players_mut() = players;
+    assert_eq!(
+        controlling_player(&world, world.memory_players(), zombie),
+        None
     );
 }
 

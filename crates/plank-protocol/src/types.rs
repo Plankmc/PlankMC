@@ -897,11 +897,9 @@ pub fn packet_encode_version() -> Option<GameVersion> {
     PACKET_ENCODE_VERSION.with(Cell::get)
 }
 
-/// Runs `f` with [`packet_encode_version`] set to `version`.
-pub(crate) fn with_packet_encode_version<T>(
-    version: Option<GameVersion>,
-    f: impl FnOnce() -> T,
-) -> T {
+/// Runs `f` with [`packet_encode_version`] set to `version`: the context a translated payload
+/// is encoded in (the adapter sets it; tests use it to encode one version's wire form).
+pub fn with_packet_encode_version<T>(version: Option<GameVersion>, f: impl FnOnce() -> T) -> T {
     struct Restore(Option<GameVersion>);
     impl Drop for Restore {
         fn drop(&mut self) {

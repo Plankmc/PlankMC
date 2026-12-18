@@ -1155,6 +1155,7 @@ mod tests {
     fn full_report() -> RunReport {
         let mut report = RunReport::new("World lab: run");
         report.spec = Some(WorldSpec {
+            version: "26.3".to_owned(),
             level_type: LevelType::Flat,
             seed: 1_234_567_890,
             generator_settings: None,

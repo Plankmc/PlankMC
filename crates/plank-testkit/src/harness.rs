@@ -109,6 +109,17 @@ impl TempWorld {
         Ok(Self { dir, path })
     }
 
+    /// A private copy of the world at `source` (the folder itself is the world).
+    pub fn copy_from(source: &Path) -> Result<Self> {
+        let dir = tempfile::tempdir().context("creating a temporary world folder")?;
+        let name = source
+            .file_name()
+            .unwrap_or_else(|| std::ffi::OsStr::new("world"));
+        let path = dir.path().join(name);
+        fixtures::copy_tree(source, &path)?;
+        Ok(Self { dir, path })
+    }
+
     /// The world folder.
     pub fn path(&self) -> &Path {
         &self.path
@@ -123,40 +134,79 @@ impl TempWorld {
 /// An in-process Plank server running on a [`TempWorld`].
 ///
 /// Dropping it stops the server first, then deletes the world (fields drop in declaration
-/// order), so the folder is never removed under a running server.
+/// order), so the folder is never removed under a running server. A dropped play packet fails
+/// the test on drop or clean shutdown: it is a missing test hook or a wrong version mapping,
+/// never a normal result.
 pub struct PlankUnderTest {
-    server: RunningServer,
-    world: TempWorld,
+    server: Option<RunningServer>,
+    world: Option<TempWorld>,
 }
 
+#[allow(
+    clippy::expect_used,
+    reason = "both fields are present from construction until shutdown or drop takes them; an accessor call after that is a harness bug"
+)]
 impl PlankUnderTest {
+    fn server(&self) -> &RunningServer {
+        self.server.as_ref().expect("the server is still running")
+    }
+
+    fn world(&self) -> &TempWorld {
+        self.world.as_ref().expect("the world is still present")
+    }
+
     /// The address the server listens on.
     pub fn local_addr(&self) -> SocketAddr {
-        self.server.local_addr()
+        self.server().local_addr()
     }
 
     /// The world folder the server runs on.
     pub fn world_path(&self) -> &Path {
-        self.world.path()
+        self.world().path()
     }
 
     /// The server folder (it holds the world folder and the admin list files).
     pub fn server_dir(&self) -> &Path {
-        self.world.server_dir()
+        self.world().server_dir()
     }
 
     /// The address of the remote console, when it was enabled ([`start_plank_launch`] with
     /// `rcon` set).
     pub fn rcon_addr(&self) -> Option<SocketAddr> {
-        self.server.rcon_addr()
+        self.server().rcon_addr()
+    }
+
+    /// Clientbound play packets the version adapter dropped in this server.
+    pub fn dropped_packets(&self) -> u64 {
+        self.server().dropped_packets()
     }
 
     /// Stops the server cleanly (players saved, chunks and level written, lock released) and
-    /// returns its world, for inspection or another start.
-    pub fn shutdown(self) -> TempWorld {
-        let Self { server, world } = self;
-        server.shutdown();
-        world
+    /// returns its world, for inspection or another start. A packet the version adapter could
+    /// not translate fails the test here: a dropped packet is a missing test hook or a wrong
+    /// version mapping, never a normal result.
+    pub fn shutdown(mut self) -> TempWorld {
+        let server = self.server.take().expect("the server is still running");
+        let dropped = server.shutdown();
+        assert_eq!(
+            dropped, 0,
+            "the server dropped {dropped} play packet(s) the version adapter could not translate"
+        );
+        self.world.take().expect("the world is still present")
+    }
+}
+
+impl Drop for PlankUnderTest {
+    fn drop(&mut self) {
+        if let Some(server) = self.server.take() {
+            let dropped = server.shutdown();
+            if !std::thread::panicking() {
+                assert_eq!(
+                    dropped, 0,
+                    "the server dropped {dropped} play packet(s) the version adapter could not translate"
+                );
+            }
+        }
     }
 }
 
@@ -196,6 +246,7 @@ pub fn launch_config_with(
             proxy_protocol: plank.proxies.proxy_protocol,
             login_timeout: DEFAULT_LOGIN_TIMEOUT,
             game_version: plank.world.game_version,
+            allowed_connection_ids: String::new(),
         },
         plank,
         world: WorldConfig {
@@ -240,7 +291,10 @@ pub fn start_plank_with(
         compression_threshold,
         plank,
     )?)?;
-    Ok(PlankUnderTest { server, world })
+    Ok(PlankUnderTest {
+        server: Some(server),
+        world: Some(world),
+    })
 }
 
 /// Starts Plank in-process on `world` with a complete launch configuration, for example one
@@ -248,7 +302,10 @@ pub fn start_plank_with(
 /// admin folders should be `world`'s.
 pub fn start_plank_launch(world: TempWorld, config: LaunchConfig) -> Result<PlankUnderTest> {
     let server = launch(config)?;
-    Ok(PlankUnderTest { server, world })
+    Ok(PlankUnderTest {
+        server: Some(server),
+        world: Some(world),
+    })
 }
 
 /// Starts Plank in-process on a fresh, empty world with the reference settings

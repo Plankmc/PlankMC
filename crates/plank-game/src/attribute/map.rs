@@ -356,7 +356,10 @@ impl AttributeMap {
             let Some(name) = entry.string("id").and_then(normalize_id) else {
                 continue;
             };
-            if self.instance_mut(&name).is_none() {
+            // An attribute only the other version has is unknown here.
+            if plank_data::registry::id_in_version("minecraft:attribute", &name).is_none()
+                || self.instance_mut(&name).is_none()
+            {
                 continue;
             }
             if let Some(base) = entry.double("base") {
@@ -668,6 +671,31 @@ mod tests {
         AttributeMap::for_player().write_nbt(&mut empty);
         assert_eq!(empty.list(KEY).map(<[Tag]>::len), Some(0));
     }
+    /// An attribute name the version does not know is dropped from a save and the known
+    /// entries beside it load, in both versions.
+    #[test]
+    fn unknown_attribute_names_are_dropped_in_both_versions() {
+        let entry =
+            |id: &str, base: f64| Tag::Compound(Compound::new().with("id", id).with("base", base));
+        let nbt = Compound::new().with(
+            KEY,
+            Tag::List(vec![
+                entry("minecraft:not_an_attribute", 1.0),
+                entry(names::MAX_HEALTH, 30.0),
+            ]),
+        );
+        for version in [
+            plank_data::GameVersion::V26_3,
+            plank_data::GameVersion::V26_4,
+        ] {
+            plank_data::game_data::with_version(version, || {
+                let map = AttributeMap::from_nbt(&nbt);
+                assert_eq!(map.value(names::MAX_HEALTH), 30.0, "{version}");
+                assert!(map.instance("minecraft:not_an_attribute").is_none());
+            });
+        }
+    }
+
     /// A player file as Paper saved it (its instances in a hash order) is written back
     /// unchanged; an instance created afterwards is appended.
     #[test]

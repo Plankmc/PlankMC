@@ -6,10 +6,11 @@ use std::time::Instant;
 
 use bytes::Bytes;
 use plank_game::world::events::WorldEvent;
-use plank_items::{ItemId, ItemStack};
+use plank_items::{ItemId, ItemStack, ItemStackTemplate};
 use plank_nbt::{Compound, Tag};
 use plank_ports::{JoinRequest, Outbound, PlayerData, PlayerLoadResult, StoredPlayer, WorldInfo};
 use plank_protocol::Decode;
+use plank_protocol::Encode;
 use plank_protocol::ids::play::clientbound as cb;
 use plank_protocol::packets::play::block::{PlayerAction, PlayerActionKind};
 use plank_protocol::packets::play::inventory::{ChangedSlot, ClickType};
@@ -17,7 +18,9 @@ use plank_protocol::packets::play::{
     self, ContainerClick, ContainerSetContent, ContainerSetSlot, PickItemFromBlock, SetCarriedItem,
     SetCreativeModeSlot,
 };
-use plank_protocol::types::{DelimitedItem, DelimitedStack, HashedItem, HashedStack, VarInt};
+use plank_protocol::types::{
+    DelimitedComponent, DelimitedItem, DelimitedStack, HashedItem, HashedStack, VarInt,
+};
 use plank_types::{BlockPos, Difficulty, GameMode, GameProfile};
 
 use crate::game::tests::{Channel, Recorder, pump, state_with};
@@ -269,6 +272,333 @@ fn creative_slots_need_creative_mode_and_valid_stacks() {
         },
     ));
     assert!(game.state.players[&ALEX].is_disconnected());
+}
+
+/// The canonical names of the first `n` items whose 26.3 id differs from the canonical one.
+fn shifted_items(n: usize) -> Vec<&'static str> {
+    let table = plank_data::translation::registry("minecraft:item").unwrap();
+    let mut names = Vec::new();
+    for (old, new) in table.from_26_3.iter().enumerate() {
+        let Some(new) = new else { continue };
+        if usize::try_from(*new).unwrap() == old {
+            continue;
+        }
+        names.push(plank_items::registry::entry_of("minecraft:item", *new).unwrap());
+        if names.len() == n {
+            break;
+        }
+    }
+    assert_eq!(names.len(), n);
+    names
+}
+
+/// The shulker of the translation tests: container (bundle (enchanted sword)).
+fn nested_shulker() -> ItemStack {
+    use plank_items::components::container::ContainerContents;
+    use plank_items::components::records::Enchantments;
+    use plank_items::registry::{Enchantments as EnchantmentRegistry, Ref};
+
+    let items = shifted_items(3);
+    let enchantment = plank_data::translation::registry("minecraft:enchantment")
+        .unwrap()
+        .from_26_3
+        .iter()
+        .flatten()
+        .next()
+        .copied()
+        .unwrap();
+    let mut sword_patch = plank_items::ComponentPatch::new();
+    sword_patch.set(
+        plank_items::ComponentType::ENCHANTMENTS,
+        plank_items::ComponentValue::Enchantments(Arc::new(Enchantments {
+            levels: std::collections::BTreeMap::from([(
+                Ref::<EnchantmentRegistry>::from_id(enchantment).unwrap(),
+                3,
+            )]),
+        })),
+    );
+    let mut bundle_patch = plank_items::ComponentPatch::new();
+    bundle_patch.set(
+        plank_items::ComponentType::BUNDLE_CONTENTS,
+        plank_items::ComponentValue::BundleContents(Arc::new(vec![ItemStackTemplate {
+            item: ItemId::from_name(items[0]).unwrap(),
+            count: 1,
+            patch: sword_patch,
+        }])),
+    );
+    let mut shulker_patch = plank_items::ComponentPatch::new();
+    shulker_patch.set(
+        plank_items::ComponentType::CONTAINER,
+        plank_items::ComponentValue::Container(Arc::new(ContainerContents {
+            items: vec![Some(ItemStackTemplate {
+                item: ItemId::from_name(items[1]).unwrap(),
+                count: 1,
+                patch: bundle_patch,
+            })],
+        })),
+    );
+    ItemStack::new(ItemId::from_name(items[2]).unwrap(), 1, shulker_patch)
+}
+
+/// The canonical delimited form of a stack.
+fn delimited(stack: &ItemStack) -> DelimitedStack {
+    use plank_items::wire::Writer;
+
+    let added = stack
+        .patch()
+        .added()
+        .map(|(ty, value)| {
+            let mut bytes = Vec::new();
+            value.write_wire(ty, &mut Writer::new(&mut bytes)).unwrap();
+            DelimitedComponent {
+                component_type: i32::from(ty.raw()),
+                value: Bytes::from(bytes),
+            }
+        })
+        .collect();
+    let removed = stack
+        .patch()
+        .removed()
+        .map(|ty| i32::from(ty.raw()))
+        .collect();
+    DelimitedStack::Item(DelimitedItem {
+        item: i32::from(stack.item().raw()),
+        count: stack.count(),
+        added,
+        removed,
+    })
+}
+
+/// The 26.3 wire form of a canonical stack (`ItemStack.OPTIONAL_STREAM_CODEC`).
+fn stack_26_3(stack: &ItemStack) -> Vec<u8> {
+    use plank_items::wire::{Wire, Writer};
+
+    let mut bytes = Vec::new();
+    let mut w = Writer::with_translation(
+        &mut bytes,
+        plank_items::registry::IdTranslation::new(
+            plank_data::GameVersion::V26_4,
+            plank_data::GameVersion::V26_3,
+        ),
+    );
+    w.var_int(stack.count());
+    stack.item().write(&mut w).unwrap();
+    stack.patch().write_wire(&mut w).unwrap();
+    bytes
+}
+
+/// The 26.3 delimited form of a canonical stack (the client side of `set_creative_mode_slot`).
+fn delimited_26_3(stack: &ItemStack) -> DelimitedStack {
+    use plank_items::wire::{Wire, Writer};
+
+    let translation = plank_items::registry::IdTranslation::new(
+        plank_data::GameVersion::V26_4,
+        plank_data::GameVersion::V26_3,
+    );
+    let mut item_bytes = Vec::new();
+    stack
+        .item()
+        .write(&mut Writer::with_translation(&mut item_bytes, translation))
+        .unwrap();
+    let item = VarInt::decode(&mut &item_bytes[..]).unwrap().0;
+    let added = stack
+        .patch()
+        .added()
+        .map(|(ty, value)| {
+            let mut ty_bytes = Vec::new();
+            ty.write(&mut Writer::with_translation(&mut ty_bytes, translation))
+                .unwrap();
+            let component_type = VarInt::decode(&mut &ty_bytes[..]).unwrap().0;
+            let mut bytes = Vec::new();
+            value
+                .write_wire(ty, &mut Writer::with_translation(&mut bytes, translation))
+                .unwrap();
+            DelimitedComponent {
+                component_type,
+                value: Bytes::from(bytes),
+            }
+        })
+        .collect();
+    let removed = stack
+        .patch()
+        .removed()
+        .map(|ty| {
+            let mut ty_bytes = Vec::new();
+            ty.write(&mut Writer::with_translation(&mut ty_bytes, translation))
+                .unwrap();
+            VarInt::decode(&mut &ty_bytes[..]).unwrap().0
+        })
+        .collect();
+    DelimitedStack::Item(DelimitedItem {
+        item,
+        count: stack.count(),
+        added,
+        removed,
+    })
+}
+
+/// The 26.3 packet bytes (id and body) of `packet`.
+fn session_packet<P: plank_protocol::Packet + plank_protocol::Encode>(
+    version: plank_data::GameVersion,
+    packet: &P,
+) -> Vec<u8> {
+    let id = plank_protocol::version_ids::table(version.name(), "play", "serverbound")
+        .unwrap()
+        .id_of(
+            plank_protocol::version_ids::table(
+                plank_data::GameVersion::V26_4.name(),
+                "play",
+                "serverbound",
+            )
+            .unwrap()
+            .name_of(P::ID)
+            .unwrap(),
+        )
+        .unwrap();
+    let mut bytes = Vec::new();
+    VarInt(id).encode(&mut bytes).unwrap();
+    packet.encode(&mut bytes).unwrap();
+    bytes
+}
+
+#[test]
+#[allow(
+    clippy::too_many_lines,
+    reason = "one flow: creative in, slot update out, drop out"
+)]
+fn a_26_3_creative_shulker_is_canonical_inside_and_26_3_again_on_the_way_out() {
+    use plank_game::entity::EntityKind;
+    use plank_protocol::version::VersionAdapter;
+
+    crate::install_protocol_hooks();
+    let adapter = VersionAdapter::explicit(
+        plank_data::GameVersion::V26_4,
+        plank_data::GameVersion::V26_3,
+    );
+    let mut game = Game::new(None);
+    game.state
+        .players
+        .get_mut(&ALEX)
+        .unwrap()
+        .change_game_mode(GameMode::Creative);
+    game.take();
+
+    let shulker = nested_shulker();
+
+    // The 26.3 client sends the shulker in creative slot 36.
+    let session = session_packet(
+        plank_data::GameVersion::V26_3,
+        &SetCreativeModeSlot {
+            slot: 36,
+            stack: delimited_26_3(&shulker),
+        },
+    );
+    let canonical = adapter
+        .serverbound(plank_protocol::State::Play, &session)
+        .unwrap();
+    let (_, body) = plank_protocol::frame::split_packet_id(&canonical).unwrap();
+    let packet = SetCreativeModeSlot::decode(&mut &body[..]).unwrap();
+    // The canonical stack is exactly the in-process one, every nested id translated.
+    assert_eq!(packet.stack, delimited(&shulker));
+    game.packet(play::Serverbound::SetCreativeModeSlot(packet));
+    assert_eq!(game.inv().stack(0).unwrap(), shulker);
+
+    // A stale click makes the server resend window 0; the slot's stack goes out again.
+    game.packet(click(37, 1, &[], &ItemStack::EMPTY));
+    let sent = game.take();
+    let (id, body) = sent
+        .iter()
+        .find(|(id, _)| *id == cb::CONTAINER_SET_CONTENT)
+        .unwrap();
+    let content = ContainerSetContent::decode(&mut &body[..]).unwrap();
+    assert_eq!(
+        plank_items::wire::decode_optional_stack(content.items[36].as_bytes()).unwrap(),
+        shulker
+    );
+    let mut full = Vec::new();
+    VarInt(*id).encode(&mut full).unwrap();
+    full.extend_from_slice(body);
+    let session = adapter
+        .clientbound(plank_protocol::State::Play, &full)
+        .unwrap();
+    let (_, session_body) = plank_protocol::frame::split_packet_id(&session).unwrap();
+    let sent_content = plank_protocol::types::with_stack_decode_version(
+        Some(plank_data::GameVersion::V26_3),
+        || ContainerSetContent::decode(&mut &session_body[..]).unwrap(),
+    );
+    assert_eq!(sent_content.items[36].as_bytes(), stack_26_3(&shulker));
+
+    // The same stack dropped (negative slot) keeps its canonical form in the world and goes
+    // out to the 26.3 client in the 26.3 form.
+    for _ in 0..2 {
+        game.state.tick(Instant::now());
+        pump(&mut game.state, &game.storage, &game.channel);
+    }
+    game.take();
+    let session = session_packet(
+        plank_data::GameVersion::V26_3,
+        &SetCreativeModeSlot {
+            slot: -1,
+            stack: delimited_26_3(&shulker),
+        },
+    );
+    let canonical = adapter
+        .serverbound(plank_protocol::State::Play, &session)
+        .unwrap();
+    let (_, body) = plank_protocol::frame::split_packet_id(&canonical).unwrap();
+    let packet = SetCreativeModeSlot::decode(&mut &body[..]).unwrap();
+    game.packet(play::Serverbound::SetCreativeModeSlot(packet));
+    let (dropped, stack) = game
+        .state
+        .block_changes
+        .context
+        .entities
+        .iter()
+        .find_map(|entity| match &entity.kind {
+            EntityKind::Item(item) => Some((entity.base.id, item.stack().clone())),
+            _ => None,
+        })
+        .unwrap();
+    assert_eq!(stack, shulker);
+    let sent = game.take();
+    let update = sent
+        .iter()
+        .filter(|(id, _)| *id == cb::SET_ENTITY_DATA)
+        .map(|(_, body)| play::SetEntityData::decode(&mut &body[..]).unwrap())
+        .find(|data| data.entity_id.0 == dropped)
+        .unwrap();
+    let entity_stack = update
+        .items
+        .iter()
+        .find_map(|item| match &item.value {
+            play::EntityDataValue::ItemStack(stack) => Some(stack.as_bytes().to_vec()),
+            _ => None,
+        })
+        .unwrap();
+    assert_eq!(
+        plank_items::wire::decode_optional_stack(&entity_stack).unwrap(),
+        shulker
+    );
+    let mut full = Vec::new();
+    VarInt(cb::SET_ENTITY_DATA).encode(&mut full).unwrap();
+    update.encode(&mut full).unwrap();
+    let session = adapter
+        .clientbound(plank_protocol::State::Play, &full)
+        .unwrap();
+    let (_, session_body) = plank_protocol::frame::split_packet_id(&session).unwrap();
+    let session_update = plank_protocol::types::with_stack_decode_version(
+        Some(plank_data::GameVersion::V26_3),
+        || play::SetEntityData::decode(&mut &session_body[..]).unwrap(),
+    );
+    let session_stack = session_update
+        .items
+        .iter()
+        .find_map(|item| match &item.value {
+            play::EntityDataValue::ItemStack(stack) => Some(stack.as_bytes().to_vec()),
+            _ => None,
+        })
+        .unwrap();
+    assert_eq!(session_stack, stack_26_3(&shulker));
 }
 
 fn hashed(stack: &ItemStack) -> HashedStack {

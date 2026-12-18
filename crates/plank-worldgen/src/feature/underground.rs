@@ -327,6 +327,20 @@ fn place_ore(
     let z_start = origin.z - spread_xz.ceil() as i32 - max_radius;
     let size_xz = 2 * (spread_xz.ceil() as i32 + max_radius);
     let size_y = 2 * (2 + max_radius);
+    if plank_data::game_data::current().at_least(plank_data::GameVersion::V26_4) {
+        // 26.4 probes `xStart..xStart + sizeXZ - 1` on both axes, one column less than 26.3,
+        // and stops at the first column whose ocean-floor height reaches `yStart`.
+        for x in x_start..x_start + size_xz {
+            for z in z_start..z_start + size_xz {
+                if y_start <= region.height_at(HeightmapKind::OceanFloorWg, x, z) {
+                    return do_place_ore_26_4(
+                        config, region, random, x0, x1, z0, z1, y0, y1, x_start, z_start, size_xz,
+                    );
+                }
+            }
+        }
+        return false;
+    }
     for x in x_start..=x_start + size_xz {
         for z in z_start..=z_start + size_xz {
             if y_start <= region.height_at(HeightmapKind::OceanFloorWg, x, z) {
@@ -376,6 +390,7 @@ fn do_place_ore(
     random: &mut Random,
     shape: &OreShape,
 ) -> bool {
+    let sine = Sine::current();
     let OreShape {
         x0,
         x1,
@@ -406,7 +421,7 @@ fn do_place_ore(
         data[offset + 2] = lerp(f64::from(step), z0, z1);
         let scale = random.next_double() * f64::from(config.size) / 16.0;
         data[offset + 3] =
-            (f64::from(mth_sin(f64::from(std::f32::consts::PI * step)) + 1.0) * scale + 1.0) / 2.0;
+            (f64::from(sine.sin(f64::from(std::f32::consts::PI * step)) + 1.0) * scale + 1.0) / 2.0;
         index += 1;
     }
     let outer_end = config.size - 1;
@@ -539,6 +554,195 @@ fn do_place_ore(
     placed > 0
 }
 
+/// 26.4's `OreFeature.doPlace`: the spheres are culled with a per-step distance (stopping
+/// early), every column collects the covered Y range of all spheres first, and the columns are
+/// then visited by x, z, y. A matching target ends the target loop even when the air-exposure
+/// test rejects it, so its random draw happens once per matched block.
+#[allow(
+    clippy::cast_possible_truncation,
+    clippy::cast_precision_loss,
+    clippy::manual_midpoint,
+    clippy::too_many_arguments,
+    clippy::too_many_lines
+)]
+fn do_place_ore_26_4(
+    config: &OreConfig,
+    region: &mut FeatureLevel<'_>,
+    random: &mut Random,
+    x0: f64,
+    x1: f64,
+    z0: f64,
+    z1: f64,
+    y0: f64,
+    y1: f64,
+    x_start: i32,
+    z_start: i32,
+    size_xz: i32,
+) -> bool {
+    let sine = Sine::current();
+    let mut placed = 0;
+    let (tested, mut data, axis) = region.take_ore_scratch();
+    data.resize(usize::try_from(config.size * 4).unwrap_or_default(), 0.0);
+    let mut max_radius = 0.0_f64;
+    let mut index = 0;
+    while index < config.size {
+        let step = index as f32 / config.size as f32;
+        let offset = usize::try_from(index * 4).unwrap_or_default();
+        data[offset] = lerp(f64::from(step), x0, x1);
+        data[offset + 1] = lerp(f64::from(step), y0, y1);
+        data[offset + 2] = lerp(f64::from(step), z0, z1);
+        let scale = random.next_double() * f64::from(config.size) / 16.0;
+        let radius =
+            (f64::from(sine.sin(f64::from(std::f32::consts::PI * step)) + 1.0) * scale + 1.0) / 2.0;
+        data[offset + 3] = radius;
+        max_radius = max_radius.max(radius);
+        index += 1;
+    }
+    let step_dist = ((x1 - x0) * (x1 - x0) + (y1 - y0) * (y1 - y0) + (z1 - z0) * (z1 - z0)).sqrt()
+        / f64::from(config.size);
+    let outer_end = config.size - 1;
+    let mut first = 0;
+    while first < outer_end {
+        let first_offset = usize::try_from(first * 4).unwrap_or_default();
+        if data[first_offset + 3] > 0.0 {
+            let radius = data[first_offset + 3];
+            let mut second = first + 1;
+            while second < config.size {
+                let second_offset = usize::try_from(second * 4).unwrap_or_default();
+                if data[second_offset + 3] > 0.0 {
+                    let dist = f64::from(second - first) * step_dist;
+                    let dr = radius - data[second_offset + 3];
+                    if dr * dr > dist * dist {
+                        if dr > 0.0 {
+                            data[second_offset + 3] = -1.0;
+                        } else {
+                            data[first_offset + 3] = -1.0;
+                            break;
+                        }
+                    }
+                    if dist > max_radius {
+                        break;
+                    }
+                }
+                second += 1;
+            }
+        }
+        first += 1;
+    }
+    let grid_max_x = x_start + size_xz - 1;
+    let grid_max_z = z_start + size_xz - 1;
+    let columns = usize::try_from(size_xz * size_xz).unwrap_or(0);
+    let mut column_min_y = vec![i32::MAX; columns];
+    let mut column_max_y = vec![i32::MIN; columns];
+    let mut touched_min_x = size_xz;
+    let mut touched_max_x = -1;
+    let mut touched_min_z = size_xz;
+    let mut touched_max_z = -1;
+    let lowest_y = region.min_y();
+    let highest_y = region.min_y() + region.height() - 1;
+    let mut index = 0;
+    while index < config.size {
+        let offset = usize::try_from(index * 4).unwrap_or_default();
+        let radius = data[offset + 3];
+        if radius >= 0.0 {
+            let radius_sq = radius * radius;
+            let center_x = data[offset];
+            let center_y = data[offset + 1];
+            let center_z = data[offset + 2];
+            let x_min = ((center_x - radius).floor() as i32).max(x_start);
+            let z_min = ((center_z - radius).floor() as i32).max(z_start);
+            let x_max = ((center_x + radius).floor() as i32).clamp(x_min, grid_max_x);
+            let z_max = ((center_z + radius).floor() as i32).clamp(z_min, grid_max_z);
+            touched_min_x = touched_min_x.min(x_min - x_start);
+            touched_max_x = touched_max_x.max(x_max - x_start);
+            touched_min_z = touched_min_z.min(z_min - z_start);
+            touched_max_z = touched_max_z.max(z_max - z_start);
+            let mut x = x_min;
+            while x <= x_max {
+                let dx = f64::from(x) + 0.5 - center_x;
+                let remaining_after_x = radius_sq - dx * dx;
+                if remaining_after_x > 0.0 {
+                    let row_offset = (x - x_start) * size_xz - z_start;
+                    let mut z = z_min;
+                    while z <= z_max {
+                        let dz = f64::from(z) + 0.5 - center_z;
+                        let remaining = remaining_after_x - dz * dz;
+                        if remaining > 0.0 {
+                            let half_span = remaining.sqrt();
+                            let y_low =
+                                ((center_y - 0.5 - half_span).floor() as i32 + 1).max(lowest_y);
+                            let y_high =
+                                ((center_y - 0.5 + half_span).ceil() as i32 - 1).min(highest_y);
+                            if y_low <= y_high {
+                                let column = usize::try_from(row_offset + z).unwrap_or_default();
+                                column_min_y[column] = column_min_y[column].min(y_low);
+                                column_max_y[column] = column_max_y[column].max(y_high);
+                            }
+                        }
+                        z += 1;
+                    }
+                }
+                x += 1;
+            }
+        }
+        index += 1;
+    }
+    let mut grid_x = touched_min_x;
+    while grid_x <= touched_max_x {
+        let x = x_start + grid_x;
+        let row_offset = grid_x * size_xz;
+        let mut grid_z = touched_min_z;
+        while grid_z <= touched_max_z {
+            let column = usize::try_from(row_offset + grid_z).unwrap_or_default();
+            let y_min = column_min_y[column];
+            if y_min != i32::MAX {
+                let y_max = column_max_y[column];
+                let z = z_start + grid_z;
+                let writable = region.can_write(BlockPos::new(x, y_min, z));
+                let mut y = y_min;
+                while y <= y_max {
+                    let pos = BlockPos::new(x, y, z);
+                    if writable {
+                        let state = region.block(pos);
+                        for target in &config.targets {
+                            if target.target.matches(state, y) {
+                                if air_exposure_allows(config, region, random, pos) {
+                                    region.set_block_in_section(pos, target.state);
+                                    placed += 1;
+                                }
+                                break;
+                            }
+                        }
+                    }
+                    y += 1;
+                }
+            }
+            grid_z += 1;
+        }
+        grid_x += 1;
+    }
+    region.restore_ore_scratch(tested, data, axis);
+    placed > 0
+}
+
+/// 26.4's air-exposure test: the random draw happens once per matched block, after the target
+/// matched, and the skip rule is the same as 26.3's.
+fn air_exposure_allows(
+    config: &OreConfig,
+    region: &FeatureLevel<'_>,
+    random: &mut Random,
+    pos: BlockPos,
+) -> bool {
+    let skip_air_check = if config.discard_chance_on_air_exposure <= 0.0 {
+        true
+    } else if config.discard_chance_on_air_exposure >= 1.0 {
+        false
+    } else {
+        random.next_float() >= config.discard_chance_on_air_exposure
+    };
+    skip_air_check || !adjacent_to_air(region, pos)
+}
+
 fn place_scattered_ore(
     config: &OreConfig,
     region: &mut FeatureLevel<'_>,
@@ -610,24 +814,73 @@ fn lerp(step: f64, start: f64, end: f64) -> f64 {
     start + step * (end - start)
 }
 
-/// `Mth.sin(double)`: the 65536-entry table, indexed by the argument scaled in `double` and
-/// truncated to `long`; entry `i` is `(float) sin(i / 10430.378350470453)`. Callers widen
-/// `float` arguments first, as Java does.
-#[allow(
-    clippy::cast_possible_truncation,
-    reason = "Java's (long) and (float) casts"
-)]
-pub(crate) fn mth_sin(value: f64) -> f32 {
-    table_sin((value * 10_430.378_350_470_453) as i64)
+/// `Mth.sin` and `Mth.cos` of one version, for loops that call them often: the version is
+/// looked up once, in [`Sine::current`].
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct Sine {
+    v26_4: bool,
 }
 
-/// `Mth.cos(double)`: the sine table a quarter turn later.
-#[allow(
-    clippy::cast_possible_truncation,
-    reason = "Java's (long) and (float) casts"
-)]
+impl Sine {
+    /// The functions of the running version.
+    pub(crate) fn current() -> Self {
+        Self {
+            v26_4: plank_data::game_data::current().at_least(plank_data::GameVersion::V26_4),
+        }
+    }
+
+    /// `Mth.sin(double)`: the 65536-entry table, indexed by the argument scaled in `double` and
+    /// truncated to `long`; entry `i` is `(float) sin(i / 10430.378350470453)`. Callers widen
+    /// `float` arguments first, as Java does. 26.4 rounds the index, mirrors negative arguments
+    /// and pins the four quarter entries; 26.3 truncates.
+    #[allow(clippy::cast_possible_truncation, reason = "Java's (long) cast")]
+    pub(crate) fn sin(self, value: f64) -> f32 {
+        if self.v26_4 {
+            return mth_sin_26_4(value);
+        }
+        table_sin((value * 10_430.378_350_470_453) as i64)
+    }
+
+    /// `Mth.cos(double)`: the sine table a quarter turn later.
+    #[allow(clippy::cast_possible_truncation, reason = "Java's (long) cast")]
+    pub(crate) fn cos(self, value: f64) -> f32 {
+        if self.v26_4 {
+            return mth_cos_26_4(value);
+        }
+        table_sin((value * 10_430.378_350_470_453 + 16_384.0) as i64)
+    }
+}
+
+/// [`Sine::sin`] of the running version.
+pub(crate) fn mth_sin(value: f64) -> f32 {
+    Sine::current().sin(value)
+}
+
+/// [`Sine::cos`] of the running version.
 pub(crate) fn mth_cos(value: f64) -> f32 {
-    table_sin((value * 10_430.378_350_470_453 + 16_384.0) as i64)
+    Sine::current().cos(value)
+}
+
+/// `Mth.sin` in 26.4: the index is rounded to the nearest entry, and a negative argument takes
+/// the entry of its positive twin with the sign turned.
+#[allow(clippy::cast_possible_truncation, reason = "Java's (long) cast")]
+fn mth_sin_26_4(value: f64) -> f32 {
+    if value >= 0.0 {
+        table_sin_26_4((value * 10_430.378_350_470_453 + 0.5) as i64)
+    } else {
+        -table_sin_26_4((-value * 10_430.378_350_470_453 + 0.5) as i64)
+    }
+}
+
+/// `Mth.cos` in 26.4: the same rounded lookup a quarter turn later. A negative argument takes the
+/// entry of its positive twin as it is, because cosine is even.
+#[allow(clippy::cast_possible_truncation, reason = "Java's (long) cast")]
+fn mth_cos_26_4(value: f64) -> f32 {
+    if value >= 0.0 {
+        table_sin_26_4((value * 10_430.378_350_470_453 + 16_384.0 + 0.5) as i64)
+    } else {
+        table_sin_26_4((-value * 10_430.378_350_470_453 + 16_384.0 + 0.5) as i64)
+    }
 }
 
 /// `Mth.SIN`'s 65,536 entries, built once: entry `i` is `(float) sin(i / 10430.378...)`.
@@ -649,6 +902,16 @@ fn sine_table() -> &'static [f32] {
 fn table_sin(scaled: i64) -> f32 {
     let index = scaled & 65_535;
     sine_table()[usize::try_from(index).unwrap_or(0)]
+}
+
+/// 26.4's table read: the same entries, with the four quarter entries pinned exactly.
+fn table_sin_26_4(scaled: i64) -> f32 {
+    match scaled & 65_535 {
+        0 | 32_768 => 0.0,
+        16_384 => 1.0,
+        49_152 => -1.0,
+        index => sine_table()[usize::try_from(index).unwrap_or(0)],
+    }
 }
 
 fn place_disk(
@@ -754,6 +1017,94 @@ mod tests {
             assert_eq!(table_sin(index - 65_536), table_sin(index));
         }
         assert_eq!(table_sin(-1), table_sin(65_535));
+    }
+
+    /// 26.4 ends the target loop after the first match, even when the air-exposure test
+    /// rejects it, so it draws once per matched block where 26.3 draws once per matching
+    /// target. Every block is air and both targets match air: the runs place nothing but the
+    /// random states diverge.
+    #[test]
+    fn ore_26_4_breaks_the_target_loop_after_the_first_match() {
+        use plank_data::dimension::dimension_type;
+        use plank_types::ChunkPos;
+        use plank_world::Chunk;
+        use rustc_hash::FxHashMap;
+
+        use crate::feature::level::ProtoChunk;
+
+        plank_mojang::testing::install_templates().expect("official server jar");
+        let dimension = dimension_type("minecraft:overworld").unwrap();
+        let mut chunks = FxHashMap::default();
+        for chunk_z in -1..=1 {
+            for chunk_x in -1..=1 {
+                let chunk = Chunk::empty(ChunkPos::new(chunk_x, chunk_z), dimension, 0);
+                chunks.insert(chunk.pos(), ProtoChunk::new(chunk));
+            }
+        }
+        let fallback = |_: i32, _: i32, _: i32| 0;
+        let mut level = FeatureLevel::new(&mut chunks, ChunkPos::new(0, 0), 1, 63, &fallback);
+        let air = plank_data::blocks::default_state("minecraft:air").unwrap();
+        let target = || OreTarget {
+            target: RuleTest::Block(plank_data::blocks::block_index(air)),
+            state: air,
+        };
+        let config = OreConfig {
+            targets: vec![target(), target()],
+            size: 4,
+            discard_chance_on_air_exposure: 0.5,
+        };
+        // Centred on the block centre (0.5, 0.5, 0.5), so the first sphere always covers it.
+        let shape = OreShape {
+            x0: 0.5,
+            x1: 0.5,
+            z0: 0.5,
+            z1: 0.5,
+            y0: 0.5,
+            y1: 0.5,
+            x_start: -8,
+            y_start: -8,
+            z_start: -8,
+            size_xz: 16,
+            size_y: 16,
+        };
+        let mut differing = 0;
+        for seed in 0..100 {
+            let (mut old, mut new) = (Random::legacy(seed), Random::legacy(seed));
+            let _ = do_place_ore(&config, &mut level, &mut old, &shape);
+            let _ = do_place_ore_26_4(
+                &config, &mut level, &mut new, 0.5, 0.5, 0.5, 0.5, 0.5, 0.5, -8, -8, 16,
+            );
+            if old != new {
+                differing += 1;
+            }
+        }
+        assert!(differing > 0, "26.4 must draw less often than 26.3");
+    }
+
+    /// 26.4 rounds the table index, mirrors negative arguments and pins the quarter entries;
+    /// 26.3 truncates, so pi differs (the raw entry is 1.22e-16, not 0).
+    #[test]
+    fn sine_lookup_follows_the_version() {
+        use plank_data::{GameVersion, game_data};
+
+        let pi = std::f64::consts::PI;
+        let old = game_data::with_version(GameVersion::V26_3, || mth_sin(pi));
+        assert_eq!(old, table_sin(32_768));
+        assert_ne!(old, 0.0);
+        let new = game_data::with_version(GameVersion::V26_4, || mth_sin(pi));
+        assert_eq!(new, 0.0);
+        assert_eq!(
+            game_data::with_version(GameVersion::V26_4, || mth_sin(std::f64::consts::FRAC_PI_2)),
+            1.0
+        );
+        assert_eq!(
+            game_data::with_version(GameVersion::V26_4, || mth_sin(-std::f64::consts::FRAC_PI_2)),
+            -1.0
+        );
+        assert_eq!(
+            game_data::with_version(GameVersion::V26_4, || mth_cos(-std::f64::consts::FRAC_PI_2)),
+            0.0
+        );
     }
 
     /// A block match ignores the state's properties, as the old index comparison did.

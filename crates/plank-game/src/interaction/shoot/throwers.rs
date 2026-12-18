@@ -59,7 +59,7 @@ impl Thrower {
             "minecraft:ice_ball" => thrower(
                 "minecraft:ice_ball",
                 "minecraft:entity.ice_ball.throw",
-                SoundSource::Neutral,
+                SoundSource::Players,
                 1.5,
                 0.0,
             ),

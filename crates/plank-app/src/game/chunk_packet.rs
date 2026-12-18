@@ -235,7 +235,53 @@ fn light_part(
 mod tests {
     use super::*;
     use plank_data::dimension::dimension_type;
+    use plank_protocol::Decode;
     use plank_types::ChunkPos;
+
+    /// One paletted container read back the way the official client's
+    /// `LevelChunkSection.read` does: bits, then the palette (none for a single value or the
+    /// direct global palette), then the packed longs for `size` entries.
+    fn read_container(data: &mut &[u8], size: usize, indirect_max: u8) -> (u8, Vec<u32>, Vec<u64>) {
+        use plank_protocol::Decode;
+        use plank_protocol::types::VarInt;
+        let bits = u8::decode(data).unwrap();
+        if bits == 0 {
+            let value = u32::try_from(VarInt::decode(data).unwrap().0).unwrap();
+            return (0, vec![value], Vec::new());
+        }
+        let palette = if bits <= indirect_max {
+            let len = usize::try_from(VarInt::decode(data).unwrap().0).unwrap();
+            (0..len)
+                .map(|_| u32::try_from(VarInt::decode(data).unwrap().0).unwrap())
+                .collect()
+        } else {
+            Vec::new()
+        };
+        let words = size.div_ceil(64 / usize::from(bits));
+        let packed = (0..words).map(|_| u64::decode(data).unwrap()).collect();
+        (bits, palette, packed)
+    }
+
+    /// The 4096 values of a container, unpacked with the bit width as sent.
+    fn unpack(words: &[u64], bits: u8, palette: &[u32], size: usize) -> Vec<u32> {
+        if bits == 0 {
+            return vec![palette[0]; size];
+        }
+        let per_word = 64 / usize::from(bits);
+        let mask = (1u64 << bits) - 1;
+        (0..size)
+            .map(|i| {
+                let raw = u32::try_from(
+                    (words[i / per_word] >> ((i % per_word) * usize::from(bits))) & mask,
+                )
+                .unwrap();
+                palette
+                    .get(usize::try_from(raw).unwrap())
+                    .copied()
+                    .unwrap_or(raw)
+            })
+            .collect()
+    }
 
     #[test]
     fn empty_chunk_layout() {
@@ -249,6 +295,16 @@ mod tests {
         let one = [0, 0, 0, 0, 0, 0, 0, 41];
         assert_eq!(packet.chunk.sections.0.len(), one.len() * 24);
         assert_eq!(&packet.chunk.sections.0[..8], &one);
+        // A 26.3 reader reads every section to the last byte: 64 biome entries.
+        let mut data = packet.chunk.sections.0.as_slice();
+        for _ in 0..24 {
+            let _ = i16::decode(&mut data).unwrap();
+            let _ = i16::decode(&mut data).unwrap();
+            let _ = read_container(&mut data, 4096, 8);
+            let (bits, palette, _) = read_container(&mut data, 64, 3);
+            assert_eq!((bits, palette[0]), (0, 41));
+        }
+        assert!(data.is_empty());
         // Like Paper, an empty chunk only carries light for the section below the world (dark,
         // "empty" bit) and the first world section (bright); the client assumes full sky
         // light above. Block light is all zero (only "empty" bits).
@@ -258,6 +314,139 @@ mod tests {
         assert!(packet.light.block_light.is_empty());
         assert!(packet.light.empty_block_mask.get(1));
         assert!(!packet.light.empty_block_mask.get(2));
+    }
+
+    #[test]
+    fn a_26_4_chunk_sends_4096_biomes_per_section() {
+        use plank_data::GameVersion;
+        let overworld = dimension_type("minecraft:overworld").unwrap();
+        let plains = plank_data::registry::synced_registry("minecraft:worldgen/biome")
+            .and_then(|r| r.id_of("minecraft:plains"))
+            .unwrap();
+        let desert = plank_data::registry::synced_registry("minecraft:worldgen/biome")
+            .and_then(|r| r.id_of("minecraft:desert"))
+            .unwrap();
+        let mut chunk =
+            Chunk::empty_for(GameVersion::V26_4, ChunkPos::new(0, 0), overworld, plains);
+        // One section with two biomes, split by x: a 26.4 client reads every block.
+        let section_index = 4;
+        let section = chunk.section_mut(section_index).unwrap();
+        for y in 0..16 {
+            for z in 0..16 {
+                for x in 0..16 {
+                    section.set_biome(x, y, z, if x < 8 { plains } else { desert });
+                }
+            }
+        }
+        let packet = encode_chunk(&chunk).unwrap();
+        let mut data = packet.chunk.sections.0.as_slice();
+        for index in 0..chunk.sections().len() {
+            let _ = i16::decode(&mut data).unwrap();
+            let _ = i16::decode(&mut data).unwrap();
+            let _ = read_container(&mut data, 4096, 8);
+            let (bits, palette, words) = read_container(&mut data, 4096, 8);
+            let values = unpack(&words, bits, &palette, 4096);
+            if index == section_index {
+                assert_eq!(bits, 1);
+                assert_eq!(palette, [plains, desert]);
+                for y in 0..16usize {
+                    for z in 0..16usize {
+                        for x in 0..16usize {
+                            let expected = if x < 8 { plains } else { desert };
+                            assert_eq!(
+                                values[plank_world::ContainerKind::BlockBiomes.index(x, y, z)],
+                                expected,
+                                "{x} {y} {z}"
+                            );
+                        }
+                    }
+                }
+            } else {
+                assert!(values.iter().all(|&value| value == plains));
+            }
+        }
+        // The official reader ends exactly at the last byte.
+        assert!(data.is_empty());
+    }
+
+    /// The official writer's biome container for `values` (one per entry of the container's
+    /// grid): the palette in first-occurrence order, the entries packed at the strategy's
+    /// width. Built here without Plank's palette code so the round trip is a real check.
+    fn official_biome_container(size: usize, values: &[u32]) -> Vec<u8> {
+        let mut palette: Vec<u32> = Vec::new();
+        let mut indices = Vec::with_capacity(values.len());
+        for &value in values {
+            let index = palette.iter().position(|&entry| entry == value);
+            indices.push(if let Some(index) = index {
+                u32::try_from(index).unwrap()
+            } else {
+                palette.push(value);
+                u32::try_from(palette.len() - 1).unwrap()
+            });
+        }
+        let bits = if palette.len() <= 1 {
+            0
+        } else {
+            u32::try_from(palette.len() - 1).unwrap().ilog2() + 1
+        };
+        let mut out = vec![u8::try_from(bits).unwrap()];
+        let mut varint = |value: i32| VarInt(value).encode(&mut out).unwrap();
+        if bits == 0 {
+            varint(i32::try_from(palette[0]).unwrap());
+            return out;
+        }
+        varint(i32::try_from(palette.len()).unwrap());
+        for &entry in &palette {
+            varint(i32::try_from(entry).unwrap());
+        }
+        let mut storage = BitStorage::new(bits, size);
+        for (index, &value) in indices.iter().enumerate() {
+            storage.set(index, value);
+        }
+        for word in storage.into_words() {
+            word.encode(&mut out).unwrap();
+        }
+        out
+    }
+
+    #[test]
+    fn official_biome_sections_round_trip_both_versions() {
+        use plank_data::GameVersion;
+        // The container does not validate global ids against the registry; distinct values
+        // are what the palette rules see.
+        let biome = |index: usize| u32::try_from(index).unwrap();
+        // One, two and many biomes: every strategy step of each version's container.
+        for (version, size, counts, indirect_max) in [
+            (GameVersion::V26_3, 64, &[1usize, 2, 8][..], 3u8),
+            (GameVersion::V26_4, 4096, &[1, 2, 9, 33, 129], 8),
+        ] {
+            let kind = plank_world::ContainerKind::section_biomes(version);
+            for &count in counts {
+                let values: Vec<u32> = (0..size).map(|i| biome(i % count)).collect();
+                let biome_bytes = official_biome_container(size, &values);
+                let mut section = vec![0, 0, 0, 0];
+                // The block container of an empty section: one value, no data.
+                section.extend([0, 0]);
+                section.extend(&biome_bytes);
+
+                // Read it as the client does.
+                let mut data = section.as_slice();
+                let _ = i16::decode(&mut data).unwrap();
+                let _ = i16::decode(&mut data).unwrap();
+                let _ = read_container(&mut data, 4096, 8);
+                let (bits, palette, words) = read_container(&mut data, size, indirect_max);
+                assert!(data.is_empty(), "{version} {count}");
+                assert_eq!(unpack(&words, bits, &palette, size), values);
+
+                // Write it back from what was read: same palette order and longs.
+                let container =
+                    PalettedContainer::from_disk(kind, palette, (bits != 0).then_some(words))
+                        .unwrap();
+                let mut written = Vec::new();
+                write_container(&container, &mut written).unwrap();
+                assert_eq!(written, biome_bytes, "{version} {count}");
+            }
+        }
     }
 
     #[test]

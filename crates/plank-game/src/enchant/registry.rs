@@ -11,7 +11,7 @@
 //! `crossbow_charging_sounds`). A component outside these fails decoding, so a new version that
 //! adds one is caught by `every_enchantment_parses`.
 
-use std::sync::OnceLock;
+use plank_data::game_data::PerVersion;
 
 use plank_items::components::equippable::EquipmentSlot;
 use serde_json::{Map, Value};
@@ -416,7 +416,7 @@ impl Enchantments {
 
 /// Every enchantment, decoded on first use.
 pub fn enchantments() -> &'static Enchantments {
-    static ENCHANTMENTS: OnceLock<Enchantments> = OnceLock::new();
+    static ENCHANTMENTS: PerVersion<Enchantments> = PerVersion::new();
     ENCHANTMENTS.get_or_init(|| {
         Enchantments::decode(plank_data::registry::registry_data(REGISTRY).unwrap_or(&[]))
     })

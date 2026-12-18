@@ -230,6 +230,8 @@ pub struct TickSetup {
     /// Plank runs in lockstep test mode (ADR 0029): `/lockstep` exists and writes its dumps
     /// to `<server folder>/lockstep/`. Paper's side is the seed plugin (`paper_files`).
     pub lockstep: bool,
+    /// The game version both servers run (26.3 unless a 26.4 comparison asks).
+    pub version: plank_data::GameVersion,
 }
 
 impl Default for TickSetup {
@@ -248,6 +250,7 @@ impl Default for TickSetup {
             paper_properties: Vec::new(),
             dimensions: None,
             lockstep: false,
+            version: plank_data::GameVersion::default(),
         }
     }
 }
@@ -413,6 +416,8 @@ enum Backend {
 pub struct TickServer {
     backend: Backend,
     operators: Vec<String>,
+    /// The version the players speak.
+    pub version: plank_data::GameVersion,
 }
 
 impl TickServer {
@@ -424,9 +429,13 @@ impl TickServer {
             Kind::Paper => {
                 // No structures: the flat preset's villages bring trees whose leaves tick as
                 // soon as the game is stepped (M9 design §3, W0 results).
-                let mut props = PaperProps::flat(setup.view_distance)
-                    .with("spawn-protection", "0")
-                    .with("generate-structures", "false");
+                let mut props = if setup.version == plank_data::GameVersion::V26_4 {
+                    crate::harness::paper_26_4_props(setup.view_distance)
+                } else {
+                    PaperProps::flat(setup.view_distance)
+                }
+                .with("spawn-protection", "0")
+                .with("generate-structures", "false");
                 if let (None, Some(biome)) = (&setup.world, &setup.biome) {
                     props = props.with_env("GENERATOR_SETTINGS", &flat_generator_settings(biome));
                 }
@@ -480,6 +489,7 @@ impl TickServer {
                     level_type.clone_into(&mut config.level_type);
                 }
                 let mut plank = PlankConfig::default();
+                plank.world.game_version = setup.version;
                 if let Some(cap) = setup.max_block_ticks {
                     plank.ticks.max_block_ticks = cap;
                 }
@@ -494,6 +504,7 @@ impl TickServer {
         let server = Self {
             backend,
             operators: setup.operators.clone(),
+            version: setup.version,
         };
         server.prepare(setup)?;
         Ok(server)
@@ -1249,7 +1260,7 @@ fn ground(on_ground: bool) -> &'static str {
 fn delta_text(delta: &VecDelta) -> String {
     match delta {
         VecDelta::Linear { xa, ya, za } => format!("({xa}, {ya}, {za})/4096"),
-        VecDelta::Stepped(steps) => {
+        VecDelta::Stepped { steps, .. } => {
             let parts: Vec<String> = steps
                 .iter()
                 .map(|s| format!("+{}t ({}, {}, {})", s.ticks, s.xa, s.ya, s.za))
@@ -1336,8 +1347,12 @@ fn explode_text(e: &Explode) -> String {
         exact3(e.center.x, e.center.y, e.center.z),
         e.radius,
         e.block_count,
-        particle_name(&e.explosion_particle),
-        sound_name(&e.explosion_sound),
+        e.explosion_particle
+            .as_ref()
+            .map_or_else(|| "-".to_owned(), particle_name),
+        e.explosion_sound
+            .as_ref()
+            .map_or_else(|| "-".to_owned(), sound_name),
         if e.play_sound { "" } else { " silent" },
         particles.join(", ")
     )
@@ -1347,7 +1362,7 @@ fn explode_text(e: &Explode) -> String {
 fn sync_text(m: &EntityPositionSync, labels: &EntityLabels) -> String {
     let at = match &m.position {
         PositionPath::Linear(p) => exact3(p.x, p.y, p.z),
-        PositionPath::Stepped(steps) => {
+        PositionPath::Stepped { steps, .. } => {
             let parts: Vec<String> = steps
                 .iter()
                 .map(|s| {
@@ -2238,6 +2253,8 @@ pub struct TickPlayer {
 /// Players on a frozen server, driven one tick at a time (see the module documentation).
 pub struct TickScript<'a> {
     server: &'a TickServer,
+    /// The version the players speak.
+    version: plank_data::GameVersion,
     rcon: Rcon,
     players: Vec<TickPlayer>,
     options: RenderOptions,
@@ -2269,10 +2286,11 @@ impl<'a> TickScript<'a> {
         }
         let mut joined = Vec::new();
         for &name in players {
+            let login = crate::client::LoginOptions::for_version(server.addr(), server.version);
             let session = if server.is_operator(name) {
-                Session::join_op(server.addr(), name, OPERATOR_LEVEL).await?
+                Session::join_op_login(server.addr(), name, OPERATOR_LEVEL, &login).await?
             } else {
-                let mut session = Session::join(server.addr(), name).await?;
+                let mut session = Session::join_login(server.addr(), name, &login).await?;
                 session.wait_ready().await?;
                 session
             };
@@ -2289,6 +2307,7 @@ impl<'a> TickScript<'a> {
         }
         let mut script = Self {
             server,
+            version: server.version,
             rcon,
             players: joined,
             options: RenderOptions::default(),
@@ -2431,11 +2450,13 @@ impl<'a> TickScript<'a> {
     /// Reads every player until no chunk arrived for `quiet` (at most [`CHUNKS_MAX`]), then
     /// settles: the end of the chunk loading a teleport started.
     pub async fn settle_chunks(&mut self, quiet: Duration) -> Result<()> {
+        let version = self.version;
         let reads = self.players.iter_mut().map(|player| async move {
             let read = player
                 .session
                 .pump_until_signal_quiet(quiet, CHUNKS_MAX, &mut |p| {
-                    p.state == State::Play && p.id == cb::LEVEL_CHUNK_WITH_LIGHT
+                    p.state == State::Play
+                        && p.name_for(version) == "minecraft:level_chunk_with_light"
                 })
                 .await;
             (player.name.as_str(), read)

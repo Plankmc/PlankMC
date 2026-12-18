@@ -7,8 +7,9 @@
 //! and disk forms) can match exactly:
 //!
 //! * [`BitStorage`]: fixed-width values packed into `u64`s without spanning (`SimpleBitStorage`).
-//! * [`PalettedContainer`]: block states (4096 per section) or biomes (64 per section) with
-//!   vanilla's palette strategies, and their disk form ([`DiskContainer`]).
+//! * [`PalettedContainer`]: block states (4096 per section) or biomes (64 per 26.3 section and
+//!   for 26.4's noise biomes, 4096 per 26.4 section) with vanilla's palette strategies, and
+//!   their disk form ([`DiskContainer`]).
 //! * [`Section`] / [`Chunk`]: a column of sections with block counts, [`Heightmaps`],
 //!   [`ChunkLight`], [`BlockEntities`] and [`CarriedData`], and whether it has unsaved changes.
 //!   Chunks share their parts copy-on-write, so a clone is a cheap snapshot for saving.

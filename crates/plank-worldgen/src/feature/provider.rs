@@ -271,6 +271,9 @@ impl BlockStateProvider {
                     .collect::<Vec<_>>();
                 let properties = properties
                     .iter()
+                    .filter(|(name, _)| {
+                        plank_data::blocks::property_in_version(block, name).is_some()
+                    })
                     .map(|(name, value)| (name.as_str(), value.as_str()))
                     .collect::<Vec<_>>();
                 block.state_with(&properties)
@@ -763,22 +766,11 @@ pub(crate) fn block_state(value: &Value) -> Option<u16> {
             object.get("properties").and_then(Value::as_object),
         )
     };
-    let Some(block) = plank_data::blocks::block(id) else {
-        // A newer release's block decodes as air until the canonical tables include it
-        // (ADR 0030 amendment A1); after the flip every shipped version's blocks resolve.
-        let version = plank_data::game_data::current();
-        let canonical = plank_data::translation::canonical_version();
-        if version != canonical
-            && plank_data::registry::static_registry_for(version, "minecraft:block")
-                .is_some_and(|registry| registry.id_of(id).is_some())
-        {
-            return Some(0);
-        }
-        return None;
-    };
+    let block = plank_data::blocks::block_in_version(id)?;
     let properties = properties
         .into_iter()
         .flat_map(|properties| properties.iter())
+        .filter(|(name, _)| plank_data::blocks::property_in_version(block, name.as_str()).is_some())
         .map(|(name, value)| Some((name.as_str(), value.as_str()?)))
         .collect::<Option<Vec<_>>>()?;
     block.state_with(&properties)
@@ -1117,5 +1109,58 @@ impl BlockStateProvider {
                 }
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use serde_json::json;
+
+    use super::{BlockStateProvider, block_state};
+
+    #[test]
+    fn named_block_state_providers_follow_both_version_data_sets() {
+        use plank_data::{GameVersion, game_data};
+
+        let decoded = [GameVersion::V26_3, GameVersion::V26_4].map(|version| {
+            game_data::with_version(version, || {
+                plank_data::registry::registry_data("minecraft:worldgen/block_state_provider")
+                    .unwrap()
+                    .iter()
+                    .map(|(id, _)| {
+                        BlockStateProvider::decode(&serde_json::Value::String((*id).to_owned()))
+                            .is_ok()
+                    })
+                    .collect::<Vec<_>>()
+            })
+        });
+        assert_eq!(decoded[0], decoded[1]);
+        assert!(decoded[0].iter().any(|&ok| ok));
+    }
+
+    /// A property 26.4 added is applied in 26.4 and ignored by a 26.3 session.
+    #[test]
+    fn block_state_properties_follow_the_running_version() {
+        let value = json!({
+            "id": "minecraft:jukebox",
+            "properties": {"has_record": "true", "playlist_mode": "true"},
+        });
+        plank_data::game_data::with_version(plank_data::GameVersion::V26_4, || {
+            let state = block_state(&value).unwrap();
+            assert_eq!(
+                plank_data::blocks::property_of(state, "playlist_mode"),
+                Some("true")
+            );
+        });
+        plank_data::game_data::with_version(plank_data::GameVersion::V26_3, || {
+            let state = block_state(&value).unwrap();
+            assert_eq!(
+                plank_data::blocks::property_of(state, "playlist_mode"),
+                Some("false")
+            );
+            // A block 26.4 added is unknown to a 26.3 session (structure palettes read
+            // through here too).
+            assert_eq!(block_state(&json!({"id": "minecraft:brittle_ice"})), None);
+        });
     }
 }

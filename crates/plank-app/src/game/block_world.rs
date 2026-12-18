@@ -701,6 +701,10 @@ impl ServerState {
         plank_ports::ConnectionId,
         plank_game::interaction::rules::SpawnProtection,
     > {
+        // Only 26.4 content (brittle ice) reads it.
+        if plank_data::game_data::current() != plank_data::GameVersion::V26_4 {
+            return rustc_hash::FxHashMap::default();
+        }
         let spawn = self.world.level_state.spawn();
         let any_ops = self.admin.snapshot().ops().next().is_some();
         self.players
@@ -866,6 +870,7 @@ fn player_snapshot(
                         && player.is_flying(),
                     spectator: player.is_spectator(),
                     on_ground: player.on_ground(),
+                    vehicle: player.vehicle(),
                     // M11a: what the mobs' AI reads of a player.
                     sprinting: tracking.is_sprinting(connection),
                     invisible: player.living().effects.has(invisibility),
@@ -937,6 +942,7 @@ pub(crate) fn player_snapshot_full(
                 creative_flying: game_mode == plank_types::GameMode::Creative && player.is_flying(),
                 spectator: player.is_spectator(),
                 on_ground: player.on_ground(),
+                vehicle: player.vehicle(),
                 // M11a: what the mobs' AI reads of a player.
                 sprinting: tracking.is_sprinting(connection),
                 invisible: player

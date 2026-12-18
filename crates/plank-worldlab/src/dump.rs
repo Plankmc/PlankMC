@@ -195,9 +195,15 @@ fn check_chunk(
             .blocks
             .check(SECTION_BLOCKS)
             .map_err(|e| format!("section {expected_y} blocks: {e}"))?;
+        // 26.3 dumps hold 4x4x4 cells; a 26.4 dump holds the per-block 16x16x16 container.
+        let biome_values = if section.biomes.indices.len() > SECTION_BIOMES {
+            SECTION_BLOCKS
+        } else {
+            SECTION_BIOMES
+        };
         section
             .biomes
-            .check(SECTION_BIOMES)
+            .check(biome_values)
             .map_err(|e| format!("section {expected_y} biomes: {e}"))?;
     }
     for (kind, values) in &chunk.heightmaps {
@@ -243,6 +249,7 @@ mod tests {
 
     fn spec() -> WorldSpec {
         WorldSpec {
+            version: "26.3".to_owned(),
             level_type: LevelType::Flat,
             seed: 42,
             generator_settings: None,
@@ -284,6 +291,7 @@ mod tests {
         // Writing again over the same directory replaces the dump.
         let single = generate_in_process(
             &WorldSpec {
+                version: "26.3".to_owned(),
                 radius: 0,
                 ..spec()
             },
@@ -330,6 +338,7 @@ mod tests {
         let dir = temp_dir("malformed");
         let world = generate_in_process(
             &WorldSpec {
+                version: "26.3".to_owned(),
                 radius: 0,
                 ..spec()
             },

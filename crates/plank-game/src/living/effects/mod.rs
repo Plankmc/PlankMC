@@ -344,17 +344,18 @@ impl Effects {
         }
     }
 
-    /// Reads `active_effects` (unknown effect ids are dropped, as vanilla's codec does).
+    /// Reads `active_effects` (unknown effect ids are dropped, as vanilla's codec does; an
+    /// effect only the other version has is unknown to the running one).
     pub fn from_nbt(nbt: &Compound) -> Self {
         let mut effects = Self::default();
         for entry in nbt.list(KEY).unwrap_or(&[]) {
             let Tag::Compound(entry) = entry else {
                 continue;
             };
-            let Some(effect) = entry
-                .string("id")
-                .and_then(plank_data::effects::mob_effect_id)
-            else {
+            let Some(effect) = entry.string("id").and_then(|name| {
+                plank_data::registry::id_in_version("minecraft:mob_effect", name)
+                    .and_then(|id| u16::try_from(id).ok())
+            }) else {
                 continue;
             };
             let effect = u32::from(effect);
@@ -446,22 +447,11 @@ impl Effects {
 /// infested, `immune_to_oozing` only oozing and `ignores_poison_and_regen` poison and
 /// regeneration; a mob in the first of them is not asked about poison.
 pub fn can_be_affected(entity_type: &str, effect: u32) -> bool {
-    let name = effect_name(effect);
+    // 26.4: `LivingEntity.canBeAffected` is final and reads one tag per effect.
     if plank_data::game_data::current() == plank_data::GameVersion::V26_4 {
-        // `LivingEntity.canBeAffected` in 26.4: the per-effect immunity tags only (the
-        // class rules below are the 26.3 ones). mv/mechanics' 1e009a23 owns this branch; it
-        // is not in this tree yet, so it is written here once.
-        let refused = |tag: &str| behaviour::entity_type_tagged(entity_type, tag);
-        return !((name == behaviour::names_of::INFESTED
-            && refused("minecraft:immune_to_infested"))
-            || (name == behaviour::names_of::FREEZING && refused("minecraft:immune_to_freezing"))
-            || (name == behaviour::names_of::OOZING && refused("minecraft:immune_to_oozing"))
-            || (name == behaviour::names_of::REGENERATION
-                && refused("minecraft:immune_to_regeneration"))
-            || (name == behaviour::names_of::POISON && refused("minecraft:immune_to_poison"))
-            || (name == behaviour::names_of::WITHER && refused("minecraft:immune_to_wither"))
-            || (name == behaviour::names_of::WEAKNESS && refused("minecraft:immune_to_weakness")));
+        return behaviour::can_be_affected(entity_type, effect);
     }
+    let name = effect_name(effect);
     if !crate::entity::mob::kinds::spider::can_be_affected(entity_type, effect)
         || !crate::entity::mob::kinds::skeleton::can_be_affected(entity_type, name)
         || (entity_type == "minecraft:wither" && name == behaviour::names_of::WITHER)

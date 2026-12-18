@@ -92,6 +92,26 @@ fn golden<T: Decode + Encode + Debug>(name: &str) -> T {
     round_trip(&fixture(name), name)
 }
 
+/// [`round_trip`] as `version` encodes the bytes, for a packet whose wire form differs by
+/// version: the captured bytes stay the golden.
+fn round_trip_in<T: Decode + Encode + Debug>(version: GameVersion, bytes: &[u8], what: &str) -> T {
+    use plank_protocol::types::{with_packet_encode_version, with_stack_decode_version};
+
+    let value = with_stack_decode_version(Some(version), || decode_exact::<T>(bytes))
+        .unwrap_or_else(|e| panic!("{what}: {e}"));
+    assert_eq!(
+        with_packet_encode_version(Some(version), || encode(&value)),
+        bytes,
+        "{what}: re-encoding differs ({value:?})"
+    );
+    value
+}
+
+/// [`golden`] through [`round_trip_in`].
+fn golden_in<T: Decode + Encode + Debug>(version: GameVersion, name: &str) -> T {
+    round_trip_in(version, &fixture(name), name)
+}
+
 const BRAVO: Uuid = Uuid::from_u128(0x2c52_9f98_76bc_3d80_aef8_9634_b44a_ee4b);
 
 #[test]
@@ -160,7 +180,7 @@ fn update_attributes_mob() {
 
 #[test]
 fn entity_position_sync_linear() {
-    let p: EntityPositionSync = golden("entity_position_sync.linear.bin");
+    let p: EntityPositionSync = golden_in(GameVersion::V26_3, "entity_position_sync.linear.bin");
     assert_eq!(
         p.position,
         PositionPath::Linear(Vec3::new(8.5, -60.0, -8.5))
@@ -170,8 +190,8 @@ fn entity_position_sync_linear() {
 
 #[test]
 fn entity_position_sync_stepped() {
-    let p: EntityPositionSync = golden("entity_position_sync.stepped.bin");
-    let PositionPath::Stepped(steps) = &p.position else {
+    let p: EntityPositionSync = golden_in(GameVersion::V26_3, "entity_position_sync.stepped.bin");
+    let PositionPath::Stepped { steps, .. } = &p.position else {
         panic!("expected a stepped path: {p:?}");
     };
     assert_eq!(steps.len(), 1);
@@ -181,8 +201,8 @@ fn entity_position_sync_stepped() {
 
 #[test]
 fn move_entity_pos_player() {
-    let p: MoveEntityPos = golden("move_entity_pos.player.bin");
-    let VecDelta::Stepped(steps) = &p.delta else {
+    let p: MoveEntityPos = golden_in(GameVersion::V26_3, "move_entity_pos.player.bin");
+    let VecDelta::Stepped { steps, .. } = &p.delta else {
         panic!("expected a stepped delta: {p:?}");
     };
     assert_eq!(
@@ -194,7 +214,7 @@ fn move_entity_pos_player() {
 
 #[test]
 fn move_entity_pos_rot() {
-    let p: MoveEntityPosRot = golden("move_entity_pos_rot.bin");
+    let p: MoveEntityPosRot = golden_in(GameVersion::V26_3, "move_entity_pos_rot.bin");
     assert_eq!(p.delta.step_count(), 1);
 }
 
@@ -387,19 +407,9 @@ fn golden_commands_m6(name: &str) -> Commands {
         .clientbound(plank_protocol::State::Play, &full)
         .unwrap_or_else(|e| panic!("{name}: back to 26.3: {e}"));
     let (_, back_body) = plank_protocol::frame::split_packet_id(&back).unwrap();
-    // 26.4 merged `minecraft:resource` and `minecraft:resource_key` into one parser (and the
-    // `resource_or_tag` pair likewise); both 26.3 parser ids normalize to the canonical parser
-    // and back to the 26.3 `*_key` form. Everything else must be byte-identical.
-    if back_body != bytes {
-        assert_eq!(back_body.len(), bytes.len(), "{name}: length differs");
-        let merged = [(46u8, 47u8), (44, 45)];
-        for (at, (&got, &want)) in back_body.iter().zip(&bytes).enumerate() {
-            assert!(
-                got == want || merged.contains(&(got, want)) || merged.contains(&(want, got)),
-                "{name}: re-encoding differs at {at}: got {got}, expected {want}"
-            );
-        }
-    }
+    // The 26.3 tree comes back byte for byte: the adapter picks the merged 26.3 parser from
+    // the registry each argument names.
+    assert_eq!(back_body, bytes, "{name}: re-encoding differs");
     // The translated back tree is the same canonical tree (all fields preserved).
     let mut again_input = back_body;
     let mut again = Commands::decode_for(GameVersion::V26_3, &mut again_input).unwrap();
@@ -1685,13 +1695,18 @@ fn m10_explode_captures_use_the_default_block_particles() {
         .collect();
     assert!(!found.is_empty(), "no explode capture");
     for path in found {
-        let p: Explode = round_trip(&std::fs::read(&path).unwrap(), &path.display().to_string());
+        let p: Explode = round_trip_in(
+            GameVersion::V26_3,
+            &std::fs::read(&path).unwrap(),
+            &path.display().to_string(),
+        );
         // A TNT explosion: the generic sound, poof and smoke, and one of the two particles.
         assert_eq!(
             p.block_particles,
             Explode::default_block_particles().to_vec()
         );
-        let plank_protocol::packets::play::SoundEventRef::Registry(id) = p.explosion_sound else {
+        let Some(plank_protocol::packets::play::SoundEventRef::Registry(id)) = p.explosion_sound
+        else {
             panic!("sound is not a registry holder: {:?}", p.explosion_sound);
         };
         assert_eq!(
@@ -1699,8 +1714,8 @@ fn m10_explode_captures_use_the_default_block_particles() {
             Some("minecraft:entity.generic.explode")
         );
         assert!(
-            p.explosion_particle == ParticleOptions::EXPLOSION_EMITTER
-                || p.explosion_particle == ParticleOptions::EXPLOSION,
+            p.explosion_particle == Some(ParticleOptions::EXPLOSION_EMITTER)
+                || p.explosion_particle == Some(ParticleOptions::EXPLOSION),
             "{p:?}"
         );
     }

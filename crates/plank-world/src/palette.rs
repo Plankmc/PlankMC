@@ -3,6 +3,8 @@
 
 use std::collections::HashMap;
 
+use plank_data::GameVersion;
+
 use crate::{BitStorage, ceil_log2};
 
 /// What a container stores; decides entry count and palette thresholds.
@@ -10,23 +12,48 @@ use crate::{BitStorage, ceil_log2};
 pub enum ContainerKind {
     /// 16×16×16 block states.
     BlockStates,
-    /// 4×4×4 biomes.
+    /// 4×4×4 biomes (64 entries): a 26.3 section, and 26.4's *noise* biomes while a chunk is
+    /// being generated (`Strategy.createForNoiseBiomes`).
     Biomes,
+    /// 16×16×16 biomes, one per block (4096 entries): a 26.4 section
+    /// (`Strategy.createForBiomes`).
+    BlockBiomes,
 }
 
 impl ContainerKind {
-    /// Number of entries (4096 or 64).
+    /// The biome container of a stored section in `version`: 64 entries for 26.3, 4096 for
+    /// 26.4. This is the one place that decides it; every producer of a section's biome
+    /// container (world creation, the generation step's upscale, the disk codec) asks here.
+    pub const fn section_biomes(version: GameVersion) -> Self {
+        match version {
+            GameVersion::V26_3 => Self::Biomes,
+            GameVersion::V26_4 => Self::BlockBiomes,
+        }
+    }
+
+    /// The noise-biome container of generation: 64 entries in both versions, read through
+    /// the zoom (26.3) or by the 26.4 upscale step.
+    pub const fn noise_biomes() -> Self {
+        Self::Biomes
+    }
+
+    /// Whether this container holds biomes.
+    pub const fn is_biomes(self) -> bool {
+        matches!(self, Self::Biomes | Self::BlockBiomes)
+    }
+
+    /// Number of entries (4096 for block states and 26.4 biomes, 64 for noise biomes).
     pub const fn size(self) -> usize {
         match self {
-            Self::BlockStates => 4096,
+            Self::BlockStates | Self::BlockBiomes => 4096,
             Self::Biomes => 64,
         }
     }
 
-    /// Bits per axis of the index (4 or 2).
+    /// Bits per axis of the index (4 for block states and 26.4 biomes, 2 for noise biomes).
     pub const fn axis_bits(self) -> u32 {
         match self {
-            Self::BlockStates => 4,
+            Self::BlockStates | Self::BlockBiomes => 4,
             Self::Biomes => 2,
         }
     }
@@ -47,7 +74,7 @@ impl ContainerKind {
     fn global_size(self) -> u32 {
         match self {
             Self::BlockStates => plank_data::blocks::STATE_COUNT,
-            Self::Biomes => {
+            Self::Biomes | Self::BlockBiomes => {
                 let biomes = plank_data::registry::synced_registry("minecraft:worldgen/biome")
                     .map_or(1, plank_data::Registry::len);
                 u32::try_from(biomes).unwrap_or(u32::MAX)
@@ -59,12 +86,25 @@ impl ContainerKind {
     /// values.
     fn configuration(self, palette_size: usize) -> (PaletteType, u32) {
         let requested = ceil_log2(u32::try_from(palette_size).unwrap_or(u32::MAX));
-        match (self, requested) {
-            (_, 0) => (PaletteType::Single, 0),
-            (Self::BlockStates, 1..=4) => (PaletteType::Linear, 4),
-            (Self::BlockStates, 5..=8) => (PaletteType::HashMap, requested),
-            (Self::Biomes, 1..=3) => (PaletteType::Linear, requested),
-            _ => (PaletteType::Global, ceil_log2(self.global_size())),
+        if requested == 0 {
+            return (PaletteType::Single, 0);
+        }
+        let global = || (PaletteType::Global, ceil_log2(self.global_size()));
+        match self {
+            Self::BlockStates => match requested {
+                1..=4 => (PaletteType::Linear, 4),
+                5..=8 => (PaletteType::HashMap, requested),
+                _ => global(),
+            },
+            Self::Biomes => match requested {
+                1..=3 => (PaletteType::Linear, requested),
+                _ => global(),
+            },
+            Self::BlockBiomes => match requested {
+                1..=4 => (PaletteType::Linear, requested),
+                5..=8 => (PaletteType::HashMap, requested),
+                _ => global(),
+            },
         }
     }
 
@@ -292,6 +332,28 @@ impl PalettedContainer {
     /// The container kind.
     pub fn kind(&self) -> ContainerKind {
         self.kind
+    }
+
+    /// This container on 26.4's block grid: a noise container's 4×4×4 cells written to the 64
+    /// blocks each covers (a uniform field's upscale), a block container cloned unchanged.
+    #[must_use]
+    pub fn to_block_biomes(&self) -> Self {
+        if self.kind != ContainerKind::Biomes {
+            return self.clone();
+        }
+        let mut values = Vec::with_capacity(4096);
+        for y in 0..16 {
+            for z in 0..16 {
+                for x in 0..16 {
+                    values.push(self.get(ContainerKind::Biomes.index(x >> 2, y >> 2, z >> 2)));
+                }
+            }
+        }
+        let mut block = Self::filled(ContainerKind::BlockBiomes, values[0]);
+        for (index, value) in values.into_iter().enumerate() {
+            block.set(index, value);
+        }
+        block
     }
 
     /// The palette.
@@ -806,6 +868,103 @@ mod tests {
         assert_eq!(ContainerKind::BlockStates.index(0, 0, 1), 16);
         assert_eq!(ContainerKind::BlockStates.index(0, 1, 0), 256);
         assert_eq!(ContainerKind::Biomes.index(0, 1, 0), 16);
+        // 26.4 biomes have the block layout: 4 bits per axis.
+        assert_eq!(ContainerKind::BlockBiomes.index(0, 1, 0), 256);
+        assert_eq!(ContainerKind::BlockBiomes.index(15, 15, 15), 4095);
+    }
+
+    #[test]
+    fn the_section_biome_container_follows_the_version() {
+        use plank_data::GameVersion;
+        assert_eq!(
+            ContainerKind::section_biomes(GameVersion::V26_3),
+            ContainerKind::Biomes
+        );
+        assert_eq!(
+            ContainerKind::section_biomes(GameVersion::V26_4),
+            ContainerKind::BlockBiomes
+        );
+        // Generation keeps the noise grid in both versions.
+        assert_eq!(ContainerKind::noise_biomes(), ContainerKind::Biomes);
+        assert_eq!(ContainerKind::Biomes.size(), 64);
+        assert_eq!(ContainerKind::BlockBiomes.size(), 4096);
+        assert!(ContainerKind::BlockBiomes.is_biomes());
+        assert!(!ContainerKind::BlockStates.is_biomes());
+    }
+
+    /// 26.4's `Strategy.createForBiomes`: 1–4 bits linear, 5–8 hash-map, past that the
+    /// global palette; 26.3's keeps 1–3 linear and goes global at 4.
+    #[test]
+    fn block_biome_palette_follows_26_4() {
+        let kind = ContainerKind::BlockBiomes;
+        assert_eq!(kind.configuration(1), (PaletteType::Single, 0));
+        for (n, bits) in [(2, 1), (3, 2), (5, 3), (9, 4)] {
+            assert_eq!(kind.configuration(n), (PaletteType::Linear, bits), "{n}");
+        }
+        for (n, bits) in [(17, 5), (33, 6), (65, 7), (129, 8), (256, 8)] {
+            assert_eq!(kind.configuration(n), (PaletteType::HashMap, bits), "{n}");
+        }
+        let registry = plank_data::registry::synced_registry("minecraft:worldgen/biome")
+            .map_or(1, plank_data::Registry::len);
+        let global = crate::ceil_log2(u32::try_from(registry).unwrap());
+        assert_eq!(kind.configuration(257), (PaletteType::Global, global));
+        // 26.3 is untouched: 8 values still fit 3 bits, 9 go to the global palette.
+        assert_eq!(
+            ContainerKind::Biomes.configuration(8),
+            (PaletteType::Linear, 3)
+        );
+        assert_eq!(
+            ContainerKind::Biomes.configuration(9).0,
+            PaletteType::Global
+        );
+
+        // And a container really walks that path: 9 distinct biomes stay indirect at 4 bits.
+        let mut c = PalettedContainer::filled(kind, 0);
+        for value in 1..9u32 {
+            c.set(value as usize, value);
+        }
+        assert_eq!(c.storage().bits(), 4);
+        assert!(matches!(c.palette(), Palette::Indirect(_)));
+        assert_eq!(c.storage().words().len(), BitStorage::word_count(4, 4096));
+        // Grow to as many distinct values as the registry really has (the global palette's
+        // width is the registry's, so an id past it would not fit).
+        let n = registry.min(129);
+        let n = u32::try_from(n).unwrap();
+        for value in 9..n {
+            c.set(value as usize, value);
+        }
+        let (palette_type, bits) = kind.configuration(usize::try_from(n).unwrap());
+        assert_eq!(c.storage().bits(), bits);
+        assert_eq!(
+            matches!(c.palette(), Palette::Global),
+            palette_type == PaletteType::Global
+        );
+    }
+
+    #[test]
+    fn block_biome_disk_round_trip() {
+        // Two biomes: one bit, 64 entries per long, 64 longs.
+        let palette = vec![41, 7];
+        let indices: Vec<u32> = (0..4096).map(|i| u32::from(i % 3 == 0)).collect();
+        let words = pack_with_padding(1, &indices);
+        assert_eq!(words.len(), 64);
+        let c = PalettedContainer::from_disk(
+            ContainerKind::BlockBiomes,
+            palette.clone(),
+            Some(words.clone()),
+        )
+        .unwrap();
+        assert_eq!(c.storage().bits(), 1);
+        for (i, &index) in indices.iter().enumerate() {
+            assert_eq!(c.get(i), palette[index as usize]);
+        }
+        assert_eq!(
+            c.to_disk(),
+            DiskContainer {
+                palette,
+                data: Some(words)
+            }
+        );
     }
 
     #[test]
@@ -1097,14 +1256,11 @@ mod tests {
     fn arbitrary_container() -> impl Strategy<Value = PalettedContainer> {
         let kind = prop_oneof![
             Just(ContainerKind::BlockStates),
-            Just(ContainerKind::Biomes)
+            Just(ContainerKind::Biomes),
+            Just(ContainerKind::BlockBiomes)
         ];
         (kind, 1usize..=300, any::<u32>(), any::<bool>()).prop_map(|(kind, n, seed, by_set)| {
-            let limit = if kind == ContainerKind::Biomes {
-                60
-            } else {
-                35_000
-            };
+            let limit = if kind.is_biomes() { 60 } else { 35_000 };
             let mut rng = XorShift(seed | 1);
             let palette: Vec<u32> = (0..n).map(|_| rng.next() % limit).collect();
             if by_set {

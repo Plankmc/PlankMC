@@ -460,6 +460,8 @@ fn travel_rests_falls_and_jumps() {
     rig.move_to(up, 0);
     let motion = rig.state.players[&1].movement.vitals.body.motion;
     assert!((motion.y - f64::from(0.42_f32)).abs() < 1e-9, "{motion:?}");
+    // `Entity.needsSync` (the move handler's `jumpFromGround`).
+    assert!(rig.state.players[&1].movement.vitals.body.needs_sync);
     // In the air the travel falls under gravity and drag, and stands on nothing.
     rig.state.players_server_travel();
     let player = &rig.state.players[&1];

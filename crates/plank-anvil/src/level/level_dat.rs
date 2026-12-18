@@ -13,7 +13,7 @@ use tracing::warn;
 
 use crate::NewWorldOptions;
 use crate::error::{NbtFileError, OpenError};
-use crate::gate::{self, DATA_VERSION, DataKind, Gate};
+use crate::gate::{self, DataKind, Gate};
 use crate::layout::WorldPaths;
 use crate::nbt_file;
 
@@ -118,7 +118,7 @@ fn check(root: &Compound, file: &Path, level_name: &str) -> Result<(), OpenError
     let data = root.compound("Data").unwrap_or(&empty);
     match gate::gate(DataKind::LevelDat, gate::data_version(data)) {
         Gate::Accept => {}
-        Gate::Refuse { found: Some(found) } if found > DATA_VERSION => {
+        Gate::Refuse { found: Some(found) } if found > gate::current_data_version() => {
             return Err(OpenError::TooNew {
                 level: level_name.to_owned(),
                 file: file.to_path_buf(),
@@ -259,15 +259,15 @@ pub(super) fn apply_world_values(
     }
 }
 
-/// `DataVersion`, `version` and `Version` as vanilla 26.3 writes them.
+/// `DataVersion`, `version` and `Version` as vanilla writes them for the running version.
 fn write_version_keys(data: &mut Compound) {
-    data.insert("DataVersion", DATA_VERSION);
+    data.insert("DataVersion", gate::current_data_version());
     data.insert("version", LEVEL_VERSION);
     data.insert(
         "Version",
         Compound::new()
-            .with("Name", "26.3")
-            .with("Id", DATA_VERSION)
+            .with("Name", plank_data::game_data::current().name())
+            .with("Id", gate::current_data_version())
             .with("Snapshot", false)
             .with("Series", MAIN_SERIES),
     );
@@ -298,8 +298,8 @@ fn history_with_current(stored: Option<&[Tag]>) -> Tag {
         .iter()
         .map(|entry| entry.to_int().unwrap_or(-1))
         .collect();
-    if history.last() != Some(&DATA_VERSION) {
-        history.push(DATA_VERSION);
+    if history.last() != Some(&gate::current_data_version()) {
+        history.push(gate::current_data_version());
     }
     Tag::List(history.into_iter().map(Tag::Int).collect())
 }
@@ -330,7 +330,10 @@ pub(super) fn new_world(level_name: &str, options: &NewWorldOptions, now_ms: i64
     data.insert("LastPlayed", now_ms);
     data.insert("ServerBrands", Tag::List(vec![Tag::from(BRAND)]));
     data.insert("WasModded", true);
-    data.insert("version_history", Tag::List(vec![Tag::Int(DATA_VERSION)]));
+    data.insert(
+        "version_history",
+        Tag::List(vec![Tag::Int(gate::current_data_version())]),
+    );
     data.insert(
         "DataPacks",
         Compound::new()

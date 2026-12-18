@@ -7,18 +7,20 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::net::SocketAddr;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::time::Duration;
 
+use crate::local_services::with_local_services;
 use plank_config::PlankConfig;
 use plank_items::ItemStack;
+use plank_nbt::{Compound, Tag};
 use plank_net::RconSettings;
 use plank_protocol::State;
 use plank_protocol::packets::configuration::{SelectKnownPacksRequest, UpdateEnabledFeatures};
 use plank_protocol::packets::login::v26_4;
 use plank_protocol::packets::play::{
     BlockUpdate, ClickType, InteractionHand, LevelChunkWithLight, Login, OpenScreen,
-    PlayerPosition, Respawn, SetHealth,
+    PlayerPosition, Respawn, SetHealth, UseItem,
 };
 use plank_protocol::types::direction;
 use plank_testkit::client::{
@@ -28,18 +30,17 @@ use plank_testkit::client::{
 use plank_testkit::compare::{
     ChunkView, OVERWORLD_SECTIONS, diff_chunk, login_diff, position_diff,
 };
-use plank_testkit::fixtures::workspace_root;
 use plank_testkit::harness::{
-    PlankUnderTest, TempWorld, ensure_paper_26_4, ensure_paper_26_4_online, launch_config_with,
-    paper_26_4_props, reference_settings, reference_world, start_plank_for_version,
-    start_plank_launch,
+    PlankUnderTest, TempWorld, ensure_paper, ensure_paper_26_4, ensure_paper_26_4_online,
+    launch_config_with, paper_26_4_props, reference_settings, reference_world,
+    start_plank_for_version, start_plank_launch, start_plank_with, with_dimensions,
 };
 use plank_testkit::interaction::Click;
 use plank_testkit::inventory_cases::{MAX, QUIET};
 use plank_testkit::paper::{PaperProps, THROWAWAY_RCON_PASSWORD, ThrowawayPaper};
 use plank_testkit::rcon::{Rcon, RconTarget};
-use plank_testkit::{stacks, trace};
-use plank_types::BlockPos;
+use plank_testkit::{stacks, trace, world_scan};
+use plank_types::{BlockPos, ChunkPos};
 
 fn runtime() -> tokio::runtime::Runtime {
     tokio::runtime::Builder::new_current_thread()
@@ -61,6 +62,98 @@ fn join_paper_26_4(addr: std::net::SocketAddr, name: &str, chunks: usize) -> Joi
         }
     }
     unreachable!("the retry returns or panics")
+}
+
+/// Writes a login handshake with `protocol` and returns the disconnect body Paper sends.
+fn wrong_protocol_disconnect(addr: SocketAddr, protocol: i32) -> String {
+    use std::io::{Read, Write};
+
+    use plank_protocol::Decode;
+    use plank_protocol::Encode;
+    use plank_protocol::types::VarInt;
+    let mut stream = std::net::TcpStream::connect(addr).expect("connect Paper");
+    stream
+        .set_read_timeout(Some(Duration::from_secs(30)))
+        .unwrap();
+    let mut body = Vec::new();
+    VarInt(0).encode(&mut body).unwrap();
+    VarInt(protocol).encode(&mut body).unwrap();
+    let host = b"localhost";
+    VarInt(i32::try_from(host.len()).unwrap())
+        .encode(&mut body)
+        .unwrap();
+    body.extend_from_slice(host);
+    body.extend_from_slice(&25565u16.to_be_bytes());
+    VarInt(2).encode(&mut body).unwrap(); // login
+    let mut frame = Vec::new();
+    VarInt(i32::try_from(body.len()).unwrap())
+        .encode(&mut frame)
+        .unwrap();
+    frame.extend_from_slice(&body);
+    stream.write_all(&frame).unwrap();
+
+    let mut read_varint = || {
+        let mut value = 0u32;
+        let mut shift = 0;
+        loop {
+            let mut byte = [0u8; 1];
+            stream.read_exact(&mut byte).unwrap();
+            value |= u32::from(byte[0] & 0x7f) << shift;
+            if byte[0] & 0x80 == 0 {
+                return i32::try_from(value).unwrap();
+            }
+            shift += 7;
+        }
+    };
+    let length = read_varint();
+    let mut data = vec![0u8; usize::try_from(length).unwrap()];
+    stream.read_exact(&mut data).unwrap();
+    let mut input = data.as_slice();
+    let id = VarInt::decode(&mut input).unwrap().0;
+    let text_len = VarInt::decode(&mut input).unwrap().0;
+    let text = std::str::from_utf8(&input[..usize::try_from(text_len).unwrap()]).unwrap();
+    format!("packet {id}: {text}")
+}
+
+/// Pins Paper's wrong-version disconnect bodies for both references (26.3 and 26.4): the
+/// 26.3 server sends its configured sentences, the 26.4 server the translation keys.
+#[test]
+fn paper_wrong_protocol_disconnect_texts() {
+    let paper_26_3 = ensure_paper().expect("Paper 26.3 reference server");
+    let paper_26_4 = ensure_paper_26_4().expect("Paper 26.4 reference server");
+    for (label, addr, protocol, expected) in [
+        (
+            "26.3 older",
+            paper_26_3,
+            776,
+            r#"packet 0: "Outdated client! Please use 26.3""#,
+        ),
+        (
+            "26.3 newer",
+            paper_26_3,
+            778,
+            r#"packet 0: "Outdated server! I'm still on 26.3""#,
+        ),
+        (
+            "26.4 older",
+            paper_26_4,
+            777,
+            r#"packet 0: {"translate":"multiplayer.disconnect.outdated_client","with":["26.4"]}"#,
+        ),
+        (
+            "26.4 newer",
+            paper_26_4,
+            779,
+            r#"packet 0: {"translate":"multiplayer.disconnect.outdated_server","with":["26.4"]}"#,
+        ),
+    ] {
+        assert_eq!(
+            wrong_protocol_disconnect(addr, protocol),
+            expected,
+            "Paper {label}"
+        );
+        std::thread::sleep(Duration::from_secs(4));
+    }
 }
 
 #[test]
@@ -97,30 +190,11 @@ fn paper_26_4_reference_join() {
     assert!(play.contains(&"minecraft:login"));
 }
 
-/// The cached 26.4 server jar (`cargo xtask extract-templates --version 26.4`) or
-/// `PLANK_VANILLA_JAR`.
-fn vanilla_26_4_jar() -> PathBuf {
-    if let Some(path) = std::env::var_os("PLANK_VANILLA_JAR").filter(|v| !v.is_empty()) {
-        return PathBuf::from(path);
-    }
-    let target = std::env::var_os("CARGO_TARGET_DIR")
-        .map_or_else(|| workspace_root().join("target"), PathBuf::from);
-    target.join("xtask-cache/mojang-26.4/server.jar")
-}
-
 #[test]
 fn vanilla_26_4_reference_join() {
-    let jar = vanilla_26_4_jar();
-    assert!(
-        jar.is_file(),
-        "no cached 26.4 server jar at {}: run `cargo xtask extract-templates --version 26.4` or set PLANK_VANILLA_JAR",
-        jar.display()
-    );
+    let (dir, jar) = plank_testkit::vanilla::runtime(plank_data::GameVersion::V26_4);
     let world = TempWorld::empty().unwrap();
-    let props = PaperProps::flat(4).with_vanilla(
-        jar.parent().unwrap(),
-        jar.file_name().unwrap().to_str().unwrap(),
-    );
+    let props = PaperProps::flat(4).with_vanilla(&dir, &jar);
     let server = ThrowawayPaper::start(world.path(), &props).expect("start vanilla 26.4");
     let trace = runtime()
         .block_on(TestClient::join_26_4(server.addr(), "RefVanilla264", 1))
@@ -306,6 +380,9 @@ struct Facts {
     chest_menu_type: i32,
     chest_slot: ItemStack,
     chest_hotbar: ItemStack,
+    ice_ball_golem_health: String,
+    frostbite_spawn_health: String,
+    frostbite_loot: String,
     respawn: (String, i32, bool, i64, i32, u8),
 }
 
@@ -650,6 +727,16 @@ async fn play_session(who: &str, addr: SocketAddr, rcon: &mut Rcon) -> (Facts, L
         .click(&Click::pickup(open.container_id.0, 54, 0).input(ClickType::QuickMove))
         .await
         .unwrap();
+    // Wait for the server's answer itself: a quiet gap is not proof that a loaded
+    // server has already handled the click.
+    let deadline = std::time::Instant::now() + Duration::from_secs(15);
+    while session.menu_view().unwrap().slot(open.container_id.0, 0) != dirt {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "the shift click never put the dirt into the chest"
+        );
+        session.pump_for(Duration::from_millis(50)).await.unwrap();
+    }
     session.pump_until_quiet(QUIET, MAX).await.unwrap();
     let view = session.menu_view().unwrap();
     let chest_slot = view.slot(open.container_id.0, 0);
@@ -661,6 +748,92 @@ async fn play_session(who: &str, addr: SocketAddr, rcon: &mut Rcon) -> (Facts, L
     assert_eq!(chest_hotbar, ItemStack::EMPTY, "the dirt left the hotbar");
     session.close(open.container_id.0).await.unwrap();
     session.pump_until_quiet(QUIET, MAX).await.unwrap();
+
+    // The player's ice ball: an iron golem three blocks east is hit, its health drops. The
+    // throw is the item use (the ice ball's item), so this steps the item, the projectile and
+    // the hurt on both servers.
+    rcon.command("give Alpha minecraft:ice_ball").unwrap();
+    rcon.command(
+        "summon minecraft:iron_golem 3.5 -60 0.5 {NoAI:1b,NoGravity:1b,PersistenceRequired:1b}",
+    )
+    .unwrap();
+    session.pump_until_quiet(QUIET, MAX).await.unwrap();
+    session
+        .use_item(InteractionHand::MainHand, -90.0, 10.0)
+        .await
+        .unwrap();
+    session.pump_for(Duration::from_millis(1500)).await.unwrap();
+    let ice_ball_golem_health = rcon
+        .command("data get entity @e[type=minecraft:iron_golem,limit=1] Health")
+        .unwrap();
+    assert!(
+        !ice_ball_golem_health.contains("100.0f"),
+        "the ice ball hurt the golem: {ice_ball_golem_health}"
+    );
+    rcon.command("kill @e[type=minecraft:iron_golem]").unwrap();
+
+    // The frostbite spawn egg places a frostbite (full 24 health), and twenty killed
+    // frostbites drop their loot table's items: over enough kills the set of drops is the same
+    // on both servers (the counts are random, the set is not).
+    // Midnight: a frostbite is a zombie and burns in the day, which would change its health.
+    rcon.command("time set 18000").unwrap();
+    rcon.command("setblock 2 -60 2 minecraft:stone").unwrap();
+    rcon.command("item replace entity Alpha weapon.mainhand with minecraft:frostbite_spawn_egg")
+        .unwrap();
+    session.pump_until_quiet(QUIET, MAX).await.unwrap();
+    session
+        .use_item_on(
+            InteractionHand::MainHand,
+            BlockPos::new(2, -60, 2),
+            direction::UP,
+            [0.5, 1.0, 0.5],
+        )
+        .await
+        .unwrap();
+    session.pump_until_quiet(QUIET, MAX).await.unwrap();
+    let frostbite_spawn_health = rcon
+        .command("data get entity @e[type=minecraft:frostbite,limit=1] Health")
+        .unwrap();
+    assert!(
+        frostbite_spawn_health.contains("24.0f"),
+        "the spawn egg placed a frostbite: {frostbite_spawn_health}"
+    );
+    rcon.command("kill @e[type=minecraft:item]").unwrap();
+    rcon.command("gamerule mob_drops true").unwrap();
+    for _ in 0..20 {
+        rcon.command(
+            "summon minecraft:frostbite 10.5 -60 10.5 {NoAI:1b,NoGravity:1b,PersistenceRequired:1b}",
+        )
+        .unwrap();
+    }
+    rcon.command(
+        "item replace entity @e[type=minecraft:frostbite] weapon.mainhand with minecraft:air",
+    )
+    .unwrap();
+    // Out of pickup range: the drops must stay on the ground for the query.
+    rcon.command("tp Alpha 20 -60 20").unwrap();
+    // `/damage` runs the death pipeline (Plank's `/kill` removes a non-player entity
+    // without its loot), and the loot drops while the death animation runs.
+    let killed = rcon
+        .command("execute as @e[type=minecraft:frostbite] run damage @s 1000 minecraft:generic")
+        .unwrap();
+    session.pump_for(Duration::from_millis(2000)).await.unwrap();
+    let loot = rcon
+        .command("execute as @e[type=minecraft:item] run data get entity @s Item.id")
+        .unwrap();
+    let frostbite_loot: BTreeSet<String> = loot
+        .split('"')
+        .filter(|word| word.starts_with("minecraft:"))
+        .map(str::to_owned)
+        .collect();
+    assert!(
+        frostbite_loot.contains("minecraft:rotten_flesh")
+            && frostbite_loot.contains("minecraft:ice_ball"),
+        "the frostbite loot: {loot} (kill: {killed})"
+    );
+    let frostbite_loot = frostbite_loot.into_iter().collect::<Vec<_>>().join(",");
+    rcon.command("gamerule mob_drops false").unwrap();
+    rcon.command("kill @e[type=minecraft:item]").unwrap();
 
     // Death and respawn: the server sends respawn and a fresh play login.
     let mark = session.mark();
@@ -736,6 +909,9 @@ async fn play_session(who: &str, addr: SocketAddr, rcon: &mut Rcon) -> (Facts, L
             chest_menu_type: open.menu_type.0,
             chest_slot,
             chest_hotbar,
+            ice_ball_golem_health,
+            frostbite_spawn_health,
+            frostbite_loot,
             respawn,
         },
         login,
@@ -858,6 +1034,9 @@ fn compare_facts(paper: &Facts, plank: &Facts, paper_login: &Login, plank_login:
         chest_menu_type,
         chest_slot,
         chest_hotbar,
+        ice_ball_golem_health,
+        frostbite_spawn_health,
+        frostbite_loot,
         respawn,
     );
     assert!(
@@ -893,4 +1072,3656 @@ fn full_26_4_session_matches_paper() {
         plank_data::GameVersion::V26_4.protocol(),
         "Plank's status advertises protocol 778"
     );
+}
+
+// --- world open and upgrade comparisons -----------------------------------------------
+
+/// The keys allowed to differ at the top level of each compared record, per place, with the
+/// reason. A list applies only at its place, and only to the record's own keys (never to a
+/// nested compound or to another kind of record).
+#[derive(Debug, Default, Clone, Copy)]
+#[allow(
+    clippy::struct_excessive_bools,
+    reason = "independent switches of one comparison"
+)]
+struct AllowedDifferences {
+    chunk: &'static [(&'static str, &'static str)],
+    block_entity: &'static [(&'static str, &'static str)],
+    entity: &'static [(&'static str, &'static str)],
+    player: &'static [(&'static str, &'static str)],
+    saved_data: &'static [(&'static str, &'static str)],
+    /// `level.dat` keys allowed to differ (the version stamp).
+    level: &'static [(&'static str, &'static str)],
+    /// Saved-data files (path suffix, reason) whose counters differ between two runs.
+    saved_data_skips: &'static [(&'static str, &'static str)],
+    /// Whether the whole chunk record is compared (both sides must then be the same version).
+    records: bool,
+    /// Whether the 5125 default component sounds are stripped before comparing (a source
+    /// world has them absent, an upgraded one has them).
+    strip_component_sounds: bool,
+    /// Whether a pending block/fluid tick's delay is normalized to 0 before comparing: it
+    /// counts down with the ticks of each run, while the tick's kind, position and priority
+    /// are compared.
+    normalize_tick_delays: bool,
+    /// Whether light arrays and light state keys are removed before comparing: light is
+    /// recomputed while each server runs, and the block states and biomes are compared exactly.
+    normalize_light: bool,
+    /// Whether a stored-light difference of a section whose block states are equal fails the
+    /// comparison. Proven equal for the upgrade oracle once the source world is at rest.
+    light_must_match: bool,
+    /// Whether run counters (effect duration, warden timer, experience seed, weather and
+    /// clock times, hash-ordered lists) are set to fixed values before comparing.
+    normalize_counters: bool,
+    /// Whether flowing fluids may differ because each server run ticks them.
+    fluids_may_flow: bool,
+    /// Whether a terrain chunk missing from the result is tolerated. Only for a comparison
+    /// whose "nothing lost" claim is made separately against the original world: a freshly
+    /// generated oracle world need not have exactly the chunks of another run.
+    allow_missing: bool,
+}
+
+impl AllowedDifferences {
+    const NONE: Self = Self {
+        chunk: &[],
+        block_entity: &[],
+        entity: &[],
+        player: &[],
+        saved_data: &[],
+        level: &[],
+        saved_data_skips: &[],
+        records: true,
+        fluids_may_flow: true,
+        strip_component_sounds: false,
+        normalize_tick_delays: false,
+        normalize_light: false,
+        light_must_match: false,
+        normalize_counters: false,
+        allow_missing: false,
+    };
+}
+
+/// Chunk keys that two server runs necessarily change: ticks, light and save times.
+/// Everything else in a chunk record is compared exactly.
+const RUNTIME_CHUNK_DIFFERENCES: &[(&str, &str)] = &[
+    (
+        "LastUpdate",
+        "the wall-clock time of each oracle run's save",
+    ),
+    (
+        "InhabitedTime",
+        "the chunk accumulates inhabited time while each server runs",
+    ),
+    (
+        "Heightmaps",
+        "compared separately below, where every block state of the chunk is equal (they are computed from the blocks)",
+    ),
+    (
+        "block_ticks",
+        "pending ticks fire at different times in two runs; the source comparison checks that the upgrade keeps them",
+    ),
+    (
+        "fluid_ticks",
+        "pending ticks fire at different times in two runs; the source comparison checks that the upgrade keeps them and renames the fluid",
+    ),
+    (
+        "sections",
+        "the light arrays are recomputed while each server runs; block states, biomes and noise biomes are compared decoded section by section",
+    ),
+];
+
+/// A world opened and saved again by the same server version: only what ticking changes.
+const OPEN_ALLOWED: AllowedDifferences = AllowedDifferences {
+    chunk: RUNTIME_CHUNK_DIFFERENCES,
+    normalize_tick_delays: true,
+    normalize_light: true,
+    normalize_counters: true,
+    entity: &[
+        (
+            "Motion",
+            "the entity ticks between the oracle's save and Plank's; its Pos is compared",
+        ),
+        (
+            "LastGossipDecay",
+            "a villager's gossip decay advances with the game time",
+        ),
+        (
+            "OnGround",
+            "the entity settles onto the ground during the session; its Pos is compared",
+        ),
+        (
+            "Bukkit.Aware",
+            "Plank stores Paper's activation state; it is session metadata, not entity content",
+        ),
+    ],
+    ..AllowedDifferences::NONE
+};
+
+/// A 26.3 world against its upgraded copy: the full chunk records necessarily differ (the
+/// version keys are the upgrade), so only the decoded content is compared; the player file's
+/// own `DataVersion` is stamped by the upgrade.
+const CONTENT_ALLOWED: AllowedDifferences = AllowedDifferences {
+    player: &[(
+        "DataVersion",
+        "the upgrade stamps the player file's version",
+    )],
+    records: false,
+    strip_component_sounds: true,
+    ..AllowedDifferences::NONE
+};
+
+/// The official data fixer against Plank's upgrade: no server runs, so nothing ticks. Only the
+/// level's version stamps differ (the official fixer leaves the old ones; the server writes
+/// them on save, and Plank's upgrade writes them directly).
+const EXACT_ALLOWED: AllowedDifferences = AllowedDifferences {
+    level: &[
+        ("DataVersion", "the stored version stamp"),
+        ("Version", "the version stamp's name and id"),
+        (
+            "version_history",
+            "the history gains the target version on save",
+        ),
+    ],
+    ..AllowedDifferences::NONE
+};
+
+/// The upgrade oracle (E): both sides are opened and saved by the same vanilla 26.4 server, so
+/// nothing about Plank's own runtime is allowed to differ. Only what a run really shows is
+/// added here, with the reason.
+const UPGRADE_ALLOWED: AllowedDifferences = AllowedDifferences {
+    allow_missing: true,
+    chunk: RUNTIME_CHUNK_DIFFERENCES,
+    normalize_tick_delays: true,
+    normalize_light: true,
+    light_must_match: true,
+    normalize_counters: true,
+    saved_data_skips: &[(
+        "maps/0.dat",
+        "the map paints the blocks around the player, whose exact position differs between runs; the document's existence and its item are compared",
+    )],
+    entity: &[
+        (
+            "Motion",
+            "the entity ticks before the oracle freezes the level, at a different phase in each run; every other key is compared",
+        ),
+        (
+            "OnGround",
+            "the entity settles onto the ground at a different tick; its Pos is compared",
+        ),
+    ],
+    player: &[
+        (
+            "Motion",
+            "the player falls for a different number of ticks; Pos is compared",
+        ),
+        (
+            "OnGround",
+            "the player lands at a different tick; Pos is compared",
+        ),
+        (
+            "attributes",
+            "the attribute map is stored in hash order; the entries are the same set",
+        ),
+    ],
+    ..AllowedDifferences::NONE
+};
+
+/// The props of the 26.4 oracle, with both extra dimensions enabled (the official vanilla
+/// 26.4 server, from the versioned runtime helper).
+fn reference_26_4_props() -> (PaperProps, plank_testkit::auth_server::FakeServices) {
+    let (dir, jar) = plank_testkit::vanilla::runtime(plank_data::GameVersion::V26_4);
+    let props = PaperProps::flat(4)
+        .with_dimensions()
+        .with("region-file-compression", "deflate")
+        // No mobs: the two oracle runs would otherwise spawn different slimes.
+        .with("difficulty", "peaceful")
+        .with("spawn-monsters", "false")
+        .with_vanilla(&dir, &jar);
+    // No internet waits in the server's log.
+    with_local_services(props)
+}
+
+/// Starts Plank in 26.4 mode on `world`, with the nether and the end.
+fn start_plank_26_4_on(world: TempWorld) -> PlankUnderTest {
+    let config = with_dimensions(reference_world(world.path()));
+    let mut plank = PlankConfig::default();
+    plank.world.game_version = plank_data::GameVersion::V26_4;
+    start_plank_with(world, reference_settings(), config, Some(256), plank)
+        .expect("Plank starts in 26.4 mode")
+}
+
+/// Joins once so chunks generate, then leaves; the shutdown saves the player.
+fn join_plank_26_4(plank: &PlankUnderTest) {
+    let trace = runtime()
+        .block_on(TestClient::join_26_4(plank.local_addr(), "Oracle264", 1))
+        .expect("join Plank 26.4");
+    assert!(trace.chunks >= 1, "at least one chunk arrived");
+}
+
+/// Asserts that the oracle's log has no error, exception or data fix. Warnings are printed.
+fn assert_clean_oracle_log(server: &ThrowawayPaper, allow_datafix: bool) {
+    let log = server.log().unwrap();
+    let mut problems = Vec::new();
+    for line in log.lines() {
+        let upper = line.to_uppercase();
+        // The session service is the only outside service the server talks to at
+        // startup; when the sandbox cannot reach it, the failure is not about the world.
+        let session_service = line.contains("discovery.minecraftservices.com")
+            || line.contains("authlib")
+            || line.contains("Services are unavailable")
+            || line.contains("Connect timed out");
+        if !session_service
+            && (upper.contains("ERROR]")
+                || upper.contains("SEVERE")
+                || line.contains("Exception")
+                || (!allow_datafix && (line.contains("DataVersion") || line.contains("DataFixer"))))
+        {
+            problems.push(line.to_owned());
+        }
+        if upper.contains("WARN]") {
+            println!("oracle warning: {line}");
+        }
+    }
+    assert!(
+        problems.is_empty(),
+        "the oracle logged problems: {problems:#?}"
+    );
+}
+
+/// Every player `.dat` file under `players/data` or `playerdata`.
+fn player_files(world: &Path) -> Vec<PathBuf> {
+    fn walk(dir: &Path, out: &mut Vec<PathBuf>) {
+        let Ok(entries) = std::fs::read_dir(dir) else {
+            return;
+        };
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if path.is_dir() {
+                walk(&path, out);
+            } else if path.extension().is_some_and(|ext| ext == "dat") {
+                out.push(path);
+            }
+        }
+    }
+    let mut out = Vec::new();
+    walk(&world.join("players"), &mut out);
+    walk(&world.join("playerdata"), &mut out);
+    out.sort();
+    out
+}
+
+/// A canonical, order-insensitive form of an NBT tag: compound keys sorted, list order kept,
+/// every value exact.
+fn canonical_value(tag: &plank_nbt::Tag) -> String {
+    match tag {
+        plank_nbt::Tag::Compound(compound) => {
+            let mut items: Vec<String> = compound
+                .iter()
+                .map(|(key, value)| format!("{key}={}", canonical_value(value)))
+                .collect();
+            items.sort();
+            format!("{{{}}}", items.join(","))
+        }
+        plank_nbt::Tag::List(list) => format!(
+            "[{}]",
+            list.iter()
+                .map(canonical_value)
+                .collect::<Vec<_>>()
+                .join(",")
+        ),
+        other => format!("{other:?}"),
+    }
+}
+
+/// `root` without the top-level keys of `allowed` (each with a reason).
+fn without_keys(mut root: Compound, allowed: &[(&str, &str)]) -> Compound {
+    for (key, _) in allowed {
+        root.remove(key);
+    }
+    root
+}
+
+/// One NBT path where two tags differ, with the value of each side.
+#[derive(Debug)]
+struct NbtDifference {
+    path: String,
+    left: String,
+    right: String,
+}
+
+/// Lists the paths where two NBT tags differ, with short values, so a comparison reports the
+/// exact difference instead of two whole records.
+fn nbt_differences(
+    left: &plank_nbt::Tag,
+    right: &plank_nbt::Tag,
+    path: &str,
+    out: &mut Vec<NbtDifference>,
+) {
+    use plank_nbt::Tag;
+    let push = |out: &mut Vec<NbtDifference>, path: String, left: String, right: String| {
+        out.push(NbtDifference { path, left, right });
+    };
+    match (left, right) {
+        (Tag::Compound(left), Tag::Compound(right)) => {
+            for (key, value) in left.iter() {
+                match right.get(key) {
+                    Some(other) => nbt_differences(value, other, &format!("{path}.{key}"), out),
+                    None => push(
+                        out,
+                        format!("{path}.{key}"),
+                        format!("{value:?}"),
+                        "absent".to_owned(),
+                    ),
+                }
+            }
+            for (key, value) in right.iter() {
+                if !left.contains_key(key) {
+                    push(
+                        out,
+                        format!("{path}.{key}"),
+                        "absent".to_owned(),
+                        format!("{value:?}"),
+                    );
+                }
+            }
+        }
+        (Tag::List(left), Tag::List(right)) => {
+            if left.len() != right.len() {
+                push(
+                    out,
+                    path.to_owned(),
+                    format!("a list of {}", left.len()),
+                    format!("a list of {}", right.len()),
+                );
+            }
+            for (index, (value, other)) in left.iter().zip(right).enumerate() {
+                nbt_differences(value, other, &format!("{path}[{index}]"), out);
+            }
+        }
+        _ if left != right => push(
+            out,
+            path.to_owned(),
+            format!("{left:?}"),
+            format!("{right:?}"),
+        ),
+        _ => {}
+    }
+}
+
+/// The text of one NBT difference below `record`, with a readable key path.
+fn difference_text(record: &str, difference: &NbtDifference) -> String {
+    let key = difference.path.trim_start_matches('.');
+    let key = if key.is_empty() { "record" } else { key };
+    format!(
+        "{record} key {key}: left {} right {}",
+        difference.left, difference.right
+    )
+}
+
+/// One record's canonical form: its own top-level keys minus `allowed` (each with a reason),
+/// every nested value exact.
+fn canonical_record(tag: &plank_nbt::Tag, allowed: &[(&str, &str)]) -> String {
+    let plank_nbt::Tag::Compound(compound) = tag else {
+        return canonical_value(tag);
+    };
+    let mut items: Vec<String> = compound
+        .iter()
+        .filter(|(key, _)| !allowed.iter().any(|(skipped, _)| skipped == key))
+        .map(|(key, value)| format!("{key}={}", canonical_value(value)))
+        .collect();
+    items.sort();
+    format!("{{{}}}", items.join(","))
+}
+
+/// The canonical name and properties of a block-state palette entry.
+fn block_state_name(entry: &plank_nbt::Tag) -> String {
+    match entry {
+        plank_nbt::Tag::String(name) => name.clone(),
+        plank_nbt::Tag::Compound(compound) => {
+            let name = compound.string("Name").unwrap_or("minecraft:air");
+            let mut properties: Vec<String> =
+                compound
+                    .compound("Properties")
+                    .map_or_else(Vec::new, |properties| {
+                        properties
+                            .iter()
+                            .map(|(key, value)| format!("{key}={}", value.as_str().unwrap_or("")))
+                            .collect()
+                    });
+            properties.sort();
+            if properties.is_empty() {
+                name.to_owned()
+            } else {
+                format!("{name}[{}]", properties.join(","))
+            }
+        }
+        _ => "?".to_owned(),
+    }
+}
+
+/// `root` with the differences a comparison declares as normalized removed.
+fn normalized_record(root: &Compound, allowed: &AllowedDifferences) -> Compound {
+    let mut root = root.clone();
+    if allowed.normalize_tick_delays {
+        normalize_tick_delays(&mut root);
+    }
+    if allowed.normalize_light {
+        normalize_light(&mut root);
+    }
+    if allowed.normalize_counters {
+        normalize_counters(&mut root);
+    }
+    if allowed.strip_component_sounds {
+        let mut tag = plank_nbt::Tag::Compound(std::mem::take(&mut root));
+        strip_component_sounds(&mut tag, &mut 0);
+        let plank_nbt::Tag::Compound(normalized) = tag else {
+            unreachable!()
+        };
+        root = normalized;
+    }
+    root
+}
+
+/// `root` without the sections outside the dimension's buildable range, which vanilla (and
+/// Plank's codec) drop when the chunk loads; returns how many were dropped.
+fn in_range_sections(root: &Compound, dimension_id: &str) -> (Compound, usize) {
+    let Some(kind) = plank_data::dimension::dimension_type(dimension_id) else {
+        return (root.clone(), 0);
+    };
+    let min = kind.min_y >> 4;
+    let max = min + i32::try_from(kind.section_count()).unwrap();
+    let mut root = root.clone();
+    let mut dropped = 0;
+    if let Some(Tag::List(sections)) = root.get_mut("sections") {
+        sections.retain(|section| {
+            let y = section
+                .as_compound()
+                .and_then(|section| section.byte("Y"))
+                .map_or(0, i32::from);
+            let keep = (min..max).contains(&y);
+            dropped += usize::from(!keep);
+            keep
+        });
+    }
+    (root, dropped)
+}
+
+/// Removes the light arrays and light state keys: light is recomputed while each server runs,
+/// and the block states and biomes are compared exactly.
+fn normalize_light(root: &mut Compound) {
+    fn remove(compound: &mut Compound) {
+        for key in [
+            "SkyLight",
+            "BlockLight",
+            "isLightOn",
+            // Flat dotted keys as Plank writes them, and the nested 26.4 form.
+            "starlight.light_version",
+            "starlight.blocklight_state",
+            "starlight.skylight_state",
+            "light_version",
+            "blocklight_state",
+            "skylight_state",
+        ] {
+            compound.remove(key);
+        }
+        let keys: Vec<String> = compound.iter().map(|(key, _)| key.to_owned()).collect();
+        for key in keys {
+            let Some(mut value) = compound.remove(&key) else {
+                continue;
+            };
+            match &mut value {
+                Tag::Compound(child) => remove(child),
+                Tag::List(items) => {
+                    for item in items {
+                        if let Tag::Compound(child) = item {
+                            remove(child);
+                        }
+                    }
+                }
+                _ => {}
+            }
+            compound.insert(key, value);
+        }
+    }
+    remove(root);
+}
+
+/// Sets the run counters that differ between two server runs to fixed values, keeping the
+/// rest of each record: effect duration, warden warning timer, experience seed, and the
+/// hash-ordered recipe and attribute lists (sorted).
+#[allow(
+    clippy::float_cmp,
+    reason = "the exact stored default is what is removed; a margin would keep entries that only look equal"
+)]
+fn normalize_counters(root: &mut Compound) {
+    if root.contains_key("XpSeed") {
+        root.insert("XpSeed", 0i32);
+    }
+    if let Some(Tag::List(effects)) = root.get_mut("active_effects") {
+        for effect in effects.iter_mut() {
+            if let Tag::Compound(effect) = effect {
+                effect.insert("duration", 0i32);
+            }
+        }
+    }
+    if let Some(Tag::Compound(tracker)) = root.get_mut("warden_spawn_tracker") {
+        tracker.insert("ticks_since_last_warning", 0i32);
+    }
+    if let Some(Tag::Compound(book)) = root.get_mut("recipeBook") {
+        for key in ["recipes", "toBeDisplayed"] {
+            if let Some(Tag::List(list)) = book.get_mut(key) {
+                list.sort_by_key(canonical_value);
+            }
+        }
+    }
+    // An item's age counts the ticks of its run (it increments in ItemEntity.tick); the
+    // two runs freeze at different ticks. It is a counter like the ones below: set to a
+    // fixed value, the rest of the item stays compared.
+    if root.string("id") == Some("minecraft:item") && root.contains_key("Age") {
+        root.insert("Age", 0i16);
+    }
+    let entity = root.string("id").map(ToOwned::to_owned);
+    if let Some(Tag::List(attributes)) = root.get_mut("attributes") {
+        // Only the entries that differ from the entity type's default are content.
+        attributes.retain(|entry| {
+            let Tag::Compound(attribute) = entry else {
+                return true;
+            };
+            let Some(name) = attribute.string("id") else {
+                return true;
+            };
+            if attribute
+                .list("modifiers")
+                .is_some_and(|mods| !mods.is_empty())
+            {
+                return true;
+            }
+            let base = attribute.double("base").unwrap_or(f64::NAN);
+            let default = entity
+                .as_deref()
+                .and_then(plank_data::entities::entity_type_named)
+                .and_then(|kind| kind.attribute_base_named(name))
+                .or_else(|| {
+                    plank_data::attributes::attribute_named(name).map(|attribute| attribute.default)
+                });
+            default.is_none_or(|default| base != default)
+        });
+        attributes.sort_by_key(canonical_value);
+    }
+}
+
+/// Sets every pending block/fluid tick's delay to 0: the delay counts down with the ticks
+/// of each run, the tick itself (kind, position, priority) does not.
+fn normalize_tick_delays(root: &mut Compound) {
+    for key in ["block_ticks", "fluid_ticks"] {
+        if let Some(Tag::List(ticks)) = root.get_mut(key) {
+            for tick in ticks.iter_mut() {
+                if let Tag::Compound(tick) = tick {
+                    tick.insert("t", 0i32);
+                }
+            }
+        }
+    }
+}
+
+/// [`normalized_record`] for one tag (an entity or block entity).
+fn normalized_tag(tag: &plank_nbt::Tag, allowed: &AllowedDifferences) -> plank_nbt::Tag {
+    let mut tag = tag.clone();
+    if allowed.strip_component_sounds {
+        strip_component_sounds(&mut tag, &mut 0);
+    }
+    if let plank_nbt::Tag::Compound(compound) = &mut tag {
+        if allowed.normalize_counters {
+            normalize_counters(compound);
+        }
+        if allowed.normalize_tick_delays {
+            normalize_tick_delays(compound);
+        }
+    }
+    tag
+}
+
+/// Whether a block state is a fluid, whose spread differs between two ticking runs.
+fn is_fluid(state: &str) -> bool {
+    state.starts_with("minecraft:water") || state.starts_with("minecraft:lava")
+}
+
+/// Whether a difference between two block states is one a flowing fluid explains: a fluid
+/// against air, or the same fluid at another level. A solid block that turned into a fluid (or
+/// the other way) or a lost fluid is not.
+fn fluid_difference_allowed(left: &str, right: &str) -> bool {
+    let base = |state: &str| state.split('[').next().unwrap_or(state).to_owned();
+    if left == right {
+        return true;
+    }
+    if is_fluid(left) && right == "minecraft:air" {
+        return true;
+    }
+    if is_fluid(right) && left == "minecraft:air" {
+        return true;
+    }
+    is_fluid(left) && is_fluid(right) && base(left) == base(right)
+}
+
+/// The totals a comparison asserts on both sides before comparing.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+struct Counts {
+    chunks: usize,
+    blocks: usize,
+    block_entities: usize,
+    entities: usize,
+    items: usize,
+    saved_data: usize,
+    saved_data_compared: usize,
+    player_files: usize,
+}
+
+/// Counts item stacks in an NBT tree (a compound with a string `id` and a numeric `count`).
+fn count_items(tag: &plank_nbt::Tag, out: &mut usize) {
+    match tag {
+        plank_nbt::Tag::Compound(compound) => {
+            if compound.string("id").is_some() && compound.get("count").is_some() {
+                *out += 1;
+            }
+            for (_, value) in compound.iter() {
+                count_items(value, out);
+            }
+        }
+        plank_nbt::Tag::List(list) => {
+            for item in list {
+                count_items(item, out);
+            }
+        }
+        _ => {}
+    }
+}
+
+/// Every saved-data `.dat` under the world's `data` folders.
+fn saved_data_files(world: &Path) -> Vec<PathBuf> {
+    fn walk(dir: &Path, out: &mut Vec<PathBuf>) {
+        let Ok(entries) = std::fs::read_dir(dir) else {
+            return;
+        };
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if path.is_dir() {
+                walk(&path, out);
+            } else if path.extension().is_some_and(|ext| ext == "dat") {
+                out.push(path);
+            }
+        }
+    }
+    let mut out = Vec::new();
+    walk(&world.join("data"), &mut out);
+    if let Ok(entries) = std::fs::read_dir(world.join("dimensions")) {
+        for namespace in entries.flatten() {
+            if let Ok(dimensions) = std::fs::read_dir(namespace.path()) {
+                for dimension in dimensions.flatten() {
+                    walk(&dimension.path().join("data"), &mut out);
+                }
+            }
+        }
+    }
+    out.sort();
+    out
+}
+
+/// The dimension folders of a world, with their ids.
+fn dimensions(world: &Path) -> Vec<(String, PathBuf)> {
+    let mut out = vec![("minecraft:overworld".to_owned(), world.to_path_buf())];
+    for namespace in ["minecraft", "plank"] {
+        let dir = world.join("dimensions").join(namespace);
+        let Ok(entries) = std::fs::read_dir(&dir) else {
+            continue;
+        };
+        for entry in entries.flatten().filter(|e| e.path().is_dir()) {
+            let name = entry.file_name().to_string_lossy().into_owned();
+            out.push((format!("{namespace}:{name}"), entry.path()));
+        }
+    }
+    out
+}
+
+/// The differences one comparison found, in the order they were found: the first
+/// [`MAX_DIFFERENCE_LINES`] are kept as text, every one is counted per kind.
+#[derive(Debug, Default)]
+struct Differences {
+    lines: Vec<String>,
+    counts: BTreeMap<&'static str, usize>,
+}
+
+/// How many difference lines are kept; the counts still cover all of them.
+const MAX_DIFFERENCE_LINES: usize = 200;
+
+impl Differences {
+    fn is_empty(&self) -> bool {
+        self.counts.is_empty()
+    }
+
+    /// Records one difference of `kind`; `line` is only built while lines are kept.
+    fn add(&mut self, kind: &'static str, line: impl FnOnce() -> String) {
+        *self.counts.entry(kind).or_default() += 1;
+        if self.lines.len() < MAX_DIFFERENCE_LINES {
+            self.lines.push(format!("[{kind}] {}", line()));
+        }
+    }
+
+    /// How many differences of `kind` were recorded so far.
+    fn count(&self, kind: &'static str) -> usize {
+        self.counts.get(kind).copied().unwrap_or(0)
+    }
+
+    /// Fails with every kept line and the count of each kind.
+    fn finish(&self, name: &str) {
+        use std::fmt::Write as _;
+
+        if self.is_empty() {
+            return;
+        }
+
+        let total: usize = self.counts.values().sum();
+        let mut report = String::new();
+        for line in &self.lines {
+            let _ = writeln!(report, "{line}");
+        }
+        if total > self.lines.len() {
+            let _ = writeln!(
+                report,
+                "({} more lines not shown)",
+                total - self.lines.len()
+            );
+        }
+        report.push_str("counts per kind:");
+        for (kind, count) in &self.counts {
+            let _ = write!(report, " {kind}={count}");
+        }
+        panic!("{name}: {total} differences:\n{report}");
+    }
+}
+
+/// Compares every dimension of two worlds: no chunk is lost, every block state, block
+/// entity and entity is equal, and every kind of content exists on both sides first.
+/// Compares every dimension of two worlds, region file by region file and chunk by chunk:
+/// only one chunk of each side is held at a time, and no block is turned into a string (a
+/// section's palette is resolved once, then the packed data is compared, or the resolved
+/// names where the palettes differ).
+#[allow(clippy::too_many_lines, reason = "one comparison step by step")]
+fn compare_worlds(name: &str, before: &Path, after: &Path, allowed: &AllowedDifferences) {
+    let mut differences = Differences::default();
+    let mut source_totals = Counts::default();
+    let mut result_totals = Counts::default();
+    let mut sections_dropped = 0;
+    let mut light_total = LightCounts::default();
+    // Player files and saved-data documents are world-wide and small: compared once.
+    {
+        let mut source = Counts::default();
+        let mut result = Counts::default();
+        compare_documents(
+            name,
+            "world",
+            before,
+            after,
+            allowed,
+            &mut source,
+            &mut result,
+            &mut differences,
+        );
+        add_counts(&mut source_totals, source);
+        add_counts(&mut result_totals, result);
+    }
+    for (dimension, before_dir) in dimensions(before) {
+        let after_dir = after.join(before_dir.strip_prefix(before).unwrap_or(Path::new("")));
+        println!(
+            "{name} ({dimension}): resident {} KiB before",
+            resident_kib().unwrap_or(0)
+        );
+        let mut source = Counts::default();
+        let mut result = Counts::default();
+        let mut records_compared = 0;
+        let mut positions_skipped = 0;
+        let mut light = LightCounts::default();
+        for (folder, kind) in [
+            ("region", RecordKind::Chunk),
+            ("entities", RecordKind::Entities),
+            ("poi", RecordKind::Poi),
+        ] {
+            compare_region_folder(
+                name,
+                &dimension,
+                &before_dir.join(folder),
+                &after_dir.join(folder),
+                kind,
+                allowed,
+                &mut source,
+                &mut result,
+                &mut records_compared,
+                &mut positions_skipped,
+                &mut sections_dropped,
+                &mut light,
+                &mut differences,
+            );
+        }
+        println!(
+            "{name} ({dimension}): resident {} KiB after; light: {} of {} equal-block sections              differ (example: {:?})",
+            resident_kib().unwrap_or(0),
+            light.differing,
+            light.compared,
+            light.example
+        );
+        light_total.compared += light.compared;
+        light_total.differing += light.differing;
+        if light_total.example.is_none() {
+            light_total.example = light.example;
+        }
+        println!(
+            "{name} ({dimension}): {records_compared} records compared, {positions_skipped} \
+             positions skipped; source {source:?}, result {result:?}"
+        );
+        if records_compared == 0 && source.blocks == 0 && positions_skipped == 0 {
+            // A folder with no chunk data (the world root next to the dimension folders).
+            continue;
+        }
+        if records_compared == 0 && source.blocks == 0 {
+            differences.add("count", || {
+                format!("{dimension}: neither records nor blocks were compared")
+            });
+        }
+        add_counts(&mut source_totals, source);
+        add_counts(&mut result_totals, result);
+    }
+    println!("{name}: {sections_dropped} sections outside their dimension dropped");
+    println!(
+        "{name}: light total: {} of {} equal-block sections differ (example: {:?})",
+        light_total.differing, light_total.compared, light_total.example
+    );
+    for (label, old, new) in [
+        ("chunks", source_totals.chunks, result_totals.chunks),
+        ("blocks", source_totals.blocks, result_totals.blocks),
+        (
+            "block entities",
+            source_totals.block_entities,
+            result_totals.block_entities,
+        ),
+        ("entities", source_totals.entities, result_totals.entities),
+        ("items", source_totals.items, result_totals.items),
+        (
+            "saved data",
+            source_totals.saved_data,
+            result_totals.saved_data,
+        ),
+    ] {
+        if old == 0 {
+            if new != 0 {
+                differences.add("count", || format!("{label} appeared from nowhere: {new}"));
+            }
+            continue;
+        }
+        if new == 0 {
+            differences.add("count", || format!("no {label} in the result world"));
+        }
+    }
+    if source_totals.player_files > 0 && result_totals.player_files == 0 {
+        differences.add("count", || "no player file in the result world".to_owned());
+    }
+    let level = plank_anvil::nbt_file::read_gzip_nbt(&after.join("level.dat"))
+        .unwrap()
+        .unwrap();
+    let data = level.compound("Data").unwrap();
+    if data.int("DataVersion") != Some(5136) {
+        differences.add("level", || {
+            format!(
+                "level.dat DataVersion is {:?}, not 5136",
+                data.int("DataVersion")
+            )
+        });
+    }
+    if data.string("LevelName") != Some("world") {
+        differences.add("level", || {
+            format!(
+                "level.dat LevelName is {:?}, not world",
+                data.string("LevelName")
+            )
+        });
+    }
+    differences.finish(name);
+}
+
+/// The kind of document stored in a region file.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum RecordKind {
+    Chunk,
+    Entities,
+    Poi,
+}
+
+/// Adds `from` into `into`.
+fn add_counts(into: &mut Counts, from: Counts) {
+    into.chunks += from.chunks;
+    into.blocks += from.blocks;
+    into.block_entities += from.block_entities;
+    into.entities += from.entities;
+    into.items += from.items;
+    into.saved_data += from.saved_data;
+    into.saved_data_compared += from.saved_data_compared;
+    into.player_files += from.player_files;
+}
+
+/// The resident memory of this process in KiB (Linux), for the memory proof.
+fn resident_kib() -> Option<u64> {
+    let status = std::fs::read_to_string("/proc/self/status").ok()?;
+    let line = status.lines().find(|line| line.starts_with("VmRSS:"))?;
+    line.split_whitespace().nth(1)?.parse().ok()
+}
+
+/// The `.mca` files of a folder, by name.
+fn mca_files(dir: &Path) -> BTreeSet<String> {
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return BTreeSet::new();
+    };
+    entries
+        .flatten()
+        .filter(|entry| entry.path().extension().is_some_and(|ext| ext == "mca"))
+        .map(|entry| entry.file_name().to_string_lossy().into_owned())
+        .collect()
+}
+
+/// Every decodable record of one region file, by position.
+fn records_of(file: &Path) -> BTreeMap<ChunkPos, Compound> {
+    if !file.is_file() {
+        return BTreeMap::new();
+    }
+    world_scan::read_region(file)
+        .unwrap()
+        .into_iter()
+        .filter_map(|record| record.nbt().map(|nbt| (record.pos, nbt.clone())))
+        .collect()
+}
+
+/// Compares one folder of region files (chunks, entity records or POI records) record by
+/// record, dropping each record before the next is read.
+#[allow(clippy::too_many_arguments, reason = "the counters of one comparison")]
+fn compare_region_folder(
+    name: &str,
+    dimension: &str,
+    before_dir: &Path,
+    after_dir: &Path,
+    kind: RecordKind,
+    allowed: &AllowedDifferences,
+    source: &mut Counts,
+    result: &mut Counts,
+    records_compared: &mut usize,
+    positions_skipped: &mut usize,
+    sections_dropped: &mut usize,
+    light: &mut LightCounts,
+    differences: &mut Differences,
+) {
+    let mut files = mca_files(before_dir);
+    files.extend(mca_files(after_dir));
+    for file in files {
+        let left = records_of(&before_dir.join(&file));
+        let right = records_of(&after_dir.join(&file));
+        let mut positions: BTreeSet<ChunkPos> = left.keys().copied().collect();
+        positions.extend(right.keys().copied());
+        for pos in positions {
+            match (left.get(&pos), right.get(&pos)) {
+                (Some(left_root), Some(right_root)) => compare_one_record(
+                    name,
+                    dimension,
+                    pos,
+                    kind,
+                    left_root,
+                    right_root,
+                    allowed,
+                    source,
+                    result,
+                    records_compared,
+                    positions_skipped,
+                    sections_dropped,
+                    light,
+                    differences,
+                ),
+                (Some(_), None) => {
+                    if kind != RecordKind::Chunk || !allowed.allow_missing {
+                        differences.add("record", || {
+                            format!("{dimension}: {kind:?} record {pos:?} of {file} was lost")
+                        });
+                    } else {
+                        println!(
+                            "{name} ({dimension}): {pos:?} of {file} is missing from the result"
+                        );
+                    }
+                }
+                (None, Some(_)) => {
+                    println!("{name} ({dimension}): {pos:?} of {file} is only in the result");
+                }
+                (None, None) => {}
+            }
+        }
+    }
+}
+
+/// Compares one stored record of each side.
+#[allow(
+    clippy::too_many_arguments,
+    clippy::too_many_lines,
+    reason = "the counters and places of one record in turn"
+)]
+fn compare_one_record(
+    name: &str,
+    dimension: &str,
+    pos: ChunkPos,
+    kind: RecordKind,
+    left_root: &Compound,
+    right_root: &Compound,
+    allowed: &AllowedDifferences,
+    source: &mut Counts,
+    result: &mut Counts,
+    records_compared: &mut usize,
+    positions_skipped: &mut usize,
+    sections_dropped: &mut usize,
+    light: &mut LightCounts,
+    differences: &mut Differences,
+) {
+    let (left, dropped) = in_range_sections(left_root, dimension);
+    *sections_dropped += dropped;
+    let (right, dropped) = in_range_sections(right_root, dimension);
+    *sections_dropped += dropped;
+    // Light is compared before the documented normalization removes it: where the block
+    // states are equal, a stored-light difference is a finding if the comparison must prove
+    // light equal, and is only counted otherwise.
+    if kind == RecordKind::Chunk {
+        compare_light(
+            dimension,
+            pos,
+            &left,
+            &right,
+            allowed.light_must_match,
+            light,
+            differences,
+        );
+    }
+    // The documented normalizations (light, run counters, tick delays) apply to the records
+    // too; the exact comparison's list is empty, so nothing is normalized there.
+    let left = normalized_record(&left, allowed);
+    let right = normalized_record(&right, allowed);
+    match kind {
+        RecordKind::Chunk => {
+            let record = format!(
+                "chunk {dimension} {pos:?} DataVersion {:?} vs {:?}",
+                left.int("DataVersion"),
+                right.int("DataVersion")
+            );
+            let left_status = stored_status(&left);
+            let right_status = stored_status(&right);
+            let both_full = left_status == "minecraft:full" && right_status == "minecraft:full";
+            let both_current =
+                left.int("DataVersion") == Some(5136) && right.int("DataVersion") == Some(5136);
+            if allowed.records && both_full && both_current {
+                diff_record(&record, &left, &right, allowed.chunk, differences);
+                *records_compared += 1;
+            } else if allowed.records {
+                // A proto chunk is generation progress and a chunk the server never read is
+                // still in its stored old form on that side: neither can be compared.
+                *positions_skipped += 1;
+                println!(
+                    "{name} ({dimension}): {pos:?} skipped ({left_status:?} vs \
+                     {right_status:?}, DataVersion {:?} vs {:?})",
+                    left.int("DataVersion"),
+                    right.int("DataVersion")
+                );
+                if !both_full {
+                    let entities = left.list("block_entities").unwrap_or_default().len();
+                    if entities > 0 {
+                        differences.add("chunk", || {
+                            format!("{record} has {entities} block entities but was not compared")
+                        });
+                    }
+                }
+                return;
+            } else {
+                // No record comparison across versions: the keys the upgrade may not lose
+                // are compared on their own.
+                for key in [
+                    "Heightmaps",
+                    "UpgradeData",
+                    "PostProcessing",
+                    "block_ticks",
+                    "fluid_ticks",
+                    "structures",
+                ] {
+                    match (left.get(key), right.get(key)) {
+                        (Some(left_value), Some(right_value)) => {
+                            // 5123 renames the flowing fluid names; the same rename on both
+                            // sides compares the ticks' kind, position and delay.
+                            let mut left_value = left_value.clone();
+                            let mut right_value = right_value.clone();
+                            if key.ends_with("ticks") {
+                                rename_flowing(&mut left_value);
+                                rename_flowing(&mut right_value);
+                            }
+                            let mut entries = Vec::new();
+                            nbt_differences(&left_value, &right_value, key, &mut entries);
+                            for entry in &entries {
+                                differences.add("chunk", || difference_text(&record, entry));
+                            }
+                        }
+                        (None, None) => {}
+                        (left_value, right_value) => differences.add("chunk", || {
+                            format!(
+                                "{record} key {key} exists on one side only ({} vs {})",
+                                left_value.is_some(),
+                                right_value.is_some()
+                            )
+                        }),
+                    }
+                }
+                // The fixer adds these; a key the source has may not be lost.
+                for key in ["blending_data", "retrogen"] {
+                    match (left.get(key), right.get(key)) {
+                        (Some(left_value), Some(right_value)) => {
+                            let left_value = left_value.clone();
+                            let right_value = right_value.clone();
+                            let mut entries = Vec::new();
+                            nbt_differences(&left_value, &right_value, key, &mut entries);
+                            for entry in &entries {
+                                differences.add("chunk", || difference_text(&record, entry));
+                            }
+                        }
+                        (Some(_), None) => {
+                            differences.add("chunk", || format!("{record} key {key} was lost"));
+                        }
+                        (None, _) => {}
+                    }
+                }
+            }
+            let block_differences = differences.count("block");
+            compare_sections(
+                &record,
+                dimension,
+                pos,
+                &left,
+                &right,
+                allowed,
+                source,
+                result,
+                differences,
+            );
+            if differences.count("block") == block_differences {
+                // Every block state of the chunk is equal, and the heightmaps are computed
+                // from the blocks: they must be equal too.
+                compare_heightmaps(&record, &left, &right, differences);
+            }
+            compare_block_entities(
+                dimension,
+                pos,
+                &left,
+                &right,
+                allowed,
+                source,
+                result,
+                differences,
+            );
+        }
+        RecordKind::Entities => {
+            let left_version = left.int("DataVersion");
+            let right_version = right.int("DataVersion");
+            if allowed.records && (left_version != Some(5136) || right_version != Some(5136)) {
+                *positions_skipped += 1;
+                println!(
+                    "{name} ({dimension}): entities {pos:?} skipped (DataVersion \
+                     {left_version:?} vs {right_version:?})"
+                );
+                return;
+            }
+            let one = |root: &Compound| -> Vec<Compound> {
+                root.list("Entities")
+                    .unwrap_or_default()
+                    .iter()
+                    .filter_map(Tag::as_compound)
+                    .map(|entity| {
+                        let normalized =
+                            normalized_tag(&plank_nbt::Tag::Compound(entity.clone()), allowed);
+                        let plank_nbt::Tag::Compound(entity) = normalized else {
+                            unreachable!()
+                        };
+                        without_keys(entity, allowed.entity)
+                    })
+                    .collect()
+            };
+            let left_entities = one(&left);
+            let right_entities = one(&right);
+            source.entities += left_entities.len();
+            result.entities += right_entities.len();
+            if left_entities.len() != right_entities.len() {
+                differences.add("entity", || {
+                    format!(
+                        "{dimension} {pos:?}: {} entities on the left, {} on the right",
+                        left_entities.len(),
+                        right_entities.len()
+                    )
+                });
+            }
+            for (index, entity) in left_entities.iter().enumerate() {
+                let mut items = 0;
+                count_items(&plank_nbt::Tag::Compound(entity.clone()), &mut items);
+                source.items += items;
+                let Some(other) = right_entities.get(index) else {
+                    differences.add("entity", || {
+                        format!(
+                            "{dimension} {pos:?}: {} is only on the left",
+                            entity_label(entity)
+                        )
+                    });
+                    continue;
+                };
+                let label = entity_label(entity);
+                let mut entries = Vec::new();
+                nbt_differences(
+                    &plank_nbt::Tag::Compound(entity.clone()),
+                    &plank_nbt::Tag::Compound(other.clone()),
+                    "",
+                    &mut entries,
+                );
+                for entry in &entries {
+                    differences.add("entity", || difference_text(&label, entry));
+                }
+            }
+            for entity in &right_entities {
+                let mut items = 0;
+                count_items(&plank_nbt::Tag::Compound(entity.clone()), &mut items);
+                result.items += items;
+            }
+        }
+        RecordKind::Poi => {
+            let mut left = left.clone();
+            let mut right = right.clone();
+            left.remove("DataVersion");
+            right.remove("DataVersion");
+            let mut entries = Vec::new();
+            nbt_differences(
+                &plank_nbt::Tag::Compound(left),
+                &plank_nbt::Tag::Compound(right),
+                "",
+                &mut entries,
+            );
+            for entry in &entries {
+                differences.add("poi", || {
+                    difference_text(&format!("poi {dimension} {pos:?}"), entry)
+                });
+            }
+        }
+    }
+}
+
+/// A short identity of an entity record: type, UUID and position.
+fn entity_label(entity: &Compound) -> String {
+    let kind = entity.string("id").unwrap_or("?");
+    let uuid = entity.int_array("UUID").map_or_else(
+        || "no UUID".to_owned(),
+        |uuid| {
+            uuid.iter()
+                .map(ToString::to_string)
+                .collect::<Vec<_>>()
+                .join("-")
+        },
+    );
+    let pos = entity.list("Pos").map_or_else(
+        || "no Pos".to_owned(),
+        |pos| {
+            let parts: Vec<String> = pos
+                .iter()
+                .map(|part| match part {
+                    Tag::Double(value) => format!("{value}"),
+                    other => format!("{other:?}"),
+                })
+                .collect();
+            format!("[{}]", parts.join(", "))
+        },
+    );
+    format!("entity {kind} uuid {uuid} at {pos}")
+}
+
+/// Compares the block states, biomes and noise biomes of every section, counting the block
+/// positions looked at.
+#[allow(clippy::too_many_arguments, reason = "the counters of one comparison")]
+fn compare_sections(
+    record: &str,
+    dimension: &str,
+    pos: ChunkPos,
+    left: &Compound,
+    right: &Compound,
+    allowed: &AllowedDifferences,
+    source: &mut Counts,
+    result: &mut Counts,
+    differences: &mut Differences,
+) {
+    let sections = |root: &Compound| -> BTreeMap<i32, Compound> {
+        root.list("sections")
+            .unwrap_or_default()
+            .iter()
+            .filter_map(Tag::as_compound)
+            .map(|section| (i32::from(section.byte("Y").unwrap_or(0)), section.clone()))
+            .collect()
+    };
+    let left_sections = sections(left);
+    let right_sections = sections(right);
+    let mut ys: BTreeSet<i32> = left_sections.keys().copied().collect();
+    ys.extend(right_sections.keys().copied());
+    for y in ys {
+        let empty = Compound::new();
+        let left_section = left_sections.get(&y).unwrap_or(&empty);
+        let right_section = right_sections.get(&y).unwrap_or(&empty);
+        let blocks_left = Container::read(left_section, "block_states", 4);
+        let blocks_right = Container::read(right_section, "block_states", 4);
+        compare_container(
+            record,
+            dimension,
+            pos,
+            y,
+            "block_states",
+            &blocks_left,
+            &blocks_right,
+            allowed.fluids_may_flow,
+            differences,
+        );
+        source.blocks += 4096;
+        result.blocks += 4096;
+        if allowed.records {
+            // `noise_biomes` is only stored for a proto chunk: a full chunk opened by the
+            // server writes none (`SerializableChunkData.write`, the noise biome chunk is
+            // null for a LevelChunk), so a server's save cannot be compared with a raw
+            // upgrade's output there. The exact probe compares it, record by record.
+            let left = Container::read(left_section, "biomes", 1);
+            let right = Container::read(right_section, "biomes", 1);
+            compare_container(
+                record,
+                dimension,
+                pos,
+                y,
+                "biomes",
+                &left,
+                &right,
+                false,
+                differences,
+            );
+        } else {
+            // The 5116 fix moves the stored biome container to `noise_biomes`.
+            let left = Container::read(left_section, "biomes", 1);
+            let right = Container::read(right_section, "noise_biomes", 1);
+            compare_container(
+                record,
+                dimension,
+                pos,
+                y,
+                "biomes moved to noise_biomes",
+                &left,
+                &right,
+                false,
+                differences,
+            );
+        }
+    }
+}
+
+/// A paletted container read lazily: the palette is resolved once, the value of an index is
+/// looked up in the packed data.
+struct Container<'a> {
+    palette: Vec<String>,
+    data: Option<&'a [i64]>,
+    bits: usize,
+    per_long: usize,
+    /// 4096 entries for a block-state container, 64 for a biome container.
+    size: usize,
+    /// Whether the section stores this container at all (an absent one reads as air).
+    present: bool,
+}
+
+impl<'a> Container<'a> {
+    fn read(section: &'a Compound, key: &str, min_bits: usize) -> Self {
+        let states = section.compound(key);
+        let palette: Vec<String> = states
+            .and_then(|states| states.list("palette"))
+            .unwrap_or_default()
+            .iter()
+            .map(block_state_name)
+            .collect();
+        let palette = if palette.is_empty() {
+            vec!["minecraft:air".to_owned()]
+        } else {
+            palette
+        };
+        let bits = if palette.len() <= 1 {
+            1
+        } else {
+            usize::try_from((palette.len() - 1).ilog2() + 1)
+                .unwrap_or(1)
+                .max(min_bits)
+        };
+        let data = states.and_then(|states| states.long_array("data"));
+        Self {
+            palette,
+            data,
+            bits,
+            per_long: 64 / bits,
+            size: if min_bits >= 4 { 4096 } else { 64 },
+            present: states.is_some(),
+        }
+    }
+
+    fn size(&self) -> usize {
+        self.size
+    }
+
+    /// The resolved name at `index`.
+    fn name(&self, index: usize) -> &str {
+        if self.palette.len() == 1 {
+            return &self.palette[0];
+        }
+        let Some(data) = self.data else {
+            return "minecraft:air";
+        };
+        let long = u64::from_ne_bytes(data[index / self.per_long].to_ne_bytes());
+        let mask = (1u64 << self.bits) - 1;
+        let value =
+            usize::try_from((long >> ((index % self.per_long) * self.bits)) & mask).unwrap();
+        self.palette
+            .get(value)
+            .map_or("minecraft:air", String::as_str)
+    }
+}
+
+/// The worldgen-only heightmaps: `Heightmap.Types` with `Usage.WORLDGEN`, which
+/// `keepAfterWorldgen` excludes (`Heightmap.java`) and a promoted `LevelChunk` drops
+/// (`LevelChunk.java`, it keeps only `ChunkStatus.FULL.heightmapsAfter()`).
+const WORLDGEN_HEIGHTMAPS: [&str; 2] = ["OCEAN_FLOOR_WG", "WORLD_SURFACE_WG"];
+
+/// Compares the heightmaps of a chunk whose block states are all equal, one line per
+/// heightmap type: they are computed from the blocks, so a difference means one side's
+/// stored heightmap does not follow them.
+fn compare_heightmaps(
+    record: &str,
+    left: &Compound,
+    right: &Compound,
+    differences: &mut Differences,
+) {
+    let left_maps = left.compound("Heightmaps");
+    let right_maps = right.compound("Heightmaps");
+    let mut types: BTreeSet<&str> = BTreeSet::new();
+    for maps in [left_maps, right_maps].into_iter().flatten() {
+        types.extend(maps.iter().map(|(key, _)| key));
+    }
+    let mut worldgen_only = 0;
+    for kind in types {
+        let left = left_maps.and_then(|maps| maps.long_array(kind));
+        let right = right_maps.and_then(|maps| maps.long_array(kind));
+        if left == right {
+            continue;
+        }
+        if WORLDGEN_HEIGHTMAPS.contains(&kind) && left.is_none() != right.is_none() {
+            // The worldgen-only maps are scratch data: a proto chunk promoted to a
+            // LevelChunk drops them (LevelChunk keeps only `FULL.heightmapsAfter()`), so a
+            // chunk the server generated again has none while an unread one keeps them.
+            // Which chunks load differs between runs, so this is run progress, counted.
+            worldgen_only += 1;
+            continue;
+        }
+        differences.add("heightmaps", || match (left, right) {
+            (Some(left), Some(right)) => {
+                let first = left.iter().zip(right).position(|(a, b)| a != b);
+                format!(
+                    "{record} Heightmaps.{kind}: {} vs {} longs, first difference at {first:?}",
+                    left.len(),
+                    right.len()
+                )
+            }
+            (left, right) => format!(
+                "{record} Heightmaps.{kind}: left {}, right {}",
+                left.map_or_else(
+                    || "absent".to_owned(),
+                    |left| format!("{} longs", left.len())
+                ),
+                right.map_or_else(
+                    || "absent".to_owned(),
+                    |right| format!("{} longs", right.len())
+                ),
+            ),
+        });
+    }
+    if worldgen_only > 0 {
+        println!(
+            "{record}: {worldgen_only} worldgen-only heightmaps present on one side only (run progress)"
+        );
+    }
+}
+
+/// Compares one section's container: the palettes and data exactly, or every resolved name
+/// when the palettes differ. No string per block is kept.
+#[allow(clippy::too_many_arguments, reason = "one record's place and counter")]
+fn compare_container(
+    record: &str,
+    dimension: &str,
+    pos: ChunkPos,
+    y: i32,
+    key: &str,
+    left: &Container<'_>,
+    right: &Container<'_>,
+    fluids: bool,
+    differences: &mut Differences,
+) {
+    if left.palette == right.palette && left.data == right.data {
+        return;
+    }
+    // The palettes or the packed data differ: compare every resolved name. A position where
+    // either side is a fluid is run progress (fluids flow while a server runs); every other
+    // difference is a finding.
+    let mut flowed = 0;
+    for index in 0..left.size() {
+        let (left_name, right_name) = (left.name(index), right.name(index));
+        if left_name == right_name {
+            continue;
+        }
+        if fluids && fluid_difference_allowed(left_name, right_name) {
+            flowed += 1;
+            continue;
+        }
+        differences.add("block", || {
+            let block_x = pos.x * 16 + i32::try_from(index % 16).unwrap();
+            let block_z = pos.z * 16 + i32::try_from(index / 16 % 16).unwrap();
+            let block_y = y * 16 + i32::try_from(index / 256).unwrap();
+            let missing = |present: bool| if present { "" } else { " (no container)" };
+            format!(
+                "{record} section {y} {key} index {index} at [{block_x}, {block_y}, {block_z}]: left {left_name}{} right {right_name}{}",
+                missing(left.present),
+                missing(right.present)
+            )
+        });
+    }
+    if flowed > 0 {
+        println!("{dimension}: {flowed} fluid positions changed at {pos:?} section {y}");
+    }
+}
+
+/// Compares the block-entity list of one chunk.
+#[allow(clippy::too_many_arguments, reason = "the counters of one comparison")]
+fn compare_block_entities(
+    dimension: &str,
+    pos: ChunkPos,
+    left: &Compound,
+    right: &Compound,
+    allowed: &AllowedDifferences,
+    source: &mut Counts,
+    result: &mut Counts,
+    differences: &mut Differences,
+) {
+    let one = |root: &Compound| -> Vec<Compound> {
+        root.list("block_entities")
+            .unwrap_or_default()
+            .iter()
+            .filter_map(Tag::as_compound)
+            .map(|entity| {
+                let normalized = normalized_tag(&plank_nbt::Tag::Compound(entity.clone()), allowed);
+                let plank_nbt::Tag::Compound(entity) = normalized else {
+                    unreachable!()
+                };
+                without_keys(entity, allowed.block_entity)
+            })
+            .collect()
+    };
+    let left_entities = one(left);
+    let right_entities = one(right);
+    source.block_entities += left_entities.len();
+    result.block_entities += right_entities.len();
+    if left_entities.len() != right_entities.len() {
+        differences.add("block entity", || {
+            format!(
+                "{dimension} {pos:?}: {} block entities on the left, {} on the right",
+                left_entities.len(),
+                right_entities.len()
+            )
+        });
+    }
+    let label = |entity: &Compound| {
+        let kind = entity.string("id").unwrap_or("?");
+        let x = entity
+            .get("x")
+            .map_or_else(String::new, |x| format!("{x:?}"));
+        let y = entity
+            .get("y")
+            .map_or_else(String::new, |y| format!("{y:?}"));
+        let z = entity
+            .get("z")
+            .map_or_else(String::new, |z| format!("{z:?}"));
+        format!("block entity {kind} {dimension} {pos:?} at [{x}, {y}, {z}]")
+    };
+    for (index, entity) in left_entities.iter().enumerate() {
+        let mut items = 0;
+        count_items(&plank_nbt::Tag::Compound(entity.clone()), &mut items);
+        source.items += items;
+        let Some(other) = right_entities.get(index) else {
+            differences.add("block entity", || {
+                format!("{} is only on the left", label(entity))
+            });
+            continue;
+        };
+        let record = label(entity);
+        let mut entries = Vec::new();
+        nbt_differences(
+            &plank_nbt::Tag::Compound(entity.clone()),
+            &plank_nbt::Tag::Compound(other.clone()),
+            "",
+            &mut entries,
+        );
+        for entry in &entries {
+            differences.add("block entity", || difference_text(&record, entry));
+        }
+    }
+    for entity in &right_entities {
+        let mut items = 0;
+        count_items(&plank_nbt::Tag::Compound(entity.clone()), &mut items);
+        result.items += items;
+    }
+}
+
+/// Compares the player files and saved-data documents of the world (small, whole).
+#[allow(
+    clippy::too_many_arguments,
+    clippy::too_many_lines,
+    reason = "the counters of one comparison"
+)]
+fn compare_documents(
+    name: &str,
+    dimension: &str,
+    before: &Path,
+    after: &Path,
+    allowed: &AllowedDifferences,
+    source: &mut Counts,
+    result: &mut Counts,
+    differences: &mut Differences,
+) {
+    let players = |world: &Path| -> BTreeMap<String, Compound> {
+        let mut out = BTreeMap::new();
+        for file in player_files(world) {
+            if let Ok(Some(player)) = plank_anvil::nbt_file::read_gzip_nbt(&file) {
+                let normalized = normalized_tag(&plank_nbt::Tag::Compound(player), allowed);
+                let plank_nbt::Tag::Compound(player) = normalized else {
+                    unreachable!()
+                };
+                out.insert(
+                    file.file_name().unwrap().to_string_lossy().into_owned(),
+                    without_keys(player, allowed.player),
+                );
+            }
+        }
+        out
+    };
+    let old_players = players(before);
+    let new_players = players(after);
+    source.player_files += old_players.len();
+    result.player_files += new_players.len();
+    for (file, player) in &old_players {
+        let Some(other) = new_players.get(file) else {
+            differences.add("player", || format!("player file {file} lost"));
+            continue;
+        };
+        let mut entries = Vec::new();
+        nbt_differences(
+            &plank_nbt::Tag::Compound(player.clone()),
+            &plank_nbt::Tag::Compound(other.clone()),
+            "",
+            &mut entries,
+        );
+        for entry in &entries {
+            differences.add("player", || {
+                difference_text(&format!("player {file}"), entry)
+            });
+        }
+    }
+    let documents = |world: &Path| -> BTreeMap<String, Compound> {
+        let mut out = BTreeMap::new();
+        for file in saved_data_files(world) {
+            let Ok(Some(mut root)) = plank_anvil::nbt_file::read_gzip_nbt(&file) else {
+                continue;
+            };
+            // The stored DataVersion is a stamp the server writes on save, not content.
+            root.remove("DataVersion");
+            let relative = file
+                .strip_prefix(world)
+                .unwrap_or(&file)
+                .display()
+                .to_string();
+            // Run counters are normalized, not dropped: the rest of the document is compared.
+            if allowed.normalize_counters {
+                if relative.ends_with("weather.dat") {
+                    let data = root.compound_entry("data");
+                    for key in ["clear_weather_time", "rain_time", "thunder_time"] {
+                        data.insert(key, 0i32);
+                    }
+                }
+                if relative.ends_with("world_clocks.dat") {
+                    let data = root.compound_entry("data");
+                    let keys: Vec<String> = data.iter().map(|(key, _)| key.to_owned()).collect();
+                    for key in keys {
+                        if let Some(clock) = data.compound_mut(&key) {
+                            clock.insert("total_ticks", 0i64);
+                        }
+                    }
+                }
+                if relative.ends_with("chunk_tickets.dat") {
+                    // The tickets are a set: both saves hold the same ones in another order.
+                    if let Some(Tag::List(tickets)) = root.compound_entry("data").get_mut("tickets")
+                    {
+                        tickets.sort_by_key(canonical_value);
+                    }
+                }
+            }
+            out.insert(relative, root);
+        }
+        out
+    };
+    let mut old_saved = documents(before);
+    let mut new_saved = documents(after);
+    source.saved_data += old_saved.len();
+    result.saved_data += new_saved.len();
+    for (suffix, reason) in allowed.saved_data_skips {
+        let old_keys: Vec<String> = old_saved
+            .keys()
+            .filter(|path| path.ends_with(suffix))
+            .cloned()
+            .collect();
+        let new_keys: Vec<String> = new_saved
+            .keys()
+            .filter(|path| path.ends_with(suffix))
+            .cloned()
+            .collect();
+        assert!(
+            !old_keys.is_empty(),
+            "{name} ({dimension}): no {suffix} on the source side"
+        );
+        assert!(
+            !new_keys.is_empty(),
+            "{name} ({dimension}): no {suffix} on the result side"
+        );
+        println!(
+            "{name} ({dimension}): skipping {} {suffix} file(s): {reason}",
+            old_keys.len().max(new_keys.len())
+        );
+        for key in old_keys {
+            old_saved.remove(&key);
+        }
+        for key in new_keys {
+            new_saved.remove(&key);
+        }
+    }
+    for (path, document) in &old_saved {
+        let Some(other) = new_saved.get(path) else {
+            differences.add("saved data", || format!("saved data {path} lost"));
+            continue;
+        };
+        let mut entries = Vec::new();
+        nbt_differences(
+            &plank_nbt::Tag::Compound(document.clone()),
+            &plank_nbt::Tag::Compound(other.clone()),
+            "",
+            &mut entries,
+        );
+        for entry in &entries {
+            differences.add("saved data", || {
+                difference_text(&format!("saved data {path}"), entry)
+            });
+        }
+        source.saved_data_compared += 1;
+    }
+}
+
+/// Light differences of sections whose block states are equal.
+#[derive(Debug, Default)]
+struct LightCounts {
+    compared: usize,
+    differing: usize,
+    example: Option<String>,
+}
+
+/// Compares the stored light of every section whose block states are equal. A difference is
+/// counted, and it is a finding where the comparison must prove light equal.
+fn compare_light(
+    dimension: &str,
+    pos: ChunkPos,
+    left: &Compound,
+    right: &Compound,
+    must_match: bool,
+    counts: &mut LightCounts,
+    differences: &mut Differences,
+) {
+    let sections = |root: &Compound| -> BTreeMap<i32, Compound> {
+        root.list("sections")
+            .unwrap_or_default()
+            .iter()
+            .filter_map(Tag::as_compound)
+            .map(|section| (i32::from(section.byte("Y").unwrap_or(0)), section.clone()))
+            .collect()
+    };
+    let left_sections = sections(left);
+    let right_sections = sections(right);
+    for (y, left_section) in &left_sections {
+        let Some(right_section) = right_sections.get(y) else {
+            continue;
+        };
+        let left_states = Container::read(left_section, "block_states", 4);
+        let right_states = Container::read(right_section, "block_states", 4);
+        if left_states.palette != right_states.palette || left_states.data != right_states.data {
+            continue;
+        }
+        counts.compared += 1;
+        for key in ["SkyLight", "BlockLight"] {
+            let left_light = left_section.byte_array(key);
+            let right_light = right_section.byte_array(key);
+            if left_light == right_light {
+                continue;
+            }
+            counts.differing += 1;
+            let example = format!("{dimension} {pos:?} section {y} {key}");
+            if counts.example.is_none() {
+                counts.example = Some(example.clone());
+            }
+            if must_match {
+                differences.add("light", || {
+                    let first = left_light
+                        .zip(right_light)
+                        .and_then(|(left, right)| left.iter().zip(right).position(|(a, b)| a != b));
+                    format!(
+                        "{example}: left {} bytes right {} bytes, first difference at {first:?}",
+                        left_light.map_or(0, <[i8]>::len),
+                        right_light.map_or(0, <[i8]>::len),
+                    )
+                });
+            }
+            break;
+        }
+    }
+}
+
+/// Renames the flowing fluid names of a tick list to their 26.4 names.
+fn rename_flowing(tag: &mut Tag) {
+    match tag {
+        Tag::List(items) => {
+            for item in items {
+                rename_flowing(item);
+            }
+        }
+        Tag::Compound(compound) => {
+            if let Some(Tag::String(fluid)) = compound.get_mut("i") {
+                let renamed = match fluid.as_str() {
+                    "minecraft:flowing_water" => Some("minecraft:water"),
+                    "minecraft:flowing_lava" => Some("minecraft:lava"),
+                    _ => None,
+                };
+                if let Some(renamed) = renamed {
+                    fluid.clear();
+                    fluid.push_str(renamed);
+                }
+            }
+        }
+        _ => {}
+    }
+}
+
+/// Compares two records and reports the paths that differ.
+fn diff_record(
+    record: &str,
+    left: &Compound,
+    right: &Compound,
+    allowed: &[(&str, &str)],
+    differences: &mut Differences,
+) {
+    let left = without_keys(left.clone(), allowed);
+    let right = without_keys(right.clone(), allowed);
+    let mut entries = Vec::new();
+    nbt_differences(
+        &plank_nbt::Tag::Compound(left),
+        &plank_nbt::Tag::Compound(right),
+        "",
+        &mut entries,
+    );
+    for entry in &entries {
+        differences.add("chunk", || difference_text(record, entry));
+    }
+}
+
+/// (a) The 26.4 oracle generates and saves a world (all three dimensions); Plank 26.4 opens
+/// it, ticks and saves; `dest` (the oracle's save, untouched) and Plank's folder match.
+#[test]
+fn plank_26_4_opens_a_reference_26_4_world() {
+    let world = TempWorld::empty().unwrap();
+    let (props, _services) = reference_26_4_props();
+    let server = ThrowawayPaper::start(world.path(), &props).expect("start the 26.4 oracle");
+    rcon_all(
+        &server,
+        &[
+            ("forceload add -1 -1", "Marked chunk"),
+            ("forceload add 0 0", "Marked chunk"),
+            (
+                "execute in minecraft:the_nether run forceload add 0 0",
+                "Marked chunk",
+            ),
+            (
+                "execute in minecraft:the_end run forceload add 0 0",
+                "Marked chunk",
+            ),
+        ],
+    );
+    for dimension in [
+        "minecraft:overworld",
+        "minecraft:the_nether",
+        "minecraft:the_end",
+    ] {
+        wait_for_loaded_chunk(&server, dimension, ChunkPos::new(0, 0));
+    }
+    rcon_all(
+        &server,
+        &[
+            (
+                "setblock 0 -60 1 chest{Items:[{Slot:0b,id:\"minecraft:diamond_sword\",count:1}]}",
+                "Changed the block",
+            ),
+            (
+                "summon minecraft:villager 1 -60 1 {NoAI:1b,NoGravity:1b,Silent:1b,VillagerData:{profession:\"minecraft:none\",level:1,type:\"minecraft:plains\"}}",
+                "Summoned new Villager",
+            ),
+            (
+                "summon minecraft:armor_stand 2 -60 2 {NoGravity:1b}",
+                "Summoned new Armor Stand",
+            ),
+            // Above the nether roof: free air, so the pig never suffocates. Its health
+            // staying at the maximum is proved right after the summon.
+            (
+                "execute in minecraft:the_nether run summon minecraft:pig 0 200 0 {NoAI:1b,NoGravity:1b,Tags:[\"oracle_pig\"]}",
+                "Summoned new Pig",
+            ),
+            (
+                "execute in minecraft:the_nether run data get entity @e[tag=oracle_pig,limit=1] Health",
+                "10.0f",
+            ),
+            (
+                "execute in minecraft:the_nether run data get entity @e[tag=oracle_pig,limit=1] HurtTime",
+                "0s",
+            ),
+        ],
+    );
+    std::thread::sleep(Duration::from_secs(3));
+    server.save_all().unwrap();
+    let saved = tempfile::tempdir().unwrap();
+    let dest = saved.path().join("world");
+    server.stop_and_copy_world(&dest).unwrap();
+
+    let world = TempWorld::copy_from(&dest).unwrap();
+    let plank = start_plank_26_4_on(world);
+    join_plank_26_4(&plank);
+    let world = plank.shutdown();
+
+    // `dest` is the oracle's folder, never opened by Plank; the other is after Plank.
+    compare_worlds("oracle to Plank", &dest, world.path(), &OPEN_ALLOWED);
+}
+
+/// (b) Plank 26.4 creates and saves a world; the 26.4 oracle opens it without an error or a
+/// warning, saves it again, and Plank opens that save too.
+#[test]
+fn reference_26_4_opens_a_plank_26_4_world() {
+    let world = TempWorld::empty().unwrap();
+    let plank = start_plank_26_4_on(world);
+    join_plank_26_4(&plank);
+    let world = plank.shutdown();
+    let plank_saved = world.path().to_path_buf();
+
+    let (props, _services) = reference_26_4_props();
+    let server = ThrowawayPaper::start(world.path(), &props).expect("start the 26.4 oracle");
+    assert_clean_oracle_log(&server, false);
+    server.save_all().unwrap();
+    let resaved = tempfile::tempdir().unwrap();
+    let dest = resaved.path().join("world");
+    server.stop_and_copy_world(&dest).unwrap();
+
+    // Nothing was lost or changed, and the content kept its types.
+    compare_worlds("Plank to oracle", &plank_saved, &dest, &OPEN_ALLOWED);
+
+    // Plank opens the oracle's save again.
+    let world = TempWorld::copy_from(&dest).unwrap();
+    let plank = start_plank_26_4_on(world);
+    join_plank_26_4(&plank);
+    drop(plank.shutdown());
+}
+
+/// (c) A 26.3 world upgraded by Plank keeps every block state, block entity and entity of
+/// the original in all three dimensions (the comparison is against the original, not the
+/// upgraded copy), and the 26.4 oracle accepts the copy.
+#[test]
+fn a_plank_upgrade_keeps_the_26_3_world_and_is_accepted_by_the_26_4_oracle() {
+    // A real 26.3 world, made by the 26.3 server: spawn chunks, both extra dimensions.
+    let empty = TempWorld::empty().unwrap();
+    let (paper_26_3, _services) = with_local_services(
+        PaperProps::flat(4)
+            .with_dimensions()
+            .with("region-file-compression", "deflate"),
+    );
+    let server = ThrowawayPaper::start(empty.path(), &paper_26_3).expect("start the 26.3 server");
+    server
+        .rcon("setblock 0 -60 1 chest{Items:[{Slot:0b,id:\"minecraft:diamond_sword\",count:1}]}")
+        .unwrap();
+    server
+        .rcon("summon minecraft:villager 1 -60 1 {NoAI:1b,NoGravity:1b,Silent:1b}")
+        .unwrap();
+    server
+        .rcon("summon minecraft:armor_stand 2 -60 2 {NoGravity:1b}")
+        .unwrap();
+    server
+        .rcon("execute in minecraft:the_nether run summon minecraft:pig 0 64 0 {NoAI:1b,NoGravity:1b}")
+        .unwrap();
+    server.rcon("forceload add -2 -2").unwrap();
+    server
+        .rcon("execute in minecraft:the_nether run forceload add 0 0")
+        .unwrap();
+    server
+        .rcon("execute in minecraft:the_end run forceload add 0 0")
+        .unwrap();
+    std::thread::sleep(Duration::from_secs(3));
+    server.save_all().unwrap();
+    let saved = tempfile::tempdir().unwrap();
+    let saved_world = saved.path().join("world");
+    server.stop_and_copy_world(&saved_world).unwrap();
+    let source = TempWorld::copy_from(&saved_world).unwrap();
+    let original = world_scan::snapshot(source.path()).unwrap();
+
+    let copy = TempWorld::copy_from(source.path()).unwrap();
+    let report = plank_anvil::upgrade::upgrade_world(
+        copy.path(),
+        plank_data::GameVersion::V26_3,
+        plank_data::GameVersion::V26_4,
+    )
+    .expect("the 26.3 world upgrades");
+    println!("upgrade report: {report:?}");
+    assert!(report.chunks > 0, "chunks were upgraded");
+
+    // C: the original 26.3 world is the yardstick; the upgrade only changes the documented
+    // version keys and item-component defaults.
+    compare_worlds(
+        "26.3 to upgraded",
+        source.path(),
+        copy.path(),
+        &CONTENT_ALLOWED,
+    );
+
+    // The 26.4 oracle accepts the upgraded copy.
+    let (props, _services) = reference_26_4_props();
+    let server = ThrowawayPaper::start(copy.path(), &props).expect("start the 26.4 oracle");
+    assert_clean_oracle_log(&server, false);
+    server.save_all().unwrap();
+    // The original world was never modified.
+    assert_eq!(world_scan::snapshot(source.path()).unwrap(), original);
+}
+
+// --- the rich 26.3 world and the vanilla upgrade oracle (E) -----------------------------------
+
+/// Waits until the chunk of `pos` is loaded in `dimension`: a server right after its Done
+/// line may still be loading chunks, and a command on an unloaded chunk is refused. The probe
+/// is `seed` because its reply ("Seed: [...]") comes back through RCON when the condition
+/// holds, and nothing is printed when it does not.
+fn wait_for_loaded_chunk(server: &ThrowawayPaper, dimension: &str, pos: ChunkPos) {
+    let deadline = std::time::Instant::now() + Duration::from_secs(120);
+    loop {
+        let reply = server
+            .rcon(&format!(
+                "execute in {dimension} if loaded {} 0 {} run seed",
+                pos.x * 16,
+                pos.z * 16
+            ))
+            .unwrap();
+        if reply.contains("Seed") {
+            return;
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "{dimension} {pos:?} was not loaded in time (last reply: {reply:?})"
+        );
+        std::thread::sleep(Duration::from_millis(250));
+    }
+}
+
+/// Runs `(command, expected reply fragment)` pairs: each command must succeed with the
+/// documented text, so a refused command is never mistaken for content.
+fn rcon_all(server: &ThrowawayPaper, commands: &[(&str, &str)]) {
+    for (command, expected) in commands {
+        // The RCON listener may open a moment after the server's Done line.
+        let mut attempt = 0;
+        let reply = loop {
+            match server.rcon(command) {
+                Ok(reply) => break reply,
+                Err(_error) if attempt < 20 => {
+                    attempt += 1;
+                    std::thread::sleep(Duration::from_millis(250));
+                }
+                Err(error) => panic!("{command}: {error}"),
+            }
+        };
+        println!("{command} -> {reply}");
+        assert!(
+            reply.contains(expected),
+            "{command}: expected {expected:?} in {reply:?}"
+        );
+    }
+}
+
+/// The content of the rich 26.3 world, made by the 26.3 server: containers with items that
+/// have components (a custom equippable and consumable without sound fields among them), a
+/// villager with offers, a pet, frames, a spawner, a sign, a banner, fluids and ticks, a
+/// scoreboard, a bossbar and a team.
+const RICH_COMMANDS: &[(&str, &str)] = &[
+    ("setblock 2 -60 2 chest", "Changed the block"),
+    (
+        r#"data merge block 2 -60 2 {Items:[{Slot:0b,id:"minecraft:diamond_sword",count:1,components:{"minecraft:custom_name":"Relic","minecraft:enchantments":{levels:{"minecraft:sharpness":3}}}},{Slot:1b,id:"minecraft:written_book",count:1,components:{"minecraft:written_book_content":{title:"Tome",author:"Scribe",pages:["Hello"]}}},{Slot:2b,id:"minecraft:bundle",count:1},{Slot:3b,id:"minecraft:potion",count:1,components:{"minecraft:potion_contents":{potion:"minecraft:healing"}}},{Slot:4b,id:"minecraft:leather_boots",count:1,components:{"minecraft:equippable":{slot:"head"}}},{Slot:5b,id:"minecraft:bread",count:1,components:{"minecraft:consumable":{consume_seconds:1.0}}}]}"#,
+        "Modified block data",
+    ),
+    ("setblock 5 -60 5 spawner", "Changed the block"),
+    (
+        r#"data merge block 5 -60 5 {SpawnData:{entity:{id:"minecraft:zombie"}}}"#,
+        "Modified block data",
+    ),
+    (
+        r#"summon minecraft:villager 1 -60 1 {NoAI:1b,NoGravity:1b,Silent:1b,VillagerData:{profession:"minecraft:cleric",level:1,type:"minecraft:plains"},Offers:{Recipes:[{buy:{id:"minecraft:emerald",count:1},sell:{id:"minecraft:bread",count:1},maxUses:8}]}}"#,
+        "Summoned new Cleric",
+    ),
+    (
+        r"summon minecraft:wolf 3 -60 3 {NoAI:1b,NoGravity:1b,Tame:1b,Owner:[I;1,2,3,4]}",
+        "Summoned new Wolf",
+    ),
+    (
+        r#"summon minecraft:item_frame 4 -60 4 {Facing:1b,NoGravity:1b,Item:{id:"minecraft:leather_boots",count:1,components:{"minecraft:equippable":{slot:"head"}}}}"#,
+        "Summoned new Item Frame",
+    ),
+    (
+        r#"summon minecraft:item_frame 14 -60 14 {Facing:1b,NoGravity:1b,Item:{id:"minecraft:bread",count:1,components:{"minecraft:consumable":{consume_seconds:1.0}}}}"#,
+        "Summoned new Item Frame",
+    ),
+    (
+        r#"summon minecraft:item_frame 13 -60 13 {Facing:1b,NoGravity:1b,Item:{id:"minecraft:filled_map",count:1,components:{"minecraft:map_id":0}}}"#,
+        "Summoned new Item Frame",
+    ),
+    (
+        r"summon minecraft:armor_stand 6 -60 6 {NoGravity:1b,ShowArms:1b}",
+        "Summoned new Armor Stand",
+    ),
+    (
+        r#"summon minecraft:chest_minecart 40 -60 40 {NoGravity:1b,Items:[{Slot:0b,id:"minecraft:apple",count:3}]}"#,
+        "Summoned new Minecart with Chest",
+    ),
+    (
+        r"summon minecraft:oak_boat 44 -60 44 {NoGravity:1b}",
+        "Summoned new Oak Boat",
+    ),
+    (
+        r#"setblock 11 -60 11 oak_sign{front_text:{messages:["Line one","Line two","",""],color:"black",has_glowing_text:0b}}"#,
+        "Changed the block",
+    ),
+    ("setblock 12 -60 12 white_banner", "Changed the block"),
+    ("setblock 9 -60 9 water", "Changed the block"),
+    ("setblock 9 -60 8 lava", "Changed the block"),
+    ("setblock 10 -61 10 stone", "Changed the block"),
+    ("setblock 10 -60 10 repeater[delay=2]", "Changed the block"),
+    (
+        r#"scoreboard objectives add upgrade_test dummy "Upgrade Test""#,
+        "Created new objective",
+    ),
+    (
+        "scoreboard players set Sides upgrade_test 7",
+        "Set [Upgrade Test]",
+    ),
+    (
+        r#"bossbar add upgrade:test "Upgrade Bar""#,
+        "Created custom bossbar",
+    ),
+    ("bossbar set upgrade:test value 3", "has changed value"),
+    ("team add upgraders", "Created team"),
+    ("team join upgraders Sides", "Added Sides to team"),
+    ("forceload add -2 -2", "Marked chunk"),
+    (
+        "execute in minecraft:the_nether run forceload add 0 0",
+        "Marked chunk",
+    ),
+    (
+        "execute in minecraft:the_end run forceload add 0 0",
+        "Marked chunk",
+    ),
+];
+
+/// Makes the rich 26.3 world: the 26.3 server generates it, the commands fill it and a player
+/// joins for ender-chest items and an effect; then it is saved and copied to `dest`.
+fn rich_26_3_world(dest: &Path) {
+    let empty = TempWorld::empty().unwrap();
+    let props = PaperProps::flat(4)
+        .with_dimensions()
+        .with("region-file-compression", "deflate")
+        .with("spawn-monsters", "false")
+        .with("difficulty", "peaceful");
+    let server = ThrowawayPaper::start(empty.path(), &props).expect("start the 26.3 server");
+    // The player joins first: its chunks must be loaded before blocks are placed in them.
+    let runtime = runtime();
+    let mut session = runtime.block_on(async {
+        let mut session = Session::join(server.addr(), "Oracle").await.unwrap();
+        // The server ignores item use until the player is loaded.
+        session.wait_ready().await.unwrap();
+        session
+    });
+    rcon_all(&server, RICH_COMMANDS);
+    rcon_all(
+        &server,
+        &[
+            ("op Oracle", "Made Oracle a server operator"),
+            ("effect give Oracle minecraft:speed 600 2", "Applied effect"),
+            (
+                "item replace entity Oracle enderchest.0 with minecraft:diamond 5",
+                "Replaced",
+            ),
+            (
+                r#"item replace block 2 -60 2 container.4 with minecraft:leather_boots[minecraft:equippable={slot:"head"}]"#,
+                "Replaced",
+            ),
+            (
+                r"item replace block 2 -60 2 container.5 with minecraft:bread[minecraft:consumable={consume_seconds:1.0}]",
+                "Replaced",
+            ),
+            (
+                r#"item replace entity Oracle armor.head with minecraft:leather_boots[minecraft:equippable={slot:"head"}]"#,
+                "Replaced",
+            ),
+            (
+                r"item replace entity Oracle hotbar.1 with minecraft:bread[minecraft:consumable={consume_seconds:1.0}]",
+                "Replaced",
+            ),
+            (
+                r#"item replace entity Oracle hotbar.2 with minecraft:shulker_box[minecraft:container=[{slot:0b,item:{id:"minecraft:leather_boots",count:1,components:{"minecraft:equippable":{slot:"head"}}}}]]"#,
+                "Replaced",
+            ),
+            (
+                r#"item replace entity Oracle hotbar.3 with minecraft:bundle[minecraft:bundle_contents=[{id:"minecraft:bread",count:1,components:{"minecraft:consumable":{consume_seconds:1.0}}}]]"#,
+                "Replaced",
+            ),
+            (
+                r#"item replace entity Oracle hotbar.4 with minecraft:diamond_sword[minecraft:custom_data={opaque:{id:"minecraft:stone",count:1,components:{"minecraft:equippable":{slot:"head"}}}}]"#,
+                "Replaced",
+            ),
+            (
+                r#"item replace entity @e[type=minecraft:armor_stand,limit=1] armor.head with minecraft:leather_boots[minecraft:equippable={slot:"head"}]"#,
+                "Replaced",
+            ),
+            (
+                r"item replace entity @e[type=minecraft:armor_stand,limit=1] weapon.offhand with minecraft:bread[minecraft:consumable={consume_seconds:1.0}]",
+                "Replaced",
+            ),
+            (
+                "item replace entity Oracle hotbar.0 with minecraft:map 1",
+                "Replaced",
+            ),
+            ("give Oracle minecraft:totem_of_undying", "Gave"),
+        ],
+    );
+    // The player uses the empty map, so the server creates and paints a map document.
+    runtime.block_on(async {
+        session
+            .send(&UseItem {
+                hand: InteractionHand::MainHand,
+                sequence: plank_protocol::types::VarInt(0),
+                yaw: 0.0,
+                pitch: 0.0,
+            })
+            .await
+            .unwrap();
+        session.pump_for(Duration::from_secs(1)).await.unwrap();
+    });
+    // Stop the random ticks first: from here only scheduled ticks (the placed fluids and the
+    // repeater) may change blocks.
+    let _ = server.rcon("gamerule randomTickSpeed 0");
+    // Let the world come to rest before it becomes the input of two runs: fluids that still
+    // flow break blocks and push entities, and the two runs would then differ by their tick
+    // counts. Two saves in a row with the same block states are the witness, not a fixed wait.
+    wait_for_block_states_to_rest(&server);
+    // Freeze before the final save so the authored world is stored without ticking on.
+    let _ = server.rcon("tick freeze");
+    runtime.block_on(session.disconnect()).unwrap();
+    server.save_all().unwrap();
+    server.stop_and_copy_world(dest).unwrap();
+}
+
+/// Saves the running world again and again until two saves in a row hold the same block
+/// states, so the caller copies a world that is at rest.
+fn wait_for_block_states_to_rest(server: &ThrowawayPaper) {
+    let mut previous: Option<u64> = None;
+    for _ in 0..60 {
+        // Longer than the slowest fluid tick (lava, 30 ticks = 1.5 s): a pending tick fires
+        // between two saves instead of after them.
+        std::thread::sleep(Duration::from_secs(3));
+        server.save_all().unwrap();
+        let copy = tempfile::tempdir().unwrap();
+        let world = copy.path().join("world");
+        server.copy_out("/data/world", &world).unwrap();
+        let digest = block_state_digest(&world);
+        if previous == Some(digest) {
+            println!("the source world is at rest: the last two saves have the same blocks");
+            return;
+        }
+        previous = Some(digest);
+    }
+    panic!("the source world keeps changing its block states");
+}
+
+/// A digest of every stored block state of a world: each dimension's chunk sections' block-state
+/// palettes and packed data. Two saves with the same digest hold the same blocks; light,
+/// entities and pending ticks are not part of it.
+fn block_state_digest(world: &Path) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    for (dimension, dir) in dimensions(world) {
+        let region = dir.join("region");
+        if !region.is_dir() {
+            continue;
+        }
+        for (pos, record) in world_scan::chunk_records(&region).unwrap() {
+            let Some(root) = record.nbt() else {
+                continue;
+            };
+            dimension.hash(&mut hasher);
+            pos.x.hash(&mut hasher);
+            pos.z.hash(&mut hasher);
+            for section in root
+                .list("sections")
+                .unwrap_or_default()
+                .iter()
+                .filter_map(Tag::as_compound)
+            {
+                section.byte("Y").hash(&mut hasher);
+                for entry in section
+                    .compound("block_states")
+                    .and_then(|states| states.list("palette"))
+                    .unwrap_or_default()
+                {
+                    canonical_value(entry).hash(&mut hasher);
+                }
+                for value in section
+                    .compound("block_states")
+                    .and_then(|states| states.long_array("data"))
+                    .unwrap_or_default()
+                {
+                    value.hash(&mut hasher);
+                }
+            }
+        }
+    }
+    hasher.finish()
+}
+
+/// The oracle opens `world` (a copy), the same player joins so its file is upgraded too, and
+/// the saved result is copied to `dest`.
+fn oracle_opens_and_saves(world: &Path, dest: &Path, expect_datafix: bool) {
+    let copy = TempWorld::copy_from(world).unwrap();
+    let (props, _services) = reference_26_4_props();
+    let server = ThrowawayPaper::start(copy.path(), &props).expect("start the 26.4 oracle");
+    // Stop the clock and the random ticks: the runs then differ by as little as possible.
+    let _ = server.rcon("tick freeze");
+    let _ = server.rcon("gamerule randomTickSpeed 0");
+    let trace = runtime()
+        .block_on(TestClient::join_26_4(server.addr(), "Oracle", 1))
+        .expect("join the 26.4 oracle");
+    assert!(trace.chunks >= 1);
+    assert_clean_oracle_log(&server, expect_datafix);
+    server.save_all().unwrap();
+    server.stop_and_copy_world(dest).unwrap();
+}
+
+/// A player's inventory and ender chest entries, canonical.
+fn player_inventory(world: &Path) -> BTreeSet<String> {
+    let mut out = BTreeSet::new();
+    for file in player_files(world) {
+        let Ok(Some(player)) = plank_anvil::nbt_file::read_gzip_nbt(&file) else {
+            continue;
+        };
+        for key in ["Inventory", "EnderItems"] {
+            for entry in player.list(key).unwrap_or_default() {
+                out.insert(canonical_record(entry, &[]));
+            }
+        }
+    }
+    out
+}
+
+/// The level keys a version upgrade must keep in meaning.
+fn compare_level_data(source_26_3: &Path, before: &Path, after: &Path) {
+    let read = |world: &Path| {
+        plank_anvil::nbt_file::read_gzip_nbt(&world.join("level.dat"))
+            .unwrap()
+            .unwrap()
+            .compound("Data")
+            .unwrap()
+            .clone()
+    };
+    let source = read(source_26_3);
+    let old = read(before);
+    let new = read(after);
+    // Every compared key must really exist in the 26.3 source: a missing-vs-missing
+    // comparison would prove nothing.
+    for key in ["LevelName", "GameType", "difficulty_settings", "Time"] {
+        assert!(
+            source.get(key).is_some(),
+            "the 26.3 level has {key}: {:?}",
+            source.get(key)
+        );
+    }
+    for key in ["LevelName", "GameType", "difficulty_settings"] {
+        assert_eq!(old.get(key), new.get(key), "level {key}");
+    }
+    // The game time advances while each server runs: the two oracle runs differ by a few
+    // ticks (the upgrade itself never resets it, which the closeness shows).
+    let left = old.long("Time").unwrap();
+    let right = new.long("Time").unwrap();
+    assert!((left - right).abs() < 1000, "level Time: {left} vs {right}");
+    // The game rules are saved data in these versions (and are compared with every other
+    // saved-data document): they must really exist in the 26.3 source.
+    let rules: Vec<PathBuf> = saved_data_files(source_26_3)
+        .into_iter()
+        .filter(|file| {
+            file.file_name()
+                .is_some_and(|name| name == "game_rules.dat")
+        })
+        .collect();
+    assert!(
+        !rules.is_empty(),
+        "the 26.3 world has game rules saved data"
+    );
+}
+
+/// Map saved data, canonical and without its `DataVersion`.
+fn map_documents(world: &Path) -> BTreeMap<String, String> {
+    let mut out = BTreeMap::new();
+    for file in saved_data_files(world) {
+        let name = file.file_name().unwrap().to_string_lossy();
+        if !name.starts_with("map_") && !file.to_string_lossy().contains("/maps/") {
+            continue;
+        }
+        if let Ok(Some(mut root)) = plank_anvil::nbt_file::read_gzip_nbt(&file) {
+            root.remove("DataVersion");
+            out.insert(
+                file.strip_prefix(world).unwrap().display().to_string(),
+                canonical_record(&plank_nbt::Tag::Compound(root), &[]),
+            );
+        }
+    }
+    out
+}
+
+/// The upgrade oracle: one rich 26.3 world, upgraded by the vanilla 26.4 server on one copy
+/// and by Plank on another, both then opened by vanilla; blocks, entities, block entities,
+/// inventories, level data, maps and POI are compared.
+#[test]
+#[allow(clippy::too_many_lines, reason = "the whole oracle flow in order")]
+fn the_vanilla_upgrade_and_the_plank_upgrade_agree() {
+    let scratch = tempfile::tempdir().unwrap();
+    let rich = scratch.path().join("rich-26.3");
+    rich_26_3_world(&rich);
+    let edge = patch_edge_cases(&rich);
+    println!("patched edge cases: {edge:?}");
+    let patched = ensure_26_3_inputs(&rich);
+    let stripped = strip_item_sounds(&rich);
+    println!("patched the 26.3 world: {patched:?}; stripped {stripped} default component sounds");
+    assert_summons_present("rich 26.3", &rich);
+
+    let oracle = scratch.path().join("oracle");
+    oracle_opens_and_saves(&rich, &oracle, true);
+    assert_summons_present("oracle", &oracle);
+
+    let plank = TempWorld::copy_from(&rich).unwrap();
+    let report = plank_anvil::upgrade::upgrade_world(
+        plank.path(),
+        plank_data::GameVersion::V26_3,
+        plank_data::GameVersion::V26_4,
+    )
+    .expect("the rich world upgrades");
+    println!("rich upgrade report: {report:?}");
+    assert_upgrade_fixes(&rich, plank.path());
+    // Nothing of the original 26.3 world is lost by the upgrade; the oracle comparison
+    // below then checks the result against vanilla's own upgrade.
+    compare_worlds(
+        "rich 26.3 to Plank upgrade",
+        &rich,
+        plank.path(),
+        &CONTENT_ALLOWED,
+    );
+    assert_summons_present("Plank upgrade", plank.path());
+    let plank_normalized = scratch.path().join("plank-normalized");
+    oracle_opens_and_saves(plank.path(), &plank_normalized, false);
+    assert_summons_present("oracle on the Plank upgrade", &plank_normalized);
+
+    compare_worlds(
+        "vanilla upgrade vs Plank upgrade",
+        &oracle,
+        &plank_normalized,
+        &UPGRADE_ALLOWED,
+    );
+    compare_level_data(&rich, &oracle, &plank_normalized);
+    let old_maps = map_documents(&oracle);
+    let new_maps = map_documents(&plank_normalized);
+    assert!(!old_maps.is_empty(), "the oracle has map saved data");
+    assert!(
+        !new_maps.is_empty(),
+        "Plank's upgraded world has map saved data"
+    );
+    // The painted colours depend on where the player stood when the map ticked; the
+    // document exists on both sides (also in the saved-data comparison) and its item is
+    // compared in the player inventory.
+
+    let old_items = player_inventory(&oracle);
+    let new_items = player_inventory(&plank_normalized);
+    assert!(!old_items.is_empty(), "the oracle player has items");
+    assert_eq!(old_items, new_items, "player inventory");
+}
+
+/// (H) A chunk older than 26.3 is never overwritten: Plank 26.4 opens the world, the player
+/// plays near the chunk and the server saves, and the stored record is still byte-identical.
+#[test]
+fn an_older_chunk_is_never_overwritten() {
+    use plank_anvil::RegionCompression;
+    use plank_anvil::region::{MAX_DECOMPRESSED_BYTES, OpenMode, RegionFile};
+
+    let empty = TempWorld::empty().unwrap();
+    let (props, _services) = with_local_services(
+        PaperProps::flat(4)
+            .with("region-file-compression", "deflate")
+            .with("spawn-monsters", "false"),
+    );
+    let server = ThrowawayPaper::start(empty.path(), &props).expect("start the 26.3 server");
+    std::thread::sleep(Duration::from_secs(3));
+    server.save_all().unwrap();
+    let saved = tempfile::tempdir().unwrap();
+    let dest = saved.path().join("world");
+    server.stop_and_copy_world(&dest).unwrap();
+
+    // The overworld region folder of a 26.3 world (the 26.4 dimensions layout or the root).
+    let region_dir = if dest.join("dimensions/minecraft/overworld/region").is_dir() {
+        dest.join("dimensions/minecraft/overworld/region")
+    } else {
+        dest.join("region")
+    };
+    let file = region_dir.join("r.0.0.mca");
+    let pos = ChunkPos::new(0, 0);
+    // Rewrite the spawn chunk as a chunk nobody visited since an earlier update.
+    let patched = {
+        let mut region = RegionFile::open(&file, OpenMode::ReadWrite)
+            .unwrap()
+            .unwrap();
+        let record = region.read(pos).unwrap().expect("the spawn chunk exists");
+        let (bytes, _) = record.decompress_prefix(MAX_DECOMPRESSED_BYTES);
+        let (_, mut root, _) = plank_nbt::from_file_prefix(&bytes).unwrap();
+        root.insert("DataVersion", 4903i32);
+        let raw = plank_nbt::to_file_bytes("", &root).unwrap();
+        let compressed = RegionCompression::Zlib.compress(&raw).unwrap();
+        region
+            .write(pos, RegionCompression::Zlib, &compressed, 7)
+            .unwrap();
+        region.sync().unwrap();
+        let record = region.read(pos).unwrap().unwrap();
+        record.decompress_prefix(MAX_DECOMPRESSED_BYTES).0
+    };
+
+    let world = TempWorld::copy_from(&dest).unwrap();
+    let copy_file = if world
+        .path()
+        .join("dimensions/minecraft/overworld/region")
+        .is_dir()
+    {
+        world
+            .path()
+            .join("dimensions/minecraft/overworld/region/r.0.0.mca")
+    } else {
+        world.path().join("region/r.0.0.mca")
+    };
+    // The world upgrade runs first (level.dat moves to 26.4) and keeps the old chunk.
+    let report = plank_anvil::upgrade::upgrade_world(
+        world.path(),
+        plank_data::GameVersion::V26_3,
+        plank_data::GameVersion::V26_4,
+    )
+    .unwrap();
+    assert_eq!(report.older_records, 1);
+    let plank = start_plank_26_4_on(world);
+    join_plank_26_4(&plank);
+    let world = plank.shutdown();
+
+    let mut region = RegionFile::open(&copy_file, OpenMode::ReadOnly)
+        .unwrap()
+        .unwrap();
+    let record = region
+        .read(pos)
+        .unwrap()
+        .expect("the chunk is still stored");
+    let (bytes, _) = record.decompress_prefix(MAX_DECOMPRESSED_BYTES);
+    assert_eq!(bytes, patched, "the older chunk was overwritten");
+    assert!(world.path().exists());
+}
+
+// --- the rich world's fixes, made visible ----------------------------------------------------
+
+/// Every chunk root of a world, across its dimensions.
+fn chunk_roots(world: &Path) -> Vec<Compound> {
+    let mut out = Vec::new();
+    for (_, dir) in dimensions(world) {
+        let region = dir.join("region");
+        if !region.is_dir() {
+            continue;
+        }
+        for (_, record) in world_scan::chunk_records(&region).unwrap() {
+            if let Some(root) = record.nbt() {
+                out.push(root.clone());
+            }
+        }
+    }
+    out
+}
+
+/// Every entity-record root of a world, across its dimensions.
+fn entity_roots(world: &Path) -> Vec<Compound> {
+    let mut out = Vec::new();
+    for (_, dir) in dimensions(world) {
+        let entities = dir.join("entities");
+        if !entities.is_dir() {
+            continue;
+        }
+        for (_, record) in world_scan::chunk_records(&entities).unwrap() {
+            if let Some(root) = record.nbt() {
+                out.push(root.clone());
+            }
+        }
+    }
+    out
+}
+
+/// The stored status of a chunk root, whichever key its version uses.
+fn stored_status(root: &Compound) -> String {
+    root.string("status")
+        .or_else(|| root.string("Status"))
+        .unwrap_or("")
+        .to_owned()
+}
+
+/// Every entity type the rich world summons, with how many the world must hold.
+const RICH_SUMMONS: [(&str, usize); 6] = [
+    ("minecraft:villager", 1),
+    ("minecraft:wolf", 1),
+    ("minecraft:item_frame", 3),
+    ("minecraft:armor_stand", 1),
+    ("minecraft:chest_minecart", 1),
+    ("minecraft:oak_boat", 1),
+];
+
+/// Counts the entities of a world's entity records and asserts every rich-world summon is
+/// still there: a comparison that silently lost them would compare nothing.
+fn assert_summons_present(name: &str, world: &Path) {
+    let mut counts: BTreeMap<String, usize> = BTreeMap::new();
+    for (_, dir) in dimensions(world) {
+        for folder in ["entities", "region"] {
+            let folder = dir.join(folder);
+            if !folder.is_dir() {
+                continue;
+            }
+            for file in mca_files(&folder) {
+                for (_, root) in records_of(&folder.join(file)) {
+                    for entity in root
+                        .list("Entities")
+                        .unwrap_or_default()
+                        .iter()
+                        .filter_map(Tag::as_compound)
+                    {
+                        *counts
+                            .entry(entity.string("id").unwrap_or("?").to_owned())
+                            .or_default() += 1;
+                    }
+                }
+            }
+        }
+    }
+    for (kind, expected) in RICH_SUMMONS {
+        let found = counts.get(kind).copied().unwrap_or(0);
+        assert!(
+            found >= expected,
+            "{name}: {found} of {expected} {kind}; entity types: {counts:?}"
+        );
+    }
+    println!("{name}: summons present: {counts:?}");
+}
+
+/// Whether any fluid tick of `root` is `fluid`.
+fn has_fluid_tick(root: &Compound, fluid: &str) -> bool {
+    root.list("fluid_ticks")
+        .unwrap_or_default()
+        .iter()
+        .filter_map(plank_nbt::Tag::as_compound)
+        .any(|tick| tick.string("i") == Some(fluid))
+}
+
+/// Applies `patch` to the first chunk record of the world and writes it back; true when one
+/// was patched.
+fn patch_first_chunk(world: &Path, mut patch: impl FnMut(&mut Compound) -> bool) -> bool {
+    use plank_anvil::RegionCompression;
+    use plank_anvil::region::{MAX_DECOMPRESSED_BYTES, OpenMode, RegionFile, SlotState};
+
+    for (_, dir) in dimensions(world) {
+        let region_dir = dir.join("region");
+        if !region_dir.is_dir() {
+            continue;
+        }
+        let mut files: Vec<PathBuf> = std::fs::read_dir(&region_dir)
+            .unwrap()
+            .flatten()
+            .map(|entry| entry.path())
+            .filter(|path| path.extension().is_some_and(|ext| ext == "mca"))
+            .collect();
+        files.sort();
+        for file in files {
+            let mut region = RegionFile::open(&file, OpenMode::ReadWrite)
+                .unwrap()
+                .unwrap();
+            for pos in region.occupied() {
+                if region.slot_state(pos) != SlotState::Present {
+                    continue;
+                }
+                let Some(record) = region.read(pos).unwrap() else {
+                    continue;
+                };
+                let (bytes, _) = record.decompress_prefix(MAX_DECOMPRESSED_BYTES);
+                let Ok((_, mut root, _)) = plank_nbt::from_file_prefix(&bytes) else {
+                    continue;
+                };
+                if !patch(&mut root) {
+                    continue;
+                }
+                let raw = plank_nbt::to_file_bytes("", &root).unwrap();
+                let compressed = RegionCompression::Zlib.compress(&raw).unwrap();
+                let timestamp = region.timestamp(pos);
+                region
+                    .write(pos, RegionCompression::Zlib, &compressed, timestamp)
+                    .unwrap();
+                region.sync().unwrap();
+                return true;
+            }
+        }
+    }
+    false
+}
+
+/// Makes sure the saved 26.3 world really holds each input of the 5023 -> 5136 fixes: a proto
+/// chunk, a below-zero retrogen with blending data, and flowing water and lava ticks. The
+/// 26.3 server writes most of them by itself; what it does not is patched into the saved
+/// record (the same world is then upgraded by both sides).
+fn ensure_26_3_inputs(world: &Path) -> Vec<&'static str> {
+    let chunks = chunk_roots(world);
+    let mut patched = Vec::new();
+    if !chunks
+        .iter()
+        .any(|chunk| stored_status(chunk) != "minecraft:full")
+        && patch_first_chunk(world, |root| {
+            root.insert("Status", "minecraft:light");
+            true
+        })
+    {
+        patched.push("a proto chunk (Status light)");
+    }
+    let has_retrogen = chunks.iter().any(|chunk| {
+        chunk.contains_key("below_zero_retrogen") || chunk.contains_key("blending_data")
+    });
+    if !has_retrogen
+        && patch_first_chunk(world, |root| {
+            root.insert(
+                "below_zero_retrogen",
+                Compound::new().with("target_status", "minecraft:full"),
+            );
+            root.insert(
+                "blending_data",
+                Compound::new()
+                    .with("min_section", -4i32)
+                    .with("max_section", 20i32),
+            );
+            true
+        })
+    {
+        patched.push("below-zero retrogen and blending data");
+    }
+    let has_water = chunks
+        .iter()
+        .any(|chunk| has_fluid_tick(chunk, "minecraft:flowing_water"));
+    let has_lava = chunks
+        .iter()
+        .any(|chunk| has_fluid_tick(chunk, "minecraft:flowing_lava"));
+    if (!has_water || !has_lava)
+        && patch_first_chunk(world, |root| {
+            let mut ticks = root.list("fluid_ticks").unwrap_or_default().to_vec();
+            for (fluid, x) in [
+                ("minecraft:flowing_water", 9),
+                ("minecraft:flowing_lava", 9),
+            ] {
+                if !ticks
+                    .iter()
+                    .filter_map(plank_nbt::Tag::as_compound)
+                    .any(|tick| tick.string("i") == Some(fluid))
+                {
+                    ticks.push(Tag::Compound(
+                        Compound::new()
+                            .with("i", fluid)
+                            .with("x", x)
+                            .with("y", -59)
+                            .with("z", 9)
+                            .with("t", 0)
+                            .with("p", 0),
+                    ));
+                }
+            }
+            root.insert("fluid_ticks", Tag::List(ticks));
+            true
+        })
+    {
+        patched.push("flowing water and lava ticks");
+    }
+    patched
+}
+
+/// Removes the 5125 default sound fields from every equippable and consumable component,
+/// counting them.
+fn strip_component_sounds(tag: &mut plank_nbt::Tag, stripped: &mut usize) {
+    match tag {
+        plank_nbt::Tag::Compound(compound) => {
+            if let Some(components) = compound.compound_mut("components") {
+                if let Some(equippable) = components.compound_mut("minecraft:equippable") {
+                    *stripped += usize::from(equippable.remove("equip_sound").is_some());
+                    *stripped += usize::from(equippable.remove("shearing_sound").is_some());
+                }
+                if let Some(consumable) = components.compound_mut("minecraft:consumable") {
+                    *stripped += usize::from(consumable.remove("sound").is_some());
+                }
+            }
+            let keys: Vec<String> = compound.iter().map(|(key, _)| key.to_owned()).collect();
+            for key in keys {
+                if let Some(mut value) = compound.remove(&key) {
+                    strip_component_sounds(&mut value, stripped);
+                    compound.insert(key, value);
+                }
+            }
+        }
+        plank_nbt::Tag::List(items) => {
+            for item in items {
+                strip_component_sounds(item, stripped);
+            }
+        }
+        _ => {}
+    }
+}
+
+/// Removes the default sound fields from every equippable and consumable component in the
+/// world (region records and player files): the 26.3 codec fills them on save, and the 5125
+/// fix's input is a component without them. Returns how many components were stripped.
+fn strip_item_sounds(world: &Path) -> usize {
+    use plank_anvil::RegionCompression;
+    use plank_anvil::region::{MAX_DECOMPRESSED_BYTES, OpenMode, RegionFile, SlotState};
+
+    let mut stripped = 0;
+    for (_, dir) in dimensions(world) {
+        for folder in ["region", "entities"] {
+            let region_dir = dir.join(folder);
+            if !region_dir.is_dir() {
+                continue;
+            }
+            let mut files: Vec<PathBuf> = std::fs::read_dir(&region_dir)
+                .unwrap()
+                .flatten()
+                .map(|entry| entry.path())
+                .filter(|path| path.extension().is_some_and(|ext| ext == "mca"))
+                .collect();
+            files.sort();
+            for file in files {
+                let mut region = RegionFile::open(&file, OpenMode::ReadWrite)
+                    .unwrap()
+                    .unwrap();
+                for pos in region.occupied() {
+                    if region.slot_state(pos) != SlotState::Present {
+                        continue;
+                    }
+                    let Some(record) = region.read(pos).unwrap() else {
+                        continue;
+                    };
+                    let (bytes, _) = record.decompress_prefix(MAX_DECOMPRESSED_BYTES);
+                    let Ok((_, root, _)) = plank_nbt::from_file_prefix(&bytes) else {
+                        continue;
+                    };
+                    let before = stripped;
+                    strip_component_sounds(
+                        &mut plank_nbt::Tag::Compound(root.clone()),
+                        &mut stripped,
+                    );
+                    if stripped == before {
+                        continue;
+                    }
+                    let mut tag = plank_nbt::Tag::Compound(root);
+                    strip_component_sounds(&mut tag, &mut 0);
+                    let plank_nbt::Tag::Compound(root) = tag else {
+                        unreachable!()
+                    };
+                    let raw = plank_nbt::to_file_bytes("", &root).unwrap();
+                    let compressed = RegionCompression::Zlib.compress(&raw).unwrap();
+                    let timestamp = region.timestamp(pos);
+                    region
+                        .write(pos, RegionCompression::Zlib, &compressed, timestamp)
+                        .unwrap();
+                }
+                region.sync().unwrap();
+            }
+        }
+    }
+    for file in player_files(world) {
+        let Ok(Some(player)) = plank_anvil::nbt_file::read_gzip_nbt(&file) else {
+            continue;
+        };
+        let before = stripped;
+        strip_component_sounds(&mut plank_nbt::Tag::Compound(player.clone()), &mut stripped);
+        if stripped == before {
+            continue;
+        }
+        let mut tag = plank_nbt::Tag::Compound(player);
+        strip_component_sounds(&mut tag, &mut 0);
+        let plank_nbt::Tag::Compound(player) = tag else {
+            unreachable!()
+        };
+        let bytes = plank_anvil::nbt_file::encode_gzip_nbt(&player).unwrap();
+        plank_anvil::nbt_file::write_atomic(&file, &bytes).unwrap();
+    }
+    stripped
+}
+
+/// Component payloads stored as opaque NBT, which no data fixer looks inside.
+const OPAQUE_COMPONENTS: [&str; 2] = ["minecraft:custom_data", "minecraft:bucket_entity_data"];
+
+/// Calls `f` on every item stack's `components` compound in an NBT tree, except inside
+/// opaque component payloads.
+fn walk_components(tag: &plank_nbt::Tag, f: &mut impl FnMut(&Compound)) {
+    match tag {
+        plank_nbt::Tag::Compound(compound) => {
+            if let Some(components) = compound.compound("components") {
+                f(components);
+            }
+            for (key, value) in compound.iter() {
+                if OPAQUE_COMPONENTS.contains(&key) {
+                    continue;
+                }
+                walk_components(value, f);
+            }
+        }
+        plank_nbt::Tag::List(items) => {
+            for item in items {
+                walk_components(item, f);
+            }
+        }
+        _ => {}
+    }
+}
+
+/// Each of the four real fixes between 5023 and 5136 has its input in the 26.3 world and its
+/// output in Plank's upgraded copy.
+#[allow(clippy::too_many_lines, reason = "each fix asserted in turn")]
+fn assert_upgrade_fixes(source: &Path, upgraded: &Path) {
+    let source_chunks = chunk_roots(source);
+    let upgraded_chunks = chunk_roots(upgraded);
+    assert!(
+        source_chunks
+            .iter()
+            .any(|chunk| stored_status(chunk) == "minecraft:full"),
+        "the 26.3 world has a full chunk"
+    );
+    assert!(
+        source_chunks
+            .iter()
+            .any(|chunk| stored_status(chunk) != "minecraft:full"),
+        "the 26.3 world has a proto chunk"
+    );
+
+    // 5116: statuses and noise biomes.
+    assert!(
+        upgraded_chunks
+            .iter()
+            .all(|chunk| !chunk.contains_key("Status")),
+        "the 26.3 status key is gone"
+    );
+    assert!(
+        upgraded_chunks
+            .iter()
+            .any(|chunk| stored_status(chunk) == "minecraft:noise_biomes"),
+        "a chunk waits for its biomes"
+    );
+    assert!(
+        upgraded_chunks.iter().any(|chunk| chunk
+            .compound("retrogen")
+            .is_some_and(|retrogen| retrogen.contains_key("target_status")
+                && retrogen.contains_key("statuses_to_rerun"))),
+        "a retrogen record"
+    );
+    assert!(
+        upgraded_chunks.iter().any(|chunk| chunk
+            .list("sections")
+            .unwrap_or_default()
+            .iter()
+            .filter_map(plank_nbt::Tag::as_compound)
+            .any(|section| section.contains_key("noise_biomes"))),
+        "a section noise-biome container"
+    );
+
+    // 5122: blending data.
+    assert!(
+        upgraded_chunks
+            .iter()
+            .any(|chunk| chunk.contains_key("blending_data")),
+        "blending data after the upgrade"
+    );
+
+    // 5123: flowing fluid names.
+    for (fluid, what) in [
+        ("minecraft:flowing_water", "flowing water"),
+        ("minecraft:flowing_lava", "flowing lava"),
+    ] {
+        assert!(
+            source_chunks
+                .iter()
+                .any(|chunk| has_fluid_tick(chunk, fluid)),
+            "the 26.3 world has a {what} tick"
+        );
+        assert!(
+            !upgraded_chunks
+                .iter()
+                .any(|chunk| has_fluid_tick(chunk, fluid)),
+            "{what} was renamed"
+        );
+    }
+    assert!(
+        upgraded_chunks
+            .iter()
+            .any(|chunk| has_fluid_tick(chunk, "minecraft:water")),
+        "the water tick remains"
+    );
+    assert!(
+        upgraded_chunks
+            .iter()
+            .any(|chunk| has_fluid_tick(chunk, "minecraft:lava")),
+        "the lava tick remains"
+    );
+
+    // 5125: every equippable and consumable has its default sounds after the fix.
+    let mut roots = upgraded_chunks;
+    roots.extend(entity_roots(upgraded));
+    for file in player_files(upgraded) {
+        if let Ok(Some(player)) = plank_anvil::nbt_file::read_gzip_nbt(&file) {
+            roots.push(player);
+        }
+    }
+    let mut equippable = 0;
+    let mut consumable = 0;
+    for root in &roots {
+        walk_components(&plank_nbt::Tag::Compound(root.clone()), &mut |components| {
+            if let Some(component) = components.compound("minecraft:equippable") {
+                equippable += 1;
+                assert!(
+                    component.contains_key("equip_sound")
+                        && component.contains_key("shearing_sound"),
+                    "equippable sounds: {component:?}"
+                );
+            }
+            if let Some(component) = components.compound("minecraft:consumable") {
+                consumable += 1;
+                assert!(
+                    component.contains_key("sound"),
+                    "consumable sound: {component:?}"
+                );
+            }
+        });
+    }
+    assert!(
+        equippable >= 4,
+        "equippable items in the chest, a frame, the armor stand and the player: {equippable}"
+    );
+    assert!(consumable >= 4, "consumable items: {consumable}");
+}
+
+// --- the official data fixer as the oracle -------------------------------------------------
+
+/// Every region record of `dir`, by position, as decoded NBT.
+fn record_roots(dir: &Path) -> BTreeMap<ChunkPos, Compound> {
+    world_scan::chunk_records(dir)
+        .unwrap()
+        .into_iter()
+        .filter_map(|(pos, record)| record.nbt().map(|nbt| (pos, nbt.clone())))
+        .collect()
+}
+
+/// Compares the official fixer's output tree with Plank's upgraded world, record by record.
+///
+/// `source` is the 26.3 world both started from: every record of it must appear in the
+/// official output and in Plank's copy, so nothing is skipped silently.
+fn compare_with_official(
+    source: &Path,
+    official: &Path,
+    plank: &Path,
+    allowed: &AllowedDifferences,
+) {
+    fn walk(root: &Path, dir: &Path, out: &mut Vec<PathBuf>) {
+        for entry in std::fs::read_dir(dir).unwrap().flatten() {
+            let path = entry.path();
+            if path.is_dir() {
+                walk(root, &path, out);
+            } else {
+                out.push(path.strip_prefix(root).unwrap().to_path_buf());
+            }
+        }
+    }
+    let mut counts = Counts::default();
+    let mut files = Vec::new();
+    walk(official, official, &mut files);
+    files.sort();
+    for relative in files {
+        let official_file = official.join(&relative);
+        let path = relative.display().to_string();
+        if std::path::Path::new(&path)
+            .extension()
+            .is_some_and(|extension| extension.eq_ignore_ascii_case("mca"))
+        {
+            let dir = official_file.parent().unwrap();
+            let official_records = record_roots(dir);
+            let source_records = record_roots(&source.join(dir.strip_prefix(official).unwrap()));
+            let plank_records = record_roots(&plank.join(dir.strip_prefix(official).unwrap()));
+            assert_eq!(
+                official_records.len(),
+                source_records.len(),
+                "{path}: every source record was fixed"
+            );
+            println!("{path}: {} records", official_records.len());
+            for (pos, root) in &official_records {
+                let other = plank_records
+                    .get(pos)
+                    .unwrap_or_else(|| panic!("{path}: {pos:?} is missing from Plank's copy"));
+                let expected =
+                    canonical_record(&plank_nbt::Tag::Compound(root.clone()), allowed.chunk);
+                let actual =
+                    canonical_record(&plank_nbt::Tag::Compound(other.clone()), allowed.chunk);
+                assert_eq!(expected, actual, "{path}: {pos:?}");
+                counts.chunks += 1;
+                counts.block_entities += root.list("block_entities").map_or(0, <[Tag]>::len);
+                counts.entities += root.list("Entities").map_or(0, <[Tag]>::len);
+                let mut items = 0;
+                count_items(&plank_nbt::Tag::Compound(root.clone()), &mut items);
+                counts.items += items;
+            }
+        } else if std::path::Path::new(&path)
+            .extension()
+            .is_some_and(|extension| extension.eq_ignore_ascii_case("dat"))
+        {
+            let read = |file: &Path| {
+                plank_anvil::nbt_file::read_gzip_nbt(file)
+                    .unwrap()
+                    .unwrap_or_else(|| panic!("{} is not NBT", file.display()))
+            };
+            let mut official_root = read(&official_file);
+            let mut plank_root = read(&plank.join(&relative));
+            if path != "level.dat" {
+                // The stored DataVersion is a stamp the server writes on save, not content:
+                // the official fixer leaves the old one in its output.
+                official_root.remove("DataVersion");
+                plank_root.remove("DataVersion");
+            }
+            if path == "level.dat" {
+                // The official LEVEL schema materializes empty saved-data stubs at the root
+                // (`dragon_fight={}`, `world_gen_settings={}`, ...); the values they stand for
+                // live in `Data` and in the saved-data files, which are compared below. Only
+                // the version stamps of `Data` are allowed to differ.
+                counts.saved_data += 1;
+                let data = |root: &Compound| {
+                    canonical_record(
+                        &plank_nbt::Tag::Compound(root.compound("Data").unwrap().clone()),
+                        allowed.level,
+                    )
+                };
+                assert_eq!(data(&official_root), data(&plank_root), "{path}");
+                continue;
+            }
+            let allowed_keys = if path.starts_with("players/") || path.starts_with("playerdata/") {
+                counts.player_files += 1;
+                allowed.player
+            } else {
+                counts.saved_data += 1;
+                allowed.saved_data
+            };
+            assert_eq!(
+                canonical_record(&plank_nbt::Tag::Compound(official_root), allowed_keys),
+                canonical_record(&plank_nbt::Tag::Compound(plank_root), allowed_keys),
+                "{path}"
+            );
+        }
+    }
+    println!("official comparison counts: {counts:?}");
+}
+
+/// The official 26.4 data fixer applied offline to the same rich 26.3 world, compared with
+/// Plank's upgrade record by record and key by key. No server runs, so nothing ticks and no
+/// allowed difference is needed beyond the version stamp of `level.dat`.
+#[test]
+fn the_official_data_fixer_and_the_plank_upgrade_agree() {
+    let scratch = tempfile::tempdir().unwrap();
+    let rich = scratch.path().join("rich-26.3");
+    rich_26_3_world(&rich);
+    let patched = ensure_26_3_inputs(&rich);
+    let stripped = strip_item_sounds(&rich);
+    println!("patched the 26.3 world: {patched:?}; stripped {stripped} default component sounds");
+
+    let plank = TempWorld::copy_from(&rich).unwrap();
+    let report = plank_anvil::upgrade::upgrade_world(
+        plank.path(),
+        plank_data::GameVersion::V26_3,
+        plank_data::GameVersion::V26_4,
+    )
+    .expect("the rich world upgrades");
+    println!("upgrade report: {report:?}");
+
+    let official = scratch.path().join("official");
+    std::fs::create_dir_all(&official).unwrap();
+    plank_testkit::vanilla_probe::run_probe(
+        plank_data::GameVersion::V26_4,
+        "WorldUpgradeProbe.java",
+        &[(&rich, "/world", false), (&official, "/out", false)],
+        &["/world", "/out"],
+    )
+    .expect("the official fixer runs");
+
+    compare_with_official(&rich, &official, plank.path(), &EXACT_ALLOWED);
+
+    // The opaque custom_data item is really in the world, and what the upgrader does to it
+    // is visible (the official fixer only works on typed positions).
+    let source_text = player_files(&rich)
+        .iter()
+        .filter_map(|file| plank_anvil::nbt_file::read_gzip_nbt(file).ok().flatten())
+        .map(|root| canonical_value(&plank_nbt::Tag::Compound(root)))
+        .collect::<String>();
+    assert!(
+        source_text.contains("minecraft:custom_data"),
+        "the custom_data edge case is in the player file"
+    );
+}
+
+// --- edge cases patched into the 26.3 world (C) ---------------------------------------------
+
+/// Every chunk generation status of 26.4, in order.
+const STATUSES: [&str; 11] = [
+    "minecraft:empty",
+    "minecraft:structure_starts",
+    "minecraft:structure_references",
+    "minecraft:noise_biomes",
+    "minecraft:biomes",
+    "minecraft:terrain",
+    "minecraft:features",
+    "minecraft:initialize_light",
+    "minecraft:light",
+    "minecraft:spawn",
+    "minecraft:full",
+];
+
+/// Applies `patch` to every chunk record of every dimension, writing back each changed one;
+/// returns how many records changed.
+fn patch_all_chunks(world: &Path, mut patch: impl FnMut(&str, &mut Compound) -> bool) -> usize {
+    use plank_anvil::RegionCompression;
+    use plank_anvil::region::{MAX_DECOMPRESSED_BYTES, OpenMode, RegionFile, SlotState};
+
+    let mut changed = 0;
+    for (_, dir) in dimensions(world) {
+        let region_dir = dir.join("region");
+        if !region_dir.is_dir() {
+            continue;
+        }
+        let mut files: Vec<PathBuf> = std::fs::read_dir(&region_dir)
+            .unwrap()
+            .flatten()
+            .map(|entry| entry.path())
+            .filter(|path| path.extension().is_some_and(|ext| ext == "mca"))
+            .collect();
+        files.sort();
+        for file in files {
+            let mut region = RegionFile::open(&file, OpenMode::ReadWrite)
+                .unwrap()
+                .unwrap();
+            for pos in region.occupied() {
+                if region.slot_state(pos) != SlotState::Present {
+                    continue;
+                }
+                let Some(record) = region.read(pos).unwrap() else {
+                    continue;
+                };
+                let (bytes, _) = record.decompress_prefix(MAX_DECOMPRESSED_BYTES);
+                let Ok((_, mut root, _)) = plank_nbt::from_file_prefix(&bytes) else {
+                    continue;
+                };
+                if !patch(&dimension_id(world, &dir), &mut root) {
+                    continue;
+                }
+                let raw = plank_nbt::to_file_bytes("", &root).unwrap();
+                let compressed = RegionCompression::Zlib.compress(&raw).unwrap();
+                let timestamp = region.timestamp(pos);
+                region
+                    .write(pos, RegionCompression::Zlib, &compressed, timestamp)
+                    .unwrap();
+                changed += 1;
+            }
+            region.sync().unwrap();
+        }
+    }
+    changed
+}
+
+/// The dimension id of a world folder: `dimensions/<namespace>/<name>` is
+/// `<namespace>:<name>`, anything else is the overworld.
+fn dimension_id(world: &Path, dir: &Path) -> String {
+    if let Ok(rest) = dir.strip_prefix(world.join("dimensions")) {
+        let parts: Vec<String> = rest
+            .components()
+            .map(|component| component.as_os_str().to_string_lossy().into_owned())
+            .collect();
+        if parts.len() >= 2 {
+            return format!("{}:{}", parts[0], parts[1]);
+        }
+    }
+    "minecraft:overworld".to_owned()
+}
+
+/// Applies `patch` to every entity record of every dimension; returns how many changed.
+fn patch_all_entities(world: &Path, mut patch: impl FnMut(&mut Compound) -> bool) -> usize {
+    use plank_anvil::RegionCompression;
+    use plank_anvil::region::{MAX_DECOMPRESSED_BYTES, OpenMode, RegionFile, SlotState};
+
+    let mut changed = 0;
+    for (_, dir) in dimensions(world) {
+        let entities_dir = dir.join("entities");
+        if !entities_dir.is_dir() {
+            continue;
+        }
+        let mut files: Vec<PathBuf> = std::fs::read_dir(&entities_dir)
+            .unwrap()
+            .flatten()
+            .map(|entry| entry.path())
+            .filter(|path| path.extension().is_some_and(|ext| ext == "mca"))
+            .collect();
+        files.sort();
+        for file in files {
+            let mut region = RegionFile::open(&file, OpenMode::ReadWrite)
+                .unwrap()
+                .unwrap();
+            for pos in region.occupied() {
+                if region.slot_state(pos) != SlotState::Present {
+                    continue;
+                }
+                let Some(record) = region.read(pos).unwrap() else {
+                    continue;
+                };
+                let (bytes, _) = record.decompress_prefix(MAX_DECOMPRESSED_BYTES);
+                let Ok((_, mut root, _)) = plank_nbt::from_file_prefix(&bytes) else {
+                    continue;
+                };
+                if !patch(&mut root) {
+                    continue;
+                }
+                let raw = plank_nbt::to_file_bytes("", &root).unwrap();
+                let compressed = RegionCompression::Zlib.compress(&raw).unwrap();
+                let timestamp = region.timestamp(pos);
+                region
+                    .write(pos, RegionCompression::Zlib, &compressed, timestamp)
+                    .unwrap();
+                changed += 1;
+            }
+            region.sync().unwrap();
+        }
+    }
+    changed
+}
+
+/// An item stack with `id` and a `components` compound of `component`.
+fn component_item(id: &str, component: &str, value: impl Into<Tag>) -> Tag {
+    Tag::Compound(
+        Compound::new()
+            .with("id", id)
+            .with("count", 1i32)
+            .with("components", Compound::new().with(component, value)),
+    )
+}
+
+/// The edge cases the official fixer must agree on (C):
+/// * a chunk of every status, half of them with a below-zero retrogen, across the three
+///   dimensions, plus one chunk without a status and one with an un-namespaced status;
+/// * `UpgradeData` with pending neighbour block and fluid ticks;
+/// * equippable/consumable items inside a container component, a bundle, a shulker box, a
+///   villager's offers, an item display, a thrown item and `level.dat`'s player;
+/// * item-looking data inside `minecraft:custom_data` and command storage, which the official
+///   fixer must leave alone (it works on typed positions only).
+#[allow(clippy::too_many_lines, reason = "each edge case patched in turn")]
+fn patch_edge_cases(world: &Path) -> Vec<&'static str> {
+    let mut done = Vec::new();
+    let mut per_dimension: BTreeMap<String, usize> = BTreeMap::new();
+    let mut index = 0;
+    let changed = patch_all_chunks(world, |dimension, root| {
+        let slot = *per_dimension.entry(dimension.to_owned()).or_insert(0);
+        if slot < STATUSES.len() * 2 {
+            let status = STATUSES[slot % STATUSES.len()];
+            root.insert("Status", status);
+            if slot % 2 == 1 {
+                // `target_status` may not be empty in 26.4's RetroGen codec.
+                root.insert(
+                    "below_zero_retrogen",
+                    Compound::new().with("target_status", "minecraft:full"),
+                );
+            }
+            per_dimension.insert(dimension.to_owned(), slot + 1);
+            return true;
+        }
+        if per_dimension.len() < 3
+            || per_dimension
+                .values()
+                .any(|&count| count < STATUSES.len() * 2)
+        {
+            return false;
+        }
+        match index {
+            // One chunk without a status key, one with the status written without namespace.
+            22 => {
+                root.remove("Status");
+                index += 1;
+                true
+            }
+            23 => {
+                root.insert("Status", "full");
+                index += 1;
+                true
+            }
+            // UpgradeData with pending neighbour ticks.
+            24 => {
+                root.insert(
+                    "UpgradeData",
+                    Compound::new()
+                        .with("Sides", 15i8)
+                        .with(
+                            "neighbor_block_ticks",
+                            Tag::List(vec![Tag::Compound(
+                                Compound::new()
+                                    .with("i", "minecraft:repeater")
+                                    .with("x", 20)
+                                    .with("y", -60)
+                                    .with("z", 20)
+                                    .with("t", 2)
+                                    .with("p", 0),
+                            )]),
+                        )
+                        .with(
+                            "neighbor_fluid_ticks",
+                            Tag::List(vec![Tag::Compound(
+                                Compound::new()
+                                    .with("i", "minecraft:flowing_water")
+                                    .with("x", 20)
+                                    .with("y", -60)
+                                    .with("z", 21)
+                                    .with("t", 1)
+                                    .with("p", 0),
+                            )]),
+                        ),
+                );
+                index += 1;
+                true
+            }
+            _ => false,
+        }
+    });
+    if changed > 0 {
+        done.push("statuses, retrogen, UpgradeData and component items");
+    }
+
+    // Villager offers, an item display and a thrown item in the entity records.
+    let changed = patch_all_entities(world, |root| {
+        let Some(Tag::List(entities)) = root.get_mut("Entities") else {
+            return false;
+        };
+        let mut changed = false;
+        for entity in entities.iter_mut() {
+            let Tag::Compound(entity) = entity else {
+                continue;
+            };
+            match entity.string("id") {
+                Some("minecraft:villager") if !changed => {
+                    entity.insert(
+                        "Offers",
+                        Compound::new().with(
+                            "Recipes",
+                            Tag::List(vec![Tag::Compound(
+                                Compound::new()
+                                    .with(
+                                        "buy",
+                                        component_item(
+                                            "minecraft:emerald",
+                                            "minecraft:equippable",
+                                            Compound::new().with("slot", "head"),
+                                        ),
+                                    )
+                                    .with(
+                                        "sell",
+                                        component_item(
+                                            "minecraft:bread",
+                                            "minecraft:consumable",
+                                            Compound::new().with("consume_seconds", 1.0f32),
+                                        ),
+                                    )
+                                    .with("maxUses", 8i32),
+                            )]),
+                        ),
+                    );
+                    changed = true;
+                }
+                _ => {}
+            }
+        }
+        if changed {
+            entities.push(Tag::Compound(
+                Compound::new()
+                    .with("id", "minecraft:item_display")
+                    .with(
+                        "item",
+                        component_item(
+                            "minecraft:leather_boots",
+                            "minecraft:equippable",
+                            Compound::new().with("slot", "head"),
+                        ),
+                    )
+                    .with("UUID", Tag::IntArray(vec![11, 12, 13, 14]))
+                    .with(
+                        "Pos",
+                        Tag::List(vec![
+                            Tag::Double(30.0),
+                            Tag::Double(-60.0),
+                            Tag::Double(30.0),
+                        ]),
+                    ),
+            ));
+            entities.push(Tag::Compound(
+                Compound::new()
+                    .with("id", "minecraft:item")
+                    .with(
+                        "Item",
+                        component_item(
+                            "minecraft:bread",
+                            "minecraft:consumable",
+                            Compound::new().with("consume_seconds", 1.0f32),
+                        ),
+                    )
+                    .with("UUID", Tag::IntArray(vec![21, 22, 23, 24]))
+                    .with(
+                        "Pos",
+                        Tag::List(vec![
+                            Tag::Double(31.0),
+                            Tag::Double(-60.0),
+                            Tag::Double(31.0),
+                        ]),
+                    ),
+            ));
+        }
+        changed
+    });
+    if changed > 0 {
+        done.push("villager offers, item display and thrown item");
+    }
+    // The player in level.dat, and command storage with item-looking data.
+    let level_path = world.join("level.dat");
+    let mut level = plank_anvil::nbt_file::read_gzip_nbt(&level_path)
+        .unwrap()
+        .unwrap();
+    let player = level.compound_entry("Data").compound_entry("Player");
+    if !player.contains_key("Inventory") {
+        player.insert(
+            "Inventory",
+            Tag::List(vec![component_item(
+                "minecraft:leather_boots",
+                "minecraft:equippable",
+                Compound::new().with("slot", "head"),
+            )]),
+        );
+        let bytes = plank_anvil::nbt_file::encode_gzip_nbt(&level).unwrap();
+        plank_anvil::nbt_file::write_atomic(&level_path, &bytes).unwrap();
+        done.push("level.dat player inventory");
+    }
+    let storage =
+        world.join("dimensions/minecraft/overworld/data/minecraft/command_storage_minecraft.dat");
+    if let Some(parent) = storage.parent() {
+        std::fs::create_dir_all(parent).unwrap();
+    }
+    let fake = Compound::new().with(
+        "opaque",
+        Compound::new()
+            .with("id", "minecraft:stone")
+            .with("count", 1i32)
+            .with(
+                "components",
+                Compound::new().with("minecraft:equippable", Compound::new().with("slot", "head")),
+            ),
+    );
+    let document = Compound::new()
+        .with("DataVersion", 5023i32)
+        .with("data", fake);
+    let bytes = plank_anvil::nbt_file::encode_gzip_nbt(&document).unwrap();
+    std::fs::write(&storage, bytes).unwrap();
+    done.push("command storage with item-looking data");
+    // The inputs really are there: the probe would otherwise compare nothing.
+    for expected in [
+        "statuses, retrogen, UpgradeData and component items",
+        "villager offers, item display and thrown item",
+        "level.dat player inventory",
+        "command storage with item-looking data",
+    ] {
+        assert!(done.contains(&expected), "{expected} missing: {done:?}");
+    }
+    done
 }

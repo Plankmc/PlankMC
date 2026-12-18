@@ -1,0 +1,1906 @@
+//! The adjacent-version world upgrade, run only on a numbered copy.
+//!
+//! v1.0 can move a world from 26.3 (data version 5023) to 26.4 (5136). It is deliberately not
+//! a `DataFixerUpper` port: it applies only the fixes vanilla registers between the two
+//! versions, in the order they run, and refuses anything else. Every document must carry the
+//! exact source version; a document at another version stops the upgrade instead of being
+//! guessed at.
+//!
+//! An upgrade writes a marker file in the copy before it changes anything and removes it
+//! only when every file is done. A start that finds the marker refuses the world, so an
+//! interrupted upgrade is never opened as if it were complete. The original world is never
+//! touched: the caller upgrades a copy made by [`crate::world_copy`].
+
+use std::fs;
+use std::io;
+use std::path::{Path, PathBuf};
+
+use plank_data::GameVersion;
+use plank_nbt::{Compound, Tag};
+use plank_types::ChunkPos;
+use tracing::info;
+
+use crate::error::{EncodeError, NbtFileError, RegionError};
+use crate::nbt_file;
+use crate::region::{OpenMode, RegionFile, SlotState};
+
+/// The marker file an in-progress upgrade leaves in the copy.
+pub const MARKER: &str = ".plank-upgrade";
+
+/// The oldest data version with exactly the 26.3 stored format (26.3 snapshot 1); 26.3 mode
+/// opens it, so the upgrader treats it as 26.3 source data.
+pub const OLDEST_26_3: i32 = 5016;
+
+/// The game version whose stored format `data_version` has for a world that can be upgraded:
+/// 5016..=5023 is 26.3, 5136 is 26.4.
+pub fn source_version(data_version: i32) -> Option<GameVersion> {
+    match data_version {
+        OLDEST_26_3..=5023 => Some(GameVersion::V26_3),
+        5136 => Some(GameVersion::V26_4),
+        _ => None,
+    }
+}
+
+/// The marker contents of a world whose upgrade did not finish, if any.
+pub fn interrupted(world: &Path) -> Option<String> {
+    fs::read_to_string(world.join(MARKER)).ok()
+}
+
+/// Removes the marker when the upgrade finished; an unfinished upgrade keeps it.
+#[derive(Debug)]
+pub struct UpgradeMarker {
+    path: PathBuf,
+    finished: bool,
+}
+
+impl UpgradeMarker {
+    /// Writes the marker (synced) before the first change.
+    pub fn begin(world: &Path, from: GameVersion, to: GameVersion) -> Result<Self, UpgradeError> {
+        let path = world.join(MARKER);
+        let text = format!(
+            "Plank world upgrade in progress: {} ({}) -> {} ({}).\n\
+             This copy is incomplete. Delete it and copy the original again.\n",
+            from.name(),
+            from.data_version(),
+            to.name(),
+            to.data_version()
+        );
+        fs::write(&path, text).map_err(|source| UpgradeError::Io {
+            path: path.clone(),
+            source,
+        })?;
+        sync_file(&path)?;
+        sync_dir(world)?;
+        Ok(Self {
+            path,
+            finished: false,
+        })
+    }
+
+    /// Removes the marker: the copy is complete.
+    pub fn finish(mut self) -> Result<(), UpgradeError> {
+        fs::remove_file(&self.path).map_err(|source| UpgradeError::Io {
+            path: self.path.clone(),
+            source,
+        })?;
+        if let Some(parent) = self.path.parent() {
+            sync_dir(parent)?;
+        }
+        self.finished = true;
+        Ok(())
+    }
+}
+
+/// What an upgrade changed.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub struct UpgradeReport {
+    /// Chunk records rewritten.
+    pub chunks: usize,
+    /// Entity records rewritten.
+    pub entity_records: usize,
+    /// POI records rewritten.
+    pub poi_records: usize,
+    /// Player files rewritten.
+    pub player_files: usize,
+    /// Saved-data files rewritten.
+    pub saved_data_files: usize,
+    /// Records older than 26.3, kept untouched: only the adjacent upgrade is supported.
+    pub older_records: usize,
+    /// Records with no `DataVersion`, kept untouched: damage, not age.
+    pub missing_version_records: usize,
+    /// Player or saved-data files older than 26.3, carried unchanged.
+    pub older_documents: usize,
+    /// Records that cannot be decoded, carried unchanged.
+    pub damaged_records: usize,
+    /// How many carried records were named in the log (at most 20).
+    pub named_records: usize,
+}
+
+/// One kind of region record, counted before an upgrade asks.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub struct RecordSurvey {
+    /// Records at a 26.3 source version (5016-5023) or already 26.4.
+    pub upgradable: usize,
+    /// Records older than 26.3: kept untouched, not shown in 26.4 until upgraded.
+    pub older: usize,
+    /// Records with no `DataVersion`: kept untouched, damage rather than age.
+    pub missing_version: usize,
+    /// Records newer than the source that are not the target: the upgrade must refuse.
+    pub newer: usize,
+}
+
+impl RecordSurvey {
+    /// The records that stay on disk as they are.
+    pub fn stays_behind(&self) -> usize {
+        self.older + self.missing_version
+    }
+}
+
+/// What an upgrade would find in the world's region records, before it asks.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub struct Survey {
+    /// `region/` records.
+    pub chunks: RecordSurvey,
+    /// `entities/` records.
+    pub entity_records: RecordSurvey,
+    /// `poi/` records.
+    pub poi_records: RecordSurvey,
+    /// Player or saved-data files older than 26.3: carried unchanged.
+    pub older_documents: usize,
+    /// Region records that cannot be decoded: carried unchanged.
+    pub damaged_records: usize,
+    /// Region files read for the counts.
+    pub region_files: usize,
+}
+
+impl Survey {
+    /// Whether every record can be upgraded or is already 26.4, so nothing stays behind.
+    pub fn is_clean(&self) -> bool {
+        let kinds = [self.chunks, self.entity_records, self.poi_records];
+        kinds.iter().all(|kind| kind.stays_behind() == 0)
+    }
+
+    /// Whether a record is newer than the source and not the target: the upgrade would fail
+    /// after the copy, so the guard refuses before asking.
+    pub fn has_newer(&self) -> bool {
+        let kinds = [self.chunks, self.entity_records, self.poi_records];
+        kinds.iter().any(|kind| kind.newer > 0)
+    }
+
+    /// `(chunks, entity records, POI records)` that stay on disk as they are.
+    pub fn stays_behind(&self) -> (usize, usize, usize) {
+        (
+            self.chunks.stays_behind(),
+            self.entity_records.stays_behind(),
+            self.poi_records.stays_behind(),
+        )
+    }
+}
+
+/// Counts the region records of every dimension by data version, without writing anything.
+///
+/// It reads every record (the same cost as the upgrade itself), because the operator must
+/// know before accepting the copy how many records will stay behind.
+pub fn survey_world(world: &Path) -> Result<Survey, UpgradeError> {
+    let mut survey = Survey::default();
+    for dimension in dimensions(world) {
+        for (folder, kind) in [
+            ("region", RecordKind::Chunk),
+            ("entities", RecordKind::Entities),
+            ("poi", RecordKind::Poi),
+        ] {
+            survey_region_dir(&dimension.join(folder), kind, &mut survey)?;
+        }
+    }
+    // Player and saved-data documents too: a file too old to fix is carried unchanged.
+    for file in document_files(world)? {
+        if let Ok(Some(root)) = nbt_file::read_gzip_nbt(&file)
+            && version_decision(&root) == VersionDecision::Carry
+        {
+            survey.older_documents += 1;
+        }
+    }
+    Ok(survey)
+}
+
+/// The player and saved-data files of a world.
+fn document_files(world: &Path) -> Result<Vec<PathBuf>, UpgradeError> {
+    let mut files = Vec::new();
+    dat_files(&world.join("players").join("data"), &mut files)?;
+    dat_files(&world.join("playerdata"), &mut files)?;
+    dat_files(&world.join("data"), &mut files)?;
+    for dimension in dimensions(world) {
+        dat_files(&dimension.join("data"), &mut files)?;
+    }
+    files.sort();
+    files.dedup();
+    Ok(files)
+}
+
+/// [`survey_world`] over the region files of one folder.
+fn survey_region_dir(
+    dir: &Path,
+    kind: RecordKind,
+    survey: &mut Survey,
+) -> Result<(), UpgradeError> {
+    let entries = match fs::read_dir(dir) {
+        Ok(entries) => entries,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(()),
+        Err(source) => {
+            return Err(UpgradeError::Io {
+                path: dir.to_path_buf(),
+                source,
+            });
+        }
+    };
+    let mut files: Vec<PathBuf> = entries
+        .flatten()
+        .map(|entry| entry.path())
+        .filter(|path| path.extension().is_some_and(|ext| ext == "mca"))
+        .collect();
+    files.sort();
+    for file in files {
+        survey.region_files += 1;
+        let Some(mut region) = RegionFile::open(&file, OpenMode::ReadOnly)? else {
+            continue;
+        };
+        for pos in region.occupied() {
+            if region.slot_state(pos) != SlotState::Present {
+                continue;
+            }
+            let Some(record) = region.read(pos)? else {
+                continue;
+            };
+            let (bytes, error) = record.decompress_prefix(crate::region::MAX_DECOMPRESSED_BYTES);
+            if let Some(error) = error {
+                return Err(UpgradeError::Decode {
+                    file: file.clone(),
+                    reason: format!("chunk [{}, {}] does not decompress: {error}", pos.x, pos.z),
+                });
+            }
+            let root = match plank_nbt::from_file_prefix(&bytes) {
+                Ok((_, root, _)) => root,
+                Err(parse) => {
+                    return Err(UpgradeError::Decode {
+                        file: file.clone(),
+                        reason: format!("chunk [{}, {}] is not NBT: {parse}", pos.x, pos.z),
+                    });
+                }
+            };
+            let count = match kind {
+                RecordKind::Chunk => &mut survey.chunks,
+                RecordKind::Entities => &mut survey.entity_records,
+                RecordKind::Poi => &mut survey.poi_records,
+            };
+            match root.int("DataVersion") {
+                Some(version) if (OLDEST_26_3..=5023).contains(&version) => count.upgradable += 1,
+                Some(5136) => count.upgradable += 1,
+                Some(version) if version < OLDEST_26_3 => count.older += 1,
+                Some(_) => count.newer += 1,
+                None => count.missing_version += 1,
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Upgrades `world` in place from `from` to `to`. Only 26.3 -> 26.4 is supported.
+///
+/// The caller must already be working on a copy. On error the marker stays, so the next
+/// start refuses the copy.
+pub fn upgrade_world(
+    world: &Path,
+    from: GameVersion,
+    to: GameVersion,
+) -> Result<UpgradeReport, UpgradeError> {
+    if !(from == GameVersion::V26_3 && to == GameVersion::V26_4) {
+        return Err(UpgradeError::Unsupported {
+            world: world.to_path_buf(),
+            from,
+            to,
+        });
+    }
+    let marker = UpgradeMarker::begin(world, from, to)?;
+    let mut report = UpgradeReport::default();
+    upgrade_level_dat(world)?;
+    upgrade_saved_data(world, &mut report)?;
+    upgrade_players(world, &mut report)?;
+    for dimension in dimensions(world) {
+        let name = dimension_name(world, &dimension);
+        for (folder, kind) in [
+            ("region", RecordKind::Chunk),
+            ("entities", RecordKind::Entities),
+            ("poi", RecordKind::Poi),
+        ] {
+            upgrade_region_dir(&dimension.join(folder), kind, &name, &mut report)?;
+        }
+    }
+    marker.finish()?;
+    if report.older_records > 0 {
+        tracing::warn!(
+            "{} chunk, entity or POI records are older than 26.3 and were kept untouched; \
+             open the world once in the Minecraft version that wrote them to upgrade them",
+            report.older_records
+        );
+    }
+    if report.missing_version_records > 0 {
+        tracing::warn!(
+            "{} chunk, entity or POI records had no DataVersion and were kept untouched",
+            report.missing_version_records
+        );
+    }
+    let carried = report.older_records
+        + report.missing_version_records
+        + report.damaged_records
+        + report.older_documents;
+    if carried > report.named_records {
+        tracing::warn!(
+            "{} more records or documents were carried over unchanged",
+            carried - report.named_records
+        );
+    }
+    info!(
+        "Upgraded the world copy to Minecraft {}: {} chunks, {} entity records, {} POI \
+         records, {} player files, {} saved-data files",
+        to.name(),
+        report.chunks,
+        report.entity_records,
+        report.poi_records,
+        report.player_files,
+        report.saved_data_files
+    );
+    Ok(report)
+}
+
+/// The dimension folders of a world: the overworld root and every folder under
+/// `dimensions/<namespace>/<dimension>`.
+fn dimensions(world: &Path) -> Vec<PathBuf> {
+    let mut out = vec![world.to_path_buf()];
+    let dimensions = world.join("dimensions");
+    let Ok(namespaces) = fs::read_dir(&dimensions) else {
+        return out;
+    };
+    for namespace in namespaces.flatten().filter(|e| e.path().is_dir()) {
+        // A dimension id may hold slashes (`my:deep/cave`), so its folders nest.
+        let mut stack = vec![namespace.path()];
+        while let Some(dir) = stack.pop() {
+            let Ok(entries) = fs::read_dir(&dir) else {
+                continue;
+            };
+            for entry in entries.flatten().filter(|e| e.path().is_dir()) {
+                stack.push(entry.path());
+                out.push(entry.path());
+            }
+        }
+    }
+    out.sort();
+    out
+}
+
+/// The dimension id of a folder: `dimensions/minecraft/the_nether` is
+/// `minecraft:the_nether`; the world root is the overworld.
+fn dimension_name(world: &Path, dir: &Path) -> String {
+    if dir == world {
+        return "minecraft:overworld".to_owned();
+    }
+    let rest = dir.strip_prefix(world.join("dimensions")).unwrap_or(dir);
+    let parts: Vec<String> = rest
+        .components()
+        .map(|c| c.as_os_str().to_string_lossy().into_owned())
+        .collect();
+    if parts.len() >= 2 {
+        // The whole path after the namespace is the dimension's path (`deep/cave`).
+        format!("{}:{}", parts[0], parts[1..].join("/"))
+    } else {
+        "minecraft:overworld".to_owned()
+    }
+}
+
+// --- level.dat ------------------------------------------------------------------------------
+
+/// Rewrites `level.dat`'s version keys and its embedded single-player player.
+fn upgrade_level_dat(world: &Path) -> Result<(), UpgradeError> {
+    let path = world.join("level.dat");
+    let Some(mut root) = nbt_file::read_gzip_nbt(&path)? else {
+        return Ok(());
+    };
+    let data = root.compound_entry("Data");
+    match version_decision(data) {
+        VersionDecision::Upgrade => {}
+        // Already 26.4: the copy is usable as it is.
+        VersionDecision::Upgraded => return Ok(()),
+        // The level file is the world's identity: an old or newer one cannot be carried
+        // into a copy that would open (the chunk files can, the level cannot).
+        VersionDecision::Carry | VersionDecision::Newer => {
+            return Err(UpgradeError::StoredVersion {
+                file: path,
+                found: data.int("DataVersion"),
+            });
+        }
+    }
+    data.insert("DataVersion", GameVersion::V26_4.data_version());
+    data.insert("version", 19133);
+    data.insert(
+        "Version",
+        Compound::new()
+            .with("Name", GameVersion::V26_4.name())
+            .with("Id", GameVersion::V26_4.data_version())
+            .with("Snapshot", false)
+            .with("Series", "main"),
+    );
+    let mut history: Vec<i32> = data
+        .list("version_history")
+        .unwrap_or_default()
+        .iter()
+        .map(|entry| entry.to_int().unwrap_or(-1))
+        .collect();
+    if history.last() != Some(&GameVersion::V26_4.data_version()) {
+        history.push(GameVersion::V26_4.data_version());
+    }
+    data.insert(
+        "version_history",
+        Tag::List(history.into_iter().map(Tag::Int).collect()),
+    );
+    if let Some(player) = data.compound_mut("Player") {
+        player.insert("DataVersion", GameVersion::V26_4.data_version());
+        fix_items_tree(player);
+    }
+    write_gzip(&path, &root)
+}
+
+// --- saved data and players ------------------------------------------------------------------
+
+/// Fixes every `.dat` document under `data/` (all dimensions).
+fn upgrade_saved_data(world: &Path, report: &mut UpgradeReport) -> Result<(), UpgradeError> {
+    let mut files = Vec::new();
+    dat_files(&world.join("data"), &mut files)?;
+    for dimension in dimensions(world).into_iter().skip(1) {
+        dat_files(&dimension.join("data"), &mut files)?;
+    }
+    for file in files {
+        let Some(mut root) = nbt_file::read_gzip_nbt(&file)? else {
+            continue;
+        };
+        match version_decision(&root) {
+            VersionDecision::Upgrade => {}
+            VersionDecision::Upgraded => continue,
+            VersionDecision::Carry => {
+                report.older_documents += 1;
+                carry_document(report, &file);
+                continue;
+            }
+            VersionDecision::Newer => {
+                return Err(UpgradeError::StoredVersion {
+                    file,
+                    found: root.int("DataVersion"),
+                });
+            }
+        }
+        root.insert("DataVersion", GameVersion::V26_4.data_version());
+        // Command storage is arbitrary NBT; the official fixer has no typed items there.
+        if !file
+            .file_name()
+            .is_some_and(|name| name.to_string_lossy().starts_with("command_storage_"))
+        {
+            fix_items_tree(&mut root);
+        }
+        write_gzip(&file, &root)?;
+        report.saved_data_files += 1;
+    }
+    Ok(())
+}
+
+/// Fixes every player file under `playerdata/`.
+fn upgrade_players(world: &Path, report: &mut UpgradeReport) -> Result<(), UpgradeError> {
+    // `players/data` is the 26.x layout, `playerdata` the legacy one.
+    let mut files = Vec::new();
+    dat_files(&world.join("players").join("data"), &mut files)?;
+    dat_files(&world.join("playerdata"), &mut files)?;
+    files.sort();
+    for file in files {
+        let Some(mut root) = nbt_file::read_gzip_nbt(&file)? else {
+            continue;
+        };
+        match version_decision(&root) {
+            VersionDecision::Upgrade => {}
+            VersionDecision::Upgraded => continue,
+            // Too old for the adjacent step: carried unchanged, and named.
+            VersionDecision::Carry => {
+                report.older_documents += 1;
+                carry_document(report, &file);
+                continue;
+            }
+            VersionDecision::Newer => {
+                return Err(UpgradeError::StoredVersion {
+                    file,
+                    found: root.int("DataVersion"),
+                });
+            }
+        }
+        root.insert("DataVersion", GameVersion::V26_4.data_version());
+        fix_items_tree(&mut root);
+        write_gzip(&file, &root)?;
+        report.player_files += 1;
+    }
+    Ok(())
+}
+
+/// Every `*.dat` under `dir`, recursively, sorted.
+fn dat_files(dir: &Path, out: &mut Vec<PathBuf>) -> Result<(), UpgradeError> {
+    let entries = match fs::read_dir(dir) {
+        Ok(entries) => entries,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(()),
+        Err(source) => {
+            return Err(UpgradeError::Io {
+                path: dir.to_path_buf(),
+                source,
+            });
+        }
+    };
+    let mut paths: Vec<PathBuf> = entries.flatten().map(|entry| entry.path()).collect();
+    paths.sort();
+    for path in paths {
+        if path.is_dir() {
+            dat_files(&path, out)?;
+        } else if path.extension().is_some_and(|ext| ext == "dat") {
+            out.push(path);
+        }
+    }
+    Ok(())
+}
+
+// --- region-backed records: chunks, entities, POI -------------------------------------------
+
+/// The kind of document stored in a region record.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum RecordKind {
+    Chunk,
+    Entities,
+    Poi,
+}
+
+/// Rewrites every present record in the region files of `dir`.
+fn upgrade_region_dir(
+    dir: &Path,
+    kind: RecordKind,
+    dimension: &str,
+    report: &mut UpgradeReport,
+) -> Result<(), UpgradeError> {
+    let entries = match fs::read_dir(dir) {
+        Ok(entries) => entries,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(()),
+        Err(source) => {
+            return Err(UpgradeError::Io {
+                path: dir.to_path_buf(),
+                source,
+            });
+        }
+    };
+    let mut files: Vec<PathBuf> = entries
+        .flatten()
+        .map(|entry| entry.path())
+        .filter(|path| path.extension().is_some_and(|ext| ext == "mca"))
+        .collect();
+    files.sort();
+    for file in files {
+        upgrade_region(&file, kind, dimension, report)?;
+    }
+    Ok(())
+}
+
+/// Names one carried record in the log, at most 20 per world, and counts the rest.
+fn name_record(report: &mut UpgradeReport, what: &str, file: &Path, pos: ChunkPos) {
+    if report.named_records < 20 {
+        tracing::warn!(
+            "Chunk [{}, {}] in {} is {what}; it is carried over unchanged and never written",
+            pos.x,
+            pos.z,
+            file.display()
+        );
+        report.named_records += 1;
+    }
+}
+
+/// Rewrites the records of one region file. A record that cannot be read stops the upgrade:
+/// the copy is then refused at the next start, never opened half-upgraded.
+fn upgrade_region(
+    file: &Path,
+    kind: RecordKind,
+    dimension: &str,
+    report: &mut UpgradeReport,
+) -> Result<(), UpgradeError> {
+    let Some(mut region) = RegionFile::open(file, OpenMode::ReadWrite)? else {
+        return Ok(());
+    };
+    for pos in region.occupied() {
+        if region.slot_state(pos) != SlotState::Present {
+            continue;
+        }
+        let Some(record) = region.read(pos)? else {
+            continue;
+        };
+        let (bytes, error) = record.decompress_prefix(crate::region::MAX_DECOMPRESSED_BYTES);
+        let parsed = plank_nbt::from_file_prefix(&bytes);
+        let mut root = match parsed {
+            Ok((_, root, _)) if error.is_none() => root,
+            // A record that cannot be decoded is carried over byte for byte (never written).
+            _ => {
+                report.damaged_records += 1;
+                name_record(report, "damaged", file, pos);
+                continue;
+            }
+        };
+        match root.int("DataVersion") {
+            // 5016-5023 all have exactly the 26.3 stored format (gate.rs).
+            Some(version) if (OLDEST_26_3..=5023).contains(&version) => {}
+            Some(version) if version == GameVersion::V26_4.data_version() => continue,
+            // A chunk nobody visited since an earlier update: vanilla would run the whole
+            // datafixer chain, Plank only knows the adjacent step. Keep it byte for byte
+            // (it is never overwritten) and report it, instead of refusing the whole world.
+            Some(version) if version < OLDEST_26_3 => {
+                report.older_records += 1;
+                name_record(report, "older", file, pos);
+                continue;
+            }
+            // No version is damage, not age: report it apart, with where it is.
+            None => {
+                report.missing_version_records += 1;
+                name_record(report, "without a DataVersion", file, pos);
+                continue;
+            }
+            found => {
+                return Err(UpgradeError::StoredVersion {
+                    file: file.to_path_buf(),
+                    found,
+                });
+            }
+        }
+        match kind {
+            RecordKind::Chunk => fix_chunk(&mut root, dimension),
+            RecordKind::Entities => fix_items_tree(&mut root),
+            RecordKind::Poi => {}
+        }
+        root.insert("DataVersion", GameVersion::V26_4.data_version());
+        let raw = plank_nbt::to_file_bytes("", &root).map_err(EncodeError::from)?;
+        let Some(compression) = record.compression() else {
+            return Err(UpgradeError::Decode {
+                file: file.to_path_buf(),
+                reason: format!(
+                    "chunk [{}, {}] uses unknown compression id {}",
+                    pos.x, pos.z, record.compression
+                ),
+            });
+        };
+        let compressed = compression
+            .compress(&raw)
+            .map_err(|source| UpgradeError::Io {
+                path: file.to_path_buf(),
+                source,
+            })?;
+        region.write(pos, compression, &compressed, region.timestamp(pos))?;
+        match kind {
+            RecordKind::Chunk => report.chunks += 1,
+            RecordKind::Entities => report.entity_records += 1,
+            RecordKind::Poi => report.poi_records += 1,
+        }
+    }
+    region.sync()?;
+    Ok(())
+}
+
+// --- the 5023 -> 5136 document fixes ---------------------------------------------------------
+
+/// What to do with a stored document, by its `DataVersion`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum VersionDecision {
+    /// Fix it and write it.
+    Upgrade,
+    /// Already at the running version: leave it.
+    Upgraded,
+    /// Older than the adjacent step: carry it unchanged.
+    Carry,
+    /// Newer than the running version: stop, the world is not ours to touch.
+    Newer,
+}
+
+/// The decision for one document.
+fn version_decision(root: &Compound) -> VersionDecision {
+    match root.int("DataVersion") {
+        // Every 26.3 snapshot format is source data; the fixes are registered from 5023 on,
+        // and no fix exists between 5016 and 5023 (gate.rs).
+        Some(version) if (OLDEST_26_3..=5023).contains(&version) => VersionDecision::Upgrade,
+        Some(version) if version == GameVersion::V26_4.data_version() => VersionDecision::Upgraded,
+        Some(version) if version < OLDEST_26_3 => VersionDecision::Carry,
+        _ => VersionDecision::Newer,
+    }
+}
+
+/// Names one carried document (at most 20 per world).
+fn carry_document(report: &mut UpgradeReport, file: &Path) {
+    if report.named_records < 20 {
+        tracing::warn!(
+            "{} is older than 26.3; it is carried over unchanged and never written",
+            file.display()
+        );
+        report.named_records += 1;
+    }
+}
+
+/// The 5116, 5122 and 5123 fixes on a chunk root.
+fn fix_chunk(root: &mut Compound, dimension: &str) {
+    // 5116: Status -> status, section biomes -> noise_biomes, below_zero_retrogen -> retrogen.
+    if let Some(status) = root.remove("Status") {
+        root.insert("status", status);
+    }
+    if let Some(Tag::List(sections)) = root.get_mut("sections") {
+        for section in sections.iter_mut() {
+            if let Tag::Compound(section) = section
+                && let Some(biomes) = section.remove("biomes")
+            {
+                section.insert("noise_biomes", biomes);
+            }
+        }
+    }
+    if let Some(retrogen) = root.remove("below_zero_retrogen") {
+        root.insert("retrogen", retrogen);
+    }
+    fix_status_and_retrogen(root);
+    // 5122: blending data.
+    fix_blending(root, dimension);
+    // 5123: flowing fluid names in the tick lists.
+    rename_fluid_ticks(root);
+    // 5125: the default sounds of item components (block entities in the chunk).
+    fix_items_tree(root);
+}
+
+/// The statuses whose biome container is not regenerated by the 5116 fix.
+const STATUSES_WITHOUT_BIOMES: [&str; 4] = [
+    "minecraft:empty",
+    "minecraft:structure_starts",
+    "minecraft:structure_references",
+    "minecraft:noise_biomes",
+];
+
+/// Every chunk status in generation order (26.4's list).
+const ALL_STATUSES: [&str; 11] = [
+    "minecraft:empty",
+    "minecraft:structure_starts",
+    "minecraft:structure_references",
+    "minecraft:noise_biomes",
+    "minecraft:biomes",
+    "minecraft:terrain",
+    "minecraft:features",
+    "minecraft:initialize_light",
+    "minecraft:light",
+    "minecraft:spawn",
+    "minecraft:full",
+];
+
+/// A registry name with the default namespace, like vanilla's `ensureNamespaced`; a missing
+/// value reads as `minecraft:empty`.
+fn namespaced(value: Option<&str>) -> String {
+    match value {
+        Some(text) if text.contains(':') => text.to_owned(),
+        Some(text) => format!("minecraft:{text}"),
+        None => "minecraft:empty".to_owned(),
+    }
+}
+
+/// 5116's status and retrogen rewrite: a chunk that still needs its biome container gets the
+/// `noise_biomes` status and a retrogen record saying which statuses to rerun.
+fn fix_status_and_retrogen(root: &mut Compound) {
+    let status = namespaced(root.string("status"));
+    let status = if status == "minecraft:biomes" {
+        "minecraft:noise_biomes".to_owned()
+    } else {
+        status
+    };
+    root.insert("status", Tag::String(status.clone()));
+    let needs_biomes = !STATUSES_WITHOUT_BIOMES.contains(&status.as_str());
+    match root.compound("retrogen").cloned() {
+        Some(mut retrogen) => {
+            let target = namespaced(retrogen.string("target_status"));
+            let rerun = statuses_to_rerun(&status, &target, needs_biomes);
+            if needs_biomes {
+                root.insert("status", Tag::from("minecraft:noise_biomes"));
+            }
+            retrogen.insert(
+                "statuses_to_rerun",
+                Tag::List(rerun.into_iter().map(Tag::String).collect()),
+            );
+            retrogen.insert("has_below_zero_retrogen", true);
+            root.insert("retrogen", retrogen);
+        }
+        None if needs_biomes => {
+            let retrogen = Compound::new()
+                .with(
+                    "statuses_to_rerun",
+                    Tag::List(vec![Tag::String("minecraft:biomes".to_owned())]),
+                )
+                .with("target_status", Tag::String(status));
+            root.insert("status", Tag::from("minecraft:noise_biomes"));
+            root.insert("retrogen", retrogen);
+        }
+        None => {}
+    }
+}
+
+/// The statuses after `status` up to `target`, stopping before a status that must not rerun.
+fn statuses_to_rerun(status: &str, target: &str, always_include_biomes: bool) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut collect = false;
+    for rerun in ALL_STATUSES {
+        if collect || (always_include_biomes && rerun == "minecraft:biomes") {
+            out.push(rerun.to_owned());
+        }
+        if rerun == target {
+            break;
+        }
+        if rerun == status {
+            collect = true;
+        }
+    }
+    out
+}
+
+/// The statuses whose blending data is skipped by 5122.
+const STATUSES_TO_SKIP_BLENDING: [&str; 5] = [
+    "minecraft:empty",
+    "minecraft:structure_starts",
+    "minecraft:structure_references",
+    "minecraft:noise_biomes",
+    "minecraft:biomes",
+];
+
+/// 5122: removes `blending_data` and rewrites it for overworld chunks that need it.
+fn fix_blending(root: &mut Compound, dimension: &str) {
+    root.remove("blending_data");
+    if dimension != "minecraft:overworld" {
+        return;
+    }
+    let Some(status) = root.string("status") else {
+        return;
+    };
+    let status = namespaced(Some(status));
+    let skip = |status: &str| STATUSES_TO_SKIP_BLENDING.contains(&status);
+    if !skip(&status) {
+        set_blending(root, -64, 384);
+    } else if let Some(retrogen) = root.compound("retrogen") {
+        let target = namespaced(retrogen.string("target_status"));
+        if !skip(&target) {
+            if retrogen.boolean("has_below_zero_retrogen").unwrap_or(false) {
+                set_blending(root, 0, 256);
+            } else {
+                set_blending(root, -64, 384);
+            }
+        }
+    }
+}
+
+/// Writes blending data covering `height` blocks from `min_y`.
+fn set_blending(root: &mut Compound, min_y: i32, height: i32) {
+    root.insert(
+        "blending_data",
+        Compound::new()
+            .with("min_section", min_y >> 4)
+            .with("max_section", (min_y + height) >> 4),
+    );
+}
+
+/// 5123: `flowing_water`/`flowing_lava` no longer exist as fluid names.
+fn rename_fluid_ticks(root: &mut Compound) {
+    if let Some(ticks) = root.get_mut("fluid_ticks") {
+        rename_fluid_list(ticks);
+    }
+    if let Some(Tag::Compound(upgrade)) = root.get_mut("UpgradeData")
+        && let Some(ticks) = upgrade.get_mut("neighbor_fluid_ticks")
+    {
+        rename_fluid_list(ticks);
+    }
+}
+
+/// Renames the flowing fluid of a fluid-tick list's entries.
+fn rename_fluid_list(list: &mut Tag) {
+    let Tag::List(entries) = list else {
+        return;
+    };
+    for entry in entries.iter_mut() {
+        if let Tag::Compound(entry) = entry
+            && let Some(Tag::String(fluid)) = entry.get_mut("i")
+        {
+            let renamed = match fluid.as_str() {
+                "minecraft:flowing_water" => Some("minecraft:water"),
+                "minecraft:flowing_lava" => Some("minecraft:lava"),
+                _ => None,
+            };
+            if let Some(renamed) = renamed {
+                renamed.clone_into(fluid);
+            }
+        }
+    }
+}
+
+/// Component payloads stored as opaque NBT: the official data fixer does not look inside
+/// them, so neither does Plank.
+const OPAQUE_COMPONENTS: [&str; 2] = ["minecraft:custom_data", "minecraft:bucket_entity_data"];
+
+/// Walks the tree and fixes every item-stack compound (a string `id` and a `components`
+/// compound), except inside opaque component payloads.
+fn fix_items_tree(root: &mut Compound) {
+    let keys: Vec<String> = root.iter().map(|(key, _)| key.to_owned()).collect();
+    for key in keys {
+        let Some(mut value) = root.remove(&key) else {
+            continue;
+        };
+        fix_items_tag(&mut value);
+        root.insert(key, value);
+    }
+}
+
+/// [`fix_items_tree`] on one tag.
+fn fix_items_tag(tag: &mut Tag) {
+    match tag {
+        Tag::Compound(compound) => {
+            if compound.string("id").is_some()
+                && let Some(components) = compound.compound_mut("components")
+            {
+                if let Some(equippable) = components.compound_mut("minecraft:equippable") {
+                    if !equippable.contains_key("equip_sound") {
+                        equippable.insert("equip_sound", "minecraft:item.armor.equip_generic");
+                    }
+                    if !equippable.contains_key("shearing_sound") {
+                        equippable.insert("shearing_sound", "minecraft:item.shears.snip");
+                    }
+                }
+                if let Some(consumable) = components.compound_mut("minecraft:consumable")
+                    && !consumable.contains_key("sound")
+                {
+                    consumable.insert("sound", "minecraft:entity.generic.eat");
+                }
+            }
+            let keys: Vec<String> = compound.iter().map(|(key, _)| key.to_owned()).collect();
+            for key in keys {
+                // User data under an opaque component is left exactly as stored.
+                if OPAQUE_COMPONENTS.contains(&key.as_str()) {
+                    continue;
+                }
+                let Some(mut value) = compound.remove(&key) else {
+                    continue;
+                };
+                fix_items_tag(&mut value);
+                compound.insert(key, value);
+            }
+        }
+        Tag::List(items) => {
+            for item in items.iter_mut() {
+                fix_items_tag(item);
+            }
+        }
+        _ => {}
+    }
+}
+
+// --- small file helpers ---------------------------------------------------------------------
+
+/// Writes a gzip NBT document atomically.
+fn write_gzip(path: &Path, root: &Compound) -> Result<(), UpgradeError> {
+    let bytes = nbt_file::encode_gzip_nbt(root)?;
+    nbt_file::write_atomic(path, &bytes).map_err(|source| UpgradeError::Io {
+        path: path.to_path_buf(),
+        source,
+    })
+}
+
+fn sync_file(path: &Path) -> Result<(), UpgradeError> {
+    fs::File::open(path)
+        .and_then(|file| file.sync_all())
+        .map_err(|source| UpgradeError::Io {
+            path: path.to_path_buf(),
+            source,
+        })
+}
+
+fn sync_dir(path: &Path) -> Result<(), UpgradeError> {
+    #[cfg(unix)]
+    {
+        fs::File::open(path)
+            .and_then(|file| file.sync_all())
+            .map_err(|source| UpgradeError::Io {
+                path: path.to_path_buf(),
+                source,
+            })?;
+    }
+    #[cfg(not(unix))]
+    let _ = path;
+    Ok(())
+}
+
+/// Errors of the world upgrade.
+#[derive(Debug, thiserror::Error)]
+pub enum UpgradeError {
+    /// A file operation failed.
+    #[error("{path}: {source}")]
+    Io {
+        /// The path involved.
+        path: PathBuf,
+        /// The I/O error.
+        source: io::Error,
+    },
+    /// A level or player document could not be read or written.
+    #[error(transparent)]
+    NbtFile(#[from] NbtFileError),
+    /// A document could not be encoded.
+    #[error(transparent)]
+    Encode(#[from] EncodeError),
+    /// A region file operation failed.
+    #[error(transparent)]
+    Region(#[from] RegionError),
+    /// The world is not a 26.3 world to be upgraded to 26.4.
+    #[error(
+        "the world at {} is stored by Minecraft {} and cannot be upgraded to {}; only a 26.3 \
+         world upgrades to 26.4",
+        world.display(),
+        from.name(),
+        to.name()
+    )]
+    Unsupported {
+        /// The world folder.
+        world: PathBuf,
+        /// The stored version.
+        from: GameVersion,
+        /// The requested version.
+        to: GameVersion,
+    },
+    /// A document is not at the source version.
+    #[error(
+        "{} holds data of DataVersion {found:?}, but the upgrade only reads 26.3 data \
+         (DataVersion 5023); it was left untouched",
+        .file.display()
+    )]
+    StoredVersion {
+        /// The document.
+        file: PathBuf,
+        /// Its version, `None` when absent.
+        found: Option<i32>,
+    },
+    /// A record could not be decoded.
+    #[error("{} could not be decoded: {reason}", .file.display())]
+    Decode {
+        /// The file.
+        file: PathBuf,
+        /// What failed.
+        reason: String,
+    },
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::RegionCompression;
+    use plank_types::ChunkPos;
+
+    fn level_root(data_version: i32) -> Compound {
+        Compound::new().with(
+            "Data",
+            Compound::new()
+                .with("DataVersion", data_version)
+                .with("version", 19133)
+                .with(
+                    "Version",
+                    Compound::new()
+                        .with("Name", "26.3")
+                        .with("Id", 5023)
+                        .with("Snapshot", false)
+                        .with("Series", "main"),
+                )
+                .with("LevelName", "world")
+                .with("version_history", Tag::List(vec![Tag::Int(5023)])),
+        )
+    }
+
+    fn write_level(dir: &Path, data_version: i32) {
+        fs::create_dir_all(dir).unwrap();
+        let bytes = nbt_file::encode_gzip_nbt(&level_root(data_version)).unwrap();
+        fs::write(dir.join("level.dat"), bytes).unwrap();
+    }
+
+    fn read_level(dir: &Path) -> Compound {
+        nbt_file::read_gzip_nbt(&dir.join("level.dat"))
+            .unwrap()
+            .unwrap()
+    }
+
+    #[test]
+    fn the_marker_is_removed_only_by_finish() {
+        let dir = tempfile::tempdir().unwrap();
+        let marker =
+            UpgradeMarker::begin(dir.path(), GameVersion::V26_3, GameVersion::V26_4).unwrap();
+        assert!(interrupted(dir.path()).is_some());
+        drop(marker);
+        assert!(
+            interrupted(dir.path()).is_some(),
+            "an unfinished marker stays"
+        );
+        let marker =
+            UpgradeMarker::begin(dir.path(), GameVersion::V26_3, GameVersion::V26_4).unwrap();
+        marker.finish().unwrap();
+        assert_eq!(interrupted(dir.path()), None);
+    }
+
+    #[test]
+    fn a_level_dat_is_upgraded_to_26_4() {
+        let dir = tempfile::tempdir().unwrap();
+        write_level(dir.path(), 5023);
+        let report = upgrade_world(dir.path(), GameVersion::V26_3, GameVersion::V26_4).unwrap();
+        assert_eq!(report, UpgradeReport::default());
+        let data = read_level(dir.path()).compound("Data").unwrap().clone();
+        assert_eq!(data.int("DataVersion"), Some(5136));
+        assert_eq!(
+            data.compound("Version").unwrap().string("Name"),
+            Some("26.4")
+        );
+        assert_eq!(data.compound("Version").unwrap().int("Id"), Some(5136));
+        let history: Vec<i32> = data
+            .list("version_history")
+            .unwrap()
+            .iter()
+            .map(|tag| tag.to_int().unwrap())
+            .collect();
+        assert_eq!(history, [5023, 5136]);
+        assert_eq!(interrupted(dir.path()), None);
+    }
+
+    #[test]
+    fn a_document_at_another_version_is_refused_and_keeps_the_marker() {
+        let dir = tempfile::tempdir().unwrap();
+        write_level(dir.path(), 4903);
+        let error = upgrade_world(dir.path(), GameVersion::V26_3, GameVersion::V26_4).unwrap_err();
+        assert!(matches!(
+            error,
+            UpgradeError::StoredVersion {
+                found: Some(4903),
+                ..
+            }
+        ));
+        assert!(interrupted(dir.path()).is_some());
+    }
+
+    #[test]
+    fn a_chunk_moves_its_biomes_to_noise_biomes() {
+        let mut root = Compound::new()
+            .with("Status", "minecraft:full")
+            .with(
+                "sections",
+                Tag::List(vec![Tag::Compound(Compound::new().with("Y", 0i8).with(
+                    "biomes",
+                    Compound::new().with("palette", Tag::List(vec![Tag::from("minecraft:plains")])),
+                ))]),
+            )
+            .with(
+                "below_zero_retrogen",
+                Compound::new().with("target_status", "minecraft:spawn"),
+            );
+        fix_chunk(&mut root, "minecraft:overworld");
+        assert_eq!(root.string("status"), Some("minecraft:noise_biomes"));
+        assert!(!root.contains_key("Status"));
+        assert!(!root.contains_key("below_zero_retrogen"));
+        let section = root.list("sections").unwrap()[0].as_compound().unwrap();
+        assert!(section.contains_key("noise_biomes"));
+        assert!(!section.contains_key("biomes"));
+        let retrogen = root.compound("retrogen").unwrap();
+        assert_eq!(retrogen.string("target_status"), Some("minecraft:spawn"));
+        assert_eq!(retrogen.boolean("has_below_zero_retrogen"), Some(true));
+        assert_eq!(
+            retrogen.list("statuses_to_rerun").unwrap(),
+            [Tag::from("minecraft:biomes")]
+        );
+        // 5122 rewrites the overworld blending data for the rerun statuses.
+        assert!(root.contains_key("blending_data"));
+    }
+
+    #[test]
+    fn a_chunk_without_biomes_keeps_its_status() {
+        let mut root = Compound::new().with("Status", "minecraft:structure_references");
+        fix_chunk(&mut root, "minecraft:overworld");
+        assert_eq!(
+            root.string("status"),
+            Some("minecraft:structure_references")
+        );
+        assert!(!root.contains_key("retrogen"));
+        assert!(!root.contains_key("blending_data"));
+    }
+
+    #[test]
+    fn the_biomes_status_is_renamed() {
+        let mut root = Compound::new().with("Status", "minecraft:biomes");
+        fix_chunk(&mut root, "minecraft:overworld");
+        // The fixer renames the status first; `noise_biomes` then needs no biome rerun.
+        assert_eq!(root.string("status"), Some("minecraft:noise_biomes"));
+        assert!(!root.contains_key("retrogen"));
+    }
+
+    #[test]
+    fn flowing_fluids_are_renamed() {
+        let mut root = Compound::new()
+            .with(
+                "fluid_ticks",
+                Tag::List(vec![Tag::Compound(
+                    Compound::new()
+                        .with("i", "minecraft:flowing_water")
+                        .with("x", 1i32),
+                )]),
+            )
+            .with(
+                "UpgradeData",
+                Compound::new().with(
+                    "neighbor_fluid_ticks",
+                    Tag::List(vec![Tag::Compound(
+                        Compound::new().with("i", "minecraft:flowing_lava"),
+                    )]),
+                ),
+            );
+        rename_fluid_ticks(&mut root);
+        assert_eq!(
+            root.list("fluid_ticks").unwrap()[0]
+                .as_compound()
+                .unwrap()
+                .string("i"),
+            Some("minecraft:water")
+        );
+        assert_eq!(
+            root.compound("UpgradeData")
+                .unwrap()
+                .list("neighbor_fluid_ticks")
+                .unwrap()[0]
+                .as_compound()
+                .unwrap()
+                .string("i"),
+            Some("minecraft:lava")
+        );
+    }
+
+    #[test]
+    fn item_component_defaults_are_added() {
+        let mut root = Compound::new().with(
+            "Inventory",
+            Tag::List(vec![Tag::Compound(
+                Compound::new()
+                    .with("Slot", 0i8)
+                    .with("id", "minecraft:leather_boots")
+                    .with("count", 1i32)
+                    .with(
+                        "components",
+                        Compound::new().with("minecraft:equippable", Compound::new()),
+                    ),
+            )]),
+        );
+        fix_items_tree(&mut root);
+        let components = root.list("Inventory").unwrap()[0]
+            .as_compound()
+            .unwrap()
+            .compound("components")
+            .unwrap();
+        let equippable = components.compound("minecraft:equippable").unwrap();
+        assert_eq!(
+            equippable.string("equip_sound"),
+            Some("minecraft:item.armor.equip_generic")
+        );
+        assert_eq!(
+            equippable.string("shearing_sound"),
+            Some("minecraft:item.shears.snip")
+        );
+    }
+
+    /// Gates audit WF4: the official fixer types `block_entity_data` and `entity_data`, so it
+    /// also reaches the items inside them; `custom_data` stays as it is.
+    #[test]
+    fn gates_items_inside_block_and_entity_data_get_their_defaults() {
+        let horn = || {
+            Compound::new()
+                .with("id", "minecraft:stick")
+                .with("count", 1i32)
+                .with(
+                    "components",
+                    Compound::new().with("minecraft:consumable", Compound::new()),
+                )
+        };
+        let mut root = Compound::new().with(
+            "Inventory",
+            Tag::List(vec![Tag::Compound(
+                Compound::new()
+                    .with("id", "minecraft:chest")
+                    .with("count", 1i32)
+                    .with(
+                        "components",
+                        Compound::new()
+                            .with(
+                                "minecraft:block_entity_data",
+                                Compound::new()
+                                    .with("id", "minecraft:chest")
+                                    .with("Items", Tag::List(vec![Tag::Compound(horn())])),
+                            )
+                            .with(
+                                "minecraft:entity_data",
+                                Compound::new()
+                                    .with("id", "minecraft:item")
+                                    .with("Item", horn()),
+                            )
+                            .with(
+                                "minecraft:custom_data",
+                                Compound::new().with("Item", horn()),
+                            ),
+                    ),
+            )]),
+        );
+        fix_items_tree(&mut root);
+        let components = root.list("Inventory").unwrap()[0]
+            .as_compound()
+            .and_then(|stack| stack.compound("components"))
+            .unwrap();
+        let sound = |item: Option<&Compound>| {
+            item.and_then(|item| item.compound("components"))
+                .and_then(|components| components.compound("minecraft:consumable"))
+                .unwrap()
+                .string("sound")
+                .map(str::to_owned)
+        };
+        let in_block = components
+            .compound("minecraft:block_entity_data")
+            .and_then(|data| data.list("Items"))
+            .and_then(|items| items[0].as_compound());
+        let in_entity = components
+            .compound("minecraft:entity_data")
+            .and_then(|data| data.compound("Item"));
+        let in_custom = components
+            .compound("minecraft:custom_data")
+            .and_then(|data| data.compound("Item"));
+        let eat = Some("minecraft:entity.generic.eat".to_owned());
+        assert_eq!(
+            [sound(in_block), sound(in_entity), sound(in_custom)],
+            [eat.clone(), eat, None],
+            "sounds in block entity data, entity data and custom data"
+        );
+    }
+
+    #[test]
+    fn a_region_record_is_upgraded() {
+        let dir = tempfile::tempdir().unwrap();
+        let region_dir = dir.path().join("region");
+        fs::create_dir_all(&region_dir).unwrap();
+        let file = region_dir.join("r.0.0.mca");
+        let root = Compound::new()
+            .with("DataVersion", 5023i32)
+            .with("Status", "minecraft:full")
+            .with("xPos", 0i32)
+            .with("zPos", 0i32)
+            .with("sections", Tag::List(Vec::new()));
+        let raw = plank_nbt::to_file_bytes("", &root).unwrap();
+        let compressed = RegionCompression::Zlib.compress(&raw).unwrap();
+        {
+            let mut region = RegionFile::open(&file, OpenMode::ReadWrite)
+                .unwrap()
+                .unwrap();
+            region
+                .write(ChunkPos::new(0, 0), RegionCompression::Zlib, &compressed, 1)
+                .unwrap();
+            region.sync().unwrap();
+        }
+        let mut report = UpgradeReport::default();
+        upgrade_region_dir(
+            &region_dir,
+            RecordKind::Chunk,
+            "minecraft:overworld",
+            &mut report,
+        )
+        .unwrap();
+        assert_eq!(report.chunks, 1);
+        let mut region = RegionFile::open(&file, OpenMode::ReadOnly)
+            .unwrap()
+            .unwrap();
+        let record = region.read(ChunkPos::new(0, 0)).unwrap().unwrap();
+        let (bytes, error) = record.decompress_prefix(crate::region::MAX_DECOMPRESSED_BYTES);
+        assert!(error.is_none());
+        let (_, root, _) = plank_nbt::from_file_prefix(&bytes).unwrap();
+        assert_eq!(root.int("DataVersion"), Some(5136));
+        assert_eq!(root.string("status"), Some("minecraft:noise_biomes"));
+        assert!(!root.contains_key("Status"));
+    }
+}
+
+#[cfg(test)]
+mod older_tests {
+    use super::*;
+    use crate::RegionCompression;
+    use crate::region::{OpenMode, RegionFile};
+    use plank_types::ChunkPos;
+
+    #[test]
+    fn an_older_record_is_kept_and_counted() {
+        let dir = tempfile::tempdir().unwrap();
+        let region_dir = dir.path().join("region");
+        fs::create_dir_all(&region_dir).unwrap();
+        let file = region_dir.join("r.0.0.mca");
+        let root = Compound::new()
+            .with("DataVersion", 4903i32)
+            .with("Level", Compound::new().with("Status", "full"));
+        let raw = plank_nbt::to_file_bytes("", &root).unwrap();
+        let compressed = RegionCompression::Zlib.compress(&raw).unwrap();
+        {
+            let mut region = RegionFile::open(&file, OpenMode::ReadWrite)
+                .unwrap()
+                .unwrap();
+            region
+                .write(ChunkPos::new(0, 0), RegionCompression::Zlib, &compressed, 7)
+                .unwrap();
+            region.sync().unwrap();
+        }
+        let before = fs::read(&file).unwrap();
+        let survey = survey_world(dir.path()).unwrap();
+        assert_eq!(survey.chunks.older, 1);
+        assert!(!survey.is_clean());
+        let mut report = UpgradeReport::default();
+        upgrade_region_dir(
+            &region_dir,
+            RecordKind::Chunk,
+            "minecraft:overworld",
+            &mut report,
+        )
+        .unwrap();
+        assert_eq!(report.older_records, 1);
+        assert_eq!(report.chunks, 0);
+        // The record is untouched (the region file is not rewritten at all).
+        assert_eq!(fs::read(&file).unwrap(), before);
+    }
+
+    #[test]
+    fn a_record_without_a_version_is_counted_apart() {
+        let dir = tempfile::tempdir().unwrap();
+        let region_dir = dir.path().join("region");
+        fs::create_dir_all(&region_dir).unwrap();
+        let file = region_dir.join("r.0.0.mca");
+        let root = Compound::new().with("Level", Compound::new().with("Status", "full"));
+        let raw = plank_nbt::to_file_bytes("", &root).unwrap();
+        let compressed = RegionCompression::Zlib.compress(&raw).unwrap();
+        {
+            let mut region = RegionFile::open(&file, OpenMode::ReadWrite)
+                .unwrap()
+                .unwrap();
+            region
+                .write(
+                    ChunkPos::new(3, -2),
+                    RegionCompression::Zlib,
+                    &compressed,
+                    7,
+                )
+                .unwrap();
+            region.sync().unwrap();
+        }
+        let before = fs::read(&file).unwrap();
+        let survey = survey_world(dir.path()).unwrap();
+        assert_eq!(survey.chunks.missing_version, 1);
+        assert_eq!(survey.chunks.older, 0);
+        let mut report = UpgradeReport::default();
+        upgrade_region_dir(
+            &region_dir,
+            RecordKind::Chunk,
+            "minecraft:overworld",
+            &mut report,
+        )
+        .unwrap();
+        assert_eq!(report.missing_version_records, 1);
+        assert_eq!(report.older_records, 0);
+        assert_eq!(fs::read(&file).unwrap(), before);
+    }
+}
+
+#[cfg(test)]
+mod keep_tests {
+    use super::*;
+    use crate::RegionCompression;
+    use crate::region::{OpenMode, RegionFile};
+    use plank_types::ChunkPos;
+
+    fn chunk_root() -> Compound {
+        Compound::new()
+            .with("DataVersion", 5023i32)
+            .with("Status", "minecraft:full")
+            .with("xPos", 0i32)
+            .with("zPos", 0i32)
+            .with("BukkitValues", Compound::new().with("plugin:key", "kept"))
+            .with(
+                "sections",
+                Tag::List(vec![Tag::Compound(Compound::new().with("Y", 0i8).with(
+                    "block_states",
+                    Compound::new().with(
+                        "palette",
+                        Tag::List(vec![Tag::Compound(
+                                Compound::new()
+                                    .with("Name", "mymod:unknown_block")
+                                    .with("Properties", Compound::new().with("facing", "north")),
+                            )]),
+                    ),
+                ))]),
+            )
+            .with(
+                "block_entities",
+                Tag::List(vec![Tag::Compound(
+                    Compound::new()
+                        .with("id", "mymod:unknown_block_entity")
+                        .with("x", 0i32)
+                        .with("y", 0i32)
+                        .with("z", 0i32)
+                        .with("BukkitValues", Compound::new().with("plugin:data", 5i32)),
+                )]),
+            )
+    }
+
+    fn write_record(file: &Path, root: &Compound) {
+        let raw = plank_nbt::to_file_bytes("", root).unwrap();
+        let compressed = RegionCompression::Zlib.compress(&raw).unwrap();
+        let mut region = RegionFile::open(file, OpenMode::ReadWrite)
+            .unwrap()
+            .unwrap();
+        region
+            .write(ChunkPos::new(0, 0), RegionCompression::Zlib, &compressed, 7)
+            .unwrap();
+        region.sync().unwrap();
+    }
+
+    fn read_root(file: &Path) -> Compound {
+        let mut region = RegionFile::open(file, OpenMode::ReadOnly).unwrap().unwrap();
+        let record = region.read(ChunkPos::new(0, 0)).unwrap().unwrap();
+        let (bytes, _) = record.decompress_prefix(crate::region::MAX_DECOMPRESSED_BYTES);
+        plank_nbt::from_file_prefix(&bytes).unwrap().1
+    }
+
+    /// Gates audit WF7: a dimension id may hold slashes (`my:deep/cave`), so its folder lies
+    /// more than one level below the namespace.
+    #[test]
+    fn gates_a_dimension_with_a_slash_in_its_id_is_upgraded() {
+        let dir = tempfile::tempdir().unwrap();
+        let level = Compound::new().with("Data", Compound::new().with("DataVersion", 5023i32));
+        let bytes = nbt_file::encode_gzip_nbt(&level).unwrap();
+        fs::write(dir.path().join("level.dat"), bytes).unwrap();
+        let files = ["my/flat", "my/deep/cave"].map(|id| {
+            let region = dir.path().join("dimensions").join(id).join("region");
+            fs::create_dir_all(&region).unwrap();
+            let file = region.join("r.0.0.mca");
+            write_record(&file, &chunk_root());
+            file
+        });
+        let survey = survey_world(dir.path()).unwrap();
+        upgrade_world(dir.path(), GameVersion::V26_3, GameVersion::V26_4).unwrap();
+        let versions = files.map(|file| read_root(&file).int("DataVersion"));
+        assert_eq!(
+            (survey.chunks.upgradable, versions),
+            (2, [Some(5136), Some(5136)]),
+            "chunks seen by the survey, versions after the upgrade (flat, with a slash)"
+        );
+    }
+
+    #[test]
+    fn unknown_names_and_plugin_data_survive() {
+        let dir = tempfile::tempdir().unwrap();
+        let region_dir = dir.path().join("region");
+        fs::create_dir_all(&region_dir).unwrap();
+        let file = region_dir.join("r.0.0.mca");
+        write_record(&file, &chunk_root());
+        let mut report = UpgradeReport::default();
+        upgrade_region_dir(
+            &region_dir,
+            RecordKind::Chunk,
+            "minecraft:overworld",
+            &mut report,
+        )
+        .unwrap();
+        assert_eq!(report.chunks, 1);
+        let root = read_root(&file);
+        assert_eq!(root.int("DataVersion"), Some(5136));
+        assert_eq!(
+            root.compound("BukkitValues").unwrap().string("plugin:key"),
+            Some("kept")
+        );
+        let section = root.list("sections").unwrap()[0].as_compound().unwrap();
+        let palette = section
+            .compound("block_states")
+            .unwrap()
+            .list("palette")
+            .unwrap();
+        assert_eq!(
+            palette[0].as_compound().unwrap().string("Name"),
+            Some("mymod:unknown_block")
+        );
+        let block_entity = root.list("block_entities").unwrap()[0]
+            .as_compound()
+            .unwrap();
+        assert_eq!(
+            block_entity.string("id"),
+            Some("mymod:unknown_block_entity")
+        );
+        assert_eq!(
+            block_entity
+                .compound("BukkitValues")
+                .unwrap()
+                .int("plugin:data"),
+            Some(5)
+        );
+    }
+
+    #[test]
+    fn a_truncated_record_stops_the_upgrade() {
+        let dir = tempfile::tempdir().unwrap();
+        let region_dir = dir.path().join("region");
+        fs::create_dir_all(&region_dir).unwrap();
+        let file = region_dir.join("r.0.0.mca");
+        write_record(&file, &chunk_root());
+        // Cut the payload short: the header still points past the end of the record.
+        let mut bytes = fs::read(&file).unwrap();
+        let cut = bytes.len() - 10;
+        bytes.truncate(cut);
+        fs::write(&file, &bytes).unwrap();
+        let mut report = UpgradeReport::default();
+        let error = upgrade_region_dir(
+            &region_dir,
+            RecordKind::Chunk,
+            "minecraft:overworld",
+            &mut report,
+        )
+        .unwrap_err();
+        assert!(
+            matches!(error, UpgradeError::Decode { .. } | UpgradeError::Region(_)),
+            "{error}"
+        );
+    }
+
+    #[test]
+    fn an_external_record_is_upgraded() {
+        let dir = tempfile::tempdir().unwrap();
+        let region_dir = dir.path().join("region");
+        fs::create_dir_all(&region_dir).unwrap();
+        let file = region_dir.join("r.0.0.mca");
+        // Poorly compressible bytes push the record past 256 sectors, into a .mcc file.
+        let mut x = 0x1234_5678u32;
+        let noise: Vec<i8> = (0..2_000_000)
+            .map(|_| {
+                x ^= x << 13;
+                x ^= x >> 17;
+                x ^= x << 5;
+                (x & 0xff) as i8
+            })
+            .collect();
+        let root = chunk_root().with("Noise", Tag::ByteArray(noise));
+        write_record(&file, &root);
+        assert!(
+            fs::read_dir(&region_dir)
+                .unwrap()
+                .flatten()
+                .any(|entry| entry.path().extension().is_some_and(|ext| ext == "mcc")),
+            "the record is external"
+        );
+        let mut report = UpgradeReport::default();
+        upgrade_region_dir(
+            &region_dir,
+            RecordKind::Chunk,
+            "minecraft:overworld",
+            &mut report,
+        )
+        .unwrap();
+        assert_eq!(report.chunks, 1);
+        assert_eq!(read_root(&file).int("DataVersion"), Some(5136));
+    }
+}
+
+#[cfg(test)]
+mod version_tests {
+    use super::*;
+    use crate::RegionCompression;
+    use crate::region::{OpenMode, RegionFile};
+    use plank_types::ChunkPos;
+
+    /// The versions the upgrader decides about: one below the 26.3 range, its ends, the
+    /// release and the target.
+    const VERSIONS: [i32; 5] = [5015, 5016, 5022, 5023, 5136];
+
+    fn write_gzip(path: &Path, root: &Compound) {
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        let bytes = nbt_file::encode_gzip_nbt(root).unwrap();
+        fs::write(path, bytes).unwrap();
+    }
+
+    fn read_gzip(path: &Path) -> Compound {
+        nbt_file::read_gzip_nbt(path).unwrap().unwrap()
+    }
+
+    #[test]
+    fn the_chunk_record_version_limits() {
+        for version in VERSIONS {
+            let dir = tempfile::tempdir().unwrap();
+            let region_dir = dir.path().join("region");
+            fs::create_dir_all(&region_dir).unwrap();
+            let file = region_dir.join("r.0.0.mca");
+            let root = Compound::new()
+                .with("DataVersion", version)
+                .with("Level", Compound::new());
+            let raw = plank_nbt::to_file_bytes("", &root).unwrap();
+            let compressed = RegionCompression::Zlib.compress(&raw).unwrap();
+            {
+                let mut region = RegionFile::open(&file, OpenMode::ReadWrite)
+                    .unwrap()
+                    .unwrap();
+                region
+                    .write(ChunkPos::new(0, 0), RegionCompression::Zlib, &compressed, 1)
+                    .unwrap();
+                region.sync().unwrap();
+            }
+            let before = fs::read(&file).unwrap();
+            let mut report = UpgradeReport::default();
+            upgrade_region_dir(
+                &region_dir,
+                RecordKind::Chunk,
+                "minecraft:overworld",
+                &mut report,
+            )
+            .unwrap();
+            let mut region = RegionFile::open(&file, OpenMode::ReadOnly)
+                .unwrap()
+                .unwrap();
+            let record = region.read(ChunkPos::new(0, 0)).unwrap().unwrap();
+            let (bytes, _) = record.decompress_prefix(crate::region::MAX_DECOMPRESSED_BYTES);
+            let root = plank_nbt::from_file_prefix(&bytes).unwrap().1;
+            match version {
+                5015 => {
+                    assert_eq!(report.older_records, 1, "{version}");
+                    assert_eq!(root.int("DataVersion"), Some(5015));
+                    assert_eq!(fs::read(&file).unwrap(), before);
+                }
+                5136 => {
+                    assert_eq!(report.chunks, 0, "{version}");
+                    assert_eq!(root.int("DataVersion"), Some(5136));
+                }
+                _ => {
+                    assert_eq!(report.chunks, 1, "{version}");
+                    assert_eq!(root.int("DataVersion"), Some(5136), "{version}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_newer_record_is_seen_by_the_survey_and_refused_by_the_upgrade() {
+        let dir = tempfile::tempdir().unwrap();
+        let region_dir = dir.path().join("region");
+        fs::create_dir_all(&region_dir).unwrap();
+        let file = region_dir.join("r.0.0.mca");
+        let root = Compound::new().with("DataVersion", 5200i32);
+        let raw = plank_nbt::to_file_bytes("", &root).unwrap();
+        let compressed = RegionCompression::Zlib.compress(&raw).unwrap();
+        {
+            let mut region = RegionFile::open(&file, OpenMode::ReadWrite)
+                .unwrap()
+                .unwrap();
+            region
+                .write(ChunkPos::new(0, 0), RegionCompression::Zlib, &compressed, 1)
+                .unwrap();
+            region.sync().unwrap();
+        }
+        let survey = survey_world(dir.path()).unwrap();
+        assert_eq!(survey.chunks.newer, 1);
+        assert!(survey.has_newer());
+        let mut report = UpgradeReport::default();
+        let error = upgrade_region_dir(
+            &region_dir,
+            RecordKind::Chunk,
+            "minecraft:overworld",
+            &mut report,
+        )
+        .unwrap_err();
+        assert!(matches!(
+            error,
+            UpgradeError::StoredVersion {
+                found: Some(5200),
+                ..
+            }
+        ));
+    }
+
+    #[test]
+    fn the_player_and_saved_data_version_limits() {
+        for version in VERSIONS {
+            // A player file.
+            let dir = tempfile::tempdir().unwrap();
+            let player = dir
+                .path()
+                .join("players/data/00000000-0000-0000-0000-000000000000.dat");
+            write_gzip(&player, &Compound::new().with("DataVersion", version));
+            let mut report = UpgradeReport::default();
+            let result = upgrade_players(dir.path(), &mut report);
+            // A saved-data document.
+            let dir2 = tempfile::tempdir().unwrap();
+            let saved = dir2.path().join("data/minecraft/test.dat");
+            write_gzip(&saved, &Compound::new().with("DataVersion", version));
+            let mut report2 = UpgradeReport::default();
+            let result2 = upgrade_saved_data(dir2.path(), &mut report2);
+            if version == 5015 {
+                // Too old for the adjacent step: carried unchanged.
+                result.unwrap();
+                result2.unwrap();
+                assert_eq!(read_gzip(&player).int("DataVersion"), Some(5015));
+                assert_eq!(read_gzip(&saved).int("DataVersion"), Some(5015));
+                assert_eq!(report.older_documents, 1, "{version}");
+                assert_eq!(report2.older_documents, 1, "{version}");
+                continue;
+            }
+            result.unwrap();
+            result2.unwrap();
+            assert_eq!(
+                read_gzip(&player).int("DataVersion"),
+                Some(5136),
+                "{version}"
+            );
+            assert_eq!(
+                read_gzip(&saved).int("DataVersion"),
+                Some(5136),
+                "{version}"
+            );
+            let expected = usize::from(version != 5136);
+            assert_eq!(report.player_files, expected, "{version}");
+            assert_eq!(report2.saved_data_files, expected, "{version}");
+        }
+    }
+}
+
+#[cfg(test)]
+mod failure_tests {
+    use super::*;
+
+    fn snapshot(root: &Path) -> Vec<(PathBuf, Vec<u8>)> {
+        fn walk(dir: &Path, out: &mut Vec<(PathBuf, Vec<u8>)>) {
+            let mut entries: Vec<_> = fs::read_dir(dir)
+                .unwrap()
+                .map(|entry| entry.unwrap().path())
+                .collect();
+            entries.sort();
+            for path in entries {
+                if path.is_dir() {
+                    walk(&path, out);
+                } else {
+                    out.push((path.clone(), fs::read(&path).unwrap()));
+                }
+            }
+        }
+        let mut out = Vec::new();
+        walk(root, &mut out);
+        out
+    }
+
+    #[test]
+    fn an_io_failure_during_the_upgrade_keeps_the_marker_and_the_original() {
+        let dir = tempfile::tempdir().unwrap();
+        let source = dir.path().join("source");
+        fs::create_dir_all(&source).unwrap();
+        let level = Compound::new().with(
+            "Data",
+            Compound::new()
+                .with("DataVersion", 5023i32)
+                .with("version", 19133i32),
+        );
+        fs::write(
+            source.join("level.dat"),
+            nbt_file::encode_gzip_nbt(&level).unwrap(),
+        )
+        .unwrap();
+        let original = snapshot(&source);
+
+        // The copy is upgraded; a file where the saved-data folder belongs makes the write
+        // fail (a full disk fails the same way: an I/O error in the middle).
+        let copy = dir.path().join("copy");
+        fs::create_dir_all(&copy).unwrap();
+        fs::copy(source.join("level.dat"), copy.join("level.dat")).unwrap();
+        fs::write(copy.join("data"), b"not a folder").unwrap();
+        let error = upgrade_world(&copy, GameVersion::V26_3, GameVersion::V26_4).unwrap_err();
+        assert!(matches!(error, UpgradeError::Io { .. }), "{error}");
+        // The marker stays, so the next start refuses the copy, and the original is intact.
+        assert!(interrupted(&copy).is_some());
+        assert_eq!(snapshot(&source), original);
+    }
+}

@@ -253,6 +253,9 @@ impl Player {
         // `Player.readAdditionalSaveData`: SleepingX/Y/Z put the player back in its bed (the
         // pose follows); the sleep counter itself is not saved and starts at 0.
         let sleeping = sleep_info(spawn.raw.as_deref());
+        // A player from disk went through `Entity.load`: `needsSync` is set (a fresh one is
+        // not loaded).
+        let loaded = spawn.raw.is_some();
         let mut player = Self {
             connection: request.connection,
             entity_id,
@@ -342,6 +345,9 @@ impl Player {
         if player.sleeping.is_some() {
             // The pose the restored sleep has (`setSleepingPos` also sets the pose data).
             player.set_sleeping_pose();
+        }
+        if loaded {
+            player.movement.vitals.body.needs_sync = true;
         }
         player
     }

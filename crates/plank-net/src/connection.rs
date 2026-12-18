@@ -3,7 +3,7 @@
 use std::cell::RefCell;
 use std::net::SocketAddr;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
 use bytes::Bytes;
@@ -48,9 +48,6 @@ const KEEP_ALIVE_INTERVAL: Duration = Duration::from_secs(15);
 const WRITE_BUFFER_SOFT_LIMIT: usize = 256 * 1024;
 /// The channel of Velocity's modern-forwarding login query.
 const VELOCITY_CHANNEL: &str = "velocity:player_info";
-/// The protocol of 1.16.5: vanilla calls a client below it "outdated", every other mismatch
-/// "incompatible".
-const ANCIENT_CLIENT_PROTOCOL: i32 = 754;
 
 /// Why a connection ended.
 #[derive(Debug, thiserror::Error)]
@@ -252,6 +249,74 @@ impl Conn {
     }
 }
 
+/// The query of a handshake host (`ServerConnectionDetails.fromIntentPacket`,
+/// `QueryProperties`): the `(key, value)` pairs after the first `?`, split at `&` and each at
+/// its first `=` (a pair without one has an empty value), both sides URL-decoded. `None` when
+/// a `%XX` is broken: the official code throws and the connection ends.
+fn query_properties(host: &str) -> Option<Vec<(String, String)>> {
+    let Some((_, query)) = host.split_once('?') else {
+        return Some(Vec::new());
+    };
+    if query.is_empty() {
+        return Some(Vec::new());
+    }
+    query
+        .split('&')
+        .map(|pair| {
+            let (key, value) = pair.split_once('=').unwrap_or((pair, ""));
+            Some((url_decode(key)?, url_decode(value)?))
+        })
+        .collect()
+}
+
+/// `URLDecoder.decode`: `+` is a space and `%XX` one byte; `None` for a broken escape.
+fn url_decode(text: &str) -> Option<String> {
+    let bytes = text.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut index = 0;
+    while index < bytes.len() {
+        match bytes[index] {
+            b'+' => {
+                out.push(b' ');
+                index += 1;
+            }
+            b'%' => {
+                let hex = bytes.get(index + 1..index + 3)?;
+                out.push(u8::from_str_radix(std::str::from_utf8(hex).ok()?, 16).ok()?);
+                index += 3;
+            }
+            byte => {
+                out.push(byte);
+                index += 1;
+            }
+        }
+    }
+    Some(String::from_utf8_lossy(&out).into_owned())
+}
+
+/// Whether a handshake host may connect; `None` when its query cannot be decoded (the
+/// connection ends). `allowed` is the raw key: only an EMPTY text means everybody, otherwise
+/// its comma list, trimmed with empty names dropped, must contain the query's `_id`
+/// (`DedicatedServer.acceptsConnection`).
+fn connection_allowed(host: &str, allowed: &str) -> Option<bool> {
+    let properties = query_properties(host)?;
+    if allowed.is_empty() {
+        return Some(true);
+    }
+    let id = properties
+        .iter()
+        .rev()
+        .find(|(key, _)| key == "_id")
+        .map(|(_, value)| value.as_str());
+    Some(id.is_some_and(|id| {
+        allowed
+            .split(',')
+            .map(str::trim)
+            .filter(|name| !name.is_empty())
+            .any(|name| name == id)
+    }))
+}
+
 /// Runs a connection to completion.
 pub(crate) async fn handle(
     id: ConnectionId,
@@ -298,6 +363,21 @@ pub(crate) async fn handle(
         intention.host.0.len()
     );
 
+    if shared.settings.game_version == plank_data::GameVersion::V26_4 {
+        match connection_allowed(&intention.host.0, &shared.settings.allowed_connection_ids) {
+            Some(true) => {}
+            allowed => {
+                let reason = if allowed.is_none() {
+                    "the connection query cannot be decoded"
+                } else {
+                    "the connection id is not in allowed-connection-ids"
+                };
+                info!("connection {id} ({peer}): refused, {reason}");
+                return Ok(());
+            }
+        }
+    }
+
     match intention.intent {
         Intent::Status => {
             conn.set_state(State::Status);
@@ -309,18 +389,27 @@ pub(crate) async fn handle(
             conn.set_state(State::Login);
             let game_version = shared.settings.game_version;
             if intention.protocol_version.0 != game_version.protocol() {
-                // Vanilla's rule: only a client older than 1.16.5 (protocol 754) gets the
-                // "outdated client" text; every other mismatch, newer or older, gets
-                // "incompatible client" with the server's version name.
-                let key = if intention.protocol_version.0 < ANCIENT_CLIENT_PROTOCOL {
-                    "multiplayer.disconnect.outdated_client"
-                } else {
-                    "multiplayer.disconnect.incompatible"
+                // Measured against Paper 26.3 and Paper 26.4 (build 67): a client below
+                // the server is "outdated", every other mismatch "outdated server"
+                // (SPIGOT-7546). Paper 26.3 reads both texts from its configuration as
+                // plain sentences; Paper 26.4 sends the vanilla translation keys. Plank
+                // has no configuration keys yet, so 26.3 sends Paper's defaults.
+                let outdated = intention.protocol_version.0 < game_version.protocol();
+                let reason = match game_version {
+                    plank_data::GameVersion::V26_3 => TextComponent::text(if outdated {
+                        format!("Outdated client! Please use {}", game_version.name())
+                    } else {
+                        format!("Outdated server! I'm still on {}", game_version.name())
+                    }),
+                    plank_data::GameVersion::V26_4 => TextComponent::translatable(
+                        if outdated {
+                            "multiplayer.disconnect.outdated_client"
+                        } else {
+                            "multiplayer.disconnect.outdated_server"
+                        },
+                        vec![TextComponent::text(game_version.name())],
+                    ),
                 };
-                let reason = TextComponent::translatable(
-                    key,
-                    vec![TextComponent::text(game_version.name())],
-                );
                 return login_disconnect(&mut conn, reason).await;
             }
             if intention.intent == Intent::Transfer && !shared.settings.accepts_transfers {
@@ -635,18 +724,6 @@ async fn login_phase_26_4(
         address,
         profile: attempt_profile,
     };
-    let profile = match shared.ports.login.login(attempt) {
-        LoginDecision::Accept(profile) => profile,
-        LoginDecision::Reject(reason) => {
-            info!(
-                "Disconnecting {} ({address}): {}",
-                profile.name,
-                reason.to_plain_string()
-            );
-            return login_disconnect(conn, reason).await;
-        }
-    };
-    info!("UUID of player {} is {}", profile.name, profile.id);
 
     if let Some(keys) = &keys {
         send_login_named(
@@ -673,6 +750,22 @@ async fn login_phase_26_4(
         }
         conn.enable_session_cipher(keys);
     }
+
+    // 26.4 checks the admin lists and the player cap after the client confirmed the
+    // connection options (`ServerLoginPacketListenerImpl.State.VERIFYING`, checked in its
+    // tick), in online mode and offline mode alike.
+    let profile = match shared.ports.login.login(attempt) {
+        LoginDecision::Accept(profile) => profile,
+        LoginDecision::Reject(reason) => {
+            info!(
+                "Disconnecting {} ({address}): {}",
+                profile.name,
+                reason.to_plain_string()
+            );
+            return login_disconnect(conn, reason).await;
+        }
+    };
+    info!("UUID of player {} is {}", profile.name, profile.id);
 
     let threshold = shared.settings.compression_threshold;
     let options = if threshold.is_some() {
@@ -1210,6 +1303,7 @@ async fn play_phase(
         address: Some(peer),
         sink: Box::new(QueueSink::new(tx, Arc::clone(&pending))),
     });
+    let dropped = Arc::clone(&shared.dropped_packets);
     let writer_task = tokio::spawn(write_loop(
         writer,
         encoder,
@@ -1217,6 +1311,7 @@ async fn play_phase(
         write_cipher,
         writer_adapter,
         pending,
+        dropped,
     ));
 
     let mut read_cipher = read_cipher;
@@ -1257,6 +1352,7 @@ async fn write_loop<W: AsyncWrite + Unpin>(
     mut cipher: Option<Cfb8>,
     adapter: VersionAdapter,
     pending: Arc<AtomicUsize>,
+    dropped: Arc<AtomicU64>,
 ) {
     let mut buffer = Vec::with_capacity(64 * 1024);
     'batches: while let Ok(batch) = rx.recv_async().await {
@@ -1270,6 +1366,7 @@ async fn write_loop<W: AsyncWrite + Unpin>(
                 &mut buffer,
                 &mut cipher,
                 &adapter,
+                &dropped,
             )
             .await
             {
@@ -1278,6 +1375,16 @@ async fn write_loop<W: AsyncWrite + Unpin>(
         }
     }
     let _ = flush_writer(&mut writer, &mut buffer, &mut cipher).await;
+}
+
+/// The log line of a clientbound packet the version adapter could not translate: the fixed
+/// prefix the tests and the packet check tool match, then the packet's id, its name and the
+/// error.
+pub const DROPPED_PACKET_LOG: &str = "dropping a play packet";
+
+/// The exact line logged for an untranslatable packet.
+pub fn dropped_packet_line(id: i32, name: &str, error: impl std::fmt::Display) -> String {
+    format!("{DROPPED_PACKET_LOG} {id} ({name}): {error}")
 }
 
 /// Writes one queued message, flushing on an explicit flush or a large buffer; `false` when
@@ -1289,6 +1396,7 @@ async fn write_message<W: AsyncWrite + Unpin>(
     buffer: &mut Vec<u8>,
     cipher: &mut Option<Cfb8>,
     adapter: &VersionAdapter,
+    dropped: &AtomicU64,
 ) -> bool {
     // Every clientbound packet of the session passes through the adapter, which maps the
     // packet id and the ids inside the payload to the client's game version. A rejected
@@ -1297,7 +1405,7 @@ async fn write_message<W: AsyncWrite + Unpin>(
         Outbound::Packet(packet) => match adapter.clientbound(State::Play, &packet) {
             Ok(packet) => Outbound::Packet(packet.into()),
             Err(error) => {
-                let (id, name) = plank_protocol::frame::split_packet_id(&packet).ok().map_or(
+                let (id, name) = plank_protocol::frame::split_packet_id(&packet).map_or(
                     (-1, "unknown"),
                     |(id, _)| {
                         let name = plank_protocol::version_ids::table(
@@ -1310,7 +1418,8 @@ async fn write_message<W: AsyncWrite + Unpin>(
                         (id, name)
                     },
                 );
-                warn!("dropping a play packet {id} ({name}): {error}");
+                warn!("{}", dropped_packet_line(id, name, error));
+                dropped.fetch_add(1, Ordering::Relaxed);
                 return true;
             }
         },
@@ -1382,6 +1491,44 @@ mod tests {
     use plank_data::game_version::GameVersion;
     use tokio::net::TcpListener;
 
+    #[test]
+    fn connection_ids_filter_the_handshake_host() {
+        // (host, allowed-connection-ids, verdict): None ends the connection.
+        let cases: &[(&str, &str, Option<bool>)] = &[
+            ("localhost", "", Some(true)),
+            ("localhost?_id=abc", "", Some(true)),
+            ("localhost", ",", Some(false)),
+            ("localhost?_id=abc", ",", Some(false)),
+            ("localhost", " ", Some(false)),
+            ("localhost", "abc,def", Some(false)),
+            ("localhost?_id=xyz", "abc,def", Some(false)),
+            ("localhost?_id=abc", "abc,def", Some(true)),
+            ("localhost?_id=def", "abc, def", Some(true)),
+            ("localhost?_id=abc&_o=1.2.3.4:5", "abc", Some(true)),
+            // The last duplicate _id wins.
+            ("localhost?_id=old&_id=abc", "abc", Some(true)),
+            ("localhost?_id=abc&_id=old", "abc", Some(false)),
+            // Key and value are URL-decoded; + is a space.
+            ("localhost?_%69d=abc", "abc", Some(true)),
+            ("localhost?_id=a%62c", "abc", Some(true)),
+            ("localhost?_id=a+b", "a b", Some(true)),
+            // An entry without = has an empty value.
+            ("localhost?_id", "abc", Some(false)),
+            ("localhost?_id=", "abc", Some(false)),
+            // A broken %XX throws in the official code: the connection ends, list or not.
+            ("localhost?_id=abc%", "", None),
+            ("localhost?_id=abc%2", "abc", None),
+            ("localhost?_%ZZ=1", "", None),
+        ];
+        for (host, allowed, expected) in cases {
+            assert_eq!(
+                connection_allowed(host, allowed),
+                *expected,
+                "{host} {allowed:?}"
+            );
+        }
+    }
+
     async fn loopback_conn() -> (Conn, TcpStream) {
         let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
         let address = listener.local_addr().expect("address");
@@ -1399,6 +1546,48 @@ mod tests {
             .encode(&[0x00, 0x00], &mut frame)
             .expect("frame");
         frame
+    }
+
+    /// The dropped packet line is an interface (the packet check tool matches it): its exact
+    /// text is fixed here.
+    #[test]
+    fn a_dropped_packet_line_names_the_packet() {
+        assert_eq!(
+            dropped_packet_line(17, "minecraft:commands", "no such packet"),
+            "dropping a play packet 17 (minecraft:commands): no such packet"
+        );
+        assert!(dropped_packet_line(1, "unknown", "x").starts_with(DROPPED_PACKET_LOG));
+    }
+
+    /// A packet the adapter rejects is dropped, and the rest of its batch still goes out.
+    #[tokio::test]
+    async fn an_untranslatable_packet_does_not_end_the_batch() {
+        use plank_protocol::Encode as _;
+        use plank_protocol::types::VarInt;
+
+        let (mut writer, _reader) = tokio::io::duplex(64);
+        let mut buffer = Vec::new();
+        let mut cipher = None;
+        let adapter = VersionAdapter::new(GameVersion::V26_3);
+        let mut bad = Vec::new();
+        VarInt(9999).encode(&mut bad).unwrap();
+        let dropped = AtomicU64::new(0);
+        let kept = write_message(
+            Outbound::Packet(bad.into()),
+            &mut writer,
+            &FrameEncoder::new(),
+            &mut buffer,
+            &mut cipher,
+            &adapter,
+            &dropped,
+        )
+        .await;
+        assert!(kept, "the batch goes on");
+        assert!(
+            buffer.is_empty(),
+            "nothing was written for the dropped packet"
+        );
+        assert_eq!(dropped.load(Ordering::Relaxed), 1, "the drop was counted");
     }
 
     /// Records the connections the game is told to leave.
@@ -1462,7 +1651,7 @@ mod tests {
     }
 
     use std::sync::Arc;
-    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 
     use bytes::Bytes;
     use plank_ports::ClientSink;
@@ -1493,6 +1682,7 @@ mod tests {
             None,
             VersionAdapter::new(plank_data::GameVersion::V26_3),
             Arc::clone(&pending),
+            Arc::new(AtomicU64::new(0)),
         ));
         // Ticks of one batch of packets, each ending with the game's flush. Yielding lets
         // the writer run (and block) between sends, as it does on its own thread in play.

@@ -163,10 +163,12 @@ pub fn entity_tables_of(version: plank_data::GameVersion) -> &'static EntityTabl
         plank_data::GameVersion::V26_4 => &TABLES[1],
     };
     slot.get_or_init(|| {
-        decode_entity_tables(
-            crate::embedded::loot_entities_json(version),
-            crate::embedded::loot_chests_json(version),
-        )
+        plank_data::game_data::with_version(version, || {
+            decode_entity_tables(
+                crate::embedded::loot_entities_json(version),
+                crate::embedded::loot_chests_json(version),
+            )
+        })
     })
 }
 

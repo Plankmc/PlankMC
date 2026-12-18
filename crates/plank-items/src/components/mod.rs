@@ -249,6 +249,15 @@ impl ComponentType {
             .map(Self)
     }
 
+    /// The type named `name` when the running version knows it
+    /// ([`plank_data::registry::id_in_version`]): a type only the other version has is unknown.
+    pub fn from_name_in_version(name: &str) -> Option<Self> {
+        let id = Identifier::parse(name).ok()?;
+        let raw =
+            plank_data::registry::id_in_version("minecraft:data_component_type", id.as_str())?;
+        Self::from_raw(raw)
+    }
+
     /// Every type in network id order.
     pub fn all() -> impl Iterator<Item = Self> {
         (0..COMPONENT_TYPE_COUNT).filter_map(|i| u8::try_from(i).ok().map(Self))
@@ -285,6 +294,7 @@ impl ComponentType {
                 | Self::RECIPES
                 | Self::LOCK
                 | Self::CONTAINER_LOOT
+                | Self::DISPENSE_BEHAVIOR
         )
     }
 
@@ -317,7 +327,7 @@ impl Codec for ComponentType {
         let name = ops
             .get_string(value)
             .ok_or_else(|| Error::invalid("expected a component type"))?;
-        Self::from_name(name)
+        Self::from_name_in_version(name)
             .ok_or_else(|| Error::invalid(format!("no component with type {name}")))
     }
 }
@@ -635,6 +645,36 @@ fn mismatch(ty: ComponentType) -> Error {
 
 fn not_modelled(ty: ComponentType) -> Error {
     Error::unsupported(format!("component type {ty} is not modelled yet"))
+}
+
+/// Writes a sound field that 26.4 made optional: 26.4 writes the optional holder, 26.3 the
+/// bare holder. A 26.3 session only exists with a 26.3 world, where the sound is never empty;
+/// if it is empty all the same, 26.3's default is sent instead of panicking.
+pub(crate) fn write_optional_sound(
+    value: Option<&SoundHolder>,
+    default_26_3: &SoundHolder,
+    w: &mut Writer<'_>,
+) -> Result<()> {
+    if w.translation()
+        .is_none_or(|translation| translation.to() == plank_data::GameVersion::V26_4)
+    {
+        let value = value.cloned();
+        crate::wire::Opt::<Same>::write(&value, w)
+    } else {
+        let value = value.cloned().unwrap_or_else(|| default_26_3.clone());
+        Same::write(&value, w)
+    }
+}
+
+/// Reads a sound field that 26.4 made optional (see [`write_optional_sound`]).
+pub(crate) fn read_optional_sound(r: &mut Reader<'_>) -> Result<Option<SoundHolder>> {
+    if r.translation()
+        .is_none_or(|translation| translation.from() == plank_data::GameVersion::V26_4)
+    {
+        crate::wire::Opt::<Same>::read(r)
+    } else {
+        Same::read(r).map(Some)
+    }
 }
 
 /// `fixedSizeList`-free `list(256)` of texts (`lore`).
@@ -1129,7 +1169,8 @@ fn enum_index(index: usize) -> Result<u8> {
 
 fn registry_id(registry: &str, name: &str) -> Result<u32> {
     let id = Identifier::parse(name).map_err(|e| Error::invalid(e.to_string()))?;
-    crate::registry::id_of(registry, id.as_str())
+    // The content gate: a name only the other version has is unknown here.
+    plank_data::registry::id_in_version(registry, id.as_str())
         .ok_or_else(|| Error::invalid(format!("unknown element {name} of {registry}")))
 }
 
@@ -1150,6 +1191,16 @@ mod tests {
             Some(ComponentType::MAX_STACK_SIZE)
         );
         assert_eq!(ComponentType::CUSHION_COLOR.raw(), 122);
+        // 26.3's literal id, from the 26.3 registry.
+        assert_eq!(
+            plank_data::registry::static_registry_for(
+                plank_data::GameVersion::V26_3,
+                "minecraft:data_component_type"
+            )
+            .unwrap()
+            .id_of("minecraft:cushion/color"),
+            Some(121)
+        );
     }
 
     #[test]
@@ -1159,6 +1210,7 @@ mod tests {
         let transient = ComponentType::all().filter(|t| t.is_transient()).count();
         assert_eq!(transient, 3);
         let nbt = ComponentType::all().filter(|t| t.is_nbt_on_wire()).count();
-        assert_eq!(nbt, 7);
+        // 8 in 26.4; 26.3 lacks dispense_behavior, so it has 7.
+        assert_eq!(nbt, 8);
     }
 }

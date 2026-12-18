@@ -55,12 +55,14 @@ pub(crate) const SOURCES: [&str; 11] = [
     "voice", "ui",
 ];
 
-fn sound_ref(name: &str) -> Option<SoundEventRef> {
-    let registry = plank_data::registry::static_registry("minecraft:sound_event")?;
-    registry
-        .id_of(name)
-        .and_then(|id| i32::try_from(id).ok())
-        .map(SoundEventRef::Registry)
+/// The sound as `PlaySoundCommand`/`StopSoundCommand` make it: a direct holder of a
+/// variable-range sound from the identifier. Every identifier is a sound (a resource pack
+/// may define it), so there is no unknown sound.
+fn sound_ref(sound: &Identifier) -> SoundEventRef {
+    SoundEventRef::Direct {
+        location: sound.clone(),
+        fixed_range: None,
+    }
 }
 
 /// `SuggestionProviders.AVAILABLE_SOUNDS`: the sound registry's entries.
@@ -103,8 +105,8 @@ pub(super) fn register(registry: &mut CommandRegistry) {
         .runs(registry, |context, exec| stop(context, exec, None, None))
         .then(
             literal("*").then(sound_node().runs(registry, |context, exec| {
-                let sound = context.argument::<Identifier>("sound")?.to_string();
-                stop(context, exec, None, Some(sound))
+                let sound = context.argument::<Identifier>("sound")?.clone();
+                stop(context, exec, None, Some(&sound))
             })),
         );
     for name in SOURCES {
@@ -114,8 +116,8 @@ pub(super) fn register(registry: &mut CommandRegistry) {
                     stop(context, exec, Some(name), None)
                 })
                 .then(sound_node().runs(registry, move |context, exec| {
-                    let sound = context.argument::<Identifier>("sound")?.to_string();
-                    stop(context, exec, Some(name), Some(sound))
+                    let sound = context.argument::<Identifier>("sound")?.clone();
+                    stop(context, exec, Some(name), Some(&sound))
                 })),
         );
     }
@@ -222,13 +224,8 @@ fn play_at(
     pitch: f32,
     min_volume: f32,
 ) -> CommandOutcome {
-    let sound = context.argument::<Identifier>("sound")?.to_string();
-    let Some(sound_ref) = sound_ref(&sound) else {
-        return Err(command_error_key_with(
-            "argument.sound.invalid",
-            vec![TextComponent::text(sound).into()],
-        ));
-    };
+    let sound = context.argument::<Identifier>("sound")?.clone();
+    let sound_ref = sound_ref(&sound);
     let Some(source) = source(source_name) else {
         return Err(command_error_key_with(
             "argument.sound_source.invalid",
@@ -281,11 +278,14 @@ fn play_at(
     let message = match targets.as_slice() {
         [only] => TextComponent::translatable(
             "commands.playsound.success.single",
-            vec![TextComponent::text(sound), only.display_name.clone()],
+            vec![
+                TextComponent::text(sound.to_string()),
+                only.display_name.clone(),
+            ],
         ),
         _ => TextComponent::translatable_with(
             "commands.playsound.success.multiple",
-            vec![TextComponent::text(sound).into(), played.into()],
+            vec![TextComponent::text(sound.to_string()).into(), played.into()],
         ),
     };
     exec.success(message, true);
@@ -296,7 +296,7 @@ fn stop(
     context: &Context,
     exec: &mut Exec<'_>,
     source_category: Option<&str>,
-    sound: Option<String>,
+    sound: Option<&Identifier>,
 ) -> CommandOutcome {
     let source = source_category
         .map(|name| {
@@ -305,29 +305,7 @@ fn stop(
                 .ok_or_else(|| command_error_key_with("argument.sound_source.invalid", Vec::new()))
         })
         .transpose()?;
-    let sound = sound
-        .map(|name| {
-            sound_ref(&name)
-                .map(|sound| (name.clone(), sound))
-                .ok_or_else(|| {
-                    command_error_key_with(
-                        "argument.sound.invalid",
-                        vec![TextComponent::text(name).into()],
-                    )
-                })
-        })
-        .transpose()?;
-    let sound_id = sound
-        .as_ref()
-        .map(|(name, _)| {
-            Identifier::parse(name).map_err(|_| {
-                command_error_key_with(
-                    "argument.sound.invalid",
-                    vec![TextComponent::text(name.clone()).into()],
-                )
-            })
-        })
-        .transpose()?;
+    let sound_id = sound.cloned();
     let targets = players(context, exec, "targets")?;
     for target in &targets {
         if let Some(player) = exec.state().players.get_mut(&target.connection) {
@@ -338,10 +316,10 @@ fn stop(
         }
     }
     let message = match (&source, &sound) {
-        (Some(source), Some((name, _))) => TextComponent::translatable(
+        (Some(source), Some(name)) => TextComponent::translatable(
             "commands.stopsound.success.source.sound",
             vec![
-                TextComponent::text(name.clone()),
+                TextComponent::text(name.to_string()),
                 TextComponent::text(source_name(source.0)),
             ],
         ),
@@ -349,9 +327,9 @@ fn stop(
             "commands.stopsound.success.source.any",
             vec![TextComponent::text(source_name(source.0))],
         ),
-        (None, Some((name, _))) => TextComponent::translatable(
+        (None, Some(name)) => TextComponent::translatable(
             "commands.stopsound.success.sourceless.sound",
-            vec![TextComponent::text(name.clone())],
+            vec![TextComponent::text(name.to_string())],
         ),
         (None, None) => {
             TextComponent::translatable("commands.stopsound.success.sourceless.any", Vec::new())
@@ -367,4 +345,30 @@ fn source_name(id: i32) -> &'static str {
         .and_then(|index| SOURCES.get(index))
         .copied()
         .unwrap_or("master")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// `/playsound` takes every identifier in both versions and sends it as a direct
+    /// variable-range holder (`PlaySoundCommand` has no unknown sound).
+    #[test]
+    fn every_sound_name_is_a_direct_holder() {
+        for name in [
+            "minecraft:entity.generic.explode",
+            "minecraft:intentionally_empty",
+            "custom:pack.sound",
+        ] {
+            let id = Identifier::parse(name).unwrap();
+            assert_eq!(
+                sound_ref(&id),
+                SoundEventRef::Direct {
+                    location: id,
+                    fixed_range: None
+                },
+                "{name}"
+            );
+        }
+    }
 }

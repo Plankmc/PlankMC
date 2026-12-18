@@ -1270,6 +1270,26 @@ impl<'a> Script<'a> {
         Ok(())
     }
 
+    /// Like [`Script::end`], but records the step only once `done` holds for the rendered
+    /// rows at `marks`: reads every online player in short rounds until it does, then settles
+    /// as usual so packets flushed with the awaited one are still recorded. For a step whose
+    /// one awaited packet can arrive well after a quiet window [QUIET] under load (a player
+    /// receives nothing else in the step, so its quiet starts running at once). The bound is
+    /// [`MAX`]; past it the step is settled and recorded anyway, and the comparison shows
+    /// what is missing.
+    pub async fn end_when<F>(&mut self, label: &str, marks: &Marks, mut done: F) -> Result<()>
+    where
+        F: FnMut(&Self, &Marks) -> bool,
+    {
+        let deadline = tokio::time::Instant::now() + MAX;
+        while !done(self, marks) && tokio::time::Instant::now() < deadline {
+            self.read_online(Some(Duration::from_millis(100))).await?;
+        }
+        self.settle().await?;
+        self.record(label, marks);
+        Ok(())
+    }
+
     /// Like [`Script::end`], with each player's lines sorted: for steps whose packets come
     /// from timers that fire at a different point of the tick on each server (a container's
     /// 5-tick viewer recheck).

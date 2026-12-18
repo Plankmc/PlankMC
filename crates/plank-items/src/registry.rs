@@ -269,6 +269,16 @@ impl<R: RegistryKind> Ref<R> {
         })
     }
 
+    /// The entry named `name` when the running version knows it
+    /// ([`plank_data::registry::id_in_version`]): a name only the other version has is
+    /// unknown, and a name only the other version has that a canonical entry stands for
+    /// resolves to that entry.
+    pub fn from_name_in_version(name: &str) -> Option<Self> {
+        let id = Identifier::parse(name).ok()?;
+        let id = plank_data::registry::id_in_version(R::NAME, id.as_str())?;
+        Self::from_id(id)
+    }
+
     /// The network id.
     pub const fn id(self) -> u32 {
         self.id
@@ -280,7 +290,7 @@ impl<R: RegistryKind> Ref<R> {
     }
 
     fn parse(name: &str) -> Result<Self> {
-        Self::from_name(name)
+        Self::from_name_in_version(name)
             .ok_or_else(|| Error::invalid(format!("unknown element {name} of {}", R::NAME)))
     }
 }
@@ -313,6 +323,28 @@ impl<R: RegistryKind> Wire for Ref<R> {
 // Holders that may be inline
 // =============================================================================================
 
+/// A holder that may be inline, whose direct form can stand for an entry only the other
+/// version has (see [`Holder`]'s stream codec).
+///
+/// The only such entry today is 26.3's `minecraft:intentionally_empty` sound event, which 26.4
+/// dropped: a 26.3 session writes it as a registry id, while the canonical engine represents
+/// it as the direct sound event [`SoundEventDirect`](crate::components::records::SoundEventDirect).
+/// Every other direct form keeps the default (no legacy entry).
+pub trait LegacyDirect: Sized {
+    /// The direct value standing for `entry` of the holder's registry, if this direct form is
+    /// how the other version represents it.
+    fn from_legacy(_entry: &str) -> Option<Self> {
+        None
+    }
+
+    /// The registry entry this direct value stands for, if any.
+    fn legacy_entry(&self) -> Option<&'static str> {
+        None
+    }
+}
+
+impl LegacyDirect for NoDirect {}
+
 /// A holder that is either a registry reference or an inline value (vanilla
 /// `RegistryFileCodec` persistent form: an identifier string or the direct value; `holder`
 /// stream form: `VarInt id + 1`, or `0` followed by the direct value).
@@ -324,24 +356,40 @@ pub enum Holder<R: RegistryKind, D> {
     Direct(Box<D>),
 }
 
-impl<R: RegistryKind, D: Codec> Codec for Holder<R, D> {
+impl<R: RegistryKind, D: Codec + LegacyDirect> Codec for Holder<R, D> {
     fn encode<O: Ops>(&self, ops: &O) -> Result<O::Value> {
         match self {
             Self::Reference(r) => r.encode(ops),
-            Self::Direct(d) => d.encode(ops),
+            // In a version that still has the legacy entry, the direct form is written as
+            // that entry's name, the persistent form the client knows (and hashes).
+            Self::Direct(d) => match d.legacy_entry() {
+                Some(entry) if plank_data::registry::own_name_in_version(R::NAME, entry) => {
+                    Ok(ops.create_string(entry))
+                }
+                _ => d.encode(ops),
+            },
         }
     }
 
     fn decode<O: Ops>(ops: &O, value: &O::Value) -> Result<Self> {
-        if ops.get_string(value).is_some() {
-            Ref::decode(ops, value).map(Self::Reference)
-        } else {
-            D::decode(ops, value).map(|d| Self::Direct(Box::new(d)))
+        let Some(name) = ops.get_string(value) else {
+            return D::decode(ops, value).map(|d| Self::Direct(Box::new(d)));
+        };
+        match Ref::<R>::parse(name) {
+            Ok(r) => Ok(Self::Reference(r)),
+            Err(error) => {
+                if plank_data::registry::own_name_in_version(R::NAME, name)
+                    && let Some(direct) = D::from_legacy(name)
+                {
+                    return Ok(Self::Direct(Box::new(direct)));
+                }
+                Err(error)
+            }
         }
     }
 }
 
-impl<R: RegistryKind, D: Wire> Wire for Holder<R, D> {
+impl<R: RegistryKind, D: Wire + LegacyDirect> Wire for Holder<R, D> {
     fn write(&self, w: &mut Writer<'_>) -> Result<()> {
         match self {
             Self::Reference(r) => {
@@ -352,6 +400,18 @@ impl<R: RegistryKind, D: Wire> Wire for Holder<R, D> {
                 w.var_int(id.cast_signed() + 1);
             }
             Self::Direct(d) => {
+                // A direct form standing for an entry only the target version has is written
+                // as that entry's id, so the client gets the bytes it knows. To 26.4 the
+                // silence stays direct: 26.4 has no entry for it.
+                if let Some(translation) = w.translation()
+                    && let Some(entry) = d.legacy_entry()
+                    && let Some(id) =
+                        plank_data::translation::entry_id(R::NAME, translation.to(), entry)
+                    && let Ok(id) = u32::try_from(id)
+                {
+                    w.var_int(id.cast_signed() + 1);
+                    return Ok(());
+                }
                 w.var_int(0);
                 d.write(w)?;
             }
@@ -367,13 +427,31 @@ impl<R: RegistryKind, D: Wire> Wire for Holder<R, D> {
         let id = u32::try_from(id - 1)
             .map_err(|_| Error::invalid(format!("negative id of {}", R::NAME)))?;
         let id = match r.translation() {
-            Some(translation) => translation.map(R::NAME, id)?,
+            Some(translation) => match translation.map(R::NAME, id) {
+                Ok(mapped) => mapped,
+                Err(error) => {
+                    // An entry only the source version has: a direct form may stand for it.
+                    return legacy_direct::<R, D>(translation, id)
+                        .map(|direct| Self::Direct(Box::new(direct)))
+                        .ok_or(error);
+                }
+            },
             None => id,
         };
         Ref::from_id(id)
             .map(Self::Reference)
             .ok_or_else(|| Error::invalid(format!("unknown id {id} of {}", R::NAME)))
     }
+}
+
+/// The direct form of the source version's entry `id`, if it has one.
+fn legacy_direct<R: RegistryKind, D: LegacyDirect>(
+    translation: IdTranslation,
+    id: u32,
+) -> Option<D> {
+    let id = i32::try_from(id).ok()?;
+    let entry = plank_data::translation::entry_name(R::NAME, translation.from(), id)?;
+    D::from_legacy(entry)
 }
 
 /// A registry whose stream codec allows inline values but whose persistent codec does not
@@ -508,6 +586,60 @@ mod tests {
             Some(sound)
         );
         assert!(Ref::<SoundEvents>::decode(&JsonOps, &json!("minecraft:nope")).is_err());
+    }
+
+    #[test]
+    fn the_26_3_only_silence_name_is_a_direct_holder_in_26_3() {
+        use crate::components::records::SoundEventDirect;
+        use plank_data::GameVersion;
+        use plank_data::translation::SILENT_SOUND;
+
+        let name = json!(SILENT_SOUND);
+        let direct = Holder::<SoundEvents, SoundEventDirect>::Direct(Box::new(SoundEventDirect {
+            sound_id: Identifier::parse(SILENT_SOUND).unwrap(),
+            range: None,
+        }));
+
+        // 26.3 still has the entry: its persistent form is the name, read and written.
+        plank_data::game_data::with_version(GameVersion::V26_3, || {
+            assert_eq!(
+                Holder::<SoundEvents, SoundEventDirect>::decode(&JsonOps, &name).ok(),
+                Some(direct.clone())
+            );
+            assert_eq!(direct.encode(&JsonOps).ok(), Some(name.clone()));
+        });
+
+        // 26.4 dropped it: the name is unknown, and the direct form is written inline.
+        plank_data::game_data::with_version(GameVersion::V26_4, || {
+            assert!(Holder::<SoundEvents, SoundEventDirect>::decode(&JsonOps, &name).is_err());
+            assert_eq!(
+                direct.encode(&JsonOps).ok(),
+                Some(json!({"sound_id": SILENT_SOUND}))
+            );
+        });
+    }
+
+    #[test]
+    fn a_registry_name_only_the_other_version_has_is_unknown() {
+        use crate::components::records::SoundEventDirect;
+        use plank_data::GameVersion;
+
+        // 26.4 added this sound; 26.3's own registry does not have it.
+        let added = "minecraft:entity.chicken_picky.step";
+        let shared = "minecraft:entity.item.break";
+        plank_data::game_data::with_version(GameVersion::V26_3, || {
+            assert!(Ref::<SoundEvents>::from_name_in_version(added).is_none());
+            assert!(Ref::<SoundEvents>::from_name_in_version(shared).is_some());
+            assert!(
+                Holder::<SoundEvents, SoundEventDirect>::decode(&JsonOps, &json!(added)).is_err()
+            );
+        });
+        plank_data::game_data::with_version(GameVersion::V26_4, || {
+            assert!(Ref::<SoundEvents>::from_name_in_version(added).is_some());
+            assert!(
+                Holder::<SoundEvents, SoundEventDirect>::decode(&JsonOps, &json!(added)).is_ok()
+            );
+        });
     }
 
     #[test]

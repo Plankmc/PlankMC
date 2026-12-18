@@ -15,8 +15,8 @@
 //! * The scheduled tick itself does nothing (vanilla inherits the empty `tick`): it only
 //!   keeps the cooldown above.
 //!
-//! The spawn-protection check of the player branch is not modelled (no block behaviour in
-//! Plank has the spawn protection yet); it is recorded in `docs/known-differences.md`.
+//! The player branch also reads the spawn protection of the player's facts, so a player
+//! inside it neither cracks the ice nor starts the cooldown.
 
 use plank_types::BlockPos;
 
@@ -134,6 +134,13 @@ fn slightly_melt(world: &mut dyn BlockWorld, state: u16, pos: BlockPos) -> bool 
             except: None,
         });
     }
+    // 26.4: `level.gameEvent(BLOCK_CHANGE, pos, Context.of(state))` - after the block, the
+    // sound and the particle event, with the OLD state.
+    world.post_game_event(
+        crate::world::game_event::GameEvent::BLOCK_CHANGE,
+        crate::world::game_event::block_center(pos),
+        &crate::world::game_event::GameEventContext::of_state(state),
+    );
     false
 }
 

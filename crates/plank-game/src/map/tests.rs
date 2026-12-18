@@ -547,3 +547,29 @@ fn text_components_round_trip_in_banner_names() {
     markers.insert(read.id(), read);
     assert_eq!(markers.len(), 1);
 }
+
+/// The spruce wall hanging sign is wood-coloured in 26.3 and podzol-coloured, like the
+/// standing one, in 26.4.
+fn spruce_wall_hanging_sign_paints(version: plank_data::GameVersion, colour: u8) {
+    plank_data::game_data::with_version(version, || {
+        let world = TestWorld::flat(state("minecraft:spruce_wall_hanging_sign"));
+        let mut map = flat_map();
+        let mut runtime = MapRuntime::new();
+        map.update_colors(&mut runtime, 1, 0.0, 0.0, &world);
+        assert_eq!(
+            map.color(64, 64).map(|packed| packed >> 2),
+            Some(colour),
+            "{version}"
+        );
+    });
+}
+
+#[test]
+fn a_spruce_wall_hanging_sign_is_wood_coloured_in_26_3() {
+    spruce_wall_hanging_sign_paints(plank_data::GameVersion::V26_3, 13);
+}
+
+#[test]
+fn a_spruce_wall_hanging_sign_is_podzol_coloured_in_26_4() {
+    spruce_wall_hanging_sign_paints(plank_data::GameVersion::V26_4, 34);
+}

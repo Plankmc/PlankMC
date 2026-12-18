@@ -60,7 +60,7 @@ use crate::codec::{self, CodecContext};
 use crate::compression::{RegionCompression, RegionCompressor};
 use crate::error::{EncodeError, RegionError};
 use crate::fault::{self, FaultPoint};
-use crate::gate::{self, DATA_VERSION, DataKind, Gate, MIN_DATA_VERSION};
+use crate::gate::{self, DataKind, Gate};
 use crate::layout::WorldPaths;
 use crate::region::{MAX_DECOMPRESSED_BYTES, RawRecord, RegionFile, SlotState, region_file_name};
 use crate::{entities, poi};
@@ -659,11 +659,13 @@ impl ChunkWorker {
         match &result {
             EntityLoadResult::Refused { data_version } => error!(
                 "The entities of chunk [{}, {}] have DataVersion {} (supported \
-                 {MIN_DATA_VERSION}-{DATA_VERSION}); kept on disk untouched and not loaded until \
+                 {min}-{max}); kept on disk untouched and not loaded until \
                  restart",
                 key.pos.x,
                 key.pos.z,
-                data_version.map_or_else(|| "none".to_owned(), |v| v.to_string())
+                data_version.map_or_else(|| "none".to_owned(), |v| v.to_string()),
+                min = gate::supported_range(DataKind::Chunk).0,
+                max = gate::supported_range(DataKind::Chunk).1
             ),
             EntityLoadResult::Corrupt { reason } => log_corrupt_entities(key, &path, reason),
             EntityLoadResult::Missing | EntityLoadResult::Loaded(_) => {}
@@ -905,7 +907,7 @@ impl ChunkWorker {
         let region = match self.cache.for_read(path) {
             Ok(None) if !saving => return Ok(()),
             Ok(None) => {
-                let mut root = Compound::new().with("DataVersion", DATA_VERSION);
+                let mut root = Compound::new().with("DataVersion", gate::current_data_version());
                 Self::store_poi_sections(&mut root, work);
                 return self.write_root(WHAT, pos, &root, path);
             }
@@ -915,7 +917,7 @@ impl ChunkWorker {
         let mut root = match read_root(region, pos) {
             RootRead::Missing if !saving => return Ok(()),
             RootRead::Missing => {
-                let mut root = Compound::new().with("DataVersion", DATA_VERSION);
+                let mut root = Compound::new().with("DataVersion", gate::current_data_version());
                 Self::store_poi_sections(&mut root, work);
                 return self.write_root(WHAT, pos, &root, path);
             }
@@ -1521,25 +1523,35 @@ const PENDING_UPGRADE: &str = "the upgrade of its chunk is not finished";
 fn log_unusable(key: ChunkKey, path: &Path, result: &ChunkLoadResult) {
     match result {
         ChunkLoadResult::Refused { data_version } => error!(
-            "Chunk [{}, {}] has DataVersion {} (supported {MIN_DATA_VERSION}-{DATA_VERSION}); \
-             kept on disk untouched and served from the generator until restart; its entities \
-             stay on disk too and are not shown",
+            "Chunk [{}, {}] has DataVersion {} (supported {min}-{max}); \
+             kept on disk untouched and served from the generator until restart; its entities stay on disk too and are not shown",
             key.pos.x,
             key.pos.z,
-            data_version.map_or_else(|| "none".to_owned(), |v| v.to_string())
+            data_version.map_or_else(|| "none".to_owned(), |v| v.to_string()),
+            min = gate::supported_range(DataKind::Chunk).0,
+            max = gate::supported_range(DataKind::Chunk).1
         ),
         ChunkLoadResult::PendingUpgrade(step) => error!(
-            "Chunk [{}, {}] in {} {}, which Plank does not run; the chunk, its POI data and its \
-             entities are kept on disk untouched, and generated terrain that is not saved is \
-             shown instead. Load the chunk once with vanilla or Paper 26.3 to finish the upgrade",
+            "Chunk [{}, {}] in {} {}; the chunk, its POI data and its entities are kept on \
+             disk untouched, and generated terrain that is not saved is shown instead. {}",
             key.pos.x,
             key.pos.z,
             path.display(),
             match step {
                 PendingUpgrade::BelowZeroRetrogen =>
-                    "waits for the below-zero retrogen of its upgrade from 1.17",
+                    "waits for the below-zero retrogen of its upgrade from 1.17, which Plank does not run",
                 PendingUpgrade::UpgradeData =>
-                    "is from before 1.13 and waits for the rest of its generation (UpgradeData)",
+                    "is from before 1.13 and waits for the rest of its generation (UpgradeData), which Plank does not run",
+                PendingUpgrade::Retrogen =>
+                    "waits for the 26.4 biome step of its retrogen record, which Plank does not run yet",
+                PendingUpgrade::NoiseBiomes =>
+                    "still holds 64 noise biomes per section in the 26.4 form, so the 26.4 biomes step has not run",
+            },
+            match step {
+                PendingUpgrade::BelowZeroRetrogen | PendingUpgrade::UpgradeData =>
+                    "Load the chunk once with vanilla or Paper 26.3 to finish the upgrade",
+                PendingUpgrade::Retrogen | PendingUpgrade::NoiseBiomes =>
+                    "Open the world with vanilla 26.4 to finish it (26.3 refuses this world)",
             }
         ),
         ChunkLoadResult::Corrupt { reason } => log_corrupt(key, path, reason),

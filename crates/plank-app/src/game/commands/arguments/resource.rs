@@ -150,11 +150,36 @@ pub struct ResourceRef {
     pub id: Identifier,
 }
 /// The elements of a registry Plank knows (built-in registries and the synchronized
-/// data-driven ones), from the generated tables.
-pub fn registry_entries(registry: &str) -> Option<&'static [&'static str]> {
-    plank_data::registry::static_registry(registry)
-        .or_else(|| plank_data::registry::synced_registry(registry))
-        .map(|registry| registry.entries)
+/// data-driven ones) that the running version has, from the generated tables: the content
+/// gate of every registry argument, its parser and its suggestions (`argument.resource.not_found`
+/// for a name only the other version has).
+pub fn registry_entries(registry: &str) -> Option<Vec<&'static str>> {
+    let entries = plank_data::registry::static_registry(registry)
+        .or_else(|| plank_data::registry::synced_registry(registry))?
+        .entries;
+    Some(
+        entries
+            .iter()
+            .copied()
+            .filter(|name| plank_data::registry::name_in_version(registry, name))
+            .collect(),
+    )
+}
+
+/// Whether the running version's registry `registry` has an element `id`: the generated
+/// tables where there are any, and the managers and worldgen tables for the registries
+/// those tables do not carry (recipes, advancements, structures and template pools are
+/// loaded from data, not synchronized).
+pub fn resource_exists(registry: &str, id: &str) -> bool {
+    match registry {
+        "minecraft:recipe" => plank_game::recipe::manager().by_id(id).is_some(),
+        "minecraft:advancement" => plank_game::advancement::AdvancementManager::vanilla()
+            .by_id(id)
+            .is_some(),
+        "minecraft:worldgen/structure" => plank_data::worldgen::structure(id).is_some(),
+        "minecraft:worldgen/template_pool" => plank_data::worldgen::template_pool(id).is_some(),
+        _ => registry_entries(registry).is_some_and(|entries| entries.contains(&id)),
+    }
 }
 
 /// `resource(registry)` (`ResourceArgument`): an element that must exist in the registry
@@ -179,9 +204,7 @@ impl ResourceArgument {
 impl ArgumentType<CommandSource> for ResourceArgument {
     fn parse(&self, reader: &mut StringReader) -> Result<ArgumentValue, CommandSyntaxError> {
         let id = read_identifier(reader)?;
-        let exists = registry_entries(self.registry.as_str())
-            .is_some_and(|entries| entries.contains(&id.as_str()));
-        if !exists {
+        if !resource_exists(self.registry.as_str(), id.as_str()) {
             return Err(command_error(
                 "argument.resource.not_found",
                 vec![
@@ -225,12 +248,36 @@ impl ArgumentType<CommandSource> for ResourceArgument {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ResourceKeyArgument {
     registry: Identifier,
+    /// Suggest only learnable (non-special) recipes: 26.3's
+    /// `ResourceKeyArgument.key(Registries.RECIPE, LEARNABLE_RECIPE)` filter.
+    learnable_recipes: bool,
+    /// 26.4 declares this argument as a plain resource (`ResourceArgument.resource`):
+    /// an unknown id fails while parsing instead of in the command's getter.
+    resource_in_26_4: bool,
 }
 
 impl ResourceKeyArgument {
     /// An argument for keys of `registry`.
     pub fn new(registry: Identifier) -> Self {
-        Self { registry }
+        Self {
+            registry,
+            learnable_recipes: false,
+            resource_in_26_4: false,
+        }
+    }
+
+    /// Suggests only the learnable recipes, in recipe-manager order.
+    #[must_use]
+    pub fn learnable_recipes(mut self) -> Self {
+        self.learnable_recipes = true;
+        self
+    }
+
+    /// Parses as a checked resource in 26.4 (26.3 keeps the unchecked key).
+    #[must_use]
+    pub fn resource_in_26_4(mut self) -> Self {
+        self.resource_in_26_4 = true;
+        self
     }
 
     /// The registry.
@@ -241,12 +288,24 @@ impl ResourceKeyArgument {
 
 impl ArgumentType<CommandSource> for ResourceKeyArgument {
     fn parse(&self, reader: &mut StringReader) -> Result<ArgumentValue, CommandSyntaxError> {
-        read_identifier(reader).map(|id| {
-            ArgumentValue::new(ResourceRef {
-                registry: self.registry.clone(),
-                id,
-            })
-        })
+        let id = read_identifier(reader)?;
+        if self.resource_in_26_4
+            && plank_data::game_data::current().at_least(plank_data::GameVersion::V26_4)
+            && !resource_exists(self.registry.as_str(), id.as_str())
+        {
+            return Err(command_error(
+                "argument.resource.not_found",
+                vec![
+                    text_arg(id.to_string()),
+                    text_arg(self.registry.to_string()),
+                ],
+            )
+            .with_context(reader));
+        }
+        Ok(ArgumentValue::new(ResourceRef {
+            registry: self.registry.clone(),
+            id,
+        }))
     }
 
     fn list_suggestions(
@@ -254,6 +313,14 @@ impl ArgumentType<CommandSource> for ResourceKeyArgument {
         _context: &CommandContext<CommandSource>,
         mut builder: SuggestionsBuilder,
     ) -> Result<Suggestions, CommandSyntaxError> {
+        if self.learnable_recipes {
+            for recipe in plank_game::recipe::manager().learnable() {
+                if let Some(entry) = plank_game::recipe::manager().get(*recipe) {
+                    builder.suggest(entry.id.clone());
+                }
+            }
+            return Ok(builder.build());
+        }
         if let Some(entries) = registry_entries(self.registry.as_str()) {
             suggest_resources(entries.iter().copied(), &mut builder);
         }
@@ -311,12 +378,24 @@ fn read_tagged_identifier(
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ResourceOrTagArgument {
     registry: Identifier,
+    /// The 26.3 form of this argument is a plain resource (the effect argument).
+    element_only_in_26_3: bool,
 }
 
 impl ResourceOrTagArgument {
     /// An argument for elements and tags of `registry`.
     pub fn new(registry: Identifier) -> Self {
-        Self { registry }
+        Self {
+            registry,
+            element_only_in_26_3: false,
+        }
+    }
+
+    /// The 26.3 form takes an element only (no tag), as `ResourceArgument` does.
+    #[must_use]
+    pub fn element_only_in_26_3(mut self) -> Self {
+        self.element_only_in_26_3 = true;
+        self
     }
 
     /// The registry.
@@ -327,6 +406,22 @@ impl ResourceOrTagArgument {
 
 impl ArgumentType<CommandSource> for ResourceOrTagArgument {
     fn parse(&self, reader: &mut StringReader) -> Result<ArgumentValue, CommandSyntaxError> {
+        if self.element_only_in_26_3
+            && !plank_data::game_data::current().at_least(plank_data::GameVersion::V26_4)
+        {
+            // 26.3's argument is a plain resource: a tag fails in the parser, with its error,
+            // cursor and suggestions.
+            let value = ResourceArgument::new(self.registry.clone()).parse(reader)?;
+            let resource = value
+                .downcast_ref::<ResourceRef>()
+                .cloned()
+                .ok_or_else(|| command_error("argument.resource.not_found", Vec::new()))?;
+            return Ok(ArgumentValue::new(ResourceOrTagRef {
+                registry: resource.registry,
+                id: resource.id,
+                tag: false,
+            }));
+        }
         let (id, tag) = read_tagged_identifier(reader)?;
         let exists = if tag {
             plank_data::tags::registry_tag(self.registry.as_str(), id.as_str()).is_some()
@@ -358,9 +453,14 @@ impl ArgumentType<CommandSource> for ResourceOrTagArgument {
 
     fn list_suggestions(
         &self,
-        _context: &CommandContext<CommandSource>,
+        context: &CommandContext<CommandSource>,
         mut builder: SuggestionsBuilder,
     ) -> Result<Suggestions, CommandSyntaxError> {
+        if self.element_only_in_26_3
+            && !plank_data::game_data::current().at_least(plank_data::GameVersion::V26_4)
+        {
+            return ResourceArgument::new(self.registry.clone()).list_suggestions(context, builder);
+        }
         if let Some(entries) = registry_entries(self.registry.as_str()) {
             let remaining = builder.remaining().to_owned();
             if remaining.starts_with('#') {
@@ -513,7 +613,13 @@ impl ArgumentType<CommandSource> for ContextFloatProviderArgument {
     }
 
     fn wire(&self) -> Option<ArgumentWire> {
-        Some(ArgumentWire::new("minecraft:context_float_provider"))
+        // 26.4 validates the provider against its context key set, serialized as the parser's
+        // property; 26.3 has no such property. The default context set is the one the compute
+        // commands use (no Plank command builds this argument yet).
+        Some(ArgumentWire::with_properties(
+            "minecraft:context_float_provider",
+            super::context_key_set("minecraft:command_compute_default"),
+        ))
     }
 }
 
@@ -523,7 +629,10 @@ impl ArgumentType<CommandSource> for ContextIntProviderArgument {
     }
 
     fn wire(&self) -> Option<ArgumentWire> {
-        Some(ArgumentWire::new("minecraft:context_int_provider"))
+        Some(ArgumentWire::with_properties(
+            "minecraft:context_int_provider",
+            super::context_key_set("minecraft:command_compute_default"),
+        ))
     }
 }
 
@@ -640,6 +749,157 @@ mod tests {
             value::<ResourceRef, _>(&key, "anything").id,
             id("minecraft:anything")
         );
+    }
+
+    /// The learnable recipe key suggests every learnable recipe and no special one
+    /// (26.3's `LEARNABLE_RECIPE` filter), asked through the dispatcher's own
+    /// completion at the `/recipe give <targets> ` position.
+    #[test]
+    fn learnable_recipe_key_suggests_only_learnable_recipes() {
+        plank_data::game_data::with_version(plank_data::GameVersion::V26_3, || {
+            let registry = crate::game::commands::CommandRegistry::vanilla();
+            let reader = StringReader::new("recipe give Alice ");
+            let parse = registry
+                .dispatcher()
+                .parse_reader(&reader, super::super::test_support::console());
+            let suggestions = crate::game::commands::suggest::completion_suggestions(
+                registry.dispatcher(),
+                &parse,
+            );
+            let texts: Vec<&str> = suggestions
+                .list()
+                .iter()
+                .map(plank_brigadier::Suggestion::text)
+                .collect();
+            assert!(texts.contains(&"minecraft:stick"), "a learnable recipe");
+            assert!(
+                !texts.contains(&"minecraft:repair_item"),
+                "a special recipe is not suggested"
+            );
+            assert_eq!(
+                texts.len() - 1,
+                plank_game::recipe::manager().learnable().len(),
+                "every learnable recipe, plus the literal *"
+            );
+        });
+    }
+
+    /// The recipe key is the unchecked key of 26.3 and the checked resource of 26.4: an
+    /// unknown id parses in 26.3 and fails in 26.4 with its error, arguments and cursor,
+    /// while a special recipe (which exists) parses in both and is refused by the getter.
+    #[test]
+    fn the_recipe_key_is_a_checked_resource_in_26_4() {
+        let recipe = ResourceKeyArgument::new(id("minecraft:recipe"))
+            .learnable_recipes()
+            .resource_in_26_4();
+        assert_eq!(
+            plank_data::game_data::with_version(plank_data::GameVersion::V26_3, || {
+                value::<ResourceRef, _>(&recipe, "minecraft:nope").id
+            }),
+            id("minecraft:nope")
+        );
+        assert_eq!(
+            plank_data::game_data::with_version(plank_data::GameVersion::V26_4, || {
+                failure(&recipe, "minecraft:nope")
+            }),
+            (
+                "argument.resource.not_found".into(),
+                vec!["minecraft:nope".into(), "minecraft:recipe".into()],
+                Some("minecraft:nope".len())
+            )
+        );
+        for version in [
+            plank_data::GameVersion::V26_3,
+            plank_data::GameVersion::V26_4,
+        ] {
+            plank_data::game_data::with_version(version, || {
+                assert_eq!(
+                    value::<ResourceRef, _>(&recipe, "minecraft:repair_item").id,
+                    id("minecraft:repair_item"),
+                    "a special recipe exists, so it parses in {version}"
+                );
+                assert_eq!(
+                    value::<ResourceRef, _>(&recipe, "minecraft:stick").id,
+                    id("minecraft:stick"),
+                    "a learnable recipe parses in {version}"
+                );
+            });
+        }
+    }
+
+    /// The other migrated keys (advancement, structure, template pool) parse unchecked in
+    /// 26.3 and as checked resources in 26.4, against the managers and worldgen tables
+    /// that hold them.
+    #[test]
+    fn migrated_keys_are_checked_resources_in_26_4() {
+        let cases = [
+            (
+                ResourceKeyArgument::new(id("minecraft:advancement")).resource_in_26_4(),
+                "minecraft:story/root",
+            ),
+            (
+                ResourceKeyArgument::new(id("minecraft:worldgen/structure")).resource_in_26_4(),
+                "minecraft:village_plains",
+            ),
+            (
+                ResourceKeyArgument::new(id("minecraft:worldgen/template_pool")).resource_in_26_4(),
+                "minecraft:empty",
+            ),
+        ];
+        for (argument, known) in &cases {
+            let registry = argument.registry().to_string();
+            assert_eq!(
+                plank_data::game_data::with_version(plank_data::GameVersion::V26_3, || {
+                    value::<ResourceRef, _>(argument, "minecraft:nope").id
+                }),
+                id("minecraft:nope"),
+                "{registry} key of 26.3"
+            );
+            assert_eq!(
+                plank_data::game_data::with_version(plank_data::GameVersion::V26_4, || {
+                    failure(argument, "minecraft:nope")
+                }),
+                (
+                    "argument.resource.not_found".into(),
+                    vec!["minecraft:nope".into(), registry.clone()],
+                    Some("minecraft:nope".len())
+                ),
+                "{registry} resource of 26.4"
+            );
+            plank_data::game_data::with_version(plank_data::GameVersion::V26_4, || {
+                assert_eq!(value::<ResourceRef, _>(argument, known).id, id(known));
+            });
+        }
+    }
+
+    #[test]
+    fn the_effect_argument_takes_a_tag_only_in_26_4() {
+        use plank_data::GameVersion;
+
+        let effect = ResourceOrTagArgument::new(id("minecraft:mob_effect")).element_only_in_26_3();
+        // 26.4 reads the tag form (this tag does not exist, so the tag error proves the tag
+        // parser ran).
+        let (key, args, cursor) = plank_data::game_data::with_version(GameVersion::V26_4, || {
+            failure(&effect, "#minecraft:not_a_tag")
+        });
+        assert_eq!(key, "argument.resource_tag.not_found");
+        assert_eq!(args[1], "minecraft:mob_effect");
+        // 26.3 fails exactly as its plain resource argument does, cursor included.
+        let plain = ResourceArgument::new(id("minecraft:mob_effect"));
+        assert_eq!(
+            plank_data::game_data::with_version(GameVersion::V26_3, || failure(
+                &effect,
+                "#minecraft:not_a_tag"
+            )),
+            failure(&plain, "#minecraft:not_a_tag"),
+            "the 26.3 error, cursor and arguments are the resource argument's"
+        );
+        // A plain effect still parses in 26.3.
+        let parsed = plank_data::game_data::with_version(GameVersion::V26_3, || {
+            value::<ResourceOrTagRef, _>(&effect, "minecraft:speed")
+        });
+        assert!(!parsed.tag);
+        let _ = cursor;
     }
 
     #[test]

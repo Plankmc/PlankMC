@@ -328,6 +328,127 @@ fn a_dying_mob_drops_its_ai() {
     assert!(world.context_ref().entities.get(id).is_none());
 }
 
+/// 26.4 `Entity.canFreeze` refuses an entity on fire; 26.3 has no such rule. The fire is set
+/// by the sunburn path, never by writing the living mirror.
+#[test]
+fn a_burning_mob_does_not_freeze_in_26_4() {
+    use plank_data::GameVersion;
+    for version in [GameVersion::V26_3, GameVersion::V26_4] {
+        plank_data::game_data::with_version(version, || {
+            let mut world = sun_world(true);
+            let id = add(&mut world, "zombie", Vec3::new(0.5, 64.0, 0.5), |_| {});
+            world.context().entity_random.set_seed(3);
+            run_sunburn(&mut world, id, 400);
+            world.put(
+                BlockPos::new(0, 64, 0),
+                plank_data::blocks::default_state("minecraft:powder_snow").unwrap(),
+            );
+            assert!(
+                world
+                    .context_ref()
+                    .entities
+                    .get(id)
+                    .unwrap()
+                    .base
+                    .remaining_fire_ticks
+                    > 0,
+                "the sunburn path set the base on fire"
+            );
+            let entity = world.context().entities.get_mut(id).unwrap();
+            entity.base.ticks_frozen = 140;
+            entity.base.tick_count = 40;
+            let before = mob(&world, id).living.health;
+            freezing(&mut world, id);
+            let after = mob(&world, id).living.health;
+            let frozen = world
+                .context_ref()
+                .entities
+                .get(id)
+                .unwrap()
+                .base
+                .ticks_frozen;
+            if version == GameVersion::V26_4 {
+                assert_eq!(frozen, 138, "the burning mob melts");
+                assert_eq!(after, before, "no freeze damage");
+            } else {
+                assert_eq!(frozen, 140, "26.3 keeps freezing");
+                assert!(after < before, "26.3 takes the freeze damage");
+            }
+        });
+    }
+    // Fire-immune types are never on fire.
+    assert!(!super::on_fire(type_of("blaze"), 100));
+    assert!(super::on_fire(type_of("zombie"), 100));
+}
+
+/// Gates audit: `LivingEntity.canBeAffected` for stored mobs, through the path every effect
+/// source takes: undead take no poison or regeneration, a silverfish is never infested and a
+/// slime never oozes, in both versions.
+#[test]
+fn gates_mobs_refuse_the_effects_they_are_immune_to() {
+    use crate::living::effects::{MobEffectInstance, add_effect};
+    use plank_data::{GameVersion, game_data};
+
+    let mut wrong = Vec::new();
+    for version in [GameVersion::V26_3, GameVersion::V26_4] {
+        game_data::with_version(version, || {
+            for (name, effect) in [
+                ("zombie", "poison"),
+                ("zombie", "regeneration"),
+                ("silverfish", "infested"),
+                ("slime", "oozing"),
+            ] {
+                let mut world = floor_world();
+                let id = add(&mut world, name, Vec3::new(0.5, 64.0, 0.5), |_| {});
+                let effect_id =
+                    plank_data::effects::mob_effect_id(&format!("minecraft:{effect}")).unwrap();
+                super::super::living::with_living(&mut world, id, |state, ctx| {
+                    add_effect(
+                        state,
+                        ctx,
+                        MobEffectInstance::new(u32::from(effect_id), 200, 0),
+                    );
+                });
+                if mob(&world, id).living.effects.has(u32::from(effect_id)) {
+                    wrong.push(format!("{version:?}: {name} took {effect}"));
+                }
+            }
+        });
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
+/// Gates audit: the frozen slowdown needs a block under the mob in 26.3 only; 26.4 applies it
+/// in the air too (`LivingEntity.updateFrozenEffectMovementSpeedPenalty`).
+#[test]
+fn gates_a_frozen_mob_in_the_air_is_slowed_in_26_4() {
+    use plank_data::{GameVersion, game_data};
+
+    let slowed = [GameVersion::V26_3, GameVersion::V26_4].map(|version| {
+        game_data::with_version(version, || {
+            let mut world = MemoryWorld::new();
+            let id = add(&mut world, "cow", Vec3::new(0.5, 80.0, 0.5), |_| {});
+            let speed = |world: &MemoryWorld| {
+                mob(world, id)
+                    .living
+                    .attributes
+                    .value("minecraft:movement_speed")
+            };
+            let before = speed(&world);
+            world
+                .context()
+                .entities
+                .get_mut(id)
+                .unwrap()
+                .base
+                .ticks_frozen = 100;
+            freezing(&mut world, id);
+            speed(&world) < before
+        })
+    });
+    assert_eq!(slowed, [false, true], "slowed in the air (26.3, 26.4)");
+}
+
 /// Gates audit: `LivingEntity.canBeAffected` for stored mobs, through the path every effect
 /// source takes: undead take no poison or regeneration, a silverfish is never infested and a
 /// slime never oozes, in 26.3.

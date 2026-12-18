@@ -90,7 +90,7 @@ pub fn tick(world: &mut dyn BlockWorld, players: &mut dyn PlayerPort, id: i32) {
     }
     match kind {
         Thrown::Snowball => break_and_discard(world, id),
-        Thrown::IceBall => ice_ball_hit(world, id),
+        Thrown::IceBall => ice_ball_hit(world, id, &hit),
         Thrown::Egg => {
             egg_hatch(world, players, id);
             break_and_discard(world, id);
@@ -312,7 +312,31 @@ pub(super) fn hit_target(
             }
             if thrown_damage {
                 let amount = thrown_amount(world.as_dyn(), id, target);
-                hurt(world, players, id, target, "minecraft:thrown", amount);
+                let hurt = hurt(world, players, id, target, "minecraft:thrown", amount);
+                // `ThrowableBallProjectile.onHitEntity`: the weapon's post-attack effects
+                // only when the hit hurt and dealt damage (26.4; the ice ball is 26.4 only).
+                if hurt && amount > 0.0 {
+                    // `ThrowableBallProjectile.getWeaponItem`: the projectile's item (empty
+                    // in 26.3, where the post-attack effects therefore never run).
+                    let weapon = world
+                        .context_ref()
+                        .entities
+                        .get(id)
+                        .map_or(plank_items::ItemStack::EMPTY, super::weapon_of);
+                    let source = DamageSource {
+                        kind: "minecraft:thrown".to_owned(),
+                        direct: Some(EntityRef::Stored(id)),
+                        causing: owner(world.as_dyn(), players, id),
+                        position: None,
+                    };
+                    super::arrow::post_attack_effects(
+                        world,
+                        players,
+                        Some(&weapon),
+                        target,
+                        &source,
+                    );
+                }
             }
             true
         }
@@ -348,8 +372,10 @@ pub(crate) fn thrown_amount(world: &dyn BlockWorld, id: i32, target: EntityRef) 
                 _ => (false, None),
             });
     if let Some(speed) = ice_ball_speed {
-        #[allow(clippy::cast_possible_truncation, reason = "vanilla's float")]
-        let damage = (speed * 1.3).clamp(0.0, f64::from(i32::MAX)) as f32;
+        // Vanilla works in float: `(float) length`, times 1.3, clamped, then ceil.
+        #[allow(clippy::cast_possible_truncation, reason = "vanilla's (float) cast")]
+        let speed = speed as f32;
+        let damage = (speed * 1.3).clamp(0.0, 2.147_483_6e9_f32);
         return damage.ceil();
     }
     let blaze = matches!(target, EntityRef::Stored(victim)
@@ -478,11 +504,12 @@ fn break_and_discard(world: &mut dyn BlockWorld, id: i32) {
 
 /// `ThrowableBallProjectile.onHit` for an ice ball (26.4): the break particles, the hit
 /// sound (when not silent) and the discard.
-fn ice_ball_hit(world: &mut dyn BlockWorld, id: i32) {
-    let (pos, silent) = match world.context_ref().entities.get(id) {
-        Some(entity) => (entity.base.pos, entity.base.silent),
-        None => return,
+fn ice_ball_hit(world: &mut dyn BlockWorld, id: i32, hit: &MoveHit) {
+    let Some(entity) = world.context_ref().entities.get(id) else {
+        return;
     };
+    // `ThrowableBallProjectile.onHit`: the sound is at `hitResult.getLocation()`.
+    let (pos, silent) = (hit.location(), entity.base.silent);
     world
         .context()
         .events

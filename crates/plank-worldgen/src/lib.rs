@@ -48,6 +48,7 @@ use crate::feature::FeatureSet;
 use crate::structure::{BaseTerrain, StructureEnv, StructureRegistry};
 
 pub mod biome;
+pub mod biome_upscale;
 pub mod carver;
 pub mod climate;
 pub mod debug;
@@ -77,6 +78,20 @@ use flat::{FLAT_SEA_LEVEL, FlatOptions, FlatWorld};
 /// Returns 0 only if the generated registry data lacks plains, which the data build rules out.
 pub fn plains_biome_id() -> u32 {
     biome_id(PLAINS).unwrap_or_default()
+}
+
+/// 26.4: gives every section one biome per block, for generators whose whole world is one
+/// biome field (flat, empty, debug): each 4×4×4 cell expands to the blocks it covers. The noise
+/// pipeline upscales from its real noise biomes instead. 26.3 is left untouched.
+pub(crate) fn expand_biomes_if_26_4(chunk: &mut Chunk) {
+    if plank_data::game_data::current() != plank_data::GameVersion::V26_4 {
+        return;
+    }
+    for index in 0..chunk.sections().len() {
+        if let Some(section) = chunk.section_mut(index) {
+            section.expand_biomes();
+        }
+    }
 }
 
 /// The network id of a biome in the synced biome registry, by identifier (`plains` and
@@ -449,6 +464,7 @@ impl ChunkGenerator for FlatGenerator {
             if self.simple_light {
                 chunk.fill_simple_light(dimension.has_skylight);
             }
+            expand_biomes_if_26_4(&mut chunk);
             return chunk;
         }
         let mut chunk = Chunk::empty(pos, dimension, self.biome);
@@ -478,6 +494,7 @@ impl ChunkGenerator for FlatGenerator {
         if self.simple_light {
             chunk.fill_simple_light(dimension.has_skylight);
         }
+        expand_biomes_if_26_4(&mut chunk);
         chunk
     }
 
@@ -620,6 +637,7 @@ impl ChunkGenerator for EmptyGenerator {
         if self.simple_light {
             chunk.fill_simple_light(dimension.has_skylight);
         }
+        expand_biomes_if_26_4(&mut chunk);
         chunk
     }
 

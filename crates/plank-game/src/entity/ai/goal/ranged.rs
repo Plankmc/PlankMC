@@ -53,7 +53,8 @@ impl RangedAttackGoal {
     }
 
     /// `new RangedAttackGoal(mob, speed, min, max, attackRadius)`.
-    pub fn with_intervals(speed: f64, min: i32, max: i32, attack_radius: f32) -> Self {
+    #[must_use]
+    pub const fn with_intervals(speed: f64, min: i32, max: i32, attack_radius: f32) -> Self {
         Self {
             speed,
             attack_interval_min: min,
@@ -66,7 +67,7 @@ impl RangedAttackGoal {
             max_range: f32::MAX,
             ranged_threshold: None,
             is_ranged: false,
-            stop_when_in_range: false,
+            stop_when_in_range: true,
             difficulty_intervals: false,
         }
     }
@@ -78,6 +79,7 @@ impl RangedAttackGoal {
             weapon_gate: Some(weapon),
             max_range: 16.0,
             ranged_threshold: Some(25.0),
+            stop_when_in_range: false,
             difficulty_intervals: true,
             ..Self::with_intervals(1.0, 20, 40, 16.0)
         }
@@ -108,9 +110,10 @@ impl RangedAttackGoal {
         if dist_sqr > f64::from(self.max_range * self.max_range) {
             return false;
         }
+        // `RangedZombie`'s thresholds are squared distances already (25 = 5 blocks, 9 = 3).
         let threshold = self.ranged_threshold.unwrap_or(0.0);
         let threshold = if self.is_ranged { 9.0 } else { threshold };
-        if dist_sqr >= f64::from(threshold * threshold) {
+        if dist_sqr >= f64::from(threshold) {
             return true;
         }
         if within_melee_range(cx.mob, target) {
@@ -151,16 +154,30 @@ impl RangedAttackGoal {
         true
     }
 
-    /// `canContinueToUse`: `canUse`, or the kept target alive while the navigation runs.
+    /// `canContinueToUse`: `canUse`, or the kept target alive while the navigation runs; a
+    /// `RangedZombie` also needs its ranged-attack condition.
     pub fn can_continue(&mut self, cx: &mut AiCx<'_, '_>) -> bool {
-        if self.can_use(cx) {
+        let base = if self.can_use(cx) {
+            true
+        } else {
+            let alive = self
+                .target
+                .and_then(|target| cx.mob.living(target))
+                .is_some_and(|facts| facts.alive);
+            alive && !cx.nav.is_done()
+        };
+        if !base {
+            return false;
+        }
+        if self.weapon_gate.is_none() {
             return true;
         }
-        let alive = self
-            .target
-            .and_then(|target| cx.mob.living(target))
-            .is_some_and(|facts| facts.alive);
-        alive && !cx.nav.is_done()
+        // `RangedZombie.shouldDoRangedAttack` reads the mob's own target, not the goal's
+        // kept one: a mob that lost its target ends the goal.
+        match cx.mob.target() {
+            Some(target) => self.should_do_ranged_attack(cx, target),
+            None => false,
+        }
     }
 
     /// `isInterruptable`.
@@ -168,19 +185,24 @@ impl RangedAttackGoal {
         true
     }
 
-    /// `start`: marks the zombie as ranged while the goal runs.
-    pub fn start(&mut self, _cx: &mut AiCx<'_, '_>) {
+    /// `start`: the zombie is aggressive and ranged while the goal runs.
+    pub fn start(&mut self, cx: &mut AiCx<'_, '_>) {
         if self.weapon_gate.is_some() {
             self.is_ranged = true;
+            super::combat::set_aggressive(cx.mob, true);
         }
     }
 
-    /// `stop`: the target, the sight counter and the attack time reset.
-    pub fn stop(&mut self, _cx: &mut AiCx<'_, '_>) {
+    /// `stop`: the target, the sight counter and the attack time reset, no longer aggressive
+    /// or ranged.
+    pub fn stop(&mut self, cx: &mut AiCx<'_, '_>) {
         self.target = None;
         self.see_time = 0;
         self.attack_time = -1;
         self.is_ranged = false;
+        if self.weapon_gate.is_some() {
+            super::combat::set_aggressive(cx.mob, false);
+        }
     }
 
     /// `tick`: see the module documentation.
@@ -199,7 +221,7 @@ impl RangedAttackGoal {
             self.see_time = 0;
         }
         let radius_sqr = f64::from(self.attack_radius * self.attack_radius);
-        if dist_sqr <= radius_sqr && self.see_time >= 5 {
+        if dist_sqr <= radius_sqr && self.see_time >= 5 && self.stop_when_in_range {
             cx.nav.stop();
         } else {
             cx.nav.move_to_entity(cx.mob, target, self.speed);

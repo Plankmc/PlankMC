@@ -747,22 +747,9 @@ const ATTACK: MeleeAttackGoal = MeleeAttackGoal {
     attack_interval: 20,
 };
 
-/// `DrownedTridentAttackGoal`'s ranged attack (speed 1, interval 40, radius 10).
-const TRIDENT_ATTACK: RangedAttackGoal = RangedAttackGoal {
-    speed: 1.0,
-    attack_interval_min: 40,
-    attack_interval_max: 40,
-    attack_radius: 10.0,
-    target: None,
-    attack_time: -1,
-    see_time: 0,
-    weapon_gate: None,
-    max_range: f32::MAX,
-    ranged_threshold: None,
-    is_ranged: false,
-    stop_when_in_range: false,
-    difficulty_intervals: false,
-};
+/// `DrownedTridentAttackGoal`'s ranged attack (speed 1, interval 40, radius 10), from the
+/// normal constructor so a new field cannot get a wrong value.
+const TRIDENT_ATTACK: RangedAttackGoal = RangedAttackGoal::with_intervals(1.0, 40, 40, 10.0);
 
 /// `DrownedGoToWaterGoal`'s state.
 #[derive(Debug, Clone, PartialEq)]

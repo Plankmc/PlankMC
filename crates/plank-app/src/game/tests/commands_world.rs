@@ -377,6 +377,22 @@ fn registration_order_and_permission_levels_follow_vanilla() {
         names(tick),
         ["query", "rate", "step", "sprint", "unfreeze", "freeze"]
     );
+    // The two `time` arguments keep their own literal suggestions (their provider is
+    // announced as ask_server): they must not be merged into one node.
+    let (step, _) = child(&packet, tick, "step");
+    let (step_time, step_kind) = child(&packet, step, "time");
+    let (sprint, _) = child(&packet, tick, "sprint");
+    let (sprint_time, sprint_kind) = child(&packet, sprint, "time");
+    assert_ne!(step_time, sprint_time, "the time nodes are not merged");
+    for node in [step_kind, sprint_kind] {
+        let CommandNodeKind::Argument { suggestions, .. } = &node.kind else {
+            panic!("{node:?}")
+        };
+        assert_eq!(
+            suggestions.as_ref().map(ToString::to_string).as_deref(),
+            Some("minecraft:ask_server")
+        );
+    }
     let (gamerule, _) = child(&packet, 0, "gamerule");
     assert_eq!(
         names(gamerule)[..2],
@@ -544,6 +560,16 @@ fn every_available_rule_has_both_literals_with_its_type() {
     );
     let bool_id = i32::try_from(parser_id("minecraft:bool").unwrap()).unwrap();
     let int_id = i32::try_from(parser_id("minecraft:integer").unwrap()).unwrap();
+    // 26.3's parser ids, from the 26.3 registry.
+    let id_26_3 = |name: &str| {
+        plank_data::translation::entry_id(
+            "minecraft:command_argument_type",
+            plank_data::GameVersion::V26_3,
+            name,
+        )
+    };
+    assert_eq!(id_26_3("brigadier:bool"), Some(0));
+    assert_eq!(id_26_3("brigadier:integer"), Some(3));
     for rule in rules {
         for name in [rule.name.to_owned(), format!("minecraft:{}", rule.name)] {
             let (id, node) = child(&packet, gamerule, &name);

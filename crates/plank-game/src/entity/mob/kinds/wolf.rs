@@ -433,13 +433,7 @@ pub fn interact(cx: &mut MobCtx<'_>, player: i32, hand: Hand) -> InteractionResu
                 return bred;
             }
             if owned {
-                wolf.tame.sitting = !wolf.tame.sitting;
-                wolf.sitting_pose = wolf.tame.sitting;
-                set_wolf_data(cx, &wolf);
-                cx.mob_mut().mob.body.jumping = false;
-                stop_navigation(cx);
-                cx.set_target(None, TargetReason::Unknown);
-                return InteractionResult::Success(SwingSource::Client);
+                return toggle_sitting(cx, wolf);
             }
             return bred;
         }
@@ -449,6 +443,17 @@ pub fn interact(cx: &mut MobCtx<'_>, player: i32, hand: Hand) -> InteractionResu
             wolf.collar = color;
             set_wolf_data(cx, &wolf);
             return InteractionResult::Success(SwingSource::Client);
+        }
+        // 26.4: a dye of the collar's own colour falls through to the sitting toggle.
+        if plank_data::game_data::current() == plank_data::GameVersion::V26_4 {
+            let bred = super::super::breeding::interact(cx, player, hand);
+            if bred.consumes_action() {
+                return bred;
+            }
+            if owned {
+                return toggle_sitting(cx, wolf);
+            }
+            return bred;
         }
         return InteractionResult::Pass;
     }
@@ -524,6 +529,18 @@ fn play_dye_sound(cx: &mut MobCtx<'_>, player: i32) {
             pitch: 1.0,
             except: Some(player),
         });
+}
+
+/// The sitting toggle of a tamed, owned wolf (`setOrderedToSit(!isOrderedToSit)` and the
+/// navigation, jumping and target resets).
+fn toggle_sitting(cx: &mut MobCtx<'_>, mut wolf: WolfData) -> InteractionResult {
+    wolf.tame.sitting = !wolf.tame.sitting;
+    wolf.sitting_pose = wolf.tame.sitting;
+    set_wolf_data(cx, &wolf);
+    cx.mob_mut().mob.body.jumping = false;
+    stop_navigation(cx);
+    cx.set_target(None, TargetReason::Unknown);
+    InteractionResult::Success(crate::interaction::use_on::SwingSource::Client)
 }
 
 /// `applyTamingSideEffects`: a tamed wolf has 40 max health and full health.
@@ -713,8 +730,8 @@ struct SoundNames {
 /// The sound event names of a wolf sound variant (`adult_sounds` or `baby_sounds`), parsed
 /// once from the generated registry data.
 fn sound_names(variant: &str, baby: bool) -> SoundNames {
-    use std::sync::OnceLock;
-    static CACHE: OnceLock<Vec<(&'static str, SoundNames, SoundNames)>> = OnceLock::new();
+    use plank_data::game_data::PerVersion;
+    static CACHE: PerVersion<Vec<(&'static str, SoundNames, SoundNames)>> = PerVersion::new();
     let cache = CACHE.get_or_init(|| {
         plank_data::registry::registry_data("minecraft:wolf_sound_variant")
             .unwrap_or_default()

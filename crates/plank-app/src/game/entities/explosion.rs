@@ -28,7 +28,8 @@ use plank_game::entity::tnt::{DATA_BLOCK_STATE, DATA_FUSE, DEFAULT_FUSE, tnt_blo
 use plank_game::entity::{Entity, EntityKind};
 use plank_game::living::impulse::IMPACT_GRACE;
 use plank_game::world::explosion::{ExplosionOutcome, ExplosionVisuals, PACKET_RANGE_SQ};
-use plank_protocol::packets::play::{Explode, ParticleOptions, SoundEventRef};
+use plank_protocol::packets::play::{AddEntityMotion, Explode, ParticleOptions, SoundEventRef};
+use plank_protocol::types::{LpVec3, VarInt};
 use plank_types::Vec3;
 
 use super::super::ServerState;
@@ -63,6 +64,25 @@ impl ServerState {
     /// The packet work of an explosion (D20): `explode` per player within 64 blocks.
     pub(super) fn send_explosion(&mut self, outcome: &ExplosionOutcome) {
         self.explosion_hits(outcome);
+        // 26.4 sends the impulse of every pushed entity to its controlling player
+        // (`add_entity_motion`), whatever the explode packet's range; 26.3 keeps it in
+        // explode.
+        if plank_data::game_data::current().at_least(plank_data::GameVersion::V26_4) {
+            for &(victim, controller, push) in &outcome.motions {
+                let Some(connection) = self.player_by_entity_id(controller) else {
+                    continue;
+                };
+                let Some(pushed_to) = self.players.get_mut(&connection) else {
+                    continue;
+                };
+                if let Some(bytes) = encode(&AddEntityMotion {
+                    entity_id: VarInt(victim),
+                    impulse: LpVec3(push),
+                }) {
+                    pushed_to.send_bytes(&bytes);
+                }
+            }
+        }
         let particle = particle(&outcome.visuals, outcome.is_small());
         let sound = sound(&outcome.visuals);
         // M12: only the players of the level worked on (a movement packet does not set the
@@ -108,7 +128,7 @@ impl ServerState {
             );
             packet.play_sound = !outcome.silent;
             if let Some(sound) = &sound {
-                packet.explosion_sound = sound.clone();
+                packet.explosion_sound = Some(sound.clone());
             }
             if !outcome.visuals.block_particles {
                 packet.block_particles.clear();

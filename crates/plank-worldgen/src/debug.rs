@@ -168,6 +168,7 @@ impl ChunkGenerator for DebugGenerator {
         if self.simple_light {
             chunk.fill_simple_light(dimension.has_skylight);
         }
+        crate::expand_biomes_if_26_4(&mut chunk);
         chunk
     }
 
