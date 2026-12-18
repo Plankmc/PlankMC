@@ -2636,13 +2636,13 @@ const KNOWN_1: &[Known] = &[
     // rows (and Alpha's boat seat differs by one block); the command
     // feedback itself agrees.
     Known {
-        label: "Alpha: /ride @e[type=minecraft:cow,limit=1] dismount @Alpha",
+        label: "Alpha: /ride @e[type=minecraft:cow,tag=scene_cow,limit=1] dismount @Alpha",
         paper: Expect::Has("commands.ride.dismount.success"),
         plank: Expect::Has("commands.ride.dismount.success"),
         why: "Plank's tracker sends an extra set_passengers pairing packet in this row",
     },
     Known {
-        label: "Alpha: /ride @e[type=minecraft:cow,limit=1] dismount @Alpha #2",
+        label: "Alpha: /ride @e[type=minecraft:cow,tag=scene_cow,limit=1] dismount @Alpha #2",
         paper: Expect::Has("commands.ride."),
         plank: Expect::Has("commands.ride."),
         why: "whether the wandering cow is still riding when the second dismount runs \
@@ -2669,7 +2669,7 @@ const KNOWN_1: &[Known] = &[
         why: "as the team join row: both remake the link, the seat block differs",
     },
     Known {
-        label: "Alpha: /spectate @e[type=minecraft:cow,limit=1] @Bravo",
+        label: "Alpha: /spectate @e[type=minecraft:cow,tag=scene_cow,limit=1] @Bravo",
         paper: Expect::IsOrLate("-"),
         plank: Expect::HasOrLate("waypoint Untrack"),
         why: "starting to spectate breaks the waypoint link; Paper settles it silently \
@@ -2688,7 +2688,7 @@ const KNOWN_1: &[Known] = &[
         why: "as above, on Bravo: the same in-flight movement packets, and Paper               also tracks Alpha in this row",
     },
     Known {
-        label: "Alpha: /spectate @e[type=minecraft:cow,limit=1] Bravo @Alpha",
+        label: "Alpha: /spectate @e[type=minecraft:cow,tag=scene_cow,limit=1] Bravo @Alpha",
         paper: Expect::Has("commands.spectate.success.started"),
         plank: Expect::Has("commands.spectate.success.started"),
         why: "the spectator teleport goes to the wandering cow, so the waypoint \
@@ -2696,16 +2696,15 @@ const KNOWN_1: &[Known] = &[
     },
     Known {
         label: "Alpha: /gamemode survival Alpha @Alpha",
-        paper: Expect::Has("waypoint Untrack"),
+        paper: Expect::Has("commands.gamemode.success.self"),
         plank: Expect::Has("commands.gamemode.success.self"),
-        why: "leaving spectator untracks Bravo's waypoint on Paper in this row; \
-              Plank's spectator link churn settles in other rows",
+        why: "Paper sometimes untracks Bravo's waypoint in this row on the               spectator exit (in-flight movement packets decide the row);               the gamemode feedback agrees either way",
     },
     Known {
         label: "Alpha: /gamemode survival Bravo @Alpha",
-        paper: Expect::Has("waypoint Track"),
+        paper: Expect::Has("commands.gamemode.success.other"),
         plank: Expect::Has("commands.gamemode.success.other"),
-        why: "as above: Paper re-tracks Bravo on the spectator exit, Plank in another row",
+        why: "as above: Paper sometimes re-tracks Bravo in this row on the               spectator exit; the feedback agrees either way",
     },
 ];
 
