@@ -219,7 +219,7 @@ impl TrunkPlacer {
                 }
                 attachments
             }
-            Kind::DarkOak => self.dark_oak(level, sets, random, height, origin, tree),
+            Kind::DarkOak => self.fourfold_trunk(level, sets, random, height, origin, tree),
             Kind::Fancy => self.fancy(level, sets, random, height, origin, tree),
             Kind::Bending {
                 min_height_for_leaves,
@@ -411,58 +411,132 @@ impl TrunkPlacer {
         vec![Attachment::new(off(origin, 0, height, 0), 0, true)]
     }
 
-    fn dark_oak(
+    fn fourfold_trunk(
         &self,
         level: &mut FeatureLevel<'_>,
         sets: &mut TreeSets,
         random: &mut Random,
-        height: i32,
+        column_height: i32,
         origin: BlockPos,
         tree: &Tree,
     ) -> Vec<Attachment> {
-        let mut attachments = Vec::new();
-        let below = off(origin, 0, -1, 0);
-        Self::place_below_trunk(level, sets, random, below, tree);
-        Self::place_below_trunk(level, sets, random, off(below, 1, 0, 0), tree);
-        Self::place_below_trunk(level, sets, random, off(below, 0, 0, 1), tree);
-        Self::place_below_trunk(level, sets, random, off(below, 1, 0, 1), tree);
-        let lean = random_horizontal(random);
-        let lean_height = height - random.next_int_bounded(4);
-        let mut lean_steps = 2 - random.next_int_bounded(3);
-        let (x, y, z) = (origin.x, origin.y, origin.z);
-        let (mut tx, mut tz) = (x, z);
-        let ey = y + height - 1;
-        let (lx, _, lz) = super::steps(lean);
-        for dy in 0..height {
-            if dy >= lean_height && lean_steps > 0 {
-                tx += lx;
-                tz += lz;
-                lean_steps -= 1;
-            }
-            let pos = BlockPos::new(tx, y + dy, tz);
-            if is_air_or_leaves(level, pos) {
-                self.place_log(level, sets, random, pos, tree, None);
-                self.place_log(level, sets, random, off(pos, 1, 0, 0), tree, None);
-                self.place_log(level, sets, random, off(pos, 0, 0, 1), tree, None);
-                self.place_log(level, sets, random, off(pos, 1, 0, 1), tree, None);
-            }
+        Self::quadruple_footing(level, sets, random, off(origin, 0, -1, 0), tree);
+        let (leaning_x, leaning_z) =
+            self.raise_quadruple_column(level, sets, random, column_height, origin, tree);
+        let crown_level = origin.y + column_height - 1;
+        let mut gathered = vec![Attachment::new(
+            BlockPos::new(leaning_x, crown_level, leaning_z),
+            0,
+            true,
+        )];
+        self.grow_quadruple_branches(
+            level,
+            sets,
+            random,
+            origin,
+            crown_level,
+            tree,
+            &mut gathered,
+        );
+        gathered
+    }
+
+    fn quadruple_footing(
+        level: &mut FeatureLevel<'_>,
+        sets: &mut TreeSets,
+        random: &mut Random,
+        anchor: BlockPos,
+        tree: &Tree,
+    ) {
+        // Footing order matters: the provider under a column may draw.
+        for (footing_x, footing_z) in [(0, 0), (1, 0), (0, 1), (1, 1)] {
+            Self::place_below_trunk(
+                level,
+                sets,
+                random,
+                off(anchor, footing_x, 0, footing_z),
+                tree,
+            );
         }
-        attachments.push(Attachment::new(BlockPos::new(tx, ey, tz), 0, true));
-        for ox in -1..=2 {
-            for oz in -1..=2 {
-                if (!(0..=1).contains(&ox) || !(0..=1).contains(&oz))
-                    && random.next_int_bounded(3) <= 0
-                {
-                    let length = random.next_int_bounded(3) + 2;
-                    for branch_y in 0..length {
-                        let pos = BlockPos::new(x + ox, ey - branch_y - 1, z + oz);
-                        self.place_log(level, sets, random, pos, tree, None);
-                    }
-                    attachments.push(Attachment::new(BlockPos::new(x + ox, ey, z + oz), 0, false));
+    }
+
+    fn raise_quadruple_column(
+        &self,
+        level: &mut FeatureLevel<'_>,
+        sets: &mut TreeSets,
+        random: &mut Random,
+        column_height: i32,
+        base: BlockPos,
+        tree: &Tree,
+    ) -> (i32, i32) {
+        // Draw order matters: drift direction first, then its height bound, then its step bound.
+        let drift_direction = random_horizontal(random);
+        let drift_start_level = column_height - random.next_int_bounded(4);
+        let mut drift_steps_left = 2 - random.next_int_bounded(3);
+        let (step_x, _step_y, step_z) = super::steps(drift_direction);
+        let (mut column_x, mut column_z) = (base.x, base.z);
+        for level_offset in 0..column_height {
+            if level_offset >= drift_start_level && drift_steps_left > 0 {
+                (column_x, column_z, drift_steps_left) =
+                    (column_x + step_x, column_z + step_z, drift_steps_left - 1);
+            }
+            let column_base = BlockPos::new(column_x, base.y + level_offset, column_z);
+            if is_air_or_leaves(level, column_base) {
+                for (col_dx, col_dz) in [(0, 0), (1, 0), (0, 1), (1, 1)] {
+                    self.place_log(
+                        level,
+                        sets,
+                        random,
+                        off(column_base, col_dx, 0, col_dz),
+                        tree,
+                        None,
+                    );
                 }
             }
         }
-        attachments
+        (column_x, column_z)
+    }
+
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "the branch walk needs the whole placement context"
+    )]
+    fn grow_quadruple_branches(
+        &self,
+        level: &mut FeatureLevel<'_>,
+        sets: &mut TreeSets,
+        random: &mut Random,
+        base: BlockPos,
+        crown_level: i32,
+        tree: &Tree,
+        gathered: &mut Vec<Attachment>,
+    ) {
+        // Draw order matters: cells inside the column footprint draw nothing; each
+        // outside cell draws once, and only a winning cell draws its length.
+        for side_x in -1..=2 {
+            for side_z in -1..=2 {
+                let inside_footprint = (0..=1).contains(&side_x) && (0..=1).contains(&side_z);
+                if inside_footprint || random.next_int_bounded(3) > 0 {
+                    continue;
+                }
+                let branch_length = random.next_int_bounded(3) + 2;
+                for drop in 0..branch_length {
+                    self.place_log(
+                        level,
+                        sets,
+                        random,
+                        BlockPos::new(base.x + side_x, crown_level - drop - 1, base.z + side_z),
+                        tree,
+                        None,
+                    );
+                }
+                gathered.push(Attachment::new(
+                    BlockPos::new(base.x + side_x, crown_level, base.z + side_z),
+                    0,
+                    false,
+                ));
+            }
+        }
     }
 
     #[allow(clippy::too_many_arguments, reason = "mirrors the vanilla method")]
