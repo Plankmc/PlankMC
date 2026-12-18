@@ -1,7 +1,10 @@
 //! `/recipe (give|take) <targets> (<recipe>|*)` (level 2; vanilla `RecipeCommand`, D30).
 //!
-//! `<recipe>` is a `resource_key` of `minecraft:recipe`; an unknown or special recipe fails
-//! with `recipe.notFound`. `*` means every learnable recipe in registry order. Each target
+//! `<recipe>` is a `resource_key` of `minecraft:recipe` in 26.3 (an unknown or special
+//! recipe fails at execution with `recipe.notFound`) and a checked `resource` in 26.4 (an
+//! unknown id fails while parsing with `argument.resource.not_found`; a special recipe
+//! fails at execution with the same key). `*` means every learnable recipe in registry
+//! order. Each target
 //! learns (or forgets) the recipes it does not know (or knows) and receives one
 //! `recipe_book_add` (or `recipe_book_remove`). The value counted per player is the number of
 //! **display entries** sent (`/recipe give @s *` on a fresh player counts 1746).
@@ -48,18 +51,31 @@ fn recipe_id() -> plank_types::Identifier {
         .unwrap_or_else(|_| unreachable!("a valid registry id"))
 }
 
-/// `ResourceKeyArgument.getRecipe`: a learnable recipe, else `recipe.notFound`.
+/// The recipe getter: 26.3's `ResourceKeyArgument.getRecipe` (a learnable recipe, else
+/// `recipe.notFound`) and 26.4's `ResourceArgument.getLearnableRecipe` (an unknown id
+/// never reaches it, the parse refused it; a special recipe gets
+/// `argument.resource.not_found` with the id and the registry).
 fn recipe_argument(context: &Context) -> Result<RecipeIdx, CommandSyntaxError> {
     let key = context.argument::<ResourceRef>("recipe")?;
-    manager()
+    let learnable = manager()
         .by_id(key.id.as_str())
-        .filter(|&r| manager().get(r).is_some_and(|r| !r.is_special()))
-        .ok_or_else(|| {
-            command_error_key(
-                "recipe.notFound",
-                vec![TextComponent::text(key.id.as_str())],
-            )
-        })
+        .filter(|&r| manager().get(r).is_some_and(|r| !r.is_special()));
+    match learnable {
+        Some(recipe) => Ok(recipe),
+        None if plank_data::game_data::current().at_least(plank_data::GameVersion::V26_4) => {
+            Err(command_error_key(
+                "argument.resource.not_found",
+                vec![
+                    TextComponent::text(key.id.as_str()),
+                    TextComponent::text("minecraft:recipe"),
+                ],
+            ))
+        }
+        None => Err(command_error_key(
+            "recipe.notFound",
+            vec![TextComponent::text(key.id.as_str())],
+        )),
+    }
 }
 
 fn branch(registry: &mut CommandRegistry, action: Action) -> Builder {
@@ -69,7 +85,9 @@ fn branch(registry: &mut CommandRegistry, action: Action) -> Builder {
     // are the learnable recipes either way.
     let mut one = argument(
         "recipe",
-        ResourceKeyArgument::new(recipe_id()).learnable_recipes(),
+        ResourceKeyArgument::new(recipe_id())
+            .learnable_recipes()
+            .resource_in_26_4(),
     );
     if plank_data::game_data::current().at_least(plank_data::GameVersion::V26_4) {
         one = one.suggests(|_, mut builder| {
@@ -199,5 +217,44 @@ mod tests {
         assert_eq!(server.only_key(), "recipe.notFound");
         server.run("recipe give Alex minecraft:nope");
         assert_eq!(server.only_key(), "recipe.notFound");
+    }
+
+    /// 26.3's key argument accepts any id and its getter answers `recipe.notFound` for an
+    /// unknown or a special recipe; 26.4's resource argument refuses an unknown id while
+    /// parsing with `argument.resource.not_found`, and its learnable getter refuses a
+    /// special recipe at execution with the same key and arguments.
+    #[test]
+    fn recipe_errors_follow_the_version() {
+        {
+            let mut server = server();
+            for id in ["minecraft:nope", "minecraft:repair_item"] {
+                server.run(&format!("recipe give Alex {id}"));
+                let chats = server.chats();
+                assert_eq!(key(&chats[0]), "recipe.notFound", "{id} in 26.3");
+                assert_eq!(args(&chats[0]), [id], "{id} in 26.3");
+            }
+            server.run("recipe give Alex minecraft:stick");
+            assert_eq!(server.only_key(), "commands.recipe.give.success.single");
+        }
+
+        let mut server = server();
+        plank_data::game_data::with_version(plank_data::GameVersion::V26_4, || {
+            for id in ["minecraft:nope", "minecraft:repair_item"] {
+                server.run(&format!("recipe give Alex {id}"));
+                let chats = server.chats();
+                assert_eq!(
+                    key(&chats[0]),
+                    "argument.resource.not_found",
+                    "{id} in 26.4"
+                );
+                assert_eq!(args(&chats[0]), [id, "minecraft:recipe"], "{id} in 26.4");
+            }
+            server.run("recipe give Alex minecraft:stick");
+            assert_eq!(
+                server.only_key(),
+                "commands.recipe.give.success.single",
+                "a learnable recipe in 26.4"
+            );
+        });
     }
 }
