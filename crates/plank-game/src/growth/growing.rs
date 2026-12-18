@@ -427,6 +427,7 @@ mod tests {
         let mut signs = SignEditors::new();
         let mut hook = |_: &mut dyn BlockWorld, _: &Placer, _: BlockPos, _: u16| None;
         let mut context = UseContext {
+            luck: 0.0,
             fall_flying: false,
             placer: &who,
             signs: &mut signs,

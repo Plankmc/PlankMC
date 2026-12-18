@@ -139,6 +139,38 @@ fn modify(
     out
 }
 
+/// `Mob.swingForAttack(MAIN_HAND)`: the main-hand stack's attack animation, its duration
+/// adjusted by the mob's haste, conduit power and mining fatigue, queued as a
+/// `swing_animation` outbox event for the mob's viewers (vanilla sends it to the tracking
+/// players only, never to the swinging entity). Both mob melee paths run it before the hurt
+/// (`MeleeAttackGoal.checkAndPerformAttack`, `MeleeAttack`).
+pub fn swing_for_attack(cx: &mut MobCtx<'_>) {
+    let swing = {
+        let mob = cx.mob();
+        let effects = &mob.living.effects;
+        let amplifier = |name: &str| {
+            plank_data::effects::mob_effect_id(name).and_then(|id| effects.amplifier(u32::from(id)))
+        };
+        crate::combat::strength::swing_of(
+            mob.mob.equipment.get(EquipmentSlot::Mainhand),
+            crate::combat::strength::SwingUse::Attack,
+            amplifier("minecraft:haste"),
+            amplifier("minecraft:conduit_power"),
+            amplifier("minecraft:mining_fatigue"),
+        )
+    };
+    cx.world
+        .context()
+        .events
+        .entities
+        .push(crate::entity::events::EntityEvent::SwingAnimation {
+            id: cx.id,
+            hand: 0,
+            kind: swing.kind,
+            duration: swing.duration,
+        });
+}
+
 /// `LivingEntity.knockback(strength, x, z)` of `target`.
 fn knock_back(cx: &mut MobCtx<'_>, target: EntityRef, strength: f64, x: f64, z: f64) {
     match target {

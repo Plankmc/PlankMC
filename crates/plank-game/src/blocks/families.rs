@@ -774,6 +774,7 @@ pub fn can_survive(world: &dyn BlockWorld, state: u16, pos: BlockPos) -> bool {
         F::PistonHead => piston::head::can_survive(world, state, pos),
         family if is_growth_plant(family) => growth_plants::can_survive(world, state, pos),
         F::Speleothem => dripstone::can_survive(world, state, pos),
+        F::BigDripleaf => crate::blocks::dripleaf::survives(world, state, pos),
         F::Fire => fire::place::can_survive(world, state, pos),
         F::Rail => rail::can_survive(world, state, pos),
         _ => true,
@@ -826,7 +827,6 @@ pub fn update_shape(world: &mut dyn BlockWorld, update: &ShapeUpdate) -> u16 {
         }
         F::Plain
         | F::Deferred
-        | F::BigDripleaf
         | F::Unreplaceable
         | F::Waterlogged
         | F::Axis
@@ -843,6 +843,7 @@ pub fn update_shape(world: &mut dyn BlockWorld, update: &ShapeUpdate) -> u16 {
         | F::DaylightDetector
         | F::Shelf => state,
         F::PotentSulfur => potent_sulfur::valid_block_state(world, state, update.pos),
+        F::BigDripleaf => crate::blocks::dripleaf::update_shape(world, update),
         F::Chest if tier2_tools::is_copper_chest(state) => tier2_tools::copper_chest_update(update),
         F::Anvil | F::Falling | F::ConcretePowder | F::Chest | F::AmethystCluster => {
             facing::update_shape(world, update)
@@ -932,7 +933,8 @@ pub fn update_shape(world: &mut dyn BlockWorld, update: &ShapeUpdate) -> u16 {
 fn water_tick_after_survival(state: u16) -> bool {
     use Family as F;
     match family(state) {
-        F::SeaPickle
+        F::BigDripleaf
+        | F::SeaPickle
         | F::Ladder
         | F::StandingSign
         | F::WallSign

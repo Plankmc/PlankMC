@@ -315,6 +315,30 @@ fn m11d_pr_shoulder_lands_left_then_right_and_leaves_the_level() {
 }
 
 #[test]
+fn m11d_pr_shoulder_refuses_a_player_in_powder_snow() {
+    let mut world = MemoryWorld::new();
+    let mut facts = PlayerFacts::standing(PLAYER, AT);
+    // What the player's inside pass sets: any touched powder snow, not only the feet block.
+    facts.in_powder_snow = true;
+    world.add_player(facts);
+    let id = world.add_mob("minecraft:parrot", AT);
+    let mut players = MemoryPlayers::new();
+    players.add(facts);
+    let mut cx = MobCtx {
+        world: &mut world,
+        players: &mut players,
+        id,
+    };
+    if let Some(data) = data_mut(&mut cx.mob_mut().species) {
+        data.shoulder_cooldown = 101;
+    }
+    assert!(!crate::entity::mob::shoulder::set_entity_on_shoulder(
+        &mut cx, PLAYER
+    ));
+    assert!(players.shoulders(PLAYER).left.is_empty());
+}
+
+#[test]
 fn m11d_pr_shoulder_drops_only_after_the_grace() {
     let mut world = MemoryWorld::new();
     world.add_player(PlayerFacts::standing(PLAYER, AT));

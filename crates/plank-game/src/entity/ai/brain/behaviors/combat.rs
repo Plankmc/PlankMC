@@ -16,7 +16,7 @@
 //!   target set by the hook replaces it.
 //!
 //! None of the four draws from a random of its own; `MeleeAttack`'s hit makes the hit's draws.
-//! The swing has no outbox (as for `MeleeAttackGoal`).
+//! Its swing is an outbox event, as in `MeleeAttackGoal`.
 
 use plank_items::components::equippable::EquipmentSlot;
 
@@ -378,6 +378,8 @@ impl MeleeAttack {
             MemoryId::LookTarget,
             MemoryValue::Look(PositionTracker::Entity(target, true)),
         );
+        // `MeleeAttack`: the swing comes before the hurt, as in the goal.
+        crate::entity::mob::attack::swing_for_attack(cx.mob);
         // M11c1 HG: the hoglin's and the zoglin's own `doHurtTarget` read the brain;
         // M11c2 WD: the warden's own hit.
         let warden = matches!(

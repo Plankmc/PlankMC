@@ -505,7 +505,7 @@ fn m10_reactor_of_class(class: &str, name: &str) -> Reactor {
         "WeightedPressurePlateBlock" => R::PressurePlate(PlateKind::Heavy),
         "TripWireBlock" => R::Tripwire,
         "TntBlock" => R::Tnt,
-        "BigDripleafBlock" => R::BigDripleaf,
+        "BigDripleafBlock" | "BigDripleafStemBlock" => R::BigDripleaf,
         _ => R::None,
     }
 }
@@ -715,7 +715,7 @@ mod tests {
             ("white_candle_cake", R::Cake),
             ("respawn_anchor", R::RespawnAnchor),
             ("big_dripleaf", R::BigDripleaf),
-            ("big_dripleaf_stem", R::None),
+            ("big_dripleaf_stem", R::BigDripleaf),
             ("gravel", R::Falling(FallingKind::Plain)),
             ("suspicious_sand", R::Falling(FallingKind::Brushable)),
             ("dragon_egg", R::Falling(FallingKind::DragonEgg)),

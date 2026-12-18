@@ -563,6 +563,7 @@ struct PlayerLiving<'a> {
     entity_id: i32,
     hands: [ItemStack; 2],
     abilities: Abilities,
+    main_arm_is_right: bool,
     events: LivingEvents,
 }
 
@@ -588,6 +589,10 @@ impl LivingCtx for PlayerLiving<'_> {
         self.abilities
     }
 
+    fn main_arm_is_right(&self) -> bool {
+        self.main_arm_is_right
+    }
+
     fn events(&mut self) -> &mut LivingEvents {
         &mut self.events
     }
@@ -606,6 +611,7 @@ impl ServerState {
         let mut living = std::mem::take(player.living_mut());
         let entity_id = player.entity_id();
         let hands = [player.main_hand_stack(), player.off_hand_stack()];
+        let main_arm_is_right = player.main_hand() == 1;
         let mode = player.game_mode();
         let creative = mode == GameMode::Creative;
         let privileged = creative || mode == GameMode::Spectator;
@@ -620,6 +626,7 @@ impl ServerState {
             entity_id,
             hands,
             abilities,
+            main_arm_is_right,
             events: LivingEvents::new(),
         };
         let result = act(&mut living, &mut ctx);
