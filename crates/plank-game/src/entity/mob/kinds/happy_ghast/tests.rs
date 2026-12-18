@@ -412,6 +412,8 @@ fn m11d_hg_leash_distances_are_the_ghast_ones() {
 
 #[test]
 fn m11d_hg_shears_take_the_harness_off() {
+    // Sneaking: the secondary use is active, so the generic equipment path refuses and the
+    // harness stays (the happy ghast's own interaction passes).
     let (mut world, ghast) = world_with_ghast();
     let mut facts = PlayerFacts::standing(PLAYER, Vec3::new(64.5, 64.0, 70.0));
     facts.hands[0] = plank_items::ItemId::from_name("minecraft:shears").unwrap();
@@ -428,11 +430,43 @@ fn m11d_hg_shears_take_the_harness_off() {
             EquipmentSlot::Body,
             plank_items::ItemStack::of(harness_item(), 1),
         );
-        let result = interact(&mut cx, PLAYER, Hand::Main);
+        let result = crate::entity::mob::kinds::interact(&mut cx, PLAYER, Hand::Main);
+        assert_eq!(result, InteractionResult::Pass);
+        assert_eq!(
+            cx.mob().mob.equipment.get(EquipmentSlot::Body).item(),
+            harness_item()
+        );
+    }
+    assert!(
+        !world
+            .context_ref()
+            .entities
+            .iter()
+            .any(|entity| matches!(entity.kind, EntityKind::Item(_))),
+        "nothing dropped while sneaking"
+    );
+
+    // Not sneaking: the generic equipment path takes the harness off ahead of the ride and
+    // drops it as an item entity.
+    let (mut world, ghast) = world_with_ghast();
+    let mut facts = PlayerFacts::standing(PLAYER, Vec3::new(64.5, 64.0, 70.0));
+    facts.hands[0] = plank_items::ItemId::from_name("minecraft:shears").unwrap();
+    world.add_player(facts);
+    let mut players = world.memory_players().clone();
+    {
+        let mut cx = MobCtx {
+            world: &mut world,
+            players: &mut players,
+            id: ghast,
+        };
+        cx.mob_mut().mob.equipment.set(
+            EquipmentSlot::Body,
+            plank_items::ItemStack::of(harness_item(), 1),
+        );
+        let result = crate::entity::mob::kinds::interact(&mut cx, PLAYER, Hand::Main);
         assert_eq!(result, InteractionResult::Success(SwingSource::Client));
         assert!(cx.mob().mob.equipment.get(EquipmentSlot::Body).is_empty());
     }
-    // The harness is dropped as an item entity.
     assert!(
         world
             .context_ref()

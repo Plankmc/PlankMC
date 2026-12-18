@@ -122,6 +122,26 @@ pub fn passenger_point(name: &str, index: usize) -> Option<Vec3> {
     points.get(index.min(last)).copied().map(point)
 }
 
+/// The average of the type `name`'s `PASSENGER` points (`EntityAttachments.getAverage`,
+/// unrotated), or `(0, height, 0)` for a type without an entry (the fallback point).
+#[allow(
+    clippy::cast_precision_loss,
+    reason = "a type has at most a few points"
+)]
+pub fn passenger_average(name: &str, height: f64) -> Vec3 {
+    let Some((_, points)) = PASSENGER.iter().find(|(n, _)| *n == name) else {
+        return Vec3::new(0.0, height, 0.0);
+    };
+    let (mut x, mut y, mut z) = (0.0, 0.0, 0.0);
+    for point in *points {
+        x += f64::from(point[0]);
+        y += f64::from(point[1]);
+        z += f64::from(point[2]);
+    }
+    let count = points.len() as f64;
+    Vec3::new(x / count, y / count, z / count)
+}
+
 /// `Avatar.DEFAULT_VEHICLE_ATTACHMENT`'s height: a double, unlike the `ridingOffset` floats.
 pub const AVATAR_VEHICLE_HEIGHT: f64 = 0.6;
 
