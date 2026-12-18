@@ -1,0 +1,451 @@
+//! Advancement trigger call sites against a throwaway Paper 26.3: the same script runs on
+//! Paper and on an in-process Plank, and for each scenario the compared row is what the
+//! completion produced on the client — the criteria the `update_advancements` packet
+//! marked obtained for the scenario's advancement, and the chat announcement line — so both
+//! the packet and the chat line are compared, in the style of
+//! [`crate::differential_recipes::advancement_completion_order`].
+//!
+//! * `breed`: two cows fed wheat (`husbandry/breed_an_animal`);
+//! * `tame`: a wolf tamed with bones (`husbandry/tame_an_animal`, looped until it takes);
+//! * `cure`: a zombie villager fed a golden apple under weakness, its conversion hurried
+//!   (`story/cure_zombie_villager`);
+//! * `golem`: an iron golem built by hand (`adventure/summon_iron_golem`);
+//! * `enchant`: the cheapest offer of an enchanting table taken (`story/enchant_item`);
+//! * `brew`: an awkward potion taken from a brewing stand (`nether/brew_potion`);
+//! * `arrow`: a loaded crossbow loosed (`adventure/ol_betsy`);
+//! * `trident`: a thrown trident hurting a cow (`adventure/throw_trident`);
+//! * `totem`: a fatal `/damage` with a totem in the off hand (`adventure/totem_of_undying`).
+//!
+//! ```text
+//! cargo nextest run -p plank-testkit --features docker --test docker --profile docker \
+//!     --run-ignored all -E 'test(/^differential_advancements::/)'
+//! ```
+
+#![cfg(feature = "docker")]
+// Test code: panicking on failure and printing progress are the point.
+#![allow(clippy::unwrap_used, clippy::expect_used, clippy::print_stdout)]
+// One linear script.
+#![allow(clippy::too_many_lines)]
+
+use std::time::Duration;
+
+use anyhow::Result;
+use plank_protocol::ids_26_3::play::clientbound as cb;
+use plank_protocol::packets::play::{
+    AddEntity, ClickType, ContainerButtonClick, Interact, InteractionHand, PlayerActionKind,
+    UpdateAdvancements,
+};
+use plank_protocol::types::{LpVec3, VarInt};
+use plank_protocol::{State, decode_exact};
+use plank_testkit::client::JoinTrace;
+use plank_testkit::inventory_cases::{
+    Options, Report, STONE_FLOOR, Script, Server, assert_rows, blind, rows, side_by_side,
+};
+use plank_types::{BlockPos, Vec3};
+
+/// The quiet period of the script (as in `differential_recipes`).
+const QUIET: Duration = Duration::from_millis(300);
+
+/// Prints the in-process server's log with the test output (once per test binary).
+fn log_to_stdout() {
+    let _ = tracing_subscriber::fmt()
+        .with_ansi(false)
+        .with_max_level(tracing::Level::INFO)
+        .with_test_writer()
+        .try_init();
+}
+
+fn runtime() -> tokio::runtime::Runtime {
+    tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap()
+}
+
+const OPTIONS: Options = Options { recipes: true };
+
+/// The scenario's completion rows since `from`: every criterion the update packets marked
+/// obtained for `target` (`adv <id>#<criterion>`, sorted within a packet) and every
+/// advancement announcement chat line for it.
+fn scenario_rows(trace: &JoinTrace, from: usize, target: &str) -> Vec<String> {
+    let title_key = format!(
+        "advancements.{}.title",
+        target.trim_start_matches("minecraft:").replace('/', ".")
+    );
+    let mut out = Vec::new();
+    for packet in trace.packets.iter().skip(from) {
+        if packet.state != State::Play {
+            continue;
+        }
+        if packet.id == cb::UPDATE_ADVANCEMENTS
+            && let Ok(update) = decode_exact::<UpdateAdvancements>(&packet.body)
+        {
+            let mut lines: Vec<String> = update
+                .progress
+                .iter()
+                .filter(|entry| entry.id.to_string() == target)
+                .flat_map(|entry| {
+                    entry
+                        .progress
+                        .criteria
+                        .iter()
+                        .filter(|criterion| criterion.progress.0.is_some())
+                        .map(|criterion| format!("adv {target}#{}", criterion.name))
+                })
+                .collect();
+            lines.sort();
+            out.extend(lines);
+        } else if packet.id == cb::SYSTEM_CHAT
+            && let Ok(message) = plank_testkit::client::SystemMessage::from_body(&packet.body)
+        {
+            let line = format!("chat {:?}", message.component);
+            if line.contains(&title_key) {
+                out.push(line);
+            }
+        }
+    }
+    out
+}
+
+/// Puts the scenario's rows (and proves it fired on this server: the row set is non-empty).
+fn put_scenario(s: &mut Script<'_>, name: &str, from: usize, target: &str) -> Result<()> {
+    let found = scenario_rows(s.session("Alpha")?.trace(), from, target);
+    anyhow::ensure!(
+        !found.is_empty(),
+        "{name}: {target} never completed on this server"
+    );
+    s.put(name, found.join(" | "));
+    Ok(())
+}
+
+/// The entity ids of `type_name` spawned since `from`, in spawn order.
+fn spawned_ids(trace: &JoinTrace, from: usize, type_name: &str) -> Vec<i32> {
+    let Some(want) =
+        plank_data::registry::synced_registry("minecraft:entity_type").and_then(|registry| {
+            registry
+                .entries
+                .iter()
+                .position(|entry| *entry == type_name)
+        })
+    else {
+        return Vec::new();
+    };
+    let want = i32::try_from(want).unwrap_or(i32::MAX);
+    trace
+        .packets
+        .iter()
+        .skip(from)
+        .filter(|packet| packet.state == State::Play && packet.id == cb::ADD_ENTITY)
+        .filter_map(|packet| decode_exact::<AddEntity>(&packet.body).ok())
+        .filter(|entity| entity.entity_type.0 == want)
+        .map(|entity| entity.entity_id.0)
+        .collect()
+}
+
+/// Alpha interacts (main hand) with the entity `id`.
+async fn interact(s: &mut Script<'_>, id: i32) -> Result<()> {
+    s.session("Alpha")?
+        .send(&Interact {
+            entity_id: VarInt(id),
+            hand: InteractionHand::MainHand,
+            location: LpVec3(Vec3::new(0.0, 0.5, 0.0)),
+            using_secondary_action: false,
+        })
+        .await?;
+    Ok(())
+}
+
+/// Charging `what` is held in the main hand: Alpha starts using it, waits `hold`, releases.
+async fn charge_and_release(
+    s: &mut Script<'_>,
+    yaw: f32,
+    pitch: f32,
+    hold: Duration,
+) -> Result<()> {
+    let session = s.session("Alpha")?;
+    session
+        .use_item(InteractionHand::MainHand, yaw, pitch)
+        .await?;
+    s.wait(hold).await?;
+    s.session("Alpha")?
+        .player_action(
+            PlayerActionKind::ReleaseUseItem,
+            BlockPos::new(0, 0, 0),
+            0,
+            0,
+        )
+        .await?;
+    Ok(())
+}
+
+async fn triggers(s: &mut Script<'_>) -> Result<()> {
+    s.join("Alpha").await?;
+    s.quietly("tp Alpha 0.5 -60 0.5 0 0").await?;
+    s.quietly("gamemode survival Alpha").await?;
+    s.quietly("difficulty normal").await?;
+    s.quietly(STONE_FLOOR).await?;
+    s.quietly("effect give Alpha minecraft:resistance 9999 4")
+        .await?;
+
+    // ---- breed ----------------------------------------------------------------------------
+    s.quietly("clear Alpha").await?;
+    s.quietly("give Alpha minecraft:wheat 2").await?;
+    let from = s.session("Alpha")?.mark();
+    s.quietly("summon minecraft:cow 1.5 -60 0.5").await?;
+    s.quietly("summon minecraft:cow 2.5 -60 0.5").await?;
+    s.session("Alpha")?.set_carried_item(0).await?;
+    let cows = spawned_ids(s.session("Alpha")?.trace(), from, "minecraft:cow");
+    anyhow::ensure!(cows.len() >= 2, "breed: cows spawned: {cows:?}");
+    for _ in 0..6 {
+        interact(s, cows[0]).await?;
+        interact(s, cows[1]).await?;
+        s.wait(Duration::from_millis(200)).await?;
+        if !scenario_rows(
+            s.session("Alpha")?.trace(),
+            from,
+            "minecraft:husbandry/breed_an_animal",
+        )
+        .is_empty()
+        {
+            break;
+        }
+    }
+    put_scenario(s, "breed", from, "minecraft:husbandry/breed_an_animal")?;
+    s.quietly("kill @e[type=minecraft:cow]").await?;
+
+    // ---- tame -----------------------------------------------------------------------------
+    s.quietly("clear Alpha").await?;
+    s.quietly("give Alpha minecraft:bone 32").await?;
+    let from = s.session("Alpha")?.mark();
+    s.quietly("summon minecraft:wolf 1.5 -60 0.5").await?;
+    s.session("Alpha")?.set_carried_item(0).await?;
+    let wolves = spawned_ids(s.session("Alpha")?.trace(), from, "minecraft:wolf");
+    anyhow::ensure!(!wolves.is_empty(), "tame: wolf spawned");
+    for _ in 0..24 {
+        interact(s, wolves[0]).await?;
+        s.wait(Duration::from_millis(150)).await?;
+        if !scenario_rows(
+            s.session("Alpha")?.trace(),
+            from,
+            "minecraft:husbandry/tame_an_animal",
+        )
+        .is_empty()
+        {
+            break;
+        }
+    }
+    put_scenario(s, "tame", from, "minecraft:husbandry/tame_an_animal")?;
+    s.quietly("kill @e[type=minecraft:wolf]").await?;
+
+    // ---- cure -----------------------------------------------------------------------------
+    s.quietly("clear Alpha").await?;
+    s.quietly("give Alpha minecraft:golden_apple 1").await?;
+    let from = s.session("Alpha")?.mark();
+    s.quietly("summon minecraft:zombie_villager 1.5 -60 0.5")
+        .await?;
+    s.quietly("effect give @e[type=minecraft:zombie_villager,distance=..6,limit=1] minecraft:weakness 60 0")
+        .await?;
+    s.session("Alpha")?.set_carried_item(0).await?;
+    let patient = spawned_ids(
+        s.session("Alpha")?.trace(),
+        from,
+        "minecraft:zombie_villager",
+    );
+    anyhow::ensure!(!patient.is_empty(), "cure: zombie villager spawned");
+    interact(s, patient[0]).await?;
+    s.quietly(
+        "execute at Alpha run data modify entity @e[type=minecraft:zombie_villager,distance=..6,limit=1] ConversionTime set value 10",
+    )
+    .await?;
+    s.wait(Duration::from_secs(2)).await?;
+    put_scenario(s, "cure", from, "minecraft:story/cure_zombie_villager")?;
+    s.quietly("kill @e[type=minecraft:zombie_villager]").await?;
+    s.quietly("kill @e[type=minecraft:villager]").await?;
+
+    // ---- golem ----------------------------------------------------------------------------
+    let from = s.session("Alpha")?.mark();
+    for command in [
+        "setblock 10 -59 2 minecraft:iron_block",
+        "setblock 11 -59 2 minecraft:iron_block",
+        "setblock 12 -59 2 minecraft:iron_block",
+        "setblock 11 -60 2 minecraft:iron_block",
+        "tp Alpha 12.5 -60 2.5 0 0",
+        "item replace entity Alpha weapon.mainhand with minecraft:carved_pumpkin",
+    ] {
+        s.quietly(command).await?;
+    }
+    s.session("Alpha")?
+        .use_item_on(
+            InteractionHand::MainHand,
+            BlockPos::new(11, -59, 2),
+            1,
+            [0.5, 1.0, 0.5],
+        )
+        .await?;
+    s.wait(Duration::from_millis(600)).await?;
+    put_scenario(s, "golem", from, "minecraft:adventure/summon_iron_golem")?;
+    s.quietly("kill @e[type=minecraft:iron_golem]").await?;
+    s.quietly("tp Alpha 0.5 -60 0.5 0 0").await?;
+
+    // ---- enchant --------------------------------------------------------------------------
+    s.quietly("clear Alpha").await?;
+    s.quietly("setblock 3 -60 -3 minecraft:enchanting_table")
+        .await?;
+    for (dx, dy, dz) in plank_game::menu::enchanting::bookshelf_offsets().take(12) {
+        s.quietly(&format!(
+            "setblock {} {} {} minecraft:bookshelf",
+            3 + dx,
+            -60 + dy,
+            -3 + dz
+        ))
+        .await?;
+    }
+    s.quietly("xp set Alpha 30 levels").await?;
+    s.quietly("give Alpha minecraft:diamond_sword").await?;
+    s.quietly("give Alpha minecraft:lapis_lazuli 3").await?;
+    let from = s.session("Alpha")?.mark();
+    s.session("Alpha")?
+        .use_item_on(
+            InteractionHand::MainHand,
+            BlockPos::new(3, -60, -3),
+            1,
+            [0.5, 1.0, 0.5],
+        )
+        .await?;
+    let w = s.open_menu("Alpha")?;
+    s.session("Alpha")?
+        .click(&blind(w, 29, 0, ClickType::QuickMove))
+        .await?;
+    s.session("Alpha")?
+        .click(&blind(w, 30, 0, ClickType::QuickMove))
+        .await?;
+    s.wait(Duration::from_millis(400)).await?;
+    s.session("Alpha")?
+        .send(&ContainerButtonClick {
+            container_id: VarInt(w),
+            button_id: VarInt(0),
+        })
+        .await?;
+    s.wait(Duration::from_millis(600)).await?;
+    put_scenario(s, "enchant", from, "minecraft:story/enchant_item")?;
+    s.session("Alpha")?.close(w).await?;
+
+    // ---- brew -----------------------------------------------------------------------------
+    s.quietly("clear Alpha").await?;
+    s.quietly("setblock 4 -60 2 minecraft:brewing_stand")
+        .await?;
+    s.quietly("give Alpha minecraft:water_bottle 3").await?;
+    s.quietly("give Alpha minecraft:nether_wart").await?;
+    s.quietly("give Alpha minecraft:blaze_powder").await?;
+    let from = s.session("Alpha")?.mark();
+    s.quietly("tp Alpha 4.5 -60 3.5 0 180").await?;
+    s.session("Alpha")?
+        .use_item_on(
+            InteractionHand::MainHand,
+            BlockPos::new(4, -60, 2),
+            1,
+            [0.5, 1.0, 0.5],
+        )
+        .await?;
+    let w = s.open_menu("Alpha")?;
+    s.session("Alpha")?
+        .click(&blind(w, 32, 0, ClickType::QuickMove))
+        .await?;
+    s.session("Alpha")?
+        .click(&blind(w, 33, 0, ClickType::QuickMove))
+        .await?;
+    s.session("Alpha")?
+        .click(&blind(w, 34, 0, ClickType::QuickMove))
+        .await?;
+    // A brew takes 400 ticks; wait it out, then take the first bottle.
+    s.wait(Duration::from_secs(25)).await?;
+    s.session("Alpha")?
+        .click(&blind(w, 0, 0, ClickType::Pickup))
+        .await?;
+    s.wait(Duration::from_millis(600)).await?;
+    put_scenario(s, "brew", from, "minecraft:nether/brew_potion")?;
+    s.session("Alpha")?.close(w).await?;
+
+    // ---- arrow (crossbow) -----------------------------------------------------------------
+    s.quietly("clear Alpha").await?;
+    s.quietly("give Alpha minecraft:crossbow").await?;
+    s.quietly("give Alpha minecraft:arrow 8").await?;
+    let from = s.session("Alpha")?.mark();
+    s.quietly("tp Alpha 0.5 -60 0.5 -90 0").await?;
+    s.session("Alpha")?.set_carried_item(0).await?;
+    s.session("Alpha")?.look(-90.0, 0.0).await?;
+    charge_and_release(s, -90.0, -20.0, Duration::from_millis(1800)).await?;
+    s.wait(Duration::from_millis(600)).await?;
+    put_scenario(s, "arrow", from, "minecraft:adventure/ol_betsy")?;
+
+    // ---- trident --------------------------------------------------------------------------
+    s.quietly("clear Alpha").await?;
+    let from = s.session("Alpha")?.mark();
+    s.quietly("summon minecraft:cow 3.5 -60 0.5").await?;
+    s.quietly("give Alpha minecraft:trident").await?;
+    s.quietly("tp Alpha 0.5 -60 0.5 -90 0").await?;
+    s.session("Alpha")?.set_carried_item(0).await?;
+    s.session("Alpha")?.look(-90.0, 5.0).await?;
+    for attempt in 0..3 {
+        if attempt > 0 {
+            s.quietly("give Alpha minecraft:trident").await?;
+            s.session("Alpha")?.set_carried_item(0).await?;
+        }
+        charge_and_release(s, -90.0, 5.0, Duration::from_millis(800)).await?;
+        s.wait(Duration::from_millis(800)).await?;
+        if !scenario_rows(
+            s.session("Alpha")?.trace(),
+            from,
+            "minecraft:adventure/throw_trident",
+        )
+        .is_empty()
+        {
+            break;
+        }
+    }
+    put_scenario(s, "trident", from, "minecraft:adventure/throw_trident")?;
+    s.quietly("kill @e[type=minecraft:cow]").await?;
+
+    // ---- totem ----------------------------------------------------------------------------
+    s.quietly("clear Alpha").await?;
+    s.quietly("give Alpha minecraft:totem_of_undying").await?;
+    let from = s.session("Alpha")?.mark();
+    s.session("Alpha")?.set_carried_item(0).await?;
+    s.session("Alpha")?.swap_hands().await?;
+    s.quietly("damage Alpha 9999 minecraft:generic").await?;
+    s.wait(Duration::from_millis(800)).await?;
+    put_scenario(s, "totem", from, "minecraft:adventure/totem_of_undying")?;
+
+    Ok(())
+}
+
+async fn triggers_report(server: &Server) -> Report {
+    let mut s = Script::new(server, &["Alpha"], OPTIONS)
+        .unwrap()
+        .with_quiet(QUIET);
+    triggers(&mut s)
+        .await
+        .unwrap_or_else(|e| panic!("advancement triggers script failed: {e:#}"));
+    s.finish().await.unwrap()
+}
+
+#[test]
+#[ignore = "differential: needs Docker (throwaway Paper)"]
+fn advancement_triggers() {
+    log_to_stdout();
+    let (paper, plank) = side_by_side(
+        |started| {
+            let world = tempfile::tempdir().unwrap();
+            let server = Server::paper(&world.path().join("new")).unwrap();
+            started.now();
+            server.prepare().unwrap();
+            runtime().block_on(triggers_report(&server))
+        },
+        || {
+            let server = Server::plank_new().unwrap();
+            server.prepare().unwrap();
+            runtime().block_on(triggers_report(&server))
+        },
+    );
+    assert_rows("advancement_triggers", &rows(&paper, &plank), &[]);
+}
