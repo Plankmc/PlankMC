@@ -144,6 +144,13 @@ pub trait LivingCtx {
     fn pitch(&self) -> f32 {
         0.0
     }
+    /// `getMainArm() == HumanoidArm.RIGHT`: which side the entity's main arm is on (a
+    /// player's from their client information, synched data 15; a mob's from its
+    /// left-handed flag). The default is the right-handed player vanilla assumes
+    /// without client information.
+    fn main_arm_is_right(&self) -> bool {
+        true
+    }
     /// The eye position (a player's eyes: feet + 1.62, crouching 1.27).
     fn eye_position(&self) -> Vec3 {
         let feet = self.position();

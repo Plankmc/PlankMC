@@ -397,10 +397,18 @@ pub fn on_use_tick(
     let mut completed = false;
     let mut broke = false;
     {
+        let main_arm_is_right = ctx.main_arm_is_right();
         let world = ctx.world();
         let block_state = world.state(hit.pos);
         if !plank_data::blocks::is_air(block_state) {
-            let flip = if hand == Hand::Main { 1.0 } else { -1.0 };
+            // `BrushItem.onUseTick`: the brushing arm is the used hand's arm — the
+            // player's main arm in the main hand, its opposite in the off hand.
+            let brushing_arm_right = if hand == Hand::Main {
+                main_arm_is_right
+            } else {
+                !main_arm_is_right
+            };
+            let flip = if brushing_arm_right { 1.0 } else { -1.0 };
             dust(world, &placer, &hit, block_state, flip);
         }
         let name = state::name(block_state);
@@ -734,6 +742,113 @@ mod tests {
             Some(&plank_items::components::ComponentValue::Int(1)),
             "one damage at completion"
         );
+    }
+
+    /// The dust flies to the side of the brushing arm (`BrushItem.onUseTick`): the
+    /// used hand's arm — the player's main arm for the main hand, its opposite for the
+    /// off hand — so a left-handed player's main-hand brush dust mirrors a
+    /// right-handed player's off-hand brush.
+    #[test]
+    fn brush_dust_follows_the_main_arm() {
+        struct Ctx<'a> {
+            world: &'a mut MemoryWorld,
+            held: ItemStack,
+            events: LivingEvents,
+            main_arm_right: bool,
+        }
+        impl LivingCtx for Ctx<'_> {
+            fn entity_id(&self) -> i32 {
+                7
+            }
+            fn world(&mut self) -> &mut dyn BlockWorld {
+                self.world
+            }
+            fn equipment(
+                &self,
+                slot: plank_items::components::equippable::EquipmentSlot,
+            ) -> &ItemStack {
+                let _ = slot;
+                &self.held
+            }
+            fn abilities(&self) -> crate::living::Abilities {
+                crate::living::Abilities {
+                    instabuild: false,
+                    ..Default::default()
+                }
+            }
+            fn events(&mut self) -> &mut LivingEvents {
+                &mut self.events
+            }
+            fn position(&self) -> Vec3 {
+                Vec3::new(0.5, 64.0, 2.5)
+            }
+            fn yaw(&self) -> f32 {
+                180.0
+            }
+            fn pitch(&self) -> f32 {
+                30.0
+            }
+            fn main_arm_is_right(&self) -> bool {
+                self.main_arm_right
+            }
+            fn set_equipment(
+                &mut self,
+                _slot: plank_items::components::equippable::EquipmentSlot,
+                _stack: ItemStack,
+            ) {
+            }
+        }
+
+        fn dust_speeds(main_arm_right: bool, hand: Hand) -> Vec<f32> {
+            let mut world = world_with(
+                "minecraft:suspicious_sand",
+                loot_nbt("minecraft:archaeology/desert_well", 3),
+            );
+            let mut state = LivingState::new_player();
+            state
+                .use_state
+                .start(hand, stack("minecraft:brush", 1), 200);
+            let mut ctx = Ctx {
+                world: &mut world,
+                held: stack("minecraft:brush", 1),
+                events: LivingEvents::new(),
+                main_arm_right,
+            };
+            // Elapsed tick 5: the first dust, sound and brush attempt.
+            on_use_tick(&mut state, &mut ctx, &stack("minecraft:brush", 1), 196);
+            ctx.world
+                .context()
+                .events
+                .drain()
+                .filter_map(|event| match event {
+                    WorldEvent::Particles { max_speed, .. } => Some(max_speed[0]),
+                    _ => None,
+                })
+                .collect()
+        }
+
+        // The hit face is the south one: the delta is (-1, 0.1), so the x speed's sign
+        // is the brushing arm's flip (right arm positive).
+        for (main_arm_right, hand, expect_positive) in [
+            (true, Hand::Main, false),
+            (false, Hand::Main, true),
+            (true, Hand::Off, true),
+            (false, Hand::Off, false),
+        ] {
+            let speeds = dust_speeds(main_arm_right, hand);
+            assert!(!speeds.is_empty(), "dust for {main_arm_right} {hand:?}");
+            if expect_positive {
+                assert!(
+                    speeds.iter().all(|v| *v >= 0.0) && speeds.iter().any(|v| *v > 0.0),
+                    "main_arm_right={main_arm_right} hand={hand:?}: {speeds:?}"
+                );
+            } else {
+                assert!(
+                    speeds.iter().all(|v| *v <= 0.0) && speeds.iter().any(|v| *v < 0.0),
+                    "main_arm_right={main_arm_right} hand={hand:?}: {speeds:?}"
+                );
+            }
+        }
     }
 
     /// `BrushItem.useOn`: a brush clicked on a block in view starts the use

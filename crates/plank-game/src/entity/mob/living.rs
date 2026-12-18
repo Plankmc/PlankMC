@@ -92,6 +92,10 @@ impl LivingCtx for StoredMobLiving<'_> {
         Abilities::default()
     }
 
+    fn main_arm_is_right(&self) -> bool {
+        self.mob().is_none_or(|mob| !mob.mob.left_handed)
+    }
+
     fn events(&mut self) -> &mut LivingEvents {
         &mut self.events
     }
