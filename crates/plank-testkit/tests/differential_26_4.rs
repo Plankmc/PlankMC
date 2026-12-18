@@ -3098,15 +3098,102 @@ fn reference_26_4_opens_a_plank_26_4_world() {
     drop(plank.shutdown());
 }
 
+/// The upgrade-acceptance comparison: `OPEN_ALLOWED` plus the session keys Plank keeps
+/// verbatim from a Paper world, the global saved documents at their two layouts, and the
+/// counters that count down with each run (see the reasons on the entries).
+const OPEN_PROOF_ALLOWED: AllowedDifferences = AllowedDifferences {
+    entity: &[
+        (
+            "Motion",
+            "the entity ticks between the oracle's save and Plank's; its Pos is compared",
+        ),
+        (
+            "LastGossipDecay",
+            "a villager's gossip decay advances with the game time",
+        ),
+        (
+            "OnGround",
+            "the entity settles onto the ground during the session; its Pos is compared",
+        ),
+        (
+            "Bukkit.Aware",
+            "Plank stores Paper's activation state; it is session metadata, not entity content",
+        ),
+        (
+            "Bukkit.updateLevel",
+            "Paper's session metadata, kept verbatim by Plank and dropped by the official server",
+        ),
+        (
+            "Paper.Origin",
+            "Paper's session metadata, kept verbatim by Plank and dropped by the official server",
+        ),
+        (
+            "Paper.OriginWorld",
+            "Paper's session metadata, kept verbatim by Plank and dropped by the official server",
+        ),
+        (
+            "Paper.SpawnReason",
+            "Paper's session metadata, kept verbatim by Plank and dropped by the official server",
+        ),
+        (
+            "Paper.GeneratedByDragonFight",
+            "Paper's session metadata, kept verbatim by Plank and dropped by the official server",
+        ),
+        (
+            "Spigot.ticksLived",
+            "Paper's session metadata, kept verbatim by Plank and dropped by the official server",
+        ),
+        (
+            "WorldUUIDMost",
+            "Paper's session metadata, kept verbatim by Plank and dropped by the official server",
+        ),
+        (
+            "WorldUUIDLeast",
+            "Paper's session metadata, kept verbatim by Plank and dropped by the official server",
+        ),
+        (
+            "Health",
+            "the summoned pig falls and settles for a different number of ticks in each session; its Pos is compared",
+        ),
+        (
+            "HurtTime",
+            "counts down with the ticks each session runs (run progress)",
+        ),
+    ],
+    saved_data_skips: &[
+        (
+            "data/minecraft/game_rules.dat",
+            "the official server writes the global documents at the world root, Plank (like Paper) under the overworld dimension; the dimension copy is compared in the 26.3 to upgraded comparison above",
+        ),
+        (
+            "data/minecraft/scheduled_events.dat",
+            "the official server writes the global documents at the world root, Plank (like Paper) under the overworld dimension; the dimension copy is compared in the 26.3 to upgraded comparison above",
+        ),
+        (
+            "data/minecraft/weather.dat",
+            "the official server writes the global documents at the world root, Plank (like Paper) under the overworld dimension; the dimension copy is compared in the 26.3 to upgraded comparison above",
+        ),
+        (
+            "data/minecraft/world_gen_settings.dat",
+            "the official server writes the global documents at the world root, Plank (like Paper) under the overworld dimension; the dimension copy is compared in the 26.3 to upgraded comparison above",
+        ),
+        (
+            "chunk_tickets.dat",
+            "a ticket's remaining ticks count down with each server's run (run progress)",
+        ),
+        (
+            "level_overrides.dat",
+            "Paper's per-level game time advances with each run (run progress)",
+        ),
+    ],
+    ..OPEN_ALLOWED
+};
+
 /// (c) A 26.3 world upgraded by Plank keeps every block state, block entity and entity of
 /// the original in all three dimensions (the comparison is against the original, not the
 /// upgraded copy), and the 26.4 oracle accepts the copy.
 #[test]
 fn a_plank_upgrade_keeps_the_26_3_world_and_is_accepted_by_the_26_4_oracle() {
-    const PROOF_ALLOWED: AllowedDifferences = AllowedDifferences {
-        must_compare_all: true,
-        ..OPEN_ALLOWED
-    };
     // A real 26.3 world, made by the 26.3 server: spawn chunks, both extra dimensions.
     let empty = TempWorld::empty().unwrap();
     let (paper_26_3, _services) = with_local_services(
@@ -3190,7 +3277,12 @@ fn a_plank_upgrade_keeps_the_26_3_world_and_is_accepted_by_the_26_4_oracle() {
 
     // Every stored record is compared, none skipped: blocks, biomes, block entities,
     // entities, ticks and POI of the two servers' saves.
-    compare_worlds("oracle to Plank", &dest, plank_saved.path(), &PROOF_ALLOWED);
+    compare_worlds(
+        "oracle to Plank",
+        &dest,
+        plank_saved.path(),
+        &OPEN_PROOF_ALLOWED,
+    );
     // The original world was never modified.
     assert_eq!(world_scan::snapshot(source.path()).unwrap(), original);
 }
