@@ -235,6 +235,7 @@ pub fn fact_of(entity: &crate::entity::Entity) -> crate::award::EntityFact {
     let mut fact = crate::award::EntityFact {
         entity_type,
         position: Some(entity.base.pos),
+        on_ground: Some(entity.base.on_ground),
         ..crate::award::EntityFact::default()
     };
     let crate::entity::EntityKind::Mob(mob) = &entity.kind else {

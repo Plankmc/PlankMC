@@ -35,6 +35,9 @@ pub struct EntityFact {
     pub distance_delta: Option<Vec3>,
     /// The block state stepped on, for stepping-on predicates.
     pub stepping_on: Option<u16>,
+    /// Whether the entity is on the ground (`Entity.onGround`), which the stepping-on
+    /// predicate requires; `None` when the call site does not know.
+    pub on_ground: Option<bool>,
     /// The vehicle this entity rides, for vehicle predicates.
     pub vehicle_type: Option<String>,
     /// Another passenger of that vehicle, for passenger predicates.

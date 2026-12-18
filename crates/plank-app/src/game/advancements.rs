@@ -1801,6 +1801,7 @@ fn player_fact_of(
             ("head".to_owned(), slot(39)),
         ],
         position: Some(position),
+        on_ground: Some(player.on_ground()),
         ..plank_game::award::EntityFact::default()
     }
 }
@@ -3771,6 +3772,87 @@ mod tests {
         ));
     }
 
+    #[test]
+    fn fires_safely_harvest_honey() {
+        let (mut fx, conn) = adv_fixture();
+        let pos = fx.state.players[&conn].pos();
+        #[allow(clippy::cast_possible_truncation)]
+        let (hx, hy, hz) = (
+            pos.x.floor() as i32 + 2,
+            pos.y.floor() as i32,
+            pos.z.floor() as i32,
+        );
+        let hive = BlockPos::new(hx, hy, hz);
+        let chunk = fx.state.world.chunks.get_mut(hive.chunk()).unwrap();
+        let local = (
+            usize::try_from(hive.x.rem_euclid(16)).unwrap(),
+            usize::try_from(hive.z.rem_euclid(16)).unwrap(),
+        );
+        chunk.set_block(
+            local.0,
+            hive.y - 1,
+            local.1,
+            block_state("minecraft:campfire"),
+        );
+        chunk.set_block(local.0, hive.y, local.1, block_state("minecraft:beehive"));
+        fx.state.trigger_now(
+            conn,
+            TriggerEvent::ItemUsedOnBlock {
+                pos: hive,
+                state: block_state("minecraft:beehive"),
+                item: stack("minecraft:glass_bottle"),
+            },
+        );
+        assert!(adv_done(
+            &fx.state,
+            conn,
+            "minecraft:husbandry/safely_harvest_honey"
+        ));
+    }
+
+    #[test]
+    fn player_fact_carries_stepping_and_ground_for_powder_snow() {
+        let (mut fx, conn) = adv_fixture();
+        let pos = fx.state.players[&conn].pos();
+        #[allow(clippy::cast_possible_truncation)]
+        let (bx, by, bz) = (
+            pos.x.floor() as i32,
+            pos.y.floor() as i32 - 1,
+            pos.z.floor() as i32,
+        );
+        let below = BlockPos::new(bx, by, bz);
+        fx.state
+            .world
+            .chunks
+            .get_mut(below.chunk())
+            .unwrap()
+            .set_block(
+                usize::try_from(below.x.rem_euclid(16)).unwrap(),
+                below.y,
+                usize::try_from(below.z.rem_euclid(16)).unwrap(),
+                block_state("minecraft:powder_snow"),
+            );
+        fx.state
+            .players
+            .get_mut(&conn)
+            .unwrap()
+            .inventory_mut()
+            .items
+            .set_stack(36, stack("minecraft:leather_boots"));
+        // The enriched player fact the location trigger matches against carries the
+        // stepped-on block, the ground state and the boots.
+        let fact = fx
+            .state
+            .enriched_player_fact(conn, false)
+            .expect("the player fact");
+        assert_eq!(fact.stepping_on, Some(block_state("minecraft:powder_snow")));
+        assert_eq!(fact.on_ground, Some(fx.state.players[&conn].on_ground()));
+        assert_eq!(
+            fact.equipment("feet").map(plank_items::ItemStack::item),
+            plank_items::ItemId::from_name("minecraft:leather_boots")
+        );
+    }
+
     /// The triggers fired by the tests above, with the test that really fires each.
     const TRIGGER_FIRED: &[(&str, &str, fn())] = &[
         (
@@ -4107,10 +4189,6 @@ mod tests {
             "the structures location predicate is not evaluated",
         ),
         (
-            "minecraft:adventure/walk_on_powder_snow_with_leather_boots",
-            "the stepping_on predicate lacks the on-ground check",
-        ),
-        (
             "minecraft:end/find_end_city",
             "the structures location predicate is not evaluated",
         ),
@@ -4125,10 +4203,6 @@ mod tests {
         (
             "minecraft:husbandry/kill_axolotl_target",
             "the effect source entity is not tracked",
-        ),
-        (
-            "minecraft:husbandry/safely_harvest_honey",
-            "the smokey location predicate is not evaluated",
         ),
         (
             "minecraft:nether/find_bastion",
@@ -4225,7 +4299,6 @@ mod tests {
         "levels",
         "light",
         "nbt",
-        "smokey",
         "source",
         "structures",
     ];
@@ -4271,9 +4344,7 @@ mod tests {
                         }
                         continue;
                     }
-                    if UNSUPPORTED_KEYS.contains(&key)
-                        && !(key == "smokey" && inner.as_bool() == Some(false))
-                    {
+                    if UNSUPPORTED_KEYS.contains(&key) {
                         return Some(key.to_owned());
                     }
                     if let Some(found) = unsupported_key(inner) {

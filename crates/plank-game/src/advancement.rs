@@ -1857,8 +1857,9 @@ fn match_equipment_fact(value: &Value, fact: &crate::award::EntityFact) -> bool 
 }
 
 fn match_stepping_on(value: &Value, fact: &crate::award::EntityFact) -> bool {
+    // Vanilla `EntityPredicate.SteppingOnPredicate`: the entity must be on the ground.
     let block = value.get("block").unwrap_or(value);
-    match_block_predicate(block, fact.stepping_on)
+    fact.on_ground == Some(true) && match_block_predicate(block, fact.stepping_on)
 }
 
 fn match_entity_components(value: &Value, fact: &crate::award::EntityFact) -> bool {
@@ -1967,7 +1968,7 @@ fn match_location_predicate(value: &Value, context: &TriggerContext<'_>) -> bool
             "block" => match_block_predicate(value, context.block_state),
             "fluid" => match_fluid_predicate(value, context),
             "biomes" => match_biomes(value, context),
-            "smokey" => value.as_bool() == Some(false),
+            "smokey" => match_smokey(value, context),
             "terms" => match_terms(Some(value), context),
             _ => false,
         };
@@ -1976,6 +1977,53 @@ fn match_location_predicate(value: &Value, context: &TriggerContext<'_>) -> bool
         }
     }
     true
+}
+
+/// `LocationPredicate.smokey`: the position is smokey (or not) exactly as
+/// `CampfireBlock.isSmokeyPos` reads it; an unloaded read refuses the criterion.
+fn match_smokey(value: &Value, context: &TriggerContext<'_>) -> bool {
+    let Some(want) = value.as_bool() else {
+        return false;
+    };
+    let Some(blocks) = context.blocks else {
+        return false;
+    };
+    is_smokey_pos(blocks, block_pos(context.position)) == Some(want)
+}
+
+/// `CampfireBlock.isSmokeyPos`: the first lit campfire within five blocks below, unless
+/// a smoke-blocking block intervenes (then only the block below the blocker counts).
+/// The blocker's collision is the default shape (no per-state directional variants),
+/// which covers the full blocks smoke actually meets.
+fn is_smokey_pos(blocks: &dyn BlockSource, pos: BlockPos) -> Option<bool> {
+    for i in 1..=5 {
+        let check_pos = BlockPos::new(pos.x, pos.y - i, pos.z);
+        let state = blocks.block_at(check_pos)?;
+        if is_lit_campfire(state) {
+            return Some(true);
+        }
+        if smoke_blocked(state) {
+            let below = BlockPos::new(pos.x, pos.y - i - 1, pos.z);
+            return Some(blocks.block_at(below).is_some_and(is_lit_campfire));
+        }
+    }
+    Some(false)
+}
+
+/// `CampfireBlock.isLitCampfire`: a `#minecraft:campfires` block with `lit=true`.
+fn is_lit_campfire(state: u16) -> bool {
+    crate::blocks::families::state::in_tag(state, "minecraft:campfires")
+        && plank_data::blocks::property_of(state, "lit") == Some("true")
+}
+
+/// Whether `state`'s collision shape meets the virtual smoke post
+/// (`Block.column(4, 0, 16)`: x/z in [0.25, 0.75], y in [0, 1]).
+fn smoke_blocked(state: u16) -> bool {
+    crate::entity::physics::shapes::default_collision_shape(state)
+        .iter()
+        .any(|b| {
+            b[0] < 0.75 && b[3] > 0.25 && b[1] < 1.0 && b[4] > 0.0 && b[2] < 0.75 && b[5] > 0.25
+        })
 }
 
 fn match_position(value: &Value, pos: Vec3) -> bool {
@@ -2708,6 +2756,58 @@ mod tests {
             context.tool = Some(&stick);
             assert!(!criterion.matches(&context), "a stick is not playable");
         }
+
+        /// `CampfireBlock.isSmokeyPos`: a lit campfire below the position (even under
+        /// one smoke-blocking block) makes it smokey; none below makes it not.
+        #[test]
+        fn the_smokey_predicate_reads_the_campfire_below() {
+            let dimension = plank_data::dimension::dimension_type("minecraft:overworld").unwrap();
+            let lit_campfire = plank_data::blocks::block("minecraft:campfire")
+                .unwrap()
+                .state_with(&[("lit", "true")])
+                .unwrap();
+            let beehive = id_state("minecraft:beehive");
+            let stone = id_state("minecraft:stone");
+            let make = |campfire_at: Option<(i32, u16)>| {
+                let mut chunk = Chunk::empty(ChunkPos::new(0, 0), dimension, id(PLAINS));
+                chunk.set_block(8, 64, 8, beehive);
+                if let Some((y, state)) = campfire_at {
+                    chunk.set_block(8, y, 8, state);
+                }
+                chunk
+            };
+            let manager = AdvancementManager::vanilla();
+            let idx = manager
+                .by_id("minecraft:husbandry/safely_harvest_honey")
+                .unwrap();
+            let criterion = &manager.get(idx).unwrap().criteria[0];
+            let bottle = ItemStack::of(ItemId::from_name("minecraft:glass_bottle").unwrap(), 1);
+            let matches = |chunk: &Chunk| {
+                let chunk_at = |pos: ChunkPos| (pos == ChunkPos::new(0, 0)).then_some(chunk);
+                let source = ChunkSource {
+                    chunk_at: &chunk_at,
+                    zoom_seed: crate::environment::biome_zoom::hashed_seed(1234),
+                };
+                let mut context = TriggerContext::new("minecraft:overworld");
+                context.position = Vec3::new(8.5, 64.0, 8.5);
+                context.blocks = Some(&source);
+                context.item = Some(&bottle);
+                context.tool = Some(&bottle);
+                criterion.matches(&context)
+            };
+            assert!(
+                matches(&make(Some((63, lit_campfire)))),
+                "lit campfire below"
+            );
+            assert!(!matches(&make(None)), "no campfire below");
+            let mut blocked = make(Some((62, lit_campfire)));
+            blocked.set_block(8, 63, 8, stone);
+            assert!(matches(&blocked), "campfire under one blocking block");
+        }
+
+        fn id_state(name: &str) -> u16 {
+            plank_data::blocks::default_state(name).unwrap()
+        }
     }
     use super::*;
 
@@ -2809,6 +2909,36 @@ mod tests {
         assert!(!criterion.matches(&context), "another table");
         context.loot_table = None;
         assert!(!criterion.matches(&context), "no table");
+    }
+
+    /// `EntityPredicate`'s stepping-on: the block only counts while the entity is on
+    /// the ground (vanilla `entity.onGround()`), so powder snow under a falling
+    /// player in leather boots does not award the walk.
+    #[test]
+    fn walk_on_powder_snow_needs_the_player_on_the_ground() {
+        let manager = AdvancementManager::vanilla();
+        let idx = manager
+            .by_id("minecraft:adventure/walk_on_powder_snow_with_leather_boots")
+            .unwrap();
+        let criterion = &manager.get(idx).unwrap().criteria[0];
+        let boots = ItemStack::of(ItemId::from_name("minecraft:leather_boots").unwrap(), 1);
+        let mut fact = crate::award::EntityFact {
+            entity_type: "minecraft:player".to_owned(),
+            stepping_on: Some(plank_data::blocks::default_state("minecraft:powder_snow").unwrap()),
+            equipment: vec![("feet".to_owned(), boots)],
+            ..crate::award::EntityFact::default()
+        };
+        let matches = |fact: &crate::award::EntityFact| {
+            let mut context = TriggerContext::new("minecraft:overworld");
+            context.player_fact = Some(fact);
+            criterion.matches(&context)
+        };
+        fact.on_ground = Some(true);
+        assert!(matches(&fact), "standing on powder snow in boots");
+        fact.on_ground = Some(false);
+        assert!(!matches(&fact), "falling past powder snow");
+        fact.on_ground = None;
+        assert!(!matches(&fact), "unknown ground state refuses");
     }
 
     #[test]
