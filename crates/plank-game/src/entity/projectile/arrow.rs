@@ -1018,15 +1018,19 @@ pub(super) fn post_attack_effects(
         return;
     }
     let facts = facts_of(world.as_dyn(), victim);
-    let mut random = world.context_ref().entity_random.clone();
+    // The requirements draw from the level random, the effects from the entity random.
+    let mut entity_random = world.context_ref().entity_random.clone();
+    let mut level_random = world.context_ref().random.clone();
     let effects = crate::enchant::post_attack_for(
         weapon.unwrap_or(&ItemStack::EMPTY),
         &victim_equipment,
         Some(&facts),
         source,
-        &mut random,
+        &mut crate::enchant::value::SourceRandom(&mut level_random),
+        &mut entity_random,
     );
-    world.context().entity_random = random;
+    world.context().random = level_random;
+    world.context().entity_random = entity_random;
     let resolve = |who: PostAttackTarget| match who {
         PostAttackTarget::Victim => Some(victim),
         PostAttackTarget::Attacker => source.causing,

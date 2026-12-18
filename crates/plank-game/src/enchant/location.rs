@@ -26,7 +26,7 @@ use super::effects::{
     fluid_properties_match,
 };
 use super::equipment_enchantments;
-use super::value::{EffectRandom, float_to_int};
+use super::value::{EffectRandom, SourceRandom, float_to_int};
 use crate::attribute::AttributeModifier;
 use crate::entity::EntityRef;
 use crate::util::java_random::JavaRandom;
@@ -145,7 +145,8 @@ pub fn run_location_changed(
     facts: &EntityFacts,
     equipment: &[ItemStack],
     state: &mut LocationEffectState,
-    random: &mut dyn EffectRandom,
+    level_random: &mut dyn EffectRandom,
+    entity_random: &mut dyn EffectRandom,
 ) -> Vec<EnchantOutcome> {
     let mut out = Vec::new();
     for (slot, stack, enchantment, level) in equipment_enchantments(equipment) {
@@ -163,7 +164,7 @@ pub fn run_location_changed(
                     world: Some(world.as_dyn()),
                     ..EffectContext::new(level)
                 };
-                super::condition::requirements_met(entry.requirements.as_ref(), &ctx, random)
+                super::condition::requirements_met(entry.requirements.as_ref(), &ctx, level_random)
             };
             if met {
                 if !was_active {
@@ -176,7 +177,7 @@ pub fn run_location_changed(
                     &item,
                     facts,
                     !was_active,
-                    random,
+                    entity_random,
                     &mut out,
                 );
             } else if was_active {
@@ -216,7 +217,8 @@ pub fn run_tick_effects(
     world: &mut dyn BlockWorld,
     facts: &EntityFacts,
     equipment: &[ItemStack],
-    random: &mut dyn EffectRandom,
+    level_random: &mut dyn EffectRandom,
+    entity_random: &mut dyn EffectRandom,
 ) -> Vec<EnchantOutcome> {
     let mut out = Vec::new();
     for (slot, stack, enchantment, level) in equipment_enchantments(equipment) {
@@ -228,11 +230,11 @@ pub fn run_tick_effects(
                     world: Some(world.as_dyn()),
                     ..EffectContext::new(level)
                 };
-                super::condition::requirements_met(entry.requirements.as_ref(), &ctx, random)
+                super::condition::requirements_met(entry.requirements.as_ref(), &ctx, level_random)
             };
             if met {
                 let item = Item { slot, stack, level };
-                entity_effect(world, &entry.effect, &item, facts, random, &mut out);
+                entity_effect(world, &entry.effect, &item, facts, entity_random, &mut out);
             }
         }
     }
@@ -632,6 +634,18 @@ fn with_entity_random<T>(
     out
 }
 
+/// Runs `body` with the level's level random (cloned out and put back): the requirements'
+/// random outside an attack, where the entity random is already taken out.
+pub(crate) fn with_level_random<T>(
+    world: &mut dyn BlockWorld,
+    body: impl FnOnce(&mut dyn BlockWorld, &mut dyn EffectRandom) -> T,
+) -> T {
+    let mut level = world.context().random.clone();
+    let out = body(world, &mut SourceRandom(&mut level));
+    world.context().random = level;
+    out
+}
+
 /// Pushes the sounds and particles of `outcomes` as world events (a player's sounds are in
 /// the `players` category, other entities' in `neutral`).
 fn push_sounds(world: &mut dyn BlockWorld, entity: EntityRef, outcomes: &[EnchantOutcome]) {
@@ -697,8 +711,10 @@ pub fn location_changed(world: &mut dyn BlockWorld, entity: EntityRef, equipment
         return;
     };
     let outcomes = with_entity_random(world, |world, random| {
-        let mut state = LocationEffectState::default();
-        run_location_changed(world, &facts, equipment, &mut state, random)
+        with_level_random(world, |world, level_random| {
+            let mut state = LocationEffectState::default();
+            run_location_changed(world, &facts, equipment, &mut state, level_random, random)
+        })
     });
     push_sounds(world, entity, &outcomes);
 }
@@ -710,7 +726,9 @@ pub fn tick_effects(world: &mut dyn BlockWorld, entity: EntityRef, equipment: &[
         return;
     };
     let outcomes = with_entity_random(world, |world, random| {
-        run_tick_effects(world, &facts, equipment, random)
+        with_level_random(world, |world, level_random| {
+            run_tick_effects(world, &facts, equipment, level_random, random)
+        })
     });
     push_sounds(world, entity, &outcomes);
 }

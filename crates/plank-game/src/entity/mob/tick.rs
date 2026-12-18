@@ -484,10 +484,17 @@ fn enchant_tick_effects(world: &mut dyn BlockWorld, id: i32) {
     else {
         return;
     };
-    let mut random = world.context_ref().entity_random.clone();
-    let outcomes =
-        crate::enchant::location::run_tick_effects(world, &facts, &equipment, &mut random);
-    world.context().entity_random = random;
+    let mut entity_random = world.context_ref().entity_random.clone();
+    let outcomes = crate::enchant::location::with_level_random(world, |world, level_random| {
+        crate::enchant::location::run_tick_effects(
+            world,
+            &facts,
+            &equipment,
+            level_random,
+            &mut entity_random,
+        )
+    });
+    world.context().entity_random = entity_random;
     apply_enchant_outcomes(world, id, outcomes);
 }
 
@@ -519,15 +526,18 @@ fn location_changed_effects(world: &mut dyn BlockWorld, id: i32) {
         Some((_, mob)) => std::mem::take(&mut mob.mob.location),
         None => return,
     };
-    let mut random = world.context_ref().entity_random.clone();
-    let outcomes = crate::enchant::location::run_location_changed(
-        world,
-        &facts,
-        &equipment,
-        &mut location,
-        &mut random,
-    );
-    world.context().entity_random = random;
+    let mut entity_random = world.context_ref().entity_random.clone();
+    let outcomes = crate::enchant::location::with_level_random(world, |world, level_random| {
+        crate::enchant::location::run_location_changed(
+            world,
+            &facts,
+            &equipment,
+            &mut location,
+            level_random,
+            &mut entity_random,
+        )
+    });
+    world.context().entity_random = entity_random;
     if let Some((_, mob)) = mob_mut(world, id) {
         mob.mob.location = location;
     }

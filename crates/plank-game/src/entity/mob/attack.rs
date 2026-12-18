@@ -230,16 +230,21 @@ pub(crate) fn post_attack(
                 .map_or(ItemStack::EMPTY, |(_, stack)| stack.clone())
         })
         .collect();
-    let mut random = std::mem::replace(&mut cx.world.context().entity_random, JavaRandom::new(0));
+    // The requirements draw from the level random, the effects from the entity random.
+    let mut entity_random =
+        std::mem::replace(&mut cx.world.context().entity_random, JavaRandom::new(0));
+    let mut level_random = cx.world.context().random.clone();
     let effects = post_attack_with(
         weapon,
         &victim_equipment,
         victim.as_ref(),
         attacker.as_ref(),
         source,
-        &mut random,
+        &mut crate::enchant::value::SourceRandom(&mut level_random),
+        &mut entity_random,
     );
-    cx.world.context().entity_random = random;
+    cx.world.context().random = level_random;
+    cx.world.context().entity_random = entity_random;
     let resolve = |who: PostAttackTarget| match who {
         PostAttackTarget::Victim => target,
         PostAttackTarget::Attacker | PostAttackTarget::DamagingEntity => me,

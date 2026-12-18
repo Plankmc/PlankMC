@@ -345,9 +345,10 @@ fn sweeping_edge_attribute() {
 #[test]
 fn fire_aspect_ignite_effect() {
     let mut random = JavaRandom::new(17);
+    let mut level = JavaRandom::new(17);
     let sword = tool("minecraft:diamond_sword", &[("fire_aspect", 2)]);
     assert_eq!(
-        post_attack(&sword, &[], &melee(), &mut random),
+        post_attack(&sword, &[], &melee(), &mut level, &mut random),
         [PostAttackEffect::Ignite {
             target: PostAttackTarget::Victim,
             seconds: 8.0
@@ -355,7 +356,7 @@ fn fire_aspect_ignite_effect() {
     );
     let level_one = tool("minecraft:diamond_sword", &[("fire_aspect", 1)]);
     assert_eq!(
-        post_attack(&level_one, &[], &melee(), &mut random),
+        post_attack(&level_one, &[], &melee(), &mut level, &mut random),
         [PostAttackEffect::Ignite {
             target: PostAttackTarget::Victim,
             seconds: 4.0
@@ -368,14 +369,24 @@ fn fire_aspect_ignite_effect() {
         causing: Some(EntityRef::Player(1)),
         position: None,
     };
-    assert!(post_attack(&sword, &[], &indirect, &mut random).is_empty());
+    assert!(post_attack(&sword, &[], &indirect, &mut level, &mut random).is_empty());
     // No causing entity: the weapon's effects do not run.
-    assert!(post_attack(&sword, &[], &source("minecraft:generic"), &mut random).is_empty());
+    assert!(
+        post_attack(
+            &sword,
+            &[],
+            &source("minecraft:generic"),
+            &mut level,
+            &mut random
+        )
+        .is_empty()
+    );
 }
 
 #[test]
 fn thorns_random_damage_and_item_damage() {
     let mut random = JavaRandom::new(19);
+    let mut level = JavaRandom::new(19);
     let armor = equipment(vec![(
         EquipmentSlot::Chest,
         tool("minecraft:diamond_chestplate", &[("thorns", 3)]),
@@ -384,7 +395,7 @@ fn thorns_random_damage_and_item_damage() {
     let hits = 4000;
     let mut procs = 0;
     for _ in 0..hits {
-        let effects = post_attack(&fist, &armor, &melee(), &mut random);
+        let effects = post_attack(&fist, &armor, &melee(), &mut level, &mut random);
         if effects.is_empty() {
             continue;
         }
@@ -418,7 +429,7 @@ fn thorns_random_damage_and_item_damage() {
     // Thorns on a held item does nothing (slots: any, but the attacker-side list is empty).
     let sword = tool("minecraft:diamond_sword", &[("thorns", 3)]);
     for _ in 0..50 {
-        assert!(post_attack(&sword, &[], &melee(), &mut random).is_empty());
+        assert!(post_attack(&sword, &[], &melee(), &mut level, &mut random).is_empty());
     }
 }
 
@@ -443,8 +454,19 @@ fn bane_of_arthropods_slows_its_victim() {
     )]
     let ticks = (seconds * 20.0 + 0.5).floor() as i32;
     assert_eq!(twin.next_float() * (3.0 - 3.0) + 3.0, 3.0);
-    let mut random = JavaRandom::new(42);
-    let effects = post_attack_for(&sword, &[], Some(&victim), &melee(), &mut random);
+    // The effect roll draws from the entity random (`ApplyMobEffect.apply` uses
+    // `living.getRandom()`); the level random (the requirements' source) is untouched by
+    // it — Bane's requirements themselves draw nothing.
+    let mut level = JavaRandom::new(104);
+    let mut entity = JavaRandom::new(42);
+    let effects = post_attack_for(
+        &sword,
+        &[],
+        Some(&victim),
+        &melee(),
+        &mut level,
+        &mut entity,
+    );
     let slowness =
         plank_items::registry::id_of("minecraft:mob_effect", "minecraft:slowness").unwrap();
     assert_eq!(
@@ -456,13 +478,26 @@ fn bane_of_arthropods_slows_its_victim() {
             amplifier: 3,
         }]
     );
-    // No draw beyond the three official ones.
-    assert_eq!(random.next_float(), twin.next_float());
+    // The entity random advanced by exactly the three official draws; the level random
+    // is unchanged.
+    assert_eq!(entity.next_long(), twin.next_long());
+    assert_eq!(level.next_long(), JavaRandom::new(104).next_long());
     // A cow is no arthropod: nothing.
     let cow = world.add_mob("minecraft:cow", Vec3::new(2.5, 64.0, 0.5));
     let cow_facts = facts_from_world(world.as_dyn(), EntityRef::Stored(cow)).unwrap();
-    let mut random = JavaRandom::new(42);
-    assert!(post_attack_for(&sword, &[], Some(&cow_facts), &melee(), &mut random).is_empty());
+    let mut level = JavaRandom::new(104);
+    let mut entity = JavaRandom::new(42);
+    assert!(
+        post_attack_for(
+            &sword,
+            &[],
+            Some(&cow_facts),
+            &melee(),
+            &mut level,
+            &mut entity
+        )
+        .is_empty()
+    );
     // An indirect hit (the bow's arrow) fails `is_direct`: nothing.
     let indirect = DamageSource {
         kind: "minecraft:arrow".to_owned(),
@@ -470,7 +505,17 @@ fn bane_of_arthropods_slows_its_victim() {
         causing: Some(EntityRef::Player(1)),
         position: None,
     };
-    assert!(post_attack_for(&sword, &[], Some(&victim), &indirect, &mut random).is_empty());
+    assert!(
+        post_attack_for(
+            &sword,
+            &[],
+            Some(&victim),
+            &indirect,
+            &mut level,
+            &mut entity
+        )
+        .is_empty()
+    );
 }
 
 /// The pre-engine Unbreaking of `durability.rs`, as the reference rates.
@@ -594,6 +639,7 @@ fn frost_walker_replace_disk() {
         tool("minecraft:diamond_boots", &[("frost_walker", 2)]),
     )]);
     let mut random = JavaRandom::new(29);
+    let mut level = JavaRandom::new(29);
     let mut lifted = LocationEffectState::default();
     // In the air: nothing.
     let out = run_location_changed(
@@ -601,6 +647,7 @@ fn frost_walker_replace_disk() {
         &walker(false, Vec3::new(0.5, 64.0, 0.5)),
         &boots,
         &mut lifted,
+        &mut level,
         &mut random,
     );
     assert!(out.is_empty());
@@ -612,6 +659,7 @@ fn frost_walker_replace_disk() {
         &walker(true, Vec3::new(0.5, 64.0, 0.5)),
         &boots,
         &mut active,
+        &mut level,
         &mut random,
     );
     assert!(out.is_empty());
@@ -650,12 +698,14 @@ fn frost_walker_emits_block_place_per_replaced_block() {
         tool("minecraft:diamond_boots", &[("frost_walker", 2)]),
     )]);
     let mut random = JavaRandom::new(29);
+    let mut level = JavaRandom::new(29);
     let mut active = LocationEffectState::default();
     run_location_changed(
         &mut world,
         &walker(true, Vec3::new(0.5, 64.0, 0.5)),
         &boots,
         &mut active,
+        &mut level,
         &mut random,
     );
     let frosted = state("minecraft:frosted_ice");
@@ -693,7 +743,15 @@ fn soul_speed_attribute_and_boot_damage() {
     let on_sand = walker(true, Vec3::new(0.5, 63.875, 0.5));
     let mut state = LocationEffectState::default();
     let mut random = JavaRandom::new(31);
-    let first = run_location_changed(&mut world, &on_sand, &boots, &mut state, &mut random);
+    let mut level = JavaRandom::new(31);
+    let first = run_location_changed(
+        &mut world,
+        &on_sand,
+        &boots,
+        &mut state,
+        &mut level,
+        &mut random,
+    );
     let adds: Vec<_> = first
         .iter()
         .filter_map(|o| match o {
@@ -715,7 +773,14 @@ fn soul_speed_attribute_and_boot_damage() {
     let mut damage = 0;
     let moves = 3000;
     for _ in 0..moves {
-        for outcome in run_location_changed(&mut world, &on_sand, &boots, &mut state, &mut random) {
+        for outcome in run_location_changed(
+            &mut world,
+            &on_sand,
+            &boots,
+            &mut state,
+            &mut level,
+            &mut random,
+        ) {
             match outcome {
                 EnchantOutcome::ItemDamage { slot, amount } => {
                     assert_eq!((slot, amount), (EquipmentSlot::Feet, 1));
@@ -729,7 +794,14 @@ fn soul_speed_attribute_and_boot_damage() {
     assert!((0.025..0.055).contains(&rate), "{rate}");
     // Onto stone: both modifiers removed.
     let on_stone = walker(true, Vec3::new(10.5, 64.0, 0.5));
-    let left = run_location_changed(&mut world, &on_stone, &boots, &mut state, &mut random);
+    let left = run_location_changed(
+        &mut world,
+        &on_stone,
+        &boots,
+        &mut state,
+        &mut level,
+        &mut random,
+    );
     let removed: Vec<_> = left
         .iter()
         .filter_map(|o| match o {
@@ -743,7 +815,14 @@ fn soul_speed_attribute_and_boot_damage() {
     );
     assert!(state.is_empty());
     // Taking the boots off while active removes the modifiers too.
-    run_location_changed(&mut world, &on_sand, &boots, &mut state, &mut random);
+    run_location_changed(
+        &mut world,
+        &on_sand,
+        &boots,
+        &mut state,
+        &mut level,
+        &mut random,
+    );
     assert!(!state.is_empty());
     let stopped = stop_location_based_effects(EquipmentSlot::Feet, &boots_stack, &mut state);
     assert_eq!(stopped.len(), 2);
@@ -779,7 +858,15 @@ fn soul_speed_spawns_soul_particles() {
     let x = pos.x + (twin.next_double() - 0.5) * f64::from(0.6_f32);
     let z = pos.z + (twin.next_double() - 0.5) * f64::from(0.6_f32);
     let mut random = JavaRandom::new(53);
-    let outcomes = super::location::run_tick_effects(&mut world, &facts, &boots, &mut random);
+    // The requirements draw from the level random: the sound entry's `random_chance` is
+    // its only draw here (the particle entry's requirements draw nothing), while the
+    // particle draws above come from the entity random.
+    let mut level = JavaRandom::new(54);
+    let mut level_twin = JavaRandom::new(54);
+    level_twin.next_float();
+    let outcomes =
+        super::location::run_tick_effects(&mut world, &facts, &boots, &mut level, &mut random);
+    assert_eq!(level.next_long(), level_twin.next_long());
     let particles: Vec<_> = outcomes
         .iter()
         .filter_map(|outcome| match outcome {
@@ -1040,6 +1127,7 @@ fn frost_walker_leaves_flowing_water(version: plank_data::GameVersion) {
             &boots,
             &mut LocationEffectState::default(),
             &mut JavaRandom::new(29),
+            &mut JavaRandom::new(29),
         );
         assert_eq!(
             world.state(still_at),
@@ -1096,8 +1184,16 @@ fn mv_b2_replace_disk_obeys_mob_griefing_for_mobs_in_26_4() {
             tool("minecraft:diamond_boots", &[("frost_walker", 2)]),
         )]);
         let mut random = JavaRandom::new(29);
+        let mut level = JavaRandom::new(29);
         let mut active = LocationEffectState::default();
-        run_location_changed(&mut world, &facts, &boots, &mut active, &mut random);
+        run_location_changed(
+            &mut world,
+            &facts,
+            &boots,
+            &mut active,
+            &mut level,
+            &mut random,
+        );
         world.state(BlockPos::new(0, 63, 0)) == state("minecraft:frosted_ice")
     };
 

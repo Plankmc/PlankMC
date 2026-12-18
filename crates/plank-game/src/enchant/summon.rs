@@ -94,8 +94,13 @@ pub fn post_attack(
                     direct_facts.as_ref(),
                 )
             };
-            let mut random = world_ref.context_ref().entity_random.clone();
-            let met = requirements_met(effect.requirements.as_ref(), &ctx, &mut random);
+            // The requirements draw from the level random.
+            let mut level_random = world_ref.context_ref().random.clone();
+            let met = requirements_met(
+                effect.requirements.as_ref(),
+                &ctx,
+                &mut super::value::SourceRandom(&mut level_random),
+            );
             let target = match effect.affected {
                 PostAttackTarget::Attacker => Some((attacker, attacker_facts.pos)),
                 PostAttackTarget::DamagingEntity => {
@@ -103,7 +108,7 @@ pub fn post_attack(
                 }
                 PostAttackTarget::Victim => Some((victim, victim_facts.pos)),
             };
-            world.context().entity_random = random;
+            world.context().random = level_random;
             let (true, Some((entity, position))) = (met, target) else {
                 continue;
             };
@@ -159,9 +164,14 @@ pub fn hit_block(
                 world: Some(world_ref),
                 ..EffectContext::new(level)
             };
-            let mut random = world_ref.context_ref().entity_random.clone();
-            let met = requirements_met(entry.requirements.as_ref(), &ctx, &mut random);
-            world.context().entity_random = random;
+            // The requirements draw from the level random.
+            let mut level_random = world_ref.context_ref().random.clone();
+            let met = requirements_met(
+                entry.requirements.as_ref(),
+                &ctx,
+                &mut super::value::SourceRandom(&mut level_random),
+            );
+            world.context().random = level_random;
             if !met {
                 continue;
             }

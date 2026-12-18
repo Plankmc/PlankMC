@@ -879,17 +879,22 @@ impl ServerState {
         });
         attacker_facts.fall_flying = self.is_fall_flying(connection);
         let attacker_pos = attacker_facts.pos;
+        // The requirements draw from the level random, the effects (Bane's roll included)
+        // from the entity random.
+        let mut entity_random = self.block_changes.context.entity_random.clone();
         let effects = {
-            let mut random = SourceRandom(self.interaction.level_random());
+            let mut level_random = SourceRandom(self.interaction.level_random());
             plank_game::enchant::post_attack_with(
                 &weapon,
                 &equipment,
                 Some(&facts),
                 Some(&attacker_facts),
                 source,
-                &mut random,
+                &mut level_random,
+                &mut entity_random,
             )
         };
+        self.block_changes.context.entity_random = entity_random;
         let entity_of = |who: PostAttackTarget| match who {
             PostAttackTarget::Attacker | PostAttackTarget::DamagingEntity => {
                 EntityRef::Player(attacker_id)

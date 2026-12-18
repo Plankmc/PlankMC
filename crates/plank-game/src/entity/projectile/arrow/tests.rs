@@ -553,6 +553,9 @@ fn thorns_fire_for_projectile_hits() {
     let shoot = |seed: i64, mob_victim: bool| -> (f32, i32) {
         let mut world = world();
         world.context().entity_random = JavaRandom::new(seed.wrapping_mul(0x2545_F491_4F6C_DD1D));
+        // The thorns requirement (`random_chance`) draws from the level random.
+        world.context().random =
+            crate::loot::random::LegacyRandom::new(seed.wrapping_mul(0x5DEE_C66D));
         player(&mut world, 1, v(0.5, -60.0, 0.5));
         if mob_victim {
             let zombie = world.add_mob("minecraft:zombie", v(5.5, -60.0, 0.5));

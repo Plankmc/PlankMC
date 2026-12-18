@@ -31,6 +31,7 @@ use crate::enchant::EQUIPMENT_ORDER;
 use crate::enchant::condition::EntityFacts;
 use crate::enchant::location::{
     EnchantOutcome, LocationEffectState, facts_from_world, run_location_changed, run_tick_effects,
+    with_level_random,
 };
 use crate::entity::EntityRef;
 use crate::entity::physics::fluid;
@@ -370,7 +371,9 @@ fn base_tick(
     report.steps.push(TickStep::EnchantTick);
     if let Some(facts) = enchant_facts(ctx.world(), id, state, body, input, equipment) {
         let outcomes = with_entity_random(ctx.world(), |world, random| {
-            run_tick_effects(world, &facts, equipment, random)
+            with_level_random(world, |world, level_random| {
+                run_tick_effects(world, &facts, equipment, level_random, random)
+            })
         });
         apply_outcomes(state, ctx, outcomes, report);
     }
@@ -428,7 +431,16 @@ fn base_tick(
         if let Some(facts) = enchant_facts(ctx.world(), id, state, body, input, equipment) {
             let mut location = std::mem::take(&mut body.location);
             let outcomes = with_entity_random(ctx.world(), |world, random| {
-                run_location_changed(world, &facts, equipment, &mut location, random)
+                with_level_random(world, |world, level_random| {
+                    run_location_changed(
+                        world,
+                        &facts,
+                        equipment,
+                        &mut location,
+                        level_random,
+                        random,
+                    )
+                })
             });
             body.location = location;
             apply_outcomes(state, ctx, outcomes, report);
