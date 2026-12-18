@@ -2459,69 +2459,15 @@ fn compare_sections(
         source.blocks += 4096;
         result.blocks += 4096;
         if allowed.records && proto_pair {
-            // Compare every biome container both sides store. Before the biomes step a
-            // chunk stores only its noise biomes (26.3's one container, renamed by the
-            // 5116 fix); past it, it stores the upscaled `biomes` and the noise is gone
-            // (the 26.4 write stores a proto chunk's noise container only while the
-            // chunk still carries one). At different resolutions there is no shared
-            // container to compare, which the cross-resolution case below names.
-            let biomes_left = Container::read(left_section, "biomes", 1);
-            let biomes_right = Container::read(right_section, "biomes", 1);
-            let noise_left = Container::read(left_section, "noise_biomes", 1);
-            let noise_right = Container::read(right_section, "noise_biomes", 1);
-            let mut shared = false;
-            if biomes_left.present && biomes_right.present {
-                compare_container(
-                    record,
-                    dimension,
-                    pos,
-                    y,
-                    "biomes",
-                    &biomes_left,
-                    &biomes_right,
-                    false,
-                    differences,
-                );
-                shared = true;
-            }
-            if noise_left.present && noise_right.present {
-                compare_container(
-                    record,
-                    dimension,
-                    pos,
-                    y,
-                    "noise_biomes",
-                    &noise_left,
-                    &noise_right,
-                    false,
-                    differences,
-                );
-                shared = true;
-            }
-            // One side at the upscaled container, the other still at the noise: the
-            // progressed side ran the biomes step and dropped the noise (the features
-            // step drops it, and a chunk saved past that step writes none). The noise
-            // input itself is compared against the original world in the upgrade
-            // comparison, and the upscaled result is compared exactly on every chunk
-            // both sides finished.
-            let cross_resolution = (biomes_left.present && noise_right.present)
-                || (biomes_right.present && noise_left.present);
-            let any_stored = biomes_left.present
-                || biomes_right.present
-                || noise_left.present
-                || noise_right.present;
-            if !shared && any_stored && !cross_resolution {
-                differences.add("biome", || {
-                    format!(
-                        "{record} section {y}: no biome container stored on both sides \
-                         (biomes {} vs {}, noise_biomes {} vs {})",
-                        biomes_left.present,
-                        biomes_right.present,
-                        noise_left.present,
-                        noise_right.present,
-                    )
-                });
-            }
+            compare_proto_section_biomes(
+                record,
+                dimension,
+                pos,
+                y,
+                left_section,
+                right_section,
+                differences,
+            );
         } else if allowed.records {
             // `noise_biomes` is only stored for a proto chunk: a full chunk opened by the
             // server writes none (`SerializableChunkData.write`, the noise biome chunk is
@@ -2556,6 +2502,72 @@ fn compare_sections(
                 differences,
             );
         }
+    }
+}
+
+/// The biome containers of one proto section pair: every container both sides store is
+/// compared. Before the biomes step a chunk stores only its noise biomes (26.3's one
+/// container, renamed by the 5116 fix); past it, it stores the upscaled `biomes` and the
+/// noise is gone (the 26.4 write stores a proto chunk's noise container only while the
+/// chunk still carries one). One side at the upscaled container and the other still at
+/// the noise is generation progress with no shared container: the noise input is
+/// compared against the original world in the upgrade comparison, and the upscaled
+/// result is compared exactly on every chunk both sides finished.
+#[allow(clippy::too_many_arguments, reason = "one section pair and its record")]
+fn compare_proto_section_biomes(
+    record: &str,
+    dimension: &str,
+    pos: ChunkPos,
+    y: i32,
+    left_section: &Compound,
+    right_section: &Compound,
+    differences: &mut Differences,
+) {
+    let biomes_left = Container::read(left_section, "biomes", 1);
+    let biomes_right = Container::read(right_section, "biomes", 1);
+    let noise_left = Container::read(left_section, "noise_biomes", 1);
+    let noise_right = Container::read(right_section, "noise_biomes", 1);
+    let mut shared = false;
+    if biomes_left.present && biomes_right.present {
+        compare_container(
+            record,
+            dimension,
+            pos,
+            y,
+            "biomes",
+            &biomes_left,
+            &biomes_right,
+            false,
+            differences,
+        );
+        shared = true;
+    }
+    if noise_left.present && noise_right.present {
+        compare_container(
+            record,
+            dimension,
+            pos,
+            y,
+            "noise_biomes",
+            &noise_left,
+            &noise_right,
+            false,
+            differences,
+        );
+        shared = true;
+    }
+    let cross_resolution = (biomes_left.present && noise_right.present)
+        || (biomes_right.present && noise_left.present);
+    let any_stored =
+        biomes_left.present || biomes_right.present || noise_left.present || noise_right.present;
+    if !shared && any_stored && !cross_resolution {
+        differences.add("biome", || {
+            format!(
+                "{record} section {y}: no biome container stored on both sides \
+                 (biomes {} vs {}, noise_biomes {} vs {})",
+                biomes_left.present, biomes_right.present, noise_left.present, noise_right.present,
+            )
+        });
     }
 }
 
@@ -5242,7 +5254,7 @@ fn crop_world_records(world: &Path, lo: i32, hi: i32) {
             };
             for entry in entries.flatten() {
                 let path = entry.path();
-                if !path.extension().is_some_and(|extension| extension == "mca") {
+                if path.extension().is_none_or(|extension| extension != "mca") {
                     continue;
                 }
                 let mut region = RegionFile::open(&path, OpenMode::ReadWrite)
