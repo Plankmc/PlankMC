@@ -118,21 +118,21 @@ fn put_scenario(s: &mut Script<'_>, name: &str, from: usize, target: &str) -> Re
     Ok(())
 }
 
-/// The entity ids of `type_name` spawned since `from`, in spawn order.
+/// The entity ids of `type_name` spawned since `from`, in spawn order (the packet's
+/// entity type id is a protocol registry id, resolved by name).
 fn spawned_ids(trace: &JoinTrace, from: usize, type_name: &str) -> Vec<i32> {
-    let Some(want) = plank_data::registry::synced_registry("minecraft:entity_type")
-        .and_then(|registry| registry.id_of(type_name))
-    else {
-        return Vec::new();
-    };
-    let want = i32::try_from(want).unwrap_or(i32::MAX);
     trace
         .packets
         .iter()
         .skip(from)
         .filter(|packet| packet.state == State::Play && packet.id == cb::ADD_ENTITY)
         .filter_map(|packet| decode_exact::<AddEntity>(&packet.body).ok())
-        .filter(|entity| entity.entity_type.0 == want)
+        .filter(|entity| {
+            u32::try_from(entity.entity_type.0)
+                .ok()
+                .and_then(|id| plank_items::registry::entry_of("minecraft:entity_type", id))
+                == Some(type_name)
+        })
         .map(|entity| entity.entity_id.0)
         .collect()
 }
@@ -190,19 +190,7 @@ async fn triggers(s: &mut Script<'_>) -> Result<()> {
     s.quietly("summon minecraft:cow 2.5 -60 0.5").await?;
     s.session("Alpha")?.set_carried_item(0).await?;
     let cows = spawned_ids(s.session("Alpha")?.trace(), from, "minecraft:cow");
-    anyhow::ensure!(
-        cows.len() >= 2,
-        "breed: cows spawned: {cows:?}; add_entity types since mark: {:?}",
-        s.session("Alpha")?
-            .trace()
-            .packets
-            .iter()
-            .skip(from)
-            .filter(|p| p.id == cb::ADD_ENTITY)
-            .filter_map(|p| decode_exact::<AddEntity>(&p.body).ok())
-            .map(|e| e.entity_type.0)
-            .collect::<Vec<_>>()
-    );
+    anyhow::ensure!(cows.len() >= 2, "breed: cows spawned: {cows:?}");
     for _ in 0..6 {
         interact(s, cows[0]).await?;
         interact(s, cows[1]).await?;
