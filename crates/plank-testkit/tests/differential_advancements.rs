@@ -190,7 +190,19 @@ async fn triggers(s: &mut Script<'_>) -> Result<()> {
     s.quietly("summon minecraft:cow 2.5 -60 0.5").await?;
     s.session("Alpha")?.set_carried_item(0).await?;
     let cows = spawned_ids(s.session("Alpha")?.trace(), from, "minecraft:cow");
-    anyhow::ensure!(cows.len() >= 2, "breed: cows spawned: {cows:?}");
+    anyhow::ensure!(
+        cows.len() >= 2,
+        "breed: cows spawned: {cows:?}; add_entity types since mark: {:?}",
+        s.session("Alpha")?
+            .trace()
+            .packets
+            .iter()
+            .skip(from)
+            .filter(|p| p.id == cb::ADD_ENTITY)
+            .filter_map(|p| decode_exact::<AddEntity>(&p.body).ok())
+            .map(|e| e.entity_type.0)
+            .collect::<Vec<_>>()
+    );
     for _ in 0..6 {
         interact(s, cows[0]).await?;
         interact(s, cows[1]).await?;
