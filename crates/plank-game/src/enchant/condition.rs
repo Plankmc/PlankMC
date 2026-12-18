@@ -69,6 +69,10 @@ pub struct EntityFacts {
     pub mob: bool,
     /// `getKnownMovement()`.
     pub known_movement: Vec3,
+    /// `getBbWidth()`.
+    pub bb_width: f32,
+    /// `getBbHeight()`.
+    pub bb_height: f32,
     /// `fallDistance`.
     pub fall_distance: f64,
     /// `tickCount`.
@@ -111,6 +115,8 @@ impl EntityFacts {
             silent: false,
             mob: false,
             known_movement: Vec3::new(0.0, 0.0, 0.0),
+            bb_width: 0.0,
+            bb_height: 0.0,
             fall_distance: 0.0,
             tick_count: 0,
             vehicle: None,

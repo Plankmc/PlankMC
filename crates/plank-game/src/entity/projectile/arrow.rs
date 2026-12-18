@@ -1018,15 +1018,19 @@ pub(super) fn post_attack_effects(
         return;
     }
     let facts = facts_of(world.as_dyn(), victim);
-    let mut random = world.context_ref().entity_random.clone();
+    // The requirements draw from the level random, the effects from the entity random.
+    let mut entity_random = world.context_ref().entity_random.clone();
+    let mut level_random = world.context_ref().random.clone();
     let effects = crate::enchant::post_attack_for(
         weapon.unwrap_or(&ItemStack::EMPTY),
         &victim_equipment,
         Some(&facts),
         source,
-        &mut random,
+        &mut crate::enchant::value::SourceRandom(&mut level_random),
+        &mut entity_random,
     );
-    world.context().entity_random = random;
+    world.context().random = level_random;
+    world.context().entity_random = entity_random;
     let resolve = |who: PostAttackTarget| match who {
         PostAttackTarget::Victim => Some(victim),
         PostAttackTarget::Attacker => source.causing,
@@ -1076,8 +1080,53 @@ pub(super) fn post_attack_effects(
                     damage_equipment(world, players, entity, slot, amount);
                 }
             }
+            PostAttackEffect::MobEffect {
+                target,
+                effect,
+                duration,
+                amplifier,
+            } => {
+                if let Some(entity) = resolve(target) {
+                    apply_mob_effect(
+                        world,
+                        players,
+                        entity,
+                        source.causing,
+                        MobEffectInstance::new(effect, duration, amplifier),
+                    );
+                }
+            }
             // Wind Burst's burst belongs to the melee smash, never to a projectile.
             PostAttackEffect::Explode { .. } => {}
+        }
+    }
+}
+
+/// `apply_mob_effect` of a projectile hit's post-attack effects on `entity`: a player's
+/// through the port (the causing entity as the effect's source), a stored mob's through
+/// `add_effect`.
+fn apply_mob_effect(
+    world: &mut dyn BlockWorld,
+    players: &mut dyn PlayerPort,
+    entity: EntityRef,
+    source: Option<EntityRef>,
+    instance: MobEffectInstance,
+) {
+    match entity {
+        EntityRef::Player(player) => {
+            players.apply(
+                world,
+                player,
+                PlayerChange::AddEffect {
+                    effect: instance,
+                    source,
+                },
+            );
+        }
+        EntityRef::Stored(record) => {
+            crate::entity::mob::living::with_living(world, record, |state, ctx| {
+                crate::living::effects::add_effect(state, ctx, instance);
+            });
         }
     }
 }
