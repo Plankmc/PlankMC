@@ -391,6 +391,7 @@ impl Player {
     }
 
     /// Sets the last-action clock (tests for the idle kick).
+    #[cfg(test)]
     pub(in crate::game) fn set_last_action_ms(&mut self, ms: i64) {
         self.last_action_ms = ms;
     }
