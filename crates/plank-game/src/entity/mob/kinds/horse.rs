@@ -507,13 +507,19 @@ fn handle_eating(cx: &mut MobCtx<'_>, player: i32, item: ItemId) -> bool {
     used
 }
 
-/// `eating()`: open the mouth and play the eat sound with a drawn pitch.
+/// `eating()`: open the mouth, then (unless silent) play the kind's eat sound at volume 1
+/// with a pitch of two draws; a kind without an eating sound plays nothing and draws
+/// nothing.
 fn eating(cx: &mut MobCtx<'_>) {
     open_mouth(cx);
-    let jitter = cx.e().next_float() - cx.e().next_float();
-    if let Some(sound) = super::super::sounds::sound_id(eat_sound(cx.mob())) {
-        cx.sound(sound, 1.0, 1.0 + jitter * 0.2);
+    if cx.base().silent {
+        return;
     }
+    let Some(sound) = eat_sound(cx.mob()).and_then(super::super::sounds::sound_id) else {
+        return;
+    };
+    let jitter = cx.e().next_float() - cx.e().next_float();
+    cx.sound(sound, 1.0, 1.0 + jitter * 0.2);
 }
 
 /// `openMouth`: the mouth counter and the synched open-mouth flag (server side).
@@ -993,12 +999,16 @@ fn angry_sound(mob: &Mob) -> &'static str {
     }
 }
 
-/// `getEatingSound` of the horse.
-fn eat_sound(mob: &Mob) -> &'static str {
-    if mob.is_baby() {
-        "minecraft:entity.baby_horse.eat"
-    } else {
-        "minecraft:entity.horse.eat"
+/// `getEatingSound`: the plain horse's adult or baby sound, the donkey's, mule's and
+/// zombie horse's own (at any age), and none for the skeleton horse.
+fn eat_sound(mob: &Mob) -> Option<&'static str> {
+    match &mob.species {
+        Species::Horse(_) if mob.is_baby() => Some("minecraft:entity.baby_horse.eat"),
+        Species::Horse(_) => Some("minecraft:entity.horse.eat"),
+        Species::Donkey(_) => Some("minecraft:entity.donkey.eat"),
+        Species::Mule(_) => Some("minecraft:entity.mule.eat"),
+        Species::ZombieHorse(_) => Some("minecraft:entity.zombie_horse.eat"),
+        _ => None,
     }
 }
 
