@@ -19,6 +19,7 @@ mod defaultgamemode;
 mod deop;
 mod difficulty;
 pub(crate) mod effect;
+mod enchant;
 mod execute;
 mod experience;
 mod fill;
@@ -87,6 +88,7 @@ pub fn register_all(registry: &mut CommandRegistry) {
     defaultgamemode::register(registry);
     difficulty::register(registry);
     effect::register(registry);
+    enchant::register(registry);
     me::register(registry);
     experience::register(registry);
     fill::register(registry);
