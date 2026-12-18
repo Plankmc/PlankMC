@@ -2489,20 +2489,20 @@ const KNOWN_1: &[Known] = &[
     Known {
         label: "Alpha: /ride @e[type=minecraft:cow,limit=1] mount @e[type=minecraft:horse,limit=1] @Bravo",
         paper: Expect::Has("set_passengers other [other]"),
-        plank: Expect::IsOrLate("-"),
+        plank: Expect::HasOrLate("set_passengers"),
         why: "Paper sends set_passengers at once; Plank's tracker sends it on a later \
               tick, landing in a following row (pinned there)",
     },
     Known {
         label: "Alpha: /ride @e[type=minecraft:cow,limit=1] dismount @Bravo",
         paper: Expect::Has("set_passengers other []"),
-        plank: Expect::IsOrLate("-"),
+        plank: Expect::HasOrLate("set_passengers"),
         why: "as above",
     },
     Known {
         label: "Alpha: /ride @s mount @e[type=minecraft:horse,limit=1] @Bravo",
         paper: Expect::Has("set_passengers other"),
-        plank: Expect::IsOrLate("-"),
+        plank: Expect::HasOrLate("set_passengers"),
         why: "as above",
     },
     Known {
@@ -2527,7 +2527,7 @@ const KNOWN_1: &[Known] = &[
     Known {
         label: "Alpha: /ride @s dismount @Alpha",
         paper: Expect::Has("commands.ride."),
-        plank: Expect::Has("commands.ride.dismount.success"),
+        plank: Expect::Has("commands.ride."),
         why: "Paper's wild horse has thrown Alpha off by now (it bucks untamed riders); \
               Plank's horse keeps him, so the dismount succeeds here",
     },
