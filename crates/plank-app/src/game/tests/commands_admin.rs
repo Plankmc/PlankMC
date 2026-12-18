@@ -358,9 +358,30 @@ fn levels_order_parsers_and_suggestion_providers() {
     assert_eq!(suggestions(&["transfer", "hostname", "port"]).1, port);
     // `kick` and `transfer` take several players.
     assert_eq!(suggestions(&["kick", "targets"]).1, vec![0x02]);
-    // `/recipe`'s recipe argument is server-suggested (`SUGGEST_LEARNABLE_RECIPE`).
-    assert_eq!(suggestions(&["recipe", "give", "targets", "recipe"]).0, ask);
-    assert_eq!(suggestions(&["recipe", "take", "targets", "recipe"]).0, ask);
+    // `/recipe`'s recipe argument: no custom provider in 26.3 (the argument type's
+    // learnable filter answers), the server-only provider announced as `ask_server`
+    // in 26.4 (`SUGGEST_LEARNABLE_RECIPE`).
+    for (version, expected) in [
+        (plank_data::GameVersion::V26_3, None),
+        (plank_data::GameVersion::V26_4, ask.clone()),
+    ] {
+        let found = plank_data::game_data::with_version(version, || {
+            let registry = crate::game::commands::CommandRegistry::vanilla();
+            let packet = commands_packet(registry.dispatcher(), 2);
+            let mut id = 0;
+            let mut kind = &packet.nodes[0].kind;
+            for name in ["recipe", "give", "targets", "recipe"] {
+                (id, kind) = child(&packet, id, name);
+            }
+            match kind {
+                CommandNodeKind::Argument { suggestions, .. } => {
+                    suggestions.as_ref().map(ToString::to_string)
+                }
+                other => panic!("{other:?}"),
+            }
+        });
+        assert_eq!(found, expected, "{version}");
+    }
 }
 
 #[test]
