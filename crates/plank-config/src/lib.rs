@@ -184,6 +184,9 @@ pub struct ServerProperties {
     /// break or place blocks (vanilla `isUnderSpawnProtection`). Zero or less disables it;
     /// it also applies only while the operator list is not empty. Kept raw, like vanilla.
     pub spawn_protection: i32,
+    /// `player-idle-timeout`: minutes without a counted action after which a player is
+    /// kicked (`multiplayer.disconnect.idling`); 0 disables. Kept raw, like vanilla.
+    pub player_idle_timeout: i32,
     /// `max-chained-neighbor-updates`: the most neighbour updates one chain may run before
     /// the rest are dropped (vanilla `CollectingNeighborUpdater`). Negative means no limit.
     pub max_chained_neighbor_updates: i32,
@@ -244,6 +247,7 @@ const DEFAULTS: &[(&str, &str)] = &[
     ("network-compression-threshold", "256"),
     ("online-mode", "true"),
     ("op-permission-level", "4"),
+    ("player-idle-timeout", "0"),
     ("prevent-proxy-connections", "false"),
     ("rcon.password", ""),
     ("rcon.port", "25575"),
@@ -388,6 +392,7 @@ impl ServerProperties {
             rcon_port: parse_num!("rcon.port"),
             rcon_password: get("rcon.password"),
             spawn_protection: parse_num!("spawn-protection"),
+            player_idle_timeout: parse_num!("player-idle-timeout"),
             max_chained_neighbor_updates: parse_num!("max-chained-neighbor-updates"),
             pregen_radius,
             allow_nether: props

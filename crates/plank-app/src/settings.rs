@@ -76,6 +76,9 @@ pub struct ServerSettings {
     /// `spawn-protection` (default 16): the square radius around the world spawn where only
     /// operators may break blocks; 0 or less turns it off, and so does an empty op list.
     pub spawn_protection: i32,
+    /// `player-idle-timeout` (default 0, off): minutes without a counted action after
+    /// which a player is kicked; `/setidletimeout` changes the running value.
+    pub player_idle_timeout: i32,
     /// `max-chained-neighbor-updates` (default 1 000 000): the most neighbour updates one chain
     /// may run before the rest is skipped; negative for no limit.
     pub max_chained_neighbor_updates: i32,
@@ -131,6 +134,7 @@ impl Default for ServerSettings {
             broadcast_console_to_ops: true,
             broadcast_rcon_to_ops: true,
             spawn_protection: 16,
+            player_idle_timeout: 0,
             max_chained_neighbor_updates: 1_000_000,
             light: LightSettings::default(),
             max_block_ticks: DEFAULT_MAX_TICKS,

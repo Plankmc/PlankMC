@@ -144,6 +144,9 @@ pub(crate) struct Player {
     raw: Option<Arc<Compound>>,
     /// When the player logged in, in milliseconds since the Unix epoch (`Paper.LastLogin`).
     login_ms: i64,
+    /// When the player last did something counted as an action, in epoch milliseconds
+    /// (`ServerPlayer.lastActionTime`, the idle kick's clock).
+    last_action_ms: i64,
     /// The level the player is in (M12; `game::levels`).
     level: LevelId,
     pos: Vec3,
@@ -305,6 +308,7 @@ impl Player {
             persistence: spawn.persistence,
             raw: spawn.raw,
             login_ms: spawn.login_ms,
+            last_action_ms: super::now_ms(),
             pos,
             yaw: spawn.yaw,
             pitch: spawn.pitch,
@@ -374,6 +378,21 @@ impl Player {
     /// When this session joined, in milliseconds since the Unix epoch (`Paper.LastLogin`).
     pub(in crate::game) fn login_ms(&self) -> i64 {
         self.login_ms
+    }
+
+    /// When the player last acted (`getLastActionTime`, epoch milliseconds).
+    pub(in crate::game) fn last_action_ms(&self) -> i64 {
+        self.last_action_ms
+    }
+
+    /// `resetLastActionTime`.
+    pub(in crate::game) fn reset_last_action(&mut self, now_ms: i64) {
+        self.last_action_ms = now_ms;
+    }
+
+    /// Sets the last-action clock (tests for the idle kick).
+    pub(in crate::game) fn set_last_action_ms(&mut self, ms: i64) {
+        self.last_action_ms = ms;
     }
 
     /// The warden spawn tracker (M11c2 SC).

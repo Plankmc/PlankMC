@@ -234,6 +234,7 @@ impl LaunchConfig {
             broadcast_console_to_ops: props.broadcast_console_to_ops,
             broadcast_rcon_to_ops: props.broadcast_rcon_to_ops,
             spawn_protection: props.spawn_protection,
+            player_idle_timeout: props.player_idle_timeout,
             max_chained_neighbor_updates: props.max_chained_neighbor_updates,
             light: light_settings(&plank),
             max_block_ticks: tick_cap(plank.ticks.max_block_ticks),

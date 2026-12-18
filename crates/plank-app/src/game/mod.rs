@@ -421,6 +421,8 @@ pub(crate) struct ServerState {
     admin: AdminState,
     /// `/tick`: rate, freeze, step and sprint (M6 D16).
     tick_rate: TickRateManager,
+    /// The player idle timeout in minutes (`player-idle-timeout`, `/setidletimeout`).
+    player_idle_timeout: i32,
     /// The last 100 tick durations for `/tick query`.
     tick_samples: TickSamples,
     /// The tick history for `/plank tps`.
@@ -494,6 +496,7 @@ impl ServerState {
         let command_storage = command_storage::CommandStorage::from_saved(&info.command_storage);
         let custom_bossbars = boss::read_custom_boss_bars(info.custom_boss_events.as_ref());
         let max_chained_neighbor_updates = settings.max_chained_neighbor_updates;
+        let player_idle_timeout = settings.player_idle_timeout;
         let mut world = World::overworld(&info, generator, settings.view_distance, &tuning);
         // The `[light]` table of `plank.toml` (M8 D34, D36).
         world.chunks.set_light_settings(settings.light);
@@ -535,6 +538,7 @@ impl ServerState {
             pending_commands: commands::dispatch::PendingCommands::default(),
             admin,
             tick_rate: TickRateManager::default(),
+            player_idle_timeout,
             tick_samples: TickSamples::default(),
             tick_history: tick_history::TickHistory::default(),
             // Vanilla seeds the level's randoms from the clock (M9 D12).
@@ -595,6 +599,16 @@ impl ServerState {
             let queue = pool.queue(&world.generator);
             world.chunks.offload_generation(queue);
         }
+    }
+
+    /// The player idle timeout in minutes (`MinecraftServer.playerIdleTimeout`).
+    pub(crate) fn player_idle_timeout(&self) -> i32 {
+        self.player_idle_timeout
+    }
+
+    /// `MinecraftServer.setPlayerIdleTimeout`.
+    pub(crate) fn set_player_idle_timeout(&mut self, minutes: i32) {
+        self.player_idle_timeout = minutes;
     }
 
     fn handle(&mut self, message: Inbound, now: Instant) {
@@ -695,6 +709,31 @@ impl ServerState {
                 );
             }
             return;
+        }
+        // `ServerPlayer.resetLastActionTime`: the packet kinds vanilla counts as an
+        // action for the idle kick (movement, unsigned chat and keep-alives do not).
+        if matches!(
+            packet,
+            S::Attack(_)
+                | S::ChatCommandSigned(_)
+                | S::ClientCommand(_)
+                | S::ClientTickEnd(_)
+                | S::ContainerButtonClick(_)
+                | S::ContainerClick(_)
+                | S::Interact(_)
+                | S::PlaceRecipe(_)
+                | S::PlayerAction(_)
+                | S::PlayerCommand(_)
+                | S::PlayerInput(_)
+                | S::Punch(_)
+                | S::SetCarriedItem(_)
+                | S::SignUpdate(_)
+                | S::SpectatorAction(_)
+                | S::UseItem(_)
+                | S::UseItemOn(_)
+        ) && let Some(player) = self.players.get_mut(&connection)
+        {
+            player.reset_last_action(now_ms());
         }
         match packet {
             S::Chat(chat) => {
@@ -1520,6 +1559,31 @@ impl ServerState {
         // 6c. Tab list latencies every 601 ticks (vanilla `PlayerList.tick`, D14).
         if self.latency_timer.tick() {
             chat::broadcast_latency(&mut self.players);
+        }
+
+        // 6d. Idle kicks (`ServerGamePacketListenerImpl.tick`): a player whose last
+        // counted action is older than the timeout leaves, except the one watching
+        // the end credits.
+        if self.player_idle_timeout > 0 {
+            let now = now_ms();
+            let limit = i64::from(self.player_idle_timeout) * 60_000;
+            let idle: Vec<ConnectionId> = self
+                .players
+                .iter()
+                .filter(|(_, player)| {
+                    let last = player.last_action_ms();
+                    last > 0 && now - last > limit && !player.won_game()
+                })
+                .map(|(connection, _)| *connection)
+                .collect();
+            for connection in idle {
+                if let Some(player) = self.players.get_mut(&connection) {
+                    player.kick(TextComponent::translatable(
+                        "multiplayer.disconnect.idling",
+                        vec![],
+                    ));
+                }
+            }
         }
 
         // 7. Rolling player saves (R66), each stamped with its level's world UUID.

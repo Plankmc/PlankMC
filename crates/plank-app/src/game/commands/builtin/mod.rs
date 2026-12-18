@@ -54,6 +54,7 @@ mod say;
 mod scoreboard;
 mod seed;
 mod setblock;
+mod setidletimeout;
 mod setworldspawn;
 mod sound;
 mod spawnpoint;
@@ -116,6 +117,7 @@ pub fn register_all(registry: &mut CommandRegistry) {
     seed::register(registry);
     version::register(registry);
     setblock::register(registry);
+    setidletimeout::register(registry);
     spawnpoint::register(registry);
     setworldspawn::register(registry);
     spectate::register(registry);
