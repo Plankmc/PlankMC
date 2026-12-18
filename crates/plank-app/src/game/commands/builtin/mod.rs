@@ -39,6 +39,7 @@ mod msg;
 mod op;
 mod pardon;
 mod pardon_ip;
+mod particle;
 mod place;
 mod plank;
 mod random;
@@ -105,6 +106,7 @@ pub fn register_all(registry: &mut CommandRegistry) {
     list::register(registry);
     locate::register(registry);
     msg::register(registry);
+    particle::register(registry);
     place::register(registry);
     random::register(registry);
     recipe::register(registry);

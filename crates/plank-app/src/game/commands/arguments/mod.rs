@@ -60,6 +60,7 @@ mod item;
 mod message;
 mod nbt_path;
 mod nbt_pretty;
+mod particle;
 mod profile;
 mod resource;
 mod scoreboard;
@@ -87,6 +88,7 @@ pub use item::{
 pub use message::{MessageArgument, MessagePart, ParsedMessage};
 pub use nbt_path::{CompoundTagArgument, NbtPath, NbtPathArgument, NbtTagArgument, is_too_deep};
 pub use nbt_pretty::to_pretty_component;
+pub use particle::ParticleArgument;
 pub use profile::{GameProfileArgument, GameProfileTarget, unknown_player};
 pub use resource::{
     ContextFloatProviderArgument, ContextIntProviderArgument, DimensionArgument, DimensionId,
@@ -895,6 +897,11 @@ mod tests {
             ),
             ("minecraft:feature", wire_of(&FeatureArgument)),
             ("minecraft:uuid", wire_of(&UuidArgument)),
+            ("minecraft:particle", wire_of(&ParticleArgument)),
+            (
+                "minecraft:swing_animation",
+                wire_of(&SwingAnimationArgument),
+            ),
             ("minecraft:resource_location", wire_of(&StorageArgument)),
         ];
         let mut canonical_names = BTreeSet::new();

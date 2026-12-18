@@ -1783,8 +1783,8 @@ mod tests {
 
     #[test]
     fn entity_data_rejects_unmodelled_serializers() {
-        // Index 8, PARTICLE with a type the particle codec does not model (angry villager).
-        assert!(decode_exact::<SetEntityData>(&[1, 8, 16, 0, 0xff]).is_err());
+        // Index 8, PARTICLE with a type id outside the registry (999 as a VarInt).
+        assert!(decode_exact::<SetEntityData>(&[1, 8, 16, 0xE7, 0x07, 0xff]).is_err());
         // Index 9, PAINTING_VARIANT (a holder: the registry id plus one) decodes (M10 W4).
         assert!(decode_exact::<SetEntityData>(&[1, 9, 34, 25, 0xff]).is_ok());
         let bad = SetEntityData {
