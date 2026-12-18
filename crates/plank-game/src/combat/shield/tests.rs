@@ -440,6 +440,107 @@ fn piercing_arrow_not_blocked() {
     );
 }
 
+/// A player hurt that a shield blocks in full fires its hurt triggers inside the hurt,
+/// before the hurt's tail plays the block sound (Paper's duplicate trigger point): the
+/// flush marker sits before the block sound in the events, the `entity_hurt_player`
+/// trigger carries the blocked damage fact, and the blocked statistic is awarded once.
+/// The same holds when the rest is taken by absorption (the final damage is 0); a hit
+/// that goes through fires its trigger at the tail, with no marker.
+#[test]
+fn blocked_hurt_trigger_fires_before_block_sound() {
+    let block_id = sound("minecraft:item.shield.block");
+    let flush_before_block = |events: &[LivingEvent]| {
+        let flush = events
+            .iter()
+            .position(|e| matches!(e, LivingEvent::FlushAwards));
+        let block = events.iter().position(
+            |e| matches!(e, LivingEvent::OthersSound { sound, .. } if *sound == block_id),
+        );
+        (flush, block)
+    };
+
+    let mut ctx = TestCtx::new();
+    let awards = crate::award::RecordingAwards::default();
+    ctx.world.context().award = Box::new(awards.clone());
+    let mut state = blocking_player(&mut ctx);
+    let source = arrow_in_front(&mut ctx, 0);
+    let outcome = hurt(&mut state, &mut ctx, &source, 3.0);
+    let events = ctx.take();
+    assert!(!outcome.hurt && state.health == 20.0);
+    let (flush, block) = flush_before_block(&events);
+    assert!(
+        flush.is_some_and(|at| block.is_some_and(|sound_at| at < sound_at)),
+        "flush marker before the block sound: {events:?}"
+    );
+    assert_eq!(
+        events
+            .iter()
+            .filter(|e| matches!(e, LivingEvent::FlushAwards))
+            .count(),
+        1
+    );
+    let facts = awards.facts.lock().unwrap().clone();
+    assert_eq!(facts.len(), 1, "the victim's hurt trigger: {facts:?}");
+    let (player, trigger, facts) = &facts[0];
+    assert_eq!(
+        (*player, *trigger),
+        (VICTIM, "minecraft:entity_hurt_player")
+    );
+    let damage = facts.damage.as_ref().unwrap();
+    assert!(damage.blocked && damage.taken == 0.0 && damage.dealt == 3.0);
+    let log = awards.log.lock().unwrap().clone();
+    assert_eq!(
+        log.iter()
+            .filter(|line| **line
+                == format!(
+                    "stat:{VICTIM}:{}:30",
+                    crate::award::stat::DAMAGE_BLOCKED_BY_SHIELD
+                ))
+            .count(),
+        1,
+        "{log:?}"
+    );
+    assert!(
+        !log.iter()
+            .any(|line| line.contains(crate::award::stat::DAMAGE_TAKEN)),
+        "{log:?}"
+    );
+
+    // Half blocked, the rest absorbed: the final damage is 0, so the trigger is early too.
+    let mut ctx = TestCtx::new();
+    let awards = crate::award::RecordingAwards::default();
+    ctx.world.context().award = Box::new(awards.clone());
+    let mut state = LivingState::new_player();
+    raise(&mut state, &mut ctx, half_shield(), 10);
+    state.absorption = 2.0;
+    let source = arrow_in_front(&mut ctx, 0);
+    let outcome = hurt(&mut state, &mut ctx, &source, 4.0);
+    let events = ctx.take();
+    assert!(!outcome.hurt && state.health == 20.0 && state.absorption == 0.0);
+    let (flush, block) = flush_before_block(&events);
+    assert!(
+        flush.is_some_and(|at| block.is_some_and(|sound_at| at < sound_at)),
+        "flush marker before the block sound: {events:?}"
+    );
+
+    // Through in full: the trigger fires (blocked false), no marker.
+    let mut ctx = TestCtx::new();
+    let awards = crate::award::RecordingAwards::default();
+    ctx.world.context().award = Box::new(awards.clone());
+    let mut state = LivingState::new_player();
+    let source = arrow_in_front(&mut ctx, 0);
+    let outcome = hurt(&mut state, &mut ctx, &source, 3.0);
+    let events = ctx.take();
+    assert!(outcome.hurt && state.health == 17.0);
+    assert!(
+        !events.iter().any(|e| matches!(e, LivingEvent::FlushAwards)),
+        "{events:?}"
+    );
+    let facts = awards.facts.lock().unwrap().clone();
+    assert_eq!(facts.len(), 1, "{facts:?}");
+    assert!(!facts[0].2.damage.as_ref().unwrap().blocked);
+}
+
 fn reduction(base: f32, factor: f32, tag: Option<&str>) -> DamageReduction {
     DamageReduction {
         horizontal_blocking_angle: 90.0,
@@ -564,6 +665,7 @@ fn full_block_no_damage_event_no_knockback() {
     assert!(!has(&events, |e| matches!(e, LivingEvent::HealthChanged)));
     assert_eq!(off_hand_damage(&ctx), 8);
     let [
+        LivingEvent::FlushAwards,
         LivingEvent::OthersSound {
             sound: block,
             source,
@@ -579,7 +681,7 @@ fn full_block_no_damage_event_no_knockback() {
         },
     ] = events.as_slice()
     else {
-        panic!("block then hurt sounds: {events:?}");
+        panic!("flush, block then hurt sounds: {events:?}");
     };
     assert_eq!(*block, sound("minecraft:item.shield.block"));
     assert_eq!(*source, SoundSource::Players);
@@ -622,12 +724,13 @@ fn paper_not_hurt_second_hit_blocked() {
     );
 
     // At once (cooldown 20): inside the window the whole 7 exceed `lastHurt` 0, the shield
-    // blocks them and takes durability; nothing is heard.
+    // blocks them and takes durability; nothing is heard (only the flush marker of the
+    // early trigger, which Paper fires inside `actuallyHurt` also in the cooldown branch).
     let outcome = hurt(&mut state, &mut ctx, &melee(), 7.0);
     assert!(!outcome.hurt);
     assert_eq!(outcome.blocked, 7.0);
     assert_eq!(off_hand_damage(&ctx), 24);
-    assert!(ctx.take().is_empty());
+    assert_eq!(ctx.take(), [LivingEvent::FlushAwards]);
 }
 
 /// X2 S7: a half shield takes 3.5 of the sword's 7: health 16.5 with no `damage_event` or
@@ -707,6 +810,7 @@ fn axe_disable_cooldown_100_stop_use_break_sound() {
                 except_self: false,
                 ..
             },
+            LivingEvent::FlushAwards,
             LivingEvent::OthersSound {
                 sound: second,
                 volume: 1.0,
@@ -865,6 +969,7 @@ fn breaking_shield_event_48_then_damage_event() {
             events.as_slice(),
             [
                 LivingEvent::EntityEvent(48),
+                LivingEvent::FlushAwards,
                 LivingEvent::DamageEvent { .. },
                 LivingEvent::Sound { .. },
             ]

@@ -1005,6 +1005,15 @@ impl ServerState {
                 self.trigger(connection, event);
             }
         }
+        self.flush_awards();
+    }
+
+    /// Applies the awards queued so far and sends the advancement updates and their
+    /// announcements: the tail of [`Self::tick_advancements`], also run at once where a
+    /// rule's own point precedes the packets around it (a hurt a shield blocked in
+    /// full, whose triggers fire inside the hurt).
+    #[allow(clippy::too_many_lines)] // one block per award record kind, then the flush
+    pub(in crate::game) fn flush_awards(&mut self) {
         for record in self.awards.take() {
             match record {
                 AwardRecord::Stat {
