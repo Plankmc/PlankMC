@@ -106,6 +106,9 @@ pub(crate) struct Player {
     /// logout (M11d SK-R3): `Attach` is the directly ridden UUID and `Entity` the root stack.
     /// Taken by the join restore.
     root_vehicle: Option<Compound>,
+    /// The command scoreboard tags (`Tags`, `/tag`): read from the stored data at join
+    /// and written back at save, capped at the official per-entity limit.
+    tags: Vec<String>,
     /// The entities riding the shoulders (`ShoulderEntityLeft`/`ShoulderEntityRight`, M11d
     /// PR), read from the stored data at join and written back at save. Each side is a saved
     /// entity compound (empty: none).
@@ -284,6 +287,7 @@ impl Player {
                 .as_deref()
                 .and_then(|raw| raw.compound("RootVehicle"))
                 .cloned(),
+            tags: player_tags(spawn.raw.as_deref()),
             shoulders: shoulder_data(spawn.raw.as_deref()),
             shoulder_time: 0,
             pending_shoulders: Vec::new(),
@@ -611,6 +615,16 @@ impl Player {
         (&mut self.portal_cooldown, &mut self.portal)
     }
 
+    /// The command scoreboard tags (`Tags`).
+    pub(in crate::game) fn tags(&self) -> &[String] {
+        &self.tags
+    }
+
+    /// The command scoreboard tags (`Tags`), mutably (`/tag`).
+    pub(in crate::game) fn tags_mut(&mut self) -> &mut Vec<String> {
+        &mut self.tags
+    }
+
     /// Whether the player saw the end credits (`seenCredits`, M12 Q3).
     pub(in crate::game) fn seen_credits(&self) -> bool {
         self.seen_credits
@@ -671,6 +685,17 @@ impl Player {
         // `seenCredits`.
         let raw = self.living_save_raw().map(|raw| {
             let mut doc = Arc::unwrap_or_clone(raw);
+            // `Entity`'s tags (`Tags`): written on every save.
+            doc.insert(
+                "Tags",
+                plank_nbt::Tag::List(
+                    self.tags
+                        .iter()
+                        .cloned()
+                        .map(plank_nbt::Tag::String)
+                        .collect(),
+                ),
+            );
             doc.insert("PortalCooldown", self.portal_cooldown);
             doc.insert("seenCredits", self.seen_credits);
             self.write_sleeping(&mut doc);
@@ -1396,6 +1421,29 @@ fn sleep_info(raw: Option<&Compound>) -> Option<plank_game::entity::players::Sle
         raw.int("SleepingZ")?,
     );
     Some(plank_game::entity::players::SleepInfo { pos, timer: 0 })
+}
+
+/// The `Tags` of a stored player document (`Entity`'s tag list codec, limited to
+/// [`plank_game::entity::MAX_ENTITY_TAG_COUNT`] entries; a longer or non-string list
+/// reads as no tags, like a codec failure).
+fn player_tags(raw: Option<&Compound>) -> Vec<String> {
+    let Some(raw) = raw else {
+        return Vec::new();
+    };
+    let Some(tags) = raw.list("Tags") else {
+        return Vec::new();
+    };
+    if tags.len() > plank_game::entity::MAX_ENTITY_TAG_COUNT {
+        return Vec::new();
+    }
+    let mut result = Vec::with_capacity(tags.len());
+    for tag in tags {
+        match tag {
+            plank_nbt::Tag::String(tag) => result.push(tag.clone()),
+            _ => return Vec::new(),
+        }
+    }
+    result
 }
 
 fn shoulder_data(raw: Option<&Compound>) -> plank_game::entity::mob::shoulder::ShoulderData {

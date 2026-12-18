@@ -54,6 +54,7 @@ impl CommandWorld for StateWorld<'_> {
                 view.rot = (player.pitch(), player.yaw());
                 view.game_mode = player.game_mode();
                 view.level = player.level();
+                view.tags = player.tags().to_vec();
                 view
             })
             .collect()
