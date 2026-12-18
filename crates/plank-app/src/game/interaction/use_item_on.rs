@@ -448,7 +448,7 @@ impl ServerState {
     /// Sends the direct replies of a use (the sign editor, a tool's break event).
     pub(super) fn send_use_replies(&mut self, connection: ConnectionId, outcome: &UseOutcome) {
         for reply in &outcome.replies {
-            match *reply {
+            match reply {
                 UseReply::ItemBroke { hand } => {
                     let event = match hand {
                         Hand::Main => super::MAINHAND_BREAK_EVENT,
@@ -457,18 +457,18 @@ impl ServerState {
                     self.broadcast_entity_event_and_self(connection, event);
                 }
                 UseReply::ResyncHeldSlot { hand, all } => {
-                    self.resync_held_slot(connection, hand == Hand::Off, all);
+                    self.resync_held_slot(connection, *hand == Hand::Off, *all);
                 }
                 UseReply::OpenSignEditor { pos, front } => {
-                    let state = self.block_state_or_void(pos);
+                    let state = self.block_state_or_void(*pos);
                     if let Some(player) = self.players.get_mut(&connection) {
                         player.send(&BlockUpdate {
-                            pos,
+                            pos: *pos,
                             state: VarInt(i32::from(state)),
                         });
                         player.send(&OpenSignEditor {
-                            pos,
-                            side: if front {
+                            pos: *pos,
+                            side: if *front {
                                 SignSide::Front
                             } else {
                                 SignSide::Back
@@ -478,13 +478,29 @@ impl ServerState {
                 }
                 // M10 D32: beds and respawn anchors set the spawn (DR, `player/respawn.rs`).
                 UseReply::SetRespawn { pos, anchor } => {
-                    self.set_respawn_from_block(connection, pos, anchor);
+                    self.set_respawn_from_block(connection, *pos, *anchor);
                 }
                 UseReply::Message { key, overlay } => {
-                    self.send_player_message(connection, key, overlay);
+                    self.send_player_message(connection, key, *overlay);
                 }
                 // The bed's sleep (M11d CT's state, started here).
-                UseReply::StartSleep { pos } => self.start_sleep(connection, pos),
+                UseReply::StartSleep { pos } => self.start_sleep(connection, *pos),
+                // A book taken out of a chiseled bookshelf: into the inventory, or
+                // dropped from the player when it does not fit.
+                UseReply::GiveItem { stack } => {
+                    let mut stack = stack.clone();
+                    let infinite = self
+                        .players
+                        .get(&connection)
+                        .is_some_and(|p| p.game_mode() == plank_types::GameMode::Creative);
+                    let added = self
+                        .players
+                        .get_mut(&connection)
+                        .is_some_and(|p| p.inventory_mut().items.add(&mut stack, infinite));
+                    if !added && !stack.is_empty() {
+                        self.drop_from_player(connection, stack, false);
+                    }
+                }
             }
         }
     }

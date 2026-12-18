@@ -22,6 +22,7 @@
 pub mod amethyst;
 pub mod bed_spawn;
 pub mod beehive;
+pub mod bookshelf;
 pub mod brittle_ice;
 pub mod cake;
 pub mod cauldron;
@@ -30,6 +31,7 @@ pub mod composter;
 pub mod contact;
 pub mod coral;
 pub mod creaking_heart;
+pub mod decorated_pot;
 pub mod dripleaf;
 pub mod dripstone;
 pub mod falling;

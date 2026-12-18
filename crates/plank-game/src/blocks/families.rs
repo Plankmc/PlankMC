@@ -1291,6 +1291,9 @@ impl BlockBehaviour for FamiliesBehaviour {
                 container::openers::trigger_event(world, state, pos, b0, b1)
             }
             R::EndGateway => gateway::trigger_event(world, state, pos, b0, b1),
+            // `DecoratedPotBlockEntity.triggerEvent`: event 1 with a wobble style
+            // (0 positive, 1 negative) starts the wobble.
+            R::Analog(AnalogKind::DecoratedPot) => b0 == 1 && (0..2).contains(&b1),
             _ => false,
         }
     }

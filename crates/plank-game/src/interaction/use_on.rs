@@ -53,7 +53,7 @@ use super::rules::{SpawnProtection, within_world_border};
 use crate::block_entity::{campfire, jukebox, lectern};
 use crate::blocks::families::state::{self, get_bool, get_dir, name, with_bool, with_dir};
 use crate::blocks::families::{self, Family, family, tier2_campfire, tier2_lectern, tier2_tools};
-use crate::blocks::reactor::{GrowingKind, Reactor, reactor};
+use crate::blocks::reactor::{AnalogKind, GrowingKind, Reactor, reactor};
 use crate::blocks::sign::{self, Applicator, SignEditors};
 use crate::blocks::{composter, shelf};
 use crate::entity::EntityRef;
@@ -111,7 +111,7 @@ impl InteractionResult {
 }
 
 /// A reply the server sends to the user directly.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub enum UseReply {
     /// `block_update` of the sign, then `open_sign_editor` for this side.
     OpenSignEditor {
@@ -157,6 +157,13 @@ pub enum UseReply {
     StartSleep {
         /// The bed's head.
         pos: BlockPos,
+    },
+    /// A stack taken out of a block into the user's inventory
+    /// (`Inventory.add`, dropped from the player when it does not fit: a chiseled
+    /// bookshelf's book).
+    GiveItem {
+        /// The stack.
+        stack: ItemStack,
     },
 }
 
@@ -538,6 +545,12 @@ fn m9b_block_use_item_on(
         Reactor::Shelf => {
             crate::blocks::shelf::use_item_on(world, context, hand, stack, state, hit)
         }
+        Reactor::Analog(AnalogKind::ChiseledBookshelf) => {
+            crate::blocks::bookshelf::use_item_on(world, context, hand, stack, state, hit)
+        }
+        Reactor::Analog(AnalogKind::DecoratedPot) => {
+            crate::blocks::decorated_pot::use_item_on(world, context, hand, stack, state, hit)
+        }
         _ => None,
     }
 }
@@ -701,6 +714,12 @@ fn m9b_use_without_item(
         Reactor::Lectern => lectern::use_without_item(world, context, state, hit),
         Reactor::Jukebox => jukebox::use_without_item(world, context, state, hit),
         Reactor::Shelf => shelf::use_without_item(world, context, state, hit),
+        Reactor::Analog(AnalogKind::ChiseledBookshelf) => {
+            crate::blocks::bookshelf::use_without_item(world, context, state, hit)
+        }
+        Reactor::Analog(AnalogKind::DecoratedPot) => {
+            crate::blocks::decorated_pot::use_without_item(world, context, state, hit)
+        }
         _ => None,
     }
 }
