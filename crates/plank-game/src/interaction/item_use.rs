@@ -52,6 +52,8 @@ pub enum UseKind {
     Spyglass,
     /// `minecraft:goat_horn` (not started in M10b).
     GoatHorn,
+    /// `minecraft:brush` (started by `useOn`, never by `use`).
+    Brush,
     /// Nothing to use.
     None,
 }
@@ -74,6 +76,7 @@ pub fn kind(stack: &ItemStack) -> UseKind {
         "minecraft:trident" => return UseKind::Trident,
         "minecraft:spyglass" => return UseKind::Spyglass,
         "minecraft:goat_horn" => return UseKind::GoatHorn,
+        "minecraft:brush" => return UseKind::Brush,
         _ => {}
     }
     if consume::consumable(stack).is_some() {
@@ -96,6 +99,7 @@ pub fn use_duration(stack: &ItemStack) -> Option<i32> {
             Some(LONG_USE)
         }
         UseKind::Consumable => consume::use_duration(stack),
+        UseKind::Brush => Some(200),
         UseKind::Spyglass | UseKind::GoatHorn | UseKind::None => None,
     }
 }
@@ -146,7 +150,7 @@ pub fn start(
         }
         UseKind::Trident => !shoot::trident_refused(ctx, stack),
         UseKind::Shield | UseKind::Spear | UseKind::Spyglass => true,
-        UseKind::Consumable | UseKind::GoatHorn | UseKind::None => {
+        UseKind::Consumable | UseKind::GoatHorn | UseKind::Brush | UseKind::None => {
             return UseStart::NotUsed;
         }
     };
@@ -172,6 +176,7 @@ pub fn on_use_tick(
         UseKind::Consumable => consume::on_use_tick(state, ctx, stack),
         UseKind::Crossbow => shoot::crossbow_use_tick(state, ctx, stack, remaining),
         UseKind::Spear => crate::combat::spear::kinetic_tick(state, ctx, stack, remaining),
+        UseKind::Brush => crate::block_entity::brushable::on_use_tick(state, ctx, stack, remaining),
         _ => {}
     }
 }

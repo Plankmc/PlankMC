@@ -822,6 +822,104 @@ mod hooks {
         assert!(s.world.context().events.observed.is_empty());
     }
 
+    /// `TripWireBlock.playerWillDestroy`: breaking a string with shears in the main hand
+    /// disarms it (`disarmed`, the `shear` game event), so the removal leaves both hooks
+    /// detached and unpowered; breaking it empty-handed pulses the hooks instead.
+    #[test]
+    fn shears_disarm_a_tripwire_string() {
+        use crate::blocks::families::state::get_bool;
+        let hook_west = POS;
+        let string_a = BlockPos::new(POS.x + 1, POS.y, POS.z);
+        let string_b = BlockPos::new(POS.x + 2, POS.y, POS.z);
+        let hook_east = BlockPos::new(POS.x + 3, POS.y, POS.z);
+        let setup = |world: &mut MemoryWorld| {
+            world.put(
+                hook_west,
+                crate::blocks::families::state::with_dir(
+                    state("minecraft:tripwire_hook"),
+                    "facing",
+                    crate::world::Direction::East,
+                ),
+            );
+            world.put(
+                hook_east,
+                crate::blocks::families::state::with_dir(
+                    state("minecraft:tripwire_hook"),
+                    "facing",
+                    crate::world::Direction::West,
+                ),
+            );
+            for pos in [string_a, string_b] {
+                world.put(
+                    pos,
+                    crate::blocks::families::state::with_bool(
+                        crate::blocks::families::state::with_bool(
+                            state("minecraft:tripwire"),
+                            "east",
+                            true,
+                        ),
+                        "west",
+                        true,
+                    ),
+                );
+            }
+            // Arm the line the way placing the second hook does.
+            let west = world.state(hook_west);
+            crate::redstone::tripwire::hook_set_placed_by(world, west, hook_west);
+            world.listen(string_a, 16);
+            world.take_game_events();
+        };
+        for (hand_name, powered) in [("minecraft:shears", false), ("minecraft:stick", true)] {
+            let mut world = MemoryWorld::new();
+            setup(&mut world);
+            assert!(get_bool(world.state(hook_west), "attached"), "{hand_name}");
+            let mut facts = crate::world::PlayerFacts::standing(
+                ID,
+                Vec3::new(
+                    f64::from(POS.x) + 0.5,
+                    f64::from(POS.y),
+                    f64::from(POS.z) + 0.5,
+                ),
+            );
+            facts.hands[0] = ItemId::from_name(hand_name).unwrap();
+            world.add_player(facts);
+            let hand = stack(hand_name);
+            let d = digger(GameMode::Survival, &hand);
+            let mut random = DropRandom::new(1, 1);
+            let mut out = DigOutcome::default();
+            assert!(
+                destroy_block(&mut world, &mut random, &d, string_a, &mut out),
+                "{hand_name}"
+            );
+            assert_eq!(world.state(string_a), 0, "{hand_name}");
+            for hook in [hook_west, hook_east] {
+                let hook_state = world.state(hook);
+                assert_eq!(
+                    get_bool(hook_state, "powered"),
+                    powered,
+                    "{hand_name} {hook:?}"
+                );
+                assert_eq!(
+                    get_bool(hook_state, "attached"),
+                    powered,
+                    "{hand_name} {hook:?}"
+                );
+            }
+            let events = events(&mut world);
+            assert_eq!(spawned(&events), [("minecraft:string", 1)], "{hand_name}");
+            let posts = world.take_game_events();
+            let shears: Vec<_> = posts
+                .iter()
+                .filter(|post| post.event == crate::world::game_event::GameEvent::SHEAR)
+                .collect();
+            assert_eq!(
+                shears.len(),
+                usize::from(hand_name.ends_with("shears")),
+                "{hand_name}"
+            );
+        }
+    }
+
     #[test]
     fn modified_break_can_drop_nothing() {
         let (mut s, hooks) = hooked("minecraft:torch");

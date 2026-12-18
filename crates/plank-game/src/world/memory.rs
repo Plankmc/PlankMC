@@ -691,6 +691,9 @@ pub struct MemoryPlayer {
     pub last_hurt_by: Option<(EntityRef, i32)>,
     /// `lastHurtMob` and its timestamp (M11d WF).
     pub last_hurt: Option<(EntityRef, i32)>,
+    /// The equipment stacks in `EQUIPMENT_ORDER` (the domain tests' Thorns gear);
+    /// empty outside the tests that set it.
+    pub equipment: Vec<ItemStack>,
 }
 
 /// The domain tests' players and [`PlayerPort`] (M10b B9): facts plus a [`LivingState`] each;
@@ -727,6 +730,7 @@ impl MemoryPlayers {
                 jump_power: 0.0,
                 shoulders: crate::entity::mob::shoulder::ShoulderData::default(),
                 shoulder_time: 0,
+                equipment: vec![ItemStack::EMPTY; 8],
                 sleeping: None,
                 woke_up: None,
                 last_hurt_by: None,
@@ -832,7 +836,14 @@ impl PlayerPort for MemoryPlayers {
                 .collect(),
             last_hurt_by: player.last_hurt_by,
             last_hurt: player.last_hurt,
+            knockback_resistance: facts.knockback_resistance,
         })
+    }
+
+    fn equipment(&self, player: i32) -> Vec<ItemStack> {
+        self.players
+            .get(&player)
+            .map_or_else(Vec::new, |p| p.equipment.clone())
     }
 
     fn sleeping(&self, player: i32) -> Option<crate::entity::players::SleepInfo> {
@@ -930,6 +941,21 @@ impl PlayerPort for MemoryPlayers {
                 .state
                 .impulse
                 .set(impact, crate::living::impulse::IMPACT_GRACE),
+            PlayerChange::DamageEquipment { slot, amount } => {
+                let index = crate::enchant::EQUIPMENT_ORDER
+                    .iter()
+                    .position(|s| *s == slot)
+                    .unwrap_or(0);
+                if let Some(stack) = target.equipment.get_mut(index) {
+                    let infinite = target.facts.game_mode == GameMode::Creative;
+                    crate::inventory::durability::hurt_and_break(
+                        stack,
+                        amount,
+                        infinite,
+                        &mut world.context().entity_random,
+                    );
+                }
+            }
             // The memory world's players have no portal cooldown.
             PlayerChange::SetPortalCooldown => {}
         }

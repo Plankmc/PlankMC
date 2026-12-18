@@ -13,6 +13,7 @@
 //! is a level without players.
 
 use plank_data::shapes::Aabb;
+use plank_items::ItemStack;
 use plank_types::{BlockPos, Vec3};
 
 use super::EntityRef;
@@ -70,6 +71,9 @@ pub struct PlayerLiving {
     pub last_hurt_by: Option<(EntityRef, i32)>,
     /// `lastHurtMob` and its timestamp (M11d WF: the owner-hurt target goal).
     pub last_hurt: Option<(EntityRef, i32)>,
+    /// `minecraft:knockback_resistance` (a projectile's Punch push scales by
+    /// `max(0, 1 −` it: `AbstractArrow.doKnockback`).
+    pub knockback_resistance: f64,
 }
 
 /// The knockback of a hurt asked through the port (B16).
@@ -164,6 +168,14 @@ pub enum PlayerChange {
         /// The impact position.
         impact: Vec3,
     },
+    /// `change_item_damage` of a post-attack effect (Thorns): the item in `slot`
+    /// takes `amount` damage (`hurtAndBreak`, through Unbreaking).
+    DamageEquipment {
+        /// The equipment slot.
+        slot: plank_items::components::equippable::EquipmentSlot,
+        /// The durability amount.
+        amount: i32,
+    },
     /// `setPortalCooldown()`: the player's dimension-changing delay (an ender pearl on portal
     /// cooldown passes it to its owner, M12 Q3).
     SetPortalCooldown,
@@ -199,6 +211,13 @@ pub trait PlayerPort {
     fn hurt(&mut self, world: &mut dyn BlockWorld, player: i32, hit: &PlayerHit) -> HurtOutcome;
     /// Applies `change` to the player now (the outbox drained first by the application).
     fn apply(&mut self, world: &mut dyn BlockWorld, player: i32, change: PlayerChange);
+    /// The player's equipment stacks in `EQUIPMENT_ORDER` (the victim-equipment half
+    /// of a projectile hit's post-attack effects: Thorns). Empty by default: a port
+    /// that does not track equipment runs no victim-equipment effects.
+    fn equipment(&self, player: i32) -> Vec<ItemStack> {
+        let _ = player;
+        Vec::new()
+    }
     /// The connected player with UUID `uuid` when the level does not hold it (M12 Q3: an
     /// ender pearl's owner in another level, vanilla's `getPlayerInAnyDimension` and
     /// `findOwnerIncludingDeadPlayer`). `None` by default.

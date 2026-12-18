@@ -66,6 +66,7 @@
 pub mod beacon;
 pub mod beehive;
 pub mod brewing;
+pub mod brushable;
 pub mod campfire;
 pub mod conduit;
 pub mod creaking_heart;
@@ -147,6 +148,9 @@ pub enum LiveState {
     CreakingHeart(creaking_heart::CreakingHeartLive),
     /// A sculk sensor, shrieker or catalyst (M11c2 SC).
     Sculk(sculk::SculkLive),
+    /// A brushable block (suspicious sand or gravel): its item, hit direction and
+    /// brush counters.
+    Brushable(brushable::BrushableLive),
 }
 
 /// A live entry's slots lent to a writer (D23's kind-aware lending): a furnace applies the
@@ -361,6 +365,10 @@ impl Live {
             }
             LiveState::Sculk(sculk) => {
                 sculk.encode(nbt);
+                Ok(())
+            }
+            LiveState::Brushable(brushable) => {
+                brushable.encode(nbt);
                 Ok(())
             }
         }
@@ -599,6 +607,12 @@ fn decode(kind: u32, nbt: &Compound, pos: BlockPos) -> Option<(LiveState, usize)
             return Some((LiveState::Campfire(campfire), locked));
         }
         "minecraft:jukebox" => return Some((LiveState::Jukebox(JukeboxLive::decode(nbt)), 0)),
+        "minecraft:brushable_block" => {
+            return Some((
+                LiveState::Brushable(brushable::BrushableLive::decode(nbt)),
+                0,
+            ));
+        }
         "minecraft:lectern" => return Some((LiveState::Lectern(LecternLive::decode(nbt)), 0)),
         "minecraft:bell" => {
             return Some((

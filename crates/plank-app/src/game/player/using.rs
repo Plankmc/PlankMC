@@ -143,6 +143,25 @@ impl ServerState {
         }
     }
 
+    /// `BrushItem.useOn`'s `startUsingItem` (200 ticks): the brush in `hand` starts
+    /// its use when the click's ray found a block; the used stack goes to the
+    /// trackers and the living flags with the next tracker pass, as for a started use.
+    pub(in crate::game) fn start_brushing(&mut self, connection: ConnectionId, hand: Hand) {
+        let stack = self.hand_stack(connection, hand);
+        if stack.is_empty() {
+            return;
+        }
+        let facts = self.player_facts();
+        let Some(((), events)) = self.with_player_living(connection, &facts, |state, _, _| {
+            state.use_state.start(hand, stack.clone(), 200);
+        }) else {
+            return;
+        };
+        self.resend_used_stack(connection, use_state::slot_of(hand), &stack);
+        self.apply_living_events(connection, events);
+        self.sync_use_flags(connection);
+    }
+
     /// Paper's `set_equipment` of the used hand to the trackers (not the player) at a use's
     /// start and its completion (before the shrunk stack; D29, S15, W5 living suite; a
     /// release sends none): the stack as it is in use.
