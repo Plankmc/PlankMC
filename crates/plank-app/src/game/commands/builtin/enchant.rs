@@ -397,11 +397,7 @@ mod tests {
                     "commands.enchant.failed.incompatible",
                     "{version}"
                 );
-                assert_eq!(
-                    args(&chats[0]),
-                    ["item.minecraft.diamond_sword"],
-                    "{version}"
-                );
+                assert_eq!(args(&chats[0]), ["Diamond Sword"], "{version}");
                 server.run("enchant @s minecraft:smite");
                 assert_eq!(
                     server.only_key(),
@@ -426,7 +422,7 @@ mod tests {
                     "commands.enchant.failed.incompatible",
                     "{version}"
                 );
-                assert_eq!(args(&chats[0]), ["item.minecraft.stick"], "{version}");
+                assert_eq!(args(&chats[0]), ["Stick"], "{version}");
 
                 // Unknown enchantment: refused while parsing.
                 server.run("enchant @s minecraft:nope");
@@ -534,7 +530,7 @@ mod tests {
         server.run("enchant @s minecraft:sharpness 4");
         let chats = server.chats();
         assert_eq!(key(&chats[0]), "commands.enchant.failed.incompatible");
-        assert_eq!(args(&chats[0]), ["item.minecraft.enchanted_book"]);
+        assert_eq!(args(&chats[0]), ["Enchanted Book"]);
         assert!(main_hand_levels(&server).is_empty());
     }
 }

@@ -2555,6 +2555,12 @@ const KNOWN_1: &[Known] = &[
         why: "as above, on Bravo",
     },
     Known {
+        label: "Alpha: /rotate Bravo facing entity Alpha eyes @Bravo",
+        paper: Expect::Has("player_look_at"),
+        plank: Expect::Has("player_look_at"),
+        why: "the eyes anchor differs in the last bits (vanilla's float eye height vs               Plank's double constant)",
+    },
+    Known {
         label: "Alpha: /ride @e[type=minecraft:cow,limit=1] mount @e[type=minecraft:oak_boat,limit=1] @Alpha",
         paper: Expect::Has("commands.ride.mount.success"),
         plank: Expect::Has("commands.ride.mount.success"),

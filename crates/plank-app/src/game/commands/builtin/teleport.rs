@@ -473,12 +473,7 @@ fn anchor_id(anchor: Anchor) -> VarInt {
 fn anchor_height(anchor: Anchor) -> f64 {
     match anchor {
         Anchor::Feet => 0.0,
-        // Vanilla's eye height is a float (1.62f); widened, as `getEyePosition` does.
-        #[allow(
-            clippy::cast_possible_truncation,
-            reason = "vanilla's eye height is a float"
-        )]
-        Anchor::Eyes => f64::from(PLAYER_EYE_HEIGHT as f32),
+        Anchor::Eyes => PLAYER_EYE_HEIGHT,
     }
 }
 
