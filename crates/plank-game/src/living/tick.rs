@@ -1096,20 +1096,71 @@ pub fn fall_damage(fall: &FallDamage, safe_fall_distance: f64, attribute_multipl
     floored.max(0)
 }
 
-/// `LivingEntity.causeFallDamage` for a player: the damage of `fall` with the player's
-/// attributes, through the pipeline (the `fall_damage` rule, creative and Feather Falling are
-/// the pipeline's). Returns the damage asked (0: nothing was asked) and whether the hurt went
-/// through (Paper plays the fall sounds only then).
-pub fn cause_fall_damage(
+/// `Player.causeFallDamage` and `LivingEntity.causeFallDamage` for a player landing with
+/// `fall` at `feet_y`: `mayfly` takes nothing at all, a fall from 2.0 adds the fall
+/// statistic, the impulse context caps the fall (a wind charge or a mace), and a calculated
+/// damage above 0 resets the impulse, plays the fall sound and the block's fall sound to the
+/// other players, then hurts (the `fall_damage` rule, creative and Feather Falling are the
+/// pipeline's). Returns the damage asked (0: nothing was asked) and whether the hurt went
+/// through.
+pub fn cause_player_fall(
     state: &mut LivingState,
     ctx: &mut dyn LivingCtx,
-    fall: &FallDamage,
+    fall: &mut FallDamage,
+    feet_y: f64,
 ) -> (i32, bool) {
+    if ctx.abilities().may_fly {
+        return (0, false);
+    }
+    if fall.distance >= 2.0 {
+        #[allow(
+            clippy::cast_possible_truncation,
+            reason = "a bounded fall in centimetres"
+        )]
+        let centimetres = (fall.distance * 100.0).round() as i32;
+        let entity_id = ctx.entity_id();
+        ctx.world().context().award.award_stat(
+            entity_id,
+            crate::award::stat::FALL_ONE_CM,
+            centimetres,
+        );
+    }
+    if state.impulse.impact.is_some() {
+        fall.distance = state.impulse.effective_fall(fall.distance, feet_y);
+        state.impulse.on_landing(feet_y);
+    }
     let safe = state.attributes.value(names::SAFE_FALL_DISTANCE);
     let multiplier = state.attributes.value(names::FALL_DAMAGE_MULTIPLIER);
     let damage = fall_damage(fall, safe, multiplier);
     if damage <= 0 {
         return (0, false);
+    }
+    state.impulse.reset();
+    let pos = ctx.position();
+    if let Some(sound) = crate::blocks::sign::sound_id(fall_sound(damage)) {
+        ctx.events().push(LivingEvent::OthersSound {
+            sound,
+            source: SoundSource::Players,
+            pos,
+            volume: 1.0,
+            pitch: 1.0,
+            except_self: true,
+        });
+    }
+    let below = block_containing(Vec3::new(pos.x, pos.y - f64::from(0.2_f32), pos.z));
+    let block = ctx.world().state(below);
+    if !plank_data::blocks::is_air(block)
+        && let Some(physics) = plank_data::physics::state(block)
+    {
+        let sound_type = physics.sound_type();
+        ctx.events().push(LivingEvent::OthersSound {
+            sound: sound_type.fall_sound,
+            source: SoundSource::Players,
+            pos,
+            volume: sound_type.volume * 0.5,
+            pitch: sound_type.pitch * 0.75,
+            except_self: true,
+        });
     }
     #[allow(clippy::cast_precision_loss, reason = "small damage values")]
     let outcome = damage::hurt(state, ctx, &DamageSource::of(fall.kind), damage as f32);

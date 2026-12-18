@@ -417,3 +417,122 @@ fn a_ridden_vehicle_landing_hurts_the_horse_and_the_rider_once() {
         });
     }
 }
+
+/// A saddled horse nine blocks above the ground under the player, the player riding it.
+/// Returns the horse and its position.
+#[allow(
+    clippy::cast_possible_truncation,
+    reason = "the spawn point is near the origin"
+)]
+fn ridden_horse(state: &mut ServerState, spawn: Vec3) -> (i32, Vec3) {
+    state.handle(
+        Inbound::Console {
+            line: format!(
+                "setblock {} {} {} minecraft:stone",
+                spawn.x.floor() as i32,
+                spawn.y.floor() as i32 - 1,
+                spawn.z.floor() as i32
+            ),
+        },
+        Instant::now(),
+    );
+    let at = Vec3::new(spawn.x, spawn.y + 9.0, spawn.z);
+    let horse = state.summon_entity("minecraft:horse", at, None).unwrap();
+    if let plank_game::entity::EntityKind::Mob(mob) = &mut state
+        .block_changes
+        .context
+        .entities
+        .get_mut(horse)
+        .unwrap()
+        .kind
+    {
+        mob.mob.equipment.set(
+            plank_items::components::equippable::EquipmentSlot::Saddle,
+            plank_items::ItemStack::of(
+                plank_items::ItemId::from_name("minecraft:saddle").unwrap(),
+                1,
+            ),
+        );
+    }
+    let player = state.players[&1].entity_id();
+    state
+        .block_changes
+        .context
+        .entities
+        .get_mut(horse)
+        .unwrap()
+        .base
+        .passenger_ids
+        .push(player);
+    state.players.get_mut(&1).unwrap().set_vehicle(Some(horse));
+    (horse, at)
+}
+
+/// The client moves the horse down onto the floor.
+fn move_horse_down(state: &mut ServerState, at: Vec3) {
+    send(
+        state,
+        play::Serverbound::MoveVehicle(play::MoveVehicle {
+            x: at.x,
+            y: at.y - 9.0,
+            z: at.z,
+            yaw: 0.0,
+            pitch: 0.0,
+            on_ground: true,
+        }),
+    );
+}
+
+/// The fall statistic of the player on connection 1.
+fn fall_stat(state: &ServerState) -> i32 {
+    let key = plank_game::stat::StatKey::custom(plank_game::award::stat::FALL_ONE_CM);
+    state.players[&1].stats().get(&key)
+}
+
+/// P6: the rider's fall is the player's own rule - a 9-block fall is 6 damage and 900
+/// centimetres of statistic.
+#[test]
+fn a_rider_fall_uses_the_player_rule() {
+    let (mut state, spawn) = joined();
+    let (_, at) = ridden_horse(&mut state, spawn);
+    let before = state.players[&1].living().health;
+    move_horse_down(&mut state, at);
+    for _ in 0..3 {
+        state.tick(Instant::now());
+    }
+    assert_eq!(before - state.players[&1].living().health, 6.0);
+    assert_eq!(fall_stat(&state), 900);
+}
+
+/// P6: `Player.causeFallDamage`'s mayfly refusal - a creative rider takes nothing and
+/// counts no statistic.
+#[test]
+fn a_creative_rider_takes_no_fall_damage() {
+    let (mut state, spawn) = joined();
+    state.players.get_mut(&1).unwrap().abilities.may_fly = true;
+    let (_, at) = ridden_horse(&mut state, spawn);
+    let before = state.players[&1].living().health;
+    move_horse_down(&mut state, at);
+    for _ in 0..3 {
+        state.tick(Instant::now());
+    }
+    assert_eq!(state.players[&1].living().health, before);
+    assert_eq!(fall_stat(&state), 0);
+}
+
+/// P6: the rider's fall goes through the player's impulse context - an impact 6 above the
+/// landing caps 9 to 6 (3 damage) and the damage resets the context.
+#[test]
+fn a_rider_fall_is_capped_by_the_impulse() {
+    let (mut state, spawn) = joined();
+    let (_, at) = ridden_horse(&mut state, spawn);
+    let impact = Vec3::new(spawn.x, spawn.y + 6.0, spawn.z);
+    set_impulse(&mut state, impact, IMPACT_GRACE);
+    let before = state.players[&1].living().health;
+    move_horse_down(&mut state, at);
+    for _ in 0..3 {
+        state.tick(Instant::now());
+    }
+    assert_eq!(before - state.players[&1].living().health, 3.0);
+    assert_eq!(state.players[&1].living().impulse.impact, None);
+}

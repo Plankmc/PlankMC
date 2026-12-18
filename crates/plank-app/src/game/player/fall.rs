@@ -13,10 +13,11 @@
 //! accepted move that ends on the ground then tries the reset (`tryResetCurrentImpulseContext`:
 //! only once the grace is 0).
 //!
-//! Paper's order for a damaging landing: the hurt first, then (only when it went through) the
-//! small or big fall sound and the block's fall sound (volume × 0.5, pitch × 0.75), to the
-//! other players only (S13, S11). The landing's block dust (`level_particles` of the landing
-//! block) goes to everyone within 32 blocks before the hurt (D31, S11).
+//! A landing whose calculated damage is above 0 pays the impulse reset, the small or big fall
+//! sound and the block's fall sound (volume × 0.5, pitch × 0.75), to the other players only,
+//! before the hurt, even when the hurt is refused (S13, S11). The landing's block dust
+//! (`level_particles` of the landing block) goes to everyone within 32 blocks before the
+//! hurt (D31, S11).
 
 use plank_game::attribute::definitions::names::SAFE_FALL_DISTANCE;
 use plank_game::entity::EntityRef;
@@ -330,32 +331,23 @@ impl ServerState {
                         own.feet,
                         &context,
                     );
-                    // B29: the impact caps the fall; the landing may reset the context.
-                    if state.impulse.impact.is_some() {
-                        fall.distance = state.impulse.effective_fall(fall.distance, own.feet.y);
-                        state.impulse.on_landing(own.feet.y);
-                    }
-                    // `causeFallDamage` runs inside `fallOn`, before the reset, so the combat
-                    // entry records the fall distance (the fall death messages).
-                    let (damage, hurt) = tick::cause_fall_damage(state, ctx, &fall);
-                    if damage > 0 {
-                        state.impulse.reset();
-                    }
+                    // B29: `causeFallDamage` runs inside `fallOn`, before the reset, so the
+                    // combat entry records the fall distance (the fall death messages). The
+                    // player's own rule (mayfly, statistic, impulse, sounds, hurt) is shared
+                    // with the rider fall.
+                    let _ = tick::cause_player_fall(state, ctx, &mut fall, own.feet.y);
                     state.fall_distance = 0.0;
-                    Some((damage, hurt, block, dust))
+                    dust
                 }
             }
         });
-        let Some((landing, events)) = outcome else {
+        let Some((dust, events)) = outcome else {
             return;
         };
-        if let Some((_, _, _, Some(dust))) = &landing {
-            self.send_level_particles(dust);
+        if let Some(dust) = dust {
+            self.send_level_particles(&dust);
         }
         self.apply_living_events(connection, events);
-        if let Some((damage, true, block, _)) = landing {
-            self.fall_sounds(connection, own.feet, damage, block);
-        }
     }
 
     /// `ServerLevel.sendParticles`: `packet` to every player strictly within 32 blocks, in
@@ -380,28 +372,6 @@ impl ServerState {
             if let Some(player) = self.players.get_mut(&target) {
                 player.send_bytes(&bytes);
             }
-        }
-    }
-
-    /// The fall sounds of a damaging landing, to the other players: the small or big fall
-    /// (1.0, 1.0), then the block's fall sound (volume × 0.5, pitch × 0.75).
-    fn fall_sounds(&mut self, connection: ConnectionId, feet: Vec3, damage: i32, block: u16) {
-        if let Some(sound) =
-            plank_items::registry::id_of("minecraft:sound_event", tick::fall_sound(damage))
-        {
-            self.send_sound_near(Some(connection), sound, feet, 1.0, 1.0);
-        }
-        if !plank_data::blocks::is_air(block)
-            && let Some(physics) = plank_data::physics::state(block)
-        {
-            let sound_type = physics.sound_type();
-            self.send_sound_near(
-                Some(connection),
-                sound_type.fall_sound,
-                feet,
-                sound_type.volume * 0.5,
-                sound_type.pitch * 0.75,
-            );
         }
     }
 }

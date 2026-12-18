@@ -94,35 +94,28 @@ pub(crate) fn on_move_vehicle(
 }
 
 /// `ServerPlayer.causeFallDamage` of a vehicle's landing propagated to the player
-/// ([`plank_game::entity::events::EntityEvent::PlayerFall`]): the player's own damage (its
-/// safe fall distance and fall multiplier), through the player pipeline.
+/// ([`plank_game::entity::events::EntityEvent::PlayerFall`]): the player's own fall rule, the
+/// same function as the player's own landing (mayfly, statistic, impulse, sounds, hurt).
 pub(in crate::game) fn hurt_rider_fall(
     state: &mut ServerState,
     target: i32,
     fall: &plank_game::entity::physics::movement::FallDamage,
 ) {
-    use plank_game::attribute::definitions::names::{FALL_DAMAGE_MULTIPLIER, SAFE_FALL_DISTANCE};
-
     let Some(connection) = state.connection_of(target) else {
         return;
     };
-    let (safe, multiplier) = {
-        let living = state.players[&connection].living();
-        (
-            living.attributes.value(SAFE_FALL_DISTANCE),
-            living.attributes.value(FALL_DAMAGE_MULTIPLIER),
-        )
-    };
-    let damage = plank_game::living::tick::fall_damage(fall, safe, multiplier);
-    if damage <= 0 {
+    let facts = state.player_facts();
+    let Some(own) = facts.iter().find(|f| f.entity_id == target).copied() else {
         return;
-    }
-    #[allow(clippy::cast_precision_loss, reason = "small damage values")]
-    state.hurt_player(
-        target,
-        &plank_game::living::damage::DamageSource::of(fall.kind),
-        damage as f32,
-    );
+    };
+    let outcome = state.with_player_living(connection, &facts, |living, _body, ctx| {
+        let mut fall = fall.clone();
+        plank_game::living::tick::cause_player_fall(living, ctx, &mut fall, own.feet.y)
+    });
+    let Some((_, events)) = outcome else {
+        return;
+    };
+    state.apply_living_events(connection, events);
 }
 
 /// `FoodOnAStickItem.use` (M11d RD): when the player rides a mob it controls and `stack` is
