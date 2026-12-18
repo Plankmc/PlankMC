@@ -1592,7 +1592,10 @@ impl BlockSource for TriggerWorld<'_> {
     fn in_structure(&self, pos: BlockPos, structures: &[plank_types::Identifier]) -> Option<bool> {
         // `LocationPredicate.matches` reads structures only for a loaded chunk.
         self.chunks.get(pos.chunk())?;
-        Some(self.generator.structure_has_piece_at(pos, structures))
+        Some(
+            self.generator
+                .structure_has_piece_at(pos, structures, &|chunk| self.chunks.get(chunk)),
+        )
     }
 }
 

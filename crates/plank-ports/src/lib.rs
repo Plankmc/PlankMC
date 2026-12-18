@@ -357,9 +357,16 @@ pub trait ChunkGenerator: Send + Sync {
 
     /// `StructureManager.getStructureWithPieceAt` (the structures location predicate):
     /// whether `pos` lies inside a piece of a start of one of `structures` (registry
-    /// ids) that the chunk at `pos` references. The default knows no structures.
-    fn structure_has_piece_at(&self, pos: BlockPos, structures: &[Identifier]) -> bool {
-        let _ = (pos, structures);
+    /// ids) that the chunk at `pos` references. `chunk_at` answers the level's loaded
+    /// chunks, whose saved starts and references the manager reads. The default knows no
+    /// structures.
+    fn structure_has_piece_at<'a>(
+        &self,
+        pos: BlockPos,
+        structures: &[Identifier],
+        chunk_at: &dyn Fn(ChunkPos) -> Option<&'a Chunk>,
+    ) -> bool {
+        let _ = (pos, structures, chunk_at);
         false
     }
 
