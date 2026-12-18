@@ -28,9 +28,10 @@
 //!    vehicle ridden by a player is simulated by the rider's client).
 //! 3. **Blocks** (an interaction other than KEEP): the list is shuffled with the level random,
 //!    then Paper walks it backwards keeping the non-air positions; each position's block runs
-//!    its `on_explosion_hit` ([`default_on_explosion_hit`]: the loot into the 16-stack
-//!    collectors, air with flags 3, `was_exploded`, where TNT chains); the collected stacks pop
-//!    at their positions afterwards (`block_drops`).
+//!    its `on_explosion_hit` ([`default_on_explosion_hit`]: `spawnAfterBreak` (ore experience
+//!    for a player-caused blast, a silverfish from an infested block), the loot into the
+//!    16-stack collectors, air with flags 3, `was_exploded`, where TNT chains); the collected
+//!    stacks pop at their positions afterwards (`block_drops`).
 //! 4. **Fire** (fire explosions): each listed position, with `nextInt(3) == 0`, air above a
 //!    solid-render block, becomes fire (flags 3).
 //! 5. **The packet work** ([`EntityEvent::Explode`]): pushed last, so the application sends
