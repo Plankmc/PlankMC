@@ -120,13 +120,8 @@ fn put_scenario(s: &mut Script<'_>, name: &str, from: usize, target: &str) -> Re
 
 /// The entity ids of `type_name` spawned since `from`, in spawn order.
 fn spawned_ids(trace: &JoinTrace, from: usize, type_name: &str) -> Vec<i32> {
-    let Some(want) =
-        plank_data::registry::synced_registry("minecraft:entity_type").and_then(|registry| {
-            registry
-                .entries
-                .iter()
-                .position(|entry| *entry == type_name)
-        })
+    let Some(want) = plank_data::registry::synced_registry("minecraft:entity_type")
+        .and_then(|registry| registry.id_of(type_name))
     else {
         return Vec::new();
     };
