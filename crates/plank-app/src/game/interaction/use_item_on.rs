@@ -485,6 +485,9 @@ impl ServerState {
                 }
                 // The bed's sleep (M11d CT's state, started here).
                 UseReply::StartSleep { pos } => self.start_sleep(connection, *pos),
+                UseReply::TooHigh { limit } => {
+                    self.send_overlay(connection, too_high_message(*limit));
+                }
                 // A book taken out of a chiseled bookshelf: into the inventory, or
                 // dropped from the player when it does not fit.
                 UseReply::GiveItem { stack } => {

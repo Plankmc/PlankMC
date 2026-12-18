@@ -784,6 +784,8 @@ pub fn can_survive(world: &dyn BlockWorld, state: u16, pos: BlockPos) -> bool {
 pub fn can_be_replaced(world: &dyn BlockWorld, state: u16, context: &PlaceContext<'_>) -> bool {
     use Family as F;
     match family(state) {
+        // `ScaffoldingBlock.canBeReplaced`: the held item is scaffolding.
+        F::Scaffolding => context.holds_item_of(state),
         F::Slab => stairs::slab_can_be_replaced(state, context),
         F::SnowLayer | F::Candle | F::SeaPickle | F::TurtleEgg | F::Segmented(_) => {
             counters::can_be_replaced(world, state, context)

@@ -165,6 +165,13 @@ pub enum UseReply {
         /// The stack.
         stack: ItemStack,
     },
+    /// The placement ran past the top of the world (`sendBuildLimitMessage`): the
+    /// `build.tooHigh` overlay with this limit (a scaffolding column's end above the
+    /// build height).
+    TooHigh {
+        /// The highest block y (`minY + height − 1`).
+        limit: i32,
+    },
 }
 
 /// What a use did.
