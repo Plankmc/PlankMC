@@ -17,7 +17,7 @@ use std::fmt::Write as _;
 use std::sync::Arc;
 
 use plank_nbt::{Compound, Tag};
-use plank_types::{BlockPos, Vec3};
+use plank_types::{BlockPos, ChunkPos, Vec3};
 use sha2::{Digest, Sha256};
 
 use super::spawn::{self, SpawnGroupData};
@@ -1065,6 +1065,95 @@ fn zombie_handle_attributes_use_the_entity_random() {
         .attributes
         .base("minecraft:spawn_reinforcements");
     assert_eq!(base.to_bits(), reinforcement.to_bits());
+}
+
+/// Every living type's supplier carries `minecraft:scale` (default 1, clamped to the
+/// official 0.0625..=16 range), and a mob whose scale is set has its box and eyes follow
+/// it (`LivingEntity.getDimensions` scales the default dimensions by `getScale`, and a
+/// scale change refreshes them).
+#[test]
+fn scale_attribute_scales_a_mobs_box_and_eyes() {
+    let mut world = MemoryWorld::new();
+    let stone = plank_data::blocks::default_state("minecraft:stone").unwrap();
+    for x in 60..=68 {
+        for z in 60..=68 {
+            world.put(BlockPos::new(x, 63, z), stone);
+        }
+    }
+    world.context().entities.set_chunk_level(
+        ChunkPos::new(4, 4),
+        crate::entity::index::Visibility::Ticking,
+    );
+    let pig = world.add_mob("minecraft:pig", Vec3::new(64.5, 64.0, 64.5));
+    let mob = the_mob(world.context_ref().entities.get(pig).unwrap());
+    assert!(mob.living.attributes.has_attribute("minecraft:scale"));
+    assert_eq!(mob.living.attributes.value("minecraft:scale"), 1.0);
+    // The official bounds clamp the value.
+    let mut clamped = mob.living.attributes.clone();
+    clamped.set_base("minecraft:scale", 100.0);
+    assert_eq!(clamped.value("minecraft:scale"), 16.0);
+    clamped.set_base("minecraft:scale", 0.0);
+    assert_eq!(clamped.value("minecraft:scale"), 0.0625);
+    // Set the scale to 2 the way the attribute command does, then tick.
+    the_mob_mut(world.context().entities.get_mut(pig).unwrap())
+        .living
+        .attributes
+        .set_base("minecraft:scale", 2.0);
+    world.step(2);
+    let entity = world.context_ref().entities.get(pig).unwrap();
+    assert_eq!(entity.base.width, 0.9 * 2.0);
+    assert_eq!(entity.base.height, 0.9 * 2.0);
+    let facts = super::mob_facts(entity).unwrap();
+    // The eye height follows the scale (through the decimal eye offset, hence the tolerance).
+    assert!((facts.eye_pos.y - entity.base.pos.y - 1.53).abs() < 1.0e-9);
+}
+
+/// A mob loaded from saved NBT with a scale base and modifier keeps the scaled box
+/// (the summon path loads `Attributes` the same way).
+#[test]
+fn a_loaded_scale_attribute_scales_the_box() {
+    let modifier = Compound::new()
+        .with("id", "minecraft:generic.scale_test")
+        .with("amount", 0.5_f64)
+        .with("operation", "add_value");
+    let entry = Compound::new()
+        .with("id", "minecraft:scale")
+        .with("base", 2.0_f64)
+        .with("modifiers", Tag::List(vec![Tag::Compound(modifier)]));
+    let stored = Compound::new()
+        .with(
+            "Pos",
+            Tag::List(vec![
+                Tag::Double(64.5),
+                Tag::Double(64.0),
+                Tag::Double(64.5),
+            ]),
+        )
+        .with("Health", 10.0_f32)
+        .with("attributes", Tag::List(vec![Tag::Compound(entry)]));
+    for version in [
+        plank_data::GameVersion::V26_3,
+        plank_data::GameVersion::V26_4,
+    ] {
+        plank_data::game_data::with_version(version, || {
+            let mut e = JavaRandom::new(7);
+            let entity = super::nbt::decode(&stored, "pig", type_id("pig"), &mut e).unwrap();
+            assert_eq!(
+                the_mob(&entity).living.attributes.value("minecraft:scale"),
+                2.5,
+                "{version}"
+            );
+            assert_eq!(entity.base.width, 0.9 * 2.5, "{version}");
+            assert_eq!(entity.base.height, 0.9 * 2.5, "{version}");
+        });
+    }
+}
+
+fn the_mob_mut(entity: &mut Entity) -> &mut Mob {
+    match &mut entity.kind {
+        EntityKind::Mob(mob) => mob,
+        _ => panic!("not a mob"),
+    }
 }
 
 /// MV-B2: 26.4 gives a new mob a yaw in degrees (`nextFloat × 360`); 26.3 stores a radians

@@ -74,6 +74,9 @@ pub struct PlayerLiving {
     /// `minecraft:knockback_resistance` (a projectile's Punch push scales by
     /// `max(0, 1 −` it: `AbstractArrow.doKnockback`).
     pub knockback_resistance: f64,
+    /// `getScale()` (the player's `minecraft:scale` as a float; its vehicle
+    /// attachment point scales by it).
+    pub scale: f32,
 }
 
 /// The knockback of a hurt asked through the port (B16).

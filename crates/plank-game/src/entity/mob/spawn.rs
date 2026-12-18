@@ -482,9 +482,12 @@ fn finalize_inner<'r>(
         _ => return,
     };
     if let EntityKind::Mob(mob) = &entity.kind
-        && (baby || mob.species.cube().is_some())
+        && (baby
+            || mob.species.cube().is_some()
+            || super::scale_of(mob).to_bits() != 1.0_f32.to_bits())
     {
-        let (width, height, _) = dimensions(type_id, &mob.species, baby);
+        let (width, height, _) =
+            super::scaled_dimensions(type_id, &mob.species, baby, super::scale_of(mob));
         entity.base.width = width;
         entity.base.height = height;
     }

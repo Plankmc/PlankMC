@@ -150,6 +150,11 @@ impl PlayerPort for GamePlayers<'_> {
             // The last mob the player attacked is not tracked by the application yet.
             last_hurt: None,
             knockback_resistance: living.attributes.value("minecraft:knockback_resistance"),
+            #[allow(
+                clippy::cast_possible_truncation,
+                reason = "vanilla narrows the attribute value to a float"
+            )]
+            scale: living.attributes.value("minecraft:scale") as f32,
         })
     }
 

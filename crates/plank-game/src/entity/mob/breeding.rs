@@ -15,7 +15,7 @@
 
 use plank_types::Vec3;
 
-use super::{Mob, MobCtx, dimensions};
+use super::{Mob, MobCtx, scale_of, scaled_dimensions};
 use crate::entity::ai::AiCx;
 use crate::entity::{Entity, EntityKind, EntityRef};
 use crate::hooks::{
@@ -110,7 +110,7 @@ pub fn set_age_of(entity: &mut Entity, age: i32) {
     let old = ageable.age;
     ageable.age = age;
     if (old < 0) != (age < 0) {
-        let (width, height, _) = dimensions(type_id, &mob.species, age < 0);
+        let (width, height, _) = scaled_dimensions(type_id, &mob.species, age < 0, scale_of(mob));
         entity.base.width = width;
         entity.base.height = height;
         // M11c1 HG: the hoglin's `ageBoundaryReached` (its attack damage).

@@ -172,7 +172,12 @@ pub fn set_puff_state(cx: &mut MobCtx<'_>, state: i32) {
         puffer.puff_state = state;
     }
     let type_id = cx.type_id();
-    let (width, height, _) = super::super::dimensions(type_id, &cx.mob().species, false);
+    let (width, height, _) = super::super::scaled_dimensions(
+        type_id,
+        &cx.mob().species,
+        false,
+        super::super::scale_of(cx.mob()),
+    );
     let base = cx.base_mut();
     base.width = width;
     base.height = height;

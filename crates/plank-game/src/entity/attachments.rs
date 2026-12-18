@@ -110,25 +110,34 @@ const VEHICLE: &[(&str, f32)] = &[
     ("minecraft:zombified_piglin", 0.7),
 ];
 
-fn point([x, y, z]: [f32; 3]) -> Vec3 {
-    Vec3::new(f64::from(x), f64::from(y), f64::from(z))
+fn point([x, y, z]: [f32; 3], scale: f64) -> Vec3 {
+    Vec3::new(
+        f64::from(x) * scale,
+        f64::from(y) * scale,
+        f64::from(z) * scale,
+    )
 }
 
-/// The passenger attachment point `index` of the type `name` (clamped to its last point), or
+/// The passenger attachment point `index` of the type `name` (clamped to its last point),
+/// scaled by the vehicle's `getScale` (`getDimensions` scales the attachments), or
 /// `None` for a type without an entry.
-pub fn passenger_point(name: &str, index: usize) -> Option<Vec3> {
+pub fn passenger_point(name: &str, index: usize, scale: f64) -> Option<Vec3> {
     let (_, points) = PASSENGER.iter().find(|(n, _)| *n == name)?;
     let last = points.len().checked_sub(1)?;
-    points.get(index.min(last)).copied().map(point)
+    points
+        .get(index.min(last))
+        .copied()
+        .map(|p| point(p, scale))
 }
 
 /// The average of the type `name`'s `PASSENGER` points (`EntityAttachments.getAverage`,
-/// unrotated), or `(0, height, 0)` for a type without an entry (the fallback point).
+/// unrotated), scaled by `scale`, or `(0, height, 0)` for a type without an entry (the
+/// fallback point, whose `height` the caller already scaled).
 #[allow(
     clippy::cast_precision_loss,
     reason = "a type has at most a few points"
 )]
-pub fn passenger_average(name: &str, height: f64) -> Vec3 {
+pub fn passenger_average(name: &str, height: f64, scale: f64) -> Vec3 {
     let Some((_, points)) = PASSENGER.iter().find(|(n, _)| *n == name) else {
         return Vec3::new(0.0, height, 0.0);
     };
@@ -139,21 +148,22 @@ pub fn passenger_average(name: &str, height: f64) -> Vec3 {
         z += f64::from(point[2]);
     }
     let count = points.len() as f64;
-    Vec3::new(x / count, y / count, z / count)
+    Vec3::new(x / count * scale, y / count * scale, z / count * scale)
 }
 
 /// `Avatar.DEFAULT_VEHICLE_ATTACHMENT`'s height: a double, unlike the `ridingOffset` floats.
 pub const AVATAR_VEHICLE_HEIGHT: f64 = 0.6;
 
-/// The vehicle attachment height of the type `name`, or `None` for a type without an entry.
-pub fn vehicle_height(name: &str) -> Option<f64> {
+/// The vehicle attachment height of the type `name`, scaled by the rider's `getScale`, or
+/// `None` for a type without an entry.
+pub fn vehicle_height(name: &str, scale: f64) -> Option<f64> {
     if matches!(name, "minecraft:player" | "minecraft:mannequin") {
-        return Some(AVATAR_VEHICLE_HEIGHT);
+        return Some(AVATAR_VEHICLE_HEIGHT * scale);
     }
     VEHICLE
         .iter()
         .find(|(n, _)| *n == name)
-        .map(|(_, y)| f64::from(*y))
+        .map(|(_, y)| f64::from(*y) * scale)
 }
 
 #[cfg(test)]
@@ -163,22 +173,43 @@ mod tests {
     #[test]
     fn lookups_follow_the_vanilla_builders() {
         assert_eq!(
-            passenger_point("minecraft:pig", 0),
+            passenger_point("minecraft:pig", 0, 1.0),
             Some(Vec3::new(0.0, f64::from(0.86875_f32), 0.0))
         );
         // A single-point type clamps its index; the ghast's four points do not.
         assert_eq!(
-            passenger_point("minecraft:llama", 3),
-            passenger_point("minecraft:llama", 0)
+            passenger_point("minecraft:llama", 3, 1.0),
+            passenger_point("minecraft:llama", 0, 1.0)
         );
         assert_eq!(
-            passenger_point("minecraft:happy_ghast", 1),
+            passenger_point("minecraft:happy_ghast", 1, 1.0),
             Some(Vec3::new(f64::from(-1.7_f32), 4.0, 0.0))
         );
-        assert_eq!(passenger_point("minecraft:cod", 0), None);
-        assert_eq!(vehicle_height("minecraft:player"), Some(0.6));
-        assert_eq!(vehicle_height("minecraft:ghast"), Some(f64::from(-0.5_f32)));
-        assert_eq!(vehicle_height("minecraft:pig"), None);
+        assert_eq!(passenger_point("minecraft:cod", 0, 1.0), None);
+        assert_eq!(vehicle_height("minecraft:player", 1.0), Some(0.6));
+        assert_eq!(
+            vehicle_height("minecraft:ghast", 1.0),
+            Some(f64::from(-0.5_f32))
+        );
+        assert_eq!(vehicle_height("minecraft:pig", 1.0), None);
+        // `getDimensions` scales the attachments by `getScale`.
+        assert_eq!(
+            passenger_point("minecraft:pig", 0, 2.0),
+            Some(Vec3::new(0.0, f64::from(0.86875_f32) * 2.0, 0.0))
+        );
+        assert_eq!(
+            passenger_average("minecraft:pig", 1.8, 2.0),
+            Vec3::new(0.0, f64::from(0.86875_f32) * 2.0, 0.0)
+        );
+        assert_eq!(
+            passenger_average("minecraft:cod", 0.9, 2.0),
+            Vec3::new(0.0, 0.9, 0.0),
+            "the fallback point is the caller's already-scaled box top"
+        );
+        assert_eq!(
+            vehicle_height("minecraft:zombie", 2.0),
+            Some(f64::from(0.7_f32) * 2.0)
+        );
     }
 
     /// Both are `Zombie`s with `ridingOffset(-0.7F)`, so a frostbite sits as high as a husk
@@ -186,11 +217,11 @@ mod tests {
     #[test]
     fn a_frostbite_sits_as_high_as_a_husk() {
         assert_eq!(
-            vehicle_height("minecraft:frostbite"),
-            vehicle_height("minecraft:husk")
+            vehicle_height("minecraft:frostbite", 1.0),
+            vehicle_height("minecraft:husk", 1.0)
         );
         assert_eq!(
-            vehicle_height("minecraft:frostbite"),
+            vehicle_height("minecraft:frostbite", 1.0),
             Some(f64::from(0.7_f32))
         );
     }

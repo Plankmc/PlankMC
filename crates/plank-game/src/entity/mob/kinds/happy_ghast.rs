@@ -1240,7 +1240,9 @@ pub fn passenger_attachment(vehicle: &crate::entity::Entity, index: usize) -> Op
     if !is_happy_ghast(&mob.species) {
         return None;
     }
-    Some(SEATS[index.min(MAX_PASSENGERS - 1)])
+    let scale = f64::from(super::super::scale_of(mob));
+    let seat = SEATS[index.min(MAX_PASSENGERS - 1)];
+    Some(Vec3::new(seat.x * scale, seat.y * scale, seat.z * scale))
 }
 
 /// `getDismountLocationForPassenger`: on top of the ghast.

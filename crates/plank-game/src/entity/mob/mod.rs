@@ -302,6 +302,62 @@ pub fn dimensions(type_id: i32, species: &Species, baby: bool) -> (f32, f32, f32
     }
 }
 
+/// `LivingEntity.getScale`: the mob's `minecraft:scale` value as a float (the attribute
+/// map clamps it to the official 0.0625..=16 range; a supplier without the attribute
+/// answers the attribute's default 1).
+#[allow(
+    clippy::cast_possible_truncation,
+    reason = "vanilla narrows the attribute value to a float"
+)]
+pub fn scale_of(mob: &Mob) -> f32 {
+    mob.living
+        .attributes
+        .value(crate::attribute::definitions::names::SCALE) as f32
+}
+
+/// `LivingEntity.getDimensions(pose)`: [`dimensions`] (the mob's default dimensions for
+/// its pose, baby state and species state) scaled by its `getScale` — box, eye height
+/// and attachments all follow the scale.
+pub fn scaled_dimensions(
+    type_id: i32,
+    species: &Species,
+    baby: bool,
+    scale: f32,
+) -> (f32, f32, f32) {
+    let (width, height, eye) = dimensions(type_id, species, baby);
+    (width * scale, height * scale, eye * scale)
+}
+
+/// The box (`width`, `height`) a mob record should have now: its scaled dimensions,
+/// with a shulker's height following its peek, as its tick sets it.
+pub fn box_dimensions(mob: &Mob, type_id: i32) -> (f32, f32) {
+    let scale = scale_of(mob);
+    let (width, mut height, _) = scaled_dimensions(type_id, &mob.species, mob.is_baby(), scale);
+    if let Some(peek_height) = kinds::shulker::box_height(&mob.species, scale) {
+        height = peek_height;
+    }
+    (width, height)
+}
+
+/// `Entity.refreshDimensions` of a mob record: its box becomes [`box_dimensions`].
+pub fn refresh_dimensions(entity: &mut Entity) {
+    let EntityKind::Mob(mob) = &entity.kind else {
+        return;
+    };
+    let (width, height) = box_dimensions(mob, entity.base.type_id);
+    entity.base.width = width;
+    entity.base.height = height;
+}
+
+/// [`refresh_dimensions`] on the stored mob `id`, with its index entry updated.
+pub fn refresh_dimensions_world(world: &mut dyn BlockWorld, id: i32) {
+    let Some(entity) = world.context().entities.get_mut(id) else {
+        return;
+    };
+    refresh_dimensions(entity);
+    world.context().entities.moved(id);
+}
+
 /// A mob's eye height above its feet as the level reads it: the oracle traces show the eye
 /// height as the double of its decimal (1.74 and 1.62, not the float's widening
 /// 1.7400000095367432), which the look pitch shows in its last bit.
@@ -381,7 +437,7 @@ pub fn mob_facts(entity: &Entity) -> Option<LivingFacts> {
         return None;
     };
     let base = &entity.base;
-    let (_, _, eye) = dimensions(base.type_id, &mob.species, mob.is_baby());
+    let (_, _, eye) = scaled_dimensions(base.type_id, &mob.species, mob.is_baby(), scale_of(mob));
     let invisible =
         invisibility_id().is_some_and(|effect| mob.living.effects.has(u32::from(effect)));
     Some(LivingFacts {
@@ -638,7 +694,8 @@ impl MobCtx<'_> {
     pub fn eye_pos(&self) -> Vec3 {
         let mob = self.mob();
         let base = self.base();
-        let (_, _, eye) = dimensions(base.type_id, &mob.species, mob.is_baby());
+        let (_, _, eye) =
+            scaled_dimensions(base.type_id, &mob.species, mob.is_baby(), scale_of(mob));
         eye_at(base.pos, eye)
     }
 

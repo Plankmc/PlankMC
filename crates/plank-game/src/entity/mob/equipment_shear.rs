@@ -152,11 +152,13 @@ fn shear_item(
 }
 
 /// The average PASSENGER attachment point of the mob in `cx` (unrotated), the drop offset:
-/// the type's table average, or the top of its box for a type without an entry.
+/// the type's table average scaled by its `getScale`, or the top of its (already scaled)
+/// box for a type without an entry.
 fn passenger_offset(cx: &MobCtx<'_>) -> Vec3 {
     let name = crate::entity::types::type_name(cx.type_id()).unwrap_or_default();
     let height = f64::from(cx.base().height);
-    crate::entity::attachments::passenger_average(name, height)
+    let scale = f64::from(super::scale_of(cx.mob()));
+    crate::entity::attachments::passenger_average(name, height, scale)
 }
 
 /// The equippable's shearing sound at the mob (`playSound` at 1.0/1.0: a silent mob plays

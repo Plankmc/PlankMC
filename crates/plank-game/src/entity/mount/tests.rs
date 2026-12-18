@@ -1001,6 +1001,31 @@ fn a_dismount_clears_a_link_whose_vehicle_is_gone() {
     assert_eq!(players.vehicle(PLAYER), None);
 }
 
+/// A vehicle's scale scales its passenger attachment point (`getDimensions` scales the
+/// attachments by `getScale`): a zombie on a twice-sized pig sits at twice the pig's
+/// passenger height, less the zombie's own vehicle attachment.
+#[test]
+fn a_scaled_vehicle_seats_its_rider_at_the_scaled_point() {
+    let mut world = world();
+    let pig = world.add_mob("minecraft:pig", AT);
+    if let EntityKind::Mob(mob) = &mut world.context().entities.get_mut(pig).unwrap().kind {
+        mob.living.attributes.set_base("minecraft:scale", 2.0);
+    }
+    let zombie = world.add_mob("minecraft:zombie", Vec3::new(2.5, 64.0, 2.5));
+    assert!(mount(&mut world, zombie, pig));
+    world.step(1);
+    let ridden = entity(&world, pig).base.clone();
+    let rider = entity(&world, zombie).base.clone();
+    assert_eq!(
+        rider.pos,
+        Vec3::new(
+            ridden.pos.x,
+            ridden.pos.y + f64::from(0.86875_f32) * 2.0 - f64::from(0.7_f32),
+            ridden.pos.z
+        )
+    );
+}
+
 /// `getRootVehicle` has no step bound: a stack 65 vehicles deep still walks to the top, and
 /// the loop that would end the walk cannot be mounted (the passenger is already in the
 /// vehicle's chain).
