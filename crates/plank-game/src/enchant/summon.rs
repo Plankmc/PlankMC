@@ -13,12 +13,14 @@
 //! The requirements are evaluated with the level (the weather and the sky checks). Only effect
 //! lists that summon something are run here (the other post-attack effects keep their own
 //! evaluations). `summon_entity`: inside the spawnable bounds, the type is drawn
-//! from the level random (`L.nextInt(size)`, even for one type); a bolt is created at the
-//! block's bottom centre, its `cause` is the item's owner when that is a player, Paper's
-//! `strikeLightning` adds it with cause `TRIDENT` for a trident (`ENCHANTMENT` otherwise), and
-//! it moves to the exact position (`snapTo`). Other summoned types are not modelled (vanilla's
-//! data summons only bolts). `play_sound` plays in the affected entity's category unless it is
-//! silent. Teams are not modelled (`join_team`).
+//! from the level random (`L.nextInt(size)`, even for one type; a `#tag` entry draws over
+//! the tag's members) and spawned through the entity factory at the block's bottom centre
+//! (`EntityType.spawn` with reason `TRIGGERED`: a mob is finalized and plays its ambient
+//! sound, a bolt goes through Paper's `strikeLightning` with cause `TRIDENT` for a trident
+//! and `ENCHANTMENT` otherwise and its `cause` is the item's owner when that is a player),
+//! then it moves to the exact position (`snapTo`). A type Plank does not simulate summons
+//! nothing. `play_sound` plays in the affected entity's category unless it is silent.
+//! Teams are not modelled (`join_team`).
 
 use plank_items::ItemStack;
 use plank_items::components::equippable::EquipmentSlot;
@@ -195,42 +197,156 @@ fn in_spawnable_bounds(pos: BlockPos) -> bool {
         && (-30_000_000..30_000_000).contains(&pos.z)
 }
 
+/// `snapTo(position, yRot, xRot)` after the spawn: the exact position, the rotation kept.
+fn snap(world: &mut dyn BlockWorld, id: i32, position: Vec3) {
+    if let Some(entity) = world.context().entities.get_mut(id) {
+        entity.base.pos = position;
+        entity.base.old_pos = position;
+    }
+    world.context().entities.moved(id);
+}
+
 /// `SummonEntityEffect.apply` (see the module documentation).
 fn summon(world: &mut dyn BlockWorld, effect: &SummonEntity, item: &Use<'_>) {
     let at = block_containing(item.position);
-    if !in_spawnable_bounds(at) || effect.entities.is_empty() {
+    if !in_spawnable_bounds(at) {
         return;
     }
-    let size = i32::try_from(effect.entities.len()).unwrap_or(i32::MAX);
+    // The holder set flattened: a `#tag` entry contributes its members in tag order.
+    let mut pool: Vec<&str> = Vec::new();
+    for entry in &effect.entities {
+        match entry.strip_prefix('#') {
+            Some(tag_name) => {
+                if let Some(tag) = plank_data::tags::registry_tag("minecraft:entity_type", tag_name)
+                {
+                    for id in tag.ids {
+                        if let Ok(id) = i32::try_from(*id)
+                            && let Some(name) = crate::entity::types::type_name(id)
+                        {
+                            pool.push(name);
+                        }
+                    }
+                }
+            }
+            None => pool.push(entry),
+        }
+    }
+    if pool.is_empty() {
+        return;
+    }
+    let size = i32::try_from(pool.len()).unwrap_or(i32::MAX);
     let index = world.context().random.next_int_bounded(size);
-    let Some(kind) = effect.entities.get(usize::try_from(index).unwrap_or(0)) else {
+    let Some(kind) = pool.get(usize::try_from(index).unwrap_or(0)) else {
         return;
     };
-    if kind != "minecraft:lightning_bolt" {
+    let kind = *kind;
+    if kind == "minecraft:lightning_bolt" {
+        let player = match item.owner {
+            Some(EntityRef::Player(player)) => Some(player),
+            _ => None,
+        };
+        let cause = if item.weapon.item().name() == "minecraft:trident" {
+            LightningCause::Trident
+        } else {
+            LightningCause::Enchantment
+        };
+        let bottom = Vec3::new(
+            f64::from(at.x) + 0.5,
+            f64::from(at.y),
+            f64::from(at.z) + 0.5,
+        );
+        if let Some(bolt) = crate::entity::lightning::strike(world, bottom, false, player, cause) {
+            snap(world, bolt, item.position);
+        }
         return;
     }
-    let player = match item.owner {
-        Some(EntityRef::Player(player)) => Some(player),
-        _ => None,
+    let Some(type_id) = crate::entity::types::type_id(kind) else {
+        return;
     };
-    let cause = if item.weapon.item().name() == "minecraft:trident" {
-        LightningCause::Trident
-    } else {
-        LightningCause::Enchantment
-    };
-    let bottom = Vec3::new(
+    // A simulated mob through `EntityType.spawn` ([`crate::entity::mob::spawn::spawn_from_egg`]
+    // with no move-down: created at the block centre, the level random's yaw, finalized for
+    // `TRIGGERED`, added through the spawn hook, its ambient sound).
+    let species = crate::entity::mob::species::Species::for_type(type_id);
+    if species.has_runtime_codec() {
+        if let Some(id) = crate::entity::mob::spawn::spawn_from_egg(
+            world,
+            type_id,
+            at,
+            false,
+            false,
+            crate::hooks::SpawnReason::Triggered,
+        ) {
+            snap(world, id, item.position);
+        }
+        return;
+    }
+    // Any other simulated or static type through the entity factory's default record (the
+    // one `/summon` without NBT builds): created at the block centre with the level
+    // random's yaw, added, then snapped to the exact position.
+    if let Some(id) = spawn_default(world, kind, type_id, at) {
+        snap(world, id, item.position);
+    }
+}
+
+/// The default record of type `kind` at the centre of `at`, added to the store: the codec
+/// record of a minimal document (`id` and `Pos`), or a static record kept as stored. Its
+/// id. `None` for a type Plank does not simulate (a player included: its factory is null).
+fn spawn_default(
+    world: &mut dyn BlockWorld,
+    kind: &str,
+    type_id: i32,
+    at: BlockPos,
+) -> Option<i32> {
+    use plank_nbt::{Compound, Tag};
+
+    let centre = Vec3::new(
         f64::from(at.x) + 0.5,
         f64::from(at.y),
         f64::from(at.z) + 0.5,
     );
-    let Some(bolt) = crate::entity::lightning::strike(world, bottom, false, player, cause) else {
-        return;
+    let mut tag = Compound::new();
+    tag.insert("id", Tag::String(kind.to_owned()));
+    tag.insert(
+        "Pos",
+        Tag::List(vec![
+            Tag::Double(centre.x),
+            Tag::Double(centre.y),
+            Tag::Double(centre.z),
+        ]),
+    );
+    let yaw = crate::entity::ai::control::wrap_degrees(world.context().random.next_float() * 360.0);
+    let mut entity = match crate::entity::nbt::decode_with(&tag, &mut world.context().entity_random)
+    {
+        crate::entity::nbt::Decoded::Record(record) => *record,
+        crate::entity::nbt::Decoded::Opaque(raw) => {
+            let info = plank_data::entities::entity_type_named(kind)?;
+            crate::entity::static_entity::StaticKind::of_class(info.class)?;
+            let dims = crate::entity::types::info(type_id)?;
+            let base =
+                crate::entity::EntityBase::new(0, 0, type_id, centre, dims.width, dims.height);
+            crate::entity::Entity {
+                base,
+                kind: crate::entity::EntityKind::Static(
+                    crate::entity::static_entity::StaticEntity { raw },
+                ),
+            }
+        }
     };
-    if let Some(entity) = world.context().entities.get_mut(bolt) {
-        entity.base.pos = item.position;
-        entity.base.old_pos = item.position;
+    entity.base.id = world.context().entity_ids.next();
+    if entity.base.uuid == 0 {
+        entity.base.uuid = crate::util::uuid::insecure_uuid(&mut world.context().entity_random);
+        if let crate::entity::EntityKind::Static(stored) = &mut entity.kind {
+            stored
+                .raw
+                .insert("UUID", crate::entity::item::uuid_tag(entity.base.uuid));
+        }
     }
-    world.context().entities.moved(bolt);
+    entity.base.pos = centre;
+    entity.base.old_pos = centre;
+    entity.base.yaw = yaw;
+    entity.base.old_yaw = yaw;
+    entity.base.pitch = 0.0;
+    Some(crate::entity::add_fresh_entity(world, entity))
 }
 
 /// `PlaySoundEffect.apply`: the sound at the position in the affected entity's category,
@@ -272,4 +388,83 @@ fn play_sound(world: &mut dyn BlockWorld, sound: &SoundEffect, item: &Use<'_>) {
         pitch,
         except: None,
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::world::memory::MemoryWorld;
+
+    fn summoned(world: &MemoryWorld, type_id: i32) -> Vec<(i32, Vec3)> {
+        world
+            .context_ref()
+            .entities
+            .iter()
+            .filter(|e| e.base.type_id == type_id)
+            .map(|e| (e.base.id, e.base.pos))
+            .collect()
+    }
+
+    /// `summon_entity` of a mob type: spawned through the entity factory (finalized for
+    /// `TRIGGERED`, added, ambient sound) at the block centre, then snapped to the exact
+    /// position. The type is drawn from the level random even for a two-type set.
+    #[test]
+    fn summon_entity_spawns_a_mob_through_the_factory() {
+        let mut world = MemoryWorld::new();
+        world.seed_randoms(7, 11, 0);
+        // The level random draws the type first (index into the set).
+        let mut twin = crate::loot::random::LegacyRandom::new(11);
+        let index = twin.next_int_bounded(2);
+        let names = ["minecraft:cow", "minecraft:zombie"];
+        let position = Vec3::new(0.25, 64.5, 0.75);
+        let item = Use {
+            weapon: &ItemStack::EMPTY,
+            owner: None,
+            entity: EntityRef::Stored(9),
+            level: 1,
+            position,
+        };
+        let effect = EntityEffect::SummonEntity(SummonEntity {
+            entities: names.iter().map(|s| (*s).to_owned()).collect(),
+            join_team: false,
+        });
+        apply(&mut world, &effect, &item);
+        let type_id =
+            crate::entity::types::type_id(names[usize::try_from(index).unwrap()]).unwrap();
+        let found = summoned(&world, type_id);
+        assert_eq!(found.len(), 1, "{found:?}");
+        assert_eq!(found[0].1, position);
+        let entity = world.context_ref().entities.get(found[0].0).unwrap();
+        assert!(matches!(entity.kind, EntityKind::Mob(_)));
+        // The other type was not summoned.
+        let other =
+            crate::entity::types::type_id(names[1 - usize::try_from(index).unwrap()]).unwrap();
+        assert!(summoned(&world, other).is_empty());
+    }
+
+    /// `summon_entity` of a non-mob, non-lightning type: the default record is created
+    /// through the entity factory and snapped to the exact position.
+    #[test]
+    fn summon_entity_spawns_a_primed_tnt() {
+        let mut world = MemoryWorld::new();
+        let position = Vec3::new(1.5, 64.25, -0.5);
+        let item = Use {
+            weapon: &ItemStack::EMPTY,
+            owner: None,
+            entity: EntityRef::Stored(9),
+            level: 1,
+            position,
+        };
+        let effect = EntityEffect::SummonEntity(SummonEntity {
+            entities: vec!["minecraft:tnt".to_owned()],
+            join_team: false,
+        });
+        apply(&mut world, &effect, &item);
+        let type_id = crate::entity::types::type_id("minecraft:tnt").unwrap();
+        let found = summoned(&world, type_id);
+        assert_eq!(found.len(), 1, "{found:?}");
+        assert_eq!(found[0].1, position);
+        let entity = world.context_ref().entities.get(found[0].0).unwrap();
+        assert!(matches!(entity.kind, EntityKind::PrimedTnt(_)));
+    }
 }
