@@ -246,6 +246,18 @@ pub enum EntityEvent {
         /// The portal block it entered.
         entry: BlockPos,
     },
+    /// `ThrownEnderpearl.onInsideBlock`: a thrown pearl inside an end gateway forwards the
+    /// block to its player owner (`ServerPlayer.onInsideBlock`). The application runs the
+    /// owner's `enter_block` trigger and, with `reset_fall`, resets its fall distance (26.4:
+    /// an end gateway is a fall-damage-resetting portal).
+    PlayerInsideBlock {
+        /// The owner's entity id.
+        player: i32,
+        /// The block state the pearl is inside.
+        state: u16,
+        /// Whether the owner's fall distance resets (26.4 only).
+        reset_fall: bool,
+    },
     /// A boss bar operation for one player (M11c2 BB): the bar's owner queued it, the
     /// application sends the `boss_event` packet. Boxed: the add operation carries the whole
     /// bar state (name component included) and would dwarf every other variant.

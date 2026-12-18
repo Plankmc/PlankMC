@@ -22,7 +22,7 @@
 //!   damage_multiplier⌋`; a stab without the hit sound or swing; entity event 2 when any
 //!   target was affected (X2 S13).
 //!
-//! Not modelled: dismounting (no vehicles before M11), interaction entities, the
+//! Not modelled: dismounting (the `dismounts` flag), interaction entities, the
 //! `spear_mobs` advancement trigger (D4), Paper's damage events (no plugins).
 
 use plank_data::shapes::Aabb;
@@ -102,9 +102,11 @@ fn dot(a: Vec3, b: Vec3) -> f64 {
 
 /// `PiercingWeapon.canHitEntity` for the jabbing player `attacker`: alive, pickable (players
 /// not spectating, primed TNT, falling blocks, redirectable projectiles), never the attacker;
-/// teams always allow the hit (M10 D4); no vehicles before M11.
+/// teams always allow the hit (M10 D4); nothing sharing the attacker's root vehicle (26.3,
+/// `isPassengerOfSameVehicle`) or entity graph (26.4, `isPartOfSameEntityGraph`: a dragon
+/// part's graph root is its parent's).
 pub fn can_hit(world: &dyn BlockWorld, attacker: i32, target: EntityRef) -> bool {
-    match target {
+    let hit = match target {
         EntityRef::Player(id) => {
             id != attacker
                 && world
@@ -113,7 +115,57 @@ pub fn can_hit(world: &dyn BlockWorld, attacker: i32, target: EntityRef) -> bool
                     .any(|p| p.entity_id == id && p.alive && !p.spectator)
         }
         EntityRef::Stored(_) => can_be_hit_by_projectile(world, &NoPlayers, target),
+    };
+    hit && !same_stack(world, attacker, target.id())
+}
+
+/// Whether `target` shares the attacker's root vehicle (26.3, `isPassengerOfSameVehicle`) or
+/// its entity graph (26.4, `isPartOfSameEntityGraph`).
+fn same_stack(world: &dyn BlockWorld, attacker: i32, target: i32) -> bool {
+    if plank_data::game_data::current() == plank_data::GameVersion::V26_4 {
+        graph_root(world, attacker) == graph_root(world, target)
+    } else {
+        root_vehicle(world, attacker) == root_vehicle(world, target)
     }
+}
+
+/// `Entity.getRootVehicle` of `id` from the world: a player's vehicle from its facts, a stored
+/// entity's from its record. Bounded against a stored loop.
+fn root_vehicle(world: &dyn BlockWorld, id: i32) -> i32 {
+    let mut root = id;
+    for _ in 0..64 {
+        let next = world
+            .players()
+            .iter()
+            .find(|facts| facts.entity_id == root)
+            .and_then(|facts| facts.vehicle)
+            .or_else(|| {
+                world
+                    .context_ref()
+                    .entities
+                    .get(root)
+                    .and_then(|entity| entity.base.vehicle)
+            });
+        match next {
+            Some(vehicle) => root = vehicle,
+            None => return root,
+        }
+    }
+    root
+}
+
+/// `Entity.getGraphRoot` in 26.4: a multipart entity's graph root is its parent's (only
+/// `EnderDragonPart` overrides it); every other entity's is its root vehicle. Bounded
+/// against a stored loop.
+fn graph_root(world: &dyn BlockWorld, id: i32) -> i32 {
+    let mut root = id;
+    for _ in 0..64 {
+        match world.context_ref().entities.part(root) {
+            Some(part) => root = part.parent,
+            None => return root_vehicle(world, root),
+        }
+    }
+    root
 }
 
 /// `ProjectileUtil.getHitEntitiesAlong(attacker, range, canHitEntity, COLLIDER)` for the stab

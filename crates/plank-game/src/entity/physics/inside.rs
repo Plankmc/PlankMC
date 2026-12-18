@@ -1160,6 +1160,8 @@ fn check_between(
                 run_action(host, &mut collector.body, &action);
             }
             refresh_alive(host.world(), &mut collector.body);
+            // `Entity.onInsideBlock`, the entity's own hook after `entityInside`.
+            forward_inside_block(host.world(), collector.body(), state);
         }
         if in_fluid && collector.body.alive {
             collector.advance_step(step);
@@ -1255,6 +1257,47 @@ fn run_action(host: &mut dyn ContactHost, body: &mut ContactBody, action: &Conta
             }
         }
     }
+}
+
+/// `ThrownEnderpearl.onInsideBlock`: a thrown pearl inside an end gateway forwards the block
+/// to its player owner. Both versions run the owner's `enter_block` trigger; 26.4's
+/// `ServerPlayer.onInsideBlock` also resets the owner's fall distance, an end gateway being a
+/// fall-damage-resetting portal (26.3 has no such rule).
+fn forward_inside_block(world: &mut dyn BlockWorld, body: &ContactBody, state: u16) {
+    if !is_type(body.type_id, "minecraft:ender_pearl") || name(state) != "minecraft:end_gateway" {
+        return;
+    }
+    let EntityRef::Stored(id) = body.entity else {
+        return;
+    };
+    let Some(owner) = world
+        .context_ref()
+        .entities
+        .get(id)
+        .and_then(|entity| match &entity.kind {
+            EntityKind::Projectile(projectile) => projectile.common.owner,
+            _ => None,
+        })
+    else {
+        return;
+    };
+    let Some(player) = world
+        .players()
+        .iter()
+        .find(|facts| facts.uuid == owner)
+        .map(|facts| facts.entity_id)
+    else {
+        return;
+    };
+    world
+        .context()
+        .events
+        .entities
+        .push(EntityEvent::PlayerInsideBlock {
+            player,
+            state,
+            reset_fall: plank_data::game_data::current() == plank_data::GameVersion::V26_4,
+        });
 }
 
 /// `InsideBlockEffectType.effect` on `body`.

@@ -483,3 +483,104 @@ fn an_end_gateway_with_an_exact_exit() {
     assert_eq!(state.player_level(1), Some(LevelId::END));
     assert_eq!(state.players[&1].pos(), Vec3::new(20.5, 70.0, -9.5));
 }
+
+/// A pearl thrown into an end gateway crosses it (an exact exit) and, when it lands, brings
+/// its owner: the gateway's teleport of the pearl and then the owner's.
+#[test]
+fn a_pearl_crosses_a_gateway_and_brings_its_owner() {
+    use plank_game::entity::projectile::Projectile;
+    use plank_game::entity::{Entity, EntityBase, EntityKind, types};
+
+    let (mut state, storage, rx) = alex_in_overworld(&[LevelId::END]);
+    let exit = BlockPos::new(20, -59, -10);
+    let type_id = types::type_id("minecraft:ender_pearl").unwrap();
+    let info = types::info(type_id).unwrap();
+    let mut projectile = Projectile::for_type("minecraft:ender_pearl").unwrap();
+    projectile.common.owner = Some(uuid_of("Alex").as_u128());
+    let gateway = BlockPos::new(5, -60, 0);
+    {
+        let mut world = state.level_blocks();
+        world.set_block_default(gateway, block("minecraft:end_gateway"), UpdateFlags::ALL);
+        for x in 19..=21 {
+            for z in -11..=-9 {
+                world.set_block_default(
+                    BlockPos::new(x, -60, z),
+                    block("minecraft:stone"),
+                    UpdateFlags::ALL,
+                );
+            }
+        }
+        plank_game::fire::portal::end::set_exit(&mut world, gateway, exit, true);
+        if let Some(entity) = world.block_entity_mut(gateway) {
+            entity.nbt.insert("Age", 300i64);
+        }
+    }
+    let id = state.add_store_entity(Entity {
+        base: EntityBase::new(
+            0,
+            0,
+            type_id,
+            Vec3::new(5.5, -59.5, 0.5),
+            info.width,
+            info.height,
+        ),
+        kind: EntityKind::Projectile(Box::new(projectile)),
+    });
+    // The pearl leaves for the exit; the owner follows once it lands there.
+    let mut arrived = false;
+    for _ in 0..40 {
+        run(&mut state, &storage, &rx, 1);
+        let pos = state.players[&1].pos();
+        if (pos.x - 20.5).abs() < 1.5 && (pos.z + 9.5).abs() < 1.5 {
+            arrived = true;
+            break;
+        }
+    }
+    assert!(arrived, "the owner followed: {:?}", state.players[&1].pos());
+    assert!(
+        state.block_changes.context.entities.get(id).is_none(),
+        "the pearl is gone after its hit"
+    );
+}
+
+/// `ThrownEnderpearl.onInsideBlock`'s forwarding, drained by the game loop: with 26.4's
+/// `reset_fall` (an end gateway is a fall-damage-resetting portal) the owner's fall distance
+/// resets; without it (26.3) it stays. The owner's `enter_block` trigger runs either way.
+#[test]
+fn a_forwarded_gateway_resets_the_owner_fall_distance() {
+    use plank_game::entity::events::EntityEvent;
+
+    let (mut state, storage, rx) = state_with_levels(three_levels(), &[LevelId::END]);
+    let mut stored = stored_player();
+    stored.pos = Some([0.5, 64.0, 0.5]);
+    stored.world_uuid = Some(Uuid::from_u128(super::levels::END_UUID));
+    storage.script_player(uuid_of("Alex"), loaded(stored));
+    join(&mut state, &storage, &rx, 1, "Alex");
+    run(&mut state, &storage, &rx, 8);
+    let gateway = block("minecraft:end_gateway");
+    state.in_level(LevelId::END, false, |state| {
+        let id = state.players[&1].entity_id();
+        let forward = |state: &mut ServerState, reset_fall| {
+            state
+                .players
+                .get_mut(&1)
+                .unwrap()
+                .living_mut()
+                .fall_distance = 5.0;
+            state
+                .block_changes
+                .context
+                .events
+                .entities
+                .push(EntityEvent::PlayerInsideBlock {
+                    player: id,
+                    state: gateway,
+                    reset_fall,
+                });
+            state.drain_entity_events();
+            state.players[&1].living().fall_distance
+        };
+        assert_eq!(forward(state, false), 5.0, "26.3: no reset");
+        assert_eq!(forward(state, true), 0.0, "26.4: the gateway resets it");
+    });
+}
