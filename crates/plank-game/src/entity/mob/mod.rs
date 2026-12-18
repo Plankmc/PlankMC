@@ -27,6 +27,7 @@ pub mod death;
 pub mod despawn;
 pub mod drops;
 pub mod equipment;
+pub mod equipment_shear;
 pub mod inventory;
 pub mod kinds;
 pub mod leash;
