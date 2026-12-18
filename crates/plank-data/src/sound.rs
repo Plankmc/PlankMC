@@ -29,6 +29,38 @@ pub struct SoundType {
     pub fall_sound: u32,
 }
 
+impl SoundType {
+    /// `sound`, unless the sound set has no such event ([`NO_SOUND`]).
+    fn event(sound: u32) -> Option<u32> {
+        (sound != NO_SOUND).then_some(sound)
+    }
+
+    /// The break sound event, if the sound set has one.
+    pub fn break_event(&self) -> Option<u32> {
+        Self::event(self.break_sound)
+    }
+
+    /// The step sound event, if the sound set has one.
+    pub fn step_event(&self) -> Option<u32> {
+        Self::event(self.step_sound)
+    }
+
+    /// The place sound event, if the sound set has one.
+    pub fn place_event(&self) -> Option<u32> {
+        Self::event(self.place_sound)
+    }
+
+    /// The hit sound event, if the sound set has one.
+    pub fn hit_event(&self) -> Option<u32> {
+        Self::event(self.hit_sound)
+    }
+
+    /// The fall sound event, if the sound set has one.
+    pub fn fall_event(&self) -> Option<u32> {
+        Self::event(self.fall_sound)
+    }
+}
+
 #[rustfmt::skip]
 #[allow(clippy::unreadable_literal, clippy::excessive_precision)]
 #[path = "generated/sound_types.rs"]

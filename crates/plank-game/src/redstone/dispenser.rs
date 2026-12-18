@@ -1353,8 +1353,12 @@ fn play_place_sound(world: &mut dyn BlockWorld, placed: u16, pos: BlockPos) {
     else {
         return;
     };
+    // 26.4's block sound sets have optional events: a missing place event plays nothing.
+    let Some(place) = sound.place_event() else {
+        return;
+    };
     world.context().events.push(WorldEvent::Sound {
-        sound: sound.place_sound,
+        sound: place,
         source: SoundSource::Blocks,
         pos: [
             f64::from(pos.x) + 0.5,

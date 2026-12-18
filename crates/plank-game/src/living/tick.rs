@@ -1187,14 +1187,17 @@ pub fn cause_player_fall(
         && let Some(physics) = plank_data::physics::state(block)
     {
         let sound_type = physics.sound_type();
-        ctx.events().push(LivingEvent::OthersSound {
-            sound: sound_type.fall_sound,
-            source: SoundSource::Players,
-            pos,
-            volume: sound_type.volume * 0.5,
-            pitch: sound_type.pitch * 0.75,
-            except_self: true,
-        });
+        // 26.4's block sound sets have optional events: a missing fall event plays nothing.
+        if let Some(sound) = sound_type.fall_event() {
+            ctx.events().push(LivingEvent::OthersSound {
+                sound,
+                source: SoundSource::Players,
+                pos,
+                volume: sound_type.volume * 0.5,
+                pitch: sound_type.pitch * 0.75,
+                except_self: true,
+            });
+        }
     }
     (damage, true)
 }
