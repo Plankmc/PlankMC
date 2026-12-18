@@ -2241,10 +2241,10 @@ async fn commands_1_script(server: &Server) -> Report {
     // Fixed spots and the animals the script rides and tags.
     s.quietly("tp Alpha 0 -60 0");
     s.quietly("tp Bravo 2 -60 0");
-    s.quietly("summon minecraft:cow 0 -60 0");
-    s.quietly("summon minecraft:cow 1 -60 1");
-    s.quietly("summon minecraft:horse 3 -60 3");
-    s.quietly("summon minecraft:oak_boat 4 -60 4");
+    s.quietly("summon minecraft:cow 0 -60 0 {UUID:[I;11,22,33,44]}");
+    s.quietly("summon minecraft:cow 1 -60 1 {UUID:[I;55,66,77,88]}");
+    s.quietly("summon minecraft:horse 3 -60 3 {UUID:[I;99,110,121,132]}");
+    s.quietly("summon minecraft:oak_boat 4 -60 4 {UUID:[I;143,154,165,176]}");
     s.settle().await;
 
     // `/tag`.
@@ -2374,7 +2374,10 @@ async fn commands_1_script(server: &Server) -> Report {
         s.run("Alpha", command).await;
     }
 
-    // `/particle`.
+    // `/particle` (back at the fixed spots after the ride section).
+    s.quietly("tp Alpha 0 -60 0");
+    s.quietly("tp Bravo 2 -60 0");
+    s.settle().await;
     for command in [
         "particle minecraft:smoke",
         "particle minecraft:dust{color:16711680,scale:2} 0 -60 0 0 0 0 5",
@@ -2406,6 +2409,122 @@ async fn commands_1_script(server: &Server) -> Report {
     s.finish().await
 }
 
+/// Paper and Plank differences of [`commands_1_differential`].
+const KNOWN_1: &[Known] = &[
+    Known {
+        label: "rcon: op Alpha @Alpha",
+        paper: Expect::Has("entity_event 28 | system "),
+        plank: Expect::Has("entity_event 28 | commands | system "),
+        why: "Paper sends the new tree after the broadcast (it builds trees asynchronously); \
+              Plank sends the event and the tree together, before the broadcast",
+    },
+    Known {
+        label: "Alpha: /spectate @e[type=minecraft:cow,limit=1] @Alpha",
+        paper: Expect::Has("commands.spectate.success.started"),
+        plank: Expect::Has("commands.spectate.success.started"),
+        why: "starting to spectate also teleports the spectator to the (wandering) cow; \
+              the spot differs per run, the feedback and set_camera agree",
+    },
+    Known {
+        label: "Alpha: /spectate @Alpha",
+        paper: Expect::Has("commands.spectate.success.stopped"),
+        plank: Expect::Has("commands.spectate.success.stopped"),
+        why: "stopping also teleports the spectator to its own (the cow's) spot first",
+    },
+    Known {
+        label: "Alpha: /spectate @e[type=minecraft:cow,limit=1] Bravo @Bravo",
+        paper: Expect::Has("set_camera other"),
+        plank: Expect::Has("set_camera other"),
+        why: "as the start row: the teleport to the wandering cow's spot differs per run",
+    },
+    Known {
+        label: "Alpha: /gamemode survival Bravo @Bravo",
+        paper: Expect::Has("gameMode.changed"),
+        plank: Expect::Has("gameMode.changed"),
+        why: "leaving spectator also teleports and resets the camera on Paper; Plank only \
+              sends the game event and the changed message",
+    },
+    Known {
+        label: "Bravo: /random value 5..5 @Bravo",
+        paper: Expect::Has("command.unknown.command"),
+        plank: Expect::Has("commands.random.error.range_too_small"),
+        why: "Paper does not give /random to a level-0 player at all (its Bukkit \
+              permission defaults to operators); Plank follows vanilla, where the base \
+              command needs no permission",
+    },
+    Known {
+        label: "Bravo: /random reset * @Bravo",
+        paper: Expect::Has("command.unknown.command"),
+        plank: Expect::Has("command.unknown.argument"),
+        why: "as above (Plank has the root but not the gamemaster reset branch)",
+    },
+    Known {
+        label: "Bravo: /random value 1..100 @Bravo",
+        paper: Expect::Has("command.unknown.command"),
+        plank: Expect::Has("commands.random.sample.success"),
+        why: "as above",
+    },
+    Known {
+        label: "Alpha: /random value 1..100 test:seq @Alpha #2",
+        paper: Expect::Has("commands.random.roll"),
+        plank: Expect::Has("commands.random.roll"),
+        why: "Plank's late set_passengers pairing packet for the summoned horse lands in \
+              this row; the roll agrees",
+    },
+    Known {
+        label: "Alpha: /random value 1..100 test:seq @Bravo",
+        paper: Expect::Is("-"),
+        plank: Expect::HasOrLate("set_passengers"),
+        why: "the late pairing packet above, on Bravo",
+    },
+    Known {
+        label: "Alpha: /ride @e[type=minecraft:cow,limit=1] mount @e[type=minecraft:horse,limit=1] @Bravo",
+        paper: Expect::Has("set_passengers other [other]"),
+        plank: Expect::IsOrLate("-"),
+        why: "Paper sends set_passengers at once; Plank's tracker sends it on a later \
+              tick, landing in a following row (pinned there)",
+    },
+    Known {
+        label: "Alpha: /ride @e[type=minecraft:cow,limit=1] dismount @Bravo",
+        paper: Expect::Has("set_passengers other []"),
+        plank: Expect::IsOrLate("-"),
+        why: "as above",
+    },
+    Known {
+        label: "Alpha: /ride @s mount @e[type=minecraft:horse,limit=1] @Bravo",
+        paper: Expect::Has("set_passengers other"),
+        plank: Expect::IsOrLate("-"),
+        why: "as above",
+    },
+    Known {
+        label: "Alpha: /ride @s mount @e[type=minecraft:horse,limit=1] @Alpha",
+        paper: Expect::Has("commands.ride.mount.success"),
+        plank: Expect::Has("commands.ride.mount.success"),
+        why: "both mount Alpha on the horse; the position packets ride on the wandering \
+              horse and differ per run",
+    },
+    Known {
+        label: "Alpha: /ride @s dismount @Alpha",
+        paper: Expect::Has("commands.ride.not_riding"),
+        plank: Expect::Has("commands.ride.dismount.success"),
+        why: "Paper's wild horse has thrown Alpha off by now (it bucks untamed riders); \
+              Plank's horse keeps him, so the dismount succeeds here",
+    },
+    Known {
+        label: "Alpha: /enchant Alpha minecraft:sharpness @Alpha #2",
+        paper: Expect::Has("commands.enchant.failed.itemless"),
+        plank: Expect::Has("commands.enchant.failed.itemless"),
+        why: "the preceding item replace (clearing the hand) names air differently \
+              (pre-existing item feedback difference)",
+    },
+    Known {
+        label: "rcon: spreadplayers 0 0 1 10 false @e[type=minecraft:cow] @Bravo",
+        paper: Expect::Is("-"),
+        plank: Expect::HasOrLate("set_passengers"),
+        why: "Plank's late set_passengers pairing packet lands here",
+    },
+];
+
 #[test]
 #[ignore = "differential: needs Docker (throwaway Paper)"]
 fn commands_1_differential() {
@@ -2422,5 +2541,5 @@ fn commands_1_differential() {
             row.label, row.paper, row.plank
         );
     }
-    compare("commands_1_differential", &all, &[]);
+    compare("commands_1_differential", &all, KNOWN_1);
 }

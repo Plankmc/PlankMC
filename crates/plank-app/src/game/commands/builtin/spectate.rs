@@ -98,6 +98,21 @@ fn spectate(
             vec![TranslationArg::Component(target.display_name().clone())],
         ));
     }
+    // `ServerPlayer.setCamera`: the spectator is teleported to the camera entity
+    // first (itself when stopping), then the set_camera packet goes out.
+    let (camera_level, camera_pos) = match target {
+        None => (player.level, player.pos),
+        Some(SelectorTarget::Player(other)) => (other.level, other.pos),
+        Some(SelectorTarget::Entity(entity)) => (entity.level, entity.pos),
+    };
+    let _ = crate::game::commands::level_change::change_level(
+        exec,
+        player.connection,
+        camera_level,
+        camera_pos,
+        (player.rot.1, player.rot.0),
+        0,
+    );
     let camera_id = match target {
         None => exec
             .state()

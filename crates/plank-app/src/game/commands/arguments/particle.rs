@@ -31,8 +31,10 @@ const REGISTRY: &str = "minecraft:particle_type";
 pub struct ParticleArgument;
 
 impl ParticleArgument {
-    fn invalid(reader: &StringReader, message: String) -> CommandSyntaxError {
-        command_error("particle.invalidOptions", vec![text_arg(message)]).with_context(reader)
+    fn invalid(_reader: &StringReader, message: String) -> CommandSyntaxError {
+        // Vanilla's `getOrThrow` exception carries no reader context, so the feedback
+        // has no "here" suffix.
+        command_error("particle.invalidOptions", vec![text_arg(message)])
     }
 }
 
@@ -96,7 +98,7 @@ fn decode(
     let required = |field: &str| -> Result<Tag, CommandSyntaxError> {
         options.get(field).cloned().ok_or_else(|| {
             invalid(format!(
-                "No key {field} in Map[{}]",
+                "No key {field} in MapLike[{}]",
                 render_compound(options)
             ))
         })
@@ -437,7 +439,7 @@ fn block_state(
         Tag::Compound(compound) => {
             let Some(Tag::String(raw)) = compound.get("Name") else {
                 return Err(invalid(format!(
-                    "No key Name in Map[{}]",
+                    "No key Name in MapLike[{}]",
                     render_compound(compound)
                 )));
             };
@@ -484,7 +486,7 @@ fn position_source(
     };
     let Some(Tag::String(kind)) = compound.get("type") else {
         return Err(invalid(format!(
-            "No key type in Map[{}]",
+            "No key type in MapLike[{}]",
             render_compound(compound)
         )));
     };
@@ -492,7 +494,7 @@ fn position_source(
         "minecraft:block" => {
             let Some(pos_tag) = compound.get("pos") else {
                 return Err(invalid(format!(
-                    "No key pos in Map[{}]",
+                    "No key pos in MapLike[{}]",
                     render_compound(compound)
                 )));
             };

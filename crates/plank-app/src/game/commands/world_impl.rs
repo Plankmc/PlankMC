@@ -51,6 +51,16 @@ impl CommandWorld for StateWorld<'_> {
                 let mut view =
                     PlayerView::new(*connection, player.uuid(), player.name(), player.pos());
                 view.display_name = chat::display_name(player.name(), player.uuid());
+                if let Some(team) = crate::game::scoreboard::team_for_holder(
+                    &self.state.scoreboard.board,
+                    player.name(),
+                ) {
+                    view.display_name = crate::game::scoreboard::apply_team_format(
+                        view.display_name.clone(),
+                        plank_types::TextComponent::text(player.name()),
+                        &team,
+                    );
+                }
                 view.rot = (player.pitch(), player.yaw());
                 view.game_mode = player.game_mode();
                 view.level = player.level();

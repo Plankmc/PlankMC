@@ -473,7 +473,8 @@ fn anchor_id(anchor: Anchor) -> VarInt {
 fn anchor_height(anchor: Anchor) -> f64 {
     match anchor {
         Anchor::Feet => 0.0,
-        Anchor::Eyes => PLAYER_EYE_HEIGHT,
+        // Vanilla's eye height is a float (1.62f); widened, as `getEyePosition` does.
+        Anchor::Eyes => f64::from(PLAYER_EYE_HEIGHT as f32),
     }
 }
 

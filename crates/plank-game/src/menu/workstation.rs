@@ -188,6 +188,17 @@ pub fn hover_name(stack: &ItemStack) -> String {
         if let Some(ComponentValue::Text(text)) = stack.get(ty)
             && let Some(component) = text.component()
         {
+            // `getString` renders translatables through the language; the installed
+            // English table carries the item and block names.
+            if let plank_types::text::Content::Translatable { key, args, .. } = &component.content
+                && let Some(template) = plank_data::lang::get(key)
+            {
+                let rendered: Vec<String> = args.iter().map(|arg| arg.to_plain_string()).collect();
+                return plank_data::lang::format(
+                    template,
+                    &rendered.iter().map(String::as_str).collect::<Vec<_>>(),
+                );
+            }
             return component.to_plain_string();
         }
     }

@@ -5,10 +5,9 @@
 //! the command fails.
 
 use plank_brigadier::{argument, literal};
-use plank_game::scoreboard::{Team, TeamColor};
 use plank_protocol::packets::play::ChatTypeBound;
 use plank_types::TextComponent;
-use plank_types::text::{ClickEvent, HoverEvent, NamedColor, TextColor};
+use plank_types::text::{ClickEvent, HoverEvent};
 
 use super::msg::{bind, command_message};
 use crate::game::chat::send_command_chat;
@@ -35,7 +34,9 @@ fn run(context: &Context, exec: &mut Exec<'_>) -> CommandOutcome {
         // `Entity.getScoreboardName` is the UUID string for non-players.
         SelectorTarget::Entity(entity) => (entity.uuid.to_string(), None),
     };
-    let Some(team) = team_of(exec.state(), &holder) else {
+    let Some(team) =
+        crate::game::scoreboard::team_for_holder(&exec.state().scoreboard.board, &holder)
+    else {
         return Err(command_error_key(
             "commands.teammsg.failed.noteam",
             Vec::new(),
@@ -54,7 +55,11 @@ fn run(context: &Context, exec: &mut Exec<'_>) -> CommandOutcome {
     }
     let message = command_message(context, exec, "message")?;
     // `team.getFormattedDisplayName().withStyle(SUGGEST_STYLE)`.
-    let team_name = formatted_team_name(&team);
+    let mut team_name = crate::game::scoreboard::formatted_team_name(&team);
+    team_name.style.hover_event = Some(HoverEvent::ShowText(Box::new(
+        TextComponent::translatable("chat.type.team.hover", Vec::new()),
+    )));
+    team_name.style.click_event = Some(ClickEvent::SuggestCommand("/teammsg ".to_owned()));
     let mut incoming = bind(exec, "minecraft:team_msg_command_incoming");
     incoming.target_name = Some(team_name.clone());
     let mut outgoing = bind(exec, "minecraft:team_msg_command_outgoing");
@@ -70,41 +75,6 @@ fn run(context: &Context, exec: &mut Exec<'_>) -> CommandOutcome {
         }
     }
     Ok(i32::try_from(receivers.len()).unwrap_or(i32::MAX).into())
-}
-
-/// The team whose members hold `holder`, if any.
-fn team_of(state: &crate::game::ServerState, holder: &str) -> Option<Team> {
-    state
-        .scoreboard
-        .board
-        .all_teams()
-        .find(|team| team.players.contains(holder))
-        .cloned()
-}
-
-/// `PlayerTeam.getFormattedDisplayName()` (the display name in square brackets, in the
-/// team's color, carrying the insertion and hover of the display style) with the
-/// team-message style: hovering explains, clicking suggests `/teammsg `.
-fn formatted_team_name(team: &Team) -> TextComponent {
-    let mut inner = team.display_name.clone();
-    inner.style.insertion = Some(team.name.clone());
-    inner.style.hover_event = Some(HoverEvent::ShowText(Box::new(TextComponent::text(
-        team.name.clone(),
-    ))));
-    let mut formatted = TextComponent::translatable("chat.square_brackets", vec![inner]);
-    if let Some(color) = team.color {
-        formatted.style.color = Some(TextColor::Named(named_color(color)));
-    }
-    formatted.style.hover_event = Some(HoverEvent::ShowText(Box::new(
-        TextComponent::translatable("chat.type.team.hover", Vec::new()),
-    )));
-    formatted.style.click_event = Some(ClickEvent::SuggestCommand("/teammsg ".to_owned()));
-    formatted
-}
-
-/// The 1.16 named color of a team color (wire order).
-fn named_color(color: TeamColor) -> NamedColor {
-    NamedColor::ALL[usize::from(color.ordinal())]
 }
 
 #[cfg(test)]

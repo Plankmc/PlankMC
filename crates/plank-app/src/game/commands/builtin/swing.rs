@@ -127,9 +127,11 @@ fn swing_targets(
             "commands.swing.success.single",
             vec![only.display_name().clone()],
         ),
-        None => TextComponent::translatable(
+        None => TextComponent::translatable_with(
             "commands.swing.success.multiple",
-            vec![TextComponent::text(tracker.changed().to_string())],
+            vec![plank_types::text::TranslationArg::Int(
+                i32::try_from(tracker.changed()).unwrap_or(i32::MAX),
+            )],
         ),
     };
     exec.success(message, true);

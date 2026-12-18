@@ -21,10 +21,20 @@ impl ServerState {
     pub(crate) fn player_source(&self, connection: ConnectionId) -> Option<CommandSource> {
         let player = self.players.get(&connection)?;
         let permissions = PermissionSet::level_based(self.op_level(player.uuid()));
+        let mut display_name = chat::display_name(player.name(), player.uuid());
+        if let Some(team) =
+            crate::game::scoreboard::team_for_holder(&self.scoreboard.board, player.name())
+        {
+            display_name = crate::game::scoreboard::apply_team_format(
+                display_name,
+                plank_types::TextComponent::text(player.name()),
+                &team,
+            );
+        }
         Some(CommandSource::player(
             connection,
             player.name(),
-            chat::display_name(player.name(), player.uuid()),
+            display_name,
             player.pos(),
             (player.pitch(), player.yaw()),
             player.level(),

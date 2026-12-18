@@ -7,7 +7,7 @@ use std::collections::BTreeSet;
 use plank_brigadier::arguments::word;
 use plank_brigadier::{Requirement, argument, literal};
 use plank_types::TextComponent;
-use plank_types::text::{NamedColor, TextColor};
+use plank_types::text::{NamedColor, TextColor, TranslationArg};
 
 use super::admin_common::{SnapshotWorld, suggestion_snapshot};
 use super::list::format_list;
@@ -118,15 +118,15 @@ fn change(context: &Context, exec: &mut Exec<'_>, name: &str, add: bool) -> Comm
                 only.display_name().clone(),
             ],
         ),
-        None => TextComponent::translatable(
+        None => TextComponent::translatable_with(
             if add {
                 "commands.tag.add.success.multiple"
             } else {
                 "commands.tag.remove.success.multiple"
             },
             vec![
-                TextComponent::text(name.to_owned()),
-                TextComponent::text(tracker.changed().to_string()),
+                TranslationArg::Component(TextComponent::text(name.to_owned())),
+                TranslationArg::Int(i32::try_from(tracker.changed()).unwrap_or(i32::MAX)),
             ],
         ),
     };
@@ -196,9 +196,11 @@ fn list_tags(context: &Context, exec: &mut Exec<'_>) -> CommandOutcome {
                 "commands.tag.list.single.empty",
                 vec![only.display_name().clone()],
             ),
-            None => TextComponent::translatable(
+            None => TextComponent::translatable_with(
                 "commands.tag.list.multiple.empty",
-                vec![TextComponent::text(tracker.changed().to_string())],
+                vec![TranslationArg::Int(
+                    i32::try_from(tracker.changed()).unwrap_or(i32::MAX),
+                )],
             ),
         }
     } else {
@@ -210,16 +212,21 @@ fn list_tags(context: &Context, exec: &mut Exec<'_>) -> CommandOutcome {
                 })
                 .collect(),
         );
-        let total = TextComponent::text(union.len().to_string());
+        let total = TranslationArg::Int(i32::try_from(union.len()).unwrap_or(i32::MAX));
+        let list = TranslationArg::Component(list);
         match tracker.only_changed() {
-            Some(only) => TextComponent::translatable(
+            Some(only) => TextComponent::translatable_with(
                 "commands.tag.list.single.success",
-                vec![only.display_name().clone(), total, list],
+                vec![
+                    TranslationArg::Component(only.display_name().clone()),
+                    total,
+                    list,
+                ],
             ),
-            None => TextComponent::translatable(
+            None => TextComponent::translatable_with(
                 "commands.tag.list.multiple.success",
                 vec![
-                    TextComponent::text(tracker.changed().to_string()),
+                    TranslationArg::Int(i32::try_from(tracker.changed()).unwrap_or(i32::MAX)),
                     total,
                     list,
                 ],
