@@ -533,6 +533,59 @@ fn cases() -> Vec<Case> {
             },
         },
         Case {
+            name: "waterlogged big dripleaf",
+            setup: || {
+                let mut world = on_soil("clay");
+                world.put(
+                    C,
+                    sw(
+                        "big_dripleaf",
+                        &[("facing", "south"), ("waterlogged", "true")],
+                    ),
+                );
+                (world, C)
+            },
+            valid: true,
+            grown: |world, pos| {
+                world.state(pos)
+                    == sw(
+                        "big_dripleaf_stem",
+                        &[("facing", "south"), ("waterlogged", "true")],
+                    )
+                    && world.state(up(pos)) == sw("big_dripleaf", &[("facing", "south")])
+            },
+        },
+        Case {
+            name: "waterlogged big dripleaf stem",
+            setup: || {
+                let mut world = on_soil("clay");
+                world.put(
+                    C,
+                    sw(
+                        "big_dripleaf_stem",
+                        &[("facing", "west"), ("waterlogged", "true")],
+                    ),
+                );
+                world.put(
+                    up(C),
+                    sw(
+                        "big_dripleaf",
+                        &[("facing", "north"), ("waterlogged", "true")],
+                    ),
+                );
+                (world, C)
+            },
+            valid: true,
+            grown: |world, pos| {
+                world.state(up(pos))
+                    == sw(
+                        "big_dripleaf_stem",
+                        &[("facing", "west"), ("waterlogged", "true")],
+                    )
+                    && world.state(up(up(pos))) == sw("big_dripleaf", &[("facing", "west")])
+            },
+        },
+        Case {
             name: "sea pickle on coral",
             setup: || {
                 let mut world = on_soil("brain_coral_block");
