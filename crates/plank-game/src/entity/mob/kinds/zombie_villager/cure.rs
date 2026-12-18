@@ -410,6 +410,19 @@ fn credit_converter(cx: &mut MobCtx<'_>, converted: &mut Entity, starter: Option
     if cx.players.living(player).is_none() {
         return;
     }
+    // `CriteriaTriggers.CURED_ZOMBIE_VILLAGER.trigger(serverPlayer, this, villager)`,
+    // before the reputation event of the same vanilla block.
+    let zombie = crate::entity::mob::tame::fact_of_cx(cx);
+    let villager = crate::entity::mob::tame::fact_of(converted);
+    cx.world.context().award.trigger_facts(
+        player,
+        crate::award::trigger::CURED_ZOMBIE_VILLAGER,
+        crate::award::TriggerFacts {
+            zombie: Some(zombie),
+            villager: Some(villager),
+            ..crate::award::TriggerFacts::default()
+        },
+    );
     if let EntityKind::Mob(new_mob) = &mut converted.kind
         && let Some(state) = villager::state_mut(new_mob)
     {

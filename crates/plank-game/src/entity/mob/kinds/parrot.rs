@@ -492,6 +492,8 @@ fn tame(cx: &mut MobCtx<'_>, player: i32) {
     if let Some(data) = updated {
         sync_data(type_id, &data, &mut cx.base_mut().data);
     }
+    let fact = super::super::tame::fact_of_cx(cx);
+    cx.world.context().award.tamed_animal(player, &fact);
 }
 
 /// `isFood`: false for a parrot.

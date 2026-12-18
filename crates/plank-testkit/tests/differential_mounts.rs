@@ -139,6 +139,65 @@ async fn pig_body(lab: &mut Lab<'_>) -> Result<()> {
     Ok(())
 }
 
+/// Shears on a saddled pig take the saddle off (the generic equipment path, ahead of the
+/// mount): the unequip sound, the cleared equipment and the dropped saddle.
+#[test]
+#[ignore = "Docker: a throwaway Paper beside an in-process Plank"]
+fn saddle_shear() {
+    differential("mounts_saddle_shear", |lab| {
+        Box::pin(saddle_shear_body(lab))
+    });
+}
+
+async fn saddle_shear_body(lab: &mut Lab<'_>) -> Result<()> {
+    lab.s.set_movement_quiet(true);
+    lab.cmds(&[
+        "gamemode creative Alpha",
+        "tp Alpha 0.5 -60 0.5 0 0",
+        "time set 18000",
+        "difficulty normal",
+    ])
+    .await?;
+    let pig = lab
+        .summon(
+            "pig",
+            "pig",
+            [2.5, -60.0, 0.5],
+            "{Tags:[\"m\"],PersistenceRequired:1b,NoAI:1b,equipment:{saddle:{id:\"minecraft:saddle\",count:1}}}",
+        )
+        .await?;
+    lab.cmd("give Alpha minecraft:shears 1").await?;
+    lab.steps("settle", 2).await?;
+    let from = lab.s.records().len();
+    lab.interact("shear saddle", &pig).await?;
+    lab.steps("after shear", 5).await?;
+    lab.window(
+        "a pig's saddle sheared off",
+        from,
+        Style::QUIET,
+        &saddle_shear_line,
+    );
+    Ok(())
+}
+
+/// Only the shearing's own lines: the unequip sound, the dropped saddle and the cleared
+/// equipment slot.
+fn saddle_shear_line(l: &str) -> Option<String> {
+    if is_pickup(l) {
+        return None;
+    }
+    if l.starts_with("sound ") && l.contains("saddle.unequip") {
+        return mount_line(l);
+    }
+    if l.starts_with("add_entity ") && l.contains("saddle") {
+        return mount_line(l);
+    }
+    if l.starts_with("set_equipment") || l.starts_with("equipment") {
+        return mount_line(l);
+    }
+    None
+}
+
 // =============================================================================================
 // Horse jump bar
 // =============================================================================================

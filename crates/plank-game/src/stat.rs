@@ -156,6 +156,10 @@ pub mod custom {
     pub const JUMP: &str = "minecraft:jump";
     /// `Stats.DROP`.
     pub const DROP: &str = "minecraft:drop";
+    /// `Stats.RAID_WIN`.
+    pub const RAID_WIN: &str = "minecraft:raid_win";
+    /// `Stats.RAID_TRIGGER`.
+    pub const RAID_TRIGGER: &str = "minecraft:raid_trigger";
     /// `Stats.USE_CAULDRON`.
     pub const USE_CAULDRON: &str = "minecraft:use_cauldron";
     /// `Stats.FILL_CAULDRON`.

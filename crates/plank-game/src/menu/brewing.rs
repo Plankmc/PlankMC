@@ -36,12 +36,12 @@
 
 use std::sync::Arc;
 
-use plank_items::{ItemSlot, ItemStack};
+use plank_items::{ComponentType, ComponentValue, ItemSlot, ItemStack};
 
 use super::chest::{menu_type_id, storage_slots};
 use super::quick_move::move_item_stack_to;
 use super::slot::{CONTAINER_MAX_STACK, SlotKind};
-use super::{Access, Menu, MenuCore, MenuLogic, MenuOutput, PlayerState, SharedData};
+use super::{Access, Menu, MenuAward, MenuCore, MenuLogic, MenuOutput, PlayerState, SharedData};
 use crate::block_entity::brewing::{BOTTLE_SLOTS, FUEL_SLOT, REAGENT_SLOT};
 use crate::recipe::brewing::{is_fuel, is_potion_input, is_reagent};
 
@@ -115,6 +115,37 @@ fn move_into_bottles(
 impl MenuLogic for BrewingMenu {
     fn menu_type(&self) -> Option<i32> {
         Some(self.menu_type)
+    }
+
+    /// `PotionSlot.onTake`: taking a potion from a bottle slot records the
+    /// brewed-potion award, then the default slot change.
+    fn on_take(
+        &mut self,
+        core: &mut MenuCore,
+        access: &mut Access<'_>,
+        index: usize,
+        taken: &ItemStack,
+        out: &mut MenuOutput,
+    ) {
+        if index < BOTTLE_SLOTS
+            && let Some(ComponentValue::PotionContents(contents)) =
+                taken.get(ComponentType::POTION_CONTENTS)
+        {
+            out.awards.push(MenuAward::BrewedPotion {
+                at: out.packets.len(),
+                item: taken.clone(),
+                potion: contents
+                    .potion
+                    .as_ref()
+                    .map(|potion| potion.name().to_owned()),
+            });
+        }
+        if let Some(slot) = core.slots.get(index)
+            && !slot.is_result()
+            && slot.kind != SlotKind::NonInteractive
+        {
+            access.set_changed(slot);
+        }
     }
 
     fn quick_move_stack(
@@ -218,7 +249,9 @@ impl MenuLogic for BrewingMenu {
         if stack.count() == clicked.count() {
             return ItemStack::EMPTY;
         }
-        self.on_take(core, access, index, &stack, out);
+        let mut taken_stack = clicked.clone();
+        taken_stack.shrink(stack.count());
+        self.on_take(core, access, index, &taken_stack, out);
         clicked
     }
 
@@ -345,6 +378,10 @@ mod tests {
         }
 
         fn click(&mut self, slot: i32, button: i32, input: ClickInput) -> Vec<MenuPacket> {
+            self.click_full(slot, button, input).packets
+        }
+
+        fn click_full(&mut self, slot: i32, button: i32, input: ClickInput) -> MenuOutput {
             self.refresh();
             let menu = self.menus.container_menu();
             let click = Click {
@@ -365,7 +402,7 @@ mod tests {
                 true,
                 &mut out,
             );
-            out.packets
+            out
         }
 
         fn quick_move(&mut self, slot: i32) -> Vec<MenuPacket> {
@@ -605,5 +642,29 @@ mod tests {
         // Shorts on the wire, truncated like vanilla's.
         h.keys.total_fuel = 40_000;
         assert_eq!(data_packets(&h.broadcast()), [(3, -25_536)]);
+    }
+
+    /// Taking a potion from a bottle slot records the brewed-potion award for the menu
+    /// output (the application fires the trigger for the clicking player).
+    #[test]
+    fn taking_a_potion_records_the_brewed_award() {
+        let mut h = Harness::new();
+        h.set(0, potion("awkward"));
+        let out = h.click_full(0, 0, ClickInput::Pickup);
+        assert_eq!(h.slot(0), ItemStack::EMPTY);
+        assert_eq!(out.awards.len(), 1, "{:?}", out.awards);
+        match &out.awards[0] {
+            crate::menu::MenuAward::BrewedPotion { item, potion, .. } => {
+                assert_eq!(item.item().name(), "minecraft:potion");
+                assert_eq!(potion.as_deref(), Some("minecraft:awkward"));
+            }
+            other @ crate::menu::MenuAward::EnchantedItem { .. } => {
+                panic!("not a brewed award: {other:?}")
+            }
+        }
+        // Taking the fuel or an empty slot records nothing.
+        h.set(4, item("blaze_powder", 1));
+        let out = h.click_full(4, 0, ClickInput::Pickup);
+        assert!(out.awards.is_empty(), "{:?}", out.awards);
     }
 }

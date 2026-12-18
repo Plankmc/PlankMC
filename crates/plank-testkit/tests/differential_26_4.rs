@@ -1196,10 +1196,6 @@ const OPEN_ALLOWED: AllowedDifferences = AllowedDifferences {
             "Bukkit.Aware",
             "Plank stores Paper's activation state; it is session metadata, not entity content",
         ),
-        (
-            "Bukkit.MaxDomestication",
-            "Paper's own horse key (its Bukkit taming limit), written on every horse save; not vanilla entity content",
-        ),
     ],
     ..AllowedDifferences::NONE
 };
@@ -5445,6 +5441,10 @@ const PROOF_UPGRADE_ALLOWED: AllowedDifferences = AllowedDifferences {
             "the entity settles onto the ground during the session; its Pos is compared",
         ),
         ("Bukkit.Aware", "Paper's activation state, session metadata"),
+        (
+            "Bukkit.MaxDomestication",
+            "Paper's own horse key, kept verbatim by Plank from the Paper-made source world and dropped by the official server",
+        ),
         (
             "Bukkit.updateLevel",
             "Paper's session metadata, kept verbatim by Plank and dropped by the official server",

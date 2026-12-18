@@ -563,11 +563,12 @@ impl SilverfishGoal {
     }
 }
 
-/// `ClimbOnTopOfPowderSnowGoal.canUse`: in powder snow (the feet block here), of a type of
+/// `ClimbOnTopOfPowderSnowGoal.canUse`: in powder snow (the inside pass's flag, this tick or
+/// the last: the goal ticks before the move that sets it), of a type of
 /// `#powder_snow_walkable_mobs`, with powder snow or no collision in the block above.
 pub fn climb_can_use(cx: &mut AiCx<'_, '_>) -> bool {
     let feet = cx.mob.base().block_pos();
-    let in_powder_snow = state::name(cx.mob.world.state(feet)) == "minecraft:powder_snow";
+    let in_powder_snow = cx.mob.base().in_powder_snow || cx.mob.base().was_in_powder_snow;
     if !in_powder_snow || !type_tagged(cx.mob.type_id(), "minecraft:powder_snow_walkable_mobs") {
         return false;
     }

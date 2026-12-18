@@ -711,39 +711,33 @@ pub fn dispense_stand(
     super::place::spawn(world, super::place::stand_raw(pos, yaw, stack)).is_some()
 }
 
-/// `canEquipWithDispenser` for the stands in the block `front`: the first live stand whose
-/// slot for `stack` (a dispensable `equippable`) is usable and empty, with that slot.
-pub fn dispenser_target(
-    world: &dyn BlockWorld,
-    front: BlockPos,
+/// `canEquipWithDispenser` for one stand of entity type `type_id`: the slot of `stack` (a
+/// dispensable `equippable` the stand's type may wear) when the stand can use it and it is
+/// empty. The caller checks the stand is alive.
+pub fn can_equip_with_dispenser(
+    stored: &StaticEntity,
+    type_id: i32,
     stack: &ItemStack,
-) -> Option<(i32, EquipmentSlot)> {
+) -> Option<EquipmentSlot> {
+    if stored.kind() != Some(StaticKind::ArmorStand) {
+        return None;
+    }
     let equippable = crate::menu::slot::equippable(stack)?;
     if !equippable.dispensable {
         return None;
     }
     let slot = equippable.slot;
-    let aabb = [
-        f64::from(front.x),
-        f64::from(front.y),
-        f64::from(front.z),
-        f64::from(front.x) + 1.0,
-        f64::from(front.y) + 1.0,
-        f64::from(front.z) + 1.0,
-    ];
-    let found = world
-        .context_ref()
-        .entities
-        .entities_in(&aabb, |entity| match &entity.kind {
-            EntityKind::Static(stored) => {
-                stored.kind() == Some(StaticKind::ArmorStand)
-                    && entity.base.is_alive()
-                    && can_use_slot(&stored.raw, slot)
-                    && item_in(stored, slot).is_empty()
-            }
-            _ => false,
-        });
-    found.first().map(|&id| (id, slot))
+    if !can_use_slot(&stored.raw, slot) || !item_in(stored, slot).is_empty() {
+        return None;
+    }
+    if equippable
+        .allowed_entities
+        .as_ref()
+        .is_some_and(|set| !crate::menu::slot::can_be_equipped_by(set, type_id))
+    {
+        return None;
+    }
+    Some(slot)
 }
 
 /// `EquipmentDispenseItemBehavior.dispenseEquipment` on a stand: one of `stack` goes into

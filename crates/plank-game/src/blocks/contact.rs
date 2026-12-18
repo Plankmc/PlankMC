@@ -218,6 +218,20 @@ fn honey_slide(world: &mut dyn BlockWorld, pos: BlockPos, body: &mut ContactBody
         Vec3::new(v.x, -0.05, v.z)
     };
     body.fall_distance = 0.0;
+    // `HoneyBlock.maybeDoSlideAchievement`: every twentieth tick while sliding.
+    if let crate::entity::EntityRef::Player(player) = body.entity
+        && world.game_time() % 20 == 0
+    {
+        let state = world.state(pos);
+        world.context().award.trigger_facts(
+            player,
+            crate::award::trigger::SLIDE_DOWN_BLOCK,
+            crate::award::TriggerFacts {
+                block_state: Some(state),
+                ..crate::award::TriggerFacts::default()
+            },
+        );
+    }
     if body.living || is_type(body.type_id, "minecraft:tnt") {
         if world.context().entity_random.next_int(5) == 0 {
             play_sound(world, body, "minecraft:block.honey_block.slide", 1.0, 1.0);
