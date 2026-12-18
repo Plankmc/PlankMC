@@ -3,6 +3,7 @@
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::rc::Rc;
+use std::sync::OnceLock;
 
 /// A registry's entries sorted by name, with their ids ([`Registry::id_of`]).
 type SortedEntries = [(&'static str, u32)];
@@ -106,6 +107,131 @@ mod registry_data_26_4;
 
 pub use static_registries::STATIC_REGISTRIES;
 pub use synced::SYNCED_REGISTRIES;
+
+/// The data-driven registries synchronized during configuration, in vanilla's send order.
+///
+/// This order is vanilla code, not data in the jar, so it stays here as a hand-kept list;
+/// the entries of each registry are read from the official server jar at startup.
+pub const SYNCED_REGISTRY_NAMES: &[&str] = &[
+    "minecraft:worldgen/biome",
+    "minecraft:chat_type",
+    "minecraft:trim_pattern",
+    "minecraft:trim_material",
+    "minecraft:wolf_variant",
+    "minecraft:wolf_sound_variant",
+    "minecraft:pig_variant",
+    "minecraft:pig_sound_variant",
+    "minecraft:frog_variant",
+    "minecraft:cat_variant",
+    "minecraft:cat_sound_variant",
+    "minecraft:cow_sound_variant",
+    "minecraft:cow_variant",
+    "minecraft:chicken_sound_variant",
+    "minecraft:chicken_variant",
+    "minecraft:zombie_nautilus_variant",
+    "minecraft:painting_variant",
+    "minecraft:sulfur_cube_archetype",
+    "minecraft:dimension_type",
+    "minecraft:damage_type",
+    "minecraft:banner_pattern",
+    "minecraft:enchantment",
+    "minecraft:jukebox_song",
+    "minecraft:instrument",
+    "minecraft:test_environment",
+    "minecraft:test_instance",
+    "minecraft:dialog",
+    "minecraft:world_clock",
+    "minecraft:timeline",
+    "minecraft:decorated_pot_pattern",
+    "minecraft:block_transformer",
+    "minecraft:worldgen/block_state_provider",
+];
+
+/// The synchronized registries added after 26.3, in vanilla's send order (they follow the
+/// shared list): 26.4 synchronizes the block sound sets and the dispense behaviours.
+pub const SYNCED_REGISTRY_NAMES_26_4: &[&str] =
+    &["minecraft:block_sound_set", "minecraft:dispense_behavior"];
+
+/// Every synchronized registry of `version`, in vanilla's send order.
+pub fn synced_registry_names(
+    version: crate::GameVersion,
+) -> impl Iterator<Item = &'static str> + Clone {
+    let extra: &'static [&'static str] = match version {
+        crate::GameVersion::V26_4 => SYNCED_REGISTRY_NAMES_26_4,
+        crate::GameVersion::V26_3 => &[],
+    };
+    SYNCED_REGISTRY_NAMES.iter().chain(extra).copied()
+}
+
+/// The synchronized registry tables read from the official server jar, installed at startup,
+/// one slot per version.
+static INSTALLED_SYNCED: [OnceLock<&'static [Registry]>; 2] = [OnceLock::new(), OnceLock::new()];
+
+/// `(registry, [(entry, JSON)])` for every synchronized registry.
+type RegistryDataTable = [(&'static str, &'static [(&'static str, &'static str)])];
+
+/// The synchronized registry entry data read from the official server jar, per version.
+static INSTALLED_DATA: [OnceLock<&'static RegistryDataTable>; 2] =
+    [OnceLock::new(), OnceLock::new()];
+
+fn installed_slot<T>(slots: &[OnceLock<T>; 2], version: crate::GameVersion) -> &OnceLock<T> {
+    match version {
+        crate::GameVersion::V26_3 => &slots[0],
+        crate::GameVersion::V26_4 => &slots[1],
+    }
+}
+
+/// Installs the synchronized registries of `version` read from its official server jar:
+/// `(registry, [(entry, JSON)])` in send order, entries in network id order (the same shape
+/// [`registry_data_tables`] serves). Idempotent: the first install wins. Returns whether
+/// this call installed them.
+pub fn install_synced_registries(
+    version: crate::GameVersion,
+    registries: impl IntoIterator<Item = (String, Vec<(String, String)>)>,
+) -> bool {
+    let mut synced: Vec<Registry> = Vec::new();
+    let mut data: Vec<(&'static str, &'static [(&'static str, &'static str)])> = Vec::new();
+    for (name, entries) in registries {
+        let name: &'static str = Box::leak(name.into_boxed_str());
+        let mut entry_names: Vec<&'static str> = Vec::with_capacity(entries.len());
+        let mut data_entries: Vec<(&'static str, &'static str)> = Vec::with_capacity(entries.len());
+        for (entry, json) in entries {
+            let entry: &'static str = Box::leak(entry.into_boxed_str());
+            let json: &'static str = Box::leak(json.into_boxed_str());
+            entry_names.push(entry);
+            data_entries.push((entry, json));
+        }
+        let entry_names: &'static [&'static str] = Box::leak(entry_names.into_boxed_slice());
+        let data_entries: &'static [(&'static str, &'static str)] =
+            Box::leak(data_entries.into_boxed_slice());
+        synced.push(Registry {
+            name,
+            entries: entry_names,
+        });
+        data.push((name, data_entries));
+    }
+    let synced: &'static [Registry] = Box::leak(synced.into_boxed_slice());
+    let data: &'static RegistryDataTable = Box::leak(data.into_boxed_slice());
+    if installed_slot(&INSTALLED_SYNCED, version)
+        .set(synced)
+        .is_ok()
+    {
+        let _ = installed_slot(&INSTALLED_DATA, version).set(data);
+        true
+    } else {
+        false
+    }
+}
+
+/// The synchronized registries installed for `version`, if the jar data has been installed.
+pub fn installed_synced_registries(version: crate::GameVersion) -> Option<&'static [Registry]> {
+    installed_slot(&INSTALLED_SYNCED, version).get().copied()
+}
+
+/// The synchronized registry entry data installed for `version`, if it has been installed.
+pub fn installed_registry_data(version: crate::GameVersion) -> Option<&'static RegistryDataTable> {
+    installed_slot(&INSTALLED_DATA, version).get().copied()
+}
 
 /// The synchronized registries of `version`, entries in that version's network id order.
 pub fn synced_registries(version: crate::GameVersion) -> &'static [Registry] {

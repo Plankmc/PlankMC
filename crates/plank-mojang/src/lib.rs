@@ -2,17 +2,19 @@
 //!
 //! **Layer:** adapter.
 //!
-//! The runtime copy of Mojang's official server jar, for the two kinds of creative content
-//! Plank may not redistribute: the English translations (`assets/minecraft/lang/en_us.json`)
-//! and the structure templates (`data/minecraft/structure/**/*.nbt`). The jar is downloaded
-//! from Mojang's launcher manifest into `cache/mojang_<version>.jar` next to the server,
-//! verified against the release's pinned SHA-1, and read with a zip reader (no Java); see
-//! [`cache`]. [`lang`] filters the translations and [`templates`] converts the templates into
-//! the dense-grid JSON the world generation layers use.
+//! The runtime copy of Mojang's official server jar, for the kinds of content Plank may not
+//! redistribute and for the data-driven registry data: the English translations
+//! (`assets/minecraft/lang/en_us.json`), the structure templates
+//! (`data/minecraft/structure/**/*.nbt`) and the synchronized registry entries. The jar is
+//! downloaded from Mojang's launcher manifest into `cache/mojang_<version>.jar` next to the
+//! server, verified against the release's pinned SHA-1, and read with a zip reader (no
+//! Java); see [`cache`]. [`lang`] filters the translations, [`templates`] converts the
+//! templates into the dense-grid JSON the world generation layers use, and [`registry_data`]
+//! reads the registry entries of the built-in data pack.
 //!
-//! Everything else Plank needs from the game (registries, block states, packets, tags, loot,
-//! recipes, world generation JSON) are facts committed under `data/<version>/`. The
-//! translations and templates are not: a server starts without them only by failing, before
+//! Everything else Plank needs from the game (block states, packets, tags, loot, recipes,
+//! world generation JSON) are facts committed under `data/<version>/`. The translations,
+//! templates and registry data are not: a server starts without them only by failing, before
 //! the world opens, with a message saying which jar is missing and where it belongs.
 //!
 //! One [`version::GameVersion`] per supported release keeps the expected checksum (and the
@@ -22,6 +24,7 @@
 
 pub mod cache;
 pub mod lang;
+pub mod registry_data;
 pub mod templates;
 pub mod testing;
 pub mod version;

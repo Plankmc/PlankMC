@@ -459,19 +459,44 @@ fn server_dir(config: &LaunchConfig) -> &Path {
     }
 }
 
-/// Reads the game assets Plank may not redistribute (English translations, structure
-/// templates) from the official server jar, downloading it into the cache when it is missing.
+/// Reads the game assets Plank reads from the official server jar (English translations,
+/// structure templates and registry data), downloading it into the cache when it is missing.
 ///
 /// Runs before the world opens: a server that cannot get the jar must not start. A jar already
 /// in the cache with the pinned SHA-1 is used without network access.
 fn load_game_assets(config: &LaunchConfig) -> Result<()> {
+    load_game_assets_with(config, true)
+}
+
+/// [`load_game_assets`] with the jar source chosen by the caller: downloading when
+/// `download`, otherwise only a verified jar already in the cache is used (the offline
+/// start-up test drives this variant with an empty cache).
+fn load_game_assets_with(config: &LaunchConfig, download: bool) -> Result<()> {
     let cache = config
         .mojang_cache
         .clone()
         .unwrap_or_else(|| server_dir(config).join("cache"));
-    let assets = plank_mojang::Assets::ensure(plank_mojang::current(), &cache)
-        .context("preparing the official Minecraft server jar")?;
+    let jar = |release: &'static plank_mojang::GameVersion| -> Result<plank_mojang::Assets> {
+        let assets = if download {
+            plank_mojang::Assets::ensure(release, &cache)
+        } else {
+            plank_mojang::Assets::cached(release, &cache)
+        };
+        assets.context("preparing the official Minecraft server jar")
+    };
+    let running = plank_data::game_data::current();
+    let assets = jar(plank_mojang::current())?;
     plank_data::lang::install(assets.lang_subset()?);
+    install_registries(&assets, running)?;
+    // One server runs one version mode. In the older mode the engine still runs on the
+    // canonical tables, so the canonical release's jar is read as well; in the canonical
+    // mode the running jar already is that jar.
+    if running == plank_data::GameVersion::V26_3 {
+        let canonical = plank_data::translation::canonical_version();
+        let release = plank_mojang::game_version(canonical.name())
+            .ok_or_else(|| anyhow!("{} is a listed release", canonical.name()))?;
+        install_registries(&jar(release)?, canonical)?;
+    }
     let tables = plank_data::worldgen::current_tables();
     let templates = assets.templates(&plank_mojang::TemplateSelection {
         features: tables.features,
@@ -479,6 +504,21 @@ fn load_game_assets(config: &LaunchConfig) -> Result<()> {
         structures: tables.structures,
     })?;
     plank_data::worldgen::install_structure_templates(templates);
+    Ok(())
+}
+
+/// Reads one release's synchronized registry data and dimension types from its jar and
+/// installs them (the dimension types only for the canonical release, whose tables the
+/// engine runs on).
+fn install_registries(
+    assets: &plank_mojang::Assets,
+    version: plank_data::GameVersion,
+) -> Result<()> {
+    let loaded = assets.registry_data()?;
+    plank_data::registry::install_synced_registries(version, loaded.synced);
+    if version == plank_data::translation::canonical_version() {
+        plank_data::dimension::install_dimension_types(loaded.dimension_types);
+    }
     Ok(())
 }
 
@@ -1284,6 +1324,31 @@ mod tests {
             rcon: None,
             mojang_cache: Some(plank_mojang::testing::cache_dir()),
         }
+    }
+
+    /// With no verified jar in an empty cache and no download allowed, the start-up asset
+    /// load fails naming the expected SHA-1 and jar path, before the world opens: the
+    /// launch sequence calls it before the world is prepared, and this call leaves the
+    /// world folder untouched.
+    #[test]
+    fn startup_without_a_cached_jar_fails_before_the_world_opens() {
+        let dir = tempfile::tempdir().unwrap();
+        let cache = tempfile::tempdir().unwrap();
+        let mut config = config(dir.path());
+        config.mojang_cache = Some(cache.path().to_path_buf());
+        plank_data::game_data::install(config.settings.game_version);
+        let release = plank_mojang::current();
+        let error = load_game_assets_with(&config, false).unwrap_err();
+        let message = format!("{error:#}");
+        assert!(message.contains(release.server_sha1), "{message}");
+        assert!(
+            message.contains(&format!("mojang_{}.jar", release.id)),
+            "{message}"
+        );
+        assert!(
+            !config.world.dir.join("level.dat").exists(),
+            "the world was opened"
+        );
     }
 
     /// One RCON request and its single response packet.

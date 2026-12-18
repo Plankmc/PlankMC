@@ -301,6 +301,91 @@ mod generated;
 
 pub use generated::{BLOCK_STATES, ENTITY_DATA, REGISTRIES};
 
+/// The id translations of the synchronized registries, computed from the entry lists read
+/// from both official server jars once both are installed. Built on first use after both
+/// versions are installed; before that there is nothing to build from.
+static DYNAMIC_TRANSLATIONS: std::sync::OnceLock<Vec<RegistryTranslation>> =
+    std::sync::OnceLock::new();
+
+/// The synchronized registries' id translations between the two releases, computed from the
+/// installed entry lists, or `None` until both versions' lists are installed. Only the
+/// synchronized registries are computed: they are the dynamic registries whose translation
+/// entries the code consults (the content gates and the item, tag and protocol translators
+/// all look registries up by name among the built-in and the synchronized ones).
+pub fn dynamic_translations() -> Option<&'static [RegistryTranslation]> {
+    if let Some(translations) = DYNAMIC_TRANSLATIONS.get() {
+        return Some(translations);
+    }
+    let older = crate::registry::installed_synced_registries(crate::GameVersion::V26_3)?;
+    let newer = crate::registry::installed_synced_registries(crate::GameVersion::V26_4)?;
+    Some(DYNAMIC_TRANSLATIONS.get_or_init(|| {
+        let mut names: Vec<&'static str> =
+            crate::registry::synced_registry_names(crate::GameVersion::V26_4).collect();
+        for name in crate::registry::synced_registry_names(crate::GameVersion::V26_3) {
+            if !names.contains(&name) {
+                names.push(name);
+            }
+        }
+        names
+            .into_iter()
+            .map(|name| {
+                let newer_entries = newer
+                    .iter()
+                    .find(|registry| registry.name == name)
+                    .map_or(&[][..], |registry| registry.entries);
+                let older_entries = older
+                    .iter()
+                    .find(|registry| registry.name == name)
+                    .map_or(&[][..], |registry| registry.entries);
+                dynamic_translation(name, older_entries, newer_entries)
+            })
+            .collect()
+    }))
+}
+
+/// One synchronized registry's name-keyed id translation, matched by entry name.
+fn dynamic_translation(
+    registry: &'static str,
+    older: &[&'static str],
+    newer: &[&'static str],
+) -> RegistryTranslation {
+    let newer_pos: std::collections::HashMap<&str, u32> = newer
+        .iter()
+        .enumerate()
+        .filter_map(|(id, entry)| Some((*entry, u32::try_from(id).ok()?)))
+        .collect();
+    let older_pos: std::collections::HashMap<&str, u32> = older
+        .iter()
+        .enumerate()
+        .filter_map(|(id, entry)| Some((*entry, u32::try_from(id).ok()?)))
+        .collect();
+    let to_26_3: Vec<Option<u32>> = newer
+        .iter()
+        .map(|entry| older_pos.get(entry).copied())
+        .collect();
+    let from_26_3: Vec<Option<u32>> = older
+        .iter()
+        .map(|entry| newer_pos.get(entry).copied())
+        .collect();
+    let only_26_4: Vec<&'static str> = newer
+        .iter()
+        .filter(|entry| !older_pos.contains_key(*entry))
+        .copied()
+        .collect();
+    let only_26_3: Vec<&'static str> = older
+        .iter()
+        .filter(|entry| !newer_pos.contains_key(*entry))
+        .copied()
+        .collect();
+    RegistryTranslation {
+        registry,
+        to_26_3: Box::leak(to_26_3.into_boxed_slice()),
+        from_26_3: Box::leak(from_26_3.into_boxed_slice()),
+        only_26_4: Box::leak(only_26_4.into_boxed_slice()),
+        only_26_3: Box::leak(only_26_3.into_boxed_slice()),
+    }
+}
+
 /// The translation of registry `name`, e.g. `minecraft:block`.
 pub fn registry(name: &str) -> Option<&'static RegistryTranslation> {
     REGISTRIES.iter().find(|registry| registry.registry == name)

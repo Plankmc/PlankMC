@@ -32,6 +32,11 @@ pub fn assets() -> Result<Assets> {
     ensure_locked(crate::version::current())
 }
 
+/// The verified official jar for one release, downloaded on first use.
+pub fn assets_for(version: &'static GameVersion) -> Result<Assets> {
+    ensure_locked(version)
+}
+
 /// [`Assets::ensure`] while holding the cache's cross-process lock: one test process
 /// downloads the jar, the others wait and then find it verified in the cache.
 fn ensure_locked(version: &'static GameVersion) -> Result<Assets> {
@@ -104,10 +109,37 @@ fn install_templates_once() -> Result<()> {
     Ok(())
 }
 
-/// Installs both the translations and the templates, once.
+/// Installs the synchronized registry data of every supported release into `plank_data`,
+/// once. Both releases are read: the canonical tables and the name-keyed translations
+/// between the releases need both entry lists. The canonical dimension types come with the
+/// canonical release's data.
+pub fn install_registries() -> Result<()> {
+    static INSTALLED: OnceLock<Result<(), String>> = OnceLock::new();
+    match INSTALLED.get_or_init(|| install_registries_once().map_err(|error| format!("{error:#}")))
+    {
+        Ok(()) => Ok(()),
+        Err(message) => Err(anyhow!("{message}")),
+    }
+}
+
+fn install_registries_once() -> Result<()> {
+    for version in plank_data::game_version::ALL {
+        let release = game_version(version.name())
+            .ok_or_else(|| anyhow!("{} is a listed release", version.name()))?;
+        let loaded = ensure_locked(release)?.registry_data()?;
+        plank_data::registry::install_synced_registries(version, loaded.synced);
+        if version == plank_data::translation::canonical_version() {
+            plank_data::dimension::install_dimension_types(loaded.dimension_types);
+        }
+    }
+    Ok(())
+}
+
+/// Installs the translations, the templates and the registry data, once.
 pub fn install() -> Result<()> {
     install_lang()?;
-    install_templates()
+    install_templates()?;
+    install_registries()
 }
 
 #[cfg(test)]
