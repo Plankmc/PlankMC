@@ -41,6 +41,7 @@ mod pardon;
 mod pardon_ip;
 mod place;
 mod plank;
+mod random;
 mod recipe;
 mod rotate;
 mod save_all;
@@ -104,6 +105,7 @@ pub fn register_all(registry: &mut CommandRegistry) {
     locate::register(registry);
     msg::register(registry);
     place::register(registry);
+    random::register(registry);
     recipe::register(registry);
     rotate::register(registry);
     say::register(registry);

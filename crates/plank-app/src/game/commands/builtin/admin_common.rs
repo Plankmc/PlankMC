@@ -53,6 +53,8 @@ pub(crate) struct SuggestionData {
     pub entity_views: Vec<EntityTargetView>,
     /// The loaded levels with their dimension identifiers, overworld first.
     pub level_ids: Vec<(plank_types::Identifier, plank_ports::LevelId)>,
+    /// The ids of the random sequences created so far, sorted.
+    pub random_sequences: Vec<String>,
 }
 
 thread_local! {
@@ -109,6 +111,11 @@ pub(crate) fn with_suggestion_data<R>(
             .into_iter()
             .filter_map(|level| Some((plank_types::Identifier::parse(level.name()?).ok()?, level)))
             .collect(),
+        random_sequences: {
+            let mut ids = state.block_changes.context.loot_sequences.ids();
+            ids.sort();
+            ids
+        },
     });
     let previous = SUGGESTION_DATA.with(|slot| slot.borrow_mut().replace(data));
     let _restore = Restore(previous);
@@ -174,6 +181,16 @@ pub(crate) fn level_names() -> Vec<String> {
         slot.borrow()
             .as_ref()
             .map_or_else(Vec::new, |data| data.levels.clone())
+    })
+}
+
+/// The random sequence ids of the current suggestion snapshot (none outside
+/// [`with_suggestion_data`]): what `/random` sequence arguments suggest.
+pub(crate) fn random_sequence_names() -> Vec<String> {
+    SUGGESTION_DATA.with(|slot| {
+        slot.borrow()
+            .as_ref()
+            .map_or_else(Vec::new, |data| data.random_sequences.clone())
     })
 }
 
