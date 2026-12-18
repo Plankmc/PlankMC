@@ -168,34 +168,6 @@ const KNOWN_LIVING: &[(&str, Known)] = &[
     // ---- effects_and_totems
     pin(
         "effects_and_totems",
-        "totem system_chat @*",
-        Has("advancements.adventure.totem_of_undying"),
-        Is("<absent>"),
-        ADVANCEMENTS,
-    ),
-    pin(
-        "effects_and_totems",
-        "(ticks) totem system_chat @*",
-        Is("0"),
-        Is("<absent>"),
-        ADVANCEMENTS,
-    ),
-    pin(
-        "effects_and_totems",
-        "totem update_advancements @Alpha *",
-        Is("minecraft:update_advancements"),
-        Is("<absent>"),
-        ADVANCEMENTS,
-    ),
-    pin(
-        "effects_and_totems",
-        "(ticks) totem update_advancements @Alpha *",
-        Is("0"),
-        Is("<absent>"),
-        ADVANCEMENTS,
-    ),
-    pin(
-        "effects_and_totems",
         "(ticks) death entity_event @Alpha (weaving)",
         Has("0 "),
         Has("0 "),
@@ -255,7 +227,6 @@ const TRACKER_ORDER: &str = "reported: the second value goes out with the dying 
 const IMMEDIATE_RACE: &str = "not a difference: with immediate_respawn the client's respawn races the dead player's first tick on both servers (a respawn before it: no set_health 0, no health data 0, the zero motion of the reset; after it: set_health 0 and the restored motion first); Paper showed both across runs, so either outcome is accepted on both sides";
 const WEAVING_REMOVAL: &str = "not a difference: the body removal after a weaving death arrived 19 to 24 ticks after event 3 on both servers across runs (the other deaths: 19 or 20), so only the order of events 3 and 60 is compared there";
 const ORB_MERGE_RACE: &str = "varies between runs on both servers: they merge equal orbs at random as they spawn (D15) and the value an orb shows when first seen depends on how many merged into it later in real time, so the observed total was 62 to 70 on Paper and 63 to 70 on Plank; Plank merges the same way (it showed 63 once), and neither can exceed the 70 of level 10";
-const ADVANCEMENTS: &str = "recorded difference (D4): advancement hooks do nothing in Plank, so no update_advancements and no advancement chat";
 
 // =============================================================================================
 // Running and comparing
