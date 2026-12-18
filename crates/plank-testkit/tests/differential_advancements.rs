@@ -72,7 +72,12 @@ fn scenario_rows(trace: &JoinTrace, from: usize, target: &str) -> Vec<String> {
         "advancements.{}.title",
         target.trim_start_matches("minecraft:").replace('/', ".")
     );
-    let mut out = Vec::new();
+    // The criteria and the announcements as two sorted groups: Paper sends the chat
+    // announcement between a completion's rewards and the next completion, Plank queues
+    // it until the trigger is over (known-differences.md), so the interleaving differs
+    // by design. The offline UUID in the announcement's hover differs per server.
+    let mut adv: Vec<String> = Vec::new();
+    let mut chats: Vec<String> = Vec::new();
     for packet in trace.packets.iter().skip(from) {
         if packet.state != State::Play {
             continue;
@@ -80,31 +85,48 @@ fn scenario_rows(trace: &JoinTrace, from: usize, target: &str) -> Vec<String> {
         if packet.id == cb::UPDATE_ADVANCEMENTS
             && let Ok(update) = decode_exact::<UpdateAdvancements>(&packet.body)
         {
-            let mut lines: Vec<String> = update
-                .progress
-                .iter()
-                .filter(|entry| entry.id.to_string() == target)
-                .flat_map(|entry| {
-                    entry
-                        .progress
-                        .criteria
-                        .iter()
-                        .filter(|criterion| criterion.progress.0.is_some())
-                        .map(|criterion| format!("adv {target}#{}", criterion.name))
-                })
-                .collect();
-            lines.sort();
-            out.extend(lines);
+            adv.extend(
+                update
+                    .progress
+                    .iter()
+                    .filter(|entry| entry.id.to_string() == target)
+                    .flat_map(|entry| {
+                        entry
+                            .progress
+                            .criteria
+                            .iter()
+                            .filter(|criterion| criterion.progress.0.is_some())
+                            .map(|criterion| format!("adv {target}#{}", criterion.name))
+                    }),
+            );
         } else if packet.id == cb::SYSTEM_CHAT
             && let Ok(message) = plank_testkit::client::SystemMessage::from_body(&packet.body)
         {
             let line = format!("chat {:?}", message.component);
             if line.contains(&title_key) {
-                out.push(line);
+                chats.push(mask_uuid(&line));
             }
         }
     }
-    out
+    adv.sort();
+    chats.sort();
+    adv.extend(chats);
+    adv
+}
+
+/// The offline UUID in an announcement's hover, masked (it differs per server).
+fn mask_uuid(line: &str) -> String {
+    let Some(start) = line.find("IntArray([") else {
+        return line.to_owned();
+    };
+    let Some(end) = line[start..].find("])") else {
+        return line.to_owned();
+    };
+    format!(
+        "{}IntArray[<uuid>]{})",
+        &line[..start],
+        &line[start + end + 2..]
+    )
 }
 
 /// Puts the scenario's rows (and proves it fired on this server: the row set is non-empty).
@@ -243,7 +265,7 @@ async fn triggers(s: &mut Script<'_>) -> Result<()> {
     s.quietly("summon minecraft:zombie_villager 1.5 -60 0.5 {NoAI:1b}")
         .await?;
     let effect_answer = s
-        .rcon("execute at Alpha run effect give @e[type=minecraft:zombie_villager,distance=..6,limit=1] minecraft:weakness 60 0")
+        .quietly("execute at Alpha run effect give @e[type=minecraft:zombie_villager,distance=..6,limit=1] minecraft:weakness 60 0")
         .await?;
     s.session("Alpha")?.set_carried_item(0).await?;
     let patient = spawned_ids(
@@ -259,7 +281,7 @@ async fn triggers(s: &mut Script<'_>) -> Result<()> {
     let mut modify_answer = String::new();
     for _ in 0..8 {
         modify_answer = s
-            .rcon(
+            .quietly(
                 "execute at Alpha run data modify entity @e[type=minecraft:zombie_villager,distance=..6,limit=1] ConversionTime set value 10",
             )
             .await?;
@@ -275,7 +297,7 @@ async fn triggers(s: &mut Script<'_>) -> Result<()> {
         }
     }
     let conversion_time = s
-        .rcon("execute at Alpha run data get entity @e[type=minecraft:zombie_villager,distance=..6,limit=1] ConversionTime")
+        .quietly("execute at Alpha run data get entity @e[type=minecraft:zombie_villager,distance=..6,limit=1] ConversionTime")
         .await
         .unwrap_or_default();
     anyhow::ensure!(
@@ -409,15 +431,15 @@ async fn triggers(s: &mut Script<'_>) -> Result<()> {
     .is_empty()
     {
         let brew_time = s
-            .rcon("data get block 4 -60 2 BrewTime")
+            .quietly("data get block 4 -60 2 BrewTime")
             .await
             .unwrap_or_default();
         let fuel = s
-            .rcon("data get block 4 -60 2 Fuel")
+            .quietly("data get block 4 -60 2 Fuel")
             .await
             .unwrap_or_default();
         let items = s
-            .rcon("data get block 4 -60 2 Items")
+            .quietly("data get block 4 -60 2 Items")
             .await
             .unwrap_or_default();
         anyhow::bail!(
@@ -491,7 +513,7 @@ async fn triggers(s: &mut Script<'_>) -> Result<()> {
         .await?;
     let from = s.session("Alpha")?.mark();
     s.wait(Duration::from_millis(600)).await?;
-    let damage_answer = s.rcon("damage Alpha 9999").await?;
+    let damage_answer = s.quietly("damage Alpha 9999").await?;
     s.wait(Duration::from_millis(800)).await?;
     anyhow::ensure!(
         !scenario_rows(
