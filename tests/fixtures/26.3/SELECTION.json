@@ -236,6 +236,11 @@
       "reason": "real region file as Paper left it while running: unpadded (41752 bytes), stale tails after records, a cleared slot (1,1) with its timestamp kept"
     },
     {
+      "out": "worldgen/template_block_entities.txt",
+      "from": "probe/template_block_entities.txt",
+      "reason": "per-kind block-entity counts and hashes over the official 26.3 server's built-in templates, as its structure probe printed them; the template tests compare Plank's load-and-save of every kind against it"
+    },
+    {
       "out": "lz4/lz4java_200000.lz4b",
       "from": "lz4-research/out.lz4b",
       "reason": "lz4-java LZ4Block stream of pattern(200000) from the research Lz4Gen: four LZ4 blocks (token 0x26) and the end mark; xtask/fixtures/Lz4Gen.java regenerates it byte for byte"
