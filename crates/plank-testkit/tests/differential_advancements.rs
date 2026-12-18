@@ -238,7 +238,7 @@ async fn triggers(s: &mut Script<'_>) -> Result<()> {
     let from = s.session("Alpha")?.mark();
     s.quietly("summon minecraft:zombie_villager 1.5 -60 0.5")
         .await?;
-    s.quietly("effect give @e[type=minecraft:zombie_villager,distance=..6,limit=1] minecraft:weakness 60 0")
+    s.quietly("execute at Alpha run effect give @e[type=minecraft:zombie_villager,distance=..6,limit=1] minecraft:weakness 60 0")
         .await?;
     s.session("Alpha")?.set_carried_item(0).await?;
     let patient = spawned_ids(
@@ -307,7 +307,10 @@ async fn triggers(s: &mut Script<'_>) -> Result<()> {
             [0.5, 1.0, 0.5],
         )
         .await?;
-    let w = s.open_menu("Alpha")?;
+    s.wait(Duration::from_millis(400)).await?;
+    let w = s
+        .open_menu("Alpha")
+        .map_err(|e| anyhow::anyhow!("enchant: {e:#}"))?;
     s.session("Alpha")?
         .click(&blind(w, 29, 0, ClickType::QuickMove))
         .await?;
@@ -342,7 +345,10 @@ async fn triggers(s: &mut Script<'_>) -> Result<()> {
             [0.5, 1.0, 0.5],
         )
         .await?;
-    let w = s.open_menu("Alpha")?;
+    s.wait(Duration::from_millis(400)).await?;
+    let w = s
+        .open_menu("Alpha")
+        .map_err(|e| anyhow::anyhow!("brew: {e:#}"))?;
     s.session("Alpha")?
         .click(&blind(w, 32, 0, ClickType::QuickMove))
         .await?;
