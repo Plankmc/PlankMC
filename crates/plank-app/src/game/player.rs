@@ -134,6 +134,9 @@ pub(crate) struct Player {
     /// Whether the player is watching the end credits (`wonGame`, M12 Q3): out of its level
     /// until the client asks to respawn.
     won_game: bool,
+    /// The entity the spectator camera watches (`ServerPlayer.camera`); `None` is the
+    /// player itself. Not saved.
+    camera: Option<i32>,
     /// Whether the player was placed at the spawn with full health (D12); the save then
     /// writes `Health 20f` and `DeathTime 0s`.
     health_reset: bool,
@@ -304,6 +307,7 @@ impl Player {
                 .and_then(|raw| raw.boolean("seenCredits"))
                 .unwrap_or(false),
             won_game: false,
+            camera: None,
             health_reset: spawn.health_reset,
             persistence: spawn.persistence,
             raw: spawn.raw,
@@ -842,14 +846,43 @@ impl Player {
         true
     }
 
+    /// The entity the spectator camera watches (`getCamera`); `None` is the player itself.
+    pub(in crate::game) fn camera(&self) -> Option<i32> {
+        self.camera
+    }
+
+    /// `setCamera`'s bookkeeping: records the watched entity (`None` for the player).
+    pub(in crate::game) fn set_camera_entity(&mut self, camera: Option<i32>) {
+        self.camera = camera;
+    }
+
     /// The rest of `ServerPlayer.setGameMode`: `game_event` `CHANGE_GAME_MODE` with the mode
-    /// id, then the abilities again (`onUpdateAbilities`).
+    /// id, the camera reset when leaving spectator, then the abilities again
+    /// (`onUpdateAbilities`).
     pub fn finish_game_mode_change(&mut self) {
         self.send(&GameEvent {
             event: game_event::CHANGE_GAME_MODE,
             param: f32::from(self.game_mode.id()),
         });
+        if self.previous_game_mode == Some(GameMode::Spectator)
+            && self.game_mode != GameMode::Spectator
+        {
+            self.reset_camera_to_self();
+        }
         self.send_abilities();
+    }
+
+    /// `setCamera(this)` of the gamemode change: teleport to its own place, then the
+    /// `set_camera` packet with its own id — only when another entity was watched.
+    fn reset_camera_to_self(&mut self) {
+        if self.camera.take().is_some() {
+            let pos = self.pos;
+            let (yaw, pitch) = (self.yaw, self.pitch);
+            self.command_teleport(pos, yaw, pitch, 0);
+            self.send(&plank_protocol::packets::play::SetCamera {
+                camera_id: VarInt(self.entity_id),
+            });
+        }
     }
 
     /// `onUpdateAbilities`: the `player_abilities` packet.

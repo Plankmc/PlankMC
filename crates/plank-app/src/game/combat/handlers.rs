@@ -1242,6 +1242,10 @@ impl ServerState {
             if let Some(pos) = camera_pos {
                 player.command_teleport(pos, rotation.0, rotation.1, 0);
             }
+            player.set_camera_entity(match target {
+                None => None,
+                Some(id) => Some(id),
+            });
             player.send(&SetCamera {
                 camera_id: VarInt(camera),
             });

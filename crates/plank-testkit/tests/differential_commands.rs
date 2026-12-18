@@ -2467,10 +2467,9 @@ const KNOWN_1: &[Known] = &[
     },
     Known {
         label: "Alpha: /gamemode survival Bravo @Bravo",
-        paper: Expect::Has("gameMode.changed"),
-        plank: Expect::Has("gameMode.changed"),
-        why: "leaving spectator also teleports and resets the camera on Paper; Plank only \
-              sends the game event and the changed message",
+        paper: Expect::Has("set_camera self"),
+        plank: Expect::Has("set_camera self"),
+        why: "both reset the camera on leaving spectator (position packet, then               set_camera); the position carries wherever the wandering cow had taken               Bravo's spectate start",
     },
     Known {
         label: "Bravo: /random value 5..5 @Bravo",

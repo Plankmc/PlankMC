@@ -287,12 +287,21 @@ impl SpreadPosition {
         }
         let pos = BlockPos::new(self.x.floor() as i32, y, self.z.floor() as i32);
         let state = world.state(pos);
-        !plank_data::blocks::has_fluid(state) && can_teleport_to(state)
+        // Vanilla's `!state.liquid()`: the LiquidBlock flag, only water and lava
+        // themselves (a waterlogged slab's fluid does not count).
+        !is_liquid_block(state) && can_teleport_to(state)
     }
 }
 
 fn is_air(state: u16) -> bool {
     plank_data::blocks::is_air(state)
+}
+
+/// `BlockBehaviour.Properties.liquid` (`BlockState.liquid()`): only the water and
+/// lava blocks themselves carry it.
+fn is_liquid_block(state: u16) -> bool {
+    plank_data::blocks::block_of_state(state)
+        .is_some_and(|block| matches!(block.name, "minecraft:water" | "minecraft:lava"))
 }
 
 /// `BlockTags.ENTITIES_CAN_TELEPORT_TO` membership of the state (the fluid check is `has_fluid`).
