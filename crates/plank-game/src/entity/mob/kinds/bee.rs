@@ -699,22 +699,20 @@ pub fn register_goals(ai: &mut crate::entity::ai::MobAi, type_id: i32) {
     );
 }
 
-/// The registerGoals draws of the validate goals and the flower cooldown, in vanilla's order.
+/// The registerGoals draws of the validate goals, in vanilla's order. The bee's own
+/// flower-locate wait is drawn afterwards with the species fields at creation (the
+/// spawn path), so the three draws keep their official relative order.
 pub fn constructor_draws(
     ai: &mut crate::entity::ai::MobAi,
     e: &mut crate::util::java_random::JavaRandom,
 ) {
     let hive_cooldown = 20 + e.next_int(21);
     let flower_cooldown = 20 + e.next_int(21);
-    let flower_retry = 20 + e.next_int(41);
     for wrapped in &mut ai.goals.goals {
         if let crate::entity::ai::goal::GoalKind::Bee(goal) = &mut wrapped.goal {
             match goal {
                 BeeGoal::ValidateHive(goal) => goal.cooldown = hive_cooldown,
                 BeeGoal::ValidateFlower(goal) => goal.cooldown = flower_cooldown,
-                BeeGoal::Pollinate(goal) => {
-                    goal.remaining_cooldown_before_locating_new_flower = flower_retry;
-                }
                 _ => {}
             }
         }

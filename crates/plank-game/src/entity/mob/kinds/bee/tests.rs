@@ -694,3 +694,165 @@ fn m11d_be_flying_move_control() {
     assert_eq!(cx.mob().mob.body.yya, 0.0);
     assert_eq!(cx.mob().mob.body.zza, 0.0);
 }
+
+// =============================================================================================
+// The flower-locate cooldown, in ticks
+// =============================================================================================
+//
+// The official bee keeps one locate cooldown on the bee itself: the bee step counts it
+// down by one every tick, the pollinate goal only reads it, a search that finds no flower
+// draws a fresh wait of 20..60 ticks into it, forgetting a flower draws a fresh 20..60,
+// and the goal's stop and give-up paths set 200. The goal selector asks `canUse` only on
+// its full ticks (every other tick). These tests replay that tick order (goal selection
+// first, then the bee step) in an empty level, where every search finds nothing and so
+// draws: a search is the tick on which the entity random advances inside `canUse`.
+
+/// The first full-selector tick at or after `threshold`.
+fn first_full_tick_at_or_after(id: i32, threshold: i32) -> i32 {
+    let mut tick = threshold;
+    while !crate::entity::ai::goal::selector::is_full_tick(tick, id) {
+        tick += 1;
+    }
+    tick
+}
+
+/// Replays ticks after `from`: on full ticks the pollinate goal is asked, and every tick
+/// ends with the bee step. Returns the tick of the next flower search (the entity random
+/// advanced inside `canUse`, and no flower exists to find) and the 20..60 wait that search
+/// drew, or `None` within `limit` ticks.
+fn ticks_until_flower_search(
+    h: &mut Harness,
+    goal: &mut goals::PollinateGoal,
+    from: i32,
+    limit: i32,
+) -> Option<(i32, i32)> {
+    for tick in from + 1..=from + limit {
+        h.mob(|cx| cx.base_mut().tick_count = tick);
+        let mut search = None;
+        if crate::entity::ai::goal::selector::is_full_tick(tick, h.id) {
+            let mut before = h.world.context_ref().entity_random.clone();
+            let state_before = before.state();
+            let drawn = MIN_FIND_FLOWER_RETRY_COOLDOWN + before.next_int(41);
+            let can = h.run(|cx| goal.can_use(cx));
+            if h.world.context_ref().entity_random.state() != state_before {
+                assert!(!can, "an empty level has no flower to navigate to");
+                search = Some((tick, drawn));
+            }
+        }
+        h.mob(ai_step);
+        if search.is_some() {
+            return search;
+        }
+    }
+    None
+}
+
+/// (a) No flower found: the wait drawn by one search lasts that many bee steps, so the
+/// next search is the first full tick at least that many ticks later (the search tick's
+/// own bee step already counts down).
+#[test]
+fn m11d_be_flower_search_retry_waits_the_drawn_ticks() {
+    let mut h = harness();
+    h.world.context().entity_random.set_seed(42);
+    let mut goal = goals::PollinateGoal::default();
+    let (first, drawn) =
+        ticks_until_flower_search(&mut h, &mut goal, 10, 300).expect("a first flower search");
+    let (second, _) =
+        ticks_until_flower_search(&mut h, &mut goal, first, 300).expect("a second flower search");
+    let expected = first_full_tick_at_or_after(h.id, first + drawn);
+    assert_eq!(
+        second, expected,
+        "the retry drawn at tick {first} was {drawn} ticks: the next search belongs at \
+         tick {expected}, not {second}"
+    );
+}
+
+/// (b) Forgetting a flower through the validate path draws a 20..60 wait, and the next
+/// search waits exactly that long (counted up from the following tick, on a full tick).
+#[test]
+fn m11d_be_validate_flower_drop_waits_the_drawn_ticks() {
+    let mut h = harness();
+    h.world.context().entity_random.set_seed(7);
+    let mut drawn_rng = h.world.context_ref().entity_random.clone();
+    let expected_wait = MIN_FIND_FLOWER_RETRY_COOLDOWN + drawn_rng.next_int(41);
+    h.mob(|cx| {
+        set_bee_fields(cx, |data| {
+            data.flower_pos = Some(BlockPos::new(0, 64, 0));
+        });
+    });
+    let mut validate = goals::ValidateFlowerGoal::default();
+    h.run(|cx| validate.start(cx));
+    let flower = h.mob(|cx| bee_data(cx).expect("the bee").flower_pos);
+    assert_eq!(flower, None, "the validate path forgets the stale flower");
+    let mut goal = goals::PollinateGoal::default();
+    let (search, _) =
+        ticks_until_flower_search(&mut h, &mut goal, 10, 300).expect("the next flower search");
+    let expected = first_full_tick_at_or_after(h.id, 10 + expected_wait + 1);
+    assert_eq!(
+        search, expected,
+        "forgetting the flower drew a {expected_wait}-tick wait: the next search belongs \
+         at tick {expected}, not {search}"
+    );
+}
+
+/// (c) The pollinate goal's stop sets the 200-tick wait (here after long enough
+/// pollinating to earn nectar; the nectar is then cleared so the search itself is
+/// observable, which does not touch the wait).
+#[test]
+fn m11d_be_pollinate_stop_waits_two_hundred_ticks() {
+    let mut h = harness();
+    h.mob(|cx| {
+        set_bee_fields(cx, |data| {
+            data.successful_pollinating_ticks = 401;
+            data.pollinating = true;
+        });
+    });
+    let mut goal = goals::PollinateGoal::default();
+    h.run(|cx| goal.stop(cx));
+    h.mob(|cx| {
+        set_bee_fields(cx, |data| data.has_nectar = false);
+    });
+    let (search, _) =
+        ticks_until_flower_search(&mut h, &mut goal, 10, 600).expect("the next flower search");
+    let expected = first_full_tick_at_or_after(h.id, 10 + COOLDOWN_BEFORE_LOCATING_NEW_FLOWER + 1);
+    assert_eq!(
+        search, expected,
+        "stopping the pollinate goal sets a {COOLDOWN_BEFORE_LOCATING_NEW_FLOWER}-tick \
+         wait: the next search belongs at tick {expected}, not {search}"
+    );
+}
+
+/// (c) The pollinate goal giving up after too many ticks forgets the flower (one 20..60
+/// draw, still consumed) and then sets the 200-tick wait.
+#[test]
+fn m11d_be_pollinate_give_up_waits_two_hundred_ticks() {
+    let mut h = harness();
+    h.world.context().entity_random.set_seed(99);
+    let mut expect_rng = crate::util::java_random::JavaRandom::new(99);
+    expect_rng.next_int(41);
+    h.mob(|cx| {
+        set_bee_fields(cx, |data| {
+            data.pollinating_ticks = 600;
+            data.flower_pos = Some(BlockPos::new(0, 64, 0));
+            data.pollinating = true;
+        });
+    });
+    let mut goal = goals::PollinateGoal::default();
+    h.run(|cx| goal.tick(cx));
+    assert_eq!(
+        h.world.context_ref().entity_random.state(),
+        expect_rng.state(),
+        "giving up still consumes the forget-flower draw before the long wait is set"
+    );
+    h.mob(|cx| {
+        set_bee_fields(cx, |data| data.has_nectar = false);
+    });
+    let (search, _) =
+        ticks_until_flower_search(&mut h, &mut goal, 10, 600).expect("the next flower search");
+    let expected = first_full_tick_at_or_after(h.id, 10 + COOLDOWN_BEFORE_LOCATING_NEW_FLOWER + 1);
+    assert_eq!(
+        search, expected,
+        "giving up sets a {COOLDOWN_BEFORE_LOCATING_NEW_FLOWER}-tick wait: the next search \
+         belongs at tick {expected}, not {search}"
+    );
+}
