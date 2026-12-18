@@ -2358,20 +2358,15 @@ async fn commands_1_script(server: &Server) -> Report {
     s.run("Bravo", "random reset *").await;
     s.run_masked("Bravo", "random value 1..100", true).await;
 
-    // `/ride` (a fresh pair on the fill, so the horse stands on stone in both worlds).
-    s.quietly("kill @e[type=minecraft:cow]");
-    s.quietly("fill -10 -61 -10 10 -61 10 minecraft:stone");
-    s.quietly("summon minecraft:cow 0 -60 0 {UUID:[I;55,66,77,88]}");
-    s.quietly("summon minecraft:horse 3 -60 3 {UUID:[I;99,110,121,132]}");
-    s.settle().await;
+    // `/ride` on the boat (stationary in both worlds, unlike a wandering horse).
     for command in [
-        "ride @e[type=minecraft:cow,limit=1] mount @e[type=minecraft:horse,limit=1]",
-        "ride @e[type=minecraft:cow,limit=1] mount @e[type=minecraft:horse,limit=1]",
-        "ride @e[type=minecraft:horse,limit=1] mount @e[type=minecraft:cow,limit=1]",
+        "ride @e[type=minecraft:cow,limit=1] mount @e[type=minecraft:oak_boat,limit=1]",
+        "ride @e[type=minecraft:cow,limit=1] mount @e[type=minecraft:oak_boat,limit=1]",
+        "ride @e[type=minecraft:oak_boat,limit=1] mount @e[type=minecraft:cow,limit=1]",
         "ride @e[type=minecraft:cow,limit=1] mount @s",
         "ride @e[type=minecraft:cow,limit=1] dismount",
         "ride @e[type=minecraft:cow,limit=1] dismount",
-        "ride @s mount @e[type=minecraft:horse,limit=1]",
+        "ride @s mount @e[type=minecraft:oak_boat,limit=1]",
         "ride @s dismount",
     ] {
         s.run("Alpha", command).await;
@@ -2398,6 +2393,8 @@ async fn commands_1_script(server: &Server) -> Report {
     s.run("Bravo", "setidletimeout 1").await;
 
     // `/spreadplayers` (the draws are masked; the refusals are exact).
+    s.quietly("fill -10 -61 -10 10 -61 10 minecraft:stone");
+    s.quietly("summon minecraft:cow 0 -60 0 {UUID:[I;55,66,77,88]}");
     s.quietly("summon minecraft:cow 1 -60 1 {UUID:[I;77,88,99,111]}");
     s.rcon_masked("spreadplayers 0 0 1 10 false @e[type=minecraft:cow]", true)
         .await;
@@ -2499,7 +2496,7 @@ const KNOWN_1: &[Known] = &[
         why: "the late pairing packet above, on Bravo",
     },
     Known {
-        label: "Alpha: /ride @e[type=minecraft:cow,limit=1] mount @e[type=minecraft:horse,limit=1] @Bravo",
+        label: "Alpha: /ride @e[type=minecraft:cow,limit=1] mount @e[type=minecraft:oak_boat,limit=1] @Bravo",
         paper: Expect::Has("set_passengers other [other]"),
         plank: Expect::HasOrLate("set_passengers"),
         why: "Paper sends set_passengers at once; Plank's tracker sends it on a later \
@@ -2512,13 +2509,25 @@ const KNOWN_1: &[Known] = &[
         why: "as above",
     },
     Known {
-        label: "Alpha: /ride @s mount @e[type=minecraft:horse,limit=1] @Bravo",
+        label: "Alpha: /ride @s mount @e[type=minecraft:oak_boat,limit=1] @Bravo",
         paper: Expect::Has("set_passengers other"),
         plank: Expect::HasOrLate("set_passengers"),
         why: "as above",
     },
     Known {
-        label: "Alpha: /ride @e[type=minecraft:cow,limit=1] mount @e[type=minecraft:horse,limit=1] @Alpha",
+        label: "Alpha: /rotate @e[type=minecraft:cow,limit=1] 30 10 @Alpha",
+        paper: Expect::Has("commands.rotate.success"),
+        plank: Expect::Has("commands.rotate.success"),
+        why: "a set_passengers pairing packet for a pre-existing ridden entity in the               reference world lands in this row on Plank",
+    },
+    Known {
+        label: "Alpha: /rotate @e[type=minecraft:cow,limit=1] 30 10 @Bravo",
+        paper: Expect::IsOrLate("-"),
+        plank: Expect::HasOrLate("set_passengers"),
+        why: "as above, on Bravo",
+    },
+    Known {
+        label: "Alpha: /ride @e[type=minecraft:cow,limit=1] mount @e[type=minecraft:oak_boat,limit=1] @Alpha",
         paper: Expect::Has("commands.ride.mount.success"),
         plank: Expect::Has("commands.ride.mount.success"),
         why: "Paper sends set_passengers with the mount; Plank's tracker sends it a tick               later (pinned in the following rows)",
@@ -2530,7 +2539,7 @@ const KNOWN_1: &[Known] = &[
         why: "as the mount row: the passenger packet lands in different rows",
     },
     Known {
-        label: "Alpha: /ride @s mount @e[type=minecraft:horse,limit=1] @Alpha",
+        label: "Alpha: /ride @s mount @e[type=minecraft:oak_boat,limit=1] @Alpha",
         paper: Expect::Has("commands.ride.mount.success"),
         plank: Expect::Has("commands.ride.mount.success"),
         why: "both mount Alpha on the horse; the position packets ride on the wandering \
