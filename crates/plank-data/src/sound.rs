@@ -9,6 +9,10 @@
 pub const NO_SOUND: u32 = u32::MAX;
 
 /// A block sound type (`SoundType`).
+///
+/// The five event ids are crate-private: outside this crate they are read through the
+/// optional accessors ([`SoundType::step_event`] and its siblings), so [`NO_SOUND`] cannot
+/// reach a packet.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct SoundType {
     /// Lowercase name of the vanilla constant, e.g. `wood`.
@@ -18,15 +22,15 @@ pub struct SoundType {
     /// Pitch.
     pub pitch: f32,
     /// `minecraft:sound_event` registry id played when the block breaks.
-    pub break_sound: u32,
+    pub(crate) break_sound: u32,
     /// Sound event of a step on the block.
-    pub step_sound: u32,
+    pub(crate) step_sound: u32,
     /// Sound event of placing the block.
-    pub place_sound: u32,
+    pub(crate) place_sound: u32,
     /// Sound event while the block is being mined.
-    pub hit_sound: u32,
+    pub(crate) hit_sound: u32,
     /// Sound event of a fall onto the block.
-    pub fall_sound: u32,
+    pub(crate) fall_sound: u32,
 }
 
 impl SoundType {

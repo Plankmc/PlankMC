@@ -779,7 +779,7 @@ fn knockback_travel_steps_where_it_lands() {
     assert_eq!(steps.len(), 1, "{steps:?}");
     assert_eq!(tick_of_step, Some(6));
     let step = steps[0];
-    assert_eq!(step.sound, stone.step_sound);
+    assert_eq!(Some(step.sound), stone.step_event());
     assert!((step.volume - 0.15).abs() < 1e-6);
     // Five ticks of lateral decay past the start: 0.546 on the ground, 0.91 in the air.
     let lateral = 0.546 * 0.91_f64.powi(4);
