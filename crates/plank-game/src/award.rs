@@ -202,7 +202,7 @@ pub trait AwardSink: std::fmt::Debug + Send {
     fn bred_animals(&mut self, player: i32, child: Option<&str>, parent: &str, partner: &str);
 
     /// `CriteriaTriggers.TAME_ANIMAL.trigger(player, animal)`.
-    fn tamed_animal(&mut self, player: i32, entity_type: &str);
+    fn tamed_animal(&mut self, player: i32, animal: &EntityFact);
 
     /// `CriteriaTriggers.VILLAGER_TRADE.trigger(player, villager, stack)`.
     fn villager_trade(&mut self, player: i32);
@@ -253,7 +253,7 @@ impl AwardSink for NoAwards {
 
     fn bred_animals(&mut self, _player: i32, _child: Option<&str>, _parent: &str, _partner: &str) {}
 
-    fn tamed_animal(&mut self, _player: i32, _entity_type: &str) {}
+    fn tamed_animal(&mut self, _player: i32, _animal: &EntityFact) {}
 
     fn villager_trade(&mut self, _player: i32) {}
 

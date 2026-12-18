@@ -619,7 +619,7 @@ impl crate::award::AwardSink for RecordingFallStatsIgnoringOtherAwards {
 
     fn bred_animals(&mut self, _player: i32, _child: Option<&str>, _parent: &str, _partner: &str) {}
 
-    fn tamed_animal(&mut self, _player: i32, _entity_type: &str) {}
+    fn tamed_animal(&mut self, _player: i32, _animal: &crate::award::EntityFact) {}
 
     fn villager_trade(&mut self, _player: i32) {}
 

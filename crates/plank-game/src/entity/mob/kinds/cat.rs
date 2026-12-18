@@ -259,6 +259,10 @@ pub fn interact(cx: &mut MobCtx<'_>, player: i32, hand: Hand) -> InteractionResu
             });
         }
         cx.mob_mut().mob.persistence_required = true;
+        if success {
+            let fact = super::super::tame::fact_of_cx(cx);
+            cx.world.context().award.tamed_animal(player, &fact);
+        }
         cx.entity_event(if success { 7 } else { 6 });
         play_sound(cx, "eat");
         return InteractionResult::Success(SwingSource::Server);

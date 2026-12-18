@@ -668,7 +668,7 @@ enum AwardRecord {
     },
     TameAnimal {
         player: i32,
-        entity_type: String,
+        animal: plank_game::award::EntityFact,
     },
     VillagerTrade {
         player: i32,
@@ -794,11 +794,11 @@ impl AwardSink for SharedAwards {
         }
     }
 
-    fn tamed_animal(&mut self, player: i32, entity_type: &str) {
+    fn tamed_animal(&mut self, player: i32, animal: &plank_game::award::EntityFact) {
         if let Ok(mut records) = self.records.lock() {
             records.push(AwardRecord::TameAnimal {
                 player,
-                entity_type: entity_type.to_owned(),
+                animal: animal.clone(),
             });
         }
     }
@@ -1020,12 +1020,9 @@ impl ServerState {
                         );
                     }
                 }
-                AwardRecord::TameAnimal {
-                    player,
-                    entity_type,
-                } => {
+                AwardRecord::TameAnimal { player, animal } => {
                     if let Some(connection) = self.connection_of(player) {
-                        self.trigger(connection, TriggerEvent::TameAnimal(entity_type));
+                        self.trigger(connection, TriggerEvent::TameAnimal(animal));
                     }
                 }
                 AwardRecord::VillagerTrade { player } => {
@@ -1062,13 +1059,61 @@ impl ServerState {
     /// game rule.
     pub(in crate::game) fn trigger(&mut self, connection: ConnectionId, event: TriggerEvent) {
         let announce = self.game_rules().get_bool("show_advancement_messages");
+        let enriched = self.enriched_player_fact(connection);
         let world = TriggerWorld {
             chunks: &self.world.chunks,
             zoom_seed: self.block_changes.context.environment.biome_zoom_seed,
         };
         if let Some(player) = self.players.get_mut(&connection) {
-            trigger(player, Some(&world), announce, event);
+            trigger_with_fact(player, Some(&world), announce, event, enriched.as_ref());
         }
+    }
+
+    /// The player's fact enriched with the world facts the player predicates read: the
+    /// block stepped on and the vehicle with its other passenger.
+    fn enriched_player_fact(
+        &self,
+        connection: ConnectionId,
+    ) -> Option<plank_game::award::EntityFact> {
+        let player = self.players.get(&connection)?;
+        let inventory = player.advancement_inventory();
+        let pos = player.pos();
+        let mut fact = player_fact_of(player, &inventory, pos);
+        let below = BlockPos::new(
+            #[allow(clippy::cast_possible_truncation)]
+            {
+                pos.x.floor() as i32
+            },
+            #[allow(clippy::cast_possible_truncation)]
+            {
+                pos.y.floor() as i32 - 1
+            },
+            #[allow(clippy::cast_possible_truncation)]
+            {
+                pos.z.floor() as i32
+            },
+        );
+        fact.stepping_on = self.world.chunks.get(below.chunk()).map(|chunk| {
+            chunk.block(
+                usize::try_from(below.x.rem_euclid(16)).unwrap_or(0),
+                below.y,
+                usize::try_from(below.z.rem_euclid(16)).unwrap_or(0),
+            )
+        });
+        if let Some(vehicle_id) = player.vehicle() {
+            fact.vehicle_type =
+                Some(self.entity_type_name(plank_game::entity::EntityRef::Stored(vehicle_id)));
+            if let Some(vehicle) = self.block_changes.context.entities.get(vehicle_id) {
+                fact.passenger_type = vehicle
+                    .base
+                    .passenger_ids
+                    .iter()
+                    .copied()
+                    .find(|&id| id != player.entity_id())
+                    .map(|id| self.entity_type_name(plank_game::entity::EntityRef::Stored(id)));
+            }
+        }
+        Some(fact)
     }
 
     /// Runs `event` at the rule's call site (`awardKillScore`): rewards, the level-up sound
@@ -1195,7 +1240,7 @@ pub enum TriggerEvent {
         partner: String,
     },
     /// An animal was tamed.
-    TameAnimal(String),
+    TameAnimal(plank_game::award::EntityFact),
     /// A villager traded.
     VillagerTrade,
     /// A block was placed.
@@ -1352,6 +1397,18 @@ pub(crate) fn trigger(
     announce: bool,
     event: TriggerEvent,
 ) -> usize {
+    trigger_with_fact(player, world, announce, event, None)
+}
+
+/// [`trigger`] with the player's fact supplied by the caller (the world entry enriches
+/// it with the vehicle and the stepped-on block).
+pub(crate) fn trigger_with_fact(
+    player: &mut Player,
+    world: Option<&TriggerWorld<'_>>,
+    announce: bool,
+    event: TriggerEvent,
+    player_fact_override: Option<&plank_game::award::EntityFact>,
+) -> usize {
     let mut granted_total = 0;
     let mut queue = VecDeque::from([event]);
     while let Some(event) = queue.pop_front() {
@@ -1395,7 +1452,9 @@ pub(crate) fn trigger(
             let dimension = player.level().name().unwrap_or("minecraft:overworld");
             let position = player.pos();
             let game_mode = player.game_mode();
-            let player_fact = player_fact_of(player, &inventory, position);
+            let player_fact = player_fact_override
+                .cloned()
+                .unwrap_or_else(|| player_fact_of(player, &inventory, position));
             for (a, c) in candidates {
                 // Only a key of the map listens: not an obtained criterion, not a done
                 // advancement.
@@ -1522,9 +1581,12 @@ fn context_for<'a>(
             context.tool = weapon.as_ref();
         }
         TriggerEvent::KilledByEntity(entity_type)
-        | TriggerEvent::TameAnimal(entity_type)
         | TriggerEvent::Entity { entity_type, .. }
         | TriggerEvent::SummonedEntity(entity_type) => context.entity_type = Some(entity_type),
+        TriggerEvent::TameAnimal(fact) => {
+            context.entity_fact = Some(fact);
+            context.entity_type = Some(&fact.entity_type);
+        }
         TriggerEvent::HurtEntity(damage_type) | TriggerEvent::HurtByEntity(damage_type) => {
             context.damage_type = damage_type.as_deref();
         }
@@ -2206,6 +2268,12 @@ mod tests {
             pump(&mut state, &storage, &channel);
         }
         assert!(state.players.contains_key(&1), "the player joined");
+        state.handle_packet(
+            1,
+            plank_protocol::packets::play::Serverbound::PlayerLoaded(
+                plank_protocol::packets::play::PlayerLoaded,
+            ),
+        );
         (
             AdvFixture {
                 state,
@@ -2503,6 +2571,115 @@ mod tests {
         assert!(adv_done(&fx.state, conn, "minecraft:nether/ride_strider"));
     }
 
+    fn hold_item(state: &mut ServerState, conn: ConnectionId, name: &str, count: i32) {
+        let stack = ItemStack::of(
+            ItemId::from_name(&format!("minecraft:{name}")).unwrap(),
+            count,
+        );
+        assert!(
+            state
+                .players
+                .get_mut(&conn)
+                .unwrap()
+                .inventory_mut()
+                .items
+                .set_main_hand(stack)
+        );
+    }
+
+    fn summon_near(state: &mut ServerState, conn: ConnectionId, name: &str) -> i32 {
+        let at = state.players[&conn].pos();
+        state
+            .summon_entity(name, Vec3::new(at.x + 1.5, at.y, at.z), None)
+            .unwrap()
+    }
+
+    #[test]
+    fn fires_tame_animal() {
+        let (mut fx, conn) = adv_fixture();
+        let wolf = summon_near(&mut fx.state, conn, "minecraft:wolf");
+        for _ in 0..64 {
+            hold_item(&mut fx.state, conn, "bone", 64);
+            fx.state
+                .handle_interact(conn, wolf, 0, Vec3::new(0.0, 0.5, 0.0), false);
+            fx.state.tick_advancements();
+            if adv_done(&fx.state, conn, "minecraft:husbandry/tame_an_animal") {
+                return;
+            }
+        }
+        panic!("the wolf never tamed in 64 bone attempts");
+    }
+
+    #[test]
+    fn fires_player_interacted_with_entity() {
+        let (mut fx, conn) = adv_fixture();
+        let armadillo = summon_near(&mut fx.state, conn, "minecraft:armadillo");
+        hold_item(&mut fx.state, conn, "brush", 1);
+        fx.state
+            .handle_interact(conn, armadillo, 0, Vec3::new(0.0, 0.5, 0.0), false);
+        fx.state.tick_advancements();
+        assert!(adv_done(
+            &fx.state,
+            conn,
+            "minecraft:adventure/brush_armadillo"
+        ));
+    }
+
+    #[test]
+    fn fires_player_sheared_equipment() {
+        let (mut fx, conn) = adv_fixture();
+        let wolf = summon_near(&mut fx.state, conn, "minecraft:wolf");
+        let uuid = fx.state.players[&conn].uuid().as_u128();
+        {
+            let entity = fx
+                .state
+                .block_changes
+                .context
+                .entities
+                .get_mut(wolf)
+                .unwrap();
+            let plank_game::entity::EntityKind::Mob(mob) = &mut entity.kind else {
+                panic!("the wolf is a mob");
+            };
+            if let plank_game::entity::mob::species::Species::Wolf(data) = &mut mob.species {
+                data.tame.set_owner(Some(uuid));
+                data.tame.tame = true;
+            }
+            mob.mob.equipment.set(
+                plank_items::components::equippable::EquipmentSlot::Body,
+                stack("minecraft:wolf_armor"),
+            );
+        }
+        hold_item(&mut fx.state, conn, "shears", 1);
+        fx.state
+            .handle_interact(conn, wolf, 0, Vec3::new(0.0, 0.5, 0.0), false);
+        fx.state.tick_advancements();
+        assert!(adv_done(
+            &fx.state,
+            conn,
+            "minecraft:husbandry/remove_wolf_armor"
+        ));
+    }
+
+    #[test]
+    fn fires_started_riding() {
+        let (mut fx, conn) = adv_fixture();
+        let boat = summon_near(&mut fx.state, conn, "minecraft:oak_boat");
+        let goat = summon_near(&mut fx.state, conn, "minecraft:goat");
+        {
+            let (mut world, _players) = fx.state.entity_phase_parts();
+            assert!(plank_game::entity::mount::mount(&mut world, goat, boat));
+        }
+        fx.state
+            .handle_interact(conn, boat, 0, Vec3::new(0.0, 0.0, 0.0), false);
+        fx.state.tick_advancements();
+        assert!(adv_done(
+            &fx.state,
+            conn,
+            "minecraft:husbandry/ride_a_boat_with_a_goat"
+        ));
+    }
+
     #[test]
     fn fires_bred_animals() {
         let (mut fx, conn) = adv_fixture();
@@ -2606,6 +2783,26 @@ mod tests {
             "fires_bred_animals",
             fires_bred_animals,
         ),
+        (
+            "minecraft:tame_animal",
+            "fires_tame_animal",
+            fires_tame_animal,
+        ),
+        (
+            "minecraft:player_interacted_with_entity",
+            "fires_player_interacted_with_entity",
+            fires_player_interacted_with_entity,
+        ),
+        (
+            "minecraft:player_sheared_equipment",
+            "fires_player_sheared_equipment",
+            fires_player_sheared_equipment,
+        ),
+        (
+            "minecraft:started_riding",
+            "fires_started_riding",
+            fires_started_riding,
+        ),
     ];
 
     /// Triggers not fired yet, with the reason. This list may only shrink (see
@@ -2661,23 +2858,13 @@ mod tests {
         ),
         ("minecraft:player_hurt_entity", "no hurt call site"),
         (
-            "minecraft:player_interacted_with_entity",
-            "no entity interact call site",
-        ),
-        (
-            "minecraft:player_sheared_equipment",
-            "no shearing call site",
-        ),
-        (
             "minecraft:ride_entity_in_lava",
             "no lava ride tracking call site",
         ),
         ("minecraft:shot_crossbow", "no crossbow shot call site"),
         ("minecraft:slide_down_block", "no honey slide call site"),
         ("minecraft:spear_mobs", "no spear stab call site"),
-        ("minecraft:started_riding", "no mount call site"),
         ("minecraft:summoned_entity", "no summon call site"),
-        ("minecraft:tame_animal", "no tame call site"),
         ("minecraft:target_hit", "no target block call site"),
         (
             "minecraft:thrown_item_picked_up_by_entity",
@@ -2781,10 +2968,6 @@ mod tests {
             "minecraft:adventure/avoid_vibration",
             "avoid_vibration is not fired",
         ),
-        (
-            "minecraft:adventure/brush_armadillo",
-            "player_interacted_with_entity is not fired",
-        ),
         ("minecraft:adventure/bullseye", "target_hit is not fired"),
         (
             "minecraft:adventure/craft_decorated_pot_using_only_sherds",
@@ -2881,7 +3064,7 @@ mod tests {
         ),
         (
             "minecraft:adventure/walk_on_powder_snow_with_leather_boots",
-            "the stepping_on and equipment player predicates are not evaluated",
+            "the stepping_on predicate lacks the on-ground check",
         ),
         (
             "minecraft:adventure/who_needs_rockets",
@@ -2917,32 +3100,8 @@ mod tests {
             "turtle, frog and sniffer breeding has no child in vanilla either, so those criteria never match",
         ),
         (
-            "minecraft:husbandry/complete_catalogue",
-            "tame_animal is not fired",
-        ),
-        (
-            "minecraft:husbandry/feed_snifflet",
-            "player_interacted_with_entity is not fired",
-        ),
-        (
             "minecraft:husbandry/kill_axolotl_target",
             "effects_changed is not fired",
-        ),
-        (
-            "minecraft:husbandry/leash_all_frog_variants",
-            "player_interacted_with_entity is not fired",
-        ),
-        (
-            "minecraft:husbandry/remove_wolf_armor",
-            "player_sheared_equipment is not fired",
-        ),
-        (
-            "minecraft:husbandry/repair_wolf_armor",
-            "player_interacted_with_entity is not fired",
-        ),
-        (
-            "minecraft:husbandry/ride_a_boat_with_a_goat",
-            "started_riding is not fired",
         ),
         (
             "minecraft:husbandry/safely_harvest_honey",
@@ -2961,14 +3120,9 @@ mod tests {
             "filled_bucket is not fired",
         ),
         (
-            "minecraft:husbandry/tame_an_animal",
-            "tame_animal is not fired",
-        ),
-        (
             "minecraft:husbandry/uh_oh",
             "player_interacted_with_entity and thrown_item_picked_up_by_entity are not fired",
         ),
-        ("minecraft:husbandry/whole_pack", "tame_animal is not fired"),
         (
             "minecraft:nether/all_effects",
             "effects_changed is not fired",
@@ -3109,26 +3263,22 @@ mod tests {
         "distance",
         "duration",
         "effects",
-        "flags",
         "ingredients",
         "levels",
         "light",
         "looking_at",
         "loot_tables",
         "nbt",
-        "passenger",
         "potion",
         "predicates",
         "projectile",
         "smokey",
         "source",
         "start_position",
-        "stepping_on",
         "structures",
         "type_specific/lightning",
         "type_specific/player",
         "unique_entity_types",
-        "vehicle",
         "victims",
     ];
 
@@ -3137,16 +3287,29 @@ mod tests {
             Value::Object(object) => {
                 for (key, inner) in object {
                     let key = key.strip_prefix("minecraft:").unwrap_or(key);
+                    // Component matchers are implemented per component: the variant
+                    // components of cat, wolf and frog entities and the item damage.
+                    if key == "components"
+                        && let Some(components) = inner.as_object()
+                    {
+                        const SUPPORTED: &[&str] = &[
+                            "minecraft:cat/variant",
+                            "minecraft:frog/variant",
+                            "minecraft:wolf/variant",
+                            "minecraft:damage",
+                        ];
+                        if components
+                            .keys()
+                            .any(|name| !SUPPORTED.contains(&name.as_str()))
+                        {
+                            return Some("components".to_owned());
+                        }
+                        continue;
+                    }
                     if UNSUPPORTED_KEYS.contains(&key)
                         && !(key == "smokey" && inner.as_bool() == Some(false))
                     {
                         return Some(key.to_owned());
-                    }
-                    if key == "equipment"
-                        && let Some(slots) = inner.as_object()
-                        && slots.keys().any(|slot| slot != "mainhand")
-                    {
-                        return Some("equipment".to_owned());
                     }
                     if let Some(found) = unsupported_key(inner) {
                         return Some(found);

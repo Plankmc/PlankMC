@@ -538,6 +538,30 @@ pub fn spawn_child_with(
     let id = if let Some(child) = child {
         super::spawn::add_mob(cx.world, child, SpawnReason::Breeding)?
     } else {
+        // `finalizeSpawnChildFromBreeding` with no offspring (the turtle's egg, the
+        // frog's pregnancy, the sniffer's egg): the breeder still gets the statistic
+        // and the trigger, with no child.
+        if let Some(EntityRef::Player(breeder)) = breeder {
+            let parent_type =
+                crate::entity::types::type_name(type_id).unwrap_or("minecraft:unknown");
+            let partner_type = cx
+                .world
+                .context_ref()
+                .entities
+                .get(partner)
+                .map(|entity| entity.base.type_id)
+                .and_then(crate::entity::types::type_name)
+                .unwrap_or("minecraft:unknown");
+            let world = &mut *cx.world;
+            world
+                .context()
+                .award
+                .award_stat(breeder, crate::stat::custom::ANIMALS_BRED, 1);
+            world
+                .context()
+                .award
+                .bred_animals(breeder, None, parent_type, partner_type);
+        }
         super::kinds::on_bred(cx, partner, None);
         return None;
     };

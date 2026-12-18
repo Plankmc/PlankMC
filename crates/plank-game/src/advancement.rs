@@ -1065,8 +1065,8 @@ impl Criterion {
                 match_location(self.conditions.get("location"), context)
                     && match_terms(self.conditions.get("location"), context)
             }
-            "minecraft:location" | "minecraft:villager_trade" => {
-                match_entity(self.conditions.get("player"), context)
+            "minecraft:location" | "minecraft:villager_trade" | "minecraft:started_riding" => {
+                match_player_entity(self.conditions.get("player"), context)
             }
             "minecraft:changed_dimension" => {
                 match_id_field(self.conditions.get("from"), context.from_dimension)
@@ -1080,13 +1080,24 @@ impl Criterion {
             | "minecraft:tame_animal"
             | "minecraft:summoned_entity" => match_entity(self.conditions.get("entity"), context),
             "minecraft:bred_animals" => {
-                match_entity_of(self.conditions.get("child"), context, context.child_type)
-                    && match_entity_of(self.conditions.get("parent"), context, context.parent_type)
-                    && match_entity_of(
-                        self.conditions.get("partner"),
-                        context,
-                        context.partner_type,
-                    )
+                // The parents match in either order (`parent`, `partner` or swapped).
+                let child =
+                    match_entity_of(self.conditions.get("child"), context, context.child_type);
+                let straight =
+                    match_entity_of(self.conditions.get("parent"), context, context.parent_type)
+                        && match_entity_of(
+                            self.conditions.get("partner"),
+                            context,
+                            context.partner_type,
+                        );
+                let swapped =
+                    match_entity_of(self.conditions.get("parent"), context, context.partner_type)
+                        && match_entity_of(
+                            self.conditions.get("partner"),
+                            context,
+                            context.parent_type,
+                        );
+                child && (straight || swapped)
             }
             "minecraft:player_generates_container_loot" => self
                 .conditions
@@ -1153,8 +1164,7 @@ impl Criterion {
             | "minecraft:enchanted_item"
             | "minecraft:cured_zombie_villager"
             | "minecraft:kill_mob_near_sculk_catalyst"
-            | "minecraft:crafter_recipe_crafted"
-            | "minecraft:started_riding" => {
+            | "minecraft:crafter_recipe_crafted" => {
                 // Conditions that need state Plank does not pass (potion contents, entity
                 // predicates of a rider) are not evaluated: an empty condition always holds.
                 self.conditions
@@ -1283,15 +1293,26 @@ pub fn match_item_predicate(predicate: &Value, stack: &ItemStack) -> bool {
     if !match_bounds(object.get("count"), Some(f64::from(stack.count()))) {
         return false;
     }
-    for key in ["components", "predicates"] {
-        if object
-            .get(key)
-            .is_some_and(|v| !v.as_object().is_none_or(serde_json::Map::is_empty))
-        {
-            return false;
+    // Component matchers: the damage value is the one the vanilla data reads here
+    // (a repaired wolf armor has damage 0); every other component matcher refuses.
+    if let Some(components) = object.get("components")
+        && let Some(components) = components.as_object()
+    {
+        for (name, expected) in components {
+            let ok = name == "minecraft:damage"
+                && expected
+                    .as_i64()
+                    .is_some_and(|damage| i64::from(stack.damage()) == damage);
+            if !ok {
+                return false;
+            }
         }
+    } else if object.contains_key("components") {
+        return false;
     }
-    true
+    object
+        .get("predicates")
+        .is_none_or(|v| v.as_object().is_none_or(serde_json::Map::is_empty))
 }
 
 fn match_block_field(field: Option<&Value>, state: Option<u16>) -> bool {
@@ -1385,13 +1406,34 @@ fn strip_namespace(key: &str) -> &str {
 }
 
 fn match_entity(predicate: Option<&Value>, context: &TriggerContext<'_>) -> bool {
-    match_entity_of(predicate, context, context.entity_type)
+    match_entity_fact_of(predicate, context, context.entity_fact, context.entity_type)
+}
+
+fn match_player_entity(predicate: Option<&Value>, context: &TriggerContext<'_>) -> bool {
+    match_entity_fact_of(
+        predicate,
+        context,
+        context.player_fact,
+        Some("minecraft:player"),
+    )
 }
 
 fn match_entity_of(
     predicate: Option<&Value>,
     context: &TriggerContext<'_>,
     entity_type: Option<&str>,
+) -> bool {
+    match_entity_fact_of(predicate, context, None, entity_type)
+}
+
+/// An entity predicate against a full entity fact, or a bare type when the event carried
+/// only one. A predicate with neither fact nor type still reads location facts from the
+/// context (a dimension-only player predicate), with an empty type that matches nothing.
+fn match_entity_fact_of(
+    predicate: Option<&Value>,
+    context: &TriggerContext<'_>,
+    fact: Option<&crate::award::EntityFact>,
+    fallback_type: Option<&str>,
 ) -> bool {
     let Some(predicate) = predicate else {
         return true;
@@ -1409,17 +1451,46 @@ fn match_entity_of(
     } else {
         object
     };
+    let owned;
+    let fact = if let Some(fact) = fact {
+        fact
+    } else {
+        owned = crate::award::EntityFact::of(fallback_type.unwrap_or(""));
+        &owned
+    };
+    match_entity_object(inner, context, fact)
+}
+
+fn match_entity_object(
+    inner: &serde_json::Map<String, Value>,
+    context: &TriggerContext<'_>,
+    fact: &crate::award::EntityFact,
+) -> bool {
     for (key, value) in inner {
         let key = strip_namespace(key);
         let ok = match key {
-            "entity_type" => {
-                entity_type.is_some_and(|entity| match_holder_set_entity(value, entity))
+            "entity_type" => match_holder_set_entity(value, &fact.entity_type),
+            "location" => match_entity_location(value, context, fact),
+            "distance" => match_entity_distance(value, context, fact),
+            "equipment" => match_equipment_fact(value, fact),
+            "stepping_on" => match_stepping_on(value, fact),
+            "vehicle" => {
+                let vehicle = crate::award::EntityFact {
+                    entity_type: fact.vehicle_type.clone().unwrap_or_default(),
+                    passenger_type: fact.passenger_type.clone(),
+                    ..crate::award::EntityFact::default()
+                };
+                match_entity_fact_of(Some(value), context, Some(&vehicle), None)
             }
-            "location" => match_location_predicate(value, context),
-            "distance" => match_distance(value, context),
-            "equipment" => match_equipment(value, context),
-            "stepping_on" => match_block_predicate(value, context.block_state),
-            "type_specific/player" => match_player_specific(value, context),
+            "passenger" => {
+                let passenger =
+                    crate::award::EntityFact::of(fact.passenger_type.as_deref().unwrap_or(""));
+                match_entity_fact_of(Some(value), context, Some(&passenger), None)
+            }
+            "components" => match_entity_components(value, fact),
+            "flags" => match_entity_flags(value, fact),
+            "type_specific/player" => match_player_specific_fact(value, context, fact),
+            "type_specific/lightning" => match_lightning_specific(value, fact),
             _ => false,
         };
         if !ok {
@@ -1447,37 +1518,134 @@ fn match_holder_set_entity(value: &Value, entity: &str) -> bool {
     }
 }
 
-fn match_distance(value: &Value, context: &TriggerContext<'_>) -> bool {
-    match_bounds(value.get("absolute").or(Some(value)), context.distance)
-}
-
-fn match_equipment(value: &Value, context: &TriggerContext<'_>) -> bool {
+/// A `DistancePredicate` (`x`, `y`, `z`, `horizontal`, `absolute`) against a delta.
+fn match_distance_predicate(value: &Value, dx: f64, dy: f64, dz: f64) -> bool {
     let Some(object) = value.as_object() else {
         return false;
     };
-    // Only the tool in hand is known: other slots cannot be checked.
-    let main = object.get("mainhand");
-    let others = object
-        .iter()
-        .filter(|(slot, _)| slot.as_str() != "mainhand")
-        .any(|(_, predicate)| predicate.as_object().is_some_and(|o| !o.is_empty()));
-    !others
-        && main.is_none_or(|predicate| {
-            context
-                .tool
-                .or(context.item)
-                .is_some_and(|stack| match_item_predicate(predicate, stack))
-        })
+    for (key, bounds) in object {
+        let key = strip_namespace(key);
+        let actual = match key {
+            "x" => dx.abs(),
+            "y" => dy.abs(),
+            "z" => dz.abs(),
+            "horizontal" => (dx * dx + dz * dz).sqrt(),
+            "absolute" => (dx * dx + dy * dy + dz * dz).sqrt(),
+            _ => return false,
+        };
+        if !match_bounds(Some(bounds), Some(actual)) {
+            return false;
+        }
+    }
+    true
 }
 
-fn match_player_specific(value: &Value, context: &TriggerContext<'_>) -> bool {
+fn match_entity_distance(
+    value: &Value,
+    context: &TriggerContext<'_>,
+    fact: &crate::award::EntityFact,
+) -> bool {
+    let delta = fact.distance_delta.or_else(|| {
+        fact.position.map(|pos| {
+            Vec3::new(
+                pos.x - context.position.x,
+                pos.y - context.position.y,
+                pos.z - context.position.z,
+            )
+        })
+    });
+    delta.is_some_and(|d| match_distance_predicate(value, d.x, d.y, d.z))
+}
+
+fn match_entity_location(
+    value: &Value,
+    context: &TriggerContext<'_>,
+    fact: &crate::award::EntityFact,
+) -> bool {
+    let pos = fact.position.unwrap_or(context.position);
+    let mut local = TriggerContext::new(context.dimension);
+    local.position = pos;
+    local.blocks = context.blocks;
+    local.inventory = context.inventory;
+    local.block_state = context
+        .blocks
+        .and_then(|blocks| blocks.block_at(block_pos(pos)))
+        .or(if pos == context.position {
+            context.block_state
+        } else {
+            None
+        });
+    match_location_predicate(value, &local)
+}
+
+fn match_equipment_fact(value: &Value, fact: &crate::award::EntityFact) -> bool {
+    let Some(object) = value.as_object() else {
+        return false;
+    };
+    object.iter().all(|(slot, predicate)| {
+        fact.equipment(slot)
+            .is_some_and(|stack| match_item_predicate(predicate, stack))
+    })
+}
+
+fn match_stepping_on(value: &Value, fact: &crate::award::EntityFact) -> bool {
+    let block = value.get("block").unwrap_or(value);
+    match_block_predicate(block, fact.stepping_on)
+}
+
+fn match_entity_components(value: &Value, fact: &crate::award::EntityFact) -> bool {
+    let Some(object) = value.as_object() else {
+        return false;
+    };
+    object.iter().all(|(name, expected)| {
+        let Some(expected) = expected.as_str() else {
+            return false;
+        };
+        fact.components
+            .iter()
+            .any(|(key, actual)| key == name && actual == expected)
+    })
+}
+
+fn match_entity_flags(value: &Value, fact: &crate::award::EntityFact) -> bool {
+    let Some(object) = value.as_object() else {
+        return false;
+    };
+    object.iter().all(|(key, expected)| {
+        let key = strip_namespace(key);
+        match (key, expected.as_bool()) {
+            ("is_baby", Some(expected)) => fact.is_baby == Some(expected),
+            _ => false,
+        }
+    })
+}
+
+fn match_lightning_specific(value: &Value, fact: &crate::award::EntityFact) -> bool {
+    let Some(object) = value.as_object() else {
+        return false;
+    };
+    object.iter().all(|(key, expected)| {
+        strip_namespace(key) == "blocks_set_on_fire"
+            && fact.blocks_set_on_fire == expected.as_i64().and_then(|n| i32::try_from(n).ok())
+    })
+}
+
+fn match_player_specific_fact(
+    value: &Value,
+    context: &TriggerContext<'_>,
+    fact: &crate::award::EntityFact,
+) -> bool {
     let Some(object) = value.as_object() else {
         return false;
     };
     for (key, value) in object {
         let key = strip_namespace(key);
         let ok = match key {
-            "looking_at" => match_entity(Some(value), context),
+            "looking_at" => {
+                let looked =
+                    crate::award::EntityFact::of(fact.looking_at_type.as_deref().unwrap_or(""));
+                match_entity_fact_of(Some(value), context, Some(&looked), None)
+            }
             "game_mode" | "gamemode" => match value {
                 Value::String(name) => context
                     .game_mode
@@ -1917,8 +2085,18 @@ fn match_damage_source(value: &Value, context: &TriggerContext<'_>) -> bool {
                     contains == expected
                 })
             }
-            "direct_entity" => match_entity_of(Some(value), context, context.direct_entity_type),
-            "source_entity" => match_entity_of(Some(value), context, context.source_entity_type),
+            "direct_entity" => match_entity_fact_of(
+                Some(value),
+                context,
+                context.direct_fact,
+                context.direct_entity_type,
+            ),
+            "source_entity" => match_entity_fact_of(
+                Some(value),
+                context,
+                context.damage_source_fact,
+                context.source_entity_type,
+            ),
             // `isDirect`: the expected value against "the causing entity is the direct
             // entity", which the event carries because the types alone cannot tell (two
             // skeletons: the shooter is not the arrow).

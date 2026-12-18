@@ -474,6 +474,8 @@ pub fn interact(cx: &mut MobCtx<'_>, player: i32, hand: Hand) -> InteractionResu
         wolf.sitting_pose = true;
         set_wolf_data(cx, &wolf);
         apply_taming_side_effects(cx);
+        let fact = super::super::tame::fact_of_cx(cx);
+        cx.world.context().award.tamed_animal(player, &fact);
         stop_navigation(cx);
         cx.set_target(None, TargetReason::Unknown);
         cx.entity_event(7);
@@ -498,11 +500,21 @@ fn shear_body(
     {
         return false;
     }
+    let fact = super::super::tame::fact_of_cx(cx);
     cx.mob_mut()
         .mob
         .equipment
         .set(EquipmentSlot::Body, ItemStack::EMPTY);
     let body = body.clone();
+    cx.world.context().award.trigger_facts(
+        player,
+        crate::award::trigger::PLAYER_SHEARED_EQUIPMENT,
+        crate::award::TriggerFacts {
+            item: Some(body.clone()),
+            entity: Some(fact),
+            ..crate::award::TriggerFacts::default()
+        },
+    );
     super::sheep::spawn_with_offset(cx, body, 0.0);
     true
 }
