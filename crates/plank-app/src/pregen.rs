@@ -733,7 +733,7 @@ mod tests {
     impl WorldStorage for TestStorage {
         fn load_chunk(&self, _key: ChunkKey) {}
 
-        fn save_chunk(&self, key: ChunkKey, save: ChunkSave) {
+        fn save_chunk(&self, key: ChunkKey, save: ChunkSave) -> u64 {
             let count = {
                 let mut saves = self.saves.lock().unwrap();
                 saves.push((key, save.intent, save.game_time));
@@ -757,13 +757,20 @@ mod tests {
             if self.die_after.is_some_and(|n| count >= n) {
                 backlog.dead_workers = 1;
             }
+            count as u64
         }
 
-        fn save_entities(&self, _key: ChunkKey, _save: plank_ports::EntitySave) {}
+        fn save_entities(&self, _key: ChunkKey, _save: plank_ports::EntitySave) -> u64 {
+            0
+        }
 
-        fn invalidate_poi(&self, _key: ChunkKey, _changed: plank_ports::PoiInvalidation) {}
+        fn invalidate_poi(&self, _key: ChunkKey, _changed: plank_ports::PoiInvalidation) -> u64 {
+            0
+        }
 
-        fn save_poi(&self, _key: ChunkKey, _save: plank_ports::PoiSave) {}
+        fn save_poi(&self, _key: ChunkKey, _save: plank_ports::PoiSave) -> u64 {
+            0
+        }
 
         fn load_player(&self, _request: PlayerLoadRequest) {}
 

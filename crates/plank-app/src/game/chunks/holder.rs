@@ -33,6 +33,9 @@ pub(crate) enum HolderState {
         intent: SaveIntent,
         /// The stored proto chunk's carry, adopted by the generated chunk (R19).
         carry: Option<Box<ProtoCarry>>,
+        /// A stored chunk whose 26.4 retrogen only reruns the biomes step: its content
+        /// waits here until the step runs.
+        retrogen: Option<Box<RetrogenPending>>,
     },
     /// Handed to the generation workers ([`super::generation`]); the chunk arrives through
     /// the inbox. Unloading the holder cancels the request. The fields are those of
@@ -44,6 +47,8 @@ pub(crate) enum HolderState {
         intent: SaveIntent,
         /// The stored proto chunk's carry, adopted by the generated chunk (R19).
         carry: Option<Box<ProtoCarry>>,
+        /// See `Generating`; never handed to the generation pool.
+        retrogen: Option<Box<RetrogenPending>>,
         /// Cancels the request when the holder unloads first.
         cancel: CancelFlag,
     },
@@ -56,6 +61,16 @@ pub(crate) enum HolderState {
         /// What its saves may overwrite.
         intent: SaveIntent,
     },
+}
+
+/// A stored chunk whose 26.4 retrogen only reruns the biomes step: its content is kept until
+/// the step runs from its own stored noise biomes and its neighbours'.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct RetrogenPending {
+    /// The chunk with everything it stored.
+    pub chunk: Box<Chunk>,
+    /// The 64 noise biomes of every section, bottom first.
+    pub noise_biomes: std::sync::Arc<Vec<Vec<u32>>>,
 }
 
 /// Whether a chunk may ever be written back (D9, D10).
@@ -85,8 +100,24 @@ pub(crate) enum VolatileReason {
     SaveFailed,
 }
 
+/// The request numbers of the saves the holder issued, by kind (0 = none yet): a failure
+/// completion only counts when it carries the current request of the holder that asked.
+#[derive(Debug, Default, Clone, Copy)]
+pub(crate) struct SaveRequests {
+    /// The last chunk save request.
+    pub chunk: u64,
+    /// The last entity save request.
+    pub entities: u64,
+    /// The last POI save or invalidation request.
+    pub poi: u64,
+}
+
 /// The state of one chunk position plus its bookkeeping.
 #[derive(Debug)]
+#[allow(
+    clippy::struct_excessive_bools,
+    reason = "independent facts of one holder: probe and pending spawn"
+)]
 pub(crate) struct ChunkHolder {
     /// How many players' loaded squares contain this position.
     pub refs: u32,
@@ -115,6 +146,8 @@ pub(crate) struct ChunkHolder {
     /// reference left when the load completes, the chunk is read and dropped, and a missing
     /// chunk is not generated.
     pub probe: bool,
+    /// The request numbers of the holder's latest saves.
+    pub save_requests: SaveRequests,
 }
 
 /// One chunk's entity slot (D27, ADR 0010; M10 D9): what was loaded and what was last handed
@@ -224,6 +257,7 @@ impl ChunkHolder {
             post_processed: false,
             generation_spawn_pending: false,
             probe: false,
+            save_requests: SaveRequests::default(),
         }
     }
 

@@ -87,11 +87,7 @@ pub(crate) fn expand_biomes_if_26_4(chunk: &mut Chunk) {
     if plank_data::game_data::current() != plank_data::GameVersion::V26_4 {
         return;
     }
-    for index in 0..chunk.sections().len() {
-        if let Some(section) = chunk.section_mut(index) {
-            section.expand_biomes();
-        }
-    }
+    chunk.expand_biomes();
 }
 
 /// The network id of a biome in the synced biome registry, by identifier (`plains` and
@@ -517,6 +513,24 @@ impl ChunkGenerator for FlatGenerator {
         true
     }
 
+    fn upscale_retrogen_biomes<'a>(
+        &self,
+        pos: ChunkPos,
+        _dimension: &'static DimensionType,
+        sections: std::ops::Range<i32>,
+        stored_noise: &dyn Fn(i32, i32, i32) -> Option<u32>,
+        finished: &dyn Fn(i32, i32) -> Option<&'a Chunk>,
+    ) -> Option<Vec<Vec<u32>>> {
+        Some(crate::biome_upscale::upscale_stored_biomes(
+            self.seed,
+            pos,
+            sections,
+            stored_noise,
+            finished,
+            &|_, _, _| self.biome,
+        ))
+    }
+
     fn set_generation_facts(&self, facts: plank_ports::GenerationFacts) {
         if let Some(world) = &self.world {
             world.set_facts(facts);
@@ -658,6 +672,24 @@ impl ChunkGenerator for EmptyGenerator {
     /// Never: the content is not what the world's own generator would make (D10).
     fn persistent(&self) -> bool {
         false
+    }
+
+    fn upscale_retrogen_biomes<'a>(
+        &self,
+        pos: ChunkPos,
+        _dimension: &'static DimensionType,
+        sections: std::ops::Range<i32>,
+        stored_noise: &dyn Fn(i32, i32, i32) -> Option<u32>,
+        finished: &dyn Fn(i32, i32) -> Option<&'a Chunk>,
+    ) -> Option<Vec<Vec<u32>>> {
+        Some(crate::biome_upscale::upscale_stored_biomes(
+            0,
+            pos,
+            sections,
+            stored_noise,
+            finished,
+            &|_, _, _| self.biome,
+        ))
     }
 }
 

@@ -2041,6 +2041,24 @@ impl ChunkGenerator for NoiseChunkGenerator {
         true
     }
 
+    fn upscale_retrogen_biomes<'a>(
+        &self,
+        pos: ChunkPos,
+        _dimension: &'static DimensionType,
+        sections: std::ops::Range<i32>,
+        stored_noise: &dyn Fn(i32, i32, i32) -> Option<u32>,
+        finished: &dyn Fn(i32, i32) -> Option<&'a Chunk>,
+    ) -> Option<Vec<Vec<u32>>> {
+        Some(crate::biome_upscale::upscale_stored_biomes(
+            self.seed,
+            pos,
+            sections,
+            stored_noise,
+            finished,
+            &|x, y, z| self.noise_biome(x, y, z),
+        ))
+    }
+
     fn creature_spawn_random(&self, chunk: ChunkPos) -> Option<RegionRandomSeed> {
         self.creature_pass
             .map(|legacy| region_random_seed(self.seed, legacy, chunk))

@@ -1001,7 +1001,7 @@ fn a_dead_worker_completes_synchronously_and_counts_lost_writes() {
     engine.sink.drain();
     let a = key(9, 9);
     engine.storage.load_chunk(a);
-    engine.storage.save_chunk(a, save(a, 1, SaveIntent::Update));
+    let request = engine.storage.save_chunk(a, save(a, 1, SaveIntent::Update));
     let synchronous = engine.sink.drain();
     assert_eq!(
         synchronous,
@@ -1020,6 +1020,7 @@ fn a_dead_worker_completes_synchronously_and_counts_lost_writes() {
             },
             IoCompletion::ChunkSaveFailed {
                 key: a,
+                request,
                 error: StorageError::new(StorageErrorKind::Shutdown, "storage worker stopped")
             }
         ]
@@ -1869,7 +1870,6 @@ fn left_after_load_and_save(engine: &Engine, key: ChunkKey) -> (bool, usize, boo
 /// `noise_biomes` and a pending retrogen that only redoes the biomes, as the official fixer
 /// does. The server must keep what was built there.
 #[test]
-#[ignore = "step 2, waits for the 26.4 biome container"]
 fn gates_an_upgraded_chunk_keeps_its_blocks_chest_and_poi() {
     use plank_anvil::world_copy::{self, Incompatibility};
     use plank_data::GameVersion;
@@ -1908,7 +1908,6 @@ fn gates_an_upgraded_chunk_keeps_its_blocks_chest_and_poi() {
 /// stores it when it upgrades a world ahead of time or saves a chunk before its retrogen ends.
 /// This world is opened in place, so there is no copy to go back to.
 #[test]
-#[ignore = "step 2, waits for the 26.4 biome container"]
 fn gates_a_26_4_chunk_with_a_pending_retrogen_keeps_its_blocks_chest_and_poi() {
     use plank_data::GameVersion;
     use plank_data::game_data::install;

@@ -1118,6 +1118,9 @@ struct AllowedDifferences {
     /// whose "nothing lost" claim is made separately against the original world: a freshly
     /// generated oracle world need not have exactly the chunks of another run.
     allow_missing: bool,
+    /// Whether every stored record must be compared (a skipped position fails): the proof
+    /// that an upgraded world really runs its retrogen.
+    must_compare_all: bool,
 }
 
 impl AllowedDifferences {
@@ -1137,6 +1140,7 @@ impl AllowedDifferences {
         light_must_match: false,
         normalize_counters: false,
         allow_missing: false,
+        must_compare_all: false,
     };
 }
 
@@ -1925,6 +1929,11 @@ fn compare_worlds(name: &str, before: &Path, after: &Path, allowed: &AllowedDiff
                 format!("{dimension}: neither records nor blocks were compared")
             });
         }
+        if allowed.must_compare_all && positions_skipped > 0 {
+            differences.add("count", || {
+                format!("{dimension}: {positions_skipped} positions skipped")
+            });
+        }
         add_counts(&mut source_totals, source);
         add_counts(&mut result_totals, result);
     }
@@ -2155,10 +2164,16 @@ fn compare_one_record(
             let both_full = left_status == "minecraft:full" && right_status == "minecraft:full";
             let both_current =
                 left.int("DataVersion") == Some(5136) && right.int("DataVersion") == Some(5136);
+            // A proof comparison (`must_compare_all`) compares a proto pair by its content
+            // instead of skipping it: the status and the retrogen record are generation
+            // progress (one server ran the steps the other side still owes), while the
+            // blocks, structures, ticks and block entities are stored content.
+            let proto_pair =
+                allowed.records && allowed.must_compare_all && both_current && !both_full;
             if allowed.records && both_full && both_current {
                 diff_record(&record, &left, &right, allowed.chunk, differences);
                 *records_compared += 1;
-            } else if allowed.records {
+            } else if allowed.records && !proto_pair {
                 // A proto chunk is generation progress and a chunk the server never read is
                 // still in its stored old form on that side: neither can be compared.
                 *positions_skipped += 1;
@@ -2178,8 +2193,10 @@ fn compare_one_record(
                 }
                 return;
             } else {
-                // No record comparison across versions: the keys the upgrade may not lose
-                // are compared on their own.
+                // No whole-record comparison here (across versions, or between a proto
+                // chunk's two generation progresses): the keys that hold content are
+                // compared on their own. A proto pair's heightmaps are compared below,
+                // for the types both sides store.
                 for key in [
                     "Heightmaps",
                     "UpgradeData",
@@ -2188,6 +2205,9 @@ fn compare_one_record(
                     "fluid_ticks",
                     "structures",
                 ] {
+                    if proto_pair && key == "Heightmaps" {
+                        continue;
+                    }
                     match (left.get(key), right.get(key)) {
                         (Some(left_value), Some(right_value)) => {
                             // 5123 renames the flowing fluid names; the same rename on both
@@ -2214,23 +2234,34 @@ fn compare_one_record(
                         }),
                     }
                 }
-                // The fixer adds these; a key the source has may not be lost.
-                for key in ["blending_data", "retrogen"] {
-                    match (left.get(key), right.get(key)) {
-                        (Some(left_value), Some(right_value)) => {
-                            let left_value = left_value.clone();
-                            let right_value = right_value.clone();
-                            let mut entries = Vec::new();
-                            nbt_differences(&left_value, &right_value, key, &mut entries);
-                            for entry in &entries {
-                                differences.add("chunk", || difference_text(&record, entry));
+                // The fixer adds these; a key the source has may not be lost. A proto
+                // pair's retrogen record shrinks as its server reruns the owed steps, so
+                // it is generation progress, not content.
+                if !proto_pair {
+                    for key in ["blending_data", "retrogen"] {
+                        match (left.get(key), right.get(key)) {
+                            (Some(left_value), Some(right_value)) => {
+                                let left_value = left_value.clone();
+                                let right_value = right_value.clone();
+                                let mut entries = Vec::new();
+                                nbt_differences(&left_value, &right_value, key, &mut entries);
+                                for entry in &entries {
+                                    differences.add("chunk", || difference_text(&record, entry));
+                                }
                             }
+                            (Some(_), None) => {
+                                differences.add("chunk", || format!("{record} key {key} was lost"));
+                            }
+                            (None, _) => {}
                         }
-                        (Some(_), None) => {
-                            differences.add("chunk", || format!("{record} key {key} was lost"));
-                        }
-                        (None, _) => {}
                     }
+                }
+                if proto_pair {
+                    *records_compared += 1;
+                    println!(
+                        "{name} ({dimension}): {pos:?} proto chunk content compared \
+                         ({left_status:?} vs {right_status:?})"
+                    );
                 }
             }
             let block_differences = differences.count("block");
@@ -2241,6 +2272,7 @@ fn compare_one_record(
                 &left,
                 &right,
                 allowed,
+                proto_pair,
                 source,
                 result,
                 differences,
@@ -2248,7 +2280,7 @@ fn compare_one_record(
             if differences.count("block") == block_differences {
                 // Every block state of the chunk is equal, and the heightmaps are computed
                 // from the blocks: they must be equal too.
-                compare_heightmaps(&record, &left, &right, differences);
+                compare_heightmaps(&record, &left, &right, proto_pair, differences);
             }
             compare_block_entities(
                 dimension,
@@ -2390,6 +2422,7 @@ fn compare_sections(
     left: &Compound,
     right: &Compound,
     allowed: &AllowedDifferences,
+    proto_pair: bool,
     source: &mut Counts,
     result: &mut Counts,
     differences: &mut Differences,
@@ -2425,7 +2458,17 @@ fn compare_sections(
         );
         source.blocks += 4096;
         result.blocks += 4096;
-        if allowed.records {
+        if allowed.records && proto_pair {
+            compare_proto_section_biomes(
+                record,
+                dimension,
+                pos,
+                y,
+                left_section,
+                right_section,
+                differences,
+            );
+        } else if allowed.records {
             // `noise_biomes` is only stored for a proto chunk: a full chunk opened by the
             // server writes none (`SerializableChunkData.write`, the noise biome chunk is
             // null for a LevelChunk), so a server's save cannot be compared with a raw
@@ -2459,6 +2502,72 @@ fn compare_sections(
                 differences,
             );
         }
+    }
+}
+
+/// The biome containers of one proto section pair: every container both sides store is
+/// compared. Before the biomes step a chunk stores only its noise biomes (26.3's one
+/// container, renamed by the 5116 fix); past it, it stores the upscaled `biomes` and the
+/// noise is gone (the 26.4 write stores a proto chunk's noise container only while the
+/// chunk still carries one). One side at the upscaled container and the other still at
+/// the noise is generation progress with no shared container: the noise input is
+/// compared against the original world in the upgrade comparison, and the upscaled
+/// result is compared exactly on every chunk both sides finished.
+#[allow(clippy::too_many_arguments, reason = "one section pair and its record")]
+fn compare_proto_section_biomes(
+    record: &str,
+    dimension: &str,
+    pos: ChunkPos,
+    y: i32,
+    left_section: &Compound,
+    right_section: &Compound,
+    differences: &mut Differences,
+) {
+    let biomes_left = Container::read(left_section, "biomes", 1);
+    let biomes_right = Container::read(right_section, "biomes", 1);
+    let noise_left = Container::read(left_section, "noise_biomes", 1);
+    let noise_right = Container::read(right_section, "noise_biomes", 1);
+    let mut shared = false;
+    if biomes_left.present && biomes_right.present {
+        compare_container(
+            record,
+            dimension,
+            pos,
+            y,
+            "biomes",
+            &biomes_left,
+            &biomes_right,
+            false,
+            differences,
+        );
+        shared = true;
+    }
+    if noise_left.present && noise_right.present {
+        compare_container(
+            record,
+            dimension,
+            pos,
+            y,
+            "noise_biomes",
+            &noise_left,
+            &noise_right,
+            false,
+            differences,
+        );
+        shared = true;
+    }
+    let cross_resolution = (biomes_left.present && noise_right.present)
+        || (biomes_right.present && noise_left.present);
+    let any_stored =
+        biomes_left.present || biomes_right.present || noise_left.present || noise_right.present;
+    if !shared && any_stored && !cross_resolution {
+        differences.add("biome", || {
+            format!(
+                "{record} section {y}: no biome container stored on both sides \
+                 (biomes {} vs {}, noise_biomes {} vs {})",
+                biomes_left.present, biomes_right.present, noise_left.present, noise_right.present,
+            )
+        });
     }
 }
 
@@ -2541,6 +2650,7 @@ fn compare_heightmaps(
     record: &str,
     left: &Compound,
     right: &Compound,
+    proto_pair: bool,
     differences: &mut Differences,
 ) {
     let left_maps = left.compound("Heightmaps");
@@ -2556,7 +2666,8 @@ fn compare_heightmaps(
         if left == right {
             continue;
         }
-        if WORLDGEN_HEIGHTMAPS.contains(&kind) && left.is_none() != right.is_none() {
+        if (WORLDGEN_HEIGHTMAPS.contains(&kind) || proto_pair) && left.is_none() != right.is_none()
+        {
             // The worldgen-only maps are scratch data: a proto chunk promoted to a
             // LevelChunk drops them (LevelChunk keeps only `FULL.heightmapsAfter()`), so a
             // chunk the server generated again has none while an unread one keeps them.
@@ -2587,9 +2698,7 @@ fn compare_heightmaps(
         });
     }
     if worldgen_only > 0 {
-        println!(
-            "{record}: {worldgen_only} worldgen-only heightmaps present on one side only (run progress)"
-        );
+        println!("{record}: {worldgen_only} heightmaps present on one side only (run progress)");
     }
 }
 
@@ -3089,6 +3198,82 @@ fn reference_26_4_opens_a_plank_26_4_world() {
     drop(plank.shutdown());
 }
 
+/// The upgrade-acceptance comparison: `OPEN_ALLOWED` plus the session keys Plank keeps
+/// verbatim from a Paper world, the global saved documents at their two layouts, and the
+/// counters that count down with each run (see the reasons on the entries).
+const OPEN_PROOF_ALLOWED: AllowedDifferences = AllowedDifferences {
+    must_compare_all: true,
+    entity: &[
+        (
+            "LastGossipDecay",
+            "a villager's gossip decay advances with the game time",
+        ),
+        (
+            "Bukkit.Aware",
+            "Plank stores Paper's activation state; it is session metadata, not entity content",
+        ),
+        (
+            "Bukkit.updateLevel",
+            "Paper's session metadata, kept verbatim by Plank and dropped by the official server",
+        ),
+        (
+            "Paper.Origin",
+            "Paper's session metadata, kept verbatim by Plank and dropped by the official server",
+        ),
+        (
+            "Paper.OriginWorld",
+            "Paper's session metadata, kept verbatim by Plank and dropped by the official server",
+        ),
+        (
+            "Paper.SpawnReason",
+            "Paper's session metadata, kept verbatim by Plank and dropped by the official server",
+        ),
+        (
+            "Paper.GeneratedByDragonFight",
+            "Paper's session metadata, kept verbatim by Plank and dropped by the official server",
+        ),
+        (
+            "Spigot.ticksLived",
+            "Paper's session metadata, kept verbatim by Plank and dropped by the official server",
+        ),
+        (
+            "WorldUUIDMost",
+            "Paper's session metadata, kept verbatim by Plank and dropped by the official server",
+        ),
+        (
+            "WorldUUIDLeast",
+            "Paper's session metadata, kept verbatim by Plank and dropped by the official server",
+        ),
+    ],
+    saved_data_skips: &[
+        (
+            "data/minecraft/game_rules.dat",
+            "the official server writes the global documents at the world root, Plank (like Paper) under the overworld dimension; the dimension copy is compared in the 26.3 to upgraded comparison above",
+        ),
+        (
+            "data/minecraft/scheduled_events.dat",
+            "the official server writes the global documents at the world root, Plank (like Paper) under the overworld dimension; the dimension copy is compared in the 26.3 to upgraded comparison above",
+        ),
+        (
+            "data/minecraft/weather.dat",
+            "the official server writes the global documents at the world root, Plank (like Paper) under the overworld dimension; the dimension copy is compared in the 26.3 to upgraded comparison above",
+        ),
+        (
+            "data/minecraft/world_gen_settings.dat",
+            "the official server writes the global documents at the world root, Plank (like Paper) under the overworld dimension; the dimension copy is compared in the 26.3 to upgraded comparison above",
+        ),
+        (
+            "chunk_tickets.dat",
+            "a ticket's remaining ticks count down with each server's run (run progress)",
+        ),
+        (
+            "level_overrides.dat",
+            "Paper's per-level game time advances with each run (run progress)",
+        ),
+    ],
+    ..OPEN_ALLOWED
+};
+
 /// (c) A 26.3 world upgraded by Plank keeps every block state, block entity and entity of
 /// the original in all three dimensions (the comparison is against the original, not the
 /// upgraded copy), and the 26.4 oracle accepts the copy.
@@ -3111,8 +3296,16 @@ fn a_plank_upgrade_keeps_the_26_3_world_and_is_accepted_by_the_26_4_oracle() {
     server
         .rcon("summon minecraft:armor_stand 2 -60 2 {NoGravity:1b}")
         .unwrap();
+    // A sign, a villager's job site, a fluid tick and a biome border inside chunk (0, 0).
     server
-        .rcon("execute in minecraft:the_nether run summon minecraft:pig 0 64 0 {NoAI:1b,NoGravity:1b}")
+        .rcon(
+            "setblock 2 -60 2 minecraft:oak_sign{front_text:{messages:['{\"text\":\"hi\"}','','','']}}",
+        )
+        .unwrap();
+    server.rcon("setblock 3 -60 1 minecraft:lectern").unwrap();
+    server.rcon("setblock 4 -60 4 minecraft:water").unwrap();
+    server
+        .rcon("fillbiome 8 -64 0 15 319 15 minecraft:desert")
         .unwrap();
     server.rcon("forceload add -2 -2").unwrap();
     server
@@ -3121,6 +3314,28 @@ fn a_plank_upgrade_keeps_the_26_3_world_and_is_accepted_by_the_26_4_oracle() {
     server
         .rcon("execute in minecraft:the_end run forceload add 0 0")
         .unwrap();
+    // Above the nether roof: free air, so the pig never suffocates in the terrain at
+    // y 64 (its health and hurt time then depend on the ticks each server runs). Its
+    // health staying at the maximum is proved right after the summon, in the forced
+    // chunk the selector can see.
+    wait_for_loaded_chunk(&server, "minecraft:the_nether", ChunkPos::new(0, 0));
+    rcon_all(
+        &server,
+        &[
+            (
+                "execute in minecraft:the_nether run summon minecraft:pig 0 200 0 {NoAI:1b,NoGravity:1b,Tags:[\"upgrade_pig\"]}",
+                "Summoned new Pig",
+            ),
+            (
+                "execute in minecraft:the_nether run data get entity @e[tag=upgrade_pig,limit=1] Health",
+                "10.0f",
+            ),
+            (
+                "execute in minecraft:the_nether run data get entity @e[tag=upgrade_pig,limit=1] HurtTime",
+                "0s",
+            ),
+        ],
+    );
     std::thread::sleep(Duration::from_secs(3));
     server.save_all().unwrap();
     let saved = tempfile::tempdir().unwrap();
@@ -3148,11 +3363,36 @@ fn a_plank_upgrade_keeps_the_26_3_world_and_is_accepted_by_the_26_4_oracle() {
         &CONTENT_ALLOWED,
     );
 
-    // The 26.4 oracle accepts the upgraded copy.
+    // The same upgraded copy through Plank 26.4 (taken before the oracle touches it): the
+    // forced chunks and the joining player's area load, the retrogen runs, it saves and stops.
+    let plank_world = TempWorld::copy_from(copy.path()).unwrap();
+    let plank = start_plank_26_4_on(plank_world);
+    join_plank_26_4(&plank);
+    let plank_saved = plank.shutdown();
+
+    // The 26.4 oracle accepts the upgraded copy and saves it.
     let (props, _services) = reference_26_4_props();
     let server = ThrowawayPaper::start(copy.path(), &props).expect("start the 26.4 oracle");
     assert_clean_oracle_log(&server, false);
     server.save_all().unwrap();
+    let resaved = tempfile::tempdir().unwrap();
+    let dest = resaved.path().join("world");
+    server.stop_and_copy_world(&dest).unwrap();
+
+    // Every stored record in the forced area (`-2..=2`, the area both servers load from
+    // the saved forced tickets) is compared, none skipped: blocks, biomes, block
+    // entities, entities, ticks and POI of the two servers' saves. Outside it the
+    // records are the generated proto margin described on `crop_world_records`.
+    let oracle_area = TempWorld::copy_from(&dest).unwrap();
+    crop_world_records(oracle_area.path(), -2, 2);
+    let plank_area = TempWorld::copy_from(plank_saved.path()).unwrap();
+    crop_world_records(plank_area.path(), -2, 2);
+    compare_worlds(
+        "oracle to Plank",
+        oracle_area.path(),
+        plank_area.path(),
+        &OPEN_PROOF_ALLOWED,
+    );
     // The original world was never modified.
     assert_eq!(world_scan::snapshot(source.path()).unwrap(), original);
 }
@@ -3298,6 +3538,8 @@ fn rich_26_3_world(dest: &Path) {
         .with_dimensions()
         .with("region-file-compression", "deflate")
         .with("spawn-monsters", "false")
+        .with("spawn-animals", "false")
+        .with("spawn-npcs", "false")
         .with("difficulty", "peaceful");
     let server = ThrowawayPaper::start(empty.path(), &props).expect("start the 26.3 server");
     // The player joins first: its chunks must be loaded before blocks are placed in them.
@@ -4724,4 +4966,767 @@ fn patch_edge_cases(world: &Path) -> Vec<&'static str> {
         assert!(done.contains(&expected), "{expected} missing: {done:?}");
     }
     done
+}
+
+// --- the 26.3 -> 26.4 upgrade proof in Docker (a-d) ------------------------------------------
+
+/// The one chunk removed from the proof world's file.
+const PROOF_HOLE: ChunkPos = ChunkPos::new(5, 5);
+
+/// The overworld region folder of a saved world.
+fn proof_region_dir(world: &Path) -> PathBuf {
+    let dimensions = world.join("dimensions/minecraft/overworld/region");
+    if dimensions.is_dir() {
+        dimensions
+    } else {
+        world.join("region")
+    }
+}
+
+/// Removes the stored record of `pos` from the overworld region file.
+fn remove_chunk_record(world: &Path, pos: ChunkPos) {
+    use plank_anvil::region::{OpenMode, RegionFile};
+
+    let path = proof_region_dir(world).join(plank_anvil::region::region_file_name(pos));
+    let mut region = RegionFile::open(&path, OpenMode::ReadWrite)
+        .unwrap()
+        .unwrap();
+    let timestamp = region.timestamp(pos);
+    region.clear(pos, timestamp).unwrap();
+    region.close().unwrap();
+}
+
+/// Keeps only the stored chunks in the square `-6..=6` around the origin (the played area
+/// with the build, the biomes and their neighbours), clearing the server's untouched
+/// generation margin outside it.
+fn crop_proof_world(world: &Path) {
+    use plank_anvil::region::{OpenMode, RegionFile};
+
+    let records = world_scan::chunk_records(&proof_region_dir(world)).unwrap();
+    let mut by_file: BTreeMap<PathBuf, Vec<ChunkPos>> = BTreeMap::new();
+    for pos in records.keys().copied() {
+        if pos.x.abs() > 8 || pos.z.abs() > 8 {
+            by_file
+                .entry(proof_region_dir(world).join(plank_anvil::region::region_file_name(pos)))
+                .or_default()
+                .push(pos);
+        }
+    }
+    for (file, positions) in by_file {
+        let mut region = RegionFile::open(&file, OpenMode::ReadWrite)
+            .unwrap()
+            .unwrap();
+        for pos in positions {
+            let timestamp = region.timestamp(pos);
+            region.clear(pos, timestamp).unwrap();
+        }
+        region.close().unwrap();
+    }
+}
+
+/// Makes the real 26.3 world for the upgrade proof: Paper 26.3 generates it, a player joins,
+/// several biomes and a biome border, chests, signs, entities, scheduled ticks and something
+/// built are placed, then it is saved and copied to `dest`.
+#[allow(
+    clippy::too_many_lines,
+    reason = "the proof world's content in one place"
+)]
+fn proof_26_3_world(dest: &Path) {
+    let empty = TempWorld::empty().unwrap();
+    let props = PaperProps::flat(6)
+        .with("region-file-compression", "deflate")
+        .with("spawn-monsters", "false")
+        .with("spawn-animals", "false")
+        .with("spawn-npcs", "false")
+        .with("difficulty", "peaceful");
+    let server = ThrowawayPaper::start(empty.path(), &props).expect("start the 26.3 server");
+    let runtime = runtime();
+    let session = runtime.block_on(async {
+        let mut session = Session::join(server.addr(), "Oracle").await.unwrap();
+        session.wait_ready().await.unwrap();
+        session
+    });
+    let reply = server.rcon("forceload add -80 -80 80 80").unwrap();
+    println!("forceload add: {reply}");
+    assert!(!reply.contains("Unknown"), "forceload: {reply:?}");
+    for pos in [
+        ChunkPos::new(0, 0),
+        ChunkPos::new(4, 0),
+        ChunkPos::new(1, 1),
+        PROOF_HOLE,
+    ] {
+        wait_for_loaded_chunk(&server, "minecraft:overworld", pos);
+    }
+    rcon_all(
+        &server,
+        &[
+            ("setblock 2 -60 2 chest", "Changed the block"),
+            (
+                r#"data merge block 2 -60 2 {Items:[{Slot:0b,id:"minecraft:diamond_sword",count:1},{Slot:1b,id:"minecraft:bread",count:3}]}"#,
+                "Modified block data",
+            ),
+            (
+                r#"setblock 11 -60 11 oak_sign{front_text:{messages:["Line one","Line two","",""]}}"#,
+                "Changed the block",
+            ),
+            (
+                r#"summon minecraft:villager 1 -60 1 {NoAI:1b,NoGravity:1b,Silent:1b,VillagerData:{profession:"minecraft:cleric",level:1,type:"minecraft:plains"}}"#,
+                "Summoned new Cleric",
+            ),
+            (
+                r"summon minecraft:wolf 3 -60 3 {NoAI:1b,NoGravity:1b,Tame:1b,Owner:[I;1,2,3,4]}",
+                "Summoned new Wolf",
+            ),
+            (
+                r"summon minecraft:armor_stand 6 -60 6 {NoGravity:1b,ShowArms:1b}",
+                "Summoned new Armor Stand",
+            ),
+            ("setblock 9 -60 9 water", "Changed the block"),
+            ("setblock 9 -60 8 lava", "Changed the block"),
+            ("setblock 10 -61 10 stone", "Changed the block"),
+            ("setblock 10 -60 10 repeater[delay=2]", "Changed the block"),
+            // Something built in the chunk at the east edge of a view-distance 2 square:
+            // a block replacing the ground and a sign and chest above it.
+            ("setblock 66 -61 2 minecraft:bricks", "Changed the block"),
+            (
+                r#"setblock 66 -60 2 minecraft:oak_sign{front_text:{messages:["Built","here","",""]}}"#,
+                "Changed the block",
+            ),
+            ("setblock 67 -60 2 minecraft:chest", "Changed the block"),
+            (
+                r"summon minecraft:villager 67.5 -60 2.5 {NoAI:1b,NoGravity:1b,Silent:1b}",
+                "Summoned new Villager",
+            ),
+        ],
+    );
+    // One interior quart-cell patch per chunk: every chunk keeps its edge cells on plains so
+    // a finished neighbour answers the same biome as its stored noise at a chunk border, while
+    // the patches still border plains inside the chunks.
+    for (x0, z0, x1, z1, biome, border) in [
+        (4, 4, 7, 7, "minecraft:desert", false),
+        (20, 20, 23, 23, "minecraft:swamp", false),
+        (20, 4, 23, 7, "minecraft:jungle", false),
+        (4, 20, 7, 23, "minecraft:badlands", false),
+        (68, 4, 71, 7, "minecraft:taiga", false),
+    ] {
+        for (y0, y1) in [(-64, 63), (64, 191), (192, 319)] {
+            let command = format!("fillbiome {x0} {y0} {z0} {x1} {y1} {z1} {biome}");
+            let reply = server.rcon(&command).unwrap();
+            assert!(!reply.contains("Unknown"), "{command}: {reply:?}");
+            assert!(!reply.contains("Too many"), "{command}: {reply:?}");
+            if !border && y0 == -64 {
+                println!("{command} -> {reply}");
+            }
+        }
+    }
+    let _ = server.rcon("forceload remove all");
+    let _ = server.rcon("gamerule randomTickSpeed 0");
+    wait_for_block_states_to_rest(&server);
+    let _ = server.rcon("tick freeze");
+    runtime.block_on(session.disconnect()).unwrap();
+    server.save_all().unwrap();
+    server.stop_and_copy_world(dest).unwrap();
+}
+
+/// The props of the official 26.4 server at `view` (the vanilla server jar).
+fn official_26_4_props_for(view: u8) -> (PaperProps, plank_testkit::auth_server::FakeServices) {
+    let (dir, jar) = plank_testkit::vanilla::runtime(plank_data::GameVersion::V26_4);
+    let props = PaperProps::flat(view)
+        .with("region-file-compression", "deflate")
+        .with("difficulty", "peaceful")
+        .with("spawn-monsters", "false")
+        .with_vanilla(&dir, &jar);
+    with_local_services(props)
+}
+
+/// Joins a 26.4 server, waits for its spawn area, holds the player for `idle` so the chunks
+/// around it load, and leaves.
+fn join_26_4_for(addr: SocketAddr, idle: Duration) -> usize {
+    let login = LoginOptions::for_version(addr, plank_data::GameVersion::V26_4);
+    runtime()
+        .block_on(async {
+            let mut session = Session::join_login(addr, "Oracle", &login).await?;
+            session.wait_ready().await?;
+            session.pump_for(idle).await?;
+            let chunks = session.trace().chunks;
+            session.disconnect().await?;
+            Ok::<usize, anyhow::Error>(chunks)
+        })
+        .expect("join the 26.4 server")
+}
+
+/// Starts Plank in 26.4 mode on a copy of `source` at `view`, joins a player for `idle`, and
+/// stops cleanly. Returns the saved world.
+fn start_plank_26_4_frozen(source: &Path, view: u8) -> (PlankUnderTest, Rcon) {
+    let world = TempWorld::copy_from(source).unwrap();
+    let config = reference_world(world.path());
+    let mut plank = PlankConfig::default();
+    plank.world.game_version = plank_data::GameVersion::V26_4;
+    let mut settings = reference_settings();
+    settings.view_distance = view;
+    settings.simulation_distance = view;
+    settings.spawn_protection = 0;
+    let mut launch = launch_config_with(&world, settings, config, Some(256), plank).unwrap();
+    launch.rcon = Some(RconSettings {
+        bind: "127.0.0.1:0".parse().unwrap(),
+        password: THROWAWAY_RCON_PASSWORD.to_owned(),
+    });
+    let server = start_plank_launch(world, launch).expect("Plank starts in 26.4 mode");
+    let target = RconTarget::new(server.rcon_addr().unwrap(), THROWAWAY_RCON_PASSWORD);
+    let mut rcon = target.wait_ready(Duration::from_secs(60)).unwrap();
+    let _ = rcon.command("gamerule random_tick_speed 0").unwrap();
+    let out = rcon.command("tick freeze").unwrap();
+    assert!(
+        out.to_ascii_lowercase().contains("frozen"),
+        "tick freeze answered {out:?}"
+    );
+    (server, rcon)
+}
+
+fn plank_26_4_run(source: &Path, view: u8, idle: Duration) -> TempWorld {
+    let (plank, _rcon) = start_plank_26_4_frozen(source, view);
+    let chunks = join_26_4_for(plank.local_addr(), idle);
+    println!("Plank 26.4 (view {view}): {chunks} chunks arrived");
+    plank.shutdown()
+}
+
+/// Opens `source` with the official 26.4 server at `view`, joins a player, checks `markers`
+/// (each `execute if ...` must see its block or entity) after waiting for `wait_chunks`, saves
+/// and copies the world to `dest`.
+#[allow(clippy::too_many_arguments, reason = "the oracle's path and checks")]
+fn official_26_4_run(
+    source: &Path,
+    dest: &Path,
+    view: u8,
+    allow_datafix: bool,
+    wait_chunks: &[ChunkPos],
+    markers: &[&str],
+) {
+    let copy = TempWorld::copy_from(source).unwrap();
+    let (props, _services) = official_26_4_props_for(view);
+    let server = ThrowawayPaper::start(copy.path(), &props).expect("start the official 26.4");
+    let _ = server.rcon("tick freeze");
+    let _ = server.rcon("gamerule randomTickSpeed 0");
+    let chunks = join_26_4_for(server.addr(), Duration::from_secs(2));
+    println!("official 26.4 (view {view}): {chunks} chunks arrived");
+    for &pos in wait_chunks {
+        wait_for_loaded_chunk(&server, "minecraft:overworld", pos);
+    }
+    for marker in markers {
+        let command = format!("{marker} run seed");
+        let reply = server.rcon(&command).unwrap();
+        assert!(
+            reply.contains("Seed"),
+            "{command}: expected the condition to hold, got {reply:?}"
+        );
+    }
+    assert_clean_oracle_log(&server, allow_datafix);
+    server.save_all().unwrap();
+    server.stop_and_copy_world(dest).unwrap();
+}
+
+/// Clears the chunk, entity and POI records outside `lo..=hi` in both axes from every
+/// dimension of `world` (in place, on a copy): outside a server's forced area the stored
+/// records are a generated margin of proto chunks at whatever generation step each server
+/// reached, and the joining player's view area is generated by one server only, so those
+/// records are generation progress, not stored content. Their content is compared against
+/// the original world in the upgrade comparison.
+fn crop_world_records(world: &Path, lo: i32, hi: i32) {
+    use plank_anvil::region::{OpenMode, RegionFile};
+
+    let mut dirs = vec![world.to_path_buf()];
+    if let Ok(namespaces) = std::fs::read_dir(world.join("dimensions")) {
+        for namespace in namespaces.flatten() {
+            if let Ok(dimensions) = std::fs::read_dir(namespace.path()) {
+                for dimension in dimensions.flatten() {
+                    if dimension.path().is_dir() {
+                        dirs.push(dimension.path());
+                    }
+                }
+            }
+        }
+    }
+    for dir in dirs {
+        for folder in ["region", "entities", "poi"] {
+            let folder_path = dir.join(folder);
+            let Ok(entries) = std::fs::read_dir(&folder_path) else {
+                continue;
+            };
+            for entry in entries.flatten() {
+                let path = entry.path();
+                if path.extension().is_none_or(|extension| extension != "mca") {
+                    continue;
+                }
+                let mut region = RegionFile::open(&path, OpenMode::ReadWrite)
+                    .unwrap()
+                    .unwrap();
+                for pos in region.occupied() {
+                    if pos.x < lo || pos.x > hi || pos.z < lo || pos.z > hi {
+                        let timestamp = region.timestamp(pos);
+                        region.clear(pos, timestamp).unwrap();
+                    }
+                }
+                region.close().unwrap();
+            }
+        }
+    }
+}
+
+/// Copies only the overworld's chunk, entity and POI records in `-6..=6` from `source` into
+/// `dest`, so the proof comparison looks at the played area and not at a server's generated
+/// margin or paper-style metadata.
+fn proof_copy_played_area(source: &Path, dest: &Path) {
+    use plank_anvil::region::{OpenMode, RegionFile};
+
+    fn copy_dir(from: &Path, to: &Path) {
+        if !from.is_dir() {
+            return;
+        }
+        std::fs::create_dir_all(to).unwrap();
+        for entry in std::fs::read_dir(from).unwrap().flatten() {
+            let path = entry.path();
+            if path.is_file() {
+                std::fs::copy(&path, to.join(entry.file_name())).unwrap();
+            }
+        }
+    }
+    std::fs::create_dir_all(dest).unwrap();
+    if source.join("level.dat").is_file() {
+        std::fs::copy(source.join("level.dat"), dest.join("level.dat")).unwrap();
+    }
+    let dimension = if source
+        .join("dimensions/minecraft/overworld/region")
+        .is_dir()
+    {
+        source.join("dimensions/minecraft/overworld")
+    } else {
+        source.to_path_buf()
+    };
+    for folder in ["region", "entities", "poi"] {
+        let from = dimension.join(folder);
+        if !from.is_dir() {
+            continue;
+        }
+        let to = dest.join(folder);
+        copy_dir(&from, &to);
+        let mut files: Vec<PathBuf> = std::fs::read_dir(&to)
+            .unwrap()
+            .flatten()
+            .map(|entry| entry.path())
+            .filter(|path| path.extension().is_some_and(|ext| ext == "mca"))
+            .collect();
+        files.sort();
+        for file in files {
+            let mut region = RegionFile::open(&file, OpenMode::ReadWrite)
+                .unwrap()
+                .unwrap();
+            for pos in region.occupied() {
+                if pos == PROOF_HOLE || pos.x.abs() > 6 || pos.z.abs() > 6 {
+                    let timestamp = region.timestamp(pos);
+                    region.clear(pos, timestamp).unwrap();
+                }
+            }
+            region.close().unwrap();
+        }
+    }
+}
+
+/// Compares the overworld chunk records of `before` and `after` in the played area.
+fn proof_compare(name: &str, before: &Path, after: &Path, allowed: &AllowedDifferences) {
+    let left = tempfile::tempdir().unwrap();
+    let right = tempfile::tempdir().unwrap();
+    let left_world = left.path().join("world");
+    let right_world = right.path().join("world");
+    proof_copy_played_area(before, &left_world);
+    proof_copy_played_area(after, &right_world);
+    compare_worlds(name, &left_world, &right_world, allowed);
+}
+
+/// Counts the stored chunk forms in the overworld of `world`: kept form (`features` or the
+/// older `biomes` with noise and record), still owing (`noise_biomes` with record), full, and
+/// anything else.
+fn proof_chunk_forms(world: &Path) -> (usize, usize, usize, usize) {
+    let records = world_scan::chunk_records(&proof_region_dir(world)).unwrap();
+    let mut kept = 0;
+    let mut owed = 0;
+    let mut full = 0;
+    let mut other = 0;
+    let mut kinds: BTreeMap<String, usize> = BTreeMap::new();
+    for record in records.values() {
+        let Some(root) = record.nbt() else {
+            other += 1;
+            continue;
+        };
+        let status = stored_status(root);
+        let has_record = root.contains_key("retrogen");
+        let has_noise = root
+            .list("sections")
+            .unwrap_or_default()
+            .iter()
+            .filter_map(Tag::as_compound)
+            .any(|section| section.contains_key("noise_biomes"));
+        *kinds
+            .entry(format!("{status}|record={has_record}|noise={has_noise}"))
+            .or_default() += 1;
+        match (status.as_str(), has_record, has_noise) {
+            ("minecraft:biomes" | "minecraft:features", true, true) => kept += 1,
+            ("minecraft:noise_biomes", true, true) => owed += 1,
+            ("minecraft:full", false, false) => full += 1,
+            _ => other += 1,
+        }
+    }
+    println!("chunk forms: {kinds:?}");
+    (kept, owed, full, other)
+}
+
+/// Whether every stored chunk in the played area `-6..=6` is FULL in `world`.
+fn proof_played_area_complete(world: &Path) -> bool {
+    world_scan::chunk_records(&proof_region_dir(world))
+        .unwrap()
+        .iter()
+        .filter(|(pos, _)| pos.x.abs() <= 6 && pos.z.abs() <= 6)
+        .all(|(_, record)| {
+            record
+                .nbt()
+                .is_some_and(|root| stored_status(root) == "minecraft:full")
+        })
+}
+
+/// The comparison of two upgraded worlds: only ticking and Paper's session metadata on
+/// entities (kept verbatim by Plank, dropped by the official server) and the documented
+/// blending gap for old chunks beside newly generated ones may differ.
+const PROOF_UPGRADE_ALLOWED: AllowedDifferences = AllowedDifferences {
+    chunk: &[
+        (
+            "LastUpdate",
+            "the wall-clock time of each oracle run's save",
+        ),
+        (
+            "InhabitedTime",
+            "the chunk accumulates inhabited time while each server runs",
+        ),
+        (
+            "blending_data",
+            "the documented gap: old chunks are not blended into newly generated neighbours",
+        ),
+        (
+            "Heightmaps",
+            "compared separately below, where every block state of the chunk is equal",
+        ),
+        (
+            "block_ticks",
+            "pending ticks fire at different times in two runs",
+        ),
+        (
+            "fluid_ticks",
+            "pending ticks fire at different times in two runs",
+        ),
+        (
+            "sections",
+            "the light arrays are recomputed; block states, biomes and noise biomes are compared decoded",
+        ),
+    ],
+    block_entity: &[],
+    entity: &[
+        (
+            "Motion",
+            "the entity ticks between the oracle's save and Plank's; its Pos is compared",
+        ),
+        (
+            "LastGossipDecay",
+            "a villager's gossip decay advances with the game time",
+        ),
+        (
+            "OnGround",
+            "the entity settles onto the ground during the session; its Pos is compared",
+        ),
+        ("Bukkit.Aware", "Paper's activation state, session metadata"),
+        (
+            "Bukkit.updateLevel",
+            "Paper's session metadata, kept verbatim by Plank and dropped by the official server",
+        ),
+        (
+            "Paper.Origin",
+            "Paper's session metadata, kept verbatim by Plank and dropped by the official server",
+        ),
+        (
+            "Paper.OriginWorld",
+            "Paper's session metadata, kept verbatim by Plank and dropped by the official server",
+        ),
+        (
+            "Paper.SpawnReason",
+            "Paper's session metadata, kept verbatim by Plank and dropped by the official server",
+        ),
+        (
+            "WorldUUIDMost",
+            "Paper's session metadata, kept verbatim by Plank and dropped by the official server",
+        ),
+        (
+            "WorldUUIDLeast",
+            "Paper's session metadata, kept verbatim by Plank and dropped by the official server",
+        ),
+        (
+            "Spigot.ticksLived",
+            "Paper's session metadata, kept verbatim by Plank and dropped by the official server",
+        ),
+        (
+            "item_based_steering",
+            "26.4's default pig steering component, written by the official entity codec and read as default when absent",
+        ),
+    ],
+    player: &[],
+    saved_data: &[],
+    level: &[],
+    saved_data_skips: &[],
+    records: true,
+    fluids_may_flow: true,
+    strip_component_sounds: false,
+    normalize_tick_delays: true,
+    normalize_light: true,
+    light_must_match: false,
+    normalize_counters: true,
+    allow_missing: false,
+    must_compare_all: true,
+};
+
+/// One stored chunk of `world` in the kept form.
+fn proof_kept_chunk(world: &Path) -> ChunkPos {
+    world_scan::chunk_records(&proof_region_dir(world))
+        .unwrap()
+        .iter()
+        .find_map(|(pos, record)| {
+            let root = record.nbt()?;
+            let has_noise = root
+                .list("sections")
+                .unwrap_or_default()
+                .iter()
+                .filter_map(Tag::as_compound)
+                .any(|section| section.contains_key("noise_biomes"));
+            (matches!(
+                stored_status(root).as_str(),
+                "minecraft:features" | "minecraft:biomes"
+            ) && root.contains_key("retrogen")
+                && has_noise)
+                .then_some(*pos)
+        })
+        .expect("a chunk in the kept form")
+}
+
+/// Builds a world saved at `pos` in the kept form and opens it with Plank at view 2, where a
+/// player places `block` at `build`; returns the stopped world and checks the kept form is
+/// still on disk with the block in it.
+fn plank_builds_in_kept_chunk(source: &Path, pos: ChunkPos, build: &str, block: &str) -> TempWorld {
+    let (server, mut rcon) = start_plank_26_4_frozen(source, 2);
+    let addr = server.local_addr();
+    let login = LoginOptions::for_version(addr, plank_data::GameVersion::V26_4);
+    let (ready_tx, ready_rx) = std::sync::mpsc::channel();
+    let player = std::thread::spawn(move || {
+        runtime()
+            .block_on(async {
+                let mut session = Session::join_login(addr, "Oracle", &login).await?;
+                session.wait_ready().await?;
+                let _ = ready_tx.send(());
+                session.pump_for(Duration::from_secs(8)).await?;
+                session.disconnect().await?;
+                Ok::<(), anyhow::Error>(())
+            })
+            .expect("the building player stays online");
+    });
+    ready_rx
+        .recv_timeout(Duration::from_secs(60))
+        .expect("the building player loaded");
+    std::thread::sleep(Duration::from_secs(4));
+    let reply = rcon.command(&format!("setblock {build} {block}")).unwrap();
+    assert!(
+        reply.contains("Changed the block"),
+        "setblock {build}: {reply}"
+    );
+    let reply = rcon
+        .command(&format!("execute if block {build} {block} run seed"))
+        .unwrap();
+    assert!(
+        reply.contains("Seed"),
+        "the build is in the loaded kept chunk: {reply:?}"
+    );
+    let reply = rcon.command("save-all flush").unwrap();
+    assert!(reply.contains("Saved"), "save-all flush: {reply}");
+    player.join().unwrap();
+    let saved = server.shutdown();
+    let forms = proof_chunk_forms(saved.path());
+    println!("kept form after building: {forms:?}");
+    assert!(forms.0 > 0, "a kept-form chunk is on disk");
+    let saved_records = world_scan::chunk_records(&proof_region_dir(saved.path())).unwrap();
+    let root_status = saved_records
+        .get(&pos)
+        .and_then(|record| record.nbt())
+        .and_then(|root| root.string("status"));
+    assert_eq!(
+        root_status,
+        Some("minecraft:features"),
+        "the edited chunk is still in the kept form"
+    );
+    saved
+}
+
+/// The upgrade proof in Docker: a real 26.3 world upgrades to equal 26.4 worlds through Plank
+/// and the official 26.4 server, Plank and the official server each finish what the other
+/// stopped halfway, and a player's build in a kept-form chunk survives the official finish.
+#[test]
+#[allow(clippy::too_many_lines, reason = "the four proof phases in order")]
+fn the_26_3_upgrade_proof() {
+    let scratch = tempfile::tempdir().unwrap();
+    let source = scratch.path().join("source-26.3");
+    proof_26_3_world(&source);
+    assert!(
+        world_scan::chunk_records(&proof_region_dir(&source))
+            .unwrap()
+            .contains_key(&ChunkPos::new(4, 0)),
+        "the source has the chunk with the build"
+    );
+    crop_proof_world(&source);
+    remove_chunk_record(&source, PROOF_HOLE);
+    {
+        let records = world_scan::chunk_records(&proof_region_dir(&source)).unwrap();
+        assert_eq!(
+            records.len(),
+            17 * 17 - 1,
+            "the cropped source has one hole"
+        );
+        let proto = records
+            .iter()
+            .filter(|(pos, _)| pos.x.abs() <= 6 && pos.z.abs() <= 6)
+            .filter(|(_, record)| {
+                record
+                    .nbt()
+                    .is_some_and(|root| stored_status(root) != "minecraft:full")
+            })
+            .count();
+        assert_eq!(proto, 0, "the played area is stored full");
+        println!("source chunks: {}", records.len());
+    }
+
+    let marker_commands = [
+        "execute if block 66 -61 2 minecraft:bricks",
+        "execute if block 66 -60 2 minecraft:oak_sign",
+        "execute if block 67 -60 2 minecraft:chest",
+        "execute if block 2 -60 2 minecraft:chest",
+        "execute if block 11 -60 11 minecraft:oak_sign",
+        "execute if entity @e[type=minecraft:villager]",
+        "execute if entity @e[type=minecraft:wolf]",
+        "execute if entity @e[type=minecraft:armor_stand]",
+    ];
+    let marker_chunks = [
+        ChunkPos::new(4, 0),
+        ChunkPos::new(0, 0),
+        ChunkPos::new(0, 0),
+    ];
+
+    // a. Plank upgrades the whole world in 26.4 mode; the official 26.4 server opens the same
+    // 26.3 copy and upgrades it too. Biomes and everything else agree.
+    println!("phase a: complete upgrades");
+    let upgraded_a = TempWorld::copy_from(&source).unwrap();
+    let report = plank_anvil::upgrade::upgrade_world(
+        upgraded_a.path(),
+        plank_data::GameVersion::V26_3,
+        plank_data::GameVersion::V26_4,
+    )
+    .unwrap();
+    println!("upgrade report: {report:?}");
+    let a_plank = plank_26_4_run(upgraded_a.path(), 10, Duration::from_secs(30));
+    let forms = proof_chunk_forms(a_plank.path());
+    println!("a Plank forms (kept, owed, full, other): {forms:?}");
+    assert!(
+        proof_played_area_complete(a_plank.path()),
+        "Plank completed the upgrade of the played area"
+    );
+    assert!(forms.2 > 0, "Plank stored full chunks");
+    let a_official = scratch.path().join("a-official");
+    official_26_4_run(
+        &source,
+        &a_official,
+        10,
+        true,
+        &marker_chunks,
+        &marker_commands,
+    );
+    let allowed = PROOF_UPGRADE_ALLOWED;
+    proof_compare(
+        "official 26.4 complete to Plank complete",
+        &a_official,
+        a_plank.path(),
+        &allowed,
+    );
+
+    // b. Plank stops halfway with chunks in the kept form; the official 26.4 server opens it
+    // and finishes, accepted, without making a chunk anew, equal to a.
+    println!("phase b: Plank half, official finishes");
+    let upgraded_b = TempWorld::copy_from(&source).unwrap();
+    plank_anvil::upgrade::upgrade_world(
+        upgraded_b.path(),
+        plank_data::GameVersion::V26_3,
+        plank_data::GameVersion::V26_4,
+    )
+    .unwrap();
+    let b_half = plank_26_4_run(upgraded_b.path(), 2, Duration::from_secs(5));
+    let forms = proof_chunk_forms(b_half.path());
+    println!("b half forms (kept, owed, full, other): {forms:?}");
+    assert!(forms.0 > 0, "Plank stopped with chunks in the kept form");
+    assert!(forms.2 > 0, "Plank finished some chunks");
+    let kept_pos = proof_kept_chunk(b_half.path());
+    println!("a kept chunk: {kept_pos:?}");
+    let b_official = scratch.path().join("b-official");
+    official_26_4_run(
+        b_half.path(),
+        &b_official,
+        10,
+        false,
+        &marker_chunks[..1],
+        &marker_commands[..4],
+    );
+    proof_compare(
+        "official finishing Plank's half to a",
+        &a_official,
+        &b_official,
+        &allowed,
+    );
+
+    // c. The official server stops halfway; Plank finishes and agrees with a.
+    println!("phase c: official half, Plank finishes");
+    let upgraded_c = TempWorld::copy_from(&source).unwrap();
+    plank_anvil::upgrade::upgrade_world(
+        upgraded_c.path(),
+        plank_data::GameVersion::V26_3,
+        plank_data::GameVersion::V26_4,
+    )
+    .unwrap();
+    let c_half = scratch.path().join("c-half");
+    official_26_4_run(upgraded_c.path(), &c_half, 2, false, &[], &[]);
+    let forms = proof_chunk_forms(&c_half);
+    println!("c half forms (kept, owed, full, other): {forms:?}");
+    assert!(forms.1 > 0, "the official server left chunks for later");
+    assert!(forms.2 > 0, "the official server finished some chunks");
+    let c_plank = plank_26_4_run(&c_half, 10, Duration::from_secs(30));
+    let forms = proof_chunk_forms(c_plank.path());
+    println!("c Plank forms: {forms:?}");
+    assert!(
+        proof_played_area_complete(c_plank.path()),
+        "Plank finished the rest of the played area"
+    );
+    proof_compare(
+        "Plank finishing the official half to a",
+        a_plank.path(),
+        c_plank.path(),
+        &allowed,
+    );
+
+    // d. A player's build in a kept-form chunk survives the official server finishing it.
+    println!("phase d: a build in a kept-form chunk survives the official finish");
+    let build_x = kept_pos.x * 16 + 2;
+    let build_z = kept_pos.z * 16 + 2;
+    let build = format!("{build_x} -61 {build_z}");
+    let built =
+        plank_builds_in_kept_chunk(b_half.path(), kept_pos, &build, "minecraft:lapis_block");
+    let d_official = scratch.path().join("d-official");
+    let marker = format!("execute if block {build_x} -61 {build_z} minecraft:lapis_block");
+    official_26_4_run(built.path(), &d_official, 6, false, &[kept_pos], &[&marker]);
 }

@@ -52,6 +52,7 @@
 mod autosave;
 mod generation;
 mod holder;
+mod retrogen;
 mod tickets;
 pub(crate) mod ticking;
 mod unload;
@@ -75,7 +76,40 @@ use super::entities::ItemStore;
 use super::light::{LightSettings, Lighting};
 use crate::StorageTuning;
 pub(crate) use generation::{GenerationPool, GenerationQueue};
-pub(crate) use holder::{ChunkHolder, EntitySlot, HolderState, Persistence, VolatileReason};
+pub(crate) use holder::{
+    ChunkHolder, EntitySlot, HolderState, Persistence, RetrogenPending, VolatileReason,
+};
+
+/// Why a pending retrogen cannot run yet.
+enum RetrogenWait {
+    /// This neighbour position is not resolved yet.
+    Neighbour(ChunkPos),
+    /// The generator has no 26.4 biomes step.
+    NoStep,
+}
+
+/// What one retrogen attempt produced.
+enum RetrogenOutcome {
+    /// The step ran (or was already done); the chunk was finished into its holder.
+    Finished,
+    /// A neighbour is needed first.
+    Wait(Box<RetrogenPending>, RetrogenWait),
+    /// The step was handed to the generation workers; its result arrives in
+    /// [`ChunkManager::on_retrogen_upscaled`].
+    Submitted(Box<RetrogenPending>, generation::CancelFlag),
+}
+
+/// The stored noise cells of every section, bottom first.
+type NoiseBiomes = std::sync::Arc<Vec<Vec<u32>>>;
+
+/// A position's stored noise biomes and whether its biomes step ran.
+#[derive(Debug, Clone)]
+struct RetrogenNoise {
+    /// The 64 noise cells of every section, bottom first.
+    noise: std::sync::Arc<Vec<Vec<u32>>>,
+    /// The step ran: the noise is only kept for neighbours that still owe theirs.
+    stepped: bool,
+}
 
 /// A lifecycle change the ticking levels react to (M9 design D5), queued for step 5b.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -197,6 +231,24 @@ pub(crate) struct ChunkManager {
     generation_pool: Option<GenerationQueue>,
     /// The debug world's block view, applied to every chunk that becomes ready.
     debug: Option<plank_world::DebugBlocks>,
+    /// The stored noise biomes of every chunk loaded with a 26.4 retrogen, kept while its
+    /// holder lives (or a probe read it for a neighbour): a neighbour's biomes step reads
+    /// them, in any load order, as the official server keeps its `NoiseBiomeChunk` until the
+    /// chunk is promoted. `stepped` says whether that chunk ran its own step already.
+    retrogen_noise: FxHashMap<ChunkPos, RetrogenNoise>,
+    /// Positions whose answer for a retrogen is the generator's source: finished chunks,
+    /// chunks generated in this session and chunks not in the file.
+    retrogen_resolved: rustc_hash::FxHashSet<ChunkPos>,
+    /// Retrogen chunks waiting for a neighbour, by the position they wait for.
+    retrogen_waiting: FxHashMap<ChunkPos, Vec<ChunkPos>>,
+    /// The one position each waiting chunk waits for (so it is listed once).
+    retrogen_waiting_for: FxHashMap<ChunkPos, ChunkPos>,
+    /// Chunks that became ready and may drop their kept noise now that a neighbour resolved.
+    retrogen_checks: VecDeque<ChunkPos>,
+    /// Work steps taken by [`ChunkManager::prune_retrogen`] (tests: independent of the
+    /// number of loaded chunks when the bookkeeping stays local).
+    #[cfg(test)]
+    retrogen_prune_steps: u64,
 }
 
 impl ChunkManager {
@@ -237,6 +289,13 @@ impl ChunkManager {
             probes: VecDeque::new(),
             generation_pool: None,
             debug: None,
+            retrogen_noise: FxHashMap::default(),
+            retrogen_resolved: rustc_hash::FxHashSet::default(),
+            retrogen_waiting: FxHashMap::default(),
+            retrogen_waiting_for: FxHashMap::default(),
+            retrogen_checks: VecDeque::new(),
+            #[cfg(test)]
+            retrogen_prune_steps: 0,
         }
     }
 
@@ -387,6 +446,7 @@ impl ChunkManager {
         }
         stats.loads_issued = self.issue_loads(ctx.storage);
         self.run_generation(now, ctx, &mut stats);
+        self.run_retrogen_checks();
         stats.lit = self.run_lighting();
         self.run_autosave(now, ctx, &mut stats);
         stats
@@ -408,6 +468,10 @@ impl ChunkManager {
     /// record: the stored tickets are in the index before anyone sees the chunk. The holder must be
     /// `Loading`; anything else is a bug in the lifecycle (two loads for one position) and is
     /// ignored with a warning.
+    #[allow(
+        clippy::too_many_lines,
+        reason = "one match over the load result, each arm documented"
+    )]
     pub fn on_loaded_with_records(
         &mut self,
         pos: ChunkPos,
@@ -442,17 +506,54 @@ impl ChunkManager {
         if doomed {
             self.poi.release_stored(key, poi);
             self.holders.remove(&pos);
+            self.retrogen_noise.remove(&pos);
+            self.retrogen_resolved.remove(&pos);
+            // A retrogen chunk waiting for this position asks again from the file.
+            self.wake_retrogen(pos);
+            self.prune_retrogen(pos);
             return;
         }
         // M12 Q2: a probe nobody else wants is read and dropped; nothing is generated.
         if holder.probe && holder.refs == 0 {
             if let ChunkLoadResult::Loaded(chunk) = &result {
                 self.portals.scan(chunk);
+                // A retrogen neighbour read only to answer: keep that one small answer,
+                // not the chunk.
+                match retrogen::stored(chunk) {
+                    Some(retrogen::Stored::Owed(noise)) => {
+                        self.retrogen_noise.insert(
+                            pos,
+                            RetrogenNoise {
+                                noise: std::sync::Arc::new(noise),
+                                stepped: false,
+                            },
+                        );
+                    }
+                    Some(retrogen::Stored::Stepped(noise)) => {
+                        self.retrogen_noise.insert(
+                            pos,
+                            RetrogenNoise {
+                                noise: std::sync::Arc::new(noise),
+                                stepped: true,
+                            },
+                        );
+                    }
+                    None => {
+                        if self.retrogen_waiting.contains_key(&pos) {
+                            self.retrogen_resolved.insert(pos);
+                        }
+                    }
+                }
             } else {
                 self.portals.mark_scanned(pos);
+                if self.retrogen_waiting.contains_key(&pos) {
+                    self.retrogen_resolved.insert(pos);
+                }
             }
             self.poi.release_stored(key, poi);
             self.holders.remove(&pos);
+            self.wake_retrogen(pos);
+            self.prune_retrogen(pos);
             return;
         }
         self.poi.on_poi_loaded(key, poi);
@@ -461,6 +562,7 @@ impl ChunkManager {
             persistence,
             intent,
             carry,
+            retrogen: None,
         };
         // M11b: a stored chunk still owing its creature pass (a vanilla or Paper chunk at
         // `light`, Plank's own runtime edge chunks included) takes it once ready, and the entities
@@ -468,17 +570,74 @@ impl ChunkManager {
         let mut generated = Vec::new();
         let mut creature_pass = false;
         holder.state = match result {
-            ChunkLoadResult::Loaded(mut chunk) => HolderState::Ready {
-                chunk: {
-                    chunk.set_debug_blocks(self.debug);
+            ChunkLoadResult::Loaded(mut chunk) => match retrogen::stored(&chunk) {
+                Some(retrogen::Stored::Owed(noise_biomes)) => {
+                    // A stored 26.4 chunk that only owes the biomes step: its content waits
+                    // in `Generating` until the step runs from its stored noise biomes. The
+                    // noise stays for the neighbours' steps, in any load order.
+                    self.retrogen_resolved.remove(&pos);
+                    let noise_biomes = std::sync::Arc::new(noise_biomes);
+                    self.retrogen_noise.insert(
+                        pos,
+                        RetrogenNoise {
+                            noise: std::sync::Arc::clone(&noise_biomes),
+                            stepped: false,
+                        },
+                    );
                     generated = chunk.take_generated_entities();
-                    creature_pass = chunk.creature_pass_pending();
-                    chunk
-                },
-                persistence: Persistence::Persistent,
-                intent: SaveIntent::Update,
+                    HolderState::Generating {
+                        persistence: Persistence::Persistent,
+                        intent: SaveIntent::Update,
+                        carry: None,
+                        retrogen: Some(Box::new(RetrogenPending {
+                            chunk,
+                            noise_biomes,
+                        })),
+                    }
+                }
+                Some(retrogen::Stored::Stepped(noise_biomes)) => {
+                    // The step ran before; the noise still answers the neighbours that owe
+                    // theirs. The content is usable as it is.
+                    self.retrogen_resolved.remove(&pos);
+                    self.retrogen_noise.insert(
+                        pos,
+                        RetrogenNoise {
+                            noise: std::sync::Arc::new(noise_biomes),
+                            stepped: true,
+                        },
+                    );
+                    self.retrogen_checks.push_back(pos);
+                    HolderState::Ready {
+                        chunk: {
+                            chunk.set_debug_blocks(self.debug);
+                            generated = chunk.take_generated_entities();
+                            creature_pass = chunk.creature_pass_pending();
+                            chunk
+                        },
+                        persistence: Persistence::Persistent,
+                        intent: SaveIntent::Update,
+                    }
+                }
+                None => {
+                    // A loaded chunk answers from its holder; no retrogen bookkeeping is kept
+                    // for it here (a probe of an unloaded position remembers it instead).
+                    self.retrogen_noise.remove(&pos);
+                    self.retrogen_resolved.remove(&pos);
+                    HolderState::Ready {
+                        chunk: {
+                            chunk.set_debug_blocks(self.debug);
+                            generated = chunk.take_generated_entities();
+                            creature_pass = chunk.creature_pass_pending();
+                            chunk
+                        },
+                        persistence: Persistence::Persistent,
+                        intent: SaveIntent::Update,
+                    }
+                }
             },
             ChunkLoadResult::Missing => {
+                // Not in the file: a neighbour's retrogen answers from the source (its holder
+                // is right here while it generates), it does not wait for this chunk.
                 generating(Persistence::Persistent, SaveIntent::Update, None)
             }
             ChunkLoadResult::NotFull(carry) => generating(
@@ -513,6 +672,10 @@ impl ChunkManager {
         } else {
             self.generation.push_back(pos);
         }
+        // N1: this position is resolved (or its noise arrived): retrogen chunks waiting for
+        // it may run or drop now.
+        self.wake_retrogen(pos);
+        self.prune_retrogen(pos);
     }
 
     /// Moves the loaded records of a chunk that became `Ready` into the item store, where they
@@ -527,8 +690,22 @@ impl ChunkManager {
     /// An entity save failed (the adapter already logged it), like
     /// [`ChunkManager::on_save_failed`]: `Io` keeps the slot dirty so a later save writes it
     /// again; `Refused`, `Encode` and `TooLarge` stop all writes of the slot.
-    pub fn on_entity_save_failed(&mut self, pos: ChunkPos, error: &StorageError) {
-        let Some(slot) = self.holders.get_mut(&pos).and_then(|h| h.entities.as_mut()) else {
+    pub fn on_entity_save_failed(&mut self, pos: ChunkPos, request: u64, error: &StorageError) {
+        let Some(holder) = self.holders.get_mut(&pos) else {
+            warn!(
+                "Entities of chunk [{}, {}] from a holder that is gone failed to save (request {}): {error}",
+                pos.x, pos.z, request
+            );
+            return;
+        };
+        if request == 0 || holder.save_requests.entities != request {
+            warn!(
+                "Entities of chunk [{}, {}] from an earlier holder failed to save (request {}): {error}",
+                pos.x, pos.z, request
+            );
+            return;
+        }
+        let Some(slot) = holder.entities.as_mut() else {
             return;
         };
         match error.kind {
@@ -583,10 +760,24 @@ impl ChunkManager {
     /// The entities in a chunk whose save failed are still saved
     /// ([`ChunkHolder::saves_entities`]). A chunk that is `Volatile` already keeps its reason:
     /// the failure is of a save made before it was loaded again.
-    pub fn on_save_failed(&mut self, pos: ChunkPos, error: &StorageError) {
-        let Some(HolderState::Ready {
+    pub fn on_save_failed(&mut self, pos: ChunkPos, request: u64, error: &StorageError) {
+        let Some(holder) = self.holders.get_mut(&pos) else {
+            warn!(
+                "Chunk [{}, {}] from a holder that is gone failed to save (request {}): {error}",
+                pos.x, pos.z, request
+            );
+            return;
+        };
+        if request == 0 || holder.save_requests.chunk != request {
+            warn!(
+                "Chunk [{}, {}] from an earlier holder failed to save (request {}): {error}",
+                pos.x, pos.z, request
+            );
+            return;
+        }
+        let HolderState::Ready {
             chunk, persistence, ..
-        }) = self.holders.get_mut(&pos).map(|h| &mut h.state)
+        } = &mut holder.state
         else {
             return;
         };
@@ -608,9 +799,38 @@ impl ChunkManager {
         }
     }
 
+    /// A POI write failed: it counts only for the holder that issued that save. A failure of a
+    /// holder that is gone (or of an earlier holder at the same position) is only logged.
+    pub fn on_poi_save_failed(&mut self, pos: ChunkPos, request: u64, error: &StorageError) {
+        let matches = self
+            .holders
+            .get(&pos)
+            .is_some_and(|holder| request != 0 && holder.save_requests.poi == request);
+        if !matches {
+            warn!(
+                "Points of interest of chunk [{}, {}] from a holder that is gone failed to save (request {}): {error}",
+                pos.x, pos.z, request
+            );
+            return;
+        }
+        self.poi.on_save_failed(pos, error);
+    }
+
+    /// Records the request number of a POI invalidation the caller handed to storage for the
+    /// holder at `pos`, when one is loaded.
+    pub(in crate::game) fn note_poi_request(&mut self, pos: ChunkPos, request: u64) {
+        if let Some(holder) = self.holders.get_mut(&pos) {
+            holder.save_requests.poi = request;
+        }
+    }
+
     /// Generates chunks whose stored copy was missing, unfinished or unreadable (R78), at
     /// most `max_generations_per_tick` per tick: on the tick thread, or, with a generation
     /// pool, handed to the workers (the chunks arrive in [`ChunkManager::on_generated`]).
+    #[allow(
+        clippy::too_many_lines,
+        reason = "the ordered generation steps of one request, one after the other"
+    )]
     fn run_generation(&mut self, now: u64, ctx: &ChunkCtx<'_>, stats: &mut ChunkTickStats) {
         let mut budget = self.tuning.max_generations_per_tick;
         while budget > 0 {
@@ -630,41 +850,481 @@ impl ChunkManager {
                 persistence,
                 intent,
                 carry,
+                retrogen,
             } = std::mem::replace(&mut holder.state, HolderState::Queued)
             else {
                 continue;
             };
-            let persistence =
-                if persistence == Persistence::Persistent && !ctx.generator.persistent() {
-                    Persistence::Volatile(VolatileReason::NotReproducible)
-                } else {
-                    persistence
-                };
+            // A stored chunk that only runs its biomes keeps the persistence of its load:
+            // what players built there is saved.
+            let persistence = if persistence == Persistence::Persistent
+                && !ctx.generator.persistent()
+                && retrogen.is_none()
+            {
+                Persistence::Volatile(VolatileReason::NotReproducible)
+            } else {
+                persistence
+            };
             budget -= 1;
+            if let Some(pending) = retrogen {
+                match self.run_retrogen(pos, *pending, ctx, persistence, intent, now) {
+                    RetrogenOutcome::Finished => stats.generated += 1,
+                    RetrogenOutcome::Wait(pending, wait) => {
+                        // Wait on the event (a neighbour resolved), not by polling: the
+                        // holder is woken when that position changes.
+                        match wait {
+                            RetrogenWait::Neighbour(at) => self.wait_for_retrogen(pos, at),
+                            RetrogenWait::NoStep => {
+                                warn!(
+                                    "Chunk [{}, {}]: the generator cannot run the 26.4 biomes step; the stored chunk is kept untouched",
+                                    pos.x, pos.z
+                                );
+                            }
+                        }
+                        if let Some(holder) = self.holders.get_mut(&pos) {
+                            holder.state = HolderState::Generating {
+                                persistence,
+                                intent,
+                                carry,
+                                retrogen: Some(pending),
+                            };
+                        }
+                    }
+                    RetrogenOutcome::Submitted(pending, cancel) => {
+                        if let Some(holder) = self.holders.get_mut(&pos) {
+                            holder.state = HolderState::GenerationPending {
+                                persistence,
+                                intent,
+                                carry,
+                                retrogen: Some(pending),
+                                cancel,
+                            };
+                        }
+                    }
+                }
+                continue;
+            }
             if let Some(pool) = self.generation_pool.as_mut() {
                 let cancel = pool.submit(ChunkKey::new(self.level, pos), self.dimension);
-                holder.state = HolderState::GenerationPending {
-                    persistence,
-                    intent,
-                    carry,
-                    cancel,
-                };
+                if let Some(holder) = self.holders.get_mut(&pos) {
+                    holder.state = HolderState::GenerationPending {
+                        persistence,
+                        intent,
+                        carry,
+                        retrogen: None,
+                        cancel,
+                    };
+                }
                 continue;
             }
             let chunk = ctx.generator.generate(pos, self.dimension);
             stats.generated += 1;
-            self.finish_generation(pos, persistence, intent, carry.as_deref(), chunk, now);
+            self.finish_generation(pos, persistence, intent, carry.as_deref(), chunk, now, true);
         }
+    }
+
+    /// Wakes the retrogen chunks waiting for `pos`: it just became resolved (a chunk became
+    /// ready, its stored noise arrived, or it unloaded). One waiter list is touched, not all.
+    fn wake_retrogen(&mut self, pos: ChunkPos) {
+        let Some(waiting) = self.retrogen_waiting.remove(&pos) else {
+            return;
+        };
+        for at in waiting {
+            // A stale entry: the waiter unloaded, or waits for another position now.
+            if self.retrogen_waiting_for.get(&at) != Some(&pos) {
+                continue;
+            }
+            self.retrogen_waiting_for.remove(&at);
+            match self.holders.get(&at).map(|h| &h.state) {
+                Some(HolderState::Generating {
+                    retrogen: Some(_), ..
+                }) => self.generation.push_back(at),
+                Some(HolderState::Ready { .. }) => self.retrogen_checks.push_back(at),
+                _ => {}
+            }
+        }
+    }
+
+    /// Makes `pos` wait for the position `at`, once.
+    fn wait_for_retrogen(&mut self, pos: ChunkPos, at: ChunkPos) {
+        if self.retrogen_waiting_for.contains_key(&pos) {
+            return;
+        }
+        self.retrogen_waiting_for.insert(pos, at);
+        self.retrogen_waiting.entry(at).or_default().push(pos);
+    }
+
+    /// Runs the retrogen chunks that were woken: a ready one may drop its kept noise now.
+    fn run_retrogen_checks(&mut self) {
+        while let Some(pos) = self.retrogen_checks.pop_front() {
+            if self.holders.get(&pos).is_some_and(ChunkHolder::is_ready) {
+                self.try_finish_retrogen(pos);
+            }
+        }
+    }
+
+    /// Drops the kept noise and the record of a ready retrogen chunk once every neighbour has
+    /// run its step, is finished, or is not in the file. A neighbour not loaded yet is read
+    /// once (a probe) so its status is known; the chunk waits for it meanwhile.
+    fn try_finish_retrogen(&mut self, pos: ChunkPos) {
+        if !self.retrogen_noise.get(&pos).is_some_and(|n| n.stepped) {
+            return;
+        }
+        let mut wait = None;
+        let mut read = None;
+        'neighbours: for dz in -1..=1 {
+            for dx in -1..=1 {
+                let at = ChunkPos::new(pos.x + dx, pos.z + dz);
+                if at == pos {
+                    continue;
+                }
+                if let Some(noise) = self.retrogen_noise.get(&at) {
+                    if !noise.stepped {
+                        wait = Some(at);
+                        break 'neighbours;
+                    }
+                    continue;
+                }
+                if self.retrogen_resolved.contains(&at) {
+                    continue;
+                }
+                // Finished, or generated in this session: the source answers.
+                let source_answers = matches!(
+                    self.holders.get(&at).map(|h| &h.state),
+                    Some(
+                        HolderState::Ready { .. } | HolderState::Generating { retrogen: None, .. },
+                    )
+                );
+                if !source_answers {
+                    if !self.holders.contains_key(&at) {
+                        read = Some(at);
+                    }
+                    wait = Some(at);
+                    break 'neighbours;
+                }
+            }
+        }
+        if let Some(at) = read {
+            self.read_once(at);
+        }
+        if let Some(at) = wait {
+            self.wait_for_retrogen(pos, at);
+            return;
+        }
+        // Every neighbour is done: the noise and the record go, the chunk saves as full.
+        if let Some(HolderState::Ready { chunk, .. }) =
+            self.holders.get_mut(&pos).map(|h| &mut h.state)
+        {
+            retrogen::finish(chunk);
+            chunk.mark_unsaved();
+        }
+        self.retrogen_noise.remove(&pos);
+        self.retrogen_resolved.insert(pos);
+        self.prune_retrogen(pos);
+    }
+
+    /// Whether a position has retrogen work that may still ask its neighbours for an answer.
+    fn retrogen_active(&self, pos: ChunkPos) -> bool {
+        match self.holders.get(&pos).map(|holder| &holder.state) {
+            Some(
+                HolderState::Generating {
+                    retrogen: Some(_), ..
+                }
+                | HolderState::GenerationPending {
+                    retrogen: Some(_), ..
+                },
+            ) => true,
+            Some(HolderState::Ready { .. }) => self
+                .retrogen_noise
+                .get(&pos)
+                .is_some_and(|noise| noise.stepped),
+            _ => false,
+        }
+    }
+
+    /// Releases retrogen bookkeeping no loaded or waiting chunk can ask any more: the noise
+    /// and remembered source answers of positions outside every active chunk's 3 x 3, and
+    /// waiting entries of chunks that no longer wait. With no active retrogen chunk (every
+    /// 26.3 world and most 26.4 chunks) nothing at all is kept.
+    fn retrogen_bookkeeping_empty(&self) -> bool {
+        self.retrogen_noise.is_empty()
+            && self.retrogen_resolved.is_empty()
+            && self.retrogen_waiting.is_empty()
+            && self.retrogen_waiting_for.is_empty()
+            && self.retrogen_checks.is_empty()
+    }
+
+    /// Whether the bookkeeping entry at `at` may still answer an active chunk: one of the
+    /// 3 x 3 around it is active (the radius of the biomes step's neighbour reads).
+    fn retrogen_needed(&mut self, at: ChunkPos) -> bool {
+        for dz in -1..=1 {
+            for dx in -1..=1 {
+                #[cfg(test)]
+                {
+                    self.retrogen_prune_steps += 1;
+                }
+                if self.retrogen_active(ChunkPos::new(at.x + dx, at.z + dz)) {
+                    return true;
+                }
+            }
+        }
+        false
+    }
+
+    /// Drops a chunk's wait for a neighbour, from both the waiter map and its target's list.
+    fn forget_waiter(&mut self, waiter: ChunkPos) {
+        let Some(target) = self.retrogen_waiting_for.remove(&waiter) else {
+            return;
+        };
+        let empty = self
+            .retrogen_waiting
+            .get_mut(&target)
+            .is_some_and(|waiting| {
+                waiting.retain(|at| *at != waiter);
+                waiting.is_empty()
+            });
+        if empty {
+            self.retrogen_waiting.remove(&target);
+        }
+    }
+
+    /// Releases retrogen bookkeeping that the change at `changed` left behind: with the five
+    /// collections empty nothing is walked at all (every 26.3 world and every finished 26.4
+    /// world); otherwise only the 3 x 3 around `changed` can have stopped being needed. The
+    /// cost per load and unload is therefore constant, however many chunks are loaded.
+    fn prune_retrogen(&mut self, changed: ChunkPos) {
+        if self.retrogen_bookkeeping_empty() {
+            return;
+        }
+        #[cfg(test)]
+        {
+            self.retrogen_prune_steps += 1;
+        }
+        for dz in -1..=1 {
+            for dx in -1..=1 {
+                #[cfg(test)]
+                {
+                    self.retrogen_prune_steps += 1;
+                }
+                let at = ChunkPos::new(changed.x + dx, changed.z + dz);
+                if !self.retrogen_needed(at) {
+                    self.retrogen_noise.remove(&at);
+                    self.retrogen_resolved.remove(&at);
+                }
+                if self.retrogen_waiting_for.contains_key(&at) && !self.retrogen_active(at) {
+                    self.forget_waiter(at);
+                }
+            }
+        }
+    }
+
+    /// Runs the 26.4 biomes step of a pending retrogen: from the stored noise biomes of the
+    /// chunk and of its eight neighbours. A neighbour answers its stored noise if it has one
+    /// (it is pending too, or already ran: the noise stays while a neighbour still owes it),
+    /// and the generator's source otherwise (a finished chunk, one generated in this session,
+    /// or one not in the file), as the official resolver reads a neighbour that has no noise
+    /// chunk left. A neighbour not loaded yet is read first. The chunk's content is kept.
+    ///
+    /// The step runs on the generation workers when the level has a pool, else here. Its
+    /// result is kept in the kept form at `features` (block biomes written, noise and record
+    /// kept) while a neighbour still owes the step: its noise must answer them, or the result
+    /// would depend on the load order. With every neighbour done, the noise and the record
+    /// are dropped and the chunk saves as full.
+    fn run_retrogen(
+        &mut self,
+        pos: ChunkPos,
+        pending: RetrogenPending,
+        ctx: &ChunkCtx<'_>,
+        persistence: Persistence,
+        intent: SaveIntent,
+        now: u64,
+    ) -> RetrogenOutcome {
+        let dimension = self.dimension;
+        let low = pending.chunk.min_section_y();
+        let Ok(count) = i32::try_from(pending.chunk.sections().len()) else {
+            return RetrogenOutcome::Wait(Box::new(pending), RetrogenWait::NoStep);
+        };
+        let sections = low..low + count;
+        let answers = match self.plan_retrogen(pos) {
+            Ok(answers) => answers,
+            Err(wait) => return RetrogenOutcome::Wait(Box::new(pending), wait),
+        };
+        if let Some(pool) = self.generation_pool.as_mut() {
+            let cancel =
+                pool.submit_retrogen(ChunkKey::new(self.level, pos), dimension, sections, answers);
+            return RetrogenOutcome::Submitted(Box::new(pending), cancel);
+        }
+        let stored_noise = |x: i32, y: i32, z: i32| {
+            let at = ChunkPos::new(x >> 2, z >> 2);
+            let cells = answers.get(&at)?.as_ref()?;
+            let index = usize::try_from(y - low * 4).ok()?;
+            let section = cells.get(index >> 2)?;
+            let cell = plank_world::ContainerKind::Biomes.index(
+                usize::try_from(x & 3).ok()?,
+                usize::try_from(y & 3).ok()?,
+                usize::try_from(z & 3).ok()?,
+            );
+            section.get(cell).copied()
+        };
+        // Every neighbour without stored noise answers from the generator's source, also a
+        // finished one: the official server never makes a chunk full before its neighbours
+        // ran the biomes step, so a full neighbour can only be one Plank generated (or a
+        // hand-mixed world, see docs/known-differences.md), and the source is what the
+        // session that generated it answered.
+        let finished = |_: i32, _: i32| None;
+        let Some(values) = ctx.generator.upscale_retrogen_biomes(
+            pos,
+            dimension,
+            sections,
+            &stored_noise,
+            &finished,
+        ) else {
+            return RetrogenOutcome::Wait(Box::new(pending), RetrogenWait::NoStep);
+        };
+        // The chunk moves into the result; it is not cloned.
+        let mut chunk = *pending.chunk;
+        for (index, values) in values.into_iter().enumerate() {
+            chunk.set_section_block_biomes(index, values);
+        }
+        self.complete_retrogen(pos, chunk, persistence, intent, now);
+        RetrogenOutcome::Finished
+    }
+
+    /// Classifies the eight neighbours of the retrogen at `pos`: their stored noise, or the
+    /// source. A neighbour not loaded yet is read once (without keeping it) and waited for.
+    fn plan_retrogen(
+        &mut self,
+        pos: ChunkPos,
+    ) -> Result<FxHashMap<ChunkPos, Option<NoiseBiomes>>, RetrogenWait> {
+        let mut answers = FxHashMap::default();
+        for dz in -1..=1 {
+            for dx in -1..=1 {
+                let at = ChunkPos::new(pos.x + dx, pos.z + dz);
+                let answer = if let Some(noise) = self.retrogen_noise.get(&at) {
+                    Some(std::sync::Arc::clone(&noise.noise))
+                } else if self.retrogen_resolved.contains(&at) {
+                    None
+                } else {
+                    let source_answers = matches!(
+                        self.holders.get(&at).map(|h| &h.state),
+                        Some(
+                            HolderState::Ready { .. }
+                                | HolderState::Generating { retrogen: None, .. },
+                        )
+                    );
+                    if !source_answers {
+                        // Nobody holds it: read it once, without keeping it, so its
+                        // stored noise (or absence) answers this step too.
+                        if !self.holders.contains_key(&at) {
+                            self.read_once(at);
+                        }
+                        return Err(RetrogenWait::Neighbour(at));
+                    }
+                    None
+                };
+                answers.insert(at, answer);
+            }
+        }
+        Ok(answers)
+    }
+
+    /// Writes a ran step into its holder in the official kept form, then runs the same
+    /// neighbour check as every ready retrogen chunk: the noise and record stay while a
+    /// neighbour still owes its step, and go when all eight are done.
+    fn complete_retrogen(
+        &mut self,
+        pos: ChunkPos,
+        mut chunk: Chunk,
+        persistence: Persistence,
+        intent: SaveIntent,
+        now: u64,
+    ) {
+        if let Some(stored) = self.retrogen_noise.get_mut(&pos) {
+            stored.stepped = true;
+        }
+        retrogen::step_done(&mut chunk);
+        chunk.mark_unsaved();
+        self.finish_generation(pos, persistence, intent, None, chunk, now, false);
+        self.retrogen_checks.push_back(pos);
+        self.run_retrogen_checks();
+    }
+
+    /// A worker finished the 26.4 biomes step of the stored chunk at `pos`: its values are
+    /// written into the waiting chunk (or the chunk stays protected when the generator has no
+    /// step).
+    pub fn on_retrogen_upscaled(
+        &mut self,
+        pos: ChunkPos,
+        request: u64,
+        values: Option<Vec<Vec<u32>>>,
+        now: u64,
+    ) {
+        let Some(holder) = self.holders.get_mut(&pos) else {
+            return;
+        };
+        if !matches!(
+            &holder.state,
+            HolderState::GenerationPending {
+                retrogen: Some(_),
+                cancel,
+                ..
+            } if cancel.request() == request
+        ) {
+            return;
+        }
+        let HolderState::GenerationPending {
+            persistence,
+            intent,
+            carry,
+            retrogen: Some(pending),
+            ..
+        } = std::mem::replace(&mut holder.state, HolderState::Queued)
+        else {
+            return;
+        };
+        let Some(values) = values else {
+            warn!(
+                "Chunk [{}, {}]: the generator cannot run the 26.4 biomes step; the stored chunk is kept untouched",
+                pos.x, pos.z
+            );
+            if let Some(holder) = self.holders.get_mut(&pos) {
+                holder.state = HolderState::Generating {
+                    persistence,
+                    intent,
+                    carry,
+                    retrogen: Some(pending),
+                };
+            }
+            return;
+        };
+        let mut chunk = *pending.chunk;
+        for (index, values) in values.into_iter().enumerate() {
+            chunk.set_section_block_biomes(index, values);
+        }
+        self.complete_retrogen(pos, chunk, persistence, intent, now);
     }
 
     /// A worker finished generating the chunk at `pos` (`None`: the generator failed and
     /// logged it). A holder that is not waiting for it (it unloaded, or was unloaded and
     /// re-created and already served) drops the result.
-    pub fn on_generated(&mut self, pos: ChunkPos, chunk: Option<Box<Chunk>>, now: u64) {
+    pub fn on_generated(
+        &mut self,
+        pos: ChunkPos,
+        request: u64,
+        chunk: Option<Box<Chunk>>,
+        now: u64,
+    ) {
         let Some(holder) = self.holders.get_mut(&pos) else {
             return;
         };
-        if !matches!(holder.state, HolderState::GenerationPending { .. }) {
+        if !matches!(
+            &holder.state,
+            HolderState::GenerationPending {
+                retrogen: None,
+                cancel,
+                ..
+            } if cancel.request() == request
+        ) {
             return;
         }
         let HolderState::GenerationPending {
@@ -678,7 +1338,15 @@ impl ChunkManager {
         };
         match chunk {
             Some(chunk) => {
-                self.finish_generation(pos, persistence, intent, carry.as_deref(), *chunk, now);
+                self.finish_generation(
+                    pos,
+                    persistence,
+                    intent,
+                    carry.as_deref(),
+                    *chunk,
+                    now,
+                    true,
+                );
             }
             None => {
                 // Nothing to serve: the position is dropped and wanted again only when a
@@ -689,6 +1357,10 @@ impl ChunkManager {
     }
 
     /// Makes a generated chunk the holder's `Ready` chunk.
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "the holder's generation facts, as the load handed them over"
+    )]
     fn finish_generation(
         &mut self,
         pos: ChunkPos,
@@ -697,6 +1369,7 @@ impl ChunkManager {
         carry: Option<&ProtoCarry>,
         mut chunk: Chunk,
         now: u64,
+        creature_pass: bool,
     ) {
         if let Some(carry) = carry
             && persistence == Persistence::Persistent
@@ -716,13 +1389,15 @@ impl ChunkManager {
         self.portals.scan(&chunk);
         // Vanilla's `SPAWN` status runs for generated chunks only, and for a stored chunk that
         // never reached it; until it runs the chunk is stored at `light`, as vanilla does (R25).
-        chunk.set_creature_pass_pending(true);
-        holder.generation_spawn_pending = true;
+        // A retrogen chunk was already full and runs no step after the biomes.
+        chunk.set_creature_pass_pending(creature_pass);
+        holder.generation_spawn_pending = creature_pass;
         holder.state = HolderState::Ready {
             chunk: Box::new(chunk),
             persistence,
             intent,
         };
+        self.wake_retrogen(pos);
         self.push_transition(ChunkTransition::Ready(pos));
         self.adopt_pending_items(pos);
         self.schedule_autosave(pos, now);
@@ -748,8 +1423,11 @@ impl ChunkManager {
         for pos in all {
             self.save_entities(pos, ctx);
             // The chunk itself may be unchanged while a ticket was taken or given back.
-            if self.is_persistent(pos) {
-                self.poi.save_poi(ctx.storage, self.key(pos));
+            if self.is_persistent(pos)
+                && let Some(request) = self.poi.save_poi(ctx.storage, self.key(pos))
+                && let Some(holder) = self.holders.get_mut(&pos)
+            {
+                holder.save_requests.poi = request;
             }
         }
         let level = self.level;
@@ -761,19 +1439,25 @@ impl ChunkManager {
             .collect();
         dirty.sort_unstable();
         for pos in &dirty {
+            let mut request = None;
             if let Some(HolderState::Ready { chunk, intent, .. }) =
                 self.holders.get_mut(pos).map(|h| &mut h.state)
             {
                 let key = ChunkKey::new(level, *pos);
-                ctx.storage.save_chunk(
+                request = Some(ctx.storage.save_chunk(
                     key,
                     ChunkSave {
                         chunk: chunk.clone(),
                         game_time: ctx.game_time,
                         intent: *intent,
                     },
-                );
+                ));
                 chunk.mark_saved_at(ctx.game_time);
+            }
+            if let Some(request) = request
+                && let Some(holder) = self.holders.get_mut(pos)
+            {
+                holder.save_requests.chunk = request;
             }
         }
         dirty.len()
@@ -792,8 +1476,11 @@ impl ChunkManager {
             // M11e BR: every chunk's dirty POI sections are flushed too (the chunk itself
             // may be clean while a bed ticket changed).
             let key = self.key(pos);
-            if self.is_persistent(pos) {
-                self.poi.save_poi(ctx.storage, key);
+            if self.is_persistent(pos)
+                && let Some(request) = self.poi.save_poi(ctx.storage, key)
+                && let Some(holder) = self.holders.get_mut(&pos)
+            {
+                holder.save_requests.poi = request;
             }
             if let Some(slot) = self.holders.get_mut(&pos).and_then(|h| h.entities.as_mut()) {
                 slot.writable = false;
@@ -984,12 +1671,12 @@ fn save_holder_entities_with(
     let mut list = slot.opaque.clone();
     list.extend(simulated);
     slot.stored_simulated = has_simulated;
-    if list.is_empty() {
+    let request = if list.is_empty() {
         if !slot.stored_any {
             return false;
         }
         slot.stored_any = false;
-        storage.save_entities(key, EntitySave::clear());
+        storage.save_entities(key, EntitySave::clear())
     } else {
         slot.stored_any = true;
         storage.save_entities(
@@ -998,8 +1685,9 @@ fn save_holder_entities_with(
                 entities: list,
                 raw: slot.raw.clone(),
             },
-        );
-    }
+        )
+    };
+    holder.save_requests.entities = request;
     true
 }
 

@@ -315,7 +315,8 @@ fn block_named(name: &str) -> Result<&'static Block, String> {
         .ok_or_else(|| format!("unknown block '{name}'"))
 }
 
-/// A biome palette entry: a biome name, as its synchronized registry id.
+/// A biome palette entry: a biome name, as its synchronized registry id when the running
+/// version knows it.
 fn biome_entry(entry: &Tag) -> Result<u32, String> {
     let Tag::String(name) = entry else {
         return Err(format!(
@@ -324,7 +325,7 @@ fn biome_entry(entry: &Tag) -> Result<u32, String> {
         ));
     };
     parse_identifier(name)
-        .and_then(|id| biomes().and_then(|registry| registry.id_of(&id)))
+        .and_then(|id| plank_data::registry::id_in_version("minecraft:worldgen/biome", &id))
         .ok_or_else(|| format!("unknown biome '{name}'"))
 }
 

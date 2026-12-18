@@ -6,7 +6,8 @@ use super::heightmaps::{self, HEIGHTMAPS};
 use super::light::{IS_LIGHT_ON, LIGHT_VERSION, STARLIGHT_LIGHT_VERSION};
 use super::sections::{self, SECTIONS};
 use super::{
-    BELOW_ZERO_RETROGEN, CodecContext, FULL_STATUS, LIGHT_STATUS, OWNED_ROOT_KEYS, UPGRADE_DATA,
+    BELOW_ZERO_RETROGEN, BIOMES_STATUS, CodecContext, FEATURES_STATUS, FULL_STATUS, LIGHT_STATUS,
+    OWNED_ROOT_KEYS, UPGRADE_DATA,
 };
 use crate::error::EncodeError;
 use crate::gate;
@@ -56,14 +57,20 @@ pub(super) fn encode(
     // R25: Plank writes FULL chunks, except a chunk still owing its creature pass (a runtime
     // chunk saved before its neighbours let the pass run), written complete at `light` as
     // vanilla and Paper store it, so any of them runs the pass on load (M11b).
-    root.insert(
-        status_key(version),
-        if chunk.creature_pass_pending() {
-            LIGHT_STATUS
-        } else {
-            FULL_STATUS
-        },
-    );
+    //
+    // The one other status is the 26.4 retrogen's kept form: a chunk whose biomes step ran
+    // but whose noise still answers its neighbours is stored at `features`, the form the
+    // official reader finishes without running the terrain step again. The older `biomes`
+    // kept form is read for compatibility and written at `features`; without a retrogen
+    // record it is never written.
+    let status = match carried.string("status") {
+        Some(BIOMES_STATUS | FEATURES_STATUS) if carried.get("retrogen").is_some() => {
+            FEATURES_STATUS
+        }
+        _ if chunk.creature_pass_pending() => LIGHT_STATUS,
+        _ => FULL_STATUS,
+    };
+    root.insert(status_key(version), status);
     for key in early_carried_keys(version) {
         if let Some(value) = carried.get(key) {
             root.insert(key.to_string(), value.clone());

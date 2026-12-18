@@ -3,7 +3,7 @@
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
-use plank_nbt::Compound;
+use plank_nbt::{Compound, Tag};
 
 /// Positions a proto chunk must revisit after feature placement, grouped by section from the
 /// bottom of the dimension.
@@ -98,6 +98,36 @@ impl CarriedData {
     /// The root keys, unshared on first write.
     pub(crate) fn root_mut(&mut self) -> &mut Compound {
         Arc::make_mut(&mut self.root)
+    }
+
+    /// Removes a carried root key, unsharing on first write (a pending upgrade that ran
+    /// drops the keys it finished).
+    pub fn remove_root(&mut self, key: &str) -> Option<Tag> {
+        Arc::make_mut(&mut self.root).remove(key)
+    }
+
+    /// Inserts or replaces one carried root key, unsharing on first write (the 26.4 retrogen
+    /// rewrites the stored status when its biomes step ran). Returns the old value.
+    pub fn insert_root(&mut self, key: &str, value: impl Into<Tag>) -> Option<Tag> {
+        let root = Arc::make_mut(&mut self.root);
+        let old = root.get(key).cloned();
+        root.insert(key, value);
+        old
+    }
+
+    /// The carried keys of section `y`, mutable: an empty compound is dropped.
+    pub fn section_mut(&mut self, y: i32) -> Option<&mut Compound> {
+        let sections = Arc::make_mut(&mut self.sections);
+        let keys = sections.get_mut(&y)?;
+        Some(keys)
+    }
+
+    /// Drops the carried keys of section `y` once they are empty.
+    pub fn drop_empty_section(&mut self, y: i32) {
+        let sections = Arc::make_mut(&mut self.sections);
+        if sections.get(&y).is_some_and(Compound::is_empty) {
+            sections.remove(&y);
+        }
     }
 }
 

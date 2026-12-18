@@ -887,19 +887,51 @@ impl ServerState {
                         .on_loaded_with_records(key.pos, result, entities, poi, now_tick);
                 }
             }
-            IoCompletion::ChunkGenerated { key, chunk } => {
+            IoCompletion::ChunkGenerated {
+                key,
+                request,
+                chunk,
+            } => {
                 if let Some(world) = self.level_world_mut(key.level) {
-                    world.chunks.on_generated(key.pos, chunk, now_tick);
+                    world.chunks.on_generated(key.pos, request, chunk, now_tick);
                 }
             }
-            IoCompletion::EntitySaveFailed { key, error } => {
+            IoCompletion::RetrogenUpscaled {
+                key,
+                request,
+                values,
+            } => {
                 if let Some(world) = self.level_world_mut(key.level) {
-                    world.chunks.on_entity_save_failed(key.pos, &error);
+                    world
+                        .chunks
+                        .on_retrogen_upscaled(key.pos, request, values, now_tick);
                 }
             }
-            IoCompletion::ChunkSaveFailed { key, error } => {
+            IoCompletion::EntitySaveFailed {
+                key,
+                request,
+                error,
+            } => {
                 if let Some(world) = self.level_world_mut(key.level) {
-                    world.chunks.on_save_failed(key.pos, &error);
+                    world.chunks.on_entity_save_failed(key.pos, request, &error);
+                }
+            }
+            IoCompletion::ChunkSaveFailed {
+                key,
+                request,
+                error,
+            } => {
+                if let Some(world) = self.level_world_mut(key.level) {
+                    world.chunks.on_save_failed(key.pos, request, &error);
+                }
+            }
+            IoCompletion::PoiSaveFailed {
+                key,
+                request,
+                error,
+            } => {
+                if let Some(world) = self.level_world_mut(key.level) {
+                    world.chunks.on_poi_save_failed(key.pos, request, &error);
                 }
             }
             IoCompletion::PlayerLoaded {

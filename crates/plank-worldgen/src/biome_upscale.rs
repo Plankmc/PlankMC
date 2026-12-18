@@ -8,7 +8,7 @@ use std::ops::Range;
 
 use plank_game::environment::biome_zoom::{cell_fiddles, hashed_seed};
 use plank_types::{BlockPos, ChunkPos};
-use plank_world::ContainerKind;
+use plank_world::{Chunk, ContainerKind};
 
 /// Quart cells of the chunk along x and z, with one cell of margin on each side.
 const SIDE: usize = 6;
@@ -69,6 +69,32 @@ pub fn upscale_biomes(
     (0..count)
         .map(|section| upscale_section(&cells, section * 4))
         .collect()
+}
+
+/// The 26.4 biomes step from stored noise: the 4096 block biomes of each section of
+/// `sections`, for a chunk whose own noise biomes are `stored_noise` and whose neighbours are
+/// either still on noise (`stored_noise` too) or finished (`finished`, read at the cell's
+/// corner). `source` answers a noise cell of a chunk that is not stored at all; it is the
+/// generator's biome source.
+pub fn upscale_stored_biomes<'a>(
+    seed: i64,
+    pos: ChunkPos,
+    sections: Range<i32>,
+    stored_noise: &dyn Fn(i32, i32, i32) -> Option<u32>,
+    finished: &dyn Fn(i32, i32) -> Option<&'a Chunk>,
+    source: &dyn Fn(i32, i32, i32) -> u32,
+) -> Vec<Vec<u32>> {
+    let noise = |x: i32, y: i32, z: i32| {
+        if let Some(chunk) = finished(x >> 2, z >> 2) {
+            let block = cell_block((x, y, z), &sections);
+            return chunk.biome_at(block.x, block.y, block.z);
+        }
+        if let Some(cell) = stored_noise(x, clamp_cell(y, &sections), z) {
+            return cell;
+        }
+        source(x, clamp_cell(y, &sections), z)
+    };
+    upscale_biomes(noise, seed, pos, sections.clone())
 }
 
 /// The height of the cell that answers for `cell_y` in a chunk with noise biomes: the lowest or

@@ -77,6 +77,27 @@ impl ChunkGenerator for TestGenerator {
     fn spawn_height(&self, _dimension: &'static plank_data::dimension::DimensionType) -> i32 {
         -60
     }
+
+    #[allow(clippy::needless_lifetimes, reason = "the trait method's lifetime")]
+    fn upscale_retrogen_biomes<'a>(
+        &self,
+        _pos: ChunkPos,
+        _dimension: &'static plank_data::dimension::DimensionType,
+        sections: std::ops::Range<i32>,
+        _stored_noise: &dyn Fn(i32, i32, i32) -> Option<u32>,
+        _finished: &dyn Fn(i32, i32) -> Option<&'a Chunk>,
+    ) -> Option<Vec<Vec<u32>>> {
+        let plains = plank_data::registry::synced_registry("minecraft:worldgen/biome")?
+            .id_of("minecraft:plains")?;
+        let count = usize::try_from(sections.end - sections.start).ok()?;
+        Some(vec![
+            vec![
+                plains;
+                plank_world::ContainerKind::BlockBiomes.size()
+            ];
+            count
+        ])
+    }
 }
 
 /// Records what the game sends to one client.

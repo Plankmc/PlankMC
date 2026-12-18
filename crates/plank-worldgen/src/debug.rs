@@ -184,6 +184,24 @@ impl ChunkGenerator for DebugGenerator {
     fn spawn_height(&self, _dimension: &'static DimensionType) -> i32 {
         SPAWN_Y
     }
+
+    fn upscale_retrogen_biomes<'a>(
+        &self,
+        pos: ChunkPos,
+        _dimension: &'static DimensionType,
+        sections: std::ops::Range<i32>,
+        stored_noise: &dyn Fn(i32, i32, i32) -> Option<u32>,
+        finished: &dyn Fn(i32, i32) -> Option<&'a Chunk>,
+    ) -> Option<Vec<Vec<u32>>> {
+        Some(crate::biome_upscale::upscale_stored_biomes(
+            0,
+            pos,
+            sections,
+            stored_noise,
+            finished,
+            &|_, _, _| crate::plains_biome_id(),
+        ))
+    }
 }
 
 #[cfg(test)]

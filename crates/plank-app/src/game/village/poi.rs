@@ -22,7 +22,9 @@ use plank_game::entity::mob::kinds::villager::PoiClaim;
 use plank_game::village::poi::{
     Occupancy, PoiKind, PoiManager, PoiRecord, PoiSection, PoiSectionData, TakenTicket,
 };
-use plank_ports::{ChunkKey, PoiLoadResult, PoiRecordSave, PoiSave, PoiSectionSave, WorldStorage};
+use plank_ports::{
+    ChunkKey, PoiLoadResult, PoiRecordSave, PoiSave, PoiSectionSave, StorageError, WorldStorage,
+};
 use plank_types::{BlockPos, ChunkPos, SectionPos};
 use plank_world::{Chunk, Palette};
 use rustc_hash::FxHashSet;
@@ -255,26 +257,35 @@ impl PoiLevel {
     }
 
     /// Hands a chunk's changed sections to storage (they are drained), unless its record was
-    /// refused or unreadable.
-    pub(crate) fn save_poi(&mut self, storage: &dyn WorldStorage, key: ChunkKey) {
+    /// refused or unreadable; returns the save request's number when one was handed over.
+    pub(crate) fn save_poi(&mut self, storage: &dyn WorldStorage, key: ChunkKey) -> Option<u64> {
         if self.refused.contains(&key.pos) {
-            return;
+            return None;
         }
         let sections = self.dirty_sections(key.pos);
         if sections.is_empty() {
-            return;
+            return None;
         }
-        storage.save_poi(key, poi_save(&sections));
+        Some(storage.save_poi(key, poi_save(&sections)))
     }
 
     /// The chunk at `pos` unloads: its sections leave the index and the changed ones are
-    /// saved for its POI record.
-    pub(crate) fn unload_poi(&mut self, storage: &dyn WorldStorage, key: ChunkKey) {
+    /// saved for its POI record. Returns the save request's number when one was handed over.
+    pub(crate) fn unload_poi(&mut self, storage: &dyn WorldStorage, key: ChunkKey) -> Option<u64> {
         let sections = self.on_chunk_unload(key.pos);
         if sections.is_empty() {
-            return;
+            return None;
         }
-        storage.save_poi(key, poi_save(&sections));
+        Some(storage.save_poi(key, poi_save(&sections)))
+    }
+
+    /// A POI save failed: a permanent failure stops further writes of this chunk's record for
+    /// the session (stored points inconsistent with the terrain are not replaced with stale
+    /// ones); an I/O failure is kept by storage and needs nothing here.
+    pub(crate) fn on_save_failed(&mut self, pos: ChunkPos, error: &StorageError) {
+        if error.kind.is_permanent() {
+            self.refused.insert(pos);
+        }
     }
 
     // --- places given back while not loaded ----------------------------------------------------

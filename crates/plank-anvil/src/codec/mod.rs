@@ -53,6 +53,12 @@ use crate::error::EncodeError;
 
 /// The `Status` of a FULL chunk (R25).
 const FULL_STATUS: &str = "minecraft:full";
+/// The older `Status` of the kept form, read for compatibility and written at `features`:
+/// the official server never writes it (after the biomes step it jumps on from `biomes`).
+const BIOMES_STATUS: &str = "minecraft:biomes";
+/// The `Status` of the kept form Plank writes for that state: the official 26.4 loading
+/// pyramid continues at features without running the terrain step again.
+const FEATURES_STATUS: &str = "minecraft:features";
 /// The `Status` of a complete chunk whose creature pass has not run (`SPAWN` is next): the
 /// only other status Plank writes, for a chunk generated at runtime and saved before its
 /// neighbours let the pass run, as vanilla and Paper store it (R25's exception, M11b).

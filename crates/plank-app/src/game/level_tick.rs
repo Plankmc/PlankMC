@@ -321,6 +321,7 @@ mod tests {
     use plank_game::world::flags::UpdateFlags;
     use plank_game::world::{BlockWorld, block_id};
     use plank_items::{ItemId, ItemStack};
+    use plank_nbt::{Compound, Tag};
     use plank_ports::testing::MemoryStorage;
     use plank_ports::{ChunkKey, ChunkLoadResult, JoinRequest, Outbound, SpawnPoint, WorldInfo};
     use plank_protocol::Decode;
@@ -944,6 +945,110 @@ mod tests {
         let context = &state.block_changes.context;
         assert_eq!(context.block_ticks.cap(), 7);
         assert_eq!(context.fluid_ticks.cap(), 1);
+    }
+
+    fn retrogen_chunk(pos: ChunkPos, edit: impl FnOnce(&mut Chunk)) -> Chunk {
+        use plank_data::GameVersion;
+        let plains = plank_data::registry::synced_registry("minecraft:worldgen/biome")
+            .unwrap()
+            .id_of("minecraft:plains")
+            .unwrap();
+        let mut chunk = Chunk::empty_for(GameVersion::V26_4, pos, overworld(), plains);
+        chunk
+            .carried_mut()
+            .insert_root("status", "minecraft:noise_biomes");
+        chunk.carried_mut().insert_root(
+            "retrogen",
+            Compound::new()
+                .with("target_status", "minecraft:full")
+                .with(
+                    "statuses_to_rerun",
+                    Tag::List(vec![Tag::from("minecraft:biomes")]),
+                ),
+        );
+        edit(&mut chunk);
+        chunk.mark_saved();
+        chunk
+    }
+
+    /// T8: a stored 26.4 chunk that owes the biomes step starts its scheduled ticks once it
+    /// is ready.
+    #[test]
+    fn a_retrogen_chunk_starts_its_scheduled_ticks() {
+        plank_data::game_data::install(plank_data::GameVersion::V26_4);
+        let origin = ChunkPos::new(0, 0);
+        let sand = default_state("minecraft:sand").unwrap();
+        let at = BlockPos::new(8, 0, 8);
+        let chunk = retrogen_chunk(origin, |chunk| {
+            chunk.set_block(8, 0, 8, sand);
+            *chunk.scheduled_ticks_mut() = ScheduledTicks {
+                blocks: TickList::from_saved(vec![SavedTick {
+                    kind: block_id(sand),
+                    pos: at,
+                    delay: 1,
+                    priority: 0,
+                    flowing: false,
+                }]),
+                fluids: TickList::new(),
+            };
+        });
+        let mut game = Game::new(
+            10,
+            |_| {},
+            |storage| {
+                storage.script_chunk(
+                    ChunkKey::overworld(origin),
+                    ChunkLoadResult::Loaded(Box::new(chunk)),
+                );
+            },
+        );
+        for _ in 0..5 {
+            game.tick();
+        }
+        assert_ne!(
+            game.state.level_blocks().state(at),
+            sand,
+            "the stored tick fired and the sand fell"
+        );
+    }
+
+    /// T8: a stored 26.4 chunk that owes the biomes step registers and starts the ticker of
+    /// the block entity it was loaded with.
+    #[test]
+    fn a_retrogen_chunk_starts_its_block_entity_tickers() {
+        plank_data::game_data::install(plank_data::GameVersion::V26_4);
+        let origin = ChunkPos::new(0, 0);
+        let moving = default_state("minecraft:moving_piston").unwrap();
+        let piston = static_registry("minecraft:block_entity_type")
+            .and_then(|registry| registry.id_of("minecraft:piston"))
+            .unwrap();
+        let at = BlockPos::new(4, 0, 4);
+        let chunk = retrogen_chunk(origin, |chunk| {
+            chunk.set_block(4, 0, 4, moving);
+            let mut entity = BlockEntity::new_at(piston, at.x, at.y, at.z).unwrap();
+            entity.nbt.insert("progress", 1.0f32);
+            chunk
+                .block_entities_mut()
+                .insert(LocalPos::from_block(at.x, at.y, at.z), entity);
+        });
+        let mut game = Game::new(
+            10,
+            |_| {},
+            |storage| {
+                storage.script_chunk(
+                    ChunkKey::overworld(origin),
+                    ChunkLoadResult::Loaded(Box::new(chunk)),
+                );
+            },
+        );
+        for _ in 0..5 {
+            game.tick();
+        }
+        assert_ne!(
+            game.state.level_blocks().state(at),
+            moving,
+            "the ticker ran and landed the moving piston"
+        );
     }
 
     #[test]

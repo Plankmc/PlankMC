@@ -5040,3 +5040,32 @@ commit `de681a55` (before) and on this branch (after).
 | this branch, run 2 | 6.46 | 718 ms |
 
 The step costs at most a few ms per generated chunk, inside the sandbox's run-to-run noise; the 4096 containers themselves cost 50,880 bytes per mixed chunk (the section table above).
+
+## 2026-12-18 - The 26.4 upgrade biomes step in release, and tick time on a first flyover
+
+`crates/plank-worldgen/tests/biome_step_cost.rs` (`upgrading_a_stored_chunk`), release build
+from a cold cache, seed 1234567890: one stored overworld chunk (24 sections, 98,304 blocks)
+through the generator entry the chunk manager's retrogen work calls. The stored noise cells
+are prepared before the timing, the way the manager has them from the decoded containers
+when the pool work starts, so the number is the zoom itself. Three rounds over disjoint 3x3
+groups (a stored chunk's cells are answered once in a real upgrade):
+
+| Round | 9 chunks | Per chunk |
+|---|---|---:|
+| 1 | 2.42 ms | 0.27 ms |
+| 2 | 5.39 ms | 0.60 ms |
+| 3 | 6.95 ms | 0.77 ms |
+
+The spread is the uniform-corner shortcut: where a section's neighbouring cells all carry
+the same biome the nearest-corner search is skipped. Full 26.4 generation of the same nine
+chunks measured 83 ms per chunk in the same build, so the step is about one percent of
+generating a chunk and runs in the generation pool, off the tick thread.
+
+Tick time while a player first crosses an upgraded world: a release server in 26.4 mode on
+an upgraded 26.3 world (view distance 3), a creative player teleported in 32-block hops from
+x=-64 to x=80 at z=0, five seconds at each stop, `/plank tps` read after every hop. The
+reported tick times stayed at 0.5-0.6 ms average (min 0.4 ms) with the worst single tick in
+each 5 s window between 1.1 ms and 4.6 ms, against a standing-still baseline of 0.6 ms
+average in the same session; TPS stayed 20.0 throughout. The still-owing and kept-form
+chunks at the edge of the view do not stall the tick: they are answered from the pool and
+the file, not by polling on the tick thread.
