@@ -652,6 +652,51 @@ fn sound_line(body: &[u8]) -> String {
     }
 }
 
+/// The identity of a silverfish ambient sound line: the sound, its source and its position,
+/// without the random volume and pitch (`None` for any other line).
+fn silverfish_ambient_identity(line: &str) -> Option<&str> {
+    line.strip_prefix("sound entity.silverfish.ambient ")?
+        .split_once(" volume ")
+        .map(|(identity, _)| identity)
+}
+
+/// Drops the ambient sound line of a freed silverfish from both sides of a row.
+///
+/// `Mob.baseTick` plays a mob's ambient sound on a random roll: every tick a living mob draws
+/// `nextInt(1000)` from its own random source and compares it with `ambientSoundTime`, which
+/// counts up after the compare; on a hit it resets the timer to minus the ambient interval and
+/// plays the sound. A silverfish keeps the default interval of 80 ticks (it overrides nothing),
+/// and its random source is seeded uniquely per entity and consumed by every other random
+/// decision the mob makes, so the first roll that hits lands on a different tick on Paper and
+/// on Plank: whether the sound is heard inside a scripted step is a coin flip, not a behaviour
+/// difference. Both official trees keep this logic (Paper patches neither the roll nor the
+/// silverfish's interval), and the voice pitch is a second random draw on top.
+///
+/// Only that line is dropped. When both servers played it, the fields that are not random
+/// (the sound, its source and its position) still have to agree; otherwise the row is left
+/// unchanged and compares as before. Every other line stays.
+pub fn without_silverfish_ambient(paper: &str, plank: &str) -> (String, String) {
+    fn lines(value: &str) -> Vec<String> {
+        value.split(" | ").map(str::to_owned).collect()
+    }
+    fn identities(lines: &[String]) -> Vec<String> {
+        lines
+            .iter()
+            .filter_map(|line| silverfish_ambient_identity(line))
+            .map(str::to_owned)
+            .collect()
+    }
+    let mut paper_lines = lines(paper);
+    let mut plank_lines = lines(plank);
+    let (a, b) = (identities(&paper_lines), identities(&plank_lines));
+    if !a.is_empty() && !b.is_empty() && a != b {
+        return (paper.to_owned(), plank.to_owned());
+    }
+    paper_lines.retain(|line| silverfish_ambient_identity(line).is_none());
+    plank_lines.retain(|line| silverfish_ambient_identity(line).is_none());
+    (paper_lines.join(" | "), plank_lines.join(" | "))
+}
+
 fn block_line(packet: &Captured, labels: &mut Labels<'_>, seen: &mut Seen) -> Option<String> {
     let body = packet.body.as_slice();
     let line = match packet.id {
@@ -1162,5 +1207,43 @@ mod tests {
         let mut text = plank_nbt::Compound::new();
         text.insert("text", Tag::String("Hello".to_owned()));
         assert_eq!(canon(&Tag::Compound(text)), r#""Hello""#);
+    }
+
+    #[test]
+    fn only_the_silverfish_ambient_sound_is_ignored() {
+        let played = "ack 37 | sound entity.silverfish.ambient source 5 at (7.375, -60, 5.5) \
+                      volume 1 pitch 0.9 | ack 38";
+        let silent = "ack 37 | ack 38";
+        // Paper played it and Plank did not: both sides match afterwards.
+        assert_eq!(
+            without_silverfish_ambient(played, silent),
+            (silent.to_owned(), silent.to_owned())
+        );
+        // Both played it at the same place and source, with the random pitch drawn differently.
+        let again = "ack 37 | sound entity.silverfish.ambient source 5 at (7.375, -60, 5.5) \
+                     volume 1 pitch 1.0 | ack 38";
+        assert_eq!(
+            without_silverfish_ambient(played, again),
+            (silent.to_owned(), silent.to_owned())
+        );
+        // A different position or source is a real difference and stays.
+        let elsewhere = "ack 37 | sound entity.silverfish.ambient source 5 at (6.5, -60, 5.5) \
+                         volume 1 pitch 0.9 | ack 38";
+        assert_eq!(
+            without_silverfish_ambient(played, elsewhere),
+            (played.to_owned(), elsewhere.to_owned())
+        );
+        let other_source = played.replace("source 5", "source 4");
+        assert_eq!(
+            without_silverfish_ambient(played, &other_source),
+            (played.to_owned(), other_source)
+        );
+        // Another sound (the silverfish's hurt sound) is compared.
+        let hurt = "ack 37 | sound entity.silverfish.hurt source 5 at (7.375, -60, 5.5) \
+                    volume 1 pitch 0.9 | ack 38";
+        assert_eq!(
+            without_silverfish_ambient(hurt, silent),
+            (hurt.to_owned(), silent.to_owned())
+        );
     }
 }

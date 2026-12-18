@@ -754,6 +754,49 @@ fn mv_c_sitting_refuses_a_trident_in_26_3() {
     );
 }
 
+/// `igniteForSeconds` only raises the fire timer (and clears freezing): a sitting dragon's
+/// refused hit leaves a longer-running projectile burning its full time; Paper's combust
+/// event may cancel the ignite or change its duration.
+#[test]
+fn sitting_ignite_only_raises_the_fire_timer() {
+    use std::sync::Arc;
+
+    use crate::hooks::HookId;
+    use crate::hooks::recording::{Answer, RecordingHooks};
+
+    let run = |preset_fire: i32, preset_frozen: i32, answer: Option<Answer>| {
+        let mut world = crate::world::memory::MemoryWorld::new();
+        if let Some(answer) = answer {
+            let hooks = Arc::new(RecordingHooks::new());
+            world.context().hooks = hooks.clone();
+            hooks.answer(HookId::EntityCombust, answer);
+        }
+        let id = world.add_mob(TYPE, Vec3::new(0.5, 64.0, 0.5));
+        record::set_phase(&mut world, id, phases::DragonPhase::SittingScanning);
+        let arrow = stored_projectile(&mut world, "minecraft:arrow", Vec3::new(2.0, 64.0, 0.5));
+        {
+            let entity = world.context().entities.get_mut(arrow).unwrap();
+            entity.base.remaining_fire_ticks = preset_fire;
+            entity.base.ticks_frozen = preset_frozen;
+        }
+        let mut source = crate::living::damage::DamageSource::of("minecraft:arrow");
+        source.direct = Some(EntityRef::Stored(arrow));
+        source.causing = Some(EntityRef::Player(0));
+        crate::entity::mob::living::hurt_stored(&mut world, id, &source, 5.0);
+        let entity = world.context_ref().entities.get(arrow).unwrap();
+        (entity.base.remaining_fire_ticks, entity.base.ticks_frozen)
+    };
+    // Longer fire survives; freezing clears.
+    assert_eq!(run(100, 50, None), (100, 0));
+    // Shorter fire rises to the second.
+    assert_eq!(run(0, 50, None), (20, 0));
+    // A cancelled combust changes nothing.
+    assert_eq!(run(0, 50, Some(Answer::Cancel)), (0, 50));
+    // A modified duration becomes ticks, still only raising.
+    assert_eq!(run(100, 0, Some(Answer::Amount(0.25))), (100, 0));
+    assert_eq!(run(0, 0, Some(Answer::Amount(0.25))), (5, 0));
+}
+
 /// A sitting dragon takes off after more than a quarter of its health from a player.
 #[test]
 fn m11c2_de_sitting_damage_forces_takeoff() {

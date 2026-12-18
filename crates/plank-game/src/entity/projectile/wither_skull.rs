@@ -24,7 +24,7 @@ use plank_nbt::Compound;
 use plank_types::Vec3;
 
 use super::hit::MoveHit;
-use super::hurting::{self, Flight};
+use super::hurting;
 use super::motion::{normalize, scale};
 use super::{DEFAULT_ACCELERATION_POWER, ProjectileKind, get, get_mut, owner};
 use crate::entity::data::{DataValue, index};
@@ -189,7 +189,7 @@ pub fn tick(world: &mut dyn BlockWorld, players: &mut dyn PlayerPort, id: i32) {
             INERTIA
         },
     );
-    let Flight::Hit(found) = hurting::fly(
+    let found = match hurting::fly(
         world,
         players,
         id,
@@ -197,8 +197,15 @@ pub fn tick(world: &mut dyn BlockWorld, players: &mut dyn PlayerPort, id: i32) {
         inertia,
         false,
         never_refused,
-    ) else {
-        return;
+    ) {
+        hurting::Flight::Hit(found) => found,
+        // 26.4 `WitherSkull.killFromHeight`: explode where it is, then discard.
+        hurting::Flight::TooHigh => {
+            explode(world, players, id);
+            remove_entity(world, id, RemovalReason::Discarded);
+            return;
+        }
+        hurting::Flight::Gone | hurting::Flight::Miss => return,
     };
     if !hurting::alive(world.as_dyn(), id) || !hurting::counts_as_hit(world.as_dyn(), &found) {
         return;

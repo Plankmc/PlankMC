@@ -135,6 +135,7 @@ pub(in crate::entity::projectile) fn accelerate(world: &mut MemoryWorld, id: i32
         }
         ProjectileKind::WindCharge(charge) => charge.acceleration_power = power,
         ProjectileKind::DragonFireball(fireball) => fireball.acceleration_power = power,
+        ProjectileKind::WitherSkull(skull) => skull.acceleration_power = power,
         _ => panic!("not a hurting projectile"),
     }
 }
@@ -449,4 +450,66 @@ fn a_returned_fireball_kills_the_ghast() {
         }
     };
     assert!(dead, "the returned fireball kills the ghast");
+}
+
+/// 26.4 `AbstractHurtingProjectile.killIfTooHigh`: a hurting projectile whose block Y is
+/// more than 30 above the level maximum is killed before it moves (a small or dragon
+/// fireball is discarded, a large fireball and a wither skull explode where they are);
+/// 26.3 has no such rule for these kinds (wind charges keep their own). At exactly
+/// `maxY + 30` it flies on.
+#[test]
+fn hurting_projectiles_above_the_limit_die_in_26_4() {
+    use plank_data::{GameVersion, game_data};
+    let run = |name: &str| {
+        let mut world = world();
+        let max_y = world.min_y() + world.height() - 1;
+        let limit = f64::from(max_y + 30);
+        let id = spawn(
+            &mut world,
+            name,
+            Vec3::new(0.5, limit + 1.5, 0.5),
+            Vec3::new(0.1, 0.0, 0.0),
+        );
+        accelerate(&mut world, id, 0.0);
+        world.step(1);
+        let events = take_events(&mut world);
+        let exploded = events
+            .iter()
+            .any(|event| matches!(event, EntityEvent::Explode(_)));
+        (present(&world, id), exploded)
+    };
+    // 26.3: all four fly on.
+    for name in [
+        "minecraft:small_fireball",
+        "minecraft:fireball",
+        "minecraft:dragon_fireball",
+        "minecraft:wither_skull",
+    ] {
+        assert_eq!(run(name), (true, false), "{name} in 26.3");
+    }
+    game_data::with_version(GameVersion::V26_4, || {
+        assert_eq!(run("minecraft:small_fireball"), (false, false));
+        assert_eq!(run("minecraft:dragon_fireball"), (false, false));
+        assert_eq!(
+            run("minecraft:fireball"),
+            (false, true),
+            "a large fireball explodes"
+        );
+        assert_eq!(
+            run("minecraft:wither_skull"),
+            (false, true),
+            "a skull explodes"
+        );
+        // At exactly maxY + 30 the check does not fire.
+        let mut world = world();
+        let max_y = world.min_y() + world.height() - 1;
+        let id = spawn(
+            &mut world,
+            "minecraft:small_fireball",
+            Vec3::new(0.5, f64::from(max_y + 30) + 0.5, 0.5),
+            Vec3::new(0.1, 0.0, 0.0),
+        );
+        world.step(1);
+        assert!(present(&world, id), "at maxY + 30 it flies on");
+    });
 }

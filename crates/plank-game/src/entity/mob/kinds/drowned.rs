@@ -560,7 +560,14 @@ pub fn throw_trident(cx: &mut MobCtx<'_>, target: EntityRef) -> Option<i32> {
     let dy = target_pos.y + target_height * 0.333_333_333_333_333_3 - start.y;
     let dz = target_pos.z - pos.z;
     let distance = (dx * dx + dz * dz).sqrt();
-    let direction = Vec3::new(dx, dy + distance * f64::from(0.2_f32), dz);
+    let direction = Vec3::new(
+        dx,
+        dy + distance
+            * crate::entity::projectile::motion::trajectory_correction_factor(
+                crate::entity::projectile::motion::ARROW_GRAVITY,
+            ),
+        dz,
+    );
     crate::entity::projectile::shoot::shoot(
         &mut entity.base,
         &mut cx.world.context().entity_random,

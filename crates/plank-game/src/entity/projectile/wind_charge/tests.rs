@@ -144,6 +144,36 @@ fn wind_charge_above_max_y_30() {
     assert!(removed(&events[bursts[0].0..], high));
 }
 
+/// 26.4: the above-limit burst comes from `killFromHeight` inside the hurting flight, with
+/// the same burst where the charge is.
+#[test]
+fn wind_charge_above_max_y_30_in_26_4() {
+    use plank_data::{GameVersion, game_data};
+
+    game_data::with_version(GameVersion::V26_4, || {
+        let mut world = world();
+        let max_y = world.min_y() + world.height() - 1;
+        let limit = f64::from(max_y + ABOVE_LIMIT);
+        let high = charge(
+            &mut world,
+            Vec3::new(0.5, limit + 1.5, 0.5),
+            Vec3::new(0.1, 0.0, 0.0),
+        );
+        let edge = charge(
+            &mut world,
+            Vec3::new(8.5, limit + 0.5, 0.5),
+            Vec3::new(0.1, 0.0, 0.0),
+        );
+        world.step(1);
+        assert!(!present(&world, high));
+        assert!(present(&world, edge));
+        let events = take_events(&mut world);
+        let bursts = explosions(&events);
+        assert_eq!(bursts.len(), 1);
+        assert_eq!(bursts[0].1.center, Vec3::new(0.5, limit + 1.5, 0.5));
+    });
+}
+
 /// B27, B28 (X1 S7): a charge bursting by a wooden trapdoor opens it (TRIGGER) inside its own
 /// tick; the burst's `explode` precedes the charge's removal, and the block change is queued
 /// for the broadcast.
