@@ -21,6 +21,8 @@
 //! * [`bottle_dragon_breath`]: a glass bottle drains the flaming dragon's breath cloud.
 //! * [`dragon_fireball_breath`]: summoned dragon fireballs hit Alpha and a zombie and leave
 //!   their breath clouds at the victims' feet.
+//! * [`tnt_crystal_explosion`]: a primed TNT beside a summoned crystal in the end: the blast
+//!   removes the crystal and there is no second explosion.
 //!
 //! ```text
 //! cargo nextest run -p plank-testkit --features docker --test docker --profile docker \
@@ -37,9 +39,9 @@
     clippy::cast_precision_loss
 )]
 
-use anyhow::Result;
+use anyhow::{Context, Result, bail, ensure};
 use plank_protocol::packets::play::InteractionHand;
-use plank_testkit::tick_cases::TickSetup;
+use plank_testkit::tick_cases::{TickSetup, command_coordinate};
 use plank_types::BlockPos;
 
 use crate::differential_mobs::{
@@ -681,5 +683,152 @@ async fn bottle_breath_body(lab: &mut Lab<'_>) -> Result<()> {
         }
         None
     });
+    Ok(())
+}
+
+// =============================================================================================
+// End fight explosions
+// =============================================================================================
+
+/// The ids listed by a `remove [E1, E2]` line.
+fn removed_labels(l: &str) -> Option<Vec<&str>> {
+    let list = l.strip_prefix("remove [")?.strip_suffix(']')?;
+    Some(list.split(", ").collect())
+}
+
+/// An explosion line reduced to what both servers must agree on: its centre and radius. The
+/// block list follows the level random's rays and the particles are drawn from the broken
+/// blocks, so neither is compared.
+fn explosion_shape(l: &str) -> Option<String> {
+    let rest = l.strip_prefix("explode ")?;
+    Some(format!(
+        "explode {}",
+        rest.split_once(" blocks ").map_or(rest, |(head, _)| head)
+    ))
+}
+
+/// Summons `entity` in `dimension` at `at` with `nbt` (the console source is in the overworld,
+/// so the command needs the dimension prefix), recorded as `label`, and returns the label the
+/// first player's `add_entity` line gave it.
+async fn summon_in(
+    lab: &mut Lab<'_>,
+    label: &str,
+    dimension: &str,
+    entity: &str,
+    at: [f64; 3],
+    nbt: &str,
+) -> Result<String> {
+    let command = format!(
+        "execute in {dimension} run summon minecraft:{entity} {} {} {} {nbt}",
+        command_coordinate(at[0]),
+        command_coordinate(at[1]),
+        command_coordinate(at[2])
+    );
+    let answer = lab.s.command_step(label, &command).await?;
+    if !answer.to_ascii_lowercase().contains("summoned") {
+        bail!("`{command}` answered {answer:?}");
+    }
+    let record = lab.s.records().last().context("summon recorded nothing")?;
+    let step = record
+        .players
+        .first()
+        .context("summon recorded no player")?;
+    step.lines
+        .iter()
+        .find_map(|l| {
+            let mut words = l.split(' ');
+            let kind = words.next()?;
+            let spawn = words.next()?;
+            let type_name = words.next()?;
+            (kind == "add_entity" && type_name == entity).then(|| spawn.to_owned())
+        })
+        .with_context(|| format!("{label}: no add_entity for {entity}"))
+}
+
+#[test]
+#[ignore = "Docker: a throwaway Paper beside an in-process Plank"]
+fn tnt_crystal_explosion() {
+    differential_with(&end_setup(), "bosses_tnt_crystal_explosion", |lab| {
+        Box::pin(tnt_crystal_body(lab))
+    });
+}
+
+/// A primed TNT next to a summoned crystal in the end, away from the fight's spikes: the blast
+/// removes the crystal and there is no second explosion. Each server must show the explosion,
+/// its block damage and the crystal's removal (two empty traces would be equal but prove
+/// nothing), and exactly one explosion. The block list of the explosion is drawn from the
+/// level random, so the explosion line is compared by its centre and radius only.
+async fn tnt_crystal_body(lab: &mut Lab<'_>) -> Result<()> {
+    preamble(lab).await?;
+    lab.cmds(&[
+        "execute in minecraft:the_end run gamerule spawn_monsters false",
+        "execute in minecraft:the_end run gamerule spawn_mobs false",
+        "execute in minecraft:the_end run gamerule mob_griefing false",
+        // On the flat end ground first, so the chunks around the platform are loaded.
+        "execute in minecraft:the_end run tp Alpha 106.5 -60 5.5 0 0",
+    ])
+    .await?;
+    lab.steps("arrival", 20).await?;
+    lab.cmds(&[
+        "execute in minecraft:the_end run fill 90 77 0 110 77 10 minecraft:stone",
+        "execute in minecraft:the_end run fill 90 78 0 110 81 10 minecraft:air",
+        "execute in minecraft:the_end run tp Alpha 106.5 78 5.5 0 0",
+    ])
+    .await?;
+    lab.steps("settle", 5).await?;
+    // Both stand exactly on the stone (no motion, so the TNT neither falls nor drifts).
+    let tnt = summon_in(
+        lab,
+        "tnt",
+        "minecraft:the_end",
+        "tnt",
+        [100.5, 78.0, 5.5],
+        "{fuse:8s,Motion:[0.0d,0.0d,0.0d]}",
+    )
+    .await?;
+    let crystal = summon_in(
+        lab,
+        "crystal",
+        "minecraft:the_end",
+        "end_crystal",
+        [102.5, 78.0, 5.5],
+        "{Tags:[\"c\"],ShowBottom:0b}",
+    )
+    .await?;
+    let from = lab.s.records().len();
+    lab.steps("fuse", 20).await?;
+    lab.require_lines(from, "the TNT exploded", |l| l.starts_with("explode "))?;
+    lab.require_lines(from, "the blast reached blocks", |l| {
+        l.split_once(" blocks ")
+            .map(|(_, rest)| rest)
+            .and_then(|rest| rest.split(' ').next())
+            .and_then(|count| count.parse::<u32>().ok())
+            .is_some_and(|count| count > 0)
+    })?;
+    lab.require_lines(from, "the crystal was removed", |l| {
+        removed_labels(l).is_some_and(|ids| ids.contains(&crystal.as_str()))
+    })?;
+    let explosions = (from..lab.s.records().len())
+        .flat_map(|index| lab.record_lines(index, Style::QUIET))
+        .filter(|l| l.starts_with("explode "))
+        .count();
+    ensure!(
+        explosions == 1,
+        "{explosions} explosions, expected only the TNT's"
+    );
+    let map = move |l: &str| {
+        if let Some(shape) = explosion_shape(l) {
+            return Some(shape);
+        }
+        let ids = removed_labels(l)?;
+        if ids.contains(&crystal.as_str()) {
+            return Some("remove [crystal]".to_owned());
+        }
+        if ids.contains(&tnt.as_str()) {
+            return Some("remove [tnt]".to_owned());
+        }
+        None
+    };
+    lab.window("the TNT blast", from, Style::QUIET, &map);
     Ok(())
 }
