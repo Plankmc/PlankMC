@@ -1,5 +1,6 @@
 //! `/attribute <target> <attribute> ...` (level 2; vanilla `AttributeCommand`, M10 design D21,
-//! D43), a test lever over the target's attribute map (a player or a stored mob):
+//! D43), a test lever over the target's attribute map (a player, a stored mob or a stored
+//! armor stand):
 //!
 //! * `get [<scale>]`: `commands.attribute.value.get.success` (attribute, name, value); result
 //!   `(int) (value × scale)`.
@@ -20,10 +21,10 @@
 //! Feedback goes to the source only. An attribute the entity's supplier lacks fails with
 //! `commands.attribute.failed.no_attribute` (name, attribute). The attribute is the
 //! translatable description; the name is the plain entity name; numbers are numeric
-//! arguments. Setting a mob's `minecraft:scale` refreshes its box at once
-//! (`LivingEntity.onAttributeUpdated`). The modifier-id suggestions of `remove` and
-//! `value get` are announced as server-side and answer nothing (the providers cannot
-//! read the target's map).
+//! arguments. Setting a mob's or armor stand's `minecraft:scale` refreshes its box at once
+//! (`LivingEntity.onAttributeUpdated`); a stand's changed map is saved in its compound. The
+//! modifier-id suggestions of `remove` and `value get` are announced as server-side and
+//! answer nothing (the providers cannot read the target's map).
 
 use plank_brigadier::arguments::{double_arg, get_double};
 use plank_brigadier::{CommandSyntaxError, Requirement, argument, literal};
@@ -152,12 +153,25 @@ fn target(context: &Context, exec: &mut Exec<'_>) -> Result<Target, CommandSynta
     Ok(Target { target, attribute })
 }
 
+/// Which entity's box a scale change refreshes.
+#[derive(Clone, Copy)]
+enum ScaleRefresh {
+    /// A stored mob (`mob::refresh_dimensions_world`).
+    Mob,
+    /// A stored armor stand (`armor_stand::refresh_dimensions_world`).
+    Static,
+}
+
 /// The target's map, or `commands.attribute.failed.no_attribute` when its supplier lacks the
-/// attribute (`getEntityWithAttribute`, `getAttributeInstance`). A stored mob's map is
-/// reached in its level; a scale change refreshes its box at once.
+/// attribute (`getEntityWithAttribute`, `getAttributeInstance`). A stored mob's or armor
+/// stand's map is reached in its level; a scale change refreshes its box at once
+/// (`LivingEntity.onAttributeUpdated`). With `persist`, a changed map is written back to the
+/// stand's compound: it is the stand's saved attribute list, whose equipment modifiers are
+/// transient and reapplied from the equipment.
 fn with_map<R>(
     exec: &mut Exec<'_>,
     target: &Target,
+    persist: bool,
     act: impl FnOnce(&mut AttributeMap) -> R,
 ) -> Result<R, CommandSyntaxError> {
     match &target.target {
@@ -176,33 +190,68 @@ fn with_map<R>(
         SelectorTarget::Entity(entity) => {
             let (id, level) = (entity.id, entity.level);
             with_level(exec, level, |exec| {
-                let state = exec.state();
-                let map = state
-                    .block_changes
-                    .context
-                    .entities
-                    .get_mut(id)
-                    .and_then(|record| match &mut record.kind {
+                let (result, refresh) = {
+                    let Some(record) = exec.state().block_changes.context.entities.get_mut(id)
+                    else {
+                        return Err(no_attribute(target));
+                    };
+                    let type_id = record.base.type_id;
+                    match &mut record.kind {
                         plank_game::entity::EntityKind::Mob(mob) => {
-                            Some(&mut mob.living.attributes)
+                            let map = &mut mob.living.attributes;
+                            if !map.has_attribute(&target.attribute) {
+                                return Err(no_attribute(target));
+                            }
+                            let result = act(map);
+                            let refresh = scale_refresh(target).then_some(ScaleRefresh::Mob);
+                            (result, refresh)
                         }
-                        _ => None,
-                    })
-                    .filter(|map| map.has_attribute(&target.attribute));
-                match map {
-                    Some(map) => {
-                        let result = act(map);
-                        if target.attribute == plank_game::attribute::definitions::names::SCALE {
-                            let mut world = exec.state().level_blocks();
+                        plank_game::entity::EntityKind::Static(stored)
+                            if stored.kind()
+                                == Some(
+                                    plank_game::entity::static_entity::StaticKind::ArmorStand,
+                                ) =>
+                        {
+                            let Some(mut map) = stored.attributes(type_id) else {
+                                return Err(no_attribute(target));
+                            };
+                            if !map.has_attribute(&target.attribute) {
+                                return Err(no_attribute(target));
+                            }
+                            let before = map.clone();
+                            let result = act(&mut map);
+                            if persist && map != before {
+                                map.write_nbt(&mut stored.raw);
+                            }
+                            let refresh = scale_refresh(target).then_some(ScaleRefresh::Static);
+                            (result, refresh)
+                        }
+                        _ => return Err(no_attribute(target)),
+                    }
+                };
+                if let Some(refresh) = refresh {
+                    let mut world = exec.state().level_blocks();
+                    match refresh {
+                        ScaleRefresh::Mob => {
                             plank_game::entity::mob::refresh_dimensions_world(&mut world, id);
                         }
-                        Ok(result)
+                        ScaleRefresh::Static => {
+                            plank_game::entity::static_entity::armor_stand::refresh_dimensions_world(
+                                &mut world,
+                                id,
+                            );
+                        }
                     }
-                    None => Err(no_attribute(target)),
                 }
+                Ok(result)
             })
         }
     }
+}
+
+/// Whether the command targets `minecraft:scale`.
+fn scale_refresh(target: &Target) -> bool {
+    target.attribute == plank_game::attribute::definitions::names::SCALE
 }
 
 fn no_attribute(target: &Target) -> CommandSyntaxError {
@@ -220,7 +269,7 @@ fn scaled(value: f64, scale: f64) -> i32 {
 
 fn get_value(context: &Context, exec: &mut Exec<'_>, scale: f64, base: bool) -> CommandOutcome {
     let target = target(context, exec)?;
-    let value = with_map(exec, &target, |map| {
+    let value = with_map(exec, &target, false, |map| {
         if base {
             map.base(&target.attribute)
         } else {
@@ -245,7 +294,9 @@ fn get_value(context: &Context, exec: &mut Exec<'_>, scale: f64, base: bool) -> 
 fn set_base(context: &Context, exec: &mut Exec<'_>) -> CommandOutcome {
     let target = target(context, exec)?;
     let value = get_double(context, "value")?;
-    with_map(exec, &target, |map| map.set_base(&target.attribute, value))?;
+    with_map(exec, &target, true, |map| {
+        map.set_base(&target.attribute, value)
+    })?;
     exec.success(
         TextComponent::translatable_with(
             "commands.attribute.base_value.set.success",
@@ -258,7 +309,7 @@ fn set_base(context: &Context, exec: &mut Exec<'_>) -> CommandOutcome {
 
 fn reset_base(context: &Context, exec: &mut Exec<'_>) -> CommandOutcome {
     let target = target(context, exec)?;
-    let base = with_map(exec, &target, |map| map.reset_base(&target.attribute))?
+    let base = with_map(exec, &target, true, |map| map.reset_base(&target.attribute))?
         .unwrap_or_else(|| plank_game::attribute::definitions::default_value(&target.attribute));
     exec.success(
         TextComponent::translatable_with(
@@ -278,7 +329,7 @@ fn add_modifier(context: &Context, exec: &mut Exec<'_>, operation: Operation) ->
     let target = target(context, exec)?;
     let id = modifier_id(context)?;
     let amount = get_double(context, "value")?;
-    let added = with_map(exec, &target, |map| {
+    let added = with_map(exec, &target, true, |map| {
         if map.has_modifier(&target.attribute, &id) {
             return false;
         }
@@ -308,7 +359,7 @@ fn add_modifier(context: &Context, exec: &mut Exec<'_>, operation: Operation) ->
 fn remove_modifier(context: &Context, exec: &mut Exec<'_>) -> CommandOutcome {
     let target = target(context, exec)?;
     let id = modifier_id(context)?;
-    let removed = with_map(exec, &target, |map| {
+    let removed = with_map(exec, &target, true, |map| {
         map.remove_modifier(&target.attribute, &id)
     })?;
     if !removed {
@@ -327,7 +378,7 @@ fn remove_modifier(context: &Context, exec: &mut Exec<'_>) -> CommandOutcome {
 fn modifier_value(context: &Context, exec: &mut Exec<'_>, scale: f64) -> CommandOutcome {
     let target = target(context, exec)?;
     let id = modifier_id(context)?;
-    let amount = with_map(exec, &target, |map| {
+    let amount = with_map(exec, &target, false, |map| {
         map.touch(&target.attribute);
         map.modifier(&target.attribute, &id).map(|m| m.amount)
     })?
@@ -352,4 +403,83 @@ fn no_modifier(target: &Target, id: &str) -> CommandSyntaxError {
         "commands.attribute.failed.no_modifier",
         vec![target.description(), target.name(), id.into()],
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use plank_game::entity::{EntityKind, static_entity::StaticKind};
+    use plank_game::world::BlockWorld;
+
+    use super::super::setblock::test_support::{Server, key, server};
+
+    /// The first armor stand's (width, height) and stored compound.
+    fn stand(server: &mut Server) -> (f32, f32, plank_nbt::Compound) {
+        let world = server.state.level_blocks();
+        let entity = world
+            .context_ref()
+            .entities
+            .iter()
+            .find(|e| matches!(&e.kind, EntityKind::Static(s) if s.kind() == Some(StaticKind::ArmorStand)))
+            .expect("a stand");
+        let EntityKind::Static(stored) = &entity.kind else {
+            unreachable!()
+        };
+        (entity.base.width, entity.base.height, stored.raw.clone())
+    }
+
+    /// A stand is a living entity with the official attribute map: `/attribute` reads and
+    /// changes its `minecraft:scale`, the change is saved in its compound and its box follows
+    /// at once (normal, small and marker).
+    #[test]
+    fn attribute_reads_and_sets_a_stands_scale_and_its_box_follows() {
+        let mut server = server();
+        server.run("summon minecraft:armor_stand 0 -60 0");
+        assert_eq!(server.only_key(), "commands.summon.success");
+        server.run("attribute @e[type=armor_stand,limit=1] minecraft:scale get");
+        let chats = server.chats();
+        assert_eq!(key(&chats[0]), "commands.attribute.value.get.success");
+        // The scale attribute a living entity always has.
+        server.run("attribute @e[type=armor_stand,limit=1] minecraft:scale base set 2");
+        assert_eq!(
+            server.only_key(),
+            "commands.attribute.base_value.set.success"
+        );
+        let (width, height, raw) = stand(&mut server);
+        assert_eq!((width, height), (1.0, 3.95));
+        // Saved on the stand, not only in the live map.
+        let saved = raw.list("attributes").expect("saved attributes");
+        assert!(
+            saved.iter().any(|entry| {
+                entry.as_compound().is_some_and(|c| {
+                    c.string("id") == Some("minecraft:scale") && c.double("base") == Some(2.0)
+                })
+            }),
+            "{saved:?}"
+        );
+        // An attribute the stand's supplier lacks answers no_attribute (follow_range is
+        // not an armor stand attribute).
+        server.run("attribute @e[type=armor_stand,limit=1] minecraft:follow_range get");
+        assert_eq!(server.only_key(), "commands.attribute.failed.no_attribute");
+    }
+
+    /// The small and marker stands keep the official box: half of the type's box, nothing.
+    #[test]
+    fn small_and_marker_stands_follow_their_scale() {
+        let mut server = server();
+        server.run("summon minecraft:armor_stand 0 -60 0 {Small:1b}");
+        assert_eq!(server.only_key(), "commands.summon.success");
+        server.run("attribute @e[type=armor_stand,limit=1] minecraft:scale base set 2");
+        let (width, height, _) = stand(&mut server);
+        assert_eq!((width, height), (0.5, 1.975));
+        server.run("summon minecraft:armor_stand 3 -60 0 {Marker:1b,Tags:[\"m\"]}");
+        server.run("attribute @e[tag=m,limit=1] minecraft:scale base set 3");
+        let world = server.state.level_blocks();
+        let marker = world
+            .context_ref()
+            .entities
+            .iter()
+            .find(|e| matches!(&e.kind, EntityKind::Static(s) if s.kind() == Some(StaticKind::ArmorStand) && s.raw.boolean("Marker").unwrap_or(false)))
+            .expect("a marker");
+        assert_eq!((marker.base.width, marker.base.height), (0.0, 0.0));
+    }
 }
