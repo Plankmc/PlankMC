@@ -63,22 +63,29 @@ fn recipe_argument(context: &Context) -> Result<RecipeIdx, CommandSyntaxError> {
 }
 
 fn branch(registry: &mut CommandRegistry, action: Action) -> Builder {
-    let one = argument("recipe", ResourceKeyArgument::new(recipe_id()))
-        // `SUGGEST_LEARNABLE_RECIPE` (`SuggestionProviders.serverOnly`, announced as
-        // `ask_server`): every recipe that is not special.
-        .suggests(|_, mut builder| {
+    // 26.3 registers the recipe key with the learnable filter and no custom provider, so
+    // the node is announced without one; 26.4 registers `SUGGEST_LEARNABLE_RECIPE`
+    // (`SuggestionProviders.serverOnly`), announced as `ask_server`. The suggested ids
+    // are the learnable recipes either way.
+    let mut one = argument(
+        "recipe",
+        ResourceKeyArgument::new(recipe_id()).learnable_recipes(),
+    );
+    if plank_data::game_data::current().at_least(plank_data::GameVersion::V26_4) {
+        one = one.suggests(|_, mut builder| {
             for recipe in manager().learnable() {
                 if let Some(entry) = manager().get(*recipe) {
                     builder.suggest(entry.id.clone());
                 }
             }
             Ok(builder.build())
-        })
-        .runs(registry, move |context, exec| {
-            let targets = players(context, exec, "targets")?;
-            let recipe = recipe_argument(context)?;
-            run(exec, &targets, &[recipe], action)
         });
+    }
+    let one = one.runs(registry, move |context, exec| {
+        let targets = players(context, exec, "targets")?;
+        let recipe = recipe_argument(context)?;
+        run(exec, &targets, &[recipe], action)
+    });
     let all = literal("*").runs(registry, move |context, exec| {
         let targets = players(context, exec, "targets")?;
         run(exec, &targets, manager().learnable(), action)

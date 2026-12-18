@@ -234,12 +234,25 @@ impl ArgumentType<CommandSource> for ResourceArgument {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ResourceKeyArgument {
     registry: Identifier,
+    /// Suggest only learnable (non-special) recipes: 26.3's
+    /// `ResourceKeyArgument.key(Registries.RECIPE, LEARNABLE_RECIPE)` filter.
+    learnable_recipes: bool,
 }
 
 impl ResourceKeyArgument {
     /// An argument for keys of `registry`.
     pub fn new(registry: Identifier) -> Self {
-        Self { registry }
+        Self {
+            registry,
+            learnable_recipes: false,
+        }
+    }
+
+    /// Suggests only the learnable recipes, in recipe-manager order.
+    #[must_use]
+    pub fn learnable_recipes(mut self) -> Self {
+        self.learnable_recipes = true;
+        self
     }
 
     /// The registry.
@@ -263,6 +276,14 @@ impl ArgumentType<CommandSource> for ResourceKeyArgument {
         _context: &CommandContext<CommandSource>,
         mut builder: SuggestionsBuilder,
     ) -> Result<Suggestions, CommandSyntaxError> {
+        if self.learnable_recipes {
+            for recipe in plank_game::recipe::manager().learnable() {
+                if let Some(entry) = plank_game::recipe::manager().get(*recipe) {
+                    builder.suggest(entry.id.clone());
+                }
+            }
+            return Ok(builder.build());
+        }
         if let Some(entries) = registry_entries(self.registry.as_str()) {
             suggest_resources(entries.iter().copied(), &mut builder);
         }
@@ -691,6 +712,39 @@ mod tests {
             value::<ResourceRef, _>(&key, "anything").id,
             id("minecraft:anything")
         );
+    }
+
+    /// The learnable recipe key suggests every learnable recipe and no special one
+    /// (26.3's `LEARNABLE_RECIPE` filter), asked through the dispatcher's own
+    /// completion at the `/recipe give <targets> ` position.
+    #[test]
+    fn learnable_recipe_key_suggests_only_learnable_recipes() {
+        plank_data::game_data::with_version(plank_data::GameVersion::V26_3, || {
+            let registry = crate::game::commands::CommandRegistry::vanilla();
+            let reader = StringReader::new("recipe give Alice ");
+            let parse = registry
+                .dispatcher()
+                .parse_reader(&reader, super::super::test_support::console());
+            let suggestions = crate::game::commands::suggest::completion_suggestions(
+                registry.dispatcher(),
+                &parse,
+            );
+            let texts: Vec<&str> = suggestions
+                .list()
+                .iter()
+                .map(plank_brigadier::Suggestion::text)
+                .collect();
+            assert!(texts.contains(&"minecraft:stick"), "a learnable recipe");
+            assert!(
+                !texts.contains(&"minecraft:repair_item"),
+                "a special recipe is not suggested"
+            );
+            assert_eq!(
+                texts.len() - 1,
+                plank_game::recipe::manager().learnable().len(),
+                "every learnable recipe, plus the literal *"
+            );
+        });
     }
 
     #[test]
