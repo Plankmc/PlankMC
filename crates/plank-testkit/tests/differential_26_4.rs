@@ -1196,6 +1196,10 @@ const OPEN_ALLOWED: AllowedDifferences = AllowedDifferences {
             "Bukkit.Aware",
             "Plank stores Paper's activation state; it is session metadata, not entity content",
         ),
+        (
+            "Bukkit.MaxDomestication",
+            "Paper's own horse key (its Bukkit taming limit), written on every horse save; not vanilla entity content",
+        ),
     ],
     ..AllowedDifferences::NONE
 };
