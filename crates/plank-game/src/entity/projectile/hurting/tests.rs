@@ -134,6 +134,7 @@ pub(in crate::entity::projectile) fn accelerate(world: &mut MemoryWorld, id: i32
             fireball.acceleration_power = power;
         }
         ProjectileKind::WindCharge(charge) => charge.acceleration_power = power,
+        ProjectileKind::DragonFireball(fireball) => fireball.acceleration_power = power,
         _ => panic!("not a hurting projectile"),
     }
 }
@@ -251,6 +252,91 @@ fn small_fireball_ignites_and_places_fire() {
     world.step(3);
     assert!(!present(&world, id));
     assert_eq!(name(world.state(BlockPos::new(0, 65, 0))), "minecraft:fire");
+}
+
+/// B26, v1 end fight: a dragon fireball that hits the ground leaves a breath cloud (radius 3,
+/// 600 ticks, scaled effects, the dragon breath particle) and the burst level event; it never
+/// sets itself on fire.
+#[test]
+fn dragon_fireball_leaves_a_breath_cloud() {
+    let mut world = world();
+    world.put(BlockPos::new(0, 64, 0), block("minecraft:stone"));
+    let id = spawn(
+        &mut world,
+        "minecraft:dragon_fireball",
+        Vec3::new(0.5, 66.5, 0.5),
+        Vec3::new(0.0, -1.0, 0.0),
+    );
+    accelerate(&mut world, id, 0.0);
+    world.step(3);
+    assert!(!present(&world, id));
+    let events = take_events(&mut world);
+    assert!(removed(&events, id));
+    assert!(events.iter().any(|event| matches!(
+        event,
+        EntityEvent::LevelEvent {
+            event: 2006,
+            data: 1,
+            ..
+        }
+    )));
+    let clouds: Vec<&crate::entity::cloud::AreaEffectCloud> = world
+        .context_ref()
+        .entities
+        .iter()
+        .filter_map(|entity| match &entity.kind {
+            EntityKind::AreaEffectCloud(cloud) => Some(cloud),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(clouds.len(), 1);
+    let cloud = clouds[0];
+    assert_eq!(cloud.radius, 3.0);
+    assert_eq!(cloud.duration, 600);
+    assert_eq!(cloud.potion_duration_scale, 0.25);
+    assert!((cloud.radius_per_tick - 4.0 / 600.0).abs() < 1.0e-6);
+    assert_eq!(
+        cloud.custom_particle,
+        Some(crate::entity::cloud::dragon_breath_particle())
+    );
+    let contents = cloud.contents();
+    let instant = contents
+        .custom_effects
+        .iter()
+        .find(|effect| effect.effect.name() == "minecraft:instant_damage")
+        .expect("instant damage");
+    assert_eq!(
+        (instant.details.amplifier, instant.details.duration),
+        (1, 1)
+    );
+}
+
+/// B26, v1 end fight: the breath cloud moves to the first living entity within four blocks of
+/// the hit; a player in the fireball's way gets it at their feet.
+#[test]
+fn dragon_fireball_cloud_moves_to_the_hit_entity() {
+    let mut world = world();
+    add_player(&mut world, 5, Vec3::new(0.5, 64.0, 0.5));
+    let id = spawn(
+        &mut world,
+        "minecraft:dragon_fireball",
+        Vec3::new(0.5, 67.5, 0.5),
+        Vec3::new(0.0, -1.0, 0.0),
+    );
+    accelerate(&mut world, id, 0.0);
+    world.step(5);
+    assert!(!present(&world, id));
+    let (pos, cloud) = world
+        .context_ref()
+        .entities
+        .iter()
+        .find_map(|entity| match &entity.kind {
+            EntityKind::AreaEffectCloud(cloud) => Some((entity.base.pos, cloud.clone())),
+            _ => None,
+        })
+        .expect("a cloud");
+    assert_eq!(pos, Vec3::new(0.5, 64.0, 0.5), "at the player's feet");
+    assert_eq!(cloud.radius, 3.0);
 }
 
 /// B26: a large fireball explodes where it hit with radius `ExplosionPower`: blocks break

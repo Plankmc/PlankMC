@@ -27,6 +27,8 @@ pub mod particle_type {
     pub const CRIT: i32 = 13;
     /// `minecraft:damage_indicator` (no option).
     pub const DAMAGE_INDICATOR: i32 = 14;
+    /// `minecraft:dragon_breath` (`PowerParticleOption`): the dragon's breath cloud.
+    pub const DRAGON_BREATH: i32 = 15;
     /// `minecraft:enchanted_hit` (no option).
     pub const ENCHANTED_HIT: i32 = 25;
     /// `minecraft:entity_effect` (a colour option): the particles of most status effects.
@@ -193,6 +195,8 @@ pub enum ParticleOptions {
     EntityEffect(u32),
     /// `minecraft:block` (`BlockParticleOption`): the block state id.
     Block(VarInt),
+    /// `minecraft:dragon_breath` (`PowerParticleOption`): the type id and its power.
+    Power(i32, f32),
     /// A type without an option: only its id is written. The id must be one of
     /// [`particle_type::SIMPLE`]; encoding any other id is an error.
     Simple(i32),
@@ -219,7 +223,7 @@ impl ParticleOptions {
             Self::Vibration(_) => particle_type::VIBRATION,
             Self::EntityEffect(_) => particle_type::ENTITY_EFFECT,
             Self::Block(_) => particle_type::BLOCK,
-            Self::Simple(id) => *id,
+            Self::Power(id, _) | Self::Simple(id) => *id,
         }
     }
 }
@@ -247,6 +251,10 @@ impl Encode for ParticleOptions {
                 VarInt(particle_type::BLOCK).encode(out)?;
                 state.encode(out)
             }
+            Self::Power(id, power) => {
+                VarInt(*id).encode(out)?;
+                power.encode(out)
+            }
             Self::Simple(id) if is_simple(*id) => VarInt(*id).encode(out),
             Self::Simple(_) => Err(EncodeError::InvalidValue(
                 "particle type without an option that Plank does not model",
@@ -264,6 +272,10 @@ impl Decode for ParticleOptions {
                 Ok(Self::EntityEffect(i32::decode(input)?.cast_unsigned()))
             }
             particle_type::BLOCK => Ok(Self::Block(VarInt::decode(input)?)),
+            particle_type::DRAGON_BREATH => Ok(Self::Power(
+                particle_type::DRAGON_BREATH,
+                f32::decode(input)?,
+            )),
             id if is_simple(id) => Ok(Self::Simple(id)),
             other => Err(DecodeError::InvalidValue {
                 what: "particle type (not modelled)",
@@ -457,6 +469,22 @@ mod tests {
         assert_eq!(out, [0x01, 0xac, 0x02]);
         assert_eq!(decode_exact::<ParticleOptions>(&out).unwrap(), wide);
         assert_eq!(wide.type_id(), particle_type::BLOCK);
+    }
+
+    #[test]
+    fn v1_particles_dragon_breath_power() {
+        // The dragon's breath: the type id 15, then the power as a float.
+        let option = ParticleOptions::Power(particle_type::DRAGON_BREATH, 1.0);
+        let mut out = Vec::new();
+        option.encode(&mut out).unwrap();
+        assert_eq!(out, [0x0f, 0x3f, 0x80, 0x00, 0x00]);
+        assert_eq!(decode_exact::<ParticleOptions>(&out).unwrap(), option);
+        assert_eq!(option.type_id(), particle_type::DRAGON_BREATH);
+        let half = ParticleOptions::Power(particle_type::DRAGON_BREATH, 0.5);
+        let mut out = Vec::new();
+        half.encode(&mut out).unwrap();
+        assert_eq!(out, [0x0f, 0x3f, 0x00, 0x00, 0x00]);
+        assert_eq!(decode_exact::<ParticleOptions>(&out).unwrap(), half);
     }
 
     #[test]

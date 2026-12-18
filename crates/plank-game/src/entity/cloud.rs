@@ -427,5 +427,82 @@ pub fn spawn_from_potion(
     ))
 }
 
+/// The dragon's breath particle as its stored `custom_particle` (`PowerParticleOption` of
+/// `minecraft:dragon_breath` with power 1): the type and the power, as the particle codec
+/// writes them.
+pub fn dragon_breath_particle() -> Tag {
+    Tag::Compound(
+        Compound::new()
+            .with("type", "minecraft:dragon_breath")
+            .with("power", 1.0_f32),
+    )
+}
+
+/// The instant damage effect of a dragon breath cloud: its amplifier and duration before the
+/// 0.25 duration scale.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct BreathEffect {
+    /// The effect amplifier (0 for the flaming phase, 1 for the dragon fireball).
+    pub amplifier: i32,
+    /// The effect duration (0 for the flaming phase, 1 for the dragon fireball).
+    pub duration: i32,
+}
+
+/// A dragon's breath cloud (the dragon fireball's hit or the sitting flaming phase): at `pos`,
+/// owned by `owner`, radius `radius` growing by `radius_per_tick` each tick, lasting
+/// `duration` ticks, with the instant damage `effect` (scaled by 0.25) and the dragon breath
+/// particle. `None` when the effect cannot be written. Returns the cloud's entity id.
+pub fn spawn_dragon_breath(
+    world: &mut dyn BlockWorld,
+    pos: Vec3,
+    owner: Option<u128>,
+    radius: f32,
+    duration: i32,
+    radius_per_tick: f32,
+    effect: BreathEffect,
+) -> Option<i32> {
+    let instant_damage =
+        plank_items::registry::Ref::<plank_items::registry::MobEffects>::from_name(
+            "minecraft:instant_damage",
+        )?;
+    let contents = PotionContents {
+        custom_effects: vec![plank_items::components::potion::MobEffectInstance {
+            effect: instant_damage,
+            details: plank_items::components::potion::EffectDetails {
+                amplifier: effect.amplifier,
+                duration: effect.duration,
+                ..plank_items::components::potion::EffectDetails::default()
+            },
+        }],
+        ..PotionContents::default()
+    };
+    let potion_contents = contents.encode(&NbtOps).ok()?;
+    let type_id = super::types::type_id("minecraft:area_effect_cloud")?;
+    let context = world.context();
+    let id = context.entity_ids.next();
+    let uuid = insecure_uuid(&mut context.entity_random);
+    let mut base = EntityBase::new(id, uuid, type_id, pos, radius * 2.0, HEIGHT);
+    let mut cloud = AreaEffectCloud {
+        owner,
+        duration,
+        radius_per_tick,
+        potion_contents: Some(potion_contents),
+        custom_particle: Some(dragon_breath_particle()),
+        potion_duration_scale: DRAGON_BREATH_DURATION_SCALE,
+        ..AreaEffectCloud::default()
+    };
+    set_radius(&mut base, &mut cloud, radius);
+    Some(add_fresh_entity(
+        world,
+        Entity {
+            base,
+            kind: EntityKind::AreaEffectCloud(cloud),
+        },
+    ))
+}
+
+/// The health scale of a dragon breath cloud's effects (`setPotionDurationScale(0.25F)`).
+pub const DRAGON_BREATH_DURATION_SCALE: f32 = 0.25;
+
 #[cfg(test)]
 mod tests;

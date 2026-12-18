@@ -249,6 +249,103 @@ fn large_on_hit(world: &mut dyn BlockWorld, players: &mut dyn PlayerPort, id: i3
     remove_entity(world, id, RemovalReason::Discarded);
 }
 
+/// One dragon fireball tick (`DragonFireball`'s `AbstractHurtingProjectile.tick` and `onHit`).
+pub fn dragon_fireball_tick(world: &mut dyn BlockWorld, players: &mut dyn PlayerPort, id: i32) {
+    let Some(entity) = world.context_ref().entities.get(id) else {
+        return;
+    };
+    let EntityKind::Projectile(projectile) = &entity.kind else {
+        return;
+    };
+    let ProjectileKind::DragonFireball(fireball) = &projectile.kind else {
+        return;
+    };
+    let acceleration = fireball.acceleration_power;
+    let inertia = if entity.base.physics.in_water {
+        FIREBALL_LIQUID_INERTIA
+    } else {
+        FIREBALL_INERTIA
+    };
+    // `DragonFireball.shouldBurn` is false: it is never set on fire.
+    let Flight::Hit(found) = fly(world, players, id, acceleration, inertia, false, never) else {
+        return;
+    };
+    if !alive(world.as_dyn(), id) || !counts_as_hit(world.as_dyn(), &found) {
+        return;
+    }
+    if let MoveHit::Entity(entity) = &found
+        && crate::entity::mob::kinds::breeze::deflection(world, entity.entity, id)
+    {
+        return;
+    }
+    dragon_on_hit(world, players, id, &found);
+}
+
+/// `DragonFireball.onHit`: the block reaction and the landing event, then the breath cloud,
+/// unless it hit its owner (the shot goes on). The cloud is centred on the first living entity
+/// within four blocks when there is one, and the level event 2006 shows its burst.
+fn dragon_on_hit(world: &mut dyn BlockWorld, players: &mut dyn PlayerPort, id: i32, hit: &MoveHit) {
+    match hit {
+        // `Projectile.onHit`'s entity part: the redirect, then `onHitEntity` (which
+        // `DragonFireball` does not override).
+        MoveHit::Entity(entity) => redirect_if_redirectable(world, &*players, id, entity.entity),
+        MoveHit::Block(block) => hit_block(world, &*players, id, block),
+    }
+    land_event(world, id, hit);
+    if let MoveHit::Entity(entity) = hit
+        && owner(world.as_dyn(), &*players, id) == Some(entity.entity)
+    {
+        return;
+    }
+    let Some(entity) = world.context_ref().entities.get(id) else {
+        return;
+    };
+    let center = entity.base.pos;
+    let block = entity.base.block_pos();
+    let silent = entity.base.silent;
+    let mut area = entity.bounding_box();
+    // `AABB.inflate(4.0, 2.0, 4.0)`: the min side grows outward too.
+    area[0] -= 4.0;
+    area[1] -= 2.0;
+    area[2] -= 4.0;
+    area[3] += 4.0;
+    area[4] += 2.0;
+    area[5] += 4.0;
+    let owner_uuid = get(world.as_dyn(), id).and_then(|projectile| projectile.common.owner);
+    // `getEntitiesOfClass(LivingEntity.class, box)`: the first within four blocks moves the
+    // cloud to it.
+    let mut pos = center;
+    for target in crate::entity::potion_targets::targets_in(world.as_dyn(), &*players, &area) {
+        if target.feet.distance_squared(center) < 16.0 {
+            pos = target.feet;
+            break;
+        }
+    }
+    // `levelEvent(2006, blockPosition(), isSilent ? -1 : 1)` before the cloud is added.
+    world
+        .context()
+        .events
+        .entities
+        .push(crate::entity::events::EntityEvent::LevelEvent {
+            event: 2006,
+            pos: block,
+            data: if silent { -1 } else { 1 },
+        });
+    crate::entity::cloud::spawn_dragon_breath(
+        world,
+        pos,
+        owner_uuid,
+        3.0,
+        600,
+        (7.0 - 3.0) / 600.0,
+        crate::entity::cloud::BreathEffect {
+            amplifier: 1,
+            duration: 1,
+        },
+    );
+    remove_entity(world, id, RemovalReason::Discarded);
+}
+
 /// The damage source of a large fireball's explosion: `player_explosion` (direct the
 /// fireball, causing the player) when the owner is a player (`Explosion.getIndirectSourceEntity`
 /// of a projectile is its living owner); `None` otherwise (the explosion's own `explosion`).

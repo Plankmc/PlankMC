@@ -98,6 +98,7 @@ impl StrafePhase {
                         path.advance();
                     }
                 }
+                shoot_fireball(cx, attack_target);
                 return PhaseOutcome::to(DragonPhase::HoldingPattern);
             }
         } else if self.fireball_charge > 0 {
@@ -230,6 +231,74 @@ impl ChargingPhase {
             self.time_since_charge += 1;
         }
         PhaseOutcome::NONE
+    }
+}
+
+/// `DragonStrafePlayerPhase`'s shot: the level event 1017 at the dragon, then a dragon
+/// fireball at the head aimed at the target's centre, owned by the dragon.
+fn shoot_fireball(cx: &mut PhaseCx<'_>, target: EntityRef) {
+    let Some(target_pos) = living_position(cx, target) else {
+        return;
+    };
+    let Some(target_y) = living_center_y(cx, target) else {
+        return;
+    };
+    let look = crate::entity::mob::kinds::ender_dragon::movement::head_look_vector(cx.body);
+    let head = cx.body.head_pos;
+    let start = Vec3::new(head.x - look.x, head.y + 1.0, head.z - look.z);
+    let direction = Vec3::new(
+        target_pos.x - start.x,
+        target_y - start.y,
+        target_pos.z - start.z,
+    );
+    let Some(dragon) = cx.world.context_ref().entities.get(cx.id) else {
+        return;
+    };
+    let owner = dragon.base.uuid;
+    let block = dragon.base.block_pos();
+    let silent = dragon.base.silent;
+    if !silent {
+        cx.world
+            .context()
+            .events
+            .entities
+            .push(crate::entity::events::EntityEvent::LevelEvent {
+                event: 1017,
+                pos: block,
+                data: 0,
+            });
+    }
+    let Some(mut fireball) = crate::interaction::shoot::fresh_projectile(
+        cx.world,
+        "minecraft:dragon_fireball",
+        start,
+        owner,
+    ) else {
+        return;
+    };
+    let unit = crate::entity::mob::kinds::ender_dragon::movement::normalize(direction);
+    let speed = crate::entity::projectile::DEFAULT_ACCELERATION_POWER;
+    fireball.base.motion = Vec3::new(unit.x * speed, unit.y * speed, unit.z * speed);
+    fireball.base.needs_sync = true;
+    crate::entity::add_fresh_entity(cx.world, fireball);
+}
+
+/// `entity.getY(0.5)`: the middle of the living entity's box.
+fn living_center_y(cx: &PhaseCx<'_>, target: EntityRef) -> Option<f64> {
+    let middle = |[min, _, _, _, max, _]: [f64; 6]| min + (max - min) * 0.5;
+    match target {
+        EntityRef::Player(id) => cx
+            .world
+            .players()
+            .iter()
+            .find(|player| player.entity_id == id && player.alive)
+            .map(|player| middle(player.bounding_box)),
+        EntityRef::Stored(id) => cx
+            .world
+            .context_ref()
+            .entities
+            .get(id)
+            .map(|entity| middle(entity.base.bounding_box())),
     }
 }
 

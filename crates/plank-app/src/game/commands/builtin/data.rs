@@ -726,17 +726,33 @@ fn set_entity_data(
         return Err(command_error_key("commands.data.entity.invalid", vec![]));
     };
     let mut world = state.level_blocks();
-    let store = &mut world.context().entities;
-    let (id, uuid, type_id) = store
-        .get(view.id)
-        .map(|entity| (entity.base.id, entity.base.uuid, entity.base.type_id))
-        .ok_or_else(|| command_error_key("commands.data.entity.invalid", vec![]))?;
+    let (id, uuid, type_id, old_phase) = {
+        let store = &mut world.context().entities;
+        let entity = store
+            .get(view.id)
+            .ok_or_else(|| command_error_key("commands.data.entity.invalid", vec![]))?;
+        let old_phase = match &entity.kind {
+            plank_game::entity::EntityKind::Mob(mob) => match &mob.species {
+                plank_game::entity::mob::species::Species::EnderDragon(dragon) => {
+                    Some(dragon.phase())
+                }
+                _ => None,
+            },
+            _ => None,
+        };
+        (
+            entity.base.id,
+            entity.base.uuid,
+            entity.base.type_id,
+            old_phase,
+        )
+    };
     let mut data = data;
     if let Some(name) = plank_game::entity::types::type_name(type_id) {
         data.insert("id", name);
     }
     if data.get("Pos").is_none()
-        && let Some(entity) = store.get(id)
+        && let Some(entity) = world.context_ref().entities.get(id)
     {
         let pos = entity.base.pos;
         data.insert(
@@ -751,14 +767,31 @@ fn set_entity_data(
     let Decoded::Record(record) = entity_nbt::decode(&data) else {
         return Err(command_error_key("commands.data.entity.invalid", vec![]));
     };
-    let Some(entity) = store.get_mut(id) else {
+    // `readAdditionalSaveData` calls `setPhase`, which ends the old phase before the merged
+    // keys replace the live values. The end hook touches the world (the sitting flaming
+    // phase discards its breath cloud), so the old record changes its phase through the one
+    // entry point before it is replaced; what the new phase's begin leaves on the old record
+    // goes away with it.
+    let new_phase = match &record.kind {
+        plank_game::entity::EntityKind::Mob(mob) => match &mob.species {
+            plank_game::entity::mob::species::Species::EnderDragon(dragon) => Some(dragon.phase()),
+            _ => None,
+        },
+        _ => None,
+    };
+    if let (Some(old), Some(new)) = (old_phase, new_phase)
+        && old != new
+    {
+        plank_game::entity::mob::kinds::ender_dragon::record::set_phase(&mut world, id, new);
+    }
+    let Some(entity) = world.context().entities.get_mut(id) else {
         return Err(command_error_key("commands.data.entity.invalid", vec![]));
     };
     *entity = *record;
     entity.base.id = id;
     entity.base.uuid = uuid;
     entity.base.type_id = type_id;
-    store.moved(id);
+    world.context().entities.moved(id);
     Ok(())
 }
 
@@ -989,6 +1022,60 @@ mod tests {
         // Writing a player's data is refused.
         server.run("data merge entity Alex {foo:1}");
         assert_eq!(server.only_key(), "commands.data.entity.invalid");
+    }
+
+    /// A merged `DragonPhase` ends the old phase as `readAdditionalSaveData`'s `setPhase`
+    /// does: the sitting flaming phase's breath cloud is discarded.
+    #[test]
+    fn dragon_phase_merge_discards_the_breath_cloud() {
+        use plank_game::entity::mob::kinds::ender_dragon::{phases::DragonPhase, record};
+        use plank_game::world::BlockWorld;
+
+        let mut server = server();
+        server.run("summon minecraft:ender_dragon 0 -60 0");
+        assert_eq!(server.only_key(), "commands.summon.success");
+        server.run("summon minecraft:area_effect_cloud 0 -60 0");
+        server.chats();
+        let (dragon, cloud) = {
+            let mut world = server.state.level_blocks();
+            let mut dragon = None;
+            let mut cloud = None;
+            for entity in world.context_ref().entities.iter() {
+                match &entity.kind {
+                    plank_game::entity::EntityKind::Mob(mob)
+                        if matches!(
+                            mob.species,
+                            plank_game::entity::mob::species::Species::EnderDragon(_)
+                        ) =>
+                    {
+                        dragon = Some(entity.base.id);
+                    }
+                    plank_game::entity::EntityKind::AreaEffectCloud(_) => {
+                        cloud = Some(entity.base.id);
+                    }
+                    _ => {}
+                }
+            }
+            let (dragon, cloud) = (dragon.expect("a dragon"), cloud.expect("a cloud"));
+            record::set_phase(&mut world, dragon, DragonPhase::SittingFlaming);
+            record::of_mut(&mut world, dragon)
+                .unwrap()
+                .phases
+                .flaming
+                .flame = Some(cloud);
+            (dragon, cloud)
+        };
+        server.run("data merge entity @e[type=minecraft:ender_dragon,limit=1] {DragonPhase:9}");
+        assert_eq!(server.only_key(), "commands.data.entity.modified");
+        let world = server.state.level_blocks();
+        assert!(
+            world.context_ref().entities.get(cloud).is_none(),
+            "the old phase's breath cloud is discarded"
+        );
+        assert_eq!(
+            record::of(&world, dragon).unwrap().phase(),
+            DragonPhase::Dying
+        );
     }
 
     /// An armor stand's pose is ordinary entity data: `/data merge` changes it and `/data get`

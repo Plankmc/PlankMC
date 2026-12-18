@@ -93,6 +93,7 @@ pub(super) fn view(entity: &Entity) -> Option<EntityView> {
             view.pairing.projectile_power = match &projectile.kind {
                 ProjectileKind::SmallFireball(fireball)
                 | ProjectileKind::LargeFireball(fireball) => Some(fireball.acceleration_power),
+                ProjectileKind::DragonFireball(fireball) => Some(fireball.acceleration_power),
                 ProjectileKind::WindCharge(hurting) => Some(hurting.acceleration_power),
                 ProjectileKind::WitherSkull(skull) => Some(skull.acceleration_power),
                 _ => None,
@@ -173,7 +174,8 @@ pub(super) fn kind_values(entity: &Entity) -> Vec<(EntityDataItem, bool)> {
             ProjectileKind::WindCharge(_)
             | ProjectileKind::ShulkerBullet(_)
             | ProjectileKind::LlamaSpit
-            | ProjectileKind::WitherSkull(_) => Vec::new(),
+            | ProjectileKind::WitherSkull(_)
+            | ProjectileKind::DragonFireball(_) => Vec::new(),
             ProjectileKind::FishingHook(hook) => {
                 // `DATA_HOOKED_ENTITY` (the hooked entity's id plus one, 0 for none) and
                 // `DATA_BITING`.
@@ -298,8 +300,14 @@ fn custom_particle(tag: &Tag) -> Option<ParticleOptions> {
         };
         return Some(ParticleOptions::EntityEffect(color));
     }
-    let id = plank_items::registry::id_of("minecraft:particle_type", &name)
+    let id = plank_data::registry::static_registry("minecraft:particle_type")
+        .and_then(|registry| registry.id_of(&name))
         .and_then(|id| i32::try_from(id).ok())?;
+    if id == particle_type::DRAGON_BREATH
+        && let Some(Tag::Float(power)) = options.and_then(|compound| compound.get("power"))
+    {
+        return Some(ParticleOptions::Power(id, *power));
+    }
     particle_type::SIMPLE
         .contains(&id)
         .then_some(ParticleOptions::Simple(id))

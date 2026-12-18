@@ -84,6 +84,15 @@ pub fn head_pos(world: &dyn BlockWorld, id: i32) -> Option<Vec3> {
     mob.mob.parts.as_ref()?.by_name("head").map(|part| part.pos)
 }
 
+/// The head hitbox's entity id (a crystal's destruction hurts it).
+pub fn head_id(world: &dyn BlockWorld, id: i32) -> Option<i32> {
+    let entity = world.context_ref().entities.get(id)?;
+    let EntityKind::Mob(mob) = &entity.kind else {
+        return None;
+    };
+    mob.mob.parts.as_ref()?.by_name("head").map(|part| part.id)
+}
+
 /// The part boxes, for the wall check (a copy: the world is borrowed again while it runs).
 pub fn boxes(world: &dyn BlockWorld, id: i32) -> Vec<[f64; 6]> {
     let Some(entity) = world.context_ref().entities.get(id) else {

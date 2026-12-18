@@ -641,9 +641,16 @@ fn full_hurt_events(
         let resistance = state.attributes.value(names::KNOCKBACK_RESISTANCE);
         let motion = ctx.motion();
         let on_ground = ctx.on_ground();
-        // CU: a sulfur cube with a body item overrides the knockback.
+        // DE: a sitting dragon refuses knockback (`EnderDragon.knockback`'s override): the
+        // motion is left as it is, without the random direction draw.
+        let hurt_id = ctx.entity_id();
         let custom =
-            crate::entity::mob::kinds::sulfur_cube::hurt_knockback(ctx, source, x, z, damage);
+            if crate::entity::mob::kinds::ender_dragon::refuses_knockback(ctx.world(), hurt_id) {
+                Some(motion)
+            } else {
+                // CU: a sulfur cube with a body item overrides the knockback.
+                crate::entity::mob::kinds::sulfur_cube::hurt_knockback(ctx, source, x, z, damage)
+            };
         let pushed = custom.unwrap_or_else(|| {
             let random = &mut ctx.world().context().entity_random;
             knockback(motion, on_ground, 0.4, x, z, resistance, random)
