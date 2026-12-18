@@ -254,7 +254,7 @@ impl VaultConfig {
     }
 
     /// The saved form (`CODEC`): fields at their default are omitted.
-    fn decode(nbt: &Compound) -> Self {
+    pub(super) fn decode(nbt: &Compound) -> Self {
         let Some(config) = nbt.compound(CONFIG) else {
             return Self::default();
         };
@@ -391,7 +391,7 @@ impl VaultSharedData {
         }
     }
 
-    fn decode(nbt: &Compound) -> Self {
+    pub(super) fn decode(nbt: &Compound) -> Self {
         let Some(shared) = nbt.compound(SHARED_DATA) else {
             return Self::default();
         };
@@ -409,7 +409,7 @@ impl VaultSharedData {
         }
     }
 
-    fn encode(&self, out: &mut Compound) {
+    pub(super) fn encode(&self, out: &mut Compound) {
         let default = Self::default();
         let mut shared = Compound::new();
         if !self.display_item.is_empty()
@@ -522,7 +522,7 @@ impl VaultServerData {
 
     /// This data as a handle that can mark itself dirty through the world (the state
     /// machine's helper: vanilla's object is shared).
-    fn decode(nbt: &Compound) -> Self {
+    pub(super) fn decode(nbt: &Compound) -> Self {
         let Some(server) = nbt.compound(SERVER_DATA) else {
             return Self::default();
         };
@@ -543,7 +543,7 @@ impl VaultServerData {
         }
     }
 
-    fn encode(&self, out: &mut Compound) {
+    pub(super) fn encode(&self, out: &mut Compound) {
         let mut server = Compound::new();
         if !self.rewarded_players.is_empty() {
             server.insert(

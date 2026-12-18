@@ -318,6 +318,27 @@ public final class DecorationGolden {
         }
     }
 
+    /** A block state as `name[key=value,...]` with the properties sorted: Plank's dump form. */
+    @SuppressWarnings({"unchecked", "rawtypes"})
+    static String stateName(BlockState state) {
+        StringBuilder text = new StringBuilder(String.valueOf(BuiltInRegistries.BLOCK.getKey(state.getBlock())));
+        java.util.TreeMap<String, String> properties = new java.util.TreeMap<>();
+        for (var property : state.getProperties()) {
+            properties.put(property.getName(), String.valueOf(state.getValue(property)));
+        }
+        if (!properties.isEmpty()) {
+            text.append('[');
+            boolean first = true;
+            for (var entry : properties.entrySet()) {
+                if (!first) text.append(',');
+                first = false;
+                text.append(entry.getKey()).append('=').append(entry.getValue());
+            }
+            text.append(']');
+        }
+        return text.toString();
+    }
+
     static long blockHash(ChunkAccess chunk) {
         long hash = 0xcbf29ce484222325L;
         BlockPos.MutableBlockPos cursor = new BlockPos.MutableBlockPos();
@@ -458,6 +479,27 @@ public final class DecorationGolden {
                     int id = i == 256 ? -1 : Block.BLOCK_STATE_REGISTRY.getId(chunk.getBlockState(at.set(cx * 16 + i % 16, y, cz * 16 + i / 16)));
                     if (id != last && run > 0) { row.append(' ').append(last).append('*').append(run); run = 0; }
                     last = id;
+                    run++;
+                }
+                out.println(row);
+            }
+        }
+        String nameLayers = System.getProperty("nameLayers", "");
+        if (!nameLayers.isEmpty()) {
+            // One line per layer in [from,to], run-length coded by block name and properties
+            // (sorted), Z then X: comparable with Plank's own dump.
+            String[] range = nameLayers.split(",");
+            int from = Integer.parseInt(range[0]);
+            int to = range.length > 1 ? Integer.parseInt(range[1]) : from;
+            BlockPos.MutableBlockPos at = new BlockPos.MutableBlockPos();
+            for (int y = Math.max(from, chunk.getMinY()); y <= Math.min(to, chunk.getMaxY()); y++) {
+                StringBuilder row = new StringBuilder("NY " + y);
+                String last = null;
+                int run = 0;
+                for (int i = 0; i <= 256; i++) {
+                    String text = i == 256 ? null : stateName(chunk.getBlockState(at.set(cx * 16 + i % 16, y, cz * 16 + i / 16)));
+                    if (!java.util.Objects.equals(text, last) && run > 0) { row.append(' ').append(last).append('*').append(run); run = 0; }
+                    last = text;
                     run++;
                 }
                 out.println(row);
@@ -609,6 +651,70 @@ public final class DecorationGolden {
         holders.clear();
     }
 
+
+    /** The first legacy draw of the chunk-generation pass (the decoration seed's nextFloat). */
+    static float firstSpawnFloat(long seed, int cx, int cz) {
+        net.minecraft.world.level.levelgen.WorldgenRandom random =
+            new net.minecraft.world.level.levelgen.WorldgenRandom(
+                new net.minecraft.world.level.levelgen.LegacyRandomSource(0));
+        random.setDecorationSeed(seed, cx * 16, cz * 16);
+        return random.nextFloat();
+    }
+
+    /** -Dspawn=true: light the decorated 3x3 and run the official chunk-generation creature pass. */
+    void spawnCase(int index, int cx, int cz) {
+        for (int dz = -1; dz <= 1; dz++) for (int dx = -1; dx <= 1; dx++) {
+            ProtoChunk chunk = holder(cx + dx, cz + dz).chunk;
+            ChunkStatusTasks.initializeLight(context, step(ChunkStatus.INITIALIZE_LIGHT), cache(cx + dx, cz + dz), chunk).join();
+            chunk.setPersistedStatus(ChunkStatus.INITIALIZE_LIGHT);
+        }
+        for (int dz = -1; dz <= 1; dz++) for (int dx = -1; dx <= 1; dx++) {
+            ProtoChunk chunk = holder(cx + dx, cz + dz).chunk;
+            ChunkStatusTasks.light(context, step(ChunkStatus.LIGHT), cache(cx + dx, cz + dz), chunk).join();
+            chunk.setPersistedStatus(ChunkStatus.LIGHT);
+        }
+        ProtoChunk center = holder(cx, cz).chunk;
+        WorldGenRegion region = new WorldGenRegion(level, cache(cx, cz), step(ChunkStatus.SPAWN), center);
+        int topY = center.getHeight(Heightmap.Types.MOTION_BLOCKING_NO_LEAVES, 8, 8);
+        BlockPos top = new BlockPos(cx * 16 + 8, topY, cz * 16 + 8);
+        BlockPos sourcePos = center.getPos().getWorldPosition().atY(region.getMaxY());
+        String biome = region.getBiome(sourcePos).unwrapKey().map(key -> key.identifier().toString()).orElse("?");
+        String surfaceBiome = region.getBiome(top).unwrapKey().map(key -> key.identifier().toString()).orElse("?");
+        String midBiome = region.getBiome(new BlockPos(cx * 16 + 8, 0, cz * 16 + 8))
+            .unwrapKey().map(key -> key.identifier().toString()).orElse("?");
+        float firstFloat = firstSpawnFloat(level.getSeed(), cx, cz);
+        float probability = region.environmentAttributes()
+            .getValue(net.minecraft.world.attribute.EnvironmentAttributes.CREATURE_WORLD_GEN_SPAWN_PROBABILITY, sourcePos);
+        out.println("SD " + index + " " + cx + " " + cz + " biome=" + biome + " surface=" + surfaceBiome
+            + " mid=" + midBiome + " y=" + topY + " top=" + region.getBlockState(top)
+            + " ycorner=" + sourcePos.getY() + " first=" + firstFloat + " prob=" + probability
+            + " raw=" + region.getRawBrightness(top, 0));
+        int before = center.getEntities().size();
+        generator.spawnOriginalMobs(region);
+        List<CompoundTag> entities = center.getEntities();
+        out.println("S " + index + " " + (entities.size() - before));
+        for (int i = before; i < entities.size(); i++) {
+            CompoundTag tag = entities.get(i);
+            String kind = tag.getStringOr("id", "");
+            double x = 0, y = 0, z = 0;
+            var pos = tag.getList("Pos").orElse(null);
+            if (pos != null && pos.size() == 3) {
+                x = pos.getDouble(0).orElse(0.0);
+                y = pos.getDouble(1).orElse(0.0);
+                z = pos.getDouble(2).orElse(0.0);
+            }
+            float yaw = 0;
+            var rot = tag.getList("Rotation").orElse(null);
+            if (rot != null && rot.size() == 2) yaw = rot.getFloat(0).orElse(0.0f);
+            out.println("SE " + index + " " + kind + " "
+                + Long.toHexString(Double.doubleToLongBits(x)) + ","
+                + Long.toHexString(Double.doubleToLongBits(y)) + ","
+                + Long.toHexString(Double.doubleToLongBits(z)) + ","
+                + Integer.toHexString(Float.floatToIntBits(yaw)) + " "
+                + StructureGolden.canon(tag, true));
+        }
+    }
+
     void runCase(int index, int cx, int cz) {
         holders.clear();
         if (structures) structuresPrepare(cx, cz, 3);
@@ -629,6 +735,7 @@ public final class DecorationGolden {
                 decorate(index, cx + dx, cz + dz);
             }
         }
+        if (Boolean.getBoolean("spawn")) spawnCase(index, cx, cz);
         summary(cx, cz, terrain);
         ProtoChunk center = holder(cx, cz).chunk;
         if (Boolean.getBoolean("section_hash")) sectionHashes("RD", center);
@@ -719,6 +826,7 @@ public final class DecorationGolden {
             all.put("starts", starts);
             all.put("References", refs);
             out.println("K " + index + " " + starts.size() + " " + refs.size() + " " + StructureGolden.fnv(StructureGolden.canon(all, false)));
+            if (Boolean.getBoolean("startDump")) out.println("KD " + index + " " + StructureGolden.canon(all, false));
             java.util.List<String> entityTexts = new ArrayList<>();
             for (CompoundTag tag : center.getEntities()) entityTexts.add(StructureGolden.canon(tag, true));
             java.util.Collections.sort(entityTexts);
@@ -735,6 +843,23 @@ public final class DecorationGolden {
         net.minecraft.server.Main.main(new String[] {"--nogui"});
         MinecraftServer server = findServer();
         while (!server.isReady()) Thread.sleep(200);
+        if (Boolean.getBoolean("worldspawn")) {
+            BlockPos spawn = server.getWorldData().overworldData().getRespawnData().pos();
+            ChunkPos origin = server.overworld().getChunkSource().getGenerator()
+                .getOrigin(server.overworld().getChunkSource().randomState());
+            out.println("SPAWN " + spawn.getX() + " " + spawn.getY() + " " + spawn.getZ());
+            out.println("ORIGIN " + origin.x() + " " + origin.z());
+            for (int dy = -3; dy <= 2; dy++) {
+                BlockPos at = spawn.offset(0, dy, 0);
+                out.println("SPAWN_BLOCK " + at.getX() + " " + at.getY() + " " + at.getZ() + " "
+                    + server.overworld().getBlockState(at));
+            }
+            var chunkHere = server.overworld().getChunk(spawn.getX() >> 4, spawn.getZ() >> 4);
+            for (var start : chunkHere.getAllStarts().keySet()) {
+                out.println("SPAWN_START " + start);
+            }
+            out.flush();
+        }
         DecorationGolden golden = new DecorationGolden(levelFor(server));
         if (Boolean.getBoolean("sorted")) {
             Field steps = ChunkGenerator.class.getDeclaredField("featuresPerStep");
@@ -800,6 +925,44 @@ public final class DecorationGolden {
                 golden.upscaleCases(arg);
                 continue;
             }
+            if (arg.startsWith("scan:")) {
+                // scan:<biome>:<y>:<radius>:<limit>: locate the biome and run up to <limit>
+                // chunks around it whose first pass draw is below 0.07.
+                String[] parts = arg.split(":");
+                String wanted = parts[1];
+                int y = Integer.parseInt(parts[2]);
+                int radius = Integer.parseInt(parts[3]);
+                int limit = Integer.parseInt(parts[4]);
+                var found = golden.level.findClosestBiome3d(
+                    biome -> biome.unwrapKey().orElseThrow().identifier().getPath().equals(wanted),
+                    new BlockPos(0, y, 0), 6400, 32, 64);
+                if (found == null) {
+                    out.println("FAIL " + arg + " no biome");
+                    continue;
+                }
+                int bx = found.getFirst().getX() >> 4;
+                int bz = found.getFirst().getZ() >> 4;
+                out.println("XL " + wanted + " " + found.getFirst().getX() + " " + found.getFirst().getY()
+                    + " " + found.getFirst().getZ() + " " + bx + "," + bz);
+                List<int[]> picked = new ArrayList<>();
+                for (int dz = -radius; dz <= radius; dz++) for (int dx = -radius; dx <= radius; dx++) {
+                    int cx = bx + dx, cz = bz + dz;
+                    if (firstSpawnFloat(golden.level.getSeed(), cx, cz) < 0.07F) {
+                        picked.add(new int[] {dx * dx + dz * dz, cx, cz});
+                    }
+                }
+                picked.sort((a, b) -> a[0] != b[0] ? Integer.compare(a[0], b[0]) : a[1] != b[1] ? Integer.compare(a[1], b[1]) : Integer.compare(a[2], b[2]));
+                for (int i = 0; i < Math.min(limit, picked.size()); i++) {
+                    int cx = picked.get(i)[1], cz = picked.get(i)[2];
+                    try {
+                        golden.runCase(index, cx, cz);
+                    } catch (Throwable error) {
+                        out.println("FAIL " + index + " " + cx + "," + cz + " " + error);
+                    }
+                    index++;
+                }
+                continue;
+            }
             if (arg.startsWith("biome:")) {
                 // biome:<path>:<y>: the chunk of the closest such biome, as /locate searches.
                 String[] wanted = arg.split(":");
@@ -813,6 +976,7 @@ public final class DecorationGolden {
                 BlockPos at = found.getFirst();
                 arg = (at.getX() >> 4) + "," + (at.getZ() >> 4);
                 out.println("XL " + wanted[1] + " " + at.getX() + " " + at.getY() + " " + at.getZ() + " " + arg);
+                if (Boolean.getBoolean("locate_only")) continue;
             }
             String[] parts = arg.split(",");
             pos = new int[] {Integer.parseInt(parts[0]), Integer.parseInt(parts[1])};

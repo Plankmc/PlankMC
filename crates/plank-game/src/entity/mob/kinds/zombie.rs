@@ -672,13 +672,22 @@ pub fn valid_empty(world: &dyn BlockWorld, pos: BlockPos) -> bool {
         && !dangerous(state)
 }
 
-/// `SpawnPlacementTypes.ON_GROUND.isSpawnPositionOk(level, pos, type)` for a monster of type
-/// `type_id`: a valid floor below and two empty blocks.
+/// `SpawnPlacementTypes.ON_GROUND.isSpawnPositionOk(level, pos, type)` for the type
+/// `type_id`: a valid floor below (the ice blocks allow only the polar bear) and two empty
+/// blocks.
 pub fn spawn_position_ok(world: &dyn BlockWorld, type_id: i32, pos: BlockPos) -> bool {
-    let _ = type_id;
     let below = BlockPos::new(pos.x, pos.y - 1, pos.z);
     let above = BlockPos::new(pos.x, pos.y + 1, pos.z);
-    valid_spawn_floor(world.state(below)) && valid_empty(world, pos) && valid_empty(world, above)
+    let floor = world.state(below);
+    let ice = plank_data::physics::block_of_state(floor)
+        .is_some_and(|b| crate::blocks::classes::is_ice_block(b.class));
+    let polar_bear = crate::entity::types::type_name(type_id) == Some("minecraft:polar_bear");
+    (if ice {
+        polar_bear
+    } else {
+        valid_spawn_floor(floor)
+    }) && valid_empty(world, pos)
+        && valid_empty(world, above)
 }
 
 /// `Monster.isDarkEnoughToSpawn(level, pos, L)`: the sky light at most `L.nextInt(32)`, the
