@@ -11,10 +11,12 @@
 //! is the stack in slot `EQUIPMENT_ORDER[i]` (a shorter slice leaves the remaining slots
 //! empty).
 //!
-//! Randomness: vanilla draws `random_chance` requirements from the level random and the effect
-//! values from the entity's random; these entry points take one random for both (the entity
-//! random of D3), except the item ones (`process_durability_change`, `repair_with_xp`), which
-//! vanilla draws from the level random.
+//! Randomness: vanilla draws the requirements (the loot context's random, which defaults
+//! to the level random) from the level random and every entity effect's values from the
+//! affected entity's random; the post-attack, tick and location entry points therefore
+//! take both randoms (the level context's `random` and its `entity_random` of D3). The
+//! value-effect entry points (`modify_damage` and friends) and the item ones
+//! (`process_durability_change`, `repair_with_xp`) keep the one random their callers pass.
 //!
 //! Smite, Bane of Arthropods and Impaling match mobs when the caller hands in the victim's
 //! facts ([`location::facts_from_world`] knows a stored mob's type); an entity known only by
@@ -338,9 +340,17 @@ pub fn post_attack(
     weapon: &ItemStack,
     victim_equipment: &[ItemStack],
     source: &DamageSource,
-    random: &mut JavaRandom,
+    level_random: &mut dyn EffectRandom,
+    entity_random: &mut dyn EffectRandom,
 ) -> Vec<PostAttackEffect> {
-    post_attack_for(weapon, victim_equipment, None, source, random)
+    post_attack_for(
+        weapon,
+        victim_equipment,
+        None,
+        source,
+        level_random,
+        entity_random,
+    )
 }
 
 /// [`post_attack`] with the victim's facts (the context's `this`).
@@ -349,9 +359,18 @@ pub fn post_attack_for(
     victim_equipment: &[ItemStack],
     victim: Option<&EntityFacts>,
     source: &DamageSource,
-    random: &mut dyn EffectRandom,
+    level_random: &mut dyn EffectRandom,
+    entity_random: &mut dyn EffectRandom,
 ) -> Vec<PostAttackEffect> {
-    post_attack_with(weapon, victim_equipment, victim, None, source, random)
+    post_attack_with(
+        weapon,
+        victim_equipment,
+        victim,
+        None,
+        source,
+        level_random,
+        entity_random,
+    )
 }
 
 /// [`post_attack_for`] with the attacker's facts (M10b B44: Wind Burst's requirement reads the
@@ -363,7 +382,8 @@ pub fn post_attack_with(
     victim: Option<&EntityFacts>,
     attacker_facts: Option<&EntityFacts>,
     source: &DamageSource,
-    random: &mut dyn EffectRandom,
+    level_random: &mut dyn EffectRandom,
+    entity_random: &mut dyn EffectRandom,
 ) -> Vec<PostAttackEffect> {
     let known = |entity: crate::entity::EntityRef| match attacker_facts {
         Some(facts) if facts.entity == entity => facts.clone(),
@@ -377,11 +397,12 @@ pub fn post_attack_with(
                    stack: &ItemStack,
                    enchantment: &Enchantment,
                    level: i32,
-                   random: &mut dyn EffectRandom| {
+                   level_random: &mut dyn EffectRandom,
+                   entity_random: &mut dyn EffectRandom| {
         let ctx = EffectContext::damage(level, victim, source, attacker.as_ref(), direct.as_ref());
         for effect in &enchantment.post_attack {
             if effect.enchanted != enchanted
-                || !requirements_met(effect.requirements.as_ref(), &ctx, random)
+                || !requirements_met(effect.requirements.as_ref(), &ctx, level_random)
             {
                 continue;
             }
@@ -401,7 +422,7 @@ pub fn post_attack_with(
                     level,
                     effect.affected,
                     &item,
-                    random,
+                    entity_random,
                     &mut out,
                 );
             }
@@ -414,7 +435,8 @@ pub fn post_attack_with(
             stack,
             enchantment,
             level,
-            random,
+            level_random,
+            entity_random,
         );
     }
     if source.causing.is_some() && !weapon.is_empty() {
@@ -426,7 +448,8 @@ pub fn post_attack_with(
                     weapon,
                     enchantment,
                     level,
-                    random,
+                    level_random,
+                    entity_random,
                 );
             }
         }
@@ -479,6 +502,16 @@ fn post_attack_effect(
                 });
             }
         }
+        EntityEffect::Deferred(effects::DeferredEffect::ApplyMobEffect(effect)) => {
+            if let Some((effect_id, duration, amplifier)) = effect.roll(level, random) {
+                out.push(PostAttackEffect::MobEffect {
+                    target,
+                    effect: effect_id,
+                    duration,
+                    amplifier,
+                });
+            }
+        }
         // M10b B44: Wind Burst's burst at the affected entity.
         EntityEffect::Deferred(effects::DeferredEffect::Explode(effect)) => {
             out.push(PostAttackEffect::Explode {
@@ -488,8 +521,10 @@ fn post_attack_effect(
             });
         }
         EntityEffect::ReplaceDisk(_)
+        | EntityEffect::ReplaceBlock(_)
+        | EntityEffect::SetBlockProperties(_)
         | EntityEffect::PlaySound(_)
-        | EntityEffect::SpawnParticles
+        | EntityEffect::SpawnParticles(_)
         | EntityEffect::NoOp(_)
         | EntityEffect::SummonEntity(_)
         | EntityEffect::Deferred(_) => {}

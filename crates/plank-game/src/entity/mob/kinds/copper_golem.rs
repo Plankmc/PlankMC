@@ -471,7 +471,7 @@ pub fn interact(cx: &mut MobCtx<'_>, player: i32, hand: Hand) -> InteractionResu
     }
     // Shears take the antenna off.
     if item.name() == "minecraft:shears" && ready_for_shearing(cx.mob()) {
-        shear(cx);
+        shear(cx, crate::world::events::SoundSource::Players);
         return InteractionResult::Success(SwingSource::Client);
     }
     // Honeycomb waxes it.
@@ -529,9 +529,19 @@ pub fn interact(cx: &mut MobCtx<'_>, player: i32, hand: Hand) -> InteractionResu
     InteractionResult::Pass
 }
 
-/// `Shearable.shear` for the copper golem: the shear sound, the antenna off and dropped 1.5
-/// blocks above its feet.
-pub fn shear(cx: &mut MobCtx<'_>) {
+/// `Shearable.shear(level, SoundSource.BLOCKS, tool)` for a dispenser: the
+/// antenna comes off. Whether it was ready.
+pub fn shear_for_dispenser(cx: &mut MobCtx<'_>) -> bool {
+    if !ready_for_shearing(cx.mob()) {
+        return false;
+    }
+    shear(cx, crate::world::events::SoundSource::Blocks);
+    true
+}
+
+/// `Shearable.shear(level, source, tool)` for the copper golem: the shear sound,
+/// the antenna off and dropped 1.5 blocks above its feet.
+pub fn shear(cx: &mut MobCtx<'_>, source: crate::world::events::SoundSource) {
     if let Some(sound) = sound_id("minecraft:entity.copper_golem.shear") {
         let entity = cx.id;
         cx.world
@@ -540,7 +550,7 @@ pub fn shear(cx: &mut MobCtx<'_>) {
             .entities
             .push(crate::entity::events::EntityEvent::SoundEntity {
                 sound,
-                source: crate::world::events::SoundSource::Players,
+                source,
                 entity,
                 volume: 1.0,
                 pitch: 1.0,
