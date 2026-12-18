@@ -1489,7 +1489,7 @@ fn check_eyeblossom_trail(p: &LevelParticles, block: (i32, i32, i32), color: i32
     // Everything else is what `LevelParticles::single` writes.
     assert_eq!(
         *p,
-        LevelParticles::single(p.particle, centre.0, centre.1, centre.2)
+        LevelParticles::single(p.particle.clone(), centre.0, centre.1, centre.2)
     );
     assert_eq!(p.randomization, VarInt(particle_randomization::DEFAULT));
 }

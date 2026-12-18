@@ -1196,6 +1196,10 @@ const OPEN_ALLOWED: AllowedDifferences = AllowedDifferences {
             "Bukkit.Aware",
             "Plank stores Paper's activation state; it is session metadata, not entity content",
         ),
+        (
+            "Bukkit.MaxDomestication",
+            "Paper's own horse key (its Bukkit taming limit), written on every horse save; not vanilla entity content",
+        ),
     ],
     ..AllowedDifferences::NONE
 };
@@ -5729,4 +5733,182 @@ fn the_26_3_upgrade_proof() {
     let d_official = scratch.path().join("d-official");
     let marker = format!("execute if block {build_x} -61 {build_z} minecraft:lapis_block");
     official_26_4_run(built.path(), &d_official, 6, false, &[kept_pos], &[&marker]);
+}
+
+/// A throwaway Paper 26.4 on a new flat world from `generator_settings`.
+fn start_paper_26_4_flat(generator_settings: &str) -> (ThrowawayPaper, Rcon) {
+    ensure_paper_26_4().expect("the Paper 26.4 reference container (runtime source)");
+    let world = TempWorld::empty().unwrap();
+    let props = paper_26_4_props(4).with("generator-settings", generator_settings);
+    let paper = ThrowawayPaper::start(world.path(), &props).expect("start a throwaway Paper 26.4");
+    let rcon = paper
+        .rcon_target()
+        .wait_ready(Duration::from_secs(60))
+        .expect("Paper RCON");
+    (paper, rcon)
+}
+
+/// Plank 26.4 on a new flat world from `generator_settings`.
+fn start_plank_26_4_flat(generator_settings: &str) -> (PlankUnderTest, Rcon) {
+    let world = TempWorld::empty().unwrap();
+    let mut settings = reference_settings();
+    settings.view_distance = 4;
+    settings.simulation_distance = 4;
+    settings.spawn_protection = 0;
+    let config = plank_server::WorldConfig {
+        allow_end: true,
+        generator_settings: generator_settings.to_owned(),
+        ..reference_world(world.path())
+    };
+    let mut plank = PlankConfig::default();
+    plank.world.game_version = plank_data::GameVersion::V26_4;
+    let mut launch = launch_config_with(&world, settings, config, Some(256), plank).unwrap();
+    launch.rcon = Some(RconSettings {
+        bind: "127.0.0.1:0".parse().unwrap(),
+        password: THROWAWAY_RCON_PASSWORD.to_owned(),
+    });
+    let server = start_plank_launch(world, launch).unwrap();
+    let target = RconTarget::new(server.rcon_addr().unwrap(), THROWAWAY_RCON_PASSWORD);
+    let rcon = target.wait_ready(Duration::from_secs(60)).unwrap();
+    (server, rcon)
+}
+
+/// The overworld generator stored in a stopped world (`world_gen_settings`), as text.
+fn stored_flat_generator(world: &Path) -> String {
+    for file in [
+        world.join("dimensions/minecraft/overworld/data/minecraft/world_gen_settings.dat"),
+        world.join("data/minecraft/world_gen_settings.dat"),
+    ] {
+        if file.exists() {
+            let root = plank_anvil::nbt_file::read_gzip_nbt(&file)
+                .unwrap()
+                .expect("saved data");
+            let data = root.compound("data").expect("data compound");
+            let (_, stems) = plank_anvil::level::parse_world_gen_settings(data).unwrap();
+            return format!("{:?}", stems[0].1);
+        }
+    }
+    "missing world_gen_settings".to_owned()
+}
+
+const FLAT_PARTIAL_CASES_26_4: [(&str, &str); 6] = [
+    (
+        "unknown block",
+        r#"{"layers":[{"block":"minecraft:bedrock","height":1},{"block":"minecraft:no_such_block","height":5},{"block":"minecraft:stone","height":3}],"biome":"minecraft:plains","features":false,"lakes":false,"structure_overrides":[]}"#,
+    ),
+    (
+        "height 5000",
+        r#"{"layers":[{"block":"minecraft:bedrock","height":1},{"block":"minecraft:stone","height":5000}],"biome":"minecraft:plains","features":false,"lakes":false,"structure_overrides":[]}"#,
+    ),
+    (
+        "sum past 4064",
+        r#"{"layers":[{"block":"minecraft:stone","height":4000},{"block":"minecraft:dirt","height":65}],"biome":"minecraft:plains","features":false,"lakes":false,"structure_overrides":[]}"#,
+    ),
+    (
+        "lakes string",
+        r#"{"layers":[{"block":"minecraft:bedrock","height":1},{"block":"minecraft:stone","height":3}],"biome":"minecraft:plains","features":false,"lakes":"true","structure_overrides":[]}"#,
+    ),
+    (
+        "features number",
+        r#"{"layers":[{"block":"minecraft:bedrock","height":1},{"block":"minecraft:stone","height":3}],"biome":"minecraft:plains","features":1,"lakes":false,"structure_overrides":[]}"#,
+    ),
+    (
+        "empty layers",
+        r#"{"layers":[],"biome":"minecraft:plains","features":false,"lakes":false,"structure_overrides":[]}"#,
+    ),
+];
+
+/// `generator-settings` the flat codec only partly reads, on 26.4: the same stored
+/// generator, first position and spawn chunk on Paper 26.4 and on Plank (the 26.3 twin is
+/// `flat_generator_settings_partial_differential`).
+#[test]
+fn flat_generator_settings_partial_differential_26_4() {
+    let join = |addr: SocketAddr| {
+        runtime().block_on(async {
+            let options = LoginOptions::for_version(addr, plank_data::GameVersion::V26_4);
+            let mut session = Session::join_with_login(addr, "Alpha", KnownPacks::Echo, &options)
+                .await
+                .expect("join the 26.4 server");
+            session.wait_ready().await.unwrap();
+            let arrived = session
+                .pump_until(Duration::from_secs(30), &mut |trace| {
+                    chunk_positions(trace).contains(&(0, 0))
+                })
+                .await
+                .unwrap();
+            assert!(arrived, "chunk (0, 0) arrived on {addr}");
+            let position = session.position().expect("the spawn teleport");
+            let trace = session.disconnect().await.unwrap();
+            (trace, position)
+        })
+    };
+    let mut failures = Vec::new();
+    for (name, json) in FLAT_PARTIAL_CASES_26_4 {
+        println!("== {name}");
+        let (paper, mut paper_rcon) = start_paper_26_4_flat(json);
+        for rule in ["gamerule respawn_radius 0", "gamerule spawn_mobs false"] {
+            paper_rcon.command(rule).unwrap();
+        }
+        let (paper_trace, paper_position) = join(paper.addr());
+        let scratch = tempfile::tempdir().unwrap();
+        let captured = scratch.path().join("captured");
+        paper.stop_and_copy_world(&captured).unwrap();
+        let paper_stored = stored_flat_generator(&captured);
+
+        let (plank, mut plank_rcon) = start_plank_26_4_flat(json);
+        for rule in ["gamerule respawn_radius 0", "gamerule spawn_mobs false"] {
+            plank_rcon.command(rule).unwrap();
+        }
+        let (plank_trace, plank_position) = join(plank.local_addr());
+        let plank_world = plank.shutdown();
+        let plank_stored = stored_flat_generator(plank_world.path());
+
+        let login = |trace: &JoinTrace| {
+            decode_in(
+                plank_data::GameVersion::V26_4,
+                trace
+                    .first_named(State::Play, "minecraft:login")
+                    .expect("the play login packet"),
+            )
+            .unwrap()
+        };
+        let spawn_chunk = |trace: &JoinTrace| {
+            trace
+                .in_state(State::Play)
+                .filter(|packet| {
+                    packet.name_for(trace.version) == "minecraft:level_chunk_with_light"
+                })
+                .find_map(|packet| {
+                    let chunk: LevelChunkWithLight = decode(packet).ok()?;
+                    (chunk.x == 0 && chunk.z == 0)
+                        .then(|| ChunkView::from_packet(&chunk, OVERWORLD_SECTIONS).unwrap())
+                })
+                .expect("chunk (0, 0)")
+        };
+        let mut problems = login_diff(&login(&paper_trace), &login(&plank_trace));
+        if paper_position.map(f64::to_bits) != plank_position.map(f64::to_bits) {
+            problems.push(format!(
+                "spawn position: paper {paper_position:?}, plank {plank_position:?}"
+            ));
+        }
+        if paper_stored != plank_stored {
+            problems.push(format!(
+                "stored generator: paper {paper_stored}, plank {plank_stored}"
+            ));
+        }
+        problems.extend(
+            diff_chunk(&spawn_chunk(&paper_trace), &spawn_chunk(&plank_trace))
+                .into_iter()
+                .filter(|line| !line.contains("light"))
+                .take(5),
+        );
+        if !problems.is_empty() {
+            failures.push(format!("{name}:\n  {}", problems.join("\n  ")));
+        }
+    }
+    assert!(
+        failures.is_empty(),
+        "partial flat settings differ on 26.4:\n{}",
+        failures.join("\n")
+    );
 }

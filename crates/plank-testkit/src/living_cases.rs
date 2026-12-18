@@ -1415,7 +1415,7 @@ pub fn normalized_line(
                                 .iter()
                                 .map(|p| {
                                     crate::tick_cases::data_value_text(&EntityDataValue::Particle(
-                                        *p,
+                                        p.clone(),
                                     ))
                                 })
                                 .collect();

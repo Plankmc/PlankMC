@@ -230,8 +230,14 @@ impl SelectorPredicate {
                     .is_some_and(|(tag, player)| tag.contains(player));
                 contains != *inverted
             }
-            // Players have no command tags.
-            Self::Tag { tag, inverted } => tag.is_empty() != *inverted,
+            Self::Tag { tag, inverted } => {
+                let found = if tag.is_empty() {
+                    player.tags.is_empty()
+                } else {
+                    player.tags.contains(tag)
+                };
+                found != *inverted
+            }
             Self::Nbt { .. }
             | Self::Scores(_)
             | Self::Advancements(_)

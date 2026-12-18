@@ -36,7 +36,18 @@ fn list(exec: &mut Exec<'_>, uuids: bool) -> CommandResult {
                     ],
                 )
             } else {
-                chat::display_name(player.name(), player.uuid())
+                let base = chat::display_name(player.name(), player.uuid());
+                match crate::game::scoreboard::team_for_holder(
+                    &state.scoreboard.board,
+                    player.name(),
+                ) {
+                    Some(team) => crate::game::scoreboard::apply_team_format(
+                        &base,
+                        TextComponent::text(player.name()),
+                        &team,
+                    ),
+                    None => base,
+                }
             }
         })
         .collect();
