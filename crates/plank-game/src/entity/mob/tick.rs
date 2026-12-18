@@ -1248,8 +1248,8 @@ fn minecart_tnt_fall(
 }
 
 /// `LivingEntity.causeFallDamage` without the player's parts: the passengers' own rules
-/// first (`super.causeFallDamage`), then the own damage with its fall sound, block fall
-/// sound and hurt.
+/// first (`super.causeFallDamage`), then the own hurt; only a hurt that went through plays
+/// its fall sound and the block fall sound after it (the order Paper sends).
 fn living_fall(
     world: &mut dyn BlockWorld,
     id: i32,
@@ -1261,6 +1261,9 @@ fn living_fall(
     }
     let damage = fall_damage_amount(world.as_dyn(), id, fall);
     if damage <= 0 {
+        return;
+    }
+    if !hurt_by_fall(world, id, fall, damage) {
         return;
     }
     if let Some((_, mob)) = mob_of(world.as_dyn(), id) {
@@ -1275,7 +1278,6 @@ fn living_fall(
         }
     }
     block_fall_sound(world, id);
-    hurt_by_fall(world, id, fall, damage);
 }
 
 /// `LivingEntity.calculateFallDamage` of the stored `id`: 0 for `#fall_damage_immune` types

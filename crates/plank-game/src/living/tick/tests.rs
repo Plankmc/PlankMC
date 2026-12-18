@@ -663,18 +663,10 @@ fn mv_b2_a_player_fall_awards_the_fall_statistic() {
     assert_eq!(awards.lock().map_or(0, |stats| stats.len()), 1);
 }
 
-/// R3: when the calculated fall damage is above 0, the fall sound and the block's fall sound
-/// play before the hurt, even when the hurt is refused (`fall_damage false` or the damage
-/// cooldown refuses it).
+/// A refused hurt (`fall_damage false` or the damage cooldown) plays no fall sound and no
+/// block fall sound: Paper hurts first and stays silent when the hurt does not go through.
 #[test]
-fn mv_b2_player_fall_sounds_play_before_a_refused_hurt() {
-    let big = crate::blocks::sign::sound_id("minecraft:entity.player.big_fall").unwrap();
-    let stone = plank_data::physics::state(state_of("minecraft:stone"))
-        .unwrap()
-        .sound_type();
-    let stone_fall = stone.fall_sound;
-    let stone_volume = stone.volume * 0.5;
-    let stone_pitch = stone.pitch * 0.75;
+fn mv_b2_a_refused_player_fall_hurt_plays_no_fall_sounds() {
     for cooldown in [false, true] {
         let mut world = MemoryWorld::new();
         world.put(BlockPos::new(0, -1, 0), state_of("minecraft:stone"));
@@ -700,35 +692,22 @@ fn mv_b2_player_fall_sounds_play_before_a_refused_hurt() {
         );
         assert_eq!(state.health, 20.0, "cooldown={cooldown}");
         let events = ctx.events.take();
-        assert_eq!(
-            events,
-            [
-                LivingEvent::OthersSound {
-                    sound: big,
-                    source: crate::world::events::SoundSource::Players,
-                    pos: Vec3::ZERO,
-                    volume: 1.0,
-                    pitch: 1.0,
-                    except_self: true,
-                },
-                LivingEvent::OthersSound {
-                    sound: stone_fall,
-                    source: crate::world::events::SoundSource::Players,
-                    pos: Vec3::ZERO,
-                    volume: stone_volume,
-                    pitch: stone_pitch,
-                    except_self: true,
-                },
-            ],
-            "cooldown={cooldown}"
+        assert!(
+            events.is_empty(),
+            "cooldown={cooldown}: refused hurt events {events:?}"
         );
     }
 }
 
-/// R3: with the hurt going through, the two sounds are the first events, before the hurt's
-/// own events.
+/// With the hurt going through, the hurt's own events come first, then the fall sound and
+/// the block's fall sound (the order Paper sends them to other players).
 #[test]
-fn mv_b2_player_fall_sounds_come_before_the_hurt() {
+fn mv_b2_player_fall_sounds_come_after_the_hurt() {
+    let big = crate::blocks::sign::sound_id("minecraft:entity.player.big_fall").unwrap();
+    let stone_fall = plank_data::physics::state(state_of("minecraft:stone"))
+        .unwrap()
+        .sound_type()
+        .fall_sound;
     let mut world = MemoryWorld::new();
     world.put(BlockPos::new(0, -1, 0), state_of("minecraft:stone"));
     let mut state = LivingState::new_player();
@@ -744,26 +723,20 @@ fn mv_b2_player_fall_sounds_come_before_the_hurt() {
         (7, true)
     );
     let events = ctx.events.take();
-    assert!(matches!(
-        events.first(),
-        Some(LivingEvent::OthersSound {
-            sound: _,
-            except_self: true,
-            ..
-        })
-    ));
-    assert!(matches!(
-        events.get(1),
-        Some(LivingEvent::OthersSound {
-            except_self: true,
-            ..
-        })
-    ));
-    assert!(
+    let at = |want: &dyn Fn(&LivingEvent) -> bool| {
         events
             .iter()
-            .skip(2)
-            .any(|event| matches!(event, LivingEvent::HealthChanged)),
-        "{events:?}"
+            .position(want)
+            .unwrap_or_else(|| panic!("no matching event in {events:?}"))
+    };
+    let hurt_at = at(&|event| matches!(event, LivingEvent::HealthChanged));
+    let big_at =
+        at(&|event| matches!(event, LivingEvent::OthersSound { sound, .. } if *sound == big));
+    let stone_at = at(
+        &|event| matches!(event, LivingEvent::OthersSound { sound, .. } if *sound == stone_fall),
+    );
+    assert!(
+        hurt_at < big_at && big_at < stone_at,
+        "hurt {hurt_at}, fall sound {big_at}, block sound {stone_at}: {events:?}"
     );
 }

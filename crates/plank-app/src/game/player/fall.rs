@@ -13,9 +13,9 @@
 //! accepted move that ends on the ground then tries the reset (`tryResetCurrentImpulseContext`:
 //! only once the grace is 0).
 //!
-//! A landing whose calculated damage is above 0 pays the impulse reset, the small or big fall
-//! sound and the block's fall sound (volume × 0.5, pitch × 0.75), to the other players only,
-//! before the hurt, even when the hurt is refused (S13, S11). The landing's block dust
+//! A landing whose calculated damage is above 0 hurts first; a hurt that went through pays
+//! the impulse reset, the small or big fall sound and the block's fall sound (volume × 0.5,
+//! pitch × 0.75), to the other players only, after the hurt (S13, S11). The landing's block dust
 //! (`level_particles` of the landing block) goes to everyone within 32 blocks before the
 //! hurt (D31, S11).
 

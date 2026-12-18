@@ -1099,8 +1099,9 @@ pub fn fall_damage(fall: &FallDamage, safe_fall_distance: f64, attribute_multipl
 /// `Player.causeFallDamage` and `LivingEntity.causeFallDamage` for a player landing with
 /// `fall` at `feet_y`: `mayfly` takes nothing at all, a fall from 2.0 adds the fall
 /// statistic, the impulse context caps the fall (a wind charge or a mace), and a calculated
-/// damage above 0 resets the impulse, plays the fall sound and the block's fall sound to the
-/// other players, then hurts (the `fall_damage` rule, creative and Feather Falling are the
+/// damage above 0 hurts first; only a hurt that went through resets the impulse and plays
+/// the fall sound and the block's fall sound to the other players (the order Paper sends,
+/// measured against it; the `fall_damage` rule, creative and Feather Falling are the
 /// pipeline's). Returns the damage asked (0: nothing was asked) and whether the hurt went
 /// through.
 pub fn cause_player_fall(
@@ -1135,6 +1136,11 @@ pub fn cause_player_fall(
     if damage <= 0 {
         return (0, false);
     }
+    #[allow(clippy::cast_precision_loss, reason = "small damage values")]
+    let outcome = damage::hurt(state, ctx, &DamageSource::of(fall.kind), damage as f32);
+    if !outcome.hurt {
+        return (damage, false);
+    }
     state.impulse.reset();
     let pos = ctx.position();
     if let Some(sound) = crate::blocks::sign::sound_id(fall_sound(damage)) {
@@ -1162,9 +1168,7 @@ pub fn cause_player_fall(
             except_self: true,
         });
     }
-    #[allow(clippy::cast_precision_loss, reason = "small damage values")]
-    let outcome = damage::hurt(state, ctx, &DamageSource::of(fall.kind), damage as f32);
-    (damage, outcome.hurt)
+    (damage, true)
 }
 
 /// The landing dust of `LivingEntity.checkFallDamage`: `(block state, position, count)`.
