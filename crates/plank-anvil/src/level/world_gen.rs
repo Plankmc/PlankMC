@@ -442,9 +442,11 @@ fn json_int(value: Option<&Value>) -> Option<i64> {
         .as_i64()
         .or_else(|| number.as_u64().and_then(|n| i64::try_from(n).ok()))
         .or_else(|| {
+            // 2^63 exactly: the smallest float past `i64::MAX`, and the negated bound is
+            // `i64::MIN` itself.
+            const TWO_63: f64 = 9_223_372_036_854_775_808.0;
             let float = number.as_f64()?;
-            (float.fract() == 0.0 && float >= i64::MIN as f64 && float <= i64::MAX as f64)
-                .then(|| float as i64)
+            (float.fract() == 0.0 && (-TWO_63..TWO_63).contains(&float)).then_some(float as i64)
         })
 }
 
@@ -454,12 +456,11 @@ fn parse_json_biome(value: Option<&Value>) -> String {
         .and_then(Value::as_str)
         .and_then(normalized)
         .filter(|id| plank_data::registry::own_name_in_version("minecraft:worldgen/biome", id));
-    match known {
-        Some(id) => id,
-        None => {
-            error!("Unknown biome, defaulting to plains");
-            "minecraft:plains".to_owned()
-        }
+    if let Some(id) = known {
+        id
+    } else {
+        error!("Unknown biome, defaulting to plains");
+        "minecraft:plains".to_owned()
     }
 }
 

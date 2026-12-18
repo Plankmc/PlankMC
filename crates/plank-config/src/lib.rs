@@ -266,6 +266,26 @@ const DEFAULTS: &[(&str, &str)] = &[
     ("white-list", "true"),
 ];
 
+/// The `generator-settings` value: empty when absent, else the JSON text, which must be a
+/// JSON object (vanilla parses it as one when the properties are read).
+fn read_generator_settings(props: &Properties) -> Result<String, ConfigError> {
+    let text = props
+        .get("generator-settings")
+        .map_or_else(String::new, str::to_owned);
+    if !text.is_empty()
+        && !matches!(
+            serde_json::from_str::<serde_json::Value>(&text),
+            Ok(serde_json::Value::Object(_))
+        )
+    {
+        return Err(ConfigError::InvalidValue {
+            key: "generator-settings".to_owned(),
+            value: text,
+        });
+    }
+    Ok(text)
+}
+
 impl ServerProperties {
     /// Loads `path`, creating it with vanilla defaults if it does not exist, and adding any
     /// missing keys Plank knows about.
@@ -363,17 +383,7 @@ impl ServerProperties {
         };
         let game_mode_raw = get("gamemode");
         let difficulty_raw = get("difficulty");
-        let generator_settings = props
-            .get("generator-settings")
-            .map_or_else(String::new, str::to_owned);
-        if !generator_settings.is_empty()
-            && !matches!(
-                serde_json::from_str::<serde_json::Value>(&generator_settings),
-                Ok(serde_json::Value::Object(_))
-            )
-        {
-            return Err(invalid("generator-settings", &generator_settings));
-        }
+        let generator_settings = read_generator_settings(props)?;
         Ok(Self {
             server_ip: get("server-ip"),
             server_port: parse_num!("server-port"),
